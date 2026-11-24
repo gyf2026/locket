@@ -29,7 +29,7 @@
   - [ ] 6.1 Dockerfile、docker-compose.yml、持久化检查、优雅退出、`locket.env` 配置、看板未带令牌时的说明页(需求 4.4、8.3、9.3、9.4)
   - [x] 6.2 `locket demo`:文件或麦克风输入 -> 转写入库 -> 总结 -> MCP 查询到
 - [ ] 9. 记忆增强(编号在后,但排在固件之前做)
-  - [ ] 9.1 补缺口:`locket keep`、按时间范围删除(命令行和 Agent,执行前确认)(需求 4.6、4.7)
+  - [x] 9.1 补缺口:`locket keep`、按时间范围删除(命令行和 Agent,执行前确认)(需求 4.6、4.7)
   - [ ] 9.2 store:标签表、记忆类型 conversation、记忆详情字段、分段说话人字段,旧库迁移(需求 10.1、11.2、12.2)
   - [ ] 9.3 summarize:整理时输出结构化 JSON(摘要或交谈、标签),参考已有主题(需求 10.1、10.2、12.1、12.2)
   - [ ] 9.4 service、MCP、Agent:按主题/人物/类型筛选,list_topics、list_people、get_day、get_conversation(需求 10.3 到 10.5、12.3)

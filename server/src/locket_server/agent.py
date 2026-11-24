@@ -25,6 +25,8 @@ SYSTEM_PROMPT = """你是 Locket 的记忆整理助手,帮用户查找和管理�
 - 工具里的时间参数用 ISO 8601,可以只写日期(2026-11-24)或不带时区的本地时间(2026-11-24T15:00)。
 - 用户要求删除时,先用检索工具找到对应条目,再调用 propose_delete 列出要删的 id。
   propose_delete 不会真正删除,用户确认后才会删。不要说「已删除」。
+- 用户要求删除一整段时间(如「昨天下午的内容」)时,调用 propose_delete_range,同样等用户确认。
+- 用户要求保存某段录音时,先找到对应的转写(s: 开头的 id),再调用 keep_audio。
 - 用用户提问的语言回答,简短直接。"""
 
 TOOLS: list[dict[str, Any]] = [
@@ -79,6 +81,30 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "keep_audio",
+            "description": "保存转写对应的录音原件,不受 24 小时自动删除影响。ids 为 s: 开头的转写 id。",
+            "parameters": {
+                "type": "object",
+                "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
+                "required": ["ids"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_delete_range",
+            "description": "准备删除一个时间段内的全部记忆和录音,返回数量,交给用户确认。不会立即删除。",
+            "parameters": {
+                "type": "object",
+                "properties": {"since": {"type": "string"}, "until": {"type": "string"}},
+                "required": ["since", "until"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "propose_delete",
             "description": "列出准备删除的记忆 id,交给用户确认。不会立即删除。",
             "parameters": {
@@ -95,6 +121,7 @@ TOOLS: list[dict[str, Any]] = [
 class AgentResult:
     answer: str
     pending_delete: list[dict[str, Any]] = field(default_factory=list)
+    pending_range: dict[str, Any] | None = None
 
 
 class MemoryAgent:
@@ -113,6 +140,7 @@ class MemoryAgent:
         self.max_steps = max_steps
         self.history: list[Message] = []
         self._pending: list[dict[str, Any]] = []
+        self._pending_range: dict[str, Any] | None = None
 
     def _system(self) -> Message:
         now = self._now().astimezone(self.service.tz)
@@ -120,6 +148,7 @@ class MemoryAgent:
 
     def ask(self, question: str) -> AgentResult:
         self._pending = []
+        self._pending_range = None
         turn: list[Message] = [{"role": "user", "content": question}]
         for _ in range(self.max_steps):
             try:
@@ -129,14 +158,19 @@ class MemoryAgent:
             if not reply.tool_calls:
                 answer = (reply.content or "").strip()
                 self.history += [turn[0], {"role": "assistant", "content": answer}]
-                return AgentResult(answer, self._pending)
+                return AgentResult(answer, self._pending, self._pending_range)
             turn.append(_assistant_message(reply.content, reply.tool_calls))
             turn += [self._run_tool(c) for c in reply.tool_calls]
-        return AgentResult("超过了工具调用步数上限,没有得到答案。请换个问法。", self._pending)
+        return AgentResult("超过了工具调用步数上限,没有得到答案。请换个问法。", self._pending, self._pending_range)
 
     def confirm_delete(self, items: list[dict[str, Any]]) -> dict[str, int]:
         counts = self.service.forget(self.principal, [i["id"] for i in items])
         self._pending = []
+        return counts
+
+    def confirm_delete_range(self, pending: dict[str, Any]) -> dict[str, int]:
+        counts = self.service.delete_range(self.principal, pending["since"], pending["until"])
+        self._pending_range = None
         return counts
 
     def _run_tool(self, call: ToolCall) -> Message:
@@ -159,6 +193,11 @@ class MemoryAgent:
             return svc.get_profile(p)
         if name == "propose_delete":
             return self._propose(args.get("ids") or [])
+        if name == "propose_delete_range":
+            self._pending_range = svc.preview_delete_range(p, str(args.get("since", "")), str(args.get("until", "")))
+            return {**self._pending_range, "note": "已列出,等待用户确认。还没有删除。"}
+        if name == "keep_audio":
+            return svc.keep_audio(p, [str(i) for i in args.get("ids") or []])
         return {"error": f"未知的工具: {name}"}
 
     def _propose(self, ids: list[Any]) -> dict[str, Any]:

@@ -190,6 +190,8 @@ def _ask_once(agent: object, question: str) -> None:
     assert isinstance(agent, MemoryAgent)
     result = agent.ask(question)
     print(result.answer)
+    if result.pending_range:
+        _confirm_range(agent, result.pending_range)
     if not result.pending_delete:
         return
     print(f"\n将删除以下 {len(result.pending_delete)} 条记忆:")
@@ -200,6 +202,81 @@ def _ask_once(agent: object, question: str) -> None:
         print(f"已删除:转写 {counts['segments']} 条,其他记忆 {counts['memories']} 条。")
     else:
         print("已取消,没有删除。")
+
+
+def _describe_counts(c: dict[str, int]) -> str:
+    return f"转写 {c['segments']} 条、其他记忆 {c['memories']} 条、录音 {c.get('audio', 0)} 个"
+
+
+def _confirm_range(agent: object, pending: dict) -> None:
+    from .agent import MemoryAgent
+
+    assert isinstance(agent, MemoryAgent)
+    span = f"{pending['since'][:16].replace('T', ' ')} 到 {pending['until'][:16].replace('T', ' ')}"
+    print(f"\n将删除 {span} 之间的全部内容:{_describe_counts(pending['counts'])}")
+    if input("确认删除? [y/N] ").strip().lower() in {"y", "yes"}:
+        print("已删除:" + _describe_counts(agent.confirm_delete_range(pending)) + "。")
+    else:
+        print("已取消,没有删除。")
+
+
+# ---- keep / forget ----
+
+OWNER_NAME = "locket-cli"
+
+
+def _owner_service(cfg: Config):  # noqa: ANN202 - 返回 (Store, MemoryService, Principal)
+    from .service import MemoryService
+    from .store import Principal, Store
+
+    store = Store(cfg.db_path, cfg.audio_dir)
+    return store, MemoryService(store, cfg.tzinfo()), Principal(OWNER_NAME, frozenset({"read", "write"}))
+
+
+def cmd_keep(args: argparse.Namespace, cfg: Config) -> int:
+    from .service import InvalidInput
+
+    store, svc, owner = _owner_service(cfg)
+    try:
+        result = svc.keep_audio(owner, args.ids, keep=not args.off)
+    except InvalidInput as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+    n = next(iter(result.values()))
+    print(f"已{'取消保存' if args.off else '保存'} {n} 段录音。" + ("(这些转写没有对应的录音,可能已被清理)" if n == 0 else ""))
+    return 0
+
+
+def cmd_forget(args: argparse.Namespace, cfg: Config) -> int:
+    from .service import InvalidInput
+
+    if bool(args.ids) == bool(args.since or args.until):
+        print("错误: 提供记忆 id,或者同时提供 --since 和 --until,二选一。", file=sys.stderr)
+        return 2
+    store, svc, owner = _owner_service(cfg)
+    try:
+        if args.ids:
+            items = svc.get_items(owner, args.ids)
+            for item in items:
+                print(f"  [{item['id']}] {item['time'][:16].replace('T', ' ')} {item['source']}: {item['text'][:80]}")
+            prompt = f"将删除以上 {len(items)} 条"
+        else:
+            preview = svc.preview_delete_range(owner, args.since, args.until)
+            prompt = f"将删除 {preview['since'][:16]} 到 {preview['until'][:16]} 之间的{_describe_counts(preview['counts'])}"
+        print(prompt)
+        if not args.yes and input("确认删除? [y/N] ").strip().lower() not in {"y", "yes"}:
+            print("已取消,没有删除。")
+            return 1
+        counts = svc.forget(owner, args.ids) if args.ids else svc.delete_range(owner, args.since, args.until)
+        print("已删除:" + _describe_counts(counts) + "。")
+        return 0
+    except InvalidInput as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
 
 
 # ---- token ----
@@ -376,6 +453,18 @@ def build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("name")
     for p in (add, revoke, token.choices["list"]):
         p.set_defaults(func=cmd_token)
+
+    keep = sub.add_parser("keep", help="保存转写对应的录音,不受 24 小时自动删除影响")
+    keep.add_argument("ids", nargs="+", help="转写 id,例如 s:12")
+    keep.add_argument("--off", action="store_true", help="取消保存")
+    keep.set_defaults(func=cmd_keep)
+
+    forget = sub.add_parser("forget", help="按 id 或时间范围删除记忆(执行前确认)")
+    forget.add_argument("ids", nargs="*", help="记忆 id,例如 s:12 m:3")
+    forget.add_argument("--since", help="起始时间,例如 2026-11-24 或 2026-11-24T14:00")
+    forget.add_argument("--until", help="结束时间(不含)")
+    forget.add_argument("--yes", action="store_true", help="不询问,直接删除")
+    forget.set_defaults(func=cmd_forget)
 
     sub.add_parser("profile", help="立即提炼今天的画像").set_defaults(func=cmd_profile)
 

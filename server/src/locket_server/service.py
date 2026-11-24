@@ -156,6 +156,36 @@ class MemoryService:
         mid = self.store.add_memory(source_id, kind, text, created_at=self._now(), confidence=confidence)
         return f"m:{mid}"
 
+    def keep_audio(self, p: Principal, ids: list[str], keep: bool = True) -> dict[str, int]:
+        """按转写分段 id(s:)标记对应录音保存,不受 24 小时清理影响。"""
+        self._require(p, "write")
+        if not ids or any(not (i.startswith("s:") and i[2:].isdigit()) for i in ids):
+            raise InvalidInput("ids 应为转写分段的 id(s:<数字>),录音只和转写分段关联")
+        return {"kept" if keep else "released": self.store.keep_segments([int(i[2:]) for i in ids], keep)}
+
+    def _range(self, since: str, until: str) -> tuple[datetime, datetime]:
+        start, end = self._time(since), self._time(until)
+        if start is None or end is None:
+            raise InvalidInput("since 和 until 都必须提供")
+        if end <= start:
+            raise InvalidInput("until 必须晚于 since")
+        return start, end
+
+    def preview_delete_range(self, p: Principal, since: str, until: str) -> dict[str, Any]:
+        self._require(p, "read")
+        start, end = self._range(since, until)
+        return {
+            "since": start.astimezone(self.tz).isoformat(timespec="seconds"),
+            "until": end.astimezone(self.tz).isoformat(timespec="seconds"),
+            "counts": self.store.count_range(start, end),
+        }
+
+    def delete_range(self, p: Principal, since: str, until: str) -> dict[str, int]:
+        """不通过 MCP 暴露:只给命令行和 locket ask 在用户确认后调用。"""
+        self._require(p, "write")
+        start, end = self._range(since, until)
+        return self.store.delete_range(start, end)
+
     def forget(self, p: Principal, ids: list[str]) -> dict[str, int]:
         self._require(p, "write")
         if not ids or len(ids) > MAX_FORGET:

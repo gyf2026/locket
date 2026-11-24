@@ -417,6 +417,19 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE audio SET keep = ? WHERE id = ?", (int(keep), audio_id))
 
+    def keep_segments(self, seg_ids: list[int], keep: bool) -> int:
+        """按转写分段设置对应录音的保存标记。返回涉及的录音条数。"""
+        if not seg_ids:
+            return 0
+        with self._tx() as c:
+            audio_ids = [a for a, _ in _audio_of_segments(c, seg_ids)]
+            if audio_ids:
+                c.execute(
+                    f"UPDATE audio SET keep = ? WHERE id IN ({','.join('?' * len(audio_ids))})",
+                    [int(keep), *audio_ids],
+                )
+        return len(audio_ids)
+
     def audio_path(self, audio_id: int) -> Path | None:
         rows = self._query("SELECT path FROM audio WHERE id = ?", (audio_id,))
         return self.audio_dir / rows[0][0] if rows else None
@@ -472,6 +485,17 @@ class Store:
         for _, path in audio:
             self._unlink(path)
         return {"segments": segs, "memories": mems}
+
+    def count_range(self, since: datetime, until: datetime) -> dict[str, int]:
+        """delete_range 将删除的数量,用于确认前显示。"""
+        a, b = to_iso(since), to_iso(until)
+        q = "SELECT COUNT(*) FROM {} WHERE {} >= ? AND {} < ?"
+        mem_at = "COALESCE(covers_from, created_at)"
+        return {
+            "segments": self._query(q.format("segments", "started_at", "started_at"), (a, b))[0][0],
+            "memories": self._query(q.format("memories", mem_at, mem_at), (a, b))[0][0],
+            "audio": self._query(q.format("audio", "started_at", "started_at"), (a, b))[0][0],
+        }
 
     def delete_range(self, since: datetime, until: datetime) -> dict[str, int]:
         """删除时间范围 [since, until) 内的转写、记忆和录音。"""

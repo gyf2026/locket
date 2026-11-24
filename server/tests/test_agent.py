@@ -57,6 +57,8 @@ def test_answers_with_tool_results(store: Store) -> None:
         "list_between",
         "get_profile",
         "propose_delete",
+        "propose_delete_range",
+        "keep_audio",
     }
 
 
