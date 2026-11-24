@@ -279,6 +279,83 @@ def cmd_forget(args: argparse.Namespace, cfg: Config) -> int:
         store.close()
 
 
+# ---- voice ----
+
+
+def _record_or_load(args: argparse.Namespace, cfg: Config, prompt: str) -> bytes:
+    from .ingest import AudioChunk, MicSource, load_pcm
+
+    if args.file:
+        return load_pcm(Path(args.file))
+    mic = MicSource(cfg.mic.device)
+    print(prompt.format(seconds=args.seconds))
+
+    async def capture() -> bytes:
+        chunks: list[bytes] = []
+        events = mic.events()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + args.seconds
+        try:
+            while loop.time() < deadline:
+                event = await asyncio.wait_for(anext(events), timeout=max(0.1, deadline - loop.time() + 1))
+                if isinstance(event, AudioChunk):
+                    chunks.append(event.pcm)
+        finally:
+            await events.aclose()
+        return b"".join(chunks)
+
+    return asyncio.run(capture())
+
+
+def cmd_voice(args: argparse.Namespace, cfg: Config) -> int:
+    import numpy as np
+
+    from .app import build_labeler
+    from .ingest import SourceUnavailable
+    from .speaker import ME, EnrollError, SherpaEmbedder, SpeakerLabeler, enroll, save_voiceprint, score_windows
+    from .store import Store
+
+    store = Store(cfg.db_path, cfg.audio_dir)
+    embedder = SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url)
+    try:
+        if args.voice_command == "status":
+            row = store.get_voiceprint(ME)
+            print(f"声纹: {'已录入,' + row[3][:19] + ',模型 ' + row[2] if row else '未录入'}")
+            print(f"说话人标注: {'开启' if cfg.speaker.enabled else '关闭'},阈值 {cfg.speaker.threshold}")
+            return 0
+        if args.voice_command == "forget":
+            print("已删除声纹。之后的转写不再区分说话人。" if store.delete_voiceprint(ME) else "没有已录入的声纹。")
+            return 0
+        if args.voice_command == "enroll":
+            pcm = _record_or_load(args, cfg, "请用平常的语气连续说话 {seconds:.0f} 秒(读一段文字也可以)…")
+            vector = enroll(pcm, embedder)
+            save_voiceprint(store, vector, embedder.model_name)
+            print("声纹已录入,只保存在本机。之后的转写会标注「我」和「他人」。")
+            print("建议再用 locket voice test 分别测一下自己和别人的声音,确认阈值合适。")
+            return 0
+        labeler = build_labeler(cfg, store) or SpeakerLabeler(store, embedder, cfg.speaker.threshold)
+        vp = labeler.voiceprint()
+        if vp is None:
+            print("还没有录入声纹。请先运行: locket voice enroll", file=sys.stderr)
+            return 2
+        pcm = _record_or_load(args, cfg, "请说话 {seconds:.0f} 秒(可以让别人说,看看能否区分)…")
+        scores = [w.score for w in score_windows(pcm, embedder, vp)]
+        if not scores:
+            print("没有检测到语音。")
+            return 1
+        mean = float(np.mean(scores))
+        verdict = "我" if mean >= cfg.speaker.threshold else "他人"
+        print(f"相似度:平均 {mean:.2f},最低 {min(scores):.2f},最高 {max(scores):.2f}(阈值 {cfg.speaker.threshold})")
+        print(f"判断为:{verdict}")
+        print("如果判断不对,在 locket.toml 的 [speaker] 里调整 threshold:自己的声音应高于阈值,别人的应低于阈值。")
+        return 0
+    except (EnrollError, SourceUnavailable) as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
 # ---- token ----
 
 
@@ -465,6 +542,15 @@ def build_parser() -> argparse.ArgumentParser:
     forget.add_argument("--until", help="结束时间(不含)")
     forget.add_argument("--yes", action="store_true", help="不询问,直接删除")
     forget.set_defaults(func=cmd_forget)
+
+    voice = sub.add_parser("voice", help="声纹:区分「我」和「他人」").add_subparsers(dest="voice_command", required=True)
+    for name, text in (("enroll", "录入你的声纹(至少 10 秒有效语音)"), ("test", "测试一段声音与声纹的相似度")):
+        vp = voice.add_parser(name, help=text)
+        vp.add_argument("--file", help="用音频文件代替麦克风")
+        vp.add_argument("--seconds", type=float, default=25 if name == "enroll" else 8, help="麦克风录音时长")
+        vp.set_defaults(func=cmd_voice)
+    voice.add_parser("status", help="查看声纹状态").set_defaults(func=cmd_voice)
+    voice.add_parser("forget", help="删除声纹").set_defaults(func=cmd_voice)
 
     sub.add_parser("profile", help="立即提炼今天的画像").set_defaults(func=cmd_profile)
 

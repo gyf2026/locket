@@ -19,6 +19,7 @@ from .ingest import AudioSource, Ingest, SourceUnavailable, audio_router
 from .llm import ChatClient, build_chat_client
 from .mcp_server import build_mcp, http_routes
 from .service import MemoryService
+from .speaker import SherpaEmbedder, SpeakerLabeler
 from .status import HEARTBEAT_S, build_status, heartbeat, mark_stopped
 from .store import Store
 from .summarize import Summarizer
@@ -50,9 +51,16 @@ def build_runtime(cfg: Config, asr: ASR | None = None, chat: ChatClient | None =
     tz = cfg.tzinfo()
     rt_holder: dict[str, Runtime] = {}
     service = MemoryService(store, tz, status_fn=lambda: rt_holder["rt"].status())
-    rt = Runtime(cfg, store, Ingest(store, asr), service, Summarizer(store, chat, tz))
+    rt = Runtime(cfg, store, Ingest(store, asr, labeler=build_labeler(cfg, store)), service, Summarizer(store, chat, tz))
     rt_holder["rt"] = rt
     return rt
+
+
+def build_labeler(cfg: Config, store: Store) -> SpeakerLabeler | None:
+    """配置关闭时不标注。打开时,没有录入声纹也不加载模型、不下载。"""
+    if not cfg.speaker.enabled:
+        return None
+    return SpeakerLabeler(store, SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url), cfg.speaker.threshold)
 
 
 async def _every(seconds: float, fn: Callable[[], Awaitable[None]], name: str) -> None:

@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from fastapi import APIRouter, WebSocket
 
@@ -28,6 +28,9 @@ from .config import in_container
 from .segmenter import AudioSegment, Segmenter, SegmenterConfig
 from .store import Principal, Store
 from .timeutil import file_stamp, to_iso, utcnow
+
+if TYPE_CHECKING:
+    from .speaker import SpeakerLabeler
 
 log = logging.getLogger(__name__)
 
@@ -80,9 +83,10 @@ def audio_filename(started_at: datetime, source: str) -> str:
 
 
 class Pipeline:
-    def __init__(self, store: Store, asr: ASR) -> None:
+    def __init__(self, store: Store, asr: ASR, labeler: SpeakerLabeler | None = None) -> None:
         self.store = store
         self.asr = asr
+        self.labeler = labeler
         self._q: queue.Queue[_Job | None] = queue.Queue()
         self._counts = {"processed": 0, "failed": 0, "empty": 0}
         self._last_transcribed_at: str | None = None
@@ -118,10 +122,26 @@ class Pipeline:
             self._counts["empty"] += 1
             self.store.discard_audio(job.audio_id)
             return
-        self.store.add_segment(job.source_id, job.audio_id, seg.started_at, seg.ended_at, result.language, result.text)
+        for start, end, text, speaker in self._utterances(seg, result):
+            self.store.add_segment(job.source_id, job.audio_id, start, end, result.language, text, speaker)
         self._counts["processed"] += 1
         self._last_transcribed_at = to_iso(utcnow())
         log.debug("已转写 audio_id=%s 语言=%s 字数=%d", job.audio_id, result.language, len(result.text))
+
+    def _utterances(self, seg: AudioSegment, result: Any) -> list[tuple[datetime, datetime, str, str | None]]:
+        """有声纹时按说话人拆句;标注失败不影响入库。"""
+        utts = None
+        if self.labeler is not None:
+            try:
+                utts = self.labeler.label(seg.pcm, result)
+            except Exception as err:  # noqa: BLE001 - 声纹模型出错时照常入库,只是不标注
+                log.warning("说话人标注失败,本段不标注: %s", type(err).__name__)
+        if not utts:
+            return [(seg.started_at, seg.ended_at, result.text, None)]
+        return [
+            (seg.started_at + timedelta(seconds=u.start), seg.started_at + timedelta(seconds=u.end), u.text, u.speaker)
+            for u in utts
+        ]
 
     def drain(self, timeout_s: float | None = None) -> bool:
         """等待队列清空。超时返回 False。"""
@@ -144,6 +164,7 @@ class Pipeline:
     def stats(self) -> dict[str, Any]:
         return {
             "asr": self.asr.describe(),
+            "speaker": self.labeler.describe() if self.labeler else "off",
             "queued": self._q.qsize(),
             **self._counts,
             "last_transcribed_at": self._last_transcribed_at,
@@ -234,9 +255,15 @@ class SourceSession:
 
 
 class Ingest:
-    def __init__(self, store: Store, asr: ASR, segmenter_cfg: SegmenterConfig | None = None) -> None:
+    def __init__(
+        self,
+        store: Store,
+        asr: ASR,
+        segmenter_cfg: SegmenterConfig | None = None,
+        labeler: SpeakerLabeler | None = None,
+    ) -> None:
         self.store = store
-        self.pipeline = Pipeline(store, asr)
+        self.pipeline = Pipeline(store, asr, labeler)
         self._segmenter_cfg = segmenter_cfg or SegmenterConfig()
         self._states: dict[str, SourceState] = {}
         self._open: dict[int, SourceSession] = {}

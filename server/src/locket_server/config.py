@@ -33,6 +33,12 @@ DEFAULTS: dict[str, Any] = {
         "cloud": {"base_url": "", "model": "", "api_key_env": "", "consent": False},
     },
     "llm": {"base_url": "", "model": "", "api_key_env": "", "consent": False},
+    "speaker": {
+        "enabled": True,
+        "threshold": 0.7,
+        "model_url": "https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/"
+        "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+    },
     "summarize": {"interval_minutes": 10},
     "retention": {"audio_hours": 24},
 }
@@ -94,6 +100,13 @@ class ASRConfig:
 
 
 @dataclass(frozen=True)
+class SpeakerConfig:
+    enabled: bool
+    threshold: float
+    model_url: str
+
+
+@dataclass(frozen=True)
 class LLMConfig(Endpoint):
     @property
     def enabled(self) -> bool:
@@ -109,6 +122,7 @@ class Config:
     network_enabled: bool
     asr: ASRConfig
     llm: LLMConfig
+    speaker: SpeakerConfig
     summarize_interval_minutes: int
     audio_hours: int
     config_path: Path | None = field(default=None)
@@ -247,6 +261,8 @@ def _coerce(text: str, kind: type, name: str) -> Any:
         raise ValueError(f"{name} 应为布尔值")
     if kind is int:
         return int(text)
+    if kind is float:
+        return float(text)
     return text
 
 
@@ -268,6 +284,11 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             cloud=Endpoint(**asr["cloud"]),
         ),
         llm=LLMConfig(**llm),
+        speaker=SpeakerConfig(
+            enabled=bool(m["speaker"]["enabled"]),
+            threshold=float(m["speaker"]["threshold"]),
+            model_url=str(m["speaker"]["model_url"]),
+        ),
         summarize_interval_minutes=int(m["summarize"]["interval_minutes"]),
         audio_hours=int(m["retention"]["audio_hours"]),
         config_path=path,

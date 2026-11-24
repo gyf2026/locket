@@ -6,7 +6,8 @@ server/           电脑端服务(Python)
   src/locket_server/
     config.py     配置加载
     store.py      SQLite 存储与 24 小时清理
-    asr.py        语音识别接口与 faster-whisper 实现
+    asr.py        语音识别接口与 faster-whisper 实现(含词级时间戳)
+    speaker.py    声纹录入与「我/他人」标注
     audio.py      PCM 与 WAV 工具
     timeutil.py   UTC 时间与文件名时间戳
     segmenter.py  按语音停顿切段(纯逻辑)

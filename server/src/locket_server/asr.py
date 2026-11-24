@@ -30,9 +30,19 @@ ZH_PROMPT = "以下是普通话的句子,使用简体中文。"
 
 
 @dataclass(frozen=True)
+class Word:
+    """词级时间戳,相对这段录音开头,单位秒。"""
+
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True)
 class Transcript:
     text: str
     language: str | None
+    words: tuple[Word, ...] = ()
 
 
 class ASR(Protocol):
@@ -136,9 +146,15 @@ class LocalWhisperASR:
             beam_size=5,
             vad_filter=True,
             initial_prompt=ZH_PROMPT if language == "zh" else None,
+            word_timestamps=True,
         )
-        text = "".join(s.text for s in segments if not _looks_like_no_speech(s)).strip()
-        return Transcript(clean_transcript(text), normalize_language(getattr(info, "language", None) or language))
+        kept = [s for s in segments if not _looks_like_no_speech(s)]
+        text = clean_transcript("".join(s.text for s in kept).strip())
+        words = tuple(
+            Word(float(w.start), float(w.end), str(w.word)) for s in kept for w in (getattr(s, "words", None) or [])
+        )
+        lang = normalize_language(getattr(info, "language", None) or language)
+        return Transcript(text, lang, words if text else ())
 
     @staticmethod
     def _detect(model: Any, audio: Any) -> str | None:

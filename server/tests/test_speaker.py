@@ -1,0 +1,187 @@
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from locket_server.asr import FakeASR, Transcript, Word
+from locket_server.audio import SAMPLE_RATE, from_float32
+from locket_server.ingest import Ingest
+from locket_server.segmenter import AudioSegment
+from locket_server.speaker import (
+    ME,
+    OTHER,
+    EnrollError,
+    FakeEmbedder,
+    SpeakerLabeler,
+    WindowScore,
+    enroll,
+    save_voiceprint,
+    score_windows,
+    split_by_speaker,
+    voiced_windows,
+)
+from locket_server.store import Store
+
+T0 = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)
+MY_HZ, OTHER_HZ = 220, 520
+
+
+def tone(hz: float, seconds: float) -> bytes:
+    t = np.arange(int(SAMPLE_RATE * seconds)) / SAMPLE_RATE
+    return from_float32(0.2 * np.sin(2 * np.pi * hz * t))
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
+    s = Store(tmp_path / "db.sqlite3", tmp_path / "audio")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def labeler(store: Store) -> SpeakerLabeler:
+    emb = FakeEmbedder()
+    save_voiceprint(store, enroll(tone(MY_HZ, 12), emb), emb.model_name)
+    return SpeakerLabeler(store, emb, threshold=0.7)
+
+
+def test_voiced_windows_skip_silence() -> None:
+    pcm = tone(MY_HZ, 2) + bytes(SAMPLE_RATE * 2 * 3) + tone(MY_HZ, 2)
+    windows = voiced_windows(pcm)
+    assert windows and not any(s >= 2.0 and e <= 5.0 for s, e, _ in windows)  # 完全落在静音里的窗口被跳过
+    assert len(voiced_windows(tone(MY_HZ, 1))) == 1
+    assert voiced_windows(bytes(SAMPLE_RATE * 2)) == []
+
+
+def test_enroll_requires_enough_speech() -> None:
+    with pytest.raises(EnrollError, match="10"):
+        enroll(tone(MY_HZ, 5) + bytes(SAMPLE_RATE * 2 * 10), FakeEmbedder())
+    vp = enroll(tone(MY_HZ, 12), FakeEmbedder())
+    assert abs(float(np.linalg.norm(vp)) - 1) < 1e-5
+
+
+def test_scores_separate_me_and_other(labeler: SpeakerLabeler) -> None:
+    vp = labeler.voiceprint()
+    assert vp is not None
+    mine = score_windows(tone(MY_HZ, 3), labeler.embedder, vp)
+    theirs = score_windows(tone(OTHER_HZ, 3), labeler.embedder, vp)
+    assert min(w.score for w in mine) > 0.9
+    assert max(w.score for w in theirs) < 0.3
+
+
+def test_split_by_speaker_with_words() -> None:
+    scores = [WindowScore(0, 1.5, 0.9), WindowScore(1.5, 3.0, 0.2), WindowScore(3.0, 4.5, 0.85)]
+    words = (
+        Word(0.1, 0.6, "我"), Word(0.6, 1.2, "觉得"), Word(1.6, 2.2, "不"), Word(2.2, 2.9, "同意"),
+        Word(3.1, 3.6, "那"), Word(3.6, 4.2, "好吧"),
+    )  # fmt: skip
+    utts = split_by_speaker(words, scores, 0.7)
+    assert [(u.speaker, u.text) for u in utts] == [(ME, "我觉得"), (OTHER, "不同意"), (ME, "那好吧")]
+    assert utts[1].start == 1.6 and utts[1].end == 2.9
+
+
+def test_short_utterance_absorbed() -> None:
+    scores = [WindowScore(0, 1.5, 0.9), WindowScore(1.5, 1.8, 0.1), WindowScore(1.8, 4.0, 0.9)]
+    words = (Word(0, 1.4, "我说"), Word(1.55, 1.75, "嗯"), Word(1.9, 3.5, "继续说"))
+    utts = split_by_speaker(words, scores, 0.7)
+    assert [(u.speaker, u.text) for u in utts] == [(ME, "我说嗯继续说")]
+
+
+def test_labeler_without_voiceprint(store: Store) -> None:
+    lab = SpeakerLabeler(store, FakeEmbedder(), 0.7)
+    assert lab.label(tone(MY_HZ, 2), Transcript("你好", "zh")) is None
+    assert lab.describe() == "no-voiceprint"
+
+
+def test_labeler_without_words_uses_mean(labeler: SpeakerLabeler) -> None:
+    utts = labeler.label(tone(OTHER_HZ, 2), Transcript("别人说的", "zh"))
+    assert utts is not None and [(u.speaker, u.text) for u in utts] == [(OTHER, "别人说的")]
+
+
+def test_labeler_ignores_mismatched_model(store: Store) -> None:
+    save_voiceprint(store, np.ones(32, dtype=np.float32) / np.sqrt(32), "old-model")
+    lab = SpeakerLabeler(store, FakeEmbedder(), 0.7)
+    assert lab.voiceprint() is None
+
+
+class WordASR(FakeASR):
+    """按固定时间戳返回词,模拟 Whisper 的词级输出。"""
+
+    def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
+        self.calls.append(len(pcm))
+        words = (Word(0.2, 1.0, "下季度"), Word(1.0, 1.8, "预算"), Word(2.3, 3.0, "最多"), Word(3.0, 3.8, "五十万"))
+        return Transcript("下季度预算最多五十万", "zh", words)
+
+
+def test_pipeline_splits_utterances(store: Store, labeler: SpeakerLabeler) -> None:
+    ingest = Ingest(store, WordASR(), labeler=labeler)
+    src = store.ensure_source("desk", "device")
+    pcm = tone(MY_HZ, 2) + tone(OTHER_HZ, 2)
+    ingest.pipeline.submit(src, "desk", AudioSegment(pcm, T0, T0 + timedelta(seconds=4)))
+    ingest.shutdown()
+    items = store.recent(60, now=T0 + timedelta(minutes=1))
+    assert [(i.speaker, i.text) for i in items] == [(ME, "下季度预算"), (OTHER, "最多五十万")]
+    assert datetime.fromisoformat(items[1].at) == T0 + timedelta(seconds=2.3)
+    assert len(list(store.audio_dir.iterdir())) == 1  # 拆开的句子共用一段录音
+
+
+def test_pipeline_labeler_failure_falls_back(store: Store) -> None:
+    class Broken:
+        def label(self, pcm: bytes, t: Transcript) -> None:
+            raise RuntimeError("model missing")
+
+        def describe(self) -> str:
+            return "broken"
+
+    ingest = Ingest(store, FakeASR(["照常入库"]), labeler=Broken())  # type: ignore[arg-type]
+    src = store.ensure_source("desk", "device")
+    ingest.pipeline.submit(src, "desk", AudioSegment(tone(MY_HZ, 1), T0, T0))
+    ingest.shutdown()
+    item = store.recent(60, now=T0 + timedelta(minutes=1))[0]
+    assert item.text == "照常入库" and item.speaker is None
+
+
+# --- CLI ---
+
+
+def test_cli_voice_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    import os
+    import wave
+
+    from locket_server import cli
+
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("locket_server.speaker.SherpaEmbedder.embed", lambda self, x: FakeEmbedder().embed(x))
+    monkeypatch.setattr("locket_server.speaker.SherpaEmbedder.model_name", "fake", raising=False)
+
+    def wav(name: str, pcm: bytes) -> str:
+        path = tmp_path / name
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SAMPLE_RATE)
+            w.writeframes(pcm)
+        return str(path)
+
+    def run(argv: list[str]) -> tuple[int, str]:
+        with pytest.raises(SystemExit) as exc:
+            cli.main(argv)
+        out = capsys.readouterr()
+        return int(exc.value.code or 0), out.out + out.err
+
+    assert "未录入" in run(["voice", "status"])[1]
+    assert run(["voice", "test", "--file", wav("t.wav", tone(MY_HZ, 3))])[0] == 2
+    code, out = run(["voice", "enroll", "--file", wav("short.wav", tone(MY_HZ, 4))])
+    assert code == 2 and "10" in out
+    code, out = run(["voice", "enroll", "--file", wav("me.wav", tone(MY_HZ, 12))])
+    assert code == 0, out
+    code, out = run(["voice", "test", "--file", wav("me2.wav", tone(MY_HZ, 3))])
+    assert "判断为:我" in out
+    code, out = run(["voice", "test", "--file", wav("other.wav", tone(OTHER_HZ, 3))])
+    assert "判断为:他人" in out
+    assert "已删除" in run(["voice", "forget"])[1]
