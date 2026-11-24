@@ -35,6 +35,16 @@
 - 要做状态看板;Agent 也能通过 MCP 的 `get_status` 读取状态。
 - 音频来源和 ASR 提供方都由配置选择。云端 ASR 是用户自选的增强,启用前必须确认隐私风险。
 
+## 当前状态(2026-11-24 晚)
+
+- 任务 0 到 5、6.2 完成,`uv run pytest` 197 个测试通过,`-m slow` 的真实 Whisper 测试通过。
+- 已用真实 Whisper small 和 GLM 5.4 跑通:文件输入、WebSocket 设备模拟(含静音)、定时摘要、MCP stdio 与 HTTP、看板、SIGTERM 正常退出。
+- 一条命令演示:`cd server && uv run locket demo`(麦克风:`--mic 15`)。
+- LLM 配置在 `server/locket.toml`,密钥在 `server/.env`,都不提交。
+- Whisper 模型在 `server/data/models`(用 `HF_ENDPOINT=https://hf-mirror.com` 下载)。
+- 任务 6.1 Docker 文件已写好,**还没有构建过**(本机没有 Docker)。用户会在 Windows 电脑上验证:`docker compose up -d --build`、看板令牌页、`down` 再 `up` 数据还在、`stop` 正常退出。验证后再勾选。
+- 麦克风输入只用假设备测过,真实麦克风需要用户运行 `locket demo --mic 15` 确认(macOS 会请求麦克风权限)。
+
 ## 下一步(按顺序)
 1. 完成 `tasks.md` 的第 1 到 5 项(电脑端)。每完成一项,把对应的复选框改成 `[x]`,运行 `cd server && uv run pytest`,然后本地 git 提交。
 2. 做一个最小的端到端演示脚本:电脑麦克风说话 -> 转写入库 -> 用 MCP 查询到。

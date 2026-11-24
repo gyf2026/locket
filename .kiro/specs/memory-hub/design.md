@@ -166,7 +166,7 @@ audio_hours = 24
 
 ### cli.py
 
-命令:`locket init`、`locket serve [--source mic|network|file PATH]`、`locket mcp`、`locket ask "问题"`、`locket token add|list|revoke`、`locket profile`、`locket backup [PATH]`、`locket status`。`--source` 覆盖配置中的来源选择。
+命令:`locket init`、`locket serve [--source mic|network|file PATH]`、`locket ingest PATH [--summarize]`(一次性处理文件)、`locket demo [--mic 秒]`(端到端演示,临时数据目录,最后由子进程通过 MCP stdio 查询)、`locket mcp`、`locket ask "问题"`、`locket token add|list|revoke`、`locket profile`、`locket backup [PATH]`、`locket status`。`--source` 覆盖配置中的来源选择。
 
 ## 跨平台
 

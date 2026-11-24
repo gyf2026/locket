@@ -21,6 +21,7 @@ server/           电脑端服务(Python)
     dashboard.py  状态看板与状态接口
     app.py        组装 serve 进程(定时任务、优雅退出)
     cli.py        命令行入口 locket
+    demo.py       locket demo 端到端演示
   tests/
   locket.example.toml
   Dockerfile、docker-compose.yml

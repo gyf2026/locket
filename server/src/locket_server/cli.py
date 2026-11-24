@@ -315,6 +315,17 @@ def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def cmd_demo(args: argparse.Namespace, cfg: Config) -> int:
+    from .demo import run_demo
+
+    return run_demo(
+        file=Path(args.file) if args.file else None,
+        mic_seconds=args.mic,
+        query=args.query,
+        data_dir=Path(args.data_dir) if args.data_dir else None,
+    )
+
+
 def cmd_llm_setup(args: argparse.Namespace, cfg: Config) -> int:
     from .llm_setup import run_setup
 
@@ -375,6 +386,13 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="查看服务状态")
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=cmd_status)
+
+    demo = sub.add_parser("demo", help="端到端演示:音频 -> 转写 -> 总结 -> MCP 查询(使用临时数据目录)")
+    demo.add_argument("--file", help="音频文件,默认使用 samples/demo.m4a")
+    demo.add_argument("--mic", type=float, metavar="秒", help="改用电脑麦克风录这么多秒")
+    demo.add_argument("--query", default="预算", help="演示 search_memory 时的关键词")
+    demo.add_argument("--data-dir", help="演示数据目录,默认新建临时目录")
+    demo.set_defaults(func=cmd_demo)
 
     llm = sub.add_parser("llm", help="LLM 配置").add_subparsers(dest="llm_command", required=True)
     setup = llm.add_parser("setup", help="交互式配置 OpenAI 兼容的 LLM")

@@ -1,0 +1,39 @@
+# Kiro 使用记录
+
+写提交说明用。记录开发中 Kiro 的哪些功能起了作用、遇到了什么问题。
+
+## Steering
+
+- `product.md`、`tech.md`、`structure.md`、`workflow.md` 每次对话自动加载。新会话不需要重新交代背景。
+- 用户确认跨平台部署后,先把约定写进 `tech.md`(pathlib、UTF-8、文件名不含冒号、sounddevice 可选、容器数据目录 `/data`),之后所有模块都按这些约定写,没有再返工。
+
+## Specs
+
+- `requirements.md` → `design.md` → `tasks.md`,按任务顺序开发,每完成一项勾选并提交一次。
+- 设计改动都先写进 spec 再改代码。例如:
+  - 中文检索:FTS5 默认分词器对中文无效,改用 `trigram`,少于 3 个字时退回 `LIKE`。
+  - 令牌存储从 TOML 改为 SQLite,CLI 增删令牌不需要改写用户的配置文件。
+  - 新增需求 8(状态看板)和需求 9(跨平台部署)。
+  - 密钥除环境变量外允许放 `.env`(权限 600,被 git 忽略),配合 `locket llm setup`。
+
+## Hooks
+
+- `server-tests-on-save`:保存 `server/` 下的 Python 文件后运行快速测试。
+- `design-sync-reminder`:修改 `design.md` 或 `requirements.md` 后,提醒核对 `tasks.md`。实际触发了 4 次,每次都发现了需要同步的地方:
+  - 切段器拆成独立模块后,任务 3.1 的描述过时。
+  - ASR 增加噪声过滤后,任务 2.2 没有体现。
+  - 新增 `locket llm setup` 后补了任务 4.1a。
+  - Docker 配置方式确定后,任务 6.1 补上 `locket.env` 和令牌说明页,并补上需求编号 8.3。
+
+## MCP
+
+- 项目本身是 MCP 服务器,提供 7 个工具,支持 stdio 和 Streamable HTTP。
+- `locket token add` 会打印可以直接粘贴的 MCP 配置。下一步可以接入 Kiro,演示 Kiro 自己读取记忆(需要用户同意修改 MCP 配置)。
+
+## 开发中遇到的问题
+
+- `mcp` 2.x 把 `FastMCP` 改名为 `MCPServer`。查看已安装 SDK 的源码后按新 API 实现,HTTP 模式的身份从 `Context.headers` 里的 Bearer 令牌解析。
+- faster-whisper 的 `decode_audio` 与 PyAV 19 不兼容(`metadata_errors` 参数被移除),改为直接用 PyAV 解码和重采样。
+- Hugging Face 下载卡住,改用 `HF_ENDPOINT` 镜像;模型下载完成后改为 `local_files_only` 离线加载。
+- Whisper 识别中文常输出繁体。先识别语言,中文时加简体提示词。
+- 切段器在开头就是语音时把噪声底估成了语音能量,导致整段漏掉。改为只在非语音帧上更新噪声底;持续的大噪声交给 Whisper 自带的 Silero VAD 过滤。
