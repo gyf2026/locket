@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "保存 Python 文件时运行测试",
+      "trigger": "PostFileSave",
+      "description": "保存 server/ 下的 Python 文件后运行快速测试(不含 slow)",
+      "matcher": "server/.*\\.py$",
+      "action": {
+        "type": "command",
+        "command": "cd server && uv run pytest -q -x 2>&1 | tail -n 20",
+        "timeout": 120
+      }
+    }
+  ]
+}

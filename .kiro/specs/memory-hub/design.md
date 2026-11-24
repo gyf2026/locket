@@ -3,70 +3,195 @@
 ## 总览
 
 ```
-[ESP32-S3 设备] --WebSocket(PCM)--> [ingest] -> [VAD 切段] -> [ASR] -> [store: segments]
-[电脑麦克风/文件] ------------------^                                        |
-                                                                              v
-                                                         [summarize 定时任务] -> [store: memories]
-                                                                              |
-[其他 Agent] <--MCP(令牌+范围)--> [mcp_server] <-> [store] <-> [记忆整理 Agent]
+              ┌──────────── 外围(配置选择)────────────┐
+[ESP32 设备] ─WebSocket─┐
+[电脑麦克风] ─sounddevice┼─> AudioSource ─> [Pipeline: 切段 -> ASR 队列 -> store.segments]
+[音频文件]   ─file───────┘                        ▲ ASR 提供方: local | cloud
+                                                   │
+                         [summarize 定时任务] -> store.memories(summary / profile)
+                                 ▲ LLM 提供方: OpenAI 兼容(本地或云端)
+
+[其他 Agent] <─MCP stdio / HTTP(令牌+范围)─> [MemoryService] <-> [store]
+[浏览器]     <─HTTP──────────────────────────> [看板 / status]
+[locket ask] ─────────────────────────────────> [记忆整理 Agent] -> MemoryService
+```
+
+核心是 `Pipeline`、`store`、`MemoryService`,它们不知道音频从哪来、ASR 和 LLM 在哪。外围只通过三个接口接入:`AudioSource`、`ASR`、`ChatClient`。
+
+## 进程模型
+
+- `locket serve`:常驻进程。运行启用的音频来源、Pipeline、总结定时任务、看板,并在同一端口挂载 MCP Streamable HTTP(`/mcp`)。容器里只运行这一个进程。
+- `locket mcp`:stdio 模式的 MCP 进程,给本机 Agent 直接启动。与 `serve` 共用同一个 SQLite 文件(WAL 模式,一写多读,写入用 `busy_timeout` 排队)。
+- `serve` 每 5 秒把运行时状态写入 `runtime_status` 表,`mcp` 进程和看板从这里读。心跳超过 30 秒视为 `serve` 未运行。
+
+## 数据目录
+
+按顺序决定:环境变量 `LOCKET_DATA_DIR` > 配置 `data_dir` > `./data`。目录内容:
+
+```
+<data>/locket.sqlite3   数据库
+<data>/audio/           录音,文件名 20261124T100000Z_<来源>_<id>.wav(不含冒号)
+<data>/models/          Whisper 模型缓存(设置 HF_HOME 指向这里)
+<data>/backups/         locket backup 的默认输出
 ```
 
 ## 模块与接口
 
 ### config.py
-- 读取 `locket.toml`(默认在 `server/` 工作目录,可用 `LOCKET_CONFIG` 指定)和环境变量。环境变量优先。
-- 配置项:`asr.provider`(`local`|`cloud`)、`asr.model`(默认 `small`)、`llm.base_url`、`llm.model`、`llm.api_key_env`(只存环境变量名)、`retention.audio_hours`(默认 24)、`tokens`(令牌哈希、名称、范围 `read`/`write`)。
-- 启动时打印当前 ASR 和 LLM 是本地还是云端(判断依据:`base_url` 主机是否为 localhost/127.0.0.1/局域网)。
+
+- 读取 `locket.toml`:路径按顺序为 `LOCKET_CONFIG` > `<data>/locket.toml` > `./locket.toml`。不存在时使用默认值。环境变量 `LOCKET_<段>_<键>` 覆盖同名配置,例如 `LOCKET_SERVER_HOST`。
+- 配置项:
+
+```toml
+data_dir = "data"
+timezone = ""                 # 空 = 系统时区;容器里用 TZ 环境变量
+
+[server]
+host = "127.0.0.1"            # 设备接入时改成 0.0.0.0;容器内固定 0.0.0.0
+port = 8765
+
+[sources.mic]
+enabled = false               # 只在 Mac / Windows 原生可用
+device = ""                   # 空 = 系统默认输入设备
+
+[sources.network]
+enabled = true                # WebSocket /ws/audio,所有平台
+
+[asr]
+provider = "local"            # local | cloud
+model = "small"
+language = ""                 # 空 = 自动识别
+
+[asr.cloud]
+base_url = ""                 # OpenAI 兼容 /audio/transcriptions
+model = ""
+api_key_env = ""              # 只写环境变量名
+consent = false               # 必须为 true 才允许启用云端 ASR
+
+[llm]
+base_url = ""                 # 空 = 不启用总结和 ask
+model = ""
+api_key_env = ""
+consent = false               # base_url 非本地时必须为 true
+
+[summarize]
+interval_minutes = 10
+
+[retention]
+audio_hours = 24
+```
+
+- 「本地」的判断:主机为 `localhost`、`127.0.0.0/8`、`::1`、`host.docker.internal`,或私有网段地址(10/8、172.16/12、192.168/16)。其余都算云端。
+- 云端且 `consent = false` 时抛出 `ConsentRequired`,消息说明会发送什么数据(ASR:录音;LLM:转写文本和摘要)、发往哪个主机。
+- 密钥只在调用时从 `api_key_env` 指向的环境变量读取,配置对象的 `repr` 不含密钥。
 
 ### store.py(SQLite,WAL 模式)
+
 表:
-- `sources(id, name, kind)`,kind 为 `device`|`mic`|`file`|`agent`。
+- `sources(id, name UNIQUE, kind)`,kind 为 `device`|`mic`|`file`|`agent`|`system`。`system` 用于总结和画像。
 - `audio(id, source_id, path, started_at, duration_s, keep INTEGER DEFAULT 0)`。
 - `segments(id, source_id, audio_id, started_at, ended_at, language, text)`,配套 FTS5 虚拟表 `segments_fts`。
-- `memories(id, source_id, created_at, kind, text, covers_from, covers_to)`,kind 为 `summary`|`observation`|`profile`,配套 FTS5。
+- `memories(id, source_id, created_at, kind, text, covers_from, covers_to, confidence)`,kind 为 `summary`|`observation`|`profile`,配套 FTS5。
+- `tokens(id, name UNIQUE, hash, scopes, created_at, revoked_at)`。令牌只存 SHA-256 哈希。放数据库而不是 TOML,这样 CLI 增删令牌不需要改写用户的配置文件,容器里也随数据卷持久化。
+- `runtime_status(key PRIMARY KEY, value_json, updated_at)`。
+- `jobs(name PRIMARY KEY, last_run_at, cursor)`:记录总结进度(最后处理的分段 id)和画像最后提炼的日期。
 - 时间一律存 UTC 的 ISO 8601 字符串。
-接口(同步函数,调用方用线程执行):`add_segment`、`add_memory`、`search(query, since, until, limit)`、`recent(minutes)`、`delete(ids)`、`delete_range(since, until)`、`purge_audio(now)`、`set_keep(audio_id, keep)`。
+
+检索:FTS5 使用 `trigram` 分词器,中英文都能做子串匹配。查询少于 3 个字符时退回 `LIKE`。启动时检查 SQLite 是否支持 FTS5 和 trigram(需要 3.34 以上),不支持就报错退出。
+
+接口(同步函数,调用方用线程执行):`add_segment`、`add_memory`、`search(query, since, until, limit)`、`recent(minutes)`、`delete(ids)`、`delete_range(since, until)`、`purge_audio(now)`、`set_keep(audio_id, keep)`、`backup(path)`(使用 sqlite3 在线备份 API)。
 
 ### asr.py
+
 - `class ASR(Protocol): def transcribe(pcm: bytes, sample_rate: int) -> Transcript`,`Transcript` 含 `text`、`language`。
-- `FakeASR`(测试用)、`LocalWhisperASR`(faster-whisper,`compute_type="int8"`,language 自动识别)、`CloudASR`(OpenAI 兼容 `/audio/transcriptions`)。
-- 默认 `local`。选 `cloud` 之外的任何路径都不得发出网络请求;模型首次下载是唯一例外,README 要说明。
+- `FakeASR`(测试用)、`LocalWhisperASR`(faster-whisper,`compute_type="int8"`,模型下载到 `<data>/models`,首次调用时才加载)、`CloudASR`(OpenAI 兼容 `/audio/transcriptions`,multipart 上传 WAV)。
+- `build_asr(config)` 根据配置返回实现。默认 `local`。选 `cloud` 之外的任何路径都不得发出网络请求;模型首次下载是唯一例外,README 要说明。
 
 ### ingest.py
-- WebSocket `/ws/audio?source=<名称>`,使用令牌认证(`Authorization: Bearer`)。
+
+- `AudioSource` 接口:异步迭代 `AudioEvent`,事件为 PCM 数据块或静音开关。实现:`NetworkSource`(WebSocket 连接)、`MicSource`、`FileSource`。
+- WebSocket `/ws/audio?source=<名称>`,使用带 `write` 范围的令牌认证(`Authorization: Bearer`,或首个文本帧 `{"type":"hello","token":"..."}`,方便固件实现)。
 - 协议:二进制帧为 16kHz/16bit/mono PCM;文本帧为 JSON 控制消息,如 `{"type":"mute","on":true}`、`{"type":"hello","device":"..."}`。
-- 静音期间收到的音频帧直接丢弃。
-- 切段:能量加简单 VAD,静音超过 0.8 秒或片段超过 30 秒就切一段,交给 ASR。原始 PCM 写成 WAV 存到 `data/audio/`。
-- 本地输入:`sounddevice` 麦克风和文件输入,复用同一个切段逻辑。
+- 静音期间收到的音频帧直接丢弃,正在积累的分段也丢弃。
+- `Segmenter`:能量 VAD,静音超过 0.8 秒或片段超过 30 秒就切一段。纯函数式,输入 PCM 输出分段,单独测试。
+- `Pipeline`:分段写成 WAV 存到 `<data>/audio/`,放入 ASR 队列,由单独的工作线程转写后入库。ASR 失败时保留音频,记错误计数。
+- `MicSource` 延迟导入 `sounddevice`,它是可选依赖(`uv sync --extra mic`)。导入失败或在容器中运行时给出明确报错。
+- `FileSource` 支持 WAV;其他格式通过 faster-whisper 自带的 PyAV 解码并重采样到 16kHz。
 
 ### summarize.py
-- 每 N 分钟(默认 10)取上次总结之后的新分段,拼成文本,调用 LLM 生成 1 到 3 句摘要,写入 `memories(kind='summary')`。
-- 未配置 LLM 时跳过,不报错。
+
+- 每 N 分钟(默认 10)取上次总结之后的新分段,拼成文本,调用 LLM 生成 1 到 3 句摘要,写入 `memories(kind='summary')`,来源为 `system`。
+- 画像:当本地日期变化后,取前一天的摘要和已有画像,让 LLM 输出更新后的画像,写入 `memories(kind='profile')`。`locket profile` 手动触发。`get_profile` 返回最新一条画像以及 Agent 写入的 `profile` 类观察。
+- 未配置 LLM 时跳过,不报错。LLM 不可用时本轮跳过,游标不前进,下一轮重试。
+
+### llm.py
+
+- `ChatClient` 接口:`chat(messages, tools?) -> ChatReply`。`OpenAICompatClient` 用 httpx 调用 `/chat/completions`,本地(Ollama、LM Studio)和云端同一套代码。`FakeChatClient` 用于测试。
+
+### service.py(MemoryService)
+
+- MCP、看板和 Agent 共用的业务层。每个方法接收调用方身份 `Principal(name, scopes)`,先检查范围再调用 store。越权抛 `PermissionDenied`。
+- 方法:`get_current_context`、`search_memory`、`get_profile`、`get_status`、`add_observation`、`list_sources`、`forget`。
 
 ### agent.py(记忆整理 Agent)
-- 输入用户的自然语言,通过工具调用在 `search`、`recent`、`delete` 之间选择。
-- 删除是两步:先返回待删除条目的清单,用户确认后才执行。
-- 模型使用 OpenAI 兼容的 chat completions 接口,本地(Ollama、LM Studio)和云端同一套代码。
+
+- 输入用户的自然语言,通过工具调用在 `search`、`recent`、`delete` 之间选择。系统提示中给出当前本地时间和时区,工具参数用本地时间,由代码换算成 UTC。
+- 删除是两步:模型调用 `propose_delete` 只返回待删除清单;`locket ask` 在命令行里展示清单,用户输入 y 后才执行。
+- MCP 的 `forget` 按 id 直接删除,不做二次确认,由调用方 Agent 负责向用户确认。
 
 ### mcp_server.py
-工具:
-- 读(需 `read`):`get_current_context(minutes=30)`、`search_memory(query, since?, until?, limit=10)`、`get_profile()`。
-- 写(需 `write`):`add_observation(text, confidence?)`,来源取自令牌对应的 Agent 名称,不允许调用者自报。
-- 管理(需 `read`):`list_sources()`;`forget(ids)` 需 `write`。
-令牌通过环境变量 `LOCKET_TOKEN` 提供给 stdio 模式的 MCP 进程;HTTP 模式使用 Bearer。
 
-## 固件设计(firmware/)
-- 硬件:ESP32-S3,16MB 闪存,8MB 八线 PSRAM,3.5 寸非触摸屏幕,4 个实体按键(其中 1 个为拨动开关),板载麦克风。型号和引脚见 `docs/HARDWARE.md`。
-- 任务划分:采集(I2S,16kHz)、VAD、网络发送、界面。采集和网络之间用 PSRAM 环形缓冲。
-- 按键:拨动开关用作硬件静音,优先级最高,切到静音时停止 I2S 采集并刷新屏幕。
-- 断线时写入 PSRAM 缓冲,最多缓存约 10 分钟(16kHz×2 字节×600 秒≈19MB,超过 8MB,所以只缓存检测到语音的部分,并在满时丢弃最旧数据)。
+工具:
+- 读(需 `read`):`get_current_context(minutes=30)`、`search_memory(query, since?, until?, limit=10)`、`get_profile()`、`get_status()`、`list_sources()`。
+- 写(需 `write`):`add_observation(text, kind="observation"|"profile", confidence?)`,来源取自令牌对应的 Agent 名称,不允许调用者自报;`forget(ids)`。
+- stdio 模式:令牌从环境变量 `LOCKET_TOKEN` 读取,启动时校验。HTTP 模式:每个请求带 `Authorization: Bearer`。
+
+### dashboard.py
+
+- `GET /`:单页 HTML(无外部依赖,内联 CSS 和少量 JS),每 5 秒刷新 `/api/status`。
+- `GET /api/status`:与 `get_status` 相同的 JSON。`GET /api/memories?limit=20`:最近的摘要和观察。
+- 回环地址免令牌,其他地址需要 `read` 令牌(Bearer 或 `?token=`)。
+
+### cli.py
+
+命令:`locket init`、`locket serve [--source mic|network|file PATH]`、`locket mcp`、`locket ask "问题"`、`locket token add|list|revoke`、`locket profile`、`locket backup [PATH]`、`locket status`。`--source` 覆盖配置中的来源选择。
+
+## 跨平台
+
+| 边界 | Mac / Windows 原生 | Docker |
+|---|---|---|
+| 音频输入 | 麦克风、文件、网络 | 文件、网络 |
+| MCP | stdio 或 HTTP | HTTP(`/mcp`) |
+| 本地 LLM 地址 | `localhost` | `host.docker.internal` |
+| ASR | CPU int8 | CPU int8 |
+
+- 路径一律用 `pathlib`;文本文件读写显式 `encoding="utf-8"`;CLI 启动时把标准输出设为 UTF-8,避免 Windows 控制台中文乱码。
+- 容器检测:环境变量 `LOCKET_IN_CONTAINER=1`(Dockerfile 设置)或存在 `/.dockerenv`。
+
+### Docker 持久化
+
+- 镜像:`python:3.12-slim`,uv 安装依赖(不含 mic),非 root 用户运行。设置 `LOCKET_DATA_DIR=/data`、`HF_HOME=/data/models`、`LOCKET_SERVER_HOST=0.0.0.0`。
+- `docker-compose.yml` 使用命名卷 `locket-data:/data`,数据库、录音、模型、配置、备份都在其中。不使用宿主机目录绑定挂载:Mac 和 Windows 的绑定挂载经过虚拟化文件系统,SQLite WAL 的文件锁不可靠。
+- 启动时若 `/data` 不是挂载点(`os.path.ismount`),日志打印醒目警告,状态中 `persistent=false`,看板顶部显示红色提示。
+- 收到 SIGTERM 时:停止接收音频,把当前分段送入 ASR 并等待队列清空(最多 20 秒),执行 WAL checkpoint 后关闭数据库。compose 设置 `stop_grace_period: 30s`。
+- 备份:`docker compose exec locket locket backup` 写到 `/data/backups/`;README 给出把卷导出为 tar 的命令。
 
 ## 错误处理
-- ASR 失败的分段保留音频并记一条错误日志,不丢弃。
+
+- ASR 失败的分段保留音频并记一条错误日志(不含内容),不丢弃。
 - LLM 不可用时总结任务跳过本轮,下一轮重试。
 - WebSocket 断开不影响已入库的数据。
 
 ## 测试策略
+
 - store、config、令牌范围、切段逻辑用纯单元测试。
-- ASR 和 LLM 用假实现。真实模型只在一个标记为 `slow` 的集成测试里跑。
+- ASR 和 LLM 用假实现。真实模型只在一个标记为 `slow` 的集成测试里跑,默认不运行(`uv run pytest -m slow` 才运行)。
 - MCP 工具用进程内调用测试,覆盖越权拒绝。
+- 跨平台规则(文件名不含冒号、UTF-8)有专门的测试。
+
+## 固件设计(firmware/)
+
+- 硬件:ESP32-S3,16MB 闪存,8MB 八线 PSRAM,3.5 寸非触摸屏幕,4 个实体按键(其中 1 个为拨动开关),板载麦克风。型号和引脚见 `docs/HARDWARE.md`。
+- 任务划分:采集(I2S,16kHz)、VAD、网络发送、界面。采集和网络之间用 PSRAM 环形缓冲。
+- 按键:拨动开关用作硬件静音,优先级最高,切到静音时停止 I2S 采集并刷新屏幕。
+- 断线时写入 PSRAM 缓冲,最多缓存约 10 分钟(16kHz×2 字节×600 秒≈19MB,超过 8MB,所以只缓存检测到语音的部分,并在满时丢弃最旧数据)。

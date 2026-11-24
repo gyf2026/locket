@@ -8,10 +8,15 @@ server/           电脑端服务(Python)
     store.py      SQLite 存储与 24 小时清理
     asr.py        语音识别接口与 faster-whisper 实现
     ingest.py     音频接入(WebSocket、电脑麦克风、文件)
-    summarize.py  转写文本的整理与总结
+    llm.py        OpenAI 兼容的 chat 客户端
+    summarize.py  转写文本的整理与总结、每日画像
+    service.py    业务层(MCP、看板、Agent 共用),令牌范围检查
     agent.py      记忆整理 Agent(检索、删除、问答)
-    mcp_server.py MCP 工具
+    mcp_server.py MCP 工具(stdio 与 HTTP)
+    dashboard.py  状态看板与状态接口
+    cli.py        命令行入口 locket
   tests/
+  Dockerfile、docker-compose.yml
 firmware/         ESP32-S3 固件(PlatformIO)
 docs/             隐私说明、架构说明、提交材料
 ```

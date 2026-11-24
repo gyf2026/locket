@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "修改设计时同步任务清单",
+      "trigger": "PostFileSave",
+      "description": "修改 design.md 或 requirements.md 后提醒同步 tasks.md",
+      "matcher": "\\.kiro/specs/.*/(design|requirements)\\.md$",
+      "action": {
+        "type": "agent",
+        "prompt": "设计或需求文档刚被修改。检查同目录下的 tasks.md:新增的需求是否有对应任务,任务引用的需求编号是否仍然正确,已删除的设计是否还留有任务。有出入就更新 tasks.md 并告诉用户改了什么。"
+      }
+    }
+  ]
+}
