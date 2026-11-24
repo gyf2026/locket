@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from datetime import date, datetime, time, timedelta, tzinfo
 
 from .llm import ChatClient, LLMError
@@ -18,12 +20,37 @@ SYSTEM_SOURCE = "locket"
 SUMMARY_JOB = "summarize"
 PROFILE_JOB = "profile"
 
-SUMMARY_PROMPT = (
-    "你是用户的私人记忆整理助手。下面是用户随身设备在一段时间内听到的语音转写,"
-    "每行前面是本地时间和来源。转写可能有识别错误。\n"
-    "请用 1 到 3 句话总结这段时间发生了什么:在做什么、和谁、做了什么决定、有哪些待办和时间点。"
-    "使用转写中的主要语言。只写有依据的内容,不要编造;没有实质内容时只回复「无」。"
+SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户随身设备在一段时间内听到的语音转写,
+每行开头是本地时间和说话人:「我」是用户本人,「他人」是其他人;没有标注时显示设备名。转写可能有识别错误,按上下文理解。
+
+{task}
+
+只输出一个 JSON 对象,不要其他文字:
+{schema}
+
+要求:
+- 使用转写中的主要语言。只写有依据的内容,不要编造;没有的字段给空列表。
+- topics 是 1 到 3 个简短的主题词。已有主题:{topics}。意思相同时必须沿用已有主题的写法。
+- people 是提到的人名或称呼(如「老王」),不要写「我」「他人」。keywords 是 3 到 6 个便于检索的关键词。
+- 没有实质内容(只有寒暄、噪声、无意义片段)时输出 {{"skip": true}}。"""
+
+SUMMARY_TASK = "用 1 到 3 句话总结这段时间用户在做什么、想了什么、有哪些待办和时间点。"
+SUMMARY_SCHEMA = (
+    '{"title": "不超过 15 字的标题", "summary": "1 到 3 句", "my_todos": [], '
+    '"topics": [], "people": [], "keywords": []}'
 )
+CONVERSATION_TASK = (
+    "这是用户和其他人的一场交谈或会议。总结交谈的主要内容,分清用户本人和其他人各自说了什么、"
+    "做出了什么决定、用户答应要做什么、对方答应要做什么。"
+)
+CONVERSATION_SCHEMA = (
+    '{"title": "不超过 15 字的标题", "summary": "2 到 4 句,说明谁提出了什么", "decisions": [], '
+    '"my_todos": ["用户本人要做的事"], "their_commitments": ["对方答应做的事"], '
+    '"topics": [], "people": [], "keywords": []}'
+)
+CONVERSATION_MIN_OTHER_CHARS = 15
+DETAIL_FIELDS = ("decisions", "my_todos", "their_commitments")
+DETAIL_LABELS = {"decisions": "决定", "my_todos": "我的待办", "their_commitments": "对方答应"}
 
 PROFILE_PROMPT = (
     "你是用户的私人记忆整理助手。根据已有的用户画像和新的摘要与观察,输出更新后的长期画像。\n"
@@ -66,11 +93,11 @@ class Summarizer:
         segments = self.store.segments_after(cursor)
         written = 0
         for window in self._windows(segments, now):
-            text = self._ask(SUMMARY_PROMPT, self._format_segments(window))
+            is_conversation = _is_conversation(window)
+            text = self._ask(self._summary_prompt(is_conversation), self._format_segments(window))
             if text is None:
                 return None if written == 0 else written
-            if text:
-                self._save_summary(window, text)
+            if text and self._save_summary(window, text, is_conversation):
                 written += 1
             self.store.set_job(SUMMARY_JOB, now, str(window[-1].id))
         return written
@@ -92,18 +119,37 @@ class Summarizer:
             windows.append(current)
         return windows
 
-    def _format_segments(self, window: list[Segment]) -> str:
-        return "\n".join(f"[{self._local(s.started_at):%H:%M} {s.source}] {s.text}" for s in window)
+    def _summary_prompt(self, is_conversation: bool) -> str:
+        topics = [t["value"] for t in self.store.tag_counts("topic", limit=30)]
+        return SUMMARY_PROMPT.format(
+            task=CONVERSATION_TASK if is_conversation else SUMMARY_TASK,
+            schema=CONVERSATION_SCHEMA if is_conversation else SUMMARY_SCHEMA,
+            topics="、".join(topics) if topics else "(暂无)",
+        )
 
-    def _save_summary(self, window: list[Segment], text: str) -> None:
+    def _format_segments(self, window: list[Segment]) -> str:
+        return "\n".join(f"[{self._local(s.started_at):%H:%M} {_speaker_label(s)}] {s.text}" for s in window)
+
+    def _save_summary(self, window: list[Segment], reply: str, is_conversation: bool) -> bool:
+        """返回是否写入。模型没有按 JSON 回复时,把原文当作摘要保存,不带标签。"""
+        data = parse_json_object(reply)
+        if data is None:
+            data = {"summary": reply}
+        if data.get("skip") or not str(data.get("summary", "")).strip():
+            return False
+        details = {k: _str_list(data.get(k)) for k in DETAIL_FIELDS if _str_list(data.get(k))}
         source_id = self.store.ensure_source(SYSTEM_SOURCE, "system")
         self.store.add_memory(
             source_id,
-            "summary",
-            text,
+            "conversation" if is_conversation else "summary",
+            render_text(str(data["summary"]).strip(), details),
             covers_from=from_iso(window[0].started_at),
             covers_to=from_iso(window[-1].ended_at),
+            title=str(data.get("title") or "").strip()[:60] or None,
+            details=details or None,
+            tags={k: _str_list(data.get(k + "s" if k != "person" else "people")) for k in ("topic", "person", "keyword")},
         )
+        return True
 
     # ---- 画像 ----
 
@@ -118,7 +164,9 @@ class Summarizer:
             return 0
         start = datetime.combine(target, time.min, self.tz)
         end = min(start + timedelta(days=1), now)
-        material = self.store.memories(kinds=["summary", "observation"], since=start, until=end, limit=200)
+        material = self.store.memories(
+            kinds=["summary", "conversation", "observation"], since=start, until=end, limit=200
+        )
         if not material:
             self._mark_profile(now, target, manual)
             return 0
@@ -139,7 +187,7 @@ class Summarizer:
         previous = self.store.memories(kinds=["profile"], limit=1)
         old = previous[0].text if previous else "(还没有画像)"
         lines = [
-            f"[{self._local(m.at):%H:%M} {'摘要' if m.kind == 'summary' else '观察:' + m.source}] {m.text}"
+            f"[{self._local(m.at):%H:%M} {MATERIAL_LABELS.get(m.kind, '观察:' + m.source)}] {m.text}"
             for m in reversed(material)
         ]
         return f"## 已有画像\n{old}\n\n## {target.isoformat()} 的摘要与观察\n" + "\n".join(lines)
@@ -159,3 +207,42 @@ class Summarizer:
     def _local(self, iso: str) -> datetime:
         return from_iso(iso).astimezone(self.tz)
 
+
+MATERIAL_LABELS = {"summary": "摘要", "conversation": "交谈"}
+
+
+def _speaker_label(s: Segment) -> str:
+    return {"me": "我", "other": "他人"}.get(s.speaker or "", s.source)
+
+
+def _is_conversation(window: list[Segment]) -> bool:
+    return sum(len(s.text) for s in window if s.speaker == "other") >= CONVERSATION_MIN_OTHER_CHARS
+
+
+def _str_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(v).strip() for v in value if str(v).strip()]
+
+
+def parse_json_object(text: str) -> dict[str, object] | None:
+    """从模型回复中取出 JSON 对象,容忍代码块和前后多余文字。"""
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    candidate = fenced.group(1) if fenced else text
+    start, end = candidate.find("{"), candidate.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(candidate[start : end + 1])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def render_text(summary: str, details: dict[str, list[str]]) -> str:
+    """可读的记忆正文。决定和待办也写进正文,这样关键词检索能找到。"""
+    lines = [summary]
+    for key in DETAIL_FIELDS:
+        if details.get(key):
+            lines.append(f"{DETAIL_LABELS[key]}:" + ";".join(details[key]))
+    return "\n".join(lines)
