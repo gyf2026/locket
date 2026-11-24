@@ -1,0 +1,110 @@
+"""服务状态。serve 进程定时写心跳到数据库,看板、MCP 和 CLI 从数据库读取,所以跨进程也能看到。"""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, tzinfo
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .config import Config, in_container
+from .store import Store
+from .timeutil import from_iso, utcnow
+
+HEARTBEAT_S = 5
+STALE_S = 30
+SERVE_KEY = "serve"
+
+
+def storage_check(data_dir: Path) -> tuple[bool, str | None]:
+    """容器里数据目录必须是挂载的卷,否则删除容器就会丢数据。"""
+    if not in_container():
+        return True, None
+    if os.path.ismount(data_dir):
+        return True, None
+    return False, (
+        f"数据目录 {data_dir} 不是挂载的卷,删除容器后记忆会全部丢失。"
+        "请用 docker compose 启动,或加上 -v locket-data:/data。"
+    )
+
+
+def privacy_modes(cfg: Config) -> dict[str, dict[str, str]]:
+    if cfg.asr.provider == "local":
+        asr = {"mode": "local", "detail": f"faster-whisper {cfg.asr.model}"}
+    else:
+        ep = cfg.asr.cloud
+        asr = {"mode": "local" if ep.is_local else "cloud", "detail": f"{ep.host} / {ep.model}"}
+    if not cfg.llm.enabled:
+        llm = {"mode": "off", "detail": "未配置,不做总结"}
+    else:
+        llm = {"mode": "local" if cfg.llm.is_local else "cloud", "detail": f"{cfg.llm.host} / {cfg.llm.model}"}
+    return {"asr": asr, "llm": llm}
+
+
+def heartbeat(store: Store, runtime: dict[str, Any]) -> None:
+    store.set_status(SERVE_KEY, {"version": __version__, "pid": os.getpid(), **runtime})
+
+
+def mark_stopped(store: Store) -> None:
+    current = store.get_status().get(SERVE_KEY)
+    value = dict(current["value"]) if current else {}
+    value["stopped"] = True
+    value["sources"] = [{**s, "online": False} for s in value.get("sources", [])]
+    store.set_status(SERVE_KEY, value)
+
+
+def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict[str, Any]:
+    now = now or utcnow()
+    tz = cfg.tzinfo()
+    runtime = store.get_status().get(SERVE_KEY)
+    rt: dict[str, Any] = runtime["value"] if runtime else {}
+    beat = from_iso(runtime["updated_at"]) if runtime else None
+    running = bool(beat and not rt.get("stopped") and (now - beat).total_seconds() < STALE_S)
+    persistent, warning = storage_check(cfg.data_dir)
+    stats = store.stats()
+    started = rt.get("started_at")
+    return {
+        "serve": {
+            "running": running,
+            "version": rt.get("version", __version__),
+            "started": _local(started, tz),
+            "uptime_s": int((now - from_iso(started)).total_seconds()) if running and started else None,
+            "last_heartbeat": _local(runtime["updated_at"], tz) if runtime else None,
+            "listen": rt.get("listen"),
+        },
+        "privacy": privacy_modes(cfg),
+        "storage": {
+            "persistent": persistent,
+            "warning": warning,
+            "data_dir": str(cfg.data_dir),
+            "in_container": in_container(),
+        },
+        "sources": [
+            {**s, "online": bool(s.get("online") and running), "last_audio": _local(s.get("last_audio_at"), tz)}
+            for s in rt.get("sources", [])
+        ],
+        "pipeline": rt.get("pipeline", {}),
+        "counts": {
+            "segments": stats["segments"],
+            "summaries": stats["memories"]["summary"],
+            "observations": stats["memories"]["observation"],
+            "profiles": stats["memories"]["profile"],
+        },
+        "audio": {
+            "files": stats["audio_files"],
+            "bytes": stats["audio_bytes"],
+            "kept": stats["audio_kept"],
+            "retention_hours": cfg.audio_hours,
+        },
+        "last": {
+            "segment": _local(stats["last_segment_at"], tz),
+            "summary": _local(stats["last_summary_at"], tz),
+            "profile": _local(stats["last_profile_at"], tz),
+        },
+        "timezone": getattr(tz, "key", None) or str(tz),
+    }
+
+
+def _local(iso: str | None, tz: tzinfo) -> str | None:
+    return from_iso(iso).astimezone(tz).isoformat(timespec="seconds") if iso else None

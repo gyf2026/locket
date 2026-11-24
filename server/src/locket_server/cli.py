@@ -1,13 +1,23 @@
-"""命令行入口 locket。任务 5.4 补全其余子命令。"""
+"""命令行入口 locket。"""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import getpass
+import json
+import logging
+import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 
-from .config import load_config
+from .config import Config, ConsentRequired, in_container, load_config
+
+log = logging.getLogger("locket")
+
+SERVER_DIR = Path(__file__).resolve().parents[2]
+EXAMPLE_CONFIG = SERVER_DIR / "locket.example.toml"
 
 
 def _utf8_stdio() -> None:
@@ -18,10 +28,296 @@ def _utf8_stdio() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
-def cmd_llm_setup(args: argparse.Namespace) -> int:
+def _logging(verbose: bool) -> None:
+    # 日志一律写 stderr:stdio 模式的 MCP 用 stdout 传协议
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    for noisy in ("httpx", "httpcore", "faster_whisper", "mcp", "uvicorn.access"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+# ---- init ----
+
+
+def cmd_init(args: argparse.Namespace, cfg: Config) -> int:
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    target = cfg.config_path or (cfg.data_dir / "locket.toml" if in_container() else Path("locket.toml"))
+    if target.exists():
+        print(f"配置已存在: {target}")
+    else:
+        target.write_text(EXAMPLE_CONFIG.read_text(encoding="utf-8"), encoding="utf-8")
+        print(f"已创建配置: {target}")
+    print(f"数据目录: {cfg.data_dir}")
+    print("下一步:")
+    print("  locket llm setup                          # 可选:配置总结用的 LLM")
+    print("  locket token add claude --scope read,write # 给 Agent 或设备发令牌")
+    print("  locket serve --source mic                 # 开始用电脑麦克风记录")
+    return 0
+
+
+# ---- serve / ingest ----
+
+
+def _local_sources(args: argparse.Namespace, cfg: Config) -> list:  # noqa: ANN401 - 返回 AudioSource 列表
+    from .ingest import FileSource, MicSource
+
+    choice = args.source
+    sources = []
+    if choice == "mic" or (choice is None and cfg.mic.enabled):
+        sources.append(MicSource(cfg.mic.device))
+    if choice == "file":
+        if not args.path:
+            raise SystemExit("--source file 需要提供文件路径")
+        sources.append(FileSource(Path(args.path), realtime=args.realtime))
+    return sources
+
+
+def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
+    import uvicorn
+
+    from .app import build_runtime, create_app, startup_banner
+    from .ingest import SourceUnavailable
+
+    if args.source == "network":
+        cfg = _with_network_only(cfg)
+    try:
+        sources = _local_sources(args, cfg)
+    except SourceUnavailable as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 2
+    rt = build_runtime(cfg)
+    for line in startup_banner(rt):
+        print(line, file=sys.stderr)
+    app = create_app(rt, sources)
+    uvicorn.run(app, host=cfg.server.host, port=cfg.server.port, log_level="warning", timeout_graceful_shutdown=25)
+    return 0
+
+
+def _with_network_only(cfg: Config) -> Config:
+    from dataclasses import replace
+
+    return replace(cfg, mic=replace(cfg.mic, enabled=False), network_enabled=True)
+
+
+def cmd_ingest(args: argparse.Namespace, cfg: Config) -> int:
+    """一次性处理音频文件:切段、转写、入库,可选立即总结。不需要启动 serve。"""
+    from .app import build_runtime
+    from .ingest import FileSource, SourceUnavailable
+    from .timeutil import utcnow
+
+    try:
+        source = FileSource(Path(args.path))
+    except SourceUnavailable as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 2
+    rt = build_runtime(cfg)
+    before = rt.store.stats()["segments"]
+    print(f"处理 {source.path.name},使用 {rt.ingest.pipeline.asr.describe()}…", file=sys.stderr)
+    asyncio.run(rt.ingest.run_source(source))
+    rt.ingest.shutdown(timeout_s=3600)
+    added = rt.store.stats()["segments"] - before
+    print(f"新增转写分段 {added} 条。")
+    if args.summarize:
+        rt.summarizer.settle = timedelta(0)
+        n = rt.summarizer.run_summary(utcnow())
+        print("未配置 LLM,跳过总结。" if n is None else f"新增摘要 {n} 条。")
+    rt.store.close()
+    return 0
+
+
+# ---- mcp ----
+
+
+def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
+    from .mcp_server import build_mcp
+    from .service import MemoryService
+    from .status import build_status
+    from .store import Store
+
+    token = os.environ.get("LOCKET_TOKEN", "")
+    store = Store(cfg.db_path, cfg.audio_dir)
+    principal = store.verify_token(token) if token else None
+    if principal is None:
+        print("错误: 需要有效的令牌。请在环境变量 LOCKET_TOKEN 中提供(locket token add 生成)。", file=sys.stderr)
+        return 2
+    service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
+    mcp = build_mcp(service, store.verify_token, default=principal)
+    log.info("MCP stdio 已启动,身份 %s,权限 %s", principal.name, ",".join(sorted(principal.scopes)))
+    try:
+        asyncio.run(mcp.run_stdio_async())
+    finally:
+        store.close()
+    return 0
+
+
+# ---- ask ----
+
+
+def cmd_ask(args: argparse.Namespace, cfg: Config) -> int:
+    from .agent import MemoryAgent
+    from .llm import build_chat_client
+    from .service import MemoryService
+    from .status import build_status
+    from .store import Principal, Store
+
+    chat = build_chat_client(cfg)
+    if chat is None:
+        print("还没有配置 LLM。请先运行: locket llm setup", file=sys.stderr)
+        return 2
+    store = Store(cfg.db_path, cfg.audio_dir)
+    service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
+    agent = MemoryAgent(service, Principal("locket-ask", frozenset({"read", "write"})), chat)
+    try:
+        if args.question:
+            _ask_once(agent, " ".join(args.question))
+        else:
+            print("输入问题,空行退出。", file=sys.stderr)
+            while question := input("> ").strip():
+                _ask_once(agent, question)
+    except (EOFError, KeyboardInterrupt):
+        pass
+    finally:
+        store.close()
+    return 0
+
+
+def _ask_once(agent: object, question: str) -> None:
+    from .agent import MemoryAgent
+
+    assert isinstance(agent, MemoryAgent)
+    result = agent.ask(question)
+    print(result.answer)
+    if not result.pending_delete:
+        return
+    print(f"\n将删除以下 {len(result.pending_delete)} 条记忆:")
+    for item in result.pending_delete:
+        print(f"  [{item['id']}] {item['time'][:16].replace('T', ' ')} {item['source']}: {item['text'][:80]}")
+    if input("确认删除? [y/N] ").strip().lower() in {"y", "yes"}:
+        counts = agent.confirm_delete(result.pending_delete)
+        print(f"已删除:转写 {counts['segments']} 条,其他记忆 {counts['memories']} 条。")
+    else:
+        print("已取消,没有删除。")
+
+
+# ---- token ----
+
+
+def cmd_token(args: argparse.Namespace, cfg: Config) -> int:
+    from .store import Store
+
+    store = Store(cfg.db_path, cfg.audio_dir)
+    try:
+        if args.token_command == "add":
+            return _token_add(store, cfg, args.name, args.scope)
+        if args.token_command == "revoke":
+            ok = store.revoke_token(args.name)
+            print("已吊销。" if ok else "没有找到有效的同名令牌。")
+            return 0 if ok else 1
+        for t in store.list_tokens():
+            state = "已吊销" if t.revoked_at else "有效"
+            print(f"{t.name:20} {','.join(t.scopes):12} {state:6} 创建于 {t.created_at[:19]}")
+        return 0
+    finally:
+        store.close()
+
+
+def _token_add(store: object, cfg: Config, name: str, scope: str) -> int:
+    from .store import Store
+
+    assert isinstance(store, Store)
+    try:
+        token = store.add_token(name, [s.strip() for s in scope.split(",") if s.strip()])
+    except ValueError as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 2
+    print(f"令牌 {name}({scope}),只显示这一次,请妥善保存:\n\n  {token}\n")
+    stdio = {
+        "mcpServers": {
+            "locket": {
+                "command": "uv",
+                "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
+                "env": {"LOCKET_TOKEN": token},
+            }
+        }
+    }
+    print("本机 Agent(stdio)的 MCP 配置示例:")
+    print(json.dumps(stdio, ensure_ascii=False, indent=2))
+    print(f"\n远程或容器(HTTP): http://<主机>:{cfg.server.port}/mcp,请求头 Authorization: Bearer <令牌>")
+    return 0
+
+
+# ---- profile / backup / status ----
+
+
+def cmd_profile(args: argparse.Namespace, cfg: Config) -> int:
+    from .llm import build_chat_client
+    from .store import Store
+    from .summarize import Summarizer
+    from .timeutil import utcnow
+
+    chat = build_chat_client(cfg)
+    if chat is None:
+        print("还没有配置 LLM。请先运行: locket llm setup", file=sys.stderr)
+        return 2
+    store = Store(cfg.db_path, cfg.audio_dir)
+    try:
+        now = utcnow()
+        s = Summarizer(store, chat, cfg.tzinfo(), settle=timedelta(0))
+        s.run_summary(now)
+        n = s.run_profile(now, day=now.astimezone(cfg.tzinfo()).date())
+        latest = store.memories(kinds=["profile"], limit=1)
+        print(latest[0].text if n and latest else "今天还没有可以提炼的摘要。")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_backup(args: argparse.Namespace, cfg: Config) -> int:
+    from .store import Store
+    from .timeutil import file_stamp, utcnow
+
+    dest = Path(args.path) if args.path else cfg.backups_dir / f"locket-{file_stamp(utcnow())}.sqlite3"
+    store = Store(cfg.db_path, cfg.audio_dir)
+    try:
+        print(f"已备份到 {store.backup(dest)}")
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
+    from .status import build_status
+    from .store import Store
+
+    store = Store(cfg.db_path, cfg.audio_dir)
+    try:
+        s = build_status(store, cfg)
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(s, ensure_ascii=False, indent=2))
+        return 0
+    mode = {"local": "本地", "cloud": "云端", "off": "未启用"}
+    print(f"服务: {'运行中' if s['serve']['running'] else '未运行'}")
+    print(f"语音识别: {mode[s['privacy']['asr']['mode']]} ({s['privacy']['asr']['detail']})")
+    print(f"总结模型: {mode[s['privacy']['llm']['mode']]} ({s['privacy']['llm']['detail']})")
+    for src in s["sources"]:
+        state = "离线" if not src["online"] else "静音" if src["muted"] else "聆听中"
+        print(f"来源 {src['name']}: {state}")
+    c = s["counts"]
+    print(f"记忆: 转写 {c['segments']},摘要 {c['summaries']},观察 {c['observations']},画像 {c['profiles']}")
+    print(f"录音: {s['audio']['files']} 个,保留 {s['audio']['retention_hours']} 小时")
+    if s["storage"]["warning"]:
+        print("警告: " + s["storage"]["warning"])
+    return 0
+
+
+def cmd_llm_setup(args: argparse.Namespace, cfg: Config) -> int:
     from .llm_setup import run_setup
 
-    cfg = load_config()
     config_path = Path(args.config) if args.config else (cfg.config_path or Path("locket.toml"))
     return run_setup(
         ask=input,
@@ -33,9 +329,52 @@ def cmd_llm_setup(args: argparse.Namespace) -> int:
     )
 
 
+# ---- 参数 ----
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="locket", description="Locket:给所有 Agent 共用的本地记忆中心")
+    parser.add_argument("-v", "--verbose", action="store_true", help="输出调试日志(不含转写内容)")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("init", help="创建配置文件和数据目录").set_defaults(func=cmd_init)
+
+    serve = sub.add_parser("serve", help="启动服务:音频接入、总结、看板、MCP HTTP")
+    serve.add_argument("--source", choices=["mic", "network", "file"], help="覆盖配置中的音频来源")
+    serve.add_argument("path", nargs="?", help="--source file 时的音频文件")
+    serve.add_argument("--realtime", action="store_true", help="按实际时长回放文件(演示用)")
+    serve.set_defaults(func=cmd_serve)
+
+    ingest = sub.add_parser("ingest", help="一次性处理一个音频文件")
+    ingest.add_argument("path")
+    ingest.add_argument("--summarize", action="store_true", help="处理完立即总结")
+    ingest.set_defaults(func=cmd_ingest)
+
+    sub.add_parser("mcp", help="以 stdio 模式运行 MCP(令牌来自 LOCKET_TOKEN)").set_defaults(func=cmd_mcp)
+
+    ask = sub.add_parser("ask", help="用自然语言检索或删除记忆")
+    ask.add_argument("question", nargs="*")
+    ask.set_defaults(func=cmd_ask)
+
+    token = sub.add_parser("token", help="管理 Agent 和设备的令牌").add_subparsers(dest="token_command", required=True)
+    add = token.add_parser("add")
+    add.add_argument("name")
+    add.add_argument("--scope", default="read", help="read、write 或 read,write")
+    token.add_parser("list")
+    revoke = token.add_parser("revoke")
+    revoke.add_argument("name")
+    for p in (add, revoke, token.choices["list"]):
+        p.set_defaults(func=cmd_token)
+
+    sub.add_parser("profile", help="立即提炼今天的画像").set_defaults(func=cmd_profile)
+
+    backup = sub.add_parser("backup", help="在线备份数据库")
+    backup.add_argument("path", nargs="?")
+    backup.set_defaults(func=cmd_backup)
+
+    status = sub.add_parser("status", help="查看服务状态")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=cmd_status)
 
     llm = sub.add_parser("llm", help="LLM 配置").add_subparsers(dest="llm_command", required=True)
     setup = llm.add_parser("setup", help="交互式配置 OpenAI 兼容的 LLM")
@@ -48,4 +387,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     _utf8_stdio()
     args = build_parser().parse_args(argv)
-    sys.exit(args.func(args))
+    _logging(args.verbose)
+    try:
+        cfg = load_config()
+        code = args.func(args, cfg)
+    except ConsentRequired as err:
+        print(f"未启动:{err}", file=sys.stderr)
+        code = 3
+    except ValueError as err:
+        print(f"配置错误:{err}", file=sys.stderr)
+        code = 2
+    sys.exit(code)

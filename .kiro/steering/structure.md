@@ -17,9 +17,12 @@ server/           电脑端服务(Python)
     service.py    业务层(MCP、看板、Agent 共用),令牌范围检查
     agent.py      记忆整理 Agent(检索、删除、问答)
     mcp_server.py MCP 工具(stdio 与 HTTP)
+    status.py     运行时心跳与状态汇总
     dashboard.py  状态看板与状态接口
+    app.py        组装 serve 进程(定时任务、优雅退出)
     cli.py        命令行入口 locket
   tests/
+  locket.example.toml
   Dockerfile、docker-compose.yml
 firmware/         ESP32-S3 固件(PlatformIO)
 docs/             隐私说明、架构说明、提交材料

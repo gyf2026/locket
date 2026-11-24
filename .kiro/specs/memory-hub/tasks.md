@@ -20,11 +20,11 @@
   - [x] 4.1a `.env` 密钥文件加载;`locket llm setup` 交互式配置,自动选模型并测试(需求 3.2、3.5)
   - [x] 4.2 summarize.py:定时整理新增分段,每日画像(需求 3.1、3.3、3.4)
   - [x] 4.3 agent.py:检索问答与带确认的删除(需求 6)
-- [ ] 5. MCP 与看板
+- [x] 5. MCP 与看板
   - [x] 5.1 service.py:业务层、令牌与范围检查(需求 5.4)
   - [x] 5.2 mcp_server.py:读取、写入、管理工具,stdio 与 HTTP(需求 5.1 到 5.3、5.5)
-  - [ ] 5.3 运行时状态与看板(需求 8)
-  - [ ] 5.4 cli.py:serve、mcp、ask、token、profile、backup、status(需求 7.1)
+  - [x] 5.3 运行时状态与看板(需求 8)
+  - [x] 5.4 cli.py:init、serve、ingest、mcp、ask、token、profile、backup、status(需求 7.1)
 - [ ] 6. 部署
   - [ ] 6.1 Dockerfile、docker-compose.yml、持久化检查、优雅退出(需求 4.4、9.3、9.4)
   - [ ] 6.2 端到端演示脚本:文件或麦克风输入 -> 转写入库 -> MCP 查询到
