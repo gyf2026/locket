@@ -22,7 +22,7 @@
   - [x] 4.3 agent.py:检索问答与带确认的删除(需求 6)
 - [ ] 5. MCP 与看板
   - [x] 5.1 service.py:业务层、令牌与范围检查(需求 5.4)
-  - [ ] 5.2 mcp_server.py:读取、写入、管理工具,stdio 与 HTTP(需求 5.1 到 5.3、5.5)
+  - [x] 5.2 mcp_server.py:读取、写入、管理工具,stdio 与 HTTP(需求 5.1 到 5.3、5.5)
   - [ ] 5.3 运行时状态与看板(需求 8)
   - [ ] 5.4 cli.py:serve、mcp、ask、token、profile、backup、status(需求 7.1)
 - [ ] 6. 部署
