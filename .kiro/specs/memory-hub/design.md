@@ -105,7 +105,7 @@ audio_hours = 24
 ### asr.py
 
 - `class ASR(Protocol): def transcribe(pcm: bytes, sample_rate: int) -> Transcript`,`Transcript` 含 `text`、`language`。
-- `FakeASR`(测试用)、`LocalWhisperASR`(faster-whisper,`compute_type="int8"`,模型下载到 `<data>/models`,首次调用时才加载)、`CloudASR`(OpenAI 兼容 `/audio/transcriptions`,multipart 上传 WAV)。
+- `FakeASR`(测试用)、`LocalWhisperASR`(faster-whisper,`compute_type="int8"`,模型下载到 `<data>/models`,首次调用时才加载;已下载时用 `local_files_only` 离线加载,不向 Hugging Face 检查更新;下载源可用 `HF_ENDPOINT` 指定镜像)、`CloudASR`(OpenAI 兼容 `/audio/transcriptions`,multipart 上传 WAV)。
 - `build_asr(config)` 根据配置返回实现。默认 `local`。选 `cloud` 之外的任何路径都不得发出网络请求;模型首次下载是唯一例外,README 要说明。
 
 ### ingest.py

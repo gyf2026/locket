@@ -99,8 +99,12 @@ def _load_whisper(name: str, root: Path) -> Any:
     from faster_whisper import WhisperModel  # 延迟导入,启动更快
 
     root.mkdir(parents=True, exist_ok=True)
-    log.info("加载 faster-whisper 模型 %s(首次使用会下载到 %s)", name, root)
-    return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root))
+    try:
+        # 已下载时完全离线加载,不向 Hugging Face 检查更新
+        return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root), local_files_only=True)
+    except Exception:  # noqa: BLE001 - 本地没有模型时 huggingface_hub 抛出的异常类型不固定
+        log.info("首次使用,下载 faster-whisper 模型 %s 到 %s(可用 HF_ENDPOINT 指定镜像)", name, root)
+        return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root))
 
 
 class LocalWhisperASR:

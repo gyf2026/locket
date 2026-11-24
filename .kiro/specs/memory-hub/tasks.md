@@ -7,9 +7,9 @@
   - [x] 1.2 store.py:SQLite 表、FTS5 检索、来源字段、令牌表(需求 2.3、4.3、5.4)
   - [x] 1.3 store.py:24 小时清理,保留标记(需求 4.1)
   - [x] 1.4 store.py:按条目和时间范围删除,在线备份(需求 4.2、4.5)
-- [ ] 2. 转写
+- [x] 2. 转写
   - [x] 2.1 asr.py:接口与假实现,测试用
-  - [ ] 2.2 asr.py:faster-whisper 实现,自动识别语言,Silero VAD 与幻觉文本过滤(需求 2.1)
+  - [x] 2.2 asr.py:faster-whisper 实现,自动识别语言,Silero VAD 与幻觉文本过滤(需求 2.1)
   - [x] 2.3 云端 ASR 实现,未配置时不联网(需求 2.2)
 - [x] 3. 音频接入
   - [x] 3.1 segmenter.py 切段器,ingest.py Pipeline,结果入库(需求 2.3)
