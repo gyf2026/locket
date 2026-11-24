@@ -7,7 +7,10 @@ server/           电脑端服务(Python)
     config.py     配置加载
     store.py      SQLite 存储与 24 小时清理
     asr.py        语音识别接口与 faster-whisper 实现
-    ingest.py     音频接入(WebSocket、电脑麦克风、文件)
+    audio.py      PCM 与 WAV 工具
+    timeutil.py   UTC 时间与文件名时间戳
+    segmenter.py  按语音停顿切段(纯逻辑)
+    ingest.py     音频接入(WebSocket、电脑麦克风、文件)与 Pipeline
     llm.py        OpenAI 兼容的 chat 客户端
     summarize.py  转写文本的整理与总结、每日画像
     service.py    业务层(MCP、看板、Agent 共用),令牌范围检查
