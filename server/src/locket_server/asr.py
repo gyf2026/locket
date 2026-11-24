@@ -1,0 +1,169 @@
+"""语音识别接口与实现。
+
+只有 CloudASR 会发出网络请求。LocalWhisperASR 唯一的联网动作是首次下载模型。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from .audio import SAMPLE_RATE, to_float32, wav_bytes
+from .config import Config, Endpoint, check_consent
+
+log = logging.getLogger(__name__)
+
+# 云端接口有时返回语言全名,统一成 ISO 639-1 代码
+LANGUAGE_NAMES = {
+    "chinese": "zh", "mandarin": "zh", "cantonese": "yue", "english": "en", "japanese": "ja",
+    "korean": "ko", "french": "fr", "german": "de", "spanish": "es", "russian": "ru",
+    "portuguese": "pt", "italian": "it", "arabic": "ar", "hindi": "hi", "turkish": "tr",
+    "vietnamese": "vi", "thai": "th", "indonesian": "id", "dutch": "nl", "polish": "pl",
+}  # fmt: skip
+
+CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str
+    language: str | None
+
+
+class ASR(Protocol):
+    def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript: ...
+
+    def describe(self) -> str: ...
+
+
+def normalize_language(lang: str | None) -> str | None:
+    if not lang:
+        return None
+    return LANGUAGE_NAMES.get(lang.lower(), lang.lower())
+
+
+# Whisper 在静音或噪声上常见的幻觉输出
+HALLUCINATIONS = (
+    "thank you for watching", "thanks for watching", "please subscribe", "subtitles by",
+    "字幕由", "请不吝点赞", "订阅我的频道", "感谢观看", "明镜与点点栏目",
+)  # fmt: skip
+
+
+def clean_transcript(text: str) -> str:
+    lowered = text.lower()
+    if any(h in lowered for h in HALLUCINATIONS):
+        return ""
+    return text
+
+
+def _looks_like_no_speech(segment: Any) -> bool:
+    """Whisper 自己的判定规则:无语音概率高且置信度低。"""
+    return getattr(segment, "no_speech_prob", 0.0) > 0.6 and getattr(segment, "avg_logprob", 0.0) < -1.0
+
+
+def _require_rate(sample_rate: int) -> None:
+    if sample_rate != SAMPLE_RATE:
+        raise ValueError(f"只支持 {SAMPLE_RATE}Hz 的 PCM,收到 {sample_rate}Hz")
+
+
+@dataclass
+class FakeASR:
+    """测试用。按顺序返回预设文本;用完后返回空文本。"""
+
+    script: Iterable[str] = ()
+    fail: bool = False
+    calls: list[int] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self._iter = iter(self.script)
+
+    def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
+        self.calls.append(len(pcm))
+        if self.fail:
+            raise RuntimeError("FakeASR 故意失败")
+        text = next(self._iter, "")
+        return Transcript(text, "zh" if CJK.search(text) else "en")
+
+    def describe(self) -> str:
+        return "fake"
+
+
+ModelLoader = Callable[[str, Path], Any]
+
+
+def _load_whisper(name: str, root: Path) -> Any:
+    from faster_whisper import WhisperModel  # 延迟导入,启动更快
+
+    root.mkdir(parents=True, exist_ok=True)
+    log.info("加载 faster-whisper 模型 %s(首次使用会下载到 %s)", name, root)
+    return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root))
+
+
+class LocalWhisperASR:
+    """faster-whisper 本地识别。模型在第一次转写时才加载。"""
+
+    def __init__(self, model: str, models_dir: Path, language: str = "", loader: ModelLoader = _load_whisper) -> None:
+        self.model_name = model
+        self.models_dir = Path(models_dir)
+        self.language = language or None
+        self._loader = loader
+        self._model: Any = None
+
+    def _ensure_model(self) -> Any:
+        if self._model is None:
+            self._model = self._loader(self.model_name, self.models_dir)
+        return self._model
+
+    def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
+        _require_rate(sample_rate)
+        # vad_filter 使用 faster-whisper 自带的 Silero VAD(随包附带,不联网),
+        # 过滤切段器放进来的持续噪声
+        segments, info = self._ensure_model().transcribe(
+            to_float32(pcm), language=self.language, beam_size=5, vad_filter=True
+        )
+        text = "".join(s.text for s in segments if not _looks_like_no_speech(s)).strip()
+        return Transcript(clean_transcript(text), normalize_language(getattr(info, "language", None)))
+
+    def describe(self) -> str:
+        return f"local:faster-whisper-{self.model_name}"
+
+
+class CloudASR:
+    """OpenAI 兼容的 /audio/transcriptions 接口。"""
+
+    def __init__(self, endpoint: Endpoint, client: Any = None, timeout_s: float = 60.0) -> None:
+        import httpx
+
+        self.endpoint = endpoint
+        self._client = client or httpx.Client(timeout=timeout_s)
+
+    def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
+        _require_rate(sample_rate)
+        headers = {}
+        key = self.endpoint.api_key()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        resp = self._client.post(
+            self.endpoint.base_url.rstrip("/") + "/audio/transcriptions",
+            headers=headers,
+            files={"file": ("segment.wav", wav_bytes(pcm, sample_rate), "audio/wav")},
+            data={"model": self.endpoint.model, "response_format": "verbose_json"},
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        return Transcript(str(body.get("text", "")).strip(), normalize_language(body.get("language")))
+
+    def describe(self) -> str:
+        scope = "local" if self.endpoint.is_local else "cloud"
+        return f"{scope}:{self.endpoint.host}/{self.endpoint.model}"
+
+
+def build_asr(cfg: Config) -> ASR:
+    check_consent(cfg)
+    if cfg.asr.provider == "cloud":
+        return CloudASR(cfg.asr.cloud)
+    return LocalWhisperASR(cfg.asr.model, cfg.models_dir, cfg.asr.language)

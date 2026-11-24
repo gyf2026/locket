@@ -1,0 +1,467 @@
+"""音频接入:来源(网络、麦克风、文件)-> 会话(静音、时间)-> 切段 -> Pipeline(存 WAV、ASR、入库)。
+
+核心只认 AudioSource 接口,不关心音频从哪来。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import queue
+import re
+import threading
+import time
+import uuid
+import wave
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol
+
+from fastapi import APIRouter, WebSocket
+
+from .asr import ASR
+from .audio import SAMPLE_RATE, SAMPLE_WIDTH, duration_s, write_wav
+from .config import in_container
+from .segmenter import AudioSegment, Segmenter, SegmenterConfig
+from .store import Principal, Store
+from .timeutil import file_stamp, to_iso, utcnow
+
+log = logging.getLogger(__name__)
+
+HELLO_TIMEOUT_S = 5.0
+CLOCK_TOLERANCE_S = 2.0
+
+
+class SourceUnavailable(Exception):
+    """音频来源在当前环境下不可用。"""
+
+
+# ---- 事件与来源接口 ----
+
+
+@dataclass(frozen=True)
+class AudioChunk:
+    pcm: bytes
+    at: datetime | None = None  # None 表示实时音频,由会话按到达时间推算
+
+
+@dataclass(frozen=True)
+class MuteEvent:
+    on: bool
+
+
+AudioEvent = AudioChunk | MuteEvent
+
+
+class AudioSource(Protocol):
+    name: str
+    kind: str
+
+    def events(self) -> AsyncIterator[AudioEvent]: ...
+
+
+# ---- Pipeline:写 WAV、ASR 工作线程、入库 ----
+
+
+@dataclass(frozen=True)
+class _Job:
+    source_id: int
+    audio_id: int
+    segment: AudioSegment
+
+
+def audio_filename(started_at: datetime, source: str) -> str:
+    """时间加来源加随机后缀。不含冒号等 Windows 不允许的字符。"""
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", source).strip("_") or "src"
+    return f"{file_stamp(started_at)}_{safe[:40]}_{uuid.uuid4().hex[:6]}.wav"
+
+
+class Pipeline:
+    def __init__(self, store: Store, asr: ASR) -> None:
+        self.store = store
+        self.asr = asr
+        self._q: queue.Queue[_Job | None] = queue.Queue()
+        self._counts = {"processed": 0, "failed": 0, "empty": 0}
+        self._last_transcribed_at: str | None = None
+        self._thread = threading.Thread(target=self._run, name="locket-asr", daemon=True)
+        self._thread.start()
+
+    def submit(self, source_id: int, source_name: str, segment: AudioSegment) -> int:
+        filename = audio_filename(segment.started_at, source_name)
+        write_wav(self.store.audio_dir / filename, segment.pcm)
+        audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm))
+        self._q.put(_Job(source_id, audio_id, segment))
+        return audio_id
+
+    def _run(self) -> None:
+        while True:
+            job = self._q.get()
+            try:
+                if job is None:
+                    return
+                self._process(job)
+            finally:
+                self._q.task_done()
+
+    def _process(self, job: _Job) -> None:
+        seg = job.segment
+        try:
+            result = self.asr.transcribe(seg.pcm, SAMPLE_RATE)
+        except Exception as err:  # noqa: BLE001 - 任何识别错误都不能让工作线程退出
+            self._counts["failed"] += 1
+            log.warning("转写失败,保留录音 audio_id=%s 错误类型=%s", job.audio_id, type(err).__name__)
+            return
+        if not result.text:
+            self._counts["empty"] += 1
+            self.store.discard_audio(job.audio_id)
+            return
+        self.store.add_segment(job.source_id, job.audio_id, seg.started_at, seg.ended_at, result.language, result.text)
+        self._counts["processed"] += 1
+        self._last_transcribed_at = to_iso(utcnow())
+        log.debug("已转写 audio_id=%s 语言=%s 字数=%d", job.audio_id, result.language, len(result.text))
+
+    def drain(self, timeout_s: float | None = None) -> bool:
+        """等待队列清空。超时返回 False。"""
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        while self._q.unfinished_tasks:
+            if deadline is not None and time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
+    def close(self, timeout_s: float = 20.0) -> None:
+        if not self._thread.is_alive():
+            return
+        drained = self.drain(timeout_s)
+        if not drained:
+            log.warning("停止时仍有 %d 段未转写,录音已保存", self._q.qsize())
+        self._q.put(None)
+        self._thread.join(timeout=1.0 if not drained else timeout_s)
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "asr": self.asr.describe(),
+            "queued": self._q.qsize(),
+            **self._counts,
+            "last_transcribed_at": self._last_transcribed_at,
+        }
+
+
+# ---- 会话:每个来源连接一个 ----
+
+
+@dataclass
+class SourceState:
+    name: str
+    kind: str
+    connections: int = 0
+    muted: bool = False
+    connected_at: str | None = None
+    last_audio_at: str | None = None
+    bytes_received: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "online": self.connections > 0,
+            "muted": self.muted,
+            "connected_at": self.connected_at,
+            "last_audio_at": self.last_audio_at,
+            "bytes_received": self.bytes_received,
+        }
+
+
+@dataclass
+class SourceSession:
+    ingest: Ingest
+    source_id: int
+    state: SourceState
+    segmenter: Segmenter
+    _clock: datetime | None = None
+    _explicit_clock: bool = False
+    _closed: bool = field(default=False)
+
+    @property
+    def name(self) -> str:
+        return self.state.name
+
+    def set_mute(self, on: bool) -> None:
+        if on and not self.state.muted:
+            self.segmenter.reset()  # 静音前未切完的音频一并丢弃
+        self.state.muted = on
+
+    def set_clock(self, at: datetime) -> None:
+        """设备补传缓存时,声明接下来音频的真实起始时间。"""
+        self._clock = at
+        self._explicit_clock = True
+
+    def audio(self, pcm: bytes, at: datetime | None = None) -> None:
+        if self.state.muted or self._closed:
+            return  # 静音期间的音频直接丢弃,不计入统计
+        start = at or self._infer_start(pcm)
+        self._clock = start + timedelta(seconds=duration_s(pcm))
+        self.state.bytes_received += len(pcm)
+        self.state.last_audio_at = to_iso(utcnow())
+        for seg in self.segmenter.feed(pcm, start):
+            self.ingest.pipeline.submit(self.source_id, self.name, seg)
+
+    def _infer_start(self, pcm: bytes) -> datetime:
+        now = utcnow()
+        expected = now - timedelta(seconds=duration_s(pcm))
+        clock = self._clock
+        if clock is None:
+            return expected
+        if self._explicit_clock:
+            if clock >= now - timedelta(seconds=CLOCK_TOLERANCE_S):
+                self._explicit_clock = False  # 补传已追上实时
+            return clock
+        if abs((clock - expected).total_seconds()) < CLOCK_TOLERANCE_S:
+            return clock  # 连续的实时音频,时间首尾相接
+        return expected
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if not self.state.muted:
+            for seg in self.segmenter.flush():
+                self.ingest.pipeline.submit(self.source_id, self.name, seg)
+        self.ingest._session_closed(self)
+
+
+class Ingest:
+    def __init__(self, store: Store, asr: ASR, segmenter_cfg: SegmenterConfig | None = None) -> None:
+        self.store = store
+        self.pipeline = Pipeline(store, asr)
+        self._segmenter_cfg = segmenter_cfg or SegmenterConfig()
+        self._states: dict[str, SourceState] = {}
+        self._open: dict[int, SourceSession] = {}
+        self._lock = threading.Lock()
+
+    def open(self, name: str, kind: str) -> SourceSession:
+        source_id = self.store.ensure_source(name, kind)
+        with self._lock:
+            state = self._states.setdefault(name, SourceState(name, kind))
+            state.connections += 1
+            state.connected_at = to_iso(utcnow())
+            session = SourceSession(self, source_id, state, Segmenter(self._segmenter_cfg))
+            self._open[id(session)] = session
+        log.info("音频来源已连接: %s (%s)", name, kind)
+        return session
+
+    def _session_closed(self, session: SourceSession) -> None:
+        with self._lock:
+            session.state.connections = max(0, session.state.connections - 1)
+            self._open.pop(id(session), None)
+        log.info("音频来源已断开: %s", session.name)
+
+    async def run_source(self, source: AudioSource) -> None:
+        session = self.open(source.name, source.kind)
+        try:
+            async for event in source.events():
+                if isinstance(event, MuteEvent):
+                    session.set_mute(event.on)
+                else:
+                    session.audio(event.pcm, event.at)
+        finally:
+            session.close()
+
+    def sources_status(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [s.to_dict() for s in sorted(self._states.values(), key=lambda s: s.name)]
+
+    def shutdown(self, timeout_s: float = 20.0) -> None:
+        """关闭所有会话(把未完成的分段送去识别),再等 ASR 队列清空。"""
+        with self._lock:
+            sessions = list(self._open.values())
+        for session in sessions:
+            session.close()
+        self.pipeline.close(timeout_s)
+
+
+# ---- 文件来源 ----
+
+
+def load_pcm(path: Path) -> bytes:
+    """读取音频文件,转成 16kHz 单声道 PCM。"""
+    try:
+        with wave.open(str(path), "rb") as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (SAMPLE_RATE, 1, SAMPLE_WIDTH):
+                return w.readframes(w.getnframes())
+    except (wave.Error, EOFError):
+        pass  # 不是 16kHz 单声道 WAV,交给 PyAV 解码
+    return _decode_with_av(path)
+
+
+def _decode_with_av(path: Path) -> bytes:
+    """PyAV 随 faster-whisper 安装,支持 mp3、m4a、flac 和各种采样率的 WAV。"""
+    import av
+
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+    out: list[bytes] = []
+    with av.open(str(path)) as container:
+        for frame in container.decode(audio=0):
+            out += [bytes(f.planes[0])[: f.samples * SAMPLE_WIDTH] for f in resampler.resample(frame)]
+        out += [bytes(f.planes[0])[: f.samples * SAMPLE_WIDTH] for f in resampler.resample(None)]
+    return b"".join(out)
+
+
+class FileSource:
+    kind = "file"
+
+    def __init__(self, path: Path, start: datetime | None = None, chunk_s: float = 0.5, realtime: bool = False) -> None:
+        self.path = Path(path)
+        if not self.path.is_file():
+            raise SourceUnavailable(f"找不到音频文件: {self.path}")
+        self.name = f"file:{self.path.name}"
+        self.start = start
+        self.chunk_s = chunk_s
+        self.realtime = realtime
+
+    async def events(self) -> AsyncIterator[AudioEvent]:
+        pcm = await asyncio.to_thread(load_pcm, self.path)
+        start = self.start or utcnow() - timedelta(seconds=duration_s(pcm))
+        step = int(SAMPLE_RATE * self.chunk_s) * SAMPLE_WIDTH
+        for offset in range(0, len(pcm), step):
+            yield AudioChunk(pcm[offset : offset + step], start + timedelta(seconds=offset / (SAMPLE_RATE * 2)))
+            await asyncio.sleep(self.chunk_s if self.realtime else 0)
+
+
+# ---- 麦克风来源 ----
+
+
+class MicSource:
+    """电脑麦克风。sounddevice 是可选依赖,只在这里导入。"""
+
+    kind = "mic"
+
+    def __init__(self, device: str = "", name: str = "mic", block_ms: int = 30) -> None:
+        if in_container():
+            raise SourceUnavailable("容器中无法访问电脑麦克风。请改用设备(网络)输入或文件输入。")
+        try:
+            import sounddevice
+        except (ImportError, OSError) as err:
+            raise SourceUnavailable("麦克风输入需要可选依赖,请运行: uv sync --extra mic") from err
+        self._sd = sounddevice
+        self.device = device or None
+        self.name = name
+        self.blocksize = SAMPLE_RATE * block_ms // 1000
+
+    async def events(self) -> AsyncIterator[AudioEvent]:
+        loop = asyncio.get_running_loop()
+        chunks: asyncio.Queue[bytes] = asyncio.Queue(maxsize=2000)
+
+        def put(pcm: bytes) -> None:
+            if not chunks.full():  # 处理跟不上时丢弃,不阻塞音频线程
+                chunks.put_nowait(pcm)
+
+        def callback(indata: Any, frames: int, time_info: Any, status: Any) -> None:
+            loop.call_soon_threadsafe(put, bytes(indata))
+
+        stream = self._sd.RawInputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="int16",
+            blocksize=self.blocksize,
+            device=self.device,
+            callback=callback,
+        )
+        stream.start()
+        try:
+            while True:
+                yield AudioChunk(await chunks.get())
+        finally:
+            stream.stop()
+            stream.close()
+
+
+# ---- 网络来源:WebSocket ----
+
+
+def bearer_token(header: str | None) -> str | None:
+    if not header:
+        return None
+    scheme, _, value = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return value.strip() or None
+
+
+def audio_router(ingest: Ingest, store: Store) -> APIRouter:
+    router = APIRouter()
+
+    @router.websocket("/ws/audio")
+    async def ws_audio(ws: WebSocket) -> None:
+        await ws.accept()
+        principal, name = await _authenticate(ws, store)
+        if principal is None:
+            await ws.close(code=4401, reason="需要令牌")
+            return
+        if "write" not in principal.scopes:
+            await ws.close(code=4403, reason="令牌没有 write 权限")
+            return
+        source = name or ws.query_params.get("source") or principal.name
+        session = ingest.open(source, "device")
+        try:
+            await ws.send_json({"type": "ready", "source": source})
+            await _receive_loop(ws, session)
+        finally:
+            session.close()
+
+    return router
+
+
+async def _authenticate(ws: WebSocket, store: Store) -> tuple[Principal | None, str | None]:
+    """优先用 Authorization 头;没有时等待第一条 hello 消息里的 token(方便固件实现)。"""
+    token = bearer_token(ws.headers.get("authorization"))
+    if token:
+        return store.verify_token(token), None
+    try:
+        first = await asyncio.wait_for(ws.receive_text(), HELLO_TIMEOUT_S)
+        hello = json.loads(first)
+    except (TimeoutError, ValueError, KeyError, RuntimeError):
+        return None, None
+    if not isinstance(hello, dict) or hello.get("type") != "hello" or not hello.get("token"):
+        return None, None
+    device = hello.get("device")
+    return store.verify_token(str(hello["token"])), str(device) if device else None
+
+
+async def _receive_loop(ws: WebSocket, session: SourceSession) -> None:
+    while True:
+        msg = await ws.receive()
+        if msg["type"] == "websocket.disconnect":
+            return
+        if msg.get("bytes") is not None:
+            session.audio(msg["bytes"])
+        elif msg.get("text") is not None:
+            reply = _control(session, msg["text"])
+            if reply is not None:
+                await ws.send_json(reply)
+
+
+def _control(session: SourceSession, text: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(text)
+        kind = data["type"]
+    except (ValueError, KeyError, TypeError):
+        return {"type": "error", "error": "控制消息应为 JSON 且带 type 字段"}
+    if kind == "mute":
+        session.set_mute(bool(data.get("on")))
+        return {"type": "mute", "on": session.state.muted}
+    if kind == "at":
+        try:
+            at = datetime.fromisoformat(str(data["t"]))
+            if at.tzinfo is None:
+                raise ValueError("缺少时区")
+            session.set_clock(at)
+        except (KeyError, ValueError):
+            return {"type": "error", "error": "at 消息的 t 应为带时区的 ISO 8601 时间"}
+        return None
+    if kind in {"hello", "ping"}:
+        return {"type": "pong"} if kind == "ping" else None
+    return {"type": "error", "error": f"未知的消息类型: {kind}"}

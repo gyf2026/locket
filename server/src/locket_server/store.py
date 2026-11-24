@@ -421,6 +421,14 @@ class Store:
         rows = self._query("SELECT path FROM audio WHERE id = ?", (audio_id,))
         return self.audio_dir / rows[0][0] if rows else None
 
+    def discard_audio(self, audio_id: int) -> None:
+        """删除一条录音及其文件,例如识别结果为空时。"""
+        rows = self._query("SELECT path FROM audio WHERE id = ?", (audio_id,))
+        with self._tx() as c:
+            self._delete_audio_rows(c, [audio_id])
+        for r in rows:
+            self._unlink(r["path"])
+
     def purge_audio(self, now: datetime | None = None, max_age_hours: int = 24) -> int:
         """删除超过保留期且未标记保存的录音。转写文本保留。返回删除的录音条数。"""
         cutoff = (now or utcnow()) - timedelta(hours=max_age_hours)
