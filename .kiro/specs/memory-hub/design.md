@@ -164,6 +164,45 @@ audio_hours = 24
 - `GET /api/status`:与 `get_status` 相同的 JSON。`GET /api/memories?limit=20`:最近的摘要和观察。
 - 回环地址免令牌,其他地址需要 `read` 令牌(Bearer 或 `?token=`)。
 
+### 索引(需求 10)
+
+- 表 `memory_tags(memory_id, type, value)`,type 为 `topic`|`person`|`keyword`,主键 `(memory_id, type, value)`,索引 `(type, value)`。删除记忆时级联删除标签。
+- `memories` 增加 `title TEXT`、`details TEXT`(JSON),kind 增加 `conversation`。
+- 标签在整理时由 LLM 一起生成(见 summarize.py),不单独调用。生成时把最常用的 30 个主题交给模型,要求优先沿用。
+- 按日期查看不另存「当日记录」,由 `get_day(date)` 现场汇总:当天的交谈、摘要、观察,主题和人物的计数,我/他人的分句数。现场汇总不会过期,也不多花一次 LLM 调用。
+- `search(query?, since, until, limit, kinds?, topic?, person?)`:query 可以为空,只用筛选;topic、person 精确匹配标签(忽略大小写)。带 topic/person 时只返回记忆,不返回原始分段。
+
+### speaker.py(需求 11)
+
+- 只区分「我」和「他人」,不做多人分离。模型:sherpa-onnx `SpeakerEmbeddingExtractor` + 3D-Speaker CAM++ 中英文模型(28MB,192 维,不依赖 PyTorch,三平台都有安装包)。首次使用时下载到 `<models>/speaker/`,下载源默认 hf-mirror,可用 `[speaker] model_url` 改。
+- `SpeakerEmbedder` 接口:`embed(pcm) -> 单位向量`。`SherpaEmbedder` 和测试用的 `FakeEmbedder`。
+- 声纹录入:录音按 1.5 秒窗口、0.5 秒步长切开,跳过静音窗口,有效语音不少于 10 秒,取各窗口向量的平均值并归一化。存入表 `voiceprints(name PRIMARY KEY, vector BLOB, dim, model, created_at)`,name 固定为 `me`。
+- 打分:对一段录音按同样的窗口计算与声纹的余弦相似度。不足 1.5 秒的整段算一个窗口。
+- 标注:每个词取其中点所在窗口的平均分,分数 ≥ 阈值为「我」,否则为「他人」;相邻同标签的词合并成一句;短于 0.6 秒的句子并入相邻句。ASR 没有词级时间戳时(云端 ASR),整段取平均分。
+- 阈值默认 0.7。实测(macOS 合成语音):同一声音 0.79 到 0.93,音色接近的另一声音 0.54 到 0.68,差异明显的 0.25 到 0.43。真实人声需要用户用 `locket voice test` 校准。
+- 配置:`[speaker] enabled = true`(没有声纹时自动不标注)、`threshold = 0.7`。
+- 分段表增加 `speaker TEXT`:`me`|`other`|NULL(未标注)。拆分后的多句共用同一个 audio_id。
+- 声纹是生物特征,只存本机,`locket voice forget` 删除。不保存他人的声纹。
+
+### ASR 词级时间戳
+
+- `Transcript` 增加 `words: list[Word(start, end, text)]`,时间相对这段录音开头。`LocalWhisperASR` 打开 `word_timestamps=True`;其他实现返回空列表。
+
+### 交谈记忆(需求 12)
+
+- 整理窗口(按 15 分钟间隔分组,同前)中,「他人」的分句总字数 ≥ 15 时视为交谈,否则为普通摘要。
+- 给 LLM 的转写每行标注说话人:`[17:30 我]`、`[17:31 他人]`;未标注时显示来源名称。
+- LLM 输出 JSON:`{"title", "summary", "decisions": [], "my_todos": [], "their_commitments": [], "topics": [], "people": [], "keywords": []}`。普通摘要只要求 `title`、`summary` 和三类标签。容忍代码块包裹;解析失败时把原文当作摘要保存、不带标签。
+- 存为 `memories(kind='conversation' 或 'summary')`,`text` 为可读的摘要,`title` 和 `details` 存结构化字段,`covers_from/covers_to` 记录时间段。
+- `get_conversation(id)` 返回这条记忆和时间段内的原始分句(带说话人)。
+
+### 补缺口(需求 4.6、4.7)
+
+- `locket keep <s:id>... [--off]`:按分段找到对应录音,设置保存标记。
+- `locket forget <id>...` 或 `locket forget --since T --until T`:先显示数量(转写、记忆、录音),输入 y 后删除;`--yes` 跳过确认。
+- Agent 新增工具 `keep_audio(ids)`(不可逆风险小,直接执行)和 `propose_delete_range(since, until)`(返回数量,由 `locket ask` 确认后执行)。
+- `store.count_range(since, until)` 用于确认前显示数量。
+
 ### cli.py
 
 命令:`locket init`、`locket serve [--source mic|network|file PATH]`、`locket ingest PATH [--summarize]`(一次性处理文件)、`locket demo [--mic 秒]`(端到端演示,临时数据目录,最后由子进程通过 MCP stdio 查询)、`locket mcp`、`locket ask "问题"`、`locket token add|list|revoke`、`locket profile`、`locket backup [PATH]`、`locket status`。`--source` 覆盖配置中的来源选择。
