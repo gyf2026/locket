@@ -1,0 +1,57 @@
+# 交接说明
+
+给接手开发的人或模型。读完这份文档加 `.kiro/` 下的文件,就可以继续开发,不需要之前的对话。
+
+## 项目目标
+参加 Kiroween 2026 黑客松(kiroween.devpost.com),**提交截止 2026-12-04**(请到 Devpost 核实具体时刻和时区)。单人参赛。项目 Locket:ESP32-S3 设备采集声音,电脑本地转写和总结,通过 MCP 为所有个人 Agent 提供记忆,Agent 也能写入观察。建议参赛分类 Frankenstein,最终以官方规则为准。
+
+## 评审要点(来自 2025 年规则解读,2026 年需对照官方规则)
+- 三项等权:潜在价值、Kiro 的使用深度、质量与设计。
+- 必须有公开仓库和 OSI 开源许可证(已加 MIT)。
+- 仓库根目录必须有 `.kiro/` 且不被 `.gitignore` 忽略(已确认没有忽略)。
+- 3 分钟以内的演示视频,评委要能安装并运行项目。
+- 需要一份说明,讲清楚怎么用 Kiro 的 specs、hooks、steering、MCP。
+- **没有硬件的评委必须能完整体验**,所以电脑麦克风和音频文件输入是必做项。
+
+## 当前状态(2026-11-24)
+已完成:
+- 工作区初始化,git 仓库已创建。
+- `server/`:uv 项目(Python 3.12),依赖已安装:mcp、faster-whisper、fastapi、uvicorn、sounddevice、numpy、httpx、pytest、pytest-asyncio。**还没有任何业务代码。**
+- `.kiro/steering/`:product.md、tech.md、structure.md。
+- `.kiro/specs/memory-hub/`:requirements.md、design.md、tasks.md(所有任务未开始)。
+- 开发板已识别,见 `docs/HARDWARE.md`。
+- 根目录 `.venv`:装了 esptool 和 platformio,用于固件烧录。
+
+未开始:全部业务代码、固件、README、演示材料。
+
+## 下一步(按顺序)
+1. 完成 `tasks.md` 的第 1 到 5 项(电脑端)。每完成一项,把对应的复选框改成 `[x]`,运行 `cd server && uv run pytest`,然后本地 git 提交。
+2. 做一个最小的端到端演示脚本:电脑麦克风说话 -> 转写入库 -> 用 MCP 查询到。
+3. 第 6 项固件。先按 `docs/HARDWARE.md` 里的办法确认引脚。**这一项需要用户配合**(问板子型号或让用户拍照),板子已连接在 `/dev/cu.usbmodem101`。
+4. 第 7 项提交材料。
+
+## 时间安排建议
+- 11-25 到 11-29:电脑端全部完成并有测试。
+- 11-30 到 12-02:固件。12-02 晚上若未跑通,就只提交软件版,把硬件作为原型在视频里展示。
+- 12-03:README、视频、Devpost 提交。留出缓冲。
+
+## 必须遵守的约定
+- 所有设计取舍和范围见 `.kiro/steering/` 与 `.kiro/specs/`。改动设计时同步更新 spec,这些文件本身就是 Kiro 使用深度的证据。
+- 不要把 `.kiro` 加进 `.gitignore`。
+- 不要推送到远程仓库、不要公开仓库、不要修改 MCP 的用户级配置,这些都要先问用户。
+- 安装大型依赖、删除文件之前先问用户。
+- 日志里不输出转写内容和密钥。
+
+## 需要记录的 Kiro 使用情况(写提交说明用)
+- Steering:产品原则、技术约定、目录结构。
+- Specs:需求、设计、任务清单,任务驱动开发。
+- Hooks:计划加两个,保存 `server/` 下的 Python 文件时自动运行相关测试;修改 `design.md` 时提醒同步 `tasks.md`。尚未创建。
+- MCP:项目本身就是一个 MCP 服务器。可以另外在 Kiro 里接入它,演示 Kiro 自己读取记忆。
+- 开发过程中遇到的问题和 Kiro 的帮助,随手记在 `docs/KIRO_NOTES.md`(尚未创建)。
+
+## 已知风险
+- 时间紧(约 10 天)。
+- 固件部分有不确定性:屏幕驱动、麦克风型号和引脚都未确认。
+- 本地 Whisper 的首次模型下载需要联网,并且体积较大。测试里不要依赖它。
+- `faster-whisper` 在 macOS 上走 CPU,`small` 模型在 M5 上应该够用,但没有实测。若速度不够,换 `base`。
+- 官方规则页(kiroween.devpost.com)当时返回 403,没有读到原文。提交前必须由用户核对规则。

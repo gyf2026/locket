@@ -1,0 +1,26 @@
+[project]
+name = "locket-server"
+version = "0.1.0"
+description = "Add your description here"
+authors = [
+    { name = "fgy", email = "fgy@homelab.local" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.0",
+    "faster-whisper>=1.2.1",
+    "httpx>=0.28.1",
+    "mcp>=2.3.0",
+    "numpy>=2.5.5",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "sounddevice>=0.5.6",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[project.scripts]
+locket-server = "locket_server:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

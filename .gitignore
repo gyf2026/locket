@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pio/
+.DS_Store
+# 本地数据:录音、数据库、模型缓存
+data/
+*.sqlite3
+*.wav
+.env
+# 注意:不要忽略 .kiro/ ,评审需要它
