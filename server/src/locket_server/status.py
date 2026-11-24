@@ -29,6 +29,14 @@ def storage_check(data_dir: Path) -> tuple[bool, str | None]:
     )
 
 
+def speaker_mode(cfg: Config, store: Store) -> dict[str, str]:
+    if not cfg.speaker.enabled:
+        return {"mode": "off", "detail": "已关闭"}
+    if store.get_voiceprint("me") is None:
+        return {"mode": "off", "detail": "未录入声纹(locket voice enroll)"}
+    return {"mode": "local", "detail": f"已录入声纹,阈值 {cfg.speaker.threshold}"}
+
+
 def privacy_modes(cfg: Config) -> dict[str, dict[str, str]]:
     if cfg.asr.provider == "local":
         asr = {"mode": "local", "detail": f"faster-whisper {cfg.asr.model}"}
@@ -73,7 +81,7 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
             "last_heartbeat": _local(runtime["updated_at"], tz) if runtime else None,
             "listen": rt.get("listen"),
         },
-        "privacy": privacy_modes(cfg),
+        "privacy": {**privacy_modes(cfg), "speaker": speaker_mode(cfg, store)},
         "storage": {
             "persistent": persistent,
             "warning": warning,
@@ -88,6 +96,7 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
         "counts": {
             "segments": stats["segments"],
             "summaries": stats["memories"]["summary"],
+            "conversations": stats["memories"]["conversation"],
             "observations": stats["memories"]["observation"],
             "profiles": stats["memories"]["profile"],
         },
@@ -100,6 +109,7 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
         "last": {
             "segment": _local(stats["last_segment_at"], tz),
             "summary": _local(stats["last_summary_at"], tz),
+            "conversation": _local(stats["last_conversation_at"], tz),
             "profile": _local(stats["last_profile_at"], tz),
         },
         "timezone": getattr(tz, "key", None) or str(tz),

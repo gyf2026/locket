@@ -123,3 +123,32 @@ def test_memories_exclude_raw_transcripts(store: Store, cfg: Config) -> None:
     items = client.get("/api/memories").json()["items"]
     assert [i["text"] for i in items] == ["这是一条摘要"]
     assert "不应出现在看板" not in client.get("/").text
+
+
+def test_index_endpoints(store: Store, cfg: Config) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    sys_src = store.ensure_source("locket", "system")
+    at = datetime.now(ZoneInfo("UTC"))
+    store.add_memory(sys_src, "conversation", "预算会议", created_at=at, covers_from=at, covers_to=at,
+                     title="预算", details={"my_todos": ["出表"]}, tags={"topic": ["预算"], "person": ["老王"]})  # fmt: skip
+    store.add_memory(sys_src, "summary", "别的事", created_at=at, tags={"topic": ["演示"]})
+    client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000))
+    tags = client.get("/api/tags").json()
+    assert {t["name"] for t in tags["topics"]} == {"预算", "演示"} and tags["people"][0]["name"] == "老王"
+    items = client.get("/api/memories?topic=预算").json()["items"]
+    assert [i["title"] for i in items] == ["预算"]
+    assert [i["kind"] for i in client.get("/api/memories").json()["items"]][0] in {"conversation", "summary"}
+    today = at.astimezone(cfg.tzinfo()).date().isoformat()
+    day = client.get(f"/api/day?date={today}").json()
+    assert len(day["conversations"]) == 1 and len(day["summaries"]) == 1
+    assert client.get("/api/day?date=bad").status_code == 400
+    status = client.get("/api/status").json()
+    assert status["privacy"]["speaker"]["mode"] == "off" and status["counts"]["conversations"] == 1
+
+
+def test_page_script_has_no_raw_newline_in_strings() -> None:
+    from locket_server.dashboard import PAGE
+
+    assert '.split("\\n")' in PAGE

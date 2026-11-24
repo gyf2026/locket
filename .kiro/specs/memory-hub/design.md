@@ -161,7 +161,8 @@ audio_hours = 24
 ### dashboard.py
 
 - `GET /`:单页 HTML(无外部依赖,内联 CSS 和少量 JS),每 5 秒刷新 `/api/status`。
-- `GET /api/status`:与 `get_status` 相同的 JSON。`GET /api/memories?limit=20`:最近的摘要和观察。
+- `GET /api/status`:与 `get_status` 相同的 JSON,含说话人标注状态。`GET /api/memories?limit=20[&topic=|&person=]`:最近的交谈、摘要、观察、画像,可按标签筛选。`GET /api/tags`:主题和人物。`GET /api/day?date=`:某一天的汇总。
+- 页面:主题和人物标签可点击筛选;日期选择器按天浏览;交谈显示标题、决定、我的待办、对方答应。
 - 回环地址免令牌,其他地址需要 `read` 令牌(Bearer 或 `?token=`)。
 
 ### 索引(需求 10)

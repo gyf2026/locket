@@ -12,11 +12,12 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from .ingest import bearer_token
-from .service import MemoryService
+from .service import InvalidInput, MemoryService
 from .store import Principal, Store
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 OWNER = Principal("dashboard", frozenset({"read"}))
+DASHBOARD_KINDS = ("conversation", "summary", "observation", "profile")
 
 
 def dashboard_router(
@@ -49,11 +50,32 @@ def dashboard_router(
 
     @router.get("/api/memories")
     def api_memories(
-        request: Request, token: str | None = Query(default=None), limit: int = Query(default=20, ge=1, le=100)
+        request: Request,
+        token: str | None = Query(default=None),
+        limit: int = Query(default=20, ge=1, le=100),
+        topic: str | None = Query(default=None),
+        person: str | None = Query(default=None),
     ) -> dict[str, Any]:
+        """摘要、交谈、观察、画像;不返回原始转写。"""
         p = principal(request, token)
-        items = store.memories(kinds=["summary", "observation", "profile"], limit=limit)
-        return {"items": [service.get_items(p, [i.id])[0] for i in items]}
+        if topic or person:
+            return {"items": service.search_memory(p, limit=limit, topic=topic, person=person)}
+        items = store.memories(kinds=list(DASHBOARD_KINDS), limit=limit)
+        by_id = {d["id"]: d for d in service.get_items(p, [i.id for i in items])}
+        return {"items": [by_id[i.id] for i in items if i.id in by_id]}  # 保持从新到旧
+
+    @router.get("/api/tags")
+    def api_tags(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:
+        p = principal(request, token)
+        return {"topics": service.list_tags(p, "topic", limit=30), "people": service.list_tags(p, "person", limit=30)}
+
+    @router.get("/api/day")
+    def api_day(request: Request, token: str | None = Query(default=None), date: str | None = None) -> dict[str, Any]:
+        p = principal(request, token)
+        try:
+            return service.get_day(p, date)
+        except InvalidInput as err:
+            raise HTTPException(400, str(err)) from None
 
     return router
 
@@ -112,6 +134,16 @@ PAGE = """<!doctype html>
   .mem .when { color:var(--mute); font-size:13px; }
   .mem .kind { font-size:12px; color:var(--mute); border:1px solid var(--line); border-radius:6px; padding:0 6px; margin-left:6px; }
   .empty { color:var(--mute); }
+  .mem .title { font-weight:600; margin-top:2px; }
+  .mem .detail { color:var(--mute); font-size:13px; margin-top:4px; }
+  .chips { margin-top:6px; display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { font-size:12px; padding:1px 8px; border-radius:999px; border:1px solid var(--line); cursor:pointer;
+          background:transparent; color:var(--ink); }
+  .chip.person { border-style:dashed; }
+  .chip.on { background:var(--ink); color:var(--card); }
+  .toolbar { display:flex; gap:8px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
+  .toolbar input, .toolbar button { font:inherit; padding:2px 8px; border-radius:8px; border:1px solid var(--line);
+          background:var(--card); color:var(--ink); }
   footer { color:var(--mute); font-size:12px; padding:0 28px 24px; }
 </style>
 </head>
@@ -126,11 +158,12 @@ PAGE = """<!doctype html>
   <section class="card"><h2>处理位置</h2>
     <div class="row"><span>语音识别</span><span id="asr"></span></div>
     <div class="row"><span>总结模型</span><span id="llm"></span></div>
+    <div class="row"><span>区分说话人</span><span id="speaker"></span></div>
     <div class="row"><span>数据持久化</span><span id="persist"></span></div>
   </section>
   <section class="card"><h2>记忆</h2>
     <div class="row"><span>转写分段</span><span id="c-seg" class="big">-</span></div>
-    <div class="row"><span>摘要 / 观察 / 画像</span><span id="c-mem"></span></div>
+    <div class="row"><span>交谈 / 摘要 / 观察 / 画像</span><span id="c-mem"></span></div>
     <div class="row"><span>录音</span><span id="c-audio"></span></div>
   </section>
   <section class="card"><h2>最近</h2>
@@ -139,7 +172,15 @@ PAGE = """<!doctype html>
     <div class="row"><span>画像</span><span id="l-pro">-</span></div>
     <div class="row"><span>识别队列</span><span id="queue">-</span></div>
   </section>
-  <section class="card wide"><h2>最近的摘要与观察</h2><div id="memories" class="empty">还没有摘要</div></section>
+  <section class="card wide"><h2>主题与人物</h2><div id="tags" class="chips empty">还没有标签</div></section>
+  <section class="card wide"><h2>记忆</h2>
+    <div class="toolbar">
+      <button id="btn-recent">最近</button>
+      <input type="date" id="day"><span id="day-info" class="empty"></span>
+      <span id="filter" class="empty"></span>
+    </div>
+    <div id="memories" class="empty">还没有记忆</div>
+  </section>
 </main>
 <footer>每 5 秒刷新。看板不显示原始转写全文。<span id="tz"></span></footer>
 <script>
@@ -168,7 +209,7 @@ function render(s) {
   if (!s.serve.running) warn.push("locket serve 没有在运行,设备和麦克风的声音不会被记录。");
   $("banner").style.display = warn.length ? "block" : "none";
   $("banner").textContent = warn.join(" ");
-  mode($("asr"), s.privacy.asr); mode($("llm"), s.privacy.llm);
+  mode($("asr"), s.privacy.asr); mode($("llm"), s.privacy.llm); mode($("speaker"), s.privacy.speaker);
   $("persist").textContent = s.storage.persistent ? "是" : "否";
   const box = $("sources");
   box.className = s.sources.length ? "" : "empty";
@@ -180,7 +221,7 @@ function render(s) {
     return row;
   }) : [document.createTextNode("还没有来源连接")]));
   $("c-seg").textContent = s.counts.segments;
-  $("c-mem").textContent = [s.counts.summaries, s.counts.observations, s.counts.profiles].join(" / ");
+  $("c-mem").textContent = [s.counts.conversations, s.counts.summaries, s.counts.observations, s.counts.profiles].join(" / ");
   $("c-audio").textContent = s.audio.files + " 个 · " + size(s.audio.bytes) + " · 保留 " + s.audio.retention_hours + " 小时";
   $("l-seg").textContent = when(s.last.segment); $("l-sum").textContent = when(s.last.summary);
   $("l-pro").textContent = when(s.last.profile);
@@ -188,29 +229,70 @@ function render(s) {
   $("queue").textContent = p.asr ? `排队 ${p.queued} · 完成 ${p.processed} · 失败 ${p.failed}` : "-";
   $("tz").textContent = " 时区 " + s.timezone + "。";
 }
-const KIND = { summary: "摘要", observation: "观察", profile: "画像" };
-function renderMemories(items) {
+const KIND = { summary: "摘要", conversation: "交谈", observation: "观察", profile: "画像" };
+const DETAIL = { decisions: "决定", my_todos: "我的待办", their_commitments: "对方答应" };
+let view = { mode: "recent" };  // recent | day | tag
+const api = (path) => fetch(path + (path.includes("?") ? "&" : "?") + (token ? "token=" + encodeURIComponent(token) : ""), { headers }).then((r) => r.json());
+function memoryRow(m) {
+  const row = el("div", "mem");
+  const head = el("div", "when", when(m.time) + " · " + m.source);
+  head.append(el("span", "kind", KIND[m.kind] || m.kind));
+  row.append(head);
+  if (m.title) row.append(el("div", "title", m.title));
+  row.append(el("div", null, (m.text || "").split("\\n")[0]));
+  for (const [k, label] of Object.entries(DETAIL)) {
+    if (m.details && m.details[k] && m.details[k].length) row.append(el("div", "detail", label + ":" + m.details[k].join(";")));
+  }
+  const tags = m.tags || {};
+  const chips = el("div", "chips");
+  (tags.topic || []).forEach((t) => chips.append(chip(t, "topic")));
+  (tags.person || []).forEach((t) => chips.append(chip(t, "person")));
+  if (chips.childNodes.length) row.append(chips);
+  return row;
+}
+function chip(name, type, count) {
+  const on = view.mode === "tag" && view.type === type && view.name === name;
+  const c = el("button", "chip " + type + (on ? " on" : ""), (type === "person" ? "@" : "#") + name + (count ? " " + count : ""));
+  c.onclick = () => { view = on ? { mode: "recent" } : { mode: "tag", type, name }; refresh(); };
+  return c;
+}
+function renderMemories(items, emptyText) {
   const box = $("memories");
   box.className = items.length ? "" : "empty";
-  box.replaceChildren(...(items.length ? items.map((m) => {
-    const row = el("div", "mem");
-    const head = el("div", "when", when(m.time) + " · " + m.source);
-    head.append(el("span", "kind", KIND[m.kind] || m.kind));
-    row.append(head, el("div", null, m.text));
-    return row;
-  }) : [document.createTextNode("还没有摘要")]));
+  box.replaceChildren(...(items.length ? items.map(memoryRow) : [document.createTextNode(emptyText)]));
+}
+function renderTags(t) {
+  const box = $("tags");
+  const all = [...t.topics.map((x) => chip(x.name, "topic", x.count)), ...t.people.map((x) => chip(x.name, "person", x.count))];
+  box.className = "chips" + (all.length ? "" : " empty");
+  box.replaceChildren(...(all.length ? all : [document.createTextNode("还没有标签")]));
+}
+async function loadMemories() {
+  $("filter").textContent = view.mode === "tag" ? "筛选:" + (view.type === "person" ? "@" : "#") + view.name : "";
+  $("day-info").textContent = "";
+  if (view.mode === "day") {
+    const d = await api("api/day?date=" + view.date);
+    const items = [...d.conversations, ...d.summaries, ...d.observations].sort((a, b) => (a.time < b.time ? 1 : -1));
+    const u = d.utterances || {};
+    $("day-info").textContent = `交谈 ${d.conversations.length} · 我 ${u.me || 0} 句 · 他人 ${u.other || 0} 句`;
+    renderMemories(items, "这一天没有记忆");
+  } else if (view.mode === "tag") {
+    const q = view.type === "person" ? "person=" : "topic=";
+    renderMemories((await api("api/memories?limit=50&" + q + encodeURIComponent(view.name))).items, "没有匹配的记忆");
+  } else {
+    renderMemories((await api("api/memories")).items, "还没有记忆");
+  }
 }
 async function refresh() {
   try {
-    const [s, m] = await Promise.all([
-      fetch("api/status" + location.search, { headers }).then((r) => r.json()),
-      fetch("api/memories" + location.search, { headers }).then((r) => r.json()),
-    ]);
-    render(s); renderMemories(m.items);
+    const [s, t] = await Promise.all([api("api/status"), api("api/tags")]);
+    render(s); renderTags(t); await loadMemories();
   } catch (e) {
     $("serve-dot").className = "dot bad"; $("serve-text").textContent = "无法连接";
   }
 }
+$("btn-recent").onclick = () => { view = { mode: "recent" }; $("day").value = ""; refresh(); };
+$("day").onchange = (e) => { view = e.target.value ? { mode: "day", date: e.target.value } : { mode: "recent" }; refresh(); };
 refresh(); setInterval(refresh, 5000);
 </script>
 </body>

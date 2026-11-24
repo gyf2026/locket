@@ -45,6 +45,15 @@
 - 任务 6.1 Docker 文件已写好,**还没有构建过**(本机没有 Docker)。用户会在 Windows 电脑上验证:`docker compose up -d --build`、看板令牌页、`down` 再 `up` 数据还在、`stop` 正常退出。验证后再勾选。
 - 麦克风输入只用假设备测过,真实麦克风需要用户运行 `locket demo --mic 15` 确认(macOS 会请求麦克风权限)。
 
+## 记忆增强(2026-11-25 凌晨,任务 9)
+
+- 索引:主题/人物/关键词标签,按日期 `get_day`,`list_topics`、`list_people`,检索可按标签和类型筛选。
+- 区分说话人:只分「我」和「他人」(用户决定先不细分对方是谁)。`locket voice enroll` 录入声纹,模型 sherpa-onnx CAM++(28MB,在 `server/data/models/speaker/`)。
+- 交谈记忆:有他人说话时整理成 conversation,含决定、我的待办、对方答应。
+- 补缺口:`locket keep`、`locket forget --since --until`。
+- 用 macOS 合成语音实测:两人对话 4 句全部标对说话人,GLM 生成的交谈记忆结构正确。**真实人声没测过**,需要用户录入自己的声纹,用 `locket voice test` 校准阈值(默认 0.7)。
+- 已知误差:说话人交替处的一两个字可能归错。
+
 ## 下一步(按顺序)
 1. 完成 `tasks.md` 的第 1 到 5 项(电脑端)。每完成一项,把对应的复选框改成 `[x]`,运行 `cd server && uv run pytest`,然后本地 git 提交。
 2. 做一个最小的端到端演示脚本:电脑麦克风说话 -> 转写入库 -> 用 MCP 查询到。
