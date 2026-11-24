@@ -156,6 +156,7 @@ def in_container() -> bool:
 
 def load_config() -> Config:
     path = _find_config_file()
+    load_env_file(_find_env_file(path))
     raw = _read_toml(path) if path else {}
     merged = _merge(DEFAULTS, raw, prefix="")
     _apply_env(merged, path=[])
@@ -171,6 +172,30 @@ def _find_config_file() -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def _find_env_file(config_path: Path | None) -> Path | None:
+    explicit = os.environ.get("LOCKET_ENV_FILE")
+    if explicit:
+        return Path(explicit)
+    candidates = ([config_path.parent / ".env"] if config_path else []) + [Path(".env")]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def load_env_file(path: Path | None) -> None:
+    """把 .env 中的 KEY=VALUE 放进环境变量。已存在的环境变量优先,不覆盖。"""
+    if path is None or not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip().removeprefix("export ").strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
 
 
 def _read_toml(path: Path) -> dict[str, Any]:

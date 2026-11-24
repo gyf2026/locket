@@ -84,6 +84,7 @@ audio_hours = 24
 - 「本地」的判断:主机为 `localhost`、`127.0.0.0/8`、`::1`、`host.docker.internal`,或私有网段地址(10/8、172.16/12、192.168/16)。其余都算云端。
 - 云端且 `consent = false` 时抛出 `ConsentRequired`,消息说明会发送什么数据(ASR:录音;LLM:转写文本和摘要)、发往哪个主机。
 - 密钥只在调用时从 `api_key_env` 指向的环境变量读取,配置对象的 `repr` 不含密钥。
+- 密钥文件:加载配置时读取 `.env`(路径按顺序为 `LOCKET_ENV_FILE` > 配置文件同目录 > 当前目录),把其中的 `KEY=VALUE` 放进环境变量,已存在的环境变量不覆盖。`.env` 被 git 忽略,写入时权限设为 600。容器里用 compose 的 `env_file` 传入,不放进数据卷。
 
 ### store.py(SQLite,WAL 模式)
 
@@ -134,6 +135,8 @@ audio_hours = 24
 ### llm.py
 
 - `ChatClient` 接口:`chat(messages, tools?) -> ChatReply`。`OpenAICompatClient` 用 httpx 调用 `/chat/completions`,本地(Ollama、LM Studio)和云端同一套代码。`FakeChatClient` 用于测试。
+- `list_models()` 调用 `GET /models`。
+- `locket llm setup`:交互式配置。用户输入 Base URL 和密钥(密钥输入不回显),程序列出该服务的模型,按名称选出目标模型(默认 `GLM 5.4`,忽略大小写和标点,多个候选时取最短的),发一条测试消息确认可用。服务为云端时显示隐私说明并要求用户输入 y 确认。确认后把 `[llm]` 段写入配置文件(`api_key_env = "LOCKET_LLM_API_KEY"`,`consent = true`),密钥写入 `.env`。失败时不写任何文件。
 
 ### service.py(MemoryService)
 

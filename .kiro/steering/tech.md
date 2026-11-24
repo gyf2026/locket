@@ -7,7 +7,7 @@
 - 存储:SQLite(标准库 sqlite3),全文检索用 FTS5。录音文件存在 data/audio/,按时间命名,24 小时后清理。
 - MCP:官方 `mcp` Python SDK,暴露读写记忆的工具。
 - 记忆整理 Agent 的模型通过 OpenAI 兼容的 HTTP 接口调用,本地(如 Ollama)和云端都用同一套配置。
-- 配置用 TOML 文件加环境变量,密钥只放环境变量,不写进代码和日志。
+- 配置用 TOML 文件加环境变量,密钥只放环境变量或被 git 忽略的 `.env`(权限 600),不写进代码、配置文件和日志。
 - 核心(切段、转写、入库、总结、MemoryService)不依赖具体的音频来源、ASR、LLM 和平台。外围通过 `AudioSource`、`ASR`、`ChatClient` 接口接入,由配置选择。
 - 云端 ASR 和云端 LLM 必须在配置里写 `consent = true` 才能启用,否则拒绝启动。
 

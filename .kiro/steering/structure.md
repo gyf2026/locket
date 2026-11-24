@@ -12,6 +12,7 @@ server/           电脑端服务(Python)
     segmenter.py  按语音停顿切段(纯逻辑)
     ingest.py     音频接入(WebSocket、电脑麦克风、文件)与 Pipeline
     llm.py        OpenAI 兼容的 chat 客户端
+    llm_setup.py  locket llm setup 交互式配置
     summarize.py  转写文本的整理与总结、每日画像
     service.py    业务层(MCP、看板、Agent 共用),令牌范围检查
     agent.py      记忆整理 Agent(检索、删除、问答)

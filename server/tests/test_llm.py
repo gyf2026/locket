@@ -1,0 +1,269 @@
+import json
+import os
+import stat
+import sys
+import tomllib
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+
+from locket_server.config import load_config
+from locket_server.llm import (
+    ChatReply,
+    FakeChatClient,
+    LLMError,
+    OpenAICompatClient,
+    build_chat_client,
+    pick_model,
+)
+from locket_server.llm_setup import run_setup, update_toml_section
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    yield
+
+
+def mock_client(handler) -> httpx.Client:  # noqa: ANN001
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+# --- 4.1 客户端 ---
+
+
+def test_chat_sends_openai_request() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["url"] = str(req.url)
+        seen["auth"] = req.headers.get("authorization")
+        seen["body"] = json.loads(req.content)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "你好"}}]})
+
+    c = OpenAICompatClient("https://llm.example.com/v1/", "glm-5.4", api_key="sk-x", client=mock_client(handler))
+    reply = c.chat([{"role": "user", "content": "hi"}])
+    assert reply == ChatReply("你好", [])
+    assert seen["url"] == "https://llm.example.com/v1/chat/completions"
+    assert seen["auth"] == "Bearer sk-x"
+    assert seen["body"]["model"] == "glm-5.4"  # type: ignore[index]
+    assert "tools" not in seen["body"]  # type: ignore[operator]
+
+
+def test_chat_parses_tool_calls() -> None:
+    body = {
+        "choices": [
+            {
+                "message": {
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"query":"会议"}'}}
+                    ],
+                }
+            }
+        ]
+    }
+    c = OpenAICompatClient("http://x/v1", "m", client=mock_client(lambda r: httpx.Response(200, json=body)))
+    reply = c.chat([], tools=[{"type": "function", "function": {"name": "search"}}])
+    assert reply.content is None
+    assert reply.tool_calls[0].name == "search"
+    assert reply.tool_calls[0].arguments == {"query": "会议"}
+
+
+def test_bad_tool_arguments_become_empty() -> None:
+    body = {"choices": [{"message": {"tool_calls": [{"id": "c", "function": {"name": "f", "arguments": "{oops"}}]}}]}
+    c = OpenAICompatClient("http://x/v1", "m", client=mock_client(lambda r: httpx.Response(200, json=body)))
+    assert c.chat([]).tool_calls[0].arguments == {}
+
+
+def test_http_error_hides_key() -> None:
+    c = OpenAICompatClient(
+        "http://x/v1", "m", api_key="sk-supersecret", client=mock_client(lambda r: httpx.Response(401, text="bad key"))
+    )
+    with pytest.raises(LLMError) as err:
+        c.chat([])
+    assert "401" in str(err.value)
+    assert "sk-supersecret" not in str(err.value)
+
+
+def test_network_error_wrapped() -> None:
+    def boom(req: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(LLMError):
+        OpenAICompatClient("http://x/v1", "m", client=mock_client(boom)).chat([])
+
+
+def test_list_models() -> None:
+    body = {"data": [{"id": "glm-5.4"}, {"id": "glm-4.6"}]}
+    c = OpenAICompatClient("http://x/v1", "", client=mock_client(lambda r: httpx.Response(200, json=body)))
+    assert c.list_models() == ["glm-5.4", "glm-4.6"]
+
+
+@pytest.mark.parametrize(
+    ("ids", "expected"),
+    [
+        (["glm-4.6", "GLM-5.4", "glm-5.4-air"], "GLM-5.4"),
+        (["zhipu/glm-5.4-flash", "glm-5.4-air"], "glm-5.4-air"),
+        (["glm_5_4"], "glm_5_4"),
+        (["glm-5.40", "gpt-x"], None),
+        (["qwen3"], None),
+    ],
+)
+def test_pick_model(ids: list[str], expected: str | None) -> None:
+    assert pick_model(ids, "GLM 5.4") == expected
+
+
+def test_fake_chat_client_records() -> None:
+    fake = FakeChatClient(["一", ChatReply("二", [])])
+    assert fake.chat([{"role": "user", "content": "a"}]).content == "一"
+    assert fake.chat([]).content == "二"
+    assert len(fake.requests) == 2
+
+
+def test_build_chat_client_disabled_by_default() -> None:
+    assert build_chat_client(load_config()) is None
+
+
+def test_build_chat_client_reads_key_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "locket.toml").write_text(
+        '[llm]\nbase_url = "https://llm.example.com/v1"\nmodel = "glm-5.4"\n'
+        'api_key_env = "LOCKET_LLM_API_KEY"\nconsent = true\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text("LOCKET_LLM_API_KEY=sk-from-file\n", encoding="utf-8")
+    client = build_chat_client(load_config())
+    assert isinstance(client, OpenAICompatClient)
+    assert client.describe() == "cloud:llm.example.com/glm-5.4"
+    assert os.environ["LOCKET_LLM_API_KEY"] == "sk-from-file"
+
+
+# --- .env 加载 ---
+
+
+def test_env_file_does_not_override_real_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".env").write_text('# 注释\nLOCKET_A="from file"\nLOCKET_B=b\n\nbad line\n', encoding="utf-8")
+    monkeypatch.setenv("LOCKET_B", "from env")
+    monkeypatch.delenv("LOCKET_A", raising=False)
+    load_config()
+    assert os.environ["LOCKET_A"] == "from file"
+    assert os.environ["LOCKET_B"] == "from env"
+    monkeypatch.delenv("LOCKET_A")
+
+
+# --- 4.1a 交互式配置 ---
+
+
+class Prompts:
+    def __init__(self, answers: list[str]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def __call__(self, prompt: str) -> str:
+        self.asked.append(prompt)
+        return self.answers.pop(0)
+
+
+def setup_handler(models: list[str], chat_status: int = 200):  # noqa: ANN201
+    calls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(f"{req.method} {req.url.path}")
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": m} for m in models]})
+        if chat_status != 200:
+            return httpx.Response(chat_status, text="nope")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    return handler, calls
+
+
+def run(tmp_path: Path, answers: list[str], models: list[str], chat_status: int = 200):  # noqa: ANN201
+    handler, calls = setup_handler(models, chat_status)
+    out: list[str] = []
+    inputs = Prompts(answers[:1] + answers[2:])
+    code = run_setup(
+        ask=inputs,
+        ask_secret=lambda p: answers[1],
+        say=out.append,
+        config_path=tmp_path / "locket.toml",
+        env_path=tmp_path / ".env",
+        make_client=lambda url, key, model: OpenAICompatClient(url, model, api_key=key, client=mock_client(handler)),
+        target="GLM 5.4",
+    )
+    return code, "\n".join(out), calls
+
+
+def test_setup_writes_config_and_env(tmp_path: Path) -> None:
+    (tmp_path / "locket.toml").write_text('[asr]\nmodel = "small"\n\n[llm]\nmodel = "old"\n', encoding="utf-8")
+    code, out, calls = run(tmp_path, ["https://llm.example.com/v1", "sk-new", "y"], ["glm-4.6", "glm-5.4"])
+    assert code == 0, out
+    cfg = tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8"))
+    assert cfg["asr"]["model"] == "small"
+    assert cfg["llm"] == {
+        "base_url": "https://llm.example.com/v1",
+        "model": "glm-5.4",
+        "api_key_env": "LOCKET_LLM_API_KEY",
+        "consent": True,
+    }
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "LOCKET_LLM_API_KEY=sk-new" in env_text
+    assert "sk-new" not in (tmp_path / "locket.toml").read_text(encoding="utf-8")
+    assert "sk-new" not in out
+    assert calls == ["GET /v1/models", "POST /v1/chat/completions"]
+    if sys.platform != "win32":
+        assert stat.S_IMODE((tmp_path / ".env").stat().st_mode) == 0o600
+
+
+def test_setup_keeps_other_env_entries(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("OTHER=1\nLOCKET_LLM_API_KEY=old\n", encoding="utf-8")
+    code, _, _ = run(tmp_path, ["https://llm.example.com/v1", "sk-new", "y"], ["glm-5.4"])
+    assert code == 0
+    text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "OTHER=1" in text and "LOCKET_LLM_API_KEY=sk-new" in text and "old" not in text
+
+
+def test_setup_declined_consent_writes_nothing(tmp_path: Path) -> None:
+    code, out, _ = run(tmp_path, ["https://llm.example.com/v1", "sk", "n"], ["glm-5.4"])
+    assert code != 0
+    assert "隐私" in out
+    assert not (tmp_path / "locket.toml").exists() and not (tmp_path / ".env").exists()
+
+
+def test_setup_model_not_found_lets_user_choose(tmp_path: Path) -> None:
+    code, out, _ = run(tmp_path, ["https://llm.example.com/v1", "sk", "2", "y"], ["qwen3", "deepseek-v4"])
+    assert code == 0, out
+    assert "未找到" in out
+    assert tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8"))["llm"]["model"] == "deepseek-v4"
+
+
+def test_setup_chat_failure_writes_nothing(tmp_path: Path) -> None:
+    code, out, _ = run(tmp_path, ["https://llm.example.com/v1", "sk"], ["glm-5.4"], chat_status=403)
+    assert code != 0
+    assert "403" in out
+    assert not (tmp_path / "locket.toml").exists()
+
+
+def test_setup_local_needs_no_consent(tmp_path: Path) -> None:
+    code, out, _ = run(tmp_path, ["http://localhost:11434/v1", ""], ["glm-5.4"])
+    assert code == 0, out
+    cfg = tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8"))
+    assert cfg["llm"]["consent"] is False
+
+
+def test_setup_rejects_bad_url(tmp_path: Path) -> None:
+    code, out, _ = run(tmp_path, ["ftp://x", "sk"], [])
+    assert code != 0 and "http" in out
+
+
+def test_update_toml_section_appends_and_replaces(tmp_path: Path) -> None:
+    path = tmp_path / "c.toml"
+    update_toml_section(path, "llm", {"model": "a"})
+    update_toml_section(path, "llm", {"model": 'b"q', "consent": True})
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert data == {"llm": {"model": 'b"q', "consent": True}}

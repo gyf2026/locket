@@ -9,3 +9,6 @@ data/
 *.wav
 .env
 # 注意:不要忽略 .kiro/ ,评审需要它
+# 个人配置,示例见 server/locket.example.toml
+locket.toml
+*.tmp
