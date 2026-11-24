@@ -1,0 +1,281 @@
+"""配置加载:TOML 文件加环境变量,环境变量优先。
+
+密钥不进配置文件,配置里只写环境变量的名称,调用时再读取。
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import tomllib
+from dataclasses import dataclass, field
+from datetime import datetime, tzinfo
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+ENV_PREFIX = "LOCKET_"
+
+DEFAULTS: dict[str, Any] = {
+    "data_dir": "data",
+    "timezone": "",
+    "server": {"host": "127.0.0.1", "port": 8765},
+    "sources": {
+        "mic": {"enabled": False, "device": ""},
+        "network": {"enabled": True},
+    },
+    "asr": {
+        "provider": "local",
+        "model": "small",
+        "language": "",
+        "cloud": {"base_url": "", "model": "", "api_key_env": "", "consent": False},
+    },
+    "llm": {"base_url": "", "model": "", "api_key_env": "", "consent": False},
+    "summarize": {"interval_minutes": 10},
+    "retention": {"audio_hours": 24},
+}
+
+LOCAL_HOSTNAMES = {"localhost", "host.docker.internal"}
+
+
+class ConsentRequired(Exception):
+    """启用了云端服务,但用户没有在配置里确认隐私风险。"""
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """OpenAI 兼容的 HTTP 端点。"""
+
+    base_url: str
+    model: str
+    api_key_env: str
+    consent: bool
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.model)
+
+    @property
+    def is_local(self) -> bool:
+        return is_local_url(self.base_url)
+
+    @property
+    def host(self) -> str:
+        return urlparse(self.base_url).hostname or ""
+
+    def api_key(self) -> str | None:
+        """从环境变量读取密钥。不缓存,不出现在 repr 中。"""
+        if not self.api_key_env:
+            return None
+        return os.environ.get(self.api_key_env) or None
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    host: str
+    port: int
+
+
+@dataclass(frozen=True)
+class MicConfig:
+    enabled: bool
+    device: str
+
+
+@dataclass(frozen=True)
+class ASRConfig:
+    provider: str
+    model: str
+    language: str
+    cloud: Endpoint
+
+
+@dataclass(frozen=True)
+class LLMConfig(Endpoint):
+    @property
+    def enabled(self) -> bool:
+        return self.configured
+
+
+@dataclass(frozen=True)
+class Config:
+    data_dir: Path
+    timezone: str
+    server: ServerConfig
+    mic: MicConfig
+    network_enabled: bool
+    asr: ASRConfig
+    llm: LLMConfig
+    summarize_interval_minutes: int
+    audio_hours: int
+    config_path: Path | None = field(default=None)
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "locket.sqlite3"
+
+    @property
+    def audio_dir(self) -> Path:
+        return self.data_dir / "audio"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.data_dir / "models"
+
+    @property
+    def backups_dir(self) -> Path:
+        return self.data_dir / "backups"
+
+    def tzinfo(self) -> tzinfo:
+        """用户时区。未配置时用系统时区。"""
+        if self.timezone:
+            return ZoneInfo(self.timezone)
+        local = datetime.now().astimezone().tzinfo
+        assert local is not None
+        return local
+
+
+def is_local_url(url: str) -> bool:
+    """主机是回环、私有网段、mDNS 名称或 Docker 宿主机时视为本地。"""
+    host = (urlparse(url).hostname or "").lower()
+    if not host:
+        return False
+    if host in LOCAL_HOSTNAMES or host.endswith(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return addr.is_loopback or addr.is_private or addr.is_link_local
+
+
+def in_container() -> bool:
+    return os.environ.get("LOCKET_IN_CONTAINER") == "1" or Path("/.dockerenv").exists()
+
+
+def load_config() -> Config:
+    path = _find_config_file()
+    raw = _read_toml(path) if path else {}
+    merged = _merge(DEFAULTS, raw, prefix="")
+    _apply_env(merged, path=[])
+    return _build(merged, path)
+
+
+def _find_config_file() -> Path | None:
+    explicit = os.environ.get("LOCKET_CONFIG")
+    if explicit:
+        return Path(explicit)
+    data_dir = Path(os.environ.get("LOCKET_DATA_DIR", DEFAULTS["data_dir"]))
+    for candidate in (data_dir / "locket.toml", Path("locket.toml")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def _merge(defaults: dict[str, Any], given: dict[str, Any], prefix: str) -> dict[str, Any]:
+    """按默认值的结构合并,拒绝未知的键,避免拼写错误被静默忽略。"""
+    unknown = set(given) - set(defaults)
+    if unknown:
+        names = ", ".join(sorted(prefix + k for k in unknown))
+        raise ValueError(f"配置中有未知的项: {names}")
+    result: dict[str, Any] = {}
+    for key, default in defaults.items():
+        value = given.get(key, default)
+        if isinstance(default, dict):
+            result[key] = _merge(default, value if isinstance(value, dict) else {}, f"{prefix}{key}.")
+        else:
+            result[key] = value
+    return result
+
+
+def _apply_env(node: dict[str, Any], path: list[str]) -> None:
+    for key, value in node.items():
+        if isinstance(value, dict):
+            _apply_env(value, path + [key])
+            continue
+        env_name = ENV_PREFIX + "_".join(path + [key]).upper()
+        if env_name in os.environ:
+            node[key] = _coerce(os.environ[env_name], _default_type(path + [key]), env_name)
+
+
+def _default_type(path: list[str]) -> type:
+    node: Any = DEFAULTS
+    for key in path:
+        node = node[key]
+    return type(node)
+
+
+def _coerce(text: str, kind: type, name: str) -> Any:
+    if kind is bool:
+        lowered = text.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+        raise ValueError(f"{name} 应为布尔值")
+    if kind is int:
+        return int(text)
+    return text
+
+
+def _build(m: dict[str, Any], path: Path | None) -> Config:
+    asr, llm = m["asr"], m["llm"]
+    if asr["provider"] not in {"local", "cloud"}:
+        raise ValueError("asr.provider 只能是 local 或 cloud")
+    return Config(
+        data_dir=Path(m["data_dir"]).resolve(),
+        timezone=str(m["timezone"]),
+        server=ServerConfig(host=str(m["server"]["host"]), port=int(m["server"]["port"])),
+        mic=MicConfig(enabled=bool(m["sources"]["mic"]["enabled"]), device=str(m["sources"]["mic"]["device"])),
+        network_enabled=bool(m["sources"]["network"]["enabled"]),
+        asr=ASRConfig(
+            provider=asr["provider"],
+            model=str(asr["model"]),
+            language=str(asr["language"]),
+            cloud=Endpoint(**asr["cloud"]),
+        ),
+        llm=LLMConfig(**llm),
+        summarize_interval_minutes=int(m["summarize"]["interval_minutes"]),
+        audio_hours=int(m["retention"]["audio_hours"]),
+        config_path=path,
+    )
+
+
+def check_consent(cfg: Config) -> None:
+    """云端服务未经用户确认时拒绝启动。"""
+    if cfg.asr.provider == "cloud":
+        ep = cfg.asr.cloud
+        if not ep.configured:
+            raise ValueError("asr.provider = cloud,但 [asr.cloud] 的 base_url 或 model 未配置")
+        if not ep.is_local and not ep.consent:
+            raise ConsentRequired(
+                f"云端 ASR 会把录音发送到 {ep.host}。确认接受这一隐私风险后,"
+                "在配置的 [asr.cloud] 中写入 consent = true。"
+            )
+    if cfg.llm.enabled and not cfg.llm.is_local and not cfg.llm.consent:
+        raise ConsentRequired(
+            f"云端 LLM 会把转写文本、摘要和画像发送到 {cfg.llm.host}。确认接受这一隐私风险后,"
+            "在配置的 [llm] 中写入 consent = true。"
+        )
+
+
+def describe_privacy(cfg: Config) -> list[str]:
+    """启动时显示的本地/云端说明,不含密钥。"""
+    if cfg.asr.provider == "local":
+        asr = f"ASR: 本地 (faster-whisper {cfg.asr.model})"
+    elif cfg.asr.cloud.is_local:
+        asr = f"ASR: 本地网络服务 {cfg.asr.cloud.host}"
+    else:
+        asr = f"ASR: 云端 {cfg.asr.cloud.host} (录音会发送到该服务商)"
+    if not cfg.llm.enabled:
+        llm = "LLM: 未启用 (不做总结,转写仍可检索)"
+    elif cfg.llm.is_local:
+        llm = f"LLM: 本地 {cfg.llm.host} ({cfg.llm.model})"
+    else:
+        llm = f"LLM: 云端 {cfg.llm.host} ({cfg.llm.model},转写文本会发送到该服务商)"
+    return [asr, llm]
