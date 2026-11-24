@@ -23,6 +23,8 @@ Verify = Callable[[str], Principal | None]
 INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用户说话,本地转写并整理成记忆。
 开始对话时可以调用 get_current_context 了解用户最近在做什么,用 get_profile 了解用户的长期背景。
 回答涉及用户过去说过的话时,用 search_memory 检索,并说明时间和来源。
+记忆有索引:按日期用 get_day,按主题和人物先用 list_topics、list_people 查名称,再用 search_memory 的 topic、person 筛选。
+交谈记忆(kind=conversation)区分了用户本人和其他人,包含决定、用户的待办和对方答应的事;原文用 get_conversation。
 观察到值得长期记住的用户状态或偏好时,用 add_observation 写入(需要 write 权限)。
 时间参数用 ISO 8601;不带时区时按用户时区理解。记忆 id 以 s:(转写)或 m:(其他记忆)开头。"""
 
@@ -54,11 +56,41 @@ def build_mcp(service: MemoryService, verify: Verify, default: Principal | None 
     def get_current_context(ctx: Context, minutes: int = 30) -> dict[str, Any]:
         return run(ctx, lambda p: service.get_current_context(p, minutes))
 
-    @mcp.tool(description="按关键词检索记忆,结果从新到旧。多个词用空格分开表示都要出现。since/until 为 ISO 8601。需要 read。")
+    @mcp.tool(
+        description="检索记忆,结果从新到旧。query 为关键词,多个词用空格分开表示都要出现;可以不给 query,"
+        "只按 kind(segment/summary/conversation/observation/profile)、topic、person 筛选。"
+        "topic 和 person 的取值见 list_topics、list_people。since/until 为 ISO 8601。"
+        "转写分段带 speaker:me 是用户本人,other 是其他人。需要 read。"
+    )
     def search_memory(
-        ctx: Context, query: str, since: str | None = None, until: str | None = None, limit: int = 10
+        ctx: Context,
+        query: str = "",
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 10,
+        kind: str | None = None,
+        topic: str | None = None,
+        person: str | None = None,
     ) -> dict[str, Any]:
-        return {"items": run(ctx, lambda p: service.search_memory(p, query, since, until, limit))}
+        return {
+            "items": run(ctx, lambda p: service.search_memory(p, query, since, until, limit, kind, topic, person))
+        }
+
+    @mcp.tool(description="列出记忆中的主题及条目数、最近出现时间,按条目数排序。需要 read。")
+    def list_topics(ctx: Context, since: str | None = None, limit: int = 50) -> dict[str, Any]:
+        return {"topics": run(ctx, lambda p: service.list_tags(p, "topic", since, limit))}
+
+    @mcp.tool(description="列出记忆中提到的人物及条目数、最近出现时间。需要 read。")
+    def list_people(ctx: Context, since: str | None = None, limit: int = 50) -> dict[str, Any]:
+        return {"people": run(ctx, lambda p: service.list_tags(p, "person", since, limit))}
+
+    @mcp.tool(description="查看某一天(YYYY-MM-DD,默认今天)的记录:交谈、摘要、观察、主题、人物。需要 read。")
+    def get_day(ctx: Context, date: str | None = None) -> dict[str, Any]:
+        return run(ctx, lambda p: service.get_day(p, date))
+
+    @mcp.tool(description="读取一条交谈或摘要记忆(m: 开头的 id),以及它对应的原始转写和说话人。需要 read。")
+    def get_conversation(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002 - 工具参数名面向 Agent
+        return run(ctx, lambda p: service.get_conversation(p, id))
 
     @mcp.tool(description="读取用户的长期画像,以及各 Agent 写入的画像类观察。需要 read。")
     def get_profile(ctx: Context) -> dict[str, Any]:

@@ -17,7 +17,10 @@ MAX_STEPS = 6
 
 SYSTEM_PROMPT = """你是 Locket 的记忆整理助手,帮用户查找和管理自己的记忆。
 现在是 {now}(时区 {tz})。用户说的「今天」「昨天」「刚才」都按这个时区理解。
-记忆包括:设备听到的语音转写(kind=segment)、定时摘要(summary)、Agent 写入的观察(observation)和长期画像(profile)。
+记忆包括:设备听到的语音转写(kind=segment,speaker=me 是用户本人、other 是其他人)、定时摘要(summary)、
+交谈记忆(conversation,含决定、用户的待办 my_todos、对方答应的事 their_commitments)、Agent 写入的观察(observation)和长期画像(profile)。
+记忆带主题和人物标签。问某个主题或某个人时,先用 list_tags 查到准确名称,再用 search_memory 的 topic、person 筛选。
+问某一天发生了什么时用 get_day。
 每条记忆有 id(s: 开头是转写,m: 开头是其他记忆)、时间和来源。
 
 规则:
@@ -34,16 +37,19 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_memory",
-            "description": "按关键词检索记忆,结果按时间从新到旧。关键词至少一个字,多个词用空格分开表示都要出现。",
+            "description": "检索记忆,结果按时间从新到旧。query 为关键词(多个词用空格分开表示都要出现),"
+            "可以不给 query,只用 kind、topic、person 筛选。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
                     "since": {"type": "string", "description": "起始时间,ISO 8601"},
                     "until": {"type": "string", "description": "结束时间(不含),ISO 8601"},
+                    "kind": {"type": "string", "enum": ["segment", "summary", "conversation", "observation", "profile"]},
+                    "topic": {"type": "string"},
+                    "person": {"type": "string"},
                     "limit": {"type": "integer", "default": 20},
                 },
-                "required": ["query"],
             },
         },
     },
@@ -68,6 +74,34 @@ TOOLS: list[dict[str, Any]] = [
                 "properties": {"since": {"type": "string"}, "until": {"type": "string"}},
                 "required": ["since", "until"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_tags",
+            "description": "列出主题(topic)或人物(person)标签及条目数。",
+            "parameters": {
+                "type": "object",
+                "properties": {"type": {"type": "string", "enum": ["topic", "person"]}},
+                "required": ["type"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_day",
+            "description": "某一天(YYYY-MM-DD)的记录汇总:交谈、摘要、观察、主题、人物。",
+            "parameters": {"type": "object", "properties": {"date": {"type": "string"}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_conversation",
+            "description": "读取一条交谈或摘要记忆对应的原始转写(带说话人)。",
+            "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
         },
     },
     {
@@ -184,7 +218,14 @@ class MemoryAgent:
         p, svc = self.principal, self.service
         if name == "search_memory":
             return {"items": svc.search_memory(p, str(args.get("query", "")), args.get("since"), args.get("until"),
-                                               int(args.get("limit", 20)))}  # fmt: skip
+                                               int(args.get("limit", 20)), args.get("kind"), args.get("topic"),
+                                               args.get("person"))}  # fmt: skip
+        if name == "list_tags":
+            return {"tags": svc.list_tags(p, str(args.get("type", "topic")))}
+        if name == "get_day":
+            return svc.get_day(p, args.get("date"))
+        if name == "get_conversation":
+            return svc.get_conversation(p, str(args.get("id", "")))
         if name == "recent":
             return svc.get_current_context(p, int(args.get("minutes", 30)))
         if name == "list_between":

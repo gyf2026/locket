@@ -32,7 +32,7 @@
   - [x] 9.1 补缺口:`locket keep`、按时间范围删除(命令行和 Agent,执行前确认)(需求 4.6、4.7)
   - [x] 9.2 store:标签表、记忆类型 conversation、记忆详情字段、分段说话人字段,旧库迁移(需求 10.1、11.2、12.2)
   - [x] 9.3 summarize:整理时输出结构化 JSON(摘要或交谈、标签),参考已有主题(需求 10.1、10.2、12.1、12.2)
-  - [ ] 9.4 service、MCP、Agent:按主题/人物/类型筛选,list_topics、list_people、get_day、get_conversation(需求 10.3 到 10.5、12.3)
+  - [x] 9.4 service、MCP、Agent:按主题/人物/类型筛选,list_topics、list_people、get_day、get_conversation(需求 10.3 到 10.5、12.3)
   - [ ] 9.5 speaker.py:模型下载、voiceprints 表、按窗口打分标注「我/他人」;`locket voice enroll|test|forget|status`(需求 11.1、11.3、11.4)
   - [ ] 9.6 ASR 输出词级时间戳,Pipeline 按说话人拆句入库(需求 11.2)
   - [ ] 9.7 看板:标签、按日期浏览、交谈记忆展示;隐私说明更新(需求 8.1、11.3)

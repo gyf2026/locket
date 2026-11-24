@@ -59,6 +59,9 @@ def test_answers_with_tool_results(store: Store) -> None:
         "propose_delete",
         "propose_delete_range",
         "keep_audio",
+        "list_tags",
+        "get_day",
+        "get_conversation",
     }
 
 

@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, time, tzinfo
+from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from .store import MEMORY_KINDS, MemoryItem, Principal, Store
+from .store import MEMORY_KINDS, TAG_TYPES, MemoryItem, Principal, Store
 from .timeutil import from_iso, utcnow
 
 MAX_MINUTES = 60 * 24 * 7
@@ -37,6 +37,10 @@ def parse_user_time(text: str | None, tz: tzinfo) -> datetime | None:
     if len(text) == 10:  # 只有日期:当天 0 点
         dt = datetime.combine(dt.date(), time.min)
     return dt if dt.tzinfo else dt.replace(tzinfo=tz)
+
+
+def _ranked(counts: dict[str, int]) -> list[dict[str, Any]]:
+    return [{"name": k, "count": v} for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
 class MemoryService:
@@ -91,13 +95,81 @@ class MemoryService:
         }
 
     def search_memory(
-        self, p: Principal, query: str, since: str | None = None, until: str | None = None, limit: int = 10
+        self,
+        p: Principal,
+        query: str = "",
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 10,
+        kind: str | None = None,
+        topic: str | None = None,
+        person: str | None = None,
     ) -> list[dict[str, Any]]:
+        """关键词检索,可按类型、主题、人物、时间筛选;至少提供关键词或一个筛选条件。"""
         self._require(p, "read")
-        if not query.strip():
-            raise InvalidInput("query 不能为空")
+        kinds = [kind] if kind else None
+        if kind and kind not in (*MEMORY_KINDS, "segment"):
+            raise InvalidInput(f"kind 只能是 segment 或 {'、'.join(MEMORY_KINDS)}")
+        if not query.strip() and not (kind or topic or person):
+            raise InvalidInput("请提供 query,或者 kind、topic、person 中的至少一个")
         limit = max(1, min(limit, MAX_LIMIT))
-        return [self._item(i) for i in self.store.search(query, self._time(since), self._time(until), limit)]
+        found = self.store.search(query, self._time(since), self._time(until), limit, kinds, topic, person)
+        return [self._item(i) for i in found]
+
+    def list_tags(self, p: Principal, tag_type: str, since: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        self._require(p, "read")
+        if tag_type not in TAG_TYPES:
+            raise InvalidInput(f"标签类型只能是 {'、'.join(TAG_TYPES)}")
+        rows = self.store.tag_counts(tag_type, self._time(since), max(1, min(limit, 200)))
+        return [{"name": r["value"], "count": r["count"], "last": self._local_iso(r["last"])} for r in rows]
+
+    def get_day(self, p: Principal, day: str | None = None) -> dict[str, Any]:
+        """某一天(默认今天)的记录:交谈、摘要、观察,主题和人物计数,我/他人的分句数。"""
+        self._require(p, "read")
+        target = self._date(day)
+        start = datetime.combine(target, time.min, self.tz)
+        end = start + timedelta(days=1)
+        mems = list(reversed(self.store.memories(kinds=["conversation", "summary", "observation"], since=start, until=end, limit=200)))
+        topics: dict[str, int] = {}
+        people: dict[str, int] = {}
+        for m in mems:
+            for name in (m.tags or {}).get("topic", []):
+                topics[name] = topics.get(name, 0) + 1
+            for name in (m.tags or {}).get("person", []):
+                people[name] = people.get(name, 0) + 1
+        return {
+            "date": target.isoformat(),
+            "timezone": self.tz_name(),
+            "conversations": [self._item(m) for m in mems if m.kind == "conversation"],
+            "summaries": [self._item(m) for m in mems if m.kind == "summary"],
+            "observations": [self._item(m) for m in mems if m.kind == "observation"],
+            "topics": _ranked(topics),
+            "people": _ranked(people),
+            "utterances": self.store.speaker_counts(start, end),
+        }
+
+    def get_conversation(self, p: Principal, memory_id: str) -> dict[str, Any]:
+        """交谈或摘要记忆,以及它覆盖时间段内的原始分句(带说话人)。"""
+        self._require(p, "read")
+        items = self.get_items(p, [memory_id])
+        if not items or items[0]["kind"] not in {"conversation", "summary"}:
+            raise InvalidInput(f"没有找到交谈或摘要记忆 {memory_id}")
+        raw = self.store.get_items([memory_id])[0]
+        start = datetime.fromisoformat(raw.at)
+        end = datetime.fromisoformat(raw.ended_at) if raw.ended_at else start
+        lines = self.store.between(start, end + timedelta(seconds=1), limit=500)
+        return {"memory": items[0], "transcript": [self._item(i) for i in lines if i.kind == "segment"]}
+
+    def _date(self, text: str | None) -> date:
+        if not text:
+            return self._now().astimezone(self.tz).date()
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            raise InvalidInput(f"日期格式应为 2026-11-24,收到: {text}") from None
+
+    def _local_iso(self, iso: str | None) -> str | None:
+        return from_iso(iso).astimezone(self.tz).isoformat(timespec="seconds") if iso else None
 
     def list_between(self, p: Principal, since: str, until: str, limit: int = 100) -> list[dict[str, Any]]:
         self._require(p, "read")
