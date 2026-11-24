@@ -103,7 +103,8 @@ def test_loopback_needs_no_token(store: Store, cfg: Config) -> None:
 
 def test_remote_needs_read_token(store: Store, cfg: Config) -> None:
     client = TestClient(app_for(store, cfg), client=("192.168.1.30", 5000))
-    assert client.get("/").status_code == 401
+    page = client.get("/")
+    assert page.status_code == 401 and "locket token add" in page.text
     assert client.get("/api/status").status_code == 401
     write_only = store.add_token("device", ["write"])
     assert client.get(f"/api/status?token={write_only}").status_code == 401

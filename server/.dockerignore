@@ -1,0 +1,10 @@
+.venv
+data
+tests
+samples
+__pycache__
+*.pyc
+.pytest_cache
+locket.toml
+.env
+*.tmp

@@ -35,9 +35,12 @@ def dashboard_router(
         return found
 
     @router.get("/", response_class=HTMLResponse)
-    def index(request: Request, token: str | None = Query(default=None)) -> str:
-        principal(request, token)
-        return PAGE
+    def index(request: Request, token: str | None = Query(default=None)) -> HTMLResponse:
+        try:
+            principal(request, token)
+        except HTTPException:
+            return HTMLResponse(NEED_TOKEN_PAGE, status_code=401)
+        return HTMLResponse(PAGE)
 
     @router.get("/api/status")
     def api_status(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:
@@ -54,6 +57,20 @@ def dashboard_router(
 
     return router
 
+
+NEED_TOKEN_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Locket · 需要令牌</title>
+<style>body{font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:560px;margin:60px auto;padding:0 20px;color:#1d1d1f}
+code{background:#f1f0ec;padding:2px 6px;border-radius:6px}</style></head>
+<body><h1>需要令牌</h1>
+<p>只有从运行 Locket 的这台电脑本机访问时,看板才免令牌。从其他设备访问,或 Locket 运行在 Docker 里时,需要一个带读权限的令牌。</p>
+<p>生成令牌:</p>
+<p><code>locket token add browser --scope read</code></p>
+<p>Docker 部署时:</p>
+<p><code>docker compose exec locket locket token add browser --scope read</code></p>
+<p>然后在地址后面加上 <code>?token=令牌</code> 再打开。</p>
+</body></html>
+"""
 
 PAGE = """<!doctype html>
 <html lang="zh-CN">

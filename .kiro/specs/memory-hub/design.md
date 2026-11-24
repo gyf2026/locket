@@ -187,6 +187,9 @@ audio_hours = 24
 - 启动时若 `/data` 不是挂载点(`os.path.ismount`),日志打印醒目警告,状态中 `persistent=false`,看板顶部显示红色提示。
 - 收到 SIGTERM 时:停止接收音频,把当前分段送入 ASR 并等待队列清空(最多 20 秒),执行 WAL checkpoint 后关闭数据库。compose 设置 `stop_grace_period: 30s`。
 - 备份:`docker compose exec locket locket backup` 写到 `/data/backups/`;README 给出把卷导出为 tar 的命令。
+- 容器配置:仓库根目录的 `locket.env`(被 git 忽略,示例为 `locket.env.example`)通过 compose 的 `env_file` 传入,用 `LOCKET_<段>_<键>` 覆盖配置,密钥也放在这里。不在数据卷里存密钥,备份或导出卷时不会带走密钥。
+- 镜像默认命令 `locket serve --source network`;健康检查请求容器内的 `/api/status`(回环地址,免令牌)。
+- 容器里看板的请求来自 Docker 网关地址,和局域网设备无法区分,所以从宿主机浏览器访问也需要 `read` 令牌(`?token=`)。未带令牌时返回说明页面。
 
 ## 错误处理
 

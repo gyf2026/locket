@@ -12,3 +12,4 @@ data/
 # 个人配置,示例见 server/locket.example.toml
 locket.toml
 *.tmp
+locket.env

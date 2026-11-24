@@ -1,0 +1,29 @@
+# 用法:
+#   cp locket.env.example locket.env      # 按需填写 LLM 配置和密钥
+#   docker compose up -d --build
+#   docker compose exec locket locket token add desk --scope write
+#
+# 记忆数据都在命名卷 locket-data 里。docker compose down 不会删除它;
+# 只有 docker compose down -v 或 docker volume rm 才会删除。
+services:
+  locket:
+    build: ./server
+    image: locket:latest
+    container_name: locket
+    restart: unless-stopped
+    ports:
+      - "8765:8765"            # 看板、MCP HTTP、设备 WebSocket
+    volumes:
+      - locket-data:/data      # 不要改成宿主机目录:Mac/Windows 上 SQLite 的文件锁不可靠
+    env_file:
+      - path: ./locket.env
+        required: false
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # 访问宿主机上的 Ollama 等本地模型
+    stop_grace_period: 30s     # 停止时先把剩余音频转写完
+
+volumes:
+  locket-data:
+    name: locket-data

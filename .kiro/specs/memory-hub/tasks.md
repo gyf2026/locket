@@ -26,7 +26,7 @@
   - [x] 5.3 运行时状态与看板(需求 8)
   - [x] 5.4 cli.py:init、serve、ingest、mcp、ask、token、profile、backup、status(需求 7.1)
 - [ ] 6. 部署
-  - [ ] 6.1 Dockerfile、docker-compose.yml、持久化检查、优雅退出(需求 4.4、9.3、9.4)
+  - [ ] 6.1 Dockerfile、docker-compose.yml、持久化检查、优雅退出、`locket.env` 配置、看板未带令牌时的说明页(需求 4.4、8.3、9.3、9.4)
   - [ ] 6.2 端到端演示脚本:文件或麦克风输入 -> 转写入库 -> MCP 查询到
 - [ ] 7. 固件
   - [ ] 7.1 确认板子型号和引脚,屏幕点亮
