@@ -26,6 +26,7 @@ LANGUAGE_NAMES = {
 }  # fmt: skip
 
 CJK = re.compile(r"[\u4e00-\u9fff]")
+ZH_PROMPT = "以下是普通话的句子,使用简体中文。"
 
 
 @dataclass(frozen=True)
@@ -124,13 +125,28 @@ class LocalWhisperASR:
 
     def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
         _require_rate(sample_rate)
-        # vad_filter 使用 faster-whisper 自带的 Silero VAD(随包附带,不联网),
-        # 过滤切段器放进来的持续噪声
-        segments, info = self._ensure_model().transcribe(
-            to_float32(pcm), language=self.language, beam_size=5, vad_filter=True
+        model = self._ensure_model()
+        audio = to_float32(pcm)
+        language = self.language or self._detect(model, audio)
+        # vad_filter 使用 faster-whisper 自带的 Silero VAD(随包附带,不联网),过滤切段器放进来的持续噪声。
+        # 中文加简体提示词,否则 Whisper 经常输出繁体。
+        segments, info = model.transcribe(
+            audio,
+            language=language,
+            beam_size=5,
+            vad_filter=True,
+            initial_prompt=ZH_PROMPT if language == "zh" else None,
         )
         text = "".join(s.text for s in segments if not _looks_like_no_speech(s)).strip()
-        return Transcript(clean_transcript(text), normalize_language(getattr(info, "language", None)))
+        return Transcript(clean_transcript(text), normalize_language(getattr(info, "language", None) or language))
+
+    @staticmethod
+    def _detect(model: Any, audio: Any) -> str | None:
+        detect = getattr(model, "detect_language", None)
+        if detect is None:
+            return None
+        language, _prob, _all = detect(audio, vad_filter=True)
+        return str(language) if language else None
 
     def describe(self) -> str:
         return f"local:faster-whisper-{self.model_name}"

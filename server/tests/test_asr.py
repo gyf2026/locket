@@ -200,3 +200,33 @@ def test_no_speech_segments_dropped(tmp_path: Path) -> None:
 
     asr = LocalWhisperASR("small", tmp_path, loader=lambda n, r: Model())
     assert asr.transcribe(tone(), SAMPLE_RATE).text == "开会了"
+
+
+class DetectingModel(FakeWhisperModel):
+    def __init__(self, lang: str) -> None:
+        super().__init__()
+        self.lang = lang
+        self.detected = 0
+
+    def detect_language(self, audio: np.ndarray, **kw: object):  # noqa: ANN201
+        self.detected += 1
+        return self.lang, 0.9, []
+
+
+def test_chinese_gets_simplified_prompt(tmp_path: Path) -> None:
+    model = DetectingModel("zh")
+    LocalWhisperASR("small", tmp_path, loader=lambda n, r: model).transcribe(tone(), SAMPLE_RATE)
+    assert model.kwargs["language"] == "zh"
+    assert "简体" in str(model.kwargs["initial_prompt"])
+
+
+def test_english_gets_no_prompt(tmp_path: Path) -> None:
+    model = DetectingModel("en")
+    LocalWhisperASR("small", tmp_path, loader=lambda n, r: model).transcribe(tone(), SAMPLE_RATE)
+    assert model.kwargs["language"] == "en" and model.kwargs["initial_prompt"] is None
+
+
+def test_fixed_language_skips_detection(tmp_path: Path) -> None:
+    model = DetectingModel("en")
+    LocalWhisperASR("small", tmp_path, language="zh", loader=lambda n, r: model).transcribe(tone(), SAMPLE_RATE)
+    assert model.detected == 0 and model.kwargs["language"] == "zh"

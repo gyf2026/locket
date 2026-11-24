@@ -20,6 +20,7 @@ enabled = true                # WebSocket /ws/audio,接收 ESP32 设备的音频
 provider = "local"            # local = 本机 faster-whisper;cloud = 你选择的云端服务
 model = "small"               # tiny / base / small / medium
 language = ""                 # 空 = 自动识别语言
+models_dir = ""               # 空 = <data_dir>/models
 
 [asr.cloud]
 # 云端 ASR 会把录音发送给服务商。只有你确认接受时才把 consent 改成 true。

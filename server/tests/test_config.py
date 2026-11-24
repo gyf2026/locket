@@ -166,3 +166,9 @@ def test_timezone_system_default() -> None:
 def test_toml_read_as_utf8(tmp_path: Path) -> None:
     write(tmp_path / "locket.toml", '# 中文注释\n[asr]\nlanguage = "zh"\n')
     assert load_config().asr.language == "zh"
+
+
+def test_models_dir_default_and_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert load_config().models_dir == (tmp_path / "data" / "models").resolve()
+    monkeypatch.setenv("LOCKET_ASR_MODELS_DIR", str(tmp_path / "shared"))
+    assert load_config().models_dir == (tmp_path / "shared").resolve()

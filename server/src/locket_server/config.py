@@ -29,6 +29,7 @@ DEFAULTS: dict[str, Any] = {
         "provider": "local",
         "model": "small",
         "language": "",
+        "models_dir": "",
         "cloud": {"base_url": "", "model": "", "api_key_env": "", "consent": False},
     },
     "llm": {"base_url": "", "model": "", "api_key_env": "", "consent": False},
@@ -88,6 +89,7 @@ class ASRConfig:
     provider: str
     model: str
     language: str
+    models_dir: str
     cloud: Endpoint
 
 
@@ -121,7 +123,7 @@ class Config:
 
     @property
     def models_dir(self) -> Path:
-        return self.data_dir / "models"
+        return Path(self.asr.models_dir).resolve() if self.asr.models_dir else self.data_dir / "models"
 
     @property
     def backups_dir(self) -> Path:
@@ -262,6 +264,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             provider=asr["provider"],
             model=str(asr["model"]),
             language=str(asr["language"]),
+            models_dir=str(asr["models_dir"]),
             cloud=Endpoint(**asr["cloud"]),
         ),
         llm=LLMConfig(**llm),
