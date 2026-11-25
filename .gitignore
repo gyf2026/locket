@@ -13,3 +13,6 @@ data/
 locket.toml
 *.tmp
 locket.env
+
+# 小智固件参考资料(第三方代码和个人数据,不提交)
+xiaozhi-esp32-2.0.5/
