@@ -172,3 +172,21 @@ def test_models_dir_default_and_override(tmp_path: Path, monkeypatch: pytest.Mon
     assert load_config().models_dir == (tmp_path / "data" / "models").resolve()
     monkeypatch.setenv("LOCKET_ASR_MODELS_DIR", str(tmp_path / "shared"))
     assert load_config().models_dir == (tmp_path / "shared").resolve()
+
+
+def test_xiaozhi_and_tts_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = load_config()
+    assert cfg.xiaozhi.wake_words == ("小智",) and cfg.tts.provider == "local"
+    monkeypatch.setenv("LOCKET_XIAOZHI_WAKE_WORDS", "小智, Locket ,")
+    assert load_config().xiaozhi.wake_words == ("小智", "Locket")
+
+
+def test_wake_words_from_toml(tmp_path: Path) -> None:
+    write(tmp_path / "locket.toml", '[xiaozhi]\nwake_words = ["小智", "管家"]\n')
+    assert load_config().xiaozhi.wake_words == ("小智", "管家")
+
+
+def test_cloud_tts_requires_consent(tmp_path: Path) -> None:
+    write(tmp_path / "locket.toml", '[tts]\nprovider = "cloud"\n[tts.cloud]\nbase_url = "https://tts.example.com/v1"\nmodel = "m"\n')
+    with pytest.raises(ConsentRequired, match="TTS"):
+        check_consent(load_config())

@@ -8,6 +8,9 @@ server/           电脑端服务(Python)
     store.py      SQLite 存储与 24 小时清理
     asr.py        语音识别接口与 faster-whisper 实现(含词级时间戳)
     speaker.py    声纹录入与「我/他人」标注
+    opus.py       Opus 编解码(小智设备音频)
+    tts.py        语音合成(本地 MeloTTS、云端)
+    xiaozhi.py    小智设备接入(OTA、配对、WebSocket、语音对话)
     audio.py      PCM 与 WAV 工具
     timeutil.py   UTC 时间与文件名时间戳
     segmenter.py  按语音停顿切段(纯逻辑)

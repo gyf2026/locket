@@ -39,6 +39,13 @@ DEFAULTS: dict[str, Any] = {
         "model_url": "https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/"
         "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
     },
+    "tts": {
+        "provider": "local",
+        "model_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2",
+        "speed": 1.0,
+        "cloud": {"base_url": "", "model": "", "voice": "", "api_key_env": "", "consent": False},
+    },
+    "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": ""},
     "summarize": {"interval_minutes": 10},
     "retention": {"audio_hours": 24},
 }
@@ -107,6 +114,22 @@ class SpeakerConfig:
 
 
 @dataclass(frozen=True)
+class TTSConfig:
+    provider: str
+    model_url: str
+    speed: float
+    cloud: Endpoint
+    voice: str
+
+
+@dataclass(frozen=True)
+class XiaozhiConfig:
+    enabled: bool
+    wake_words: tuple[str, ...]
+    websocket_url: str
+
+
+@dataclass(frozen=True)
 class LLMConfig(Endpoint):
     @property
     def enabled(self) -> bool:
@@ -123,6 +146,8 @@ class Config:
     asr: ASRConfig
     llm: LLMConfig
     speaker: SpeakerConfig
+    tts: TTSConfig
+    xiaozhi: XiaozhiConfig
     summarize_interval_minutes: int
     audio_hours: int
     config_path: Path | None = field(default=None)
@@ -263,6 +288,8 @@ def _coerce(text: str, kind: type, name: str) -> Any:
         return int(text)
     if kind is float:
         return float(text)
+    if kind is list:
+        return [part.strip() for part in text.split(",") if part.strip()]
     return text
 
 
@@ -289,10 +316,24 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             threshold=float(m["speaker"]["threshold"]),
             model_url=str(m["speaker"]["model_url"]),
         ),
+        tts=_build_tts(m["tts"]),
+        xiaozhi=XiaozhiConfig(
+            enabled=bool(m["xiaozhi"]["enabled"]),
+            wake_words=tuple(str(w).strip() for w in m["xiaozhi"]["wake_words"] if str(w).strip()),
+            websocket_url=str(m["xiaozhi"]["websocket_url"]),
+        ),
         summarize_interval_minutes=int(m["summarize"]["interval_minutes"]),
         audio_hours=int(m["retention"]["audio_hours"]),
         config_path=path,
     )
+
+
+def _build_tts(t: dict[str, Any]) -> TTSConfig:
+    if t["provider"] not in {"local", "cloud"}:
+        raise ValueError("tts.provider 只能是 local 或 cloud")
+    cloud = dict(t["cloud"])
+    voice = str(cloud.pop("voice"))
+    return TTSConfig(str(t["provider"]), str(t["model_url"]), float(t["speed"]), Endpoint(**cloud), voice)
 
 
 def check_consent(cfg: Config) -> None:
@@ -305,6 +346,15 @@ def check_consent(cfg: Config) -> None:
             raise ConsentRequired(
                 f"云端 ASR 会把录音发送到 {ep.host}。确认接受这一隐私风险后,"
                 "在配置的 [asr.cloud] 中写入 consent = true。"
+            )
+    if cfg.tts.provider == "cloud":
+        ep = cfg.tts.cloud
+        if not ep.configured:
+            raise ValueError("tts.provider = cloud,但 [tts.cloud] 的 base_url 或 model 未配置")
+        if not ep.is_local and not ep.consent:
+            raise ConsentRequired(
+                f"云端 TTS 会把 Agent 的回答文本(可能包含你的记忆内容)发送到 {ep.host}。确认接受这一隐私风险后,"
+                "在配置的 [tts.cloud] 中写入 consent = true。"
             )
     if cfg.llm.enabled and not cfg.llm.is_local and not cfg.llm.consent:
         raise ConsentRequired(
@@ -327,4 +377,10 @@ def describe_privacy(cfg: Config) -> list[str]:
         llm = f"LLM: 本地 {cfg.llm.host} ({cfg.llm.model})"
     else:
         llm = f"LLM: 云端 {cfg.llm.host} ({cfg.llm.model},转写文本会发送到该服务商)"
-    return [asr, llm]
+    if cfg.tts.provider == "local":
+        tts = "TTS: 本地 (sherpa-onnx MeloTTS)"
+    elif cfg.tts.cloud.is_local:
+        tts = f"TTS: 本地网络服务 {cfg.tts.cloud.host}"
+    else:
+        tts = f"TTS: 云端 {cfg.tts.cloud.host} (回答文本会发送到该服务商)"
+    return [asr, llm, tts]
