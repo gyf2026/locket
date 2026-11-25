@@ -28,8 +28,9 @@ RUN useradd --create-home --uid 1000 locket \
     && chown locket:locket /data
 USER locket
 
-# 数据库、录音、模型缓存、备份都在这里,必须挂载命名卷
-VOLUME ["/data"]
+# 数据库、录音、模型缓存、备份都在 /data,必须挂载命名卷(docker compose 已配置)。
+# 故意不写 VOLUME:写了之后 Docker 会自动建匿名卷,新容器不会复用它,数据照样丢,
+# 而且启动检查会误以为 /data 已持久化。不写时,忘记挂卷会在启动日志和看板上看到警告。
 EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

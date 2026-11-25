@@ -224,6 +224,7 @@ audio_hours = 24
 
 - 镜像:`python:3.12-slim`,uv 安装依赖(不含 mic),非 root 用户运行。设置 `LOCKET_DATA_DIR=/data`、`HF_HOME=/data/models`、`LOCKET_SERVER_HOST=0.0.0.0`。
 - `docker-compose.yml` 使用命名卷 `locket-data:/data`,数据库、录音、模型、配置、备份都在其中。不使用宿主机目录绑定挂载:Mac 和 Windows 的绑定挂载经过虚拟化文件系统,SQLite WAL 的文件锁不可靠。
+- Dockerfile 不写 `VOLUME`:否则 Docker 自动创建匿名卷,`/data` 总是挂载点,检查失效,而匿名卷不会被新容器复用。
 - 启动时若 `/data` 不是挂载点(`os.path.ismount`),日志打印醒目警告,状态中 `persistent=false`,看板顶部显示红色提示。
 - 收到 SIGTERM 时:停止接收音频,把当前分段送入 ASR 并等待队列清空(最多 20 秒),执行 WAL checkpoint 后关闭数据库。compose 设置 `stop_grace_period: 30s`。
 - 备份:`docker compose exec locket locket backup` 写到 `/data/backups/`;README 给出把卷导出为 tar 的命令。
