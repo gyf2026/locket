@@ -59,6 +59,13 @@
 - 用 macOS 合成语音实测:两人对话 4 句全部标对说话人,GLM 生成的交谈记忆结构正确。**真实人声没测过**,需要用户录入自己的声纹,用 `locket voice test` 校准阈值(默认 0.7)。
 - 已知误差:说话人交替处的一两个字可能归错。
 
+## 小智设备接入(2026-11-25,任务 7)
+
+- 方案:设备跑小智官方固件不改,Locket 实现小智 OTA 和 WebSocket 协议(`server/src/locket_server/xiaozhi.py`)。7.1 到 7.6a 完成,用模拟设备(真实 Opus 编解码)测过配对、录音入库、唤起词问答、语音确认删除。
+- 真机联调(7.7)进行中:新板 MAC `02:00:00:00:00:01`,板上是用户自编的小智 2.0.5,开机找不到已保存的 Wi-Fi。
+- 刷机前的整片闪存备份:`~/locket-backups/xiaozhi-020000000001-20261125-1503.bin`(16MB,不在仓库里)。恢复:`esptool.py --port /dev/cu.usbmodem101 write_flash 0 <备份文件>`。
+- 本地 TTS 模型 MeloTTS zh_en 在 `server/data/models/tts/`(182MB)。
+
 ## 待办(用户)
 
 - [ ] 用真实声音测试声纹:`locket voice enroll`、`locket voice test`(自己和别人各一次)、`locket demo --mic 60`,根据相似度决定是否调整阈值 0.7。
