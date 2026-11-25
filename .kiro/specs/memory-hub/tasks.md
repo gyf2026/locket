@@ -36,10 +36,15 @@
   - [x] 9.5 speaker.py:模型下载、voiceprints 表、按窗口打分标注「我/他人」;`locket voice enroll|test|forget|status`(需求 11.1、11.3、11.4)
   - [x] 9.6 ASR 输出词级时间戳,Pipeline 按说话人拆句入库(需求 11.2)
   - [x] 9.7 看板:标签、按日期浏览、交谈记忆展示;隐私说明更新(需求 8.1、11.3)
-- [ ] 7. 固件
-  - [ ] 7.1 确认板子型号和引脚,屏幕点亮
-  - [ ] 7.2 I2S 采集和语音活动检测
-  - [ ] 7.3 Wi-Fi WebSocket 发送、断线缓存、静音按钮
+- [ ] 7. 设备(小智官方固件,不改固件;需求 13、14)
+  - [ ] 7.1 opus.py:PyAV Opus 解码(重采样到 16kHz)和编码(24kHz、60ms)
+  - [ ] 7.2 tts.py:接口、FakeTTS、本地 MeloTTS、云端 TTS(带授权)
+  - [ ] 7.3 store:devices 表;xiaozhi.py OTA 接口、激活码配对;`locket device approve|list|remove`(需求 13.1、13.2、13.6)
+  - [ ] 7.4 xiaozhi.py WebSocket:hello、listen、Opus 音频进入记忆流程(需求 13.3、13.8)
+  - [ ] 7.5 唤起词指令 → Agent → TTS 下发,语音确认删除(需求 13.4、13.5)
+  - [ ] 7.6 状态看板和 get_status 显示设备状态(需求 13.7)
+  - [ ] 7.7 真机联调:配网填 OTA 地址、配对、录音入库、语音问答(需要用户配合)
+  - [ ] 7.8 演示前备份闪存并刷官方 v2.0.5 固件
 - [ ] 8. 提交材料
   - [ ] 8.1 README、隐私说明、架构图、跨平台部署说明
   - [ ] 8.2 Kiro 使用说明、演示视频脚本

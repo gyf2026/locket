@@ -204,6 +204,47 @@ audio_hours = 24
 - Agent 新增工具 `keep_audio(ids)`(不可逆风险小,直接执行)和 `propose_delete_range(since, until)`(返回数量,由 `locket ask` 确认后执行)。
 - `store.count_range(since, until)` 用于确认前显示数量。
 
+### 小智设备接入(需求 13)
+
+方案:**不改小智固件**,Locket 服务端扮演小智服务器。依据小智 v2.0.5 源码(`main/ota.cc`、`main/protocols/websocket_protocol.cc`、`main/application.cc`、`docs/websocket.md`)确认的行为:
+
+- 设备开机向 OTA 地址 POST 系统信息(请求头 `Device-Id` 为 MAC、`Client-Id` 为 UUID),按响应里的 `websocket.url/token` 连接,`server_time.timestamp`(毫秒)和 `timezone_offset`(分钟)用于对时,`firmware.version` 高于当前版本时会升级。响应里的 websocket 字段逐项写入设备 NVS,**缺少的字段保留旧值**。
+- 有 `activation.code` 和 `activation.challenge` 时,设备屏幕显示并朗读激活码,反复 POST `<OTA 地址>/activate`(body 含 challenge),返回 202 表示等待、200 表示激活成功,成功后直接使用之前保存的 websocket 配置。
+- WebSocket:设备带 `Authorization: Bearer <token>`、`Protocol-Version: 1`、`Device-Id`、`Client-Id`;发送 `hello`(opus,16kHz,单声道,60ms 帧,`features.mcp`),服务端必须回 `{"type":"hello","transport":"websocket","session_id","audio_params"}`。二进制帧是原始 Opus 包。
+- 自动聆听模式(`listen state=start mode=auto`)下设备持续上传音频,直到服务端发送 `tts start`;`tts stop` 后设备自动回到聆听。设备在聆听时按键会退出聆听(`listen stop`)或关闭连接。说唤醒词时设备发送 `listen state=detect`。
+- 服务端可发 `stt`(显示用户的话)、`llm`(表情)、`tts sentence_start`(显示回答)。
+
+服务端实现(`xiaozhi.py`):
+
+- `POST /xiaozhi/ota/`:按 `Device-Id` 查表 `devices(device_id PK, client_id, name, token_name, state, code, challenge, pending_token_hash, created_at, approved_at, last_seen_at)`。
+  - 未配对或需要重新配对:生成新的激活码(6 位数字)、challenge 和令牌,只保存令牌哈希(state=pending),响应带 `activation` 和 `websocket{url, token}`。每次请求都换一组新的,只有屏幕上显示的那组能被确认;别人伪造 `Device-Id` 请求只能拿到自己的激活码。
+  - 已配对:响应只带 `websocket{url}`,不再下发令牌(设备 NVS 里有)。
+  - 总是带 `server_time` 和与设备当前版本相同的 `firmware.version`(不触发升级)。
+- `POST /xiaozhi/ota/activate`:按 challenge 查找,pending 返回 202,已确认返回 200。
+- `locket device approve <code>`:把对应的待确认令牌写入 `tokens`(名称 `xiaozhi-<MAC 后 6 位>`,范围 `read,write`),设备 state=approved。`locket device list|remove <名称>`。
+- WebSocket `/xiaozhi/v1/`:令牌无效时关闭(4401),并把该设备标记为需要重新配对(设备被重刷导致 NVS 丢失时,下次开机重新显示激活码)。
+- 一个连接对应一个 `SourceSession`(kind=device,名称为设备名);Opus 用 PyAV 解码(输出 48kHz,重采样到 16kHz)后交给现有切段流程。`listen stop`、连接断开时 flush。
+- WebSocket 的 URL 由 OTA 请求的 Host 头推出(`ws://<Host>/xiaozhi/v1/`),也可用配置 `[xiaozhi] websocket_url` 指定。
+
+指令和对话:
+
+- Pipeline 入库后回调会话(`on_transcript`)。转写去掉标点和空白后以任一唤起词开头时,视为指令,去掉唤起词后交给 `MemoryAgent`(每个设备一个,保留对话历史)。唤起词配置 `[xiaozhi] wake_words = ["小智"]`。
+- 指令的转写仍然入库(用户说过的话)。Agent 的回答不入库。
+- 回答流程:发送 `stt`(问题)→ `llm`(emotion=thinking)→ Agent → `tts start` → 按句切分,每句 `sentence_start` + Opus 帧(24kHz,60ms,按实时速度的约 1.5 倍发送,避免设备缓冲溢出)→ `tts stop`。说话期间设备不上传音频。
+- 删除确认:Agent 产生待删除清单时,回答末尾提示「说『确认』删除」;下一条指令(或下一句转写)是「确认」「确定」「是的」时执行,否则取消。
+- 设备说唤醒词(`detect`)时服务端只记录,不回话。
+
+### tts.py(需求 14)
+
+- `TTS` 接口:`synthesize(text) -> (pcm_float32, sample_rate)`。`FakeTTS`、`SherpaTTS`(MeloTTS zh_en,`<models>/tts/vits-melo-tts-zh_en/`,首次使用时下载,约 170MB)、`CloudTTS`(OpenAI 兼容 `/audio/speech`,`response_format=pcm`,24kHz)。
+- 配置 `[tts] provider = "local"|"cloud"`、`[tts.cloud]`(同 ASR,带 consent)。
+- `opus.py`:`OpusDecoder(16kHz 输出)`、`encode_opus(pcm, rate=24000, frame_ms=60) -> list[bytes]`,都基于 PyAV。
+
+### 以后再做(不在本轮)
+
+- 蓝牙配网(小智当前用热点网页配网,配网时需要手动填 OTA 地址)。
+- 补丁插件:开机自动聆听、断线缓存补传、Locket 专属屏幕界面。
+
 ### cli.py
 
 命令:`locket init`、`locket serve [--source mic|network|file PATH]`、`locket ingest PATH [--summarize]`(一次性处理文件)、`locket demo [--mic 秒]`(端到端演示,临时数据目录,最后由子进程通过 MCP stdio 查询)、`locket mcp`、`locket ask "问题"`、`locket token add|list|revoke`、`locket profile`、`locket backup [PATH]`、`locket status`。`--source` 覆盖配置中的来源选择。
