@@ -356,6 +356,36 @@ def cmd_voice(args: argparse.Namespace, cfg: Config) -> int:
         store.close()
 
 
+# ---- device ----
+
+
+def cmd_device(args: argparse.Namespace, cfg: Config) -> int:
+    from .store import Store
+
+    store = Store(cfg.db_path, cfg.audio_dir)
+    try:
+        if args.device_command == "approve":
+            device = store.approve_device(args.code.strip())
+            if device is None:
+                print("没有找到这个激活码,或者它已过期(10 分钟)。请看设备屏幕上的最新激活码。", file=sys.stderr)
+                return 2
+            print(f"已配对设备 {device.name}。设备会在几秒内完成激活并开始工作。")
+            return 0
+        if args.device_command == "remove":
+            ok = store.remove_device(args.name)
+            print("已移除设备并吊销令牌。" if ok else "没有找到这个设备。")
+            return 0 if ok else 1
+        devices = store.list_devices()
+        if not devices:
+            print("还没有小智设备。配网时把 OTA 地址填成 http://<本机 IP>:" + str(cfg.server.port) + "/xiaozhi/ota/")
+        for d in devices:
+            state = "已配对" if d.approved else "等待确认"
+            print(f"{d.name:18} {d.device_id}  {state}  最近 {(d.last_seen_at or '-')[:19]}")
+        return 0
+    finally:
+        store.close()
+
+
 # ---- token ----
 
 
@@ -459,7 +489,8 @@ def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
     print(f"语音识别: {mode[s['privacy']['asr']['mode']]} ({s['privacy']['asr']['detail']})")
     print(f"总结模型: {mode[s['privacy']['llm']['mode']]} ({s['privacy']['llm']['detail']})")
     for src in s["sources"]:
-        state = "离线" if not src["online"] else "静音" if src["muted"] else "聆听中"
+        modes = {"paused": "暂停收音", "speaking": "回答中"}
+        state = "离线" if not src["online"] else "静音" if src["muted"] else modes.get(src.get("mode") or "", "聆听中")
         print(f"来源 {src['name']}: {state}")
     c = s["counts"]
     print(f"记忆: 转写 {c['segments']},摘要 {c['summaries']},观察 {c['observations']},画像 {c['profiles']}")
@@ -551,6 +582,14 @@ def build_parser() -> argparse.ArgumentParser:
         vp.set_defaults(func=cmd_voice)
     voice.add_parser("status", help="查看声纹状态").set_defaults(func=cmd_voice)
     voice.add_parser("forget", help="删除声纹").set_defaults(func=cmd_voice)
+
+    device = sub.add_parser("device", help="小智设备").add_subparsers(dest="device_command", required=True)
+    approve = device.add_parser("approve", help="用设备屏幕上的激活码确认配对")
+    approve.add_argument("code")
+    remove = device.add_parser("remove", help="移除设备并吊销令牌")
+    remove.add_argument("name")
+    for dp in (approve, remove, device.add_parser("list", help="列出设备")):
+        dp.set_defaults(func=cmd_device)
 
     sub.add_parser("profile", help="立即提炼今天的画像").set_defaults(func=cmd_profile)
 

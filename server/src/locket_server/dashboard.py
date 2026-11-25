@@ -13,9 +13,9 @@ from fastapi.responses import HTMLResponse
 
 from .ingest import bearer_token
 from .service import InvalidInput, MemoryService
+from .xiaozhi import is_local_request
 from .store import Principal, Store
 
-LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 OWNER = Principal("dashboard", frozenset({"read"}))
 DASHBOARD_KINDS = ("conversation", "summary", "observation", "profile")
 
@@ -26,8 +26,7 @@ def dashboard_router(
     router = APIRouter()
 
     def principal(request: Request, token: str | None) -> Principal:
-        host = request.client.host if request.client else ""
-        if host in LOOPBACK:
+        if is_local_request(request.client.host if request.client else None, request.headers):
             return OWNER
         given = bearer_token(request.headers.get("authorization")) or token
         found = store.verify_token(given) if given else None
@@ -215,7 +214,8 @@ function render(s) {
   box.className = s.sources.length ? "" : "empty";
   box.replaceChildren(...(s.sources.length ? s.sources.map((src) => {
     const row = el("div", "src");
-    const state = !src.online ? ["", "离线"] : src.muted ? ["warn", "静音"] : ["ok", "聆听中"];
+    const MODE_LABEL = { listening: ["ok", "聆听中"], paused: ["warn", "暂停收音"], speaking: ["ok", "回答中"] };
+    const state = !src.online ? ["", "离线"] : src.muted ? ["warn", "静音"] : (MODE_LABEL[src.mode] || ["ok", "聆听中"]);
     row.append(el("span", "dot " + state[0]), el("span", "name", src.name), el("span", null, state[1]),
                el("span", "meta", src.kind + " · " + when(src.last_audio)));
     return row;

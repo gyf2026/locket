@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -109,6 +110,19 @@ CREATE TABLE IF NOT EXISTS tokens (
     created_at TEXT NOT NULL,
     revoked_at TEXT
 );
+CREATE TABLE IF NOT EXISTS devices (
+    device_id TEXT PRIMARY KEY,
+    client_id TEXT,
+    name TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved')),
+    code TEXT,
+    challenge TEXT,
+    pending_hash TEXT,
+    code_expires_at TEXT,
+    created_at TEXT NOT NULL,
+    approved_at TEXT,
+    last_seen_at TEXT
+);
 CREATE TABLE IF NOT EXISTS runtime_status (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL,
@@ -206,6 +220,24 @@ class TokenInfo:
     scopes: list[str]
     created_at: str
     revoked_at: str | None
+
+
+@dataclass(frozen=True)
+class DeviceInfo:
+    device_id: str
+    name: str
+    state: str
+    approved: bool
+    created_at: str
+    approved_at: str | None
+    last_seen_at: str | None
+
+
+@dataclass(frozen=True)
+class Pairing:
+    code: str
+    challenge: str
+    token: str
 
 
 @dataclass(frozen=True)
@@ -701,6 +733,93 @@ class Store:
         rows = self._query("SELECT name, scopes, created_at, revoked_at FROM tokens ORDER BY name")
         return [TokenInfo(r[0], r[1].split(","), r[2], r[3]) for r in rows]
 
+    # ---- 小智设备 ----
+
+    def device(self, device_id: str) -> DeviceInfo | None:
+        rows = self._query(
+            "SELECT device_id, name, state, created_at, approved_at, last_seen_at FROM devices WHERE device_id = ?",
+            (device_id,),
+        )
+        return _device_info(rows[0]) if rows else None
+
+    def list_devices(self) -> list[DeviceInfo]:
+        rows = self._query("SELECT device_id, name, state, created_at, approved_at, last_seen_at FROM devices ORDER BY name")
+        return [_device_info(r) for r in rows]
+
+    def start_pairing(self, device_id: str, client_id: str, ttl_minutes: int = 10) -> Pairing:
+        """为设备生成新的激活码、challenge 和令牌(只存哈希),设备回到待确认状态。每次调用都换一组。"""
+        token = "lk_" + secrets.token_urlsafe(32)
+        challenge = secrets.token_hex(16)
+        now = utcnow()
+        with self._tx() as c:
+            taken = {r[0] for r in c.execute("SELECT code FROM devices WHERE code IS NOT NULL").fetchall()}
+            code = next(x for x in (f"{secrets.randbelow(10**6):06d}" for _ in range(100)) if x not in taken)
+            name = "xiaozhi-" + re.sub(r"[^0-9a-f]", "", device_id.lower())[-6:]
+            c.execute(
+                "INSERT INTO devices(device_id, client_id, name, state, created_at) VALUES (?, ?, ?, 'pending', ?)"
+                " ON CONFLICT(device_id) DO NOTHING",
+                (device_id, client_id, name, to_iso(now)),
+            )
+            c.execute(
+                "UPDATE devices SET state = 'pending', client_id = ?, code = ?, challenge = ?, pending_hash = ?,"
+                " code_expires_at = ?, last_seen_at = ? WHERE device_id = ?",
+                (client_id, code, challenge, _hash_token(token), to_iso(now + timedelta(minutes=ttl_minutes)),
+                 to_iso(now), device_id),
+            )  # fmt: skip
+        return Pairing(code, challenge, token)
+
+    def pairing_state(self, challenge: str) -> str | None:
+        """'pending'、'approved',challenge 不存在时为 None。"""
+        rows = self._query("SELECT state, challenge FROM devices WHERE challenge = ?", (challenge,))
+        return rows[0][0] if rows else None
+
+    def approve_device(self, code: str) -> DeviceInfo | None:
+        """确认激活码:把待确认令牌写入 tokens(read,write),同名旧令牌被替换。"""
+        now = to_iso(utcnow())
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT device_id, name, pending_hash FROM devices WHERE code = ? AND state = 'pending'"
+                " AND code_expires_at > ?",
+                (code, now),
+            ).fetchone()
+            if row is None:
+                return None
+            c.execute("DELETE FROM tokens WHERE name = ?", (row["name"],))
+            c.execute(
+                "INSERT INTO tokens(name, hash, scopes, created_at) VALUES (?, ?, 'read,write', ?)",
+                (row["name"], row["pending_hash"], now),
+            )
+            # challenge 保留,设备轮询 /activate 时据此返回 200
+            c.execute(
+                "UPDATE devices SET state = 'approved', code = NULL, pending_hash = NULL, approved_at = ?"
+                " WHERE device_id = ?",
+                (now, row["device_id"]),
+            )
+        return self.device(row["device_id"])
+
+    def mark_device_unpaired(self, device_id: str) -> None:
+        """设备拿着无效令牌连接(例如重刷后 NVS 丢失):下次 OTA 重新配对。"""
+        with self._tx() as c:
+            c.execute("UPDATE devices SET state = 'pending' WHERE device_id = ? AND state = 'approved'", (device_id,))
+
+    def restore_device(self, device_id: str) -> None:
+        """设备用有效令牌连接成功:恢复为已配对(撤销伪造请求造成的「需要重新配对」标记)。"""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE devices SET state = 'approved', code = NULL, pending_hash = NULL, last_seen_at = ?"
+                " WHERE device_id = ? AND approved_at IS NOT NULL",
+                (to_iso(utcnow()), device_id),
+            )
+
+    def touch_device(self, device_id: str) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE devices SET last_seen_at = ? WHERE device_id = ?", (to_iso(utcnow()), device_id))
+
+    def remove_device(self, name: str) -> bool:
+        with self._tx() as c:
+            c.execute("UPDATE tokens SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL", (to_iso(utcnow()), name))
+            return c.execute("DELETE FROM devices WHERE name = ?", (name,)).rowcount > 0
+
     # ---- 声纹 ----
 
     def set_voiceprint(self, name: str, vector: bytes, dim: int, model: str) -> None:
@@ -784,6 +903,10 @@ def check_fts_support(conn: sqlite3.Connection) -> None:
             f"当前 Python 自带的 SQLite {sqlite3.sqlite_version} 不支持 FTS5 trigram 分词器,需要 3.34 以上。"
             "请使用 python.org 或 uv 提供的 Python 3.12。"
         ) from err
+
+
+def _device_info(r: sqlite3.Row) -> DeviceInfo:
+    return DeviceInfo(r[0], r[1], r[2], r[2] == "approved", r[3], r[4], r[5])
 
 
 def normalize_tags(tags: dict[str, list[str]]) -> list[tuple[str, str]]:

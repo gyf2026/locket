@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -70,10 +70,24 @@ class AudioSource(Protocol):
 
 
 @dataclass(frozen=True)
+class Utterance:
+    """入库后交给监听者的一句话。"""
+
+    segment_id: int
+    text: str
+    speaker: str | None
+    started_at: datetime
+
+
+TranscriptListener = Callable[[list[Utterance]], None]
+
+
+@dataclass(frozen=True)
 class _Job:
     source_id: int
     audio_id: int
     segment: AudioSegment
+    listener: TranscriptListener | None = None
 
 
 def audio_filename(started_at: datetime, source: str) -> str:
@@ -93,11 +107,13 @@ class Pipeline:
         self._thread = threading.Thread(target=self._run, name="locket-asr", daemon=True)
         self._thread.start()
 
-    def submit(self, source_id: int, source_name: str, segment: AudioSegment) -> int:
+    def submit(
+        self, source_id: int, source_name: str, segment: AudioSegment, listener: TranscriptListener | None = None
+    ) -> int:
         filename = audio_filename(segment.started_at, source_name)
         write_wav(self.store.audio_dir / filename, segment.pcm)
         audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm))
-        self._q.put(_Job(source_id, audio_id, segment))
+        self._q.put(_Job(source_id, audio_id, segment, listener))
         return audio_id
 
     def _run(self) -> None:
@@ -122,9 +138,16 @@ class Pipeline:
             self._counts["empty"] += 1
             self.store.discard_audio(job.audio_id)
             return
+        saved: list[Utterance] = []
         for start, end, text, speaker in self._utterances(seg, result):
-            self.store.add_segment(job.source_id, job.audio_id, start, end, result.language, text, speaker)
+            sid = self.store.add_segment(job.source_id, job.audio_id, start, end, result.language, text, speaker)
+            saved.append(Utterance(sid, text, speaker, start))
         self._counts["processed"] += 1
+        if job.listener is not None:
+            try:
+                job.listener(saved)
+            except Exception:  # noqa: BLE001 - 监听者出错不能影响转写线程
+                log.exception("转写监听者出错")
         self._last_transcribed_at = to_iso(utcnow())
         log.debug("已转写 audio_id=%s 语言=%s 字数=%d", job.audio_id, result.language, len(result.text))
 
@@ -183,9 +206,11 @@ class SourceState:
     connected_at: str | None = None
     last_audio_at: str | None = None
     bytes_received: int = 0
+    mode: str | None = None  # 小智设备:listening / paused / speaking
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "mode": self.mode,
             "name": self.name,
             "kind": self.kind,
             "online": self.connections > 0,
@@ -202,6 +227,7 @@ class SourceSession:
     source_id: int
     state: SourceState
     segmenter: Segmenter
+    listener: TranscriptListener | None = None
     _clock: datetime | None = None
     _explicit_clock: bool = False
     _closed: bool = field(default=False)
@@ -228,7 +254,7 @@ class SourceSession:
         self.state.bytes_received += len(pcm)
         self.state.last_audio_at = to_iso(utcnow())
         for seg in self.segmenter.feed(pcm, start):
-            self.ingest.pipeline.submit(self.source_id, self.name, seg)
+            self.ingest.pipeline.submit(self.source_id, self.name, seg, self.listener)
 
     def _infer_start(self, pcm: bytes) -> datetime:
         now = utcnow()
@@ -244,13 +270,18 @@ class SourceSession:
             return clock  # 连续的实时音频,时间首尾相接
         return expected
 
+    def flush(self) -> None:
+        """一段输入结束(例如设备退出聆听):把未切完的语音送去识别,下一段重新计时。"""
+        if not self.state.muted:
+            for seg in self.segmenter.flush():
+                self.ingest.pipeline.submit(self.source_id, self.name, seg, self.listener)
+        self._clock = None
+
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        if not self.state.muted:
-            for seg in self.segmenter.flush():
-                self.ingest.pipeline.submit(self.source_id, self.name, seg)
+        self.flush()
         self.ingest._session_closed(self)
 
 

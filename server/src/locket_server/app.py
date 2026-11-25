@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from .asr import ASR, build_asr
-from .config import Config
+from .config import Config, check_consent
 from .dashboard import dashboard_router
 from .ingest import AudioSource, Ingest, SourceUnavailable, audio_router
 from .llm import ChatClient, build_chat_client
@@ -24,6 +24,8 @@ from .status import HEARTBEAT_S, build_status, heartbeat, mark_stopped
 from .store import Store
 from .summarize import Summarizer
 from .timeutil import to_iso, utcnow
+from .tts import TTS, build_tts
+from .xiaozhi import DeviceHub, ota_router, tz_offset_minutes
 
 log = logging.getLogger(__name__)
 
@@ -38,20 +40,27 @@ class Runtime:
     ingest: Ingest
     service: MemoryService
     summarizer: Summarizer
+    chat: ChatClient | None = None
+    tts_factory: Callable[[], TTS] | None = None
 
     def status(self) -> dict[str, Any]:
         return build_status(self.store, self.cfg)
 
 
-def build_runtime(cfg: Config, asr: ASR | None = None, chat: ChatClient | None = None) -> Runtime:
-    """asr 和 chat 为空时按配置创建;测试里传入假实现。"""
+def build_runtime(
+    cfg: Config, asr: ASR | None = None, chat: ChatClient | None = None, tts: TTS | None = None
+) -> Runtime:
+    """asr、chat、tts 为空时按配置创建;测试里传入假实现。TTS 在第一次说话时才加载。"""
     store = Store(cfg.db_path, cfg.audio_dir)
     asr = asr or build_asr(cfg)
     chat = chat if chat is not None else build_chat_client(cfg)
     tz = cfg.tzinfo()
     rt_holder: dict[str, Runtime] = {}
     service = MemoryService(store, tz, status_fn=lambda: rt_holder["rt"].status())
-    rt = Runtime(cfg, store, Ingest(store, asr, labeler=build_labeler(cfg, store)), service, Summarizer(store, chat, tz))
+    check_consent(cfg)
+    tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(cfg))
+    ingest = Ingest(store, asr, labeler=build_labeler(cfg, store))
+    rt = Runtime(cfg, store, ingest, service, Summarizer(store, chat, tz), chat, tts_factory)
     rt_holder["rt"] = rt
     return rt
 
@@ -122,6 +131,11 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     if cfg.network_enabled:
         app.include_router(audio_router(rt.ingest, rt.store))
+    if cfg.xiaozhi.enabled:
+        hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(cfg)),
+                        cfg.xiaozhi.wake_words)  # fmt: skip
+        app.include_router(ota_router(rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(cfg.tzinfo())))
+        app.include_router(hub.router())
     app.include_router(dashboard_router(rt.store, rt.service, rt.status))
     app.router.routes.extend(mcp_routes)
     return app
@@ -157,6 +171,8 @@ def startup_banner(rt: Runtime, now: datetime | None = None) -> list[str]:
         lines.append(f"设备接入: ws://<本机局域网 IP>:{cfg.server.port}/ws/audio")
         if cfg.server.host in {"127.0.0.1", "localhost", "::1"}:
             lines.append("提示: 当前只监听本机。设备要接入,请把 [server] host 改为 0.0.0.0")
+    if cfg.xiaozhi.enabled:
+        lines.append(f"小智设备: 配网时把 OTA 地址填成 http://<本机局域网 IP>:{cfg.server.port}/xiaozhi/ota/")
     if not rt.store.list_tokens():
         lines.append("还没有令牌。设备和 Agent 接入前先运行: locket token add <名称> --scope read,write")
     return lines

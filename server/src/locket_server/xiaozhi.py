@@ -1,0 +1,399 @@
+"""小智设备接入。设备运行小智官方固件(不修改),Locket 扮演小智服务器。
+
+- POST /xiaozhi/ota/            设备开机获取配置;新设备返回激活码
+- POST /xiaozhi/ota/activate    设备轮询激活结果(202 等待,200 成功)
+- WS   /xiaozhi/v1/             音频和对话
+
+协议细节以小智 v2.0.5 源码为准,见 design.md「小智设备接入」。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Request, WebSocket
+from fastapi.responses import JSONResponse, Response
+from starlette.websockets import WebSocketDisconnect
+
+from .agent import AgentResult, MemoryAgent
+from .ingest import Ingest, SourceSession, Utterance, bearer_token
+from .llm import ChatClient
+from .opus import FRAME_MS, TTS_RATE, OpusDecoder, encode_opus
+from .service import MemoryService
+from .store import Principal, Store
+from .tts import TTS, split_sentences
+
+log = logging.getLogger(__name__)
+
+FORWARD_HEADERS = (
+    "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "forwarded",
+    "cf-connecting-ip", "tailscale-user-login", "tailscale-funnel-request",
+)  # fmt: skip
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+CONFIRM_WORDS = {"确认", "确定", "是的", "对", "删除", "确认删除", "yes", "confirm"}
+PENDING_TTL_S = 90
+PREBUFFER_FRAMES = 5
+PUNCT = re.compile(r"[\s,,。.!!??、;;::\"'“”‘’…~～]+")
+
+
+def is_local_request(client_host: str | None, headers: Any) -> bool:
+    """只有来自回环地址、且没有任何代理转发头的请求才算本机访问(隧道转发进来的请求也来自 127.0.0.1)。"""
+    if client_host not in LOOPBACK:
+        return False
+    return not any(headers.get(h) for h in FORWARD_HEADERS)
+
+
+def public_base(request: Request | WebSocket) -> tuple[str, str]:
+    """推出外部看到的 scheme 和 host,优先使用代理转发头。"""
+    h = request.headers
+    proto = (h.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
+    host = (h.get("x-forwarded-host") or h.get("host") or request.url.netloc).split(",")[0].strip()
+    return proto, host
+
+
+def websocket_url(request: Request, configured: str) -> str:
+    if configured:
+        return configured
+    proto, host = public_base(request)
+    return f"{'wss' if proto in {'https', 'wss'} else 'ws'}://{host}/xiaozhi/v1/"
+
+
+def strip_wake_word(text: str, wake_words: tuple[str, ...]) -> str | None:
+    """以唤起词开头时返回去掉唤起词后的指令,否则 None。忽略开头的标点、空白和大小写。"""
+    head = PUNCT.sub("", text).lower()
+    for w in wake_words:
+        key = PUNCT.sub("", w).lower()
+        if key and head.startswith(key):
+            # 在原文里跳过与唤起词对应的字符
+            consumed, i = 0, 0
+            while i < len(text) and consumed < len(key):
+                if not PUNCT.fullmatch(text[i]):
+                    consumed += 1
+                i += 1
+            return PUNCT.sub(" ", text[i:]).strip()
+    return None
+
+
+def is_confirmation(text: str) -> bool:
+    return PUNCT.sub("", text).lower() in CONFIRM_WORDS
+
+
+# ---- OTA 与配对 ----
+
+
+def ota_router(store: Store, ws_url: str, tz_offset_minutes: Callable[[], int]) -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/xiaozhi/ota/")
+    @router.get("/xiaozhi/ota/")
+    async def ota(request: Request) -> JSONResponse:
+        device_id = (request.headers.get("device-id") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", device_id):
+            return JSONResponse({"error": "缺少有效的 Device-Id"}, status_code=400)
+        client_id = request.headers.get("client-id", "")
+        version = await _device_version(request)
+        body: dict[str, Any] = {
+            "server_time": {"timestamp": int(time.time() * 1000), "timezone_offset": tz_offset_minutes()},
+            # 与设备当前版本相同:不触发升级,也不让设备去连小智官方服务
+            "firmware": {"version": version, "url": ""},
+        }
+        url = websocket_url(request, ws_url)
+        device = await asyncio.to_thread(store.device, device_id)
+        if device and device.approved:
+            await asyncio.to_thread(store.touch_device, device_id)
+            body["websocket"] = {"url": url}  # 不再下发令牌,设备 NVS 里有
+            return JSONResponse(body)
+        pairing = await asyncio.to_thread(store.start_pairing, device_id, client_id)
+        log.info("小智设备 %s 请求配对,激活码已显示在设备屏幕上", device_id[-8:])
+        body["websocket"] = {"url": url, "token": pairing.token}
+        body["activation"] = {
+            "code": pairing.code,
+            "message": "在电脑上运行 locket device approve " + pairing.code,
+            "challenge": pairing.challenge,
+            "timeout_ms": 30000,
+        }
+        return JSONResponse(body)
+
+    @router.post("/xiaozhi/ota/activate")
+    async def activate(request: Request) -> Response:
+        try:
+            challenge = str((await request.json()).get("challenge", ""))
+        except ValueError:
+            challenge = ""
+        state = await asyncio.to_thread(store.pairing_state, challenge) if challenge else None
+        if state == "approved":
+            return JSONResponse({"status": "ok"})
+        if state == "pending":
+            return Response(status_code=202)
+        return JSONResponse({"error": "未知的激活请求,请重启设备"}, status_code=404)
+
+    return router
+
+
+async def _device_version(request: Request) -> str:
+    try:
+        info = await request.json()
+    except ValueError:
+        return "0.0.0"
+    app = info.get("application") if isinstance(info, dict) else None
+    return str(app.get("version", "0.0.0")) if isinstance(app, dict) else "0.0.0"
+
+
+# ---- WebSocket 会话 ----
+
+
+@dataclass
+class Pending:
+    result: AgentResult
+    expires: float
+
+
+@dataclass
+class DeviceConnection:
+    """一个设备连接:音频进入记忆流程,唤起词开头的话交给 Agent,回答用 TTS 播放。"""
+
+    ws: WebSocket
+    loop: asyncio.AbstractEventLoop
+    session: SourceSession
+    agent: MemoryAgent | None
+    tts: TTS
+    wake_words: tuple[str, ...]
+    session_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    listening: bool = False
+    speaking: asyncio.Task[None] | None = None
+    pending: Pending | None = None
+    decoder: OpusDecoder = field(default_factory=OpusDecoder)
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    # -- 设备 -> 服务端 --
+
+    def on_audio(self, packet: bytes) -> None:
+        if not self.listening or self.speaking is not None:
+            return
+        pcm = self.decoder.decode(packet)
+        if pcm:
+            self.session.audio(pcm)
+
+    def on_control(self, msg: dict[str, Any]) -> None:
+        kind, state = msg.get("type"), msg.get("state")
+        if kind == "listen" and state == "start":
+            self._set_listening(True)
+        elif kind == "listen" and state == "stop":
+            self._set_listening(False)
+        elif kind == "listen" and state == "detect":
+            log.info("设备 %s 检测到唤醒词", self.session.name)
+            self._set_listening(True)
+        elif kind == "abort" and self.speaking is not None:
+            self.speaking.cancel()
+
+    def _set_listening(self, on: bool) -> None:
+        if self.listening and not on:
+            self.session.flush()
+        self.listening = on
+        self._update_mode()
+
+    def _update_mode(self) -> None:
+        self.session.state.mode = "speaking" if self.speaking else ("listening" if self.listening else "paused")
+
+    # -- 转写回调(在 ASR 线程中) --
+
+    def on_transcript(self, utterances: list[Utterance]) -> None:
+        for u in utterances:
+            if u.speaker == "other":
+                continue  # 只响应用户本人的指令;没有录入声纹时 speaker 为空,也响应
+            command = strip_wake_word(u.text, self.wake_words)
+            if command is None and self.pending and is_confirmation(u.text):
+                command = u.text
+            if command is not None:
+                self.loop.call_soon_threadsafe(self._start_command, command)
+                return
+
+    def _start_command(self, command: str) -> None:
+        if self.speaking is not None:
+            return
+        self.speaking = asyncio.ensure_future(self._handle_command(command))
+        self.speaking.add_done_callback(self._command_done)
+        self._update_mode()
+
+    def _command_done(self, task: asyncio.Task[None]) -> None:
+        self.speaking = None
+        self._update_mode()
+        if not task.cancelled() and task.exception():
+            log.error("处理设备指令出错: %s", type(task.exception()).__name__)
+
+    async def _handle_command(self, command: str) -> None:
+        await self._send({"type": "stt", "text": command or "(唤起词)"})
+        await self._send({"type": "llm", "emotion": "thinking", "text": "🤔"})
+        reply = await asyncio.to_thread(self._answer, command)
+        await self.speak(reply)
+
+    def _answer(self, command: str) -> str:
+        """同步执行:处理待确认的删除,或交给 Agent。"""
+        if self.agent is None:
+            return "还没有配置大模型,我只能记录,不能回答。请在电脑上运行 locket llm setup。"
+        pending, self.pending = self.pending, None
+        if pending and time.monotonic() < pending.expires:
+            if is_confirmation(command):
+                return _confirm(self.agent, pending.result)
+            if not command:
+                return "已取消删除。"
+        if not command:
+            return "我在,请说。"
+        result = self.agent.ask(command)
+        answer = result.answer or "我没有找到答案。"
+        if result.pending_delete or result.pending_range:
+            self.pending = Pending(result, time.monotonic() + PENDING_TTL_S)
+            answer += " 如果确定删除,请说「确认」。"
+        return answer
+
+    # -- 服务端 -> 设备 --
+
+    async def _send(self, msg: dict[str, Any]) -> None:
+        async with self.send_lock:
+            await self.ws.send_text(json.dumps({"session_id": self.session_id, **msg}, ensure_ascii=False))
+
+    async def speak(self, text: str) -> None:
+        """tts start -> 每句 sentence_start + Opus 帧 -> tts stop。被打断时也发 stop。"""
+        await self._send({"type": "tts", "state": "start"})
+        try:
+            for sentence in split_sentences(text):
+                samples, rate = await asyncio.to_thread(self.tts.synthesize, sentence)
+                packets = await asyncio.to_thread(encode_opus, samples, rate)
+                await self._send({"type": "tts", "state": "sentence_start", "text": sentence})
+                await self._send_audio(packets)
+        finally:
+            await self._send({"type": "tts", "state": "stop"})
+
+    async def _send_audio(self, packets: list[bytes]) -> None:
+        """前几帧立即发,之后按略快于实时的速度发,避免设备缓冲溢出。"""
+        start = time.monotonic()
+        for i, p in enumerate(packets):
+            if i >= PREBUFFER_FRAMES:
+                due = start + (i - PREBUFFER_FRAMES) * FRAME_MS / 1000 * 0.9
+                await asyncio.sleep(max(0.0, due - time.monotonic()))
+            async with self.send_lock:
+                await self.ws.send_bytes(p)
+
+
+def _confirm(agent: MemoryAgent, result: AgentResult) -> str:
+    total = 0
+    if result.pending_delete:
+        c = agent.confirm_delete(result.pending_delete)
+        total += c["segments"] + c["memories"]
+    if result.pending_range:
+        c = agent.confirm_delete_range(result.pending_range)
+        total += c["segments"] + c["memories"]
+    return f"已删除 {total} 条记忆。"
+
+
+class DeviceHub:
+    """管理小智设备的 WebSocket 连接。"""
+
+    def __init__(
+        self,
+        store: Store,
+        ingest: Ingest,
+        service: MemoryService,
+        chat: ChatClient | None,
+        tts_factory: Callable[[], TTS],
+        wake_words: tuple[str, ...],
+    ) -> None:
+        self.store = store
+        self.ingest = ingest
+        self.service = service
+        self.chat = chat
+        self._tts_factory = tts_factory
+        self._tts: TTS | None = None
+        self.wake_words = wake_words
+        self.connections: dict[str, DeviceConnection] = {}
+
+    @property
+    def tts(self) -> TTS:
+        if self._tts is None:
+            self._tts = self._tts_factory()
+        return self._tts
+
+    def router(self) -> APIRouter:
+        router = APIRouter()
+
+        @router.websocket("/xiaozhi/v1/")
+        async def xiaozhi_ws(ws: WebSocket) -> None:
+            await self.handle(ws)
+
+        return router
+
+    async def handle(self, ws: WebSocket) -> None:
+        device_id = (ws.headers.get("device-id") or "").strip().lower()
+        token = bearer_token(ws.headers.get("authorization"))
+        principal = await asyncio.to_thread(self.store.verify_token, token) if token else None
+        device = await asyncio.to_thread(self.store.device, device_id) if device_id else None
+        await ws.accept()
+        # 有效令牌本身就是配对的证明;只看令牌,不看 state,避免伪造请求把真设备挡在外面
+        if principal is None or device is None or principal.name != device.name:
+            if device is not None:
+                await asyncio.to_thread(self.store.mark_device_unpaired, device_id)
+            await ws.close(code=4401, reason="设备未配对或令牌无效,请重启设备重新配对")
+            return
+        if not device.approved:
+            await asyncio.to_thread(self.store.restore_device, device_id)
+        if not await self._hello(ws):
+            await ws.close(code=4400, reason="需要 hello")
+            return
+        await self._run(ws, device.name, principal)
+
+    async def _hello(self, ws: WebSocket) -> bool:
+        try:
+            first = json.loads(await asyncio.wait_for(ws.receive_text(), 10))
+        except (TimeoutError, ValueError, WebSocketDisconnect, RuntimeError):
+            return False
+        return isinstance(first, dict) and first.get("type") == "hello"
+
+    async def _run(self, ws: WebSocket, name: str, principal: Principal) -> None:
+        session = self.ingest.open(name, "device")
+        agent = MemoryAgent(self.service, principal, self.chat) if self.chat else None
+        conn = DeviceConnection(ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words)
+        session.listener = conn.on_transcript
+        session.state.mode = "paused"
+        self.connections[name] = conn
+        await ws.send_text(json.dumps({
+            "type": "hello", "transport": "websocket", "session_id": conn.session_id,
+            "audio_params": {"format": "opus", "sample_rate": TTS_RATE, "channels": 1, "frame_duration": FRAME_MS},
+        }))  # fmt: skip
+        try:
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                if msg.get("bytes") is not None:
+                    conn.on_audio(msg["bytes"])
+                elif msg.get("text") is not None:
+                    try:
+                        data = json.loads(msg["text"])
+                    except ValueError:
+                        continue
+                    if isinstance(data, dict):
+                        conn.on_control(data)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if conn.speaking is not None:
+                conn.speaking.cancel()
+            self.connections.pop(name, None)
+            session.state.mode = None
+            session.close()
+            await asyncio.to_thread(self.store.touch_device, (ws.headers.get("device-id") or "").lower())
+
+
+def tz_offset_minutes(tz: Any) -> int:
+    offset = datetime.now(tz).utcoffset()
+    return int(offset.total_seconds() // 60) if offset else 0
+
