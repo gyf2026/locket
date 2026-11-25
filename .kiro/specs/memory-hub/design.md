@@ -224,7 +224,8 @@ audio_hours = 24
 - `locket device approve <code>`:把对应的待确认令牌写入 `tokens`(名称 `xiaozhi-<MAC 后 6 位>`,范围 `read,write`),设备 state=approved。`locket device list|remove <名称>`。
 - WebSocket `/xiaozhi/v1/`:令牌无效时关闭(4401),并把该设备标记为需要重新配对(设备被重刷导致 NVS 丢失时,下次开机重新显示激活码)。
 - 一个连接对应一个 `SourceSession`(kind=device,名称为设备名);Opus 用 PyAV 解码(输出 48kHz,重采样到 16kHz)后交给现有切段流程。`listen stop`、连接断开时 flush。
-- WebSocket 的 URL 由 OTA 请求的 Host 头推出(`ws://<Host>/xiaozhi/v1/`),也可用配置 `[xiaozhi] websocket_url` 指定。
+- WebSocket 的 URL 由 OTA 请求推出:优先 `X-Forwarded-Proto`/`X-Forwarded-Host`,否则用请求的 scheme 和 Host;https 对应 `wss://`。也可用配置 `[xiaozhi] websocket_url` 指定。
+- 外网接入(需求 13.9):`is_local_request(request)` 只有在来源是回环地址、且**没有**任何转发头(`X-Forwarded-For`、`X-Forwarded-Host`、`X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`Tailscale-User-Login`、`Tailscale-Funnel-Request`)时才为真。看板免令牌只对这种请求生效。建议隧道只转发 `/xiaozhi/` 路径。
 
 指令和对话:
 
