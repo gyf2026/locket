@@ -42,7 +42,12 @@
 - 一条命令演示:`cd server && uv run locket demo`(麦克风:`--mic 15`)。
 - LLM 配置在 `server/locket.toml`,密钥在 `server/.env`,都不提交。
 - Whisper 模型在 `server/data/models`(用 `HF_ENDPOINT=https://hf-mirror.com` 下载)。
-- 任务 6.1 Docker 文件已写好,**还没有构建过**(本机没有 Docker)。用户会在 Windows 电脑上验证:`docker compose up -d --build`、看板令牌页、`down` 再 `up` 数据还在、`stop` 正常退出。验证后再勾选。
+- 任务 6.1 已在 Windows 11(Docker Desktop 29.9.3)上验证,2026-11-25,测试目录 `D:\其他AI项目\Kiroween-Locket`:
+  - Windows 原生:240 个测试通过;`locket demo` 跑通(中文输出正常,模型经 hf-mirror 下载)。
+  - Docker:镜像 1.59GB,健康检查 healthy;宿主机看板无令牌返回说明页(401),带令牌 200;容器内转写 4 条;宿主机经 MCP HTTP 检索和写入正常,无令牌 401;`down` 后 `up` 数据和模型都在;`stop` 0.5 秒正常退出(exit 0);不挂卷启动时打印警告。
+  - 实测发现 Dockerfile 的 `VOLUME` 会产生匿名卷让持久化检查失效,已去掉。
+  - 环境注意:通过 SSH 登录时 Docker Desktop 的凭据助手报 `A specified logon session does not exist`,无法拉取镜像。需要拉取或构建时要在桌面会话里执行(测试时用一次性计划任务)。`up`、`exec` 等不拉取镜像的命令可以直接在 SSH 里运行。
+  - Windows 上 Docker 卷 `locket-data` 里保留了测试数据和 464MB 的模型;测试令牌已吊销。
 - 麦克风输入只用假设备测过,真实麦克风需要用户运行 `locket demo --mic 15` 确认(macOS 会请求麦克风权限)。
 
 ## 记忆增强(2026-11-25 凌晨,任务 9)

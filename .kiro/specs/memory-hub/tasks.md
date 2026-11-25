@@ -25,8 +25,8 @@
   - [x] 5.2 mcp_server.py:读取、写入、管理工具,stdio 与 HTTP(需求 5.1 到 5.3、5.5)
   - [x] 5.3 运行时状态与看板(需求 8)
   - [x] 5.4 cli.py:init、serve、ingest、mcp、ask、token、profile、backup、status(需求 7.1)
-- [ ] 6. 部署
-  - [ ] 6.1 Dockerfile、docker-compose.yml、持久化检查、优雅退出、`locket.env` 配置、看板未带令牌时的说明页(需求 4.4、8.3、9.3、9.4)
+- [x] 6. 部署
+  - [x] 6.1 Dockerfile、docker-compose.yml、持久化检查、优雅退出、`locket.env` 配置、看板未带令牌时的说明页(需求 4.4、8.3、9.3、9.4)
   - [x] 6.2 `locket demo`:文件或麦克风输入 -> 转写入库 -> 总结 -> MCP 查询到
 - [x] 9. 记忆增强(编号在后,但排在固件之前做)
   - [x] 9.1 补缺口:`locket keep`、按时间范围删除(命令行和 Agent,执行前确认)(需求 4.6、4.7)
