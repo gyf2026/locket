@@ -368,6 +368,34 @@ provider = ""                 # openai | custom
 - `get_settings`、`set_mic`、`pause_listening`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`get_admin_log`。都需要 `admin`。
 - stdio 模式(`locket mcp`)和 serve 不在同一进程,改不了运行中的配置。stdio 下管理工具只写配置文件,并在返回里说明「serve 需要重启才生效」;推荐 Agent 用 HTTP 模式 `/mcp` 做管理。
 
+## 网络接入配置(需求 19)
+
+### 局域网接入与服务内重启
+
+- 管理后台「输入源 → 网络接入」:开关「允许局域网设备接入」写 `server.host`(`0.0.0.0` 或 `127.0.0.1`),属于需要重启的项。
+- `network.py`:`lan_addresses()` 返回本机局域网 IPv4 地址。用 UDP socket `connect` 到一个公网地址取出本机出口地址(不发包),再补上 `getaddrinfo(hostname)` 里的私有地址;过滤回环、链路本地和 Tailscale 的 100.64/10。
+- 服务内重启:`cli serve` 改为循环。每轮 `load_config` → `build_runtime` → `uvicorn.Server.serve()`。`Runtime.request_restart()` 设置标记,0.5 秒后让 uvicorn 优雅退出(先返回响应);退出后如果有标记就关闭数据库、重新加载配置、进入下一轮,否则结束。Ctrl-C 和 SIGTERM 不带标记,照常退出。同一进程内重启,`uv run` 和 Windows 控制台都不受影响,不需要 `exec`。
+- 接口 `POST /api/admin/restart`(本人)。页面在重启后轮询 `/api/status`,恢复后刷新。容器里监听地址被 `LOCKET_SERVER_HOST` 固定,`env_overrides` 包含 `server.host`,开关显示为不可用并说明原因。
+- 页面根据 `lan_addresses()` 和端口显示:流式接入 `ws://<IP>:<端口>/ws/audio`、小智 OTA `http://<IP>:<端口>/xiaozhi/ota/`。
+
+### HTTPS 访问(Tailscale Serve、Funnel、其他隧道)
+
+- `network.py` 的 `Tailscale`:通过命令行控制,命令执行器可注入(测试用假实现)。查找顺序:`PATH` 里的 `tailscale`,macOS 的 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`,Windows 的 `C:\Program Files\Tailscale\tailscale.exe`。容器里不检测。
+  - `status()`:`tailscale status --json` 取 `BackendState`、`Self.DNSName`、能力里是否有 `funnel`;`tailscale serve status --json` 取 `Web["<域名>:8443"].Handlers["/"].Proxy` 和 `AllowFunnel`。返回 `installed`、`running`、`dns_name`、`mode`(`off`|`serve`|`funnel`|`other`)、`url`、`funnel_allowed`。
+  - 使用 HTTPS 端口 **8443**,不用 443:用户的 443 可能已经给别的服务用了(开发机上实测就是这样),Locket 不能覆盖。8443 是 Funnel 允许的端口之一。8443 已被别的目标占用时 `mode = other`,拒绝开启,提示用户。
+  - `enable("serve"|"funnel", port)`:`tailscale serve --bg --yes --https=8443 http://127.0.0.1:<端口>` 或 `tailscale funnel --bg --yes --https=8443 http://127.0.0.1:<端口>`。`disable()`:按当前模式执行 `tailscale serve --https=8443 off` 或 `tailscale funnel --https=8443 off`。只处理 8443,不用 `reset`,不影响用户其他的 serve 配置。命令超时 20 秒,错误输出截断后返回给页面(例如 tailnet 没有开启 Funnel 权限)。
+  - Tailscale 转发到 `127.0.0.1`,并带 `X-Forwarded-For` 和 `Tailscale-*` 头,`is_local_request` 已把这类请求视为外部访问,必须带令牌。所以不需要打开局域网接入。
+- 配置 `[access] public_url = ""`:使用其他隧道时由用户填写(如 `https://locket.example.com`)。开启 Tailscale 时页面使用 Tailscale 的地址,否则使用这里的地址。`public_url` 只用于生成链接,不影响鉴权。
+- Funnel 开启前,页面要求勾选确认:「Locket 将可以从公网访问。所有请求都需要令牌,但地址会被公开解析」。
+- 管理接口:`GET /api/admin/access`(admin):局域网地址、端口、`host`、Tailscale 状态、`public_url`;`POST /api/admin/access/tailscale`(本人)`{mode: off|serve|funnel, confirm}`;`POST /api/admin/access/public_url`(本人)。不提供给 MCP:开放外部访问只能由本人操作。
+
+### 添加手机(需求 19.4)
+
+- `POST /api/admin/phone`(本人)`{name}`:创建令牌 `phone-<名称>`,范围只有 `write`;返回 `url = <HTTPS 地址>/record#token=<令牌>&name=<名称>` 和二维码 SVG。没有 HTTPS 地址时返回错误,提示先开启 Tailscale 或填写公网地址。
+- 二维码用 `segno`(纯 Python,无其他依赖)生成 SVG,页面用 `<img src="data:image/svg+xml;base64,...">` 显示,符合 CSP 的 `img-src data:`。
+- 录音页读取 `location.hash` 中的令牌和名称,保存到 `sessionStorage` 后用 `history.replaceState` 清除地址栏里的 `#...`,令牌不留在浏览历史里。`#` 后的内容浏览器不会发给服务器,也不会经过代理日志。
+- 令牌列表里可以看到并吊销手机令牌。
+
 ## 跨平台
 
 | 边界 | Mac / Windows 原生 | Docker |

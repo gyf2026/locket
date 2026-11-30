@@ -20,6 +20,7 @@ server/           电脑端服务(Python)
     llm_setup.py  locket llm setup 交互式配置
     settings.py   读写配置文件(保留注释)和 .env 密钥,脱敏视图
     sources.py    运行时音频来源管理(麦克风启停、暂停)
+    network.py    局域网地址、Tailscale Serve/Funnel 控制
     admin.py      管理业务层(网页和 MCP 共用),admin 与 owner 权限
     admin_api.py  管理后台的 REST 接口、OAuth 回调、CSRF 检查
     web/          管理后台网页(静态 HTML、JS、CSS)和手机录音页
