@@ -396,6 +396,12 @@ provider = ""                 # openai | custom
 - 录音页读取 `location.hash` 中的令牌和名称,保存到 `sessionStorage` 后用 `history.replaceState` 清除地址栏里的 `#...`,令牌不留在浏览历史里。`#` 后的内容浏览器不会发给服务器,也不会经过代理日志。
 - 令牌列表里可以看到并吊销手机令牌。
 
+## 以后再做:WhisperX 作为可选 ASR(2026-11-30 评估)
+
+- WhisperX(BSD-2)= faster-whisper + VAD 批量推理 + wav2vec2 强制对齐 + pyannote 多人分离。
+- 本轮不纳入。Locket 已经用 faster-whisper 和 Silero VAD;批量提速针对 GPU 上的长音频,对实时短分段和 CPU 帮助很小;多人分离与「只分我/他人」的决定不符,还要用户注册 Hugging Face 并同意 pyannote 协议。代价是引入 torch、transformers、pyannote(安装体积多出数百 MB 到 1GB 以上,Docker 镜像约翻倍),中文对齐模型为 large 规格。
+- 价值在于更准的词级时间戳,能减少说话人交界处一两个字归错。以后作为可选 ASR 提供方接入:`asr.provider = "whisperx"`,依赖放可选组 `uv sync --extra whisperx`,默认仍是 faster-whisper,核心不改。适合有 NVIDIA 显卡、需要整理长录音或会议多人分离的用户。
+
 ## 跨平台
 
 | 边界 | Mac / Windows 原生 | Docker |
