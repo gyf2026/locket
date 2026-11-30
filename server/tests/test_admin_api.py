@@ -73,6 +73,8 @@ def test_host_name() -> None:
 def test_owner_reads_settings(rt: Runtime) -> None:
     r = local(rt).get("/api/admin/settings")
     assert r.status_code == 200 and r.json()["modules"][0]["id"] == "audio"
+    assert r.headers["content-type"] == "application/json; charset=utf-8"
+    assert local(rt).get("/api/status").headers["content-type"] == "application/json; charset=utf-8"
 
 
 def test_dns_rebinding_rejected(rt: Runtime) -> None:

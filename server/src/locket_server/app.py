@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from .admin import AdminService
-from .admin_api import admin_router, web_router, web_static
+from .admin_api import Utf8JSONResponse, admin_router, web_router, web_static
 from .asr import ASR, build_asr
 from .config import Config, check_consent, in_container
 from .dashboard import dashboard_router
@@ -191,7 +191,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             finally:
                 await _shutdown(rt, sources, tasks)
 
-    app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
+                  default_response_class=Utf8JSONResponse)  # fmt: skip
     app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled))
     if cfg.xiaozhi.enabled:
         hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(rt.cfg)),

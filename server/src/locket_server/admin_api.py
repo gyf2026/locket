@@ -42,6 +42,12 @@ MAX_BODY = 64 * 1024
 Handler = Callable[[Principal, dict[str, Any]], Any]
 
 
+class Utf8JSONResponse(JSONResponse):
+    """显式声明 charset。没有 charset 时 Windows PowerShell 5 等客户端会按 Latin-1 解码中文。"""
+
+    media_type = "application/json; charset=utf-8"
+
+
 class ApiError(Exception):
     def __init__(self, status: int, message: str, **extra: Any) -> None:
         super().__init__(message)
@@ -96,7 +102,7 @@ async def _body(request: Request) -> dict[str, Any]:
 
 
 def _error(status: int, message: str, **extra: Any) -> JSONResponse:
-    return JSONResponse({"error": message, **extra}, status_code=status)
+    return Utf8JSONResponse({"error": message, **extra}, status_code=status)
 
 
 async def _call(request: Request, store: Store, fn: Handler, write: bool) -> Response:
@@ -118,7 +124,7 @@ async def _call(request: Request, store: Store, fn: Handler, write: bool) -> Res
         return _error(400, str(err), consent_required=True)
     except (InvalidInput, ValueError, TypeError) as err:
         return _error(400, str(err))
-    return JSONResponse(result if isinstance(result, dict) else {"items": result})
+    return Utf8JSONResponse(result if isinstance(result, dict) else {"items": result})
 
 
 def _ids(body: dict[str, Any]) -> list[str]:
