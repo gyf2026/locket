@@ -15,6 +15,8 @@ from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from .providers import ASR_PROVIDERS, infer_provider
+
 ENV_PREFIX = "LOCKET_"
 
 DEFAULTS: dict[str, Any] = {
@@ -30,9 +32,9 @@ DEFAULTS: dict[str, Any] = {
         "model": "small",
         "language": "",
         "models_dir": "",
-        "cloud": {"base_url": "", "model": "", "api_key_env": "", "consent": False},
+        "cloud": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False},
     },
-    "llm": {"base_url": "", "model": "", "api_key_env": "", "consent": False},
+    "llm": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False, "consented": []},
     "speaker": {
         "enabled": True,
         "threshold": 0.7,
@@ -65,6 +67,7 @@ class Endpoint:
     model: str
     api_key_env: str
     consent: bool
+    provider: str = ""  # 预设 id,见 providers.py;空 = 自定义
 
     @property
     def configured(self) -> bool:
@@ -131,6 +134,8 @@ class XiaozhiConfig:
 
 @dataclass(frozen=True)
 class LLMConfig(Endpoint):
+    consented: tuple[str, ...] = ()  # 用户确认过隐私风险的服务商 id
+
     @property
     def enabled(self) -> bool:
         return self.configured
@@ -308,9 +313,9 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             model=str(asr["model"]),
             language=str(asr["language"]),
             models_dir=str(asr["models_dir"]),
-            cloud=Endpoint(**asr["cloud"]),
+            cloud=_endpoint(asr["cloud"], ASR_PROVIDERS),
         ),
-        llm=LLMConfig(**llm),
+        llm=_build_llm(llm),
         speaker=SpeakerConfig(
             enabled=bool(m["speaker"]["enabled"]),
             threshold=float(m["speaker"]["threshold"]),
@@ -326,6 +331,19 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         audio_hours=int(m["retention"]["audio_hours"]),
         config_path=path,
     )
+
+
+def _endpoint(raw: dict[str, Any], presets: dict[str, Any]) -> Endpoint:
+    values = dict(raw)
+    values["provider"] = str(values.get("provider") or infer_provider(str(values["base_url"]), presets))
+    return Endpoint(**values)
+
+
+def _build_llm(raw: dict[str, Any]) -> LLMConfig:
+    values = dict(raw)
+    consented = tuple(str(c) for c in values.pop("consented"))
+    values["provider"] = str(values["provider"] or infer_provider(str(values["base_url"])))
+    return LLMConfig(**values, consented=consented)
 
 
 def _build_tts(t: dict[str, Any]) -> TTSConfig:

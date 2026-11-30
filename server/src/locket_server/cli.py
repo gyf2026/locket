@@ -52,7 +52,7 @@ def cmd_init(args: argparse.Namespace, cfg: Config) -> int:
         print(f"已创建配置: {target}")
     print(f"数据目录: {cfg.data_dir}")
     print("下一步:")
-    print("  locket llm setup                          # 可选:配置总结用的 LLM")
+    print("  locket llm setup                          # 配置记忆整理用的大模型(也可以在管理后台配置)")
     print("  locket token add claude --scope read,write # 给 Agent 或设备发令牌")
     print("  locket serve --source mic                 # 开始用电脑麦克风记录")
     return 0
@@ -609,8 +609,8 @@ def build_parser() -> argparse.ArgumentParser:
     demo.set_defaults(func=cmd_demo)
 
     llm = sub.add_parser("llm", help="LLM 配置").add_subparsers(dest="llm_command", required=True)
-    setup = llm.add_parser("setup", help="交互式配置 OpenAI 兼容的 LLM")
-    setup.add_argument("--model", default="GLM 5.4", help="要选择的模型名称(默认 GLM 5.4)")
+    setup = llm.add_parser("setup", help="交互式配置记忆整理用的大模型(GLM、DeepSeek、OpenAI、OpenRouter、Ollama)")
+    setup.add_argument("--model", default=None, help="要选择的模型名称(默认用服务商的推荐模型)")
     setup.add_argument("--config", help="写入的配置文件路径(默认 locket.toml)")
     setup.set_defaults(func=cmd_llm_setup)
     return parser

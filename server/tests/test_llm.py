@@ -183,20 +183,36 @@ def setup_handler(models: list[str], chat_status: int = 200):  # noqa: ANN201
     return handler, calls
 
 
-def run(tmp_path: Path, answers: list[str], models: list[str], chat_status: int = 200):  # noqa: ANN201
+def run_preset(  # noqa: ANN201
+    tmp_path: Path,
+    answers: list[str],
+    models: list[str],
+    secret: str = "",
+    chat_status: int = 200,
+    target: str | None = None,
+    login: object | None = None,
+):
+    """answers 是普通提问的回答(第一个是服务商编号);secret 是密钥输入。"""
     handler, calls = setup_handler(models, chat_status)
     out: list[str] = []
-    inputs = Prompts(answers[:1] + answers[2:])
     code = run_setup(
-        ask=inputs,
-        ask_secret=lambda p: answers[1],
+        ask=Prompts(list(answers)),
+        ask_secret=lambda p: secret,
         say=out.append,
         config_path=tmp_path / "locket.toml",
         env_path=tmp_path / ".env",
         make_client=lambda url, key, model: OpenAICompatClient(url, model, api_key=key, client=mock_client(handler)),
-        target="GLM 5.4",
+        target=target,
+        login=login,  # type: ignore[arg-type]
     )
     return code, "\n".join(out), calls
+
+
+def run(tmp_path: Path, answers: list[str], models: list[str], chat_status: int = 200):  # noqa: ANN201
+    """自定义地址:answers = [地址, 密钥, 其余回答...]。"""
+    return run_preset(
+        tmp_path, ["6", answers[0], *answers[2:]], models, secret=answers[1], chat_status=chat_status, target="GLM 5.4"
+    )
 
 
 def test_setup_writes_config_and_env(tmp_path: Path) -> None:
@@ -206,10 +222,12 @@ def test_setup_writes_config_and_env(tmp_path: Path) -> None:
     cfg = tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8"))
     assert cfg["asr"]["model"] == "small"
     assert cfg["llm"] == {
+        "provider": "custom",
         "base_url": "https://llm.example.com/v1",
         "model": "glm-5.4",
         "api_key_env": "LOCKET_LLM_API_KEY",
         "consent": True,
+        "consented": ["custom"],
     }
     env_text = (tmp_path / ".env").read_text(encoding="utf-8")
     assert "LOCKET_LLM_API_KEY=sk-new" in env_text
@@ -267,3 +285,53 @@ def test_update_toml_section_appends_and_replaces(tmp_path: Path) -> None:
     update_toml_section(path, "llm", {"model": 'b"q', "consent": True})
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     assert data == {"llm": {"model": 'b"q', "consent": True}}
+
+
+def test_setup_default_preset_is_glm(tmp_path: Path) -> None:
+    code, out, calls = run_preset(tmp_path, ["", "y"], ["glm-4.6", "glm-5.4"], secret="sk-glm")
+    assert code == 0, out
+    llm = tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8"))["llm"]
+    assert llm["provider"] == "glm" and llm["base_url"] == "https://open.bigmodel.cn/api/paas/v4"
+    assert llm["model"] == "glm-5.4" and llm["api_key_env"] == "LOCKET_KEY_GLM" and llm["consented"] == ["glm"]
+    assert "LOCKET_KEY_GLM=sk-glm" in (tmp_path / ".env").read_text(encoding="utf-8")
+    assert calls[0] == "GET /api/paas/v4/models"
+
+
+def test_setup_keeps_earlier_consents(tmp_path: Path) -> None:
+    (tmp_path / "locket.toml").write_text('[llm]\nconsented = ["glm"]\n', encoding="utf-8")
+    code, out, _ = run_preset(tmp_path, ["2", "y"], ["deepseek-chat", "deepseek-reasoner"], secret="sk-ds")
+    assert code == 0, out
+    llm = tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8"))["llm"]
+    assert llm["provider"] == "deepseek" and llm["model"] == "deepseek-chat"
+    assert llm["consented"] == ["glm", "deepseek"]
+
+
+def test_setup_ollama_asks_no_key_and_no_consent(tmp_path: Path) -> None:
+    code, out, _ = run_preset(tmp_path, ["5", "1"], ["qwen3:4b"], secret="should-not-be-used")
+    assert code == 0, out
+    llm = tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8"))["llm"]
+    assert llm["provider"] == "ollama" and llm["consent"] is False and llm["api_key_env"] == ""
+    assert not (tmp_path / ".env").exists()
+
+
+class FakeLogin:
+    def __init__(self) -> None:
+        self.finished: list[tuple[str, str]] = []
+
+    def start(self, callback_url: str | None) -> tuple[str, str]:
+        assert callback_url is None
+        return "https://openrouter.ai/auth?x=1", "st"
+
+    def finish(self, state: str, code: str) -> str:
+        self.finished.append((state, code))
+        return "sk-or-from-login"
+
+
+def test_setup_openrouter_login_without_key(tmp_path: Path) -> None:
+    login = FakeLogin()
+    code, out, _ = run_preset(tmp_path, ["4", "the-code", "1", "y"], ["openai/gpt-x", "z/y"], login=login)
+    assert code == 0, out
+    assert "https://openrouter.ai/auth?x=1" in out
+    assert login.finished == [("st", "the-code")]
+    assert "LOCKET_KEY_OPENROUTER=sk-or-from-login" in (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "sk-or-from-login" not in out

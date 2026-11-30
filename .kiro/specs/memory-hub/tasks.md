@@ -38,7 +38,7 @@
   - [x] 9.7 看板:标签、按日期浏览、交谈记忆展示;隐私说明更新(需求 8.1、11.3)
 - [ ] 10. 方案调整与管理后台(2026-11-30 用户决定,排在 7.7 和 8 之前)
   - [x] 10.1 steering 与 spec:多模态入口、记忆整理默认云端、麦克风默认输入、管理后台、Agent 管理(需求 1.2、1.6、3.2、3.6、3.7、15 到 18)
-  - [ ] 10.2 providers.py:LLM 预设(GLM、DeepSeek、OpenAI、OpenRouter、Ollama、自定义)、ASR 云端预设、按地址推断服务商;OpenRouter OAuth PKCE;config 增加 llm.provider、llm.consented、asr.cloud.provider;`locket llm setup` 改为先选预设(需求 3.2、3.6、3.7)
+  - [x] 10.2 providers.py:LLM 预设(GLM、DeepSeek、OpenAI、OpenRouter、Ollama、自定义)、ASR 云端预设、按地址推断服务商;OpenRouter OAuth PKCE;config 增加 llm.provider、llm.consented、asr.cloud.provider;`locket llm setup` 改为先选预设(需求 3.2、3.6、3.7)
   - [ ] 10.3 settings.py:tomlkit 保留注释写配置、校验后才写、密钥写 .env 并立即生效、脱敏、环境变量覆盖提示(需求 15.1、15.3、15.4)
   - [ ] 10.4 运行时热切换:Runtime.apply 替换 ASR 和 LLM;sources.py 麦克风启停、暂停、设备列表;麦克风默认开启且不可用时照常启动;sounddevice 在 Mac/Windows 默认安装;/ws/audio 按配置接受(需求 1.2、1.5、15.2)
   - [ ] 10.5 admin.py:admin 范围、owner 专属操作、管理操作记录 admin_log;admin_api.py:REST、OpenRouter 回调、CSRF 与 DNS 重绑定检查(需求 16.2、16.3、17.1 到 17.3)
