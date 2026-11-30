@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import html
 import json
+from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .admin import OWNER, AdminService, OwnerOnly
@@ -27,6 +29,13 @@ from .store import Principal, Store
 from .xiaozhi import is_local_request
 
 LOOPBACK_NAMES = {"localhost", "127.0.0.1", "[::1]"}
+WEB_DIR = Path(__file__).resolve().parent / "web"
+# 页面只加载自己的脚本和样式;录音页需要连接 WebSocket
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+PAGE_HEADERS = {"Content-Security-Policy": CSP, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 WRITE_HEADER = "x-locket-admin"
 MAX_BODY = 64 * 1024
 
@@ -236,3 +245,32 @@ def _callback_error(message: str) -> str:
         f"<p>OpenRouter 登录没有完成:{html.escape(message)}</p>"
         '<p><a href="/#/llm">回到管理后台</a></p>'
     )
+
+
+def web_router() -> APIRouter:
+    """管理后台和手机录音页。页面本身不含数据,数据接口另有鉴权,所以页面对所有来源返回。"""
+    router = APIRouter()
+
+    @router.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html", headers=PAGE_HEADERS)
+
+    @router.get("/record", include_in_schema=False)
+    def record() -> FileResponse:
+        return FileResponse(WEB_DIR / "record.html", headers=PAGE_HEADERS)
+
+    return router
+
+
+class _NoCacheStatic(StaticFiles):
+    """每次都向服务端确认(ETag),升级后浏览器不会用旧脚本。"""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+
+def web_static() -> StaticFiles:
+    return _NoCacheStatic(directory=WEB_DIR)

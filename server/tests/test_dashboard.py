@@ -96,20 +96,15 @@ def app_for(store: Store, cfg: Config) -> FastAPI:
 
 def test_loopback_needs_no_token(store: Store, cfg: Config) -> None:
     client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000))
-    r = client.get("/")
-    assert r.status_code == 200 and "Locket" in r.text
     assert client.get("/api/status").json()["serve"]["running"] is False
 
 
 def test_remote_needs_read_token(store: Store, cfg: Config) -> None:
     client = TestClient(app_for(store, cfg), client=("192.168.1.30", 5000))
-    page = client.get("/")
-    assert page.status_code == 401 and "locket token add" in page.text
     assert client.get("/api/status").status_code == 401
     write_only = store.add_token("device", ["write"])
     assert client.get(f"/api/status?token={write_only}").status_code == 401
     reader = store.add_token("phone", ["read"])
-    assert client.get(f"/?token={reader}").status_code == 200
     assert client.get("/api/status", headers={"Authorization": f"Bearer {reader}"}).status_code == 200
 
 
@@ -122,7 +117,6 @@ def test_memories_exclude_raw_transcripts(store: Store, cfg: Config) -> None:
     client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000))
     items = client.get("/api/memories").json()["items"]
     assert [i["text"] for i in items] == ["这是一条摘要"]
-    assert "不应出现在看板" not in client.get("/").text
 
 
 def test_index_endpoints(store: Store, cfg: Config) -> None:
@@ -146,9 +140,3 @@ def test_index_endpoints(store: Store, cfg: Config) -> None:
     assert client.get("/api/day?date=bad").status_code == 400
     status = client.get("/api/status").json()
     assert status["privacy"]["speaker"]["mode"] == "off" and status["counts"]["conversations"] == 1
-
-
-def test_page_script_has_no_raw_newline_in_strings() -> None:
-    from locket_server.dashboard import PAGE
-
-    assert '.split("\\n")' in PAGE

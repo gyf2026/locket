@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from .admin import AdminService
-from .admin_api import admin_router
+from .admin_api import admin_router, web_router, web_static
 from .asr import ASR, build_asr
 from .config import Config, check_consent, in_container
 from .dashboard import dashboard_router
@@ -200,6 +200,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         app.include_router(ota_router(rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo())))
         app.include_router(hub.router())
     app.include_router(admin_router(rt.admin, rt.store, rt.service))
+    app.include_router(web_router())
+    app.mount("/web", web_static(), name="web")
     app.include_router(dashboard_router(rt.store, rt.service, rt.status))
     app.router.routes.extend(mcp_routes)
     return app
