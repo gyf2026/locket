@@ -34,15 +34,31 @@ def default_device_lister() -> list[dict[str, Any]]:
     except (ImportError, OSError):
         return []
     try:
-        devices = sd.query_devices()
+        devices = list(sd.query_devices())
+        hostapis = list(sd.query_hostapis())
         default_in = sd.default.device[0] if sd.default.device else None
+        default_api = int(sd.default.hostapi)
     except Exception:  # noqa: BLE001 - 声卡驱动报错时当作没有设备
         return []
-    return [
-        {"index": i, "name": str(d["name"]), "default": i == default_in, "channels": int(d["max_input_channels"])}
-        for i, d in enumerate(devices)
-        if int(d.get("max_input_channels", 0)) > 0
-    ]
+    return input_devices(devices, hostapis, default_in, default_api)
+
+
+def input_devices(
+    devices: list[dict[str, Any]], hostapis: list[dict[str, Any]], default_in: int | None, default_api: int
+) -> list[dict[str, Any]]:
+    """只保留系统默认音频接口下的输入设备。Windows 上同一个麦克风会在 MME、DirectSound、WASAPI 下各出现一次,
+    按名称选择时 sounddevice 会因匹配到多个设备而报错。value 为「名称, 接口」,sounddevice 能唯一匹配。"""
+    result = []
+    for i, d in enumerate(devices):
+        if int(d.get("max_input_channels", 0)) <= 0 or int(d.get("hostapi", -1)) != default_api:
+            continue
+        api = str(hostapis[default_api]["name"]) if 0 <= default_api < len(hostapis) else ""
+        name = str(d["name"])
+        result.append({
+            "index": i, "name": name, "value": f"{name}, {api}" if api else name,
+            "default": i == default_in, "channels": int(d["max_input_channels"]),
+        })  # fmt: skip
+    return result
 
 
 class SourceManager:

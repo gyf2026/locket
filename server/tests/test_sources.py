@@ -122,3 +122,17 @@ def test_apply_before_loop_is_harmless(ingest: Ingest) -> None:
 def test_list_devices_uses_lister(ingest: Ingest) -> None:
     mgr = SourceManager(ingest, device_lister=lambda: [{"index": 1, "name": "内置麦克风", "default": True}])
     assert mgr.list_devices()[0]["name"] == "内置麦克风"
+
+
+def test_input_devices_dedup_by_default_hostapi() -> None:
+    from locket_server.sources import input_devices
+
+    apis = [{"name": "MME"}, {"name": "Windows DirectSound"}, {"name": "Windows WASAPI"}]
+    devs = [
+        {"name": "本机麦克风", "hostapi": 0, "max_input_channels": 2},
+        {"name": "扬声器", "hostapi": 0, "max_input_channels": 0},
+        {"name": "本机麦克风", "hostapi": 1, "max_input_channels": 2},
+        {"name": "本机麦克风", "hostapi": 2, "max_input_channels": 2},
+    ]
+    found = input_devices(devs, apis, default_in=0, default_api=0)
+    assert found == [{"index": 0, "name": "本机麦克风", "value": "本机麦克风, MME", "default": True, "channels": 2}]

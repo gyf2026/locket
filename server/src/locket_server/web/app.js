@@ -389,7 +389,7 @@ async function pageSources(main) {
   const mic = s.sources.mic;
   const st = mic.status || {};
   const devSelect = h("select", {}, h("option", { value: "", selected: !mic.device }, "系统默认输入设备"),
-    devices.map((d) => h("option", { value: d.name, selected: d.name === mic.device }, d.name + (d.default ? "(默认)" : ""))));
+    devices.map((d) => h("option", { value: d.value || d.name, selected: (d.value || d.name) === mic.device }, d.name + (d.default ? "(默认)" : ""))));
   const origin = location.origin;
   const wsUrl = origin.replace(/^http/, "ws") + "/ws/audio";
   const modules = s.modules.map((m) => h("div", { class: "card" + (m.state === "available" ? "" : " disabled") },
