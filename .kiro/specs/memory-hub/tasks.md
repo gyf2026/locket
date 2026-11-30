@@ -52,7 +52,7 @@
   - [x] 11.1 network.py:局域网地址;Tailscale 状态与 Serve/Funnel 开关(只用 8443,不动其他配置);config 增加 [access] public_url(需求 19.1、19.3)
   - [x] 11.2 serve 进程内重启,`POST /api/admin/restart`;局域网接入开关;访问配置接口,Funnel 需确认,只有本人可操作(需求 19.1 到 19.3、19.5)
   - [x] 11.3 添加手机:write 令牌、链接(令牌放在 # 后)和二维码(segno);录音页读取并清除地址栏里的令牌(需求 19.4)
-  - [ ] 11.4 管理后台「网络接入」页面;Mac 实测 Tailscale Serve 和真手机录音,Windows 回归
+  - [ ] 11.4 管理后台「网络接入」页面;Mac 实测 Tailscale Serve 和真手机录音,Windows 回归(页面、Mac 与 Windows 实测已完成;剩真手机录音,需要用户)
 - [ ] 7. 设备(小智官方固件,不改固件;需求 13、14)
   - [x] 7.1 opus.py:PyAV Opus 解码(重采样到 16kHz)和编码(24kHz、60ms)(需求 13.3、13.4)
   - [x] 7.2 tts.py:接口、FakeTTS、本地 MeloTTS、云端 TTS(带授权);config 增加 [tts] 和 [xiaozhi](需求 14.1、14.2)
