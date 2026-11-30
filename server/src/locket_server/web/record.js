@@ -140,6 +140,14 @@ function init() {
   const secure = window.isSecureContext && navigator.mediaDevices && window.AudioWorkletNode;
   $("insecure").hidden = Boolean(secure);
   $("start").disabled = !secure;
+  // 管理后台生成的链接把令牌放在 # 后面(浏览器不会发给服务器);读出后从地址栏清除,不留在浏览历史里
+  const fromLink = new URLSearchParams(location.hash.slice(1));
+  if (fromLink.get("token")) {
+    sessionStorage.setItem(TOKEN_KEY, fromLink.get("token"));
+    if (fromLink.get("name")) $("name").value = fromLink.get("name");
+    history.replaceState(null, "", location.pathname);
+    info("已从链接读取令牌,点「开始录音」即可。");
+  }
   $("token").value = sessionStorage.getItem(TOKEN_KEY) || "";
   $("start").addEventListener("click", start);
   $("pause").addEventListener("click", togglePause);

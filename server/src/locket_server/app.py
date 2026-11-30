@@ -256,7 +256,7 @@ def startup_banner(rt: Runtime, now: datetime | None = None) -> list[str]:
     if cfg.network_enabled:
         lines.append(f"设备接入: ws://<本机局域网 IP>:{cfg.server.port}/ws/audio")
         if cfg.server.host in {"127.0.0.1", "localhost", "::1"}:
-            lines.append("提示: 当前只监听本机。设备要接入,请把 [server] host 改为 0.0.0.0")
+            lines.append("提示: 当前只监听本机。局域网设备要接入,在管理后台「网络接入」页打开「允许局域网设备接入」")
     if cfg.xiaozhi.enabled:
         lines.append(f"小智设备: 配网时把 OTA 地址填成 http://<本机局域网 IP>:{cfg.server.port}/xiaozhi/ota/")
     if not rt.store.list_tokens():

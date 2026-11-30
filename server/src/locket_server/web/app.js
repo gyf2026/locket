@@ -113,7 +113,7 @@ async function act(fn, okText) {
   try {
     const result = await fn();
     if (result && result.restart_needed && result.restart_needed.length) {
-      toast("已保存。以下项需要重启服务才会生效:" + result.restart_needed.join("、"));
+      toast("已保存。以下项需要重启服务才会生效:" + result.restart_needed.join("、") + "。可以在「网络接入」页或概览页点「重启服务」。");
     } else if (okText) {
       toast(okText);
     }
@@ -159,7 +159,7 @@ async function pageOverview(main) {
   if (!st.storage.persistent && st.storage.warning) cards.push(h("div", { class: "banner bad" }, st.storage.warning));
   if (!st.serve.running) cards.push(h("div", { class: "banner warn" }, "服务没有运行。在电脑上运行 locket serve 启动。"));
   if (st.restart_needed && st.restart_needed.length) {
-    cards.push(h("div", { class: "banner warn" }, "以下修改需要重启服务才会生效:" + st.restart_needed.join("、")));
+    cards.push(h("div", { class: "banner warn" }, "以下修改需要重启服务才会生效:" + st.restart_needed.join("、") + " ", restartButton()));
   }
   if (!settings.llm.enabled) cards.push(wizardCard(settings));
 
@@ -416,14 +416,121 @@ async function pageSources(main) {
       h("h3", {}, "ESP32 或其他设备"),
       h("p", { class: "muted small" }, "WebSocket 发送 16kHz、16bit、单声道 PCM。首条消息 {\"type\":\"hello\",\"token\":\"…\"},或用 Authorization: Bearer 请求头。令牌需要 write 范围,在「Agent 与令牌」页创建。"),
       h("pre", { class: "code" }, wsUrl.replace("localhost", "<电脑的局域网 IP>")),
+      h("p", { class: "small" }, "局域网设备要先在 ", h("a", { href: "#/access" }, "网络接入"), " 页打开「允许局域网设备接入」,那里会列出完整地址。"),
       h("h3", {}, "手机"),
-      h("p", { class: "muted small" }, "手机浏览器打开录音页,输入带 write 范围的令牌即可录音。手机浏览器只在 HTTPS 下允许录音,所以要通过你自己的 HTTPS 隧道(如 Tailscale Funnel)访问。"),
-      h("p", {}, h("a", { href: "/record", target: "_blank" }, origin + "/record")),
+      h("p", { class: "muted small" }, "手机浏览器只在 HTTPS 下允许录音。在 ", h("a", { href: "#/access" }, "网络接入"), " 页开启 HTTPS 访问,再点「添加手机」,用手机扫二维码即可。"),
       h("h3", {}, "小智设备"),
       h("p", { class: "muted small" }, s.sources.xiaozhi.enabled
         ? `设备配网时把 OTA 地址填成 http://<电脑的局域网 IP>:<端口>${s.sources.xiaozhi.ota_path},然后在「设备」页输入屏幕上的激活码。唤起词:${s.sources.xiaozhi.wake_words.join("、")}`
         : "小智设备接入已关闭。")),
   );
+}
+
+// ---------- 重启 ----------
+
+function restartButton() {
+  return h("button", { class: "primary", onclick: restartServer }, "重启服务");
+}
+
+async function restartServer() {
+  if (!confirm("重启服务?正在录的一段音频会先转写保存,大约需要几秒。")) return;
+  const before = state.status && state.status.serve.started;
+  try { await api("/api/admin/restart", {}); } catch (err) { toast(err.message, true); return; }
+  toast("正在重启…");
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    try {
+      const st = await api("/api/status");
+      if (st.serve.running && st.serve.started !== before) { toast("服务已重启"); route(); return; }
+    } catch (err) { /* 重启期间连不上是正常的 */ }
+  }
+  toast("等了 60 秒服务还没有恢复。如果改了端口,请用新端口打开管理后台;否则请查看终端里的错误。", true);
+}
+
+// ---------- 页面:网络接入 ----------
+
+async function pageAccess(main) {
+  const a = await api("/api/admin/access");
+  const ts = a.tailscale || {};
+  const notes = [];
+  if (a.restart_needed.length) {
+    notes.push(h("div", { class: "banner warn" }, "以下修改需要重启服务才会生效:" + a.restart_needed.join("、") + " ", restartButton()));
+  }
+
+  const lanCard = h("div", { class: "card" }, h("h2", {}, "局域网接入(ESP32、小智设备)"),
+    a.host_locked ? h("div", { class: "banner info" }, a.in_container
+      ? "容器里监听地址固定为 0.0.0.0,局域网设备可以直接访问宿主机的端口。"
+      : "监听地址被环境变量 LOCKET_SERVER_HOST 固定,这里不能修改。") : null,
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: a.lan_enabled, disabled: a.host_locked, onchange: async (e) => {
+      try { await act(() => api("/api/admin/access/lan", { enabled: e.target.checked })); } catch (err) { /* 已提示 */ }
+      route();
+    } }), h("span", {}, "允许局域网设备接入(监听 0.0.0.0)。所有非本机请求仍然需要令牌。改完需要重启服务。")),
+    a.lan_enabled && a.lan_urls.length ? h("table", {},
+      h("tr", {}, h("th", {}, "本机地址"), h("th", {}, "流式音频(ESP32)"), h("th", {}, "小智设备 OTA 地址")),
+      a.lan_urls.map((u) => h("tr", {}, h("td", {}, u.ip), h("td", {}, h("code", {}, u.ws)), h("td", {}, h("code", {}, u.ota)))))
+      : h("p", { class: "muted small" }, a.lan_enabled ? "没有检测到局域网地址。" : "打开后这里会列出 ESP32 和小智设备要填的地址。"),
+    h("p", { class: "muted small" }, "第一次打开时,Windows 和 macOS 可能弹出防火墙提示,请选择允许(专用网络)。"));
+
+  const funnelOk = h("input", { type: "checkbox" });
+  const tsBody = [];
+  if (a.in_container) {
+    tsBody.push(h("p", { class: "muted" }, "容器里不能控制 Tailscale。请在宿主机上运行 tailscale serve,或用下面的「其他隧道」。"));
+  } else if (!ts.installed) {
+    tsBody.push(h("p", { class: "muted" }, "没有检测到 Tailscale。", h("a", { href: "https://tailscale.com/download", target: "_blank", rel: "noopener" }, "下载 Tailscale"), ",登录后刷新这个页面。"));
+  } else if (!ts.running) {
+    tsBody.push(h("p", { class: "muted" }, ts.error || "Tailscale 没有运行或没有登录。请先打开 Tailscale。"));
+  } else {
+    const modeText = { off: "未开启", serve: "已开启(只有你的 tailnet 设备能访问)", funnel: "已开启 Funnel(公网可以访问)", other: `端口 ${ts.port} 已被别的服务使用` }[ts.mode];
+    tsBody.push(kv([["设备", ts.dns_name], ["状态", ts.mode === "off" ? badge(modeText) : ts.mode === "other" ? badge(modeText, "bad") : badge(modeText, ts.mode === "funnel" ? "warn" : "ok")],
+      ["地址", ts.url ? h("a", { href: ts.url, target: "_blank", rel: "noopener" }, ts.url) : "—"]]));
+    const set = async (mode, confirmFunnel) => {
+      try { await act(() => api("/api/admin/access/tailscale", { mode, confirm: Boolean(confirmFunnel) }), mode === "off" ? "已关闭" : "已开启"); } catch (err) { /* 已提示 */ }
+      route();
+    };
+    tsBody.push(
+      h("p", { class: "muted small" }, `Locket 使用 Tailscale 的 HTTPS 端口 ${ts.port},不会改动你在其他端口上的 Tailscale 配置。`),
+      h("div", { class: "row" },
+        h("button", { class: ts.mode === "serve" ? "" : "primary", disabled: ts.mode === "serve" || ts.mode === "other", onclick: () => set("serve") }, "开启 Serve(推荐)"),
+        ts.mode !== "off" && ts.mode !== "other" ? h("button", { class: "danger", onclick: () => set("off") }, "关闭") : null),
+      h("p", { class: "muted small" }, "Serve:手机安装 Tailscale 并登录同一个账号后即可访问,外人访问不到。"),
+      h("h3", {}, "公网访问(Funnel)"),
+      ts.funnel_allowed ? [
+        h("label", { class: "check" }, funnelOk, h("span", {}, "我了解:开启后任何人都能访问这个地址(所有请求仍然需要令牌)。适合手机没有安装 Tailscale 的情况。")),
+        h("button", { disabled: ts.mode === "funnel" || ts.mode === "other", onclick: () => {
+          if (!funnelOk.checked) { toast("请先勾选确认", true); return; }
+          set("funnel", true);
+        } }, "开启 Funnel"),
+      ] : h("p", { class: "muted small" }, "这台设备没有 Funnel 权限。需要时在 Tailscale 管理后台的访问策略里允许 funnel。"));
+  }
+
+  const pub = h("input", { type: "text", value: a.public_url, placeholder: "https://locket.example.com" });
+  const httpsCard = h("div", { class: "card" }, h("h2", {}, "HTTPS 访问(手机、外网)"),
+    h("p", { class: "muted small" }, "手机浏览器只在 HTTPS 下允许录音;设备在外面时也要通过 HTTPS 隧道接入。"),
+    h("h3", {}, "Tailscale"), tsBody,
+    h("h3", {}, "其他隧道(Cloudflare Tunnel 等)"),
+    h("p", { class: "muted small" }, "隧道转发到 http://127.0.0.1:" + a.port + ",把它的公网地址填在这里,用于生成手机链接。"),
+    h("div", { class: "row" }, pub, h("button", { onclick: async () => {
+      try { await act(() => api("/api/admin/access/public_url", { url: pub.value.trim() }), "已保存"); } catch (err) { /* 已提示 */ }
+      route();
+    } }, "保存")));
+
+  const phoneName = h("input", { type: "text", placeholder: "名称,如 iphone", maxlength: "30" });
+  const phoneOut = h("div", {});
+  const phoneCard = h("div", { class: "card" }, h("h2", {}, "添加手机"),
+    a.https_url ? [
+      h("p", { class: "muted small" }, "生成一个只能上传音频的令牌和录音链接。用手机扫描二维码,在浏览器里打开即可录音。"),
+      h("div", { class: "row" }, phoneName, h("button", { class: "primary", onclick: async () => {
+        let r;
+        try { r = await act(() => api("/api/admin/phone", { name: phoneName.value.trim() || "phone" })); } catch (err) { return; }
+        setKids(phoneOut,
+          h("img", { src: r.qr, alt: "手机录音二维码", width: "220", height: "220" }),
+          h("p", { class: "small" }, "或在手机上打开:"), h("pre", { class: "code" }, r.url),
+          h("p", { class: "muted small" }, `链接里含有令牌 ${r.name},只显示这一次,不要发给别人。不用时在「Agent 与令牌」页吊销。`));
+      } }, "生成二维码")),
+      phoneOut,
+    ] : h("p", { class: "muted" }, "先开启上面的 Tailscale 访问,或填写其他隧道的公网地址。"));
+
+  setKids(main, h("h1", {}, "网络接入"), ...notes, lanCard, httpsCard, phoneCard);
 }
 
 // ---------- 页面:记忆 ----------
@@ -650,7 +757,7 @@ async function pagePrivacy(main) {
 // ---------- 路由 ----------
 
 const PAGES = {
-  overview: pageOverview, memories: pageMemories, sources: pageSources, asr: pageASR, llm: pageLLM,
+  overview: pageOverview, memories: pageMemories, sources: pageSources, access: pageAccess, asr: pageASR, llm: pageLLM,
   agents: pageAgents, devices: pageDevices, voice: pageVoice, privacy: pagePrivacy,
 };
 

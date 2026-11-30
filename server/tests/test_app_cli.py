@@ -81,7 +81,7 @@ def test_network_disabled_rejects_ws(tmp_path: Path) -> None:
 def test_banner_mentions_privacy_and_tokens() -> None:
     rt = build_runtime(load_config(), asr=FakeASR(), chat=FakeChatClient())
     text = "\n".join(startup_banner(rt))
-    assert "ASR: 本地" in text and "locket token add" in text and "0.0.0.0" in text
+    assert "ASR: 本地" in text and "locket token add" in text and "网络接入" in text
     rt.store.close()
 
 
