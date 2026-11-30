@@ -1,0 +1,248 @@
+"""AdminService:权限(admin 与 owner)、配置修改立即生效、密钥不外泄、失败时不改文件。"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from locket_server.admin import OWNER, AdminService, OwnerOnly
+from locket_server.app import Runtime, build_runtime
+from locket_server.asr import FakeASR
+from locket_server.config import ConsentRequired, load_config
+from locket_server.llm import ChatReply, FakeChatClient, LLMError
+from locket_server.service import InvalidInput, PermissionDenied
+from locket_server.store import Principal
+
+AGENT = Principal("claude", frozenset({"read", "admin"}))
+READER = Principal("reader", frozenset({"read"}))
+
+
+class FakeLLM:
+    def __init__(self, url: str, key: str | None, model: str, models: list[str], calls: list[tuple]) -> None:
+        self.url, self.key, self.model, self.models, self.calls = url, key, model, models, calls
+
+    def list_models(self) -> list[str]:
+        self.calls.append(("models", self.url, self.key))
+        if self.key == "bad":
+            raise LLMError("HTTP 401")
+        return self.models
+
+    def chat(self, messages: list, tools: list | None = None) -> ChatReply:
+        self.calls.append(("chat", self.url, self.model))
+        return ChatReply("OK")
+
+
+class FakeLogin:
+    def start(self, callback_url: str | None) -> tuple[str, str]:
+        return f"https://openrouter.ai/auth?cb={callback_url}", "st"
+
+    def finish(self, state: str, code: str) -> str:
+        if state != "st":
+            from locket_server.providers import LoginError
+
+            raise LoginError("state 不对")
+        return "sk-or-1234567890"
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.app.in_container", lambda: False)
+    (tmp_path / "locket.toml").write_text("# 用户的注释\n[asr]\nmodel = \"small\"\n", encoding="utf-8")
+    yield
+    for key in list(os.environ):
+        if key.startswith("LOCKET_KEY_"):
+            os.environ.pop(key)
+
+
+@pytest.fixture
+def rt() -> Iterator[Runtime]:
+    runtime = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    runtime.asr_factory = lambda c: FakeASR()
+    runtime.chat_factory = lambda c: FakeChatClient() if c.llm.enabled else None
+    yield runtime
+    runtime.store.close()
+
+
+@pytest.fixture
+def calls() -> list[tuple]:
+    return []
+
+
+@pytest.fixture
+def admin(rt: Runtime, calls: list[tuple]) -> AdminService:
+    models = ["glm-4.6", "glm-5.4", "deepseek-chat", "qwen3:4b"]
+    return AdminService(
+        rt.store, rt, make_client=lambda url, key, model: FakeLLM(url, key, model, models, calls), login=FakeLogin()
+    )
+
+
+def config_text(tmp_path: Path) -> str:
+    return (tmp_path / "locket.toml").read_text(encoding="utf-8")
+
+
+def test_settings_have_modules_presets_and_no_secrets(admin: AdminService) -> None:
+    os.environ["LOCKET_KEY_GLM"] = "sk-secret-abcd1234"
+    s = admin.get_settings(AGENT)
+    assert {m["id"]: m["state"] for m in s["modules"]} == {"audio": "available", "image": "planned", "video": "planned"}
+    glm = next(p for p in s["llm"]["presets"] if p["id"] == "glm")
+    assert glm["key"] == {"set": True, "hint": "••••1234"}
+    assert s["llm"]["default"] == "glm"
+    assert "sk-secret" not in repr(s)
+    assert s["sources"]["mic"]["enabled"] is True
+
+
+def test_reader_cannot_read_settings(admin: AdminService) -> None:
+    with pytest.raises(PermissionDenied):
+        admin.get_settings(READER)
+
+
+def test_agent_can_toggle_mic_and_is_logged(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
+    admin.set_mic(AGENT, enabled=False)
+    assert rt.cfg.mic.enabled is False
+    assert tomllib.loads(config_text(tmp_path))["sources"]["mic"]["enabled"] is False
+    assert "# 用户的注释" in config_text(tmp_path)
+    admin.pause_listening(AGENT, True)
+    assert rt.sources is not None and rt.sources.paused
+    log = admin.admin_log(AGENT)
+    assert [e["action"] for e in log] == ["pause_listening", "set_mic"] and log[0]["actor"] == "claude"
+
+
+def test_agent_cannot_do_owner_things(admin: AdminService) -> None:
+    with pytest.raises(OwnerOnly, match="管理后台"):
+        admin.configure_llm(AGENT, "glm", "glm-5.4", api_key="sk-x", consent=True)
+    with pytest.raises(OwnerOnly):
+        admin.add_token(AGENT, "evil", ["read", "admin"])
+    with pytest.raises(OwnerOnly):
+        admin.openrouter_start(AGENT, "http://localhost:1/cb")
+
+
+def test_owner_configures_cloud_llm(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
+    result = admin.configure_llm(OWNER, "glm", "glm-5.4", api_key="sk-glm-12345678", consent=True)
+    assert result["ok"]
+    llm = tomllib.loads(config_text(tmp_path))["llm"]
+    assert llm["provider"] == "glm" and llm["base_url"] == "https://open.bigmodel.cn/api/paas/v4"
+    assert llm["api_key_env"] == "LOCKET_KEY_GLM" and llm["consent"] is True and llm["consented"] == ["glm"]
+    assert "LOCKET_KEY_GLM=sk-glm-12345678" in (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "sk-glm" not in config_text(tmp_path)
+    assert rt.chat is not None and rt.summarizer.chat is rt.chat
+    assert all("sk-glm" not in e["detail"] for e in admin.admin_log(OWNER))
+
+
+def test_cloud_llm_without_consent_changes_nothing(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
+    before = config_text(tmp_path)
+    with pytest.raises(ConsentRequired):
+        admin.configure_llm(OWNER, "deepseek", "deepseek-chat", api_key="sk-ds-12345678", consent=False)
+    assert config_text(tmp_path) == before and rt.chat is None
+    assert not (tmp_path / ".env").exists()
+
+
+def test_cloud_llm_needs_a_key(admin: AdminService) -> None:
+    with pytest.raises(InvalidInput, match="Key"):
+        admin.configure_llm(OWNER, "openai", "gpt-x", consent=True)
+
+
+def test_ollama_needs_no_key_or_consent(admin: AdminService, rt: Runtime) -> None:
+    admin.configure_llm(OWNER, "ollama", "qwen3:4b")
+    assert rt.cfg.llm.provider == "ollama" and rt.cfg.llm.is_local and rt.chat is not None
+
+
+def test_agent_switches_only_to_consented_providers(admin: AdminService, rt: Runtime) -> None:
+    admin.configure_llm(OWNER, "glm", "glm-5.4", api_key="sk-glm-12345678", consent=True)
+    admin.configure_llm(OWNER, "deepseek", "deepseek-chat", api_key="sk-ds-12345678", consent=True)
+    admin.use_llm(AGENT, "glm")
+    assert rt.cfg.llm.provider == "glm" and rt.cfg.llm.model == "glm-5.4"  # 用推荐名匹配
+    with pytest.raises(OwnerOnly, match="隐私"):
+        admin.use_llm(AGENT, "openai", "gpt-x")
+    admin.use_llm(AGENT, "ollama", "qwen3:4b")
+    assert rt.cfg.llm.provider == "ollama"
+
+
+def test_agent_switch_requires_key(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
+    (tmp_path / "locket.toml").write_text('[llm]\nconsented = ["openrouter"]\n', encoding="utf-8")
+    rt.cfg = load_config()
+    with pytest.raises(OwnerOnly, match="Key"):
+        admin.use_llm(AGENT, "openrouter", "x/y")
+
+
+def test_list_models_and_test_use_given_key(admin: AdminService, calls: list[tuple], tmp_path: Path) -> None:
+    models = admin.list_llm_models(OWNER, "deepseek", api_key="sk-try")
+    assert "deepseek-chat" in models["models"] and models["suggested"] == "deepseek-chat"
+    assert calls[-1] == ("models", "https://api.deepseek.com/v1", "sk-try")
+    assert admin.test_llm(OWNER, "deepseek", "deepseek-chat", api_key="sk-try")["reply"] == "OK"
+    assert not (tmp_path / ".env").exists()
+    with pytest.raises(OwnerOnly):
+        admin.list_llm_models(AGENT, "deepseek", api_key="sk-try")
+    with pytest.raises(InvalidInput, match="401"):
+        admin.list_llm_models(OWNER, "deepseek", api_key="bad")
+
+
+def test_openrouter_login_saves_key(admin: AdminService, tmp_path: Path) -> None:
+    url = admin.openrouter_start(OWNER, "http://localhost:8765/oauth/openrouter/callback")["url"]
+    assert "cb=http://localhost:8765" in url
+    result = admin.openrouter_finish(OWNER, "st", "code")
+    assert result["key"] == {"set": True, "hint": "••••7890"}
+    assert "LOCKET_KEY_OPENROUTER=sk-or-1234567890" in (tmp_path / ".env").read_text(encoding="utf-8")
+    with pytest.raises(InvalidInput):
+        admin.openrouter_finish(OWNER, "wrong", "code")
+
+
+def test_apply_failure_restores_file(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
+    before = config_text(tmp_path)
+
+    def boom(c: object) -> FakeASR:
+        raise RuntimeError("模型损坏")
+
+    rt.asr_factory = boom  # type: ignore[assignment]
+    with pytest.raises(InvalidInput, match="模型损坏"):
+        admin.set_asr_local(AGENT, "base")
+    assert config_text(tmp_path) == before and rt.cfg.asr.model == "small"
+
+
+def test_asr_local_model_validated(admin: AdminService, rt: Runtime) -> None:
+    with pytest.raises(InvalidInput):
+        admin.set_asr_local(AGENT, "gigantic")
+    admin.set_asr_local(AGENT, "base", language="zh")
+    assert rt.cfg.asr.model == "base" and rt.cfg.asr.language == "zh"
+
+
+def test_cloud_asr_flow(admin: AdminService, rt: Runtime) -> None:
+    with pytest.raises(OwnerOnly):
+        admin.use_asr(AGENT, "cloud")  # 还没配置
+    admin.configure_asr_cloud(OWNER, "openai", "whisper-1", api_key="sk-oa-12345678", consent=True)
+    assert rt.cfg.asr.provider == "cloud" and rt.cfg.asr.cloud.api_key_env == "LOCKET_KEY_OPENAI"
+    admin.use_asr(AGENT, "local")
+    assert rt.cfg.asr.provider == "local"
+    admin.use_asr(AGENT, "cloud")
+    assert rt.cfg.asr.provider == "cloud"
+
+
+def test_tokens(admin: AdminService, rt: Runtime) -> None:
+    created = admin.add_token(OWNER, "claude", ["read", "admin"])
+    assert created["token"].startswith("lk_") and "mcpServers" in created["mcp_stdio"]
+    assert rt.store.verify_token(created["token"]) is not None
+    with pytest.raises(InvalidInput):
+        admin.add_token(OWNER, "x", ["owner"])
+    assert [t["name"] for t in admin.list_tokens(AGENT)] == ["claude"]
+    admin.revoke_token(OWNER, "claude")
+    assert rt.store.verify_token(created["token"]) is None
+
+
+def test_device_approve_unknown_code(admin: AdminService) -> None:
+    with pytest.raises(InvalidInput):
+        admin.approve_device(AGENT, "000000")
+
+
+def test_general_settings(admin: AdminService, rt: Runtime) -> None:
+    admin.set_general(AGENT, summarize_interval_minutes=5, audio_hours=48)
+    assert rt.cfg.summarize_interval_minutes == 5 and rt.cfg.audio_hours == 48
+    with pytest.raises(InvalidInput):
+        admin.set_general(AGENT, audio_hours=0)

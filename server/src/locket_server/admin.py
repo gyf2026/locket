@@ -1,0 +1,628 @@
+"""管理业务层:网页管理后台和 MCP 管理工具共用。
+
+身份分两级:
+- admin:带 admin 范围的令牌(Agent)。可以查看配置、开关和暂停输入源、在已确认的服务商之间切换、管理设备。
+- owner:本机管理后台的用户本人。另外可以填写密钥、首次确认云端隐私风险、登录 OpenRouter、管理令牌。
+
+每次修改:写配置文件(先校验)-> 运行时生效 -> 记录操作。运行时生效失败时恢复原文件。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Callable
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .config import Config, ConsentRequired, in_container, is_local_url
+from .llm import LLMError, OpenAICompatClient, pick_model
+from .providers import (
+    ASR_PROVIDERS,
+    DEFAULT_LLM,
+    LLM_PROVIDERS,
+    LoginError,
+    OpenRouterLogin,
+    Provider,
+    asr_provider,
+    llm_provider,
+    provider_base_url,
+)
+from .service import InvalidInput, PermissionDenied
+from .settings import (
+    SettingsError,
+    _atomic_write,
+    config_target,
+    env_overrides,
+    env_target,
+    patch_config,
+    save_secret,
+    secret_status,
+)
+from .sources import SourceManager
+from .store import SCOPES, Principal, Store
+
+OWNER = Principal("owner", frozenset({"read", "write", "admin", "owner"}))
+ASR_MODELS = ("tiny", "base", "small", "medium", "large-v3")
+MODULES = (
+    {"id": "audio", "name": "音频", "state": "available", "detail": "电脑麦克风、流式接入(ESP32、手机)、音频文件"},
+    {"id": "image", "name": "图片", "state": "planned", "detail": "暂未开放"},
+    {"id": "video", "name": "视频", "state": "planned", "detail": "暂未开放"},
+)
+TOKEN_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+SERVER_DIR = Path(__file__).resolve().parents[2]
+TEST_PROMPT = "只回复 OK 两个字母。"
+
+
+class OwnerOnly(PermissionDenied):
+    """只有用户本人能在管理后台完成的操作。"""
+
+
+class RuntimeControl(Protocol):
+    cfg: Config
+    sources: SourceManager | None
+
+    def apply(self, new: Config) -> list[str]: ...
+    def pending_restart(self) -> list[str]: ...
+
+
+class ConfigOnlyRuntime:
+    """stdio 模式的 MCP 进程:只写配置文件,改不了正在运行的 serve。"""
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self.sources: SourceManager | None = None
+
+    def apply(self, new: Config) -> list[str]:
+        self.cfg = new
+        return ["已写入配置文件;stdio 模式改不了正在运行的 serve,需要重启 serve 才会生效"]
+
+    def pending_restart(self) -> list[str]:
+        return []
+
+
+class LLMProbe(Protocol):
+    def list_models(self) -> list[str]: ...
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> Any: ...
+
+
+MakeClient = Callable[[str, str | None, str], LLMProbe]
+
+
+def _default_client(url: str, key: str | None, model: str) -> LLMProbe:
+    return OpenAICompatClient(url, model, api_key=key, timeout_s=30.0)
+
+
+class AdminService:
+    def __init__(
+        self,
+        store: Store,
+        runtime: RuntimeControl,
+        make_client: MakeClient | None = None,
+        login: OpenRouterLogin | Any | None = None,
+    ) -> None:
+        self.store = store
+        self.rt = runtime
+        self._make_client = make_client or _default_client
+        self._login = login or OpenRouterLogin()
+
+    # ---- 权限 ----
+
+    @staticmethod
+    def _admin(p: Principal) -> None:
+        if "admin" not in p.scopes:
+            raise PermissionDenied(f"{p.name} 没有 admin 权限")
+
+    def _owner(self, p: Principal, what: str = "这项操作") -> None:
+        self._admin(p)
+        if "owner" not in p.scopes:
+            raise OwnerOnly(f"{what}只能由用户本人在管理后台完成:{self.admin_url()}")
+
+    def admin_url(self) -> str:
+        return f"http://localhost:{self.rt.cfg.server.port}/"
+
+    # ---- 读取 ----
+
+    def get_settings(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        cfg = self.rt.cfg
+        mic_status = self.rt.sources.status() if self.rt.sources else None
+        return {
+            "modules": [dict(m) for m in MODULES],
+            "sources": {
+                "mic": {"enabled": cfg.mic.enabled, "device": cfg.mic.device, "status": mic_status},
+                "network": {"enabled": cfg.network_enabled, "path": "/ws/audio"},
+                "phone": {"path": "/record", "requires": "HTTPS 隧道和带 write 范围的令牌"},
+                "xiaozhi": {"enabled": cfg.xiaozhi.enabled, "ota_path": "/xiaozhi/ota/",
+                            "wake_words": list(cfg.xiaozhi.wake_words)},  # fmt: skip
+            },
+            "asr": self._asr_view(cfg),
+            "llm": self._llm_view(cfg),
+            "tts": {"provider": cfg.tts.provider, "cloud_host": cfg.tts.cloud.host},
+            "speaker": {
+                "enabled": cfg.speaker.enabled,
+                "threshold": cfg.speaker.threshold,
+                "enrolled": self.store.get_voiceprint("me") is not None,
+            },
+            "general": {
+                "timezone": cfg.timezone,
+                "summarize_interval_minutes": cfg.summarize_interval_minutes,
+                "audio_hours": cfg.audio_hours,
+                "data_dir": str(cfg.data_dir),
+                "config_path": str(config_target(cfg)),
+            },
+            "env_overrides": env_overrides(),
+            "restart_needed": self.rt.pending_restart(),
+            "in_container": in_container(),
+            "admin_url": self.admin_url(),
+        }
+
+    def _llm_view(self, cfg: Config) -> dict[str, Any]:
+        presets = []
+        for prov in LLM_PROVIDERS.values():
+            presets.append({
+                **prov.to_dict(),
+                "base_url": provider_base_url(prov, in_container()) if prov.base_url else "",
+                "key": secret_status(prov.key_env) if prov.auth != "none" else {"set": False, "hint": ""},
+                "consented": prov.id in cfg.llm.consented,
+            })  # fmt: skip
+        return {
+            "enabled": cfg.llm.enabled,
+            "provider": cfg.llm.provider,
+            "base_url": cfg.llm.base_url,
+            "model": cfg.llm.model,
+            "is_local": cfg.llm.is_local if cfg.llm.base_url else None,
+            "consent": cfg.llm.consent,
+            "consented": list(cfg.llm.consented),
+            "key": secret_status(cfg.llm.api_key_env),
+            "presets": presets,
+            "default": DEFAULT_LLM,
+        }
+
+    def _asr_view(self, cfg: Config) -> dict[str, Any]:
+        cloud = cfg.asr.cloud
+        return {
+            "provider": cfg.asr.provider,
+            "model": cfg.asr.model,
+            "language": cfg.asr.language,
+            "models": list(ASR_MODELS),
+            "cloud": {
+                "provider": cloud.provider,
+                "base_url": cloud.base_url,
+                "model": cloud.model,
+                "consent": cloud.consent,
+                "configured": cloud.configured,
+                "key": secret_status(cloud.api_key_env),
+            },
+            "cloud_presets": [{**p.to_dict(), "key": secret_status(p.key_env)} for p in ASR_PROVIDERS.values()],
+        }
+
+    def admin_log(self, p: Principal, limit: int = 50) -> list[dict[str, str]]:
+        self._admin(p)
+        return self.store.admin_log(max(1, min(limit, 200)))
+
+    # ---- 修改的公共流程 ----
+
+    def _patch(self, p: Principal, action: str, changes: dict[str, Any], detail: str = "") -> dict[str, Any]:
+        path = config_target(self.rt.cfg)
+        old_text = path.read_text(encoding="utf-8") if path.exists() else None
+        try:
+            new = patch_config(path, changes)
+        except SettingsError as err:
+            raise InvalidInput(str(err)) from None
+        try:
+            notes = self.rt.apply(new)
+        except Exception as err:  # noqa: BLE001 - 新组件建不起来时恢复原文件,原配置继续运行
+            _restore(path, old_text)
+            raise InvalidInput(f"新配置无法生效,已恢复原配置: {type(err).__name__}: {err}") from None
+        self.store.add_admin_log(p.name, action, detail)
+        return {"ok": True, "restart_needed": notes}
+
+    def _env_path(self) -> Path:
+        return env_target(config_target(self.rt.cfg))
+
+    def _save_key(self, name: str, value: str) -> None:
+        try:
+            save_secret(self._env_path(), name, value)
+        except SettingsError as err:
+            raise InvalidInput(str(err)) from None
+
+    # ---- 输入源 ----
+
+    def set_mic(self, p: Principal, enabled: bool | None = None, device: str | None = None) -> dict[str, Any]:
+        self._admin(p)
+        changes: dict[str, Any] = {}
+        if enabled is not None:
+            changes["sources.mic.enabled"] = bool(enabled)
+        if device is not None:
+            if len(device) > 200:
+                raise InvalidInput("设备名称太长")
+            changes["sources.mic.device"] = device
+        if not changes:
+            raise InvalidInput("请给出 enabled 或 device")
+        return self._patch(p, "set_mic", changes, _detail(changes))
+
+    def pause_listening(self, p: Principal, paused: bool) -> dict[str, Any]:
+        """暂停电脑麦克风:关闭音频流,不改配置。服务重启后按配置恢复。"""
+        self._admin(p)
+        if self.rt.sources is None:
+            raise InvalidInput("暂停只能在 serve 运行时进行,请通过 HTTP 模式的 MCP 或管理后台操作")
+        if paused:
+            self.rt.sources.pause()
+        else:
+            self.rt.sources.resume()
+        self.store.add_admin_log(p.name, "pause_listening", f"paused={bool(paused)}")
+        return {"ok": True, "mic": self.rt.sources.status()}
+
+    def set_network(self, p: Principal, enabled: bool) -> dict[str, Any]:
+        self._admin(p)
+        return self._patch(p, "set_network", {"sources.network.enabled": bool(enabled)}, f"enabled={bool(enabled)}")
+
+    def list_audio_devices(self, p: Principal) -> list[dict[str, Any]]:
+        self._admin(p)
+        return self.rt.sources.list_devices() if self.rt.sources else []
+
+    # ---- 语音识别 ----
+
+    def set_asr_local(self, p: Principal, model: str, language: str | None = None) -> dict[str, Any]:
+        self._admin(p)
+        if model not in ASR_MODELS:
+            raise InvalidInput(f"本地模型只能是 {', '.join(ASR_MODELS)}")
+        changes: dict[str, Any] = {"asr.provider": "local", "asr.model": model}
+        if language is not None:
+            if not re.fullmatch(r"[a-z]{0,3}", language):
+                raise InvalidInput("language 为语言代码(如 zh、en),留空为自动识别")
+            changes["asr.language"] = language
+        return self._patch(p, "set_asr_local", changes, _detail(changes))
+
+    def use_asr(self, p: Principal, provider: str) -> dict[str, Any]:
+        """在本地和已配置好的云端 ASR 之间切换。"""
+        self._admin(p)
+        if provider == "local":
+            return self._patch(p, "use_asr", {"asr.provider": "local"}, "provider=local")
+        if provider != "cloud":
+            raise InvalidInput("provider 只能是 local 或 cloud")
+        cloud = self.rt.cfg.asr.cloud
+        if not cloud.configured:
+            raise OwnerOnly(f"云端 ASR 还没有配置,请用户在管理后台配置:{self.admin_url()}")
+        if not cloud.is_local and not cloud.consent:
+            raise OwnerOnly(f"云端 ASR 需要用户本人在管理后台确认隐私风险:{self.admin_url()}")
+        if not cloud.is_local and not cloud.api_key():
+            raise OwnerOnly(f"云端 ASR 还没有 API Key,请用户在管理后台填写:{self.admin_url()}")
+        return self._patch(p, "use_asr", {"asr.provider": "cloud"}, "provider=cloud")
+
+    def configure_asr_cloud(
+        self,
+        p: Principal,
+        provider: str,
+        model: str,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        consent: bool = False,
+    ) -> dict[str, Any]:
+        self._owner(p, "配置云端 ASR")
+        preset = _asr_preset(provider)
+        url = _check_url(base_url or preset.base_url)
+        model = _check_model(model)
+        if not is_local_url(url) and not consent:
+            raise ConsentRequired(f"云端 ASR 会把录音发送到 {urlparse(url).hostname}。请勾选确认后再保存。")
+        if api_key:
+            self._save_key(preset.key_env, api_key)
+        has_key = bool(os.environ.get(preset.key_env))
+        if preset.auth == "api_key" and not has_key:
+            raise InvalidInput(f"{preset.name} 需要 API Key")
+        changes = {
+            "asr.provider": "cloud",
+            "asr.cloud.provider": preset.id,
+            "asr.cloud.base_url": url,
+            "asr.cloud.model": model,
+            "asr.cloud.api_key_env": preset.key_env if has_key else "",
+            "asr.cloud.consent": bool(consent),
+        }
+        return self._patch(p, "configure_asr_cloud", changes, f"provider={preset.id} model={model}")
+
+    # ---- 记忆整理(LLM) ----
+
+    def configure_llm(
+        self,
+        p: Principal,
+        provider: str,
+        model: str,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        consent: bool = False,
+    ) -> dict[str, Any]:
+        self._owner(p, "配置记忆整理模型和密钥")
+        preset = _llm_preset(provider)
+        url = _check_url(base_url if preset.id == "custom" else provider_base_url(preset, in_container()))
+        model = _check_model(model)
+        local = is_local_url(url)
+        if not local and not consent:
+            raise ConsentRequired(
+                f"{preset.name} 是云端服务,转写文本、摘要和画像会发送到 {urlparse(url).hostname}。请勾选确认后再保存。"
+            )
+        key_env = preset.key_env
+        if api_key and key_env:
+            self._save_key(key_env, api_key)
+        has_key = bool(key_env and os.environ.get(key_env))
+        if preset.auth == "api_key" and not has_key:
+            raise InvalidInput(f"{preset.name} 需要 API Key(或先登录)")
+        consented = list(self.rt.cfg.llm.consented)
+        if not local and preset.id not in consented:
+            consented.append(preset.id)
+        changes = {
+            "llm.provider": preset.id,
+            "llm.base_url": url,
+            "llm.model": model,
+            "llm.api_key_env": key_env if has_key else "",
+            "llm.consent": not local,
+            "llm.consented": consented,
+        }
+        return self._patch(p, "configure_llm", changes, f"provider={preset.id} model={model}")
+
+    def use_llm(self, p: Principal, provider: str, model: str | None = None) -> dict[str, Any]:
+        """Agent 切换服务商:只能切到用户确认过且有密钥的云端服务商,或本地服务商。"""
+        self._admin(p)
+        cfg = self.rt.cfg
+        preset = _llm_preset(provider)
+        if preset.id == "custom":
+            if cfg.llm.provider != "custom":
+                raise OwnerOnly(f"自定义地址需要用户在管理后台填写:{self.admin_url()}")
+            url = cfg.llm.base_url
+        else:
+            url = provider_base_url(preset, in_container())
+        local = is_local_url(url)
+        key_env = preset.key_env if preset.auth != "none" else ""
+        key = os.environ.get(key_env) if key_env else None
+        if not local:
+            if preset.id not in cfg.llm.consented:
+                raise OwnerOnly(f"{preset.name} 还没有经用户确认隐私风险,请用户在管理后台确认:{self.admin_url()}")
+            if preset.auth == "api_key" and not key:
+                raise OwnerOnly(f"{preset.name} 还没有 API Key,请用户在管理后台填写或登录:{self.admin_url()}")
+        if not model and cfg.llm.provider == preset.id:
+            model = cfg.llm.model
+        model = model or self._suggest(url, key, preset)
+        changes = {
+            "llm.provider": preset.id,
+            "llm.base_url": url,
+            "llm.model": _check_model(model),
+            "llm.api_key_env": key_env if key else "",
+            "llm.consent": not local,
+        }
+        return self._patch(p, "use_llm", changes, f"provider={preset.id} model={model}")
+
+    def _suggest(self, url: str, key: str | None, preset: Provider) -> str:
+        if not preset.suggested:
+            raise InvalidInput("请指定 model,可以用 list_llm_models 查看可用模型")
+        models = self._models(url, key)
+        chosen = pick_model(models, preset.suggested)
+        if not chosen:
+            raise InvalidInput(f"没有找到推荐模型 {preset.suggested},请指定 model")
+        return chosen
+
+    def list_llm_models(
+        self, p: Principal, provider: str, base_url: str | None = None, api_key: str | None = None
+    ) -> dict[str, Any]:
+        self._admin(p)
+        if base_url or api_key:
+            self._owner(p, "用新的地址或密钥查询模型")
+        preset = _llm_preset(provider)
+        url, key = self._endpoint(preset, base_url, api_key)
+        models = sorted(self._models(url, key))
+        suggested = pick_model(models, preset.suggested) if preset.suggested else None
+        return {"provider": preset.id, "models": models, "suggested": suggested}
+
+    def test_llm(
+        self, p: Principal, provider: str, model: str, base_url: str | None = None, api_key: str | None = None
+    ) -> dict[str, Any]:
+        """发一条不含个人数据的测试消息。不写任何文件。"""
+        self._owner(p, "测试模型")
+        preset = _llm_preset(provider)
+        url, key = self._endpoint(preset, base_url, api_key)
+        try:
+            reply = self._make_client(url, key, _check_model(model)).chat([{"role": "user", "content": TEST_PROMPT}])
+        except LLMError as err:
+            raise InvalidInput(f"测试失败: {err}") from None
+        return {"ok": True, "reply": (reply.content or "").strip()[:60]}
+
+    def disable_llm(self, p: Principal) -> dict[str, Any]:
+        self._owner(p, "关闭记忆整理")
+        changes = {"llm.provider": "", "llm.base_url": "", "llm.model": "", "llm.api_key_env": "", "llm.consent": False}
+        return self._patch(p, "disable_llm", changes)
+
+    def _endpoint(self, preset: Provider, base_url: str | None, api_key: str | None) -> tuple[str, str | None]:
+        cfg = self.rt.cfg
+        if preset.id == "custom":
+            url = _check_url(base_url or (cfg.llm.base_url if cfg.llm.provider == "custom" else ""))
+            stored = cfg.llm.api_key() if cfg.llm.provider == "custom" else None
+            return url, api_key or stored or os.environ.get(preset.key_env) or None
+        url = provider_base_url(preset, in_container())
+        stored = os.environ.get(preset.key_env) if preset.key_env else None
+        return url, api_key or stored or None
+
+    def _models(self, url: str, key: str | None) -> list[str]:
+        try:
+            return self._make_client(url, key, "").list_models()
+        except LLMError as err:
+            raise InvalidInput(f"读取模型列表失败: {err}") from None
+
+    # ---- OpenRouter 登录 ----
+
+    def openrouter_start(self, p: Principal, callback_url: str | None) -> dict[str, str]:
+        self._owner(p, "登录 OpenRouter")
+        url, _state = self._login.start(callback_url)
+        return {"url": url}
+
+    def openrouter_finish(self, p: Principal, state: str, code: str) -> dict[str, Any]:
+        self._owner(p, "登录 OpenRouter")
+        try:
+            key = self._login.finish(state, code)
+        except LoginError as err:
+            raise InvalidInput(str(err)) from None
+        name = LLM_PROVIDERS["openrouter"].key_env
+        self._save_key(name, key)
+        self.store.add_admin_log(p.name, "openrouter_login", "已取得密钥")
+        return {"ok": True, "key": secret_status(name)}
+
+    # ---- 令牌 ----
+
+    def list_tokens(self, p: Principal) -> list[dict[str, Any]]:
+        self._admin(p)
+        return [
+            {"name": t.name, "scopes": t.scopes, "created_at": t.created_at, "revoked": bool(t.revoked_at)}
+            for t in self.store.list_tokens()
+        ]
+
+    def add_token(self, p: Principal, name: str, scopes: list[str]) -> dict[str, Any]:
+        self._owner(p, "创建令牌")
+        if not TOKEN_NAME.match(name or ""):
+            raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
+        if not scopes or not set(scopes) <= SCOPES:
+            raise InvalidInput(f"范围只能是 {', '.join(sorted(SCOPES))} 的组合")
+        try:
+            token = self.store.add_token(name, scopes)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "add_token", f"name={name} scopes={','.join(sorted(scopes))}")
+        stdio = {"mcpServers": {"locket": {
+            "command": "uv", "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
+            "env": {"LOCKET_TOKEN": token},
+        }}}  # fmt: skip
+        return {
+            "token": token,
+            "mcp_stdio": json.dumps(stdio, ensure_ascii=False, indent=2),
+            "mcp_http": f"http://localhost:{self.rt.cfg.server.port}/mcp",
+        }
+
+    def revoke_token(self, p: Principal, name: str) -> dict[str, Any]:
+        self._owner(p, "吊销令牌")
+        if not self.store.revoke_token(name):
+            raise InvalidInput(f"没有找到有效的令牌 {name}")
+        self.store.add_admin_log(p.name, "revoke_token", f"name={name}")
+        return {"ok": True}
+
+    # ---- 设备 ----
+
+    def list_devices(self, p: Principal) -> list[dict[str, Any]]:
+        self._admin(p)
+        return [asdict(d) for d in self.store.list_devices()]
+
+    def approve_device(self, p: Principal, code: str) -> dict[str, Any]:
+        self._admin(p)
+        code = (code or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            raise InvalidInput("激活码是设备屏幕上显示的 6 位数字")
+        device = self.store.approve_device(code)
+        if device is None:
+            raise InvalidInput("没有找到这个激活码。请确认设备屏幕上显示的是最新的激活码。")
+        self.store.add_admin_log(p.name, "approve_device", f"name={device.name}")
+        return {"ok": True, "device": asdict(device)}
+
+    def remove_device(self, p: Principal, name: str) -> dict[str, Any]:
+        self._admin(p)
+        if not self.store.remove_device(name):
+            raise InvalidInput(f"没有找到设备 {name}")
+        self.store.add_admin_log(p.name, "remove_device", f"name={name}")
+        return {"ok": True}
+
+    # ---- 声纹 ----
+
+    def voice_status(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        vp = self.store.get_voiceprint("me")
+        return {
+            "enrolled": vp is not None,
+            "created_at": vp[3] if vp else None,
+            "threshold": self.rt.cfg.speaker.threshold,
+            "enabled": self.rt.cfg.speaker.enabled,
+            "enroll_command": "locket voice enroll",
+        }
+
+    def forget_voiceprint(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        removed = self.store.delete_voiceprint("me")
+        self.store.add_admin_log(p.name, "forget_voiceprint", f"removed={removed}")
+        return {"ok": True, "removed": removed}
+
+    # ---- 通用 ----
+
+    def set_general(
+        self,
+        p: Principal,
+        summarize_interval_minutes: int | None = None,
+        audio_hours: int | None = None,
+        timezone: str | None = None,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        changes: dict[str, Any] = {}
+        if summarize_interval_minutes is not None:
+            changes["summarize.interval_minutes"] = _int_in(summarize_interval_minutes, 1, 1440, "整理间隔(分钟)")
+        if audio_hours is not None:
+            changes["retention.audio_hours"] = _int_in(audio_hours, 1, 24 * 365, "录音保留时长(小时)")
+        if timezone is not None:
+            if timezone:
+                try:
+                    ZoneInfo(timezone)
+                except (ZoneInfoNotFoundError, ValueError):
+                    raise InvalidInput(f"未知的时区: {timezone}") from None
+            changes["timezone"] = timezone
+        if not changes:
+            raise InvalidInput("没有要修改的项")
+        return self._patch(p, "set_general", changes, _detail(changes))
+
+
+# ---- 小工具 ----
+
+
+def _llm_preset(provider: str) -> Provider:
+    try:
+        return llm_provider(provider)
+    except ValueError as err:
+        raise InvalidInput(str(err)) from None
+
+
+def _asr_preset(provider: str) -> Provider:
+    try:
+        return asr_provider(provider)
+    except ValueError as err:
+        raise InvalidInput(str(err)) from None
+
+
+def _check_url(url: str | None) -> str:
+    url = (url or "").strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise InvalidInput("Base URL 应以 http:// 或 https:// 开头")
+    return url
+
+
+def _check_model(model: str | None) -> str:
+    model = (model or "").strip()
+    if not model or len(model) > 200:
+        raise InvalidInput("请选择模型")
+    return model
+
+
+def _int_in(value: Any, low: int, high: int, name: str) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise InvalidInput(f"{name} 应为整数") from None
+    if not low <= number <= high:
+        raise InvalidInput(f"{name} 应在 {low} 到 {high} 之间")
+    return number
+
+
+def _detail(changes: dict[str, Any]) -> str:
+    return " ".join(f"{k}={v}" for k, v in changes.items())
+
+
+def _restore(path: Path, old_text: str | None) -> None:
+    if old_text is None:
+        path.unlink(missing_ok=True)
+    else:
+        _atomic_write(path, old_text, mode=None)

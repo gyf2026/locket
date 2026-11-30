@@ -152,7 +152,17 @@ def test_token_revoke_and_duplicate(store: Store) -> None:
 
 def test_token_scope_validated(store: Store) -> None:
     with pytest.raises(ValueError):
-        store.add_token("x", ["admin"])
+        store.add_token("x", ["owner"])  # owner 只属于本机管理后台
+    assert store.verify_token(store.add_token("agent", ["read", "admin"])).scopes == frozenset({"read", "admin"})
+
+
+def test_admin_log_keeps_latest(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("locket_server.store.ADMIN_LOG_KEEP", 3)
+    for i in range(5):
+        store.add_admin_log("claude", "set_mic", f"enabled={i}")
+    log = store.admin_log()
+    assert [e["detail"] for e in log] == ["enabled=4", "enabled=3", "enabled=2"]
+    assert log[0]["actor"] == "claude"
 
 
 def test_runtime_status_and_jobs(store: Store) -> None:

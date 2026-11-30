@@ -41,7 +41,7 @@
   - [x] 10.2 providers.py:LLM 预设(GLM、DeepSeek、OpenAI、OpenRouter、Ollama、自定义)、ASR 云端预设、按地址推断服务商;OpenRouter OAuth PKCE;config 增加 llm.provider、llm.consented、asr.cloud.provider;`locket llm setup` 改为先选预设(需求 3.2、3.6、3.7)
   - [x] 10.3 settings.py:tomlkit 保留注释写配置、校验后才写、密钥写 .env 并立即生效、脱敏、环境变量覆盖提示(需求 15.1、15.3、15.4)
   - [x] 10.4 运行时热切换:Runtime.apply 替换 ASR 和 LLM;sources.py 麦克风启停、暂停、设备列表;麦克风默认开启且不可用时照常启动;sounddevice 在 Mac/Windows 默认安装;/ws/audio 按配置接受(需求 1.2、1.5、15.2)
-  - [ ] 10.5 admin.py:admin 范围、owner 专属操作、管理操作记录 admin_log;admin_api.py:REST、OpenRouter 回调、CSRF 与 DNS 重绑定检查(需求 16.2、16.3、17.1 到 17.3)
+  - [x] 10.5 admin.py:admin 范围、owner 专属操作、管理操作记录 admin_log;admin_api.py:REST、OpenRouter 回调、CSRF 与 DNS 重绑定检查(需求 16.2、16.3、17.1 到 17.3)
   - [ ] 10.6 MCP 管理工具;stdio 模式只写配置并提示重启(需求 17.1、17.2)
   - [ ] 10.7 管理后台网页 web/:概览与首次配置向导、记忆、输入源、语音识别、记忆整理、Agent 与令牌、设备、声纹、隐私;删除旧看板页面(需求 16.1、16.4、16.5、8.1、8.2)
   - [ ] 10.8 多模态入口:modules 列表,图片、视频显示「暂未开放」(需求 18)

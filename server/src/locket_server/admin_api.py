@@ -1,0 +1,238 @@
+"""管理后台的 REST 接口和 OpenRouter 登录回调。
+
+身份:本机回环地址且没有转发头的请求是用户本人(owner),但 Host 必须是 localhost、127.0.0.1 或 [::1],
+防止 DNS 重绑定(恶意网站把自己的域名解析到 127.0.0.1)。其他请求需要带 admin 范围的 Bearer 令牌。
+
+写操作(POST)必须带 X-Locket-Admin: 1。跨站表单加不了自定义请求头,跨站 fetch 会触发预检,
+而服务端不返回 CORS 头,所以别的网站无法替用户发起修改。Origin 存在时还必须与 Host 一致。
+"""
+
+from __future__ import annotations
+
+import html
+import json
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+from .admin import OWNER, AdminService, OwnerOnly
+from .config import ConsentRequired
+from .ingest import bearer_token
+from .service import InvalidInput, MemoryService, PermissionDenied
+from .store import Principal, Store
+from .xiaozhi import is_local_request
+
+LOOPBACK_NAMES = {"localhost", "127.0.0.1", "[::1]"}
+WRITE_HEADER = "x-locket-admin"
+MAX_BODY = 64 * 1024
+
+Handler = Callable[[Principal, dict[str, Any]], Any]
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str, **extra: Any) -> None:
+        super().__init__(message)
+        self.status = status
+        self.extra = extra
+
+
+def host_name(host_header: str) -> str:
+    """Host 头去掉端口。IPv6 保留方括号。"""
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host.split("]", 1)[0] + "]"
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+def resolve_admin(request: Request, store: Store) -> Principal:
+    client = request.client.host if request.client else None
+    if is_local_request(client, request.headers):
+        if host_name(request.headers.get("host", "")) not in LOOPBACK_NAMES:
+            raise ApiError(403, "请用 http://localhost:<端口>/ 打开管理后台")
+        return OWNER
+    token = bearer_token(request.headers.get("authorization"))
+    found = store.verify_token(token) if token else None
+    if found is None:
+        raise ApiError(401, "从其他设备访问管理后台需要带 admin 范围的令牌", need_token=True)
+    if "admin" not in found.scopes:
+        raise ApiError(403, f"令牌 {found.name} 没有 admin 权限")
+    return found
+
+
+def check_write(request: Request) -> None:
+    if request.headers.get(WRITE_HEADER) != "1":
+        raise ApiError(403, "缺少 X-Locket-Admin 请求头")
+    origin = request.headers.get("origin")
+    if origin and urlparse(origin).netloc.lower() != request.headers.get("host", "").lower():
+        raise ApiError(403, "跨站请求被拒绝")
+
+
+async def _body(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    if len(raw) > MAX_BODY:
+        raise ApiError(413, "请求太大")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ApiError(400, "请求体应为 JSON") from None
+    if not isinstance(data, dict):
+        raise ApiError(400, "请求体应为 JSON 对象")
+    return data
+
+
+def _error(status: int, message: str, **extra: Any) -> JSONResponse:
+    return JSONResponse({"error": message, **extra}, status_code=status)
+
+
+async def _call(request: Request, store: Store, fn: Handler, write: bool) -> Response:
+    try:
+        p = resolve_admin(request, store)
+        if write:
+            check_write(request)
+            body = await _body(request)
+        else:
+            body = dict(request.query_params)
+        result = await run_in_threadpool(fn, p, body)
+    except ApiError as err:
+        return _error(err.status, str(err), **err.extra)
+    except OwnerOnly as err:
+        return _error(403, str(err), owner_only=True)
+    except PermissionDenied as err:
+        return _error(403, str(err))
+    except ConsentRequired as err:
+        return _error(400, str(err), consent_required=True)
+    except (InvalidInput, ValueError, TypeError) as err:
+        return _error(400, str(err))
+    return JSONResponse(result if isinstance(result, dict) else {"items": result})
+
+
+def _ids(body: dict[str, Any]) -> list[str]:
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise InvalidInput("ids 应为字符串列表")
+    return ids
+
+
+def _bool(body: dict[str, Any], key: str) -> bool | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise InvalidInput(f"{key} 应为 true 或 false")
+    return value
+
+
+def _str(body: dict[str, Any], key: str) -> str | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InvalidInput(f"{key} 应为字符串")
+    return value
+
+
+def _require_owner(p: Principal, what: str) -> None:
+    if "owner" not in p.scopes:
+        raise OwnerOnly(f"{what}只能由用户本人在管理后台完成")
+
+
+def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str, str, Handler]]:
+    """(方法, 路径, 处理函数)。GET 的参数来自查询字符串,POST 来自 JSON。"""
+    a, s = admin, service
+    return [
+        ("GET", "/settings", lambda p, b: a.get_settings(p)),
+        ("GET", "/log", lambda p, b: a.admin_log(p, int(b.get("limit", 50)))),
+        # 输入源
+        ("GET", "/audio/devices", lambda p, b: a.list_audio_devices(p)),
+        ("POST", "/mic", lambda p, b: a.set_mic(p, _bool(b, "enabled"), _str(b, "device"))),
+        ("POST", "/listening", lambda p, b: a.pause_listening(p, bool(_bool(b, "paused")))),
+        ("POST", "/network", lambda p, b: a.set_network(p, bool(_bool(b, "enabled")))),
+        # 语音识别
+        ("POST", "/asr/local", lambda p, b: a.set_asr_local(p, str(b.get("model", "")), _str(b, "language"))),
+        ("POST", "/asr/use", lambda p, b: a.use_asr(p, str(b.get("provider", "")))),
+        ("POST", "/asr/cloud", lambda p, b: a.configure_asr_cloud(
+            p, str(b.get("provider", "")), str(b.get("model", "")), _str(b, "base_url"), _str(b, "api_key"),
+            bool(_bool(b, "consent")))),  # fmt: skip
+        # 记忆整理
+        ("POST", "/llm/models", lambda p, b: a.list_llm_models(
+            p, str(b.get("provider", "")), _str(b, "base_url"), _str(b, "api_key"))),  # fmt: skip
+        ("POST", "/llm/test", lambda p, b: a.test_llm(
+            p, str(b.get("provider", "")), str(b.get("model", "")), _str(b, "base_url"), _str(b, "api_key"))),  # fmt: skip
+        ("POST", "/llm", lambda p, b: a.configure_llm(
+            p, str(b.get("provider", "")), str(b.get("model", "")), _str(b, "base_url"), _str(b, "api_key"),
+            bool(_bool(b, "consent")))),  # fmt: skip
+        ("POST", "/llm/use", lambda p, b: a.use_llm(p, str(b.get("provider", "")), _str(b, "model"))),
+        ("POST", "/llm/disable", lambda p, b: a.disable_llm(p)),
+        # 令牌、设备、声纹、通用
+        ("GET", "/tokens", lambda p, b: a.list_tokens(p)),
+        ("POST", "/tokens", lambda p, b: a.add_token(p, str(b.get("name", "")), list(b.get("scopes") or []))),
+        ("POST", "/tokens/revoke", lambda p, b: a.revoke_token(p, str(b.get("name", "")))),
+        ("GET", "/devices", lambda p, b: a.list_devices(p)),
+        ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")))),
+        ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
+        ("GET", "/voice", lambda p, b: a.voice_status(p)),
+        ("POST", "/voice/forget", lambda p, b: a.forget_voiceprint(p)),
+        ("POST", "/general", lambda p, b: a.set_general(
+            p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
+        # 记忆(本人查看原始转写、删除、保存录音)
+        ("GET", "/search", lambda p, b: {"items": s.search_memory(
+            p, b.get("q", ""), b.get("since"), b.get("until"), int(b.get("limit", 30)), b.get("kind") or None,
+            b.get("topic") or None, b.get("person") or None)}),  # fmt: skip
+        ("GET", "/segments", lambda p, b: {"items": s.list_between(p, str(b.get("since")), str(b.get("until")), 200)}),
+        ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
+        ("POST", "/forget", lambda p, b: {"deleted": s.forget(p, _ids(b))}),
+        ("POST", "/keep", lambda p, b: s.keep_audio(p, _ids(b), _bool(b, "keep") is not False)),
+        ("POST", "/forget_range/preview", lambda p, b: s.preview_delete_range(
+            p, str(b.get("since", "")), str(b.get("until", "")))),  # fmt: skip
+        ("POST", "/forget_range", lambda p, b: _forget_range(s, p, b)),
+    ]
+
+
+def _forget_range(service: MemoryService, p: Principal, body: dict[str, Any]) -> dict[str, Any]:
+    _require_owner(p, "按时间范围删除")  # 需求 4.7:Agent 和 MCP 不能按范围删除
+    return {"deleted": service.delete_range(p, str(body.get("since", "")), str(body.get("until", "")))}
+
+
+def admin_router(admin: AdminService, store: Store, service: MemoryService) -> APIRouter:
+    router = APIRouter()
+    for method, path, fn in admin_routes(admin, service):
+        _add(router, store, method, "/api/admin" + path, fn)
+
+    @router.post("/api/admin/llm/openrouter/start")
+    async def openrouter_start(request: Request) -> Response:
+        callback = f"{request.url.scheme}://{request.headers.get('host', 'localhost')}/oauth/openrouter/callback"
+        return await _call(request, store, lambda p, b: admin.openrouter_start(p, callback), write=True)
+
+    @router.get("/oauth/openrouter/callback")
+    async def openrouter_callback(request: Request, code: str = "", state: str = "") -> Response:
+        try:
+            p = resolve_admin(request, store)
+            await run_in_threadpool(admin.openrouter_finish, p, state, code)
+        except (ApiError, PermissionDenied, InvalidInput) as err:
+            return HTMLResponse(_callback_error(str(err)), status_code=400)
+        return RedirectResponse("/#/llm?openrouter=ok", status_code=303)
+
+    return router
+
+
+def _add(router: APIRouter, store: Store, method: str, path: str, fn: Handler) -> None:
+    write = method == "POST"
+
+    async def endpoint(request: Request) -> Response:
+        return await _call(request, store, fn, write)
+
+    router.add_api_route(path, endpoint, methods=[method], include_in_schema=False)
+
+
+def _callback_error(message: str) -> str:
+    return (
+        '<!doctype html><meta charset="utf-8"><title>Locket</title>'
+        f"<p>OpenRouter 登录没有完成:{html.escape(message)}</p>"
+        '<p><a href="/#/llm">回到管理后台</a></p>'
+    )

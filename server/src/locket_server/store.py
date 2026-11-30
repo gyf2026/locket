@@ -22,7 +22,8 @@ from typing import Any
 from .timeutil import from_iso, to_iso, utcnow
 
 SCHEMA_VERSION = 2
-SCOPES = frozenset({"read", "write"})
+SCOPES = frozenset({"read", "write", "admin"})  # owner 只属于本机管理后台,不能发给令牌
+ADMIN_LOG_KEEP = 200
 SOURCE_KINDS = ("device", "mic", "file", "agent", "system")
 MEMORY_KINDS = ("summary", "conversation", "observation", "profile")
 TAG_TYPES = ("topic", "person", "keyword")
@@ -109,6 +110,13 @@ CREATE TABLE IF NOT EXISTS tokens (
     scopes TEXT NOT NULL,
     created_at TEXT NOT NULL,
     revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS admin_log (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS devices (
     device_id TEXT PRIMARY KEY,
@@ -728,6 +736,22 @@ class Store:
                 "UPDATE tokens SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL", (to_iso(utcnow()), name)
             )
             return cur.rowcount > 0
+
+    def add_admin_log(self, actor: str, action: str, detail: str = "") -> None:
+        """记录管理操作。detail 只写模块和非敏感参数。只保留最近 ADMIN_LOG_KEEP 条。"""
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO admin_log(at, actor, action, detail) VALUES (?, ?, ?, ?)",
+                (to_iso(utcnow()), actor, action, detail[:300]),
+            )
+            c.execute(
+                "DELETE FROM admin_log WHERE id NOT IN (SELECT id FROM admin_log ORDER BY id DESC LIMIT ?)",
+                (ADMIN_LOG_KEEP,),
+            )
+
+    def admin_log(self, limit: int = 50) -> list[dict[str, str]]:
+        rows = self._query("SELECT at, actor, action, detail FROM admin_log ORDER BY id DESC LIMIT ?", (limit,))
+        return [{"at": r[0], "actor": r[1], "action": r[2], "detail": r[3]} for r in rows]
 
     def list_tokens(self) -> list[TokenInfo]:
         rows = self._query("SELECT name, scopes, created_at, revoked_at FROM tokens ORDER BY name")

@@ -12,6 +12,8 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from .admin import AdminService
+from .admin_api import admin_router
 from .asr import ASR, build_asr
 from .config import Config, check_consent, in_container
 from .dashboard import dashboard_router
@@ -48,6 +50,7 @@ class Runtime:
     tts_factory: Callable[[], TTS] | None = None
     sources: SourceManager | None = None
     hub: DeviceHub | None = None
+    admin: AdminService | None = None
     asr_factory: Callable[[Config], ASR] = build_asr
     chat_factory: Callable[[Config], ChatClient | None] = build_chat_client
     started_with: Config | None = None
@@ -195,6 +198,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         rt.hub = hub
         app.include_router(ota_router(rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo())))
         app.include_router(hub.router())
+    rt.admin = rt.admin or AdminService(rt.store, rt)
+    app.include_router(admin_router(rt.admin, rt.store, rt.service))
     app.include_router(dashboard_router(rt.store, rt.service, rt.status))
     app.router.routes.extend(mcp_routes)
     return app

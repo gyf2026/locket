@@ -1,0 +1,168 @@
+"""管理后台 REST:本人与令牌身份、DNS 重绑定和 CSRF 防护、错误格式、OpenRouter 回调。"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from locket_server.admin import AdminService
+from locket_server.admin_api import host_name
+from locket_server.app import Runtime, build_runtime, create_app
+from locket_server.asr import FakeASR
+from locket_server.config import load_config
+from locket_server.llm import FakeChatClient
+
+W = {"X-Locket-Admin": "1"}
+
+
+class FakeLogin:
+    def __init__(self) -> None:
+        self.callbacks: list[str | None] = []
+
+    def start(self, callback_url: str | None) -> tuple[str, str]:
+        self.callbacks.append(callback_url)
+        return "https://openrouter.ai/auth?x", "st"
+
+    def finish(self, state: str, code: str) -> str:
+        from locket_server.providers import LoginError
+
+        if state != "st":
+            raise LoginError("登录请求不存在或已使用")
+        return "sk-or-abcdefgh1234"
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.app.in_container", lambda: False)
+    yield
+    os.environ.pop("LOCKET_KEY_OPENROUTER", None)
+
+
+@pytest.fixture
+def rt() -> Iterator[Runtime]:
+    runtime = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    runtime.chat_factory = lambda c: FakeChatClient() if c.llm.enabled else None
+    runtime.admin = AdminService(runtime.store, runtime, login=FakeLogin())
+    yield runtime
+    runtime.store.close()
+
+
+def local(rt: Runtime) -> TestClient:
+    return TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+
+
+def remote(rt: Runtime) -> TestClient:
+    return TestClient(create_app(rt), base_url="http://192.168.1.5:8765", client=("192.168.1.9", 1))
+
+
+def test_host_name() -> None:
+    assert host_name("localhost:8765") == "localhost"
+    assert host_name("[::1]:8765") == "[::1]"
+    assert host_name("127.0.0.1") == "127.0.0.1"
+
+
+def test_owner_reads_settings(rt: Runtime) -> None:
+    r = local(rt).get("/api/admin/settings")
+    assert r.status_code == 200 and r.json()["modules"][0]["id"] == "audio"
+
+
+def test_dns_rebinding_rejected(rt: Runtime) -> None:
+    r = local(rt).get("/api/admin/settings", headers={"Host": "evil.example.com"})
+    assert r.status_code == 403
+
+
+def test_write_needs_header_and_same_origin(rt: Runtime) -> None:
+    c = local(rt)
+    assert c.post("/api/admin/mic", json={"enabled": False}).status_code == 403
+    bad = c.post("/api/admin/mic", json={"enabled": False}, headers={**W, "Origin": "https://evil.example.com"})
+    assert bad.status_code == 403
+    ok = c.post("/api/admin/mic", json={"enabled": False}, headers={**W, "Origin": "http://localhost:8765"})
+    assert ok.status_code == 200 and rt.cfg.mic.enabled is False
+
+
+def test_remote_needs_admin_token(rt: Runtime) -> None:
+    c = remote(rt)
+    r = c.get("/api/admin/settings")
+    assert r.status_code == 401 and r.json()["need_token"] is True
+    reader = rt.store.add_token("reader", ["read"])
+    assert c.get("/api/admin/settings", headers={"Authorization": f"Bearer {reader}"}).status_code == 403
+    agent = rt.store.add_token("agent", ["read", "admin"])
+    auth = {"Authorization": f"Bearer {agent}", **W}
+    assert c.get("/api/admin/settings", headers=auth).status_code == 200
+    r = c.post("/api/admin/llm", json={"provider": "ollama", "model": "q"}, headers=auth)
+    assert r.status_code == 403 and r.json()["owner_only"] is True
+    r = c.post("/api/admin/forget_range", json={"since": "2026-01-01", "until": "2026-01-02"}, headers=auth)
+    assert r.status_code == 403
+
+
+def test_proxied_loopback_is_remote(rt: Runtime) -> None:
+    r = local(rt).get("/api/admin/settings", headers={"X-Forwarded-For": "1.2.3.4"})
+    assert r.status_code == 401
+
+
+def test_consent_error_is_flagged(rt: Runtime) -> None:
+    r = local(rt).post(
+        "/api/admin/llm", json={"provider": "deepseek", "model": "deepseek-chat", "api_key": "sk-12345678"}, headers=W
+    )
+    assert r.status_code == 400 and r.json()["consent_required"] is True
+
+
+def test_bad_json_and_types(rt: Runtime) -> None:
+    c = local(rt)
+    assert c.post("/api/admin/mic", content=b"not json", headers=W).status_code == 400
+    assert c.post("/api/admin/mic", json={"enabled": "yes"}, headers=W).status_code == 400
+    assert c.post("/api/admin/forget", json={"ids": "s:1"}, headers=W).status_code == 400
+
+
+def test_configure_ollama_over_http(rt: Runtime) -> None:
+    r = local(rt).post("/api/admin/llm", json={"provider": "ollama", "model": "qwen3:4b"}, headers=W)
+    assert r.status_code == 200, r.text
+    assert rt.cfg.llm.provider == "ollama" and rt.chat is not None
+
+
+def test_openrouter_callback_flow(rt: Runtime, tmp_path: Path) -> None:
+    c = local(rt)
+    r = c.post("/api/admin/llm/openrouter/start", headers=W)
+    assert r.status_code == 200 and r.json()["url"].startswith("https://openrouter.ai/auth")
+    assert rt.admin is not None
+    login = rt.admin._login
+    assert login.callbacks == ["http://localhost:8765/oauth/openrouter/callback"]
+    r = c.get("/oauth/openrouter/callback?code=abc&state=st", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/#/llm")
+    assert "LOCKET_KEY_OPENROUTER=sk-or-abcdefgh1234" in (tmp_path / "data" / ".env").read_text(encoding="utf-8")
+    bad = c.get("/oauth/openrouter/callback?code=abc&state=nope", follow_redirects=False)
+    assert bad.status_code == 400 and "<script" not in bad.text
+
+
+def test_openrouter_callback_rejects_remote(rt: Runtime) -> None:
+    r = remote(rt).get("/oauth/openrouter/callback?code=abc&state=st", follow_redirects=False)
+    assert r.status_code == 400
+
+
+def test_token_creation_over_http(rt: Runtime) -> None:
+    r = local(rt).post("/api/admin/tokens", json={"name": "claude", "scopes": ["read", "admin"]}, headers=W)
+    assert r.status_code == 200 and r.json()["token"].startswith("lk_")
+    listed = local(rt).get("/api/admin/tokens").json()["items"]
+    assert listed[0]["name"] == "claude" and "token" not in listed[0]
+
+
+def test_memory_endpoints(rt: Runtime) -> None:
+    from datetime import UTC, datetime
+
+    sid = rt.store.ensure_source("mic", "mic")
+    seg = rt.store.add_segment(sid, None, datetime(2026, 11, 30, 2, tzinfo=UTC), datetime(2026, 11, 30, 2, 0, 5,
+                               tzinfo=UTC), "zh", "测试一句话", None)  # fmt: skip
+    c = local(rt)
+    items = c.get("/api/admin/segments?since=2026-11-30T00:00:00Z&until=2026-11-30T23:00:00Z").json()["items"]
+    assert items[0]["text"] == "测试一句话"
+    r = c.post("/api/admin/forget", json={"ids": [f"s:{seg}"]}, headers=W)
+    assert r.status_code == 200 and r.json()["deleted"]

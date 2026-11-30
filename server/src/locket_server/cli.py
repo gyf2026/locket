@@ -562,7 +562,7 @@ def build_parser() -> argparse.ArgumentParser:
     token = sub.add_parser("token", help="管理 Agent 和设备的令牌").add_subparsers(dest="token_command", required=True)
     add = token.add_parser("add")
     add.add_argument("name")
-    add.add_argument("--scope", default="read", help="read、write 或 read,write")
+    add.add_argument("--scope", default="read", help="read、write、admin 的组合,例如 read,write 或 read,admin")
     token.add_parser("list")
     revoke = token.add_parser("revoke")
     revoke.add_argument("name")
