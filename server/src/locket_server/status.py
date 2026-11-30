@@ -93,6 +93,9 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
             for s in rt.get("sources", [])
         ],
         "pipeline": rt.get("pipeline", {}),
+        "mic": _mic_status(rt.get("mic"), running, cfg),
+        "network_enabled": rt.get("network_enabled", cfg.network_enabled),
+        "restart_needed": rt.get("restart_needed", []) if running else [],
         "counts": {
             "segments": stats["segments"],
             "summaries": stats["memories"]["summary"],
@@ -114,6 +117,13 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
         },
         "timezone": getattr(tz, "key", None) or str(tz),
     }
+
+
+def _mic_status(mic: dict[str, Any] | None, running: bool, cfg: Config) -> dict[str, Any]:
+    if running and mic:
+        return mic
+    return {"state": "stopped", "enabled": cfg.mic.enabled, "paused": False, "device": cfg.mic.device,
+            "running": False, "error": None}  # fmt: skip
 
 
 def _local(iso: str | None, tz: tzinfo) -> str | None:

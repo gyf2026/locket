@@ -66,12 +66,16 @@ def test_serve_end_to_end() -> None:
     store.close()
 
 
-def test_network_disabled_removes_ws_route(tmp_path: Path) -> None:
+def test_network_disabled_rejects_ws(tmp_path: Path) -> None:
+    from starlette.websockets import WebSocketDisconnect
+
     (tmp_path / "locket.toml").write_text("[sources.network]\nenabled = false\n", encoding="utf-8")
     rt = build_runtime(load_config(), asr=FakeASR(), chat=FakeChatClient())
-    paths = {getattr(r, "path", None) for r in create_app(rt).routes}
-    assert "/ws/audio" not in paths and "/mcp" in paths
-    rt.store.close()
+    with TestClient(create_app(rt), client=("127.0.0.1", 1)) as client:
+        with client.websocket_connect("/ws/audio") as ws:
+            with pytest.raises(WebSocketDisconnect) as err:
+                ws.receive_json()
+            assert err.value.code == 4404
 
 
 def test_banner_mentions_privacy_and_tokens() -> None:

@@ -35,7 +35,7 @@ def test_defaults_without_file(tmp_path: Path) -> None:
     assert cfg.server.host == "127.0.0.1"
     assert cfg.server.port == 8765
     assert cfg.network_enabled is True
-    assert cfg.mic.enabled is False
+    assert cfg.mic.enabled is True  # 电脑麦克风是默认输入
     assert cfg.llm.enabled is False
     assert cfg.audio_hours == 24
     assert cfg.summarize_interval_minutes == 10

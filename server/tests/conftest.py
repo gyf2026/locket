@@ -1,0 +1,17 @@
+"""全局测试设置:测试里永远不打开真实麦克风。"""
+
+from __future__ import annotations
+
+import pytest
+
+from locket_server.ingest import SourceUnavailable
+
+
+def _no_real_mic(device: str) -> object:
+    raise SourceUnavailable("测试中不使用真实麦克风")
+
+
+@pytest.fixture(autouse=True)
+def no_real_mic(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("locket_server.sources.default_mic_factory", _no_real_mic)
+    monkeypatch.setattr("locket_server.sources.default_device_lister", lambda: [])

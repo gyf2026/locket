@@ -13,12 +13,13 @@ from typing import Any
 from fastapi import FastAPI
 
 from .asr import ASR, build_asr
-from .config import Config, check_consent
+from .config import Config, check_consent, in_container
 from .dashboard import dashboard_router
 from .ingest import AudioSource, Ingest, SourceUnavailable, audio_router
 from .llm import ChatClient, build_chat_client
 from .mcp_server import build_mcp, http_routes
 from .service import MemoryService
+from .sources import SourceManager
 from .speaker import SherpaEmbedder, SpeakerLabeler
 from .status import HEARTBEAT_S, build_status, heartbeat, mark_stopped
 from .store import Store
@@ -33,6 +34,9 @@ PURGE_EVERY_S = 3600
 SHUTDOWN_TIMEOUT_S = 20.0
 
 
+RESTART_FIELDS = ("server", "data_dir")
+
+
 @dataclass
 class Runtime:
     cfg: Config
@@ -42,13 +46,57 @@ class Runtime:
     summarizer: Summarizer
     chat: ChatClient | None = None
     tts_factory: Callable[[], TTS] | None = None
+    sources: SourceManager | None = None
+    hub: DeviceHub | None = None
+    asr_factory: Callable[[Config], ASR] = build_asr
+    chat_factory: Callable[[Config], ChatClient | None] = build_chat_client
+    started_with: Config | None = None
 
     def status(self) -> dict[str, Any]:
         return build_status(self.store, self.cfg)
 
+    def apply(self, new: Config) -> list[str]:
+        """换成新配置,只重建变化的部分。返回需要重启才能生效的项。先建好新组件再替换,失败时保持原样。"""
+        old = self.cfg
+        asr = self.asr_factory(new) if new.asr != old.asr or new.models_dir != old.models_dir else None
+        chat_changed = new.llm != old.llm
+        chat = self.chat_factory(new) if chat_changed else self.chat
+        if asr is not None:
+            self.ingest.pipeline.asr = asr  # 工作线程每段读一次,切换发生在两个分段之间
+        if new.speaker != old.speaker:
+            self.ingest.pipeline.labeler = build_labeler(new, self.store)
+        if chat_changed:
+            self.chat = chat
+            self.summarizer.chat = chat
+            if self.hub is not None:
+                self.hub.set_chat(chat)
+        if self.hub is not None and new.xiaozhi.wake_words != old.xiaozhi.wake_words:
+            self.hub.set_wake_words(new.xiaozhi.wake_words)
+        if self.hub is not None and new.tts != old.tts:
+            self.hub.reset_tts(lambda: build_tts(self.cfg))
+        self.cfg = new
+        if self.sources is not None:
+            self.sources.apply(new.mic)
+        return self.pending_restart()
+
+    def pending_restart(self) -> list[str]:
+        base = self.started_with or self.cfg
+        notes = []
+        if self.cfg.server != base.server:
+            notes.append("监听地址和端口")
+        if self.cfg.data_dir != base.data_dir:
+            notes.append("数据目录")
+        if self.cfg.xiaozhi.enabled != base.xiaozhi.enabled:
+            notes.append("小智设备接入开关")
+        return notes
+
 
 def build_runtime(
-    cfg: Config, asr: ASR | None = None, chat: ChatClient | None = None, tts: TTS | None = None
+    cfg: Config,
+    asr: ASR | None = None,
+    chat: ChatClient | None = None,
+    tts: TTS | None = None,
+    mic_disabled_reason: str | None = None,
 ) -> Runtime:
     """asr、chat、tts 为空时按配置创建;测试里传入假实现。TTS 在第一次说话时才加载。"""
     store = Store(cfg.db_path, cfg.audio_dir)
@@ -58,9 +106,12 @@ def build_runtime(
     rt_holder: dict[str, Runtime] = {}
     service = MemoryService(store, tz, status_fn=lambda: rt_holder["rt"].status())
     check_consent(cfg)
-    tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(cfg))
     ingest = Ingest(store, asr, labeler=build_labeler(cfg, store))
-    rt = Runtime(cfg, store, ingest, service, Summarizer(store, chat, tz), chat, tts_factory)
+    rt = Runtime(cfg, store, ingest, service, Summarizer(store, chat, tz), chat, started_with=cfg)
+    rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(rt.cfg))
+    if mic_disabled_reason is None and in_container():
+        mic_disabled_reason = "容器中无法访问电脑麦克风,请用流式接入(设备或手机)或文件输入"
+    rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)
     rt_holder["rt"] = rt
     return rt
 
@@ -72,13 +123,14 @@ def build_labeler(cfg: Config, store: Store) -> SpeakerLabeler | None:
     return SpeakerLabeler(store, SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url), cfg.speaker.threshold)
 
 
-async def _every(seconds: float, fn: Callable[[], Awaitable[None]], name: str) -> None:
+async def _every(seconds: float | Callable[[], float], fn: Callable[[], Awaitable[None]], name: str) -> None:
+    """seconds 可以是函数,每轮重新读取,改配置后下一轮生效。"""
     while True:
         try:
             await fn()
         except Exception:  # noqa: BLE001 - 定时任务出错不能让服务退出
             log.exception("定时任务 %s 出错", name)
-        await asyncio.sleep(seconds)
+        await asyncio.sleep(seconds() if callable(seconds) else seconds)
 
 
 async def _run_local_source(rt: Runtime, source: AudioSource) -> None:
@@ -101,6 +153,9 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             "listen": f"{cfg.server.host}:{cfg.server.port}",
             "sources": rt.ingest.sources_status(),
             "pipeline": rt.ingest.pipeline.stats(),
+            "mic": rt.sources.status() if rt.sources else None,
+            "network_enabled": rt.cfg.network_enabled,
+            "restart_needed": rt.pending_restart(),
         }
         await asyncio.to_thread(heartbeat, rt.store, runtime)
 
@@ -110,18 +165,22 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             log.info("整理完成: 新摘要 %s 条,新画像 %s 条", result["summaries"], result["profiles"])
 
     async def purge() -> None:
-        removed = await asyncio.to_thread(rt.store.purge_audio, utcnow(), cfg.audio_hours)
+        hours = rt.cfg.audio_hours
+        removed = await asyncio.to_thread(rt.store.purge_audio, utcnow(), hours)
         if removed:
-            log.info("已删除 %d 段超过 %d 小时的录音", removed, cfg.audio_hours)
+            log.info("已删除 %d 段超过 %d 小时的录音", removed, hours)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         tasks = [
             asyncio.create_task(_every(HEARTBEAT_S, beat, "heartbeat")),
-            asyncio.create_task(_every(cfg.summarize_interval_minutes * 60, summarize, "summarize")),
+            asyncio.create_task(_every(lambda: rt.cfg.summarize_interval_minutes * 60, summarize, "summarize")),
             asyncio.create_task(_every(PURGE_EVERY_S, purge, "purge")),
         ]
         sources = [asyncio.create_task(_run_local_source(rt, s)) for s in local_sources or []]
+        if rt.sources is not None:
+            rt.sources.bind(asyncio.get_running_loop())
+            rt.sources.apply(rt.cfg.mic)
         async with mcp_session:
             try:
                 yield
@@ -129,12 +188,12 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
                 await _shutdown(rt, sources, tasks)
 
     app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    if cfg.network_enabled:
-        app.include_router(audio_router(rt.ingest, rt.store))
+    app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled))
     if cfg.xiaozhi.enabled:
-        hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(cfg)),
+        hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(rt.cfg)),
                         cfg.xiaozhi.wake_words)  # fmt: skip
-        app.include_router(ota_router(rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(cfg.tzinfo())))
+        rt.hub = hub
+        app.include_router(ota_router(rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo())))
         app.include_router(hub.router())
     app.include_router(dashboard_router(rt.store, rt.service, rt.status))
     app.router.routes.extend(mcp_routes)
@@ -147,6 +206,8 @@ async def _shutdown(rt: Runtime, sources: list[asyncio.Task[None]], tasks: list[
     for t in sources + tasks:
         t.cancel()
     await asyncio.gather(*sources, *tasks, return_exceptions=True)
+    if rt.sources is not None:
+        await rt.sources.shutdown()
     await asyncio.to_thread(rt.ingest.shutdown, SHUTDOWN_TIMEOUT_S)
     await asyncio.to_thread(mark_stopped, rt.store)
     rt.store.close()
@@ -167,6 +228,13 @@ def startup_banner(rt: Runtime, now: datetime | None = None) -> list[str]:
     host = "localhost" if cfg.server.host in {"127.0.0.1", "0.0.0.0", "::"} else cfg.server.host
     lines.append(f"看板: http://{host}:{cfg.server.port}/")
     lines.append(f"MCP (HTTP): http://{host}:{cfg.server.port}/mcp")
+    mic = rt.sources.status() if rt.sources else None
+    if mic and mic["state"] == "unavailable":
+        lines.append(f"电脑麦克风: 不使用({mic['error']})")
+    elif cfg.mic.enabled:
+        lines.append("电脑麦克风: 开启,正在记录(在管理后台可以暂停)")
+    else:
+        lines.append("电脑麦克风: 关闭(在管理后台打开)")
     if cfg.network_enabled:
         lines.append(f"设备接入: ws://<本机局域网 IP>:{cfg.server.port}/ws/audio")
         if cfg.server.host in {"127.0.0.1", "localhost", "::1"}:

@@ -1,0 +1,124 @@
+"""SourceManager:按配置打开关闭麦克风、暂停恢复、切换设备、不可用时不抛出。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+
+from locket_server.asr import FakeASR
+from locket_server.config import MicConfig
+from locket_server.ingest import AudioChunk, AudioEvent, Ingest, SourceUnavailable
+from locket_server.sources import SourceManager
+from locket_server.store import Store
+
+
+class FakeMic:
+    kind = "mic"
+
+    def __init__(self, device: str, log: list[str]) -> None:
+        self.name = "mic"
+        self.device = device
+        self.log = log
+
+    async def events(self) -> AsyncIterator[AudioEvent]:
+        self.log.append(f"open:{self.device}")
+        try:
+            while True:
+                await asyncio.sleep(0.01)
+                yield AudioChunk(bytes(320))
+        finally:
+            self.log.append(f"close:{self.device}")
+
+
+@pytest.fixture
+def ingest(tmp_path: Path) -> Ingest:
+    store = Store(tmp_path / "db.sqlite3", tmp_path / "audio")
+    return Ingest(store, FakeASR([]))
+
+
+async def settle() -> None:
+    for _ in range(5):
+        await asyncio.sleep(0.02)
+
+
+async def test_apply_pause_resume_and_switch_device(ingest: Ingest) -> None:
+    log: list[str] = []
+    mgr = SourceManager(ingest, mic_factory=lambda d: FakeMic(d, log))
+    mgr.bind(asyncio.get_running_loop())
+    mgr.apply(MicConfig(enabled=True, device=""))
+    await settle()
+    assert mgr.status()["state"] == "listening" and log == ["open:"]
+    mgr.pause()
+    await settle()
+    assert mgr.status()["state"] == "paused" and log[-1] == "close:"
+    mgr.resume()
+    await settle()
+    assert mgr.status()["state"] == "listening"
+    mgr.apply(MicConfig(enabled=True, device="USB"))
+    await settle()
+    assert log[-2:] == ["close:", "open:USB"]
+    mgr.apply(MicConfig(enabled=False, device="USB"))
+    await settle()
+    assert mgr.status()["state"] == "disabled" and log[-1] == "close:USB"
+    await mgr.shutdown()
+
+
+async def test_apply_same_config_does_not_reopen(ingest: Ingest) -> None:
+    log: list[str] = []
+    mgr = SourceManager(ingest, mic_factory=lambda d: FakeMic(d, log))
+    mgr.bind(asyncio.get_running_loop())
+    mgr.apply(MicConfig(True, ""))
+    await settle()
+    mgr.apply(MicConfig(True, ""))
+    await settle()
+    assert log == ["open:"]
+    await mgr.shutdown()
+    assert log == ["open:", "close:"]
+
+
+async def test_unavailable_mic_is_reported_not_raised(ingest: Ingest) -> None:
+    def broken(device: str) -> FakeMic:
+        raise SourceUnavailable("没有麦克风")
+
+    mgr = SourceManager(ingest, mic_factory=broken)
+    mgr.bind(asyncio.get_running_loop())
+    mgr.apply(MicConfig(True, ""))
+    await settle()
+    st = mgr.status()
+    assert st["state"] == "error" and "没有麦克风" in st["error"]
+
+
+async def test_stream_error_is_reported(ingest: Ingest) -> None:
+    class Crashing(FakeMic):
+        async def events(self) -> AsyncIterator[AudioEvent]:
+            raise OSError("设备被拔掉")
+            yield AudioChunk(b"")  # pragma: no cover
+
+    mgr = SourceManager(ingest, mic_factory=lambda d: Crashing(d, []))
+    mgr.bind(asyncio.get_running_loop())
+    mgr.apply(MicConfig(True, ""))
+    await settle()
+    assert mgr.status()["state"] == "error" and "设备被拔掉" in mgr.status()["error"]
+
+
+async def test_disabled_reason_wins(ingest: Ingest) -> None:
+    log: list[str] = []
+    mgr = SourceManager(ingest, mic_factory=lambda d: FakeMic(d, log), disabled_reason="本次只用网络输入")
+    mgr.bind(asyncio.get_running_loop())
+    mgr.apply(MicConfig(True, ""))
+    await settle()
+    assert log == [] and mgr.status()["state"] == "unavailable"
+
+
+def test_apply_before_loop_is_harmless(ingest: Ingest) -> None:
+    mgr = SourceManager(ingest, mic_factory=lambda d: FakeMic(d, []))
+    mgr.apply(MicConfig(True, ""))
+    assert mgr.status()["state"] == "starting"
+
+
+def test_list_devices_uses_lister(ingest: Ingest) -> None:
+    mgr = SourceManager(ingest, device_lister=lambda: [{"index": 1, "name": "内置麦克风", "default": True}])
+    assert mgr.list_devices()[0]["name"] == "内置麦克风"

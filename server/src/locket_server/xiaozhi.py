@@ -167,6 +167,7 @@ class DeviceConnection:
     agent: MemoryAgent | None
     tts: TTS
     wake_words: tuple[str, ...]
+    principal: Principal | None = None
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     listening: bool = False
     speaking: asyncio.Task[None] | None = None
@@ -322,6 +323,24 @@ class DeviceHub:
             self._tts = self._tts_factory()
         return self._tts
 
+    def set_chat(self, chat: ChatClient | None) -> None:
+        """换模型:新连接和已连接的设备都用新模型,已连接设备的对话历史清空。"""
+        self.chat = chat
+        for conn in list(self.connections.values()):
+            if conn.principal is not None:
+                conn.agent = MemoryAgent(self.service, conn.principal, chat) if chat else None
+                conn.pending = None
+
+    def set_wake_words(self, words: tuple[str, ...]) -> None:
+        self.wake_words = words
+        for conn in list(self.connections.values()):
+            conn.wake_words = words
+
+    def reset_tts(self, factory: Callable[[], TTS]) -> None:
+        """换语音合成:下次说话时按新配置加载。"""
+        self._tts_factory = factory
+        self._tts = None
+
     def router(self) -> APIRouter:
         router = APIRouter()
 
@@ -360,7 +379,7 @@ class DeviceHub:
     async def _run(self, ws: WebSocket, name: str, principal: Principal) -> None:
         session = self.ingest.open(name, "device")
         agent = MemoryAgent(self.service, principal, self.chat) if self.chat else None
-        conn = DeviceConnection(ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words)
+        conn = DeviceConnection(ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words, principal)
         session.listener = conn.on_transcript
         session.state.mode = "paused"
         self.connections[name] = conn

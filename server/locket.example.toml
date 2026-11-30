@@ -10,7 +10,7 @@ host = "127.0.0.1"            # ESP32 设备要接入时改成 0.0.0.0
 port = 8765
 
 [sources.mic]
-enabled = false               # 用电脑麦克风记录(需要 uv sync --extra mic;容器中不可用)
+enabled = true                # 用电脑麦克风记录(默认输入;容器中自动跳过,Linux 需要 uv sync --extra mic)
 device = ""                   # 空 = 系统默认输入设备
 
 [sources.network]

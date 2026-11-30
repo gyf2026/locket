@@ -24,7 +24,7 @@ DEFAULTS: dict[str, Any] = {
     "timezone": "",
     "server": {"host": "127.0.0.1", "port": 8765},
     "sources": {
-        "mic": {"enabled": False, "device": ""},
+        "mic": {"enabled": True, "device": ""},
         "network": {"enabled": True},
     },
     "asr": {

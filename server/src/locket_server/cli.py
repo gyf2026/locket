@@ -61,34 +61,34 @@ def cmd_init(args: argparse.Namespace, cfg: Config) -> int:
 # ---- serve / ingest ----
 
 
-def _local_sources(args: argparse.Namespace, cfg: Config) -> list:  # noqa: ANN401 - 返回 AudioSource 列表
-    from .ingest import FileSource, MicSource
+def _local_sources(args: argparse.Namespace) -> list:  # noqa: ANN401 - 返回 AudioSource 列表
+    """--source file 的文件来源。麦克风由 SourceManager 按配置管理。"""
+    from .ingest import FileSource
 
-    choice = args.source
-    sources = []
-    if choice == "mic" or (choice is None and cfg.mic.enabled):
-        sources.append(MicSource(cfg.mic.device))
-    if choice == "file":
-        if not args.path:
-            raise SystemExit("--source file 需要提供文件路径")
-        sources.append(FileSource(Path(args.path), realtime=args.realtime))
-    return sources
+    if args.source != "file":
+        return []
+    if not args.path:
+        raise SystemExit("--source file 需要提供文件路径")
+    return [FileSource(Path(args.path), realtime=args.realtime)]
 
 
 def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     import uvicorn
 
     from .app import build_runtime, create_app, startup_banner
+    from .config import in_container
     from .ingest import SourceUnavailable
 
-    if args.source == "network":
-        cfg = _with_network_only(cfg)
+    if args.source == "mic" and in_container():
+        print("错误: 容器中无法访问电脑麦克风。请改用设备(网络)输入或文件输入。", file=sys.stderr)
+        return 2
+    cfg, mic_off = _apply_source_choice(args.source, cfg)
     try:
-        sources = _local_sources(args, cfg)
+        sources = _local_sources(args)
     except SourceUnavailable as err:
         print(f"错误: {err}", file=sys.stderr)
         return 2
-    rt = build_runtime(cfg)
+    rt = build_runtime(cfg, mic_disabled_reason=mic_off)
     for line in startup_banner(rt):
         print(line, file=sys.stderr)
     app = create_app(rt, sources)
@@ -96,10 +96,17 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
-def _with_network_only(cfg: Config) -> Config:
+def _apply_source_choice(choice: str | None, cfg: Config) -> tuple[Config, str | None]:
+    """--source 只影响本次运行,不改配置文件。返回 (配置, 本次不用麦克风的原因)。"""
     from dataclasses import replace
 
-    return replace(cfg, mic=replace(cfg.mic, enabled=False), network_enabled=True)
+    if choice == "mic":
+        return replace(cfg, mic=replace(cfg.mic, enabled=True)), None
+    if choice == "network":
+        return replace(cfg, network_enabled=True), "本次用 --source network 启动,不使用电脑麦克风"
+    if choice == "file":
+        return cfg, "本次用 --source file 启动,不使用电脑麦克风"
+    return cfg, None
 
 
 def cmd_ingest(args: argparse.Namespace, cfg: Config) -> int:

@@ -449,12 +449,16 @@ def bearer_token(header: str | None) -> str | None:
     return value.strip() or None
 
 
-def audio_router(ingest: Ingest, store: Store) -> APIRouter:
+def audio_router(ingest: Ingest, store: Store, enabled: Callable[[], bool] = lambda: True) -> APIRouter:
+    """enabled 每次连接时检查,在管理后台关闭流式接入后新连接被拒绝(4404)。"""
     router = APIRouter()
 
     @router.websocket("/ws/audio")
     async def ws_audio(ws: WebSocket) -> None:
         await ws.accept()
+        if not enabled():
+            await ws.close(code=4404, reason="流式音频接入已关闭,请在管理后台打开")
+            return
         principal, name = await _authenticate(ws, store)
         if principal is None:
             await ws.close(code=4401, reason="需要令牌")

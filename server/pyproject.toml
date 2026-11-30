@@ -12,15 +12,17 @@ dependencies = [
     "httpx>=0.28.1",
     "mcp>=2.3.0",
     "numpy>=2.5.5",
-    # Windows 没有系统时区数据库,zoneinfo 需要 tzdata
     "sherpa-onnx>=2.0.3",
+    # 电脑麦克风是主要输入:macOS 和 Windows 默认安装;Linux 用 --extra mic(容器里不用)
+    "sounddevice>=0.5.6; sys_platform == 'darwin' or sys_platform == 'win32'",
     "tomlkit>=0.15.3",
+    # Windows 没有系统时区数据库,zoneinfo 需要 tzdata
     "tzdata; sys_platform == 'win32'",
     "uvicorn[standard]>=0.54.0",
 ]
 
 [project.optional-dependencies]
-# 电脑麦克风输入,只在 macOS / Windows 原生运行时需要
+# Linux 原生运行时使用电脑麦克风
 mic = ["sounddevice>=0.5.6"]
 
 [dependency-groups]
