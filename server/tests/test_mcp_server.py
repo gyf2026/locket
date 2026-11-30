@@ -171,3 +171,48 @@ def test_times_in_user_timezone(service: MemoryService) -> None:
     item = service.get_current_context(p, 10)["items"][0]
     assert item["time"].endswith("+08:00")
     assert datetime.fromisoformat(item["time"]) <= datetime.now(UTC)
+
+
+# ---- 管理工具(需求 17) ----
+
+
+@pytest.fixture
+def admin_mcp(service: MemoryService, store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
+    import os
+
+    from locket_server.admin import AdminService, ConfigOnlyRuntime
+    from locket_server.config import load_config
+
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "locket.toml").write_text("# 注释\n", encoding="utf-8")
+    admin = AdminService(store, ConfigOnlyRuntime(load_config()))
+    return lambda principal: build_mcp(service, store.verify_token, principal, admin=admin)
+
+
+async def test_admin_tools_only_with_admin_service(service: MemoryService, store: Store, admin_mcp) -> None:  # noqa: ANN001
+    plain = build_mcp(service, store.verify_token, Principal("t", frozenset({"read"})))
+    async with Client(plain) as client:
+        assert "get_settings" not in {t.name for t in (await client.list_tools()).tools}
+    async with Client(admin_mcp(Principal("a", frozenset({"read", "admin"})))) as client:
+        names = {t.name for t in (await client.list_tools()).tools}
+    assert {"get_settings", "pause_listening", "set_mic", "set_asr", "use_llm", "approve_device"} <= names
+    assert not {"configure_llm", "add_token", "test_llm"} & names  # 本人专属操作不暴露给 Agent
+
+
+async def test_admin_tools_permissions(admin_mcp, tmp_path: Path) -> None:  # noqa: ANN001
+    async with Client(admin_mcp(Principal("reader", frozenset({"read"})))) as client:
+        assert "admin" in error_text(await client.call_tool("get_settings", {}))
+    async with Client(admin_mcp(Principal("claude", frozenset({"read", "admin"})))) as client:
+        settings = payload(await client.call_tool("get_settings", {}))
+        assert settings["modules"][1] == {"id": "image", "name": "图片", "state": "planned", "detail": "暂未开放"}
+        err = error_text(await client.call_tool("use_llm", {"provider": "openai", "model": "gpt-x"}))
+        assert "管理后台" in err
+        result = payload(await client.call_tool("set_mic", {"enabled": False}))
+        assert "重启" in result["restart_needed"][0]
+        assert "serve" in error_text(await client.call_tool("pause_listening", {"paused": True}))
+        log = payload(await client.call_tool("get_admin_log", {}))["log"]
+    assert log[0]["actor"] == "claude" and log[0]["action"] == "set_mic"
+    assert "# 注释" in (tmp_path / "locket.toml").read_text(encoding="utf-8")

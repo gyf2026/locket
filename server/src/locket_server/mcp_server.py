@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -14,9 +14,13 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__
+from .config import ConsentRequired
 from .ingest import bearer_token
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .store import Principal
+
+if TYPE_CHECKING:
+    from .admin import AdminService
 
 Verify = Callable[[str], Principal | None]
 
@@ -27,6 +31,12 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 交谈记忆(kind=conversation)区分了用户本人和其他人,包含决定、用户的待办和对方答应的事;原文用 get_conversation。
 观察到值得长期记住的用户状态或偏好时,用 add_observation 写入(需要 write 权限)。
 时间参数用 ISO 8601;不带时区时按用户时区理解。记忆 id 以 s:(转写)或 m:(其他记忆)开头。"""
+
+ADMIN_INSTRUCTIONS = """
+令牌带 admin 范围时,可以管理 Locket:get_settings 查看全部模块配置(不含密钥);pause_listening 暂停或恢复电脑麦克风;
+set_mic、set_network 开关输入源;set_asr 切换语音识别;use_llm 在用户已确认过的服务商之间切换记忆整理模型;
+approve_device 确认小智设备的激活码。修改前先向用户说明要改什么。填写密钥、首次启用某个云端服务、创建令牌只能由用户本人在管理后台完成,
+遇到这类请求时把工具返回的管理后台地址告诉用户。"""
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -43,13 +53,16 @@ def resolve_principal(headers: Any, verify: Verify, default: Principal | None) -
     raise PermissionDenied("需要令牌")
 
 
-def build_mcp(service: MemoryService, verify: Verify, default: Principal | None = None) -> MCPServer:
-    mcp: MCPServer = MCPServer(name="locket", instructions=INSTRUCTIONS, version=__version__)
+def build_mcp(
+    service: MemoryService, verify: Verify, default: Principal | None = None, admin: AdminService | None = None
+) -> MCPServer:
+    instructions = INSTRUCTIONS + (ADMIN_INSTRUCTIONS if admin is not None else "")
+    mcp: MCPServer = MCPServer(name="locket", instructions=instructions, version=__version__)
 
     def run(ctx: Context, fn: Callable[[Principal], Any]) -> Any:
         try:
             return fn(resolve_principal(ctx.headers, verify, default))
-        except (PermissionDenied, InvalidInput) as err:
+        except (PermissionDenied, InvalidInput, ConsentRequired) as err:
             raise ToolError(str(err)) from None
 
     @mcp.tool(description="读取用户最近一段时间的记忆(默认 30 分钟)和最新的长期画像。适合在对话开始时调用。需要 read。")
@@ -117,7 +130,74 @@ def build_mcp(service: MemoryService, verify: Verify, default: Principal | None 
     def forget(ctx: Context, ids: list[str]) -> dict[str, Any]:
         return {"deleted": run(ctx, lambda p: service.forget(p, ids))}
 
+    if admin is not None:
+        _admin_tools(mcp, admin, run)
     return mcp
+
+
+def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Callable[[Principal], Any]], Any]) -> None:
+    """管理工具,都需要 admin 范围。只做 Agent 可以做的事;本人专属的操作会返回管理后台地址。"""
+
+    @mcp.tool(description="读取 Locket 各模块的配置:输入源、语音识别、记忆整理模型和可选服务商、设备、声纹。不含密钥。需要 admin。")
+    def get_settings(ctx: Context) -> dict[str, Any]:
+        return run(ctx, admin.get_settings)
+
+    @mcp.tool(description="暂停(paused=true)或恢复(paused=false)电脑麦克风收音。暂停时关闭音频流,不改配置。需要 admin。")
+    def pause_listening(ctx: Context, paused: bool) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.pause_listening(p, paused))
+
+    @mcp.tool(description="打开或关闭电脑麦克风(写入配置),可以指定输入设备名称(见 list_audio_devices)。需要 admin。")
+    def set_mic(ctx: Context, enabled: bool | None = None, device: str | None = None) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.set_mic(p, enabled, device))
+
+    @mcp.tool(description="列出电脑上的音频输入设备。需要 admin。")
+    def list_audio_devices(ctx: Context) -> dict[str, Any]:
+        return {"devices": run(ctx, admin.list_audio_devices)}
+
+    @mcp.tool(description="打开或关闭流式音频接入(ESP32、手机通过 /ws/audio 上传)。需要 admin。")
+    def set_network(ctx: Context, enabled: bool) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.set_network(p, enabled))
+
+    @mcp.tool(
+        description="切换语音识别。provider=local 用本机 faster-whisper,可以给 model(tiny/base/small/medium/large-v3)"
+        "和 language(如 zh,留空自动识别);provider=cloud 切到用户已配置好的云端 ASR。需要 admin。"
+    )
+    def set_asr(ctx: Context, provider: str, model: str | None = None, language: str | None = None) -> dict[str, Any]:
+        if provider == "local" and (model or language is not None):
+            cfg_model = model or admin.rt.cfg.asr.model
+            return run(ctx, lambda p: admin.set_asr_local(p, cfg_model, language))
+        return run(ctx, lambda p: admin.use_asr(p, provider))
+
+    @mcp.tool(
+        description="切换记忆整理用的大模型服务商:glm、deepseek、openai、openrouter、ollama、custom。"
+        "云端服务商必须是用户已确认隐私风险、且已有密钥的;model 不给时使用推荐模型。需要 admin。"
+    )
+    def use_llm(ctx: Context, provider: str, model: str | None = None) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.use_llm(p, provider, model))
+
+    @mcp.tool(description="列出某个服务商可用的模型(使用已保存的密钥)。需要 admin。")
+    def list_llm_models(ctx: Context, provider: str) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.list_llm_models(p, provider))
+
+    @mcp.tool(description="列出已接入和待确认的小智设备。需要 admin。")
+    def list_devices(ctx: Context) -> dict[str, Any]:
+        return {"devices": run(ctx, admin.list_devices)}
+
+    @mcp.tool(description="用设备屏幕上的 6 位激活码确认一台小智设备。先向用户确认激活码。需要 admin。")
+    def approve_device(ctx: Context, code: str) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.approve_device(p, code))
+
+    @mcp.tool(description="移除一台小智设备并吊销它的令牌。先向用户确认。需要 admin。")
+    def remove_device(ctx: Context, name: str) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.remove_device(p, name))
+
+    @mcp.tool(description="删除用户的声纹(之后不再区分「我」和「他人」)。先向用户确认。需要 admin。")
+    def forget_voiceprint(ctx: Context) -> dict[str, Any]:
+        return run(ctx, admin.forget_voiceprint)
+
+    @mcp.tool(description="读取最近的管理操作记录:谁在什么时间改了什么。需要 admin。")
+    def get_admin_log(ctx: Context, limit: int = 20) -> dict[str, Any]:
+        return {"log": run(ctx, lambda p: admin.admin_log(p, limit))}
 
 
 # ---- HTTP 挂载 ----

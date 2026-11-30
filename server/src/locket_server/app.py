@@ -147,7 +147,8 @@ async def _run_local_source(rt: Runtime, source: AudioSource) -> None:
 def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> FastAPI:
     cfg = rt.cfg
     started_at = to_iso(utcnow())
-    mcp = build_mcp(rt.service, rt.store.verify_token, default=None)
+    rt.admin = rt.admin or AdminService(rt.store, rt)
+    mcp = build_mcp(rt.service, rt.store.verify_token, default=None, admin=rt.admin)
     mcp_routes, mcp_session = http_routes(mcp, rt.store.verify_token, host=cfg.server.host)
 
     async def beat() -> None:
@@ -198,7 +199,6 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         rt.hub = hub
         app.include_router(ota_router(rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo())))
         app.include_router(hub.router())
-    rt.admin = rt.admin or AdminService(rt.store, rt)
     app.include_router(admin_router(rt.admin, rt.store, rt.service))
     app.include_router(dashboard_router(rt.store, rt.service, rt.status))
     app.router.routes.extend(mcp_routes)
