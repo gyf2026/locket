@@ -49,6 +49,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": ""},
     "summarize": {"interval_minutes": 10},
+    "access": {"public_url": ""},
     "retention": {"audio_hours": 24},
 }
 
@@ -155,6 +156,7 @@ class Config:
     xiaozhi: XiaozhiConfig
     summarize_interval_minutes: int
     audio_hours: int
+    public_url: str = ""  # 其他隧道的公网地址,只用于生成链接
     config_path: Path | None = field(default=None)
 
     @property
@@ -330,8 +332,16 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         ),
         summarize_interval_minutes=int(m["summarize"]["interval_minutes"]),
         audio_hours=int(m["retention"]["audio_hours"]),
+        public_url=_public_url(str(m["access"]["public_url"])),
         config_path=path,
     )
+
+
+def _public_url(url: str) -> str:
+    url = url.strip().rstrip("/")
+    if url and (urlparse(url).scheme != "https" or not urlparse(url).hostname):
+        raise ValueError("access.public_url 必须是 https:// 开头的地址")
+    return url
 
 
 def _endpoint(raw: dict[str, Any], presets: dict[str, Any]) -> Endpoint:

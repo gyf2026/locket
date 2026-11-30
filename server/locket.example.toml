@@ -45,3 +45,8 @@ interval_minutes = 10
 
 [retention]
 audio_hours = 24              # 录音原件保留时长;转写和摘要保留到你删除为止
+
+[access]
+# 用 Cloudflare Tunnel 等其他隧道时,填写它的公网地址(https://...),用于生成手机录音链接。
+# 用 Tailscale 时不用填,在管理后台「网络接入」里一键开启。
+public_url = ""
