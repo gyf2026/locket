@@ -166,3 +166,14 @@ def test_memory_endpoints(rt: Runtime) -> None:
     assert items[0]["text"] == "测试一句话"
     r = c.post("/api/admin/forget", json={"ids": [f"s:{seg}"]}, headers=W)
     assert r.status_code == 200 and r.json()["deleted"]
+
+
+def test_owner_token_from_docker_host(rt: Runtime) -> None:
+    """Docker 里宿主机浏览器的请求来自网关地址;用命令行创建的 owner 令牌登录后可以做本人操作。"""
+    owner = rt.store.add_token("me", ["owner"], allow_owner=True)
+    c = remote(rt)
+    r = c.post("/api/admin/llm", json={"provider": "ollama", "model": "qwen3:4b"},
+               headers={"Authorization": f"Bearer {owner}", **W})  # fmt: skip
+    assert r.status_code == 200, r.text
+    r = c.post("/api/admin/tokens", json={"name": "x", "scopes": ["owner"]}, headers={"Authorization": f"Bearer {owner}", **W})
+    assert r.status_code == 400  # 网页不能再创建 owner 令牌

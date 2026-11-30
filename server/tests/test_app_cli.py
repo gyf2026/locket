@@ -123,7 +123,7 @@ def test_token_lifecycle(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_token_bad_scope(capsys: pytest.CaptureFixture[str]) -> None:
-    code, _, err = run_cli(["token", "add", "x", "--scope", "owner"], capsys)
+    code, _, err = run_cli(["token", "add", "x", "--scope", "root"], capsys)
     assert code == 2 and "范围" in err
 
 

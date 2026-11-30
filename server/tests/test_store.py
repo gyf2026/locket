@@ -152,7 +152,9 @@ def test_token_revoke_and_duplicate(store: Store) -> None:
 
 def test_token_scope_validated(store: Store) -> None:
     with pytest.raises(ValueError):
-        store.add_token("x", ["owner"])  # owner 只属于本机管理后台
+        store.add_token("x", ["owner"])  # 网页和 MCP 不能创建 owner 令牌
+    owner = store.verify_token(store.add_token("me", ["owner"], allow_owner=True))
+    assert owner is not None and owner.scopes == frozenset({"owner", "read", "write", "admin"})
     assert store.verify_token(store.add_token("agent", ["read", "admin"])).scopes == frozenset({"read", "admin"})
 
 

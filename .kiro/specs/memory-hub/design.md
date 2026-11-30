@@ -329,7 +329,8 @@ provider = ""                 # openai | custom
 
 ### admin.py(AdminService)
 
-- 身份:沿用 `Principal`。`SCOPES` 增加 `admin`。管理后台的本机请求身份为 `Principal("owner", {read, write, admin, owner})`;`owner` 不能作为令牌范围创建。
+- 身份:沿用 `Principal`。`SCOPES` 增加 `admin`。管理后台的本机请求身份为 `Principal("owner", {read, write, admin, owner})`。
+- `owner` 范围的令牌只能用命令行创建(`locket token add 我 --scope owner`,能在这台机器或容器里执行命令就是本人),网页和 MCP 都不能创建。用途:Docker 里宿主机浏览器的请求来自 Docker 网关,无法判定为本机,用户用这个令牌登录管理后台。owner 令牌自动带上 read、write、admin。用令牌访问时不提供 OpenRouter 登录(回调请求不带令牌),改为粘贴 API Key。
 - 只读(需 `admin`):`get_settings()` 返回各模块的当前配置、可选项和状态,密钥只给 `set` 和末 4 位,外加 `env_overrides`、`modules`(audio 可用,image、video 规划中)、最近的管理操作。
 - 可由 Agent 做(需 `admin`):`set_mic(enabled?, device?)`、`pause_listening(paused)`、`set_network(enabled)`、`set_asr_local(model, language?)`、`use_asr(provider)`(切到已确认且有密钥的云端 ASR,或切回本地)、`use_llm(provider, model?)`(只能切到 `consented` 中且有密钥的服务商,或本地服务商;不给 model 时用推荐名匹配)、`list_llm_models(provider)`、`approve_device(code)`、`remove_device(name)`、`forget_voiceprint()`。
 - 只有本人(需 `owner`):`configure_llm(provider, base_url?, model, api_key?, consent)`、`configure_asr_cloud(...)`、`test_llm(...)`、`disable_llm()`、`add_token`、`revoke_token`、OpenRouter 登录。Agent 调用时抛 `OwnerOnly`,消息给出管理后台地址。

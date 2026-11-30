@@ -22,7 +22,8 @@ from typing import Any
 from .timeutil import from_iso, to_iso, utcnow
 
 SCHEMA_VERSION = 2
-SCOPES = frozenset({"read", "write", "admin"})  # owner 只属于本机管理后台,不能发给令牌
+SCOPES = frozenset({"read", "write", "admin"})
+OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
 SOURCE_KINDS = ("device", "mic", "file", "agent", "system")
 MEMORY_KINDS = ("summary", "conversation", "observation", "profile")
@@ -706,11 +707,14 @@ class Store:
 
     # ---- 令牌 ----
 
-    def add_token(self, name: str, scopes: Iterable[str]) -> str:
-        """创建令牌,返回明文。明文只在这里出现一次,数据库只存哈希。"""
+    def add_token(self, name: str, scopes: Iterable[str], allow_owner: bool = False) -> str:
+        """创建令牌,返回明文。明文只在这里出现一次,数据库只存哈希。owner 令牌自动带上全部范围。"""
         scope_set = set(scopes)
-        if not scope_set or not scope_set <= SCOPES:
-            raise ValueError(f"范围只能是 {sorted(SCOPES)} 的组合")
+        allowed = SCOPES | ({OWNER_SCOPE} if allow_owner else set())
+        if not scope_set or not scope_set <= allowed:
+            raise ValueError(f"范围只能是 {sorted(allowed)} 的组合")
+        if OWNER_SCOPE in scope_set:
+            scope_set |= SCOPES
         token = "lk_" + secrets.token_urlsafe(32)
         try:
             with self._tx() as c:

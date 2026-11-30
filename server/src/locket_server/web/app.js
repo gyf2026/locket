@@ -137,8 +137,11 @@ function showTokenPrompt() {
   setKids(main, 
     h("h1", {}, "需要令牌"),
     h("div", { class: "card" },
-      h("p", {}, "你正在从其他设备访问管理后台。请输入一个带 admin 范围的令牌(在电脑上运行 locket token add 手机 --scope read,write,admin 生成)。"),
-      h("p", { class: "muted small" }, "令牌只保存在这个浏览器标签页里,关闭后失效。填写密钥、首次启用云端服务、创建令牌只能在电脑本机的管理后台完成。"),
+      h("p", {}, "这个请求不是从本机直接发来的(其他设备、HTTPS 隧道或 Docker),需要令牌。"),
+      h("p", {}, "完整管理(填写密钥、确认云端服务、创建令牌):在电脑上运行 ", h("code", {}, "locket token add 我 --scope owner"),
+        ",Docker 里运行 ", h("code", {}, "docker compose exec locket locket token add 我 --scope owner"), "。"),
+      h("p", {}, "只做日常管理(暂停收音、切换模型):用 ", h("code", {}, "--scope read,admin"), " 的令牌。"),
+      h("p", { class: "muted small" }, "令牌只保存在这个浏览器标签页里,关闭后失效。"),
       h("div", { class: "row" }, input,
         h("button", { class: "primary", onclick: () => {
           sessionStorage.setItem(TOKEN_KEY, input.value.trim());
@@ -224,7 +227,9 @@ function wizardCard(settings) {
 
 function llmForm(settings, initialId, onSaved) {
   const presets = settings.llm.presets;
-  const local = location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "[::1]";
+  // OpenRouter 回调请求带不了令牌,只有本机免令牌访问时才能用登录
+  const local = !sessionStorage.getItem(TOKEN_KEY) &&
+    (location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "[::1]");
   let current = presets.find((p) => p.id === initialId) || presets[0];
   const box = h("div", {});
 
@@ -287,7 +292,7 @@ function llmForm(settings, initialId, onSaved) {
         p.key_url ? h("div", { class: "small" }, h("a", { href: p.key_url, target: "_blank", rel: "noopener" }, "去获取密钥")) : null) : null,
       p.oauth ? h("div", { class: "row" },
         local ? h("button", { type: "button", onclick: login }, "用 OpenRouter 账号登录(自动取得密钥)")
-          : h("span", { class: "muted small" }, "OpenRouter 登录只能在电脑本机的管理后台使用;这里可以粘贴 API Key。")) : null,
+          : h("span", { class: "muted small" }, "用令牌访问时不能使用 OpenRouter 登录(Docker 也是这种情况),请在 openrouter.ai 创建 API Key 后粘贴到上面。")) : null,
       h("div", { class: "row" }, h("button", { type: "button", onclick: loadModels }, "读取模型列表"), modelSelect, modelInput),
       p.local ? null : h("label", { class: "check" }, consent, h("span", {},
         `我了解:启用后,转写文本、摘要和画像会发送到 ${p.name}(${p.base_url || "你填写的地址"}),用于整理记忆和回答问题。录音本身不会发送。`)),

@@ -72,5 +72,5 @@ def test_pages_have_no_inline_styles_or_scripts() -> None:
     for f in WEB_DIR.glob("*.html"):
         text = f.read_text(encoding="utf-8")
         assert "style=" not in text and "<style" not in text and "onclick=" not in text, f.name
-        assert all(tag.startswith("<script src=") for tag in text.split("<script")[1:] and
-                   ["<script" + t for t in text.split("<script")[1:]]), f.name
+        for tag in text.split("<script")[1:]:
+            assert tag.startswith(' src="/web/'), f.name
