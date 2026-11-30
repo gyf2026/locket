@@ -480,23 +480,25 @@ async function pageAccess(main) {
   } else if (!ts.running) {
     tsBody.push(h("p", { class: "muted" }, ts.error || "Tailscale 没有运行或没有登录。请先打开 Tailscale。"));
   } else {
-    const modeText = { off: "未开启", serve: "已开启(只有你的 tailnet 设备能访问)", funnel: "已开启 Funnel(公网可以访问)", other: `端口 ${ts.port} 已被别的服务使用` }[ts.mode];
-    tsBody.push(kv([["设备", ts.dns_name], ["状态", ts.mode === "off" ? badge(modeText) : ts.mode === "other" ? badge(modeText, "bad") : badge(modeText, ts.mode === "funnel" ? "warn" : "ok")],
+    const modeText = { off: "未开启", serve: "已开启(只有你的 tailnet 设备能访问)", funnel: "已开启 Funnel(公网可以访问)" }[ts.mode];
+    const funnelFree = [8443, 10000, 443].some((port) => ts.free_ports.includes(port) || port === ts.port);
+    tsBody.push(kv([["设备", ts.dns_name], ["状态", ts.mode === "off" ? badge(modeText) : badge(modeText, ts.mode === "funnel" ? "warn" : "ok")],
       ["地址", ts.url ? h("a", { href: ts.url, target: "_blank", rel: "noopener" }, ts.url) : "—"]]));
     const set = async (mode, confirmFunnel) => {
       try { await act(() => api("/api/admin/access/tailscale", { mode, confirm: Boolean(confirmFunnel) }), mode === "off" ? "已关闭" : "已开启"); } catch (err) { /* 已提示 */ }
       route();
     };
     tsBody.push(
-      h("p", { class: "muted small" }, `Locket 使用 Tailscale 的 HTTPS 端口 ${ts.port},不会改动你在其他端口上的 Tailscale 配置。`),
+      h("p", { class: "muted small" }, ts.port ? `Locket 使用 Tailscale 的 HTTPS 端口 ${ts.port}。` : "Locket 会选一个没有被占用的 HTTPS 端口(优先 8443),不会改动你已有的 Tailscale Serve 和 Funnel 配置。"),
       h("div", { class: "row" },
-        h("button", { class: ts.mode === "serve" ? "" : "primary", disabled: ts.mode === "serve" || ts.mode === "other", onclick: () => set("serve") }, "开启 Serve(推荐)"),
-        ts.mode !== "off" && ts.mode !== "other" ? h("button", { class: "danger", onclick: () => set("off") }, "关闭") : null),
+        h("button", { class: ts.mode === "serve" ? "" : "primary", disabled: ts.mode === "serve", onclick: () => set("serve") }, "开启 Serve(推荐)"),
+        ts.mode !== "off" ? h("button", { class: "danger", onclick: () => set("off") }, "关闭") : null),
       h("p", { class: "muted small" }, "Serve:手机安装 Tailscale 并登录同一个账号后即可访问,外人访问不到。"),
       h("h3", {}, "公网访问(Funnel)"),
       ts.funnel_allowed ? [
         h("label", { class: "check" }, funnelOk, h("span", {}, "我了解:开启后任何人都能访问这个地址(所有请求仍然需要令牌)。适合手机没有安装 Tailscale 的情况。")),
-        h("button", { disabled: ts.mode === "funnel" || ts.mode === "other", onclick: () => {
+        funnelFree ? null : h("p", { class: "muted small" }, "Funnel 只能用 8443、10000、443 端口,它们都已经被别的服务使用。"),
+        h("button", { disabled: ts.mode === "funnel" || !funnelFree, onclick: () => {
           if (!funnelOk.checked) { toast("请先勾选确认", true); return; }
           set("funnel", true);
         } }, "开启 Funnel"),

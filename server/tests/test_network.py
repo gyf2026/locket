@@ -60,30 +60,31 @@ def test_not_installed() -> None:
 
 
 def test_status_off_with_other_service_on_443() -> None:
-    """用户自己的 443 服务不算 Locket 的,也不影响 8443。"""
+    """用户自己的 443 服务不算 Locket 的。"""
     r = FakeRunner(serve_json({443: "http://127.0.0.1:8642"}))
     st = ts(r).status(8765)
     assert st["running"] and st["dns_name"] == DNS and st["mode"] == "off" and st["funnel_allowed"]
-    assert st["url"] is None
+    assert st["url"] is None and 443 not in st["free_ports"] and HTTPS_PORT in st["free_ports"]
 
 
-def test_status_serve_and_funnel() -> None:
+def test_status_serve_and_funnel_on_any_port() -> None:
     target = "http://127.0.0.1:8765"
     st = ts(FakeRunner(serve_json({HTTPS_PORT: target}))).status(8765)
-    assert st["mode"] == "serve" and st["url"] == f"https://{DNS}:{HTTPS_PORT}"
-    st = ts(FakeRunner(serve_json({HTTPS_PORT: target}, funnel={HTTPS_PORT}))).status(8765)
-    assert st["mode"] == "funnel"
+    assert st["mode"] == "serve" and st["url"] == f"https://{DNS}:{HTTPS_PORT}" and st["port"] == HTTPS_PORT
+    st = ts(FakeRunner(serve_json({10000: target}, funnel={10000}))).status(8765)
+    assert st["mode"] == "funnel" and st["port"] == 10000
 
 
-def test_port_taken_by_other_target() -> None:
-    r = FakeRunner(serve_json({HTTPS_PORT: "http://127.0.0.1:3000"}))
-    t = ts(r)
-    assert t.status(8765)["mode"] == "other"
-    with pytest.raises(TailscaleError, match="8443"):
-        t.enable("serve", 8765)
-    with pytest.raises(TailscaleError):
-        t.disable(8765)
-    assert not any(c[0] in {"serve", "funnel"} and "--bg" in c or "off" in c for c in r.calls)
+def test_enable_skips_taken_ports() -> None:
+    """Windows 实测:443、8443、10000 都被别的服务占用。Serve 改用 9443;Funnel 没有可用端口时拒绝。"""
+    taken = {443: "http://127.0.0.1:8642", 8443: "http://192.168.1.50:23425", 10000: "http://127.0.0.1:8791"}
+    r = FakeRunner(serve_json(taken, funnel={8443, 10000}))
+    ts(r).enable("serve", 8765)
+    assert ["serve", "--bg", "--yes", "--https=9443", "http://127.0.0.1:8765"] in r.calls
+    r = FakeRunner(serve_json(taken, funnel={8443, 10000}))
+    with pytest.raises(TailscaleError, match="都已经被别的服务使用"):
+        ts(r).enable("funnel", 8765)
+    assert not any("--bg" in c or "off" in c for c in r.calls)
 
 
 def test_enable_commands() -> None:
@@ -95,6 +96,14 @@ def test_enable_commands() -> None:
     assert ["funnel", "--bg", "--yes", f"--https={HTTPS_PORT}", "http://127.0.0.1:8765"] in r.calls
 
 
+def test_switch_from_serve_on_9443_to_funnel_moves_port() -> None:
+    r = FakeRunner(serve_json({8443: "http://127.0.0.1:3000", 9443: "http://127.0.0.1:8765"}))
+    ts(r).enable("funnel", 8765)
+    mutating = [c for c in r.calls if "status" not in c]
+    assert mutating == [["serve", "--https=9443", "off"],
+                        ["funnel", "--bg", "--yes", "--https=10000", "http://127.0.0.1:8765"]]  # fmt: skip
+
+
 def test_switch_from_funnel_to_serve_turns_funnel_off_first() -> None:
     r = FakeRunner(serve_json({HTTPS_PORT: "http://127.0.0.1:8765"}, funnel={HTTPS_PORT}))
     ts(r).enable("serve", 8765)
@@ -103,12 +112,18 @@ def test_switch_from_funnel_to_serve_turns_funnel_off_first() -> None:
                         ["serve", "--bg", "--yes", f"--https={HTTPS_PORT}", "http://127.0.0.1:8765"]]  # fmt: skip
 
 
-def test_disable_only_touches_8443() -> None:
-    r = FakeRunner(serve_json({443: "http://127.0.0.1:8642", HTTPS_PORT: "http://127.0.0.1:8765"}))
+def test_disable_only_touches_own_entry() -> None:
+    r = FakeRunner(serve_json({443: "http://127.0.0.1:8642", 9443: "http://127.0.0.1:8765"}))
     ts(r).disable(8765)
     mutating = [c for c in r.calls if "status" not in c]
-    assert mutating == [["serve", f"--https={HTTPS_PORT}", "off"]]
+    assert mutating == [["serve", "--https=9443", "off"]]
     assert not any("reset" in c for c in r.calls)
+
+
+def test_disable_when_off_does_nothing() -> None:
+    r = FakeRunner(serve_json({443: "http://127.0.0.1:8642"}))
+    ts(r).disable(8765)
+    assert [c for c in r.calls if "status" not in c] == []
 
 
 def test_funnel_without_capability() -> None:

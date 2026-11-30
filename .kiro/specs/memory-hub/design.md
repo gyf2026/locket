@@ -382,8 +382,8 @@ provider = ""                 # openai | custom
 
 - `network.py` 的 `Tailscale`:通过命令行控制,命令执行器可注入(测试用假实现)。查找顺序:`PATH` 里的 `tailscale`,macOS 的 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`,Windows 的 `C:\Program Files\Tailscale\tailscale.exe`。容器里不检测。
   - `status()`:`tailscale status --json` 取 `BackendState`、`Self.DNSName`、能力里是否有 `funnel`;`tailscale serve status --json` 取 `Web["<域名>:8443"].Handlers["/"].Proxy` 和 `AllowFunnel`。返回 `installed`、`running`、`dns_name`、`mode`(`off`|`serve`|`funnel`|`other`)、`url`、`funnel_allowed`。
-  - 使用 HTTPS 端口 **8443**,不用 443:用户的 443 可能已经给别的服务用了(开发机上实测就是这样),Locket 不能覆盖。8443 是 Funnel 允许的端口之一。8443 已被别的目标占用时 `mode = other`,拒绝开启,提示用户。
-  - `enable("serve"|"funnel", port)`:`tailscale serve --bg --yes --https=8443 http://127.0.0.1:<端口>` 或 `tailscale funnel --bg --yes --https=8443 http://127.0.0.1:<端口>`。`disable()`:按当前模式执行 `tailscale serve --https=8443 off` 或 `tailscale funnel --https=8443 off`。只处理 8443,不用 `reset`,不影响用户其他的 serve 配置。命令超时 20 秒,错误输出截断后返回给页面(例如 tailnet 没有开启 Funnel 权限)。
+  - HTTPS 端口:不覆盖任何已有条目。优先 8443;被占用时 Serve 依次尝试 9443、10443、10000、443,Funnel 只能用 8443、10000、443(Funnel 允许的端口)。都被占用时拒绝开启。实测:Mac 上 443 已给别的服务;Windows 上 443、8443、10000 全被占用,Serve 用 9443。状态里按「代理目标是 Locket 的本地端口」识别 Locket 自己的条目,不论在哪个端口。
+  - `enable("serve"|"funnel", port)`:`tailscale serve|funnel --bg --yes --https=<选出的端口> http://127.0.0.1:<端口>`。`disable()`:按当前模式执行 `tailscale serve|funnel --https=<Locket 的端口> off`。只处理 Locket 自己的条目,不用 `reset`,不影响用户其他的 serve 配置。命令超时 20 秒,错误输出截断后返回给页面(例如 tailnet 没有开启 Funnel 权限)。
   - Tailscale 转发到 `127.0.0.1`,并带 `X-Forwarded-For` 和 `Tailscale-*` 头,`is_local_request` 已把这类请求视为外部访问,必须带令牌。所以不需要打开局域网接入。
 - 配置 `[access] public_url = ""`:使用其他隧道时由用户填写(如 `https://locket.example.com`)。开启 Tailscale 时页面使用 Tailscale 的地址,否则使用这里的地址。`public_url` 只用于生成链接,不影响鉴权。
 - Funnel 开启前,页面要求勾选确认:「Locket 将可以从公网访问。所有请求都需要令牌,但地址会被公开解析」。
