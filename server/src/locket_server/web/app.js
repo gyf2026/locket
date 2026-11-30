@@ -590,7 +590,8 @@ function memoryItem(m) {
     h("div", { class: "meta" }, fmtTime(m.time), m.ended ? "– " + fmtClock(m.ended) : "", badge(kindName(m.kind)), m.source,
       m.speaker ? badge(m.speaker === "me" ? "我" : "他人") : null),
     m.title ? h("div", { class: "title" }, m.title) : null,
-    h("div", {}, m.text),
+    // 存储的 text 末尾附带决定和待办(给 Agent 读);这里已经单独列出,只显示第一段摘要
+    h("div", {}, (d.decisions || d.my_todos || d.their_commitments) ? m.text.split("\n")[0] : m.text),
     list("决定", d.decisions), list("我的待办", d.my_todos), list("对方答应", d.their_commitments),
     m.tags ? h("div", { class: "chips" }, [...(m.tags.topic || []), ...(m.tags.person || [])].map((t) => h("span", { class: "chip" }, t))) : null,
     h("div", { class: "row" },

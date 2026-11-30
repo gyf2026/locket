@@ -1,37 +1,123 @@
 # Locket
 
-给所有个人 Agent 共用的本地记忆中心。
+**One local memory for all your AI agents.**
 
-一块 ESP32-S3 小设备(桌面摆件或吊坠)听取你的声音,传到你自己的电脑。电脑在本地转写、总结,存成记忆。任何 Agent 通过 MCP 读取这些记忆,也可以写入自己观察到的状态。你换一个助手,不用从头交代背景。
+Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcribes it **on your own computer**, and organizes it into memories: summaries, conversations with decisions and to-dos, topics, people, and a long-term profile. Any agent (Kiro, Claude, Cursor, your own) reads and writes those memories through **MCP**. Switch assistants without explaining your life again.
 
-> 状态:开发中。参加 Kiroween 2026。
+[中文说明](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [How we used Kiro](docs/KIRO.md)
 
-## 特点
-- **本地优先**:语音识别和总结默认在你的电脑上运行。云端模型要你主动选择。
-- **录音保留 24 小时**:之后自动删除,除非你标记保存。
-- **硬件静音**:设备上的拨动开关切断采集,屏幕显示状态。
-- **没有硬件也能用**:电脑麦克风和音频文件都可以作为输入。
-- **多语种**:中文、英文和其他主要语种自动识别。
-- **MCP 接口**:读取上下文、检索记忆、写入观察。每个 Agent 独立令牌,带读写范围。
-- **来源可追溯**:每条记忆记录是谁、什么时候产生的。
+> Built for Kiroween 2026 (Frankenstein category): local Whisper + cloud or local LLMs + MCP + a hacked-together ESP32 voice gadget, stitched into one memory system.
 
-## 目录
-- `server/` 电脑端服务(Python)
-- `firmware/` ESP32-S3 固件
-- `docs/` 隐私说明、硬件信息、交接说明
-- `.kiro/` Kiro 的 steering、specs、hooks
+| First-run setup | A day of memories |
+|---|---|
+| ![Admin console: pick a model provider](docs/images/console-overview.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories.png) |
 
-## 快速开始
-还未完成。计划:
+## What it does
 
-```
-cd server
+- **Records**: laptop microphone (default on macOS and Windows), phone browser, ESP32 running the open-source [xiaozhi](https://github.com/78/xiaozhi-esp32) firmware (unmodified), or audio files.
+- **Transcribes locally** with faster-whisper (Chinese, English and other major languages, auto-detected). Cloud ASR is optional.
+- **Knows who spoke**: enroll your voice once, and every sentence is labeled "me" or "other". Your voiceprint never leaves the machine.
+- **Organizes memories** with an LLM of your choice: GLM, DeepSeek, OpenAI, OpenRouter (API key or one-click OAuth login), or a local model via Ollama.
+- **Serves memories over MCP** (stdio and Streamable HTTP): context, search by keyword/topic/person/date, conversations, profile, and observations written back by agents. Each agent gets its own token with `read` / `write` / `admin` scopes.
+- **Admin console** at `http://localhost:8765/`: set up models, pause listening, manage devices, tokens, phone access, and browse or delete memories. Agents with `admin` scope can do the day-to-day parts ("pause recording", "switch to DeepSeek") through MCP.
+- **Talk to it**: on the ESP32 device, start a sentence with the wake word ("小智") and the memory agent answers by voice.
+- **Forgets by default**: raw audio is deleted after 24 hours unless you keep it.
+
+Images and video are planned; the console already shows them as "coming soon".
+
+## Quick start (no hardware needed)
+
+Requirements: [uv](https://docs.astral.sh/uv/getting-started/installation/) (it installs Python 3.12 for you). macOS or Windows; Linux works without the mic unless you add `--extra mic`.
+
+```bash
+git clone <this repo> locket && cd locket/server
 uv sync
-uv run locket serve --source mic
+uv run locket demo          # sample audio -> local transcription -> summary -> an agent queries it over MCP
 ```
 
-## 隐私
-见 [docs/PRIVACY.md](docs/PRIVACY.md)。设备可能录到他人说话,使用前请了解当地法规。
+The first run downloads the Whisper `small` model (~460 MB). In mainland China set `HF_ENDPOINT=https://hf-mirror.com` first.
 
-## 许可证
+Then run it for real:
+
+```bash
+uv run locket serve         # starts recording from your laptop mic
+```
+
+Open **http://localhost:8765/**. The first screen asks you to pick a model provider for organizing memories (default GLM), paste an API key or log in with OpenRouter, test it, and confirm what will be sent to the cloud. Choose Ollama to keep everything local. Without a model, transcripts are still saved and searchable.
+
+macOS asks for microphone permission the first time. Pause anytime from the console header.
+
+### Connect an agent (MCP)
+
+Create a token in the console (**Agents & tokens**) or with `uv run locket token add claude --scope read,write`. The console prints a ready-to-paste MCP config:
+
+```json
+{
+  "mcpServers": {
+    "locket": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/locket/server", "locket", "mcp"],
+      "env": { "LOCKET_TOKEN": "lk_..." }
+    }
+  }
+}
+```
+
+Or use HTTP: `http://localhost:8765/mcp` with `Authorization: Bearer <token>`. Admin tools (pause, switch models, approve devices) take effect immediately over HTTP.
+
+Tools: `get_current_context`, `search_memory`, `get_day`, `get_conversation`, `list_topics`, `list_people`, `get_profile`, `get_status`, `list_sources`, `add_observation`, `forget`, plus admin tools `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `get_admin_log`.
+
+### Phone and ESP32
+
+Open **Network access** in the console:
+
+- **Phone**: turn on Tailscale Serve (only devices in your tailnet can reach it) or Funnel (public, needs confirmation), or paste your own HTTPS tunnel URL. Click **Add phone** and scan the QR code. Mobile browsers only allow recording over HTTPS.
+- **ESP32 / xiaozhi device**: turn on **Allow LAN devices**, click **Restart service**, and use the listed address. A xiaozhi device shows a 6-digit code on first connect; type it into **Devices**. Generic devices can stream 16 kHz 16-bit mono PCM to `ws://<ip>:8765/ws/audio`.
+
+Every request that doesn't come directly from this computer needs a token.
+
+### Other commands
+
+```bash
+uv run locket ask "what did I promise Alice?"    # natural-language search; deletions ask for confirmation
+uv run locket ingest meeting.m4a --summarize      # process an audio file
+uv run locket voice enroll                        # record ~15 s of your voice to tell "me" from "other"
+uv run locket forget --since 2026-11-30T09:00 --until 2026-11-30T10:00
+uv run locket backup                              # consistent DB backup while running
+uv run locket status
+```
+
+## Docker
+
+```bash
+cp locket.env.example locket.env      # optional
+docker compose up -d --build
+docker compose exec locket locket token add me --scope owner
+```
+
+Open `http://localhost:8765/` and log in with that token (from the host the request comes through Docker's gateway, so it's treated as remote). Data, models and config live in the named volume `locket-data`; `docker compose down` keeps it. The laptop mic isn't available in containers; use phone/ESP32 streaming or files. Keys entered in the console are stored in `/data/.env` inside the volume (mode 600); to keep keys out of the volume, set them in `locket.env` instead.
+
+Tested on macOS (Apple Silicon), Windows 11 native, and Docker Desktop on Windows 11.
+
+## Privacy in one paragraph
+
+Audio and transcription stay on your computer by default. Memory organization uses the model provider you pick; for a cloud provider you must confirm once that transcripts, summaries and profile will be sent to that host, and the console always shows what is local and what is cloud. Raw audio is deleted after 24 hours. Your voiceprint is stored only in the local database. Locket may record people around you: tell them, and pause when appropriate. Details in [docs/PRIVACY.md](docs/PRIVACY.md).
+
+## Repository layout
+
+- `server/` Python service (FastAPI, faster-whisper, sherpa-onnx, MCP SDK) and the admin console (`src/locket_server/web/`)
+- `.kiro/` steering, specs (requirements, design, tasks) and hooks used to build this project with Kiro
+- `docs/` architecture, privacy, Kiro write-up, hand-off notes
+- `firmware/` reserved for optional xiaozhi firmware add-ons (Locket works with the unmodified firmware)
+
+## Development
+
+```bash
+cd server
+uv run pytest           # ~390 tests, no network or models needed
+uv run pytest -m slow   # also runs real Whisper
+```
+
+## License
+
 MIT

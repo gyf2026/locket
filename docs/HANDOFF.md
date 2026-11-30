@@ -94,6 +94,11 @@
 - 实测:Mac 上开 Serve 后经 `https://<mac>.<tailnet>.ts.net:8443` 访问,无令牌 401;无头 Chrome 打开手机链接,安全上下文、地址栏里的令牌被清除、音频到达服务端;重启按钮正常。Windows 上局域网开关加重启后监听 0.0.0.0,局域网 IP 无令牌 401;Serve 用 9443,开关后原有配置不变。
 - 测试结束后两台机器的 Tailscale Serve 配置都已恢复原样。
 
+## 提交材料(2026-11-30,任务 8)
+- `README.md`(英文,给评委)和 `README.zh-CN.md`;`docs/ARCHITECTURE.md`(英文,含 mermaid 架构图);`docs/PRIVACY.md`(按当前行为重写);`docs/KIRO.md`(英文,Kiro 使用说明);`docs/VIDEO_SCRIPT.md`(分镜,中英旁白)。
+- 截图 `docs/images/` 用 `locket demo` 的样例数据在临时目录生成,不含真实密钥、Tailscale 域名和个人记忆。
+- README 里的参赛分类(Frankenstein)、Devpost 规则都要用户核对。
+
 ## 待办(用户)
 - [ ] 真手机录音:在管理后台「网络接入」开启 Serve(手机需要装 Tailscale 并登录同一账号),点「添加手机」,用手机扫码录音。
 - [ ] 用真实声音测试声纹:`locket voice enroll`、`locket voice test`(自己和别人各一次),根据相似度决定是否调整阈值 0.7。
@@ -101,7 +106,7 @@
 - [ ] 真实麦克风:`uv run locket serve`,macOS 会请求麦克风权限;在管理后台暂停和恢复,确认系统麦克风指示灯随之变化。
 
 ## 下一步(按顺序)
-1. 8.1、8.2:README、隐私说明、架构图、Kiro 使用说明、视频脚本。
+1. 用户:核对 Devpost 规则和截止时间;决定是否把 Locket 接入 Kiro 的工作区 MCP 配置(视频里要用);录视频;公开仓库。
 2. 7.7、7.8 小智真机联调,降为可选项,有时间再做。
 
 ## 时间安排建议

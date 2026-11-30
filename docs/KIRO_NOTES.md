@@ -49,3 +49,8 @@
 - 服务商鉴权查了 OpenRouter 的官方文档(OAuth PKCE,`POST /api/v1/auth/keys`,允许 localhost 回调,有无回调的复制授权码模式),据此实现网页登录和命令行登录。
 - 管理后台的页面放在静态文件里,不再写在 Python 字符串里(之前出过转义 bug)。测试检查:node 语法检查、不用 innerHTML、没有内联脚本和样式(CSP 会拦)、不依赖外部资源。
 - 用无头 Chrome 截图检查页面,发现两个渲染 bug(嵌套数组只展开一层、null 被当成文字显示),修复后重新截图确认。用 Chrome 的假麦克风和 DevTools 协议驱动手机录音页,确认音频到达服务端、暂停后标记静音。
+
+## 网络接入与提交材料(2026-11-30)
+- 需求 19(网络接入)先写进 spec,hook 提醒后补了任务组 11。Tailscale 的 serve/funnel 命令按官方文档实现;读 `tailscale serve status --json` 时发现用户的 443 已给别的服务用,设计改为不覆盖已有条目。Windows 实测发现 443、8443、10000 都被占用,又改成自动选空闲端口。
+- 用户提出是否引入 WhisperX:读了它的 README、pyproject 和对齐代码后评估,结论和理由写进 design.md「以后再做」。
+- README 截图用 demo 的样例数据在临时目录生成。截图时发现记忆卡片把待办显示了两遍(存储的文本末尾附带了待办),顺手修复。

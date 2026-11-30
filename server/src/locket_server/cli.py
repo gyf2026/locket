@@ -52,9 +52,8 @@ def cmd_init(args: argparse.Namespace, cfg: Config) -> int:
         print(f"已创建配置: {target}")
     print(f"数据目录: {cfg.data_dir}")
     print("下一步:")
-    print("  locket llm setup                          # 配置记忆整理用的大模型(也可以在管理后台配置)")
-    print("  locket token add claude --scope read,write # 给 Agent 或设备发令牌")
-    print("  locket serve --source mic                 # 开始用电脑麦克风记录")
+    print("  locket serve                              # 启动,默认用电脑麦克风记录")
+    print("  打开 http://localhost:8765/               # 管理后台:配置记忆整理模型、令牌、设备")
     return 0
 
 
