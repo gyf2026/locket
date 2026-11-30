@@ -66,20 +66,39 @@
 - 刷机前的整片闪存备份:`~/locket-backups/xiaozhi-020000000001-20261125-1503.bin`(16MB,不在仓库里)。恢复:`esptool.py --port /dev/cu.usbmodem101 write_flash 0 <备份文件>`。
 - 本地 TTS 模型 MeloTTS zh_en 在 `server/data/models/tts/`(182MB)。
 
-## 待办(用户)
+## 方案调整与管理后台(2026-11-30,任务 10)
+用户决定(详见 steering 和 requirements 需求 15 到 18):
+- 产品定位改为通过音频、图片、视频整理日常记忆;本次只交付音频,图片和视频在管理后台和 MCP 里显示「暂未开放」。
+- ASR 默认本地 faster-whisper,可选云端。
+- 记忆整理默认推荐云端:内置 GLM、DeepSeek、OpenAI、OpenRouter 预设,另有 Ollama 和自定义地址。OpenRouter 支持 OAuth PKCE 登录。云端启用前必须勾选隐私确认。
+- 电脑麦克风(Mac、Windows)默认开启,是主要输入;保留流式接入(ESP32、小智、手机浏览器 `/record`)。
+- 所有模块可以在管理后台 `http://localhost:8765/` 管理,也可以由带 `admin` 范围的 Agent 通过 MCP 管理。填写密钥、首次确认云端隐私、创建令牌只能由本人完成。Docker 或远程访问时用命令行创建的 `owner` 令牌登录。
 
-- [ ] 用真实声音测试声纹:`locket voice enroll`、`locket voice test`(自己和别人各一次)、`locket demo --mic 60`,根据相似度决定是否调整阈值 0.7。
+已完成(10.1 到 10.9,362 个测试通过):
+- `providers.py` 服务商预设与 OpenRouter PKCE;`settings.py` 用 tomlkit 保留注释写配置;`Runtime.apply` 热切换 ASR、LLM、麦克风;`sources.py` 麦克风启停、暂停;`admin.py`、`admin_api.py` 管理业务层与 REST(防 DNS 重绑定和 CSRF);MCP 管理工具;`web/` 管理后台和手机录音页。
+- 实测:`locket demo`(真实 Whisper 加 GLM)通过;临时数据目录下启动 serve,用无头 Chrome 截图检查了各页面,用 Chrome 的假麦克风跑通了手机录音页(连接、录音、暂停)。
+- 本机没有 Docker,10.10 的 Docker 和 Windows 回归还没做。
+
+注意:
+- 用户现有的 `server/locket.toml` 没有 `provider` 和 `consented`,`provider` 会按地址推断为 glm;`consented` 为空,所以 Agent 还不能切换到 GLM,用户在管理后台保存一次即可。
+- 测试里 `tests/conftest.py` 禁止打开真实麦克风。手工试 serve 时如果不想开麦克风,加 `--source network`。
+- 容器里通过管理后台填写的密钥写在 `/data/.env`(数据卷里,权限 600),导出卷时会带走,README 要说明。
+
+## 待办(用户)
+- [ ] 用真实声音测试声纹:`locket voice enroll`、`locket voice test`(自己和别人各一次),根据相似度决定是否调整阈值 0.7。
+- [ ] 在浏览器打开管理后台,实际走一遍 OpenRouter 登录(需要 OpenRouter 账号),以及 GLM、DeepSeek 的密钥配置。
+- [ ] 真实麦克风:`uv run locket serve`,macOS 会请求麦克风权限;在管理后台暂停和恢复,确认系统麦克风指示灯随之变化。
 
 ## 下一步(按顺序)
-1. 完成 `tasks.md` 的第 1 到 5 项(电脑端)。每完成一项,把对应的复选框改成 `[x]`,运行 `cd server && uv run pytest`,然后本地 git 提交。
-2. 做一个最小的端到端演示脚本:电脑麦克风说话 -> 转写入库 -> 用 MCP 查询到。
-3. 第 6 项固件。先按 `docs/HARDWARE.md` 里的办法确认引脚。**这一项需要用户配合**(问板子型号或让用户拍照),板子已连接在 `/dev/cu.usbmodem101`。
-4. 第 7 项提交材料。
+1. 10.10:Docker 构建与运行、Windows 原生回归(需要能用 Docker 的机器,之前用的是 Windows 11 的 Docker Desktop)。
+2. 8.1、8.2:README、隐私说明、架构图、Kiro 使用说明、视频脚本。
+3. 7.7、7.8 小智真机联调,降为可选项,有时间再做。
 
 ## 时间安排建议
-- 11-25 到 11-29:电脑端全部完成并有测试。
-- 11-30 到 12-02:固件。12-02 晚上若未跑通,就只提交软件版,把硬件作为原型在视频里展示。
-- 12-03:README、视频、Devpost 提交。留出缓冲。
+- 11-30:任务 10 完成(除 Docker 和 Windows 回归)。
+- 12-01:Docker 和 Windows 回归,README 和隐私说明。
+- 12-02:Kiro 使用说明、视频脚本、录视频;有余力再做小智真机。
+- 12-03:公开仓库(先问用户)、Devpost 提交。留出缓冲。
 
 ## 必须遵守的约定
 - 所有设计取舍和范围见 `.kiro/steering/` 与 `.kiro/specs/`。改动设计时同步更新 spec,这些文件本身就是 Kiro 使用深度的证据。

@@ -42,3 +42,10 @@
 - 合成语音实测时,说话人交界处的字被归错。按「中点所在窗口的平均分」打分时,交界窗口同时包含两个人的声音,分数被拉向中间;改成取中心最近的窗口后,4 句全部标对。
 - 看板页面写在 Python 字符串里,JS 中的 `"\\n"` 被 Python 转成了真换行,页面脚本报语法错误。用 `node --check` 发现,加了测试防止再犯。
 - Windows Docker 验证:Kiro 通过 SSH 远程执行 PowerShell。SSH 会话里 Docker 凭据助手不可用,改为用一次性计划任务在用户的桌面会话中构建,执行后删除任务。实测还发现 Dockerfile 里的 `VOLUME` 会让「未挂载卷」的警告失效,已修正。
+
+## 方案调整(2026-11-30)
+- 用户调整方向后,先改 steering(product、tech、structure)和 requirements、design,再写代码。新增需求 15 到 18,任务 10.1 到 10.10。
+- `design-sync-reminder` hook 又起了作用:设计里补了「owner 令牌」(Docker 里宿主机请求来自网关,无法判定为本人,管理后台没法填密钥),hook 提醒后补了任务 10.5a。
+- 服务商鉴权查了 OpenRouter 的官方文档(OAuth PKCE,`POST /api/v1/auth/keys`,允许 localhost 回调,有无回调的复制授权码模式),据此实现网页登录和命令行登录。
+- 管理后台的页面放在静态文件里,不再写在 Python 字符串里(之前出过转义 bug)。测试检查:node 语法检查、不用 innerHTML、没有内联脚本和样式(CSP 会拦)、不依赖外部资源。
+- 用无头 Chrome 截图检查页面,发现两个渲染 bug(嵌套数组只展开一层、null 被当成文字显示),修复后重新截图确认。用 Chrome 的假麦克风和 DevTools 协议驱动手机录音页,确认音频到达服务端、暂停后标记静音。
