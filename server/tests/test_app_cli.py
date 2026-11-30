@@ -176,3 +176,10 @@ def test_serve_mic_in_container_fails_cleanly(
     monkeypatch.setenv("LOCKET_IN_CONTAINER", "1")
     code, _, err = run_cli(["serve", "--source", "mic"], capsys)
     assert code == 2 and "容器" in err
+
+
+def test_container_mic_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("locket_server.app.in_container", lambda: True)
+    rt = build_runtime(load_config(), asr=FakeASR(), chat=FakeChatClient())
+    assert rt.sources is not None and "容器" in rt.sources.status()["error"]
+    rt.store.close()

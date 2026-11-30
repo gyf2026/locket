@@ -77,7 +77,11 @@
 已完成(10.1 到 10.9,362 个测试通过):
 - `providers.py` 服务商预设与 OpenRouter PKCE;`settings.py` 用 tomlkit 保留注释写配置;`Runtime.apply` 热切换 ASR、LLM、麦克风;`sources.py` 麦克风启停、暂停;`admin.py`、`admin_api.py` 管理业务层与 REST(防 DNS 重绑定和 CSRF);MCP 管理工具;`web/` 管理后台和手机录音页。
 - 实测:`locket demo`(真实 Whisper 加 GLM)通过;临时数据目录下启动 serve,用无头 Chrome 截图检查了各页面,用 Chrome 的假麦克风跑通了手机录音页(连接、录音、暂停)。
-- 本机没有 Docker,10.10 的 Docker 和 Windows 回归还没做。
+- 10.10 已在 Windows 11 笔记本(SSH 主机 `<windows-ssh-host>`,需要 Mac 上开着 Tailscale;仓库 `D:\其他AI项目\Kiroween-Locket`)验证,2026-11-30:
+  - 代码用 git bundle 传过去再快进合并,不经过远程仓库。PowerShell 5 脚本要带 UTF-8 BOM,否则中文路径乱码。
+  - Windows 原生:363 个测试通过;`locket demo` 通过;serve 默认打开麦克风(listening),暂停和恢复正常;选择麦克风设备正常。
+  - 实测修了两个问题:Windows 上同一麦克风在 MME、DirectSound、WASAPI 下重复出现,按名称打开会报错,改为只列默认接口的设备并用「名称, 接口」选择;JSON 响应补上 `charset=utf-8`,否则 PowerShell 把中文按 Latin-1 解码。
+  - Docker:镜像 1.59GB(用一次性计划任务在桌面会话里构建),healthy;宿主机无令牌访问管理接口 401;`owner` 令牌可以配置 Ollama(容器里自动换成 host.docker.internal)和通用设置,写入 `/data/locket.toml`;owner 令牌不能在网页上再创建 owner 令牌(400);`read,admin` 令牌做本人操作 403;通过 MCP HTTP 调用 `set_network` 成功;`down` 后 `up` 配置和旧数据都在;`stop` 0.6 秒,exit 0。测试令牌已吊销,测试配置已恢复。
 
 注意:
 - 用户现有的 `server/locket.toml` 没有 `provider` 和 `consented`,`provider` 会按地址推断为 glm;`consented` 为空,所以 Agent 还不能切换到 GLM,用户在管理后台保存一次即可。
@@ -90,9 +94,8 @@
 - [ ] 真实麦克风:`uv run locket serve`,macOS 会请求麦克风权限;在管理后台暂停和恢复,确认系统麦克风指示灯随之变化。
 
 ## 下一步(按顺序)
-1. 10.10:Docker 构建与运行、Windows 原生回归(需要能用 Docker 的机器,之前用的是 Windows 11 的 Docker Desktop)。
-2. 8.1、8.2:README、隐私说明、架构图、Kiro 使用说明、视频脚本。
-3. 7.7、7.8 小智真机联调,降为可选项,有时间再做。
+1. 8.1、8.2:README、隐私说明、架构图、Kiro 使用说明、视频脚本。
+2. 7.7、7.8 小智真机联调,降为可选项,有时间再做。
 
 ## 时间安排建议
 - 11-30:任务 10 完成(除 Docker 和 Windows 回归)。

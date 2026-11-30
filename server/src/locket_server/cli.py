@@ -83,6 +83,8 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
         print("错误: 容器中无法访问电脑麦克风。请改用设备(网络)输入或文件输入。", file=sys.stderr)
         return 2
     cfg, mic_off = _apply_source_choice(args.source, cfg)
+    if in_container():
+        mic_off = None  # build_runtime 会给出「容器中无法访问电脑麦克风」的说明
     try:
         sources = _local_sources(args)
     except SourceUnavailable as err:
