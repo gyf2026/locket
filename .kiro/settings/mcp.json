@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "locket": {
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer ${LOCKET_TOKEN}"
+      },
+      "disabled": false,
+      "autoApprove": ["get_current_context", "search_memory", "get_day", "get_conversation", "list_topics", "list_people", "get_profile", "get_status", "list_sources"]
+    }
+  }
+}

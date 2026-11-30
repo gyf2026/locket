@@ -5,7 +5,7 @@
 - 闪存:16MB,四线
 - PSRAM:内嵌 8MB(esptool 显示 AP_3v3,即八线 PSRAM)
 - 连接:原生 USB(USB-Serial/JTAG),macOS 上为 `/dev/cu.usbmodem101`
-- MAC:(不公开)
+- MAC:(不公开,本地记录)
 - 屏幕:3.5 寸,非触摸
 - 按键:4 个实体按键,其中 1 个为拨动开关
 - 麦克风:板载(类型未确认)

@@ -62,8 +62,8 @@
 ## 小智设备接入(2026-11-25,任务 7)
 
 - 方案:设备跑小智官方固件不改,Locket 实现小智 OTA 和 WebSocket 协议(`server/src/locket_server/xiaozhi.py`)。7.1 到 7.6a 完成,用模拟设备(真实 Opus 编解码)测过配对、录音入库、唤起词问答、语音确认删除。
-- 真机联调(7.7)进行中:新板 MAC `02:00:00:00:00:01`,板上是用户自编的小智 2.0.5,开机找不到已保存的 Wi-Fi。
-- 刷机前的整片闪存备份:`~/locket-backups/xiaozhi-020000000001-20261125-1503.bin`(16MB,不在仓库里)。恢复:`esptool.py --port /dev/cu.usbmodem101 write_flash 0 <备份文件>`。
+- 真机联调(7.7)进行中:新板(MAC 见用户本地记录),板上是用户自编的小智 2.0.5,开机找不到已保存的 Wi-Fi。
+- 刷机前的整片闪存备份:`~/locket-backups/` 下(文件名带设备 MAC)(16MB,不在仓库里)。恢复:`esptool.py --port /dev/cu.usbmodem101 write_flash 0 <备份文件>`。
 - 本地 TTS 模型 MeloTTS zh_en 在 `server/data/models/tts/`(182MB)。
 
 ## 方案调整与管理后台(2026-11-30,任务 10)
@@ -77,7 +77,7 @@
 已完成(10.1 到 10.9,362 个测试通过):
 - `providers.py` 服务商预设与 OpenRouter PKCE;`settings.py` 用 tomlkit 保留注释写配置;`Runtime.apply` 热切换 ASR、LLM、麦克风;`sources.py` 麦克风启停、暂停;`admin.py`、`admin_api.py` 管理业务层与 REST(防 DNS 重绑定和 CSRF);MCP 管理工具;`web/` 管理后台和手机录音页。
 - 实测:`locket demo`(真实 Whisper 加 GLM)通过;临时数据目录下启动 serve,用无头 Chrome 截图检查了各页面,用 Chrome 的假麦克风跑通了手机录音页(连接、录音、暂停)。
-- 10.10 已在 Windows 11 笔记本(SSH 主机 `<windows-ssh-host>`,需要 Mac 上开着 Tailscale;仓库 `D:\其他AI项目\Kiroween-Locket`)验证,2026-11-30:
+- 10.10 已在 Windows 11 笔记本(SSH 主机名见用户的 ~/.ssh/config,需要 Mac 上开着 Tailscale;仓库 `D:\其他AI项目\Kiroween-Locket`)验证,2026-11-30:
   - 代码用 git bundle 传过去再快进合并,不经过远程仓库。PowerShell 5 脚本要带 UTF-8 BOM,否则中文路径乱码。
   - Windows 原生:363 个测试通过;`locket demo` 通过;serve 默认打开麦克风(listening),暂停和恢复正常;选择麦克风设备正常。
   - 实测修了两个问题:Windows 上同一麦克风在 MME、DirectSound、WASAPI 下重复出现,按名称打开会报错,改为只列默认接口的设备并用「名称, 接口」选择;JSON 响应补上 `charset=utf-8`,否则 PowerShell 把中文按 Latin-1 解码。
@@ -91,7 +91,7 @@
 ## 网络接入配置(2026-11-30,任务 11)
 - 管理后台新增「网络接入」页:局域网接入开关(改 `server.host`,用「重启服务」按钮在同一进程内重启)、Tailscale Serve/Funnel 开关、其他隧道的公网地址、「添加手机」(只有 write 的令牌,链接里令牌在 `#` 后,附二维码)。都只有本人能操作,不提供给 MCP。
 - Tailscale:不覆盖已有条目、不执行 reset。自动选空闲 HTTPS 端口(优先 8443;Funnel 只能 8443、10000、443)。Mac 的 443 被另一个服务(→ 127.0.0.1:8642)占用;Windows 的 443、8443、10000 都被占用,Serve 实际用 9443,Funnel 不可用。
-- 实测:Mac 上开 Serve 后经 `https://<mac>.<tailnet>.ts.net:8443` 访问,无令牌 401;无头 Chrome 打开手机链接,安全上下文、地址栏里的令牌被清除、音频到达服务端;重启按钮正常。Windows 上局域网开关加重启后监听 0.0.0.0,局域网 IP 无令牌 401;Serve 用 9443,开关后原有配置不变。
+- 实测:Mac 上开 Serve 后经 `https://<Mac 的 Tailscale 域名>:8443` 访问,无令牌 401;无头 Chrome 打开手机链接,安全上下文、地址栏里的令牌被清除、音频到达服务端;重启按钮正常。Windows 上局域网开关加重启后监听 0.0.0.0,局域网 IP 无令牌 401;Serve 用 9443,开关后原有配置不变。
 - 测试结束后两台机器的 Tailscale Serve 配置都已恢复原样。
 
 ## 提交材料(2026-11-30,任务 8)

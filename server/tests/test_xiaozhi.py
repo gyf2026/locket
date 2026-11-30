@@ -21,7 +21,7 @@ from locket_server.store import Store
 from locket_server.tts import FakeTTS
 from locket_server.xiaozhi import is_confirmation, is_local_request, strip_wake_word
 
-MAC = "02:00:00:00:00:01"
+MAC = "02:00:00:00:00:01"  # 本地管理地址,测试用
 HEADERS = {"Device-Id": MAC, "Client-Id": "d4731797-uuid", "User-Agent": "xingzhi-cube-1.54tft-wifi/2.0.5"}
 SYSINFO = {"application": {"name": "xiaozhi", "version": "2.0.5"}, "board": {"type": "xingzhi-cube-1.54tft-wifi"}}
 
