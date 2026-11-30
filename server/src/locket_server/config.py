@@ -200,10 +200,11 @@ def in_container() -> bool:
     return os.environ.get("LOCKET_IN_CONTAINER") == "1" or Path("/.dockerenv").exists()
 
 
-def load_config() -> Config:
-    path = _find_config_file()
+def load_config(path: Path | None = None) -> Config:
+    """path 为空时按查找顺序找配置文件;给出时使用它(文件不存在则用默认值)。"""
+    path = path or _find_config_file()
     load_env_file(_find_env_file(path))
-    raw = _read_toml(path) if path else {}
+    raw = _read_toml(path) if path and path.is_file() else {}
     merged = _merge(DEFAULTS, raw, prefix="")
     _apply_env(merged, path=[])
     return _build(merged, path)

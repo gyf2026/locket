@@ -14,6 +14,7 @@ dependencies = [
     "numpy>=2.5.5",
     # Windows 没有系统时区数据库,zoneinfo 需要 tzdata
     "sherpa-onnx>=2.0.3",
+    "tomlkit>=0.15.3",
     "tzdata; sys_platform == 'win32'",
     "uvicorn[standard]>=0.54.0",
 ]

@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import json
-import os
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -17,6 +16,7 @@ from urllib.parse import urlparse
 from .config import in_container, is_local_url
 from .llm import LLMError, OpenAICompatClient, pick_model
 from .providers import DEFAULT_LLM, LLM_PROVIDERS, LoginError, OpenRouterLogin, Provider, provider_base_url
+from .settings import _atomic_write, update_env_file
 
 KEY_ENV = "LOCKET_LLM_API_KEY"
 
@@ -207,21 +207,3 @@ def update_toml_section(path: Path, section: str, values: dict[str, Any]) -> Non
     block = [f"[{section}]"] + [f"{k} = {_toml_value(v)}" for k, v in values.items()]
     text = "\n".join(kept + ([""] if kept else []) + block) + "\n"
     _atomic_write(path, text, mode=None)
-
-
-def update_env_file(path: Path, key: str, value: str) -> None:
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    lines = [ln for ln in lines if not ln.strip().startswith(f"{key}=")]
-    lines.append(f"{key}={value}")
-    _atomic_write(path, "\n".join(lines) + "\n", mode=0o600)
-
-
-def _atomic_write(path: Path, text: str, mode: int | None) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode if mode is not None else 0o644)
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    if mode is not None:
-        os.chmod(tmp, mode)
-    os.replace(tmp, path)
