@@ -160,7 +160,7 @@ audio_hours = 24
 
 ### dashboard.py
 
-- `GET /`:单页 HTML(无外部依赖,内联 CSS 和少量 JS),每 5 秒刷新 `/api/status`。
+- 页面已由管理后台(`web/`,见「方案调整」一节)取代,dashboard.py 只保留下面的只读 JSON 接口。
 - `GET /api/status`:与 `get_status` 相同的 JSON,含说话人标注状态。`GET /api/memories?limit=20[&topic=|&person=]`:最近的交谈、摘要、观察、画像,可按标签筛选。`GET /api/tags`:主题和人物。`GET /api/day?date=`:某一天的汇总。
 - 页面:主题和人物标签可点击筛选;日期选择器按天浏览;交谈显示标题、决定、我的待办、对方答应。
 - 回环地址免令牌,其他地址需要 `read` 令牌(Bearer 或 `?token=`)。
@@ -242,7 +242,7 @@ audio_hours = 24
 - 配置 `[tts] provider = "local"|"cloud"`、`[tts.cloud]`(同 ASR,带 consent)。
 - `opus.py`:`OpusDecoder(16kHz 输出)`、`encode_opus(pcm, rate=24000, frame_ms=60) -> list[bytes]`,都基于 PyAV。
 
-### 以后再做(不在本轮)
+### 小智设备以后再做(不在本轮)
 
 - 蓝牙配网(小智当前用热点网页配网,配网时需要手动填 OTA 地址)。
 - 补丁插件:开机自动聆听、断线缓存补传、Locket 专属屏幕界面。
@@ -250,6 +250,122 @@ audio_hours = 24
 ### cli.py
 
 命令:`locket init`、`locket serve [--source mic|network|file PATH]`、`locket ingest PATH [--summarize]`(一次性处理文件)、`locket demo [--mic 秒]`(端到端演示,临时数据目录,最后由子进程通过 MCP stdio 查询)、`locket mcp`、`locket ask "问题"`、`locket token add|list|revoke`、`locket profile`、`locket backup [PATH]`、`locket status`。`--source` 覆盖配置中的来源选择。
+
+## 方案调整(2026-11-30):云端优先的记忆整理、运行时配置、管理后台(需求 3.6、3.7、15 到 18)
+
+```
+[浏览器 管理后台 web/] ─REST /api/admin/*─┐
+[Agent] ─MCP 管理工具(admin 范围)─────────┼─> AdminService(admin.py) ─> settings.py(写 toml/.env)
+                                           │                              └> Runtime.apply(新配置)
+                                           │                                   ├ Pipeline.asr 替换
+                                           │                                   ├ Summarizer/DeviceHub.chat 替换
+                                           │                                   └ SourceManager 麦克风启停
+```
+
+### providers.py
+
+- 记忆整理(LLM)预设,每项含 `id`、显示名、`base_url`、鉴权方式(`api_key` | `oauth_pkce+api_key` | `none`)、密钥环境变量名、推荐模型名(用 `pick_model` 在模型列表里模糊匹配)、获取密钥的网址:
+
+| id | 名称 | base_url | 鉴权 | 密钥变量 | 推荐模型 |
+|---|---|---|---|---|---|
+| glm | 智谱 GLM | https://open.bigmodel.cn/api/paas/v4 | API Key | LOCKET_KEY_GLM | GLM 5.4 |
+| deepseek | DeepSeek | https://api.deepseek.com/v1 | API Key | LOCKET_KEY_DEEPSEEK | deepseek-chat |
+| openai | OpenAI | https://api.openai.com/v1 | API Key | LOCKET_KEY_OPENAI | (列表中选) |
+| openrouter | OpenRouter | https://openrouter.ai/api/v1 | API Key 或 OAuth PKCE | LOCKET_KEY_OPENROUTER | (列表中选) |
+| ollama | Ollama(本地) | http://localhost:11434/v1 | 无 | — | (已安装的模型中选) |
+| custom | 自定义 | 用户填写 | API Key 可选 | LOCKET_LLM_API_KEY | — |
+
+- 默认推荐 `glm`。容器里 Ollama 的地址换成 `http://host.docker.internal:11434/v1`。
+- ASR 云端预设:`openai`(`/audio/transcriptions`,LOCKET_KEY_OPENAI,与 LLM 共用密钥)和 `custom`。
+- 推荐模型名只是匹配提示,没匹配到时让用户从列表中选,不写死具体模型版本。
+- `infer_provider(base_url)`:旧配置没有 `provider` 时按主机名推断,推断不出为 `custom`。
+- OpenRouter OAuth PKCE(依据 openrouter.ai/docs/guides/overview/auth/oauth):
+  1. `start_openrouter_login(callback_url)`:生成 `code_verifier`(`secrets.token_urlsafe(32)`)、`code_challenge = base64url(sha256(verifier))` 去掉 `=`、随机 `state`;待办登录只保存在服务进程内存里,10 分钟过期。返回 `https://openrouter.ai/auth?callback_url=...&code_challenge=...&code_challenge_method=S256&state=...&key_label=Locket`。
+  2. 回调 `GET /oauth/openrouter/callback?code=&state=`(只接受本机请求):按 `state` 取出 verifier,`POST https://openrouter.ai/api/v1/auth/keys` body `{code, code_verifier, code_challenge_method:"S256"}`,取 `key`,写入 `.env` 的 `LOCKET_KEY_OPENROUTER`。state 不匹配或过期返回错误页,不发请求。
+  3. 回调页跳回管理后台的记忆整理页,由用户选模型、测试、确认隐私后保存。
+  - 回调地址是 `http://localhost:<port>/oauth/openrouter/callback`,OpenRouter 允许 localhost 回调。从其他机器访问管理后台时不提供登录按钮,改为粘贴 API Key。
+
+### 配置项变化
+
+```toml
+[sources.mic]
+enabled = true                # Mac/Windows 原生默认开启;容器里自动跳过
+
+[llm]
+provider = ""                 # glm | deepseek | openai | openrouter | ollama | custom;空 = 按 base_url 推断
+base_url = ""
+model = ""
+api_key_env = ""
+consent = false
+consented = []                # 用户确认过隐私风险的服务商 id,Agent 只能切换到这些服务商
+
+[asr.cloud]
+provider = ""                 # openai | custom
+```
+
+- `consent` 仍是当前服务商的启动开关;`consented` 记录历史确认,供 Agent 切换时检查。用户本人保存云端服务商时同时写入两者。
+- `sounddevice` 在 macOS 和 Windows 上作为默认依赖(平台标记),Linux 和容器里仍是可选的 `mic`。
+
+### settings.py
+
+- `config_target(cfg)`:要写的配置文件。优先 `cfg.config_path`;没有时写 `<data_dir>/locket.toml`(下次启动按原有查找顺序能找到)。`.env` 在配置文件同目录。
+- `patch_config(path, changes: dict[段路径, 值])`:用 `tomlkit` 读出、修改、原子写回(临时文件 + `os.replace`),保留注释和顺序。写之前把修改合并进当前配置跑一遍 `_merge` 和 `_build` 校验,并检查 `check_consent`;失败则抛出 `SettingsError`,不写文件。
+- `save_secret(env_path, name, value)`:写 `.env`(600),同时设置当前进程的环境变量,马上可用。`mask(value)` 返回 `••••末4位`。
+- `env_overrides()`:列出当前生效的 `LOCKET_*` 配置变量名(不含值),用于界面提示。
+- `load_config(path)` 支持显式路径,`Runtime` 重新加载时使用。
+- 管理后台写入的密钥在容器里会落在 `/data/.env`(数据卷中,权限 600)。这改变了「容器里密钥不进数据卷」的原则:导出卷时会带走密钥。README 说明,并推荐容器里继续用 `locket.env`。
+
+### Runtime 热切换(app.py、sources.py)
+
+- `Runtime.apply(new_cfg)`:比较新旧配置,只重建变化的部分:
+  - ASR 变化:`build_asr(new_cfg)`(本地模型首次转写时才加载),赋给 `Pipeline.asr`。工作线程每段读取一次 `self.asr`,所以切换发生在两个分段之间。
+  - LLM 变化:`build_chat_client(new_cfg)`,赋给 `Summarizer.chat`,并调用 `DeviceHub.set_chat`(已连接设备的 Agent 一起替换,对话历史清空)。
+  - 麦克风变化:交给 `SourceManager.apply`。
+  - 总结间隔、录音保留时长:定时任务每轮读取 `rt.cfg`。
+  - 监听地址、端口、数据目录变化需要重启,界面提示,不热切换。
+- `SourceManager`:管理电脑麦克风的 asyncio 任务。`start(device)`、`stop()`、`pause()`/`resume()`(暂停 = 停止并关闭音频流,不改配置;恢复 = 按配置重新打开)。不可用(容器、缺依赖、无设备、无权限)时记录原因,不抛出,状态里显示 `error`。`list_devices()` 列出输入设备(名称、默认标记),没有 sounddevice 时返回空列表。
+- `serve --source network` 时 `SourceManager` 标记为「本次禁用麦克风」,热加载不会打开它。
+- 流式接入 `/ws/audio` 路由总是挂载,按 `rt.cfg.network_enabled` 在握手时决定是否接受(关闭码 4404)。
+
+### admin.py(AdminService)
+
+- 身份:沿用 `Principal`。`SCOPES` 增加 `admin`。管理后台的本机请求身份为 `Principal("owner", {read, write, admin, owner})`;`owner` 不能作为令牌范围创建。
+- 只读(需 `admin`):`get_settings()` 返回各模块的当前配置、可选项和状态,密钥只给 `set` 和末 4 位,外加 `env_overrides`、`modules`(audio 可用,image、video 规划中)、最近的管理操作。
+- 可由 Agent 做(需 `admin`):`set_mic(enabled?, device?)`、`pause_listening(paused)`、`set_network(enabled)`、`set_asr_local(model, language?)`、`use_asr(provider)`(切到已确认且有密钥的云端 ASR,或切回本地)、`use_llm(provider, model?)`(只能切到 `consented` 中且有密钥的服务商,或本地服务商;不给 model 时用推荐名匹配)、`list_llm_models(provider)`、`approve_device(code)`、`remove_device(name)`、`forget_voiceprint()`。
+- 只有本人(需 `owner`):`configure_llm(provider, base_url?, model, api_key?, consent)`、`configure_asr_cloud(...)`、`test_llm(...)`、`disable_llm()`、`add_token`、`revoke_token`、OpenRouter 登录。Agent 调用时抛 `OwnerOnly`,消息给出管理后台地址。
+- 每次修改:`settings.patch_config` → `load_config(path)` → `Runtime.apply`。任何一步失败,文件不变、运行中的配置不变。
+- 管理操作记录:表 `admin_log(id, at, actor, action, detail)`,`detail` 只写模块和非敏感参数(不含密钥、不含转写)。保留最近 200 条。
+
+### admin_api.py(REST)
+
+- 前缀 `/api/admin/`。读用 GET,写用 POST,body 为 JSON。
+- 鉴权:`is_local_request` 为真 → owner;否则 Bearer 令牌需要 `admin`。
+- CSRF 和 DNS 重绑定:所有 POST 必须带 `X-Locket-Admin: 1`(跨站表单无法加自定义头,跨站 fetch 会触发预检,服务端不回 CORS 头);owner 请求还要求 `Host` 是 `localhost`、`127.0.0.1` 或 `[::1]`(带端口),`Origin` 存在时必须与 Host 一致。
+- 错误:`PermissionDenied` 403,`OwnerOnly` 403(带说明),`SettingsError`/`InvalidInput` 400。
+- 记忆管理复用 `MemoryService`:`/api/admin/forget`、`/api/admin/keep`、`/api/admin/segments?since&until`(本人查看原始转写)。
+
+### 管理后台网页(web/)
+
+- `GET /` 返回 `web/index.html`;`/web/app.js`、`/web/style.css` 为静态文件。原看板的 Python 字符串页面删除。
+- 单页,用 hash 路由:`#/overview`、`#/memories`、`#/sources`、`#/asr`、`#/llm`、`#/agents`、`#/devices`、`#/voice`、`#/privacy`。
+- 从其他地址访问:先显示令牌输入框,令牌存 `sessionStorage`,请求时放在 `Authorization` 头,不放在 URL。
+- 首次配置向导(需求 16.5):概览页检测 `llm` 未配置时显示。
+- 页面所有文字中文;用 `textContent` 渲染数据,不用 `innerHTML` 拼接用户数据,防止转写内容注入脚本。
+
+### 手机录音页(需求 1.6)
+
+- `GET /record`:静态页。`getUserMedia` 取音频,AudioWorklet 降采样到 16kHz、16bit 单声道,通过 `/ws/audio?source=phone-<名称>` 发送,首帧为带令牌的 hello。页面显示连接和录音状态,可以暂停。
+- 浏览器只在 HTTPS 或 localhost 下允许录音;页面检测到不可用时说明需要 HTTPS 隧道。
+
+### 多模态预留(需求 18)
+
+- 接口(只定义,不实现):`MediaSource` 产生 `MediaItem(kind="image"|"video", captured_at, path, mime)`;`Describer` 把图片或视频片段转成文字描述,描述作为一条 `segments` 进入现有整理流程(来源 kind 为 `camera`)。原件按录音同样的规则保留 24 小时。
+- 当前版本只在 `get_settings().modules` 中列出 image、video,状态 `planned`,管理后台显示「暂未开放」。
+
+### MCP 管理工具(需求 17)
+
+- `get_settings`、`set_mic`、`pause_listening`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`get_admin_log`。都需要 `admin`。
+- stdio 模式(`locket mcp`)和 serve 不在同一进程,改不了运行中的配置。stdio 下管理工具只写配置文件,并在返回里说明「serve 需要重启才生效」;推荐 Agent 用 HTTP 模式 `/mcp` 做管理。
 
 ## 跨平台
 

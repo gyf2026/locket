@@ -16,19 +16,25 @@ server/           电脑端服务(Python)
     segmenter.py  按语音停顿切段(纯逻辑)
     ingest.py     音频接入(WebSocket、电脑麦克风、文件)与 Pipeline
     llm.py        OpenAI 兼容的 chat 客户端
+    providers.py  大模型和 ASR 服务商预设、OpenRouter OAuth PKCE
     llm_setup.py  locket llm setup 交互式配置
+    settings.py   读写配置文件(保留注释)和 .env 密钥,脱敏视图
+    sources.py    运行时音频来源管理(麦克风启停、暂停)
+    admin.py      管理业务层(网页和 MCP 共用),admin 与 owner 权限
+    admin_api.py  管理后台的 REST 接口、OAuth 回调、CSRF 检查
+    web/          管理后台网页(静态 HTML、JS、CSS)和手机录音页
     summarize.py  转写文本的整理与总结、每日画像
     service.py    业务层(MCP、看板、Agent 共用),令牌范围检查
     agent.py      记忆整理 Agent(检索、删除、问答)
     mcp_server.py MCP 工具(stdio 与 HTTP)
     status.py     运行时心跳与状态汇总
-    dashboard.py  状态看板与状态接口
+    dashboard.py  状态与记忆的只读接口(管理后台使用)
     app.py        组装 serve 进程(定时任务、优雅退出)
     cli.py        命令行入口 locket
     demo.py       locket demo 端到端演示
   tests/
   locket.example.toml
   Dockerfile、docker-compose.yml
-firmware/         ESP32-S3 固件(PlatformIO)
+firmware/         以后可能做的小智固件补丁插件(目前为空)
 docs/             隐私说明、架构说明、提交材料
 ```
