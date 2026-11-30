@@ -73,10 +73,6 @@ def _local_sources(args: argparse.Namespace) -> list:  # noqa: ANN401 - 返回 A
 
 
 def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
-    import uvicorn
-
-    from .app import build_runtime, create_app, startup_banner
-    from .config import in_container
     from .ingest import SourceUnavailable
 
     if args.source == "mic" and in_container():
@@ -90,12 +86,37 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     except SourceUnavailable as err:
         print(f"错误: {err}", file=sys.stderr)
         return 2
-    rt = build_runtime(cfg, mic_disabled_reason=mic_off)
-    for line in startup_banner(rt):
-        print(line, file=sys.stderr)
-    app = create_app(rt, sources)
-    uvicorn.run(app, host=cfg.server.host, port=cfg.server.port, log_level="warning", timeout_graceful_shutdown=25)
-    return 0
+    return _serve_loop(args, cfg, mic_off, sources)
+
+
+def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sources: list) -> int:  # noqa: ANN401
+    """运行 serve。管理后台请求重启时,在同一进程内重新加载配置、重建组件,再次监听。"""
+    import threading
+
+    import uvicorn
+
+    from .app import build_runtime, create_app, startup_banner
+    from .config import load_config
+    from .settings import config_target
+
+    while True:
+        rt = build_runtime(cfg, mic_disabled_reason=mic_off)
+        for line in startup_banner(rt):
+            print(line, file=sys.stderr)
+        server = uvicorn.Server(uvicorn.Config(
+            create_app(rt, sources), host=cfg.server.host, port=cfg.server.port,
+            log_level="warning", timeout_graceful_shutdown=25,
+        ))  # fmt: skip
+        # 先让接口把响应发出去,再让 uvicorn 优雅退出
+        rt.restart_hook = lambda srv=server: threading.Timer(0.5, setattr, (srv, "should_exit", True)).start()
+        server.run()
+        if not rt.restart_requested:
+            return 0
+        print("正在重启服务…", file=sys.stderr)
+        cfg, mic_off = _apply_source_choice(args.source, load_config(config_target(cfg)))
+        if in_container():
+            mic_off = None
+        sources = []  # 文件来源只在第一轮处理一次
 
 
 def _apply_source_choice(choice: str | None, cfg: Config) -> tuple[Config, str | None]:

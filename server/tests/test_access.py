@@ -1,0 +1,207 @@
+"""网络接入:局域网开关、服务内重启、Tailscale 开关(本人)、公网地址、添加手机。"""
+
+from __future__ import annotations
+
+import base64
+import os
+import threading
+import time
+import tomllib
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from locket_server.admin import OWNER, AdminService, OwnerOnly
+from locket_server.app import Runtime, build_runtime
+from locket_server.asr import FakeASR
+from locket_server.config import ConsentRequired, load_config
+from locket_server.network import TailscaleError
+from locket_server.service import InvalidInput
+from locket_server.store import Principal
+
+AGENT = Principal("claude", frozenset({"read", "admin"}))
+
+
+class FakeTailscale:
+    def __init__(self, url: str | None = None, fail: str | None = None) -> None:
+        self.url = url
+        self.fail = fail
+        self.calls: list[tuple[str, int]] = []
+
+    def status(self, port: int) -> dict[str, Any]:
+        return {"installed": True, "running": True, "mode": "serve" if self.url else "off", "url": self.url}
+
+    def enable(self, mode: str, port: int) -> dict[str, Any]:
+        if self.fail:
+            raise TailscaleError(self.fail)
+        self.calls.append((mode, port))
+        self.url = "https://mac.ts.net:8443"
+        return self.status(port)
+
+    def disable(self, port: int) -> dict[str, Any]:
+        self.calls.append(("off", port))
+        self.url = None
+        return self.status(port)
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.app.in_container", lambda: False)
+    yield
+
+
+@pytest.fixture
+def rt() -> Iterator[Runtime]:
+    runtime = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    yield runtime
+    runtime.store.close()
+
+
+def make_admin(rt: Runtime, ts: FakeTailscale | None = None) -> AdminService:
+    return AdminService(rt.store, rt, tailscale=ts or FakeTailscale(), lan=lambda: ["192.168.1.20"])  # type: ignore[arg-type]
+
+
+def test_access_status(rt: Runtime) -> None:
+    st = make_admin(rt).access_status(AGENT)
+    assert st["lan_enabled"] is False and st["host"] == "127.0.0.1"
+    assert st["lan_urls"][0] == {"ip": "192.168.1.20", "ws": "ws://192.168.1.20:8765/ws/audio",
+                                 "ota": "http://192.168.1.20:8765/xiaozhi/ota/"}  # fmt: skip
+    assert st["https_url"] is None and st["phone_url"] is None
+
+
+def test_lan_toggle_needs_owner_and_restart(rt: Runtime, tmp_path: Path) -> None:
+    admin = make_admin(rt)
+    with pytest.raises(OwnerOnly):
+        admin.set_lan_access(AGENT, True)
+    result = admin.set_lan_access(OWNER, True)
+    assert result["restart_needed"] == ["监听地址和端口"]
+    assert tomllib.loads((tmp_path / "data" / "locket.toml").read_text(encoding="utf-8"))["server"]["host"] == "0.0.0.0"
+    assert admin.access_status(AGENT)["lan_enabled"] is True
+
+
+def test_lan_toggle_locked_by_env(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOCKET_SERVER_HOST", "0.0.0.0")
+    with pytest.raises(InvalidInput, match="环境变量"):
+        make_admin(rt).set_lan_access(OWNER, False)
+
+
+def test_restart(rt: Runtime) -> None:
+    admin = make_admin(rt)
+    with pytest.raises(InvalidInput, match="终端"):
+        admin.restart(OWNER)  # 测试里没有重启能力
+    called: list[bool] = []
+    rt.restart_hook = lambda: called.append(True)
+    assert admin.restart(OWNER)["restarting"] and called and rt.restart_requested
+    with pytest.raises(OwnerOnly):
+        admin.restart(AGENT)
+
+
+def test_tailscale_toggle(rt: Runtime) -> None:
+    ts = FakeTailscale()
+    admin = make_admin(rt, ts)
+    with pytest.raises(OwnerOnly):
+        admin.set_tailscale(AGENT, "serve")
+    with pytest.raises(ConsentRequired):
+        admin.set_tailscale(OWNER, "funnel")
+    admin.set_tailscale(OWNER, "serve")
+    assert ts.calls == [("serve", 8765)]
+    st = admin.access_status(AGENT)
+    assert st["https_url"] == "https://mac.ts.net:8443" and st["phone_url"] == "https://mac.ts.net:8443/record"
+    admin.set_tailscale(OWNER, "funnel", confirm=True)
+    admin.set_tailscale(OWNER, "off")
+    assert ts.calls[-1] == ("off", 8765)
+    assert [e["action"] for e in admin.admin_log(OWNER)][:3] == ["set_tailscale"] * 3
+
+
+def test_tailscale_error_surfaces(rt: Runtime) -> None:
+    with pytest.raises(InvalidInput, match="Funnel"):
+        make_admin(rt, FakeTailscale(fail="没有 Funnel 权限")).set_tailscale(OWNER, "funnel", confirm=True)
+
+
+def test_public_url(rt: Runtime) -> None:
+    admin = make_admin(rt)
+    with pytest.raises(InvalidInput):
+        admin.set_public_url(OWNER, "http://insecure.example.com")
+    admin.set_public_url(OWNER, "https://locket.example.com/")
+    assert rt.cfg.public_url == "https://locket.example.com"
+    assert admin.access_status(AGENT)["https_url"] == "https://locket.example.com"
+
+
+def test_add_phone(rt: Runtime) -> None:
+    admin = make_admin(rt)
+    with pytest.raises(InvalidInput, match="HTTPS"):
+        admin.add_phone(OWNER, "iphone")
+    admin.set_public_url(OWNER, "https://locket.example.com")
+    with pytest.raises(OwnerOnly):
+        admin.add_phone(AGENT, "iphone")
+    r = admin.add_phone(OWNER, "iphone")
+    assert r["name"] == "phone-iphone"
+    assert r["url"].startswith("https://locket.example.com/record#token=lk_") and r["url"].endswith("&name=phone-iphone")
+    token = r["url"].split("token=")[1].split("&")[0]
+    principal = rt.store.verify_token(token)
+    assert principal is not None and principal.scopes == frozenset({"write"})
+    svg = base64.b64decode(r["qr"].split(",", 1)[1]).decode("utf-8")
+    assert r["qr"].startswith("data:image/svg+xml;base64,") and "<svg" in svg
+    with pytest.raises(InvalidInput):
+        admin.add_phone(OWNER, "iphone")  # 同名
+    with pytest.raises(InvalidInput):
+        admin.add_phone(OWNER, "bad name!")
+
+
+def test_serve_restarts_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """真实启动 serve 循环:请求重启后用新配置(新端口)重新监听,再正常停止。"""
+    import socket
+
+    from locket_server import cli
+
+    def free_port() -> int:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+
+    p1, p2 = free_port(), free_port()
+    (tmp_path / "locket.toml").write_text(f"[server]\nport = {p1}\n[speaker]\nenabled = false\n", encoding="utf-8")
+    monkeypatch.setattr("locket_server.app.build_asr", lambda cfg: FakeASR())
+    monkeypatch.setattr("locket_server.app.build_chat_client", lambda cfg: None)
+    runtimes: list[Runtime] = []
+    real_build = build_runtime
+
+    def tracking(*a: Any, **k: Any) -> Runtime:
+        runtime = real_build(*a, **k)
+        runtimes.append(runtime)
+        return runtime
+
+    monkeypatch.setattr("locket_server.app.build_runtime", tracking)
+    result: list[int] = []
+    thread = threading.Thread(target=lambda: result.append(cli._serve_loop(
+        cli.build_parser().parse_args(["serve", "--source", "network"]), load_config(), "测试", [])), daemon=True)
+    thread.start()
+
+    def wait_up(port: int) -> httpx.Response:
+        for _ in range(100):
+            try:
+                return httpx.get(f"http://127.0.0.1:{port}/api/status", timeout=1)
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        raise AssertionError(f"端口 {port} 没有启动")
+
+    assert wait_up(p1).status_code == 200
+    (tmp_path / "locket.toml").write_text(f"[server]\nport = {p2}\n[speaker]\nenabled = false\n", encoding="utf-8")
+    r = httpx.post(f"http://localhost:{p1}/api/admin/restart", headers={"X-Locket-Admin": "1"}, timeout=5)
+    assert r.status_code == 200 and r.json()["restarting"]
+    assert wait_up(p2).status_code == 200
+    assert len(runtimes) == 2
+    runtimes[1].restart_requested = False
+    server_stop = runtimes[1].restart_hook
+    assert server_stop is not None
+    server_stop()  # 不带重启标记:循环结束
+    thread.join(10)
+    assert result == [0]

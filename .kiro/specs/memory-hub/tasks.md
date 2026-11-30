@@ -50,7 +50,7 @@
   - [x] 10.10 回归:demo、Docker 构建与运行、Windows 原生(需求 9)
 - [ ] 11. 网络接入配置(需求 19)
   - [x] 11.1 network.py:局域网地址;Tailscale 状态与 Serve/Funnel 开关(只用 8443,不动其他配置);config 增加 [access] public_url(需求 19.1、19.3)
-  - [ ] 11.2 serve 进程内重启,`POST /api/admin/restart`;局域网接入开关;访问配置接口,Funnel 需确认,只有本人可操作(需求 19.1 到 19.3、19.5)
+  - [x] 11.2 serve 进程内重启,`POST /api/admin/restart`;局域网接入开关;访问配置接口,Funnel 需确认,只有本人可操作(需求 19.1 到 19.3、19.5)
   - [ ] 11.3 添加手机:write 令牌、链接(令牌放在 # 后)和二维码(segno);录音页读取并清除地址栏里的令牌(需求 19.4)
   - [ ] 11.4 管理后台「网络接入」页面;Mac 实测 Tailscale Serve 和真手机录音,Windows 回归
 - [ ] 7. 设备(小智官方固件,不改固件;需求 13、14)

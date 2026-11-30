@@ -54,6 +54,8 @@ class Runtime:
     asr_factory: Callable[[Config], ASR] = build_asr
     chat_factory: Callable[[Config], ChatClient | None] = build_chat_client
     started_with: Config | None = None
+    restart_hook: Callable[[], None] | None = None  # serve 进程设置;测试和 stdio 模式没有
+    restart_requested: bool = False
 
     def status(self) -> dict[str, Any]:
         return build_status(self.store, self.cfg)
@@ -81,6 +83,14 @@ class Runtime:
         if self.sources is not None:
             self.sources.apply(new.mic)
         return self.pending_restart()
+
+    def request_restart(self) -> bool:
+        """在同一进程内重启 serve。没有重启能力时(stdio、测试)返回 False。"""
+        if self.restart_hook is None:
+            return False
+        self.restart_requested = True
+        self.restart_hook()
+        return True
 
     def pending_restart(self) -> list[str]:
         base = self.started_with or self.cfg

@@ -195,6 +195,13 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/voice/forget", lambda p, b: a.forget_voiceprint(p)),
         ("POST", "/general", lambda p, b: a.set_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
+        # 网络接入
+        ("GET", "/access", lambda p, b: a.access_status(p)),
+        ("POST", "/access/lan", lambda p, b: a.set_lan_access(p, bool(_bool(b, "enabled")))),
+        ("POST", "/access/tailscale", lambda p, b: a.set_tailscale(p, str(b.get("mode", "")), bool(_bool(b, "confirm")))),
+        ("POST", "/access/public_url", lambda p, b: a.set_public_url(p, str(b.get("url", "")))),
+        ("POST", "/phone", lambda p, b: a.add_phone(p, str(b.get("name", "")))),
+        ("POST", "/restart", lambda p, b: a.restart(p)),
         # 记忆(本人查看原始转写、删除、保存录音)
         ("GET", "/search", lambda p, b: {"items": s.search_memory(
             p, b.get("q", ""), b.get("since"), b.get("until"), int(b.get("limit", 30)), b.get("kind") or None,

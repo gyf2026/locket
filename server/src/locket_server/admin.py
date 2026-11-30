@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Config, ConsentRequired, in_container, is_local_url
 from .llm import LLMError, OpenAICompatClient, pick_model
+from .network import Tailscale, TailscaleError, lan_addresses
 from .providers import (
     ASR_PROVIDERS,
     DEFAULT_LLM,
@@ -68,6 +70,7 @@ class RuntimeControl(Protocol):
 
     def apply(self, new: Config) -> list[str]: ...
     def pending_restart(self) -> list[str]: ...
+    def request_restart(self) -> bool: ...
 
 
 class ConfigOnlyRuntime:
@@ -83,6 +86,9 @@ class ConfigOnlyRuntime:
 
     def pending_restart(self) -> list[str]:
         return []
+
+    def request_restart(self) -> bool:
+        return False
 
 
 class LLMProbe(Protocol):
@@ -104,11 +110,21 @@ class AdminService:
         runtime: RuntimeControl,
         make_client: MakeClient | None = None,
         login: OpenRouterLogin | Any | None = None,
+        tailscale: Tailscale | None = None,
+        lan: Callable[[], list[str]] | None = None,
     ) -> None:
         self.store = store
         self.rt = runtime
         self._make_client = make_client or _default_client
         self._login = login or OpenRouterLogin()
+        self._tailscale = tailscale
+        self._lan = lan or lan_addresses
+
+    @property
+    def tailscale(self) -> Tailscale:
+        if self._tailscale is None:
+            self._tailscale = Tailscale()  # 第一次用到时才查找命令
+        return self._tailscale
 
     # ---- 权限 ----
 
@@ -548,6 +564,86 @@ class AdminService:
         self.store.add_admin_log(p.name, "forget_voiceprint", f"removed={removed}")
         return {"ok": True, "removed": removed}
 
+    # ---- 网络接入(需求 19) ----
+
+    def access_status(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        cfg = self.rt.cfg
+        port = cfg.server.port
+        lan_on = cfg.server.host not in {"127.0.0.1", "localhost", "::1"}
+        addrs = self._lan()
+        try:
+            ts = self.tailscale.status(port)
+        except TailscaleError as err:
+            ts = {"installed": True, "running": False, "mode": "off", "url": None, "error": str(err)}
+        https = ts.get("url") or cfg.public_url or None
+        return {
+            "port": port,
+            "host": cfg.server.host,
+            "lan_enabled": lan_on,
+            "host_locked": "server.host" in env_overrides(),
+            "in_container": in_container(),
+            "lan_addresses": addrs,
+            "lan_urls": [{"ip": ip, "ws": f"ws://{ip}:{port}/ws/audio", "ota": f"http://{ip}:{port}/xiaozhi/ota/"}
+                         for ip in addrs],  # fmt: skip
+            "tailscale": ts,
+            "public_url": cfg.public_url,
+            "https_url": https,
+            "phone_url": f"{https}/record" if https else None,
+            "restart_needed": self.rt.pending_restart(),
+        }
+
+    def set_lan_access(self, p: Principal, enabled: bool) -> dict[str, Any]:
+        self._owner(p, "打开或关闭局域网接入")
+        if "server.host" in env_overrides():
+            raise InvalidInput("监听地址被环境变量 LOCKET_SERVER_HOST 固定(容器里固定为 0.0.0.0),这里不能修改")
+        host = "0.0.0.0" if enabled else "127.0.0.1"
+        return self._patch(p, "set_lan_access", {"server.host": host}, f"host={host}")
+
+    def restart(self, p: Principal) -> dict[str, Any]:
+        self._owner(p, "重启服务")
+        self.store.add_admin_log(p.name, "restart")
+        if not self.rt.request_restart():
+            raise InvalidInput("当前进程不支持自动重启,请在终端里停止 locket serve 后重新运行")
+        return {"ok": True, "restarting": True}
+
+    def set_tailscale(self, p: Principal, mode: str, confirm: bool = False) -> dict[str, Any]:
+        self._owner(p, "开启或关闭 Tailscale 访问")
+        port = self.rt.cfg.server.port
+        if mode == "funnel" and not confirm:
+            raise ConsentRequired("Funnel 会让 Locket 可以从公网访问。所有请求仍然需要令牌。请勾选确认后再开启。")
+        try:
+            st = self.tailscale.disable(port) if mode == "off" else self.tailscale.enable(mode, port)
+        except TailscaleError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "set_tailscale", f"mode={mode}")
+        return {"ok": True, "tailscale": st}
+
+    def set_public_url(self, p: Principal, url: str) -> dict[str, Any]:
+        self._owner(p, "设置公网地址")
+        url = (url or "").strip().rstrip("/")
+        if url and (urlparse(url).scheme != "https" or not urlparse(url).hostname):
+            raise InvalidInput("公网地址必须以 https:// 开头")
+        return self._patch(p, "set_public_url", {"access.public_url": url}, f"url={urlparse(url).hostname or ''}")
+
+    def add_phone(self, p: Principal, name: str) -> dict[str, Any]:
+        """手机录音链接:write 令牌放在 # 后面,浏览器不会把它发给服务器或代理。"""
+        self._owner(p, "添加手机")
+        https = self.access_status(p)["https_url"]
+        if not https:
+            raise InvalidInput("手机浏览器只能在 HTTPS 下录音。请先开启 Tailscale 访问,或填写其他隧道的公网地址。")
+        name = (name or "phone").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,30}", name):
+            raise InvalidInput("名称只能包含字母、数字、下划线和短横线,最多 30 个字符")
+        token_name = name if name.startswith("phone") else f"phone-{name}"
+        try:
+            token = self.store.add_token(token_name, ["write"])
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "add_phone", f"name={token_name}")
+        url = f"{https}/record#token={token}&name={token_name}"
+        return {"ok": True, "name": token_name, "url": url, "qr": _qr_data_uri(url)}
+
     # ---- 通用 ----
 
     def set_general(
@@ -619,6 +715,13 @@ def _int_in(value: Any, low: int, high: int, name: str) -> int:
 
 def _detail(changes: dict[str, Any]) -> str:
     return " ".join(f"{k}={v}" for k, v in changes.items())
+
+
+def _qr_data_uri(text: str) -> str:
+    import segno
+
+    svg = segno.make(text, error="m").svg_inline(scale=6, border=2, dark="#000", light="#fff")
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 
 def _restore(path: Path, old_text: str | None) -> None:

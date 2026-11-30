@@ -12,6 +12,7 @@ dependencies = [
     "httpx>=0.28.1",
     "mcp>=2.3.0",
     "numpy>=2.5.5",
+    "segno>=1.6.6",
     "sherpa-onnx>=2.0.3",
     # 电脑麦克风是主要输入:macOS 和 Windows 默认安装;Linux 用 --extra mic(容器里不用)
     "sounddevice>=0.5.6; sys_platform == 'darwin' or sys_platform == 'win32'",
