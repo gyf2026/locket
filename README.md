@@ -10,7 +10,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 
 | First-run setup | A day of memories |
 |---|---|
-| ![Admin console: pick a model provider](docs/images/console-overview.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories.png) |
+| ![Admin console: pick a model provider](docs/images/console-overview-en.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories-en.png) |
 
 ## What it does
 

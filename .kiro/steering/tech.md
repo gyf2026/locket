@@ -17,6 +17,7 @@
 - 静态文件放在 `server/src/locket_server/web/`(HTML、JS、CSS),不使用构建工具,不依赖 CDN,离线可用。不把页面写在 Python 字符串里。
 - 网页和 MCP 共用 `admin.py` 业务层,不各写一套。
 - 本机回环地址(且没有转发头)访问时身份为「用户本人」(owner),免令牌。其他来源需要带 `admin` 范围的令牌,且不能做 owner 专属操作。
+- 界面支持中文和英文:默认跟随浏览器语言,右上角可以切换。界面文字用 `t("中文原文")` 包起来,英文在 `web/i18n.js` 的词典里;服务端返回的说明和错误用 `tb()` 翻译。新增文字必须同时补英文,测试会检查。命令行提示用 `i18n.tr(中文, 英文)`,按 `LOCKET_LANG` 或系统语言选择。
 - 写操作必须带请求头 `X-Locket-Admin: 1`,并检查 `Origin`/`Host` 是本机地址,防止 CSRF 和 DNS 重绑定。
 
 ## 跨平台(macOS、Windows、Docker)

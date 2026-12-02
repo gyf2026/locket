@@ -394,22 +394,25 @@ def check_consent(cfg: Config) -> None:
 
 def describe_privacy(cfg: Config) -> list[str]:
     """启动时显示的本地/云端说明,不含密钥。"""
+    from .i18n import tr
+
     if cfg.asr.provider == "local":
-        asr = f"ASR: 本地 (faster-whisper {cfg.asr.model})"
+        asr = tr(f"ASR: 本地 (faster-whisper {cfg.asr.model})", f"ASR: local (faster-whisper {cfg.asr.model})")
     elif cfg.asr.cloud.is_local:
-        asr = f"ASR: 本地网络服务 {cfg.asr.cloud.host}"
+        asr = tr(f"ASR: 本地网络服务 {cfg.asr.cloud.host}", f"ASR: local network service {cfg.asr.cloud.host}")
     else:
-        asr = f"ASR: 云端 {cfg.asr.cloud.host} (录音会发送到该服务商)"
+        asr = tr(f"ASR: 云端 {cfg.asr.cloud.host} (录音会发送到该服务商)", f"ASR: cloud {cfg.asr.cloud.host} (audio is sent to this provider)")
     if not cfg.llm.enabled:
-        llm = "LLM: 未启用 (不做总结,转写仍可检索)"
+        llm = tr("LLM: 未启用 (不做总结,转写仍可检索)", "LLM: not set up (no summaries; transcripts are still searchable)")
     elif cfg.llm.is_local:
-        llm = f"LLM: 本地 {cfg.llm.host} ({cfg.llm.model})"
+        llm = tr(f"LLM: 本地 {cfg.llm.host} ({cfg.llm.model})", f"LLM: local {cfg.llm.host} ({cfg.llm.model})")
     else:
-        llm = f"LLM: 云端 {cfg.llm.host} ({cfg.llm.model},转写文本会发送到该服务商)"
+        llm = tr(f"LLM: 云端 {cfg.llm.host} ({cfg.llm.model},转写文本会发送到该服务商)",
+                 f"LLM: cloud {cfg.llm.host} ({cfg.llm.model}; transcripts are sent to this provider)")
     if cfg.tts.provider == "local":
-        tts = "TTS: 本地 (sherpa-onnx MeloTTS)"
+        tts = tr("TTS: 本地 (sherpa-onnx MeloTTS)", "TTS: local (sherpa-onnx MeloTTS)")
     elif cfg.tts.cloud.is_local:
-        tts = f"TTS: 本地网络服务 {cfg.tts.cloud.host}"
+        tts = tr(f"TTS: 本地网络服务 {cfg.tts.cloud.host}", f"TTS: local network service {cfg.tts.cloud.host}")
     else:
-        tts = f"TTS: 云端 {cfg.tts.cloud.host} (回答文本会发送到该服务商)"
+        tts = tr(f"TTS: 云端 {cfg.tts.cloud.host} (回答文本会发送到该服务商)", f"TTS: cloud {cfg.tts.cloud.host} (answer text is sent to this provider)")
     return [asr, llm, tts]

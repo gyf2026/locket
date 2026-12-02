@@ -9,25 +9,26 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">Locket <span class="sub">个人记忆中心</span></div>
-  <div id="serve-badge" class="badge">连接中…</div>
+  <div class="brand">Locket <span class="sub" data-t>个人记忆中心</span></div>
+  <div class="top-right"><button id="lang-toggle" type="button" class="small-btn">English</button> <span id="serve-badge" class="badge" data-t>连接中…</span></div>
 </header>
 <div class="layout">
   <nav id="nav">
-    <a href="#/overview">概览</a>
-    <a href="#/memories">记忆</a>
-    <a href="#/sources">输入源</a>
-    <a href="#/access">网络接入</a>
-    <a href="#/asr">语音识别</a>
-    <a href="#/llm">记忆整理</a>
-    <a href="#/agents">Agent 与令牌</a>
-    <a href="#/devices">设备</a>
-    <a href="#/voice">声纹</a>
-    <a href="#/privacy">隐私与通用</a>
+    <a href="#/overview" data-t>概览</a>
+    <a href="#/memories" data-t>记忆</a>
+    <a href="#/sources" data-t>输入源</a>
+    <a href="#/access" data-t>网络接入</a>
+    <a href="#/asr" data-t>语音识别</a>
+    <a href="#/llm" data-t>记忆整理</a>
+    <a href="#/agents" data-t>Agent 与令牌</a>
+    <a href="#/devices" data-t="设备列表">设备</a>
+    <a href="#/voice" data-t>声纹</a>
+    <a href="#/privacy" data-t>隐私与通用</a>
   </nav>
-  <main id="main"><p class="muted">加载中…</p></main>
+  <main id="main"><p class="muted" data-t>加载中…</p></main>
 </div>
 <div id="toast" class="toast" hidden></div>
+<script src="/web/i18n.js"></script>
 <script src="/web/app.js"></script>
 </body>
 </html>

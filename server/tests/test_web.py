@@ -74,3 +74,55 @@ def test_pages_have_no_inline_styles_or_scripts() -> None:
         assert "style=" not in text and "<style" not in text and "onclick=" not in text, f.name
         for tag in text.split("<script")[1:]:
             assert tag.startswith(' src="/web/'), f.name
+
+
+def _ui_dict() -> dict[str, str]:
+    import json
+    import re
+
+    text = (WEB_DIR / "i18n.js").read_text(encoding="utf-8")
+    match = re.search(r"const UI = (\{.*?\n\});", text, re.S)
+    assert match
+    return json.loads(match.group(1))
+
+
+def _keys_in(path: Path) -> set[str]:
+    """t("...") 的第一个参数;HTML 里带 data-t 的元素文字或 data-t 的值。"""
+    import json
+    import re
+
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".js":
+        return {json.loads(m) for m in re.findall(r'(?<![\w.])t\(("(?:[^"\\]|\\.)*")', text)}
+    keys = set(re.findall(r'data-t="([^"]+)"', text))
+    keys |= {m.strip() for m in re.findall(r"<[^>]*\bdata-t(?:\s[^>]*)?>([^<]+)<", text)}
+    return keys
+
+
+def test_every_ui_string_has_english() -> None:
+    ui = _ui_dict()
+    missing = {}
+    for f in ("app.js", "record.js", "index.html", "record.html"):
+        lacking = sorted(k for k in _keys_in(WEB_DIR / f) if k not in ui)
+        if lacking:
+            missing[f] = lacking
+    assert not missing, missing
+
+
+def test_no_untranslated_chinese_literals_in_scripts() -> None:
+    """脚本里的中文字面量都要经过 t();注释除外。"""
+    import re
+
+    for f in ("app.js", "record.js"):
+        for n, line in enumerate((WEB_DIR / f).read_text(encoding="utf-8").splitlines(), 1):
+            code = "" if line.strip().startswith("//") else line.split(" // ")[0]
+            for m in re.finditer(r'"(?:[^"\\]|\\.)*"', code):
+                if re.search(r"[\u4e00-\u9fff]", m.group()):
+                    assert re.search(r"(?<![\w.])t\($", code[: m.start()]), f"{f}:{n} {m.group()[:40]}"
+
+
+def test_english_placeholders_match() -> None:
+    import re
+
+    for zh, en in _ui_dict().items():
+        assert sorted(re.findall(r"\{\d\}", zh)) == sorted(re.findall(r"\{\d\}", en)), zh

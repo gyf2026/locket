@@ -234,31 +234,34 @@ async def _shutdown(rt: Runtime, sources: list[asyncio.Task[None]], tasks: list[
 
 def startup_banner(rt: Runtime, now: datetime | None = None) -> list[str]:
     from .config import describe_privacy
+    from .i18n import tr
     from .status import storage_check
 
     cfg = rt.cfg
-    lines = ["Locket 已启动", *describe_privacy(cfg), f"数据目录: {cfg.data_dir}"]
+    lines = [tr("Locket 已启动", "Locket is running"), *describe_privacy(cfg), tr("数据目录: ", "Data folder: ") + str(cfg.data_dir)]
     ok, warning = storage_check(cfg.data_dir)
     if not ok and warning:
         lines.append("!" * 60)
-        lines.append("警告: " + warning)
+        lines.append(tr("警告: ", "Warning: ") + warning)
         lines.append("!" * 60)
     host = "localhost" if cfg.server.host in {"127.0.0.1", "0.0.0.0", "::"} else cfg.server.host
-    lines.append(f"看板: http://{host}:{cfg.server.port}/")
+    lines.append(tr("管理后台: ", "Admin console: ") + f"http://{host}:{cfg.server.port}/")
     lines.append(f"MCP (HTTP): http://{host}:{cfg.server.port}/mcp")
     mic = rt.sources.status() if rt.sources else None
     if mic and mic["state"] == "unavailable":
-        lines.append(f"电脑麦克风: 不使用({mic['error']})")
+        lines.append(tr(f"电脑麦克风: 不使用({mic['error']})", "Laptop mic: not used"))
     elif cfg.mic.enabled:
-        lines.append("电脑麦克风: 开启,正在记录(在管理后台可以暂停)")
+        lines.append(tr("电脑麦克风: 开启,正在记录(在管理后台可以暂停)", "Laptop mic: on and recording (pause it in the admin console)"))
     else:
-        lines.append("电脑麦克风: 关闭(在管理后台打开)")
+        lines.append(tr("电脑麦克风: 关闭(在管理后台打开)", "Laptop mic: off (turn it on in the admin console)"))
     if cfg.network_enabled:
-        lines.append(f"设备接入: ws://<本机局域网 IP>:{cfg.server.port}/ws/audio")
+        lines.append(tr("设备接入: ", "Device streaming: ") + f"ws://<LAN IP>:{cfg.server.port}/ws/audio")
         if cfg.server.host in {"127.0.0.1", "localhost", "::1"}:
-            lines.append("提示: 当前只监听本机。局域网设备要接入,在管理后台「网络接入」页打开「允许局域网设备接入」")
+            lines.append(tr("提示: 当前只监听本机。局域网设备要接入,在管理后台「网络接入」页打开「允许局域网设备接入」",
+                            "Note: listening on this computer only. To let LAN devices in, turn on \"Allow LAN devices\" on the console's Network access page"))
     if cfg.xiaozhi.enabled:
-        lines.append(f"小智设备: 配网时把 OTA 地址填成 http://<本机局域网 IP>:{cfg.server.port}/xiaozhi/ota/")
+        lines.append(tr("小智设备: 配网时把 OTA 地址填成 ", "xiaozhi device: set the OTA URL to ") + f"http://<LAN IP>:{cfg.server.port}/xiaozhi/ota/")
     if not rt.store.list_tokens():
-        lines.append("还没有令牌。设备和 Agent 接入前先运行: locket token add <名称> --scope read,write")
+        lines.append(tr("还没有令牌。设备和 Agent 接入前,在管理后台「Agent 与令牌」页创建,或运行: locket token add <名称> --scope read,write",
+                        "No tokens yet. Before connecting devices or agents, create one on the console's Agents & tokens page, or run: locket token add <name> --scope read,write"))
     return lines

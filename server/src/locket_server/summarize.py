@@ -51,6 +51,7 @@ CONVERSATION_SCHEMA = (
 CONVERSATION_MIN_OTHER_CHARS = 15
 DETAIL_FIELDS = ("decisions", "my_todos", "their_commitments")
 DETAIL_LABELS = {"decisions": "决定", "my_todos": "我的待办", "their_commitments": "对方答应"}
+DETAIL_LABELS_EN = {"decisions": "Decisions", "my_todos": "My to-dos", "their_commitments": "They promised"}
 
 PROFILE_PROMPT = (
     "你是用户的私人记忆整理助手。根据已有的用户画像和新的摘要与观察,输出更新后的长期画像。\n"
@@ -241,8 +242,10 @@ def parse_json_object(text: str) -> dict[str, object] | None:
 
 def render_text(summary: str, details: dict[str, list[str]]) -> str:
     """可读的记忆正文。决定和待办也写进正文,这样关键词检索能找到。"""
+    chinese = any("\u4e00" <= ch <= "\u9fff" for ch in summary)
+    labels, colon, sep = (DETAIL_LABELS, ":", ";") if chinese else (DETAIL_LABELS_EN, ": ", "; ")
     lines = [summary]
     for key in DETAIL_FIELDS:
         if details.get(key):
-            lines.append(f"{DETAIL_LABELS[key]}:" + ";".join(details[key]))
+            lines.append(f"{labels[key]}{colon}" + sep.join(details[key]))
     return "\n".join(lines)

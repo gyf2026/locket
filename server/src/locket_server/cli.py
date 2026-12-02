@@ -635,7 +635,7 @@ def build_parser() -> argparse.ArgumentParser:
     demo = sub.add_parser("demo", help="端到端演示:音频 -> 转写 -> 总结 -> MCP 查询(使用临时数据目录)")
     demo.add_argument("--file", help="音频文件,默认使用 samples/demo.m4a")
     demo.add_argument("--mic", type=float, metavar="秒", help="改用电脑麦克风录这么多秒")
-    demo.add_argument("--query", default="预算", help="演示 search_memory 时的关键词")
+    demo.add_argument("--query", default=None, help="演示 search_memory 时的关键词(默认:中文环境「预算」,英文环境 Alice)")
     demo.add_argument("--data-dir", help="演示数据目录,默认新建临时目录")
     demo.set_defaults(func=cmd_demo)
 

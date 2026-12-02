@@ -15,3 +15,9 @@ def _no_real_mic(device: str) -> object:
 def no_real_mic(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("locket_server.sources.default_mic_factory", _no_real_mic)
     monkeypatch.setattr("locket_server.sources.default_device_lister", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def chinese_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """断言里用的是中文提示;英文输出另有测试。"""
+    monkeypatch.setattr("locket_server.i18n.lang", lambda: "zh")

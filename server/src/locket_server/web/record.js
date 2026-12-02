@@ -17,7 +17,7 @@ function buttons() {
   $("start").disabled = rec.running;
   $("pause").disabled = !rec.running;
   $("stop").disabled = !rec.running;
-  $("pause").textContent = rec.paused ? "继续" : "暂停";
+  $("pause").textContent = rec.paused ? t("继续") : t("暂停");
 }
 
 function wsUrl(name) {
@@ -39,8 +39,8 @@ function connect(token, name) {
     };
     ws.onclose = (e) => {
       if (!ready) {
-        const reasons = { 4401: "令牌无效", 4403: "令牌没有 write 权限", 4404: "电脑上关闭了流式接入" };
-        reject(new Error(reasons[e.code] || `连接失败(${e.code})`));
+        const reasons = { 4401: t("令牌无效"), 4403: t("令牌没有 write 权限"), 4404: t("电脑上关闭了流式接入") };
+        reject(new Error(reasons[e.code] || t("连接失败({0})", e.code)));
       } else {
         onDisconnected(e.code);
       }
@@ -74,25 +74,25 @@ async function start() {
   const token = $("token").value.trim();
   const raw = $("name").value.trim().replace(/[^\w-]/g, "") || "phone";
   const name = raw.startsWith("phone") ? raw : "phone-" + raw;
-  if (!token) { info("请先填写令牌。"); return; }
+  if (!token) { info(t("请先填写令牌。")); return; }
   sessionStorage.setItem(TOKEN_KEY, token);
-  setState("连接中…");
+  setState(t("连接中…"));
   try {
     rec.ws = await connect(token, name);
     await openMic();
   } catch (err) {
     closeMic();
     if (rec.ws) rec.ws.close();
-    setState("未开始", "bad");
-    info(err.name === "NotAllowedError" ? "没有麦克风权限,请在浏览器设置里允许。" : err.message);
+    setState(t("未开始"), "bad");
+    info(err.name === "NotAllowedError" ? t("没有麦克风权限,请在浏览器设置里允许。") : err.message);
     return;
   }
   rec.running = true;
   rec.paused = false;
   rec.retry = 0;
   rec.name = name;
-  setState("● 正在录音", "ok");
-  info(`已连接,来源名称 ${name}。`);
+  setState(t("● 正在录音"), "ok");
+  info(t("已连接,来源名称 {0}。", name));
   buttons();
 }
 
@@ -101,10 +101,10 @@ async function togglePause() {
   if (rec.ws && rec.ws.readyState === WebSocket.OPEN) rec.ws.send(JSON.stringify({ type: "mute", on: rec.paused }));
   if (rec.paused) {
     closeMic();
-    setState("已暂停", "warn");
+    setState(t("已暂停"), "warn");
   } else {
     try { await openMic(); } catch (err) { info(err.message); }
-    setState("● 正在录音", "ok");
+    setState(t("● 正在录音"), "ok");
   }
   buttons();
 }
@@ -114,14 +114,14 @@ function stop() {
   closeMic();
   if (rec.ws) rec.ws.close(1000);
   rec.ws = null;
-  setState("已结束");
-  info("录音已结束,电脑会转写最后一段。");
+  setState(t("已结束"));
+  info(t("录音已结束,电脑会转写最后一段。"));
   buttons();
 }
 
 function onDisconnected(code) {
   if (!rec.running) return;
-  setState("连接断开,重连中…", "warn");
+  setState(t("连接断开,重连中…"), "warn");
   const delay = Math.min(30000, 1000 * 2 ** rec.retry++);
   setTimeout(async () => {
     if (!rec.running) return;
@@ -129,7 +129,7 @@ function onDisconnected(code) {
       rec.ws = await connect(sessionStorage.getItem(TOKEN_KEY) || "", rec.name);
       if (rec.paused) rec.ws.send(JSON.stringify({ type: "mute", on: true }));
       rec.retry = 0;
-      setState(rec.paused ? "已暂停" : "● 正在录音", rec.paused ? "warn" : "ok");
+      setState(rec.paused ? t("已暂停") : t("● 正在录音"), rec.paused ? "warn" : "ok");
     } catch (err) {
       onDisconnected(code);
     }
@@ -137,6 +137,7 @@ function onDisconnected(code) {
 }
 
 function init() {
+  translateStatic();
   const secure = window.isSecureContext && navigator.mediaDevices && window.AudioWorkletNode;
   $("insecure").hidden = Boolean(secure);
   $("start").disabled = !secure;
@@ -146,7 +147,7 @@ function init() {
     sessionStorage.setItem(TOKEN_KEY, fromLink.get("token"));
     if (fromLink.get("name")) $("name").value = fromLink.get("name");
     history.replaceState(null, "", location.pathname);
-    info("已从链接读取令牌,点「开始录音」即可。");
+    info(t("已从链接读取令牌,点「开始录音」即可。"));
   }
   $("token").value = sessionStorage.getItem(TOKEN_KEY) || "";
   $("start").addEventListener("click", start);

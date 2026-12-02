@@ -102,3 +102,12 @@ def test_profile_uses_conversations(store: Store) -> None:
     fake = FakeChatClient(["- 负责预算"])
     Summarizer(store, fake, SH).run_profile(NOW)
     assert "[15:00 交谈] 和老王开了预算会" in fake.requests[0]["messages"][-1]["content"]
+
+
+def test_render_text_labels_follow_language() -> None:
+    from locket_server.summarize import render_text
+
+    assert render_text("讨论了外壳", {"my_todos": ["改图", "订会议室"]}) == "讨论了外壳\n我的待办:改图;订会议室"
+    assert render_text("Talked about the case", {"decisions": ["ship Friday"], "my_todos": ["a", "b"]}) == (
+        "Talked about the case\nDecisions: ship Friday\nMy to-dos: a; b"
+    )
