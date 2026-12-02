@@ -114,3 +114,18 @@ def test_network_toggle_applies_to_new_connections() -> None:
             with pytest.raises(WebSocketDisconnect) as err:
                 ws.receive_json()
             assert err.value.code == 4404
+
+
+def test_status_shows_mic_change_immediately() -> None:
+    """暂停或恢复后,状态接口马上反映,不用等 5 秒一次的心跳。"""
+    cfg = load_config()
+    rt = build_runtime(cfg, asr=FakeASR(), chat=None)
+    with TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1)) as client:
+        assert rt.sources is not None
+        rt.sources.enabled = True
+        rt.sources.running = True
+        r = client.post("/api/admin/listening", json={"paused": True}, headers={"X-Locket-Admin": "1"})
+        assert r.status_code == 200
+        assert client.get("/api/status").json()["mic"]["state"] == "paused"
+        client.post("/api/admin/listening", json={"paused": False}, headers={"X-Locket-Admin": "1"})
+        assert client.get("/api/status").json()["mic"]["paused"] is False

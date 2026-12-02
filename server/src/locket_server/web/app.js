@@ -117,6 +117,7 @@ async function act(fn, okText) {
     } else if (okText) {
       toast(okText);
     }
+    refreshBadge();
     return result;
   } catch (err) {
     if (err.status !== 401) toast(err.message, true);

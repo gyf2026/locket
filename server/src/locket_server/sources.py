@@ -85,6 +85,11 @@ class SourceManager:
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
+    @property
+    def active(self) -> bool:
+        """已经绑定到运行中的事件循环,也就是在 serve 进程里。"""
+        return self._loop is not None and not self._loop.is_closed()
+
     def apply(self, mic: MicConfig) -> None:
         """按配置打开或关闭。设备变化时重新打开。"""
         with self._lock:

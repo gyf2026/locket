@@ -58,7 +58,14 @@ class Runtime:
     restart_requested: bool = False
 
     def status(self) -> dict[str, Any]:
-        return build_status(self.store, self.cfg)
+        """在 serve 进程里,麦克风、输入源开关和待重启项用当前的值,不等 5 秒一次的心跳。
+        其他进程(stdio MCP、命令行)仍然从数据库里的心跳读取。"""
+        status = build_status(self.store, self.cfg)
+        if self.sources is not None and self.sources.active:
+            status["mic"] = self.sources.status()
+            status["network_enabled"] = self.cfg.network_enabled
+            status["restart_needed"] = self.pending_restart()
+        return status
 
     def apply(self, new: Config) -> list[str]:
         """换成新配置,只重建变化的部分。返回需要重启才能生效的项。先建好新组件再替换,失败时保持原样。"""
