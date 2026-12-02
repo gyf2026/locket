@@ -404,6 +404,14 @@ provider = ""                 # openai | custom
 - 记忆正文里附加的「决定/我的待办/对方答应」标签按摘要本身的语言选择。
 - 英文样例 `samples/demo-en.m4a`:两个 macOS 合成声音的英文对话。
 
+## 网页录入声纹与自动打开管理后台(需求 11.5、16.6)
+
+- 浏览器录音复用手机录音页的 `pcm-worklet.js`(16kHz、16bit 单声道)。录入页面录 20 秒,可以提前结束;测试录 6 秒。录完把 PCM 作为 `application/octet-stream` 上传。
+- `POST /api/admin/voice/enroll`(本人)、`POST /api/admin/voice/test`(admin):请求体是原始 PCM,最大 4MB(约 2 分钟),同样要求 `X-Locket-Admin` 和同源检查。录入调用 `speaker.enroll`,有效语音不足 10 秒时返回 400 和原因;测试返回平均、最低、最高相似度和判断结果。声纹模型首次使用时下载(约 28MB),页面提示可能要等一会儿。
+- `POST /api/admin/speaker`(admin)`{threshold, enabled}`:阈值 0.3 到 0.95,写入配置并立即生效(重建 labeler)。
+- SpeakerLabeler 每次标注都从数据库读声纹,所以网页录入后马上生效,不需要重启。
+- 自动打开:`serve` 第一轮启动时开一个后台线程,轮询 `http://127.0.0.1:<端口>/api/status`(最多 30 秒),成功后 `webbrowser.open("http://localhost:<端口>/")`。容器里、标准错误不是终端、或 `--no-browser` 时不打开。
+
 ## 以后再做:打通其他产品的记忆(2026-12-02 讨论)
 
 定位是「耳朵加大脑」:自带的记忆中心保留并作为默认选项,外部系统只做补充。按优先级:
