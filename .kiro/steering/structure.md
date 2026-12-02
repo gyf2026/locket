@@ -13,6 +13,7 @@ server/           电脑端服务(Python)
     xiaozhi.py    小智设备接入(OTA、配对、WebSocket、语音对话)
     audio.py      PCM 与 WAV 工具
     timeutil.py   UTC 时间与文件名时间戳
+    i18n.py       命令行提示的语言(中文/英文)
     segmenter.py  按语音停顿切段(纯逻辑)
     ingest.py     音频接入(WebSocket、电脑麦克风、文件)与 Pipeline
     llm.py        OpenAI 兼容的 chat 客户端
@@ -23,7 +24,7 @@ server/           电脑端服务(Python)
     network.py    局域网地址、Tailscale Serve/Funnel 控制
     admin.py      管理业务层(网页和 MCP 共用),admin 与 owner 权限
     admin_api.py  管理后台的 REST 接口、OAuth 回调、CSRF 检查
-    web/          管理后台网页(静态 HTML、JS、CSS)和手机录音页
+    web/          管理后台网页(静态 HTML、JS、CSS)和手机录音页;i18n.js 中英文词典
     summarize.py  转写文本的整理与总结、每日画像
     service.py    业务层(MCP、看板、Agent 共用),令牌范围检查
     agent.py      记忆整理 Agent(检索、删除、问答)

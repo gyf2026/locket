@@ -4,7 +4,7 @@
 
 Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),在**你自己的电脑上**转写,整理成记忆:摘要、带决定和待办的交谈记录、主题、人物和长期画像。任何 Agent(Kiro、Claude、Cursor 或你自己写的)通过 **MCP** 读取和写入这些记忆。换一个助手,不用从头交代背景。
 
-[English](README.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.md) · [Kiro 使用说明](docs/KIRO.md)
+[English](README.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [Kiro 使用说明](docs/KIRO.md)
 
 | 首次配置 | 一天的记忆 |
 |---|---|
@@ -83,7 +83,7 @@ docker compose exec locket locket token add 我 --scope owner
 
 ## 隐私
 
-录音和转写默认都在你的电脑上完成。记忆整理使用你选的服务商;选云端服务商时,你要先确认转写文本、摘要和画像会发送到哪个服务商。管理后台随时显示哪些在本地、哪些在云端。录音原件 24 小时后删除。声纹只存本机。设备可能录到周围的人,请告知他们,并在需要时暂停。详见 [docs/PRIVACY.md](docs/PRIVACY.md)。
+录音和转写默认都在你的电脑上完成。记忆整理使用你选的服务商;选云端服务商时,你要先确认转写文本、摘要和画像会发送到哪个服务商。管理后台随时显示哪些在本地、哪些在云端。录音原件 24 小时后删除。声纹只存本机。设备可能录到周围的人,请告知他们,并在需要时暂停。详见 [docs/PRIVACY.zh-CN.md](docs/PRIVACY.zh-CN.md)。
 
 ## 许可证
 

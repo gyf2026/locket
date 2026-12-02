@@ -396,6 +396,14 @@ provider = ""                 # openai | custom
 - 录音页读取 `location.hash` 中的令牌和名称,保存到 `sessionStorage` 后用 `history.replaceState` 清除地址栏里的 `#...`,令牌不留在浏览历史里。`#` 后的内容浏览器不会发给服务器,也不会经过代理日志。
 - 令牌列表里可以看到并吊销手机令牌。
 
+## 界面语言(需求 20)
+
+- 网页:`web/i18n.js` 先于页面脚本加载。界面文字的中文原文就是键:`t("找到 {0} 个模型", n)`;英文词典 `UI`。服务端返回的文字用 `tb()`:先整句匹配 `BACKEND`,再按 `PATTERNS` 正则替换,最后替换其中的服务商名称;没有翻译的原样显示。静态 HTML 用 `data-t` 标记。语言保存在 `localStorage`,默认取 `navigator.language`。
+- 词典由脚本从源码里提取中文字面量后生成,再人工校对。测试检查:脚本里没有未经 `t()` 的中文字面量、每个键都有英文、占位符一致。
+- 命令行:`i18n.tr(中文, 英文)`,语言取 `LOCKET_LANG`,否则看 `LC_ALL`/`LC_MESSAGES`/`LANG` 或 Windows 区域设置,中文环境用中文,其余英文。
+- 记忆正文里附加的「决定/我的待办/对方答应」标签按摘要本身的语言选择。
+- 英文样例 `samples/demo-en.m4a`:两个 macOS 合成声音的英文对话。
+
 ## 以后再做:WhisperX 作为可选 ASR(2026-11-30 评估)
 
 - WhisperX(BSD-2)= faster-whisper + VAD 批量推理 + wav2vec2 强制对齐 + pyannote 多人分离。
