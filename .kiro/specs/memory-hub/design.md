@@ -404,6 +404,16 @@ provider = ""                 # openai | custom
 - 记忆正文里附加的「决定/我的待办/对方答应」标签按摘要本身的语言选择。
 - 英文样例 `samples/demo-en.m4a`:两个 macOS 合成声音的英文对话。
 
+## 以后再做:打通其他产品的记忆(2026-12-02 讨论)
+
+定位是「耳朵加大脑」:自带的记忆中心保留并作为默认选项,外部系统只做补充。按优先级:
+
+1. 活动记录:新增记忆类型 activity(产品、位置或恢复链接、时间段、做了什么、下一步),MCP 工具 log_activity、find_activity、get_timeline;add_observation 支持指定时间和标签。
+2. 通用技能 `locket-memory/SKILL.md`(Agent Skills 开放标准,Claude Code、Codex、Cursor、Hermes 等通用):开始工作前查 Locket,完成工作时写活动记录,问「在哪做的」时查时间线。各产品一页接入说明;Hermes cron、Amazon Quick 定时 Agent 配每日推送模板。
+3. 记忆去向接口 MemorySink:写入自带库的同时同步到外部记忆中心,删除也同步。先做 Basic Memory(写 Markdown)和 Graphiti(按事件写入,保留时间线),再看 OpenMemory。
+4. 输入源:接收 Omi 等开源采集设备的内容。
+5. 云端产品(Amazon Quick、WorkBuddy 云端、Meta Muse):需要公网 HTTPS 和 OAuth,Muse 待官方开放接口。
+
 ## 以后再做:WhisperX 作为可选 ASR(2026-11-30 评估)
 
 - WhisperX(BSD-2)= faster-whisper + VAD 批量推理 + wav2vec2 强制对齐 + pyannote 多人分离。

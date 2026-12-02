@@ -85,6 +85,15 @@ docker compose exec locket locket token add 我 --scope owner
 
 录音和转写默认都在你的电脑上完成。记忆整理使用你选的服务商;选云端服务商时,你要先确认转写文本、摘要和画像会发送到哪个服务商。管理后台随时显示哪些在本地、哪些在云端。录音原件 24 小时后删除。声纹只存本机。设备可能录到周围的人,请告知他们,并在需要时暂停。详见 [docs/PRIVACY.zh-CN.md](docs/PRIVACY.zh-CN.md)。
 
+## 路线图
+
+Locket 既是耳朵也是大脑:采集现实中发生的事,自己就是完整的记忆中心。接下来:
+
+- **记录在各个 AI 客户端里做的事**:一个通用的 Agent Skill(`SKILL.md`)加 MCP 工具,让 Claude Code、Codex、Cursor、Hermes、OpenClaw 等记下你做了什么、在哪里做的,之后可以问「上周四我在哪做的这件事」,接着做。
+- **同步到你已经在用的记忆中心**:把 Locket 的记忆(和删除)同步到 Basic Memory、Graphiti 或 OpenMemory。
+- **更多的耳朵**:图片和视频;Omi 等其他开源采集设备。
+- **云端助手**:通过 HTTPS 隧道和 OAuth 接入 Amazon Quick 等托管助手。
+
 ## 许可证
 
 MIT

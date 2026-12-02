@@ -99,6 +99,10 @@
 - 截图 `docs/images/` 用 `locket demo` 的样例数据在临时目录生成,不含真实密钥、Tailscale 域名和个人记忆。
 - README 里的参赛分类(Frankenstein)、Devpost 规则都要用户核对。
 
+## 定位与路线图(2026-12-02)
+- 用户决定定位为「耳朵加大脑」:自带记忆中心保留并作为默认,外部记忆中心和其他产品只做补充。已写进 product.md、design.md「以后再做:打通其他产品的记忆」、README 路线图。
+- 调研过的同类开源项目:OpenMemory/mem0、Graphiti、Basic Memory(AGPL-3.0)、ClawMem(MIT);采集侧的直接竞品是 Omi(MIT,开源可穿戴)。这次提交不做,赛后按 design.md 的顺序做。
+
 ## 待办(用户)
 - [ ] 真手机录音:在管理后台「网络接入」开启 Serve(手机需要装 Tailscale 并登录同一账号),点「添加手机」,用手机扫码录音。
 - [ ] 用真实声音测试声纹:`locket voice enroll`、`locket voice test`(自己和别人各一次),根据相似度决定是否调整阈值 0.7。

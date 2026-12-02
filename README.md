@@ -103,6 +103,15 @@ Tested on macOS (Apple Silicon), Windows 11 native, and Docker Desktop on Window
 
 Audio and transcription stay on your computer by default. Memory organization uses the model provider you pick; for a cloud provider you must confirm once that transcripts, summaries and profile will be sent to that host, and the console always shows what is local and what is cloud. Raw audio is deleted after 24 hours. Your voiceprint is stored only in the local database. Locket may record people around you: tell them, and pause when appropriate. Details in [docs/PRIVACY.md](docs/PRIVACY.md).
 
+## Roadmap
+
+Locket is both the ears and the brain: it captures what happens in the real world and is a complete memory hub on its own. Next:
+
+- **Activity from every AI client**: one portable Agent Skill (`SKILL.md`) plus MCP tools so Claude Code, Codex, Cursor, Hermes, OpenClaw and others log what you worked on and where, and you can ask "where was I doing X last Thursday?" and pick it up again.
+- **Sync to memory hubs you already use**: mirror Locket memories (and deletions) into Basic Memory, Graphiti or OpenMemory.
+- **More ears**: images and video; other open capture devices such as Omi.
+- **Cloud assistants**: Amazon Quick and other hosted assistants over an HTTPS tunnel with OAuth.
+
 ## Repository layout
 
 - `server/` Python service (FastAPI, faster-whisper, sherpa-onnx, MCP SDK) and the admin console (`src/locket_server/web/`)
