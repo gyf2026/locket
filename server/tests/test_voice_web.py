@@ -1,0 +1,131 @@
+"""网页录入和测试声纹、调整阈值(需求 11.5);serve 自动打开管理后台(需求 16.6)。"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from collections.abc import Iterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from locket_server.admin import OWNER, AdminService, OwnerOnly
+from locket_server.app import Runtime, build_runtime, create_app
+from locket_server.asr import FakeASR
+from locket_server.audio import SAMPLE_RATE, from_float32
+from locket_server.config import load_config
+from locket_server.service import InvalidInput
+from locket_server.speaker import FakeEmbedder
+from locket_server.store import Principal
+
+W = {"X-Locket-Admin": "1", "Content-Type": "application/octet-stream"}
+AGENT = Principal("claude", frozenset({"read", "admin"}))
+
+
+def tone(seconds: float, hz: float = 220.0) -> bytes:
+    t = np.arange(int(SAMPLE_RATE * seconds)) / SAMPLE_RATE
+    return from_float32(0.3 * np.sin(2 * np.pi * hz * t))
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.app.in_container", lambda: False)
+    yield
+
+
+@pytest.fixture
+def rt() -> Iterator[Runtime]:
+    runtime = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    runtime.admin = AdminService(runtime.store, runtime, embedder=FakeEmbedder())
+    yield runtime
+    runtime.store.close()
+
+
+def client(rt: Runtime) -> TestClient:
+    return TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+
+
+def test_enroll_test_and_forget_over_http(rt: Runtime) -> None:
+    c = client(rt)
+    r = c.post("/api/admin/voice/enroll", content=tone(12), headers=W)
+    assert r.status_code == 200, r.text
+    assert c.get("/api/admin/voice").json()["enrolled"] is True
+    r = c.post("/api/admin/voice/test", content=tone(5), headers=W)
+    body = r.json()
+    assert r.status_code == 200 and body["verdict"] == "me" and body["mean"] >= body["threshold"]
+    assert {"min", "max", "windows"} <= set(body)
+    assert c.post("/api/admin/voice/forget", json={}, headers={"X-Locket-Admin": "1"}).json()["removed"] is True
+
+
+def test_enroll_too_short_is_explained(rt: Runtime) -> None:
+    r = client(rt).post("/api/admin/voice/enroll", content=tone(3), headers=W)
+    assert r.status_code == 400 and "10" in r.json()["error"]
+    assert rt.store.get_voiceprint("me") is None
+
+
+def test_enroll_rejects_bad_input(rt: Runtime) -> None:
+    c = client(rt)
+    assert c.post("/api/admin/voice/enroll", content=tone(12), headers={"Content-Type": "application/octet-stream"}).status_code == 403
+    assert c.post("/api/admin/voice/enroll", content=b"\x00", headers=W).status_code == 400  # 奇数字节
+    assert c.post("/api/admin/voice/enroll", content=bytes(5 * 1024 * 1024), headers=W).status_code == 413
+
+
+def test_test_without_voiceprint(rt: Runtime) -> None:
+    r = client(rt).post("/api/admin/voice/test", content=tone(5), headers=W)
+    assert r.status_code == 400
+
+
+def test_enroll_is_owner_only(rt: Runtime) -> None:
+    assert rt.admin is not None
+    with pytest.raises(OwnerOnly):
+        rt.admin.enroll_voice(AGENT, tone(12))
+    rt.admin.enroll_voice(OWNER, tone(12))
+    assert rt.admin.test_voice(AGENT, tone(5))["verdict"] == "me"
+
+
+def test_speaker_settings(rt: Runtime, tmp_path: Path) -> None:
+    assert rt.admin is not None
+    rt.admin.set_speaker(AGENT, threshold=0.62)
+    assert rt.cfg.speaker.threshold == 0.62
+    assert tomllib.loads((tmp_path / "data" / "locket.toml").read_text(encoding="utf-8"))["speaker"]["threshold"] == 0.62
+    with pytest.raises(InvalidInput):
+        rt.admin.set_speaker(AGENT, threshold=0.99)
+    rt.admin.set_speaker(AGENT, enabled=False)
+    assert rt.ingest.pipeline.labeler is None
+
+
+# ---- 自动打开管理后台 ----
+
+
+def test_open_browser_when_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    from locket_server import cli
+
+    opened: list[str] = []
+    monkeypatch.setattr(cli, "_service_ready", lambda port: True)
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
+    thread = cli._open_console_later(8765, interactive=True, in_container=False, disabled=False)
+    assert thread is not None
+    thread.join(5)
+    assert opened == ["http://localhost:8765/"]
+
+
+@pytest.mark.parametrize(
+    ("interactive", "container", "disabled"), [(False, False, False), (True, True, False), (True, False, True)]
+)
+def test_no_browser_cases(interactive: bool, container: bool, disabled: bool) -> None:
+    from locket_server import cli
+
+    assert cli._open_console_later(8765, interactive=interactive, in_container=container, disabled=disabled) is None
+
+
+def test_no_browser_flag() -> None:
+    from locket_server import cli
+
+    assert cli.build_parser().parse_args(["serve", "--no-browser"]).no_browser is True

@@ -106,14 +106,22 @@ def _error(status: int, message: str, **extra: Any) -> JSONResponse:
 
 
 async def _call(request: Request, store: Store, fn: Handler, write: bool) -> Response:
+    async def run(p: Principal, body: dict[str, Any]) -> Any:
+        return await run_in_threadpool(fn, p, body)
+
+    return await _call_async(request, store, run, write)
+
+
+async def _call_async(request: Request, store: Store, fn: Any, write: bool = True) -> Response:
+    """鉴权、写操作检查、错误转换。fn(p, body) 是协程;二进制接口自己读取请求体。"""
     try:
         p = resolve_admin(request, store)
         if write:
             check_write(request)
-            body = await _body(request)
+            body = {} if request.headers.get("content-type", "").startswith("application/octet-stream") else await _body(request)
         else:
             body = dict(request.query_params)
-        result = await run_in_threadpool(fn, p, body)
+        result = await fn(p, body)
     except ApiError as err:
         return _error(err.status, str(err), **err.extra)
     except OwnerOnly as err:
@@ -193,6 +201,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
         ("POST", "/voice/forget", lambda p, b: a.forget_voiceprint(p)),
+        ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
         ("POST", "/general", lambda p, b: a.set_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
         # 网络接入
@@ -226,6 +235,9 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     for method, path, fn in admin_routes(admin, service):
         _add(router, store, method, "/api/admin" + path, fn)
 
+    for path, method in (("/api/admin/voice/enroll", admin.enroll_voice), ("/api/admin/voice/test", admin.test_voice)):
+        _add_binary(router, store, path, method)
+
     @router.post("/api/admin/llm/openrouter/start")
     async def openrouter_start(request: Request) -> Response:
         callback = f"{request.url.scheme}://{request.headers.get('host', 'localhost')}/oauth/openrouter/callback"
@@ -241,6 +253,24 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
         return RedirectResponse("/#/llm?openrouter=ok", status_code=303)
 
     return router
+
+
+MAX_AUDIO_BODY = 4 * 1024 * 1024
+
+
+def _add_binary(router: APIRouter, store: Store, path: str, fn: Callable[[Principal, bytes], Any]) -> None:
+    """请求体是原始 PCM(application/octet-stream),用于网页录入和测试声纹。"""
+
+    async def endpoint(request: Request) -> Response:
+        async def read(p: Principal, _: dict[str, Any]) -> Any:
+            raw = await request.body()
+            if len(raw) > MAX_AUDIO_BODY:
+                raise ApiError(413, "录音太长,请控制在 2 分钟以内")
+            return await run_in_threadpool(fn, p, raw)
+
+        return await _call_async(request, store, read)
+
+    router.add_api_route(path, endpoint, methods=["POST"], include_in_schema=False)
 
 
 def _add(router: APIRouter, store: Store, method: str, path: str, fn: Handler) -> None:

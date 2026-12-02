@@ -338,7 +338,21 @@ const UI = {
  "开始录音": "Start recording",
  "结束": "Stop",
  "音量": "Level",
- "录音以 16kHz 单声道发送到你的电脑,在电脑上转写和整理。暂停时手机停止使用麦克风。令牌只保存在这个浏览器标签页里。": "Audio is sent to your computer as 16 kHz mono and transcribed and organized there. Pausing stops using the phone's microphone. The token is kept in this browser tab only."
+ "录音以 16kHz 单声道发送到你的电脑,在电脑上转写和整理。暂停时手机停止使用麦克风。令牌只保存在这个浏览器标签页里。": "Audio is sent to your computer as 16 kHz mono and transcribed and organized there. Pausing stops using the phone's microphone. The token is kept in this browser tab only.",
+ "今天我想先把手头的工作整理一下,然后和团队开个短会,讨论项目进度、预算和下周的安排。会后我要回几封邮件,下午去看看原型的外壳做得怎么样。晚上回家的路上,顺便买点水果和明天的早饭。": "Today I want to sort out what's on my desk first, then have a short meeting with the team about the project's progress, the budget and next week's plan. After that I'll answer a few emails and, in the afternoon, check how the prototype's case is coming along. On the way home I'll pick up some fruit and something for tomorrow's breakfast.",
+ "判断为:{0}。相似度平均 {1},最低 {2},最高 {3}(阈值 {4})。": "Verdict: {0}. Similarity mean {1}, min {2}, max {3} (threshold {4}).",
+ "区分「我」和「他人」": "Tell “me” from “other”",
+ "声纹已录入,只保存在本机。": "Voiceprint enrolled and stored on this computer only.",
+ "录 {0} 秒,看看和声纹的相似度。自己说一次,再请别人说一次:自己的应高于阈值,别人的应低于阈值。": "Record {0} seconds to see how similar it is to your voiceprint. Try once yourself and once with someone else: yours should be above the threshold, theirs below.",
+ "录入声纹": "Enroll your voice",
+ "重新录入声纹": "Re-enroll your voice",
+ "用平常的语气连续说 {0} 秒左右,可以读下面这段话。周围尽量安静,只有你一个人说话。": "Speak naturally for about {0} seconds; you can read the text below. Keep it quiet, with only you speaking.",
+ "提前结束": "Stop early",
+ "录音测试": "Record a test",
+ "测试": "Test",
+ "录音中… 还剩 {0} 秒": "Recording… {0} s left",
+ "正在处理…(第一次会下载约 28MB 的声纹模型)": "Processing… (the first time downloads a ~28 MB voice model)",
+ "这个浏览器不能录音。请在电脑上用 http://localhost 打开管理后台,或通过 HTTPS 访问。": "This browser can't record here. Open the console at http://localhost on the computer, or over HTTPS."
 };
 
 const BACKEND = {
@@ -383,7 +397,14 @@ const BACKEND = {
  "缺少 X-Locket-Admin 请求头": "Missing X-Locket-Admin header",
  "跨站请求被拒绝": "Cross-site request rejected",
  "请用 http://localhost:<端口>/ 打开管理后台": "Open the console at http://localhost:<port>/",
- "ids 应为字符串列表": "ids must be a list of strings"
+ "ids 应为字符串列表": "ids must be a list of strings",
+ "还没有录入声纹": "No voiceprint enrolled yet",
+ "声纹由另一个模型生成,请重新录入": "The voiceprint was made with another model; please enroll again",
+ "没有检测到语音": "No speech detected",
+ "音频应为 16kHz、16bit 单声道 PCM": "Audio must be 16 kHz 16-bit mono PCM",
+ "录音太长,请控制在 2 分钟以内": "The recording is too long; keep it under 2 minutes",
+ "阈值应为数字": "The threshold must be a number",
+ "阈值应在 0.3 到 0.95 之间": "The threshold must be between 0.3 and 0.95"
 };
 
 const PATTERNS = [
@@ -490,6 +511,10 @@ const PATTERNS = [
  [
   "^数据目录 (.+) 不是挂载的卷,删除容器后记忆会全部丢失。请用 docker compose 启动,或加上 -v locket-data:/data。$",
   "The data folder $1 is not a mounted volume; all memories are lost when the container is removed. Start with docker compose, or add -v locket-data:/data."
+ ],
+ [
+  "^有效语音约 (\\d+) 秒,至少需要 (\\d+) 秒。请靠近麦克风多说一会儿。$",
+  "Only about $1 s of speech was detected; at least $2 s are needed. Move closer to the microphone and speak a little longer."
  ]
 ].map(([re, rep]) => [new RegExp(re), rep]);
 

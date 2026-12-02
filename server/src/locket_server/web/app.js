@@ -712,19 +712,116 @@ async function pageDevices(main) {
 
 // ---------- 页面:声纹 ----------
 
+const ENROLL_S = 20;
+const TEST_S = 6;
+
+// 浏览器录音:复用手机录音页的 AudioWorklet,得到 16kHz、16bit 单声道 PCM
+async function recordPcm(seconds, onTick) {
+  if (!window.isSecureContext || !navigator.mediaDevices || !window.AudioWorkletNode) {
+    throw new Error(t("这个浏览器不能录音。请在电脑上用 http://localhost 打开管理后台,或通过 HTTPS 访问。"));
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+  });
+  const ctx = new AudioContext();
+  const chunks = [];
+  let stop;
+  const done = new Promise((resolve) => { stop = resolve; });
+  try {
+    await ctx.audioWorklet.addModule("/web/pcm-worklet.js");
+    const node = new AudioWorkletNode(ctx, "pcm-downsampler");
+    node.port.onmessage = (e) => { chunks.push(new Int16Array(e.data.pcm)); onTick && onTick(chunks.length / 10, e.data.peak); };
+    ctx.createMediaStreamSource(stream).connect(node);
+    const timer = setTimeout(stop, seconds * 1000);
+    recordPcm.stop = () => { clearTimeout(timer); stop(); };
+    await done;
+  } finally {
+    recordPcm.stop = null;
+    stream.getTracks().forEach((track) => track.stop());
+    ctx.close();
+  }
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const pcm = new Int16Array(total);
+  let offset = 0;
+  for (const c of chunks) { pcm.set(c, offset); offset += c.length; }
+  return pcm.buffer;
+}
+
+async function apiAudio(path, buffer) {
+  const headers = { "Content-Type": "application/octet-stream", "X-Locket-Admin": "1", "Accept": "application/json" };
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (token) headers["Authorization"] = "Bearer " + token;
+  const resp = await fetch(path, { method: "POST", headers, body: buffer, credentials: "same-origin" });
+  let data = null;
+  try { data = await resp.json(); } catch (e) { data = null; }
+  if (!resp.ok) throw new ApiError(resp.status, data);
+  return data;
+}
+
+function recorderUi(seconds, label, onAudio) {
+  const status = h("span", { class: "muted small" });
+  const meter = h("meter", { class: "level", min: "0", max: "1", value: "0" });
+  const stopBtn = h("button", { type: "button", disabled: true, onclick: () => recordPcm.stop && recordPcm.stop() }, t("提前结束"));
+  const startBtn = h("button", { type: "button", class: "primary", onclick: async () => {
+    startBtn.disabled = true; stopBtn.disabled = false;
+    try {
+      const buffer = await recordPcm(seconds, (elapsed, peak) => {
+        meter.value = peak;
+        status.textContent = t("录音中… 还剩 {0} 秒", Math.max(0, Math.ceil(seconds - elapsed)));
+      });
+      meter.value = 0; stopBtn.disabled = true;
+      status.textContent = t("正在处理…(第一次会下载约 28MB 的声纹模型)");
+      await onAudio(buffer, status);
+    } catch (err) {
+      status.textContent = "";
+      toast(err.name === "NotAllowedError" ? t("没有麦克风权限,请在浏览器设置里允许。") : err.message, true);
+    } finally {
+      startBtn.disabled = false; stopBtn.disabled = true; meter.value = 0;
+    }
+  } }, label);
+  return h("div", {}, h("div", { class: "row" }, startBtn, stopBtn, meter), h("div", { class: "row" }, status));
+}
+
 async function pageVoice(main) {
   const v = await api("/api/admin/voice");
-  setKids(main, 
+  const threshold = h("input", { type: "number", min: "0.3", max: "0.95", step: "0.01", value: v.threshold });
+  const testResult = h("div", {});
+  const enrollCard = h("div", { class: "card" }, h("h2", {}, v.enrolled ? t("重新录入声纹") : t("录入声纹")),
+    h("p", { class: "muted small" }, t("用平常的语气连续说 {0} 秒左右,可以读下面这段话。周围尽量安静,只有你一个人说话。", ENROLL_S)),
+    h("blockquote", { class: "read-aloud" }, t("今天我想先把手头的工作整理一下,然后和团队开个短会,讨论项目进度、预算和下周的安排。会后我要回几封邮件,下午去看看原型的外壳做得怎么样。晚上回家的路上,顺便买点水果和明天的早饭。")),
+    recorderUi(ENROLL_S, t("开始录音"), async (buffer, status) => {
+      try {
+        await apiAudio("/api/admin/voice/enroll", buffer);
+      } catch (err) { status.textContent = ""; throw err; }
+      toast(t("声纹已录入,只保存在本机。"));
+      route();
+    }));
+  const testCard = h("div", { class: "card" }, h("h2", {}, t("测试")),
+    h("p", { class: "muted small" }, t("录 {0} 秒,看看和声纹的相似度。自己说一次,再请别人说一次:自己的应高于阈值,别人的应低于阈值。", TEST_S)),
+    recorderUi(TEST_S, t("录音测试"), async (buffer, status) => {
+      const r = await apiAudio("/api/admin/voice/test", buffer);
+      status.textContent = "";
+      setKids(testResult, h("div", { class: "banner " + (r.verdict === "me" ? "info" : "warn") },
+        t("判断为:{0}。相似度平均 {1},最低 {2},最高 {3}(阈值 {4})。", r.verdict === "me" ? t("我") : t("他人"), r.mean, r.min, r.max, r.threshold)));
+    }), testResult);
+  setKids(main,
     h("h1", {}, t("声纹")),
     h("div", { class: "card" },
-      kv([[t("状态"), v.enrolled ? badge(t("已录入"), "ok") : badge(t("未录入"), "warn")], [t("录入于"), fmtTime(v.created_at)], [t("判断阈值"), v.threshold]]),
+      kv([[t("状态"), v.enrolled ? badge(t("已录入"), "ok") : badge(t("未录入"), "warn")], [t("录入于"), fmtTime(v.created_at)]]),
       h("p", { class: "muted small" }, t("录入自己的声音后,每句转写会标注「我」或「他人」,有他人说话的录音整理成交谈记忆。声纹只保存在本机数据库,不会发给任何服务。")),
-      h("p", {}, t("录入:在电脑终端运行 "), h("code", {}, v.enroll_command), t(",对着麦克风说 15 秒左右。用 "), h("code", {}, "locket voice test"), t(" 校准阈值。")),
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: v.enabled, onchange: async (e) => {
+        try { await act(() => api("/api/admin/speaker", { enabled: e.target.checked }), t("已保存")); } catch (err) { /* 已提示 */ }
+        route();
+      } }), h("span", {}, t("区分「我」和「他人」"))),
+      h("div", { class: "row" }, h("span", { class: "muted small" }, t("判断阈值")), threshold, h("button", { onclick: async () => {
+        try { await act(() => api("/api/admin/speaker", { threshold: Number(threshold.value) }), t("已保存")); } catch (err) { /* 已提示 */ }
+      } }, t("保存"))),
       v.enrolled ? h("button", { class: "danger", onclick: async () => {
         if (!confirm(t("删除声纹?之后不再区分「我」和「他人」。"))) return;
         await act(() => api("/api/admin/voice/forget", {}), t("已删除声纹")); route();
       } }, t("删除声纹")) : null),
-  );
+    enrollCard,
+    v.enrolled ? testCard : null);
 }
 
 // ---------- 页面:隐私与通用 ----------

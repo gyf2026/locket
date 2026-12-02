@@ -14,7 +14,7 @@ Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),�
 
 - **采集**:电脑麦克风(macOS、Windows 默认开启)、手机浏览器、运行[小智](https://github.com/78/xiaozhi-esp32)官方固件(不修改)的 ESP32 设备、音频文件。
 - **本地转写**:faster-whisper,自动识别中文、英文和其他主要语种。可选云端 ASR。
-- **分清我和他人**:录入一次自己的声音,之后每句话标注「我」或「他人」。声纹只存在本机。
+- **分清我和他人**:在管理后台录入一次自己的声音(朗读 20 秒),之后每句话标注「我」或「他人」。声纹只存在本机。
 - **整理记忆**:用你选的大模型。内置智谱 GLM、DeepSeek、OpenAI、OpenRouter(API Key 或一键登录),也可以用 Ollama 本地模型。
 - **MCP 接口**(stdio 和 Streamable HTTP):最近上下文,按关键词、主题、人物、日期检索,交谈原文,画像,Agent 写回的观察。每个 Agent 一个令牌,带 `read`、`write`、`admin` 范围。
 - **管理后台** `http://localhost:8765/`:配置模型、暂停收音、管理设备、令牌、手机接入,浏览和删除记忆。带 `admin` 范围的 Agent 可以通过 MCP 做日常管理(「暂停录音」「换成 DeepSeek」)。
@@ -38,10 +38,10 @@ uv run locket demo          # 样例音频 -> 本地转写 -> 整理 -> 另一�
 正式使用:
 
 ```bash
-uv run locket serve         # 开始用电脑麦克风记录
+uv run locket serve         # 开始用电脑麦克风记录,并自动打开管理后台
 ```
 
-打开 **http://localhost:8765/**。首页会引导你选择记忆整理用的服务商(默认 GLM)、粘贴 API Key 或登录 OpenRouter、发送测试消息、勾选隐私确认。想全部留在本机就选 Ollama。不配置模型时,转写照常保存并可检索。
+管理后台在 **http://localhost:8765/**。首页会引导你选择记忆整理用的服务商(默认 GLM)、粘贴 API Key 或登录 OpenRouter、发送测试消息、勾选隐私确认。想全部留在本机就选 Ollama。不配置模型时,转写照常保存并可检索。
 
 macOS 第一次会请求麦克风权限。随时可以在管理后台顶部暂停收音。
 
@@ -63,7 +63,6 @@ macOS 第一次会请求麦克风权限。随时可以在管理后台顶部暂�
 ```bash
 uv run locket ask "我答应了 Alice 什么?"          # 自然语言检索;删除前会确认
 uv run locket ingest 会议.m4a --summarize          # 处理一个音频文件
-uv run locket voice enroll                         # 录入约 15 秒自己的声音
 uv run locket forget --since 2026-11-30T09:00 --until 2026-11-30T10:00
 uv run locket backup                               # 运行中也能做一致的数据库备份
 uv run locket status

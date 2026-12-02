@@ -98,6 +98,8 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
     from .config import load_config
     from .settings import config_target
 
+    _open_console_later(cfg.server.port, interactive=sys.stderr.isatty(), in_container=in_container(),
+                        disabled=bool(getattr(args, "no_browser", False)))  # fmt: skip
     while True:
         rt = build_runtime(cfg, mic_disabled_reason=mic_off)
         for line in startup_banner(rt):
@@ -116,6 +118,36 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
         if in_container():
             mic_off = None
         sources = []  # 文件来源只在第一轮处理一次
+
+
+def _service_ready(port: int) -> bool:
+    import httpx
+
+    try:
+        return httpx.get(f"http://127.0.0.1:{port}/api/status", timeout=1).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _open_console_later(port: int, interactive: bool, in_container: bool, disabled: bool):  # noqa: ANN202
+    """服务能响应后在浏览器打开管理后台。只在第一次启动时调用,服务内重启不会重复打开。"""
+    import threading
+    import time
+    import webbrowser
+
+    if disabled or in_container or not interactive:
+        return None
+
+    def wait_and_open() -> None:
+        for _ in range(60):
+            if _service_ready(port):
+                webbrowser.open(f"http://localhost:{port}/")
+                return
+            time.sleep(0.5)
+
+    thread = threading.Thread(target=wait_and_open, name="locket-open-console", daemon=True)
+    thread.start()
+    return thread
 
 
 def _apply_source_choice(choice: str | None, cfg: Config) -> tuple[Config, str | None]:
@@ -566,10 +598,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("init", help="创建配置文件和数据目录").set_defaults(func=cmd_init)
 
-    serve = sub.add_parser("serve", help="启动服务:音频接入、总结、看板、MCP HTTP")
+    serve = sub.add_parser("serve", help="启动服务:音频接入、整理、管理后台、MCP HTTP;启动后自动打开管理后台")
     serve.add_argument("--source", choices=["mic", "network", "file"], help="覆盖配置中的音频来源")
     serve.add_argument("path", nargs="?", help="--source file 时的音频文件")
     serve.add_argument("--realtime", action="store_true", help="按实际时长回放文件(演示用)")
+    serve.add_argument("--no-browser", action="store_true", help="启动后不自动打开管理后台")
     serve.set_defaults(func=cmd_serve)
 
     ingest = sub.add_parser("ingest", help="一次性处理一个音频文件")

@@ -112,6 +112,7 @@ class AdminService:
         login: OpenRouterLogin | Any | None = None,
         tailscale: Tailscale | None = None,
         lan: Callable[[], list[str]] | None = None,
+        embedder: Any | None = None,
     ) -> None:
         self.store = store
         self.rt = runtime
@@ -119,6 +120,7 @@ class AdminService:
         self._login = login or OpenRouterLogin()
         self._tailscale = tailscale
         self._lan = lan or lan_addresses
+        self._embedder = embedder
 
     @property
     def tailscale(self) -> Tailscale:
@@ -556,7 +558,70 @@ class AdminService:
             "threshold": self.rt.cfg.speaker.threshold,
             "enabled": self.rt.cfg.speaker.enabled,
             "enroll_command": "locket voice enroll",
+            "min_seconds": 10,
         }
+
+    @property
+    def embedder(self) -> Any:
+        if self._embedder is None:
+            from .speaker import SherpaEmbedder
+
+            cfg = self.rt.cfg
+            self._embedder = SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url)  # 首次使用时下载模型
+        return self._embedder
+
+    def enroll_voice(self, p: Principal, pcm: bytes) -> dict[str, Any]:
+        """浏览器录的 16kHz 单声道 PCM。声纹是生物特征,只有本人能录入。"""
+        from .speaker import EnrollError, enroll, save_voiceprint
+
+        self._owner(p, "录入声纹")
+        _check_pcm(pcm)
+        try:
+            vector = enroll(pcm, self.embedder)
+        except EnrollError as err:
+            raise InvalidInput(str(err)) from None
+        save_voiceprint(self.store, vector, self.embedder.model_name)
+        self.store.add_admin_log(p.name, "enroll_voice", f"seconds={len(pcm) // 32000}")
+        return {"ok": True, **self.voice_status(p)}
+
+    def test_voice(self, p: Principal, pcm: bytes) -> dict[str, Any]:
+        """一段声音与声纹的相似度,用于校准阈值。不保存这段声音。"""
+        from .speaker import ME, score_windows
+
+        self._admin(p)
+        _check_pcm(pcm)
+        row = self.store.get_voiceprint(ME)
+        if row is None:
+            raise InvalidInput("还没有录入声纹")
+        vector, dim, model, _ = row
+        if model != self.embedder.model_name:
+            raise InvalidInput("声纹由另一个模型生成,请重新录入")
+        import numpy as np
+
+        scores = [w.score for w in score_windows(pcm, self.embedder, np.frombuffer(vector, dtype=np.float32, count=dim))]
+        if not scores:
+            raise InvalidInput("没有检测到语音")
+        threshold = self.rt.cfg.speaker.threshold
+        mean = float(np.mean(scores))
+        return {"mean": round(mean, 3), "min": round(min(scores), 3), "max": round(max(scores), 3),
+                "windows": len(scores), "threshold": threshold, "verdict": "me" if mean >= threshold else "other"}  # fmt: skip
+
+    def set_speaker(self, p: Principal, threshold: float | None = None, enabled: bool | None = None) -> dict[str, Any]:
+        self._admin(p)
+        changes: dict[str, Any] = {}
+        if threshold is not None:
+            try:
+                value = round(float(threshold), 3)
+            except (TypeError, ValueError):
+                raise InvalidInput("阈值应为数字") from None
+            if not 0.3 <= value <= 0.95:
+                raise InvalidInput("阈值应在 0.3 到 0.95 之间")
+            changes["speaker.threshold"] = value
+        if enabled is not None:
+            changes["speaker.enabled"] = bool(enabled)
+        if not changes:
+            raise InvalidInput("没有要修改的项")
+        return self._patch(p, "set_speaker", changes, _detail(changes))
 
     def forget_voiceprint(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
@@ -715,6 +780,16 @@ def _int_in(value: Any, low: int, high: int, name: str) -> int:
 
 def _detail(changes: dict[str, Any]) -> str:
     return " ".join(f"{k}={v}" for k, v in changes.items())
+
+
+MAX_PCM_BYTES = 4 * 1024 * 1024  # 约 2 分钟的 16kHz 单声道
+
+
+def _check_pcm(pcm: bytes) -> None:
+    if not pcm or len(pcm) % 2:
+        raise InvalidInput("音频应为 16kHz、16bit 单声道 PCM")
+    if len(pcm) > MAX_PCM_BYTES:
+        raise InvalidInput("录音太长,请控制在 2 分钟以内")
 
 
 def _qr_data_uri(text: str) -> str:

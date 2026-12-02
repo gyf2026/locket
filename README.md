@@ -16,7 +16,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 
 - **Records**: laptop microphone (default on macOS and Windows), phone browser, ESP32 running the open-source [xiaozhi](https://github.com/78/xiaozhi-esp32) firmware (unmodified), or audio files.
 - **Transcribes locally** with faster-whisper (Chinese, English and other major languages, auto-detected). Cloud ASR is optional.
-- **Knows who spoke**: enroll your voice once, and every sentence is labeled "me" or "other". Your voiceprint never leaves the machine.
+- **Knows who spoke**: enroll your voice once in the console (20 seconds of reading aloud), and every sentence is labeled "me" or "other". Your voiceprint never leaves the machine.
 - **Organizes memories** with an LLM of your choice: GLM, DeepSeek, OpenAI, OpenRouter (API key or one-click OAuth login), or a local model via Ollama.
 - **Serves memories over MCP** (stdio and Streamable HTTP): context, search by keyword/topic/person/date, conversations, profile, and observations written back by agents. Each agent gets its own token with `read` / `write` / `admin` scopes.
 - **Admin console** at `http://localhost:8765/`: set up models, pause listening, manage devices, tokens, phone access, and browse or delete memories. Agents with `admin` scope can do the day-to-day parts ("pause recording", "switch to DeepSeek") through MCP.
@@ -40,10 +40,10 @@ The first run downloads the Whisper `small` model (~460 MB). In mainland China s
 Then run it for real:
 
 ```bash
-uv run locket serve         # starts recording from your laptop mic
+uv run locket serve         # starts recording from your laptop mic and opens the console
 ```
 
-Open **http://localhost:8765/** (English or Chinese, follows your browser; switch at the top right). The first screen asks you to pick a model provider for organizing memories (default GLM), paste an API key or log in with OpenRouter, test it, and confirm what will be sent to the cloud. Choose Ollama to keep everything local. Without a model, transcripts are still saved and searchable.
+The console opens at **http://localhost:8765/** (English or Chinese, follows your browser; switch at the top right). The first screen asks you to pick a model provider for organizing memories (default GLM), paste an API key or log in with OpenRouter, test it, and confirm what will be sent to the cloud. Choose Ollama to keep everything local. Without a model, transcripts are still saved and searchable.
 
 macOS asks for microphone permission the first time. Pause anytime from the console header.
 
@@ -81,7 +81,6 @@ Every request that doesn't come directly from this computer needs a token.
 ```bash
 uv run locket ask "what did I promise Alice?"    # natural-language search; deletions ask for confirmation
 uv run locket ingest meeting.m4a --summarize      # process an audio file
-uv run locket voice enroll                        # record ~15 s of your voice to tell "me" from "other"
 uv run locket forget --since 2026-11-30T09:00 --until 2026-11-30T10:00
 uv run locket backup                              # consistent DB backup while running
 uv run locket status

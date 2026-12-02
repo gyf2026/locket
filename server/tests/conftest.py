@@ -21,3 +21,9 @@ def no_real_mic(monkeypatch: pytest.MonkeyPatch) -> None:
 def chinese_output(monkeypatch: pytest.MonkeyPatch) -> None:
     """断言里用的是中文提示;英文输出另有测试。"""
     monkeypatch.setattr("locket_server.i18n.lang", lambda: "zh")
+
+
+@pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """测试里永远不打开真实浏览器。"""
+    monkeypatch.setattr("webbrowser.open", lambda url: True)
