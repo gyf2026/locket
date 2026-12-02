@@ -32,7 +32,7 @@ Requirements: [uv](https://docs.astral.sh/uv/getting-started/installation/) (it 
 ```bash
 git clone <this repo> locket && cd locket/server
 uv sync
-uv run locket demo          # sample audio -> local transcription -> summary -> an agent queries it over MCP
+uv run locket demo          # sample conversation -> local transcription -> summary -> an agent queries it over MCP
 ```
 
 The first run downloads the Whisper `small` model (~460 MB). In mainland China set `HF_ENDPOINT=https://hf-mirror.com` first.
@@ -43,7 +43,7 @@ Then run it for real:
 uv run locket serve         # starts recording from your laptop mic
 ```
 
-Open **http://localhost:8765/**. The first screen asks you to pick a model provider for organizing memories (default GLM), paste an API key or log in with OpenRouter, test it, and confirm what will be sent to the cloud. Choose Ollama to keep everything local. Without a model, transcripts are still saved and searchable.
+Open **http://localhost:8765/** (English or Chinese, follows your browser; switch at the top right). The first screen asks you to pick a model provider for organizing memories (default GLM), paste an API key or log in with OpenRouter, test it, and confirm what will be sent to the cloud. Choose Ollama to keep everything local. Without a model, transcripts are still saved and searchable.
 
 macOS asks for microphone permission the first time. Pause anytime from the console header.
 
@@ -114,7 +114,7 @@ Audio and transcription stay on your computer by default. Memory organization us
 
 ```bash
 cd server
-uv run pytest           # ~390 tests, no network or models needed
+uv run pytest           # ~400 tests incl. property-based tests, no network or models needed
 uv run pytest -m slow   # also runs real Whisper
 ```
 
