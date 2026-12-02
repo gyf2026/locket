@@ -784,7 +784,24 @@ function recorderUi(seconds, label, onAudio) {
 
 async function pageVoice(main) {
   const v = await api("/api/admin/voice");
-  const threshold = h("input", { type: "number", min: "0.3", max: "0.95", step: "0.01", value: v.threshold });
+  let savedThreshold = v.threshold;
+  const thresholdNote = h("span", { class: "muted small" });
+  // 阈值改了就保存(失去焦点或回车),测试前也会先保存,避免「框里是新值、实际还是旧值」
+  const saveThreshold = async () => {
+    const value = Number(threshold.value);
+    if (value === savedThreshold) return true;
+    try {
+      await act(() => api("/api/admin/speaker", { threshold: value }), t("已保存"));
+    } catch (err) {
+      threshold.value = savedThreshold;
+      return false;
+    }
+    savedThreshold = value;
+    thresholdNote.textContent = t("当前生效:{0}", value);
+    return true;
+  };
+  const threshold = h("input", { type: "number", min: "0.3", max: "0.95", step: "0.01", value: v.threshold, onchange: saveThreshold });
+  thresholdNote.textContent = t("当前生效:{0}", v.threshold);
   const testResult = h("div", {});
   const enrollCard = h("div", { class: "card" }, h("h2", {}, v.enrolled ? t("重新录入声纹") : t("录入声纹")),
     h("p", { class: "muted small" }, t("用平常的语气连续说 {0} 秒左右,可以读下面这段话。周围尽量安静,只有你一个人说话。", ENROLL_S)),
@@ -799,6 +816,7 @@ async function pageVoice(main) {
   const testCard = h("div", { class: "card" }, h("h2", {}, t("测试")),
     h("p", { class: "muted small" }, t("录 {0} 秒,看看和声纹的相似度。自己说一次,再请别人说一次:自己的应高于阈值,别人的应低于阈值。", TEST_S)),
     recorderUi(TEST_S, t("录音测试"), async (buffer, status) => {
+      if (!(await saveThreshold())) { status.textContent = ""; return; }
       const r = await apiAudio("/api/admin/voice/test", buffer);
       status.textContent = "";
       setKids(testResult, h("div", { class: "banner " + (r.verdict === "me" ? "info" : "warn") },
@@ -813,9 +831,8 @@ async function pageVoice(main) {
         try { await act(() => api("/api/admin/speaker", { enabled: e.target.checked }), t("已保存")); } catch (err) { /* 已提示 */ }
         route();
       } }), h("span", {}, t("区分「我」和「他人」"))),
-      h("div", { class: "row" }, h("span", { class: "muted small" }, t("判断阈值")), threshold, h("button", { onclick: async () => {
-        try { await act(() => api("/api/admin/speaker", { threshold: Number(threshold.value) }), t("已保存")); } catch (err) { /* 已提示 */ }
-      } }, t("保存"))),
+      h("div", { class: "row" }, h("span", { class: "muted small" }, t("判断阈值")), threshold,
+        h("button", { onclick: saveThreshold }, t("保存")), thresholdNote),
       v.enrolled ? h("button", { class: "danger", onclick: async () => {
         if (!confirm(t("删除声纹?之后不再区分「我」和「他人」。"))) return;
         await act(() => api("/api/admin/voice/forget", {}), t("已删除声纹")); route();

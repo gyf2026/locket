@@ -352,7 +352,8 @@ const UI = {
  "测试": "Test",
  "录音中… 还剩 {0} 秒": "Recording… {0} s left",
  "正在处理…(第一次会下载约 28MB 的声纹模型)": "Processing… (the first time downloads a ~28 MB voice model)",
- "这个浏览器不能录音。请在电脑上用 http://localhost 打开管理后台,或通过 HTTPS 访问。": "This browser can't record here. Open the console at http://localhost on the computer, or over HTTPS."
+ "这个浏览器不能录音。请在电脑上用 http://localhost 打开管理后台,或通过 HTTPS 访问。": "This browser can't record here. Open the console at http://localhost on the computer, or over HTTPS.",
+ "当前生效:{0}": "In effect: {0}"
 };
 
 const BACKEND = {
