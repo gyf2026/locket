@@ -9,6 +9,9 @@ from datetime import datetime, timedelta
 from .audio import BYTES_PER_SECOND, rms
 
 
+CLOCK_TOLERANCE_S = 0.001  # 数据块时间与按样本推算的时间相差不超过这个值,视为首尾相接
+
+
 @dataclass(frozen=True)
 class SegmenterConfig:
     frame_ms: int = 30
@@ -49,6 +52,11 @@ class Segmenter:
         self._end: datetime | None = None
         self._voiced_s = 0.0
         self._silence_s = 0.0
+        # 时钟:相邻数据块首尾相接时按样本数计时,只在时间跳变时重新对齐。
+        # 这样分段的时间不受网络把音频切成多大的块影响(属性测试发现过 1 微秒的差异)。
+        self._anchor: datetime | None = None
+        self._anchor_byte = 0  # _anchor 对应的字节位置
+        self._consumed = 0  # 已经切成帧的字节数
 
     def _pre_roll_frames(self) -> int:
         return max(1, round(self.cfg.pre_roll_s / self.cfg.frame_s))
@@ -59,16 +67,22 @@ class Segmenter:
 
     def feed(self, pcm: bytes, at: datetime) -> list[AudioSegment]:
         """输入一段 PCM 及其起始时间,返回已完成的分段。"""
+        chunk_byte = self._consumed + len(self._leftover)
+        if self._anchor is None or abs((at - self._time_at(chunk_byte)).total_seconds()) > CLOCK_TOLERANCE_S:
+            self._anchor, self._anchor_byte = at, chunk_byte
         data = self._leftover + pcm
-        t = at - timedelta(seconds=len(self._leftover) / BYTES_PER_SECOND)
         size = self.cfg.frame_bytes
         out: list[AudioSegment] = []
         usable = len(data) - len(data) % size
         for i in range(0, usable, size):
-            frame_at = t + timedelta(seconds=i / BYTES_PER_SECOND)
-            out += self._frame(data[i : i + size], frame_at)
+            out += self._frame(data[i : i + size], self._time_at(self._consumed + i))
+        self._consumed += usable
         self._leftover = data[usable:]
         return out
+
+    def _time_at(self, byte: int) -> datetime:
+        assert self._anchor is not None
+        return self._anchor + timedelta(microseconds=round((byte - self._anchor_byte) * 1_000_000 / BYTES_PER_SECOND))
 
     def flush(self) -> list[AudioSegment]:
         """输入结束时调用,输出还没结束的分段。"""
@@ -79,6 +93,7 @@ class Segmenter:
     def reset(self) -> None:
         """丢弃正在积累的音频,例如进入静音时。"""
         self._leftover = b""
+        self._anchor = None
         self._pre.clear()
         self._onset.clear()
         self._clear_segment()
