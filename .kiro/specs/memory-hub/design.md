@@ -412,6 +412,14 @@ provider = ""                 # openai | custom
 - SpeakerLabeler 每次标注都从数据库读声纹,所以网页录入后马上生效,不需要重启。
 - 自动打开:`serve` 第一轮启动时开一个后台线程,轮询 `http://127.0.0.1:<端口>/api/status`(最多 30 秒),成功后 `webbrowser.open("http://localhost:<端口>/")`。容器里、标准错误不是终端、或 `--no-browser` 时不打开。
 
+## 我的多份声音样本(需求 11.6)
+
+- 新表 `voice_samples(id, person, label, vector, dim, model, created_at)`,person 目前只有 `me`。打开数据库时,如果旧表 `voiceprints` 里有声纹而新表是空的,把它复制成第一份样本(备注「最初录入」),然后清空旧表。
+- 每份样本仍是一次录音里各窗口向量的平均。打分:窗口向量和每份样本的余弦相似度取最大值,所以任何一种状态像你,就判断为「我」。
+- 网页「声纹」页:样本列表(备注、录入时间、删除);「添加一份样本」录 20 秒并填写备注;测试显示最接近的样本。`POST /api/admin/voice/enroll?label=...` 增加一份;命令行 `locket voice enroll` 默认替换全部样本,加 `--add` 时增加一份。
+- 删除最后一份样本等于删除声纹,之后不再标注说话人。
+- 只采集用户本人的声音,不改变「不保存他人声纹」的原则。
+
 ## 立即整理(需求 3.8)
 
 - `Summarizer.run_summary(now, settle=None)`:settle 为 0 时最后一段不再等「对话结束 2 分钟」。`Summarizer` 加一把锁,定时任务和手动整理不会同时调用模型;拿不到锁时手动整理等待,定时任务本轮跳过。
@@ -440,6 +448,11 @@ provider = ""                 # openai | custom
 3. 记忆去向接口 MemorySink:写入自带库的同时同步到外部记忆中心,删除也同步。先做 Basic Memory(写 Markdown)和 Graphiti(按事件写入,保留时间线),再看 OpenMemory。
 4. 输入源:接收 Omi 等开源采集设备的内容。
 5. 云端产品(Amazon Quick、WorkBuddy 云端、Meta Muse):需要公网 HTTPS 和 OAuth,Muse 待官方开放接口。
+
+## 以后再做:识别其他人(2026-12-03 讨论)
+
+1. 经对方同意后录入熟人的声纹,转写和交谈记忆里显示名字而不是「他人」。需要先修改隐私原则(product.md、需求 11.3、隐私说明),设计好同意的记录方式和对方要求删除时的流程。
+2. 自动区分没录过的人(「他人 A」「他人 B」):需要说话人分离聚类,准确度明显低于声纹比对,重依赖(见下面的 WhisperX 评估)。放在第 1 步之后再评估。
 
 ## 以后再做:WhisperX 作为可选 ASR(2026-11-30 评估)
 
