@@ -1,31 +1,42 @@
 # 演示视频脚本(3 分钟以内)
 
-目标:评委看完知道 Locket 解决什么问题、没有硬件也能跑、隐私怎么处理、Kiro 怎么用的。旁白给中英两版,按提交语言选一版;画面里的字幕用英文。
+目标:评委看完知道 Locket 解决什么问题、没有硬件也能跑、隐私怎么处理、Kiro 怎么用的。评分五项里「视频表现」单独占 20%,另有 Best Demo 奖。
 
-总时长控制在 2 分 45 秒左右,留出余量。
+**规则要求**:少于 3 分钟;YouTube **公开**;不用有版权的音乐和第三方商标;材料要英文(旁白用英文,或中文旁白配英文字幕)。总长控制在 2 分 45 秒左右。
 
 ## 录制前准备
 
-- 用真实的一天或提前录好的对话生成一些记忆(至少一条「交谈」记忆,带决定和待办)。不要出现真实的密钥、Tailscale 域名和他人的隐私内容。
-- 管理后台已配置好记忆整理模型;Kiro 已通过 MCP 接入 Locket(`.kiro/settings/mcp.json`,令牌不要出现在画面里)。
-- 准备好小智设备(如果真机联调完成);否则这一段换成手机录音。
-- 浏览器缩放 125%,终端字号放大。
+1. 重启服务:`cd server && uv run locket serve`,浏览器自动打开管理后台,右上角切到 **English**。
+2. 「Speech recognition」页确认模型是 **small**(已下载)。
+3. 「Voiceprint」页录入声纹(读页面上的文字 20 秒),再点「Record a test」确认判断为 Me。
+4. 「Memory organizer」页确认 GLM 已启用。
+5. 找一个人对着电脑聊 1 到 2 分钟,内容包含一个决定、一件你要做的事、一件对方答应的事(例如吊坠原型外壳周五定稿、你订周四的会议室、对方明早发 3D 模型)。等 3 分钟,「Memories」页出现一条 Conversation,点「Transcript」能看到 Me / Other。
+6. Kiro 已接入 Locket(`launchctl setenv LOCKET_TOKEN ...` 后重启 Kiro,MCP 面板里 locket 已连接)。先预演一遍要问的问题。
+7. 不要出现在画面里:令牌、API Key、Tailscale 域名、终端历史、通知弹窗(开勿扰模式)。
+8. 浏览器缩放 125%,终端字号放大;Cmd+Shift+5 录屏。建议先录画面,再单独录旁白配上。
 
 ## 分镜
 
-| 时间 | 画面 | 旁白(中文) | Narration (English) |
+| 时间 | 画面 | 旁白(英文) | 中文参考 |
 |---|---|---|---|
-| 0:00–0:15 | 标题卡:Locket · One local memory for all your AI agents。切到桌上的小智设备、电脑、手机。 | 每换一个 AI 助手,都要重新交代一遍自己是谁、在忙什么。Locket 让所有 Agent 共用一份记忆,而且这份记忆在你自己的电脑上。 | Every new AI assistant starts from zero. Locket gives all your agents one shared memory, and it lives on your own computer. |
-| 0:15–0:40 | 终端:`uv sync`、`uv run locket serve`。浏览器打开管理后台,首次向导:选 GLM、粘贴 Key、点测试、勾选隐私确认。 | 装好之后一条命令启动,电脑麦克风开始记录。第一次打开管理后台,选一个整理记忆用的模型,可以是云端的 GLM、DeepSeek、OpenRouter,也可以是本地的 Ollama。用云端之前,它会明确告诉你什么数据会发给谁。 | One command starts it, and your laptop mic becomes the input. The first screen picks the model that organizes memories: GLM, DeepSeek, OpenRouter, or a local Ollama model. Before anything goes to the cloud, it tells you exactly what is sent and where. |
-| 0:40–1:05 | 对着电脑和另一个人说一段话(约 15 秒,含一个决定、一个待办)。切到「记忆」页:交谈记忆出现,显示决定、我的待办、对方答应;点「原文」看到「我 / 他人」标注。 | 语音在本机转写。录过声纹之后,它能分清哪句是我说的、哪句是别人说的。一段交谈会被整理成一条记忆:做了什么决定,我要做什么,对方答应了什么。 | Speech is transcribed locally. With a voiceprint, it knows which lines are mine and which are someone else's. A conversation becomes one memory: decisions, my to-dos, and what the other person promised. |
-| 1:05–1:35 | 切到 Kiro 对话:「我今天下午和设计团队定了什么?」Kiro 调用 `search_memory`、`get_conversation`,回答并标明时间。再说「帮我暂停录音」,Kiro 调用 `pause_listening`,管理后台顶部变成「已暂停收音」。 | 任何 Agent 都能通过 MCP 读取这些记忆。这里是 Kiro。它不仅能查记忆,还能在我允许的范围内管理 Locket,比如暂停录音。填写密钥、开放网络这些事,只有我本人能在管理后台做。 | Any agent reads these memories over MCP. Here it's Kiro. With an admin token it can also manage Locket, like pausing the mic. Keys and network access stay owner-only. |
-| 1:35–2:00 | 小智设备:说「小智,我明天要做什么?」屏幕显示问题和回答,设备朗读。(没有真机时:「网络接入」页开启 Tailscale Serve → 添加手机 → 手机扫码录音。) | 硬件是可选的。这块 ESP32 跑的是开源的小智官方固件,一行没改,Locket 在服务端实现了它的协议。对它说「小智」开头的话,记忆 Agent 会用语音回答。 | Hardware is optional. This ESP32 runs the unmodified open-source xiaozhi firmware; Locket speaks its protocol on the server. Start with the wake word and the memory agent answers out loud. |
-| 2:00–2:15 | 「隐私与通用」页:本地/云端一览、录音保留 24 小时。「记忆」页点删除。 | 录音 24 小时后自动删除,转写和记忆随时可以删。声纹只存在本机。 | Raw audio is deleted after 24 hours. Transcripts and memories can be removed anytime. The voiceprint never leaves the machine. |
-| 2:15–2:40 | 快速切换:`.kiro/specs` 的 requirements、design、tasks(勾选的复选框);`.kiro/hooks` 的设计同步 hook 触发后补任务的对话;Windows、Docker 测试结果。 | 整个项目用 Kiro 的 spec 驱动开发:先写需求和设计,再按任务清单写测试和代码。一个 hook 在每次改设计后自动核对任务清单。Kiro 还通过 SSH 在 Windows 和 Docker 上跑了完整测试,发现并修了只在那些平台上出现的问题。 | We built it spec-first with Kiro: requirements, design, then tests and code task by task. A hook checks the task list whenever the design changes. Kiro also ran the full suite on Windows and Docker over SSH and fixed bugs that only showed up there. |
-| 2:40–2:50 | 结尾卡:仓库地址、MIT、`uv run locket demo`。 | 没有硬件,一条命令也能体验完整流程。 | No hardware? `locket demo` runs the whole flow with one command. |
+| 0:00–0:15 | 标题卡:Locket · One local memory for all your AI agents。切到桌上的电脑、手机、小智设备。 | Every new AI assistant starts from zero, and none of them hear what actually happens in your day. Locket is one memory for all your agents, and it lives on your own computer. | 每个新助手都从零开始,也都听不到你现实中的一天。Locket 让所有 Agent 共用一份记忆,而且在你自己的电脑上。 |
+| 0:15–0:35 | 终端 `uv run locket serve`,浏览器自动打开管理后台。Overview 首屏的向导:选 Zhipu GLM、勾选隐私确认(Key 已保存,不用露出)。快速切到 Ollama 卡片示意本地可选。 | One command starts it and opens the console. The laptop mic is the input. Pick the model that organizes your memories: a cloud provider like GLM, DeepSeek or OpenRouter, or a local Ollama model. Before anything goes to the cloud, Locket tells you exactly what is sent and where. | 一条命令启动并打开管理后台;选整理记忆的模型,云端之前明确告知。 |
+| 0:35–0:50 | Voiceprint 页:点 Start recording,倒计时和音量条;Record a test 显示 Verdict: Me。 | Enroll your voice once, right in the browser, and Locket can tell your words from everyone else's. The voiceprint never leaves this machine. | 在浏览器里录一次声纹,分清你和别人;声纹不离开电脑。 |
+| 0:50–1:15 | 准备好的对话片段(或现场 10 秒)。切到 Memories 页:Conversation 卡片显示 Decisions / My to-dos / They promised、主题和人物标签;点 Transcript 看到 Me / Other。 | Speech is transcribed locally with Whisper. A conversation becomes one memory: what we decided, what I have to do, and what the other person promised, tagged by topic and person. | 本地转写;一段交谈整理成一条记忆:决定、我的待办、对方答应。 |
+| 1:15–1:45 | 切到 Kiro:「What did we decide in the meeting this afternoon, and what did they promise?」Kiro 调用 search_memory / get_conversation 并回答。再说「Pause recording」:Kiro 请求确认 pause_listening,确认后管理后台右上角立即变成 Listening paused。 | Any agent reads these memories over MCP. Here it's Kiro. With an admin token it can manage Locket too, like pausing the mic, and it asks first. Keys, cloud consent and network access stay with me. | 任何 Agent 都能通过 MCP 读取;这里是 Kiro,还能在授权内暂停录音;密钥和网络开放只有本人能做。 |
+| 1:45–2:05 | 有真机:对小智说「小智,我明天要做什么?」屏幕显示问答并朗读。没有真机:Network access 页点 Turn on Serve → Add phone 出二维码(域名打码)→ 手机扫码录音,Inputs 页显示 phone 在线。 | Hardware is optional. A phone joins by scanning a QR code over your own Tailscale network. An ESP32 running the unmodified open-source xiaozhi firmware works too, and you can ask it questions out loud. | 硬件可选;手机扫码通过 Tailscale 接入;不改固件的小智设备也能用。 |
+| 2:05–2:15 | Privacy & settings 页:Where your data goes 一览、音频保留 24 小时;Memories 页点 Delete。 | Raw audio is deleted after 24 hours. Transcripts and memories are yours to delete. Every memory records where it came from. | 录音 24 小时删除,记忆随时可删,每条记录来源。 |
+| 2:15–2:40 | 快切:`.kiro/specs` 的 requirements → design → tasks(满屏勾选);`.kiro/hooks`;Kiro 对话里 hook 提醒补任务的那一下;`uv run pytest` 420 个测试 15 秒跑完;一行字幕「Tested on macOS, Windows and Docker」。 | We built it spec-first in Kiro: requirements, design, then tests and code, task by task. Steering kept every session on the same rules, a hook kept the task list in sync with the design, and property-based tests caught a timing bug unit tests missed. Kiro even ran the suite on Windows and Docker over SSH. | Kiro 里先写 spec 再写代码;steering、hook、属性测试;Kiro 还通过 SSH 在 Windows 和 Docker 上跑了测试。 |
+| 2:40–2:50 | 结尾卡:github.com/gyf2026/locket · MIT · `uv run locket demo`。 | No hardware? One command runs the whole loop. Locket: the ears and the brain for all your agents. | 没有硬件,一条命令也能体验。Locket:所有 Agent 的耳朵和大脑。 |
 
 ## 备用镜头
 
-- 管理后台「网络接入」页:Tailscale 只增删自己的端口,不动已有配置。
-- 终端 `uv run pytest`:约 390 个测试 13 秒跑完。
-- `locket demo` 的完整输出(中英混合样例音频)。
+- Speech recognition 页:选未下载的模型,进度条下载、完成后自动切换。
+- 英文 / 中文一键切换。
+- `uv run locket demo` 的完整输出。
+
+## 上传
+
+- YouTube 标题:Locket — one local memory for all your AI agents (Kiroween 2026)
+- 可见性:**公开**。描述里放仓库链接。
+- 上传后用未登录的浏览器打开一次,确认能看。
