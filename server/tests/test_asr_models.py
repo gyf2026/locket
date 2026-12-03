@@ -1,0 +1,173 @@
+"""本地语音识别模型:目录、是否已下载、后台下载与进度、下载完成后才切换(需求 2.5 到 2.7)。"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from locket_server.admin import OWNER, AdminService
+from locket_server.app import Runtime, build_runtime
+from locket_server.asr import FakeASR
+from locket_server.asr_models import CATALOG, ModelDownloads, catalog_names
+from locket_server.config import load_config
+from locket_server.service import InvalidInput
+
+
+class FakeHub:
+    """假的下载:往模型目录里写文件,可以控制何时完成、是否失败。"""
+
+    def __init__(self, root: Path, present: set[str] | None = None) -> None:
+        self.root = root
+        self.present = set(present or {"small"})
+        self.release = threading.Event()
+        self.fail: str | None = None
+        self.calls: list[tuple[str, str]] = []
+
+    def is_present(self, name: str, root: Path) -> bool:
+        return name in self.present
+
+    def download(self, name: str, root: Path, endpoint: str) -> None:
+        self.calls.append((name, endpoint))
+        part = root / f"{name}.part"
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(b"x" * 1000)
+        if not self.release.wait(5):
+            raise TimeoutError("测试没有放行")
+        if self.fail:
+            raise ConnectionError(self.fail)
+        self.present.add(name)
+
+
+def wait_for(cond, timeout: float = 5.0) -> None:  # noqa: ANN001
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return
+        time.sleep(0.02)
+    raise AssertionError("超时")
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.app.in_container", lambda: False)
+    yield
+
+
+@pytest.fixture
+def rt() -> Iterator[Runtime]:
+    runtime = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    runtime.asr_factory = lambda c: FakeASR()
+    yield runtime
+    runtime.store.close()
+
+
+def make(rt: Runtime) -> tuple[AdminService, FakeHub]:
+    hub = FakeHub(rt.cfg.models_dir)
+    downloads = ModelDownloads(rt.cfg.models_dir, downloader=hub.download, is_present=hub.is_present)
+    return AdminService(rt.store, rt, downloads=downloads), hub
+
+
+def test_catalog() -> None:
+    names = catalog_names()
+    assert names[:3] == ["tiny", "base", "small"] and "large-v3" in names and "large-v3-turbo" in names
+    assert all(m.size_mb > 0 for m in CATALOG)
+    assert {m.name for m in CATALOG if m.slow_on_cpu} >= {"medium", "large-v3"}
+
+
+def test_settings_show_download_state(rt: Runtime) -> None:
+    admin, _ = make(rt)
+    models = {m["name"]: m for m in admin.get_settings(OWNER)["asr"]["models"]}
+    assert models["small"]["downloaded"] is True and models["large-v3"]["downloaded"] is False
+    assert models["large-v3"]["size_mb"] > 1000 and models["large-v3"]["slow_on_cpu"] is True
+
+
+def test_downloaded_model_switches_immediately(rt: Runtime) -> None:
+    admin, hub = make(rt)
+    hub.present.add("base")
+    r = admin.set_asr_local(OWNER, "base")
+    assert r.get("downloading") is not True and rt.cfg.asr.model == "base" and hub.calls == []
+
+
+def test_missing_model_downloads_then_switches(rt: Runtime) -> None:
+    admin, hub = make(rt)
+    r = admin.set_asr_local(OWNER, "large-v3", language="zh")
+    assert r["downloading"] is True
+    assert rt.cfg.asr.model == "small"  # 下载期间继续用原来的模型
+    state = admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]
+    assert state["state"] == "downloading" and state["total_bytes"] > 0
+    wait_for(lambda: admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]["done_bytes"] >= 1000)
+    admin.set_asr_local(OWNER, "large-v3")  # 重复点不会再下载一次
+    hub.release.set()
+    wait_for(lambda: rt.cfg.asr.model == "large-v3")
+    assert rt.cfg.asr.language == "zh" and len(hub.calls) == 1
+    assert admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]["state"] == "done"
+    assert "asr_download_done" in [e["action"] for e in admin.admin_log(OWNER)]
+
+
+def test_failed_download_keeps_config(rt: Runtime) -> None:
+    admin, hub = make(rt)
+    hub.fail = "连接超时"
+    admin.set_asr_local(OWNER, "medium")
+    hub.release.set()
+    wait_for(lambda: admin.get_settings(OWNER)["asr"]["downloads"]["medium"]["state"] == "error")
+    state = admin.get_settings(OWNER)["asr"]["downloads"]["medium"]
+    assert "连接超时" in state["error"] and rt.cfg.asr.model == "small"
+
+
+def test_mirror_setting_is_used(rt: Runtime) -> None:
+    admin, hub = make(rt)
+    admin.set_asr_mirror(OWNER, "https://hf-mirror.com")
+    assert rt.cfg.asr.mirror == "https://hf-mirror.com"
+    admin.set_asr_local(OWNER, "tiny")
+    hub.release.set()
+    wait_for(lambda: rt.cfg.asr.model == "tiny")
+    assert hub.calls == [("tiny", "https://hf-mirror.com")]
+    with pytest.raises(InvalidInput):
+        admin.set_asr_mirror(OWNER, "ftp://nope")
+
+
+def test_unknown_model_rejected(rt: Runtime) -> None:
+    admin, _ = make(rt)
+    with pytest.raises(InvalidInput):
+        admin.set_asr_local(OWNER, "gigantic")
+
+
+def test_progress_is_measured_from_folder_size(tmp_path: Path) -> None:
+    from locket_server.asr_models import folder_bytes
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f").write_bytes(b"1" * 300)
+    (tmp_path / "g.incomplete").write_bytes(b"1" * 200)
+    os.symlink(tmp_path / "a" / "f", tmp_path / "link")  # 符号链接不重复计算
+    assert folder_bytes(tmp_path) == 500
+
+
+def test_download_uses_plain_http_and_mirror(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import importlib
+
+    import huggingface_hub
+    import huggingface_hub.constants
+
+    real = importlib.import_module("locket_server.asr_models")
+    importlib.reload(real)  # conftest 换掉了 download,这里测真实实现
+    seen: dict = {}
+
+    def fake_snapshot(repo: str, **kw: object) -> str:
+        seen.update(repo=repo, xet_disabled=huggingface_hub.constants.HF_HUB_DISABLE_XET, **kw)
+        return str(tmp_path)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_XET", False)
+    real.download("large-v3", tmp_path, "https://hf-mirror.com")
+    assert seen["repo"] == "Systran/faster-whisper-large-v3" and seen["xet_disabled"] is True
+    assert seen["endpoint"] == "https://hf-mirror.com" and "model.bin" in seen["allow_patterns"]

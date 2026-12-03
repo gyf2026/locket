@@ -417,6 +417,7 @@ provider = ""                 # openai | custom
 - `asr_models.py`:模型目录 `CATALOG`(tiny、base、small、medium、large-v3-turbo、large-v3;约 75MB、145MB、460MB、1.5GB、1.6GB、3GB),每项标注在 CPU 上是否偏慢。仓库 id 沿用 faster-whisper 的对照表。
 - `is_downloaded(name, root)`:`faster_whisper.utils.download_model(..., local_files_only=True)` 成功即已下载。
 - 下载:`huggingface_hub.snapshot_download(repo, cache_dir=root, allow_patterns=faster-whisper 的文件列表, endpoint=镜像)`。进度按模型目录总字节数的增量估算(不依赖 huggingface_hub 内部的进度回调,xet 存储下回调不可靠),上限是目录里的大小。
+- 下载时关闭 huggingface_hub 的 xet 分块传输(`HF_HUB_DISABLE_XET`):实测在国内网络下,不论官方地址还是镜像,xet 下载大文件都会卡住不动,普通 HTTP 能稳定下载(约 0.5MB/s)。
 - `ModelDownloads`:每个模型一个后台线程,状态 idle | downloading(已下载字节、总字节)| done | error(原因)。同一模型不会重复下载。
 - `AdminService.set_asr_local(model)`:模型已下载时立即切换(原行为);未下载时启动下载、记下「下载完成后切换到哪个模型和语言」,返回 `{downloading: true}`,配置不变。下载成功后在下载线程里执行切换(写配置、Runtime.apply),操作记录写发起人;失败则只记录错误。
 - `LocalWhisperASR` 首次加载时如果本地没有模型(例如手工改了配置),也走同一个下载函数和镜像设置。

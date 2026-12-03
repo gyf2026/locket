@@ -106,16 +106,17 @@ class FakeASR:
 ModelLoader = Callable[[str, Path], Any]
 
 
-def _load_whisper(name: str, root: Path) -> Any:
+def _load_whisper(name: str, root: Path, mirror: str = "") -> Any:
     from faster_whisper import WhisperModel  # 延迟导入,启动更快
 
+    from .asr_models import download, is_downloaded
+
     root.mkdir(parents=True, exist_ok=True)
-    try:
-        # 已下载时完全离线加载,不向 Hugging Face 检查更新
-        return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root), local_files_only=True)
-    except Exception:  # noqa: BLE001 - 本地没有模型时 huggingface_hub 抛出的异常类型不固定
-        log.info("首次使用,下载 faster-whisper 模型 %s 到 %s(可用 HF_ENDPOINT 指定镜像)", name, root)
-        return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root))
+    if not is_downloaded(name, root):
+        log.info("首次使用,下载 faster-whisper 模型 %s 到 %s(下载源可在管理后台修改)", name, root)
+        download(name, root, mirror)
+    # 已下载时完全离线加载,不向 Hugging Face 检查更新
+    return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root), local_files_only=True)
 
 
 class LocalWhisperASR:
@@ -202,4 +203,6 @@ def build_asr(cfg: Config) -> ASR:
     check_consent(cfg)
     if cfg.asr.provider == "cloud":
         return CloudASR(cfg.asr.cloud)
-    return LocalWhisperASR(cfg.asr.model, cfg.models_dir, cfg.asr.language)
+    mirror = cfg.asr.mirror
+    return LocalWhisperASR(cfg.asr.model, cfg.models_dir, cfg.asr.language,
+                           loader=lambda name, root: _load_whisper(name, root, mirror))  # fmt: skip

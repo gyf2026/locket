@@ -179,6 +179,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         # 语音识别
         ("POST", "/asr/local", lambda p, b: a.set_asr_local(p, str(b.get("model", "")), _str(b, "language"))),
         ("POST", "/asr/use", lambda p, b: a.use_asr(p, str(b.get("provider", "")))),
+        ("POST", "/asr/mirror", lambda p, b: a.set_asr_mirror(p, str(b.get("mirror", "")))),
         ("POST", "/asr/cloud", lambda p, b: a.configure_asr_cloud(
             p, str(b.get("provider", "")), str(b.get("model", "")), _str(b, "base_url"), _str(b, "api_key"),
             bool(_bool(b, "consent")))),  # fmt: skip

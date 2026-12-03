@@ -27,3 +27,14 @@ def chinese_output(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     """测试里永远不打开真实浏览器。"""
     monkeypatch.setattr("webbrowser.open", lambda url: True)
+
+
+@pytest.fixture(autouse=True)
+def no_real_model_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """测试里不联网下载语音识别模型:一律当作已下载。需要模拟下载的测试自己注入假实现。"""
+    monkeypatch.setattr("locket_server.asr_models.is_downloaded", lambda name, root: True)
+
+    def refuse(name: str, root: object, endpoint: str = "") -> None:
+        raise AssertionError("测试中不应真的下载模型")
+
+    monkeypatch.setattr("locket_server.asr_models.download", refuse)

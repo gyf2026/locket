@@ -345,7 +345,35 @@ async function pageLLM(main) {
 async function pageASR(main) {
   const s = await loadSettings();
   const asr = s.asr;
-  const model = h("select", {}, asr.models.map((m) => h("option", { value: m, selected: m === asr.model }, m)));
+  const sizeText = (mb) => (mb >= 1000 ? (mb / 1024).toFixed(1) + " GB" : mb + " MB");
+  const modelLabel = (m) => `${m.name} · ${sizeText(m.size_mb)} · ` + (m.downloaded ? t("已下载") : t("未下载")) + (m.slow_on_cpu ? " · " + t("在 CPU 上较慢") : "");
+  const model = h("select", {}, asr.models.map((m) => h("option", { value: m.name, selected: m.name === asr.model }, modelLabel(m))));
+  const mirror = h("select", {}, asr.mirrors.map((u) => h("option", { value: u, selected: u === asr.mirror }, u ? t("国内镜像 {0}", u.replace("https://", "")) : t("Hugging Face 官方"))));
+  const slowNote = h("p", { class: "muted small" });
+  const updateNote = () => {
+    const m = asr.models.find((x) => x.name === model.value);
+    slowNote.textContent = !m ? "" : (m.downloaded ? "" : t("这个模型还没下载,保存后会先在后台下载 {0},下载完成后才切换,期间继续用现在的模型。", sizeText(m.size_mb)) + " ")
+      + (m.slow_on_cpu ? t("它在 CPU 上明显慢于 small,连续说话时转写可能跟不上录音。") : "");
+  };
+  model.addEventListener("change", updateNote);
+  updateNote();
+  const downloadRows = Object.entries(asr.downloads || {}).filter(([, d]) => d.state !== "done" || asr.pending).map(([name, d]) => {
+    if (d.state === "downloading") {
+      const pct = d.total_bytes ? Math.min(99, Math.floor((100 * d.done_bytes) / d.total_bytes)) : 0;
+      return h("div", { class: "row" }, h("span", {}, t("正在下载 {0}", name)), h("progress", { max: "100", value: String(pct) }),
+        h("span", { class: "muted small" }, `${pct}% · ${sizeText(Math.round(d.done_bytes / 1048576))} / ${sizeText(Math.round(d.total_bytes / 1048576))}`),
+        asr.pending === name ? h("span", { class: "muted small" }, t("下载完成后自动切换")) : null);
+    }
+    if (d.state === "error") {
+      return h("div", { class: "banner bad" }, t("下载 {0} 失败:{1}", name, d.error), " ",
+        asr.mirror ? "" : t("国内网络可以把下载源换成国内镜像后再试。"));
+    }
+    return null;
+  });
+  if (Object.values(asr.downloads || {}).some((d) => d.state === "downloading")) {
+    clearTimeout(pageASR.timer);
+    pageASR.timer = setTimeout(() => { if (location.hash.startsWith("#/asr")) route(); }, 1500);
+  }
   const lang = h("input", { type: "text", value: asr.language, placeholder: t("留空自动识别,如 zh、en") });
   const cloud = asr.cloud;
   const preset = h("select", {}, asr.cloud_presets.map((p) => h("option", { value: p.id, selected: p.id === (cloud.provider || "openai") }, tb(p.name))));
@@ -358,12 +386,22 @@ async function pageASR(main) {
     h("div", { class: "card" }, h("h2", {}, t("当前")),
       h("p", {}, asr.provider === "local" ? [badge(t("本地"), "local"), ` faster-whisper ${asr.model}`] : [badge(t("云端"), "cloud"), ` ${cloud.base_url} / ${cloud.model}`])),
     h("div", { class: "card" }, h("h2", {}, t("本地模型(默认,录音不离开电脑)")),
-      h("p", { class: "muted small" }, t("模型越大越准、越慢。首次使用某个模型时会下载(small 约 460MB)。")),
+      h("p", { class: "muted small" }, t("模型越大越准、越慢。没有下载过的模型会在后台下载,完成后才切换。")),
+      downloadRows,
       h("label", { class: "field" }, h("span", {}, t("模型")), model),
+      slowNote,
       h("label", { class: "field" }, h("span", {}, t("语言")), lang),
       h("button", { class: "primary", onclick: async () => {
-        await act(() => api("/api/admin/asr/local", { model: model.value, language: lang.value.trim() }), t("已切换到本地识别")); route();
-      } }, asr.provider === "local" ? t("保存") : t("切换到本地识别"))),
+        let r;
+        try { r = await act(() => api("/api/admin/asr/local", { model: model.value, language: lang.value.trim() })); } catch (err) { return; }
+        toast(r && r.downloading ? t("开始下载 {0},完成后自动切换", model.value) : t("已切换到本地识别"));
+        route();
+      } }, asr.provider === "local" ? t("保存") : t("切换到本地识别")),
+      h("label", { class: "field" }, h("span", {}, t("模型下载源")), mirror),
+      h("button", { onclick: async () => {
+        try { await act(() => api("/api/admin/asr/mirror", { mirror: mirror.value }), t("已保存")); } catch (err) { /* 已提示 */ }
+        route();
+      } }, t("保存下载源"))),
     h("div", { class: "card" }, h("h2", {}, t("云端识别(可选)")),
       h("label", { class: "field" }, h("span", {}, t("服务商")), preset),
       h("label", { class: "field" }, h("span", {}, t("Base URL(自定义时)")), cUrl),

@@ -353,7 +353,22 @@ const UI = {
  "录音中… 还剩 {0} 秒": "Recording… {0} s left",
  "正在处理…(第一次会下载约 28MB 的声纹模型)": "Processing… (the first time downloads a ~28 MB voice model)",
  "这个浏览器不能录音。请在电脑上用 http://localhost 打开管理后台,或通过 HTTPS 访问。": "This browser can't record here. Open the console at http://localhost on the computer, or over HTTPS.",
- "当前生效:{0}": "In effect: {0}"
+ "当前生效:{0}": "In effect: {0}",
+ "已下载": "downloaded",
+ "未下载": "not downloaded",
+ "在 CPU 上较慢": "slow on CPU",
+ "国内镜像 {0}": "China mirror {0}",
+ "Hugging Face 官方": "Hugging Face (official)",
+ "这个模型还没下载,保存后会先在后台下载 {0},下载完成后才切换,期间继续用现在的模型。": "This model isn't downloaded yet. Saving downloads {0} in the background and switches only when it's done; the current model keeps working meanwhile.",
+ "它在 CPU 上明显慢于 small,连续说话时转写可能跟不上录音。": "It's much slower than small on a CPU; with continuous speech, transcription may fall behind.",
+ "正在下载 {0}": "Downloading {0}",
+ "下载完成后自动切换": "switches automatically when done",
+ "下载 {0} 失败:{1}": "Downloading {0} failed: {1}",
+ "国内网络可以把下载源换成国内镜像后再试。": "In mainland China, switch the download source to the mirror and try again.",
+ "模型越大越准、越慢。没有下载过的模型会在后台下载,完成后才切换。": "Bigger models are more accurate and slower. Models you haven't downloaded are downloaded in the background first, then switched to.",
+ "开始下载 {0},完成后自动切换": "Downloading {0}; it switches automatically when done",
+ "模型下载源": "Model download source",
+ "保存下载源": "Save download source"
 };
 
 const BACKEND = {
@@ -405,7 +420,8 @@ const BACKEND = {
  "音频应为 16kHz、16bit 单声道 PCM": "Audio must be 16 kHz 16-bit mono PCM",
  "录音太长,请控制在 2 分钟以内": "The recording is too long; keep it under 2 minutes",
  "阈值应为数字": "The threshold must be a number",
- "阈值应在 0.3 到 0.95 之间": "The threshold must be between 0.3 and 0.95"
+ "阈值应在 0.3 到 0.95 之间": "The threshold must be between 0.3 and 0.95",
+ "下载源必须是 https:// 开头的地址,留空为 Hugging Face 官方": "The download source must start with https://; leave empty for Hugging Face"
 };
 
 const PATTERNS = [
@@ -486,10 +502,6 @@ const PATTERNS = [
   "Voiceprint enrolled, threshold $1"
  ],
  [
-  "^本地模型只能是 (.+)$",
-  "Local model must be one of $1"
- ],
- [
   "^未知的时区: (.+)$",
   "Unknown time zone: $1"
  ],
@@ -516,6 +528,10 @@ const PATTERNS = [
  [
   "^有效语音约 (\\d+) 秒,至少需要 (\\d+) 秒。请靠近麦克风多说一会儿。$",
   "Only about $1 s of speech was detected; at least $2 s are needed. Move closer to the microphone and speak a little longer."
+ ],
+ [
+  "^本地模型只能是 (.+)$",
+  "The local model must be one of $1"
  ]
 ].map(([re, rep]) => [new RegExp(re), rep]);
 

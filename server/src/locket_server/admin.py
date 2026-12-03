@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Config, ConsentRequired, in_container, is_local_url
+from .asr_models import CATALOG, MIRRORS, ModelDownloads, catalog_names
 from .llm import LLMError, OpenAICompatClient, pick_model
 from .network import Tailscale, TailscaleError, lan_addresses
 from .providers import (
@@ -49,7 +50,6 @@ from .sources import SourceManager
 from .store import SCOPES, Principal, Store
 
 OWNER = Principal("owner", frozenset({"read", "write", "admin", "owner"}))
-ASR_MODELS = ("tiny", "base", "small", "medium", "large-v3")
 MODULES = (
     {"id": "audio", "name": "音频", "state": "available", "detail": "电脑麦克风、流式接入(ESP32、手机)、音频文件"},
     {"id": "image", "name": "图片", "state": "planned", "detail": "暂未开放"},
@@ -113,6 +113,7 @@ class AdminService:
         tailscale: Tailscale | None = None,
         lan: Callable[[], list[str]] | None = None,
         embedder: Any | None = None,
+        downloads: ModelDownloads | None = None,
     ) -> None:
         self.store = store
         self.rt = runtime
@@ -121,6 +122,14 @@ class AdminService:
         self._tailscale = tailscale
         self._lan = lan or lan_addresses
         self._embedder = embedder
+        self._downloads = downloads
+        self._pending_asr: dict[str, tuple[Principal, str | None]] = {}  # 下载完成后要切换的模型
+
+    @property
+    def downloads(self) -> ModelDownloads:
+        if self._downloads is None:
+            self._downloads = ModelDownloads(self.rt.cfg.models_dir)
+        return self._downloads
 
     @property
     def tailscale(self) -> Tailscale:
@@ -203,11 +212,18 @@ class AdminService:
 
     def _asr_view(self, cfg: Config) -> dict[str, Any]:
         cloud = cfg.asr.cloud
+        downloads = self.downloads.states()
+        models = [{"name": m.name, "size_mb": m.size_mb, "slow_on_cpu": m.slow_on_cpu,
+                   "downloaded": self.downloads.is_downloaded(m.name)} for m in CATALOG]  # fmt: skip
         return {
             "provider": cfg.asr.provider,
             "model": cfg.asr.model,
             "language": cfg.asr.language,
-            "models": list(ASR_MODELS),
+            "models": models,
+            "downloads": downloads,
+            "pending": next(iter(self._pending_asr), None),
+            "mirror": cfg.asr.mirror,
+            "mirrors": list(MIRRORS),
             "cloud": {
                 "provider": cloud.provider,
                 "base_url": cloud.base_url,
@@ -287,15 +303,46 @@ class AdminService:
     # ---- 语音识别 ----
 
     def set_asr_local(self, p: Principal, model: str, language: str | None = None) -> dict[str, Any]:
+        """模型已下载时立即切换;未下载时先在后台下载,完成后才切换,下载期间继续用原来的模型。"""
         self._admin(p)
-        if model not in ASR_MODELS:
-            raise InvalidInput(f"本地模型只能是 {', '.join(ASR_MODELS)}")
+        if model not in catalog_names():
+            raise InvalidInput(f"本地模型只能是 {', '.join(catalog_names())}")
+        if language is not None and not re.fullmatch(r"[a-z]{0,3}", language):
+            raise InvalidInput("language 为语言代码(如 zh、en),留空为自动识别")
+        if not self.downloads.is_downloaded(model):
+            if language is None and model in self._pending_asr:
+                language = self._pending_asr[model][1]  # 重复点击时沿用之前选的语言
+            self._pending_asr = {model: (p, language)}  # 只保留最后一次选择
+            self.downloads.start(model, self.rt.cfg.asr.mirror, on_done=self._downloaded,
+                                 on_error=lambda msg, m=model: self._download_failed(m, msg))  # fmt: skip
+            self.store.add_admin_log(p.name, "asr_download_start", f"model={model}")
+            return {"ok": True, "downloading": True, "model": model}
+        return self._switch_asr(p, model, language)
+
+    def _switch_asr(self, p: Principal, model: str, language: str | None) -> dict[str, Any]:
         changes: dict[str, Any] = {"asr.provider": "local", "asr.model": model}
         if language is not None:
-            if not re.fullmatch(r"[a-z]{0,3}", language):
-                raise InvalidInput("language 为语言代码(如 zh、en),留空为自动识别")
             changes["asr.language"] = language
         return self._patch(p, "set_asr_local", changes, _detail(changes))
+
+    def _downloaded(self, model: str) -> None:
+        """在下载线程里调用:用户最后一次选的就是这个模型时才切换。"""
+        pending = self._pending_asr.pop(model, None)
+        self.store.add_admin_log(pending[0].name if pending else "locket", "asr_download_done", f"model={model}")
+        if pending is not None:
+            self._switch_asr(pending[0], model, pending[1])
+
+    def _download_failed(self, model: str, message: str) -> None:
+        pending = self._pending_asr.pop(model, None)
+        self.store.add_admin_log(pending[0].name if pending else "locket", "asr_download_failed",
+                                 f"model={model} {message[:120]}")  # fmt: skip
+
+    def set_asr_mirror(self, p: Principal, mirror: str) -> dict[str, Any]:
+        self._admin(p)
+        mirror = (mirror or "").strip().rstrip("/")
+        if mirror and (urlparse(mirror).scheme != "https" or not urlparse(mirror).hostname):
+            raise InvalidInput("下载源必须是 https:// 开头的地址,留空为 Hugging Face 官方")
+        return self._patch(p, "set_asr_mirror", {"asr.mirror": mirror}, f"mirror={urlparse(mirror).hostname or 'huggingface'}")
 
     def use_asr(self, p: Principal, provider: str) -> dict[str, Any]:
         """在本地和已配置好的云端 ASR 之间切换。"""

@@ -32,6 +32,7 @@ DEFAULTS: dict[str, Any] = {
         "model": "small",
         "language": "",
         "models_dir": "",
+        "mirror": "",  # 模型下载源:空 = Hugging Face 官方(或 HF_ENDPOINT),https://hf-mirror.com = 国内镜像
         "cloud": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False},
     },
     "llm": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False, "consented": []},
@@ -108,6 +109,7 @@ class ASRConfig:
     language: str
     models_dir: str
     cloud: Endpoint
+    mirror: str = ""
 
 
 @dataclass(frozen=True)
@@ -317,6 +319,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             language=str(asr["language"]),
             models_dir=str(asr["models_dir"]),
             cloud=_endpoint(asr["cloud"], ASR_PROVIDERS),
+            mirror=str(asr["mirror"]).strip().rstrip("/"),
         ),
         llm=_build_llm(llm),
         speaker=SpeakerConfig(
