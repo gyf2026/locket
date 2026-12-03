@@ -24,12 +24,13 @@ h3 { font-size: 14px; margin: 12px 0 6px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
 .card.disabled { opacity: .6; }
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; }
+/* 标签列最多占一半宽,太长时自己换行;值按词换行,只有一个词放不下(长网址、路径)时才在词中间断开 */
+.kv { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 4px 14px; align-items: baseline; }
 .kv dt { color: var(--muted); }
-.kv dd { margin: 0; word-break: break-all; }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
-.badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; background: var(--chip); }
+.badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; background: var(--chip); white-space: nowrap; }
 .badge.ok { background: #d3f9d8; color: #1b5e20; }
 .badge.warn { background: #ffe8cc; color: #9a3412; }
 .badge.bad { background: #ffe3e3; color: #a51111; }
