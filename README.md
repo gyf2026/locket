@@ -19,7 +19,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 - **Knows who spoke**: enroll your voice once in the console (20 seconds of reading aloud), and every sentence is labeled "me" or "other". Your voiceprint never leaves the machine.
 - **Organizes memories** with an LLM of your choice: GLM, DeepSeek, OpenAI, OpenRouter (API key or one-click OAuth login), or a local model via Ollama.
 - **Serves memories over MCP** (stdio and Streamable HTTP): context, search by keyword/topic/person/date, conversations, profile, and observations written back by agents. Each agent gets its own token with `read` / `write` / `admin` scopes.
-- **Admin console** at `http://localhost:8765/`: set up models, pause listening, manage devices, tokens, phone access, and browse or delete memories. Agents with `admin` scope can do the day-to-day parts ("pause recording", "switch to DeepSeek") through MCP.
+- **Admin console** at `http://localhost:8765/`: set up models, pause listening, organize now instead of waiting for the next run, manage devices, tokens, phone access, and browse or delete memories. Agents with `admin` scope can do the day-to-day parts ("pause recording", "switch to DeepSeek") through MCP.
 - **Talk to it**: on the ESP32 device, start a sentence with the wake word ("小智") and the memory agent answers by voice.
 - **Forgets by default**: raw audio is deleted after 24 hours unless you keep it.
 

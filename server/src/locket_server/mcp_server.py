@@ -195,6 +195,10 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
     def forget_voiceprint(ctx: Context) -> dict[str, Any]:
         return run(ctx, admin.forget_voiceprint)
 
+    @mcp.tool(description="立即整理:不等定时任务,把还没整理的转写马上整理成摘要或交谈记忆,并更新今天的画像。可能需要几十秒。需要 admin。")
+    def organize_now(ctx: Context) -> dict[str, Any]:
+        return run(ctx, admin.organize_now)
+
     @mcp.tool(description="读取最近的管理操作记录:谁在什么时间改了什么。需要 admin。")
     def get_admin_log(ctx: Context, limit: int = 20) -> dict[str, Any]:
         return {"log": run(ctx, lambda p: admin.admin_log(p, limit))}

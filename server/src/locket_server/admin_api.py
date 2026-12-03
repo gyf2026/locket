@@ -205,6 +205,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
         ("POST", "/general", lambda p, b: a.set_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
+        ("GET", "/organize", lambda p, b: a.organize_status(p)),
+        ("POST", "/organize", lambda p, b: a.organize_now(p)),
         # 网络接入
         ("GET", "/access", lambda p, b: a.access_status(p)),
         ("POST", "/access/lan", lambda p, b: a.set_lan_access(p, bool(_bool(b, "enabled")))),

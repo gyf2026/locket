@@ -676,6 +676,31 @@ class AdminService:
         self.store.add_admin_log(p.name, "forget_voiceprint", f"removed={removed}")
         return {"ok": True, "removed": removed}
 
+    # ---- 立即整理(需求 3.8) ----
+
+    def organize_status(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        summarizer = getattr(self.rt, "summarizer", None)
+        return {"pending": summarizer.pending() if summarizer else 0,
+                "busy": bool(summarizer and summarizer.lock.locked()),
+                "enabled": self.rt.cfg.llm.enabled}  # fmt: skip
+
+    def organize_now(self, p: Principal) -> dict[str, Any]:
+        """不等定时任务,马上整理还没整理的转写,并更新今天的画像。"""
+        from .timeutil import utcnow
+
+        self._admin(p)
+        summarizer = getattr(self.rt, "summarizer", None)
+        if summarizer is None:
+            raise InvalidInput("立即整理只能在 serve 运行时进行")
+        if summarizer.chat is None:
+            raise InvalidInput("还没有配置记忆整理模型,请先在「记忆整理」页配置")
+        result = summarizer.organize_now(utcnow())
+        if result["summaries"] is None:
+            raise InvalidInput("调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查")
+        self.store.add_admin_log(p.name, "organize_now", f"summaries={result['summaries']} profile={result['profile']}")
+        return {"ok": True, **result, "pending": summarizer.pending()}
+
     # ---- 网络接入(需求 19) ----
 
     def access_status(self, p: Principal) -> dict[str, Any]:

@@ -368,7 +368,15 @@ const UI = {
  "模型越大越准、越慢。没有下载过的模型会在后台下载,完成后才切换。": "Bigger models are more accurate and slower. Models you haven't downloaded are downloaded in the background first, then switched to.",
  "开始下载 {0},完成后自动切换": "Downloading {0}; it switches automatically when done",
  "模型下载源": "Model download source",
- "保存下载源": "Save download source"
+ "保存下载源": "Save download source",
+ "立即整理": "Organize now",
+ "正在整理…": "Organizing…",
+ "{0} 句待整理": "{0} lines waiting",
+ "没有待整理的内容": "Nothing waiting",
+ "整理中…": "Organizing…",
+ "整理完成:新增 {0} 条记忆": "Done: {0} new memories",
+ ",画像已更新": ", profile updated",
+ "先配置记忆整理模型": "Set up a memory organizer model first"
 };
 
 const BACKEND = {
@@ -421,7 +429,10 @@ const BACKEND = {
  "录音太长,请控制在 2 分钟以内": "The recording is too long; keep it under 2 minutes",
  "阈值应为数字": "The threshold must be a number",
  "阈值应在 0.3 到 0.95 之间": "The threshold must be between 0.3 and 0.95",
- "下载源必须是 https:// 开头的地址,留空为 Hugging Face 官方": "The download source must start with https://; leave empty for Hugging Face"
+ "下载源必须是 https:// 开头的地址,留空为 Hugging Face 官方": "The download source must start with https://; leave empty for Hugging Face",
+ "立即整理只能在 serve 运行时进行": "Organize now only works while locket serve is running",
+ "还没有配置记忆整理模型,请先在「记忆整理」页配置": "No memory organizer model yet. Set one up on the Memory organizer page.",
+ "调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查": "The memory organizer model call failed. Send a test message on the Memory organizer page to check."
 };
 
 const PATTERNS = [

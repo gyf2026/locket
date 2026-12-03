@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from datetime import date, datetime, time, timedelta, tzinfo
 
 from .llm import ChatClient, LLMError
@@ -79,21 +80,40 @@ class Summarizer:
         self.gap = gap  # 间隔超过这个时长的分段分成两件事
         self.settle = settle  # 最后一段距今不足这个时长,视为对话还在进行,下轮再总结
         self.max_chars = max_chars
+        self.lock = threading.Lock()  # 定时整理和「立即整理」不同时调用模型
 
-    def tick(self, now: datetime) -> dict[str, int | None]:
-        return {"summaries": self.run_summary(now), "profiles": self.run_profile(now)}
+    def tick(self, now: datetime) -> dict[str, int | None | bool]:
+        """定时任务。正在手动整理时本轮跳过。"""
+        if not self.lock.acquire(blocking=False):
+            return {"summaries": None, "profiles": None, "busy": True}
+        try:
+            return {"summaries": self.run_summary(now), "profiles": self.run_profile(now)}
+        finally:
+            self.lock.release()
+
+    def organize_now(self, now: datetime) -> dict[str, int | None]:
+        """立即整理:最后一段也不再等对话结束;再用今天的记忆更新画像。"""
+        with self.lock:
+            summaries = self.run_summary(now, settle=timedelta(0))
+            profile = self.run_profile(now, day=now.astimezone(self.tz).date()) if summaries is not None else None
+            return {"summaries": summaries, "profile": profile}
+
+    def pending(self) -> int:
+        """还没整理的转写句数。"""
+        job = self.store.get_job(SUMMARY_JOB)
+        return len(self.store.segments_after(int(job.cursor) if job and job.cursor else 0))
 
     # ---- 摘要 ----
 
-    def run_summary(self, now: datetime) -> int | None:
-        """返回新写入的摘要条数;未配置 LLM 或调用失败时返回 None。"""
+    def run_summary(self, now: datetime, settle: timedelta | None = None) -> int | None:
+        """返回新写入的摘要条数;未配置 LLM 或调用失败时返回 None。settle 覆盖「等对话结束」的时长。"""
         if self.chat is None:
             return None
         job = self.store.get_job(SUMMARY_JOB)
         cursor = int(job.cursor) if job and job.cursor else 0
         segments = self.store.segments_after(cursor)
         written = 0
-        for window in self._windows(segments, now):
+        for window in self._windows(segments, now, self.settle if settle is None else settle):
             is_conversation = _is_conversation(window)
             text = self._ask(self._summary_prompt(is_conversation), self._format_segments(window))
             if text is None:
@@ -103,7 +123,7 @@ class Summarizer:
             self.store.set_job(SUMMARY_JOB, now, str(window[-1].id))
         return written
 
-    def _windows(self, segments: list[Segment], now: datetime) -> list[list[Segment]]:
+    def _windows(self, segments: list[Segment], now: datetime, settle: timedelta) -> list[list[Segment]]:
         windows: list[list[Segment]] = []
         current: list[Segment] = []
         size = 0
@@ -116,7 +136,7 @@ class Summarizer:
                 current, size = [], 0
             current.append(s)
             size += len(s.text) + 20
-        if current and now - from_iso(current[-1].ended_at) >= self.settle:
+        if current and now - from_iso(current[-1].ended_at) >= settle:
             windows.append(current)
         return windows
 

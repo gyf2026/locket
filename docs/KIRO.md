@@ -49,7 +49,7 @@ The strategy that made the biggest difference: **write a rule the moment a decis
 
 ## MCP
 
-Locket is itself an MCP server: 11 memory tools and 13 admin tools, over stdio (`locket mcp`, token in `LOCKET_TOKEN`) and Streamable HTTP (`/mcp`, Bearer token). The SDK changed under us (`mcp` 2.x renamed `FastMCP` to `MCPServer`); Kiro read the installed SDK's source and implemented against the new API, including reading the caller's Bearer token from request headers to enforce scopes per tool.
+Locket is itself an MCP server: 11 memory tools and 14 admin tools, over stdio (`locket mcp`, token in `LOCKET_TOKEN`) and Streamable HTTP (`/mcp`, Bearer token). The SDK changed under us (`mcp` 2.x renamed `FastMCP` to `MCPServer`); Kiro read the installed SDK's source and implemented against the new API, including reading the caller's Bearer token from request headers to enforce scopes per tool.
 
 The repo ships a workspace MCP config, [`.kiro/settings/mcp.json`](../.kiro/settings/mcp.json), that connects Kiro to a running Locket over HTTP. The token is referenced as `${LOCKET_TOKEN}`, so the file holds no secret and can be committed. Read-only tools are auto-approved; admin tools such as `pause_listening` ask for confirmation each time. With it, Kiro can answer "what did I decide in this morning's meeting?" from your own memories, or pause the mic when asked.
 

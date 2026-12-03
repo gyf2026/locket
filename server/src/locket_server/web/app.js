@@ -177,7 +177,8 @@ async function pageOverview(main) {
     h("div", { class: "card" }, h("h2", {}, t("电脑麦克风")), h("p", {}, badge(micText, micKind)),
       mic.error ? h("p", { class: "muted small" }, tb(mic.error)) : null, pauseBtn),
     h("div", { class: "card" }, h("h2", {}, t("语音识别")), h("p", {}, modeBadge(st.privacy.asr.mode), " ", tb(st.privacy.asr.detail))),
-    h("div", { class: "card" }, h("h2", {}, t("记忆整理")), h("p", {}, modeBadge(st.privacy.llm.mode), " ", tb(st.privacy.llm.detail))),
+    h("div", { class: "card" }, h("h2", {}, t("记忆整理")), h("p", {}, modeBadge(st.privacy.llm.mode), " ", tb(st.privacy.llm.detail)),
+      organizeBox(settings.llm.enabled)),
     h("div", { class: "card" }, h("h2", {}, t("说话人")), h("p", {}, modeBadge(st.privacy.speaker.mode), " ", tb(st.privacy.speaker.detail))),
   ));
 
@@ -465,6 +466,37 @@ async function pageSources(main) {
   );
 }
 
+// ---------- 立即整理 ----------
+
+// 「立即整理」按钮和待整理句数。整理可能要几十秒,期间按钮显示「整理中…」。
+function organizeBox(enabled) {
+  const note = h("span", { class: "muted small" });
+  const btn = h("button", { type: "button", disabled: !enabled }, t("立即整理"));
+  const refresh = async () => {
+    try {
+      const st = await api("/api/admin/organize");
+      note.textContent = st.busy ? t("正在整理…") : st.pending ? t("{0} 句待整理", st.pending) : t("没有待整理的内容");
+      btn.disabled = !st.enabled || st.busy || !st.pending;
+    } catch (err) { note.textContent = ""; }
+  };
+  btn.addEventListener("click", async () => {
+    btn.disabled = true; btn.textContent = t("整理中…"); note.textContent = "";
+    try {
+      const r = await api("/api/admin/organize", {});
+      toast(t("整理完成:新增 {0} 条记忆", r.summaries) + (r.profile ? t(",画像已更新") : ""));
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.textContent = t("立即整理");
+      refresh();
+    }
+  });
+  if (!enabled) note.textContent = t("先配置记忆整理模型");
+  else refresh();
+  return h("div", { class: "row" }, btn, note);
+}
+
 // ---------- 重启 ----------
 
 function restartButton() {
@@ -594,6 +626,7 @@ async function pageMemories(main) {
     h("div", { class: "card" },
       h("div", { class: "row" }, dateInput, search,
         h("button", { onclick: () => go(search.value.trim() ? { q: search.value.trim() } : { date }) }, t("检索"))),
+      organizeBox(true),
       tags.topics.length ? h("div", {}, h("span", { class: "muted small" }, t("主题")), h("div", { class: "chips" }, tags.topics.map((t) => chip(t.name, "topic", t.name === topic)))) : null,
       tags.people.length ? h("div", {}, h("span", { class: "muted small" }, t("人物")), h("div", { class: "chips" }, tags.people.map((t) => chip(t.name, "person", t.name === person)))) : null),
     results,
