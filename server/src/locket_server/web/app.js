@@ -875,14 +875,26 @@ async function pageVoice(main) {
   const threshold = h("input", { type: "number", min: "0.3", max: "0.95", step: "0.01", value: v.threshold, onchange: saveThreshold });
   thresholdNote.textContent = t("当前生效:{0}", v.threshold);
   const testResult = h("div", {});
-  const enrollCard = h("div", { class: "card" }, h("h2", {}, v.enrolled ? t("重新录入声纹") : t("录入声纹")),
+  const label = h("input", { type: "text", maxlength: "40", placeholder: t("备注,如 平时、开会、嗓子哑、嘈杂环境") });
+  const full = v.samples.length >= v.max_samples;
+  const samplesCard = v.samples.length ? h("div", { class: "card" }, h("h2", {}, t("我的声音样本({0}/{1})", v.samples.length, v.max_samples)),
+    h("p", { class: "muted small" }, t("判断时和每份样本比较,取最像的一份。状态不同时(开会、嗓子哑、嘈杂环境)可以各录一份。")),
+    h("table", {}, h("tr", {}, h("th", {}, t("备注")), h("th", {}, t("录入于")), h("th", {}, "")),
+      v.samples.map((x) => h("tr", {}, h("td", {}, tb(x.label) || "—"), h("td", {}, fmtTime(x.created_at)),
+        h("td", {}, h("button", { class: "danger", onclick: async () => {
+          if (!confirm(v.samples.length === 1 ? t("删除最后一份样本?之后不再区分「我」和「他人」。") : t("删除这份样本?"))) return;
+          await act(() => api("/api/admin/voice/samples/delete", { id: x.id }), t("已删除")); route();
+        } }, t("删除"))))))) : null;
+  const enrollCard = h("div", { class: "card" }, h("h2", {}, v.enrolled ? t("添加一份样本") : t("录入声纹")),
+    full ? h("div", { class: "banner warn" }, t("已有 {0} 份样本,请先删除不需要的。", v.max_samples)) : null,
     h("p", { class: "muted small" }, t("用平常的语气连续说 {0} 秒左右,可以读下面这段话。周围尽量安静,只有你一个人说话。", ENROLL_S)),
+    h("label", { class: "field" }, h("span", {}, t("备注(可选)")), label),
     h("blockquote", { class: "read-aloud" }, t("今天我想先把手头的工作整理一下,然后和团队开个短会,讨论项目进度、预算和下周的安排。会后我要回几封邮件,下午去看看原型的外壳做得怎么样。晚上回家的路上,顺便买点水果和明天的早饭。")),
     recorderUi(ENROLL_S, t("开始录音"), async (buffer, status) => {
       try {
-        await apiAudio("/api/admin/voice/enroll", buffer);
+        await apiAudio("/api/admin/voice/enroll?" + new URLSearchParams({ label: label.value.trim() }), buffer);
       } catch (err) { status.textContent = ""; throw err; }
-      toast(t("声纹已录入,只保存在本机。"));
+      toast(v.enrolled ? t("已添加一份样本,只保存在本机。") : t("声纹已录入,只保存在本机。"));
       route();
     }));
   const testCard = h("div", { class: "card" }, h("h2", {}, t("测试")),
@@ -892,7 +904,8 @@ async function pageVoice(main) {
       const r = await apiAudio("/api/admin/voice/test", buffer);
       status.textContent = "";
       setKids(testResult, h("div", { class: "banner " + (r.verdict === "me" ? "info" : "warn") },
-        t("判断为:{0}。相似度平均 {1},最低 {2},最高 {3}(阈值 {4})。", r.verdict === "me" ? t("我") : t("他人"), r.mean, r.min, r.max, r.threshold)));
+        t("判断为:{0}。相似度平均 {1},最低 {2},最高 {3}(阈值 {4})。", r.verdict === "me" ? t("我") : t("他人"), r.mean, r.min, r.max, r.threshold),
+        v.samples.length > 1 ? " " + t("最接近的样本:{0}", tb(r.best_label) || "#" + r.best_id) : ""));
     }), testResult);
   setKids(main,
     h("h1", {}, t("声纹")),
@@ -906,9 +919,10 @@ async function pageVoice(main) {
       h("div", { class: "row" }, h("span", { class: "muted small" }, t("判断阈值")), threshold,
         h("button", { onclick: saveThreshold }, t("保存")), thresholdNote),
       v.enrolled ? h("button", { class: "danger", onclick: async () => {
-        if (!confirm(t("删除声纹?之后不再区分「我」和「他人」。"))) return;
+        if (!confirm(t("删除全部声纹样本?之后不再区分「我」和「他人」。"))) return;
         await act(() => api("/api/admin/voice/forget", {}), t("已删除声纹")); route();
-      } }, t("删除声纹")) : null),
+      } }, t("删除全部样本")) : null),
+    samplesCard,
     enrollCard,
     v.enrolled ? testCard : null);
 }

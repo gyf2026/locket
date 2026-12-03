@@ -129,3 +129,24 @@ def test_no_browser_flag() -> None:
     from locket_server import cli
 
     assert cli.build_parser().parse_args(["serve", "--no-browser"]).no_browser is True
+
+
+def test_add_samples_with_labels_and_delete(rt: Runtime) -> None:
+    c = client(rt)
+    assert c.post("/api/admin/voice/enroll?label=平时", content=tone(12, 220), headers=W).status_code == 200
+    assert c.post("/api/admin/voice/enroll?label=嗓子哑", content=tone(12, 520), headers=W).status_code == 200
+    v = c.get("/api/admin/voice").json()
+    assert [s["label"] for s in v["samples"]] == ["平时", "嗓子哑"] and v["max_samples"] == 10
+    r = c.post("/api/admin/voice/test", content=tone(5, 520), headers=W).json()
+    assert r["verdict"] == "me" and r["best_label"] == "嗓子哑"
+    sid = v["samples"][0]["id"]
+    assert c.post("/api/admin/voice/samples/delete", json={"id": sid}, headers={"X-Locket-Admin": "1"}).status_code == 200
+    assert [s["label"] for s in c.get("/api/admin/voice").json()["samples"]] == ["嗓子哑"]
+
+
+def test_sample_limit(rt: Runtime) -> None:
+    assert rt.admin is not None
+    for i in range(10):
+        rt.admin.enroll_voice(OWNER, tone(12), label=str(i))
+    with pytest.raises(InvalidInput, match="10"):
+        rt.admin.enroll_voice(OWNER, tone(12))

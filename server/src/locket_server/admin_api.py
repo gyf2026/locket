@@ -202,6 +202,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
         ("POST", "/voice/forget", lambda p, b: a.forget_voiceprint(p)),
+        ("POST", "/voice/samples/delete", lambda p, b: a.delete_voice_sample(p, b.get("id"))),
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
         ("POST", "/general", lambda p, b: a.set_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
@@ -238,8 +239,8 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     for method, path, fn in admin_routes(admin, service):
         _add(router, store, method, "/api/admin" + path, fn)
 
-    for path, method in (("/api/admin/voice/enroll", admin.enroll_voice), ("/api/admin/voice/test", admin.test_voice)):
-        _add_binary(router, store, path, method)
+    _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(p, raw, q.get("label", "")))
+    _add_binary(router, store, "/api/admin/voice/test", lambda p, raw, q: admin.test_voice(p, raw))
 
     @router.post("/api/admin/llm/openrouter/start")
     async def openrouter_start(request: Request) -> Response:
@@ -261,15 +262,17 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
 MAX_AUDIO_BODY = 4 * 1024 * 1024
 
 
-def _add_binary(router: APIRouter, store: Store, path: str, fn: Callable[[Principal, bytes], Any]) -> None:
-    """请求体是原始 PCM(application/octet-stream),用于网页录入和测试声纹。"""
+def _add_binary(
+    router: APIRouter, store: Store, path: str, fn: Callable[[Principal, bytes, dict[str, str]], Any]
+) -> None:
+    """请求体是原始 PCM(application/octet-stream),用于网页录入和测试声纹;其他参数在查询字符串里。"""
 
     async def endpoint(request: Request) -> Response:
         async def read(p: Principal, _: dict[str, Any]) -> Any:
             raw = await request.body()
             if len(raw) > MAX_AUDIO_BODY:
                 raise ApiError(413, "录音太长,请控制在 2 分钟以内")
-            return await run_in_threadpool(fn, p, raw)
+            return await run_in_threadpool(fn, p, raw, dict(request.query_params))
 
         return await _call_async(request, store, read)
 

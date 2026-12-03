@@ -38,3 +38,12 @@ def no_real_model_download(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("测试中不应真的下载模型")
 
     monkeypatch.setattr("locket_server.asr_models.download", refuse)
+
+
+@pytest.fixture(autouse=True)
+def clean_locket_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """开发者终端里的 LOCKET_* 环境变量不影响测试。"""
+    import os
+
+    for key in [k for k in os.environ if k.startswith("LOCKET_")]:
+        monkeypatch.delenv(key)

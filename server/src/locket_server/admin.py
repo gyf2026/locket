@@ -599,9 +599,12 @@ class AdminService:
     def voice_status(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         vp = self.store.get_voiceprint("me")
+        samples = self.store.voice_samples("me")
         return {
             "enrolled": vp is not None,
             "created_at": vp[3] if vp else None,
+            "samples": [{"id": x.id, "label": x.label, "created_at": x.created_at} for x in samples],
+            "max_samples": MAX_VOICE_SAMPLES,
             "threshold": self.rt.cfg.speaker.threshold,
             "enabled": self.rt.cfg.speaker.enabled,
             "enroll_command": "locket voice enroll",
@@ -617,18 +620,32 @@ class AdminService:
             self._embedder = SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url)  # 首次使用时下载模型
         return self._embedder
 
-    def enroll_voice(self, p: Principal, pcm: bytes) -> dict[str, Any]:
-        """浏览器录的 16kHz 单声道 PCM。声纹是生物特征,只有本人能录入。"""
-        from .speaker import EnrollError, enroll, save_voiceprint
+    def enroll_voice(self, p: Principal, pcm: bytes, label: str = "") -> dict[str, Any]:
+        """增加一份自己的声音样本(浏览器录的 16kHz 单声道 PCM)。声纹是生物特征,只有本人能录入。"""
+        from .speaker import EnrollError, add_voice_sample, enroll
 
         self._owner(p, "录入声纹")
         _check_pcm(pcm)
+        if len(self.store.voice_samples("me")) >= MAX_VOICE_SAMPLES:
+            raise InvalidInput(f"最多保存 {MAX_VOICE_SAMPLES} 份声音样本,请先删除不需要的")
+        label = (label or "").strip()[:40]
         try:
             vector = enroll(pcm, self.embedder)
         except EnrollError as err:
             raise InvalidInput(str(err)) from None
-        save_voiceprint(self.store, vector, self.embedder.model_name)
+        add_voice_sample(self.store, vector, self.embedder.model_name, label)
         self.store.add_admin_log(p.name, "enroll_voice", f"seconds={len(pcm) // 32000}")
+        return {"ok": True, **self.voice_status(p)}
+
+    def delete_voice_sample(self, p: Principal, sample_id: Any) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            sid = int(sample_id)
+        except (TypeError, ValueError):
+            raise InvalidInput("id 应为整数") from None
+        if not self.store.delete_voice_sample(sid):
+            raise InvalidInput("没有找到这份样本")
+        self.store.add_admin_log(p.name, "delete_voice_sample", f"id={sid}")
         return {"ok": True, **self.voice_status(p)}
 
     def test_voice(self, p: Principal, pcm: bytes) -> dict[str, Any]:
@@ -640,18 +657,22 @@ class AdminService:
         row = self.store.get_voiceprint(ME)
         if row is None:
             raise InvalidInput("还没有录入声纹")
-        vector, dim, model, _ = row
-        if model != self.embedder.model_name:
-            raise InvalidInput("声纹由另一个模型生成,请重新录入")
         import numpy as np
 
-        scores = [w.score for w in score_windows(pcm, self.embedder, np.frombuffer(vector, dtype=np.float32, count=dim))]
+        samples = [x for x in self.store.voice_samples(ME) if x.model == self.embedder.model_name]
+        if not samples:
+            raise InvalidInput("声纹由另一个模型生成,请重新录入")
+        prints = np.vstack([np.frombuffer(x.vector, dtype=np.float32, count=x.dim) for x in samples])
+        scores = [w.score for w in score_windows(pcm, self.embedder, prints)]
         if not scores:
             raise InvalidInput("没有检测到语音")
+        per_sample = [float(np.mean([w.score for w in score_windows(pcm, self.embedder, v)])) for v in prints]
+        best = samples[int(np.argmax(per_sample))]
         threshold = self.rt.cfg.speaker.threshold
         mean = float(np.mean(scores))
         return {"mean": round(mean, 3), "min": round(min(scores), 3), "max": round(max(scores), 3),
-                "windows": len(scores), "threshold": threshold, "verdict": "me" if mean >= threshold else "other"}  # fmt: skip
+                "windows": len(scores), "threshold": threshold, "verdict": "me" if mean >= threshold else "other",
+                "best_label": best.label, "best_id": best.id}  # fmt: skip
 
     def set_speaker(self, p: Principal, threshold: float | None = None, enabled: bool | None = None) -> dict[str, Any]:
         self._admin(p)
@@ -854,6 +875,7 @@ def _detail(changes: dict[str, Any]) -> str:
     return " ".join(f"{k}={v}" for k, v in changes.items())
 
 
+MAX_VOICE_SAMPLES = 10
 MAX_PCM_BYTES = 4 * 1024 * 1024  # 约 2 分钟的 16kHz 单声道
 
 

@@ -376,7 +376,20 @@ const UI = {
  "整理中…": "Organizing…",
  "整理完成:新增 {0} 条记忆": "Done: {0} new memories",
  ",画像已更新": ", profile updated",
- "先配置记忆整理模型": "Set up a memory organizer model first"
+ "先配置记忆整理模型": "Set up a memory organizer model first",
+ "备注,如 平时、开会、嗓子哑、嘈杂环境": "Label, e.g. normal, meeting, hoarse, noisy room",
+ "我的声音样本({0}/{1})": "My voice samples ({0}/{1})",
+ "判断时和每份样本比较,取最像的一份。状态不同时(开会、嗓子哑、嘈杂环境)可以各录一份。": "Each line is compared with every sample and the closest one counts. Record one for each situation (meetings, a hoarse voice, a noisy room).",
+ "备注": "Label",
+ "删除最后一份样本?之后不再区分「我」和「他人」。": "Delete the last sample? Lines will no longer be labeled “me” or “other”.",
+ "删除这份样本?": "Delete this sample?",
+ "添加一份样本": "Add a sample",
+ "已有 {0} 份样本,请先删除不需要的。": "You already have {0} samples; delete one first.",
+ "备注(可选)": "Label (optional)",
+ "已添加一份样本,只保存在本机。": "Sample added and stored on this computer only.",
+ "最接近的样本:{0}": "Closest sample: {0}",
+ "删除全部声纹样本?之后不再区分「我」和「他人」。": "Delete all voice samples? Lines will no longer be labeled “me” or “other”.",
+ "删除全部样本": "Delete all samples"
 };
 
 const BACKEND = {
@@ -390,7 +403,6 @@ const BACKEND = {
  "电脑麦克风、流式接入(ESP32、手机)、音频文件": "Laptop mic, streaming (ESP32, phone), audio files",
  "暂未开放": "Coming soon",
  "已关闭": "Off",
- "未录入声纹(locket voice enroll)": "No voiceprint enrolled (locket voice enroll)",
  "未配置,不做总结": "Not set up, no summaries",
  "本次用 --source network 启动,不使用电脑麦克风": "Started with --source network; laptop mic not used",
  "本次用 --source file 启动,不使用电脑麦克风": "Started with --source file; laptop mic not used",
@@ -432,7 +444,11 @@ const BACKEND = {
  "下载源必须是 https:// 开头的地址,留空为 Hugging Face 官方": "The download source must start with https://; leave empty for Hugging Face",
  "立即整理只能在 serve 运行时进行": "Organize now only works while locket serve is running",
  "还没有配置记忆整理模型,请先在「记忆整理」页配置": "No memory organizer model yet. Set one up on the Memory organizer page.",
- "调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查": "The memory organizer model call failed. Send a test message on the Memory organizer page to check."
+ "调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查": "The memory organizer model call failed. Send a test message on the Memory organizer page to check.",
+ "未录入声纹(在「声纹」页录入)": "No voiceprint enrolled (enroll on the Voiceprint page)",
+ "没有找到这份样本": "Sample not found",
+ "id 应为整数": "id must be an integer",
+ "最初录入": "First enrollment"
 };
 
 const PATTERNS = [
@@ -509,10 +525,6 @@ const PATTERNS = [
   "OpenRouter rejected the authorization (HTTP $1). Log in again."
  ],
  [
-  "^已录入声纹,阈值 (.+)$",
-  "Voiceprint enrolled, threshold $1"
- ],
- [
   "^未知的时区: (.+)$",
   "Unknown time zone: $1"
  ],
@@ -543,6 +555,14 @@ const PATTERNS = [
  [
   "^本地模型只能是 (.+)$",
   "The local model must be one of $1"
+ ],
+ [
+  "^已录入声纹\\((\\d+) 份样本\\),阈值 (.+)$",
+  "Voiceprint enrolled ($1 samples), threshold $2"
+ ],
+ [
+  "^最多保存 (\\d+) 份声音样本,请先删除不需要的$",
+  "You can keep at most $1 voice samples; delete one first"
  ]
 ].map(([re, rep]) => [new RegExp(re), rep]);
 

@@ -97,6 +97,15 @@ CREATE TABLE IF NOT EXISTS memory_tags (
     PRIMARY KEY (memory_id, type, value)
 );
 CREATE INDEX IF NOT EXISTS memory_tags_value ON memory_tags(type, value);
+CREATE TABLE IF NOT EXISTS voice_samples (
+    id INTEGER PRIMARY KEY,
+    person TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    vector BLOB NOT NULL,
+    dim INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS voiceprints (
     name TEXT PRIMARY KEY,
     vector BLOB NOT NULL,
@@ -197,6 +206,16 @@ class MemoryItem:
 
 
 @dataclass(frozen=True)
+class VoiceSample:
+    id: int
+    label: str
+    vector: bytes
+    dim: int
+    model: str
+    created_at: str
+
+
+@dataclass(frozen=True)
 class Segment:
     id: int
     source: str
@@ -269,6 +288,7 @@ class Store:
         check_fts_support(self._conn)
         migrated = self._migrate()
         self._conn.executescript(SCHEMA)
+        self._migrate_voiceprints()
         if migrated:
             self._conn.execute("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")
         self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -850,22 +870,62 @@ class Store:
 
     # ---- 声纹 ----
 
-    def set_voiceprint(self, name: str, vector: bytes, dim: int, model: str) -> None:
+    # ---- 声纹:同一个人可以有多份样本(需求 11.6) ----
+
+    def _migrate_voiceprints(self) -> None:
+        """旧版只有一份声纹(voiceprints 表)。新表为空时把它复制成第一份样本,然后清空旧表。"""
+        if self._conn.execute("SELECT 1 FROM voice_samples LIMIT 1").fetchone():
+            return
+        rows = self._conn.execute("SELECT name, vector, dim, model, created_at FROM voiceprints").fetchall()
+        if not rows:
+            return
+        with self._conn:
+            for name, vector, dim, model, created_at in rows:
+                self._conn.execute(
+                    "INSERT INTO voice_samples(person, label, vector, dim, model, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (name, "最初录入", vector, dim, model, created_at),
+                )
+            self._conn.execute("DELETE FROM voiceprints")
+
+    def add_voice_sample(self, person: str, vector: bytes, dim: int, model: str, label: str = "") -> int:
         with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO voice_samples(person, label, vector, dim, model, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (person, label[:40], vector, dim, model, to_iso(utcnow())),
+            )
+            return int(cur.lastrowid or 0)
+
+    def voice_samples(self, person: str) -> list[VoiceSample]:
+        rows = self._query(
+            "SELECT id, label, vector, dim, model, created_at FROM voice_samples WHERE person = ? ORDER BY id", (person,)
+        )
+        return [VoiceSample(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows]
+
+    def delete_voice_sample(self, sample_id: int) -> bool:
+        with self._tx() as c:
+            return c.execute("DELETE FROM voice_samples WHERE id = ?", (sample_id,)).rowcount > 0
+
+    def set_voiceprint(self, name: str, vector: bytes, dim: int, model: str) -> None:
+        """替换这个人的全部样本(命令行 locket voice enroll 的默认行为)。"""
+        with self._tx() as c:
+            c.execute("DELETE FROM voice_samples WHERE person = ?", (name,))
             c.execute(
-                "INSERT INTO voiceprints(name, vector, dim, model, created_at) VALUES (?, ?, ?, ?, ?)"
-                " ON CONFLICT(name) DO UPDATE SET vector = excluded.vector, dim = excluded.dim,"
-                " model = excluded.model, created_at = excluded.created_at",
+                "INSERT INTO voice_samples(person, label, vector, dim, model, created_at) VALUES (?, '', ?, ?, ?, ?)",
                 (name, vector, dim, model, to_iso(utcnow())),
             )
 
     def get_voiceprint(self, name: str) -> tuple[bytes, int, str, str] | None:
-        rows = self._query("SELECT vector, dim, model, created_at FROM voiceprints WHERE name = ?", (name,))
-        return (rows[0][0], rows[0][1], rows[0][2], rows[0][3]) if rows else None
+        """最近录入的一份样本;用于判断是否已录入和显示录入时间。"""
+        samples = self.voice_samples(name)
+        if not samples:
+            return None
+        last = samples[-1]
+        return last.vector, last.dim, last.model, last.created_at
 
     def delete_voiceprint(self, name: str) -> bool:
+        """删除这个人的全部样本。"""
         with self._tx() as c:
-            return c.execute("DELETE FROM voiceprints WHERE name = ?", (name,)).rowcount > 0
+            return c.execute("DELETE FROM voice_samples WHERE person = ?", (name,)).rowcount > 0
 
     def speaker_counts(self, since: datetime, until: datetime) -> dict[str, int]:
         rows = self._query(

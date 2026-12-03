@@ -375,15 +375,19 @@ def cmd_voice(args: argparse.Namespace, cfg: Config) -> int:
 
     from .app import build_labeler
     from .ingest import SourceUnavailable
-    from .speaker import ME, EnrollError, SherpaEmbedder, SpeakerLabeler, enroll, save_voiceprint, score_windows
+    from .speaker import (
+        ME, EnrollError, SherpaEmbedder, SpeakerLabeler, add_voice_sample, enroll, save_voiceprint, score_windows,
+    )
     from .store import Store
 
     store = Store(cfg.db_path, cfg.audio_dir)
     embedder = SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url)
     try:
         if args.voice_command == "status":
-            row = store.get_voiceprint(ME)
-            print(f"声纹: {'已录入,' + row[3][:19] + ',模型 ' + row[2] if row else '未录入'}")
+            samples = store.voice_samples(ME)
+            print(f"声纹: {'已录入 ' + str(len(samples)) + ' 份样本' if samples else '未录入'}")
+            for x in samples:
+                print(f"  #{x.id} {x.created_at[:19]} {x.label}")
             print(f"说话人标注: {'开启' if cfg.speaker.enabled else '关闭'},阈值 {cfg.speaker.threshold}")
             return 0
         if args.voice_command == "forget":
@@ -392,8 +396,12 @@ def cmd_voice(args: argparse.Namespace, cfg: Config) -> int:
         if args.voice_command == "enroll":
             pcm = _record_or_load(args, cfg, "请用平常的语气连续说话 {seconds:.0f} 秒(读一段文字也可以)…")
             vector = enroll(pcm, embedder)
-            save_voiceprint(store, vector, embedder.model_name)
-            print("声纹已录入,只保存在本机。之后的转写会标注「我」和「他人」。")
+            if args.add:
+                add_voice_sample(store, vector, embedder.model_name, args.label or "")
+                print(f"已增加一份声音样本,现在共 {len(store.voice_samples(ME))} 份。")
+            else:
+                save_voiceprint(store, vector, embedder.model_name)
+                print("声纹已录入(替换了之前的全部样本),只保存在本机。之后的转写会标注「我」和「他人」。")
             print("建议再用 locket voice test 分别测一下自己和别人的声音,确认阈值合适。")
             return 0
         labeler = build_labeler(cfg, store) or SpeakerLabeler(store, embedder, cfg.speaker.threshold)
@@ -643,6 +651,9 @@ def build_parser() -> argparse.ArgumentParser:
         vp = voice.add_parser(name, help=text)
         vp.add_argument("--file", help="用音频文件代替麦克风")
         vp.add_argument("--seconds", type=float, default=25 if name == "enroll" else 8, help="麦克风录音时长")
+        if name == "enroll":
+            vp.add_argument("--add", action="store_true", help="增加一份样本(例如开会、嗓子哑时的声音),不替换已有的")
+            vp.add_argument("--label", default="", help="样本备注,配合 --add")
         vp.set_defaults(func=cmd_voice)
     voice.add_parser("status", help="查看声纹状态").set_defaults(func=cmd_voice)
     voice.add_parser("forget", help="删除声纹").set_defaults(func=cmd_voice)

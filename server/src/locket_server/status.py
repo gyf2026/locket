@@ -32,9 +32,10 @@ def storage_check(data_dir: Path) -> tuple[bool, str | None]:
 def speaker_mode(cfg: Config, store: Store) -> dict[str, str]:
     if not cfg.speaker.enabled:
         return {"mode": "off", "detail": "已关闭"}
-    if store.get_voiceprint("me") is None:
-        return {"mode": "off", "detail": "未录入声纹(locket voice enroll)"}
-    return {"mode": "local", "detail": f"已录入声纹,阈值 {cfg.speaker.threshold}"}
+    count = len(store.voice_samples("me"))
+    if not count:
+        return {"mode": "off", "detail": "未录入声纹(在「声纹」页录入)"}
+    return {"mode": "local", "detail": f"已录入声纹({count} 份样本),阈值 {cfg.speaker.threshold}"}
 
 
 def privacy_modes(cfg: Config) -> dict[str, dict[str, str]]:

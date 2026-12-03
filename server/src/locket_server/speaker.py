@@ -143,7 +143,9 @@ def enroll(pcm: bytes, embedder: SpeakerEmbedder) -> np.ndarray:
 
 
 def score_windows(pcm: bytes, embedder: SpeakerEmbedder, voiceprint: np.ndarray) -> list[WindowScore]:
-    return [WindowScore(s, e, float(embedder.embed(w) @ voiceprint)) for s, e, w in voiced_windows(pcm)]
+    """voiceprint 可以是一份(一维)或多份样本(二维,每行一份);多份时取最高的相似度。"""
+    prints = np.atleast_2d(voiceprint)
+    return [WindowScore(s, e, float(np.max(prints @ embedder.embed(w)))) for s, e, w in voiced_windows(pcm)]
 
 
 # ---- 拆句 ----
@@ -217,15 +219,17 @@ class SpeakerLabeler:
         self.embedder = embedder
         self.threshold = threshold
 
+    def voiceprints(self) -> np.ndarray | None:
+        """当前模型生成的全部样本,每行一份;没有时返回 None。"""
+        samples = self.store.voice_samples(ME)
+        usable = [np.frombuffer(x.vector, dtype=np.float32, count=x.dim) for x in samples
+                  if x.model == self.embedder.model_name]  # fmt: skip
+        if samples and not usable:
+            log.warning("声纹样本由另一个模型生成,与当前模型 %s 不一致,请重新录入", self.embedder.model_name)
+        return np.vstack(usable) if usable else None
+
     def voiceprint(self) -> np.ndarray | None:
-        row = self.store.get_voiceprint(ME)
-        if row is None:
-            return None
-        vector, dim, model, _ = row
-        if model != self.embedder.model_name:
-            log.warning("声纹由模型 %s 生成,与当前模型 %s 不一致,请重新录入", model, self.embedder.model_name)
-            return None
-        return np.frombuffer(vector, dtype=np.float32, count=dim)
+        return self.voiceprints()
 
     def label(self, pcm: bytes, transcript: Transcript) -> list[Utterance] | None:
         vp = self.voiceprint()
@@ -247,3 +251,9 @@ class SpeakerLabeler:
 def save_voiceprint(store: Store, vector: np.ndarray, model: str) -> None:
     vec = np.asarray(vector, dtype=np.float32)
     store.set_voiceprint(ME, vec.tobytes(), int(vec.shape[0]), model)
+
+
+def add_voice_sample(store: Store, vector: np.ndarray, model: str, label: str = "") -> int:
+    """增加一份「我」的样本,不影响已有样本。"""
+    vec = np.asarray(vector, dtype=np.float32)
+    return store.add_voice_sample(ME, vec.tobytes(), int(vec.shape[0]), model, label)
