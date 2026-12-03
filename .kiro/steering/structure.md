@@ -7,6 +7,7 @@ server/           电脑端服务(Python)
     config.py     配置加载
     store.py      SQLite 存储与 24 小时清理
     asr.py        语音识别接口与 faster-whisper 实现(含词级时间戳)
+    asr_models.py 本地语音识别模型目录、是否已下载、后台下载与进度
     speaker.py    声纹录入与「我/他人」标注
     opus.py       Opus 编解码(小智设备音频)
     tts.py        语音合成(本地 MeloTTS、云端)

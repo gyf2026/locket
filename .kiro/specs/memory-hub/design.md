@@ -412,6 +412,17 @@ provider = ""                 # openai | custom
 - SpeakerLabeler 每次标注都从数据库读声纹,所以网页录入后马上生效,不需要重启。
 - 自动打开:`serve` 第一轮启动时开一个后台线程,轮询 `http://127.0.0.1:<端口>/api/status`(最多 30 秒),成功后 `webbrowser.open("http://localhost:<端口>/")`。容器里、标准错误不是终端、或 `--no-browser` 时不打开。
 
+## 本地语音识别模型的下载(需求 2.5 到 2.7)
+
+- `asr_models.py`:模型目录 `CATALOG`(tiny、base、small、medium、large-v3-turbo、large-v3;约 75MB、145MB、460MB、1.5GB、1.6GB、3GB),每项标注在 CPU 上是否偏慢。仓库 id 沿用 faster-whisper 的对照表。
+- `is_downloaded(name, root)`:`faster_whisper.utils.download_model(..., local_files_only=True)` 成功即已下载。
+- 下载:`huggingface_hub.snapshot_download(repo, cache_dir=root, allow_patterns=faster-whisper 的文件列表, endpoint=镜像)`。进度按模型目录总字节数的增量估算(不依赖 huggingface_hub 内部的进度回调,xet 存储下回调不可靠),上限是目录里的大小。
+- `ModelDownloads`:每个模型一个后台线程,状态 idle | downloading(已下载字节、总字节)| done | error(原因)。同一模型不会重复下载。
+- `AdminService.set_asr_local(model)`:模型已下载时立即切换(原行为);未下载时启动下载、记下「下载完成后切换到哪个模型和语言」,返回 `{downloading: true}`,配置不变。下载成功后在下载线程里执行切换(写配置、Runtime.apply),操作记录写发起人;失败则只记录错误。
+- `LocalWhisperASR` 首次加载时如果本地没有模型(例如手工改了配置),也走同一个下载函数和镜像设置。
+- 配置 `[asr] mirror = ""`:空为 Hugging Face 官方(或环境变量 HF_ENDPOINT),`https://hf-mirror.com` 为国内镜像。管理后台可以切换。
+- 管理后台「语音识别」页:模型列表显示大小、已下载、偏慢提示;下载中每秒刷新进度条;失败时显示原因并建议切换镜像。
+
 ## 以后再做:打通其他产品的记忆(2026-12-02 讨论)
 
 定位是「耳朵加大脑」:自带的记忆中心保留并作为默认选项,外部系统只做补充。按优先级:
