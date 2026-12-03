@@ -412,6 +412,13 @@ provider = ""                 # openai | custom
 - SpeakerLabeler 每次标注都从数据库读声纹,所以网页录入后马上生效,不需要重启。
 - 自动打开:`serve` 第一轮启动时开一个后台线程,轮询 `http://127.0.0.1:<端口>/api/status`(最多 30 秒),成功后 `webbrowser.open("http://localhost:<端口>/")`。容器里、标准错误不是终端、或 `--no-browser` 时不打开。
 
+## 立即整理(需求 3.8)
+
+- `Summarizer.run_summary(now, settle=None)`:settle 为 0 时最后一段不再等「对话结束 2 分钟」。`Summarizer` 加一把锁,定时任务和手动整理不会同时调用模型;拿不到锁时手动整理等待,定时任务本轮跳过。
+- `Summarizer.pending(now)`:还没整理的分段句数(游标之后)。
+- `AdminService.organize_now(p)`(admin):没配置模型时报错;否则 `run_summary(now, settle=0)`,再 `run_profile(now, day=今天)`;返回 `{summaries, profile, pending}`,写操作记录。模型调用失败时返回已写入的条数和错误。
+- 接口 `POST /api/admin/organize`、`GET /api/admin/organize`(待整理句数);MCP 工具 `organize_now`(admin)。页面:概览的「记忆整理」卡片和「记忆」页各一个按钮,旁边显示待整理句数,整理期间按钮显示「整理中…」。
+
 ## 本地语音识别模型的下载(需求 2.5 到 2.7)
 
 - `asr_models.py`:模型目录 `CATALOG`(tiny、base、small、medium、large-v3-turbo、large-v3;约 75MB、145MB、460MB、1.5GB、1.6GB、3GB),每项标注在 CPU 上是否偏慢。仓库 id 沿用 faster-whisper 的对照表。
