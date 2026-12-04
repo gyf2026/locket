@@ -12,6 +12,26 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 |---|---|
 | ![Admin console: pick a model provider](docs/images/console-overview-en.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories-en.png) |
 
+## Highlights
+
+- **Ears and brain in one.** Most agent memory tools only remember what you type into a chat. Locket also captures what is said around you in real life and turns it into structured memories: conversations with decisions and to-dos, topics, people and a daily profile.
+- **Your audio stays home.** Recording, transcription and voiceprints run on your own computer. Raw audio is deleted after 24 hours. Cloud ASR or a cloud LLM only runs after you explicitly consent in the config or the console.
+- **One memory, every agent.** Memories are served over the open MCP standard, so Kiro, Claude, Cursor or your own agent all see the same history. Agents can also write back what they notice about you. Each agent has its own token and scopes.
+- **Knows who said what.** A 20-second voice enrollment lets Locket label every sentence "me" or "other", so the memory is about you, not the whole room.
+- **No hardware required, but hardware welcome.** Start with the laptop mic. Add a phone by scanning a QR code, or an ESP32 board running the unmodified open-source xiaozhi firmware, which you can also ask questions by voice.
+- **Any model, switchable live.** GLM, DeepSeek, OpenAI, OpenRouter (one-click login) or a fully offline Ollama model. Switch from the console or by asking an agent, without restarting.
+- **Runs everywhere.** macOS, Windows and Docker; Chinese and English UI; transcription in major world languages.
+
+### 特色
+
+- **耳朵和大脑合一**:多数 Agent 记忆工具只记得你在对话框里打的字。Locket 还能听到现实生活中的对话,整理成结构化的记忆:带决定和待办的交谈、主题、人物和每日画像。
+- **录音不出家门**:录音、转写和声纹都在你自己的电脑上处理。录音原件 24 小时后删除。云端语音识别和云端大模型必须由你明确同意才会启用。
+- **一份记忆,所有 Agent 共用**:记忆通过开放的 MCP 标准提供,Kiro、Claude、Cursor 或你自己写的 Agent 看到的是同一份历史。Agent 也能把观察到的情况写回来。每个 Agent 一个令牌,各有读写范围。
+- **分清谁说的**:朗读 20 秒录入声纹后,每句话都标注「我」或「他人」,记忆围绕你本人。
+- **不需要硬件,也欢迎硬件**:电脑麦克风即可开始。扫码就能接入手机;也可以接一块运行小智官方固件(不修改)的 ESP32,还能对它语音提问。
+- **模型随你选,随时切换**:智谱 GLM、DeepSeek、OpenAI、OpenRouter(一键登录),或完全离线的 Ollama 本地模型。在管理后台或让 Agent 一句话切换,不用重启。
+- **到处都能跑**:macOS、Windows、Docker;中英文界面;支持世界主要语种的转写。
+
 ## What it does
 
 - **Records**: laptop microphone (default on macOS and Windows), phone browser, ESP32 running the open-source [xiaozhi](https://github.com/78/xiaozhi-esp32) firmware (unmodified), or audio files.
