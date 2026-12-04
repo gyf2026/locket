@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from locket_server.store import Store, normalize_tags
+from locket_server.store import SCHEMA_VERSION, Store, normalize_tags
 
 T0 = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)
 
@@ -151,6 +151,6 @@ def test_migrates_v1_database(tmp_path: Path) -> None:
     s.delete([mid])
     assert s.search("迁移前的摘要") == []
     s.close()
-    assert sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] == 2
+    assert sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     # 再次打开不重复迁移
     Store(db, tmp_path / "audio").close()

@@ -160,3 +160,17 @@ def test_tick_runs_both(store: Store) -> None:
     fake = FakeChatClient(["摘要", "画像"])
     result = Summarizer(store, fake, SH).tick(NOW)
     assert result == {"summaries": 1, "profiles": 1}
+
+
+def test_profile_uses_corrections(store: Store) -> None:
+    """当天修改过的旧记忆也作为材料,标注已更正;提示词要求以更正为准(需求 21.4)。"""
+    add_summary(store, "昨天的新内容", datetime(2026, 11, 23, 15, 0, tzinfo=SH))
+    src = store.ensure_source("locket", "system")
+    old = store.add_memory(src, "conversation", "和老王吃饭", created_at=datetime(2026, 11, 1, tzinfo=UTC))
+    store.update_memory(f"m:{old}", "kiro", "名字听错了", text="和老李吃饭", at=datetime(2026, 11, 23, 8, 0, tzinfo=UTC))
+    fake = FakeChatClient(["- 认识老李"])
+    Summarizer(store, fake, SH).run_profile(NOW)
+    system, user = (m["content"] for m in fake.requests[0]["messages"])
+    assert "已更正" in system
+    line = next(x for x in user.splitlines() if "老李" in x)
+    assert "已更正" in line and "名字听错了" in line

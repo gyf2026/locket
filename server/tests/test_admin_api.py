@@ -179,3 +179,17 @@ def test_owner_token_from_docker_host(rt: Runtime) -> None:
     assert r.status_code == 200, r.text
     r = c.post("/api/admin/tokens", json={"name": "x", "scopes": ["owner"]}, headers={"Authorization": f"Bearer {owner}", **W})
     assert r.status_code == 400  # 网页不能再创建 owner 令牌
+
+
+def test_memory_edit_endpoints(rt: Runtime) -> None:
+    src = rt.store.ensure_source("locket", "system")
+    mid = f"m:{rt.store.add_memory(src, 'summary', '原来的摘要')}"
+    c = local(rt)
+    r = c.post("/api/admin/memories/update", json={"id": mid, "text": "改过的摘要", "topics": ["新主题"]}, headers=W)
+    assert r.status_code == 200, r.text
+    assert r.json()["edited_by"] == "owner" and r.json()["tags"]["topic"] == ["新主题"]
+    history = c.get(f"/api/admin/memories/history?id={mid}").json()["history"]
+    assert history[0]["before"]["text"] == "原来的摘要"
+    r = c.post("/api/admin/memories/revert", json={"id": mid, "edit_id": history[0]["id"]}, headers=W)
+    assert r.status_code == 200 and r.json()["text"] == "原来的摘要"
+    assert c.post("/api/admin/memories/update", json={"id": mid, "text": 5}, headers=W).status_code == 400

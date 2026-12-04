@@ -59,6 +59,7 @@ PROFILE_PROMPT = (
     "按要点列出:身份与工作、正在进行的项目、重要的人、偏好与习惯、近期目标与约定。"
     "不超过 15 条,每条一行,以「- 」开头。只保留有依据的信息,过时的信息删去。"
     "使用材料中的主要语言。只输出画像本身。"
+    "标注「已更正」的条目是用户或 Agent 改正过的内容,以它为准,覆盖已有画像中与它矛盾的说法。"
 )
 
 EMPTY_REPLIES = {"", "无", "无。", "none", "n/a"}
@@ -185,13 +186,13 @@ class Summarizer:
             return 0
         start = datetime.combine(target, time.min, self.tz)
         end = min(start + timedelta(days=1), now)
-        material = self.store.memories(
-            kinds=["summary", "conversation", "observation"], since=start, until=end, limit=200
-        )
-        if not material:
+        kinds = ["summary", "conversation", "observation", "activity"]
+        material = self.store.memories(kinds=kinds, since=start, until=end, limit=200)
+        corrections = self.store.edited_between(start, end, kinds)
+        if not material and not corrections:
             self._mark_profile(now, target, manual)
             return 0
-        text = self._ask(PROFILE_PROMPT, self._profile_input(material, target))
+        text = self._ask(PROFILE_PROMPT, self._profile_input(material, corrections, target))
         if text is None:
             return None
         if text:
@@ -204,14 +205,22 @@ class Summarizer:
         if not manual:
             self.store.set_job(PROFILE_JOB, now, target.isoformat())
 
-    def _profile_input(self, material: list[MemoryItem], target: date) -> str:
+    def _profile_input(self, material: list[MemoryItem], corrections: list[tuple[MemoryItem, str]], target: date) -> str:
         previous = self.store.memories(kinds=["profile"], limit=1)
         old = previous[0].text if previous else "(还没有画像)"
-        lines = [
-            f"[{self._local(m.at):%H:%M} {MATERIAL_LABELS.get(m.kind, '观察:' + m.source)}] {m.text}"
-            for m in reversed(material)
-        ]
+        fixed = {m.id: reason for m, reason in corrections}
+        items = list(reversed(material)) + [m for m, _ in corrections if m.id not in {x.id for x in material}]
+        lines = [self._material_line(m, fixed, target) for m in items]
         return f"## 已有画像\n{old}\n\n## {target.isoformat()} 的摘要与观察\n" + "\n".join(lines)
+
+    def _material_line(self, m: MemoryItem, fixed: dict[str, str], target: date) -> str:
+        label = MATERIAL_LABELS.get(m.kind) or ("活动:" if m.kind == "activity" else "观察:") + m.source
+        mark = ""
+        if m.id in fixed:
+            mark = f"(已更正,{m.edited_by}" + (f":{fixed[m.id]}" if fixed[m.id] else "") + ")"
+        at = self._local(m.at)
+        when = f"{at:%H:%M}" if at.date() == target else f"{at:%Y-%m-%d %H:%M}"  # 更正的旧记忆带上日期
+        return f"[{when} {label}]{mark} {m.text}"
 
     # ---- 公共 ----
 
@@ -260,12 +269,24 @@ def parse_json_object(text: str) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
+def _is_chinese(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def detail_lines(details: dict[str, list[str]], chinese: bool) -> list[str]:
+    labels, colon, sep = (DETAIL_LABELS, ":", ";") if chinese else (DETAIL_LABELS_EN, ": ", "; ")
+    return [f"{labels[key]}{colon}" + sep.join(details[key]) for key in DETAIL_FIELDS if details.get(key)]
+
+
 def render_text(summary: str, details: dict[str, list[str]]) -> str:
     """可读的记忆正文。决定和待办也写进正文,这样关键词检索能找到。"""
-    chinese = any("\u4e00" <= ch <= "\u9fff" for ch in summary)
-    labels, colon, sep = (DETAIL_LABELS, ":", ";") if chinese else (DETAIL_LABELS_EN, ": ", "; ")
-    lines = [summary]
-    for key in DETAIL_FIELDS:
-        if details.get(key):
-            lines.append(f"{labels[key]}{colon}" + sep.join(details[key]))
-    return "\n".join(lines)
+    return "\n".join([summary, *detail_lines(details, _is_chinese(summary))])
+
+
+def split_body(text: str, details: dict[str, list[str]] | None) -> str:
+    """render_text 的逆操作:去掉正文末尾的决定和待办行,得到可以修改的正文。"""
+    for chinese in (True, False):
+        suffix = "\n".join(detail_lines(details or {}, chinese))
+        if suffix and text.endswith("\n" + suffix):
+            return text[: -len(suffix) - 1]
+    return text

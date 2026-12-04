@@ -160,6 +160,29 @@ def _str(body: dict[str, Any], key: str) -> str | None:
     return value
 
 
+def _int(body: dict[str, Any], key: str) -> int:
+    value = body.get(key)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise InvalidInput(f"{key} 应为整数")
+    return value
+
+
+def _list(body: dict[str, Any], key: str) -> list[str] | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise InvalidInput(f"{key} 应为字符串列表")
+    return value
+
+
+def _update_memory(service: MemoryService, p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+    return service.update_memory(
+        p, str(b.get("id", "")), _str(b, "text"), _str(b, "title"), _list(b, "decisions"), _list(b, "my_todos"),
+        _list(b, "their_commitments"), _list(b, "topics"), _list(b, "people"), _str(b, "reason") or "",
+    )  # fmt: skip
+
+
 def _require_owner(p: Principal, what: str) -> None:
     if "owner" not in p.scopes:
         raise OwnerOnly(f"{what}只能由用户本人在管理后台完成")
@@ -222,6 +245,9 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/segments", lambda p, b: {"items": s.list_between(p, str(b.get("since")), str(b.get("until")), 200)}),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
         ("POST", "/forget", lambda p, b: {"deleted": s.forget(p, _ids(b))}),
+        ("POST", "/memories/update", lambda p, b: _update_memory(s, p, b)),
+        ("GET", "/memories/history", lambda p, b: {"history": s.memory_history(p, str(b.get("id", "")))}),
+        ("POST", "/memories/revert", lambda p, b: s.revert_memory(p, str(b.get("id", "")), _int(b, "edit_id"))),
         ("POST", "/keep", lambda p, b: s.keep_audio(p, _ids(b), _bool(b, "keep") is not False)),
         ("POST", "/forget_range/preview", lambda p, b: s.preview_delete_range(
             p, str(b.get("since", "")), str(b.get("until", "")))),  # fmt: skip

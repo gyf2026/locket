@@ -638,7 +638,8 @@ async function pageMemories(main) {
       r.items.length ? r.items.map(memoryItem) : h("p", { class: "muted" }, t("没有找到。")));
     return;
   }
-  const day = await api("/api/day?" + new URLSearchParams({ date }));
+  const [day, profile] = await Promise.all([api("/api/day?" + new URLSearchParams({ date })),
+    api("/api/admin/search?" + new URLSearchParams({ kind: "profile", limit: "1" }))]);
   const sections = [];
   const u = day.utterances || {};
   sections.push(h("p", { class: "muted small" }, t("{0}:交谈 {1},摘要 {2},观察 {3}", day.date, day.conversations.length, day.summaries.length, day.observations.length) +
@@ -651,24 +652,31 @@ async function pageMemories(main) {
   if (!day.conversations.length && !day.summaries.length && !day.observations.length) {
     sections.unshift(h("p", { class: "muted" }, t("这一天还没有整理好的记忆。转写会在对话结束几分钟后整理。")));
   }
+  if (profile.items.length) sections.push(h("h2", {}, t("长期画像")), memoryItem(profile.items[0]));
   setKids(results, ...sections);
 }
+
+function editorName(name) { return name === "owner" ? t("你") : name; }
 
 function memoryItem(m) {
   const d = m.details || {};
   const list = (title, arr) => arr && arr.length ? h("div", {}, h("span", { class: "muted small" }, title), h("ul", {}, arr.map((x) => h("li", {}, x)))) : null;
   const extra = h("div", {});
+  const editable = m.kind !== "segment";
   const el = h("div", { class: "item" },
     h("div", { class: "meta" }, fmtTime(m.time), m.ended ? "– " + fmtClock(m.ended) : "", badge(kindName(m.kind)), m.source,
-      m.speaker ? badge(m.speaker === "me" ? t("我") : t("他人")) : null),
+      m.speaker ? badge(m.speaker === "me" ? t("我") : t("他人")) : null,
+      m.edited_by ? badge(t("已由 {0} 修改", editorName(m.edited_by)), "warn") : null),
     m.title ? h("div", { class: "title" }, m.title) : null,
-    // 存储的 text 末尾附带决定和待办(给 Agent 读);这里已经单独列出,只显示第一段摘要
-    h("div", {}, (d.decisions || d.my_todos || d.their_commitments) ? m.text.split("\n")[0] : m.text),
+    // 存储的 text 末尾附带决定和待办(给 Agent 读);body 是不含它们的正文
+    h("div", { class: "body" }, m.body || m.text),
     list(t("决定"), d.decisions), list(t("我的待办"), d.my_todos), list(t("对方答应"), d.their_commitments),
     m.tags ? h("div", { class: "chips" }, [...(m.tags.topic || []), ...(m.tags.person || [])].map((t) => h("span", { class: "chip" }, t))) : null,
     h("div", { class: "row" },
       m.kind === "conversation" || m.kind === "summary" ? h("button", { onclick: () => loadTranscript(extra, m.id) }, t("原文")) : null,
       m.kind === "segment" ? h("button", { onclick: () => act(() => api("/api/admin/keep", { ids: [m.id], keep: true }), t("已保存录音,不会被自动删除")) }, t("保存录音")) : null,
+      editable ? h("button", { onclick: () => setKids(extra, memoryEditor(m, (updated) => el.replaceWith(memoryItem(updated)))) }, t("修改")) : null,
+      m.edited_by ? h("button", { onclick: () => loadHistory(extra, m, (updated) => el.replaceWith(memoryItem(updated))) }, t("修改历史")) : null,
       h("button", { class: "danger", onclick: async () => {
         if (!confirm(t("删除这条记忆?不可恢复。"))) return;
         await act(() => api("/api/admin/forget", { ids: [m.id] }), t("已删除"));
@@ -676,6 +684,58 @@ function memoryItem(m) {
       } }, t("删除"))),
     extra);
   return el;
+}
+
+function detailKeys() { return [["decisions", t("决定")], ["my_todos", t("我的待办")], ["their_commitments", t("对方答应")]]; }
+
+function memoryEditor(m, done) {
+  const d = m.details || {};
+  const lines = (arr) => (arr || []).join("\n");
+  const split = (s, re) => s.split(re).map((x) => x.trim()).filter(Boolean);
+  const title = h("input", { type: "text", value: m.title || "", placeholder: t("标题") });
+  const body = h("textarea", { rows: "4" });
+  body.value = m.body || m.text;
+  const hasDetails = m.kind === "conversation" || m.kind === "summary";
+  const details = hasDetails ? detailKeys().map(([key, label]) => {
+    const box = h("textarea", { rows: "2", placeholder: t("每行一项") });
+    box.value = lines(d[key]);
+    return [key, label, box];
+  }) : [];
+  const tags = m.tags || {};
+  const topics = h("input", { type: "text", value: (tags.topic || []).join(", "), placeholder: t("用逗号分开") });
+  const people = h("input", { type: "text", value: (tags.person || []).join(", "), placeholder: t("用逗号分开") });
+  const reason = h("input", { type: "text", placeholder: t("为什么改(可不填)") });
+  const field = (label, input) => h("label", { class: "field" }, h("span", { class: "muted small" }, label), input);
+  return h("div", { class: "card editor" },
+    field(t("标题"), title), field(t("正文"), body),
+    ...details.map(([, label, box]) => field(label, box)),
+    field(t("主题"), topics), field(t("人物"), people), field(t("理由"), reason),
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: async () => {
+        const payload = { id: m.id, title: title.value, text: body.value, topics: split(topics.value, /[,,、]/), people: split(people.value, /[,,、]/), reason: reason.value };
+        for (const [key, , box] of details) payload[key] = split(box.value, /\n/);
+        let r;
+        try { r = await act(() => api("/api/admin/memories/update", payload), t("已保存,可以在修改历史里恢复")); } catch (err) { return; }
+        if (r) done(r);
+      } }, t("保存")),
+      h("button", { onclick: () => done(m) }, t("取消"))));
+}
+
+async function loadHistory(box, m, done) {
+  let r;
+  try { r = await api("/api/admin/memories/history?" + new URLSearchParams({ id: m.id })); } catch (err) { toast(err.message, true); return; }
+  setKids(box, h("div", { class: "card" }, h("h2", {}, t("修改历史")),
+    r.history.length ? r.history.map((e) => h("div", { class: "item" },
+      h("div", { class: "meta" }, fmtTime(e.at), editorName(e.editor), e.reason ? "· " + e.reason : ""),
+      h("div", { class: "muted small" }, t("修改前:")),
+      e.before.title ? h("div", { class: "title" }, e.before.title) : null,
+      h("div", { class: "body" }, e.before.text),
+      h("div", { class: "row" }, h("button", { onclick: async () => {
+        if (!confirm(t("恢复到这次修改之前的内容?当前内容会进入修改历史。"))) return;
+        let out;
+        try { out = await act(() => api("/api/admin/memories/revert", { id: m.id, edit_id: e.id }), t("已恢复")); } catch (err) { return; }
+        if (out) done(out);
+      } }, t("恢复到修改前"))))) : h("p", { class: "muted" }, t("没有修改记录。"))));
 }
 
 function kindName(k) {

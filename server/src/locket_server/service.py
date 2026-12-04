@@ -10,12 +10,18 @@ from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from .store import MEMORY_KINDS, TAG_TYPES, MemoryItem, Principal, Store
+from .summarize import DETAIL_FIELDS, render_text, split_body
 from .timeutil import from_iso, utcnow
 
 MAX_MINUTES = 60 * 24 * 7
 MAX_LIMIT = 100
 MAX_OBSERVATION_CHARS = 4000
 MAX_FORGET = 500
+MAX_TITLE_CHARS = 60
+MAX_LIST_ITEMS = 20
+MAX_ITEM_CHARS = 300
+# 各类记忆可以修改的详情字段;正文末尾会重新写出这些字段
+EDITABLE_DETAILS: dict[str, tuple[str, ...]] = {"summary": DETAIL_FIELDS, "conversation": DETAIL_FIELDS}
 
 
 class PermissionDenied(Exception):
@@ -68,8 +74,14 @@ class MemoryService:
         d["time"] = from_iso(item.at).astimezone(self.tz).isoformat(timespec="seconds")
         if item.ended_at:
             d["ended"] = from_iso(item.ended_at).astimezone(self.tz).isoformat(timespec="seconds")
-        d.pop("at", None)
-        d.pop("ended_at", None)
+        if item.edited_at:
+            d["edited"] = self._local_iso(item.edited_at)
+        if item.kind in EDITABLE_DETAILS and item.details:
+            body = split_body(item.text, item.details)
+            if body != item.text:
+                d["body"] = body  # 不含决定和待办的正文,修改时用
+        for key in ("at", "ended_at", "edited_at"):
+            d.pop(key, None)
         return d
 
     def _time(self, text: str | None) -> datetime | None:
@@ -266,3 +278,74 @@ class MemoryService:
             return self.store.delete(ids)
         except ValueError as err:
             raise InvalidInput(str(err)) from None
+
+    # ---- 修改记忆(需求 21) ----
+
+    def update_memory(
+        self,
+        p: Principal,
+        memory_id: str,
+        text: str | None = None,
+        title: str | None = None,
+        decisions: list[str] | None = None,
+        my_todos: list[str] | None = None,
+        their_commitments: list[str] | None = None,
+        topics: list[str] | None = None,
+        people: list[str] | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """只改给出的字段。修改者记为令牌名称,修改前的内容进入历史,可以恢复。"""
+        self._require(p, "write")
+        item = self._memory(memory_id)
+        given = {"decisions": decisions, "my_todos": my_todos, "their_commitments": their_commitments}
+        detail_changes = {k: _clean_list(v, k) for k, v in given.items() if v is not None}
+        allowed = EDITABLE_DETAILS.get(item.kind, ())
+        if any(k not in allowed for k in detail_changes):
+            raise InvalidInput(f"{item.kind} 类记忆没有 {'、'.join(k for k in detail_changes if k not in allowed)}")
+        if text is None and title is None and not detail_changes and topics is None and people is None:
+            raise InvalidInput("没有要修改的内容")
+        details = {k: v for k, v in {**(item.details or {}), **detail_changes}.items() if v}
+        new_text = None
+        if text is not None or detail_changes:
+            body = (text if text is not None else split_body(item.text, item.details)).strip()
+            if not body or len(body) > MAX_OBSERVATION_CHARS:
+                raise InvalidInput(f"text 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
+            new_text = render_text(body, details) if allowed else body
+        tags = {k: _clean_list(v, k) for k, v in (("topic", topics), ("person", people)) if v is not None}
+        self.store.update_memory(
+            memory_id, p.name, reason.strip(),
+            text=new_text, title=title.strip()[:MAX_TITLE_CHARS] if title is not None else None,
+            details=details if detail_changes else None, tags=tags or None, at=self._now(),
+        )  # fmt: skip
+        return self._item(self._memory(memory_id))
+
+    def memory_history(self, p: Principal, memory_id: str) -> list[dict[str, Any]]:
+        self._require(p, "read")
+        self._memory(memory_id)
+        return [{**h, "at": self._local_iso(h["at"])} for h in self.store.memory_history(memory_id)]
+
+    def revert_memory(self, p: Principal, memory_id: str, edit_id: int) -> dict[str, Any]:
+        self._require(p, "write")
+        self._memory(memory_id)
+        try:
+            self.store.revert_memory(memory_id, int(edit_id), p.name, at=self._now())
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        return self._item(self._memory(memory_id))
+
+    def _memory(self, memory_id: str) -> MemoryItem:
+        if not memory_id.startswith("m:") or not memory_id[2:].isdigit():
+            raise InvalidInput(f"只能修改记忆(m:<数字>),收到: {memory_id}。转写原文不能修改")
+        found = self.store.get_items([memory_id])
+        if not found:
+            raise InvalidInput(f"没有找到记忆 {memory_id}")
+        return found[0]
+
+
+def _clean_list(values: list[str], name: str) -> list[str]:
+    if not isinstance(values, list) or len(values) > MAX_LIST_ITEMS:
+        raise InvalidInput(f"{name} 应为最多 {MAX_LIST_ITEMS} 项的列表")
+    out = [str(v).strip() for v in values if str(v).strip()]
+    if any(len(v) > MAX_ITEM_CHARS for v in out):
+        raise InvalidInput(f"{name} 每项最多 {MAX_ITEM_CHARS} 个字符")
+    return out

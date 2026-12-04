@@ -21,17 +21,32 @@ from typing import Any
 
 from .timeutil import from_iso, to_iso, utcnow
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCOPES = frozenset({"read", "write", "admin"})
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
 SOURCE_KINDS = ("device", "mic", "file", "agent", "system")
-MEMORY_KINDS = ("summary", "conversation", "observation", "profile")
+MEMORY_KINDS = ("summary", "conversation", "observation", "profile", "activity")
 TAG_TYPES = ("topic", "person", "keyword")
 SPEAKERS = ("me", "other")
 MAX_TAGS_PER_TYPE = 10
 MAX_TAG_CHARS = 40
 MIN_FTS_QUERY = 3  # trigram 分词器至少需要 3 个字符
+MAX_EDIT_VERSIONS = 20  # 每条记忆保留的修改历史条数
+MEMORIES_COLUMNS = f"""
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES sources(id),
+    created_at TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN {MEMORY_KINDS}),
+    text TEXT NOT NULL,
+    covers_from TEXT,
+    covers_to TEXT,
+    confidence REAL,
+    title TEXT,
+    details TEXT,
+    edited_at TEXT,
+    edited_by TEXT
+"""
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS sources (
@@ -68,18 +83,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS segments_ad AFTER DELETE ON segments BEGIN
     INSERT INTO segments_fts(segments_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
-CREATE TABLE IF NOT EXISTS memories (
-    id INTEGER PRIMARY KEY,
-    source_id INTEGER NOT NULL REFERENCES sources(id),
-    created_at TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN {MEMORY_KINDS}),
-    text TEXT NOT NULL,
-    covers_from TEXT,
-    covers_to TEXT,
-    confidence REAL,
-    title TEXT,
-    details TEXT
-);
+CREATE TABLE IF NOT EXISTS memories ({MEMORIES_COLUMNS});
 CREATE INDEX IF NOT EXISTS memories_created ON memories(created_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     text, content='memories', content_rowid='id', tokenize='trigram'
@@ -90,6 +94,19 @@ END;
 CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
     INSERT INTO memories_fts(memories_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF text ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO memories_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TABLE IF NOT EXISTS memory_edits (
+    id INTEGER PRIMARY KEY,
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    editor TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    before_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_edits_memory ON memory_edits(memory_id, id);
 CREATE TABLE IF NOT EXISTS memory_tags (
     memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
     type TEXT NOT NULL CHECK (type IN {TAG_TYPES}),
@@ -179,6 +196,20 @@ DROP TABLE memories_v1;
 COMMIT;
 """
 
+# v2 -> v3:记忆加 activity 类型和修改者、修改时间(需求 21、22)。CHECK 约束要变,只能重建表。
+# 调用方先关闭外键检查:否则删除旧表会连带删除 memory_tags。
+MIGRATE_V2_TO_V3 = f"""
+BEGIN;
+DROP TRIGGER IF EXISTS memories_ai;
+DROP TRIGGER IF EXISTS memories_ad;
+DROP TRIGGER IF EXISTS memories_au;
+CREATE TABLE memories_v3 ({MEMORIES_COLUMNS});
+INSERT INTO memories_v3(id, source_id, created_at, kind, text, covers_from, covers_to, confidence, title, details)
+    SELECT id, source_id, created_at, kind, text, covers_from, covers_to, confidence, title, details FROM memories;
+DROP TABLE memories;
+ALTER TABLE memories_v3 RENAME TO memories;
+COMMIT;
+"""
 # 记忆的时间点:摘要用它覆盖的起点,其他用创建时间
 MEMORY_AT = "COALESCE(m.covers_from, m.created_at)"
 
@@ -200,6 +231,8 @@ class MemoryItem:
     title: str | None = None
     details: dict[str, Any] | None = None
     tags: dict[str, list[str]] | None = None
+    edited_by: str | None = None
+    edited_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -317,15 +350,25 @@ class Store:
             return self._conn.execute(sql, tuple(params)).fetchall()
 
     def _migrate(self) -> bool:
-        """把旧版本数据库升级到当前结构。返回是否做了迁移。"""
+        """把旧版本数据库逐级升级到当前结构。返回是否做了迁移。"""
         version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
         has_tables = self._conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'memories'").fetchone()
         if not has_tables or version >= SCHEMA_VERSION:
             return False
-        if version == 1:
-            self._conn.executescript(MIGRATE_V1_TO_V2)
-            return True
-        raise RuntimeError(f"无法识别的数据库版本 {version}")
+        steps = {1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3}
+        if version not in steps:
+            raise RuntimeError(f"无法识别的数据库版本 {version}")
+        self._conn.execute("PRAGMA foreign_keys = OFF")  # 重建表时不能触发级联删除
+        try:
+            while version < SCHEMA_VERSION:
+                self._conn.executescript(steps[version])
+                version += 1
+                self._conn.execute(f"PRAGMA user_version = {version}")
+            if self._conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise RuntimeError("数据库迁移后外键检查失败")
+        finally:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+        return True
 
     def journal_mode(self) -> str:
         return str(self._query("PRAGMA journal_mode")[0][0])
@@ -576,7 +619,7 @@ class Store:
         order = "DESC" if newest_first else "ASC"
         rows = self._query(
             f"SELECT m.id, m.kind, m.text, {MEMORY_AT} AS at, m.covers_to, m.confidence, m.title, m.details,"
-            " src.name, src.kind AS skind"
+            " m.edited_by, m.edited_at, src.name, src.kind AS skind"
             " FROM memories m JOIN sources src ON src.id = m.source_id"
             f" WHERE {where} ORDER BY at {order}, m.id {order} LIMIT ?",
             [*params, limit],
@@ -595,6 +638,8 @@ class Store:
                 title=r["title"],
                 details=json.loads(r["details"]) if r["details"] else None,
                 tags=tags.get(r["id"]),
+                edited_by=r["edited_by"],
+                edited_at=r["edited_at"],
             )
             for r in rows
         ]
@@ -724,6 +769,93 @@ class Store:
         if mem_ids:
             items += self._memories_where(f"m.id IN ({','.join('?' * len(mem_ids))})", mem_ids, len(mem_ids))
         return items
+
+    # ---- 修改记忆(需求 21) ----
+
+    def update_memory(
+        self,
+        memory_id: str,
+        editor: str,
+        reason: str = "",
+        *,
+        text: str | None = None,
+        title: str | None = None,
+        details: dict[str, Any] | None = None,
+        tags: dict[str, list[str]] | None = None,
+        at: datetime | None = None,
+    ) -> None:
+        """一个事务里记录修改前的内容并修改。tags 只替换给出的标签类型;details 整体替换。"""
+        mid = _memory_id(memory_id)
+        when = to_iso(at or utcnow())
+        with self._tx() as c:
+            before = self._snapshot(c, mid)
+            c.execute(
+                "INSERT INTO memory_edits(memory_id, at, editor, reason, before_json) VALUES (?, ?, ?, ?, ?)",
+                (mid, when, editor, reason[:300], json.dumps(before, ensure_ascii=False)),
+            )
+            c.execute(
+                "DELETE FROM memory_edits WHERE memory_id = ? AND id NOT IN"
+                " (SELECT id FROM memory_edits WHERE memory_id = ? ORDER BY id DESC LIMIT ?)",
+                (mid, mid, MAX_EDIT_VERSIONS),
+            )
+            sets: dict[str, Any] = {"edited_at": when, "edited_by": editor}
+            if text is not None:
+                sets["text"] = text
+            if title is not None:
+                sets["title"] = title or None
+            if details is not None:
+                sets["details"] = json.dumps(details, ensure_ascii=False) if details else None
+            c.execute(f"UPDATE memories SET {', '.join(k + ' = ?' for k in sets)} WHERE id = ?", [*sets.values(), mid])
+            for tag_type, values in (tags or {}).items():
+                if tag_type not in TAG_TYPES:
+                    continue
+                c.execute("DELETE FROM memory_tags WHERE memory_id = ? AND type = ?", (mid, tag_type))
+                c.executemany(
+                    "INSERT OR IGNORE INTO memory_tags(memory_id, type, value) VALUES (?, ?, ?)",
+                    [(mid, t, v) for t, v in normalize_tags({tag_type: values})],
+                )
+
+    def memory_history(self, memory_id: str) -> list[dict[str, Any]]:
+        """修改历史,从新到旧。before 是那次修改之前的内容。"""
+        mid = _memory_id(memory_id)
+        rows = self._query(
+            "SELECT id, at, editor, reason, before_json FROM memory_edits WHERE memory_id = ? ORDER BY id DESC", (mid,)
+        )
+        return [{"id": r[0], "at": r[1], "editor": r[2], "reason": r[3], "before": json.loads(r[4])} for r in rows]
+
+    def revert_memory(self, memory_id: str, edit_id: int, editor: str, at: datetime | None = None) -> None:
+        """恢复到某次修改之前的内容。恢复也记一条历史,可以再恢复回来。"""
+        found = [h for h in self.memory_history(memory_id) if h["id"] == edit_id]
+        if not found:
+            raise ValueError(f"记忆 {memory_id} 没有修改记录 {edit_id}")
+        before = found[0]["before"]
+        self.update_memory(
+            memory_id, editor, f"恢复到 {found[0]['at']} 之前的版本",
+            text=before["text"], title=before["title"] or "", details=before["details"] or {},
+            tags={t: before["tags"].get(t, []) for t in TAG_TYPES}, at=at,
+        )  # fmt: skip
+
+    def edited_between(self, since: datetime, until: datetime, kinds: list[str]) -> list[tuple[MemoryItem, str]]:
+        """这段时间里被修改过的记忆,以及最近一次修改的理由。"""
+        where = f"m.edited_at >= ? AND m.edited_at < ? AND m.kind IN ({','.join('?' * len(kinds))})"
+        items = self._memories_where(where, [to_iso(since), to_iso(until), *kinds], 200)
+        reasons = {
+            r[0]: r[1]
+            for r in self._query(
+                "SELECT memory_id, reason FROM memory_edits WHERE at >= ? AND at < ? ORDER BY id",
+                (to_iso(since), to_iso(until)),
+            )
+        }
+        return [(i, reasons.get(int(i.id[2:]), "")) for i in items]
+
+    def _snapshot(self, c: sqlite3.Connection, mid: int) -> dict[str, Any]:
+        row = c.execute("SELECT text, title, details FROM memories WHERE id = ?", (mid,)).fetchone()
+        if row is None:
+            raise ValueError(f"没有找到记忆 m:{mid}")
+        tags: dict[str, list[str]] = {}
+        for t, v in c.execute("SELECT type, value FROM memory_tags WHERE memory_id = ? ORDER BY rowid", (mid,)):
+            tags.setdefault(t, []).append(v)
+        return {"text": row[0], "title": row[1], "details": json.loads(row[2]) if row[2] else None, "tags": tags}
 
     # ---- 令牌 ----
 
@@ -1048,6 +1180,13 @@ def _split_ids(ids: list[str]) -> tuple[list[int], list[int]]:
             raise ValueError(f"无效的记忆 id: {raw}(应为 s:<数字> 或 m:<数字>)")
         (segs if prefix == "s" else mems).append(int(num))
     return segs, mems
+
+
+def _memory_id(raw: str) -> int:
+    prefix, _, num = raw.partition(":")
+    if prefix != "m" or not num.isdigit():
+        raise ValueError(f"只能修改记忆(m:<数字>),收到: {raw}。转写原文不能修改")
+    return int(num)
 
 
 def _delete_ids(c: sqlite3.Connection, table: str, ids: list[int]) -> int:

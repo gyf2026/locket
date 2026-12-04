@@ -61,6 +61,8 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         "list_people",
         "get_day",
         "get_conversation",
+        "update_memory",
+        "get_memory_history",
     }
 
 
@@ -226,3 +228,18 @@ async def test_auto_approved_tools_exist_and_only_read(admin_mcp) -> None:  # no
         read_names = {t.name for t in (await client.list_tools()).tools}
     assert set(READ_TOOLS) <= read_names
     assert not {"forget", "add_observation", "pause_listening"} & set(READ_TOOLS)
+
+
+async def test_agent_updates_memory(service: MemoryService, store: Store) -> None:
+    """需求 21.2:带 write 的 Agent 可以修改记忆,修改者记为令牌名称;只读令牌不行。"""
+    mid = service.add_observation(Principal("claude", frozenset({"write"})), "用户住在北京")
+    reader = build_mcp(service, store.verify_token, Principal("viewer", frozenset({"read"})))
+    async with Client(reader) as client:
+        assert "write" in error_text(await client.call_tool("update_memory", {"id": mid, "text": "x"}))
+    writer = build_mcp(service, store.verify_token, Principal("kiro", frozenset({"read", "write"})))
+    async with Client(writer) as client:
+        out = payload(await client.call_tool("update_memory", {"id": mid, "text": "用户住在上海", "reason": "搬家了"}))
+        assert out["text"] == "用户住在上海" and out["edited_by"] == "kiro"
+        history = payload(await client.call_tool("get_memory_history", {"id": mid}))["history"]
+        assert history[0]["reason"] == "搬家了" and history[0]["before"]["text"] == "用户住在北京"
+        assert "转写原文不能修改" in error_text(await client.call_tool("update_memory", {"id": "s:1", "text": "x"}))

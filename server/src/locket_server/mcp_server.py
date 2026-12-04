@@ -30,6 +30,7 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 记忆有索引:按日期用 get_day,按主题和人物先用 list_topics、list_people 查名称,再用 search_memory 的 topic、person 筛选。
 交谈记忆(kind=conversation)区分了用户本人和其他人,包含决定、用户的待办和对方答应的事;原文用 get_conversation。
 观察到值得长期记住的用户状态或偏好时,用 add_observation 写入(需要 write 权限)。
+发现记忆有错(人名听错、日期不对、待办已变)时,先向用户说明要改什么,再用 update_memory 修改并写明理由;修改会留下历史,用户可以恢复。
 时间参数用 ISO 8601;不带时区时按用户时区理解。记忆 id 以 s:(转写)或 m:(其他记忆)开头。"""
 
 ADMIN_INSTRUCTIONS = """
@@ -125,6 +126,31 @@ def build_mcp(
         ctx: Context, text: str, kind: str = "observation", confidence: float | None = None
     ) -> dict[str, Any]:
         return {"id": run(ctx, lambda p: service.add_observation(p, text, kind, confidence))}
+
+    @mcp.tool(
+        description="修改一条记忆(m: 开头的 id;转写原文不能改)。只改给出的字段:text 为正文"
+        "(交谈和摘要不含决定、待办行,它们用 decisions、my_todos、their_commitments 整体替换),title 标题,"
+        "topics、people 整体替换。reason 写明为什么改。修改前先向用户说明。修改者记为你的令牌名称,"
+        "旧内容进入修改历史,用户可以恢复。需要 write。"
+    )
+    def update_memory(
+        ctx: Context,
+        id: str,  # noqa: A002 - 工具参数名面向 Agent
+        text: str | None = None,
+        title: str | None = None,
+        decisions: list[str] | None = None,
+        my_todos: list[str] | None = None,
+        their_commitments: list[str] | None = None,
+        topics: list[str] | None = None,
+        people: list[str] | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        return run(ctx, lambda p: service.update_memory(
+            p, id, text, title, decisions, my_todos, their_commitments, topics, people, reason))  # fmt: skip
+
+    @mcp.tool(description="读取一条记忆的修改历史(从新到旧):谁、什么时候、为什么改,以及改之前的内容。需要 read。")
+    def get_memory_history(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002
+        return {"history": run(ctx, lambda p: service.memory_history(p, id))}
 
     @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 write。")
     def forget(ctx: Context, ids: list[str]) -> dict[str, Any]:
