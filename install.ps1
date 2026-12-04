@@ -1,0 +1,160 @@
+# Locket installer for Windows. Run again to upgrade; data, config and keys are kept.
+#
+#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
+#
+# Environment variables:
+#   LOCKET_HOME      install folder (default %USERPROFILE%\Locket)
+#   LOCKET_REF       branch or tag to install (default main)
+#   LOCKET_ARCHIVE   use this local .zip instead of downloading (for testing)
+#   LOCKET_NO_START  set to 1 to skip starting Locket at the end
+#   LOCKET_DEFAULTS  set to 1 to answer every question with its default (no prompts)
+#
+# This file is ASCII only so that it works both through "irm | iex" and when saved and run directly.
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"  # Invoke-WebRequest is much faster without the progress bar
+
+$Repo = "gyf2026/locket"
+$Ref = if ($env:LOCKET_REF) { $env:LOCKET_REF } else { "main" }
+$Target = if ($env:LOCKET_HOME) { $env:LOCKET_HOME } else { Join-Path $HOME "Locket" }
+$Mark = ".locket-install"
+$Port = 8765
+$Keep = @("data", "locket.toml", ".env", ".venv")
+
+function Fail($message) {
+    # throw instead of exit: with "irm | iex" in the user's own window, exit would close that window
+    throw "Error: $message"
+}
+
+function Ask($question, $default) {
+    if ($env:LOCKET_DEFAULTS -eq "1") { return $default -eq "y" }
+    try { $answer = Read-Host $question } catch { $answer = "" }
+    if (-not $answer) { $answer = $default }
+    return $answer -match "^(y|yes)$"
+}
+
+function Invoke-Checked {
+    param([string]$File, [string[]]$Arguments)
+    & $File @Arguments
+    if ($LASTEXITCODE -ne 0) { Fail "$File $($Arguments -join ' ') failed (exit code $LASTEXITCODE)" }
+}
+
+# ---- Check the install folder ----
+
+if (Test-Path $Target -PathType Leaf) { Fail "$Target exists and is not a folder" }
+if ((Test-Path $Target) -and (Get-ChildItem $Target -Force | Select-Object -First 1) -and -not (Test-Path (Join-Path $Target $Mark))) {
+    if (Test-Path (Join-Path $Target ".git")) { Fail "$Target is a git clone; upgrade it with git pull" }
+    Fail "$Target is not empty and was not created by this installer. Choose another folder with LOCKET_HOME."
+}
+
+# ---- uv ----
+
+if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+    $localBin = Join-Path $HOME ".local\bin"
+    if (-not (Test-Path (Join-Path $localBin "uv.exe"))) {
+        Write-Host "Installing uv (it manages Python and the dependencies)..."
+        powershell -ExecutionPolicy ByPass -NoProfile -c "irm https://astral.sh/uv/install.ps1 | iex"
+    }
+    $env:Path = "$localBin;$env:Path"
+}
+if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Fail "uv was not installed, see the output above" }
+
+# ---- Stop the background service during an upgrade ----
+
+$server = Join-Path $Target "server"
+$venvPython = Join-Path $server ".venv\Scripts\python.exe"
+$wasRunning = $false
+if (Test-Path $venvPython) {
+    Push-Location $server
+    try {
+        $status = & $venvPython -m locket_server service status 2>$null | Out-String
+        if ($status -match '"running": true') {
+            $wasRunning = $true
+            Write-Host "Stopping the background Locket service..."
+            & $venvPython -m locket_server service stop | Out-Null
+        }
+    } catch { }
+    Pop-Location
+}
+
+# ---- Download and unpack ----
+
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("locket-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $tmp | Out-Null
+try {
+    $zip = Join-Path $tmp "locket.zip"
+    if ($env:LOCKET_ARCHIVE) {
+        Copy-Item $env:LOCKET_ARCHIVE $zip
+    } else {
+        Write-Host "Downloading Locket ($Ref)..."
+        Invoke-WebRequest -UseBasicParsing "https://github.com/$Repo/archive/$Ref.zip" -OutFile $zip
+    }
+    Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp "src")
+    $src = Get-ChildItem (Join-Path $tmp "src") -Directory | Select-Object -First 1
+    if (-not $src -or -not (Test-Path (Join-Path $src.FullName "server\pyproject.toml"))) { Fail "the archive does not contain Locket" }
+
+    # ---- Replace the code; keep data, config, keys and the virtual environment ----
+
+    New-Item -ItemType Directory -Force -Path $Target | Out-Null
+    Get-ChildItem $Target -Force | Where-Object { $_.Name -notin @("server", $Mark) } | Remove-Item -Recurse -Force
+    if (Test-Path $server) {
+        Get-ChildItem $server -Force | Where-Object { $_.Name -notin $Keep } | Remove-Item -Recurse -Force
+    }
+    foreach ($item in Get-ChildItem $src.FullName -Force) {
+        if ($item.Name -eq "server") {
+            # Copy the contents: copying a folder onto an existing folder of the same name would nest it
+            New-Item -ItemType Directory -Force -Path $server | Out-Null
+            Get-ChildItem $item.FullName -Force | Copy-Item -Destination $server -Recurse -Force
+        } else {
+            Copy-Item $item.FullName -Destination $Target -Recurse -Force
+        }
+    }
+    New-Item -ItemType File -Force -Path (Join-Path $Target $Mark) | Out-Null
+} finally {
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ---- Dependencies ----
+
+Set-Location $server
+Write-Host "Installing dependencies (a few minutes the first time)..."
+Invoke-Checked "uv" @("sync")
+
+# ---- Model download mirror for mainland China ----
+
+$envFile = Join-Path $server ".env"
+$hasMirror = (Test-Path $envFile) -and (Select-String -Path $envFile -Pattern "^HF_ENDPOINT=" -Quiet)
+if ((Get-Culture).Name -like "zh*" -and -not $hasMirror) {
+    if (Ask "Download models from the hf-mirror.com mirror (recommended in mainland China)? [Y/n]" "y") {
+        # UTF-8 without BOM: Windows PowerShell's Add-Content -Encoding utf8 would add a BOM to a new file
+        [System.IO.File]::AppendAllText($envFile, "HF_ENDPOINT=https://hf-mirror.com`n")
+        $hasMirror = $true
+    }
+}
+if ($hasMirror) {
+    $env:HF_ENDPOINT = ((Select-String -Path $envFile -Pattern "^HF_ENDPOINT=(.*)$").Matches[0].Groups[1].Value).Trim()
+}
+
+Write-Host "Locket is installed in $Target"
+
+# ---- Start ----
+
+function Open-Console {
+    Start-Sleep -Seconds 3
+    Start-Process "http://localhost:$Port/"
+    Write-Host "Admin console: http://localhost:$Port/"
+}
+
+if ($env:LOCKET_NO_START -eq "1") {
+    # nothing else to do
+} elseif ($wasRunning) {
+    Invoke-Checked "uv" @("run", "locket", "service", "start")
+    Open-Console
+} elseif (Ask "Start Locket in the background whenever you log in? [y/N]" "n") {
+    Invoke-Checked "uv" @("run", "locket", "service", "install")
+    Invoke-Checked "uv" @("run", "locket", "service", "start")
+    Open-Console
+} else {
+    Write-Host "To start it later: cd `"$server`"; uv run locket serve"
+    uv run locket serve
+}

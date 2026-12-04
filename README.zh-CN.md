@@ -35,9 +35,29 @@ Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),�
 
 ## 快速开始(不需要硬件)
 
+### 一行命令安装
+
+macOS 或 Linux,在终端里运行:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install.sh | sh
+```
+
+Windows,在 PowerShell 里运行:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
+```
+
+脚本会按需安装 [uv](https://docs.astral.sh/uv/)(它会带上 Python 3.12),把 Locket 下载到 `~/Locket`(不需要 git),安装依赖,问你要不要登录后自动在后台运行,然后启动并打开管理后台。中文系统会问是否用国内镜像下载模型。再次运行就是升级,数据、配置和密钥都会保留。想装到别处,设置 `LOCKET_HOME`。
+
+以后要改成后台运行:`uv run locket service install`(登录后自动运行)和 `uv run locket service start`;另有 `stop`、`status`、`uninstall`。管理后台「隐私与通用」页也有这个开关。
+
+### 手动安装(git)
+
 需要安装 [git](https://git-scm.com/downloads) 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。uv 会自动安装 Python 3.12 和全部依赖,不需要别的。
 
-### macOS
+#### macOS
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh     # 安装 uv(装完新开一个终端)
@@ -50,7 +70,7 @@ uv run locket serve     # 用电脑麦克风记录,并自动打开管理后台
 
 macOS 第一次会请求麦克风权限,给你用的终端程序点允许。
 
-### Windows(PowerShell)
+#### Windows(PowerShell)
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # 安装 uv(装完新开一个终端)
@@ -63,7 +83,7 @@ uv run locket serve
 
 如果 Windows 防火墙询问 Python,勾选「专用网络」即可。录不到声音时检查「设置 → 隐私和安全性 → 麦克风」。
 
-### Linux
+#### Linux
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh

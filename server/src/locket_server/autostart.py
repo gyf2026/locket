@@ -154,7 +154,7 @@ class WindowsAutostart(Autostart):
     ) -> None:  # fmt: skip
         super().__init__(python, workdir, port, data_dir / "logs" / "locket.log", run, port_free)
         self.xml_path = data_dir / "logs" / "locket-task.xml"
-        self.user = user or _windows_user()
+        self.user = user
 
     def _pythonw(self) -> PureWindowsPath:
         return PureWindowsPath(str(self.python)).with_name("pythonw.exe")  # 没有控制台窗口
@@ -162,11 +162,19 @@ class WindowsAutostart(Autostart):
     def _register(self) -> None:
         args = " ".join(_quote_win(a) for a in serve_args(Path(), self.log_file)[1:])
         xml = TASK_XML.format(
-            user=escape(self.user), command=escape(str(self._pythonw())), args=escape(args), workdir=escape(str(self.workdir))
+            user=escape(self.user or self._whoami()), command=escape(str(self._pythonw())), args=escape(args), workdir=escape(str(self.workdir))
         )
         self.xml_path.parent.mkdir(parents=True, exist_ok=True)
         self.xml_path.write_bytes(xml.encode("utf-16"))  # schtasks 要求 UTF-16(带 BOM)
         self._check(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(self.xml_path), "/F"], "登记计划任务")
+
+    def _whoami(self) -> str:
+        """「计算机名\\用户名」或「域\\用户名」。不用 USERDOMAIN:SSH 会话里它是 WORKGROUP,拼出的账户不存在。"""
+        result = self.run(["whoami"])
+        name = result.stdout.strip()
+        if result.returncode != 0 or "\\" not in name:
+            name = f"{os.environ.get('COMPUTERNAME', '')}\\{os.environ.get('USERNAME', '')}"
+        return name
 
     def _unregister(self) -> None:
         self.run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
@@ -247,10 +255,6 @@ def current(port: int, data_dir: Path) -> Autostart | None:
     return for_platform(sys.platform, Path(sys.executable), Path.cwd(), port, data_dir, container=in_container())
 
 
-def _windows_user() -> str:
-    domain = os.environ.get("USERDOMAIN", "")
-    name = os.environ.get("USERNAME", "")
-    return f"{domain}\\{name}" if domain else name
 
 
 def _quote_win(arg: str) -> str:

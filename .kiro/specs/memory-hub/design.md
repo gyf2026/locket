@@ -488,9 +488,11 @@ provider = ""                 # openai | custom
 - 测试:命令和文件内容用假的命令执行器检查,不真正注册。
 
 ## 安装脚本(需求 24.4)
-- `install.sh`(macOS、Linux)和 `install.ps1`(Windows,UTF-8 BOM)放在仓库根目录。默认安装到 `~/Locket`(可用 `LOCKET_HOME` 改)。
+- `install.sh`(macOS、Linux,提示按系统语言显示中文或英文)和 `install.ps1`(Windows,只用 ASCII 英文:`irm | iex` 和直接运行文件都不会有编码问题)放在仓库根目录。默认安装到 `~/Locket`(可用 `LOCKET_HOME` 改)。
+- 安装目录必须是空目录或带 `.locket-install` 标记(脚本创建),否则拒绝,防止把 `LOCKET_HOME` 误设成已有目录时同步删除别的文件。是 git 仓库时提示用 `git pull`。
 - 步骤:没有 uv 时用官方脚本安装;下载 `main` 分支的压缩包(可用 `LOCKET_REF` 指定版本,`LOCKET_ARCHIVE` 指定本地压缩包,用于测试);解压到临时目录后复制到安装目录,保留 `server/data`、`server/locket.toml`、`server/.env`;`uv sync`(Linux 加 `--extra mic`);询问是否开机自动运行;最后 `locket serve` 打开管理后台(已设为开机自动运行时用 `locket service start`)。
-- 管道运行时(`curl | sh`)从 `/dev/tty` 读回答;没有终端时默认不开机运行。
+- 管道运行时(`curl | sh`)从 `/dev/tty` 读回答;没有终端时默认不开机运行。中文系统会问是否用国内镜像下载模型(设置 `HF_ENDPOINT`,后台服务也带上)。`LOCKET_NO_START=1` 时装完不启动(测试用)。
+- 已在后台运行时(升级),装完重启后台服务。
 
 ## 持续集成与版本
 - `.github/workflows/test.yml`:push 和 pull request 时在 ubuntu、macos、windows 上 `uv sync` 后 `uv run pytest -q`。Linux 安装 `libportaudio2`。

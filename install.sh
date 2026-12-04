@@ -1,0 +1,173 @@
+#!/bin/sh
+# Locket installer for macOS and Linux. Run again to upgrade; data, config and keys are kept.
+#
+#   curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install.sh | sh
+#
+# Environment variables:
+#   LOCKET_HOME      install folder (default ~/Locket)
+#   LOCKET_REF       branch or tag to install (default main)
+#   LOCKET_ARCHIVE   use this local .tar.gz instead of downloading (for testing)
+#   LOCKET_NO_START  set to 1 to skip starting Locket at the end
+#   LOCKET_DEFAULTS  set to 1 to answer every question with its default (no prompts)
+set -eu
+
+REPO="gyf2026/locket"
+REF="${LOCKET_REF:-main}"
+TARGET="${LOCKET_HOME:-$HOME/Locket}"
+MARK=".locket-install"
+PORT=8765
+
+is_zh() {
+  case "${LC_ALL:-}${LANG:-}" in *zh*) return 0 ;; esac
+  return 1
+}
+
+say() { # say "中文" "English"
+  if is_zh; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi
+}
+
+fail() {
+  if is_zh; then printf '错误: %s\n' "$1" >&2; else printf 'Error: %s\n' "$2" >&2; fi
+  exit 1
+}
+
+has_tty() {
+  [ "${LOCKET_DEFAULTS:-}" != "1" ] && (: </dev/tty) 2>/dev/null
+}
+
+ask() { # ask "中文问题" "English question" y|n  -> 0 for yes
+  answer=""
+  if has_tty; then
+    if is_zh; then printf '%s ' "$1" >/dev/tty; else printf '%s ' "$2" >/dev/tty; fi
+    read -r answer </dev/tty || answer=""
+  fi
+  [ -n "$answer" ] || answer="$3"
+  case "$answer" in y | Y | yes | YES | 是) return 0 ;; esac
+  return 1
+}
+
+# ---- 检查环境 ----
+
+case "$(uname -s)" in
+  Darwin | Linux) ;;
+  *) fail "这个脚本只支持 macOS 和 Linux;Windows 请用 install.ps1" "this script supports macOS and Linux only; on Windows use install.ps1" ;;
+esac
+command -v tar >/dev/null 2>&1 || fail "需要 tar" "tar is required"
+if [ -z "${LOCKET_ARCHIVE:-}" ]; then
+  command -v curl >/dev/null 2>&1 || fail "需要 curl" "curl is required"
+fi
+
+if [ -e "$TARGET" ] && [ ! -d "$TARGET" ]; then
+  fail "$TARGET 已存在,而且不是文件夹" "$TARGET exists and is not a folder"
+fi
+if [ -d "$TARGET" ] && [ -n "$(ls -A "$TARGET")" ] && [ ! -f "$TARGET/$MARK" ]; then
+  if [ -d "$TARGET/.git" ]; then
+    fail "$TARGET 是 git 仓库,请在里面运行 git pull 升级" "$TARGET is a git clone; upgrade it with git pull"
+  fi
+  fail "$TARGET 不是空文件夹,也不是之前的安装。请换一个位置:LOCKET_HOME=~/其他位置" \
+    "$TARGET is not empty and was not created by this installer. Choose another folder with LOCKET_HOME=..."
+fi
+
+# ---- uv ----
+
+if ! command -v uv >/dev/null 2>&1; then
+  if [ -x "$HOME/.local/bin/uv" ]; then
+    PATH="$HOME/.local/bin:$PATH"
+  else
+    say "正在安装 uv(Python 和依赖由它管理)…" "Installing uv (it manages Python and the dependencies)..."
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    PATH="$HOME/.local/bin:$PATH"
+  fi
+fi
+command -v uv >/dev/null 2>&1 || fail "uv 安装失败,请看上面的输出" "uv was not installed, see the output above"
+export PATH
+
+# ---- 已在后台运行时(升级)先停下 ----
+
+was_running=0
+if [ -x "$TARGET/server/.venv/bin/python" ]; then
+  if (cd "$TARGET/server" && .venv/bin/python -m locket_server service status 2>/dev/null) | grep -q '"running": true'; then
+    was_running=1
+    say "正在停止后台运行的 Locket…" "Stopping the background Locket service..."
+    (cd "$TARGET/server" && .venv/bin/python -m locket_server service stop) || true
+  fi
+fi
+
+# ---- 下载并解压 ----
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+if [ -n "${LOCKET_ARCHIVE:-}" ]; then
+  cp "$LOCKET_ARCHIVE" "$tmp/locket.tar.gz"
+else
+  say "正在下载 Locket($REF)…" "Downloading Locket ($REF)..."
+  curl -fsSL "https://github.com/$REPO/archive/$REF.tar.gz" -o "$tmp/locket.tar.gz" ||
+    fail "下载失败,请检查网络" "download failed, check your network"
+fi
+mkdir "$tmp/src"
+tar -xzf "$tmp/locket.tar.gz" -C "$tmp/src"
+src="$(find "$tmp/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+[ -f "$src/server/pyproject.toml" ] || fail "压缩包里没有 Locket" "the archive does not contain Locket"
+
+# ---- 替换代码,保留数据、配置、密钥和虚拟环境 ----
+
+mkdir -p "$TARGET"
+find "$TARGET" -mindepth 1 -maxdepth 1 ! -name server ! -name "$MARK" -exec rm -rf {} +
+if [ -d "$TARGET/server" ]; then
+  find "$TARGET/server" -mindepth 1 -maxdepth 1 ! -name data ! -name locket.toml ! -name .env ! -name .venv -exec rm -rf {} +
+fi
+cp -R "$src/." "$TARGET/"
+touch "$TARGET/$MARK"
+
+# ---- 依赖 ----
+
+cd "$TARGET/server"
+say "正在安装依赖(第一次需要几分钟)…" "Installing dependencies (a few minutes the first time)..."
+if [ "$(uname -s)" = "Linux" ]; then
+  uv sync --extra mic
+  say "提示: 用电脑麦克风还需要 PortAudio,例如 sudo apt install libportaudio2" \
+    "Note: the laptop mic also needs PortAudio, for example: sudo apt install libportaudio2"
+else
+  uv sync
+fi
+
+# ---- 国内网络:模型下载镜像 ----
+
+if is_zh && ! grep -q '^HF_ENDPOINT=' .env 2>/dev/null; then
+  if ask "使用国内镜像 hf-mirror.com 下载语音识别和检索模型?[Y/n]" "Download models from the hf-mirror.com mirror? [Y/n]" y; then
+    printf 'HF_ENDPOINT=https://hf-mirror.com\n' >>.env
+    chmod 600 .env
+  fi
+fi
+if grep -q '^HF_ENDPOINT=' .env 2>/dev/null; then
+  HF_ENDPOINT="$(sed -n 's/^HF_ENDPOINT=//p' .env | head -n 1)"
+  export HF_ENDPOINT # 后台服务登记时会带上它
+fi
+
+say "Locket 已安装到 $TARGET" "Locket is installed in $TARGET"
+
+# ---- 启动 ----
+
+open_console() {
+  url="http://localhost:$PORT/"
+  sleep 3
+  if command -v open >/dev/null 2>&1; then open "$url" || true; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url" || true; fi
+  say "管理后台: $url" "Admin console: $url"
+}
+
+if [ "${LOCKET_NO_START:-}" = "1" ]; then
+  exit 0
+fi
+if [ "$was_running" = "1" ]; then
+  uv run locket service start
+  open_console
+  exit 0
+fi
+if ask "登录电脑后自动在后台运行 Locket?[y/N]" "Start Locket in the background whenever you log in? [y/N]" n; then
+  uv run locket service install
+  uv run locket service start
+  open_console
+else
+  say "以后启动: cd $TARGET/server && uv run locket serve" "To start it later: cd $TARGET/server && uv run locket serve"
+  exec uv run locket serve
+fi

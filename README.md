@@ -47,9 +47,29 @@ Images and video are planned; the console already shows them as "coming soon".
 
 ## Quick start (no hardware needed)
 
+### One-line install
+
+macOS or Linux, in a terminal:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install.sh | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
+```
+
+The script installs [uv](https://docs.astral.sh/uv/) (which brings Python 3.12) if needed, downloads Locket to `~/Locket` (no git needed), installs the dependencies, asks whether Locket should start in the background when you log in, then starts it and opens the console. Run it again to upgrade; your data, config and keys are kept. Set `LOCKET_HOME` to install somewhere else.
+
+To run Locket in the background later: `uv run locket service install` (start at login) and `uv run locket service start`; `stop`, `status` and `uninstall` do what they say. The console's **Privacy & settings** page has the same switch.
+
+### Manual install (git)
+
 You need [git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs Python 3.12 and every dependency for you; nothing else is required.
 
-### macOS
+#### macOS
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh     # install uv (open a new terminal afterwards)
@@ -62,7 +82,7 @@ uv run locket serve     # records from the laptop mic and opens the console
 
 macOS asks for microphone permission the first time (allow it for your terminal app).
 
-### Windows (PowerShell)
+#### Windows (PowerShell)
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # install uv (open a new terminal afterwards)
@@ -75,7 +95,7 @@ uv run locket serve
 
 If Windows Firewall asks about Python, "Private networks" is enough. The microphone works natively; check *Settings → Privacy & security → Microphone* if nothing is recorded.
 
-### Linux
+#### Linux
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh

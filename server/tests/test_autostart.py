@@ -143,3 +143,12 @@ def test_log_to_file(tmp_path: Path) -> None:
         root.setLevel(old_level)
     text = target.read_text(encoding="utf-8")
     assert "一条日志" in text and "启动提示" in text
+
+
+def test_windows_user_from_whoami(tmp_path: Path) -> None:
+    run = FakeRun({"whoami": (0, "DESKTOP-1\\alice\r\n")})
+    a = WindowsAutostart(Path(r"C:\L\server\.venv\Scripts\python.exe"), Path(r"C:\L\server"), port=8765,
+                         data_dir=tmp_path, run=run, port_free=lambda p: True)  # fmt: skip
+    a.install()
+    xml = Path(run.calls[-1][5]).read_bytes().decode("utf-16")
+    assert "<UserId>DESKTOP-1\\alice</UserId>" in xml
