@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import re
@@ -896,8 +897,9 @@ def _check_pcm(pcm: bytes) -> None:
 def _qr_data_uri(text: str) -> str:
     import segno
 
-    svg = segno.make(text, error="m").svg_inline(scale=6, border=2, dark="#000", light="#fff")
-    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    buf = io.BytesIO()  # 完整 SVG 文档(带 xmlns);svg_inline 没有命名空间,<img> 显示不出来
+    segno.make(text, error="m").save(buf, kind="svg", scale=6, border=2, dark="#000", light="#fff", xmldecl=False)
+    return "data:image/svg+xml;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def _restore(path: Path, old_text: str | None) -> None:

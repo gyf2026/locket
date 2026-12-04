@@ -150,6 +150,7 @@ def test_add_phone(rt: Runtime) -> None:
     assert principal is not None and principal.scopes == frozenset({"write"})
     svg = base64.b64decode(r["qr"].split(",", 1)[1]).decode("utf-8")
     assert r["qr"].startswith("data:image/svg+xml;base64,") and "<svg" in svg
+    assert 'xmlns="http://www.w3.org/2000/svg"' in svg  # 作为 <img> 单独加载时必须有命名空间
     assert admin.add_phone(OWNER, "iphone")["name"] == "phone-iphone-2"  # 同名自动加序号
     assert admin.add_phone(OWNER, "")["name"] == "phone"
     rt.store.revoke_token("phone")
