@@ -27,25 +27,54 @@ Images and video are planned; the console already shows them as "coming soon".
 
 ## Quick start (no hardware needed)
 
-Requirements: [uv](https://docs.astral.sh/uv/getting-started/installation/) (it installs Python 3.12 for you). macOS or Windows; Linux works without the mic unless you add `--extra mic`.
+You need [git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs Python 3.12 and every dependency for you; nothing else is required.
+
+### macOS
 
 ```bash
-git clone <this repo> locket && cd locket/server
+curl -LsSf https://astral.sh/uv/install.sh | sh     # install uv (open a new terminal afterwards)
+git clone https://github.com/gyf2026/locket.git
+cd locket/server
 uv sync
-uv run locket demo          # sample conversation -> local transcription -> summary -> an agent queries it over MCP
+uv run locket demo      # sample conversation -> local transcription -> summary -> an agent reads it over MCP
+uv run locket serve     # records from the laptop mic and opens the console
 ```
 
-The first run downloads the Whisper `small` model (~460 MB). In mainland China set `HF_ENDPOINT=https://hf-mirror.com` first.
+macOS asks for microphone permission the first time (allow it for your terminal app).
 
-Then run it for real:
+### Windows (PowerShell)
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # install uv (open a new terminal afterwards)
+git clone https://github.com/gyf2026/locket.git
+cd locket\server
+uv sync
+uv run locket demo
+uv run locket serve
+```
+
+If Windows Firewall asks about Python, "Private networks" is enough. The microphone works natively; check *Settings → Privacy & security → Microphone* if nothing is recorded.
+
+### Linux
 
 ```bash
-uv run locket serve         # starts recording from your laptop mic and opens the console
+curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone https://github.com/gyf2026/locket.git
+cd locket/server
+uv sync --extra mic     # --extra mic adds the laptop microphone; also run: sudo apt install libportaudio2
+uv run locket demo
+uv run locket serve
 ```
 
-The console opens at **http://localhost:8765/** (English or Chinese, follows your browser; switch at the top right). The first screen asks you to pick a model provider for organizing memories (default GLM), paste an API key or log in with OpenRouter, test it, and confirm what will be sent to the cloud. Choose Ollama to keep everything local. Without a model, transcripts are still saved and searchable.
+Without `--extra mic` everything works except the laptop microphone (use a phone, an ESP32 or audio files).
 
-macOS asks for microphone permission the first time. Pause anytime from the console header.
+### What happens next
+
+- The first run downloads the Whisper `small` speech model (~460 MB). **In mainland China** use the mirror: `export HF_ENDPOINT=https://hf-mirror.com` (macOS/Linux) or `$env:HF_ENDPOINT="https://hf-mirror.com"` (Windows) before the first run; later downloads can switch source on the console's Speech recognition page.
+- `locket serve` opens **http://localhost:8765/** in your browser (English or Chinese, follows your browser; switch at the top right). Add `--no-browser` to skip that.
+- The first screen asks you to pick the model that organizes memories (default GLM; DeepSeek, OpenAI, OpenRouter with one-click login, or Ollama to keep everything local), test it, and confirm what will be sent to the cloud. Without a model, transcripts are still saved and searchable, and the demo skips the summary step.
+- Enroll your voice on the **Voiceprint** page to tell "me" from "other". Pause the mic anytime from the console header. Stop the service with Ctrl+C.
+- Prefer Docker? See [Docker](#docker) below (works on all three platforms, no microphone inside the container).
 
 ### Connect an agent (MCP)
 
@@ -88,8 +117,11 @@ uv run locket status
 
 ## Docker
 
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (macOS, Windows) or Docker Engine (Linux), then from the repository root:
+
 ```bash
-cp locket.env.example locket.env      # optional
+git clone https://github.com/gyf2026/locket.git && cd locket
+cp locket.env.example locket.env      # optional (Windows: copy locket.env.example locket.env)
 docker compose up -d --build
 docker compose exec locket locket token add me --scope owner
 ```

@@ -25,25 +25,54 @@ Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),�
 
 ## 快速开始(不需要硬件)
 
-需要安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)(它会自动安装 Python 3.12)。
+需要安装 [git](https://git-scm.com/downloads) 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。uv 会自动安装 Python 3.12 和全部依赖,不需要别的。
+
+### macOS
 
 ```bash
-git clone <仓库地址> locket && cd locket/server
+curl -LsSf https://astral.sh/uv/install.sh | sh     # 安装 uv(装完新开一个终端)
+git clone https://github.com/gyf2026/locket.git
+cd locket/server
 uv sync
-uv run locket demo          # 样例音频 -> 本地转写 -> 整理 -> 另一个进程作为 Agent 通过 MCP 查到
+uv run locket demo      # 样例对话 -> 本地转写 -> 整理 -> 另一个进程作为 Agent 通过 MCP 读取
+uv run locket serve     # 用电脑麦克风记录,并自动打开管理后台
 ```
 
-第一次运行会下载 Whisper `small` 模型(约 460MB)。国内网络先设置 `HF_ENDPOINT=https://hf-mirror.com`。
+macOS 第一次会请求麦克风权限,给你用的终端程序点允许。
 
-正式使用:
+### Windows(PowerShell)
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # 安装 uv(装完新开一个终端)
+git clone https://github.com/gyf2026/locket.git
+cd locket\server
+uv sync
+uv run locket demo
+uv run locket serve
+```
+
+如果 Windows 防火墙询问 Python,勾选「专用网络」即可。录不到声音时检查「设置 → 隐私和安全性 → 麦克风」。
+
+### Linux
 
 ```bash
-uv run locket serve         # 开始用电脑麦克风记录,并自动打开管理后台
+curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone https://github.com/gyf2026/locket.git
+cd locket/server
+uv sync --extra mic     # --extra mic 才包含电脑麦克风;另外需要 sudo apt install libportaudio2
+uv run locket demo
+uv run locket serve
 ```
 
-管理后台在 **http://localhost:8765/**。首页会引导你选择记忆整理用的服务商(默认 GLM)、粘贴 API Key 或登录 OpenRouter、发送测试消息、勾选隐私确认。想全部留在本机就选 Ollama。不配置模型时,转写照常保存并可检索。
+不加 `--extra mic` 时除电脑麦克风外都能用(用手机、ESP32 或音频文件输入)。
 
-macOS 第一次会请求麦克风权限。随时可以在管理后台顶部暂停收音。
+### 接下来
+
+- 第一次运行会下载 Whisper `small` 语音识别模型(约 460MB)。**国内网络**先设置镜像:macOS/Linux 运行 `export HF_ENDPOINT=https://hf-mirror.com`,Windows 运行 `$env:HF_ENDPOINT="https://hf-mirror.com"`;之后下载其他模型时,可以在管理后台「语音识别」页切换下载源。
+- `locket serve` 会在浏览器打开 **http://localhost:8765/**(中英文跟随浏览器,右上角可切换)。不想自动打开就加 `--no-browser`。
+- 首页会引导你选择记忆整理用的模型(默认 GLM;也可以选 DeepSeek、OpenAI、一键登录的 OpenRouter,或全部本地运行的 Ollama),发送测试消息并确认会发送哪些数据。不配置模型时转写照常保存并可检索,演示会跳过整理这一步。
+- 在「声纹」页录入自己的声音,区分「我」和「他人」。随时可以在管理后台顶部暂停收音。按 Ctrl+C 停止服务。
+- 想用 Docker?见下面的 [Docker](#docker) 一节(三个平台都能用,容器里没有电脑麦克风)。
 
 ### 接入 Agent
 
@@ -70,8 +99,11 @@ uv run locket status
 
 ## Docker
 
+安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)(macOS、Windows)或 Docker Engine(Linux),然后在仓库根目录运行:
+
 ```bash
-cp locket.env.example locket.env      # 可选
+git clone https://github.com/gyf2026/locket.git && cd locket
+cp locket.env.example locket.env      # 可选(Windows:copy locket.env.example locket.env)
 docker compose up -d --build
 docker compose exec locket locket token add 我 --scope owner
 ```
