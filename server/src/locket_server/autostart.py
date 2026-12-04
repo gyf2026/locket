@@ -238,7 +238,7 @@ def for_platform(
         return None
     home = Path.home()
     if platform == "darwin":
-        return MacAutostart(python, workdir, port, home, os.getuid())
+        return MacAutostart(python, workdir, port, home, getattr(os, "getuid", lambda: 0)())
     if platform == "win32":
         return WindowsAutostart(python, workdir, port, data_dir)
     if platform.startswith("linux"):

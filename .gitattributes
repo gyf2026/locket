@@ -1,0 +1,2 @@
+# 安装脚本:sh 脚本必须是 LF,否则在 Windows 上检出后拿到 Linux/WSL 里会运行失败
+*.sh text eol=lf
