@@ -17,6 +17,7 @@ from .admin_api import Utf8JSONResponse, admin_router, web_router, web_static
 from .asr import ASR, build_asr
 from .config import Config, check_consent, in_container
 from .dashboard import dashboard_router
+from .embed import SemanticSearch
 from .ingest import AudioSource, Ingest, SourceUnavailable, audio_router
 from .llm import ChatClient, build_chat_client
 from .mcp_server import build_mcp, http_routes
@@ -33,6 +34,7 @@ from .xiaozhi import DeviceHub, ota_router, tz_offset_minutes
 log = logging.getLogger(__name__)
 
 PURGE_EVERY_S = 3600
+INDEX_EVERY_S = 30
 SHUTDOWN_TIMEOUT_S = 20.0
 
 
@@ -56,6 +58,7 @@ class Runtime:
     started_with: Config | None = None
     restart_hook: Callable[[], None] | None = None  # serve 进程设置;测试和 stdio 模式没有
     restart_requested: bool = False
+    semantic: SemanticSearch | None = None
 
     def status(self) -> dict[str, Any]:
         """在 serve 进程里,麦克风、输入源开关和待重启项用当前的值,不等 5 秒一次的心跳。
@@ -86,6 +89,8 @@ class Runtime:
             self.hub.set_wake_words(new.xiaozhi.wake_words)
         if self.hub is not None and new.tts != old.tts:
             self.hub.reset_tts(lambda: build_tts(self.cfg))
+        if self.semantic is not None and new.search != old.search:
+            self.semantic.configure(new.search.semantic, new.search.min_score)
         self.cfg = new
         if self.sources is not None:
             self.sources.apply(new.mic)
@@ -132,8 +137,15 @@ def build_runtime(
     if mic_disabled_reason is None and in_container():
         mic_disabled_reason = "容器中无法访问电脑麦克风,请用流式接入(设备或手机)或文件输入"
     rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)
+    rt.semantic = build_semantic(cfg, store)
+    service.semantic = rt.semantic
     rt_holder["rt"] = rt
     return rt
+
+
+def build_semantic(cfg: Config, store: Store) -> SemanticSearch:
+    """语义检索。模型放在 models 目录下;未下载时只用关键词检索。"""
+    return SemanticSearch(store, cfg.models_dir / "embed", cfg.search.semantic, cfg.search.min_score)
 
 
 def build_labeler(cfg: Config, store: Store) -> SpeakerLabeler | None:
@@ -185,6 +197,12 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         if result["summaries"] or result["profiles"]:
             log.info("整理完成: 新摘要 %s 条,新画像 %s 条", result["summaries"], result["profiles"])
 
+    async def index() -> None:
+        if rt.semantic is not None and rt.semantic.ready():
+            added = await asyncio.to_thread(rt.semantic.index_pending)
+            if added:
+                log.info("语义检索:新建 %d 条向量", added)
+
     async def purge() -> None:
         hours = rt.cfg.audio_hours
         removed = await asyncio.to_thread(rt.store.purge_audio, utcnow(), hours)
@@ -197,7 +215,10 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             asyncio.create_task(_every(HEARTBEAT_S, beat, "heartbeat")),
             asyncio.create_task(_every(lambda: rt.cfg.summarize_interval_minutes * 60, summarize, "summarize")),
             asyncio.create_task(_every(PURGE_EVERY_S, purge, "purge")),
+            asyncio.create_task(_every(INDEX_EVERY_S, index, "index")),
         ]
+        if rt.semantic is not None and rt.cfg.search.semantic:
+            rt.semantic.start_download(rt.cfg.asr.mirror)  # 已下载时什么都不做
         sources = [asyncio.create_task(_run_local_source(rt, s)) for s in local_sources or []]
         if rt.sources is not None:
             rt.sources.bind(asyncio.get_running_loop())

@@ -194,6 +194,7 @@ def cmd_ingest(args: argparse.Namespace, cfg: Config) -> int:
 
 def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
     from .admin import AdminService, ConfigOnlyRuntime
+    from .app import build_semantic
     from .mcp_server import build_mcp
     from .service import MemoryService
     from .status import build_status
@@ -206,6 +207,7 @@ def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
         print("错误: 需要有效的令牌。请在环境变量 LOCKET_TOKEN 中提供(locket token add 生成)。", file=sys.stderr)
         return 2
     service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
+    service.semantic = build_semantic(cfg, store)  # 只查询;下载模型和补索引由 serve 进程负责
     admin = AdminService(store, ConfigOnlyRuntime(cfg)) if "admin" in principal.scopes else None
     mcp = build_mcp(service, store.verify_token, default=principal, admin=admin)
     log.info("MCP stdio 已启动,身份 %s,权限 %s", principal.name, ",".join(sorted(principal.scopes)))

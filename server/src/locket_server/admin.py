@@ -176,6 +176,7 @@ class AdminService:
                 "threshold": cfg.speaker.threshold,
                 "enrolled": self.store.get_voiceprint("me") is not None,
             },
+            "search": {"semantic": cfg.search.semantic, "min_score": cfg.search.min_score},
             "general": {
                 "timezone": cfg.timezone,
                 "summarize_interval_minutes": cfg.summarize_interval_minutes,
@@ -689,6 +690,32 @@ class AdminService:
         if not changes:
             raise InvalidInput("没有要修改的项")
         return self._patch(p, "set_speaker", changes, _detail(changes))
+
+    # ---- 语义检索(需求 23) ----
+
+    def _semantic(self) -> Any:
+        return getattr(self.rt, "semantic", None)
+
+    def search_status(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        sem = self._semantic()
+        return sem.status() if sem is not None else {"state": "unavailable", "enabled": self.rt.cfg.search.semantic}
+
+    def set_search(self, p: Principal, enabled: bool) -> dict[str, Any]:
+        self._admin(p)
+        result = self._patch(p, "set_search", {"search.semantic": bool(enabled)}, f"semantic={bool(enabled)}")
+        if enabled:
+            self.download_search_model(p)
+        return result
+
+    def download_search_model(self, p: Principal) -> dict[str, Any]:
+        """开始(或重试)下载语义检索模型。已下载或正在下载时什么都不做。"""
+        self._admin(p)
+        sem = self._semantic()
+        if sem is None:
+            raise InvalidInput("当前进程不负责下载模型,请在管理后台操作")
+        sem.start_download(self.rt.cfg.asr.mirror)
+        return self.search_status(p)
 
     def forget_voiceprint(self, p: Principal) -> dict[str, Any]:
         self._admin(p)

@@ -469,12 +469,13 @@ provider = ""                 # openai | custom
 - `skills/locket/SKILL.md`(Agent Skills 格式:YAML 头含 name、description)放在仓库根目录。README 写各客户端放置位置。
 
 ## 语义检索(需求 23)
-- `embed.py`:`Embedder` 协议(`embed(texts) -> np.ndarray`,每行 L2 归一化)、`FastEmbedder`(fastembed + onnxruntime,模型缓存在 `data/models/embed`)、测试用 `HashEmbedder`。
-- 新表 `memory_vectors(memory_id PRIMARY KEY → memories ON DELETE CASCADE, model, vector BLOB)`。修改记忆时删除它的向量。`VectorIndex` 在内存里缓存全部向量(几万条以内直接矩阵乘),增量加载新行。
-- 索引任务:定时任务每轮给没有向量(或模型不同)的记忆补向量,每批 32 条。嵌入文本为标题加正文。
-- 检索:有 query 且语义检索就绪时,关键词结果和语义结果用 RRF(k=60)合并,按合并分数排序;语义候选只取余弦相似度不低于阈值(默认 0.45,配置可调)的前 50 条,并应用相同的类型、时间、主题、人物筛选。转写分段只参与关键词那一路。没有 query 或语义检索未就绪时,行为和现在一样(按时间从新到旧)。
-- 配置 `[search] semantic = true`、`model`、`min_score`。模型下载复用 `ModelDownloads` 的后台下载、进度和镜像(`HF_ENDPOINT`)。管理后台「记忆整理」页加「语义检索」卡片:状态(已关闭、未下载、下载中、就绪)、开关、已索引条数。
-- 测试里不下载模型:conftest 关闭语义检索,检索测试用 `HashEmbedder`。
+- `embed.py`:`Embedder` 协议(`embed(texts) -> np.ndarray`,每行 L2 归一化)、`FastEmbedder`(fastembed + onnxruntime,模型 `Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q`,缓存在 `data/models/embed`,加载时只用本地文件)。测试用假的向量模型注入。
+- `SemanticSearch`:是否就绪(开启且模型已下载)、后台下载、补索引、查询、状态。serve 进程和 stdio MCP 进程各有一个;只有 serve 进程下载模型和补索引。
+- 新表 `memory_vectors(id AUTOINCREMENT, memory_id UNIQUE → memories ON DELETE CASCADE, model, vector BLOB)`。修改记忆时删除它的向量。内存里缓存全部向量(几万条以内直接矩阵乘),表的行数或最大 id 变化时重新加载。
+- 索引任务:定时任务每轮给没有向量(或模型不同)的记忆补向量,每批 32 条。嵌入文本为标题加正文。画像不建向量(实测笼统的画像对「爬山」「黄山」这类短查询的相似度高于真正相关的记忆)。
+- 检索:有 query 且语义检索就绪时,关键词结果和语义结果用 RRF(k=60)合并,按合并分数排序;语义候选只取余弦相似度不低于阈值(默认 0.35,配置可调;实测相关文本 0.40 到 0.57,无关文本不超过 0.27)的前 50 条,并应用相同的类型、时间、主题、人物筛选。转写分段只参与关键词那一路。没有 query 或语义检索未就绪时,行为和现在一样(按时间从新到旧)。
+- 配置 `[search] semantic = true`、`min_score = 0.35`。模型固定,不做配置项。下载用 fastembed 自己的下载(普通 HTTP,不用 xet),下载源用语音识别页设置的镜像;进度按目录字节数估算。serve 启动时开启但未下载就开始下载。管理后台「记忆整理」页加「语义检索」卡片:状态(已关闭、未下载、下载中、就绪)、开关、已索引条数。
+- 测试里不下载模型:conftest 把模型当作未下载、拒绝下载;检索测试注入按概念词生成向量的假模型。
 
 ## 后台常驻(需求 24.1 到 24.3)
 - `autostart.py`,每个平台一个类,接口 `install()`、`uninstall()`、`start()`、`stop()`、`status() -> {"installed", "running"}`。命令直接用当前虚拟环境的 Python 运行 `-m locket_server serve --no-browser --log-file <日志>`,不经过 uv。

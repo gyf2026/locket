@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, tzinfo
-from typing import Any
+from typing import Any, Protocol
 
 from .store import MEMORY_KINDS, TAG_TYPES, MemoryItem, Principal, Store
 from .summarize import ACTIVITY_FIELDS, DETAIL_FIELDS, render_text, split_body
@@ -26,6 +26,12 @@ EDITABLE_DETAILS: dict[str, tuple[str, ...]] = {
     "summary": DETAIL_FIELDS, "conversation": DETAIL_FIELDS, "activity": ACTIVITY_FIELDS,
 }  # fmt: skip
 TIMELINE_KINDS = ["activity", "conversation", "summary", "observation"]
+RRF_K = 60  # 关键词和语义两路结果用 Reciprocal Rank Fusion 合并
+
+
+class Semantic(Protocol):
+    def ready(self) -> bool: ...
+    def query(self, text: str, limit: int = 50) -> list[tuple[int, float]]: ...
 
 
 class PermissionDenied(Exception):
@@ -60,8 +66,10 @@ class MemoryService:
         tz: tzinfo,
         status_fn: Callable[[], dict[str, Any]] | None = None,
         now_fn: Callable[[], datetime] = utcnow,
+        semantic: Semantic | None = None,
     ) -> None:
         self.store = store
+        self.semantic = semantic  # 语义检索;为空或未就绪时只用关键词
         self.tz = tz
         self._status_fn = status_fn or (lambda: {})
         self._now = now_fn
@@ -129,8 +137,38 @@ class MemoryService:
         if not query.strip() and not (kind or topic or person):
             raise InvalidInput("请提供 query,或者 kind、topic、person 中的至少一个")
         limit = max(1, min(limit, MAX_LIMIT))
-        found = self.store.search(query, self._time(since), self._time(until), limit, kinds, topic, person)
+        found = self._search(query, self._time(since), self._time(until), limit, kinds, topic, person)
         return [self._item(i) for i in found]
+
+    def _search(
+        self,
+        query: str,
+        since: datetime | None,
+        until: datetime | None,
+        limit: int,
+        kinds: list[str] | None,
+        topic: str | None = None,
+        person: str | None = None,
+        source: str | None = None,
+    ) -> list[MemoryItem]:
+        """有关键词且语义检索就绪时,两路结果按 RRF 合并;否则只用关键词,按时间从新到旧。"""
+        keyword = self.store.search(query, since, until, limit, kinds, topic, person, source)
+        mem_kinds = [k for k in kinds if k != "segment"] if kinds else list(MEMORY_KINDS)
+        if not query.strip() or not mem_kinds or self.semantic is None or not self.semantic.ready():
+            return keyword
+        hits = self.semantic.query(query)
+        rank = {mid: i for i, (mid, _) in enumerate(hits)}
+        candidates = self.store.search("", since, until, len(hits), mem_kinds, topic, person, source, ids=list(rank))
+        semantic = sorted(candidates, key=lambda m: rank[int(m.id[2:])])
+        scores: dict[str, float] = {}
+        items: dict[str, MemoryItem] = {}
+        for ranked in (keyword, semantic):
+            for i, item in enumerate(ranked):
+                scores[item.id] = scores.get(item.id, 0.0) + 1 / (RRF_K + i)
+                items[item.id] = item
+        newest_first = sorted(items, key=lambda k: items[k].at, reverse=True)
+        order = sorted(newest_first, key=lambda k: -scores[k])  # 分数相同时新的在前(排序是稳定的)
+        return [items[k] for k in order[:limit]]
 
     def list_tags(self, p: Principal, tag_type: str, since: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         self._require(p, "read")
@@ -383,7 +421,7 @@ class MemoryService:
         """只查活动。client 是写入活动的令牌名称,例如 kiro、claude-code。"""
         self._require(p, "read")
         limit = max(1, min(limit, MAX_LIMIT))
-        found = self.store.search(query, self._time(since), self._time(until), limit, ["activity"], source=client or None)
+        found = self._search(query, self._time(since), self._time(until), limit, ["activity"], source=client or None)
         return [self._item(i) for i in found]
 
     def get_timeline(self, p: Principal, day: str | None = None) -> dict[str, Any]:

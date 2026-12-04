@@ -67,7 +67,7 @@
   - [x] 13.1 持续集成:GitHub Actions 三个平台跑测试
   - [x] 13.2 数据库 v3 与记忆修改:迁移、修改历史与恢复、MCP update_memory、管理后台修改、画像沿用更正(需求 21)
   - [x] 13.3 活动记录:log_activity、find_activity、get_timeline,记忆页显示,skills/locket/SKILL.md(需求 22)
-  - [ ] 13.4 语义检索:embed.py、向量表与索引任务、RRF 合并、模型下载、管理后台卡片(需求 23)
+  - [x] 13.4 语义检索:embed.py、向量表与索引任务、RRF 合并、模型下载、管理后台卡片(需求 23)
   - [ ] 13.5 后台常驻:autostart.py、locket service、serve --log-file、管理后台开关(需求 24.1 到 24.3)
   - [ ] 13.6 安装脚本 install.sh、install.ps1,README 改为一行安装(需求 24.4)
   - [ ] 13.7 CHANGELOG.md,README 和架构说明更新

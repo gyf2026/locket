@@ -33,6 +33,7 @@ MAX_TAGS_PER_TYPE = 10
 MAX_TAG_CHARS = 40
 MIN_FTS_QUERY = 3  # trigram 分词器至少需要 3 个字符
 MAX_EDIT_VERSIONS = 20  # 每条记忆保留的修改历史条数
+SEMANTIC_KINDS = ("summary", "conversation", "observation", "activity")  # 画像不建向量(需求 23.4)
 MEMORIES_COLUMNS = f"""
     id INTEGER PRIMARY KEY,
     source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -107,6 +108,12 @@ CREATE TABLE IF NOT EXISTS memory_edits (
     before_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS memory_edits_memory ON memory_edits(memory_id, id);
+CREATE TABLE IF NOT EXISTS memory_vectors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id INTEGER NOT NULL UNIQUE REFERENCES memories(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    vector BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS memory_tags (
     memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
     type TEXT NOT NULL CHECK (type IN {TAG_TYPES}),
@@ -499,10 +506,12 @@ class Store:
         topic: str | None = None,
         person: str | None = None,
         source: str | None = None,
+        ids: list[int] | None = None,
     ) -> list[MemoryItem]:
-        """关键词检索,可加筛选。没有关键词时只按筛选列出记忆;按标签或来源筛选时不返回原始分段。"""
+        """关键词检索,可加筛选。没有关键词时只按筛选列出记忆;按标签或来源筛选时不返回原始分段。
+        ids 不为空时只在这些记忆里筛选(用于语义检索的候选),不返回原始分段。"""
         terms = query.split()
-        tagged = bool(topic or person or source)
+        tagged = bool(topic or person or source or ids is not None)
         if not terms and not tagged and not kinds:
             return []
         want_segments = not tagged and (kinds is None or "segment" in kinds) and bool(terms or kinds)
@@ -512,7 +521,7 @@ class Store:
         if want_segments:
             items += self._search_segments(terms, since, until, limit)
         if want_memories:
-            items += self._search_memories(terms, since, until, limit, mem_kinds, topic, person, source)
+            items += self._search_memories(terms, since, until, limit, mem_kinds, topic, person, source, ids)
         items.sort(key=lambda i: i.at, reverse=True)
         return items[:limit]
 
@@ -574,8 +583,14 @@ class Store:
         topic: str | None = None,
         person: str | None = None,
         source: str | None = None,
+        ids: list[int] | None = None,
     ) -> list[MemoryItem]:
         where, params = _time_filter(MEMORY_AT, since, until)
+        if ids is not None:
+            if not ids:
+                return []
+            where.append(f"m.id IN ({','.join('?' * len(ids))})")
+            params.extend(ids)
         if source:
             where.append("src.name = ?")
             params.append(source)
@@ -811,6 +826,7 @@ class Store:
             if details is not None:
                 sets["details"] = json.dumps(details, ensure_ascii=False) if details else None
             c.execute(f"UPDATE memories SET {', '.join(k + ' = ?' for k in sets)} WHERE id = ?", [*sets.values(), mid])
+            c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))  # 内容变了,向量重新计算
             for tag_type, values in (tags or {}).items():
                 if tag_type not in TAG_TYPES:
                     continue
@@ -861,6 +877,42 @@ class Store:
         for t, v in c.execute("SELECT type, value FROM memory_tags WHERE memory_id = ? ORDER BY rowid", (mid,)):
             tags.setdefault(t, []).append(v)
         return {"text": row[0], "title": row[1], "details": json.loads(row[2]) if row[2] else None, "tags": tags}
+
+    # ---- 语义检索的向量(需求 23) ----
+
+    def vector_pending(self, model: str, limit: int) -> list[tuple[int, str]]:
+        """还没有这个模型向量的记忆:id 和用于计算向量的文本(标题加正文)。"""
+        rows = self._query(
+            "SELECT m.id, COALESCE(m.title || '\n', '') || m.text FROM memories m"
+            " LEFT JOIN memory_vectors v ON v.memory_id = m.id"
+            f" WHERE m.kind IN ({','.join('?' * len(SEMANTIC_KINDS))}) AND (v.memory_id IS NULL OR v.model != ?)"
+            " ORDER BY m.id LIMIT ?",
+            (*SEMANTIC_KINDS, model, limit),
+        )
+        return [(r[0], r[1]) for r in rows]
+
+    def put_vectors(self, model: str, rows: list[tuple[int, bytes]]) -> None:
+        """写入或替换向量。计算期间被删除的记忆跳过。"""
+        with self._tx() as c:
+            for mid, blob in rows:
+                c.execute(
+                    "INSERT OR REPLACE INTO memory_vectors(memory_id, model, vector)"
+                    " SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?)",
+                    (mid, model, blob, mid),
+                )
+
+    def vector_signature(self, model: str) -> tuple[int, int]:
+        """行数和最大 id:有新增、替换或删除时会变,用来判断内存里的向量是否过期。"""
+        row = self._query("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM memory_vectors WHERE model = ?", (model,))[0]
+        return int(row[0]), int(row[1])
+
+    def load_vectors(self, model: str) -> list[tuple[int, bytes]]:
+        return [(r[0], r[1]) for r in self._query("SELECT memory_id, vector FROM memory_vectors WHERE model = ?", (model,))]
+
+    def vector_counts(self, model: str) -> tuple[int, int]:
+        indexed = self._query("SELECT COUNT(*) FROM memory_vectors WHERE model = ?", (model,))[0][0]
+        marks = ",".join("?" * len(SEMANTIC_KINDS))
+        return int(indexed), int(self._query(f"SELECT COUNT(*) FROM memories WHERE kind IN ({marks})", SEMANTIC_KINDS)[0][0])
 
     # ---- 令牌 ----
 

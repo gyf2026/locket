@@ -52,6 +52,7 @@ DEFAULTS: dict[str, Any] = {
     "summarize": {"interval_minutes": 10},
     "access": {"public_url": ""},
     "retention": {"audio_hours": 24},
+    "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
 }
 
 LOCAL_HOSTNAMES = {"localhost", "host.docker.internal"}
@@ -136,6 +137,12 @@ class XiaozhiConfig:
 
 
 @dataclass(frozen=True)
+class SearchConfig:
+    semantic: bool = True
+    min_score: float = 0.35
+
+
+@dataclass(frozen=True)
 class LLMConfig(Endpoint):
     consented: tuple[str, ...] = ()  # 用户确认过隐私风险的服务商 id
 
@@ -160,6 +167,7 @@ class Config:
     audio_hours: int
     public_url: str = ""  # 其他隧道的公网地址,只用于生成链接
     config_path: Path | None = field(default=None)
+    search: SearchConfig = field(default_factory=SearchConfig)
 
     @property
     def db_path(self) -> Path:
@@ -337,7 +345,15 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         audio_hours=int(m["retention"]["audio_hours"]),
         public_url=_public_url(str(m["access"]["public_url"])),
         config_path=path,
+        search=_build_search(m["search"]),
     )
+
+
+def _build_search(s: dict[str, Any]) -> SearchConfig:
+    score = float(s["min_score"])
+    if not 0 < score < 1:
+        raise ValueError("search.min_score 应在 0 到 1 之间")
+    return SearchConfig(semantic=bool(s["semantic"]), min_score=score)
 
 
 def _public_url(url: str) -> str:

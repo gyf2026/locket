@@ -47,3 +47,14 @@ def clean_locket_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for key in [k for k in os.environ if k.startswith("LOCKET_")]:
         monkeypatch.delenv(key)
+
+
+@pytest.fixture(autouse=True)
+def no_real_embed_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """测试里不下载、不加载语义检索模型:一律当作未下载。需要的测试注入假模型。"""
+    monkeypatch.setattr("locket_server.embed.is_present", lambda root: False)
+
+    def refuse(root: object, endpoint: str = "") -> None:
+        raise AssertionError("测试中不应真的下载语义检索模型")
+
+    monkeypatch.setattr("locket_server.embed.download", refuse)

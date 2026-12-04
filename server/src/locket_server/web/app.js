@@ -317,6 +317,7 @@ async function pageLLM(main) {
   const notes = [];
   if (params.get("openrouter") === "ok") notes.push(h("div", { class: "banner info" }, t("OpenRouter 登录成功,密钥已保存。请选择模型、测试并保存。")));
   const consented = llm.presets.filter((p) => (p.consented && p.key.set) || p.local);
+  const search = await api("/api/admin/search_settings").catch(() => null);
   setKids(main, 
     h("h1", {}, t("记忆整理")),
     ...notes,
@@ -338,7 +339,37 @@ async function pageLLM(main) {
         onclick: async () => { await act(() => api("/api/admin/llm/use", { provider: p.id }), t("已切换到 ") + tb(p.name)); route(); },
       }, tb(p.name))))) : null,
     h("div", { class: "card" }, h("h2", {}, t("配置服务商")), llmForm(s, llm.provider || llm.default, () => route())),
+    search ? searchCard(search) : null,
   );
+}
+
+// 语义检索(需求 23):本地多语种向量模型,和关键词检索合并
+function searchCard(st) {
+  const mb = (b) => Math.round(b / 1048576) + " MB";
+  const toggle = h("input", { type: "checkbox", checked: st.enabled, onchange: async () => {
+    try { await act(() => api("/api/admin/search_settings", { enabled: toggle.checked }), toggle.checked ? t("已开启语义检索") : t("已关闭语义检索")); } catch (err) { /* 已提示 */ }
+    route();
+  } });
+  let state;
+  if (st.state === "off") state = h("p", { class: "muted" }, t("已关闭,只用关键词检索。"));
+  else if (st.state === "ready") state = h("p", {}, badge(t("就绪"), "ok"), " ", t("已建立索引 {0} / {1} 条记忆", st.indexed, st.total));
+  else if (st.state === "downloading") {
+    const pct = st.total_bytes ? Math.min(99, Math.floor((100 * st.done_bytes) / st.total_bytes)) : 0;
+    state = h("div", { class: "row" }, h("span", {}, t("正在下载模型")), h("progress", { max: "100", value: String(pct) }),
+      h("span", { class: "muted small" }, `${pct}% · ${mb(st.done_bytes)} / ${mb(st.total_bytes)}`));
+    clearTimeout(searchCard.timer);
+    searchCard.timer = setTimeout(() => { if (location.hash.startsWith("#/llm")) route(); }, 1500);
+  } else if (st.state === "error") state = h("div", { class: "banner bad" }, t("下载模型失败:{0}", st.error), " ", t("国内网络可以在「语音识别」页把下载源换成国内镜像后再试。"));
+  else if (st.state === "missing") state = h("p", { class: "muted" }, t("模型还没有下载(约 {0}),下载前只用关键词检索。", mb(st.total_bytes)));
+  else state = h("p", { class: "muted" }, t("当前进程不提供语义检索。"));
+  return h("div", { class: "card" }, h("h2", {}, t("语义检索")),
+    h("p", { class: "muted small" }, t("按意思查找记忆:换一种说法、换一种语言也能找到。向量模型在本机运行,记忆不会发送出去。")),
+    h("label", { class: "check" }, toggle, h("span", {}, t("开启语义检索"))),
+    state,
+    st.state === "missing" || st.state === "error" ? h("div", { class: "row" }, h("button", { onclick: async () => {
+      try { await act(() => api("/api/admin/search_settings/download", {}), t("开始下载")); } catch (err) { /* 已提示 */ }
+      route();
+    } }, st.state === "error" ? t("重试下载") : t("下载模型"))) : null);
 }
 
 // ---------- 页面:语音识别 ----------

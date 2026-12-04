@@ -250,3 +250,20 @@ def test_general_settings(admin: AdminService, rt: Runtime) -> None:
     assert rt.cfg.summarize_interval_minutes == 5 and rt.cfg.audio_hours == 48
     with pytest.raises(InvalidInput):
         admin.set_general(AGENT, audio_hours=0)
+
+
+def test_semantic_search_settings(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
+    """需求 23.2:运行时有语义检索;关闭和打开写入配置并立即生效,打开时开始下载模型。"""
+    sem = rt.semantic
+    assert sem is not None and rt.service.semantic is sem
+    started: list[str] = []
+    sem.start_download = lambda endpoint: started.append(endpoint)  # type: ignore[method-assign]
+    assert admin.search_status(AGENT)["state"] == "missing"
+    admin.set_search(AGENT, False)
+    assert "semantic = false" in config_text(tmp_path) and sem.enabled is False
+    assert admin.search_status(AGENT)["state"] == "off"
+    admin.set_search(AGENT, True)
+    assert sem.enabled is True and started == [""]
+    admin.download_search_model(AGENT)
+    assert started == ["", ""]
+    assert admin.get_settings(AGENT)["search"]["semantic"] is True
