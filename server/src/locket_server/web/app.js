@@ -1069,6 +1069,7 @@ async function pageVoice(main) {
 async function pagePrivacy(main) {
   const s = await loadSettings();
   const g = s.general;
+  const auto = await api("/api/admin/autostart").catch(() => null);
   const interval = h("input", { type: "number", min: "1", max: "1440", value: g.summarize_interval_minutes });
   const hours = h("input", { type: "number", min: "1", max: "8760", value: g.audio_hours });
   const tz = h("input", { type: "text", value: g.timezone, placeholder: t("留空使用系统时区,如 Asia/Shanghai") });
@@ -1091,7 +1092,25 @@ async function pagePrivacy(main) {
         await act(() => api("/api/admin/general", { summarize_interval_minutes: Number(interval.value), audio_hours: Number(hours.value), timezone: tz.value.trim() }), t("已保存"));
         route();
       } }, t("保存"))),
+    auto && auto.supported ? autostartCard(auto) : null,
   );
+}
+
+// 开机自动运行(需求 24.3):只登记或取消,不启动、不停止正在运行的服务
+function autostartCard(auto) {
+  const toggle = h("input", { type: "checkbox", checked: auto.installed, onchange: async () => {
+    try {
+      await act(() => api("/api/admin/autostart", { enabled: toggle.checked }),
+        toggle.checked ? t("已设为登录后自动运行") : t("已取消开机自动运行"));
+    } catch (err) { /* 已提示 */ }
+    route();
+  } });
+  return h("div", { class: "card" }, h("h2", {}, t("开机自动运行")),
+    h("p", { class: "muted small" }, t("登录电脑后 Locket 在后台自动运行,不用一直开着终端;异常退出时自动重启。")),
+    h("label", { class: "check" }, toggle, h("span", {}, t("登录后自动运行 Locket"))),
+    auto.installed ? h("p", { class: "muted small" }, auto.running ? t("现在正在后台运行。") :
+      t("下次登录时生效。要现在就切换到后台运行:在运行 Locket 的终端按 Ctrl+C 停止,然后运行 uv run locket service start。")) : null,
+    auto.installed ? kv([[t("日志"), auto.log_file]]) : null);
 }
 
 // ---------- 路由 ----------

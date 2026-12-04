@@ -267,3 +267,35 @@ def test_semantic_search_settings(admin: AdminService, rt: Runtime, tmp_path: Pa
     admin.download_search_model(AGENT)
     assert started == ["", ""]
     assert admin.get_settings(AGENT)["search"]["semantic"] is True
+
+
+class FakeAutostart:
+    def __init__(self) -> None:
+        self.installed = False
+        self.stopped: list[bool] = []
+
+    def install(self) -> None:
+        self.installed = True
+
+    def uninstall(self, stop: bool = True) -> None:
+        self.installed = False
+        self.stopped.append(stop)
+
+    def status(self) -> dict:
+        return {"supported": True, "installed": self.installed, "running": False, "log_file": "x.log"}
+
+
+def test_autostart_toggle(rt: Runtime) -> None:
+    """需求 24.3:本人在管理后台开关;关闭时不停止正在运行的服务自己。"""
+    fake = FakeAutostart()
+    admin = AdminService(rt.store, rt, autostart=lambda: fake)
+    assert admin.autostart_status(AGENT)["installed"] is False
+    with pytest.raises(OwnerOnly):
+        admin.set_autostart(AGENT, True)
+    assert admin.set_autostart(OWNER, True)["installed"] is True
+    admin.set_autostart(OWNER, False)
+    assert fake.stopped == [False]
+    container = AdminService(rt.store, rt, autostart=lambda: None)
+    assert container.autostart_status(AGENT)["supported"] is False
+    with pytest.raises(InvalidInput):
+        container.set_autostart(OWNER, True)

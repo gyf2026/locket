@@ -232,6 +232,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
         ("GET", "/organize", lambda p, b: a.organize_status(p)),
         ("GET", "/search_settings", lambda p, b: a.search_status(p)),
+        ("GET", "/autostart", lambda p, b: a.autostart_status(p)),
+        ("POST", "/autostart", lambda p, b: a.set_autostart(p, bool(_bool(b, "enabled")))),
         ("POST", "/search_settings", lambda p, b: a.set_search(p, bool(_bool(b, "enabled")))),
         ("POST", "/search_settings/download", lambda p, b: a.download_search_model(p)),
         ("POST", "/organize", lambda p, b: a.organize_now(p)),

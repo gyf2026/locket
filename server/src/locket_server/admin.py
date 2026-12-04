@@ -21,6 +21,8 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Config, ConsentRequired, in_container, is_local_url
+from .autostart import AutostartError
+from .autostart import current as autostart_current
 from .connect import client_setups, mcp_url
 from .asr_models import CATALOG, MIRRORS, ModelDownloads, catalog_names
 from .llm import LLMError, OpenAICompatClient, pick_model
@@ -115,6 +117,7 @@ class AdminService:
         lan: Callable[[], list[str]] | None = None,
         embedder: Any | None = None,
         downloads: ModelDownloads | None = None,
+        autostart: Callable[[], Any] | None = None,
     ) -> None:
         self.store = store
         self.rt = runtime
@@ -124,6 +127,7 @@ class AdminService:
         self._lan = lan or lan_addresses
         self._embedder = embedder
         self._downloads = downloads
+        self._autostart = autostart or (lambda: autostart_current(self.rt.cfg.server.port, self.rt.cfg.data_dir))
         self._pending_asr: dict[str, tuple[Principal, str | None]] = {}  # 下载完成后要切换的模型
 
     @property
@@ -716,6 +720,26 @@ class AdminService:
             raise InvalidInput("当前进程不负责下载模型,请在管理后台操作")
         sem.start_download(self.rt.cfg.asr.mirror)
         return self.search_status(p)
+
+    # ---- 开机自动运行(需求 24.3) ----
+
+    def autostart_status(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        auto = self._autostart()
+        return auto.status() if auto is not None else {"supported": False, "installed": False, "running": False}
+
+    def set_autostart(self, p: Principal, enabled: bool) -> dict[str, Any]:
+        """只登记或取消登记,不启动也不停止:正在回应这个请求的就是服务自己。"""
+        self._owner(p, "设置开机自动运行")
+        auto = self._autostart()
+        if auto is None:
+            raise InvalidInput("这个环境不支持开机自动运行(容器里请用 Docker 的重启策略)")
+        try:
+            auto.install() if enabled else auto.uninstall(stop=False)
+        except AutostartError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "set_autostart", f"enabled={bool(enabled)}")
+        return auto.status()
 
     def forget_voiceprint(self, p: Principal) -> dict[str, Any]:
         self._admin(p)

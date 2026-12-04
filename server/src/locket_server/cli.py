@@ -28,15 +28,58 @@ def _utf8_stdio() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOG_FILE_BYTES = 5 * 1024 * 1024
+
+
 def _logging(verbose: bool) -> None:
     # 日志一律写 stderr:stdio 模式的 MCP 用 stdout 传协议
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        stream=sys.stderr,
-    )
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format=LOG_FORMAT, stream=sys.stderr)
     for noisy in ("httpx", "httpcore", "faster_whisper", "mcp", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+class _LogStream:
+    """把 print 到 stderr 的启动提示也写进日志文件(后台运行时没有终端)。"""
+
+    def __init__(self, logger: logging.Logger) -> None:
+        self.logger = logger
+        self._buf = ""
+
+    def write(self, text: str) -> int:
+        self._buf += text
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            if line.strip():
+                self.logger.info(line)
+        return len(text)
+
+    def flush(self) -> None:
+        if self._buf.strip():
+            self.logger.info(self._buf)
+        self._buf = ""
+
+    def isatty(self) -> bool:
+        return False
+
+
+def _log_to_file(path: Path) -> None:
+    """serve --log-file:日志写到文件,按 5MB 轮换,保留 3 份。"""
+    from logging.handlers import RotatingFileHandler
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(path, maxBytes=LOG_FILE_BYTES, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root = logging.getLogger()
+    for old in root.handlers[:]:
+        root.removeHandler(old)  # 原来的处理器写 stderr,stderr 马上要改成写日志,不能形成循环
+    root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+    stream = _LogStream(logging.getLogger("locket.console"))
+    sys.stderr = stream  # type: ignore[assignment]
+    if sys.stdout is None:  # Windows 的 pythonw 没有标准输出
+        sys.stdout = stream  # type: ignore[assignment]
 
 
 # ---- init ----
@@ -506,6 +549,44 @@ def _token_add(store: object, cfg: Config, name: str, scope: str) -> int:
     return 0
 
 
+# ---- service ----
+
+
+
+
+def cmd_service(args: argparse.Namespace, cfg: Config) -> int:
+    from .autostart import AutostartError, current
+    from .i18n import tr
+
+    auto = current(cfg.server.port, cfg.data_dir)
+    if auto is None:
+        print(tr("这个环境不支持开机自动运行(容器里请用 Docker 的重启策略)。",
+                 "Autostart isn't available here (in a container, use Docker's restart policy)."), file=sys.stderr)  # fmt: skip
+        return 2
+    try:
+        if args.action == "install":
+            auto.install()
+            print(tr("已设为登录后自动运行。日志: ", "Locket will start when you log in. Log: ") + str(auto.log_file))
+            print(tr("要现在就在后台运行:先停止正在运行的 Locket(Ctrl+C),再运行 locket service start",
+                     "To run it in the background now: stop the running Locket (Ctrl+C), then run: locket service start"))  # fmt: skip
+        elif args.action == "uninstall":
+            auto.uninstall()
+            print(tr("已取消开机自动运行,后台服务已停止。", "Autostart removed and the background service stopped."))
+        elif args.action == "start":
+            auto.start()
+            print(tr("后台服务已启动: ", "Background service started: ") + f"http://localhost:{cfg.server.port}/")
+        elif args.action == "stop":
+            auto.stop()
+            print(tr("后台服务已停止。登录后仍会自动运行,要取消请用 uninstall。",
+                     "Background service stopped. It still starts at login; use uninstall to remove it."))  # fmt: skip
+        else:
+            print(json.dumps(auto.status(), ensure_ascii=False, indent=2))
+    except AutostartError as err:
+        print(tr("错误: ", "Error: ") + str(err), file=sys.stderr)
+        return 1
+    return 0
+
+
 # ---- profile / backup / status ----
 
 
@@ -613,7 +694,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("path", nargs="?", help="--source file 时的音频文件")
     serve.add_argument("--realtime", action="store_true", help="按实际时长回放文件(演示用)")
     serve.add_argument("--no-browser", action="store_true", help="启动后不自动打开管理后台")
+    serve.add_argument("--log-file", help="日志写到这个文件(后台运行时使用)")
     serve.set_defaults(func=cmd_serve)
+
+    service = sub.add_parser("service", help="开机自动运行:install、uninstall、start、stop、status")
+    service.add_argument("action", choices=["install", "uninstall", "start", "stop", "status"])
+    service.set_defaults(func=cmd_service)
 
     ingest = sub.add_parser("ingest", help="一次性处理一个音频文件")
     ingest.add_argument("path")
@@ -697,6 +783,8 @@ def main(argv: list[str] | None = None) -> None:
     _utf8_stdio()
     args = build_parser().parse_args(argv)
     _logging(args.verbose)
+    if getattr(args, "log_file", None):
+        _log_to_file(Path(args.log_file))
     try:
         cfg = load_config()
         code = args.func(args, cfg)
