@@ -10,6 +10,7 @@ import logging
 import re
 import threading
 from datetime import date, datetime, time, timedelta, tzinfo
+from typing import Any
 
 from .llm import ChatClient, LLMError
 from .store import MemoryItem, Segment, Store
@@ -51,8 +52,11 @@ CONVERSATION_SCHEMA = (
 )
 CONVERSATION_MIN_OTHER_CHARS = 15
 DETAIL_FIELDS = ("decisions", "my_todos", "their_commitments")
-DETAIL_LABELS = {"decisions": "决定", "my_todos": "我的待办", "their_commitments": "对方答应"}
-DETAIL_LABELS_EN = {"decisions": "Decisions", "my_todos": "My to-dos", "their_commitments": "They promised"}
+ACTIVITY_FIELDS = ("where", "next")  # 活动的位置和下一步(需求 22)
+DETAIL_LABELS = {"decisions": "决定", "my_todos": "我的待办", "their_commitments": "对方答应", "where": "位置", "next": "下一步"}
+DETAIL_LABELS_EN = {
+    "decisions": "Decisions", "my_todos": "My to-dos", "their_commitments": "They promised", "where": "Where", "next": "Next",
+}  # fmt: skip
 
 PROFILE_PROMPT = (
     "你是用户的私人记忆整理助手。根据已有的用户画像和新的摘要与观察,输出更新后的长期画像。\n"
@@ -273,20 +277,28 @@ def _is_chinese(text: str) -> bool:
     return any("\u4e00" <= ch <= "\u9fff" for ch in text)
 
 
-def detail_lines(details: dict[str, list[str]], chinese: bool) -> list[str]:
+Details = dict[str, Any]  # 字段值是字符串列表;活动的 where 是一个字符串
+
+
+def detail_lines(details: Details, chinese: bool, fields: tuple[str, ...] = DETAIL_FIELDS) -> list[str]:
     labels, colon, sep = (DETAIL_LABELS, ":", ";") if chinese else (DETAIL_LABELS_EN, ": ", "; ")
-    return [f"{labels[key]}{colon}" + sep.join(details[key]) for key in DETAIL_FIELDS if details.get(key)]
+    out = []
+    for key in fields:
+        value = details.get(key)
+        if value:
+            out.append(f"{labels[key]}{colon}" + (value if isinstance(value, str) else sep.join(value)))
+    return out
 
 
-def render_text(summary: str, details: dict[str, list[str]]) -> str:
-    """可读的记忆正文。决定和待办也写进正文,这样关键词检索能找到。"""
-    return "\n".join([summary, *detail_lines(details, _is_chinese(summary))])
+def render_text(summary: str, details: Details, fields: tuple[str, ...] = DETAIL_FIELDS) -> str:
+    """可读的记忆正文。决定和待办(活动的位置和下一步)也写进正文,这样关键词检索能找到。"""
+    return "\n".join([summary, *detail_lines(details, _is_chinese(summary), fields)])
 
 
-def split_body(text: str, details: dict[str, list[str]] | None) -> str:
-    """render_text 的逆操作:去掉正文末尾的决定和待办行,得到可以修改的正文。"""
+def split_body(text: str, details: Details | None, fields: tuple[str, ...] = DETAIL_FIELDS) -> str:
+    """render_text 的逆操作:去掉正文末尾的详情行,得到可以修改的正文。"""
     for chinese in (True, False):
-        suffix = "\n".join(detail_lines(details or {}, chinese))
+        suffix = "\n".join(detail_lines(details or {}, chinese, fields))
         if suffix and text.endswith("\n" + suffix):
             return text[: -len(suffix) - 1]
     return text

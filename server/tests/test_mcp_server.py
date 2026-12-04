@@ -63,6 +63,9 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         "get_conversation",
         "update_memory",
         "get_memory_history",
+        "log_activity",
+        "find_activity",
+        "get_timeline",
     }
 
 

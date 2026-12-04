@@ -642,14 +642,14 @@ async function pageMemories(main) {
     api("/api/admin/search?" + new URLSearchParams({ kind: "profile", limit: "1" }))]);
   const sections = [];
   const u = day.utterances || {};
-  sections.push(h("p", { class: "muted small" }, t("{0}:交谈 {1},摘要 {2},观察 {3}", day.date, day.conversations.length, day.summaries.length, day.observations.length) +
+  sections.push(h("p", { class: "muted small" }, t("{0}:交谈 {1},摘要 {2},活动 {3},观察 {4}", day.date, day.conversations.length, day.summaries.length, day.activities.length, day.observations.length) +
     (u.me || u.other ? t(";我说了 {0} 句,他人 {1} 句", u.me || 0, u.other || 0) : "")));
-  for (const [title, items] of [[t("交谈"), day.conversations], [t("摘要"), day.summaries], [t("Agent 观察"), day.observations]]) {
+  for (const [title, items] of [[t("交谈"), day.conversations], [t("摘要"), day.summaries], [t("在 AI 客户端里做的事"), day.activities], [t("Agent 观察"), day.observations]]) {
     if (items.length) sections.push(h("h2", {}, title), ...items.map(memoryItem));
   }
   const rawBox = h("div", {});
   sections.push(h("div", { class: "row" }, h("button", { onclick: () => loadRaw(rawBox, date) }, t("查看当天的原始转写"))), rawBox);
-  if (!day.conversations.length && !day.summaries.length && !day.observations.length) {
+  if (!day.conversations.length && !day.summaries.length && !day.observations.length && !day.activities.length) {
     sections.unshift(h("p", { class: "muted" }, t("这一天还没有整理好的记忆。转写会在对话结束几分钟后整理。")));
   }
   if (profile.items.length) sections.push(h("h2", {}, t("长期画像")), memoryItem(profile.items[0]));
@@ -671,6 +671,8 @@ function memoryItem(m) {
     // 存储的 text 末尾附带决定和待办(给 Agent 读);body 是不含它们的正文
     h("div", { class: "body" }, m.body || m.text),
     list(t("决定"), d.decisions), list(t("我的待办"), d.my_todos), list(t("对方答应"), d.their_commitments),
+    d.where ? h("div", {}, h("span", { class: "muted small" }, t("在哪里接着做")), h("div", { class: "code-inline" }, d.where)) : null,
+    list(t("下一步"), d.next),
     m.tags ? h("div", { class: "chips" }, [...(m.tags.topic || []), ...(m.tags.person || [])].map((t) => h("span", { class: "chip" }, t))) : null,
     h("div", { class: "row" },
       m.kind === "conversation" || m.kind === "summary" ? h("button", { onclick: () => loadTranscript(extra, m.id) }, t("原文")) : null,
@@ -701,6 +703,10 @@ function memoryEditor(m, done) {
     box.value = lines(d[key]);
     return [key, label, box];
   }) : [];
+  const isActivity = m.kind === "activity";
+  const where = isActivity ? h("input", { type: "text", value: d.where || "", placeholder: t("项目路径、仓库或链接") }) : null;
+  const next = isActivity ? h("textarea", { rows: "2", placeholder: t("每行一项") }) : null;
+  if (next) next.value = lines(d.next);
   const tags = m.tags || {};
   const topics = h("input", { type: "text", value: (tags.topic || []).join(", "), placeholder: t("用逗号分开") });
   const people = h("input", { type: "text", value: (tags.person || []).join(", "), placeholder: t("用逗号分开") });
@@ -709,11 +715,13 @@ function memoryEditor(m, done) {
   return h("div", { class: "card editor" },
     field(t("标题"), title), field(t("正文"), body),
     ...details.map(([, label, box]) => field(label, box)),
+    isActivity ? field(t("在哪里接着做"), where) : null, isActivity ? field(t("下一步"), next) : null,
     field(t("主题"), topics), field(t("人物"), people), field(t("理由"), reason),
     h("div", { class: "row" },
       h("button", { class: "primary", onclick: async () => {
         const payload = { id: m.id, title: title.value, text: body.value, topics: split(topics.value, /[,,、]/), people: split(people.value, /[,,、]/), reason: reason.value };
         for (const [key, , box] of details) payload[key] = split(box.value, /\n/);
+        if (isActivity) { payload.where = where.value; payload.next_steps = split(next.value, /\n/); }
         let r;
         try { r = await act(() => api("/api/admin/memories/update", payload), t("已保存,可以在修改历史里恢复")); } catch (err) { return; }
         if (r) done(r);
@@ -739,7 +747,7 @@ async function loadHistory(box, m, done) {
 }
 
 function kindName(k) {
-  return { conversation: t("交谈"), summary: t("摘要"), observation: t("观察"), profile: t("画像"), segment: t("转写") }[k] || k;
+  return { conversation: t("交谈"), summary: t("摘要"), observation: t("观察"), profile: t("画像"), segment: t("转写"), activity: t("活动") }[k] || k;
 }
 
 function transcriptLines(items) {

@@ -30,6 +30,8 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 记忆有索引:按日期用 get_day,按主题和人物先用 list_topics、list_people 查名称,再用 search_memory 的 topic、person 筛选。
 交谈记忆(kind=conversation)区分了用户本人和其他人,包含决定、用户的待办和对方答应的事;原文用 get_conversation。
 观察到值得长期记住的用户状态或偏好时,用 add_observation 写入(需要 write 权限)。
+完成一件事、切换任务或结束会话时,用 log_activity 记下做了什么、在哪里(项目路径、仓库或链接)、下一步;
+用户问「上次在哪做的」「接着做」时,用 find_activity 和 get_timeline 查找。不要记录密钥、代码或文档原文、对话原文。
 发现记忆有错(人名听错、日期不对、待办已变)时,先向用户说明要改什么,再用 update_memory 修改并写明理由;修改会留下历史,用户可以恢复。
 时间参数用 ISO 8601;不带时区时按用户时区理解。记忆 id 以 s:(转写)或 m:(其他记忆)开头。"""
 
@@ -130,7 +132,7 @@ def build_mcp(
     @mcp.tool(
         description="修改一条记忆(m: 开头的 id;转写原文不能改)。只改给出的字段:text 为正文"
         "(交谈和摘要不含决定、待办行,它们用 decisions、my_todos、their_commitments 整体替换),title 标题,"
-        "topics、people 整体替换。reason 写明为什么改。修改前先向用户说明。修改者记为你的令牌名称,"
+        "topics、people 整体替换;活动用 where 和 next_steps。reason 写明为什么改。修改前先向用户说明。修改者记为你的令牌名称,"
         "旧内容进入修改历史,用户可以恢复。需要 write。"
     )
     def update_memory(
@@ -144,13 +146,51 @@ def build_mcp(
         topics: list[str] | None = None,
         people: list[str] | None = None,
         reason: str = "",
+        where: str | None = None,
+        next_steps: list[str] | None = None,
     ) -> dict[str, Any]:
         return run(ctx, lambda p: service.update_memory(
-            p, id, text, title, decisions, my_todos, their_commitments, topics, people, reason))  # fmt: skip
+            p, id, text, title, decisions, my_todos, their_commitments, topics, people, reason,
+            where=where, next_steps=next_steps))  # fmt: skip
 
     @mcp.tool(description="读取一条记忆的修改历史(从新到旧):谁、什么时候、为什么改,以及改之前的内容。需要 read。")
     def get_memory_history(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002
         return {"history": run(ctx, lambda p: service.memory_history(p, id))}
+
+    @mcp.tool(
+        description="记录你和用户刚完成的一件事。what 用一两句话写做了什么和结果;where 写在哪里能接着做"
+        "(项目路径、仓库和分支、文档链接或会话名称);next_steps 是下一步;started/ended 为 ISO 8601,"
+        "不给时为现在。来源自动记为你的令牌名称。不要写密钥、代码或文档原文、对话原文。需要 write。"
+    )
+    def log_activity(
+        ctx: Context,
+        what: str,
+        title: str | None = None,
+        where: str | None = None,
+        next_steps: list[str] | None = None,
+        started: str | None = None,
+        ended: str | None = None,
+        topics: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return run(ctx, lambda p: service.log_activity(p, what, title, where, next_steps, started, ended, topics))
+
+    @mcp.tool(
+        description="查找用户在各个 AI 客户端里做过的事,从新到旧。query 为关键词(可不给);client 为客户端的令牌名称"
+        "(如 kiro、claude-code、codex,见 list_sources);since/until 为 ISO 8601。结果里的 where 告诉你在哪里接着做。需要 read。"
+    )
+    def find_activity(
+        ctx: Context,
+        query: str = "",
+        since: str | None = None,
+        until: str | None = None,
+        client: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        return {"items": run(ctx, lambda p: service.find_activity(p, query, since, until, client, limit))}
+
+    @mcp.tool(description="某一天(YYYY-MM-DD,默认今天)按时间顺序的活动、交谈、摘要和观察,不含转写原文。需要 read。")
+    def get_timeline(ctx: Context, date: str | None = None) -> dict[str, Any]:
+        return run(ctx, lambda p: service.get_timeline(p, date))
 
     @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 write。")
     def forget(ctx: Context, ids: list[str]) -> dict[str, Any]:

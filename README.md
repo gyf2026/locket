@@ -120,7 +120,19 @@ Locket never edits other apps' config files. You can also create a token with `u
 
 Or use HTTP: `http://localhost:8765/mcp` with `Authorization: Bearer <token>`. Admin tools (pause, switch models, approve devices) take effect immediately over HTTP.
 
-Tools: `get_current_context`, `search_memory`, `get_day`, `get_conversation`, `list_topics`, `list_people`, `get_profile`, `get_status`, `list_sources`, `add_observation`, `forget`, plus admin tools `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `get_admin_log`.
+Tools: `get_current_context`, `search_memory`, `get_day`, `get_timeline`, `get_conversation`, `list_topics`, `list_people`, `get_profile`, `get_status`, `list_sources`, `add_observation`, `update_memory`, `get_memory_history`, `log_activity`, `find_activity`, `forget`, plus admin tools `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `get_admin_log`.
+
+### Log what you do in each AI client (Agent Skill)
+
+[`skills/locket/SKILL.md`](skills/locket/SKILL.md) is a portable [Agent Skill](https://agentskills.io). With it, a connected agent logs what you finished, where to resume and what's next (`log_activity`), and can answer "where was I doing X last Thursday?" (`find_activity`, `get_timeline`). It never logs secrets, code or conversation text. Copy the folder to your client's skills directory, from the repository root:
+
+| Client | macOS / Linux | Windows (PowerShell) |
+|---|---|---|
+| Kiro | `cp -r skills/locket ~/.kiro/skills/` | `Copy-Item -Recurse skills\locket $HOME\.kiro\skills\` |
+| Claude Code | `cp -r skills/locket ~/.claude/skills/` | `Copy-Item -Recurse skills\locket $HOME\.claude\skills\` |
+| Codex and other Agent Skills clients | `cp -r skills/locket ~/.agents/skills/` | `Copy-Item -Recurse skills\locket $HOME\.agents\skills\` |
+
+Create the skills directory first if it doesn't exist. The token needs `read` and `write`. Activities show up on the console's **Memories** page, where you can edit or delete them.
 
 ### Phone and ESP32
 

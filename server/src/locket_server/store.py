@@ -498,10 +498,11 @@ class Store:
         kinds: list[str] | None = None,
         topic: str | None = None,
         person: str | None = None,
+        source: str | None = None,
     ) -> list[MemoryItem]:
-        """关键词检索,可加筛选。没有关键词时只按筛选列出记忆;按标签筛选时不返回原始分段。"""
+        """关键词检索,可加筛选。没有关键词时只按筛选列出记忆;按标签或来源筛选时不返回原始分段。"""
         terms = query.split()
-        tagged = bool(topic or person)
+        tagged = bool(topic or person or source)
         if not terms and not tagged and not kinds:
             return []
         want_segments = not tagged and (kinds is None or "segment" in kinds) and bool(terms or kinds)
@@ -511,7 +512,7 @@ class Store:
         if want_segments:
             items += self._search_segments(terms, since, until, limit)
         if want_memories:
-            items += self._search_memories(terms, since, until, limit, mem_kinds, topic, person)
+            items += self._search_memories(terms, since, until, limit, mem_kinds, topic, person, source)
         items.sort(key=lambda i: i.at, reverse=True)
         return items[:limit]
 
@@ -572,8 +573,12 @@ class Store:
         kinds: list[str] | None = None,
         topic: str | None = None,
         person: str | None = None,
+        source: str | None = None,
     ) -> list[MemoryItem]:
         where, params = _time_filter(MEMORY_AT, since, until)
+        if source:
+            where.append("src.name = ?")
+            params.append(source)
         if terms:
             match_sql, match_params = _match_clause("m", "memories_fts", terms)
             where, params = [match_sql, *where], match_params + params

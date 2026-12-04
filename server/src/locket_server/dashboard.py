@@ -16,7 +16,7 @@ from .xiaozhi import is_local_request
 from .store import Principal, Store
 
 OWNER = Principal("dashboard", frozenset({"read"}))
-DASHBOARD_KINDS = ("conversation", "summary", "observation", "profile")
+DASHBOARD_KINDS = ("conversation", "summary", "activity", "observation", "profile")
 
 
 def dashboard_router(

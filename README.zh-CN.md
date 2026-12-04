@@ -94,6 +94,20 @@ uv run locket serve
 
 Locket 不改其他软件的配置文件。也可以运行 `uv run locket token add claude --scope read,write`,会显示可以直接粘贴的 stdio 配置。也可以用 HTTP:`http://localhost:8765/mcp`,请求头 `Authorization: Bearer <令牌>`。
 
+### 记录在各个 AI 客户端里做的事(Agent Skill)
+
+[`skills/locket/SKILL.md`](skills/locket/SKILL.md) 是一个通用的 [Agent Skill](https://agentskills.io)。装上后,接入 Locket 的 Agent 会记下你完成了什么、在哪里接着做、下一步是什么(`log_activity`),也能回答「上周四我在哪做的这件事」(`find_activity`、`get_timeline`)。它不记录密钥、代码和对话原文。在仓库根目录把这个文件夹复制到客户端的 skills 目录:
+
+| 客户端 | macOS / Linux | Windows(PowerShell) |
+|---|---|---|
+| Kiro | `cp -r skills/locket ~/.kiro/skills/` | `Copy-Item -Recurse skills\locket $HOME\.kiro\skills\` |
+| Claude Code | `cp -r skills/locket ~/.claude/skills/` | `Copy-Item -Recurse skills\locket $HOME\.claude\skills\` |
+| Codex 和其他支持 Agent Skills 的客户端 | `cp -r skills/locket ~/.agents/skills/` | `Copy-Item -Recurse skills\locket $HOME\.agents\skills\` |
+
+skills 目录不存在时先创建。令牌需要 `read` 和 `write` 范围。活动显示在管理后台的「记忆」页,可以修改和删除。
+
+修改记忆:Agent 发现记忆有错时用 `update_memory` 修改(需要 `write`),你也可以在「记忆」页直接修改。每次修改都记录谁改的、为什么改,可以在修改历史里恢复。
+
 ### 手机和 ESP32
 
 在管理后台「网络接入」页:

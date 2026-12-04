@@ -10,7 +10,7 @@ from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from .store import MEMORY_KINDS, TAG_TYPES, MemoryItem, Principal, Store
-from .summarize import DETAIL_FIELDS, render_text, split_body
+from .summarize import ACTIVITY_FIELDS, DETAIL_FIELDS, render_text, split_body
 from .timeutil import from_iso, utcnow
 
 MAX_MINUTES = 60 * 24 * 7
@@ -20,8 +20,12 @@ MAX_FORGET = 500
 MAX_TITLE_CHARS = 60
 MAX_LIST_ITEMS = 20
 MAX_ITEM_CHARS = 300
+MAX_WHERE_CHARS = 500
 # 各类记忆可以修改的详情字段;正文末尾会重新写出这些字段
-EDITABLE_DETAILS: dict[str, tuple[str, ...]] = {"summary": DETAIL_FIELDS, "conversation": DETAIL_FIELDS}
+EDITABLE_DETAILS: dict[str, tuple[str, ...]] = {
+    "summary": DETAIL_FIELDS, "conversation": DETAIL_FIELDS, "activity": ACTIVITY_FIELDS,
+}  # fmt: skip
+TIMELINE_KINDS = ["activity", "conversation", "summary", "observation"]
 
 
 class PermissionDenied(Exception):
@@ -77,7 +81,7 @@ class MemoryService:
         if item.edited_at:
             d["edited"] = self._local_iso(item.edited_at)
         if item.kind in EDITABLE_DETAILS and item.details:
-            body = split_body(item.text, item.details)
+            body = split_body(item.text, item.details, EDITABLE_DETAILS[item.kind])
             if body != item.text:
                 d["body"] = body  # 不含决定和待办的正文,修改时用
         for key in ("at", "ended_at", "edited_at"):
@@ -141,7 +145,7 @@ class MemoryService:
         target = self._date(day)
         start = datetime.combine(target, time.min, self.tz)
         end = start + timedelta(days=1)
-        mems = list(reversed(self.store.memories(kinds=["conversation", "summary", "observation"], since=start, until=end, limit=200)))
+        mems = list(reversed(self.store.memories(kinds=TIMELINE_KINDS, since=start, until=end, limit=300)))
         topics: dict[str, int] = {}
         people: dict[str, int] = {}
         for m in mems:
@@ -155,6 +159,7 @@ class MemoryService:
             "conversations": [self._item(m) for m in mems if m.kind == "conversation"],
             "summaries": [self._item(m) for m in mems if m.kind == "summary"],
             "observations": [self._item(m) for m in mems if m.kind == "observation"],
+            "activities": [self._item(m) for m in mems if m.kind == "activity"],
             "topics": _ranked(topics),
             "people": _ranked(people),
             "utterances": self.store.speaker_counts(start, end),
@@ -233,11 +238,7 @@ class MemoryService:
             raise InvalidInput("kind 只能是 observation 或 profile")
         if confidence is not None and not 0 <= confidence <= 1:
             raise InvalidInput("confidence 应在 0 到 1 之间")
-        existing = {s.name: s.kind for s in self.store.list_sources()}
-        if existing.get(p.name, "agent") != "agent":
-            raise InvalidInput(f"名称 {p.name} 已被一个非 Agent 来源使用,请换一个令牌名称")
-        source_id = self.store.ensure_source(p.name, "agent")
-        mid = self.store.add_memory(source_id, kind, text, created_at=self._now(), confidence=confidence)
+        mid = self.store.add_memory(self._agent_source(p), kind, text, created_at=self._now(), confidence=confidence)
         return f"m:{mid}"
 
     def keep_audio(self, p: Principal, ids: list[str], keep: bool = True) -> dict[str, int]:
@@ -293,12 +294,17 @@ class MemoryService:
         topics: list[str] | None = None,
         people: list[str] | None = None,
         reason: str = "",
+        *,
+        where: str | None = None,
+        next_steps: list[str] | None = None,
     ) -> dict[str, Any]:
         """只改给出的字段。修改者记为令牌名称,修改前的内容进入历史,可以恢复。"""
         self._require(p, "write")
         item = self._memory(memory_id)
-        given = {"decisions": decisions, "my_todos": my_todos, "their_commitments": their_commitments}
-        detail_changes = {k: _clean_list(v, k) for k, v in given.items() if v is not None}
+        given = {"decisions": decisions, "my_todos": my_todos, "their_commitments": their_commitments, "next": next_steps}
+        detail_changes: dict[str, Any] = {k: _clean_list(v, k) for k, v in given.items() if v is not None}
+        if where is not None:
+            detail_changes["where"] = _clean_where(where)
         allowed = EDITABLE_DETAILS.get(item.kind, ())
         if any(k not in allowed for k in detail_changes):
             raise InvalidInput(f"{item.kind} 类记忆没有 {'、'.join(k for k in detail_changes if k not in allowed)}")
@@ -307,10 +313,10 @@ class MemoryService:
         details = {k: v for k, v in {**(item.details or {}), **detail_changes}.items() if v}
         new_text = None
         if text is not None or detail_changes:
-            body = (text if text is not None else split_body(item.text, item.details)).strip()
+            body = (text if text is not None else split_body(item.text, item.details, allowed)).strip()
             if not body or len(body) > MAX_OBSERVATION_CHARS:
                 raise InvalidInput(f"text 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
-            new_text = render_text(body, details) if allowed else body
+            new_text = render_text(body, details, allowed) if allowed else body
         tags = {k: _clean_list(v, k) for k, v in (("topic", topics), ("person", people)) if v is not None}
         self.store.update_memory(
             memory_id, p.name, reason.strip(),
@@ -333,6 +339,67 @@ class MemoryService:
             raise InvalidInput(str(err)) from None
         return self._item(self._memory(memory_id))
 
+    # ---- 活动记录(需求 22) ----
+
+    def log_activity(
+        self,
+        p: Principal,
+        what: str,
+        title: str | None = None,
+        where: str | None = None,
+        next_steps: list[str] | None = None,
+        started: str | None = None,
+        ended: str | None = None,
+        topics: list[str] | None = None,
+    ) -> dict[str, str]:
+        """来源是令牌名称,也就是哪个客户端。时间不给时为现在;只给开始时间时结束时间为现在。"""
+        self._require(p, "write")
+        body = what.strip()
+        if not body or len(body) > MAX_OBSERVATION_CHARS:
+            raise InvalidInput(f"what 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
+        end = self._time(ended) or self._now()
+        start = self._time(started) or end
+        if end < start:
+            raise InvalidInput("ended 不能早于 started")
+        details = {"where": _clean_where(where or ""), "next": _clean_list(next_steps or [], "next_steps")}
+        details = {k: v for k, v in details.items() if v}
+        mid = self.store.add_memory(
+            self._agent_source(p), "activity", render_text(body, details, ACTIVITY_FIELDS),
+            created_at=self._now(), covers_from=start, covers_to=end,
+            title=(title or "").strip()[:MAX_TITLE_CHARS] or None, details=details or None,
+            tags={"topic": _clean_list(topics or [], "topics")},
+        )  # fmt: skip
+        return {"id": f"m:{mid}"}
+
+    def find_activity(
+        self,
+        p: Principal,
+        query: str = "",
+        since: str | None = None,
+        until: str | None = None,
+        client: str | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """只查活动。client 是写入活动的令牌名称,例如 kiro、claude-code。"""
+        self._require(p, "read")
+        limit = max(1, min(limit, MAX_LIMIT))
+        found = self.store.search(query, self._time(since), self._time(until), limit, ["activity"], source=client or None)
+        return [self._item(i) for i in found]
+
+    def get_timeline(self, p: Principal, day: str | None = None) -> dict[str, Any]:
+        """某一天按时间顺序的活动、交谈、摘要和观察(不含转写原文)。"""
+        self._require(p, "read")
+        target = self._date(day)
+        start = datetime.combine(target, time.min, self.tz)
+        items = self.store.memories(kinds=TIMELINE_KINDS, since=start, until=start + timedelta(days=1), limit=300)
+        return {"date": target.isoformat(), "timezone": self.tz_name(), "items": [self._item(i) for i in reversed(items)]}
+
+    def _agent_source(self, p: Principal) -> int:
+        existing = {s.name: s.kind for s in self.store.list_sources()}
+        if existing.get(p.name, "agent") != "agent":
+            raise InvalidInput(f"名称 {p.name} 已被一个非 Agent 来源使用,请换一个令牌名称")
+        return self.store.ensure_source(p.name, "agent")
+
     def _memory(self, memory_id: str) -> MemoryItem:
         if not memory_id.startswith("m:") or not memory_id[2:].isdigit():
             raise InvalidInput(f"只能修改记忆(m:<数字>),收到: {memory_id}。转写原文不能修改")
@@ -340,6 +407,13 @@ class MemoryService:
         if not found:
             raise InvalidInput(f"没有找到记忆 {memory_id}")
         return found[0]
+
+
+def _clean_where(value: str) -> str:
+    value = str(value).strip()
+    if len(value) > MAX_WHERE_CHARS:
+        raise InvalidInput(f"where 最多 {MAX_WHERE_CHARS} 个字符")
+    return value
 
 
 def _clean_list(values: list[str], name: str) -> list[str]:

@@ -180,6 +180,7 @@ def _update_memory(service: MemoryService, p: Principal, b: dict[str, Any]) -> d
     return service.update_memory(
         p, str(b.get("id", "")), _str(b, "text"), _str(b, "title"), _list(b, "decisions"), _list(b, "my_todos"),
         _list(b, "their_commitments"), _list(b, "topics"), _list(b, "people"), _str(b, "reason") or "",
+        where=_str(b, "where"), next_steps=_list(b, "next_steps"),
     )  # fmt: skip
 
 
