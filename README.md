@@ -147,8 +147,7 @@ Locket is both the ears and the brain: it captures what happens in the real worl
 
 - `server/` Python service (FastAPI, faster-whisper, sherpa-onnx, MCP SDK) and the admin console (`src/locket_server/web/`)
 - `.kiro/` steering, specs (requirements, design, tasks) and hooks used to build this project with Kiro
-- `docs/` architecture, privacy, Kiro write-up, hand-off notes
-- `firmware/` reserved for optional xiaozhi firmware add-ons (Locket works with the unmodified firmware)
+- `docs/` architecture, privacy, Kiro write-up
 
 ## Development
 

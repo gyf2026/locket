@@ -1,6 +1,6 @@
 # How we built Locket with Kiro
 
-Locket was built by one person with Kiro over about a week. Everything Kiro used lives in [`.kiro/`](../.kiro), committed with the code. Day-to-day notes (in Chinese) are in [`KIRO_NOTES.md`](KIRO_NOTES.md); hand-off notes for the next session are in [`HANDOFF.md`](HANDOFF.md).
+Locket was built by one person with Kiro over about a week. Everything Kiro used lives in [`.kiro/`](../.kiro), committed with the code. Day-to-day notes (in Chinese) are in [`KIRO_NOTES.md`](KIRO_NOTES.md).
 
 The specs and steering are written in Chinese, the developer's working language; [an English overview](#english-overview-of-kiro) is at the end of this page.
 
@@ -23,7 +23,7 @@ The rule we kept: **change the spec before the code.** When the plan changed, th
 - A proposed dependency (WhisperX) was evaluated against the design and recorded as "not now, optional provider later" with the reasons.
 - Before submitting, Kiro read the official rules against the repo and turned the gaps into requirement 20 (English UI and CLI) and task group 12.
 
-**Compared with vibe coding.** The first hours felt slower: requirements, a design with interfaces, and a task list before any code. It paid back every time the plan moved. Three times the scope changed sharply (custom firmware → unmodified xiaozhi firmware; "me / A / B" → "me / other"; a product repositioning on day 6). Each time the change was a reviewed diff to the spec, the hook pointed at the tasks that no longer matched, and the code followed. Nothing half-built was left behind. The spec also made sessions resumable: a new session read `HANDOFF.md`, the steering and `tasks.md`, and picked up at the next unchecked box without re-explaining anything.
+**Compared with vibe coding.** The first hours felt slower: requirements, a design with interfaces, and a task list before any code. It paid back every time the plan moved. Three times the scope changed sharply (custom firmware → unmodified xiaozhi firmware; "me / A / B" → "me / other"; a product repositioning on day 6). Each time the change was a reviewed diff to the spec, the hook pointed at the tasks that no longer matched, and the code followed. Nothing half-built was left behind. The spec also made sessions resumable: a new session read a local hand-off note, the steering and `tasks.md`, and picked up at the next unchecked box without re-explaining anything.
 
 ## Steering
 
@@ -94,7 +94,7 @@ Kiro checked behavior on real systems, not just with fakes:
 - `product.md`: Locket organizes daily memories from audio (images and video later) on the user's own computer; any agent reads and writes them over MCP. Principles: local transcription by default; memory organization uses a cloud LLM by default with Ollama as the local option; explicit consent before any cloud service; raw audio kept 24 h; pause anytime; every module manageable from the web console or by an agent, but keys, first-time consent and tokens are owner-only; works without hardware.
 - `tech.md`: Python 3.12 + uv; mic via sounddevice, streaming via WebSocket PCM and the xiaozhi protocol; faster-whisper behind an `ASR` interface; SQLite + FTS5; official MCP SDK; provider presets in `providers.py`; config in TOML edited with tomlkit, secrets only in env or a mode-600 `.env`; runtime hot-swap; static admin console with strict CSP and bilingual UI; cross-platform rules; device rules; code style (types, small functions, a test per module, no transcripts or keys in logs).
 - `structure.md`: one line per module.
-- `workflow.md`: read `HANDOFF.md` first; follow `tasks.md` in order; tests first; change the design before the code; one commit per task; never push, publish or change user-level MCP config without asking.
+- `workflow.md`: read the local hand-off note first; follow `tasks.md` in order; tests first; change the design before the code; one commit per task; never push, publish or change user-level MCP config without asking.
 
 **Spec** (`.kiro/specs/memory-hub/`)
 

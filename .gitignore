@@ -16,3 +16,10 @@ locket.env
 
 # 小智固件参考资料(第三方代码和个人数据,不提交)
 xiaozhi-esp32-2.0.5/
+
+# 本地文档,不提交
+docs/SUBMIT_CHECKLIST.zh-CN.md
+docs/DEVPOST.md
+docs/VIDEO_SCRIPT.md
+docs/HANDOFF.md
+docs/HARDWARE.md
