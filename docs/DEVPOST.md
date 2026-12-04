@@ -65,7 +65,7 @@ It runs natively on macOS and Windows and in Docker with a persistent named volu
 
 The full write-up is in [`docs/KIRO.md`](https://github.com/gyf2026/locket/blob/main/docs/KIRO.md). In short:
 
-- **Kiro IDE, spec-driven.** `.kiro/specs/memory-hub/` has 20 numbered requirements, a design with module interfaces, and a task list of 12 groups. Kiro worked task by task: tests first, implementation, `uv run pytest`, tick the box, commit (65 commits). The rule was *change the spec before the code*. When the plan moved (custom firmware → unmodified xiaozhi firmware, "me/A/B" → "me/other", a product repositioning on day 6, English UI after reading the rules), the spec diff came first and the code followed, so nothing half-built was left behind. Sessions were resumable from `HANDOFF.md`, the steering and the next unchecked task.
+- **Kiro IDE, spec-driven.** `.kiro/specs/memory-hub/` has 20 numbered requirements, a design with module interfaces, and a task list of 12 groups. Kiro worked task by task: tests first, implementation, `uv run pytest`, tick the box, commit (80+ commits). The rule was *change the spec before the code*. When the plan moved (custom firmware → unmodified xiaozhi firmware, "me/A/B" → "me/other", a product repositioning on day 6, English UI after reading the rules), the spec diff came first and the code followed, so nothing half-built was left behind. Sessions were resumable from `HANDOFF.md`, the steering and the next unchecked task.
 - **Steering.** `product.md`, `tech.md`, `structure.md` and `workflow.md` load into every session. The strategy that mattered most: write a rule the moment a decision is made, and phrase it so a test can check it, e.g. "logs never contain transcripts", "the console never uses innerHTML", "every UI string goes through `t()` and has an English entry".
 - **Hooks.** `server-tests-on-save` runs the fast suite on every Python save. `design-sync-reminder` checks `tasks.md` whenever the design or requirements change; it caught real gaps at least eight times.
 - **MCP.** Locket is itself an MCP server, and the repo ships `.kiro/settings/mcp.json` so Kiro can read and manage your Locket memories over HTTP (token referenced as `${LOCKET_TOKEN}`, no secret in the file). Kiro also used web fetch to implement from primary sources: OpenRouter's OAuth PKCE guide, the Tailscale Serve/Funnel CLI reference, the MCP SDK's source, and the hackathon rules.
@@ -84,7 +84,7 @@ The full write-up is in [`docs/KIRO.md`](https://github.com/gyf2026/locket/blob/
 
 - The whole loop works without hardware, in one command, on macOS, Windows and Docker.
 - Any MCP agent gets your real-world context, and you stay in control of every byte.
-- ~420 tests, including property-based tests, run in about 15 seconds without network or models.
+- ~430 tests, including property-based tests, run in about 15 seconds without network or models.
 
 ### What we learned
 
