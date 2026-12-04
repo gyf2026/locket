@@ -15,7 +15,7 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ### Changed
 
-- Database schema version 3 (memories gain the `activity` kind and edit metadata; new `memory_edits` and `memory_vectors` tables). Existing databases upgrade automatically on start.
+- Database schema version 3 (memories gain the `activity` kind and edit metadata; new `memory_edits` and `memory_vectors` tables). Existing databases upgrade automatically on start, after a copy of the old file is saved to `data/backups/`.
 - `get_day` also returns `activities`.
 
 ## [0.1.0] - 2026-12-04

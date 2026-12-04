@@ -365,6 +365,7 @@ class Store:
         steps = {1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3}
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
+        self._backup_before_migration()
         self._conn.execute("PRAGMA foreign_keys = OFF")  # 重建表时不能触发级联删除
         try:
             while version < SCHEMA_VERSION:
@@ -376,6 +377,18 @@ class Store:
         finally:
             self._conn.execute("PRAGMA foreign_keys = ON")
         return True
+
+    def _backup_before_migration(self) -> None:
+        """升级前在数据目录的 backups/ 里留一份原样的副本,升级出问题时可以找回。"""
+        from .timeutil import file_stamp
+
+        target = self.db_path.parent / "backups" / f"before-v{SCHEMA_VERSION}-{file_stamp(utcnow())}.sqlite3"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copy = sqlite3.connect(target)
+        try:
+            self._conn.backup(copy)
+        finally:
+            copy.close()
 
     def journal_mode(self) -> str:
         return str(self._query("PRAGMA journal_mode")[0][0])

@@ -451,7 +451,7 @@ provider = ""                 # openai | custom
 - 管理后台「语音识别」页:模型列表显示大小、已下载、偏慢提示;下载中每秒刷新进度条;失败时显示原因并建议切换镜像。
 
 ## 数据库 v3:记忆修改与活动(需求 21、22)
-- 迁移 v2 → v3 重建 memories 表(CHECK 约束要加 `activity`,SQLite 只能重建),新增列 `edited_at`、`edited_by`。新增 `memories_au` 触发器:正文更新时同步 FTS。
+- 迁移前先用 SQLite 在线备份把原数据库复制到 `data/backups/before-v3-<时间>.sqlite3`。迁移 v2 → v3 重建 memories 表(CHECK 约束要加 `activity`,SQLite 只能重建),新增列 `edited_at`、`edited_by`。新增 `memories_au` 触发器:正文更新时同步 FTS。
 - 新表 `memory_edits(id, memory_id → memories ON DELETE CASCADE, at, editor, reason, before_json)`。`before_json` 存修改前的正文、标题、详情和标签。只保留每条记忆最近 20 个版本。
 - `Store.update_memory(id, editor, reason, text?, title?, details?, tags?)`:一个事务里写历史、改内容、替换给出的标签类型、删除旧向量。`Store.memory_history(id)`、`Store.revert_memory(id, edit_id, editor)`;恢复本身也记一条历史,可以再恢复回来。
 - 转写分段(s:)不能修改。修改 m: 以外的 id 返回错误。

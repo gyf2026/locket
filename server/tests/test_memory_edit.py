@@ -167,3 +167,20 @@ def test_service_history_and_revert_are_local_times(service: MemoryService, stor
     assert history[0]["editor"] == "kiro" and history[0]["reason"] == "更准确" and history[0]["at"].endswith("+08:00")
     out = service.revert_memory(WRITER, mid, history[0]["id"])
     assert out["title"] == "预算讨论"
+
+
+def test_migration_backs_up_first(tmp_path: Path) -> None:
+    """升级数据库结构前先在 backups/ 里留一份原样的副本。"""
+    db = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(db)
+    conn.executescript(V2)
+    conn.close()
+    Store(db, tmp_path / "audio").close()
+    backups = list((tmp_path / "backups").glob("before-v3-*.sqlite3"))
+    assert len(backups) == 1
+    old = sqlite3.connect(backups[0])
+    assert old.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert old.execute("SELECT text FROM memories").fetchone()[0] == "迁移前的摘要内容"
+    old.close()
+    Store(db, tmp_path / "audio").close()
+    assert len(list((tmp_path / "backups").glob("*.sqlite3"))) == 1  # 已是新版本,不再备份
