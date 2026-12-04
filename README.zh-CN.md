@@ -1,10 +1,12 @@
 # Locket
 
+[![test](https://github.com/gyf2026/locket/actions/workflows/test.yml/badge.svg)](https://github.com/gyf2026/locket/actions/workflows/test.yml)
+
 **给所有 AI Agent 共用的本地记忆。**
 
 Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),在**你自己的电脑上**转写,整理成记忆:摘要、带决定和待办的交谈记录、主题、人物和长期画像。任何 Agent(Kiro、Claude、Cursor 或你自己写的)通过 **MCP** 读取和写入这些记忆。换一个助手,不用从头交代背景。
 
-[English](README.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [Kiro 使用说明](docs/KIRO.md)
+[English](README.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [Kiro 使用说明](docs/KIRO.md) · [更新日志](CHANGELOG.md)
 
 | 首次配置 | 一天的记忆 |
 |---|---|
@@ -18,7 +20,9 @@ Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),�
 - **分清谁说的**:朗读 20 秒录入声纹后,每句话都标注「我」或「他人」,记忆围绕你本人。
 - **不需要硬件,也欢迎硬件**:电脑麦克风即可开始。扫码就能接入手机;也可以接一块运行小智官方固件(不修改)的 ESP32,还能对它语音提问。
 - **模型随你选,随时切换**:智谱 GLM、DeepSeek、OpenAI、OpenRouter(一键登录),或完全离线的 Ollama 本地模型。在管理后台或让 Agent 一句话切换,不用重启。
-- **到处都能跑**:macOS、Windows、Docker;中英文界面;支持世界主要语种的转写。
+- **接着上次做**:装上附带的 Agent Skill 后,Kiro、Claude Code、Codex 等会记下你在里面完成了什么、在哪里接着做、下一步是什么,之后在任何一个客户端里都能问「上周四我在哪做的这件事」。
+- **按意思找,错了能改**:检索用本地小模型按意思匹配,跨语言也能找到。整理错的记忆,你或 Agent 都可以改正,每次修改都有历史。
+- **到处都能跑**:macOS、Linux、Windows 一行命令安装,或用 Docker;登录后在后台自动运行;中英文界面;支持世界主要语种的转写。
 
 ## 功能
 
@@ -29,7 +33,11 @@ Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),�
 - **MCP 接口**(stdio 和 Streamable HTTP):最近上下文,按关键词、主题、人物、日期检索,交谈原文,画像,Agent 写回的观察。每个 Agent 一个令牌,带 `read`、`write`、`admin` 范围。
 - **管理后台** `http://localhost:8765/`:配置模型、暂停收音、管理设备、令牌、手机接入,浏览和删除记忆。带 `admin` 范围的 Agent 可以通过 MCP 做日常管理(「暂停录音」「换成 DeepSeek」)。
 - **语音对话**:对 ESP32 设备说「小智……」,记忆 Agent 用语音回答。
+- **按意思检索**:关键词检索加本地多语种向量模型(约 220MB,50 多种语言),两路结果用 RRF 合并。搜 "budget" 能找到说「预算」的交谈。不发送到云端。
+- **记忆可以改正**:在管理后台修改摘要、待办、人物和画像,或让 Agent 调用 `update_memory`。每次修改都记录谁改的、为什么改,可以恢复。之后更新画像时沿用你的更正。
+- **记录在 AI 客户端里做的事**:Agent 用 `log_activity` 写下活动(做了什么、在哪里接着做、下一步),之后用 `find_activity` 和 `get_timeline` 找回来。
 - **默认遗忘**:录音原件 24 小时后自动删除,除非你标记保存。
+- **后台运行**:`locket service install`(或管理后台里的开关)让 Locket 登录后在后台运行,没有终端窗口,异常退出时自动重启。
 
 图片和视频已规划,管理后台里显示「暂未开放」。
 
@@ -170,7 +178,6 @@ docker compose exec locket locket token add 我 --scope owner
 
 Locket 既是耳朵也是大脑:采集现实中发生的事,自己就是完整的记忆中心。接下来:
 
-- **记录在各个 AI 客户端里做的事**:一个通用的 Agent Skill(`SKILL.md`)加 MCP 工具,让 Claude Code、Codex、Cursor、Hermes、OpenClaw 等记下你做了什么、在哪里做的,之后可以问「上周四我在哪做的这件事」,接着做。
 - **同步到你已经在用的记忆中心**:把 Locket 的记忆(和删除)同步到 Basic Memory、Graphiti 或 OpenMemory。
 - **更多的耳朵**:图片和视频;Omi 等其他开源采集设备。
 - **云端助手**:通过 HTTPS 隧道和 OAuth 接入 Amazon Quick 等托管助手。

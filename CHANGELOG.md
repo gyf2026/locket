@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to Locket are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- **Activity log across AI clients.** MCP tools `log_activity`, `find_activity` and `get_timeline` record what you finished in an AI client, where to resume and what's next. A portable Agent Skill (`skills/locket/SKILL.md`) tells Kiro, Claude Code, Codex and other clients when to log and what never to log. Activities show on the console's Memories page.
+- **Memory corrections.** You (in the console) and agents with `write` scope (MCP `update_memory`) can edit summaries, conversations, observations, profiles and activities. Each edit stores who, when, why and the previous version; `get_memory_history` and the console's edit history can restore any version. The daily profile update treats corrected items as authoritative. The latest profile is now shown on the Memories page.
+- **Semantic search.** A local multilingual embedding model (`paraphrase-multilingual-MiniLM-L12-v2` via fastembed, about 220 MB) is downloaded in the background and indexes new and edited memories. Searches with a query merge keyword and semantic results with reciprocal rank fusion, across languages. On by default; switch it off on the Memory organizer page or with `[search] semantic = false`.
+- **Background service.** `locket service install|uninstall|start|stop|status` registers Locket to start at login: a LaunchAgent on macOS, a logon task without a window on Windows, a systemd user unit on Linux. It restarts after a crash and logs to a rotating file (`serve --log-file`). The Privacy & settings page has the same switch.
+- **One-line install.** `install.sh` (macOS, Linux) and `install.ps1` (Windows) install uv, download Locket without git, install dependencies, offer the mainland China model mirror, and optionally set up the background service. Running them again upgrades and keeps data, config and keys.
+- **Continuous integration** on Linux, macOS and Windows with GitHub Actions.
+
+### Changed
+
+- Database schema version 3 (memories gain the `activity` kind and edit metadata; new `memory_edits` and `memory_vectors` tables). Existing databases upgrade automatically on start.
+- `get_day` also returns `activities`.
+
+## [0.1.0] - 2026-12-04
+
+First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
+
+[Unreleased]: https://github.com/gyf2026/locket/compare/a6bd892...HEAD
+[0.1.0]: https://github.com/gyf2026/locket/tree/a6bd892

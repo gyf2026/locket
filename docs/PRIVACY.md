@@ -10,12 +10,14 @@ Locket listens continuously, so privacy is part of the design, not an add-on. Th
 | Transcripts | Local database | When the memory organizer uses a cloud provider, transcripts are sent to it |
 | Summaries, conversations, profile | Local database | Same: sent to your chosen LLM provider when organizing and answering questions |
 | Voiceprint | Local database | Never |
+| Search vectors | Local database, computed by a local model | Never |
+| Activities logged by agents | Local database | Sent to your LLM provider when updating the daily profile, like other memories |
 | Spoken answers on the device | Synthesized locally | Only if you enable cloud speech synthesis; then the answer text is sent to it |
 | API keys | Local `.env` (mode 600) | Only as a request header to the service they belong to |
 
 - **The memory organizer recommends a cloud provider by default** (GLM, DeepSeek, OpenAI, OpenRouter), because small local models organize noticeably worse. The first time you enable a cloud provider, the console states what is sent and to which host, and saves only after you tick the confirmation. Choose Ollama to keep everything local. With no model configured, Locket only transcribes and searches locally.
 - The console overview and the MCP tool `get_status` always show whether speech recognition and memory organization are local or cloud. The terminal prints it at startup too.
-- The default setup only goes online to download the speech recognition, voiceprint and speech synthesis models the first time, and to call the LLM provider you configured.
+- The default setup only goes online to download the speech recognition, voiceprint, speech synthesis and search models the first time, and to call the LLM provider you configured.
 
 ## How long it is kept
 
@@ -27,6 +29,8 @@ Locket listens continuously, so privacy is part of the design, not an add-on. Th
 - **Pause listening**: from the console header or the Inputs page. Pausing closes the audio stream, so the system mic indicator turns off. The phone recorder has a pause button; on a xiaozhi device, press the button to stop listening. While paused, the server receives no audio.
 - **Who can access it**: opening the console from this computer needs no token. Requests from other devices, HTTPS tunnels or the Docker host always need a token. Each agent and device gets its own token with only the scopes you grant (`read`, `write` for observations and audio upload, `admin` for day-to-day management).
 - **Owner-only actions**: entering or changing keys, confirming a cloud service for the first time, OpenRouter login, creating and revoking tokens, opening network access (LAN, Tailscale, public URL). An agent asking for these only gets a pointer to the console.
+- **Corrections**: you and agents with `write` can edit memories. Each edit records who made it, when and why, and keeps the previous version; you can restore any of them on the Memories page.
+- **Activities**: the bundled Agent Skill tells agents not to log secrets, code, document contents or conversation text. Activities appear on the Memories page, where you can edit or delete them.
 - **Traceability**: every memory records its source (which device, which agent) and time. The console lists recent admin actions (who, when, what changed; never keys or transcript text).
 - Logs never contain transcript text or keys. A test checks this.
 

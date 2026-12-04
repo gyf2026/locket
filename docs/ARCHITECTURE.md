@@ -55,7 +55,10 @@ flowchart LR
 3. **Transcribe.** A worker thread runs the ASR. Local faster-whisper uses its bundled Silero VAD, drops common hallucinations, forces simplified Chinese, and returns word timestamps.
 4. **Label speakers.** If a voiceprint is enrolled, words are scored against it in 1.5 s windows and regrouped into "me" / "other" sentences.
 5. **Organize.** Every few minutes, new sentences are grouped by gaps (15 min) and sent to the LLM, which returns JSON: a summary, or a conversation with decisions, my to-dos, and what the other side promised, plus topic/person/keyword tags (reusing existing topic names). Once a day the previous day's memories update a long-term profile.
-6. **Serve.** `MemoryService` checks the caller's scopes and answers MCP tools, the admin console, and the built-in memory agent from the same code.
+6. **Index.** A background job embeds new and edited memories with a local multilingual model (fastembed, ONNX, about 220 MB) and stores the vectors next to them. Profiles and raw transcripts are not embedded.
+7. **Serve.** `MemoryService` checks the caller's scopes and answers MCP tools, the admin console, and the built-in memory agent from the same code. A search with a query runs keyword (FTS5) and semantic (cosine over the in-memory vectors, threshold 0.35) in parallel and merges them with reciprocal rank fusion; filters for kind, time, topic, person and client apply to both.
+
+Agents also write: observations (`add_observation`), activities in AI clients (`log_activity`: what, where to resume, next steps) and corrections (`update_memory`). Every edit keeps the previous version in `memory_edits`, so the owner can revert it, and the next profile update treats corrected items as authoritative.
 
 ## Configuration at runtime
 
@@ -73,7 +76,7 @@ Owner-only actions: entering keys, first-time cloud consent, OpenRouter login, c
 
 ## Storage
 
-One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 trigram index for Chinese substring search), `memories` (+FTS5), `memory_tags`, `tokens` (SHA-256 hashes only), `devices`, `voiceprints`, `admin_log`, `runtime_status` (heartbeat read by the stdio MCP process and the CLI). Raw audio lives in `data/audio/` and is purged after 24 h unless kept.
+One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 trigram index for Chinese substring search), `memories` (summaries, conversations, observations, profiles, activities; +FTS5), `memory_tags`, `memory_edits` (previous versions), `memory_vectors`, `tokens` (SHA-256 hashes only), `devices`, `voice_samples`, `admin_log`, `runtime_status` (heartbeat read by the stdio MCP process and the CLI). Schema upgrades run automatically and keep existing data. Raw audio lives in `data/audio/` and is purged after 24 h unless kept.
 
 ## Platforms
 
@@ -83,7 +86,8 @@ One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 
 | MCP | stdio or HTTP | HTTP |
 | Local LLM address | `localhost:11434` | `host.docker.internal:11434` (filled in automatically) |
 | Data | `server/data/` | named volume `locket-data` (startup warns if not mounted) |
+| Background | `locket service`: LaunchAgent (macOS), logon task without a window (Windows), systemd user unit (Linux) | Docker restart policy |
 
 ## Tech
 
-Python 3.12, uv, FastAPI/uvicorn, faster-whisper (CTranslate2), PyAV (decode, Opus), sherpa-onnx (CAM++ speaker embedding, MeloTTS), official `mcp` SDK, httpx, tomlkit, segno (QR codes). No PyTorch. Admin console: plain HTML/CSS/JS, no build step, no external resources.
+Python 3.12, uv, FastAPI/uvicorn, faster-whisper (CTranslate2), PyAV (decode, Opus), sherpa-onnx (CAM++ speaker embedding, MeloTTS), fastembed (multilingual embeddings on ONNX Runtime), official `mcp` SDK, httpx, tomlkit, segno (QR codes). No PyTorch. Admin console: plain HTML/CSS/JS, no build step, no external resources.

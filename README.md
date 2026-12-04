@@ -1,10 +1,12 @@
 # Locket
 
+[![test](https://github.com/gyf2026/locket/actions/workflows/test.yml/badge.svg)](https://github.com/gyf2026/locket/actions/workflows/test.yml)
+
 **One local memory for all your AI agents.**
 
 Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcribes it **on your own computer**, and organizes it into memories: summaries, conversations with decisions and to-dos, topics, people, and a long-term profile. Any agent (Kiro, Claude, Cursor, your own) reads and writes those memories through **MCP**. Switch assistants without explaining your life again.
 
-[中文说明](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [How we used Kiro](docs/KIRO.md)
+[中文说明](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [How we used Kiro](docs/KIRO.md) · [Changelog](CHANGELOG.md)
 
 > Built for Kiroween 2026 (Frankenstein category): local Whisper + cloud or local LLMs + MCP + a hacked-together ESP32 voice gadget, stitched into one memory system.
 
@@ -20,7 +22,9 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 - **Knows who said what.** A 20-second voice enrollment lets Locket label every sentence "me" or "other", so the memory is about you, not the whole room.
 - **No hardware required, but hardware welcome.** Start with the laptop mic. Add a phone by scanning a QR code, or an ESP32 board running the unmodified open-source xiaozhi firmware, which you can also ask questions by voice.
 - **Any model, switchable live.** GLM, DeepSeek, OpenAI, OpenRouter (one-click login) or a fully offline Ollama model. Switch from the console or by asking an agent, without restarting.
-- **Runs everywhere.** macOS, Windows and Docker; Chinese and English UI; transcription in major world languages.
+- **Picks up where you left off.** With the bundled Agent Skill, Kiro, Claude Code, Codex and others log what you finished in them, where to resume and what's next, so any of them can answer "where was I doing X last Thursday?".
+- **Finds by meaning, fixes mistakes.** Search matches meaning across languages with a small local model. Wrong memories can be corrected by you or by an agent, with full edit history.
+- **Runs everywhere.** One-line install on macOS, Linux and Windows, or Docker; starts at login in the background; Chinese and English UI; transcription in major world languages.
 
 ### 特色
 
@@ -39,9 +43,13 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 - **Knows who spoke**: enroll your voice once in the console (20 seconds of reading aloud), and every sentence is labeled "me" or "other". Your voiceprint never leaves the machine.
 - **Organizes memories** with an LLM of your choice: GLM, DeepSeek, OpenAI, OpenRouter (API key or one-click OAuth login), or a local model via Ollama.
 - **Serves memories over MCP** (stdio and Streamable HTTP): context, search by keyword/topic/person/date, conversations, profile, and observations written back by agents. Each agent gets its own token with `read` / `write` / `admin` scopes.
+- **Searches by meaning**: keyword search plus a local multilingual embedding model (about 220 MB, 50+ languages), merged with reciprocal rank fusion. "budget" finds a conversation about "预算". Nothing is sent to the cloud.
+- **Lets you and your agents fix memories**: edit a summary, to-do, person or the profile in the console, or let an agent call `update_memory`. Every edit records who and why, and can be reverted. The next profile update follows your corrections.
+- **Logs your work in AI clients**: activities (what, where to resume, next steps) written by agents through `log_activity`, found again with `find_activity` and `get_timeline`.
 - **Admin console** at `http://localhost:8765/`: set up models, pause listening, organize now instead of waiting for the next run, manage devices, tokens, phone access, and browse or delete memories. Agents with `admin` scope can do the day-to-day parts ("pause recording", "switch to DeepSeek") through MCP.
 - **Talk to it**: on the ESP32 device, start a sentence with the wake word ("小智") and the memory agent answers by voice.
 - **Forgets by default**: raw audio is deleted after 24 hours unless you keep it.
+- **Runs in the background**: `locket service install` (or a switch in the console) starts Locket at login with no terminal window, and restarts it if it crashes.
 
 Images and video are planned; the console already shows them as "coming soon".
 
@@ -196,7 +204,6 @@ Audio and transcription stay on your computer by default. Memory organization us
 
 Locket is both the ears and the brain: it captures what happens in the real world and is a complete memory hub on its own. Next:
 
-- **Activity from every AI client**: one portable Agent Skill (`SKILL.md`) plus MCP tools so Claude Code, Codex, Cursor, Hermes, OpenClaw and others log what you worked on and where, and you can ask "where was I doing X last Thursday?" and pick it up again.
 - **Sync to memory hubs you already use**: mirror Locket memories (and deletions) into Basic Memory, Graphiti or OpenMemory.
 - **More ears**: images and video; other open capture devices such as Omi.
 - **Cloud assistants**: Amazon Quick and other hosted assistants over an HTTPS tunnel with OAuth.
@@ -206,6 +213,8 @@ Locket is both the ears and the brain: it captures what happens in the real worl
 - `server/` Python service (FastAPI, faster-whisper, sherpa-onnx, MCP SDK) and the admin console (`src/locket_server/web/`)
 - `.kiro/` steering, specs (requirements, design, tasks) and hooks used to build this project with Kiro
 - `docs/` architecture, privacy, Kiro write-up
+- `skills/locket/` the portable Agent Skill for logging activities
+- `install.sh`, `install.ps1` one-line installers; `.github/workflows/` tests on Linux, macOS and Windows
 
 ## Development
 
