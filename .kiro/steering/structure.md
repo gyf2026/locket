@@ -27,6 +27,8 @@ server/           电脑端服务(Python)
     admin_api.py  管理后台的 REST 接口、OAuth 回调、CSRF 检查
     web/          管理后台网页(静态 HTML、JS、CSS)和手机录音页;i18n.js 中英文词典
     summarize.py  转写文本的整理与总结、每日画像
+    embed.py      语义检索:本地向量模型与内存向量索引
+    autostart.py  开机自动运行(LaunchAgent、计划任务、systemd)
     service.py    业务层(MCP、看板、Agent 共用),令牌范围检查
     connect.py    一键接入:各 Agent 客户端的安装链接和命令
     agent.py      记忆整理 Agent(检索、删除、问答)
@@ -39,6 +41,9 @@ server/           电脑端服务(Python)
   tests/
   locket.example.toml
   Dockerfile、docker-compose.yml
+.github/          持续集成(GitHub Actions)
+skills/locket/    通用 Agent Skill(SKILL.md):让各客户端记录活动
+install.sh、install.ps1  一行命令安装
 firmware/         以后可能做的小智固件补丁插件(目前为空)
 docs/             隐私说明、架构说明、提交材料
 ```

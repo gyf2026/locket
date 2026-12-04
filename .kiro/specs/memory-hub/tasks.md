@@ -63,6 +63,14 @@
   - [x] 12.6 本地模型列表与后台下载:大小、是否已下载、进度,下载完成后才切换,下载源可选(需求 2.5 到 2.7)
   - [x] 12.5 serve 启动后自动打开管理后台,`--no-browser`(需求 16.6)
   - [x] 12.9 一键接入 Agent:connect.py 生成 Kiro、Cursor、VS Code 链接和 Claude Code、Codex 命令;网页先选客户端,创建后一键安装或复制(需求 17.4)
+- [ ] 13. 完善(2026-12-05,用户确定范围:不做加密)
+  - [ ] 13.1 持续集成:GitHub Actions 三个平台跑测试
+  - [ ] 13.2 数据库 v3 与记忆修改:迁移、修改历史与恢复、MCP update_memory、管理后台修改、画像沿用更正(需求 21)
+  - [ ] 13.3 活动记录:log_activity、find_activity、get_timeline,记忆页显示,skills/locket/SKILL.md(需求 22)
+  - [ ] 13.4 语义检索:embed.py、向量表与索引任务、RRF 合并、模型下载、管理后台卡片(需求 23)
+  - [ ] 13.5 后台常驻:autostart.py、locket service、serve --log-file、管理后台开关(需求 24.1 到 24.3)
+  - [ ] 13.6 安装脚本 install.sh、install.ps1,README 改为一行安装(需求 24.4)
+  - [ ] 13.7 CHANGELOG.md,README 和架构说明更新
 - [ ] 7. 设备(小智官方固件,不改固件;需求 13、14)
   - [x] 7.1 opus.py:PyAV Opus 解码(重采样到 16kHz)和编码(24kHz、60ms)(需求 13.3、13.4)
   - [x] 7.2 tts.py:接口、FakeTTS、本地 MeloTTS、云端 TTS(带授权);config 增加 [tts] 和 [xiaozhi](需求 14.1、14.2)

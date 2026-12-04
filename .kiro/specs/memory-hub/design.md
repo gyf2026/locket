@@ -450,6 +450,51 @@ provider = ""                 # openai | custom
 - 配置 `[asr] mirror = ""`:空为 Hugging Face 官方(或环境变量 HF_ENDPOINT),`https://hf-mirror.com` 为国内镜像。管理后台可以切换。
 - 管理后台「语音识别」页:模型列表显示大小、已下载、偏慢提示;下载中每秒刷新进度条;失败时显示原因并建议切换镜像。
 
+## 数据库 v3:记忆修改与活动(需求 21、22)
+- 迁移 v2 → v3 重建 memories 表(CHECK 约束要加 `activity`,SQLite 只能重建),新增列 `edited_at`、`edited_by`。新增 `memories_au` 触发器:正文更新时同步 FTS。
+- 新表 `memory_edits(id, memory_id → memories ON DELETE CASCADE, at, editor, reason, before_json)`。`before_json` 存修改前的正文、标题、详情和标签。只保留每条记忆最近 20 个版本。
+- `Store.update_memory(id, editor, reason, text?, title?, details?, tags?)`:一个事务里写历史、改内容、替换给出的标签类型、删除旧向量。`Store.memory_history(id)`、`Store.revert_memory(id, edit_id, editor)`;恢复本身也记一条历史,可以再恢复回来。
+- 转写分段(s:)不能修改。修改 m: 以外的 id 返回错误。
+
+### 修改记忆(需求 21)
+- `MemoryService.update_memory(p, id, text, title, decisions, my_todos, their_commitments, topics, people, reason)`,需要 `write`。只改给出的字段;正文 1 到 4000 字;交谈和摘要的正文改动后,决定和待办仍写在正文末尾(沿用 `render_text`)。修改者记为令牌名称。
+- 管理后台用本人身份(`本人`)修改;`GET /api/admin/memories/{id}/history`、`POST /api/admin/memories/update`、`POST /api/admin/memories/revert`(本人)。
+- MCP 工具 `update_memory`(write)。说明里要求 Agent 先向用户说明要改什么,并填写理由。
+- 记忆条目返回 `edited_by`、`edited`(时间)。画像生成时,被修改过的材料行标注「(已更正)」,提示词加一句:标注已更正的内容以它为准,覆盖旧画像中的矛盾说法。被修改过的最新画像就是下一次生成时的「已有画像」。
+
+### 活动记录(需求 22)
+- 活动存为 `kind = "activity"` 的记忆:`title` 为一句话标题,`text` 为做了什么,`details` 为 `{"where": ..., "next": [...]}`,`covers_from/covers_to` 为时间段(不给时为写入时刻),标签用 topic 和 keyword。正文末尾追加「位置:」「下一步:」两行(中文或英文标签),关键词检索能找到。来源是 Agent 的令牌名称,即客户端。
+- `MemoryService.log_activity(p, what, title?, where?, next?, started?, ended?, topics?)`;`find_activity(p, query, since, until, client?, limit)` 只查活动,`client` 按来源名称筛选;`get_timeline(p, date)` 按开始时间顺序列出当天的活动、交谈、摘要和观察(不含转写原文)。
+- `get_day` 增加 `activities`;画像材料加入活动。
+- `skills/locket/SKILL.md`(Agent Skills 格式:YAML 头含 name、description)放在仓库根目录。README 写各客户端放置位置。
+
+## 语义检索(需求 23)
+- `embed.py`:`Embedder` 协议(`embed(texts) -> np.ndarray`,每行 L2 归一化)、`FastEmbedder`(fastembed + onnxruntime,模型缓存在 `data/models/embed`)、测试用 `HashEmbedder`。
+- 新表 `memory_vectors(memory_id PRIMARY KEY → memories ON DELETE CASCADE, model, vector BLOB)`。修改记忆时删除它的向量。`VectorIndex` 在内存里缓存全部向量(几万条以内直接矩阵乘),增量加载新行。
+- 索引任务:定时任务每轮给没有向量(或模型不同)的记忆补向量,每批 32 条。嵌入文本为标题加正文。
+- 检索:有 query 且语义检索就绪时,关键词结果和语义结果用 RRF(k=60)合并,按合并分数排序;语义候选只取余弦相似度不低于阈值(默认 0.45,配置可调)的前 50 条,并应用相同的类型、时间、主题、人物筛选。转写分段只参与关键词那一路。没有 query 或语义检索未就绪时,行为和现在一样(按时间从新到旧)。
+- 配置 `[search] semantic = true`、`model`、`min_score`。模型下载复用 `ModelDownloads` 的后台下载、进度和镜像(`HF_ENDPOINT`)。管理后台「记忆整理」页加「语义检索」卡片:状态(已关闭、未下载、下载中、就绪)、开关、已索引条数。
+- 测试里不下载模型:conftest 关闭语义检索,检索测试用 `HashEmbedder`。
+
+## 后台常驻(需求 24.1 到 24.3)
+- `autostart.py`,每个平台一个类,接口 `install()`、`uninstall()`、`start()`、`stop()`、`status() -> {"installed", "running"}`。命令直接用当前虚拟环境的 Python 运行 `-m locket_server serve --no-browser --log-file <日志>`,不经过 uv。
+  - macOS:`~/Library/LaunchAgents/dev.locket.server.plist`,`RunAtLoad`,`KeepAlive.SuccessfulExit = false`,工作目录为 server 目录。`start` 用 `launchctl bootstrap gui/<uid>`,`stop` 用 `bootout`。日志 `~/Library/Logs/Locket/locket.log`。
+  - Windows:计划任务 `Locket`,登录时触发,使用 `pythonw.exe`(无窗口),失败后 1 分钟重启,最多 3 次。用 `schtasks /Create /XML`。日志在 `data/logs/locket.log`。
+  - Linux:`~/.config/systemd/user/locket.service`,`Restart=on-failure`,`systemctl --user enable`;`start`/`stop` 用 `systemctl --user`。
+- `install` 只登记,不启动;`start` 前检查端口,已被占用时提示先停止正在运行的服务。
+- `serve --log-file`:把标准输出和错误输出重定向到文件(按 5MB 轮换,保留 3 份),日志里仍不写转写内容和密钥。
+- 管理后台「隐私与通用」页:开机自动运行的开关(本人),`GET/POST /api/admin/autostart`。容器里隐藏。
+- 测试:命令和文件内容用假的命令执行器检查,不真正注册。
+
+## 安装脚本(需求 24.4)
+- `install.sh`(macOS、Linux)和 `install.ps1`(Windows,UTF-8 BOM)放在仓库根目录。默认安装到 `~/Locket`(可用 `LOCKET_HOME` 改)。
+- 步骤:没有 uv 时用官方脚本安装;下载 `main` 分支的压缩包(可用 `LOCKET_REF` 指定版本,`LOCKET_ARCHIVE` 指定本地压缩包,用于测试);解压到临时目录后复制到安装目录,保留 `server/data`、`server/locket.toml`、`server/.env`;`uv sync`(Linux 加 `--extra mic`);询问是否开机自动运行;最后 `locket serve` 打开管理后台(已设为开机自动运行时用 `locket service start`)。
+- 管道运行时(`curl | sh`)从 `/dev/tty` 读回答;没有终端时默认不开机运行。
+
+## 持续集成与版本
+- `.github/workflows/test.yml`:push 和 pull request 时在 ubuntu、macos、windows 上 `uv sync` 后 `uv run pytest -q`。Linux 安装 `libportaudio2`。
+- 版本号仍为 0.1.0,`CHANGELOG.md` 按 Keep a Changelog 格式。打 tag 和发布 Release 由用户决定。
+
 ## 以后再做:打通其他产品的记忆(2026-12-02 讨论)
 
 定位是「耳朵加大脑」:自带的记忆中心保留并作为默认选项,外部系统只做补充。按优先级:
