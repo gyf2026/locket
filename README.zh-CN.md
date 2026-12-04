@@ -86,7 +86,13 @@ uv run locket serve
 
 ### 接入 Agent
 
-在管理后台「Agent 与令牌」页创建令牌,或运行 `uv run locket token add claude --scope read,write`,会显示可以直接粘贴的 MCP 配置。也可以用 HTTP:`http://localhost:8765/mcp`,请求头 `Authorization: Bearer <令牌>`。
+**一键接入**:在管理后台「Agent 与令牌」页选择客户端,点「创建并接入」。Locket 建好令牌,直接给出这个客户端要用的东西,令牌已经填好:
+
+- **Kiro、Cursor、VS Code**:「添加到……」按钮,点了打开应用并请你确认。Kiro 另给一段可以粘贴到 `~/.kiro/settings/mcp.json` 的配置。
+- **Claude Code、Codex**:一条命令,复制到终端运行。
+- **其他客户端**:HTTP 和 stdio 两种 MCP 配置。
+
+Locket 不改其他软件的配置文件。也可以运行 `uv run locket token add claude --scope read,write`,会显示可以直接粘贴的 stdio 配置。也可以用 HTTP:`http://localhost:8765/mcp`,请求头 `Authorization: Bearer <令牌>`。
 
 ### 手机和 ESP32
 

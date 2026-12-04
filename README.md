@@ -98,7 +98,13 @@ Without `--extra mic` everything works except the laptop microphone (use a phone
 
 ### Connect an agent (MCP)
 
-Create a token in the console (**Agents & tokens**) or with `uv run locket token add claude --scope read,write`. The console prints a ready-to-paste MCP config:
+**One click:** in the console, open **Agents & tokens**, pick your client and press **Create and connect**. Locket creates a token and gives you exactly what that client needs, with the token already filled in:
+
+- **Kiro, Cursor, VS Code**: an *Add to …* button that opens the app and asks you to confirm. For Kiro there is also a JSON block for `~/.kiro/settings/mcp.json`.
+- **Claude Code, Codex**: one command to paste into a terminal.
+- **Other clients**: HTTP and stdio MCP configs.
+
+Locket never edits other apps' config files. You can also create a token with `uv run locket token add claude --scope read,write`, which prints a stdio config like this:
 
 ```json
 {

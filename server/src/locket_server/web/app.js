@@ -717,26 +717,64 @@ async function forgetRange(since, until) {
   } catch (err) { toast(err.message, true); }
 }
 
+// ---------- 一键接入 Agent ----------
+const CLIENT_IDS = ["kiro", "claude-code", "cursor", "vscode", "codex", "other"];
+const DEFAULT_NAMES = { kiro: "kiro", "claude-code": "claude-code", cursor: "cursor", vscode: "vscode", codex: "codex", other: "agent" };
+function clientLabel(id) {
+  return { kiro: "Kiro", "claude-code": "Claude Code", cursor: "Cursor", vscode: "VS Code", codex: "Codex", other: t("其他客户端") }[id];
+}
+function copyBox(text) {
+  const btn = h("button", { onclick: async () => {
+    try { await navigator.clipboard.writeText(text); toast(t("已复制")); } catch (err) { toast(t("复制失败,请手动选中复制"), true); }
+  } }, t("复制"));
+  return h("div", {}, h("pre", { class: "code" }, text), btn);
+}
+function installLink(href, label) {
+  return h("p", {}, h("a", { class: "btn primary", href, target: href.startsWith("https:") ? "_blank" : null, rel: "noopener" }, label));
+}
+function connectResult(id, r) {
+  const c = r.clients[id];
+  const head = [h("div", { class: "banner info" }, t("令牌 {0} 已创建,只显示这一次。不用时在下面的列表里吊销。", r.name))];
+  const name = clientLabel(id);
+  if (id === "kiro") return [...head,
+    installLink(c.link, t("添加到 Kiro")),
+    h("p", { class: "muted small" }, t("链接经过 kiro.dev 网页打开 Kiro,令牌会出现在它的网址里。介意的话,把下面的配置粘贴到 {0}(已有内容时只加 locket 这一项),保存后 Kiro 自动连接。", c.path)),
+    copyBox(c.json)];
+  if (id === "cursor" || id === "vscode") return [...head,
+    installLink(c.link, t("添加到 {0}", name)),
+    h("p", { class: "muted small" }, t("点击后 {0} 会打开并请你确认添加。", name))];
+  if (id === "claude-code" || id === "codex") return [...head,
+    h("p", { class: "small" }, t("在终端运行这条命令,然后重新打开 {0}:", name)), copyBox(c.command)];
+  return [...head,
+    h("p", { class: "small" }, t("HTTP 方式(服务运行时可用,管理工具立即生效):")), copyBox(c.json),
+    h("p", { class: "small" }, t("stdio 方式(客户端自己启动 Locket 的 MCP 进程):")), copyBox(c.stdio),
+    h("p", { class: "muted small" }, t("令牌:")), copyBox(r.token)];
+}
 // ---------- 页面:Agent 与令牌 ----------
 
 async function pageAgents(main) {
   const [tokens, log] = await Promise.all([api("/api/admin/tokens"), api("/api/admin/log")]);
   const name = h("input", { type: "text", placeholder: t("名称,如 claude、cursor、phone") });
-  const scopes = ["read", "write", "admin"].map((sc) => h("input", { type: "checkbox", value: sc, checked: sc === "read" }));
+  const scopes = ["read", "write", "admin"].map((sc) => h("input", { type: "checkbox", value: sc, checked: sc !== "admin" }));
   const created = h("div", {});
   const scopeNames = { read: t("读取记忆"), write: t("写入观察、上传音频"), admin: t("管理 Locket") };
+  const client = h("select", { onchange: () => {
+    if (!name.value.trim() || Object.values(DEFAULT_NAMES).includes(name.value.trim())) name.value = DEFAULT_NAMES[client.value];
+  } }, CLIENT_IDS.map((id) => h("option", { value: id }, clientLabel(id))));
+  name.value = DEFAULT_NAMES[client.value];
   setKids(main, 
     h("h1", {}, t("Agent 与令牌")),
-    h("div", { class: "card" }, h("h2", {}, t("新建令牌")),
-      h("p", { class: "muted small" }, t("每个 Agent 或设备用一个令牌。admin 范围允许 Agent 暂停收音、切换模型、确认设备;填写密钥和创建令牌始终只能在这里由你完成。")),
-      h("div", { class: "row" }, name, scopes.map((c) => h("label", { class: "row" }, c, scopeNames[c.value]))),
+    h("div", { class: "card" }, h("h2", {}, t("接入 Agent")),
+      h("p", { class: "muted small" }, t("选你用的客户端,创建后点一下或复制一条命令就能接入。每个 Agent 或设备用一个令牌。admin 范围允许 Agent 暂停收音、切换模型、确认设备;填写密钥和创建令牌始终只能在这里由你完成。")),
+      h("div", { class: "row" }, h("label", { class: "row" }, t("客户端"), client), name),
+      h("div", { class: "row" }, scopes.map((c) => h("label", { class: "row" }, c, scopeNames[c.value]))),
       h("button", { class: "primary", onclick: async () => {
-        const r = await act(() => api("/api/admin/tokens", { name: name.value.trim(), scopes: scopes.filter((c) => c.checked).map((c) => c.value) }));
-        setKids(created, h("div", { class: "banner info" }, t("令牌只显示这一次,请复制保存:")), h("pre", { class: "code" }, r.token),
-          h("p", { class: "muted small" }, t("本机 Agent(stdio)的 MCP 配置:")), h("pre", { class: "code" }, r.mcp_stdio),
-          h("p", { class: "muted small" }, t("HTTP 模式:{0},请求头 Authorization: Bearer <令牌>。管理工具在 HTTP 模式下立即生效。", r.mcp_http)));
+        let r;
+        try { r = await act(() => api("/api/admin/tokens", { name: name.value.trim(), scopes: scopes.filter((c) => c.checked).map((c) => c.value) })); } catch (err) { return; }
+        if (!r) return;
+        setKids(created, ...connectResult(client.value, r));
         pageAgentsList(listBox);
-      } }, t("创建")), created),
+      } }, t("创建并接入")), created),
     h("div", { class: "card" }, h("h2", {}, t("已有令牌")), (listBox = h("div", {}))),
     h("div", { class: "card" }, h("h2", {}, t("最近的管理操作")),
       log.items.length ? h("table", {}, h("tr", {}, h("th", {}, t("时间")), h("th", {}, t("操作者")), h("th", {}, t("操作")), h("th", {}, t("内容"))),

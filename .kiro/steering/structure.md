@@ -28,6 +28,7 @@ server/           电脑端服务(Python)
     web/          管理后台网页(静态 HTML、JS、CSS)和手机录音页;i18n.js 中英文词典
     summarize.py  转写文本的整理与总结、每日画像
     service.py    业务层(MCP、看板、Agent 共用),令牌范围检查
+    connect.py    一键接入:各 Agent 客户端的安装链接和命令
     agent.py      记忆整理 Agent(检索、删除、问答)
     mcp_server.py MCP 工具(stdio 与 HTTP)
     status.py     运行时心跳与状态汇总

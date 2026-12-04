@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import base64
 import io
-import json
 import os
 import re
 from collections.abc import Callable
@@ -22,6 +21,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Config, ConsentRequired, in_container, is_local_url
+from .connect import client_setups, mcp_url
 from .asr_models import CATALOG, MIRRORS, ModelDownloads, catalog_names
 from .llm import LLMError, OpenAICompatClient, pick_model
 from .network import Tailscale, TailscaleError, lan_addresses
@@ -549,19 +549,17 @@ class AdminService:
             raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
         if not scopes or not set(scopes) <= SCOPES:
             raise InvalidInput(f"范围只能是 {', '.join(sorted(SCOPES))} 的组合")
-        try:
-            token = self.store.add_token(name, scopes)
-        except ValueError as err:
-            raise InvalidInput(str(err)) from None
+        name = self._free_token_name(name)
+        token = self.store.add_token(name, scopes)
         self.store.add_admin_log(p.name, "add_token", f"name={name} scopes={','.join(sorted(scopes))}")
-        stdio = {"mcpServers": {"locket": {
-            "command": "uv", "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
-            "env": {"LOCKET_TOKEN": token},
-        }}}  # fmt: skip
+        port = self.rt.cfg.server.port
+        clients = client_setups(token, port, SERVER_DIR)
         return {
+            "name": name,
             "token": token,
-            "mcp_stdio": json.dumps(stdio, ensure_ascii=False, indent=2),
-            "mcp_http": f"http://localhost:{self.rt.cfg.server.port}/mcp",
+            "clients": clients,
+            "mcp_stdio": clients["other"]["stdio"],
+            "mcp_http": mcp_url(port),
         }
 
     def revoke_token(self, p: Principal, name: str) -> dict[str, Any]:

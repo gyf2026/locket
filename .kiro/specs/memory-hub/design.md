@@ -396,6 +396,17 @@ provider = ""                 # openai | custom
 - 录音页读取 `location.hash` 中的令牌和名称,保存到 `sessionStorage` 后用 `history.replaceState` 清除地址栏里的 `#...`,令牌不留在浏览历史里。`#` 后的内容浏览器不会发给服务器,也不会经过代理日志。
 - 令牌列表里可以看到并吊销手机令牌。
 
+## 一键接入 Agent(需求 17.4)
+- `connect.py`(纯函数):`client_setups(token, port, server_dir)` 返回每个客户端的接入方式。地址用 `http://127.0.0.1:<端口>/mcp`(有的系统把 localhost 先解析成 ::1,服务只监听 IPv4 时会连不上)。HTTP 配置 `{"url": ..., "headers": {"Authorization": "Bearer <令牌>"}}`。
+  - Kiro:安装链接 `https://kiro.dev/launch/mcp/add?name=locket&config=<encodeURIComponent(JSON)>`(kiro.dev/docs/mcp/share),配置带 `autoApprove` 只读工具;另给可粘贴到 `~/.kiro/settings/mcp.json` 的完整 JSON。这个链接经过 kiro.dev 网页,令牌会出现在它的网址里,界面上注明,介意就用复制 JSON 的方式。
+  - Cursor:`cursor://anysphere.cursor-deeplink/mcp/install?name=locket&config=<URL 编码的 base64(JSON)>`。
+  - VS Code:`vscode:mcp/install?<encodeURIComponent({"name":"locket","type":"http",...})>`。
+  - Claude Code:`claude mcp add --transport http locket <地址> --header "Authorization: Bearer <令牌>"`。
+  - Codex:`codex mcp add locket --env LOCKET_TOKEN=<令牌> -- uv run --directory "<server 目录>" locket mcp`(stdio;Codex 的 HTTP 模式只能从环境变量读令牌)。
+  - 其他:HTTP 配置 JSON 和 stdio 配置 JSON。
+- `AdminService.add_token` 返回值增加 `clients`;名称被占用(含已吊销)时用 `_free_token_name` 加序号,返回实际名称。命令行 `locket token add` 保持重名报错。
+- 网页「新建令牌」先选客户端,自动填名称(kiro、claude-code……)并勾选 read、write。创建后显示令牌,以及所选客户端的按钮或命令,带「复制」按钮。链接全部由服务端生成,网页脚本里没有外部地址。
+
 ## 界面语言(需求 20)
 
 - 网页:`web/i18n.js` 先于页面脚本加载。界面文字的中文原文就是键:`t("找到 {0} 个模型", n)`;英文词典 `UI`。服务端返回的文字用 `tb()`:先整句匹配 `BACKEND`,再按 `PATTERNS` 正则替换,最后替换其中的服务商名称;没有翻译的原样显示。静态 HTML 用 `data-t` 标记。语言保存在 `localStorage`,默认取 `navigator.language`。

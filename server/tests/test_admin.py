@@ -234,6 +234,10 @@ def test_tokens(admin: AdminService, rt: Runtime) -> None:
     assert [t["name"] for t in admin.list_tokens(AGENT)] == ["claude"]
     admin.revoke_token(OWNER, "claude")
     assert rt.store.verify_token(created["token"]) is None
+    again = admin.add_token(OWNER, "claude", ["read"])  # 吊销后名称仍被占用,自动加序号
+    assert again["name"] == "claude-2"
+    assert set(again["clients"]) >= {"kiro", "claude-code", "cursor", "vscode", "codex", "other"}
+    assert again["token"] in again["clients"]["claude-code"]["command"]
 
 
 def test_device_approve_unknown_code(admin: AdminService) -> None:

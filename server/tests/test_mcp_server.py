@@ -216,3 +216,13 @@ async def test_admin_tools_permissions(admin_mcp, tmp_path: Path) -> None:  # no
         log = payload(await client.call_tool("get_admin_log", {}))["log"]
     assert log[0]["actor"] == "claude" and log[0]["action"] == "set_mic"
     assert "# 注释" in (tmp_path / "locket.toml").read_text(encoding="utf-8")
+
+
+async def test_auto_approved_tools_exist_and_only_read(admin_mcp) -> None:  # noqa: ANN001
+    """一键接入里自动批准的工具都真实存在,而且都只需要 read 范围。"""
+    from locket_server.connect import READ_TOOLS
+
+    async with Client(admin_mcp(Principal("r", frozenset({"read"})))) as client:
+        read_names = {t.name for t in (await client.list_tools()).tools}
+    assert set(READ_TOOLS) <= read_names
+    assert not {"forget", "add_observation", "pause_listening"} & set(READ_TOOLS)
