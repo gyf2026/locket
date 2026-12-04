@@ -784,6 +784,16 @@ class AdminService:
             raise InvalidInput("公网地址必须以 https:// 开头")
         return self._patch(p, "set_public_url", {"access.public_url": url}, f"url={urlparse(url).hostname or ''}")
 
+    def _free_token_name(self, base: str) -> str:
+        """名称在表里唯一(含已吊销的令牌),被占用时依次加 -2、-3……"""
+        taken = {t.name for t in self.store.list_tokens()}
+        n = 1
+        name = base
+        while name in taken:
+            n += 1
+            name = f"{base}-{n}"
+        return name
+
     def add_phone(self, p: Principal, name: str) -> dict[str, Any]:
         """手机录音链接:write 令牌放在 # 后面,浏览器不会把它发给服务器或代理。"""
         self._owner(p, "添加手机")
@@ -793,11 +803,8 @@ class AdminService:
         name = (name or "phone").strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,30}", name):
             raise InvalidInput("名称只能包含字母、数字、下划线和短横线,最多 30 个字符")
-        token_name = name if name.startswith("phone") else f"phone-{name}"
-        try:
-            token = self.store.add_token(token_name, ["write"])
-        except ValueError as err:
-            raise InvalidInput(str(err)) from None
+        token_name = self._free_token_name(name if name.startswith("phone") else f"phone-{name}")
+        token = self.store.add_token(token_name, ["write"])
         self.store.add_admin_log(p.name, "add_phone", f"name={token_name}")
         url = f"{https}/record#token={token}&name={token_name}"
         return {"ok": True, "name": token_name, "url": url, "qr": _qr_data_uri(url)}

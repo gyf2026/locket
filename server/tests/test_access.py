@@ -150,8 +150,10 @@ def test_add_phone(rt: Runtime) -> None:
     assert principal is not None and principal.scopes == frozenset({"write"})
     svg = base64.b64decode(r["qr"].split(",", 1)[1]).decode("utf-8")
     assert r["qr"].startswith("data:image/svg+xml;base64,") and "<svg" in svg
-    with pytest.raises(InvalidInput):
-        admin.add_phone(OWNER, "iphone")  # 同名
+    assert admin.add_phone(OWNER, "iphone")["name"] == "phone-iphone-2"  # 同名自动加序号
+    assert admin.add_phone(OWNER, "")["name"] == "phone"
+    rt.store.revoke_token("phone")
+    assert admin.add_phone(OWNER, "")["name"] == "phone-2"  # 吊销后名称仍被占用
     with pytest.raises(InvalidInput):
         admin.add_phone(OWNER, "bad name!")
 

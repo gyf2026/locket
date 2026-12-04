@@ -391,7 +391,7 @@ provider = ""                 # openai | custom
 
 ### 添加手机(需求 19.4)
 
-- `POST /api/admin/phone`(本人)`{name}`:创建令牌 `phone-<名称>`,范围只有 `write`;返回 `url = <HTTPS 地址>/record#token=<令牌>&name=<名称>` 和二维码 SVG。没有 HTTPS 地址时返回错误,提示先开启 Tailscale 或填写公网地址。
+- `POST /api/admin/phone`(本人)`{name}`:创建令牌 `phone-<名称>`(不填时为 `phone`),范围只有 `write`。名称已被占用(含已吊销的令牌,名称在表里唯一)时依次尝试 `-2`、`-3`……,返回实际使用的名称;返回 `url = <HTTPS 地址>/record#token=<令牌>&name=<名称>` 和二维码 SVG。没有 HTTPS 地址时返回错误,提示先开启 Tailscale 或填写公网地址。
 - 二维码用 `segno`(纯 Python,无其他依赖)生成 SVG,页面用 `<img src="data:image/svg+xml;base64,...">` 显示,符合 CSP 的 `img-src data:`。
 - 录音页读取 `location.hash` 中的令牌和名称,保存到 `sessionStorage` 后用 `history.replaceState` 清除地址栏里的 `#...`,令牌不留在浏览历史里。`#` 后的内容浏览器不会发给服务器,也不会经过代理日志。
 - 令牌列表里可以看到并吊销手机令牌。
