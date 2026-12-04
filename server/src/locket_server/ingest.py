@@ -461,9 +461,11 @@ def audio_router(ingest: Ingest, store: Store, enabled: Callable[[], bool] = lam
             return
         principal, name = await _authenticate(ws, store)
         if principal is None:
+            log.info("拒绝流式音频连接:令牌无效、已吊销或缺失(来自 %s)", ws.client.host if ws.client else "?")
             await ws.close(code=4401, reason="需要令牌")
             return
         if "write" not in principal.scopes:
+            log.info("拒绝流式音频连接:令牌 %s 没有 write 权限", principal.name)
             await ws.close(code=4403, reason="令牌没有 write 权限")
             return
         source = name or ws.query_params.get("source") or principal.name

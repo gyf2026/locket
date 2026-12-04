@@ -389,7 +389,11 @@ const UI = {
  "已添加一份样本,只保存在本机。": "Sample added and stored on this computer only.",
  "最接近的样本:{0}": "Closest sample: {0}",
  "删除全部声纹样本?之后不再区分「我」和「他人」。": "Delete all voice samples? Lines will no longer be labeled “me” or “other”.",
- "删除全部样本": "Delete all samples"
+ "删除全部样本": "Delete all samples",
+ "连不上电脑上的 Locket。请确认电脑上的服务在运行、手机已连上 Tailscale(或你的隧道)。": "Can't reach Locket on your computer. Make sure the service is running and the phone is connected to Tailscale (or your tunnel).",
+ "令牌无效或已吊销。请在电脑上重新「添加手机」并扫码。": "The token is invalid or revoked. Use “Add phone” on the computer again and scan the new code.",
+ "你现在打开的是 http:// 地址。请在电脑管理后台「网络接入」页点「添加手机」,扫描二维码打开 https:// 链接。": "This page was opened over http://. On the computer, open Network access → Add phone and scan the QR code to open the https:// link.",
+ "浏览器暂停了录音,请点一下页面继续。": "The browser paused audio. Tap the page to continue."
 };
 
 const BACKEND = {

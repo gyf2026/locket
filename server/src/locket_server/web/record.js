@@ -31,6 +31,7 @@ function connect(token, name) {
     ws.binaryType = "arraybuffer";
     let ready = false;
     ws.onopen = () => ws.send(JSON.stringify({ type: "hello", token, device: name }));
+    ws.onerror = () => { if (!ready) reject(new Error(t("连不上电脑上的 Locket。请确认电脑上的服务在运行、手机已连上 Tailscale(或你的隧道)。"))); };
     ws.onmessage = (e) => {
       if (typeof e.data !== "string") return;
       let msg = {};
@@ -39,7 +40,7 @@ function connect(token, name) {
     };
     ws.onclose = (e) => {
       if (!ready) {
-        const reasons = { 4401: t("令牌无效"), 4403: t("令牌没有 write 权限"), 4404: t("电脑上关闭了流式接入") };
+        const reasons = { 4401: t("令牌无效或已吊销。请在电脑上重新「添加手机」并扫码。"), 4403: t("令牌没有 write 权限"), 4404: t("电脑上关闭了流式接入") };
         reject(new Error(reasons[e.code] || t("连接失败({0})", e.code)));
       } else {
         onDisconnected(e.code);
@@ -48,11 +49,14 @@ function connect(token, name) {
   });
 }
 
+// 手机浏览器(尤其 iOS Safari)只允许在点击的那一刻启动音频:AudioContext 和 getUserMedia 必须在
+// 点击处理函数里、第一个 await 之前创建,否则 AudioContext 一直处于暂停状态,录不到任何声音。
 async function openMic() {
+  if (!rec.ctx || rec.ctx.state === "closed") rec.ctx = new AudioContext();
+  rec.ctx.resume().catch(() => {});  // 不等待:没有真实点击时它会一直挂起
   rec.stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });
-  rec.ctx = new AudioContext();
   await rec.ctx.audioWorklet.addModule("/web/pcm-worklet.js");
   const src = rec.ctx.createMediaStreamSource(rec.stream);
   rec.node = new AudioWorkletNode(rec.ctx, "pcm-downsampler");
@@ -64,7 +68,7 @@ async function openMic() {
 }
 
 function closeMic() {
-  if (rec.stream) rec.stream.getTracks().forEach((t) => t.stop());
+  if (rec.stream) rec.stream.getTracks().forEach((track) => track.stop());
   if (rec.ctx) rec.ctx.close();
   rec.stream = rec.ctx = rec.node = null;
   $("level").value = 0;
@@ -78,8 +82,8 @@ async function start() {
   sessionStorage.setItem(TOKEN_KEY, token);
   setState(t("连接中…"));
   try {
+    await openMic();  // 先开麦克风:必须在点击的那一刻
     rec.ws = await connect(token, name);
-    await openMic();
   } catch (err) {
     closeMic();
     if (rec.ws) rec.ws.close();
@@ -94,6 +98,13 @@ async function start() {
   setState(t("● 正在录音"), "ok");
   info(t("已连接,来源名称 {0}。", name));
   buttons();
+  // 浏览器仍不允许播放/录制音频时,提示再点一下页面
+  setTimeout(() => {
+    if (rec.ctx && rec.ctx.state === "suspended") {
+      info(t("浏览器暂停了录音,请点一下页面继续。"));
+      document.addEventListener("click", () => rec.ctx && rec.ctx.resume().then(() => info(t("已连接,来源名称 {0}。", name))), { once: true });
+    }
+  }, 1500);
 }
 
 async function togglePause() {
@@ -140,6 +151,9 @@ function init() {
   translateStatic();
   const secure = window.isSecureContext && navigator.mediaDevices && window.AudioWorkletNode;
   $("insecure").hidden = Boolean(secure);
+  if (!secure && location.protocol === "http:") {
+    info(t("你现在打开的是 http:// 地址。请在电脑管理后台「网络接入」页点「添加手机」,扫描二维码打开 https:// 链接。"));
+  }
   $("start").disabled = !secure;
   // 管理后台生成的链接把令牌放在 # 后面(浏览器不会发给服务器);读出后从地址栏清除,不留在浏览历史里
   const fromLink = new URLSearchParams(location.hash.slice(1));

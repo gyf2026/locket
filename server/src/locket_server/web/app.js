@@ -627,8 +627,8 @@ async function pageMemories(main) {
       h("div", { class: "row" }, dateInput, search,
         h("button", { onclick: () => go(search.value.trim() ? { q: search.value.trim() } : { date }) }, t("检索"))),
       organizeBox(true),
-      tags.topics.length ? h("div", {}, h("span", { class: "muted small" }, t("主题")), h("div", { class: "chips" }, tags.topics.map((t) => chip(t.name, "topic", t.name === topic)))) : null,
-      tags.people.length ? h("div", {}, h("span", { class: "muted small" }, t("人物")), h("div", { class: "chips" }, tags.people.map((t) => chip(t.name, "person", t.name === person)))) : null),
+      tags.topics.length ? h("div", {}, h("span", { class: "muted small" }, t("主题")), h("div", { class: "chips" }, tags.topics.map((tag) => chip(tag.name, "topic", tag.name === topic)))) : null,
+      tags.people.length ? h("div", {}, h("span", { class: "muted small" }, t("人物")), h("div", { class: "chips" }, tags.people.map((tag) => chip(tag.name, "person", tag.name === person)))) : null),
     results,
   );
 
@@ -752,9 +752,9 @@ async function pageAgentsList(box) { renderTokens(box, (await api("/api/admin/to
 function renderTokens(box, items) {
   setKids(box, items.length ? h("table", {}, h("tr", {}, h("th", {}, t("名称")), h("th", {}, t("范围")), h("th", {}, t("创建于")), h("th", {}, "")),
     items.map((tok) => h("tr", {}, h("td", {}, tok.name), h("td", {}, tok.scopes.join(", ")), h("td", {}, fmtTime(tok.created_at)),
-      h("td", {}, t.revoked ? badge(t("已吊销")) : h("button", { class: "danger", onclick: async () => {
-        if (!confirm(t("吊销 {0}?使用它的 Agent 或设备会立刻失去访问权限。", t.name))) return;
-        await act(() => api("/api/admin/tokens/revoke", { name: t.name }), t("已吊销")); pageAgentsList(box);
+      h("td", {}, tok.revoked ? badge(t("已吊销")) : h("button", { class: "danger", onclick: async () => {
+        if (!confirm(t("吊销 {0}?使用它的 Agent 或设备会立刻失去访问权限。", tok.name))) return;
+        await act(() => api("/api/admin/tokens/revoke", { name: tok.name }), t("已吊销")); pageAgentsList(box);
       } }, t("吊销")))))) : h("p", { class: "muted" }, t("还没有令牌。")));
 }
 

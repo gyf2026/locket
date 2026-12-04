@@ -126,3 +126,13 @@ def test_english_placeholders_match() -> None:
 
     for zh, en in _ui_dict().items():
         assert sorted(re.findall(r"\{\d\}", zh)) == sorted(re.findall(r"\{\d\}", en)), zh
+
+
+def test_translation_function_is_never_used_as_an_object() -> None:
+    """t 是翻译函数。t.name、t.revoked 之类一定是变量名写错(吊销令牌按钮就出过这个问题)。"""
+    import re
+
+    for f in WEB_DIR.glob("*.js"):
+        for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("//")[0]
+            assert not re.search(r"(?<![\w.$])t\.[A-Za-z_]", code), f"{f.name}:{n} {code.strip()[:80]}"
