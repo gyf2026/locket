@@ -549,6 +549,78 @@ def _token_add(store: object, cfg: Config, name: str, scope: str) -> int:
     return 0
 
 
+# ---- connect(需求 25.6) ----
+
+
+def cmd_connect(args: argparse.Namespace, cfg: Config) -> int:
+    """以本人身份管理接入。Docker 里:docker compose exec locket uv run locket connect add kiro --via tailscale"""
+    from .admin import OWNER, AdminService, ConfigOnlyRuntime
+    from .service import InvalidInput, PermissionDenied
+    from .store import Store
+
+    store = Store(cfg.db_path, cfg.audio_dir)
+    admin = AdminService(store, ConfigOnlyRuntime(cfg))
+    try:
+        cmd = args.connect_command
+        if cmd == "list":
+            _print_connections(admin.list_connections(OWNER))
+            return 0
+        if cmd == "options":
+            for o in admin.connection_options(OWNER)["options"]:
+                print(f"{o['via']:10} " + (o["url"] if o["available"] else "不可用:" + o["reason"]))
+            return 0
+        if cmd == "revoke":
+            admin.revoke_connection(OWNER, args.name)
+            print(f"已吊销 {args.name}。")
+            return 0
+        if cmd == "add":
+            scopes = [s.strip() for s in args.scope.split(",") if s.strip()]
+            info = admin.create_connection(OWNER, args.client, scopes, args.via, args.name, confirm=args.yes)
+        else:
+            info = admin.rotate_connection(OWNER, args.name, args.via)
+        if args.json:
+            print(json.dumps({k: v for k, v in info.items() if k != "clients"}, ensure_ascii=False, indent=2))
+        else:
+            _print_connection(info)
+        return 0
+    except (InvalidInput, PermissionDenied) as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
+def _print_connections(items: list[dict]) -> None:  # type: ignore[type-arg]
+    for c in items:
+        state = "已吊销" if c["revoked"] else "有效"
+        print(f"{c['name']:20} {c['client'] or '-':12} {c['via'] or '-':10} {','.join(c['scopes']):24} {state}")
+
+
+def _print_connection(info: dict) -> None:  # type: ignore[type-arg]
+    from .i18n import lang, tr
+
+    setup = info["setup"]
+    scopes = ",".join(info["scopes"])
+    print(tr(f"接入 {info['name']}({info['client']},{info['via']},权限 {scopes})",
+             f"Connection {info['name']} ({info['client']}, {info['via']}, scopes {scopes})"))  # fmt: skip
+    print(tr("地址: ", "URL: ") + info["url"])
+    print(tr("令牌(只显示这一次): ", "Token (shown only once): ") + info["token"] + "\n")
+    for note in info["notes"]:
+        print(tr("注意: ", "Note: ") + note)
+    labels = {
+        "link": ("安装链接", "Install link"), "command": ("在终端运行", "Run in a terminal"),
+        "env_posix": ("先设置环境变量(macOS/Linux)", "Set the environment variable first (macOS/Linux)"),
+        "env_windows": ("先设置环境变量(Windows)", "Set the environment variable first (Windows)"),
+        "path": ("配置文件位置", "Config file"), "json": ("MCP 配置(HTTP)", "MCP config (HTTP)"),
+        "stdio": ("MCP 配置(stdio)", "MCP config (stdio)"),
+    }  # fmt: skip
+    for key in ("env_posix", "env_windows", "command", "link", "path", "json", "stdio"):
+        if setup.get(key):
+            print(tr(*labels[key]) + ":\n" + setup[key] + "\n")
+    print(tr("推荐提示词(粘贴到 Agent 的规则或系统提示词里):", "Suggested prompt (paste it into the agent's rules or system prompt):") + "\n")
+    print(info["prompt"]["en" if lang() == "en" else "zh"])
+
+
 # ---- service ----
 
 
@@ -696,6 +768,26 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--no-browser", action="store_true", help="启动后不自动打开管理后台")
     serve.add_argument("--log-file", help="日志写到这个文件(后台运行时使用)")
     serve.set_defaults(func=cmd_serve)
+
+    connect = sub.add_parser("connect", help="给其他 Agent 接入 Locket:生成令牌、配置和推荐提示词").add_subparsers(
+        dest="connect_command", required=True)  # fmt: skip
+    cadd = connect.add_parser("add", help="创建一份接入")
+    cadd.add_argument("client", choices=["kiro", "claude-code", "cursor", "vscode", "codex", "other"])
+    cadd.add_argument("--name", default="", help="名称,默认用客户端名")
+    cadd.add_argument("--scope", default="read,write", help="read、write、delete、admin 的组合,默认 read,write")
+    cadd.add_argument("--via", default="local", choices=["local", "lan", "tailscale", "public"], help="接入方式")
+    cadd.add_argument("--yes", action="store_true", help="公网接入带管理权限时确认风险")
+    crot = connect.add_parser("rotate", help="重新获取接入信息:生成新令牌,旧令牌立即失效")
+    crot.add_argument("name")
+    crot.add_argument("--via", choices=["local", "lan", "tailscale", "public"])
+    crev = connect.add_parser("revoke", help="吊销一份接入")
+    crev.add_argument("name")
+    connect.add_parser("list", help="列出全部接入")
+    connect.add_parser("options", help="查看四种接入方式是否可用")
+    for cp in (cadd, crot):
+        cp.add_argument("--json", action="store_true", help="以 JSON 输出(给脚本或 Agent 用)")
+    for cp in connect.choices.values():
+        cp.set_defaults(func=cmd_connect)
 
     service = sub.add_parser("service", help="开机自动运行:install、uninstall、start、stop、status")
     service.add_argument("action", choices=["install", "uninstall", "start", "stop", "status"])

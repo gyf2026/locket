@@ -76,7 +76,7 @@
   - [x] 14.2 MCP 经局域网、Tailscale、公网可用(去掉 Host 头检查,令牌把关)
   - [x] 14.3 接入方式与按平台生成的接入信息、推荐提示词(connect.py)
   - [x] 14.4 AdminService 接入管理与 Agent 的权限限制,REST 与 MCP 管理工具
-  - [ ] 14.5 命令行 locket connect
+  - [x] 14.5 命令行 locket connect
   - [ ] 14.6 管理后台「Agent 与令牌」页
   - [ ] 14.7 文档与更新日志
 - [ ] 7. 设备(小智官方固件,不改固件;需求 13、14)

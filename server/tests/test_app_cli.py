@@ -183,3 +183,23 @@ def test_container_mic_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     rt = build_runtime(load_config(), asr=FakeASR(), chat=FakeChatClient())
     assert rt.sources is not None and "容器" in rt.sources.status()["error"]
     rt.store.close()
+
+
+def test_connect_cli(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """需求 25.6:命令行(Docker 里 docker compose exec)创建、列出、重新获取、吊销接入。"""
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: True)  # 像在容器里:没有 stdio
+    code, out, err = run_cli(["connect", "add", "claude-code", "--scope", "read,write"], capsys)
+    assert code == 0, err
+    assert "claude mcp add --transport http locket http://127.0.0.1:8765/mcp" in out
+    assert "log_activity" in out and "lk_" in out and "stdio" not in out
+    code, out, _ = run_cli(["connect", "list"], capsys)
+    assert "claude-code" in out and "read,write" in out and "local" in out
+    code, out, _ = run_cli(["connect", "rotate", "claude-code"], capsys)
+    assert code == 0 and "lk_" in out
+    code, _, err = run_cli(["connect", "add", "kiro", "--via", "tailscale"], capsys)
+    assert code == 2 and "Tailscale" in err  # 没开启时说明原因
+    code, out, _ = run_cli(["connect", "add", "cursor", "--json"], capsys)
+    info = json.loads(out)
+    assert info["setup"]["link"].startswith("cursor://") and info["prompt"]["en"]
+    assert run_cli(["connect", "revoke", "claude-code"], capsys)[0] == 0
+    assert run_cli(["connect", "revoke", "claude-code"], capsys)[0] == 2
