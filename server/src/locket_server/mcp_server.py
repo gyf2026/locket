@@ -41,7 +41,6 @@ set_mic、set_network 开关输入源;set_asr 切换语音识别;use_llm 在用�
 approve_device 确认小智设备的激活码。修改前先向用户说明要改什么。填写密钥、首次启用某个云端服务、创建令牌只能由用户本人在管理后台完成,
 遇到这类请求时把工具返回的管理后台地址告诉用户。"""
 
-LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 def resolve_principal(headers: Any, verify: Verify, default: Principal | None) -> Principal:
@@ -305,13 +304,10 @@ async def _json_response(send: Send, status: int, body: dict[str, Any]) -> None:
 def http_routes(mcp: MCPServer, verify: Verify, host: str) -> tuple[list[Route], AbstractAsyncContextManager[None]]:
     """返回挂到主应用上的 /mcp 路由,以及需要放进主应用生命周期的 session manager。
 
-    监听回环地址时启用 SDK 的 DNS 重绑定防护;监听局域网时关闭它(Host 头是局域网 IP),由令牌保护。
+    关闭 SDK 按 Host 头的 DNS 重绑定检查:服务只监听本机时它只接受 localhost,经 Tailscale、局域网和公网隧道
+    来的请求会被拒绝(421)。改由 BearerGuard 要求每个请求带有效令牌;重绑定攻击的网页拿不到令牌(需求 25.7)。
     """
-    security = (
-        None
-        if host in LOOPBACK_HOSTS
-        else TransportSecuritySettings(enable_dns_rebinding_protection=False)
-    )
+    security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     sub = mcp.streamable_http_app(streamable_http_path="/mcp", transport_security=security, host=host)
     routes = [
         Route(r.path, endpoint=BearerGuard(r.endpoint, verify), methods=r.methods)  # type: ignore[attr-defined]

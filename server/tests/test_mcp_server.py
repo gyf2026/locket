@@ -246,3 +246,20 @@ async def test_agent_updates_memory(service: MemoryService, store: Store) -> Non
         history = payload(await client.call_tool("get_memory_history", {"id": mid}))["history"]
         assert history[0]["reason"] == "搬家了" and history[0]["before"]["text"] == "用户住在北京"
         assert "转写原文不能修改" in error_text(await client.call_tool("update_memory", {"id": "s:1", "text": "x"}))
+
+
+@pytest.mark.parametrize("base", ["https://mac.tailnet.ts.net:8443", "http://192.168.1.5:8765", "https://locket.example.com"])
+async def test_http_works_through_tailscale_lan_and_public(service: MemoryService, store: Store, base: str) -> None:
+    """需求 25.7:服务只监听本机时,经 Tailscale、局域网和公网隧道来的请求(Host 不是 localhost)也能用,令牌把关。"""
+    from mcp.client.streamable_http import streamable_http_client
+
+    token = store.add_token("remote", ["read"])
+    app = http_app(service, store)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=base) as anon:
+            assert (await anon.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})).status_code == 401
+        http = httpx.AsyncClient(transport=transport, base_url=base, headers={"Authorization": f"Bearer {token}"})
+        async with http, Client(streamable_http_client(f"{base}/mcp", http_client=http)) as client:
+            hits = payload(await client.call_tool("search_memory", {"query": "原型"}))
+            assert hits["items"][0]["source"] == "desk"
