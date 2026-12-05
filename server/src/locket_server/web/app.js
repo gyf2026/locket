@@ -816,11 +816,19 @@ async function forgetRange(since, until) {
   } catch (err) { toast(err.message, true); }
 }
 
-// ---------- 一键接入 Agent ----------
+// ---------- 接入 Agent(需求 17.4、25) ----------
 const CLIENT_IDS = ["kiro", "claude-code", "cursor", "vscode", "codex", "other"];
 const DEFAULT_NAMES = { kiro: "kiro", "claude-code": "claude-code", cursor: "cursor", vscode: "vscode", codex: "codex", other: "agent" };
+const SCOPE_IDS = ["read", "write", "delete", "admin"];
+const VIA_IDS = ["local", "lan", "tailscale", "public"];
 function clientLabel(id) {
-  return { kiro: "Kiro", "claude-code": "Claude Code", cursor: "Cursor", vscode: "VS Code", codex: "Codex", other: t("其他客户端") }[id];
+  return { kiro: "Kiro", "claude-code": "Claude Code", cursor: "Cursor", vscode: "VS Code", codex: "Codex", other: t("其他客户端"), xiaozhi: t("小智设备") }[id] || id || "-";
+}
+function scopeLabel(id) {
+  return { read: t("读取记忆"), write: t("写入(观察、活动、修改记忆、上传音频)"), delete: t("删除记忆"), admin: t("管理 Locket") }[id] || id;
+}
+function viaLabel(id) {
+  return { local: t("本机"), lan: t("局域网"), tailscale: t("Tailscale 私网"), public: t("公网") }[id] || id || "-";
 }
 function copyBox(text) {
   const btn = h("button", { onclick: async () => {
@@ -831,70 +839,139 @@ function copyBox(text) {
 function installLink(href, label) {
   return h("p", {}, h("a", { class: "btn primary", href, target: href.startsWith("https:") ? "_blank" : null, rel: "noopener" }, label));
 }
-function connectResult(id, r) {
-  const c = r.clients[id];
-  const head = [h("div", { class: "banner info" }, t("令牌 {0} 已创建,只显示这一次。不用时在下面的列表里吊销。", r.name))];
+function setupBlocks(id, c, token) {
   const name = clientLabel(id);
-  if (id === "kiro") return [...head,
+  if (id === "kiro") return [
     installLink(c.link, t("添加到 Kiro")),
     h("p", { class: "muted small" }, t("链接经过 kiro.dev 网页打开 Kiro,令牌会出现在它的网址里。介意的话,把下面的配置粘贴到 {0}(已有内容时只加 locket 这一项),保存后 Kiro 自动连接。", c.path)),
     copyBox(c.json)];
-  if (id === "cursor" || id === "vscode") return [...head,
+  if (id === "cursor" || id === "vscode") return [
     installLink(c.link, t("添加到 {0}", name)),
     h("p", { class: "muted small" }, t("点击后 {0} 会打开并请你确认添加。", name))];
-  if (id === "claude-code" || id === "codex") return [...head,
+  if (id === "codex" && c.env_posix) return [
+    h("p", { class: "small" }, t("先把令牌设为环境变量。macOS、Linux:")), copyBox(c.env_posix),
+    h("p", { class: "small" }, t("Windows(设置后重新打开终端):")), copyBox(c.env_windows),
+    h("p", { class: "small" }, t("再运行这条命令,然后重新打开 Codex:")), copyBox(c.command)];
+  if (id === "claude-code" || id === "codex") return [
     h("p", { class: "small" }, t("在终端运行这条命令,然后重新打开 {0}:", name)), copyBox(c.command)];
-  return [...head,
+  return [
     h("p", { class: "small" }, t("HTTP 方式(服务运行时可用,管理工具立即生效):")), copyBox(c.json),
-    h("p", { class: "small" }, t("stdio 方式(客户端自己启动 Locket 的 MCP 进程):")), copyBox(c.stdio),
-    h("p", { class: "muted small" }, t("令牌:")), copyBox(r.token)];
+    c.stdio ? h("p", { class: "small" }, t("stdio 方式(客户端自己启动 Locket 的 MCP 进程):")) : null, c.stdio ? copyBox(c.stdio) : null,
+    h("p", { class: "muted small" }, t("令牌:")), copyBox(token)];
+}
+function connectResult(r) {
+  const lang = LANG === "en" ? "en" : "zh";
+  return [
+    h("div", { class: "banner info" }, t("接入 {0} 已创建,令牌只显示这一次。不用时在下面的列表里吊销。", r.name)),
+    kv([[t("客户端"), clientLabel(r.client)], [t("接入方式"), viaLabel(r.via)], [t("地址"), r.url], [t("权限"), r.scopes.map(scopeLabel).join(t("、"))]]),
+    ...r.notes.map((n) => h("div", { class: "banner warn" }, tb(n))),
+    ...setupBlocks(r.client, r.setup, r.token),
+    h("h3", {}, t("推荐提示词")),
+    h("p", { class: "muted small" }, t("粘贴到这个 Agent 的规则、指令或系统提示词里,它就知道什么时候读、写记忆。")),
+    copyBox(r.prompt[lang]),
+  ];
+}
+function viaChoices(opts, picked, onPick) {
+  return h("div", {}, opts.map((o) => h("label", { class: "check" + (o.available ? "" : " muted") },
+    h("input", { type: "radio", name: "via", value: o.via, checked: o.via === picked, disabled: !o.available, onchange: () => onPick(o.via) }),
+    h("span", {}, viaLabel(o.via), " ", o.available ? h("span", { class: "muted small" }, o.url) :
+      h("span", { class: "muted small" }, tb(o.reason), " ", o.page ? h("a", { href: "#/" + o.page }, t("去设置")) : null)))));
 }
 // ---------- 页面:Agent 与令牌 ----------
-
 async function pageAgents(main) {
   const [tokens, log] = await Promise.all([api("/api/admin/tokens"), api("/api/admin/log")]);
   const name = h("input", { type: "text", placeholder: t("名称,如 claude、cursor、phone") });
-  const scopes = ["read", "write", "admin"].map((sc) => h("input", { type: "checkbox", value: sc, checked: sc !== "admin" }));
+  const scopes = SCOPE_IDS.map((sc) => h("input", { type: "checkbox", value: sc, checked: sc === "read" || sc === "write" }));
   const created = h("div", {});
-  const scopeNames = { read: t("读取记忆"), write: t("写入观察、上传音频"), admin: t("管理 Locket") };
+  const viaBox = h("div", {});
+  const confirmBox = h("input", { type: "checkbox" });
+  const confirmRow = h("label", { class: "check", hidden: true }, confirmBox,
+    h("span", {}, t("我了解:公网接入带管理权限,任何拿到令牌的人都能改我的 Locket 设置。")));
+  let via = "local";
+  const refreshConfirm = () => { confirmRow.hidden = !(via === "public" && scopes[3].checked); };
+  scopes[3].addEventListener("change", refreshConfirm);
+  const loadVia = async () => {
+    const r = await api("/api/admin/connections/options?" + new URLSearchParams({ client: client.value }));
+    if (!r.options.some((o) => o.via === via && o.available)) via = "local";
+    setKids(viaBox, viaChoices(r.options, via, (v) => { via = v; refreshConfirm(); }));
+    refreshConfirm();
+  };
   const client = h("select", { onchange: () => {
     if (!name.value.trim() || Object.values(DEFAULT_NAMES).includes(name.value.trim())) name.value = DEFAULT_NAMES[client.value];
+    loadVia();
   } }, CLIENT_IDS.map((id) => h("option", { value: id }, clientLabel(id))));
   name.value = DEFAULT_NAMES[client.value];
-  setKids(main, 
+  setKids(main,
     h("h1", {}, t("Agent 与令牌")),
     h("div", { class: "card" }, h("h2", {}, t("接入 Agent")),
-      h("p", { class: "muted small" }, t("选你用的客户端,创建后点一下或复制一条命令就能接入。每个 Agent 或设备用一个令牌。admin 范围允许 Agent 暂停收音、切换模型、确认设备;填写密钥和创建令牌始终只能在这里由你完成。")),
+      h("p", { class: "muted small" }, t("选客户端、权限和接入方式,创建后点一下或复制一条命令就能接入,并附推荐提示词。每个 Agent 或设备用一份接入,可以建多份。填写密钥始终只能在这里由你完成。")),
       h("div", { class: "row" }, h("label", { class: "row" }, t("客户端"), client), name),
-      h("div", { class: "row" }, scopes.map((c) => h("label", { class: "row" }, c, scopeNames[c.value]))),
+      h("h3", {}, t("权限")),
+      h("div", {}, scopes.map((c) => h("label", { class: "check" }, c, h("span", {}, scopeLabel(c.value))))),
+      h("h3", {}, t("接入方式")),
+      viaBox, confirmRow,
       h("button", { class: "primary", onclick: async () => {
         let r;
-        try { r = await act(() => api("/api/admin/tokens", { name: name.value.trim(), scopes: scopes.filter((c) => c.checked).map((c) => c.value) })); } catch (err) { return; }
+        try {
+          r = await act(() => api("/api/admin/connections", { client: client.value, name: name.value.trim(), via,
+            scopes: scopes.filter((c) => c.checked).map((c) => c.value), confirm: confirmBox.checked }));
+        } catch (err) { return; }
         if (!r) return;
-        setKids(created, ...connectResult(client.value, r));
-        pageAgentsList(listBox);
+        setKids(created, ...connectResult(r));
+        pageAgentsList(listBox, created);
       } }, t("创建并接入")), created),
-    h("div", { class: "card" }, h("h2", {}, t("已有令牌")), (listBox = h("div", {}))),
+    h("div", { class: "card" }, h("h2", {}, t("已有接入")), (listBox = h("div", {}))),
     h("div", { class: "card" }, h("h2", {}, t("最近的管理操作")),
       log.items.length ? h("table", {}, h("tr", {}, h("th", {}, t("时间")), h("th", {}, t("操作者")), h("th", {}, t("操作")), h("th", {}, t("内容"))),
         log.items.map((e) => h("tr", {}, h("td", {}, fmtTime(e.at)), h("td", {}, e.actor), h("td", {}, e.action), h("td", { class: "small" }, e.detail))))
         : h("p", { class: "muted" }, t("还没有记录。"))),
   );
   var listBox;
-  renderTokens(listBox, tokens.items);
+  renderTokens(listBox, tokens.items, created);
+  loadVia();
 }
-
-async function pageAgentsList(box) { renderTokens(box, (await api("/api/admin/tokens")).items); }
-
-function renderTokens(box, items) {
-  setKids(box, items.length ? h("table", {}, h("tr", {}, h("th", {}, t("名称")), h("th", {}, t("范围")), h("th", {}, t("创建于")), h("th", {}, "")),
-    items.map((tok) => h("tr", {}, h("td", {}, tok.name), h("td", {}, tok.scopes.join(", ")), h("td", {}, fmtTime(tok.created_at)),
-      h("td", {}, tok.revoked ? badge(t("已吊销")) : h("button", { class: "danger", onclick: async () => {
+async function pageAgentsList(box, created) { renderTokens(box, (await api("/api/admin/tokens")).items, created); }
+function tokenEditor(tok, box, created) {
+  const checks = SCOPE_IDS.map((sc) => h("input", { type: "checkbox", value: sc, checked: tok.scopes.includes(sc) }));
+  return h("div", { class: "card editor" },
+    h("div", {}, checks.map((c) => h("label", { class: "check" }, c, h("span", {}, scopeLabel(c.value))))),
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: async () => {
+        try { await act(() => api("/api/admin/connections/update", { name: tok.name, scopes: checks.filter((c) => c.checked).map((c) => c.value) }), t("权限已修改,立即生效")); } catch (err) { return; }
+        pageAgentsList(box, created);
+      } }, t("保存")),
+      h("button", { onclick: () => pageAgentsList(box, created) }, t("取消"))));
+}
+function renderTokens(box, items, created) {
+  const live = items.filter((tok) => !tok.revoked);
+  const gone = items.length - live.length;
+  const actions = (tok, row) => {
+    if (tok.scopes.includes("owner")) return h("span", { class: "muted small" }, t("本人令牌,用命令行管理"));
+    return h("div", { class: "row" },
+      h("button", { onclick: () => { const slot = h("tr", {}, h("td", { colspan: "6" }, tokenEditor(tok, box, created))); row.after(slot); } }, t("修改权限")),
+      tok.device ? null : h("button", { onclick: async () => {
+        if (!confirm(t("重新获取 {0} 的接入信息?会生成新令牌,旧令牌立即失效,要在客户端里换成新的。", tok.name))) return;
+        let r;
+        try { r = await act(() => api("/api/admin/connections/rotate", { name: tok.name })); } catch (err) { return; }
+        if (r && created) { setKids(created, ...connectResult(r)); created.scrollIntoView({ behavior: "smooth" }); }
+      } }, t("重新获取")),
+      h("button", { class: "danger", onclick: async () => {
         if (!confirm(t("吊销 {0}?使用它的 Agent 或设备会立刻失去访问权限。", tok.name))) return;
-        await act(() => api("/api/admin/tokens/revoke", { name: tok.name }), t("已吊销")); pageAgentsList(box);
-      } }, t("吊销")))))) : h("p", { class: "muted" }, t("还没有令牌。")));
+        await act(() => api("/api/admin/connections/revoke", { name: tok.name }), t("已吊销")); pageAgentsList(box, created);
+      } }, t("吊销")));
+  };
+  setKids(box, live.length ? h("table", {},
+    h("tr", {}, h("th", {}, t("名称")), h("th", {}, t("客户端")), h("th", {}, t("接入方式")), h("th", {}, t("权限")), h("th", {}, t("创建")), h("th", {}, "")),
+    live.map((tok) => {
+      const row = h("tr", {}, h("td", {}, tok.name), h("td", {}, tok.device ? t("小智设备") : clientLabel(tok.client)), h("td", {}, viaLabel(tok.via)),
+        h("td", { class: "small" }, tok.scopes.map(scopeLabel).join(t("、"))),
+        h("td", { class: "small" }, fmtTime(tok.created_at), tok.created_by && tok.created_by !== "owner" ? h("div", { class: "muted" }, t("由 {0} 创建", tok.created_by)) : null),
+        h("td", {}));
+      setKids(row.lastChild, actions(tok, row));
+      return row;
+    })) : h("p", { class: "muted" }, t("还没有接入。")),
+    gone ? h("p", { class: "muted small" }, t("另有 {0} 份已吊销的接入。", gone)) : null);
 }
-
 // ---------- 页面:设备 ----------
 
 async function pageDevices(main) {
