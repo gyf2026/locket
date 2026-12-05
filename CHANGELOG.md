@@ -12,11 +12,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - **Background service.** `locket service install|uninstall|start|stop|status` registers Locket to start at login: a LaunchAgent on macOS, a logon task without a window on Windows, a systemd user unit on Linux. It restarts after a crash and logs to a rotating file (`serve --log-file`). The Privacy & settings page has the same switch.
 - **One-line install.** `install.sh` (macOS, Linux) and `install.ps1` (Windows) install uv, download Locket without git, install dependencies, offer the mainland China model mirror, and optionally set up the background service. Running them again upgrades and keeps data, config and keys.
 - **Continuous integration** on Linux, macOS and Windows with GitHub Actions.
+- **MCP connection manager.** Create any number of agent connections, each with its own scopes and network: this computer, LAN, Tailscale (private) or public (Funnel or your own tunnel). Each comes with client-specific setup (Kiro, Claude Code, Cursor, VS Code, Codex, other; adjusted for Windows, macOS and Docker) and a suggested agent prompt written for its scopes. Edit scopes, get fresh details (rotating the token) or revoke from the console, the new `locket connect` command, or MCP admin tools.
 
 ### Changed
 
 - Database schema version 3 (memories gain the `activity` kind and edit metadata; new `memory_edits` and `memory_vectors` tables). Existing databases upgrade automatically on start, after a copy of the old file is saved to `data/backups/`.
 - `get_day` also returns `activities`.
+- **Delete is now a separate `delete` scope.** Existing `write` tokens can no longer delete memories; grant `delete` on the Agents & tokens page if needed. xiaozhi device tokens get `delete` automatically (spoken deletion is still confirmed by voice). Database schema version 4 adds connection metadata to tokens.
+- MCP over HTTP now works through Tailscale, LAN and public tunnels when Locket listens on this computer only. Requests were previously rejected by the Host header check (HTTP 421); every request is now checked by its token instead.
 
 ## [0.1.0] - 2026-12-04
 

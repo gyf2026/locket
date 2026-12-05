@@ -69,7 +69,7 @@ Agents also write: observations (`add_observation`), activities in AI clients (`
 | Caller | How it is identified | Can do |
 |---|---|---|
 | Browser on this computer | loopback address, no proxy headers, `Host` is localhost | everything ("owner") |
-| Agent / device / phone | Bearer token (`read`, `write`, `admin`) | what the scopes allow |
+| Agent / device / phone | Bearer token (`read`, `write`, `delete`, `admin`) | what the scopes allow |
 | Docker host, remote browser | `owner` token created from the CLI | everything |
 
 Owner-only actions: entering keys, first-time cloud consent, OpenRouter login, creating tokens, opening network access. Writes from the console require an `X-Locket-Admin` header and same-origin, which blocks CSRF and DNS rebinding. Pages are static files under a strict CSP and render data with DOM text nodes only.

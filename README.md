@@ -132,6 +132,13 @@ Without `--extra mic` everything works except the laptop microphone (use a phone
 - **Claude Code, Codex**: one command to paste into a terminal.
 - **Other clients**: HTTP and stdio MCP configs.
 
+Each connection also comes with a **suggested prompt** (English and Chinese) to paste into the agent's rules, written for the scopes you granted. Create as many connections as you like, each with its own:
+
+- **Scopes**: read, write (observations, activities, edits, audio upload), delete, admin. Delete is separate from write.
+- **Network**: this computer, LAN (`http://<LAN IP>:8765/mcp`), Tailscale (`https://<machine>.ts.net/mcp`, only your tailnet), or public (Tailscale Funnel or your own HTTPS tunnel). The page shows which ones are ready and links to the Network access page for the rest. Kiro needs https, so LAN is marked unsupported for it.
+
+The connection list lets you change scopes, get fresh details (a new token; the old one stops working right away) or revoke. Without a browser, for example in Docker, use the command line: `docker compose exec locket uv run locket connect add claude-code --via tailscale` (also `connect list`, `rotate`, `revoke`, `options`). An agent with `admin` scope can do the same over MCP (`create_connection` and friends), but only with scopes it has itself, never `admin`, and only for connections it created.
+
 Locket never edits other apps' config files. You can also create a token with `uv run locket token add claude --scope read,write`, which prints a stdio config like this:
 
 ```json
@@ -148,7 +155,7 @@ Locket never edits other apps' config files. You can also create a token with `u
 
 Or use HTTP: `http://localhost:8765/mcp` with `Authorization: Bearer <token>`. Admin tools (pause, switch models, approve devices) take effect immediately over HTTP.
 
-Tools: `get_current_context`, `search_memory`, `get_day`, `get_timeline`, `get_conversation`, `list_topics`, `list_people`, `get_profile`, `get_status`, `list_sources`, `add_observation`, `update_memory`, `get_memory_history`, `log_activity`, `find_activity`, `forget`, plus admin tools `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `get_admin_log`.
+Tools: `get_current_context`, `search_memory`, `get_day`, `get_timeline`, `get_conversation`, `list_topics`, `list_people`, `get_profile`, `get_status`, `list_sources`, `add_observation`, `update_memory`, `get_memory_history`, `log_activity`, `find_activity`, `forget` (needs `delete`), plus admin tools `get_connection_options`, `create_connection`, `list_connections`, `rotate_connection`, `revoke_connection`, `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `get_admin_log`.
 
 ### Log what you do in each AI client (Agent Skill)
 
