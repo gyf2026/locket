@@ -1,0 +1,215 @@
+"""MCP 接入管理(需求 25):接入方式、多份接入、权限、Agent 的限制、重新获取、REST 与 MCP 工具。"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import replace
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from mcp import Client
+
+from locket_server.admin import OWNER, AdminService, OwnerOnly
+from locket_server.app import Runtime, build_runtime, create_app
+from locket_server.asr import FakeASR
+from locket_server.config import load_config
+from locket_server.mcp_server import build_mcp
+from locket_server.service import InvalidInput, PermissionDenied
+from locket_server.store import Principal
+
+AGENT = Principal("ops-agent", frozenset({"read", "write", "delete", "admin"}))
+W = {"X-Locket-Admin": "1"}
+
+
+class FakeTailscale:
+    def __init__(self, mode: str = "off") -> None:
+        self.mode = mode
+
+    def status(self, port: int) -> dict[str, Any]:
+        url = "https://mac.tailnet.ts.net:8443" if self.mode != "off" else None
+        return {"installed": True, "running": True, "mode": self.mode, "url": url}
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.app.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    (tmp_path / "locket.toml").write_text("[speaker]\nenabled = false\n", encoding="utf-8")
+    yield
+
+
+@pytest.fixture
+def rt() -> Iterator[Runtime]:
+    runtime = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    yield runtime
+    runtime.store.close()
+
+
+def make_admin(rt: Runtime, mode: str = "off", lan: bool = False) -> AdminService:
+    if lan:  # 已打开「允许局域网设备接入」
+        rt.cfg = replace(rt.cfg, server=replace(rt.cfg.server, host="0.0.0.0"))
+    return AdminService(rt.store, rt, tailscale=FakeTailscale(mode), lan=lambda: ["192.168.1.20", "10.0.0.5"])  # type: ignore[arg-type]
+
+
+def option(admin: AdminService, via: str, client: str | None = None) -> dict[str, Any]:
+    return next(o for o in admin.connection_options(OWNER, client)["options"] if o["via"] == via)
+
+
+# ---- 接入方式 ----
+
+
+def test_options_when_only_local(rt: Runtime) -> None:
+    admin = make_admin(rt)
+    assert option(admin, "local") | {"available": True, "url": "http://127.0.0.1:8765/mcp"} == option(admin, "local")
+    for via in ("lan", "tailscale", "public"):
+        o = option(admin, via)
+        assert o["available"] is False and o["reason"] and o["page"] == "access"
+
+
+def test_options_with_lan_and_tailscale(rt: Runtime) -> None:
+    admin = make_admin(rt, mode="serve", lan=True)
+    lan = option(admin, "lan")
+    assert lan["available"] and lan["url"] == "http://192.168.1.20:8765/mcp" and lan["other_urls"] == ["http://10.0.0.5:8765/mcp"]
+    assert lan["warning"]  # http:令牌在局域网里明文传输
+    assert option(admin, "tailscale")["url"] == "https://mac.tailnet.ts.net:8443/mcp"
+    assert option(admin, "public")["available"] is False  # Serve 只在 tailnet 内
+    assert option(admin, "lan", "kiro")["available"] is False  # Kiro 只接受 https
+
+
+def test_public_via_funnel_or_custom_url(rt: Runtime) -> None:
+    assert option(make_admin(rt, mode="funnel"), "public")["url"] == "https://mac.tailnet.ts.net:8443/mcp"
+    admin = make_admin(rt)
+    admin.set_public_url(OWNER, "https://locket.example.com")
+    assert option(admin, "public")["url"] == "https://locket.example.com/mcp"
+
+
+def test_container_has_no_lan_or_stdio(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: True)
+    admin = make_admin(rt, lan=True)
+    assert option(admin, "lan")["available"] is False and "容器" in option(admin, "lan")["reason"]
+    info = admin.create_connection(OWNER, "other", ["read"], "local")
+    assert "stdio" not in info["setup"]
+
+
+# ---- 创建、列表、修改、重新获取、吊销 ----
+
+
+def test_owner_creates_several_connections(rt: Runtime) -> None:
+    admin = make_admin(rt, mode="serve")
+    a = admin.create_connection(OWNER, "kiro", ["read", "write"], "tailscale")
+    b = admin.create_connection(OWNER, "kiro", ["read"], "local")
+    assert (a["name"], b["name"]) == ("kiro", "kiro-2")
+    assert a["url"] == "https://mac.tailnet.ts.net:8443/mcp" and a["token"] in a["setup"]["json"]
+    assert "log_activity" in a["prompt"]["en"] and "log_activity" not in b["prompt"]["en"]
+    listed = {c["name"]: c for c in admin.list_connections(OWNER)}
+    assert listed["kiro"]["via"] == "tailscale" and listed["kiro"]["client"] == "kiro" and listed["kiro"]["created_by"] == "owner"
+    assert "token" not in listed["kiro"]
+
+
+def test_update_rotate_revoke(rt: Runtime) -> None:
+    admin = make_admin(rt)
+    first = admin.create_connection(OWNER, "cursor", ["read"], "local")
+    admin.update_connection(OWNER, "cursor", ["read", "write", "delete"])
+    assert rt.store.verify_token(first["token"]).scopes == {"read", "write", "delete"}  # type: ignore[union-attr]
+    again = admin.rotate_connection(OWNER, "cursor")
+    assert rt.store.verify_token(first["token"]) is None and again["token"] != first["token"]
+    assert "forget" in again["prompt"]["en"] and again["setup"]["link"].startswith("cursor://")
+    admin.revoke_connection(OWNER, "cursor")
+    assert rt.store.verify_token(again["token"]) is None
+    with pytest.raises(InvalidInput):
+        admin.rotate_connection(OWNER, "cursor")
+
+
+def test_validation(rt: Runtime) -> None:
+    admin = make_admin(rt, mode="funnel", lan=True)
+    with pytest.raises(InvalidInput):
+        admin.create_connection(OWNER, "nope", ["read"], "local")
+    with pytest.raises(InvalidInput):
+        admin.create_connection(OWNER, "kiro", ["read", "owner"], "local")
+    with pytest.raises(InvalidInput, match="https"):
+        admin.create_connection(OWNER, "kiro", ["read"], "lan")
+    with pytest.raises(InvalidInput, match="确认"):
+        admin.create_connection(OWNER, "claude-code", ["read", "admin"], "public")  # 公网带管理权限要确认
+    assert admin.create_connection(OWNER, "claude-code", ["read", "admin"], "public", confirm=True)["via"] == "public"
+    with pytest.raises(InvalidInput):
+        admin.create_connection(OWNER, "kiro", ["read"], "public", name="bad name!")
+
+
+def test_device_tokens_cannot_be_rotated(rt: Runtime) -> None:
+    pairing = rt.store.start_pairing("aa:bb:cc:dd:ee:ff", "c1")
+    device = rt.store.approve_device(pairing.code)
+    assert device is not None
+    with pytest.raises(InvalidInput, match="配对"):
+        make_admin(rt).rotate_connection(OWNER, device.name)
+
+
+def test_legacy_add_token_still_works(rt: Runtime) -> None:
+    r = make_admin(rt).add_token(OWNER, "claude", ["read", "write"])
+    assert r["name"] == "claude" and r["clients"]["claude-code"]["command"] and "mcpServers" in r["mcp_stdio"]
+
+
+# ---- 管理 Agent 的限制(需求 25.6) ----
+
+
+def test_agent_limits(rt: Runtime) -> None:
+    admin = make_admin(rt)
+    mine = admin.create_connection(AGENT, "codex", ["read", "write"], "local")
+    assert mine["name"] == "codex"
+    with pytest.raises(OwnerOnly):
+        admin.create_connection(AGENT, "kiro", ["read", "admin"], "local")  # 不能授予管理权限
+    weak = Principal("weak", frozenset({"read", "admin"}))
+    with pytest.raises(PermissionDenied):
+        admin.create_connection(weak, "kiro", ["read", "write"], "local")  # 不能超过自己的权限
+    admin.create_connection(OWNER, "kiro", ["read"], "local")
+    assert [c["name"] for c in admin.list_connections(AGENT)] == ["codex"]  # 只看得到自己创建的
+    with pytest.raises(PermissionDenied):
+        admin.revoke_connection(AGENT, "kiro")
+    with pytest.raises(PermissionDenied):
+        admin.rotate_connection(AGENT, "kiro")
+    with pytest.raises(OwnerOnly):
+        admin.update_connection(AGENT, "codex", ["read", "admin"])
+    admin.update_connection(AGENT, "codex", ["read"])
+    assert admin.rotate_connection(AGENT, "codex")["name"] == "codex"
+    admin.revoke_connection(AGENT, "codex")
+    with pytest.raises(PermissionDenied):
+        admin.create_connection(Principal("r", frozenset({"read"})), "kiro", ["read"], "local")  # 没有 admin
+
+
+async def test_mcp_tools(rt: Runtime) -> None:
+    admin = make_admin(rt)
+    mcp = build_mcp(rt.service, rt.store.verify_token, AGENT, admin=admin)
+    async with Client(mcp) as client:
+        opts = await client.call_tool("get_connection_options", {"client": "kiro"})
+        assert not opts.is_error and "local" in opts.content[0].text
+        made = await client.call_tool("create_connection", {"client": "claude-code", "scopes": ["read", "write"]})
+        assert not made.is_error, made.content
+        info = json.loads(made.content[0].text)
+        assert info["setup"]["command"].startswith("claude mcp add") and info["prompt"]["zh"]
+        listed = await client.call_tool("list_connections", {})
+        assert "claude-code" in listed.content[0].text
+        bad = await client.call_tool("create_connection", {"client": "kiro", "scopes": ["admin"]})
+        assert bad.is_error
+        assert not (await client.call_tool("revoke_connection", {"name": "claude-code"})).is_error
+
+
+def test_rest_endpoints(rt: Runtime) -> None:
+    rt.admin = make_admin(rt)
+    c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 5000))
+    opts = c.get("/api/admin/connections/options?client=kiro").json()["options"]
+    assert opts[0]["via"] == "local"
+    r = c.post("/api/admin/connections", json={"client": "kiro", "scopes": ["read"], "via": "local"}, headers=W)
+    assert r.status_code == 200, r.text
+    assert c.get("/api/admin/tokens").json()["items"][0]["client"] == "kiro"
+    assert c.post("/api/admin/connections/update", json={"name": "kiro", "scopes": ["read", "write"]}, headers=W).status_code == 200
+    assert c.post("/api/admin/connections/rotate", json={"name": "kiro"}, headers=W).json()["token"].startswith("lk_")
+    assert c.post("/api/admin/connections/revoke", json={"name": "kiro"}, headers=W).status_code == 200
+    assert c.post("/api/admin/connections", json={"client": "kiro", "scopes": "read"}, headers=W).status_code == 400

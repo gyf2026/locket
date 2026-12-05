@@ -221,6 +221,13 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/tokens", lambda p, b: a.list_tokens(p)),
         ("POST", "/tokens", lambda p, b: a.add_token(p, str(b.get("name", "")), list(b.get("scopes") or []))),
         ("POST", "/tokens/revoke", lambda p, b: a.revoke_token(p, str(b.get("name", "")))),
+        ("GET", "/connections/options", lambda p, b: a.connection_options(p, _str(b, "client"))),
+        ("POST", "/connections", lambda p, b: a.create_connection(
+            p, str(b.get("client", "")), _list(b, "scopes") or [], str(b.get("via") or "local"), _str(b, "name") or "",
+            bool(_bool(b, "confirm")))),  # fmt: skip
+        ("POST", "/connections/update", lambda p, b: a.update_connection(p, str(b.get("name", "")), _list(b, "scopes") or [])),
+        ("POST", "/connections/rotate", lambda p, b: a.rotate_connection(p, str(b.get("name", "")), _str(b, "via"))),
+        ("POST", "/connections/revoke", lambda p, b: a.revoke_connection(p, str(b.get("name", "")))),
         ("GET", "/devices", lambda p, b: a.list_devices(p)),
         ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")))),
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),

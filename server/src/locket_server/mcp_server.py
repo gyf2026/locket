@@ -38,8 +38,10 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 ADMIN_INSTRUCTIONS = """
 令牌带 admin 范围时,可以管理 Locket:get_settings 查看全部模块配置(不含密钥);pause_listening 暂停或恢复电脑麦克风;
 set_mic、set_network 开关输入源;set_asr 切换语音识别;use_llm 在用户已确认过的服务商之间切换记忆整理模型;
-approve_device 确认小智设备的激活码。修改前先向用户说明要改什么。填写密钥、首次启用某个云端服务、创建令牌只能由用户本人在管理后台完成,
-遇到这类请求时把工具返回的管理后台地址告诉用户。"""
+approve_device 确认小智设备的激活码。修改前先向用户说明要改什么。
+给其他 Agent 接入 Locket:get_connection_options 查看可用的接入方式(本机、局域网、Tailscale、公网),create_connection 创建一份接入,
+返回令牌、各客户端的配置和推荐提示词;权限不能超过你自己的,也不能带 admin。令牌是密钥,只交给用户或要接入的客户端。
+填写密钥、首次启用某个云端服务、创建带管理权限的接入只能由用户本人在管理后台完成,遇到这类请求时把工具返回的管理后台地址告诉用户。"""
 
 
 
@@ -263,6 +265,34 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
     @mcp.tool(description="立即整理:不等定时任务,把还没整理的转写马上整理成摘要或交谈记忆,并更新今天的画像。可能需要几十秒。需要 admin。")
     def organize_now(ctx: Context) -> dict[str, Any]:
         return run(ctx, admin.organize_now)
+
+    @mcp.tool(
+        description="查看给其他 Agent 接入 Locket 的方式:local(本机)、lan(局域网)、tailscale(私网)、public(公网),"
+        "每种的地址、是否可用、不可用的原因。client 为 kiro、claude-code、cursor、vscode、codex 或 other。需要 admin。"
+    )
+    def get_connection_options(ctx: Context, client: str | None = None) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.connection_options(p, client))
+
+    @mcp.tool(
+        description="为一个 Agent 客户端创建一份接入:scopes 是 read、write、delete 的组合(不能超过你自己的权限,不能含 admin),"
+        "via 是接入方式。返回令牌、这个客户端的安装链接或命令(setup)、推荐提示词(prompt,中英文)。令牌只显示这一次。需要 admin。"
+    )
+    def create_connection(
+        ctx: Context, client: str, scopes: list[str], via: str = "local", name: str = ""
+    ) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.create_connection(p, client, scopes, via, name))
+
+    @mcp.tool(description="列出你创建的接入:名称、客户端、接入方式、权限。不含令牌。需要 admin。")
+    def list_connections(ctx: Context) -> dict[str, Any]:
+        return {"connections": run(ctx, admin.list_connections)}
+
+    @mcp.tool(description="重新获取一份你创建的接入的配置:生成新令牌,旧令牌立即失效;via 可以换接入方式。需要 admin。")
+    def rotate_connection(ctx: Context, name: str, via: str | None = None) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.rotate_connection(p, name, via))
+
+    @mcp.tool(description="吊销一份你创建的接入,使用它的 Agent 立即失去访问权限。先向用户确认。需要 admin。")
+    def revoke_connection(ctx: Context, name: str) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.revoke_connection(p, name))
 
     @mcp.tool(description="读取最近的管理操作记录:谁在什么时间改了什么。需要 admin。")
     def get_admin_log(ctx: Context, limit: int = 20) -> dict[str, Any]:

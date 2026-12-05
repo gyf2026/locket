@@ -231,7 +231,8 @@ def test_tokens(admin: AdminService, rt: Runtime) -> None:
     assert rt.store.verify_token(created["token"]) is not None
     with pytest.raises(InvalidInput):
         admin.add_token(OWNER, "x", ["owner"])
-    assert [t["name"] for t in admin.list_tokens(AGENT)] == ["claude"]
+    assert [t["name"] for t in admin.list_tokens(OWNER)] == ["claude"]
+    assert admin.list_tokens(AGENT) == []  # Agent 只看得到自己创建的接入(需求 25.6)
     admin.revoke_token(OWNER, "claude")
     assert rt.store.verify_token(created["token"]) is None
     again = admin.add_token(OWNER, "claude", ["read"])  # 吊销后名称仍被占用,自动加序号

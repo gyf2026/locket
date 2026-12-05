@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .config import Config, ConsentRequired, in_container, is_local_url
 from .autostart import AutostartError
 from .autostart import current as autostart_current
-from .connect import client_setups, mcp_url
+from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
 from .asr_models import CATALOG, MIRRORS, ModelDownloads, catalog_names
 from .llm import LLMError, OpenAICompatClient, pick_model
 from .network import Tailscale, TailscaleError, lan_addresses
@@ -50,7 +50,7 @@ from .settings import (
     secret_status,
 )
 from .sources import SourceManager
-from .store import SCOPES, Principal, Store
+from .store import SCOPES, Principal, Store, TokenInfo
 
 OWNER = Principal("owner", frozenset({"read", "write", "delete", "admin", "owner"}))
 MODULES = (
@@ -542,36 +542,151 @@ class AdminService:
     # ---- 令牌 ----
 
     def list_tokens(self, p: Principal) -> list[dict[str, Any]]:
-        self._admin(p)
-        return [
-            {"name": t.name, "scopes": t.scopes, "created_at": t.created_at, "revoked": bool(t.revoked_at)}
-            for t in self.store.list_tokens()
-        ]
+        return self.list_connections(p)
 
     def add_token(self, p: Principal, name: str, scopes: list[str]) -> dict[str, Any]:
-        self._owner(p, "创建令牌")
-        if not TOKEN_NAME.match(name or ""):
-            raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
-        if not scopes or not set(scopes) <= SCOPES:
-            raise InvalidInput(f"范围只能是 {', '.join(sorted(SCOPES))} 的组合")
-        name = self._free_token_name(name)
-        token = self.store.add_token(name, scopes)
-        self.store.add_admin_log(p.name, "add_token", f"name={name} scopes={','.join(sorted(scopes))}")
-        port = self.rt.cfg.server.port
-        clients = client_setups(token, mcp_url(f"http://127.0.0.1:{port}"), SERVER_DIR, stdio=not in_container())
-        return {
-            "name": name,
-            "token": token,
-            "clients": clients,
-            "mcp_stdio": clients["other"]["stdio"],
-            "mcp_http": mcp_url(f"http://127.0.0.1:{port}"),
-        }
+        """旧接口:本机接入、客户端「其他」。"""
+        return self.create_connection(p, "other", scopes, "local", name)
 
     def revoke_token(self, p: Principal, name: str) -> dict[str, Any]:
-        self._owner(p, "吊销令牌")
-        if not self.store.revoke_token(name):
-            raise InvalidInput(f"没有找到有效的令牌 {name}")
-        self.store.add_admin_log(p.name, "revoke_token", f"name={name}")
+        return self.revoke_connection(p, name)
+
+    # ---- MCP 接入管理(需求 25) ----
+
+    def connection_options(self, p: Principal, client: str | None = None) -> dict[str, Any]:
+        """四种接入方式的地址和是否可用;不可用时给出原因和要去的页面。"""
+        self._admin(p)
+        st = self.access_status(p)
+        port, ts = st["port"], st["tailscale"]
+        ts_url = ts.get("url") if ts.get("mode") in {"serve", "funnel"} else None
+        public = (ts_url if ts.get("mode") == "funnel" else None) or st["public_url"] or None
+        options = [{"via": "local", "available": True, "url": mcp_url(f"http://127.0.0.1:{port}"), "stdio": not st["in_container"]}]
+        lan: dict[str, Any] = {"via": "lan", "available": False, "page": "access"}
+        if st["in_container"]:
+            lan["reason"] = "容器里看不到宿主机的局域网地址,请用 Tailscale 或公网方式"
+        elif not st["lan_enabled"]:
+            lan["reason"] = "先在「网络接入」页打开「允许局域网设备接入」并重启服务"
+        elif not st["lan_addresses"]:
+            lan["reason"] = "没有找到这台电脑的局域网地址"
+        else:
+            urls = [mcp_url(f"http://{ip}:{port}") for ip in st["lan_addresses"]]
+            lan |= {"available": True, "url": urls[0], "other_urls": urls[1:],
+                    "warning": "局域网地址是 http,令牌在局域网里明文传输;只在你信任的网络里使用"}  # fmt: skip
+        options.append(lan)
+        options.append({"via": "tailscale", "available": True, "url": mcp_url(ts_url)} if ts_url else
+                       {"via": "tailscale", "available": False, "page": "access",
+                        "reason": "先在「网络接入」页开启 Tailscale Serve(只有你 tailnet 里的设备能访问)"})  # fmt: skip
+        options.append({"via": "public", "available": True, "url": mcp_url(public)} if public else
+                       {"via": "public", "available": False, "page": "access",
+                        "reason": "先在「网络接入」页开启 Tailscale Funnel,或填写其他隧道的公网地址"})  # fmt: skip
+        for o in options:
+            o.setdefault("stdio", False)
+            if client and o["available"]:
+                ok, why = client_supports(client, o["url"])
+                if not ok:
+                    o.update(available=False, reason=why)
+        return {"options": options, "default": "local"}
+
+    def _option(self, p: Principal, client: str, via: str) -> dict[str, Any]:
+        found = [o for o in self.connection_options(p, client)["options"] if o["via"] == via]
+        if not found:
+            raise InvalidInput("via 只能是 local、lan、tailscale 或 public")
+        if not found[0]["available"]:
+            raise InvalidInput(found[0]["reason"])
+        return found[0]
+
+    def _check_grant(self, p: Principal, scopes: list[str]) -> None:
+        """本人不受限;Agent 不能授予管理权限,也不能超过自己的权限(需求 25.6)。"""
+        if not isinstance(scopes, list) or not scopes or not set(scopes) <= SCOPES:
+            raise InvalidInput(f"权限只能是 {', '.join(sorted(SCOPES))} 的组合")
+        if "owner" in p.scopes:
+            return
+        if "admin" in scopes:
+            raise OwnerOnly("创建带管理权限的接入只能由用户本人在管理后台完成")
+        if not set(scopes) <= p.scopes:
+            raise PermissionDenied(f"不能授予超过你自己的权限({', '.join(sorted(p.scopes))})")
+
+    def _mine(self, p: Principal, name: str) -> TokenInfo:
+        found = [t for t in self.store.list_tokens() if t.name == name and not t.revoked_at]
+        if not found:
+            raise InvalidInput(f"没有找到有效的接入 {name}")
+        if "owner" not in p.scopes and found[0].created_by != p.name:
+            raise PermissionDenied("只能操作你自己创建的接入")
+        if "owner" in found[0].scopes:
+            raise InvalidInput(f"{name} 是本人令牌,只能用命令行管理")
+        return found[0]
+
+    def create_connection(
+        self, p: Principal, client: str, scopes: list[str], via: str = "local", name: str = "", confirm: bool = False
+    ) -> dict[str, Any]:
+        self._admin(p)
+        if client not in CLIENTS:
+            raise InvalidInput(f"客户端只能是 {'、'.join(CLIENTS)}")
+        self._check_grant(p, scopes)
+        opt = self._option(p, client, via)
+        if via == "public" and "admin" in scopes and not confirm:
+            raise InvalidInput("公网接入带管理权限:任何拿到令牌的人都能改你的 Locket 设置。确认风险后再创建(confirm)")
+        name = (name or "").strip() or ("agent" if client == "other" else client)
+        if not TOKEN_NAME.match(name):
+            raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
+        name = self._free_token_name(name)
+        token = self.store.add_token(name, scopes, client=client, via=via, created_by=p.name)
+        self.store.add_admin_log(p.name, "create_connection", f"name={name} client={client} via={via} scopes={','.join(sorted(scopes))}")
+        return self._connection_info(name, token, client, via, scopes, opt)
+
+    def _connection_info(
+        self, name: str, token: str, client: str, via: str, scopes: list[str], opt: dict[str, Any]
+    ) -> dict[str, Any]:
+        clients = client_setups(token, opt["url"], SERVER_DIR, stdio=opt["stdio"])
+        notes = [opt["warning"]] if opt.get("warning") else []
+        return {
+            "name": name, "token": token, "client": client, "via": via, "url": opt["url"], "scopes": sorted(scopes),
+            "setup": clients[client], "clients": clients, "prompt": agent_prompt(scopes), "notes": notes,
+            "mcp_stdio": clients["other"].get("stdio"), "mcp_http": opt["url"],
+        }  # fmt: skip
+
+    def list_connections(self, p: Principal) -> list[dict[str, Any]]:
+        """本人看到全部;Agent 只看到自己创建的。"""
+        self._admin(p)
+        devices = {d.name for d in self.store.list_devices()}
+        return [
+            {"name": t.name, "scopes": t.scopes, "client": t.client, "via": t.via, "created_by": t.created_by,
+             "created_at": t.created_at, "revoked": bool(t.revoked_at), "device": t.name in devices}  # fmt: skip
+            for t in self.store.list_tokens()
+            if "owner" in p.scopes or t.created_by == p.name
+        ]
+
+    def update_connection(self, p: Principal, name: str, scopes: list[str]) -> dict[str, Any]:
+        self._admin(p)
+        self._mine(p, name)
+        self._check_grant(p, scopes)
+        try:
+            self.store.update_token_scopes(name, scopes)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "update_connection", f"name={name} scopes={','.join(sorted(scopes))}")
+        return {"ok": True, "name": name, "scopes": sorted(scopes)}
+
+    def rotate_connection(self, p: Principal, name: str, via: str | None = None) -> dict[str, Any]:
+        """重新获取接入信息:生成新令牌,旧令牌立即失效。可以顺便换接入方式。"""
+        self._admin(p)
+        info = self._mine(p, name)
+        if name in {d.name for d in self.store.list_devices()}:
+            raise InvalidInput("小智设备的令牌不能在这里重新生成,请让设备重新配对")
+        client = info.client if info.client in CLIENTS else "other"
+        target = via or info.via or "local"
+        opt = self._option(p, client, target)
+        token = self.store.rotate_token(name)
+        if target != info.via:
+            self.store.set_token_via(name, target)
+        self.store.add_admin_log(p.name, "rotate_connection", f"name={name} via={target}")
+        return self._connection_info(name, token, client, target, info.scopes, opt)
+
+    def revoke_connection(self, p: Principal, name: str) -> dict[str, Any]:
+        self._admin(p)
+        self._mine(p, name)
+        self.store.revoke_token(name)
+        self.store.add_admin_log(p.name, "revoke_connection", f"name={name}")
         return {"ok": True}
 
     # ---- 设备 ----
