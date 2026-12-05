@@ -202,7 +202,8 @@ class SourceState:
     name: str
     kind: str
     connections: int = 0
-    muted: bool = False
+    muted: bool = False  # 设备自己静音(它发来 mute 消息)
+    paused: bool = False  # 服务端暂停这个来源(需求 26)
     connected_at: str | None = None
     last_audio_at: str | None = None
     bytes_received: int = 0
@@ -215,6 +216,7 @@ class SourceState:
             "kind": self.kind,
             "online": self.connections > 0,
             "muted": self.muted,
+            "paused": self.paused,
             "connected_at": self.connected_at,
             "last_audio_at": self.last_audio_at,
             "bytes_received": self.bytes_received,
@@ -228,6 +230,7 @@ class SourceSession:
     state: SourceState
     segmenter: Segmenter
     listener: TranscriptListener | None = None
+    notify: Callable[[dict[str, Any]], None] | None = None  # 把暂停状态告诉客户端;可能在任意线程调用
     _clock: datetime | None = None
     _explicit_clock: bool = False
     _closed: bool = field(default=False)
@@ -241,14 +244,26 @@ class SourceSession:
             self.segmenter.reset()  # 静音前未切完的音频一并丢弃
         self.state.muted = on
 
+    def set_paused(self, on: bool) -> None:
+        """服务端暂停或恢复这个来源。暂停时没切完的音频丢弃,并通知客户端。"""
+        if on and not self.state.paused:
+            self.segmenter.reset()
+        changed = self.state.paused != on
+        self.state.paused = on
+        if changed and self.notify is not None:
+            try:
+                self.notify({"type": "pause", "on": on})
+            except Exception:  # noqa: BLE001 - 通知失败(连接已断开)不影响暂停本身
+                log.debug("通知来源 %s 暂停状态失败", self.name)
+
     def set_clock(self, at: datetime) -> None:
         """设备补传缓存时,声明接下来音频的真实起始时间。"""
         self._clock = at
         self._explicit_clock = True
 
     def audio(self, pcm: bytes, at: datetime | None = None) -> None:
-        if self.state.muted or self._closed:
-            return  # 静音期间的音频直接丢弃,不计入统计
+        if self.state.muted or self.state.paused or self._closed:
+            return  # 静音或暂停期间的音频直接丢弃,不计入统计
         start = at or self._infer_start(pcm)
         self._clock = start + timedelta(seconds=duration_s(pcm))
         self.state.bytes_received += len(pcm)
@@ -272,7 +287,7 @@ class SourceSession:
 
     def flush(self) -> None:
         """一段输入结束(例如设备退出聆听):把未切完的语音送去识别,下一段重新计时。"""
-        if not self.state.muted:
+        if not self.state.muted and not self.state.paused:
             for seg in self.segmenter.flush():
                 self.ingest.pipeline.submit(self.source_id, self.name, seg, self.listener)
         self._clock = None
@@ -298,18 +313,39 @@ class Ingest:
         self._segmenter_cfg = segmenter_cfg or SegmenterConfig()
         self._states: dict[str, SourceState] = {}
         self._open: dict[int, SourceSession] = {}
+        self._paused: set[str] = set()  # 被暂停的来源名;服务重启后清空
         self._lock = threading.Lock()
 
     def open(self, name: str, kind: str) -> SourceSession:
         source_id = self.store.ensure_source(name, kind)
         with self._lock:
             state = self._states.setdefault(name, SourceState(name, kind))
+            state.paused = name in self._paused
             state.connections += 1
             state.connected_at = to_iso(utcnow())
             session = SourceSession(self, source_id, state, Segmenter(self._segmenter_cfg))
             self._open[id(session)] = session
         log.info("音频来源已连接: %s (%s)", name, kind)
         return session
+
+    def set_paused(self, name: str, on: bool) -> None:
+        """暂停或恢复一个来源。来源还没连上也可以:连上后仍处于暂停状态。"""
+        with self._lock:
+            (self._paused.add if on else self._paused.discard)(name)
+            sessions = [s for s in self._open.values() if s.name == name]
+            state = self._states.get(name)
+            if state is not None and not sessions:
+                state.paused = on  # 没有在线的会话:直接记下;有会话时由会话改状态并通知
+        for session in sessions:
+            session.set_paused(on)
+
+    def is_paused(self, name: str) -> bool:
+        with self._lock:
+            return name in self._paused
+
+    def paused_names(self) -> set[str]:
+        with self._lock:
+            return set(self._paused)
 
     def _session_closed(self, session: SourceSession) -> None:
         with self._lock:
@@ -470,13 +506,29 @@ def audio_router(ingest: Ingest, store: Store, enabled: Callable[[], bool] = lam
             return
         source = name or ws.query_params.get("source") or principal.name
         session = ingest.open(source, "device")
+        loop = asyncio.get_running_loop()
+        outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        session.notify = lambda msg: loop.call_soon_threadsafe(outbox.put_nowait, msg)
+        sender = asyncio.create_task(_send_loop(ws, outbox))
         try:
             await ws.send_json({"type": "ready", "source": source})
+            if session.state.paused:
+                await ws.send_json({"type": "pause", "on": True})
             await _receive_loop(ws, session)
         finally:
+            sender.cancel()
+            session.notify = None
             session.close()
-
     return router
+
+
+async def _send_loop(ws: WebSocket, outbox: "asyncio.Queue[dict[str, Any]]") -> None:
+    """把服务端要通知客户端的消息(暂停状态)发出去。"""
+    try:
+        while True:
+            await ws.send_json(await outbox.get())
+    except (asyncio.CancelledError, RuntimeError):
+        return
 
 
 async def _authenticate(ws: WebSocket, store: Store) -> tuple[Principal | None, str | None]:

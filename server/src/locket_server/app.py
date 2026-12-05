@@ -66,6 +66,11 @@ class Runtime:
         status = build_status(self.store, self.cfg)
         if self.sources is not None and self.sources.active:
             status["mic"] = self.sources.status()
+            known = {s["name"]: s for s in status.get("sources", [])}
+            for live in self.ingest.sources_status():  # 实时的来源和暂停状态,不等心跳
+                entry = known.setdefault(live["name"], {**live, "last_audio": None})
+                entry.update(online=live["online"], paused=live["paused"], muted=live["muted"])
+            status["sources"] = sorted(known.values(), key=lambda s: s["name"])
             status["network_enabled"] = self.cfg.network_enabled
             status["restart_needed"] = self.pending_restart()
         return status

@@ -300,3 +300,38 @@ def test_autostart_toggle(rt: Runtime) -> None:
     assert container.autostart_status(AGENT)["supported"] is False
     with pytest.raises(InvalidInput):
         container.set_autostart(OWNER, True)
+
+
+def test_pause_one_input_or_all(admin: AdminService, rt: Runtime) -> None:
+    """需求 26:可以分别暂停;不指定来源时是全部。"""
+    rt.ingest.open("phone-a", "device")
+    rt.ingest.open("phone-b", "device")
+    assert rt.sources is not None
+    r = admin.pause_listening(AGENT, True, source="phone-a")
+    names = {s["name"]: s for s in r["sources"]}
+    assert names["phone-a"]["paused"] is True and names["phone-b"]["paused"] is False
+    assert rt.sources.paused is False  # 电脑麦克风不受影响
+    admin.pause_listening(AGENT, True, source="mic")
+    assert rt.sources.paused is True and rt.ingest.is_paused("phone-b") is False
+    admin.pause_listening(AGENT, False, source="mic")
+    admin.pause_listening(AGENT, False, source="phone-a")
+    r = admin.pause_listening(AGENT, True)  # 全部
+    assert rt.sources.paused and rt.ingest.is_paused("phone-a") and rt.ingest.is_paused("phone-b")
+    assert all(s["paused"] for s in r["sources"])
+    admin.pause_listening(AGENT, False)
+    assert not rt.sources.paused and not rt.ingest.is_paused("phone-a")
+
+
+def test_pause_unknown_source_lists_choices(admin: AdminService, rt: Runtime) -> None:
+    rt.ingest.open("phone-a", "device")
+    with pytest.raises(InvalidInput, match="phone-a"):
+        admin.pause_listening(AGENT, True, source="nope")
+
+
+def test_inputs_list_includes_mic_and_known_devices(admin: AdminService, rt: Runtime) -> None:
+    rt.store.ensure_source("pendant", "device")  # 以前连过,现在不在线
+    rt.ingest.open("phone-a", "device")
+    inputs = {s["name"]: s for s in admin.input_sources(AGENT)}
+    assert {"mic", "pendant", "phone-a"} <= set(inputs)
+    assert inputs["phone-a"]["online"] is True and inputs["pendant"]["online"] is False
+    assert admin.get_settings(AGENT)["sources"]["inputs"]

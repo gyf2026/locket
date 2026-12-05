@@ -4,7 +4,7 @@
 
 const TOKEN_KEY = "locket-record-token";
 const $ = (id) => document.getElementById(id);
-const rec = { ws: null, ctx: null, stream: null, node: null, running: false, paused: false, retry: 0 };
+const rec = { ws: null, ctx: null, stream: null, node: null, running: false, paused: false, serverPaused: false, retry: 0 };
 
 function setState(text, kind) {
   $("state").textContent = text;
@@ -37,6 +37,7 @@ function connect(token, name) {
       let msg = {};
       try { msg = JSON.parse(e.data); } catch (err) { return; }
       if (msg.type === "ready" && !ready) { ready = true; resolve(ws); }
+      if (msg.type === "pause") onServerPause(Boolean(msg.on));
     };
     ws.onclose = (e) => {
       if (!ready) {
@@ -107,7 +108,23 @@ async function start() {
   }, 1500);
 }
 
+// 电脑上暂停或恢复了这个输入源(需求 26.3):暂停时关闭手机麦克风;恢复后要用户点「继续」,浏览器要求用手势才能重新打开麦克风
+function onServerPause(on) {
+  rec.serverPaused = on;
+  if (!rec.running) return;
+  if (on) {
+    rec.paused = true;
+    closeMic();
+    setState(t("电脑上已暂停这个输入源"), "warn");
+    info(t("电脑上暂停了这个输入源,手机麦克风已关闭。在电脑上恢复后,点「继续」。"));
+  } else {
+    setState(t("电脑已恢复,点「继续」开始录音"), "warn");
+    info(t("电脑上已恢复这个输入源。点「继续」重新开始录音。"));
+  }
+  buttons();
+}
 async function togglePause() {
+  if (rec.serverPaused) { info(t("电脑上暂停了这个输入源,先在电脑上恢复。")); return; }
   rec.paused = !rec.paused;
   if (rec.ws && rec.ws.readyState === WebSocket.OPEN) rec.ws.send(JSON.stringify({ type: "mute", on: rec.paused }));
   if (rec.paused) {

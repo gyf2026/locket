@@ -168,11 +168,12 @@ async function pageOverview(main) {
   const micText = MIC_STATES[mic.state] || mic.state;
   const micKind = { listening: "ok", paused: "warn", error: "bad", unavailable: "warn" }[mic.state] || "";
   const pauseBtn = mic.state === "listening"
-    ? h("button", { onclick: () => act(() => api("/api/admin/listening", { paused: true }), t("已暂停收音")).then(route) }, t("暂停收音"))
+    ? h("button", { onclick: () => act(() => api("/api/admin/listening", { paused: true, source: "mic" }), t("已暂停收音")).then(route) }, t("暂停麦克风"))
     : mic.state === "paused"
-      ? h("button", { class: "primary", onclick: () => act(() => api("/api/admin/listening", { paused: false }), t("已恢复收音")).then(route) }, t("恢复收音"))
+      ? h("button", { class: "primary", onclick: () => act(() => api("/api/admin/listening", { paused: false, source: "mic" }), t("已恢复收音")).then(route) }, t("恢复麦克风"))
       : null;
 
+  if ((st.sources || []).some((x) => x.name !== "mic")) cards.push(inputsCard());
   cards.push(h("div", { class: "grid" },
     h("div", { class: "card" }, h("h2", {}, t("电脑麦克风")), h("p", {}, badge(micText, micKind)),
       mic.error ? h("p", { class: "muted small" }, tb(mic.error)) : null, pauseBtn),
@@ -468,6 +469,7 @@ async function pageSources(main) {
   setKids(main, 
     h("h1", {}, t("输入源")),
     h("div", { class: "grid" }, modules),
+    inputsCard(),
     h("div", { class: "card" }, h("h2", {}, t("电脑麦克风(主要输入)")),
       s.in_container ? h("div", { class: "banner warn" }, t("在容器里运行时无法使用电脑麦克风,请用流式接入或音频文件。")) : null,
       kv([[t("状态"), MIC_STATES[st.state] || st.state || "—"], [t("说明"), tb(st.error) || t("无")]]),
@@ -477,8 +479,8 @@ async function pageSources(main) {
       h("div", { class: "row" }, devSelect, h("button", { onclick: async () => {
         await act(() => api("/api/admin/mic", { device: devSelect.value }), t("已切换输入设备")); route();
       } }, t("使用这个设备"))),
-      st.state === "listening" ? h("button", { onclick: async () => { await act(() => api("/api/admin/listening", { paused: true }), t("已暂停")); route(); } }, t("暂停收音"))
-        : st.state === "paused" ? h("button", { class: "primary", onclick: async () => { await act(() => api("/api/admin/listening", { paused: false }), t("已恢复")); route(); } }, t("恢复收音")) : null,
+      st.state === "listening" ? h("button", { onclick: async () => { await act(() => api("/api/admin/listening", { paused: true, source: "mic" }), t("已暂停")); route(); } }, t("暂停麦克风"))
+        : st.state === "paused" ? h("button", { class: "primary", onclick: async () => { await act(() => api("/api/admin/listening", { paused: false, source: "mic" }), t("已恢复")); route(); } }, t("恢复麦克风")) : null,
       h("p", { class: "muted small" }, t("暂停会关闭音频流,系统的麦克风指示灯随之熄灭;服务重启后按配置恢复。macOS 第一次使用时会请求麦克风权限。"))),
     h("div", { class: "card" }, h("h2", {}, t("流式接入(ESP32、手机)")),
       h("label", { class: "check" }, h("input", { type: "checkbox", checked: s.sources.network.enabled, onchange: async (e) => {
@@ -495,6 +497,42 @@ async function pageSources(main) {
         ? t("设备配网时把 OTA 地址填成 http://<电脑的局域网 IP>:<端口>{0},然后在「设备」页输入屏幕上的激活码。唤起词:{1}", s.sources.xiaozhi.ota_path, s.sources.xiaozhi.wake_words.join(t("、")))
         : t("小智设备接入已关闭。"))),
   );
+}
+
+// ---------- 输入源:分别暂停(需求 26) ----------
+
+function inputStatus(i) {
+  if (i.paused) return badge(t("已暂停"), "warn");
+  if (i.kind === "mic" && !i.enabled) return badge(t("已关闭"));
+  if (!i.online) return badge(i.kind === "mic" ? t("未连接") : t("离线"));
+  if (i.muted) return badge(t("设备端静音"), "warn");
+  if (i.mode === "paused") return badge(t("待命"));
+  return badge(t("正在记录"), "ok");
+}
+function inputName(i) { return i.name === "mic" ? t("电脑麦克风") : i.name; }
+function inputsCard() {
+  const box = h("div", {});
+  const load = async () => {
+    let items;
+    try { items = (await api("/api/admin/inputs")).items; } catch (err) { setKids(box, h("p", { class: "muted" }, err.message)); return; }
+    const change = async (paused, source) => {
+      try { await act(() => api("/api/admin/listening", source ? { paused, source } : { paused }), paused ? t("已暂停") : t("已恢复")); } catch (err) { /* 已提示 */ }
+      load(); refreshBadge();
+    };
+    const usable = items.filter((i) => i.kind !== "mic" || i.enabled);
+    setKids(box, h("table", {}, h("tr", {}, h("th", {}, t("输入源")), h("th", {}, t("状态")), h("th", {}, "")),
+      items.map((i) => h("tr", {}, h("td", {}, inputName(i)), h("td", {}, inputStatus(i)),
+        h("td", {}, i.kind === "mic" && !i.enabled ? null : i.paused
+          ? h("button", { class: "primary small-btn", onclick: () => change(false, i.name) }, t("恢复"))
+          : h("button", { class: "small-btn", onclick: () => change(true, i.name) }, t("暂停")))))),
+    h("div", { class: "row" },
+      h("button", { disabled: !usable.some((i) => !i.paused), onclick: () => change(true, null) }, t("全部暂停")),
+      h("button", { disabled: !usable.some((i) => i.paused), onclick: () => change(false, null) }, t("全部恢复"))));
+  };
+  load();
+  return h("div", { class: "card" }, h("h2", {}, t("输入源")),
+    h("p", { class: "muted small" }, t("每个输入源可以单独暂停,其他不受影响。暂停后服务端不再接收它的音频。手机会收到通知并关闭麦克风;小智设备收不到通知,设备端继续上传但服务端直接丢弃。服务重启后恢复。")),
+    box);
 }
 
 // ---------- 立即整理 ----------
@@ -1218,8 +1256,13 @@ async function refreshBadge() {
     const st = await api("/api/status");
     state.status = st;
     const mic = st.mic || {};
-    el.textContent = !st.serve.running ? t("服务未运行") : mic.state === "listening" ? t("● 正在记录") : mic.state === "paused" ? t("已暂停收音") : t("运行中");
-    el.className = "badge " + (!st.serve.running ? "bad" : mic.state === "listening" ? "ok" : "warn");
+    const inputs = [...(["listening", "paused"].includes(mic.state) ? [{ paused: mic.state === "paused" }] : []),
+      ...(st.sources || []).filter((x) => x.name !== "mic" && (x.online || x.paused))];
+    const nPaused = inputs.filter((x) => x.paused).length;
+    const label = !inputs.length ? (mic.state === "listening" ? "rec" : "idle")
+      : nPaused === inputs.length ? "paused" : nPaused ? "part" : "rec";
+    el.textContent = !st.serve.running ? t("服务未运行") : { rec: t("● 正在记录"), paused: t("已暂停收音"), part: t("部分暂停"), idle: t("运行中") }[label];
+    el.className = "badge " + (!st.serve.running ? "bad" : label === "rec" ? "ok" : "warn");
   } catch (err) {
     el.textContent = t("无法连接");
     el.className = "badge bad";

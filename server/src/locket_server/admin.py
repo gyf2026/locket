@@ -166,6 +166,7 @@ class AdminService:
         return {
             "modules": [dict(m) for m in MODULES],
             "sources": {
+                "inputs": self._inputs(),
                 "mic": {"enabled": cfg.mic.enabled, "device": cfg.mic.device, "status": mic_status},
                 "network": {"enabled": cfg.network_enabled, "path": "/ws/audio"},
                 "phone": {"path": "/record", "requires": "HTTPS 隧道和带 write 范围的令牌"},
@@ -286,17 +287,51 @@ class AdminService:
             raise InvalidInput("请给出 enabled 或 device")
         return self._patch(p, "set_mic", changes, _detail(changes))
 
-    def pause_listening(self, p: Principal, paused: bool) -> dict[str, Any]:
-        """暂停电脑麦克风:关闭音频流,不改配置。服务重启后按配置恢复。"""
+    def input_sources(self, p: Principal) -> list[dict[str, Any]]:
+        """全部输入源和各自是否暂停:电脑麦克风(mic)加上连过或连着的手机、设备(需求 26)。"""
         self._admin(p)
-        if self.rt.sources is None:
+        return self._inputs()
+
+    def _inputs(self) -> list[dict[str, Any]]:
+        ingest = getattr(self.rt, "ingest", None)
+        live = {s["name"]: s for s in ingest.sources_status()} if ingest is not None else {}
+        paused = ingest.paused_names() if ingest is not None else set()
+        mgr = self.rt.sources
+        names = {s.name: s.kind for s in self.store.list_sources() if s.kind in {"device", "mic"}}
+        names.update({n: s["kind"] for n, s in live.items()})
+        out: list[dict[str, Any]] = []
+        mic_status = mgr.status() if mgr is not None else None
+        out.append({
+            "name": "mic", "kind": "mic", "online": bool(mic_status and mic_status["state"] == "listening"),
+            "paused": bool(mic_status and mic_status["paused"]), "muted": False, "mode": None,
+            "last_audio_at": live.get("mic", {}).get("last_audio_at"),
+            "enabled": bool(mic_status and mic_status["enabled"]),
+        })  # fmt: skip
+        for name in sorted(n for n in names if n != "mic"):
+            s = live.get(name, {})
+            out.append({
+                "name": name, "kind": names[name], "online": bool(s.get("online")), "paused": name in paused,
+                "muted": bool(s.get("muted")), "mode": s.get("mode"), "last_audio_at": s.get("last_audio_at"), "enabled": True,
+            })  # fmt: skip
+        return out
+
+    def pause_listening(self, p: Principal, paused: bool, source: str | None = None) -> dict[str, Any]:
+        """暂停或恢复收音。source 为空时对全部输入源;为 mic 时只暂停电脑麦克风(关闭音频流,系统指示灯熄灭);
+        其他名字是手机或设备,服务端丢弃它的音频并通知它。暂停状态在服务重启后清除(需求 26)。"""
+        self._admin(p)
+        if self.rt.sources is None or getattr(self.rt, "ingest", None) is None:
             raise InvalidInput("暂停只能在 serve 运行时进行,请通过 HTTP 模式的 MCP 或管理后台操作")
-        if paused:
-            self.rt.sources.pause()
-        else:
-            self.rt.sources.resume()
-        self.store.add_admin_log(p.name, "pause_listening", f"paused={bool(paused)}")
-        return {"ok": True, "mic": self.rt.sources.status()}
+        inputs = [i["name"] for i in self._inputs()]
+        if source is not None and source not in inputs:
+            raise InvalidInput(f"没有这个输入源 {source}。可选: {', '.join(inputs)}")
+        targets = inputs if source is None else [source]
+        for name in targets:
+            if name == "mic":
+                self.rt.sources.pause() if paused else self.rt.sources.resume()
+            else:
+                self.rt.ingest.set_paused(name, bool(paused))
+        self.store.add_admin_log(p.name, "pause_listening", f"paused={bool(paused)} source={source or 'all'}")
+        return {"ok": True, "mic": self.rt.sources.status(), "sources": self._inputs()}
 
     def set_network(self, p: Principal, enabled: bool) -> dict[str, Any]:
         self._admin(p)

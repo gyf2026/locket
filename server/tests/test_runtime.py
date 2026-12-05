@@ -129,3 +129,18 @@ def test_status_shows_mic_change_immediately() -> None:
         assert client.get("/api/status").json()["mic"]["state"] == "paused"
         client.post("/api/admin/listening", json={"paused": False}, headers={"X-Locket-Admin": "1"})
         assert client.get("/api/status").json()["mic"]["paused"] is False
+
+
+def test_status_shows_per_source_pause_immediately() -> None:
+    cfg = load_config()
+    rt = build_runtime(cfg, asr=FakeASR(), chat=None)
+    with TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1)) as client:
+        rt.ingest.open("phone-a", "device")
+        hdr = {"X-Locket-Admin": "1"}
+        assert client.post("/api/admin/listening", json={"paused": True, "source": "phone-a"}, headers=hdr).status_code == 200
+        inputs = {s["name"]: s for s in client.get("/api/admin/inputs").json()["items"]}
+        assert inputs["phone-a"]["paused"] is True
+        srcs = {s["name"]: s for s in client.get("/api/status").json()["sources"]}
+        assert srcs["phone-a"]["paused"] is True
+        r = client.post("/api/admin/listening", json={"paused": True, "source": "nope"}, headers=hdr)
+        assert r.status_code == 400

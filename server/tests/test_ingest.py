@@ -321,3 +321,88 @@ def test_ws_rejects_bad_control_message(ws_env: tuple[TestClient, Ingest, FakeAS
 
 def test_events_types() -> None:
     assert MuteEvent(True).on is True
+
+
+# --- 输入源分别暂停(需求 26) ---
+
+
+def feed_speech(session) -> None:  # noqa: ANN001
+    pcm = speech(1.5) + silence(1.5)
+    for i in range(0, len(pcm), 3200):
+        session.audio(pcm[i : i + 3200])
+    session.flush()
+
+
+def test_pause_one_source_keeps_the_other(store: Store) -> None:
+    fake = FakeASR(["甲说的话", "乙说的话"])
+    ingest = make_ingest(store, fake)
+    a, b = ingest.open("phone-a", "device"), ingest.open("phone-b", "device")
+    ingest.set_paused("phone-a", True)
+    feed_speech(a)
+    feed_speech(b)
+    ingest.pipeline.drain()
+    assert [i.source for i in store.search("说的话")] == ["phone-b"]
+    states = {s["name"]: s for s in ingest.sources_status()}
+    assert states["phone-a"]["paused"] is True and states["phone-b"]["paused"] is False
+    assert states["phone-a"]["bytes_received"] == 0  # 暂停期间不计入统计
+    ingest.set_paused("phone-a", False)
+    feed_speech(a)
+    ingest.pipeline.drain()
+    assert len(store.search("说的话")) == 2
+    ingest.shutdown()
+
+
+def test_pause_discards_unfinished_audio(store: Store) -> None:
+    ingest = make_ingest(store, FakeASR(["不该出现"]))
+    s = ingest.open("phone-a", "device")
+    s.audio(speech(1.0))  # 正在说,还没切段
+    ingest.set_paused("phone-a", True)
+    s.flush()
+    ingest.pipeline.drain()
+    assert store.stats()["segments"] == 0
+    ingest.shutdown()
+
+
+def test_pause_before_connecting_applies_on_connect(store: Store) -> None:
+    ingest = make_ingest(store, FakeASR(["x"]))
+    ingest.set_paused("pendant", True)
+    s = ingest.open("pendant", "device")
+    assert s.state.paused is True
+    assert ingest.is_paused("pendant") and not ingest.is_paused("other")
+    ingest.shutdown()
+
+
+def test_pause_notifies_the_client(store: Store) -> None:
+    ingest = make_ingest(store, FakeASR(["x"]))
+    got: list[dict] = []
+    s = ingest.open("phone-a", "device")
+    s.notify = got.append
+    ingest.set_paused("phone-a", True)
+    ingest.set_paused("phone-a", False)
+    assert got == [{"type": "pause", "on": True}, {"type": "pause", "on": False}]
+    ingest.shutdown()
+
+
+def test_ws_receives_pause_and_drops_audio(ws_env: tuple[TestClient, Ingest, FakeASR], store: Store) -> None:
+    client, ingest, fake = ws_env
+    token = store.add_token("locket-desk", ["write"])
+    with client.websocket_connect("/ws/audio?source=desk", headers={"Authorization": f"Bearer {token}"}) as ws:
+        assert ws.receive_json()["type"] == "ready"
+        ingest.set_paused("desk", True)
+        assert ws.receive_json() == {"type": "pause", "on": True}
+        ws.send_bytes(speech(1.5) + silence(1.5))
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json() == {"type": "pong"}  # 服务端按顺序处理消息:音频已处理(被丢弃)
+        ingest.set_paused("desk", False)
+        assert ws.receive_json() == {"type": "pause", "on": False}
+    ingest.pipeline.drain()
+    assert fake.calls == []
+
+
+def test_ws_paused_source_is_told_on_connect(ws_env: tuple[TestClient, Ingest, FakeASR], store: Store) -> None:
+    client, ingest, _ = ws_env
+    ingest.set_paused("desk", True)
+    token = store.add_token("locket-desk", ["write"])
+    with client.websocket_connect("/ws/audio?source=desk", headers={"Authorization": f"Bearer {token}"}) as ws:
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json() == {"type": "pause", "on": True}

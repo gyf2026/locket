@@ -36,7 +36,7 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 时间参数用 ISO 8601;不带时区时按用户时区理解。记忆 id 以 s:(转写)或 m:(其他记忆)开头。"""
 
 ADMIN_INSTRUCTIONS = """
-令牌带 admin 范围时,可以管理 Locket:get_settings 查看全部模块配置(不含密钥);pause_listening 暂停或恢复电脑麦克风;
+令牌带 admin 范围时,可以管理 Locket:get_settings 查看全部模块配置(不含密钥);pause_listening 暂停或恢复收音(可以只暂停某一个输入源,也可以全部);
 set_mic、set_network 开关输入源;set_asr 切换语音识别;use_llm 在用户已确认过的服务商之间切换记忆整理模型;
 approve_device 确认小智设备的激活码。修改前先向用户说明要改什么。
 给其他 Agent 接入 Locket:get_connection_options 查看可用的接入方式(本机、局域网、Tailscale、公网),create_connection 创建一份接入,
@@ -209,9 +209,13 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
     def get_settings(ctx: Context) -> dict[str, Any]:
         return run(ctx, admin.get_settings)
 
-    @mcp.tool(description="暂停(paused=true)或恢复(paused=false)电脑麦克风收音。暂停时关闭音频流,不改配置。需要 admin。")
-    def pause_listening(ctx: Context, paused: bool) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.pause_listening(p, paused))
+    @mcp.tool(
+        description="暂停(paused=true)或恢复(paused=false)收音。不给 source 时是全部输入源;"
+        "source 可以是 mic(电脑麦克风)或某个手机、设备的名字(见 get_settings 的 sources.inputs),只暂停那一个,其他不受影响。"
+        "暂停后服务端不再接收它的音频;重启服务后恢复。需要 admin。"
+    )
+    def pause_listening(ctx: Context, paused: bool, source: str | None = None) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.pause_listening(p, paused, source))
 
     @mcp.tool(description="打开或关闭电脑麦克风(写入配置),可以指定输入设备名称(见 list_audio_devices)。需要 admin。")
     def set_mic(ctx: Context, enabled: bool | None = None, device: str | None = None) -> dict[str, Any]:

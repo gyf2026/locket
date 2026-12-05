@@ -198,7 +198,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         # 输入源
         ("GET", "/audio/devices", lambda p, b: a.list_audio_devices(p)),
         ("POST", "/mic", lambda p, b: a.set_mic(p, _bool(b, "enabled"), _str(b, "device"))),
-        ("POST", "/listening", lambda p, b: a.pause_listening(p, bool(_bool(b, "paused")))),
+        ("POST", "/listening", lambda p, b: a.pause_listening(p, bool(_bool(b, "paused")), _str(b, "source"))),
+        ("GET", "/inputs", lambda p, b: {"items": a.input_sources(p)}),
         ("POST", "/network", lambda p, b: a.set_network(p, bool(_bool(b, "enabled")))),
         # 语音识别
         ("POST", "/asr/local", lambda p, b: a.set_asr_local(p, str(b.get("model", "")), _str(b, "language"))),
