@@ -553,7 +553,7 @@ def _token_add(store: object, cfg: Config, name: str, scope: str) -> int:
 
 
 def cmd_connect(args: argparse.Namespace, cfg: Config) -> int:
-    """以本人身份管理接入。Docker 里:docker compose exec locket uv run locket connect add kiro --via tailscale"""
+    """以本人身份管理接入。Docker 里:docker compose exec locket locket connect add kiro --via tailscale"""
     from .admin import OWNER, AdminService, ConfigOnlyRuntime
     from .service import InvalidInput, PermissionDenied
     from .store import Store

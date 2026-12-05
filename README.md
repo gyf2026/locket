@@ -137,7 +137,7 @@ Each connection also comes with a **suggested prompt** (English and Chinese) to 
 - **Scopes**: read, write (observations, activities, edits, audio upload), delete, admin. Delete is separate from write.
 - **Network**: this computer, LAN (`http://<LAN IP>:8765/mcp`), Tailscale (`https://<machine>.ts.net/mcp`, only your tailnet), or public (Tailscale Funnel or your own HTTPS tunnel). The page shows which ones are ready and links to the Network access page for the rest. Kiro needs https, so LAN is marked unsupported for it.
 
-The connection list lets you change scopes, get fresh details (a new token; the old one stops working right away) or revoke. Without a browser, for example in Docker, use the command line: `docker compose exec locket uv run locket connect add claude-code --via tailscale` (also `connect list`, `rotate`, `revoke`, `options`). An agent with `admin` scope can do the same over MCP (`create_connection` and friends), but only with scopes it has itself, never `admin`, and only for connections it created.
+The connection list lets you change scopes, get fresh details (a new token; the old one stops working right away) or revoke. Without a browser, for example in Docker, use the command line: `docker compose exec locket locket connect add claude-code --via tailscale` (also `connect list`, `rotate`, `revoke`, `options`). An agent with `admin` scope can do the same over MCP (`create_connection` and friends), but only with scopes it has itself, never `admin`, and only for connections it created.
 
 Locket never edits other apps' config files. You can also create a token with `uv run locket token add claude --scope read,write`, which prints a stdio config like this:
 

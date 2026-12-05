@@ -2,6 +2,7 @@
 #   cp locket.env.example locket.env      # 按需填写 LLM 配置和密钥
 #   docker compose up -d --build
 #   docker compose exec locket locket token add desk --scope write
+#   docker compose exec locket locket connect add claude-code --via tailscale   # 给 Agent 接入
 #
 # 记忆数据都在命名卷 locket-data 里。docker compose down 不会删除它;
 # 只有 docker compose down -v 或 docker volume rm 才会删除。

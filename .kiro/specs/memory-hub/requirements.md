@@ -215,7 +215,7 @@
 - 25.3 接入方式四选一:本机、局域网、Tailscale 私网、公网(Tailscale Funnel 或用户自己的 HTTPS 隧道)。页面显示每种方式当前是否可用;不可用时说明原因并指向「网络接入」页。Kiro 只接受 https(本机除外),选 Kiro 时局域网方式标为不支持。公网方式带管理权限时需要额外确认。
 - 25.4 生成的接入信息按 Locket 所在平台调整:Docker 里没有本机 stdio 方式;Windows 和 macOS 的路径、命令按系统生成。每种客户端给出安装链接、命令或配置(Kiro、Claude Code、Cursor、VS Code、Codex、其他)。
 - 25.5 每份接入附一段推荐提示词(中文和英文),按权限生成:只读的不让 Agent 写入,没有删除权限的不提删除,有删除权限的要求先向用户确认。支持 Agent Skills 的客户端另提示安装 `skills/locket`。
-- 25.6 三个入口:管理后台网页、命令行 `locket connect`(Docker 里用 `docker compose exec`)、带 `admin` 的 Agent(MCP 工具)。Agent 创建的接入,权限不能超过它自己的,也不能带管理权限;Agent 只能查看、重新获取和吊销自己创建的接入。
+- 25.6 三个入口:管理后台网页、命令行 `locket connect`(Docker 里用 `docker compose exec locket locket connect …`)、带 `admin` 的 Agent(MCP 工具)。Agent 创建的接入,权限不能超过它自己的,也不能带管理权限;Agent 只能查看、重新获取和吊销自己创建的接入。
 - 25.7 MCP 通过局域网、Tailscale 和公网地址访问时可用:不再按 Host 头拒绝请求,每个请求都要有效令牌。
 
 ### 9. 跨平台部署

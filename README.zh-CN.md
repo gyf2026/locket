@@ -125,7 +125,7 @@ uv run locket serve
 - **权限**:读取、写入(观察、活动、修改记忆、上传音频)、删除、管理。删除和写入分开授权。
 - **接入方式**:本机、局域网(`http://局域网IP:8765/mcp`)、Tailscale 私网(`https://机器名.ts.net/mcp`,只有你 tailnet 里的设备能访问)、公网(Tailscale Funnel 或你自己的 HTTPS 隧道)。页面显示哪种已经可用,其余的指向「网络接入」页。Kiro 只接受 https,所以它不能用局域网方式。
 
-在「已有接入」里可以修改权限、重新获取(生成新令牌,旧令牌立即失效)和吊销。没有浏览器时(比如 Docker)用命令行:`docker compose exec locket uv run locket connect add claude-code --via tailscale`,另有 `connect list`、`rotate`、`revoke`、`options`。带 `admin` 的 Agent 也可以通过 MCP(`create_connection` 等)创建接入,但权限不能超过它自己的、不能带管理权限,而且只能管理自己创建的接入。
+在「已有接入」里可以修改权限、重新获取(生成新令牌,旧令牌立即失效)和吊销。没有浏览器时(比如 Docker)用命令行:`docker compose exec locket locket connect add claude-code --via tailscale`,另有 `connect list`、`rotate`、`revoke`、`options`。带 `admin` 的 Agent 也可以通过 MCP(`create_connection` 等)创建接入,但权限不能超过它自己的、不能带管理权限,而且只能管理自己创建的接入。
 
 Locket 不改其他软件的配置文件。也可以运行 `uv run locket token add claude --scope read,write`,会显示可以直接粘贴的 stdio 配置。也可以用 HTTP:`http://localhost:8765/mcp`,请求头 `Authorization: Bearer <令牌>`。
 
