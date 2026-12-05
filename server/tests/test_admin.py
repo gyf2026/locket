@@ -335,3 +335,17 @@ def test_inputs_list_includes_mic_and_known_devices(admin: AdminService, rt: Run
     assert {"mic", "pendant", "phone-a"} <= set(inputs)
     assert inputs["phone-a"]["online"] is True and inputs["pendant"]["online"] is False
     assert admin.get_settings(AGENT)["sources"]["inputs"]
+
+
+def test_set_merge(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
+    """需求 27.2:开关和阈值写入配置,立即生效。"""
+    assert rt.ingest.pipeline.merge is not None and rt.ingest.pipeline.merge.enabled
+    assert admin.get_settings(AGENT)["sources"]["merge"] == {"enabled": True, "min_similarity": 0.6}
+    admin.set_merge(AGENT, enabled=False, min_similarity=0.8)
+    assert tomllib.loads(config_text(tmp_path))["sources"]["merge"] == {"enabled": False, "min_similarity": 0.8}
+    assert rt.ingest.pipeline.merge is not None
+    assert (rt.ingest.pipeline.merge.enabled, rt.ingest.pipeline.merge.min_similarity) == (False, 0.8)
+    with pytest.raises(InvalidInput):
+        admin.set_merge(AGENT, min_similarity=0.99)
+    with pytest.raises(InvalidInput):
+        admin.set_merge(AGENT)

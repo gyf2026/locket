@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from .overlap import MergeConfig
 from .providers import ASR_PROVIDERS, infer_provider
 
 ENV_PREFIX = "LOCKET_"
@@ -26,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "sources": {
         "mic": {"enabled": True, "device": ""},
         "network": {"enabled": True},
+        "merge": {"enabled": True, "min_similarity": 0.6},  # 多个来源听到同一段话时合并成一份(需求 27)
     },
     "asr": {
         "provider": "local",
@@ -168,6 +170,7 @@ class Config:
     public_url: str = ""  # 其他隧道的公网地址,只用于生成链接
     config_path: Path | None = field(default=None)
     search: SearchConfig = field(default_factory=SearchConfig)
+    merge: MergeConfig = field(default_factory=MergeConfig)
 
     @property
     def db_path(self) -> Path:
@@ -346,6 +349,9 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         public_url=_public_url(str(m["access"]["public_url"])),
         config_path=path,
         search=_build_search(m["search"]),
+        merge=MergeConfig(
+            enabled=bool(m["sources"]["merge"]["enabled"]), min_similarity=float(m["sources"]["merge"]["min_similarity"])
+        ),
     )
 
 

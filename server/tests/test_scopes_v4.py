@@ -76,5 +76,5 @@ def test_migrates_v3(tmp_path: Path) -> None:
     assert scopes == {"agent": ["read", "write"], "desk": ["delete", "read", "write"]}  # 只有设备获得删除
     assert s.list_tokens()[0].client == ""
     s.close()
-    assert sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
-    assert list((tmp_path / "backups").glob("before-v4-*.sqlite3"))
+    assert sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert list((tmp_path / "backups").glob("before-v*.sqlite3"))

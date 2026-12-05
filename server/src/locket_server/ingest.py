@@ -26,7 +26,8 @@ from .asr import ASR
 from .audio import SAMPLE_RATE, SAMPLE_WIDTH, duration_s, write_wav
 from .config import in_container
 from .segmenter import AudioSegment, Segmenter, SegmenterConfig
-from .store import Principal, Store
+from .overlap import BETTER_FACTOR, MERGE_SLACK_S, MergeConfig, is_duplicate, normalize
+from .store import Principal, Store, StoredSegment
 from .timeutil import file_stamp, to_iso, utcnow
 
 if TYPE_CHECKING:
@@ -88,6 +89,7 @@ class _Job:
     audio_id: int
     segment: AudioSegment
     listener: TranscriptListener | None = None
+    source_name: str = ""
 
 
 def audio_filename(started_at: datetime, source: str) -> str:
@@ -96,13 +98,31 @@ def audio_filename(started_at: datetime, source: str) -> str:
     return f"{file_stamp(started_at)}_{safe[:40]}_{uuid.uuid4().hex[:6]}.wav"
 
 
+@dataclass(frozen=True)
+class _DupGroup:
+    """已入库的、和新转写重复的一组转写行(同一段录音切出来的)。"""
+
+    rows: tuple[StoredSegment, ...]
+
+    @property
+    def text(self) -> str:
+        return "".join(r.text for r in self.rows)
+
+    @property
+    def ids(self) -> list[int]:
+        return [r.id for r in self.rows]
+
+
 class Pipeline:
-    def __init__(self, store: Store, asr: ASR, labeler: SpeakerLabeler | None = None) -> None:
+    def __init__(
+        self, store: Store, asr: ASR, labeler: SpeakerLabeler | None = None, merge: MergeConfig | None = None
+    ) -> None:
         self.store = store
         self.asr = asr
         self.labeler = labeler
+        self.merge = merge  # 为空或 enabled=False 时不合并;可以在运行时替换
         self._q: queue.Queue[_Job | None] = queue.Queue()
-        self._counts = {"processed": 0, "failed": 0, "empty": 0}
+        self._counts = {"processed": 0, "failed": 0, "empty": 0, "merged": 0}
         self._last_transcribed_at: str | None = None
         self._thread = threading.Thread(target=self._run, name="locket-asr", daemon=True)
         self._thread.start()
@@ -113,7 +133,7 @@ class Pipeline:
         filename = audio_filename(segment.started_at, source_name)
         write_wav(self.store.audio_dir / filename, segment.pcm)
         audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm))
-        self._q.put(_Job(source_id, audio_id, segment, listener))
+        self._q.put(_Job(source_id, audio_id, segment, listener, source_name))
         return audio_id
 
     def _run(self) -> None:
@@ -138,10 +158,8 @@ class Pipeline:
             self._counts["empty"] += 1
             self.store.discard_audio(job.audio_id)
             return
-        saved: list[Utterance] = []
-        for start, end, text, speaker in self._utterances(seg, result):
-            sid = self.store.add_segment(job.source_id, job.audio_id, start, end, result.language, text, speaker)
-            saved.append(Utterance(sid, text, speaker, start))
+        utterances = self._utterances(seg, result)
+        saved = self._save(job, seg, result, utterances)
         self._counts["processed"] += 1
         if job.listener is not None:
             try:
@@ -150,6 +168,63 @@ class Pipeline:
                 log.exception("转写监听者出错")
         self._last_transcribed_at = to_iso(utcnow())
         log.debug("已转写 audio_id=%s 语言=%s 字数=%d", job.audio_id, result.language, len(result.text))
+
+    def _save(
+        self, job: _Job, seg: AudioSegment, result: Any, utterances: list[tuple[datetime, datetime, str, str | None]]
+    ) -> list[Utterance]:
+        """入库。多个来源听到同一段话时合并成一份(需求 27);无论怎样,监听者都会收到这段转写。"""
+        dups = self._find_duplicates(job, seg, result.text)
+        if dups:
+            return self._merge(job, result, utterances, dups)
+        return self._insert(job, result.language, utterances, [])
+
+    def _insert(
+        self, job: _Job, language: str | None, utterances: list[tuple[datetime, datetime, str, str | None]],
+        heard_by: list[str],
+    ) -> list[Utterance]:  # fmt: skip
+        saved: list[Utterance] = []
+        for start, end, text, speaker in utterances:
+            sid = self.store.add_segment(job.source_id, job.audio_id, start, end, language, text, speaker)
+            saved.append(Utterance(sid, text, speaker, start))
+        if heard_by:
+            self.store.merge_heard_by([u.segment_id for u in saved], heard_by)
+        return saved
+
+    def _find_duplicates(self, job: _Job, seg: AudioSegment, text: str) -> list[_DupGroup]:
+        cfg = self.merge
+        if cfg is None or not cfg.enabled:
+            return []
+        slack = timedelta(seconds=MERGE_SLACK_S)
+        candidates = self.store.overlapping_segments(seg.started_at - slack, seg.ended_at + slack, job.source_id)
+        groups: dict[object, list[StoredSegment]] = {}
+        for row in candidates:
+            groups.setdefault(row.audio_id if row.audio_id is not None else ("row", row.id), []).append(row)
+        found = [_DupGroup(tuple(rows)) for rows in groups.values()]
+        return [g for g in found if is_duplicate(text, g.text, cfg.min_similarity)]
+
+    def _merge(
+        self, job: _Job, result: Any, utterances: list[tuple[datetime, datetime, str, str | None]],
+        dups: list[_DupGroup],
+    ) -> list[Utterance]:  # fmt: skip
+        old_len = sum(len(normalize(g.text)) for g in dups)
+        better = len(normalize(result.text)) > old_len * BETTER_FACTOR
+        cursor = self.store.get_job("summarize")
+        summarized_up_to = int(cursor.cursor) if cursor and cursor.cursor else 0
+        unsummarized = all(max(g.ids) > summarized_up_to for g in dups)
+        self._counts["merged"] += 1
+        old_ids = [i for g in dups for i in g.ids]
+        if better and unsummarized:  # 新的明显更完整,而且旧的还没被整理:用新的替换旧的
+            heard = [n for g in dups for r in g.rows for n in (r.source, *r.heard_by)]
+            new_ids = self.store.replace_segments(
+                old_ids, job.source_id, job.audio_id, utterances, result.language, heard
+            )  # fmt: skip
+            return [Utterance(i, text, speaker, start) for i, (start, _e, text, speaker) in zip(new_ids, utterances)]
+        # 保留已有的,记下新来源也听到了;这份重复的转写不入库,录音原件删除
+        self.store.merge_heard_by(old_ids, [job.source_name])
+        self.store.discard_audio(job.audio_id)
+        keep = old_ids[0]
+        return [Utterance(keep, text, speaker, start) for (start, _e, text, speaker) in utterances]
+
 
     def _utterances(self, seg: AudioSegment, result: Any) -> list[tuple[datetime, datetime, str, str | None]]:
         """有声纹时按说话人拆句;标注失败不影响入库。"""
@@ -307,9 +382,10 @@ class Ingest:
         asr: ASR,
         segmenter_cfg: SegmenterConfig | None = None,
         labeler: SpeakerLabeler | None = None,
+        merge: MergeConfig | None = None,
     ) -> None:
         self.store = store
-        self.pipeline = Pipeline(store, asr, labeler)
+        self.pipeline = Pipeline(store, asr, labeler, merge)
         self._segmenter_cfg = segmenter_cfg or SegmenterConfig()
         self._states: dict[str, SourceState] = {}
         self._open: dict[int, SourceSession] = {}

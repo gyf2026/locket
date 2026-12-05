@@ -21,7 +21,7 @@ from typing import Any
 
 from .timeutil import from_iso, to_iso, utcnow
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SCOPES = frozenset({"read", "write", "delete", "admin"})  # 删除从写入中拆出(需求 25.2)
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS segments (
     ended_at TEXT NOT NULL,
     language TEXT,
     text TEXT NOT NULL,
-    speaker TEXT CHECK (speaker IN ('me', 'other'))
+    speaker TEXT CHECK (speaker IN ('me', 'other')),
+    heard_by TEXT
 );
 CREATE INDEX IF NOT EXISTS segments_started ON segments(started_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
@@ -243,6 +244,7 @@ class MemoryItem:
     tags: dict[str, list[str]] | None = None
     edited_by: str | None = None
     edited_at: str | None = None
+    heard_by: list[str] | None = None  # 转写:还被哪些来源听到(合并重复后)
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -256,6 +258,20 @@ class VoiceSample:
     dim: int
     model: str
     created_at: str
+
+
+@dataclass(frozen=True)
+class StoredSegment:
+    """已入库的转写行,用于判断重叠合并。"""
+
+    id: int
+    source_id: int
+    source: str
+    audio_id: int | None
+    started_at: str
+    ended_at: str
+    text: str
+    heard_by: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -369,7 +385,7 @@ class Store:
         if not has_tables or version >= SCHEMA_VERSION:
             return False
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
-            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4,
+            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -589,6 +605,59 @@ class Store:
         )
         return [Segment(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in rows]
 
+    # ---- 多输入源重叠合并(需求 27) ----
+
+    def overlapping_segments(self, start: datetime, end: datetime, exclude_source_id: int) -> list[StoredSegment]:
+        """时间区间和 [start, end] 相交、来自其他来源的转写行。"""
+        rows = self._query(
+            "SELECT s.id, s.source_id, src.name, s.audio_id, s.started_at, s.ended_at, s.text, s.heard_by"
+            " FROM segments s JOIN sources src ON src.id = s.source_id"
+            " WHERE s.source_id != ? AND s.started_at < ? AND s.ended_at > ? ORDER BY s.started_at, s.id",
+            (exclude_source_id, to_iso(end), to_iso(start)),
+        )
+        return [StoredSegment(r[0], r[1], r[2], r[3], r[4], r[5], r[6], tuple(_split_names(r[7]))) for r in rows]
+
+    def merge_heard_by(self, segment_ids: list[int], names: list[str]) -> None:
+        """给这些转写行追加「还被谁听到」,已有的不重复。"""
+        clean = [n.replace(",", "_") for n in names if n]
+        with self._tx() as c:
+            for sid in segment_ids:
+                row = c.execute("SELECT heard_by FROM segments WHERE id = ?", (sid,)).fetchone()
+                if row is None:
+                    continue
+                merged = _split_names(row[0])
+                merged += [n for n in clean if n not in merged]
+                c.execute("UPDATE segments SET heard_by = ? WHERE id = ?", (",".join(merged) or None, sid))
+
+    def replace_segments(
+        self,
+        old_ids: list[int],
+        source_id: int,
+        audio_id: int,
+        rows: list[tuple[datetime, datetime, str, str | None]],
+        language: str | None,
+        heard_by: list[str],
+    ) -> list[int]:
+        """一个事务里删除旧转写及其录音,写入更完整的新转写。返回新行的 id。"""
+        marks = ",".join("?" * len(old_ids))
+        heard = ",".join(n.replace(",", "_") for n in dict.fromkeys(heard_by) if n) or None
+        with self._tx() as c:
+            audio = [(r[0], r[1]) for r in c.execute(
+                f"SELECT DISTINCT a.id, a.path FROM audio a JOIN segments s ON s.audio_id = a.id WHERE s.id IN ({marks})", old_ids)]  # fmt: skip
+            c.execute(f"DELETE FROM segments WHERE id IN ({marks})", old_ids)
+            self._delete_audio_rows(c, [a for a, _ in audio])
+            ids = []
+            for start, end, text, speaker in rows:
+                cur = c.execute(
+                    "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, heard_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (source_id, audio_id, to_iso(start), to_iso(end), language, text, speaker, heard),
+                )
+                ids.append(int(cur.lastrowid or 0))
+        for _, path in audio:
+            self._unlink(path)
+        return ids
+
     def _search_segments(
         self, terms: list[str], since: datetime | None, until: datetime | None, limit: int
     ) -> list[MemoryItem]:
@@ -638,7 +707,7 @@ class Store:
     ) -> list[MemoryItem]:
         order = "DESC" if newest_first else "ASC"
         rows = self._query(
-            "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, src.name, src.kind"
+            "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, s.heard_by, src.name, src.kind"
             " FROM segments s JOIN sources src ON src.id = s.source_id"
             f" WHERE {where} ORDER BY s.started_at {order} LIMIT ?",
             [*params, limit],
@@ -654,6 +723,7 @@ class Store:
                 ended_at=r["ended_at"],
                 language=r["language"],
                 speaker=r["speaker"],
+                heard_by=_split_names(r["heard_by"]) or None,
             )
             for r in rows
         ]
@@ -1300,6 +1370,18 @@ def _split_ids(ids: list[str]) -> tuple[list[int], list[int]]:
             raise ValueError(f"无效的记忆 id: {raw}(应为 s:<数字> 或 m:<数字>)")
         (segs if prefix == "s" else mems).append(int(num))
     return segs, mems
+
+
+def _split_names(raw: str | None) -> list[str]:
+    return [n for n in (raw or "").split(",") if n]
+
+
+def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
+    """转写加 heard_by:合并重复时记下还被哪些来源听到(需求 27)。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(segments)")}
+    if cols and "heard_by" not in cols:
+        with conn:
+            conn.execute("ALTER TABLE segments ADD COLUMN heard_by TEXT")
 
 
 def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:

@@ -168,6 +168,7 @@ class AdminService:
             "sources": {
                 "inputs": self._inputs(),
                 "mic": {"enabled": cfg.mic.enabled, "device": cfg.mic.device, "status": mic_status},
+                "merge": {"enabled": cfg.merge.enabled, "min_similarity": cfg.merge.min_similarity},
                 "network": {"enabled": cfg.network_enabled, "path": "/ws/audio"},
                 "phone": {"path": "/record", "requires": "HTTPS 隧道和带 write 范围的令牌"},
                 "xiaozhi": {"enabled": cfg.xiaozhi.enabled, "ota_path": "/xiaozhi/ota/",
@@ -332,6 +333,24 @@ class AdminService:
                 self.rt.ingest.set_paused(name, bool(paused))
         self.store.add_admin_log(p.name, "pause_listening", f"paused={bool(paused)} source={source or 'all'}")
         return {"ok": True, "mic": self.rt.sources.status(), "sources": self._inputs()}
+
+    def set_merge(self, p: Principal, enabled: bool | None = None, min_similarity: float | None = None) -> dict[str, Any]:
+        """多个输入源同时收音时,同一段话被重复听到是否合并成一份(需求 27.2)。"""
+        self._admin(p)
+        changes: dict[str, Any] = {}
+        if enabled is not None:
+            changes["sources.merge.enabled"] = bool(enabled)
+        if min_similarity is not None:
+            try:
+                value = round(float(min_similarity), 3)
+            except (TypeError, ValueError):
+                raise InvalidInput("相似度阈值应为数字") from None
+            if not 0.3 <= value <= 0.95:
+                raise InvalidInput("相似度阈值应在 0.3 到 0.95 之间")
+            changes["sources.merge.min_similarity"] = value
+        if not changes:
+            raise InvalidInput("没有要修改的项")
+        return self._patch(p, "set_merge", changes, _detail(changes))
 
     def set_network(self, p: Principal, enabled: bool) -> dict[str, Any]:
         self._admin(p)

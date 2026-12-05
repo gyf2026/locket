@@ -470,6 +470,7 @@ async function pageSources(main) {
     h("h1", {}, t("输入源")),
     h("div", { class: "grid" }, modules),
     inputsCard(),
+    mergeCard(s.sources.merge),
     h("div", { class: "card" }, h("h2", {}, t("电脑麦克风(主要输入)")),
       s.in_container ? h("div", { class: "banner warn" }, t("在容器里运行时无法使用电脑麦克风,请用流式接入或音频文件。")) : null,
       kv([[t("状态"), MIC_STATES[st.state] || st.state || "—"], [t("说明"), tb(st.error) || t("无")]]),
@@ -533,6 +534,22 @@ function inputsCard() {
   return h("div", { class: "card" }, h("h2", {}, t("输入源")),
     h("p", { class: "muted small" }, t("每个输入源可以单独暂停,其他不受影响。暂停后服务端不再接收它的音频。手机会收到通知并关闭麦克风;小智设备收不到通知,设备端继续上传但服务端直接丢弃。服务重启后恢复。")),
     box);
+}
+
+// 多个输入源同时收音:同一段话被重复听到时合并成一份(需求 27)
+function mergeCard(m) {
+  const on = h("input", { type: "checkbox", checked: m.enabled });
+  const level = h("input", { type: "number", min: "0.3", max: "0.95", step: "0.05", value: String(m.min_similarity), style: "width:90px" });
+  const save = async () => {
+    try { await act(() => api("/api/admin/merge", { enabled: on.checked, min_similarity: Number(level.value) }), t("已保存")); } catch (err) { /* 已提示 */ }
+    route();
+  };
+  on.addEventListener("change", save);
+  return h("div", { class: "card" }, h("h2", {}, t("多个输入源同时收音")),
+    h("p", { class: "muted small" }, t("几个输入源可以同时记录。如果同一段话被多个来源听到(时间重叠、文字高度相似),只保留较完整的一份,并在原始转写里标出还被谁听到;重复的那份转写和录音原件会被删除。")),
+    h("label", { class: "check" }, on, h("span", {}, t("合并重复的转写"))),
+    h("div", { class: "row" }, h("label", { class: "row" }, t("相似度阈值"), level), h("button", { onclick: save }, t("保存")),
+      h("span", { class: "muted small" }, t("越高越严格(0.3 到 0.95),默认 0.6。"))));
 }
 
 // ---------- 立即整理 ----------
@@ -734,6 +751,7 @@ function memoryItem(m) {
   const editable = m.kind !== "segment";
   const el = h("div", { class: "item" },
     h("div", { class: "meta" }, fmtTime(m.time), m.ended ? "– " + fmtClock(m.ended) : "", badge(kindName(m.kind)), m.source,
+      m.heard_by && m.heard_by.length ? badge(t("还被 {0} 听到", m.heard_by.join(t("、"))), "") : null,
       m.speaker ? badge(m.speaker === "me" ? t("我") : t("他人")) : null,
       m.edited_by ? badge(t("已由 {0} 修改", editorName(m.edited_by)), "warn") : null),
     m.title ? h("div", { class: "title" }, m.title) : null,

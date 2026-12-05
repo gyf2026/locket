@@ -94,6 +94,8 @@ class Runtime:
             self.hub.set_wake_words(new.xiaozhi.wake_words)
         if self.hub is not None and new.tts != old.tts:
             self.hub.reset_tts(lambda: build_tts(self.cfg))
+        if new.merge != old.merge:
+            self.ingest.pipeline.merge = new.merge  # 下一段转写开始按新设置合并
         if self.semantic is not None and new.search != old.search:
             self.semantic.configure(new.search.semantic, new.search.min_score)
         self.cfg = new
@@ -136,7 +138,7 @@ def build_runtime(
     rt_holder: dict[str, Runtime] = {}
     service = MemoryService(store, tz, status_fn=lambda: rt_holder["rt"].status())
     check_consent(cfg)
-    ingest = Ingest(store, asr, labeler=build_labeler(cfg, store))
+    ingest = Ingest(store, asr, labeler=build_labeler(cfg, store), merge=cfg.merge)
     rt = Runtime(cfg, store, ingest, service, Summarizer(store, chat, tz), chat, started_with=cfg)
     rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(rt.cfg))
     if mic_disabled_reason is None and in_container():
