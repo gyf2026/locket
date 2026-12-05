@@ -498,6 +498,22 @@ provider = ""                 # openai | custom
 - `.github/workflows/test.yml`:push 和 pull request 时在 ubuntu、macos、windows 上 `uv sync` 后 `uv run pytest -q`。Linux 安装 `libportaudio2`。
 - 版本号仍为 0.1.0,`CHANGELOG.md` 按 Keep a Changelog 格式。打 tag 和发布 Release 由用户决定。
 
+## MCP 接入管理(需求 25)
+- **权限**:`SCOPES = {read, write, delete, admin}`。`forget`、`delete_range` 需要 `delete`;本人(网页和命令行)、`locket ask` 和小智设备的记忆 Agent 都带 `delete`。数据库 v4:`tokens` 加列 `client`、`via`、`created_by`(默认空字符串,`ALTER TABLE`,不重建);迁移时给已确认的小智设备令牌加上 `delete`,其他令牌不变。确认新设备时令牌为 `read,write,delete`。
+- **Host 头**:`http_routes` 一律关闭 MCP SDK 的 DNS 重绑定检查。实测:服务只监听本机时 SDK 只接受 Host 为 localhost,经 Tailscale 和局域网来的请求返回 421。改由 `BearerGuard` 要求每个请求带有效令牌:重绑定攻击的网页拿不到令牌,只会得到 401。
+- **接入方式**(`AdminService.connection_options`):
+  - `local`:`http://127.0.0.1:<端口>/mcp`,总是可用。
+  - `lan`:已打开「允许局域网设备接入」且有局域网地址时可用,`http://<第一个地址>:<端口>/mcp`(其他地址也列出)。容器里不可用(看不到宿主机的地址)。
+  - `tailscale`:Tailscale Serve 或 Funnel 已开启时可用,`<ts 地址>/mcp`。
+  - `public`:Funnel 已开启或填写了公网地址时可用。
+  - 不可用时返回 `reason` 和要去的页面。Kiro 选 `lan` 时返回不支持。
+- **connect.py**:`client_setups(token, url, server_dir, stdio)` 按地址生成各客户端的接入方式;`stdio` 只在 `local` 且不在容器里时提供。Codex 远程用 `codex mcp add locket --url <地址> --bearer-token-env-var LOCKET_TOKEN`,并说明先设置环境变量(macOS/Linux 用 `export`,Windows 用 `setx`)。Kiro 配置文件位置同时写 macOS/Linux 和 Windows 的写法。`agent_prompt(scopes)` 返回中英文推荐提示词。
+- **AdminService**:`connection_options`、`list_connections`、`create_connection(p, client, scopes, via, name, confirm)`、`update_connection(p, name, scopes)`、`rotate_connection(p, name, via?)`、`revoke_connection(p, name)`。本人不受限;带 `admin` 的 Agent:范围必须是自己范围的子集且不含 `admin`,只能看和操作 `created_by` 是自己的接入。`rotate` 用同名同权限生成新令牌,原地替换哈希,旧令牌立即失效;小智设备的令牌不能在这里重新生成(要重新配对)。原来的 `add_token` 改为调用 `create_connection`(客户端 `other`、方式 `local`)。
+- **REST**:`GET /api/admin/connections/options`、`POST /api/admin/connections`、`POST /api/admin/connections/update`、`POST /api/admin/connections/rotate`、`POST /api/admin/connections/revoke`;`GET /api/admin/tokens` 增加 `client`、`via`、`created_by`。
+- **MCP 管理工具**:`get_connection_options`、`list_connections`、`create_connection`、`rotate_connection`、`revoke_connection`(都需要 `admin`)。
+- **命令行**:`locket connect add <客户端> [--name] [--scope read,write] [--via local|lan|tailscale|public] [--yes]`、`locket connect list`、`locket connect rotate <名称> [--via]`、`locket connect revoke <名称>`,以本人身份运行,输出令牌、地址、所选客户端的接入方式和推荐提示词。
+- **网页**:「Agent 与令牌」页的「接入 Agent」卡片增加权限四项和接入方式(显示是否可用和原因);结果里显示令牌、地址、客户端接入方式和推荐提示词(带复制)。「已有接入」表格显示客户端、方式、创建者,可以勾选修改权限、重新获取、吊销。
+
 ## 以后再做:打通其他产品的记忆(2026-12-02 讨论)
 
 定位是「耳朵加大脑」:自带的记忆中心保留并作为默认选项,外部系统只做补充。按优先级:

@@ -71,6 +71,14 @@
   - [x] 13.5 后台常驻:autostart.py、locket service、serve --log-file、管理后台开关(需求 24.1 到 24.3)
   - [x] 13.6 安装脚本 install.sh、install.ps1,README 改为一行安装(需求 24.4)
   - [x] 13.7 CHANGELOG.md,README 和架构说明更新
+- [ ] 14. MCP 接入管理(2026-12-05,需求 25;暂不推送)
+  - [ ] 14.1 删除权限拆出(delete 范围)、数据库 v4、小智设备令牌带删除
+  - [ ] 14.2 MCP 经局域网、Tailscale、公网可用(去掉 Host 头检查,令牌把关)
+  - [ ] 14.3 接入方式与按平台生成的接入信息、推荐提示词(connect.py)
+  - [ ] 14.4 AdminService 接入管理与 Agent 的权限限制,REST 与 MCP 管理工具
+  - [ ] 14.5 命令行 locket connect
+  - [ ] 14.6 管理后台「Agent 与令牌」页
+  - [ ] 14.7 文档与更新日志
 - [ ] 7. 设备(小智官方固件,不改固件;需求 13、14)
   - [x] 7.1 opus.py:PyAV Opus 解码(重采样到 16kHz)和编码(24kHz、60ms)(需求 13.3、13.4)
   - [x] 7.2 tts.py:接口、FakeTTS、本地 MeloTTS、云端 TTS(带授权);config 增加 [tts] 和 [xiaozhi](需求 14.1、14.2)
