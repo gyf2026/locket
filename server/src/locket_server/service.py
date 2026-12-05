@@ -305,12 +305,12 @@ class MemoryService:
 
     def delete_range(self, p: Principal, since: str, until: str) -> dict[str, int]:
         """不通过 MCP 暴露:只给命令行和 locket ask 在用户确认后调用。"""
-        self._require(p, "write")
+        self._require(p, "delete")
         start, end = self._range(since, until)
         return self.store.delete_range(start, end)
 
     def forget(self, p: Principal, ids: list[str]) -> dict[str, int]:
-        self._require(p, "write")
+        self._require(p, "delete")
         if not ids or len(ids) > MAX_FORGET:
             raise InvalidInput(f"ids 应包含 1 到 {MAX_FORGET} 个条目")
         try:

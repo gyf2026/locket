@@ -12,7 +12,7 @@ import re
 import secrets
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -21,8 +21,8 @@ from typing import Any
 
 from .timeutil import from_iso, to_iso, utcnow
 
-SCHEMA_VERSION = 3
-SCOPES = frozenset({"read", "write", "admin"})
+SCHEMA_VERSION = 4
+SCOPES = frozenset({"read", "write", "delete", "admin"})  # 删除从写入中拆出(需求 25.2)
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
 SOURCE_KINDS = ("device", "mic", "file", "agent", "system")
@@ -143,7 +143,10 @@ CREATE TABLE IF NOT EXISTS tokens (
     hash TEXT NOT NULL UNIQUE,
     scopes TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    revoked_at TEXT
+    revoked_at TEXT,
+    client TEXT NOT NULL DEFAULT '',
+    via TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
@@ -288,6 +291,9 @@ class TokenInfo:
     scopes: list[str]
     created_at: str
     revoked_at: str | None
+    client: str = ""
+    via: str = ""
+    created_by: str = ""
 
 
 @dataclass(frozen=True)
@@ -362,14 +368,20 @@ class Store:
         has_tables = self._conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'memories'").fetchone()
         if not has_tables or version >= SCHEMA_VERSION:
             return False
-        steps = {1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3}
+        steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
+            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4,
+        }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
         self._backup_before_migration()
         self._conn.execute("PRAGMA foreign_keys = OFF")  # 重建表时不能触发级联删除
         try:
             while version < SCHEMA_VERSION:
-                self._conn.executescript(steps[version])
+                step = steps[version]
+                if callable(step):
+                    step(self._conn)
+                else:
+                    self._conn.executescript(step)
                 version += 1
                 self._conn.execute(f"PRAGMA user_version = {version}")
             if self._conn.execute("PRAGMA foreign_key_check").fetchone():
@@ -929,7 +941,15 @@ class Store:
 
     # ---- 令牌 ----
 
-    def add_token(self, name: str, scopes: Iterable[str], allow_owner: bool = False) -> str:
+    def add_token(
+        self,
+        name: str,
+        scopes: Iterable[str],
+        allow_owner: bool = False,
+        client: str = "",
+        via: str = "",
+        created_by: str = "",
+    ) -> str:
         """创建令牌,返回明文。明文只在这里出现一次,数据库只存哈希。owner 令牌自动带上全部范围。"""
         scope_set = set(scopes)
         allowed = SCOPES | ({OWNER_SCOPE} if allow_owner else set())
@@ -941,8 +961,8 @@ class Store:
         try:
             with self._tx() as c:
                 c.execute(
-                    "INSERT INTO tokens(name, hash, scopes, created_at) VALUES (?, ?, ?, ?)",
-                    (name, _hash_token(token), ",".join(sorted(scope_set)), to_iso(utcnow())),
+                    "INSERT INTO tokens(name, hash, scopes, created_at, client, via, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (name, _hash_token(token), ",".join(sorted(scope_set)), to_iso(utcnow()), client, via, created_by),
                 )
         except sqlite3.IntegrityError as err:
             raise ValueError(f"令牌名称 {name} 已存在") from err
@@ -980,8 +1000,38 @@ class Store:
         return [{"at": r[0], "actor": r[1], "action": r[2], "detail": r[3]} for r in rows]
 
     def list_tokens(self) -> list[TokenInfo]:
-        rows = self._query("SELECT name, scopes, created_at, revoked_at FROM tokens ORDER BY name")
-        return [TokenInfo(r[0], r[1].split(","), r[2], r[3]) for r in rows]
+        rows = self._query(
+            "SELECT name, scopes, created_at, revoked_at, client, via, created_by FROM tokens ORDER BY name"
+        )
+        return [TokenInfo(r[0], r[1].split(","), r[2], r[3], r[4], r[5], r[6]) for r in rows]
+
+    def update_token_scopes(self, name: str, scopes: Iterable[str]) -> None:
+        scope_set = set(scopes)
+        if not scope_set or not scope_set <= SCOPES:
+            raise ValueError(f"范围只能是 {sorted(SCOPES)} 的组合")
+        with self._tx() as c:
+            done = c.execute(
+                "UPDATE tokens SET scopes = ? WHERE name = ? AND revoked_at IS NULL AND scopes NOT LIKE '%owner%'",
+                (",".join(sorted(scope_set)), name),
+            ).rowcount
+        if not done:
+            raise ValueError(f"没有找到可以修改的令牌 {name}")
+
+    def set_token_via(self, name: str, via: str) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE tokens SET via = ? WHERE name = ?", (via, name))
+
+    def rotate_token(self, name: str) -> str:
+        """同名同权限换一个新令牌,旧令牌立即失效。返回新令牌明文。"""
+        token = "lk_" + secrets.token_urlsafe(32)
+        with self._tx() as c:
+            done = c.execute(
+                "UPDATE tokens SET hash = ?, created_at = ? WHERE name = ? AND revoked_at IS NULL",
+                (_hash_token(token), to_iso(utcnow()), name),
+            ).rowcount
+        if not done:
+            raise ValueError(f"没有找到有效的令牌 {name}")
+        return token
 
     # ---- 小智设备 ----
 
@@ -1024,7 +1074,7 @@ class Store:
         return rows[0][0] if rows else None
 
     def approve_device(self, code: str) -> DeviceInfo | None:
-        """确认激活码:把待确认令牌写入 tokens(read,write),同名旧令牌被替换。"""
+        """确认激活码:把待确认令牌写入 tokens(read,write,delete:语音删除前设备会让用户口头确认),同名旧令牌被替换。"""
         now = to_iso(utcnow())
         with self._tx() as c:
             row = c.execute(
@@ -1036,7 +1086,7 @@ class Store:
                 return None
             c.execute("DELETE FROM tokens WHERE name = ?", (row["name"],))
             c.execute(
-                "INSERT INTO tokens(name, hash, scopes, created_at) VALUES (?, ?, 'read,write', ?)",
+                "INSERT INTO tokens(name, hash, scopes, created_at, client) VALUES (?, ?, 'delete,read,write', ?, 'xiaozhi')",
                 (row["name"], row["pending_hash"], now),
             )
             # challenge 保留,设备轮询 /activate 时据此返回 200
@@ -1250,6 +1300,21 @@ def _split_ids(ids: list[str]) -> tuple[list[int], list[int]]:
             raise ValueError(f"无效的记忆 id: {raw}(应为 s:<数字> 或 m:<数字>)")
         (segs if prefix == "s" else mems).append(int(num))
     return segs, mems
+
+
+def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:
+    """令牌加客户端、接入方式、创建者;已确认的小智设备令牌加上 delete(需求 25.2)。"""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tokens'").fetchone():
+        return  # 很旧的数据库还没有令牌表,随后按新结构创建
+    with conn:
+        for col in ("client", "via", "created_by"):
+            conn.execute(f"ALTER TABLE tokens ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+        has_devices = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone()
+        if has_devices:
+            conn.execute(
+                "UPDATE tokens SET scopes = 'delete,read,write', client = 'xiaozhi' WHERE scopes = 'read,write'"
+                " AND name IN (SELECT name FROM devices WHERE state = 'approved')"
+            )
 
 
 def _memory_id(raw: str) -> int:

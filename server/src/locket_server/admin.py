@@ -52,7 +52,7 @@ from .settings import (
 from .sources import SourceManager
 from .store import SCOPES, Principal, Store
 
-OWNER = Principal("owner", frozenset({"read", "write", "admin", "owner"}))
+OWNER = Principal("owner", frozenset({"read", "write", "delete", "admin", "owner"}))
 MODULES = (
     {"id": "audio", "name": "音频", "state": "available", "detail": "电脑麦克风、流式接入(ESP32、手机)、音频文件"},
     {"id": "image", "name": "图片", "state": "planned", "detail": "暂未开放"},

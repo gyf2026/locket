@@ -126,7 +126,7 @@ def test_activation_flow(env: Env) -> None:
     store = Store(env.rt.cfg.db_path, env.rt.cfg.audio_dir)
     device = store.approve_device(body["activation"]["code"])
     assert device is not None and device.name == "xiaozhi-000001"
-    assert store.verify_token(body["websocket"]["token"]).scopes == frozenset({"read", "write"})  # type: ignore[union-attr]
+    assert store.verify_token(body["websocket"]["token"]).scopes == frozenset({"read", "write", "delete"})  # type: ignore[union-attr]
     assert store.approve_device(body["activation"]["code"]) is None  # 不能重复使用
     store.close()
     assert env.client.post("/xiaozhi/ota/activate", json={"challenge": challenge}).status_code == 200

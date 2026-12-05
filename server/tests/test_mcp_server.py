@@ -82,7 +82,7 @@ async def test_read_with_read_scope(service: MemoryService, store: Store) -> Non
         err = error_text(await client.call_tool("add_observation", {"text": "x"}))
         assert "write" in err
         err = error_text(await client.call_tool("forget", {"ids": ["s:1"]}))
-        assert "write" in err
+        assert "delete" in err
     assert store.stats()["segments"] == 1
 
 
@@ -111,7 +111,7 @@ async def test_no_principal_rejected(service: MemoryService, store: Store) -> No
 
 
 async def test_invalid_input_reported(service: MemoryService, store: Store) -> None:
-    mcp = build_mcp(service, store.verify_token, Principal("t", frozenset({"read", "write"})))
+    mcp = build_mcp(service, store.verify_token, Principal("t", frozenset({"read", "write", "delete"})))
     async with Client(mcp) as client:
         assert "ISO 8601" in error_text(await client.call_tool("search_memory", {"query": "x", "since": "昨天"}))
         assert "无效" in error_text(await client.call_tool("forget", {"ids": ["42"]}))

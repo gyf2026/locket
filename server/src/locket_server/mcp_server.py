@@ -192,7 +192,7 @@ def build_mcp(
     def get_timeline(ctx: Context, date: str | None = None) -> dict[str, Any]:
         return run(ctx, lambda p: service.get_timeline(p, date))
 
-    @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 write。")
+    @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 delete。")
     def forget(ctx: Context, ids: list[str]) -> dict[str, Any]:
         return {"deleted": run(ctx, lambda p: service.forget(p, ids))}
 

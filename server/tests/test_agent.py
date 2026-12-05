@@ -13,7 +13,7 @@ from locket_server.store import Principal, Store
 
 SH = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)
-OWNER = Principal("locket-ask", frozenset({"read", "write"}))
+OWNER = Principal("locket-ask", frozenset({"read", "write", "delete"}))
 
 
 @pytest.fixture

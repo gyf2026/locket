@@ -277,7 +277,7 @@ def cmd_ask(args: argparse.Namespace, cfg: Config) -> int:
         return 2
     store = Store(cfg.db_path, cfg.audio_dir)
     service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
-    agent = MemoryAgent(service, Principal("locket-ask", frozenset({"read", "write"})), chat)
+    agent = MemoryAgent(service, Principal("locket-ask", frozenset({"read", "write", "delete"})), chat)  # 删除前会让用户确认
     try:
         if args.question:
             _ask_once(agent, " ".join(args.question))
@@ -338,7 +338,7 @@ def _owner_service(cfg: Config):  # noqa: ANN202 - 返回 (Store, MemoryService,
     from .store import Principal, Store
 
     store = Store(cfg.db_path, cfg.audio_dir)
-    return store, MemoryService(store, cfg.tzinfo()), Principal(OWNER_NAME, frozenset({"read", "write"}))
+    return store, MemoryService(store, cfg.tzinfo()), Principal(OWNER_NAME, frozenset({"read", "write", "delete"}))
 
 
 def cmd_keep(args: argparse.Namespace, cfg: Config) -> int:

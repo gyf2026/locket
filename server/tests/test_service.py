@@ -12,6 +12,7 @@ SH = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)  # 上海 18:00
 READER = Principal("cursor", frozenset({"read"}))
 WRITER = Principal("claude", frozenset({"read", "write"}))
+DELETER = Principal("claude", frozenset({"read", "write", "delete"}))
 WRITE_ONLY = Principal("device", frozenset({"write"}))
 
 
@@ -54,8 +55,8 @@ def test_read_tools_need_read_scope(svc: MemoryService, method: str, kwargs: dic
 def test_write_tools_need_write_scope(svc: MemoryService) -> None:
     with pytest.raises(PermissionDenied, match="write"):
         svc.add_observation(READER, "用户喜欢咖啡")
-    with pytest.raises(PermissionDenied, match="write"):
-        svc.forget(READER, ["m:1"])
+    with pytest.raises(PermissionDenied, match="delete"):
+        svc.forget(WRITER, ["m:1"])  # 写入不包含删除(需求 25.2)
 
 
 # --- 读取 ---
@@ -145,11 +146,11 @@ def test_agent_name_cannot_collide_with_device(svc: MemoryService, store: Store)
 
 def test_forget(svc: MemoryService, store: Store) -> None:
     sid = add_seg(store, "要删的", NOW)
-    assert svc.forget(WRITER, [f"s:{sid}"]) == {"segments": 1, "memories": 0}
+    assert svc.forget(DELETER, [f"s:{sid}"]) == {"segments": 1, "memories": 0}
     with pytest.raises(InvalidInput):
-        svc.forget(WRITER, ["bogus"])
+        svc.forget(DELETER, ["bogus"])
     with pytest.raises(InvalidInput):
-        svc.forget(WRITER, [])
+        svc.forget(DELETER, [])
 
 
 def test_parse_user_time() -> None:

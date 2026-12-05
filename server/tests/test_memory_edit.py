@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from locket_server.service import InvalidInput, MemoryService, PermissionDenied
-from locket_server.store import MAX_EDIT_VERSIONS, Principal, Store
+from locket_server.store import MAX_EDIT_VERSIONS, SCHEMA_VERSION, Principal, Store
 
 T0 = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)
 WRITER = Principal("kiro", frozenset({"read", "write"}))
@@ -78,7 +78,7 @@ def test_migrates_v2_database(tmp_path: Path) -> None:
     assert s.tag_counts("topic") == []  # 外键级联仍然有效
     s.close()
     check = sqlite3.connect(db)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert check.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert check.execute("PRAGMA foreign_key_check").fetchall() == []
     check.close()
     Store(db, tmp_path / "audio").close()  # 再次打开不重复迁移
@@ -176,7 +176,7 @@ def test_migration_backs_up_first(tmp_path: Path) -> None:
     conn.executescript(V2)
     conn.close()
     Store(db, tmp_path / "audio").close()
-    backups = list((tmp_path / "backups").glob("before-v3-*.sqlite3"))
+    backups = list((tmp_path / "backups").glob("before-v*.sqlite3"))
     assert len(backups) == 1
     old = sqlite3.connect(backups[0])
     assert old.execute("PRAGMA user_version").fetchone()[0] == 2
