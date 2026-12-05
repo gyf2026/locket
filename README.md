@@ -47,6 +47,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 - **Lets you and your agents fix memories**: edit a summary, to-do, person or the profile in the console, or let an agent call `update_memory`. Every edit records who and why, and can be reverted. The next profile update follows your corrections.
 - **Logs your work in AI clients**: activities (what, where to resume, next steps) written by agents through `log_activity`, found again with `find_activity` and `get_timeline`.
 - **Admin console** at `http://localhost:8765/`: set up models, pause listening, organize now instead of waiting for the next run, manage devices, tokens, phone access, and browse or delete memories. Agents with `admin` scope can do the day-to-day parts ("pause recording", "switch to DeepSeek") through MCP.
+- **Several inputs at once, paused one by one.** Laptop mic, phones and devices can record at the same time. Each input has its own pause button (plus pause all); a paused input's audio is dropped and phones are told to close their mic. When two inputs hear the same speech, Locket keeps the more complete transcript and notes who else heard it (switch it off or tune the threshold in the console, or `[sources.merge]` in the config).
 - **Talk to it**: on the ESP32 device, start a sentence with the wake word ("小智") and the memory agent answers by voice.
 - **Forgets by default**: raw audio is deleted after 24 hours unless you keep it.
 - **Runs in the background**: `locket service install` (or a switch in the console) starts Locket at login with no terminal window, and restarts it if it crashes.
@@ -155,7 +156,7 @@ Locket never edits other apps' config files. You can also create a token with `u
 
 Or use HTTP: `http://localhost:8765/mcp` with `Authorization: Bearer <token>`. Admin tools (pause, switch models, approve devices) take effect immediately over HTTP.
 
-Tools: `get_current_context`, `search_memory`, `get_day`, `get_timeline`, `get_conversation`, `list_topics`, `list_people`, `get_profile`, `get_status`, `list_sources`, `add_observation`, `update_memory`, `get_memory_history`, `log_activity`, `find_activity`, `forget` (needs `delete`), plus admin tools `get_connection_options`, `create_connection`, `list_connections`, `rotate_connection`, `revoke_connection`, `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `get_admin_log`.
+Tools: `get_current_context`, `search_memory`, `get_day`, `get_timeline`, `get_conversation`, `list_topics`, `list_people`, `get_profile`, `get_status`, `list_sources`, `add_observation`, `update_memory`, `get_memory_history`, `log_activity`, `find_activity`, `forget` (needs `delete`), plus admin tools `get_connection_options`, `create_connection`, `list_connections`, `rotate_connection`, `revoke_connection`, `get_settings`, `pause_listening` (all inputs, or one with `source`), `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `get_admin_log`.
 
 ### Log what you do in each AI client (Agent Skill)
 

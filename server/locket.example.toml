@@ -13,6 +13,11 @@ port = 8765
 enabled = true                # 用电脑麦克风记录(默认输入;容器中自动跳过,Linux 需要 uv sync --extra mic)
 device = ""                   # 空 = 系统默认输入设备
 
+[sources.merge]
+# 几个输入源同时收音时,同一段话被多个来源听到(时间重叠、文字高度相似)只保留较完整的一份,并记下还被谁听到。
+enabled = true
+min_similarity = 0.6          # 越高越严格,0.3 到 0.95
+
 [sources.network]
 enabled = true                # WebSocket /ws/audio,接收 ESP32 设备的音频
 

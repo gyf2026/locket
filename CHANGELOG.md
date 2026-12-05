@@ -14,10 +14,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - **Continuous integration** on Linux, macOS and Windows with GitHub Actions.
 - **MCP connection manager.** Create any number of agent connections, each with its own scopes and network: this computer, LAN, Tailscale (private) or public (Funnel or your own tunnel). Each comes with client-specific setup (Kiro, Claude Code, Cursor, VS Code, Codex, other; adjusted for Windows, macOS and Docker) and a suggested agent prompt written for its scopes. Edit scopes, get fresh details (rotating the token) or revoke from the console, the new `locket connect` command, or MCP admin tools.
 
+- **Per-input pause.** Every input (laptop mic, each phone and device) can be paused and resumed on its own, with pause all and resume all. A paused input's audio is dropped; phones are told and close their mic; the header shows "Partly paused" when only some are paused. MCP `pause_listening` takes an optional `source`.
+- **Overlap merge.** When several inputs hear the same speech, only the more complete transcript is kept and it notes who else heard it (`heard_by`); the duplicate transcript and its audio file are deleted. On by default, with a switch and a similarity threshold in the console and `[sources.merge]` in the config. Voice commands to a xiaozhi device still work when its copy is merged away.
+
 ### Changed
 
 - Database schema version 3 (memories gain the `activity` kind and edit metadata; new `memory_edits` and `memory_vectors` tables). Existing databases upgrade automatically on start, after a copy of the old file is saved to `data/backups/`.
 - `get_day` also returns `activities`.
+- The overview's pause button now pauses only the laptop mic; "pause all" pauses everything. `POST /api/admin/listening` and MCP `pause_listening` without a source now apply to all inputs (previously only the laptop mic). Database schema version 5 adds `heard_by` to transcripts.
 - **Delete is now a separate `delete` scope.** Existing `write` tokens can no longer delete memories; grant `delete` on the Agents & tokens page if needed. xiaozhi device tokens get `delete` automatically (spoken deletion is still confirmed by voice). Database schema version 4 adds connection metadata to tokens.
 - MCP over HTTP now works through Tailscale, LAN and public tunnels when Locket listens on this computer only. Requests were previously rejected by the Host header check (HTTP 421); every request is now checked by its token instead.
 
