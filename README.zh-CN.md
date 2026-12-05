@@ -8,6 +8,8 @@ Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),�
 
 [English](README.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [Kiro 使用说明](docs/KIRO.md) · [更新日志](CHANGELOG.md)
 
+> **Kiroween 2026 评审入口。** 请结合已提交的演示视频查看[参赛快照 `kiroween-submission`](https://github.com/gyf2026/locket/tree/kiroween-submission)。`main` 分支包含提交后的开发更新。如需运行参赛版本，请检出该标签，按该版本的手动安装步骤操作。
+
 | 首次配置 | 一天的记忆 |
 |---|---|
 | ![管理后台:选择服务商](docs/images/console-overview.png) | ![记忆:摘要、待办、主题和人物](docs/images/console-memories.png) |

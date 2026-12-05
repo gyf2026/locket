@@ -9,6 +9,8 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 [中文说明](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [How we used Kiro](docs/KIRO.md) · [Changelog](CHANGELOG.md)
 
 > Built for Kiroween 2026 (Frankenstein category): local Whisper + cloud or local LLMs + MCP + a hacked-together ESP32 voice gadget, stitched into one memory system.
+>
+> **For Kiroween reviewers:** The [submission snapshot (`kiroween-submission`)](https://github.com/gyf2026/locket/tree/kiroween-submission) is the repository version preserved for review alongside the submitted demo video. The `main` branch includes post-submission development. To run the submission snapshot, check out the tag and follow its manual installation steps.
 
 | First-run setup | A day of memories |
 |---|---|
