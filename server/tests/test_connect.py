@@ -1,4 +1,4 @@
-"""一键接入:各客户端的安装链接、命令和配置都带上令牌和本机地址,格式符合各家文档。"""
+"""一键接入:各客户端的安装链接、命令和配置都带上令牌和所选地址,格式符合各家文档(需求 17.4、25.3 到 25.5)。"""
 
 import base64
 import json
@@ -6,23 +6,27 @@ import shlex
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from locket_server.connect import CLIENTS, READ_TOOLS, client_setups
+import pytest
+
+from locket_server.connect import CLIENTS, READ_TOOLS, agent_prompt, client_setups, client_supports, mcp_url
 
 TOKEN = "lk_test-Token_123"
 URL = "http://127.0.0.1:8765/mcp"
+REMOTE = "https://mac.tailnet.ts.net:8443/mcp"
 SERVER_DIR = Path("/opt/my locket/server")
 
 
-def setups() -> dict[str, dict[str, str]]:
-    return client_setups(TOKEN, 8765, SERVER_DIR)
+def setups(url: str = URL, stdio: bool = True) -> dict[str, dict[str, str]]:
+    return client_setups(TOKEN, url, SERVER_DIR, stdio=stdio)
 
 
-def http_entry() -> dict[str, object]:
-    return {"url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}
+def http_entry(url: str = URL) -> dict[str, object]:
+    return {"url": url, "headers": {"Authorization": f"Bearer {TOKEN}"}}
 
 
 def test_every_client_has_a_setup() -> None:
     assert set(setups()) == set(CLIENTS) == {"kiro", "claude-code", "cursor", "vscode", "codex", "other"}
+    assert mcp_url("http://127.0.0.1:8765") == URL and mcp_url("https://x.ts.net/") == "https://x.ts.net/mcp"
 
 
 def test_kiro_link_and_json() -> None:
@@ -34,7 +38,7 @@ def test_kiro_link_and_json() -> None:
     config = json.loads(q["config"][0])
     assert config == {**http_entry(), "disabled": False, "autoApprove": list(READ_TOOLS)}
     assert json.loads(s["json"]) == {"mcpServers": {"locket": config}}
-    assert s["path"] == "~/.kiro/settings/mcp.json"
+    assert "~/.kiro/settings/mcp.json" in s["path"] and r"%USERPROFILE%\.kiro\settings\mcp.json" in s["path"]
 
 
 def test_cursor_link() -> None:
@@ -51,20 +55,50 @@ def test_vscode_link() -> None:
 
 
 def test_claude_code_command() -> None:
-    args = shlex.split(setups()["claude-code"]["command"])
-    assert args == ["claude", "mcp", "add", "--transport", "http", "locket", URL,
+    args = shlex.split(setups(REMOTE)["claude-code"]["command"])
+    assert args == ["claude", "mcp", "add", "--transport", "http", "locket", REMOTE,
                     "--header", f"Authorization: Bearer {TOKEN}"]  # fmt: skip
 
 
-def test_codex_command_uses_stdio_with_token_env() -> None:
+def test_codex_local_uses_stdio() -> None:
     args = shlex.split(setups()["codex"]["command"])
     assert args == ["codex", "mcp", "add", "locket", "--env", f"LOCKET_TOKEN={TOKEN}", "--",
                     "uv", "run", "--directory", str(SERVER_DIR), "locket", "mcp"]  # fmt: skip
 
 
-def test_other_gives_http_and_stdio_json() -> None:
-    s = setups()["other"]
-    assert json.loads(s["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry()}}}
-    stdio = json.loads(s["stdio"])["mcpServers"]["locket"]
+def test_codex_remote_uses_url_and_env_var() -> None:
+    s = setups(REMOTE, stdio=False)["codex"]
+    assert shlex.split(s["command"]) == ["codex", "mcp", "add", "locket", "--url", REMOTE, "--bearer-token-env-var", "LOCKET_TOKEN"]
+    assert s["env_posix"] == f"export LOCKET_TOKEN={TOKEN}" and s["env_windows"] == f"setx LOCKET_TOKEN {TOKEN}"
+
+
+def test_other_gives_http_and_stdio_only_when_local() -> None:
+    s = setups()
+    assert json.loads(s["other"]["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry()}}}
+    stdio = json.loads(s["other"]["stdio"])["mcpServers"]["locket"]
     assert stdio["command"] == "uv" and stdio["env"] == {"LOCKET_TOKEN": TOKEN}
-    assert stdio["args"] == ["run", "--directory", str(SERVER_DIR), "locket", "mcp"]
+    assert "stdio" not in setups(REMOTE, stdio=False)["other"]  # 远程和容器里没有本机 stdio
+
+
+@pytest.mark.parametrize(
+    ("client", "url", "ok"),
+    [("kiro", URL, True), ("kiro", "http://localhost:8765/mcp", True), ("kiro", REMOTE, True),
+     ("kiro", "http://192.168.1.5:8765/mcp", False), ("cursor", "http://192.168.1.5:8765/mcp", True)],
+)  # fmt: skip
+def test_kiro_needs_https_except_localhost(client: str, url: str, ok: bool) -> None:
+    assert client_supports(client, url)[0] is ok
+
+
+def test_prompt_follows_scopes() -> None:
+    read = agent_prompt(["read"])
+    assert set(read) == {"zh", "en"}
+    assert "get_current_context" in read["en"] and "log_activity" not in read["en"] and "forget" not in read["en"]
+    assert "只读" in read["zh"]
+    rw = agent_prompt(["read", "write"])
+    assert "log_activity" in rw["en"] and "update_memory" in rw["en"] and "forget" not in rw["en"]
+    assert "Never log secrets" in rw["en"]
+    full = agent_prompt(["read", "write", "delete", "admin"])
+    assert "forget" in full["en"] and "confirm" in full["en"] and "pause_listening" in full["en"]
+    assert "skills/locket" in full["en"] and "skills/locket" in full["zh"]
+    write_only = agent_prompt(["write"])
+    assert "get_current_context" not in write_only["en"] and "log_activity" in write_only["en"]

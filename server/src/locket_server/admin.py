@@ -558,13 +558,13 @@ class AdminService:
         token = self.store.add_token(name, scopes)
         self.store.add_admin_log(p.name, "add_token", f"name={name} scopes={','.join(sorted(scopes))}")
         port = self.rt.cfg.server.port
-        clients = client_setups(token, port, SERVER_DIR)
+        clients = client_setups(token, mcp_url(f"http://127.0.0.1:{port}"), SERVER_DIR, stdio=not in_container())
         return {
             "name": name,
             "token": token,
             "clients": clients,
             "mcp_stdio": clients["other"]["stdio"],
-            "mcp_http": mcp_url(port),
+            "mcp_http": mcp_url(f"http://127.0.0.1:{port}"),
         }
 
     def revoke_token(self, p: Principal, name: str) -> dict[str, Any]:
