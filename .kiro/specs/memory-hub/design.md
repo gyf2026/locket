@@ -498,6 +498,28 @@ provider = ""                 # openai | custom
 - `.github/workflows/test.yml`:push 和 pull request 时在 ubuntu、macos、windows 上 `uv sync` 后 `uv run pytest -q`。Linux 安装 `libportaudio2`。
 - 版本号仍为 0.1.0,`CHANGELOG.md` 按 Keep a Changelog 格式。打 tag 和发布 Release 由用户决定。
 
+## 输入源分别暂停(需求 26)
+- **Ingest**:`_paused: set[str]`(来源名,在 `_lock` 下读写)。`set_paused(name, on)` 更新集合,并让该名字下已打开的会话生效;`open()` 时按集合初始化 `state.paused`。`SourceState` 加 `paused`,`to_dict` 带上。
+- **SourceSession**:`audio()` 在 `muted`(设备自己静音)或 `paused`(服务端暂停)时直接丢弃。`set_paused(on)`:暂停时 `segmenter.reset()` 丢弃没切完的音频,并调用 `notify({"type": "pause", "on": on})`。`notify` 由接入方设置,默认没有。
+- **WebSocket(/ws/audio)**:连上后给会话设置 `notify`(通过 `call_soon_threadsafe` 放进异步队列,由一个发送任务写到连接上);`ready` 之后如果来源已暂停,立即补发一条 `pause`。小智设备不设置 `notify`。
+- **电脑麦克风**:仍由 `SourceManager.pause/resume` 关闭和重新打开音频流(系统指示灯)。它在统一接口里的名字是 `mic`。
+- **AdminService**:`input_sources()` 合并 `SourceManager` 状态(`mic`)和 `Ingest` 的各来源,字段:`name, kind, online, paused, muted, mode, last_audio_at`;已知来源 = 数据库里记录过的设备、手机、麦克风来源 ∪ 当前连接 ∪ `mic`。`pause_listening(p, paused, source=None)`:`source` 为空对全部已知来源生效;为 `mic` 走 `SourceManager`;其他名字必须是已知来源,否则报错并列出可选名字。返回 `{"ok", "mic", "sources"}`。
+- **接口**:`POST /api/admin/listening {paused, source?}`;`GET /api/admin/inputs` 返回 `input_sources()`;MCP `pause_listening(paused, source=None)`;`get_settings.sources.inputs`。`Runtime.status()` 在 serve 进程里用实时的 `paused`,不等心跳。
+- **网页**:概览页和「输入源」页列出每个来源的状态和按钮;顶部状态按「全部暂停 / 部分暂停 / 正在记录」显示。手机录音页处理 `pause` 消息:`on` 时 `serverPaused = true`、关闭麦克风、显示「电脑上已暂停这个输入源」,「继续」按钮提示先在电脑上恢复;`off` 时提示点「继续」重新开始(浏览器要求用户手势才能重新打开麦克风)。
+
+## 多输入源重叠合并(需求 27)
+- **配置**:`[sources.merge] enabled = true`、`min_similarity = 0.6`(0.3 到 0.95)。`Runtime.apply` 在它变化时更新 `Pipeline.merge`,立即生效。管理后台「输入源」页有开关和阈值;`AdminService.set_merge(enabled, min_similarity)` 写配置。
+- **overlap.py**(纯函数):`normalize(text)` 转小写并去掉所有标点和空白;`coverage(a, b)` = `difflib.SequenceMatcher(autojunk=False)` 的匹配字符数 / 较短文本长度;`is_duplicate(a, b, min_similarity)` 要求两边规范化后都不少于 6 个字符且 `coverage >= min_similarity`;`MERGE_SLACK_S = 3.0`。
+- **数据库 v5**:`segments` 加列 `heard_by TEXT`(逗号分隔的来源名,没有时为空)。迁移用 `ALTER TABLE`,不重建。`MemoryItem.heard_by` 返回列表。`Store.overlapping_segments(start, end, exclude_source_id)` 返回时间区间相交的转写行(按 `audio_id` 分组);`merge_heard_by(segment_ids, names)` 追加来源名;`replace_segments(old_ids, new_rows)` 在一个事务里删除旧行、写入新行并删除旧录音。
+- **Pipeline._process**:ASR 和说话人标注完成、写库之前:
+  1. 合并关闭或没有候选时,按原来的流程写入。
+  2. 取其他来源、时间重叠的候选,按 `audio_id` 分组;对每组把文字拼起来算 `is_duplicate`,取覆盖度最高的一组。
+  3. 没有重复:原样写入。
+  4. 有重复且新的明显更完整(规范化长度大于旧的 1.15 倍)并且旧的还没被整理(最大 id 大于 `summarize` 任务的游标):用新的替换旧的,`heard_by` 为旧来源名加旧的 `heard_by`。
+  5. 其他情况:丢弃新的(`discard_audio`),把新来源名加进旧行的 `heard_by`,`counts["merged"] += 1`。
+  6. 无论哪种,`job.listener` 照常收到这段转写(小智唤醒词指令不受影响);被丢弃时 `segment_id` 用旧行的 id。
+- **展示**:转写分段的 `heard_by` 出现在 MCP 和管理后台的结果里;记忆页的转写原文行显示「还被 X 听到」;`pipeline` 统计里有 `merged`。
+
 ## MCP 接入管理(需求 25)
 - **权限**:`SCOPES = {read, write, delete, admin}`。`forget`、`delete_range` 需要 `delete`;本人(网页和命令行)、`locket ask` 和小智设备的记忆 Agent 都带 `delete`。数据库 v4:`tokens` 加列 `client`、`via`、`created_by`(默认空字符串,`ALTER TABLE`,不重建);迁移时给已确认的小智设备令牌加上 `delete`,其他令牌不变。确认新设备时令牌为 `read,write,delete`。
 - **Host 头**:`http_routes` 一律关闭 MCP SDK 的 DNS 重绑定检查。实测:服务只监听本机时 SDK 只接受 Host 为 localhost,经 Tailscale 和局域网来的请求返回 421。改由 `BearerGuard` 要求每个请求带有效令牌:重绑定攻击的网页拿不到令牌,只会得到 401。
