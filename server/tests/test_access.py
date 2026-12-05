@@ -191,14 +191,14 @@ def test_serve_restarts_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     def wait_up(port: int) -> httpx.Response:
         for _ in range(100):
             try:
-                return httpx.get(f"http://127.0.0.1:{port}/api/status", timeout=1)
+                return httpx.get(f"http://127.0.0.1:{port}/api/status", timeout=1, trust_env=False)  # 不走系统代理
             except httpx.HTTPError:
                 time.sleep(0.1)
         raise AssertionError(f"端口 {port} 没有启动")
 
     assert wait_up(p1).status_code == 200
     (tmp_path / "locket.toml").write_text(f"[server]\nport = {p2}\n[speaker]\nenabled = false\n", encoding="utf-8")
-    r = httpx.post(f"http://localhost:{p1}/api/admin/restart", headers={"X-Locket-Admin": "1"}, timeout=5)
+    r = httpx.post(f"http://localhost:{p1}/api/admin/restart", headers={"X-Locket-Admin": "1"}, timeout=5, trust_env=False)
     assert r.status_code == 200 and r.json()["restarting"]
     assert wait_up(p2).status_code == 200
     assert len(runtimes) == 2
