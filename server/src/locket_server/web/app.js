@@ -313,21 +313,6 @@ function advanced(title, ...children) {
   return h("details", { class: "advanced" }, h("summary", {}, title), ...children);
 }
 
-function vocabularyCard(terms) {
-  const box = h("textarea", { rows: 5, spellcheck: "false", placeholder: t("每行一个姓名、地点或项目名") });
-  box.value = terms.join("\n");
-  return h("div", { class: "card" }, h("h2", {}, t("记忆纠错词表")),
-    h("p", { class: "muted small" }, t("整理时会参考这里的词和数据库里的已知人名。只在上下文支持时采用候选，原始转写保留。")),
-    h("label", { class: "field" }, h("span", {}, t("每行一个姓名、地点或项目名")), box),
-    h("button", { onclick: async () => {
-      try {
-        await act(() => api("/api/admin/organize/vocabulary", {
-          terms: box.value.split(/\r?\n/).map((term) => term.trim()).filter(Boolean),
-        }), t("已保存"));
-      } catch (err) { /* act displays the failure */ }
-    } }, t("保存词表")));
-}
-
 // ---------- 页面:记忆整理 ----------
 
 async function pageLLM(main) {
@@ -359,7 +344,6 @@ async function pageLLM(main) {
         onclick: async () => { await act(() => api("/api/admin/llm/use", { provider: p.id }), t("已切换到 ") + tb(p.name)); route(); },
       }, tb(p.name))))) : null,
     llm.enabled ? h("div", { class: "card" }, organizeBox(true)) : null,
-    vocabularyCard(s.general.vocabulary || []),
     llm.enabled
       ? advanced(t("配置服务商"), h("div", { class: "card" }, llmForm(s, llm.provider || llm.default, () => route())))
       : h("div", { class: "card" }, h("h2", {}, t("配置服务商")), llmForm(s, llm.provider || llm.default, () => route())),
@@ -810,6 +794,11 @@ function memoryItem(m) {
     h("div", { class: "row" },
       m.kind === "conversation" || m.kind === "summary" ? h("button", { onclick: () => loadTranscript(extra, m.id) }, t("原文")) : null,
       m.kind === "segment" ? h("button", { onclick: () => act(() => api("/api/admin/keep", { ids: [m.id], keep: true }), t("已保存录音,不会被自动删除")) }, t("保存录音")) : null,
+      editable ? h("button", { class: "small-btn", onclick: () => {
+        const form = memoryCorrection(m, (updated) => el.replaceWith(memoryItem(updated)), () => setKids(extra));
+        setKids(extra, form);
+        form.querySelector("textarea").focus();
+      } }, t("纠正")) : null,
       editable ? h("button", { onclick: () => setKids(extra, memoryEditor(m, (updated) => el.replaceWith(memoryItem(updated)))) }, t("修改")) : null,
       m.edited_by ? h("button", { onclick: () => loadHistory(extra, m, (updated) => el.replaceWith(memoryItem(updated))) }, t("修改历史")) : null,
       h("button", { class: "danger", onclick: async () => {
@@ -819,6 +808,27 @@ function memoryItem(m) {
       } }, t("删除"))),
     extra);
   return el;
+}
+
+function memoryCorrection(m, done, close) {
+  const note = h("textarea", { rows: "3", maxlength: "1000", required: true, placeholder: t("说说哪里需要改") });
+  const submit = h("button", { type: "submit", class: "primary" }, t("提交纠正"));
+  const cancel = h("button", { type: "button", onclick: close }, t("取消"));
+  return h("form", { class: "card editor", onsubmit: async (event) => {
+    event.preventDefault();
+    const text = note.value.trim();
+    if (!text) { note.focus(); return; }
+    submit.disabled = cancel.disabled = note.disabled = true;
+    submit.textContent = t("正在纠正…");
+    try {
+      const updated = await act(() => api("/api/admin/memories/correct", { id: m.id, note: text }), t("已纠正"));
+      done(updated);
+    } catch (err) {
+      note.disabled = cancel.disabled = submit.disabled = false;
+      submit.textContent = t("提交纠正");
+    }
+  } }, h("label", { class: "field" }, h("span", {}, t("说说哪里需要改")), note),
+    h("div", { class: "row" }, submit, cancel));
 }
 
 function detailKeys() { return [["decisions", t("决定")], ["my_todos", t("我的待办")], ["their_commitments", t("对方答应")]]; }

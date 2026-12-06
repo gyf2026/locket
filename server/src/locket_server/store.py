@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .timeutil import from_iso, to_iso, utcnow
 
 SCHEMA_VERSION = 7
@@ -137,6 +138,12 @@ CREATE TABLE IF NOT EXISTS memory_edits (
     before_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS memory_edits_memory ON memory_edits(memory_id, id);
+CREATE TABLE IF NOT EXISTS memory_corrections (
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    observed TEXT NOT NULL,
+    canonical TEXT NOT NULL,
+    PRIMARY KEY (memory_id, observed)
+);
 CREATE TABLE IF NOT EXISTS memory_vectors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     memory_id INTEGER NOT NULL UNIQUE REFERENCES memories(id) ON DELETE CASCADE,
@@ -1171,12 +1178,22 @@ class Store:
         details: dict[str, Any] | None = None,
         tags: dict[str, list[str]] | None = None,
         at: datetime | None = None,
+        expected: MemoryItem | None = None,
+        learned: list[Correction] | None = None,
+        restore_corrections: list[Correction] | None = None,
     ) -> None:
         """一个事务里记录修改前的内容并修改。tags 只替换给出的标签类型;details 整体替换。"""
         mid = _memory_id(memory_id)
         when = to_iso(at or utcnow())
         with self._tx() as c:
             before = self._snapshot(c, mid)
+            if expected is not None:
+                edited_at = c.execute("SELECT edited_at FROM memories WHERE id = ?", (mid,)).fetchone()[0]
+                if (
+                    edited_at != expected.edited_at or before["text"] != expected.text or before["title"] != expected.title
+                    or before["details"] != expected.details or before["tags"] != (expected.tags or {})
+                ):
+                    raise ValueError("这条记忆在纠正期间已经被修改，请刷新后重试")
             c.execute(
                 "INSERT INTO memory_edits(memory_id, at, editor, reason, before_json) VALUES (?, ?, ?, ?, ?)",
                 (mid, when, editor, reason[:300], json.dumps(before, ensure_ascii=False)),
@@ -1204,6 +1221,31 @@ class Store:
                     [(mid, t, v) for t, v in normalize_tags({tag_type: values})],
                 )
 
+            prior = correction_pairs(before.get("corrections", []))
+            if restore_corrections is not None:
+                self._replace_memory_corrections(c, mid, restore_corrections)
+            elif prior or learned:
+                snapshot = self._snapshot(c, mid)
+                material = _memory_correction_text(snapshot)
+                known = {normalized(old): (old, new) for old, new in prior if contains_term(material, new)}
+                for old, new in learned or ():
+                    known.pop(normalized(old), None)
+                    known[normalized(old)] = (old, new)
+                self._replace_memory_corrections(c, mid, list(known.values())[-MAX_CORRECTIONS:])
+
+    @staticmethod
+    def _replace_memory_corrections(c: sqlite3.Connection, mid: int, pairs: list[Correction]) -> None:
+        c.execute("DELETE FROM memory_corrections WHERE memory_id = ?", (mid,))
+        c.executemany("INSERT OR IGNORE INTO memory_corrections VALUES (?, ?, ?)",
+                      [(mid, observed, canonical) for observed, canonical in pairs])
+
+    def learned_corrections(self, limit: int = 300) -> list[Correction]:
+        rows = self._query(
+            "SELECT c.observed, c.canonical FROM memory_corrections c JOIN memories m ON m.id = c.memory_id"
+            " ORDER BY m.edited_at DESC, m.id DESC, c.rowid DESC LIMIT ?", (limit,),
+        )
+        return [(row[0], row[1]) for row in rows]
+
     def memory_history(self, memory_id: str) -> list[dict[str, Any]]:
         """修改历史,从新到旧。before 是那次修改之前的内容。"""
         mid = _memory_id(memory_id)
@@ -1222,6 +1264,7 @@ class Store:
             memory_id, editor, f"恢复到 {found[0]['at']} 之前的版本",
             text=before["text"], title=before["title"] or "", details=before["details"] or {},
             tags={t: before["tags"].get(t, []) for t in TAG_TYPES}, at=at,
+            restore_corrections=correction_pairs(before.get("corrections", [])),
         )  # fmt: skip
 
     def edited_between(self, since: datetime, until: datetime, kinds: list[str]) -> list[tuple[MemoryItem, str]]:
@@ -1249,7 +1292,13 @@ class Store:
         tags: dict[str, list[str]] = {}
         for t, v in c.execute("SELECT type, value FROM memory_tags WHERE memory_id = ? ORDER BY rowid", (mid,)):
             tags.setdefault(t, []).append(v)
-        return {"text": row[0], "title": row[1], "details": json.loads(row[2]) if row[2] else None, "tags": tags}
+        snapshot = {"text": row[0], "title": row[1], "details": json.loads(row[2]) if row[2] else None, "tags": tags}
+        pairs = c.execute(
+            "SELECT observed, canonical FROM memory_corrections WHERE memory_id = ? ORDER BY rowid", (mid,),
+        ).fetchall()
+        if pairs:
+            snapshot["corrections"] = [list(pair) for pair in pairs]
+        return snapshot
 
     # ---- 语义检索的向量(需求 23) ----
 
@@ -1798,6 +1847,13 @@ def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:
                 "UPDATE tokens SET scopes = 'delete,read,write', client = 'xiaozhi' WHERE scopes = 'read,write'"
                 " AND name IN (SELECT name FROM devices WHERE state = 'approved')"
             )
+
+
+def _memory_correction_text(snapshot: dict[str, Any]) -> str:
+    return "\n".join([
+        snapshot.get("title") or "", snapshot["text"],
+        *(tag for values in snapshot["tags"].values() for tag in values),
+    ])
 
 
 def _memory_id(raw: str) -> int:

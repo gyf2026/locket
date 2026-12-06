@@ -273,3 +273,57 @@ def test_archive_requires_consent_for_new_cloud_endpoint(rt: Runtime) -> None:
     accepted = client.post(url + "scopes=settings&confirm_cloud=1", headers=headers, content=json.dumps(payload))
     assert accepted.is_success and not accepted.json().get("settings_error")
     assert rt.cfg.llm.base_url == settings["llm.base_url"] and not rt.cfg.llm.api_key_env
+
+
+def test_natural_language_correction_learns_and_can_be_undone(rt: Runtime) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    start = datetime.now(UTC) - timedelta(minutes=12)
+    source = rt.store.ensure_source("source", "mic")
+    system = rt.store.ensure_source("locket", "system")
+    original = "周六去青鱼公园见张伟。"
+    sid = rt.store.add_segment(source, None, start, start + timedelta(seconds=5), "zh", original)
+    mid = rt.store.add_memory(system, "conversation", "周六去青鱼公园见张伟。", title="青鱼公园",
+                              covers_from=start, covers_to=start + timedelta(seconds=5),
+                              tags={"person": ["张伟"], "keyword": ["青鱼公园"]})
+    chat = FakeChatClient([
+        '{"text":"周六去清屿公园见张伟。","title":"清屿公园","keywords":["清屿公园"],'
+        '"corrections":[["青鱼公园","清屿公园"],["张伟","虚构人名"]]}',
+        '{"summary":"下周继续在清屿公园见面。"}',
+    ])
+    rt.summarizer.chat = chat
+    rt.store.set_job("summarize", start, str(sid))
+    client = local(rt)
+    body = {"id": f"m:{mid}", "note": "公园叫清屿公园，改正名字。"}
+    corrected = client.post("/api/admin/memories/correct", json=body, headers=W)
+    assert corrected.is_success, corrected.text
+    assert corrected.json()["title"] == "清屿公园" and corrected.json()["tags"]["person"] == ["张伟"]
+    assert rt.store.learned_corrections() == [("青鱼公园", "清屿公园")]
+    assert rt.store.get_items([f"s:{sid}"])[0].text == original
+    assert original in chat.requests[0]["messages"][1]["content"]
+
+    second = start + timedelta(minutes=5)
+    rt.store.add_segment(source, None, second, second + timedelta(seconds=5), "zh", "下周到青鱼公园见面")
+    assert rt.summarizer.run_summary(datetime.now(UTC)) == 1
+    assert "青鱼公园 → 清屿公园" in chat.requests[1]["messages"][1]["content"]
+
+    history = client.get(f"/api/admin/memories/history?id=m:{mid}").json()["history"]
+    restored = client.post("/api/admin/memories/revert", json={"id": f"m:{mid}", "edit_id": history[0]["id"]}, headers=W)
+    assert restored.is_success and restored.json()["text"] == original
+    assert rt.store.learned_corrections() == []
+    assert client.post("/api/admin/memories/correct", json={"id": f"s:{sid}", "note": "试一下"}, headers=W).status_code == 400
+
+
+def test_late_model_result_does_not_replace_concurrent_edit(rt: Runtime) -> None:
+    source = rt.store.ensure_source("locket", "system")
+    mid = f'm:{rt.store.add_memory(source, "observation", "明天去车站")}'
+    class ConcurrentChat(FakeChatClient):
+        def chat(self, messages, tools=None):
+            rt.store.update_memory(mid, "owner", text="手动留下的版本")
+            return super().chat(messages, tools)
+
+    rt.summarizer.chat = ConcurrentChat(['{"text":"后天去车站"}'])
+    response = local(rt).post("/api/admin/memories/correct", headers=W, json={"id": mid, "note": "改成后天"})
+    assert response.status_code == 400 and "已经被修改" in response.json()["error"]
+    assert rt.store.get_items([mid])[0].text == "手动留下的版本"
+    assert len(rt.store.memory_history(mid)) == 1

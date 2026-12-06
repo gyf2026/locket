@@ -12,6 +12,7 @@ import threading
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
+from .corrections import contains_term, normalized, unique_aliases
 from .llm import ChatClient, LLMError
 from .phonetics import suggestions
 from .store import MemoryItem, Segment, Store
@@ -214,11 +215,17 @@ class Summarizer:
 
     def _format_segments(self, window: list[Segment]) -> str:
         transcript = "\n".join(f"[{self._local(s.started_at):%H:%M} {_speaker_label(s)}] {s.text}" for s in window)
-        candidates = suggestions([s.text for s in window], [*self.vocabulary, *self.store.known_vocabulary()])
+        texts = [s.text for s in window]
+        joined = "\n".join(texts)
+        learned = [pair for pair in self.store.learned_corrections() if contains_term(joined, pair[0])]
+        learned_forms = {normalized(old) for old, _ in learned}
+        candidates = unique_aliases(learned)[:8]
+        phonetic = suggestions(texts, [*self.vocabulary, *self.store.known_vocabulary()])
+        candidates.extend(pair for pair in phonetic if normalized(pair[0]) not in learned_forms)
         if not candidates:
             return transcript
         return "读音候选（转写写法 → 可能的名称）\n" + "\n".join(
-            f"{written} → {name}" for written, name in candidates
+            f"{written} → {name}" for written, name in candidates[:8]
         ) + "\n\n原始转写\n" + transcript
 
     # ---- 画像 ----

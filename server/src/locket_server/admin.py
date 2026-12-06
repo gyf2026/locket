@@ -21,7 +21,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .config import Config, ConsentRequired, in_container, is_local_url, summary_vocabulary
+from .config import Config, ConsentRequired, in_container, is_local_url
 from .autostart import AutostartError
 from .autostart import current as autostart_current
 from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
@@ -39,7 +39,7 @@ from .providers import (
     llm_provider,
     provider_base_url,
 )
-from .service import InvalidInput, PermissionDenied
+from .service import InvalidInput, MemoryService, PermissionDenied
 from .settings import (
     SettingsError,
     _atomic_write,
@@ -189,7 +189,6 @@ class AdminService:
                 "timezone": cfg.timezone,
                 "summarize_interval_minutes": cfg.summarize_interval_minutes,
                 "audio_hours": cfg.audio_hours,
-                "vocabulary": list(cfg.summary_vocabulary),
                 "data_dir": str(cfg.data_dir),
                 "config_path": str(config_target(cfg)),
             },
@@ -1038,9 +1037,13 @@ class AdminService:
         self.store.add_admin_log(p.name, "forget_voiceprint", f"removed={removed}")
         return {"ok": True, "removed": removed}
 
-    def set_vocabulary(self, p: Principal, terms: Any) -> dict[str, Any]:
-        self._owner(p, "修改记忆纠错词表")
-        return self._patch(p, "set_vocabulary", {"summarize.vocabulary": list(summary_vocabulary(terms))})
+    def correct_memory(self, p: Principal, service: MemoryService, memory_id: str, note: str) -> dict[str, Any]:
+        self._owner(p, "用自然语言纠正记忆")
+        summarizer = getattr(self.rt, "summarizer", None)
+        chat = summarizer.chat if summarizer is not None else None
+        if chat is None:
+            raise InvalidInput("请先在「记忆整理」里启用模型")
+        return service.correct_memory(p, memory_id, note, chat)
 
     def archive_export(self, p: Principal, scopes: list[str], since: str, until: str) -> dict:
         from .portable import export_archive

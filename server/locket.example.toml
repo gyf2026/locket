@@ -46,7 +46,6 @@ consent = false
 consented = []                # 你确认过隐私风险的服务商,Agent 只能在这些之间切换
 
 [summarize]
-vocabulary = []  # 姓名、地点或项目名，每个词条单独填写
 interval_minutes = 10
 
 [retention]

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .asr_models import catalog_names
 from .config import Config, DEFAULTS, is_local_url
+from .corrections import contains_term, correction_pairs
 from .settings import env_overrides
 from .store import MEMORY_KINDS, SOURCE_KINDS, TAG_TYPES, Store
 from .timeutil import from_iso, to_iso
@@ -102,6 +103,11 @@ def _memory_export(c: sqlite3.Connection, since: str, until: str) -> dict:
     for edit in _rows(c, f"SELECT e.memory_id, {', '.join('e.' + k for k in EDIT)} FROM memory_edits e"
                       f" JOIN memories m ON m.id=e.memory_id WHERE {mw} ORDER BY e.id", mp):
         by_memory[edit.pop("memory_id")]["edits"].append(edit)
+    for mid, observed, canonical in c.execute(
+        f"SELECT c.memory_id, c.observed, c.canonical FROM memory_corrections c JOIN memories m ON m.id=c.memory_id"
+        f" WHERE {mw} ORDER BY c.rowid", mp,
+    ):
+        by_memory[mid].setdefault("corrections", []).append([observed, canonical])
     for mid, sid in c.execute(
         f"SELECT s.memory_id, s.segment_id FROM summary_segments s JOIN memories m ON m.id=s.memory_id WHERE {mw}", mp,
     ):
@@ -275,11 +281,16 @@ def _import_memories(c: sqlite3.Connection, data: dict) -> dict:
         ):
             raise ValueError("记忆标签格式无效")
         Store._insert_memory_tags(c, mid, tags)
+        spellings = correction_pairs(row.get("corrections", []))
+        if spellings:
+            material = "\n".join([fields["title"] or "", fields["text"], *(tag for values in tags.values() for tag in values)])
+            Store._replace_memory_corrections(c, mid, [pair for pair in spellings if contains_term(material, pair[1])])
         for edit in _list(row, "edits"):
             snapshot = json.loads(edit["before_json"])
             if (not isinstance(snapshot, dict) or not isinstance(snapshot.get("text"), str)
                     or not isinstance(snapshot.get("tags"), dict) or not {"title", "details"} <= snapshot.keys()):
                 raise ValueError("记忆修改历史格式无效")
+            correction_pairs(snapshot.get("corrections", []))
             _insert(c, "memory_edits", {key: edit[key] for key in EDIT} | {"memory_id": mid, "at": _time(edit["at"])})
         if fields["kind"] in {"conversation", "summary"}:
             c.execute("INSERT INTO summary_state(memory_id, linked, revision) VALUES (?, 1, ?)",

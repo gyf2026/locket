@@ -246,7 +246,6 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
         ("POST", "/general", lambda p, b: a.set_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
-        ("POST", "/organize/vocabulary", lambda p, b: a.set_vocabulary(p, b.get("terms"))),
         ("GET", "/organize", lambda p, b: a.organize_status(p)),
         ("GET", "/search_settings", lambda p, b: a.search_status(p)),
         ("GET", "/autostart", lambda p, b: a.autostart_status(p)),
@@ -269,6 +268,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, str(b.get("since", "")), str(b.get("until", "")), int(b.get("offset", 0)))),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
         ("POST", "/forget", lambda p, b: {"deleted": s.forget(p, _ids(b))}),
+        ("POST", "/memories/correct", lambda p, b: a.correct_memory(
+            p, s, _str(b, "id") or "", _str(b, "note") or "")),
         ("POST", "/memories/update", lambda p, b: _update_memory(s, p, b)),
         ("GET", "/memories/history", lambda p, b: {"history": s.memory_history(p, str(b.get("id", "")))}),
         ("POST", "/memories/revert", lambda p, b: s.revert_memory(p, str(b.get("id", "")), _int(b, "edit_id"))),

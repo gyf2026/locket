@@ -11,6 +11,17 @@ const LANG = (() => {
 })();
 
 const UI = {
+ "纠正": "Correct",
+ "说说哪里需要改": "Tell us what needs correcting",
+ "提交纠正": "Submit correction",
+ "正在纠正…": "Correcting…",
+ "已纠正": "Corrected",
+ "请先在「记忆整理」里启用模型": "Enable a model in Organize memories first",
+ "模型无法确定该怎么改，请补充具体内容": "Add more detail so the model knows what to change",
+ "无法连接记忆整理模型，请稍后重试": "Could not connect to the memory model. Try again shortly.",
+ "模型未返回有效的更正，请换一种表述重试": "The model could not produce a valid edit. Try rephrasing your correction.",
+ "这条记忆已经符合你的说明": "This memory already matches your correction",
+ "这条记忆在纠正期间已经被修改，请刷新后重试": "This memory changed while the correction ran. Refresh and try again.",
  "局域网和 HTTPS 都支持 ESP32 设备、手机等终端。": "ESP32 devices, phones and other devices can connect over LAN or HTTPS.",
  "ESP32 音频地址": "ESP32 audio URL",
  "小智配网地址": "Xiaozhi setup URL",
@@ -38,10 +49,6 @@ const UI = {
  "音频采集": "Audio capture",
  "连接与设备": "Connections & devices",
  "系统": "System",
- "记忆纠错词表": "Memory correction glossary",
- "每行一个姓名、地点或项目名": "One person, place or project name per line",
- "整理时会参考这里的词和数据库里的已知人名。只在上下文支持时采用候选，原始转写保留。": "Organization uses this glossary and known names from your database. It considers corrections only when supported by context and keeps the original transcript.",
- "保存词表": "Save glossary",
  "HTTPS 与远程访问": "HTTPS and remote access",
  "先开启 Tailscale 访问，或填写其他隧道的公网地址。": "Enable Tailscale or enter the public URL of another tunnel first.",
  "测试与阈值": "Testing and threshold",
