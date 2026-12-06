@@ -1,0 +1,363 @@
+import { useEffect, useMemo, useState } from "react";
+import { ExternalLink, KeyRound, Play, RefreshCw, Save } from "lucide-react";
+import { Badge } from "../components/Badge";
+import { Button } from "../components/Button";
+import { useToast } from "../components/Toast";
+import { useI18n } from "../i18n";
+import { apiPost, getAdminToken } from "../lib/api";
+import type { LlmPreset, SettingsResponse } from "../lib/types";
+import type { LiveStatusState } from "../lib/useLiveStatus";
+import { useConsoleAction } from "./consoleHelpers";
+
+export interface LlmConfigFormProps {
+  settings: SettingsResponse;
+  live: LiveStatusState;
+  initialProviderId?: string;
+  onSaved?: () => void;
+}
+
+export function LlmConfigForm({
+  settings,
+  live,
+  initialProviderId,
+  onSaved,
+}: LlmConfigFormProps) {
+  const { t, tb } = useI18n();
+  const { showError } = useToast();
+  const act = useConsoleAction(live);
+
+  const presets = settings.llm.presets;
+  const startId = initialProviderId || settings.llm.provider || settings.llm.default;
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    return presets.find((p) => p.id === startId)?.id ?? presets[0]?.id ?? "";
+  });
+
+  const currentPreset: LlmPreset | undefined = useMemo(
+    () => presets.find((p) => p.id === selectedId) ?? presets[0],
+    [presets, selectedId],
+  );
+
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [baseUrlInput, setBaseUrlInput] = useState(() =>
+    startId === settings.llm.provider ? settings.llm.base_url : "",
+  );
+  // Single canonical modelValue state: dropdown updates it, manual input edits it directly.
+  const [modelValue, setModelValue] = useState(() =>
+    startId === settings.llm.provider ? settings.llm.model : "",
+  );
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [consentChecked, setConsentChecked] = useState(() => currentPreset?.consented ?? false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [oauthBusy, setOauthBusy] = useState(false);
+
+  const isLocalHostNoToken = useMemo(() => {
+    if (typeof window === "undefined") return false;
+    const host = window.location.hostname;
+    return !getAdminToken() && (host === "localhost" || host === "127.0.0.1" || host === "[::1]");
+  }, []);
+
+  useEffect(() => {
+    if (!currentPreset) return;
+    setApiKeyInput("");
+    setBaseUrlInput(currentPreset.id === settings.llm.provider ? settings.llm.base_url : "");
+    setModelValue(currentPreset.id === settings.llm.provider ? settings.llm.model : "");
+    setAvailableModels([]);
+    setConsentChecked(Boolean(currentPreset.consented));
+    setStatusMessage("");
+  }, [currentPreset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!currentPreset) return null;
+
+  const buildPayloadBase = () => ({
+    provider: currentPreset.id,
+    base_url: currentPreset.id === "custom" ? baseUrlInput.trim() : null,
+    api_key: apiKeyInput.trim() || null,
+  });
+
+  const handleLoadModels = async () => {
+    setLoadingModels(true);
+    setStatusMessage(t("读取中…"));
+    try {
+      const res = await apiPost<{ models: string[]; suggested?: string }>(
+        "/api/admin/llm/models",
+        buildPayloadBase(),
+      );
+      const list = res.models ?? [];
+      setAvailableModels(list);
+      const target = res.suggested || (modelValue && list.includes(modelValue) ? modelValue : "");
+      if (target) {
+        setModelValue(target);
+      } else if (!modelValue.trim() && list.length > 0) {
+        setModelValue(list[0]);
+      }
+      setStatusMessage(
+        t("找到 {0} 个模型", list.length) + (res.suggested ? t(",推荐 {0}", res.suggested) : ""),
+      );
+    } catch (err) {
+      setStatusMessage("");
+      showError(err);
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setStatusMessage(t("测试中…"));
+    try {
+      const res = await apiPost<{ reply: string }>("/api/admin/llm/test", {
+        ...buildPayloadBase(),
+        model: modelValue.trim(),
+      });
+      setStatusMessage(t("测试成功,模型回复:") + (res.reply ?? ""));
+    } catch (err) {
+      setStatusMessage("");
+      showError(err);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const res = await act(
+        () =>
+          apiPost("/api/admin/llm", {
+            ...buildPayloadBase(),
+            model: modelValue.trim(),
+            consent: consentChecked,
+          }),
+        t("已保存,马上生效"),
+      );
+      if (res) {
+        onSaved?.();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpenRouterLogin = async () => {
+    setOauthBusy(true);
+    try {
+      const res = await apiPost<{ url: string }>("/api/admin/llm/openrouter/start", {});
+      if (res.url) {
+        window.location.href = res.url;
+      }
+    } catch (err) {
+      showError(err);
+      setOauthBusy(false);
+    }
+  };
+
+  const needsKey = currentPreset.auth !== "none";
+  const selectModelValue = availableModels.includes(modelValue) ? modelValue : "";
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        {presets.map((preset) => {
+          const active = preset.id === currentPreset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => setSelectedId(preset.id)}
+              className={`flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                active
+                  ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-secondary)]"
+              }`}
+            >
+              <div className="flex w-full items-center justify-between gap-1">
+                <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                  {tb(preset.name)}
+                </span>
+                {preset.id === settings.llm.provider && settings.llm.enabled && (
+                  <Badge tone="accent">{t("当前")}</Badge>
+                )}
+              </div>
+              <div className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]">
+                {preset.local
+                  ? t("本地")
+                  : preset.id === "custom"
+                    ? t("OpenAI 兼容地址")
+                    : t("云端")}
+                {preset.key.set ? t(" · 已有密钥") : ""}
+                {preset.consented ? t(" · 已确认") : ""}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+        {currentPreset.id === "custom" ? (
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-[var(--text-muted)]">Base URL</span>
+            <input
+              type="text"
+              className="lk-input w-full text-sm"
+              placeholder="https://…/v1"
+              value={baseUrlInput}
+              onChange={(e) => setBaseUrlInput(e.target.value)}
+            />
+          </label>
+        ) : (
+          <div className="text-xs text-[var(--text-muted)]">
+            {t("地址:")}
+            <code className="font-mono text-[var(--text-primary)]">{currentPreset.base_url}</code>
+          </div>
+        )}
+
+        {currentPreset.local && (
+          <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+            {t("需要先在电脑上安装并运行 Ollama,并拉取一个模型(例如 ollama pull qwen3:4b)。")}{" "}
+            {currentPreset.key_url && (
+              <a
+                href={currentPreset.key_url}
+                target="_blank"
+                rel="noopener"
+                className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+              >
+                <span>{t("下载 Ollama")}</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            )}
+          </p>
+        )}
+
+        {needsKey && (
+          <div className="space-y-1.5">
+            <label className="block space-y-1">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  API Key{currentPreset.auth === "optional" ? t("(可选)") : ""}
+                </span>
+              </span>
+              <input
+                type="password"
+                autoComplete="off"
+                className="lk-input w-full text-sm"
+                placeholder={
+                  currentPreset.key.set
+                    ? t("已保存 {0},留空则不修改", currentPreset.key.hint)
+                    : t("粘贴 API Key")
+                }
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+              />
+            </label>
+            {currentPreset.key_url && (
+              <div>
+                <a
+                  href={currentPreset.key_url}
+                  target="_blank"
+                  rel="noopener"
+                  className="inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:underline"
+                >
+                  <span>{t("去获取密钥")}</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            )}
+          </div>
+        )}
+
+        {currentPreset.oauth && (
+          <div>
+            {isLocalHostNoToken ? (
+              <Button size="sm" disabled={oauthBusy} onClick={handleOpenRouterLogin}>
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("用 OpenRouter 账号登录(自动取得密钥)")}</span>
+              </Button>
+            ) : (
+              <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                {t("用令牌访问时不能使用 OpenRouter 登录(Docker 也是这种情况),请在 openrouter.ai 创建 API Key 后粘贴到上面。")}
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-[var(--text-muted)]">{t("模型")}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button disabled={loadingModels} onClick={handleLoadModels}>
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingModels ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              <span>{t("读取模型列表")}</span>
+            </Button>
+
+            <select
+              aria-label={t("模型")}
+              className="lk-input min-w-44 flex-1 text-sm"
+              value={selectModelValue}
+              onChange={(e) => {
+                if (e.target.value) {
+                  setModelValue(e.target.value);
+                }
+              }}
+            >
+              <option value="">
+                {availableModels.length > 0 ? t("或直接输入模型名") : t("先点「读取模型列表」")}
+              </option>
+              {availableModels.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="text"
+              aria-label={t("或直接输入模型名")}
+              className="lk-input min-w-48 flex-1 font-mono text-sm"
+              placeholder={t("或直接输入模型名")}
+              value={modelValue}
+              onChange={(e) => setModelValue(e.target.value)}
+            />
+          </div>
+        </div>
+
+        {!currentPreset.local && (
+          <label className="flex items-start gap-2 text-xs leading-relaxed text-[var(--text-primary)] cursor-pointer">
+            <input
+              type="checkbox"
+              className="mt-0.5 shrink-0"
+              checked={consentChecked}
+              onChange={(e) => setConsentChecked(e.target.checked)}
+            />
+            <span>
+              {t(
+                "我了解:启用后,转写文本、摘要和画像会发送到 {0}({1}),用于整理记忆和回答问题。录音本身不会发送。",
+                tb(currentPreset.name),
+                currentPreset.base_url || t("你填写的地址"),
+              )}
+            </span>
+          </label>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <Button disabled={testing || saving} onClick={handleTest}>
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("发送测试消息")}</span>
+          </Button>
+          <Button variant="primary" disabled={saving || testing} onClick={handleSave}>
+            <Save className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("保存并启用")}</span>
+          </Button>
+          {statusMessage && (
+            <span className="text-xs text-[var(--text-muted)]">{statusMessage}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

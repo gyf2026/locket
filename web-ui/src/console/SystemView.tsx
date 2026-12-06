@@ -1,0 +1,648 @@
+import { useCallback, useEffect, useState } from "react";
+import { ChevronDown, Download, HardDrive, Shield, Upload } from "lucide-react";
+import { Badge } from "../components/Badge";
+import { Banner } from "../components/Banner";
+import { Button } from "../components/Button";
+import { Card } from "../components/Card";
+import { useConfirm } from "../components/ConfirmDialog";
+import { SegmentedControl } from "../components/SegmentedControl";
+import { useToast } from "../components/Toast";
+import { useI18n } from "../i18n";
+import { apiGet, apiPost, archiveRequest } from "../lib/api";
+import { todayStr } from "../lib/format";
+import type {
+  ArchiveImportResult,
+  ArchivePreview,
+  AutostartStatus,
+  SettingsResponse,
+} from "../lib/types";
+import type { LiveStatusState } from "../lib/useLiveStatus";
+import { navigateTo, type ParsedRoute } from "../router";
+import { useConsoleAction } from "./consoleHelpers";
+
+type SystemTab = "general" | "transfer";
+type ArchiveScope = "memories" | "voiceprints" | "settings";
+
+const ALL_ARCHIVE_SCOPES: ArchiveScope[] = ["memories", "voiceprints", "settings"];
+
+export interface SystemViewProps {
+  route: ParsedRoute;
+  live: LiveStatusState;
+  onRestart: () => Promise<void>;
+}
+
+export function SystemView({ route, live, onRestart }: SystemViewProps) {
+  const { t } = useI18n();
+  const confirm = useConfirm();
+  const { toast, showError } = useToast();
+  const act = useConsoleAction(live);
+
+  const rawTab = route.params.get("tab");
+  const activeTab: SystemTab = rawTab === "transfer" ? "transfer" : "general";
+  const setTab = (next: SystemTab) => {
+    navigateTo(`#/console/system?tab=${next}`);
+  };
+
+  const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // General form
+  const [intervalMin, setIntervalMin] = useState("10");
+  const [audioHours, setAudioHours] = useState("24");
+  const [timezone, setTimezone] = useState("");
+
+  // Export state
+  const [exportScopes, setExportScopes] = useState<ArchiveScope[]>(["memories"]);
+  const [exportStart, setExportStart] = useState("");
+  const [exportEnd, setExportEnd] = useState("");
+  const [exporting, setExporting] = useState(false);
+
+  // Import state
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importPreview, setImportPreview] = useState<ArchivePreview | null>(null);
+  const [previewError, setPreviewError] = useState("");
+  const [importScopes, setImportScopes] = useState<ArchiveScope[]>([]);
+  const [consentVoice, setConsentVoice] = useState(false);
+  const [confirmCloud, setConfirmCloud] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<ArchiveImportResult | null>(null);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [s, auto] = await Promise.all([
+        apiGet<SettingsResponse>("/api/admin/settings"),
+        apiGet<AutostartStatus>("/api/admin/autostart").catch(() => null),
+      ]);
+      setSettings(s);
+      setAutostart(auto);
+      setIntervalMin(String(s.general.summarize_interval_minutes));
+      setAudioHours(String(s.general.audio_hours));
+      setTimezone(s.general.timezone || "");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const archiveScopeLabel = (scope: ArchiveScope): string => {
+    if (scope === "memories") return t("记忆与转写");
+    if (scope === "voiceprints") return t("声纹样本");
+    return t("系统配置");
+  };
+
+  const handleSaveGeneral = async () => {
+    await act(
+      () =>
+        apiPost("/api/admin/general", {
+          summarize_interval_minutes: Number(intervalMin),
+          audio_hours: Number(audioHours),
+          timezone: timezone.trim(),
+        }),
+      t("已保存"),
+    );
+    await loadData();
+  };
+
+  const handleToggleAutostart = async (enabled: boolean) => {
+    await act(
+      () => apiPost("/api/admin/autostart", { enabled }),
+      enabled ? t("已设为登录后自动运行") : t("已取消开机自动运行"),
+    );
+    await loadData();
+  };
+
+  const handleExport = async () => {
+    if (exportScopes.length === 0) {
+      toast(t("请先选择迁移范围"), true);
+      return;
+    }
+    setExporting(true);
+    try {
+      const blob = await archiveRequest<Blob>("export", {
+        scopes: exportScopes.join(","),
+        since: exportStart,
+        until: exportEnd,
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `locket-${todayStr()}.json`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleSelectImportFile = async (file: File | null) => {
+    setImportFile(file);
+    setImportPreview(null);
+    setPreviewError("");
+    setImportResult(null);
+    setConsentVoice(false);
+    setConfirmCloud(false);
+    if (!file) return;
+
+    try {
+      const data = await archiveRequest<ArchivePreview>("import", { preview: "1" }, file);
+      setImportPreview(data);
+      const available = (data.scopes as ArchiveScope[]).filter(
+        (key) => key !== "settings" || !data.settings_error,
+      );
+      setImportScopes(available.includes("memories") ? ["memories"] : []);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImportSubmit = async () => {
+    if (!importFile || importing) return;
+    if (importScopes.length === 0) {
+      toast(t("请先选择迁移范围"), true);
+      return;
+    }
+    const ok = await confirm({
+      title: t("导入所选内容"),
+      message: t("将所选内容合并到当前 Locket？导入的设置会替换相应配置。"),
+      confirmLabel: t("导入"),
+    });
+    if (!ok) return;
+
+    setImporting(true);
+    try {
+      const res = await archiveRequest<ArchiveImportResult>(
+        "import",
+        {
+          scopes: importScopes.join(","),
+          confirm_cloud: confirmCloud ? "1" : "0",
+          consent_voice: consentVoice ? "1" : "0",
+        },
+        importFile,
+      );
+      setImportResult(res);
+      await live.refreshNow();
+      await loadData();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  if (loading && !settings) {
+    return (
+      <Card title={t("系统与迁移")}>
+        <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
+      </Card>
+    );
+  }
+
+  if (!settings) return null;
+
+  const g = settings.general;
+  const asrLine =
+    settings.asr.provider === "local"
+      ? t("本地转写，录音不离开电脑")
+      : t("云端 {0}:录音会上传到这里", settings.asr.cloud.base_url);
+  const llmLine = !settings.llm.enabled
+    ? t("未启用")
+    : settings.llm.is_local
+      ? t("本地 {0}", settings.llm.base_url)
+      : t("云端 {0}:转写文本、摘要和画像会发送到这里", settings.llm.base_url);
+
+  const availableImportScopes = importPreview
+    ? (importPreview.scopes as ArchiveScope[]).filter(
+        (key) => key !== "settings" || !importPreview.settings_error,
+      )
+    : [];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("系统与迁移")}</h1>
+        <SegmentedControl<SystemTab>
+          value={activeTab}
+          onChange={setTab}
+          ariaLabel={t("系统与迁移")}
+          options={[
+            { value: "general", label: t("隐私与通用") },
+            { value: "transfer", label: t("导入与导出") },
+          ]}
+        />
+      </div>
+
+      {/* TAB 1: GENERAL & PRIVACY */}
+      {activeTab === "general" && (
+        <div className="space-y-4">
+          {settings.env_overrides.length > 0 && (
+            <Banner tone="warn">
+              {t("以下配置被环境变量覆盖,在这里修改不会生效:")}
+              {settings.env_overrides.join(t("、"))}
+            </Banner>
+          )}
+
+          <Card title={t("通用")}>
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="flex flex-col justify-between gap-1.5">
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    {t("整理间隔(分钟)")}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    className="lk-input w-full text-sm tabular-nums"
+                    value={intervalMin}
+                    onChange={(e) => setIntervalMin(e.target.value)}
+                  />
+                </label>
+
+                <label className="flex flex-col justify-between gap-1.5">
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    {t("录音保留时长（小时，默认 24）")}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={8760}
+                    className="lk-input w-full text-sm tabular-nums"
+                    value={audioHours}
+                    onChange={(e) => setAudioHours(e.target.value)}
+                  />
+                </label>
+
+                <label className="flex flex-col justify-between gap-1.5">
+                  <span className="text-xs font-medium text-[var(--text-muted)]">{t("时区")}</span>
+                  <input
+                    type="text"
+                    className="lk-input w-full text-sm"
+                    placeholder={t("留空使用系统时区,如 Asia/Shanghai")}
+                    value={timezone}
+                    onChange={(e) => setTimezone(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div>
+                <Button variant="primary" onClick={handleSaveGeneral}>
+                  {t("保存")}
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <Shield className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{t("数据去哪里")}</span>
+              </span>
+            }
+          >
+            <div className="space-y-3">
+              <div className="table-wrap">
+                <table>
+                  <tbody>
+                    <tr>
+                      <th className="w-36">{t("语音识别")}</th>
+                      <td>
+                        <Badge tone={settings.asr.provider === "local" ? "local" : "cloud"}>
+                          {settings.asr.provider === "local" ? t("本地") : t("云端")}
+                        </Badge>{" "}
+                        <span className="text-sm">{asrLine}</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <th>{t("记忆整理")}</th>
+                      <td>
+                        <Badge
+                          tone={
+                            !settings.llm.enabled
+                              ? "warn"
+                              : settings.llm.is_local
+                                ? "local"
+                                : "cloud"
+                          }
+                        >
+                          {!settings.llm.enabled
+                            ? t("未启用")
+                            : settings.llm.is_local
+                              ? t("本地")
+                              : t("云端")}
+                        </Badge>{" "}
+                        <span className="text-sm">{llmLine}</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <th>{t("语音合成")}</th>
+                      <td>
+                        <Badge tone={settings.tts.provider === "local" ? "local" : "cloud"}>
+                          {settings.tts.provider === "local" ? t("本地") : t("云端")}
+                        </Badge>{" "}
+                        <span className="text-sm">
+                          {settings.tts.provider === "local"
+                            ? t("本地")
+                            : t("云端 {0}", settings.tts.cloud_host)}
+                        </span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <th>{t("声纹")}</th>
+                      <td className="text-sm">
+                        {settings.speaker.enrolled ? t("已录入,只存本机") : t("未录入")}
+                      </td>
+                    </tr>
+                    <tr>
+                      <th>{t("数据目录")}</th>
+                      <td className="font-mono text-xs break-all">{g.data_dir}</td>
+                    </tr>
+                    <tr>
+                      <th>{t("配置文件")}</th>
+                      <td className="font-mono text-xs break-all">{g.config_path}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <p className="m-0 text-xs text-[var(--text-muted)]">
+                {t("录音原件按设定时长自动删除，标记保存的录音除外。转写和摘要会继续保留。")}
+              </p>
+            </div>
+          </Card>
+
+          {autostart && autostart.supported && (
+            <Card
+              title={
+                <span className="flex items-center gap-1.5">
+                  <HardDrive className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                  <span>{t("开机自动运行")}</span>
+                </span>
+              }
+              subtitle={t(
+                "登录电脑后 Locket 在后台自动运行,不用一直开着终端;异常退出时自动重启。",
+              )}
+            >
+              <div className="space-y-3">
+                <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autostart.installed}
+                    onChange={(e) => handleToggleAutostart(e.target.checked)}
+                  />
+                  <span>{t("登录后自动运行 Locket")}</span>
+                </label>
+
+                {autostart.installed && (
+                  <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                    {autostart.running
+                      ? t("现在正在后台运行。")
+                      : t(
+                          "下次登录时生效。要现在就切换到后台运行:在运行 Locket 的终端按 Ctrl+C 停止,然后运行 uv run locket service start。",
+                        )}
+                  </p>
+                )}
+
+                {autostart.installed && autostart.log_file && (
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+                    <dt className="text-[var(--text-muted)]">{t("日志")}</dt>
+                    <dd className="m-0 font-mono break-all">{autostart.log_file}</dd>
+                  </dl>
+                )}
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: TRANSFER (IMPORT & EXPORT) */}
+      {activeTab === "transfer" && (
+        <div className="space-y-4">
+          <p className="m-0 text-sm text-[var(--text-muted)]">
+            {t("迁移档案可在 Windows、macOS 和 Linux 间使用。档案可能包含私密内容，请妥善保管。")}
+          </p>
+
+          <Card title={t("导出")}>
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                {ALL_ARCHIVE_SCOPES.map((scope) => (
+                  <label
+                    key={scope}
+                    className="flex items-center gap-2 text-sm cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={exportScopes.includes(scope)}
+                      onChange={() =>
+                        setExportScopes((prev) =>
+                          prev.includes(scope)
+                            ? prev.filter((item) => item !== scope)
+                            : [...prev, scope],
+                        )
+                      }
+                    />
+                    <span>{archiveScopeLabel(scope)}</span>
+                  </label>
+                ))}
+              </div>
+
+              <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+                <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
+                  <span>{t("按日期导出记忆")}</span>
+                  <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                </summary>
+                <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] p-3.5 sm:grid-cols-2">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-[var(--text-muted)]">
+                      {t("开始日期")}
+                    </span>
+                    <input
+                      type="date"
+                      className="lk-input w-full text-sm"
+                      value={exportStart}
+                      onChange={(e) => setExportStart(e.target.value)}
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-[var(--text-muted)]">
+                      {t("结束日期（不含）")}
+                    </span>
+                    <input
+                      type="date"
+                      className="lk-input w-full text-sm"
+                      value={exportEnd}
+                      onChange={(e) => setExportEnd(e.target.value)}
+                    />
+                  </label>
+                </div>
+              </details>
+
+              <p className="m-0 text-xs text-[var(--text-muted)]">
+                {t("包含选中的内容。原始音频、模型文件、API 密钥和令牌需在目标机器上单独处理。")}
+              </p>
+
+              <div>
+                <Button variant="primary" disabled={exporting} onClick={handleExport}>
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <span>{t("导出所选内容")}</span>
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          <Card title={t("导入")}>
+            <div className="space-y-4">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  {t("选择 Locket 档案")}
+                </span>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  disabled={importing}
+                  className="block text-sm"
+                  onChange={(e) => void handleSelectImportFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
+
+              {previewError && <Banner tone="bad">{previewError}</Banner>}
+
+              {importPreview && (
+                <div className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+                  <p className="m-0 text-sm text-[var(--text-muted)] tabular-nums">
+                    {t(
+                      "档案中有 {0} 条记忆、{1} 句转写、{2} 份声纹。",
+                      importPreview.memories,
+                      importPreview.segments,
+                      importPreview.voiceprints,
+                    )}
+                  </p>
+
+                  <div className="space-y-1.5">
+                    {availableImportScopes.map((scope) => (
+                      <label
+                        key={scope}
+                        className="flex items-center gap-2 text-sm cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={importScopes.includes(scope)}
+                          onChange={() =>
+                            setImportScopes((prev) =>
+                              prev.includes(scope)
+                                ? prev.filter((item) => item !== scope)
+                                : [...prev, scope],
+                            )
+                          }
+                        />
+                        <span>{archiveScopeLabel(scope)}</span>
+                      </label>
+                    ))}
+                  </div>
+
+                  {importPreview.settings.length > 0 && (
+                    <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+                      <summary className="flex cursor-pointer items-center justify-between px-3 py-2 text-xs font-medium select-none">
+                        <span>{t("查看将修改的设置")}</span>
+                        <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                      </summary>
+                      <ul className="m-0 border-t border-[var(--border-hairline)] px-6 py-2 text-xs space-y-1">
+                        {importPreview.settings.map((key) => (
+                          <li key={key} className="font-mono">
+                            {key}
+                            {importPreview.endpoints[key]
+                              ? ` · ${importPreview.endpoints[key]}`
+                              : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+
+                  {importPreview.settings_error && (
+                    <Banner tone="warn">{importPreview.settings_error}</Banner>
+                  )}
+
+                  {importPreview.scopes.includes("voiceprints") && (
+                    <label className="flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 shrink-0"
+                        checked={consentVoice}
+                        onChange={(e) => setConsentVoice(e.target.checked)}
+                      />
+                      <span>{t("如包含他人声纹，我已获得对方同意。")}</span>
+                    </label>
+                  )}
+
+                  {importPreview.cloud.length > 0 && (
+                    <label className="flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 shrink-0"
+                        checked={confirmCloud}
+                        onChange={(e) => setConfirmCloud(e.target.checked)}
+                      />
+                      <span>
+                        {t("我同意导入后相应数据可发送到这些云端地址。")}{" "}
+                        {importPreview.cloud.join(" · ")}
+                      </span>
+                    </label>
+                  )}
+
+                  <div>
+                    <Button
+                      variant="primary"
+                      disabled={availableImportScopes.length === 0 || importing}
+                      onClick={handleImportSubmit}
+                    >
+                      <Upload className="h-4 w-4" aria-hidden="true" />
+                      <span>{t("导入所选内容")}</span>
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {importResult && (
+                <div className="space-y-2" role="status">
+                  <Banner tone="ok">
+                    <div>
+                      {t(
+                        "已导入 {0} 条记忆、{1} 句转写、{2} 份声纹。",
+                        importResult.memories ?? 0,
+                        importResult.segments ?? 0,
+                        importResult.voiceprints ?? 0,
+                      )}
+                      {importResult.already_imported && ` ${t("此档案的记忆已导入。")}`}
+                    </div>
+                  </Banner>
+                  {importResult.settings_error && (
+                    <Banner tone="warn">{importResult.settings_error}</Banner>
+                  )}
+                  {importResult.restart_needed && importResult.restart_needed.length > 0 && (
+                    <Banner
+                      tone="warn"
+                      actions={
+                        <Button size="sm" variant="primary" onClick={onRestart}>
+                          {t("重启服务")}
+                        </Button>
+                      }
+                    >
+                      {t("应用部分配置需要重启。")}
+                    </Banner>
+                  )}
+                </div>
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}

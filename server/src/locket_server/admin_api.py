@@ -37,7 +37,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 # 页面只加载自己的脚本和样式;录音页需要连接 WebSocket
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-    "connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    "connect-src 'self' ws: wss:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
 PAGE_HEADERS = {"Content-Security-Policy": CSP, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 WRITE_HEADER = "x-locket-admin"
@@ -92,9 +92,11 @@ def check_write(request: Request) -> None:
 
 
 async def _body(request: Request, max_bytes: int = MAX_BODY) -> dict[str, Any]:
-    raw = await request.body()
-    if len(raw) > max_bytes:
-        raise ApiError(413, "请求太大")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > max_bytes:
+            raise ApiError(413, "请求太大")
+        raw.extend(chunk)
     if not raw:
         return {}
     try:
@@ -206,6 +208,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
     """(方法, 路径, 处理函数)。GET 的参数来自查询字符串,POST 来自 JSON。"""
     a, s = admin, service
     return [
+        ("GET", "/session", lambda p, b: {"can_delete_day": {"owner", "delete"} <= p.scopes}),
         ("GET", "/settings", lambda p, b: a.get_settings(p)),
         ("GET", "/log", lambda p, b: a.admin_log(p, int(b.get("limit", 50)))),
         # 输入源
@@ -346,17 +349,26 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
                         tmp.write(chunk)
                 if total == 0:
                     raise InvalidInput("音频内容不能为空")
-                ingest = getattr(admin.rt, "ingest", None)
-                if ingest is not None:
-                    from .ingest import FileSource, SourceUnavailable
+                from .ingest import FileSource, SourceUnavailable
 
-                    try:
-                        await ingest.run_source(FileSource(tmp_path))
-                    except SourceUnavailable as err:
-                        raise InvalidInput(str(err)) from None
-                    except Exception as err:
-                        raise InvalidInput(f"无法解码音频文件: {err}") from None
-                return {"queued": True, "filename": safe_name}
+                ingest = getattr(admin.rt, "ingest", None)
+                if ingest is None:
+                    raise ApiError(503, "转写服务尚未就绪，请稍后重试")
+                try:
+                    session = await ingest.run_source(FileSource(
+                        tmp_path, display_name=safe_name, max_pcm_bytes=MAX_INGEST_PCM_BYTES,
+                    ))
+                except SourceUnavailable as err:
+                    raise InvalidInput(str(err)) from None
+                except Exception as err:
+                    raise InvalidInput(f"无法解码音频文件: {err}") from None
+                first = session.first_segment_at
+                return {
+                    "queued": session.queued_segments > 0,
+                    "queued_segments": session.queued_segments,
+                    "filename": safe_name,
+                    "transcript_date": first.astimezone(service.tz).date().isoformat() if first else None,
+                }
             finally:
                 if tmp_path is not None:
                     tmp_path.unlink(missing_ok=True)
@@ -374,6 +386,8 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             return _error(403, str(err))
 
         def snapshot() -> str:
+            p = resolve_admin(request, store)
+            service._require(p, "read")
             payload = {
                 "status": service.get_status(p),
                 "organize": admin.organize_status(p),
@@ -388,7 +402,10 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             while True:
                 if await request.is_disconnected():
                     break
-                snap = await run_in_threadpool(snapshot)
+                try:
+                    snap = await run_in_threadpool(snapshot)
+                except (ApiError, PermissionDenied):
+                    break
                 now = time.monotonic()
                 if snap != last_json:
                     last_json = snap
@@ -477,6 +494,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
 
 MAX_AUDIO_BODY = 4 * 1024 * 1024
 MAX_INGEST_BYTES = 50 * 1024 * 1024
+MAX_INGEST_PCM_BYTES = 256 * 1024 * 1024
 ALLOWED_AUDIO_EXTS = frozenset({".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm", ".mp4", ".aac"})
 
 

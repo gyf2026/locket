@@ -478,6 +478,8 @@ export interface PhoneAddResult {
 }
 
 export interface IngestResult {
+  queued_segments: number;
+  transcript_date: string | null;
   queued: boolean;
   filename: string;
 }

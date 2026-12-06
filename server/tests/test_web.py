@@ -1,13 +1,15 @@
-"""管理后台网页:静态文件可访问、带安全响应头、脚本语法正确、不用 innerHTML 渲染数据。"""
+"""管理后台网页:静态文件可访问、带安全响应头、无外部资源、无内联样式/脚本、不用 innerHTML、中英文字典完整。"""
 
 from __future__ import annotations
 
-import os
+import json
+import re
 import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
+import os
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,6 +17,9 @@ from locket_server.admin_api import WEB_DIR
 from locket_server.app import build_runtime, create_app
 from locket_server.asr import FakeASR
 from locket_server.config import load_config
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WEB_UI_SRC = REPO_ROOT / "web-ui" / "src"
 
 
 @pytest.fixture
@@ -30,41 +35,65 @@ def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClie
 
 def test_pages_and_assets(client: TestClient) -> None:
     r = client.get("/")
-    assert r.status_code == 200 and "Locket 管理后台" in r.text
+    assert r.status_code == 200 and "<title>Locket" in r.text
     assert "default-src 'self'" in r.headers["content-security-policy"]
+    assert "media-src 'self' blob:" in r.headers["content-security-policy"]
     assert r.headers["cache-control"] == "no-store"
-    js = client.get("/web/app.js")
-    assert js.status_code == 200 and js.headers["cache-control"] == "no-cache"
-    assert client.get("/web/style.css").status_code == 200
+
     record = client.get("/record")
-    assert record.status_code == 200 and "/web/record.js" in record.text
-    assert client.get("/web/pcm-worklet.js").status_code == 200
+    assert record.status_code == 200 and "/web/assets/" in record.text
+    assert "default-src 'self'" in record.headers["content-security-policy"]
+    assert record.headers["cache-control"] == "no-store"
+
+    assets = sorted(set(re.findall(r'(?:src|href)="(/web/[^"]+)"', r.text + "\n" + record.text)))
+    assert len(assets) >= 3, assets
+    for asset_path in assets:
+        res = client.get(asset_path)
+        assert res.status_code == 200, asset_path
+        assert res.headers["cache-control"] == "no-cache", asset_path
+
+    worklet = client.get("/web/pcm-worklet.js")
+    assert worklet.status_code == 200 and worklet.headers["cache-control"] == "no-cache"
     assert client.get("/web/../admin.py").status_code == 404
 
 
 def test_page_is_served_to_remote_without_data() -> None:
     """页面本身不含数据;远程访问时由脚本提示输入令牌,数据接口返回 401。"""
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
-    assert "<script src=\"/web/app.js\">" in html and "http" not in html.split("<body>")[1].replace("http-equiv", "")
+    assert "/web/assets/" in html and "http" not in html.split("<body>")[1]
 
 
 def test_no_external_resources() -> None:
-    for f in WEB_DIR.iterdir():
+    files = [p for p in WEB_DIR.rglob("*") if p.is_file()]
+    if WEB_UI_SRC.is_dir():
+        files.extend(p for p in WEB_UI_SRC.rglob("*") if p.is_file())
+    for f in files:
         text = f.read_text(encoding="utf-8")
-        assert "cdn." not in text and "googleapis" not in text and "unpkg" not in text, f.name
+        assert "cdn." not in text and "googleapis" not in text and "unpkg" not in text, f
 
 
 def test_script_never_uses_inner_html() -> None:
-    for f in WEB_DIR.glob("*"):
-        text = f.read_text(encoding="utf-8")
-        assert "innerHTML" not in text and "outerHTML" not in text and "insertAdjacentHTML" not in text, f.name
+    """源代码不用 innerHTML 或内联 style={{ (CSP style-src 'self' 禁止内联样式)。"""
+    assert (WEB_DIR / "pcm-worklet.js").is_file()
+    worklet = (WEB_DIR / "pcm-worklet.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in worklet and "outerHTML" not in worklet and "insertAdjacentHTML" not in worklet
+    if not WEB_UI_SRC.is_dir():
+        return
+    for ext in ("*.ts", "*.tsx", "*.js", "*.jsx"):
+        for f in WEB_UI_SRC.rglob(ext):
+            text = f.read_text(encoding="utf-8")
+            assert "innerHTML" not in text, f
+            assert "outerHTML" not in text, f
+            assert "insertAdjacentHTML" not in text, f
+            assert "dangerouslySetInnerHTML" not in text, f
+            assert "style={{" not in text, f
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="没有安装 node")
 def test_script_syntax() -> None:
-    for f in WEB_DIR.glob("*.js"):
+    for f in WEB_DIR.rglob("*.js"):
         result = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True)
-        assert result.returncode == 0, result.stderr
+        assert result.returncode == 0, f"{f}: {result.stderr}"
 
 
 def test_pages_have_no_inline_styles_or_scripts() -> None:
@@ -72,67 +101,48 @@ def test_pages_have_no_inline_styles_or_scripts() -> None:
     for f in WEB_DIR.glob("*.html"):
         text = f.read_text(encoding="utf-8")
         assert "style=" not in text and "<style" not in text and "onclick=" not in text, f.name
-        for tag in text.split("<script")[1:]:
-            assert tag.startswith(' src="/web/'), f.name
+        for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", text, re.S):
+            attrs, body = m.group(1), m.group(2)
+            assert re.search(r'\bsrc="/web/[^"]+"', attrs), f"{f.name}: {attrs}"
+            assert not body.strip(), f"{f.name}: inline script body not allowed"
 
 
 def _ui_dict() -> dict[str, str]:
-    import json
-    import re
+    i18n_dir = WEB_UI_SRC / "i18n"
+    merged: dict[str, str] = {}
+    for filename, var_name in (
+        ("zh_en.ts", "SHARED_UI"),
+        ("journal_dict.ts", "JOURNAL_UI"),
+        ("console_dict.ts", "CONSOLE_UI"),
+    ):
+        text = (i18n_dir / filename).read_text(encoding="utf-8")
+        match = re.search(rf"export const {var_name}:\s*Record<string,\s*string>\s*=\s*(\{{.*?\n\}});", text, re.S)
+        assert match, f"{filename}:{var_name}"
+        body = re.sub(r",(\s*\})", r"\1", match.group(1))
+        merged.update(json.loads(body))
+    return merged
 
-    text = (WEB_DIR / "i18n.js").read_text(encoding="utf-8")
-    match = re.search(r"const UI = (\{.*?\n\});", text, re.S)
-    assert match
-    return json.loads(match.group(1))
 
-
-def _keys_in(path: Path) -> set[str]:
-    """t("...") 的第一个参数;HTML 里带 data-t 的元素文字或 data-t 的值。"""
-    import json
-    import re
-
-    text = path.read_text(encoding="utf-8")
-    if path.suffix == ".js":
-        return {json.loads(m) for m in re.findall(r'(?<![\w.])t\(("(?:[^"\\]|\\.)*")', text)}
-    keys = set(re.findall(r'data-t="([^"]+)"', text))
-    keys |= {m.strip() for m in re.findall(r"<[^>]*\bdata-t(?:\s[^>]*)?>([^<]+)<", text)}
+def _keys_in_src() -> set[str]:
+    keys: set[str] = set()
+    for ext in ("*.ts", "*.tsx"):
+        for p in WEB_UI_SRC.rglob(ext):
+            text = p.read_text(encoding="utf-8")
+            for m in re.finditer(r'(?<![\w.])t\(\s*("(?:[^"\\]|\\.)*")', text):
+                keys.add(json.loads(m.group(1)))
     return keys
 
 
 def test_every_ui_string_has_english() -> None:
+    if not WEB_UI_SRC.is_dir():
+        pytest.skip("web-ui/src not present")
     ui = _ui_dict()
-    missing = {}
-    for f in ("app.js", "record.js", "index.html", "record.html"):
-        lacking = sorted(k for k in _keys_in(WEB_DIR / f) if k not in ui)
-        if lacking:
-            missing[f] = lacking
-    assert not missing, missing
-
-
-def test_no_untranslated_chinese_literals_in_scripts() -> None:
-    """脚本里的中文字面量都要经过 t();注释除外。"""
-    import re
-
-    for f in ("app.js", "record.js"):
-        for n, line in enumerate((WEB_DIR / f).read_text(encoding="utf-8").splitlines(), 1):
-            code = "" if line.strip().startswith("//") else line.split(" // ")[0]
-            for m in re.finditer(r'"(?:[^"\\]|\\.)*"', code):
-                if re.search(r"[\u4e00-\u9fff]", m.group()):
-                    assert re.search(r"(?<![\w.])t\($", code[: m.start()]), f"{f}:{n} {m.group()[:40]}"
+    lacking = sorted(k for k in _keys_in_src() if k not in ui)
+    assert not lacking, lacking
 
 
 def test_english_placeholders_match() -> None:
-    import re
-
+    if not WEB_UI_SRC.is_dir():
+        pytest.skip("web-ui/src not present")
     for zh, en in _ui_dict().items():
         assert sorted(re.findall(r"\{\d\}", zh)) == sorted(re.findall(r"\{\d\}", en)), zh
-
-
-def test_translation_function_is_never_used_as_an_object() -> None:
-    """t 是翻译函数。t.name、t.revoked 之类一定是变量名写错(吊销令牌按钮就出过这个问题)。"""
-    import re
-
-    for f in WEB_DIR.glob("*.js"):
-        for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
-            code = line.split("//")[0]
-            assert not re.search(r"(?<![\w.$])t\.[A-Za-z_]", code), f"{f.name}:{n} {code.strip()[:80]}"

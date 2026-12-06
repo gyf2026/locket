@@ -159,7 +159,8 @@ async def test_file_source_wav(store: Store, tmp_path: Path) -> None:
     path = tmp_path / "talk.wav"
     write_wav(path, silence(0.5) + speech(1.5) + silence(1.5) + speech(1) + silence(1))
     ingest = make_ingest(store, FakeASR(["第一句", "第二句"]))
-    await ingest.run_source(FileSource(path, start=T0))
+    session = await ingest.run_source(FileSource(path, start=T0))
+    assert session.queued_segments == 2
     ingest.shutdown()
     items = store.recent(60, now=T0 + timedelta(minutes=1))
     assert [i.text for i in items] == ["第一句", "第二句"]

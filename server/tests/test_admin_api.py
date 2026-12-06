@@ -475,6 +475,8 @@ def test_admin_ingest_endpoint(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> 
 
     rc = remote(rt)
     read_admin = rt.store.add_token("read-admin", ["read", "admin"])
+    assert c.get("/api/admin/session").json()["can_delete_day"] is True
+    assert rc.get("/api/admin/session", headers={"Authorization": f"Bearer {read_admin}"}).json()["can_delete_day"] is False
     assert rc.post(
         "/api/admin/ingest?filename=a.wav",
         content=wav_bytes,
@@ -491,15 +493,35 @@ def test_admin_ingest_endpoint(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> 
     assert too_big.status_code == 413
 
     monkeypatch.setattr(admin_api_mod, "MAX_INGEST_BYTES", 50 * 1024 * 1024)
+    monkeypatch.setattr(admin_api_mod, "MAX_INGEST_PCM_BYTES", 1024)
+    too_long = c.post(
+        "/api/admin/ingest?filename=long.wav",
+        content=wav_bytes,
+        headers={**W, "Content-Type": "application/octet-stream"},
+    )
+    assert too_long.status_code == 400 and "时长" in too_long.json()["error"]
+
+    monkeypatch.setattr(admin_api_mod, "MAX_INGEST_PCM_BYTES", 256 * 1024 * 1024)
     ok = c.post(
         "/api/admin/ingest?filename=../dir/会议录音.wav",
         content=wav_bytes,
         headers={**W, "Content-Type": "application/octet-stream"},
     )
     assert ok.status_code == 200, ok.text
-    assert ok.json() == {"queued": True, "filename": "会议录音.wav"}
+    result = ok.json()
+    assert result["queued"] and result["queued_segments"] == 1
+    assert result["filename"] == "会议录音.wav"
+    assert result["transcript_date"]
+    silent = c.post(
+        "/api/admin/ingest?filename=silent.wav",
+        content=wav_bytes[:44] + bytes(len(wav_bytes) - 44),
+        headers={**W, "Content-Type": "application/octet-stream"},
+    )
+    assert silent.json() == {
+        "queued": False, "queued_segments": 0, "filename": "silent.wav", "transcript_date": None,
+    }
     assert rt.ingest.pipeline.drain(timeout_s=5.0)
-    assert rt.store.segments_after(0)
+    assert rt.store.segments_after(0)[0].source == "file:会议录音.wav"
 
     # Unknown extension falls back to .wav
     fallback = c.post(
@@ -559,3 +581,19 @@ def test_admin_events_sse_endpoint(rt: Runtime, monkeypatch: pytest.MonkeyPatch)
     assert set(payload) == {"status", "organize", "asr_downloads", "search"}
     payload2 = json.loads(lines[2].removeprefix("data: "))
     assert payload2["status"]["counts"]["observations"] > payload["status"]["counts"]["observations"]
+
+
+def test_admin_events_disconnects_when_token_is_revoked(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    token = rt.store.add_token("live-admin", ["admin", "read"])
+    real_sleep = asyncio.sleep
+
+    async def revoke_after_snapshot(delay: float) -> None:
+        rt.store.revoke_token("live-admin")
+        await real_sleep(0)
+
+    monkeypatch.setattr("locket_server.admin_api.asyncio.sleep", revoke_after_snapshot)
+    with remote(rt).stream("GET", "/api/admin/events", headers={"Authorization": f"Bearer {token}"}) as response:
+        assert response.status_code == 200
+        assert sum(line.startswith("data: ") for line in response.iter_lines()) == 1

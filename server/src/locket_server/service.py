@@ -245,7 +245,7 @@ class MemoryService:
             if m is None:
                 raise InvalidInput(f"月份格式应为 YYYY-MM,例如 2026-11,收到: {month}")
             year, mon = int(m.group(1)), int(m.group(2))
-            if year < 1 or not 1 <= mon <= 12:
+            if year < 1 or not 1 <= mon <= 12 or (year == 9999 and mon == 12):
                 raise InvalidInput(f"月份格式应为 YYYY-MM,例如 2026-11,收到: {month}")
         start = datetime(year, mon, 1, tzinfo=self.tz)
         next_year, next_mon = (year + 1, 1) if mon == 12 else (year, mon + 1)

@@ -1,0 +1,720 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { CheckSquare, History, Loader2, MessageSquareText, Pencil, RotateCcw, Sparkles, UserCheck } from "lucide-react";
+import { AudioPlayer } from "../components/AudioPlayer";
+import { Badge } from "../components/Badge";
+import { Banner } from "../components/Banner";
+import { Button } from "../components/Button";
+import { useConfirm } from "../components/ConfirmDialog";
+import { Drawer } from "../components/Drawer";
+import { SegmentedControl } from "../components/SegmentedControl";
+import { useToast } from "../components/Toast";
+import { useI18n } from "../i18n";
+import { apiGet, apiPost } from "../lib/api";
+import { editorName, fmtClock, fmtTime, kindLabel, speakerName, splitLines, splitTags } from "../lib/format";
+import type { ConversationResponse, MemoryEditEntry, MemoryItem } from "../lib/types";
+
+export type InspectorTab = "transcript" | "correct" | "edit" | "history";
+
+export interface MemoryInspectorDrawerProps {
+  item: MemoryItem | null;
+  tab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
+  onClose: () => void;
+  onUpdated: (updated: MemoryItem) => void;
+}
+
+export function MemoryInspectorDrawer({
+  item,
+  tab,
+  onTabChange,
+  onClose,
+  onUpdated,
+}: MemoryInspectorDrawerProps) {
+  const { t, lang } = useI18n();
+  const confirm = useConfirm();
+  const { toast, showError } = useToast();
+
+  const hasTranscript = item?.kind === "conversation" || item?.kind === "summary";
+  const activeTab: InspectorTab = tab === "transcript" && !hasTranscript ? "correct" : tab;
+
+  // Transcript tab state
+  const [transcriptLoading, setTranscriptLoading] = useState(false);
+  const [transcript, setTranscript] = useState<MemoryItem[]>([]);
+  const [transcriptTruncated, setTranscriptTruncated] = useState(false);
+  const [labelingMode, setLabelingMode] = useState(false);
+  const [selectedSegIds, setSelectedSegIds] = useState<Record<string, boolean>>({});
+  const [speakerPerson, setSpeakerPerson] = useState("");
+  const [alsoEnroll, setAlsoEnroll] = useState(false);
+  const [savingSpeaker, setSavingSpeaker] = useState(false);
+  const [speakerUpdatedBanner, setSpeakerUpdatedBanner] = useState(false);
+
+  // Correct tab state
+  const [correctNote, setCorrectNote] = useState("");
+  const [correcting, setCorrecting] = useState(false);
+
+  // Edit tab state
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [decisions, setDecisions] = useState("");
+  const [myTodos, setMyTodos] = useState("");
+  const [theirCommitments, setTheirCommitments] = useState("");
+  const [whereField, setWhereField] = useState("");
+  const [nextSteps, setNextSteps] = useState("");
+  const [topics, setTopics] = useState("");
+  const [people, setPeople] = useState("");
+  const [reason, setReason] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // History tab state
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<MemoryEditEntry[]>([]);
+  const [revertingId, setRevertingId] = useState<number | null>(null);
+
+  // Sync structured edit form whenever item changes
+  useEffect(() => {
+    if (!item) return;
+    setTitle(item.title ?? "");
+    setBody(item.body ?? item.text ?? "");
+    setDecisions((item.details?.decisions ?? []).join("\n"));
+    setMyTodos((item.details?.my_todos ?? []).join("\n"));
+    setTheirCommitments((item.details?.their_commitments ?? []).join("\n"));
+    setWhereField(item.details?.where ?? "");
+    setNextSteps((item.details?.next ?? []).join("\n"));
+    setTopics((item.tags?.topic ?? []).join(", "));
+    setPeople((item.tags?.person ?? []).join(", "));
+    setReason("");
+    setCorrectNote("");
+    setLabelingMode(false);
+    setSelectedSegIds({});
+    setSpeakerPerson("");
+    setAlsoEnroll(false);
+    setSpeakerUpdatedBanner(false);
+  }, [item]);
+
+  const loadTranscript = useCallback(async (memoryId: string) => {
+    setTranscriptLoading(true);
+    try {
+      const res = await apiGet<ConversationResponse>(
+        `/api/admin/conversation?${new URLSearchParams({ id: memoryId })}`,
+      );
+      setTranscript(res.transcript || []);
+      setTranscriptTruncated(Boolean(res.transcript_truncated));
+      return res.memory;
+    } catch (err) {
+      showError(err);
+      setTranscript([]);
+    } finally {
+      setTranscriptLoading(false);
+    }
+  }, [showError]);
+
+  const loadHistory = useCallback(async (memoryId: string) => {
+    setHistoryLoading(true);
+    try {
+      const res = await apiGet<{ history: MemoryEditEntry[] }>(
+        `/api/admin/memories/history?${new URLSearchParams({ id: memoryId })}`,
+      );
+      setHistoryEntries(res.history || []);
+    } catch (err) {
+      showError(err);
+      setHistoryEntries([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [showError]);
+
+  useEffect(() => {
+    if (!item) return;
+    if (activeTab === "transcript" && hasTranscript) {
+      void loadTranscript(item.id);
+    } else if (activeTab === "history") {
+      void loadHistory(item.id);
+    }
+  }, [item, activeTab, hasTranscript, loadTranscript, loadHistory]);
+
+  const tabOptions = useMemo(() => {
+    const opts: Array<{ value: InspectorTab; label: React.ReactNode }> = [];
+    if (hasTranscript) {
+      opts.push({
+        value: "transcript",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("原文")}</span>
+          </span>
+        ),
+      });
+    }
+    opts.push(
+      {
+        value: "correct",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("纠正")}</span>
+          </span>
+        ),
+      },
+      {
+        value: "edit",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("修改")}</span>
+          </span>
+        ),
+      },
+      {
+        value: "history",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <History className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("修改历史")}</span>
+          </span>
+        ),
+      },
+    );
+    return opts;
+  }, [hasTranscript, t]);
+
+  const selectedIdsList = useMemo(
+    () => transcript.filter((seg) => selectedSegIds[seg.id]).map((seg) => seg.id),
+    [transcript, selectedSegIds],
+  );
+
+  const toggleAllSegments = () => {
+    if (selectedIdsList.length === transcript.length) {
+      setSelectedSegIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const seg of transcript) next[seg.id] = true;
+      setSelectedSegIds(next);
+    }
+  };
+
+  const handleLabelSegments = async () => {
+    if (!item) return;
+    const person = speakerPerson.trim();
+    if (!person || selectedIdsList.length === 0) {
+      toast(t("请输入说话人姓名并选择转写片段"), true);
+      return;
+    }
+    setSavingSpeaker(true);
+    try {
+      const saved = await apiPost<{ person: string }>(
+        "/api/admin/segments/speaker",
+        { ids: selectedIdsList, person },
+      );
+      toast(t("已保存说话人标记"));
+      if (alsoEnroll && await confirm({
+        title: t("标注说话人"),
+        message: t(
+          "录入他人的声纹前必须获得对方的明确同意。请确认已获得同意，且所选片段中只有此人发言。声纹将保存在 Locket 主机，用于匹配同一设备的录音。是否录入？",
+        ),
+        confirmLabel: t("确定"),
+      })) {
+        try {
+          await apiPost("/api/admin/voice/enroll_segments", {
+            ids: selectedIdsList,
+            person: saved.person,
+            consent: true,
+          });
+          toast(t("已录入设备声纹"));
+        } catch (err) {
+          showError(err);
+        }
+      }
+      setSelectedSegIds({});
+      const updated = await loadTranscript(item.id);
+      if (updated) onUpdated(updated);
+      setSpeakerUpdatedBanner(true);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSavingSpeaker(false);
+    }
+  };
+
+  const handleCorrectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!item) return;
+    const note = correctNote.trim();
+    if (!note) return;
+    setCorrecting(true);
+    try {
+      const updated = await apiPost<MemoryItem>("/api/admin/memories/correct", {
+        id: item.id,
+        note,
+      });
+      toast(t("已纠正"));
+      setCorrectNote("");
+      onUpdated(updated);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setCorrecting(false);
+    }
+  };
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!item) return;
+    const payload: Record<string, unknown> = {
+      id: item.id,
+      title: title.trim(),
+      text: body.trim(),
+      topics: splitTags(topics),
+      people: splitTags(people),
+      reason: reason.trim(),
+    };
+    if (item.kind === "conversation" || item.kind === "summary") {
+      payload.decisions = splitLines(decisions);
+      payload.my_todos = splitLines(myTodos);
+      payload.their_commitments = splitLines(theirCommitments);
+    } else if (item.kind === "activity") {
+      payload.where = whereField.trim();
+      payload.next_steps = splitLines(nextSteps);
+    }
+
+    setSavingEdit(true);
+    try {
+      const updated = await apiPost<MemoryItem>("/api/admin/memories/update", payload);
+      toast(t("已保存,可以在修改历史里恢复"));
+      onUpdated(updated);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleRevert = async (editId: number) => {
+    if (!item) return;
+    const ok = await confirm({
+      title: t("恢复到修改前"),
+      message: t("恢复到这次修改之前的内容?当前内容会进入修改历史。"),
+      confirmLabel: t("恢复到修改前"),
+    });
+    if (!ok) return;
+    setRevertingId(editId);
+    try {
+      const updated = await apiPost<MemoryItem>("/api/admin/memories/revert", {
+        id: item.id,
+        edit_id: editId,
+      });
+      toast(t("已保存,可以在修改历史里恢复"));
+      onUpdated(updated);
+      await loadHistory(item.id);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setRevertingId(null);
+    }
+  };
+
+  return (
+    <Drawer
+      open={item !== null}
+      onClose={onClose}
+      widthClass="max-w-2xl"
+      title={
+        item ? (
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+              <Badge tone="accent">{kindLabel(item.kind, t)}</Badge>
+              <span>{fmtTime(item.time, lang)}</span>
+            </div>
+            <div className="font-editorial truncate text-lg font-semibold text-[var(--text-primary)]">
+              {item.title || t("记忆详情")}
+            </div>
+          </div>
+        ) : (
+          t("记忆详情")
+        )
+      }
+    >
+      {item && (
+        <div className="space-y-4">
+          <SegmentedControl
+            value={activeTab}
+            onChange={onTabChange}
+            options={tabOptions}
+            size="sm"
+            ariaLabel={t("记忆详情")}
+          />
+
+          {/* Tab 1: Transcript */}
+          {activeTab === "transcript" && hasTranscript && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-[var(--text-muted)]">
+                  {t("原始转写({0} 句)", transcript.length)}
+                </div>
+                <Button
+                  size="sm"
+                  variant={labelingMode ? "primary" : "default"}
+                  onClick={() => setLabelingMode((v) => !v)}
+                >
+                  <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("标记说话人")}</span>
+                </Button>
+              </div>
+
+              {speakerUpdatedBanner && (
+                <Banner tone="info">{t("说话人已更正，摘要将在下一轮整理时更新。")}</Banner>
+              )}
+
+              {transcriptTruncated && (
+                <Banner tone="warn">
+                  {t("仅显示前 500 句原始转写，更多请在时间线底部查看。")}
+                </Banner>
+              )}
+
+              {labelingMode && (
+                <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/55 p-3.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" onClick={toggleAllSegments}>
+                      <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("全选／取消全选")}</span>
+                    </Button>
+                    <input
+                      type="text"
+                      value={speakerPerson}
+                      onChange={(e) => setSpeakerPerson(e.target.value)}
+                      placeholder={t("姓名或「我」")}
+                      className="lk-input min-w-40 flex-1 text-sm"
+                    />
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={savingSpeaker}
+                      onClick={handleLabelSegments}
+                    >
+                      {savingSpeaker ? t("正在保存…") : t("标记选中片段")}
+                    </Button>
+                  </div>
+                  <label className="flex items-start gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alsoEnroll}
+                      onChange={(e) => setAlsoEnroll(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span className="font-medium">{t("同时录入该录音设备的声纹")}</span>
+                      <span className="block text-[var(--text-muted)]">
+                        {t("录入声纹需要选中同一设备仍保留录音的片段，并包含至少 10 秒清晰的单人语音。")}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {transcriptLoading ? (
+                <div className="flex items-center gap-2 py-8 text-sm text-[var(--text-muted)]">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <span>{t("加载中…")}</span>
+                </div>
+              ) : transcript.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[var(--border-hairline)] p-6 text-center text-sm text-[var(--text-muted)]">
+                  {t("这条记忆没有对应的原始转写。")}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {transcript.map((seg) => {
+                    const who = speakerName(seg, t);
+                    const clock = fmtClock(seg.time, lang);
+                    const checked = Boolean(selectedSegIds[seg.id]);
+                    return (
+                      <div
+                        key={seg.id}
+                        className={`rounded-xl border p-3 transition-colors ${
+                          checked
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)]/35"
+                            : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          {labelingMode && (
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              aria-label={t("选择片段 {0}", clock)}
+                              onChange={(e) =>
+                                setSelectedSegIds((prev) => ({
+                                  ...prev,
+                                  [seg.id]: e.target.checked,
+                                }))
+                              }
+                              className="mt-1 shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span className="font-mono text-[var(--text-muted)]">{clock}</span>
+                              {who && (
+                                <Badge tone={seg.speaker === "me" ? "accent" : "neutral"}>{who}</Badge>
+                              )}
+                              {seg.speaker_confirmed && <Badge tone="ok">{t("已确认")}</Badge>}
+                              {seg.source && <Badge>{seg.source}</Badge>}
+                              {seg.heard_by && seg.heard_by.length > 0 && (
+                                <Badge>{t("还被 {0} 听到", seg.heard_by.join(t("、")))}</Badge>
+                              )}
+                            </div>
+                            <p className="m-0 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
+                              {seg.text}
+                            </p>
+                            {seg.has_audio && (
+                              <div className="pt-1">
+                                <AudioPlayer segmentId={seg.id} compact />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 2: Natural-language correction */}
+          {activeTab === "correct" && (
+            <form onSubmit={handleCorrectSubmit} className="space-y-4">
+              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/45 p-3 text-xs leading-relaxed text-[var(--text-muted)]">
+                {item.title && <div className="font-medium text-[var(--text-primary)]">{item.title}</div>}
+                <div className="mt-1 line-clamp-4 whitespace-pre-wrap">{item.body || item.text}</div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-sm font-medium text-[var(--text-primary)]">
+                  {t("纠正")}
+                </label>
+                <textarea
+                  rows={4}
+                  maxLength={1000}
+                  value={correctNote}
+                  onChange={(e) => setCorrectNote(e.target.value)}
+                  placeholder={t("说说哪里需要改")}
+                  className="lk-input w-full resize-y text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end">
+                <Button type="submit" variant="primary" disabled={correcting || !correctNote.trim()}>
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  <span>{correcting ? t("正在纠正…") : t("提交纠正")}</span>
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {/* Tab 3: Structured edit */}
+          {activeTab === "edit" && (
+            <form onSubmit={handleEditSubmit} className="space-y-3.5">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-[var(--text-muted)]">{t("标题")}</label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="lk-input w-full text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-[var(--text-muted)]">{t("正文")}</label>
+                <textarea
+                  rows={5}
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  className="lk-input w-full resize-y text-sm leading-relaxed"
+                />
+              </div>
+
+              {(item.kind === "conversation" || item.kind === "summary") && (
+                <>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                      {t("决定")}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={decisions}
+                      onChange={(e) => setDecisions(e.target.value)}
+                      placeholder={t("每行一项")}
+                      className="lk-input w-full resize-y text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                      {t("我的待办")}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={myTodos}
+                      onChange={(e) => setMyTodos(e.target.value)}
+                      placeholder={t("每行一项")}
+                      className="lk-input w-full resize-y text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                      {t("对方答应")}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={theirCommitments}
+                      onChange={(e) => setTheirCommitments(e.target.value)}
+                      placeholder={t("每行一项")}
+                      className="lk-input w-full resize-y text-sm"
+                    />
+                  </div>
+                </>
+              )}
+
+              {item.kind === "activity" && (
+                <>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                      {t("在哪里接着做")}
+                    </label>
+                    <input
+                      type="text"
+                      value={whereField}
+                      onChange={(e) => setWhereField(e.target.value)}
+                      placeholder={t("项目路径、仓库或链接")}
+                      className="lk-input w-full font-mono text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                      {t("下一步")}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={nextSteps}
+                      onChange={(e) => setNextSteps(e.target.value)}
+                      placeholder={t("每行一项")}
+                      className="lk-input w-full resize-y text-sm"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-[var(--text-muted)]">{t("主题")}</label>
+                  <input
+                    type="text"
+                    value={topics}
+                    onChange={(e) => setTopics(e.target.value)}
+                    placeholder={t("用逗号分开")}
+                    className="lk-input w-full text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-[var(--text-muted)]">{t("人物")}</label>
+                  <input
+                    type="text"
+                    value={people}
+                    onChange={(e) => setPeople(e.target.value)}
+                    placeholder={t("用逗号分开")}
+                    className="lk-input w-full text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-[var(--text-muted)]">{t("理由")}</label>
+                <input
+                  type="text"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder={t("为什么改(可不填)")}
+                  className="lk-input w-full text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <Button type="submit" variant="primary" disabled={savingEdit || !body.trim()}>
+                  <span>{savingEdit ? t("正在保存…") : t("保存")}</span>
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {/* Tab 4: Edit history */}
+          {activeTab === "history" && (
+            <div className="space-y-3">
+              {historyLoading ? (
+                <div className="flex items-center gap-2 py-8 text-sm text-[var(--text-muted)]">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <span>{t("加载中…")}</span>
+                </div>
+              ) : historyEntries.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[var(--border-hairline)] p-6 text-center text-sm text-[var(--text-muted)]">
+                  {t("没有修改记录。")}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {historyEntries.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                          <Badge>{editorName(entry.editor, t)}</Badge>
+                          <span>{fmtTime(entry.at, lang)}</span>
+                        </div>
+                        <Button
+                          size="sm"
+                          disabled={revertingId === entry.id}
+                          onClick={() => handleRevert(entry.id)}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t("恢复到修改前")}</span>
+                        </Button>
+                      </div>
+
+                      {entry.reason && (
+                        <div className="text-xs text-[var(--text-muted)]">
+                          <span className="font-medium">{t("理由")}: </span>
+                          <span>{entry.reason}</span>
+                        </div>
+                      )}
+
+                      <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/45 p-2.5 text-xs space-y-1">
+                        <div className="font-medium text-[var(--text-muted)]">{t("修改前:")}</div>
+                        {entry.before.title && (
+                          <div className="font-editorial text-sm font-semibold text-[var(--text-primary)]">
+                            {entry.before.title}
+                          </div>
+                        )}
+                        <div className="whitespace-pre-wrap text-[var(--text-primary)]">
+                          {entry.before.text}
+                        </div>
+                        {(entry.before.tags?.topic?.length || entry.before.tags?.person?.length) && (
+                          <div className="flex flex-wrap gap-1 pt-1 text-[11px] text-[var(--text-muted)]">
+                            {entry.before.tags?.topic?.map((tag) => (
+                              <span key={`ht:${tag}`}>#{tag}</span>
+                            ))}
+                            {entry.before.tags?.person?.map((p) => (
+                              <span key={`hp:${p}`}>@{p}</span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </Drawer>
+  );
+}

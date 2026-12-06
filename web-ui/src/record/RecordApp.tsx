@@ -565,11 +565,11 @@ function RecordScreen() {
                 <span className="text-xs text-[var(--text-muted)] shrink-0">
                   {t("音量")}
                 </span>
-                <meter
-                  className="lk-meter flex-1"
-                  min={0}
+                <progress
+                  className="lk-progress flex-1"
                   max={1}
                   value={level}
+                  aria-label={t("音量")}
                 />
               </div>
               {running && !paused && (

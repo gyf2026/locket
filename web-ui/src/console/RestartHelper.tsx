@@ -1,0 +1,120 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
+import { useConfirm } from "../components/ConfirmDialog";
+import { Modal } from "../components/Modal";
+import { useToast } from "../components/Toast";
+import { useI18n } from "../i18n";
+import { apiGet, apiPost } from "../lib/api";
+import type { StatusResponse } from "../lib/types";
+import type { LiveStatusState } from "../lib/useLiveStatus";
+
+const RESTART_TIMEOUT_SECONDS = 60;
+
+export interface RestartController {
+  restarting: boolean;
+  elapsedSeconds: number;
+  triggerRestart: () => Promise<void>;
+}
+
+export function useRestartServer(
+  live: LiveStatusState,
+  onRestarted?: () => void,
+): RestartController {
+  const { t } = useI18n();
+  const confirm = useConfirm();
+  const { toast, showError } = useToast();
+  const [restarting, setRestarting] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    cancelledRef.current = false;
+    return () => {
+      cancelledRef.current = true;
+    };
+  }, []);
+
+  const triggerRestart = useCallback(async () => {
+    if (restarting) return;
+    const accepted = await confirm({
+      title: t("重启服务"),
+      message: t("重启服务?正在录的一段音频会先转写保存,大约需要几秒。"),
+      confirmLabel: t("重启服务"),
+    });
+    if (!accepted) return;
+
+    const beforeStarted = live.status?.serve.started ?? null;
+    try {
+      await apiPost("/api/admin/restart", {});
+    } catch (err) {
+      showError(err);
+      return;
+    }
+
+    setRestarting(true);
+    setElapsedSeconds(0);
+
+    for (let sec = 1; sec <= RESTART_TIMEOUT_SECONDS; sec += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      if (cancelledRef.current) return;
+      setElapsedSeconds(sec);
+      try {
+        const nextStatus = await apiGet<StatusResponse>("/api/status");
+        if (nextStatus.serve.running && nextStatus.serve.started !== beforeStarted) {
+          setRestarting(false);
+          toast(t("服务已重启"));
+          await live.refreshNow();
+          onRestarted?.();
+          return;
+        }
+      } catch {
+        // Connection errors during restart are expected.
+      }
+    }
+
+    if (!cancelledRef.current) {
+      setRestarting(false);
+      toast(
+        t("等了 60 秒服务还没有恢复。如果改了端口,请用新端口打开管理后台;否则请查看终端里的错误。"),
+        true,
+      );
+    }
+  }, [confirm, live, onRestarted, restarting, showError, t, toast]);
+
+  return { restarting, elapsedSeconds, triggerRestart };
+}
+
+export function RestartProgressModal({
+  open,
+  elapsedSeconds,
+}: {
+  open: boolean;
+  elapsedSeconds: number;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <Modal open={open} onClose={() => {}} title={t("正在重启…")} maxWidthClass="max-w-sm">
+      <div className="space-y-4 py-1">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
+            <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="text-sm font-medium text-[var(--text-primary)]">
+              {t("正在等待服务恢复连接…")}
+            </div>
+            <div className="text-xs tabular-nums text-[var(--text-muted)]">
+              {t("已等待 {0} / {1} 秒", elapsedSeconds, RESTART_TIMEOUT_SECONDS)}
+            </div>
+          </div>
+        </div>
+        <progress
+          className="lk-progress w-full"
+          max={RESTART_TIMEOUT_SECONDS}
+          value={Math.min(elapsedSeconds, RESTART_TIMEOUT_SECONDS)}
+        />
+      </div>
+    </Modal>
+  );
+}

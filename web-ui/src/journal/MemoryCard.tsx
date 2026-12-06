@@ -1,0 +1,286 @@
+import { useState } from "react";
+import { BookmarkCheck, BookmarkPlus, History, MessageSquareText, Pencil, Sparkles, Trash2 } from "lucide-react";
+import { AudioPlayer } from "../components/AudioPlayer";
+import { Badge, type BadgeTone } from "../components/Badge";
+import { Button } from "../components/Button";
+import { useConfirm } from "../components/ConfirmDialog";
+import { useToast } from "../components/Toast";
+import { useI18n } from "../i18n";
+import { apiPost } from "../lib/api";
+import { editorName, fmtClock, fmtTime, kindLabel, speakerName } from "../lib/format";
+import type { MemoryItem } from "../lib/types";
+import { navigateTo } from "../router";
+import type { InspectorTab } from "./MemoryInspectorDrawer";
+
+export interface MemoryCardProps {
+  item: MemoryItem;
+  showDate?: boolean;
+  onInspect: (item: MemoryItem, tab: InspectorTab) => void;
+  onDeleted?: (id: string) => void;
+  onTagClick?: (type: "topic" | "person", name: string) => void;
+}
+
+const KIND_TONE: Record<string, BadgeTone> = {
+  conversation: "accent",
+  summary: "ok",
+  activity: "cloud",
+  observation: "neutral",
+  profile: "accent",
+  segment: "neutral",
+};
+
+export function MemoryCard({
+  item,
+  showDate = false,
+  onInspect,
+  onDeleted,
+  onTagClick,
+}: MemoryCardProps) {
+  const { t, lang } = useI18n();
+  const confirm = useConfirm();
+  const { toast, showError } = useToast();
+  const [deleting, setDeleting] = useState(false);
+  const [keeping, setKeeping] = useState(false);
+  const [kept, setKept] = useState(false);
+
+  const isTranscriptCapable = item.kind === "conversation" || item.kind === "summary";
+  const isSegment = item.kind === "segment";
+  const speaker = speakerName(item, t);
+  const bodyText = item.body || item.text;
+  const details = item.details;
+  const topics = item.tags?.topic ?? [];
+  const people = item.tags?.person ?? [];
+
+  const handleTag = (type: "topic" | "person", value: string) => {
+    if (onTagClick) {
+      onTagClick(type, value);
+      return;
+    }
+    const qs = new URLSearchParams({ [type]: value });
+    navigateTo(`#/journal/search?${qs.toString()}`);
+  };
+
+  const handleDelete = async () => {
+    const ok = await confirm({
+      title: t("删除"),
+      message: t("删除这条记忆?不可恢复。"),
+      confirmLabel: t("删除"),
+      danger: true,
+    });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await apiPost("/api/admin/forget", { ids: [item.id] });
+      toast(t("已删除"));
+      onDeleted?.(item.id);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleKeepAudio = async () => {
+    setKeeping(true);
+    try {
+      await apiPost("/api/admin/keep", { ids: [item.id], keep: true });
+      setKept(true);
+      toast(t("已保存录音,不会被自动删除"));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setKeeping(false);
+    }
+  };
+
+  const startClock = showDate ? fmtTime(item.time, lang) : fmtClock(item.time, lang);
+  const endClock = !showDate && item.ended ? fmtClock(item.ended, lang) : "";
+
+  return (
+    <article className="group flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 sm:p-5 shadow-xs transition-colors hover:border-[var(--text-muted)]/35 md:flex-row md:gap-5">
+      {/* Left editorial time gutter */}
+      <div className="flex shrink-0 flex-row items-baseline gap-2 border-b border-[var(--border-hairline)] pb-2 text-xs text-[var(--text-muted)] md:w-28 md:flex-col md:border-r md:border-b-0 md:pr-4 md:pb-0">
+        <time dateTime={item.time} className="font-mono text-xs font-medium text-[var(--text-primary)]">
+          {startClock}
+        </time>
+        {endClock && endClock !== startClock && (
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">– {endClock}</span>
+        )}
+        <div className="ml-auto md:ml-0 md:pt-1">
+          <Badge tone={KIND_TONE[item.kind] ?? "neutral"}>{kindLabel(item.kind, t)}</Badge>
+        </div>
+      </div>
+
+      {/* Main editorial body */}
+      <div className="min-w-0 flex-1 space-y-3">
+        {/* Metadata pills */}
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {item.source && <Badge>{item.source}</Badge>}
+          {speaker && <Badge tone="accent">{speaker}</Badge>}
+          {item.speaker_confirmed && <Badge tone="ok">{t("已确认")}</Badge>}
+          {item.heard_by && item.heard_by.length > 0 && (
+            <Badge>{t("还被 {0} 听到", item.heard_by.join(t("、")))}</Badge>
+          )}
+          {item.needs_refresh && <Badge tone="warn">{t("待重新整理")}</Badge>}
+          {item.edited_by && <Badge>{t("已由 {0} 修改", editorName(item.edited_by, t))}</Badge>}
+        </div>
+
+        {/* Title & Body */}
+        <div className="space-y-1.5">
+          {item.title && (
+            <h3 className="font-editorial m-0 text-lg font-semibold leading-snug text-[var(--text-primary)]">
+              {item.title}
+            </h3>
+          )}
+          {bodyText && (
+            <p className="m-0 whitespace-pre-wrap text-[15px] leading-relaxed text-[var(--text-primary)]/95">
+              {bodyText}
+            </p>
+          )}
+        </div>
+
+        {/* Structured callouts */}
+        {details &&
+          (details.decisions?.length ||
+            details.my_todos?.length ||
+            details.their_commitments?.length ||
+            details.where ||
+            details.next?.length) && (
+            <div className="space-y-2.5 pt-1 text-sm">
+              {details.decisions && details.decisions.length > 0 && (
+                <div className="border-l-2 border-[var(--accent)] pl-3">
+                  <div className="text-xs font-semibold text-[var(--accent)]">{t("决定")}</div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-primary)]">
+                    {details.decisions.map((d, idx) => (
+                      <li key={idx}>{d}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {details.my_todos && details.my_todos.length > 0 && (
+                <div className="border-l-2 border-[var(--ok-fg)] pl-3">
+                  <div className="text-xs font-semibold text-[var(--ok-fg)]">{t("我的待办")}</div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-primary)]">
+                    {details.my_todos.map((todo, idx) => (
+                      <li key={idx}>{todo}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {details.their_commitments && details.their_commitments.length > 0 && (
+                <div className="border-l-2 border-[var(--cloud-fg)] pl-3">
+                  <div className="text-xs font-semibold text-[var(--cloud-fg)]">{t("对方答应")}</div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-primary)]">
+                    {details.their_commitments.map((c, idx) => (
+                      <li key={idx}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {details.where && (
+                <div className="border-l-2 border-[var(--border-hairline)] pl-3">
+                  <div className="text-xs font-semibold text-[var(--text-muted)]">{t("在哪里接着做")}</div>
+                  <div className="mt-0.5 break-all font-mono text-xs text-[var(--text-primary)]">
+                    {details.where}
+                  </div>
+                </div>
+              )}
+
+              {details.next && details.next.length > 0 && (
+                <div className="border-l-2 border-[var(--warn-fg)] pl-3">
+                  <div className="text-xs font-semibold text-[var(--warn-fg)]">{t("下一步")}</div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-primary)]">
+                    {details.next.map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+        {/* Clickable Topic & People chips */}
+        {(topics.length > 0 || people.length > 0) && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {topics.map((topic) => (
+              <button
+                key={`t:${topic}`}
+                type="button"
+                onClick={() => handleTag("topic", topic)}
+                className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-secondary)] px-2.5 py-0.5 text-xs text-[var(--text-muted)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+              >
+                # {topic}
+              </button>
+            ))}
+            {people.map((person) => (
+              <button
+                key={`p:${person}`}
+                type="button"
+                onClick={() => handleTag("person", person)}
+                className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--accent-soft)]/60 px-2.5 py-0.5 text-xs text-[var(--accent)] transition-colors hover:border-[var(--accent)] cursor-pointer"
+              >
+                @{person}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Audio player when segment search result has audio */}
+        {isSegment && item.has_audio && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <AudioPlayer segmentId={item.id} />
+            <Button size="sm" onClick={handleKeepAudio} disabled={keeping || kept}>
+              {kept ? (
+                <BookmarkCheck className="h-3.5 w-3.5 text-[var(--ok-fg)]" aria-hidden="true" />
+              ) : (
+                <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{kept ? t("已保存录音,不会被自动删除") : t("保存录音")}</span>
+            </Button>
+          </div>
+        )}
+
+        {/* Action bar */}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)]/70 pt-2.5">
+          {isTranscriptCapable && (
+            <Button size="sm" variant="ghost" onClick={() => onInspect(item, "transcript")}>
+              <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("原文")}</span>
+            </Button>
+          )}
+          {!isSegment && (
+            <>
+              <Button size="sm" variant="ghost" onClick={() => onInspect(item, "correct")}>
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("纠正")}</span>
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => onInspect(item, "edit")}>
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("编辑")}</span>
+              </Button>
+            </>
+          )}
+          {item.edited_by && (
+            <Button size="sm" variant="ghost" onClick={() => onInspect(item, "history")}>
+              <History className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("修改历史")}</span>
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleDelete}
+            disabled={deleting}
+            className="ml-auto text-[var(--bad-fg)] hover:bg-[var(--bad-bg)] hover:text-[var(--bad-fg)]"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("删除")}</span>
+          </Button>
+        </div>
+      </div>
+    </article>
+  );
+}

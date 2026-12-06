@@ -1,0 +1,310 @@
+import { useCallback, useEffect, useState } from "react";
+import { ChevronDown, Download, PowerOff, Search } from "lucide-react";
+import { Badge } from "../components/Badge";
+import { Banner } from "../components/Banner";
+import { Button } from "../components/Button";
+import { Card } from "../components/Card";
+import { useConfirm } from "../components/ConfirmDialog";
+import { useI18n } from "../i18n";
+import { apiGet, apiPost } from "../lib/api";
+import type { SearchSettings, SettingsResponse } from "../lib/types";
+import type { LiveStatusState } from "../lib/useLiveStatus";
+import type { ParsedRoute } from "../router";
+import { LlmConfigForm } from "./LlmConfigForm";
+import { OrganizeControl } from "./OrganizeControl";
+import { modeBadge, useConsoleAction } from "./consoleHelpers";
+
+export interface ModelsViewProps {
+  route: ParsedRoute;
+  live: LiveStatusState;
+}
+
+export function ModelsView({ route, live }: ModelsViewProps) {
+  const { t, tb } = useI18n();
+  const confirm = useConfirm();
+  const act = useConsoleAction(live);
+
+  const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const [fetchedSearch, setFetchedSearch] = useState<SearchSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busySwitch, setBusySwitch] = useState<string | null>(null);
+
+  const openrouterOk = route.params.get("openrouter") === "ok";
+
+  const loadData = useCallback(async () => {
+    try {
+      const [s, searchRes] = await Promise.all([
+        apiGet<SettingsResponse>("/api/admin/settings"),
+        apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null),
+      ]);
+      setSettings(s);
+      if (searchRes) setFetchedSearch(searchRes);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const search = live.searchSettings ?? fetchedSearch;
+
+  // Fallback polling when search model is downloading and SSE isn't active
+  useEffect(() => {
+    if (!search || search.state !== "downloading" || live.connected) return;
+    const timer = window.setInterval(() => {
+      apiGet<SearchSettings>("/api/admin/search_settings")
+        .then((next) => setFetchedSearch(next))
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [search, live.connected]);
+
+  const handleDisableLlm = async () => {
+    const ok = await confirm({
+      title: t("关闭记忆整理"),
+      message: t("关闭记忆整理?转写会继续保存。"),
+      confirmLabel: t("关闭记忆整理"),
+      danger: true,
+    });
+    if (!ok) return;
+    await act(() => apiPost("/api/admin/llm/disable", {}), t("已关闭"));
+    await loadData();
+  };
+
+  const handleQuickSwitch = async (providerId: string, providerName: string) => {
+    setBusySwitch(providerId);
+    try {
+      await act(
+        () => apiPost("/api/admin/llm/use", { provider: providerId }),
+        t("已切换到 ") + tb(providerName),
+      );
+      await loadData();
+    } finally {
+      setBusySwitch(null);
+    }
+  };
+
+  const handleSearchToggle = async (enabled: boolean) => {
+    await act(
+      () => apiPost("/api/admin/search_settings", { enabled }),
+      enabled ? t("已开启语义检索") : t("已关闭语义检索"),
+    );
+    const next = await apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null);
+    if (next) setFetchedSearch(next);
+  };
+
+  const handleSearchDownload = async () => {
+    await act(() => apiPost("/api/admin/search_settings/download", {}), t("开始下载"));
+    const next = await apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null);
+    if (next) setFetchedSearch(next);
+  };
+
+  if (loading && !settings) {
+    return (
+      <Card title={t("模型与检索")}>
+        <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
+      </Card>
+    );
+  }
+
+  if (!settings) return null;
+
+  const llm = settings.llm;
+  const currentPresetName =
+    llm.presets.find((p) => p.id === llm.provider)?.name || llm.provider || t("自定义");
+  const consented = llm.presets.filter((p) => (p.consented && p.key.set) || p.local);
+  const quickSwitchTargets = consented.filter((p) => !p.local);
+
+  const mb = (bytes?: number) => `${Math.round((bytes ?? 0) / 1048576)} MB`;
+  const searchPct =
+    search?.total_bytes && search.total_bytes > 0
+      ? Math.min(99, Math.floor((100 * (search.done_bytes ?? 0)) / search.total_bytes))
+      : 0;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("模型与检索")}</h1>
+      </div>
+
+      {openrouterOk && (
+        <Banner tone="info">
+          {t("OpenRouter 登录成功,密钥已保存。请选择模型、测试并保存。")}
+        </Banner>
+      )}
+
+      {/* Current LLM */}
+      <Card
+        title={t("当前")}
+        actions={
+          llm.enabled ? (
+            <Button variant="danger" size="sm" onClick={handleDisableLlm}>
+              <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("关闭记忆整理")}</span>
+            </Button>
+          ) : undefined
+        }
+      >
+        {llm.enabled ? (
+          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+            <dt className="text-[var(--text-muted)]">{t("服务商")}</dt>
+            <dd className="m-0 font-medium">{tb(currentPresetName)}</dd>
+            <dt className="text-[var(--text-muted)]">{t("模型")}</dt>
+            <dd className="m-0 font-mono text-xs self-center">{llm.model}</dd>
+            <dt className="text-[var(--text-muted)]">{t("位置")}</dt>
+            <dd className="m-0">{modeBadge(llm.is_local ? "local" : "cloud", t)}</dd>
+            <dt className="text-[var(--text-muted)]">{t("密钥")}</dt>
+            <dd className="m-0 font-mono text-xs self-center text-[var(--text-muted)]">
+              {llm.key.set ? llm.key.hint : t("无")}
+            </dd>
+          </dl>
+        ) : (
+          <p className="m-0 text-sm text-[var(--text-muted)]">
+            {t("还没有配置。没有模型时转写照常保存,但不会整理成摘要和交谈记忆。")}
+          </p>
+        )}
+      </Card>
+
+      {/* Quick switch */}
+      {consented.length > 1 && quickSwitchTargets.length > 0 && (
+        <Card
+          title={t("快速切换")}
+          subtitle={t(
+            "这些服务商已经确认过隐私并保存了密钥,Agent 也可以通过 MCP 的 use_llm 在它们之间切换。",
+          )}
+        >
+          <div className="flex flex-wrap gap-2">
+            {quickSwitchTargets.map((preset) => (
+              <Button
+                key={preset.id}
+                disabled={preset.id === llm.provider || busySwitch !== null}
+                variant={preset.id === llm.provider ? "primary" : "default"}
+                onClick={() => handleQuickSwitch(preset.id, preset.name)}
+              >
+                {tb(preset.name)}
+              </Button>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {llm.enabled && (
+        <Card title={t("记忆整理")}>
+          <OrganizeControl enabled={llm.enabled} live={live} onOrganized={() => void loadData()} />
+        </Card>
+      )}
+
+      {/* Provider configuration */}
+      {llm.enabled ? (
+        <details open={openrouterOk} className="lk-card overflow-hidden">
+          <summary className="flex cursor-pointer items-center justify-between px-4 py-3.5 text-base font-semibold select-none sm:px-5">
+            <span>{t("配置服务商")}</span>
+            <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+          </summary>
+          <div className="border-t border-[var(--border-hairline)] p-4 sm:p-5">
+            <LlmConfigForm
+              settings={settings}
+              live={live}
+              initialProviderId={openrouterOk ? "openrouter" : llm.provider || llm.default}
+              onSaved={() => void loadData()}
+            />
+          </div>
+        </details>
+      ) : (
+        <Card title={t("配置服务商")}>
+          <LlmConfigForm
+            settings={settings}
+            live={live}
+            initialProviderId={openrouterOk ? "openrouter" : llm.provider || llm.default}
+            onSaved={() => void loadData()}
+          />
+        </Card>
+      )}
+
+      {/* Semantic search */}
+      {search && (
+        <Card
+          title={
+            <span className="flex items-center gap-1.5">
+              <Search className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+              <span>{t("语义检索")}</span>
+            </span>
+          }
+          subtitle={t(
+            "按意思查找记忆:换一种说法、换一种语言也能找到。向量模型在本机运行,记忆不会发送出去。",
+          )}
+        >
+          <div className="space-y-3">
+            <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={search.enabled}
+                onChange={(e) => handleSearchToggle(e.target.checked)}
+              />
+              <span>{t("开启语义检索")}</span>
+            </label>
+
+            {search.state === "off" && (
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {t("已关闭,只用关键词检索。")}
+              </p>
+            )}
+
+            {search.state === "ready" && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <Badge tone="ok">{t("就绪")}</Badge>
+                <span className="tabular-nums text-[var(--text-muted)]">
+                  {t("已建立索引 {0} / {1} 条记忆", search.indexed ?? 0, search.total ?? 0)}
+                </span>
+              </div>
+            )}
+
+            {search.state === "downloading" && (
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <span>{t("正在下载模型")}</span>
+                <progress className="lk-progress w-48" max={100} value={searchPct} />
+                <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                  {searchPct}% · {mb(search.done_bytes)} / {mb(search.total_bytes)}
+                </span>
+              </div>
+            )}
+
+            {search.state === "error" && (
+              <Banner tone="bad">
+                {t("下载模型失败:{0}", search.error || "")}{" "}
+                {t("国内网络可以在「语音识别」页把下载源换成国内镜像后再试。")}
+              </Banner>
+            )}
+
+            {search.state === "missing" && (
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {t("模型还没有下载(约 {0}),下载前只用关键词检索。", mb(search.total_bytes))}
+              </p>
+            )}
+
+            {search.state !== "off" &&
+              search.state !== "ready" &&
+              search.state !== "downloading" &&
+              search.state !== "error" &&
+              search.state !== "missing" && (
+                <p className="m-0 text-sm text-[var(--text-muted)]">
+                  {t("当前进程不提供语义检索。")}
+                </p>
+              )}
+
+            {(search.state === "missing" || search.state === "error") && (
+              <div>
+                <Button onClick={handleSearchDownload}>
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <span>{search.state === "error" ? t("重试下载") : t("下载模型")}</span>
+                </Button>
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}

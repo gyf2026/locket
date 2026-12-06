@@ -1,9 +1,16 @@
-import { Bot, Cpu, HardDrive, Mic, Network, Terminal } from "lucide-react";
-import { Card } from "../components/Card";
-import { EmptyState } from "../components/EmptyState";
+import { Bot, Cpu, HardDrive, Mic, Network, RefreshCw, Terminal } from "lucide-react";
+import { Banner } from "../components/Banner";
+import { Button } from "../components/Button";
 import { useI18n } from "../i18n";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import { navigateTo, type ParsedRoute } from "../router";
+import { navigateTo, type ConsoleView, type ParsedRoute } from "../router";
+import { AgentsView } from "./AgentsView";
+import { CaptureView } from "./CaptureView";
+import { DevicesView } from "./DevicesView";
+import { ModelsView } from "./ModelsView";
+import { OverviewView } from "./OverviewView";
+import { RestartProgressModal, useRestartServer } from "./RestartHelper";
+import { SystemView } from "./SystemView";
 
 export interface ConsoleAppProps {
   route: ParsedRoute;
@@ -11,16 +18,37 @@ export interface ConsoleAppProps {
 }
 
 export function ConsoleApp({ route, live }: ConsoleAppProps) {
-  const { t } = useI18n();
+  const { t, tb } = useI18n();
+  const restart = useRestartServer(live);
 
-  const navItems = [
+  const navItems: Array<{ view: ConsoleView; label: string; icon: React.ReactNode }> = [
     { view: "overview", label: t("概览"), icon: <Terminal className="h-4 w-4" aria-hidden="true" /> },
-    { view: "models", label: t("模型与检索"), icon: <Cpu className="h-4 w-4" aria-hidden="true" /> },
     { view: "capture", label: t("采集与声纹"), icon: <Mic className="h-4 w-4" aria-hidden="true" /> },
+    { view: "models", label: t("模型与检索"), icon: <Cpu className="h-4 w-4" aria-hidden="true" /> },
     { view: "agents", label: t("Agent 与令牌"), icon: <Bot className="h-4 w-4" aria-hidden="true" /> },
     { view: "devices", label: t("设备与网络"), icon: <Network className="h-4 w-4" aria-hidden="true" /> },
     { view: "system", label: t("系统与迁移"), icon: <HardDrive className="h-4 w-4" aria-hidden="true" /> },
   ];
+
+  const status = live.status;
+
+  const renderView = () => {
+    switch (route.view) {
+      case "capture":
+        return <CaptureView route={route} live={live} />;
+      case "models":
+        return <ModelsView route={route} live={live} />;
+      case "agents":
+        return <AgentsView live={live} />;
+      case "devices":
+        return <DevicesView route={route} live={live} onRestart={restart.triggerRestart} />;
+      case "system":
+        return <SystemView route={route} live={live} onRestart={restart.triggerRestart} />;
+      case "overview":
+      default:
+        return <OverviewView live={live} />;
+    }
+  };
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
@@ -32,6 +60,7 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
               <button
                 key={item.view}
                 type="button"
+                aria-current={active ? "page" : undefined}
                 onClick={() => navigateTo(`#/console/${item.view}`)}
                 className={`lk-btn justify-start px-3 py-2 text-sm whitespace-nowrap ${
                   active ? "lk-btn-primary" : "lk-btn-ghost"
@@ -45,24 +74,44 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
         </nav>
 
         <main className="min-w-0 flex-1 space-y-4">
-          <Card
-            title={t("控制台")}
-            subtitle={
-              live.status
-                ? `${t("版本")}: ${live.status.serve.version} · ${
-                    live.status.serve.running ? t("运行中") : t("未运行")
-                  }`
-                : t("加载中…")
-            }
-          >
-            <EmptyState
-              icon={<Terminal className="h-5 w-5" aria-hidden="true" />}
-              title={`${t("控制台")} · ${route.view}`}
-              description={t("加载中…")}
-            />
-          </Card>
+          {status && !status.storage.persistent && status.storage.warning && (
+            <Banner tone="bad">{tb(status.storage.warning)}</Banner>
+          )}
+
+          {status && !status.serve.running && (
+            <Banner tone="warn">
+              {t("服务没有运行。在电脑上运行 locket serve 启动。")}
+            </Banner>
+          )}
+
+          {status && status.restart_needed && status.restart_needed.length > 0 && (
+            <Banner
+              tone="warn"
+              actions={
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={restart.restarting}
+                  onClick={restart.triggerRestart}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("重启服务")}</span>
+                </Button>
+              }
+            >
+              {t("以下修改需要重启服务才会生效:")}
+              {status.restart_needed.map((item) => tb(item)).join(t("、"))}
+            </Banner>
+          )}
+
+          {renderView()}
         </main>
       </div>
+
+      <RestartProgressModal
+        open={restart.restarting}
+        elapsedSeconds={restart.elapsedSeconds}
+      />
     </div>
   );
 }

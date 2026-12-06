@@ -119,10 +119,11 @@
     --text-primary: #F3F4F6;
     --text-muted: #9CA3AF;
     --border-hairline: #262B36;
-    --accent: #60A5FA;
-    --accent-hover: #93C5FD;
+    --accent: #2563EB;
+    --accent-hover: #1D4ED8;
     --accent-soft: #17253D;
-    --accent-contrast: #0B1220;
+    --accent-contrast: #FFFFFF;
+    --accent-fg: #60A5FA;
     --ok-bg: #133120;
     --ok-fg: #86EFAC;
     --ok-border: #1F4D33;
@@ -180,13 +181,14 @@
   }
 }
 
-/* Editorial serif display font for Journal mode */
-.font-editorial {
-  font-family: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
-}
+@layer components {
+  /* Editorial serif display font for Journal mode */
+  .font-editorial {
+    font-family: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+  }
 
-/* Surface helpers */
-.lk-app {
+  /* Surface helpers */
+  .lk-app {
   min-height: 100vh;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
@@ -258,10 +260,14 @@
   color: var(--accent-contrast);
 }
 
-.lk-btn-primary:hover:not(:disabled) {
-  background-color: var(--accent-hover);
-  border-color: var(--accent-hover);
-}
+  .lk-btn-primary:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
+
+  .lk-btn-primary:disabled {
+    opacity: 0.72;
+  }
 
 .lk-btn-danger {
   background-color: var(--bg-elevated);
@@ -327,8 +333,8 @@
 
 .lk-pill-accent {
   background-color: var(--accent-soft);
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent-fg, var(--accent));
+  border-color: color-mix(in srgb, var(--accent-fg, var(--accent)) 30%, transparent);
 }
 
 /* Banners */
@@ -449,7 +455,8 @@ meter.lk-meter::-webkit-meter-even-less-good-value {
   border-radius: 9999px;
 }
 
-meter.lk-meter::-moz-meter-bar {
-  background-color: var(--accent);
-  border-radius: 9999px;
+  meter.lk-meter::-moz-meter-bar {
+    background-color: var(--accent);
+    border-radius: 9999px;
+  }
 }

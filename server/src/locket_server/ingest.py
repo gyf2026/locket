@@ -365,6 +365,8 @@ class SourceSession:
     _closed: bool = field(default=False)
     voice_source: str = ""
     _clusters: SpeakerClusters = field(default_factory=SpeakerClusters)
+    queued_segments: int = 0
+    first_segment_at: datetime | None = None
     _last_segment_end: datetime | None = None
 
     @property
@@ -412,6 +414,10 @@ class SourceSession:
         self.ingest.pipeline.submit(
             self.source_id, self.name, segment, self.listener, self._clusters, voice_source=self.voice_source,
         )
+
+        self.queued_segments += 1
+        if self.first_segment_at is None:
+            self.first_segment_at = segment.started_at
 
     def _infer_start(self, pcm: bytes) -> datetime:
         now = utcnow()
@@ -499,7 +505,7 @@ class Ingest:
             self._open.pop(id(session), None)
         log.info("音频来源已断开: %s", session.name)
 
-    async def run_source(self, source: AudioSource) -> None:
+    async def run_source(self, source: AudioSource) -> SourceSession:
         session = self.open(source.name, source.kind)
         try:
             async for event in source.events():
@@ -509,6 +515,7 @@ class Ingest:
                     session.audio(event.pcm, event.at)
         finally:
             session.close()
+        return session
 
     def sources_status(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -526,44 +533,60 @@ class Ingest:
 # ---- 文件来源 ----
 
 
-def load_pcm(path: Path) -> bytes:
+def load_pcm(path: Path, max_pcm_bytes: int | None = None) -> bytes:
     """读取音频文件,转成 16kHz 单声道 PCM。"""
     try:
         with wave.open(str(path), "rb") as w:
             if (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (SAMPLE_RATE, 1, SAMPLE_WIDTH):
+                _check_pcm_size(w.getnframes() * SAMPLE_WIDTH, max_pcm_bytes)
                 return w.readframes(w.getnframes())
     except (wave.Error, EOFError):
         pass  # 不是 16kHz 单声道 WAV,交给 PyAV 解码
-    return _decode_with_av(path)
+    return _decode_with_av(path, max_pcm_bytes)
 
 
-def _decode_with_av(path: Path) -> bytes:
+def _check_pcm_size(size: int, limit: int | None) -> None:
+    if limit is not None and size > limit:
+        raise SourceUnavailable("音频时长超过上传处理上限，请拆成较短的文件后重试")
+
+
+def _decode_with_av(path: Path, max_pcm_bytes: int | None = None) -> bytes:
     """PyAV 随 faster-whisper 安装,支持 mp3、m4a、flac 和各种采样率的 WAV。"""
     import av
 
     resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
-    out: list[bytes] = []
+    out = bytearray()
     with av.open(str(path)) as container:
         for frame in container.decode(audio=0):
-            out += [bytes(f.planes[0])[: f.samples * SAMPLE_WIDTH] for f in resampler.resample(frame)]
-        out += [bytes(f.planes[0])[: f.samples * SAMPLE_WIDTH] for f in resampler.resample(None)]
-    return b"".join(out)
+            for converted in resampler.resample(frame):
+                size = converted.samples * SAMPLE_WIDTH
+                _check_pcm_size(len(out) + size, max_pcm_bytes)
+                out.extend(memoryview(converted.planes[0])[:size])
+        for converted in resampler.resample(None):
+            size = converted.samples * SAMPLE_WIDTH
+            _check_pcm_size(len(out) + size, max_pcm_bytes)
+            out.extend(memoryview(converted.planes[0])[:size])
+    return bytes(out)
 
 
 class FileSource:
     kind = "file"
 
-    def __init__(self, path: Path, start: datetime | None = None, chunk_s: float = 0.5, realtime: bool = False) -> None:
+    def __init__(
+        self, path: Path, start: datetime | None = None, chunk_s: float = 0.5, realtime: bool = False,
+        *, display_name: str | None = None, max_pcm_bytes: int | None = None,
+    ) -> None:
         self.path = Path(path)
         if not self.path.is_file():
             raise SourceUnavailable(f"找不到音频文件: {self.path}")
-        self.name = f"file:{self.path.name}"
+        self.name = f"file:{display_name or self.path.name}"
         self.start = start
         self.chunk_s = chunk_s
         self.realtime = realtime
+        self.max_pcm_bytes = max_pcm_bytes
 
     async def events(self) -> AsyncIterator[AudioEvent]:
-        pcm = await asyncio.to_thread(load_pcm, self.path)
+        pcm = await asyncio.to_thread(load_pcm, self.path, self.max_pcm_bytes)
         start = self.start or utcnow() - timedelta(seconds=duration_s(pcm))
         step = int(SAMPLE_RATE * self.chunk_s) * SAMPLE_WIDTH
         for offset in range(0, len(pcm), step):

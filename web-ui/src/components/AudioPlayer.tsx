@@ -18,24 +18,21 @@ export function AudioPlayer({ segmentId, compact = false, className = "" }: Audi
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    setBlobUrl(null);
+    setPlaying(false);
+    setLoading(false);
+    setError(null);
     return () => {
+      requestRef.current?.abort();
+      requestRef.current = null;
       if (urlRef.current) {
         URL.revokeObjectURL(urlRef.current);
         urlRef.current = null;
       }
     };
-  }, []);
-
-  useEffect(() => {
-    if (urlRef.current) {
-      URL.revokeObjectURL(urlRef.current);
-      urlRef.current = null;
-    }
-    setBlobUrl(null);
-    setPlaying(false);
-    setError(null);
   }, [segmentId]);
 
   const handleLoadAndPlay = async () => {
@@ -51,18 +48,26 @@ export function AudioPlayer({ segmentId, compact = false, className = "" }: Audi
     setLoading(true);
     setError(null);
     const ctrl = new AbortController();
+    requestRef.current = ctrl;
     try {
       const url = await apiAudioBlobUrl(segmentId, ctrl.signal);
+      if (ctrl.signal.aborted) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       urlRef.current = url;
       setBlobUrl(url);
       window.setTimeout(() => {
-        audioRef.current?.play().catch(() => {});
+        if (urlRef.current === url) audioRef.current?.play().catch(() => {});
       }, 0);
     } catch (err) {
-      setError(err instanceof Error ? tb(err.message) : t("音频加载失败"));
+      if (!ctrl.signal.aborted) setError(err instanceof Error ? tb(err.message) : t("音频加载失败"));
     } finally {
-      setLoading(false);
+      if (requestRef.current === ctrl) {
+        requestRef.current = null;
+        setLoading(false);
+      }
     }
   };
 

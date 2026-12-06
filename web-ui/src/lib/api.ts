@@ -84,9 +84,10 @@ async function parseJsonSafe(resp: Response): Promise<Record<string, unknown> | 
   }
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
+export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
   const resp = await fetch(path, {
     method: "GET",
+    signal,
     headers: authHeaders({ Accept: "application/json" }),
     credentials: "same-origin",
   });

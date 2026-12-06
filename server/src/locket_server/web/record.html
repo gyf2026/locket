@@ -1,36 +1,15 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>Locket 手机录音</title>
-<link rel="stylesheet" href="/web/style.css">
-</head>
-<body>
-<header class="top">
-  <div class="brand">Locket <span class="sub" data-t>手机录音</span></div>
-  <div class="top-right"><button id="lang-toggle" type="button" class="small-btn">English</button> <span id="state" class="badge" data-t>未开始</span></div>
-</header>
-<main class="narrow">
-  <div id="insecure" class="banner warn" hidden data-t>这个页面不是通过 HTTPS 打开的,手机浏览器不允许录音。请通过你自己的 HTTPS 隧道(如 Tailscale Funnel、Cloudflare Tunnel)访问 Locket。
-  </div>
-  <div class="card">
-    <label class="field"><span data-t>令牌(需要 write 范围,在电脑的管理后台创建)</span>
-      <input id="token" type="password" autocomplete="off" placeholder="lk_…"></label>
-    <label class="field"><span data-t>设备名称</span>
-      <input id="name" type="text" value="phone" maxlength="30"></label>
-    <div class="row">
-      <button id="start" class="primary" data-t>开始录音</button>
-      <button id="pause" disabled data-t>暂停</button>
-      <button id="stop" disabled data-t>结束</button>
-    </div>
-    <div class="row"><span class="muted small" data-t>音量</span><meter id="level" class="level" min="0" max="1" value="0"></meter></div>
-    <p id="info" class="muted small"></p>
-  </div>
-  <p class="muted small" data-t>录音以 16kHz 单声道发送到你的电脑,在电脑上转写和整理。暂停时手机停止使用麦克风。令牌只保存在这个浏览器标签页里。</p>
-</main>
-<script src="/web/i18n.js"></script>
-<script src="/web/record.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Locket 手机录音</title>
+    <script type="module" crossorigin src="/web/assets/record-DAFH418z.js"></script>
+    <link rel="modulepreload" crossorigin href="/web/assets/index-Bj62fHfY.js">
+    <link rel="stylesheet" crossorigin href="/web/assets/index-Cqge8ZNv.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
 </html>
