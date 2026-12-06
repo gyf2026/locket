@@ -99,6 +99,9 @@ class Runtime:
         if self.semantic is not None and new.search != old.search:
             self.semantic.configure(new.search.semantic, new.search.min_score)
         self.cfg = new
+        self.summarizer.vocabulary = new.summary_vocabulary
+        if old.timezone != new.timezone:
+            self.summarizer.tz = self.service.tz = new.tzinfo()
         if self.sources is not None:
             self.sources.apply(new.mic)
         return self.pending_restart()
@@ -139,7 +142,7 @@ def build_runtime(
     service = MemoryService(store, tz, status_fn=lambda: rt_holder["rt"].status())
     check_consent(cfg)
     ingest = Ingest(store, asr, labeler=build_labeler(cfg, store), merge=cfg.merge)
-    rt = Runtime(cfg, store, ingest, service, Summarizer(store, chat, tz), chat, started_with=cfg)
+    rt = Runtime(cfg, store, ingest, service, Summarizer(store, chat, tz, vocabulary=cfg.summary_vocabulary), chat, started_with=cfg)
     rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(rt.cfg))
     if mic_disabled_reason is None and in_container():
         mic_disabled_reason = "容器中无法访问电脑麦克风,请用流式接入(设备或手机)或文件输入"

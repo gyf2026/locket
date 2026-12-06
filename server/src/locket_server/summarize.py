@@ -13,6 +13,7 @@ from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from .llm import ChatClient, LLMError
+from .phonetics import suggestions
 from .store import MemoryItem, Segment, Store
 from .timeutil import from_iso
 
@@ -33,6 +34,7 @@ SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户随
 要求:
 - 使用转写中的主要语言。只写有依据的内容,不要编造;没有的字段给空列表。
 - topics 是 1 到 3 个简短的主题词。已有主题:{topics}。意思相同时必须沿用已有主题的写法。
+- 「读音候选」来自已知词表，只在上下文明显支持时用于纠正名称。候选可能不相关；不确定时保留原说法，不补写事实。
 - 以已标注的姓名为准。匿名说话人编号只在各自设备和录音会话内有意义。待办和承诺只归给原文中明确承担的人。
 - people 是提到的人名或称呼(如「老王」),不要写「我」「他人」。keywords 是 3 到 6 个便于检索的关键词。
 - 没有实质内容(只有寒暄、噪声、无意义片段)时输出 {{"skip": true}}。"""
@@ -79,6 +81,7 @@ class Summarizer:
         gap: timedelta = timedelta(minutes=15),
         settle: timedelta = timedelta(minutes=2),
         max_chars: int = 6000,
+        vocabulary: tuple[str, ...] = (),
     ) -> None:
         self.store = store
         self.chat = chat
@@ -86,6 +89,7 @@ class Summarizer:
         self.gap = gap  # 间隔超过这个时长的分段分成两件事
         self.settle = settle  # 最后一段距今不足这个时长,视为对话还在进行,下轮再总结
         self.max_chars = max_chars
+        self.vocabulary = vocabulary
         self.lock = threading.Lock()  # 定时整理和「立即整理」不同时调用模型
 
     def tick(self, now: datetime) -> dict[str, int | None | bool]:
@@ -107,7 +111,7 @@ class Summarizer:
     def pending(self) -> int:
         """还没整理的转写句数。"""
         job = self.store.get_job(SUMMARY_JOB)
-        return len(self.store.segments_after(int(job.cursor) if job and job.cursor else 0)) + len(
+        return len(self.store.segments_after(int(job.cursor) if job and job.cursor else 0, for_summary=True)) + len(
             self.store.unorganized_corrections(),
         )
 
@@ -119,7 +123,7 @@ class Summarizer:
             return None
         job = self.store.get_job(SUMMARY_JOB)
         cursor = int(job.cursor) if job and job.cursor else 0
-        segments = self.store.segments_after(cursor)
+        segments = self.store.segments_after(cursor, for_summary=True)
         written = 0
         refresh_failed = False
         for mid, revision in self.store.summary_refreshes():
@@ -209,7 +213,13 @@ class Summarizer:
         )
 
     def _format_segments(self, window: list[Segment]) -> str:
-        return "\n".join(f"[{self._local(s.started_at):%H:%M} {_speaker_label(s)}] {s.text}" for s in window)
+        transcript = "\n".join(f"[{self._local(s.started_at):%H:%M} {_speaker_label(s)}] {s.text}" for s in window)
+        candidates = suggestions([s.text for s in window], [*self.vocabulary, *self.store.known_vocabulary()])
+        if not candidates:
+            return transcript
+        return "读音候选（转写写法 → 可能的名称）\n" + "\n".join(
+            f"{written} → {name}" for written, name in candidates
+        ) + "\n\n原始转写\n" + transcript
 
     # ---- 画像 ----
 

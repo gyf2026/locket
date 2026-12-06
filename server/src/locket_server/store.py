@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS summary_segments (
     PRIMARY KEY (memory_id, segment_id)
 );
 CREATE INDEX IF NOT EXISTS summary_segments_segment ON summary_segments(segment_id);
+CREATE TABLE IF NOT EXISTS portable_imports (fingerprint TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS portable_segments (
+    segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS summary_pending_segments (
     segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE
 );
@@ -638,8 +642,8 @@ class Store:
             )
             c.execute(
                 "INSERT OR IGNORE INTO summary_pending_segments(segment_id)"
-                " SELECT s.id FROM segments s WHERE s.id <= (SELECT CAST(cursor AS INTEGER) FROM jobs"
-                " WHERE name = 'summarize')"
+                " SELECT s.id FROM segments s WHERE (s.id <= (SELECT CAST(cursor AS INTEGER) FROM jobs"
+                " WHERE name = 'summarize') OR EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id))"
                 f" AND s.id IN ({changed_marks})"
                 " AND NOT EXISTS (SELECT 1 FROM summary_segments l WHERE l.segment_id = s.id)"
                 " AND NOT EXISTS (SELECT 1 FROM memories m JOIN sources src ON src.id = m.source_id"
@@ -742,6 +746,22 @@ class Store:
                     )
             return True
 
+    def known_vocabulary(self) -> list[str]:
+        """已确认的说话人和重复出现的人物标签。"""
+        rows = self._query(
+            "SELECT name FROM ("
+            " SELECT person AS name, MAX(id) AS recent, 0 AS priority FROM voice_samples GROUP BY person"
+            " UNION ALL SELECT substr(speaker_label, 8), MAX(id), 0 FROM segments"
+            " WHERE speaker_confirmed = 1 AND speaker_label LIKE 'person:%' GROUP BY speaker_label"
+            " UNION ALL SELECT t.value, MAX(t.memory_id), 1 FROM memory_tags t JOIN memories m ON m.id = t.memory_id"
+            " WHERE (t.type = 'person' OR (t.type IN ('topic', 'keyword') AND"
+            "             (t.value LIKE '%公园' OR t.value LIKE '%广场' OR t.value LIKE '%机场'"
+            "              OR t.value LIKE '%车站' OR t.value LIKE '%大厦' OR t.value LIKE '%大学'"
+            "              OR t.value LIKE '%医院'))) GROUP BY t.value HAVING COUNT(*) >= 2 OR MAX(m.edited_at) IS NOT NULL"
+            " ORDER BY priority, recent DESC LIMIT 180)"
+        )
+        return [row[0] for row in rows]
+
     def tag_counts(self, tag_type: str, since: datetime | None = None, limit: int = 100) -> list[dict[str, Any]]:
         """某类标签的取值、条目数和最近出现时间,按条目数从多到少。"""
         where, params = _time_filter(MEMORY_AT, since, None)
@@ -818,11 +838,12 @@ class Store:
         items = self._memories_where(" AND ".join(where) or "1", params, limit, newest_first=True)
         return items
 
-    def segments_after(self, last_id: int, limit: int = 500) -> list[Segment]:
+    def segments_after(self, last_id: int, limit: int = 500, *, for_summary: bool = False) -> list[Segment]:
+        pending = " AND NOT EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)" if for_summary else ""
         rows = self._query(
             "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label"
             " FROM segments s JOIN sources src ON src.id = s.source_id"
-            " WHERE s.id > ? ORDER BY s.id LIMIT ?",
+            f" WHERE s.id > ?{pending} ORDER BY s.id LIMIT ?",
             (last_id, limit),
         )
         return [Segment(*r) for r in rows]

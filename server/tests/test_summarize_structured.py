@@ -159,3 +159,19 @@ def test_correcting_previously_skipped_line_requeues_without_rewinding(store: St
     assert summarize.pending() == 0
     assert store.get_job("summarize").cursor == str(row)
     assert store.memories()[0].tags == {"person": ["Alex"]}
+
+
+def test_phonetic_hints_use_known_names_and_places_without_rewriting_transcript(store: Store) -> None:
+    source = store.ensure_source("desk", "device")
+    system = store.ensure_source("locket", "system")
+    for _ in range(2):
+        store.add_memory(system, "summary", "讨论行程", tags={"person": ["周敏"], "topic": ["北海公园"]})
+    start = NOW - timedelta(minutes=8)
+    sid = store.add_segment(source, None, start, start + timedelta(seconds=4), "zh", "周闵明天去北海工园和中山广场")
+    chat = FakeChatClient(['{"summary":"周敏明天去北海公园。","people":["周敏"]}'])
+    summarizer = Summarizer(store, chat, SH, vocabulary=("钟山广场", "中山广场"))
+    assert summarizer.run_summary(NOW) == 1
+    prompt = chat.requests[0]["messages"][1]["content"]
+    assert "周闵 → 周敏" in prompt and "北海工园 → 北海公园" in prompt
+    assert "中山广场 → 钟山广场" not in prompt
+    assert store.get_items([f"s:{sid}"])[0].text == "周闵明天去北海工园和中山广场"

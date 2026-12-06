@@ -132,6 +132,8 @@ async def _call_async(request: Request, store: Store, fn: Any, write: bool = Tru
         return _error(400, str(err), consent_required=True)
     except (InvalidInput, ValueError, TypeError) as err:
         return _error(400, str(err))
+    if isinstance(result, Response):
+        return result
     return Utf8JSONResponse(result if isinstance(result, dict) else {"items": result})
 
 
@@ -244,6 +246,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
         ("POST", "/general", lambda p, b: a.set_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
+        ("POST", "/organize/vocabulary", lambda p, b: a.set_vocabulary(p, b.get("terms"))),
         ("GET", "/organize", lambda p, b: a.organize_status(p)),
         ("GET", "/search_settings", lambda p, b: a.search_status(p)),
         ("GET", "/autostart", lambda p, b: a.autostart_status(p)),
@@ -289,6 +292,53 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(
         p, raw, q.get("label", ""), q.get("person", "")))
     _add_binary(router, store, "/api/admin/voice/test", lambda p, raw, q: admin.test_voice(p, raw, q.get("source", "")))
+
+    @router.get("/api/admin/archive/export")
+    async def archive_export(request: Request) -> Response:
+        from .portable import MAX_ARCHIVE, selected_scopes
+        from .service import parse_user_time
+        from .timeutil import to_iso
+
+        async def export(p: Principal, query: dict[str, Any]) -> Response:
+            check_write(request)
+            scopes = selected_scopes(query.get("scopes", ""))
+            times = [parse_user_time(query.get(k), service.tz) for k in ("since", "until")]
+            archive = await run_in_threadpool(
+                admin.archive_export, p, scopes, *(to_iso(dt) if dt else "" for dt in times),
+            )
+            encoded = await run_in_threadpool(lambda: json.dumps(archive, ensure_ascii=False).encode("utf-8"))
+            if len(encoded) > MAX_ARCHIVE:
+                raise ApiError(413, "档案超过 64 MB，请缩小记忆导出的日期范围")
+            return Response(encoded, media_type="application/json; charset=utf-8", headers={
+                "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="locket-archive.json"',
+                "X-Content-Type-Options": "nosniff",
+            })
+
+        return await _call_async(request, store, export, write=False)
+
+    @router.post("/api/admin/archive/import")
+    async def archive_import(request: Request) -> Response:
+        from .portable import MAX_ARCHIVE, selected_scopes
+
+        async def restore(p: Principal, _: dict[str, Any]) -> dict:
+            admin._owner(p, "导入迁移档案")
+            if request.headers.get("content-type") != "application/octet-stream":
+                raise ApiError(415, "请上传 Locket 导出的档案")
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > MAX_ARCHIVE:
+                    raise ApiError(413, "档案超过 64 MB")
+                body.extend(chunk)
+            params = request.query_params
+            scopes = None if params.get("preview") == "1" else selected_scopes(params.get("scopes", ""))
+            return await run_in_threadpool(
+                admin.archive_import, p, bytes(body), scopes, params.get("confirm_cloud") == "1",
+                params.get("consent_voice") == "1",
+            )
+
+        response = await _call_async(request, store, restore)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @router.post("/api/admin/devices/setup", include_in_schema=False)
     async def device_setup(request: Request) -> Response:

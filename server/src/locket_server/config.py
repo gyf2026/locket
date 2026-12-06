@@ -52,7 +52,7 @@ DEFAULTS: dict[str, Any] = {
         "cloud": {"base_url": "", "model": "", "voice": "", "api_key_env": "", "consent": False},
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": ""},
-    "summarize": {"interval_minutes": 10},
+    "summarize": {"interval_minutes": 10, "vocabulary": []},
     "access": {"public_url": ""},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
@@ -170,6 +170,7 @@ class Config:
     audio_hours: int
     public_url: str = ""  # 其他隧道的公网地址,只用于生成链接
     config_path: Path | None = field(default=None)
+    summary_vocabulary: tuple[str, ...] = ()
     search: SearchConfig = field(default_factory=SearchConfig)
     merge: MergeConfig = field(default_factory=MergeConfig)
 
@@ -352,11 +353,21 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         audio_hours=int(m["retention"]["audio_hours"]),
         public_url=_public_url(str(m["access"]["public_url"])),
         config_path=path,
+        summary_vocabulary=summary_vocabulary(m["summarize"]["vocabulary"]),
         search=_build_search(m["search"]),
         merge=MergeConfig(
             enabled=bool(m["sources"]["merge"]["enabled"]), min_similarity=float(m["sources"]["merge"]["min_similarity"])
         ),
     )
+
+
+def summary_vocabulary(values: Any) -> tuple[str, ...]:
+    if not isinstance(values, (list, tuple)) or len(values) > 200 or any(
+        not isinstance(item, str) or len(item) > 40 or any(ord(char) < 32 for char in item)
+        for item in values
+    ):
+        raise ValueError("纠错词表最多 200 项，每项为不超过 40 字的单行文字")
+    return tuple(dict.fromkeys(item.strip() for item in values if item.strip()))
 
 
 def _build_search(s: dict[str, Any]) -> SearchConfig:

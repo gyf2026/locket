@@ -34,14 +34,18 @@ def env_target(config_path: Path) -> Path:
 
 def patch_config(path: Path, changes: dict[str, Any]) -> Config:
     """changes 的键为点分路径,如 "llm.model"。返回修改后生效的配置(含环境变量覆盖)。"""
+    new_text, cfg = prepare_config(path, changes)
+    _atomic_write(path, new_text, mode=None)
+    return cfg
+
+
+def prepare_config(path: Path, changes: dict[str, Any]) -> tuple[str, Config]:
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     doc = tomlkit.parse(text)
     for dotted, value in changes.items():
         _set(doc, dotted.split("."), value)
     new_text = tomlkit.dumps(doc)
-    cfg = validate(new_text, path)
-    _atomic_write(path, new_text, mode=None)
-    return cfg
+    return new_text, validate(new_text, path)
 
 
 def validate(text: str, path: Path) -> Config:

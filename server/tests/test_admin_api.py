@@ -193,3 +193,83 @@ def test_memory_edit_endpoints(rt: Runtime) -> None:
     r = c.post("/api/admin/memories/revert", json={"id": mid, "edit_id": history[0]["id"]}, headers=W)
     assert r.status_code == 200 and r.json()["text"] == "原来的摘要"
     assert c.post("/api/admin/memories/update", json={"id": mid, "text": 5}, headers=W).status_code == 400
+
+
+def test_portable_archive_roundtrip_and_scopes(rt: Runtime, tmp_path: Path) -> None:
+    import json
+    import struct
+    from datetime import UTC, datetime, timedelta
+
+    from locket_server.store import Store
+
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    desk = rt.store.ensure_source("设备甲", "device")
+    system = rt.store.ensure_source("locket", "system")
+    rt.store.ensure_source("unrelated", "mic")
+    sid = rt.store.add_segment(desk, None, start, start + timedelta(seconds=3), "zh", "周敏明天到北海公园")
+    rt.store.set_segment_speaker([f"s:{sid}"], "周敏")
+    mid = rt.store.add_memory(system, "conversation", "周敏确认明天出发", covers_from=start,
+                              covers_to=start + timedelta(seconds=3), tags={"person": ["周敏"]})
+    rt.store.update_memory(f"m:{mid}", "owner", text="周敏确认周六出发")
+    rt.store.add_voice_sample("周敏", struct.pack("<ff", 1, 0), 2, "test-model", source="设备甲")
+    rt.store.add_token("private-token", {"read"})
+    client = local(rt)
+    assert client.get("/api/admin/archive/export?scopes=memories").status_code == 403
+    package = client.get("/api/admin/archive/export?scopes=memories,voiceprints,settings", headers=W)
+    assert package.is_success, package.text
+    sections = package.json()["sections"]
+    assert "data_dir" not in sections["settings"]
+    assert "private-token" not in package.text and "unrelated" not in package.text
+    assert client.get("/api/admin/archive/export?scopes=memories&since=2026-12-02", headers=W).json()[
+        "sections"]["memories"]["segments"] == []
+
+    target_config = tmp_path / "target.toml"
+    target_config.write_text(f'data_dir = "{(tmp_path / "destination").as_posix()}"\n', encoding="utf-8")
+    target = build_runtime(load_config(target_config), asr=FakeASR(), chat=FakeChatClient())
+    try:
+        target.store.ensure_source("existing", "agent")
+        target.store.add_memory(1, "observation", "Existing")
+        dest = local(target)
+        path = "/api/admin/archive/import?"
+        headers = {**W, "Content-Type": "application/octet-stream"}
+        def restore(params: str, content: bytes = package.content):
+            return dest.post(path + params, headers=headers, content=content)
+
+        preview = restore("preview=1")
+        assert preview.is_success and preview.json()["memories"] == 1 and preview.json()["voiceprints"] == 1
+        result = restore("scopes=memories").json()
+        assert result["memories"] == 1 and result["segments"] == 1
+        assert not target.store.voice_samples()
+        imported = target.store.memories(kinds=["conversation"])[0]
+        evidence = target.store.summary_transcript(imported.id)[0]
+        assert evidence.speaker_label == "person:周敏" and evidence.speaker_confirmed
+        assert target.store.memory_history(imported.id)[0]["before"]["text"] == "周敏确认明天出发"
+        assert target.summarizer.pending() == 0
+        assert restore("scopes=memories").json()["already_imported"]
+        assert restore("scopes=voiceprints").json()["consent_required"]
+        assert restore("scopes=voiceprints&consent_voice=1").json()["voiceprints"] == 1
+        assert target.store.voice_samples("周敏")[0].source == "设备甲"
+        sections["settings"]["retention.audio_hours"] = 72
+        payload = json.dumps({"format": "locket-portable", "version": 1, "sections": sections}).encode()
+        assert restore("scopes=settings", payload).is_success
+        assert target.cfg.audio_hours == 72
+    finally:
+        target.store.close()
+
+
+def test_archive_requires_consent_for_new_cloud_endpoint(rt: Runtime) -> None:
+    import json
+
+    settings = {"llm.base_url": "https://inference.example.org/v1", "llm.model": "new-model"}
+    payload = {"format": "locket-portable", "version": 1, "sections": {"settings": settings}}
+    client = local(rt)
+    url = "/api/admin/archive/import?"
+    headers = {**W, "Content-Type": "application/octet-stream"}
+    preview = client.post(url + "preview=1", headers=headers, content=json.dumps(payload))
+    assert preview.json()["cloud"] == [settings["llm.base_url"]]
+    rejected = client.post(url + "scopes=settings", headers=headers, content=json.dumps(payload))
+    assert rejected.status_code == 400 and rejected.json()["consent_required"]
+    assert not rt.cfg.llm.enabled
+    accepted = client.post(url + "scopes=settings&confirm_cloud=1", headers=headers, content=json.dumps(payload))
+    assert accepted.is_success and not accepted.json().get("settings_error")
+    assert rt.cfg.llm.base_url == settings["llm.base_url"] and not rt.cfg.llm.api_key_env

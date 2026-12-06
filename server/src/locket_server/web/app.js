@@ -309,6 +309,25 @@ function llmForm(settings, initialId, onSaved) {
   return box;
 }
 
+function advanced(title, ...children) {
+  return h("details", { class: "advanced" }, h("summary", {}, title), ...children);
+}
+
+function vocabularyCard(terms) {
+  const box = h("textarea", { rows: 5, spellcheck: "false", placeholder: t("每行一个姓名、地点或项目名") });
+  box.value = terms.join("\n");
+  return h("div", { class: "card" }, h("h2", {}, t("记忆纠错词表")),
+    h("p", { class: "muted small" }, t("整理时会参考这里的词和数据库里的已知人名。只在上下文支持时采用候选，原始转写保留。")),
+    h("label", { class: "field" }, h("span", {}, t("每行一个姓名、地点或项目名")), box),
+    h("button", { onclick: async () => {
+      try {
+        await act(() => api("/api/admin/organize/vocabulary", {
+          terms: box.value.split(/\r?\n/).map((term) => term.trim()).filter(Boolean),
+        }), t("已保存"));
+      } catch (err) { /* act displays the failure */ }
+    } }, t("保存词表")));
+}
+
 // ---------- 页面:记忆整理 ----------
 
 async function pageLLM(main) {
@@ -339,8 +358,12 @@ async function pageLLM(main) {
         disabled: p.id === llm.provider,
         onclick: async () => { await act(() => api("/api/admin/llm/use", { provider: p.id }), t("已切换到 ") + tb(p.name)); route(); },
       }, tb(p.name))))) : null,
-    h("div", { class: "card" }, h("h2", {}, t("配置服务商")), llmForm(s, llm.provider || llm.default, () => route())),
-    search ? searchCard(search) : null,
+    llm.enabled ? h("div", { class: "card" }, organizeBox(true)) : null,
+    vocabularyCard(s.general.vocabulary || []),
+    llm.enabled
+      ? advanced(t("配置服务商"), h("div", { class: "card" }, llmForm(s, llm.provider || llm.default, () => route())))
+      : h("div", { class: "card" }, h("h2", {}, t("配置服务商")), llmForm(s, llm.provider || llm.default, () => route())),
+    search ? advanced(t("语义检索"), searchCard(search)) : null,
   );
 }
 
@@ -359,11 +382,14 @@ function searchCard(st) {
     state = h("div", { class: "row" }, h("span", {}, t("正在下载模型")), h("progress", { max: "100", value: String(pct) }),
       h("span", { class: "muted small" }, `${pct}% · ${mb(st.done_bytes)} / ${mb(st.total_bytes)}`));
     clearTimeout(searchCard.timer);
-    searchCard.timer = setTimeout(() => { if (location.hash.startsWith("#/llm")) route(); }, 1500);
+    searchCard.timer = setTimeout(async () => {
+      if (!stateNode.isConnected) return;
+      try { stateNode.replaceWith(searchCard(await api("/api/admin/search_settings"))); } catch (err) { /* Refresh on navigation */ }
+    }, 1500);
   } else if (st.state === "error") state = h("div", { class: "banner bad" }, t("下载模型失败:{0}", st.error), " ", t("国内网络可以在「语音识别」页把下载源换成国内镜像后再试。"));
   else if (st.state === "missing") state = h("p", { class: "muted" }, t("模型还没有下载(约 {0}),下载前只用关键词检索。", mb(st.total_bytes)));
   else state = h("p", { class: "muted" }, t("当前进程不提供语义检索。"));
-  return h("div", { class: "card" }, h("h2", {}, t("语义检索")),
+  const stateNode = h("div", { class: "card" }, h("h2", {}, t("语义检索")),
     h("p", { class: "muted small" }, t("按意思查找记忆:换一种说法、换一种语言也能找到。向量模型在本机运行,记忆不会发送出去。")),
     h("label", { class: "check" }, toggle, h("span", {}, t("开启语义检索"))),
     state,
@@ -371,6 +397,7 @@ function searchCard(st) {
       try { await act(() => api("/api/admin/search_settings/download", {}), t("开始下载")); } catch (err) { /* 已提示 */ }
       route();
     } }, st.state === "error" ? t("重试下载") : t("下载模型"))) : null);
+  return stateNode;
 }
 
 // ---------- 页面:语音识别 ----------
@@ -430,12 +457,12 @@ async function pageASR(main) {
         toast(r && r.downloading ? t("开始下载 {0},完成后自动切换", model.value) : t("已切换到本地识别"));
         route();
       } }, asr.provider === "local" ? t("保存") : t("切换到本地识别")),
-      h("label", { class: "field" }, h("span", {}, t("模型下载源")), mirror),
+      advanced(t("模型下载源"), h("label", { class: "field" }, h("span", {}, t("模型下载源")), mirror),
       h("button", { onclick: async () => {
         try { await act(() => api("/api/admin/asr/mirror", { mirror: mirror.value }), t("已保存")); } catch (err) { /* 已提示 */ }
         route();
-      } }, t("保存下载源"))),
-    h("div", { class: "card" }, h("h2", {}, t("云端识别(可选)")),
+      } }, t("保存下载源")))),
+    advanced(t("云端识别(可选)"), h("div", { class: "card" },
       h("label", { class: "field" }, h("span", {}, t("服务商")), preset),
       h("label", { class: "field" }, h("span", {}, t("Base URL(自定义时)")), cUrl),
       h("label", { class: "field" }, h("span", {}, t("模型")), cModel),
@@ -449,7 +476,7 @@ async function pageASR(main) {
         } }, t("保存并启用云端识别")),
         cloud.configured && asr.provider === "local" ? h("button", { onclick: async () => {
           await act(() => api("/api/admin/asr/use", { provider: "cloud" }), t("已切换到云端识别")); route();
-        } }, t("切回已配置的云端识别")) : null)),
+        } }, t("切回已配置的云端识别")) : null))),
   );
 }
 
@@ -688,9 +715,10 @@ async function pageAccess(main) {
           h("p", { class: "muted small" }, t("链接里含有令牌 {0},只显示这一次,不要发给别人。不用时在「Agent 与令牌」页吊销。", r.name)));
       } }, t("生成二维码"))),
       phoneOut,
-    ] : h("p", { class: "muted" }, t("先开启上面的 Tailscale 访问,或填写其他隧道的公网地址。")));
+    ] : h("p", { class: "muted" }, t("先开启 Tailscale 访问，或填写其他隧道的公网地址。")));
 
-  setKids(main, h("h1", {}, t("网络接入")), ...notes, lanCard, httpsCard, phoneCard);
+  setKids(main, h("h1", {}, t("网络接入")), ...notes, a.https_url ? phoneCard : null, lanCard,
+    advanced(t("HTTPS 与远程访问"), httpsCard), a.https_url ? null : phoneCard);
 }
 
 // ---------- 页面:记忆 ----------
@@ -1056,10 +1084,10 @@ async function pageAgents(main) {
         pageAgentsList(listBox, created);
       } }, t("创建并接入")), created),
     h("div", { class: "card" }, h("h2", {}, t("已有接入")), (listBox = h("div", {}))),
-    h("div", { class: "card" }, h("h2", {}, t("最近的管理操作")),
+    advanced(t("最近的管理操作"), h("div", { class: "card" },
       log.items.length ? h("table", {}, h("tr", {}, h("th", {}, t("时间")), h("th", {}, t("操作者")), h("th", {}, t("操作")), h("th", {}, t("内容"))),
         log.items.map((e) => h("tr", {}, h("td", {}, fmtTime(e.at)), h("td", {}, e.actor), h("td", {}, e.action), h("td", { class: "small" }, e.detail))))
-        : h("p", { class: "muted" }, t("还没有记录。"))),
+        : h("p", { class: "muted" }, t("还没有记录。")))),
   );
   var listBox;
   renderTokens(listBox, tokens.items, created);
@@ -1295,15 +1323,18 @@ async function pageVoice(main) {
         try { await act(() => api("/api/admin/speaker", { enabled: e.target.checked }), t("已保存")); } catch (err) { /* 已提示 */ }
         route();
       } }), h("span", {}, t("标注说话人"))),
-      h("div", { class: "row" }, h("span", { class: "muted small" }, t("判断阈值")), threshold,
-        h("button", { onclick: saveThreshold }, t("保存")), thresholdNote),
-      v.enrolled ? h("button", { class: "danger", onclick: async () => {
-        if (!confirm(t("删除所有属于「我」的样本？"))) return;
-        await act(() => api("/api/admin/voice/forget", {}), t("已删除声纹")); route();
-      } }, t("删除我的全部样本")) : null),
-    samplesCard,
+    ),
     enrollCard,
-    v.enrolled ? testCard : null);
+    samplesCard,
+    advanced(t("测试与阈值"),
+      h("div", { class: "card" },
+        h("div", { class: "row" }, h("span", { class: "muted small" }, t("判断阈值")), threshold,
+          h("button", { onclick: saveThreshold }, t("保存")), thresholdNote),
+        v.enrolled ? h("button", { class: "danger", onclick: async () => {
+          if (!confirm(t("删除所有属于「我」的样本？"))) return;
+          await act(() => api("/api/admin/voice/forget", {}), t("已删除声纹")); route();
+        } }, t("删除我的全部样本")) : null),
+      v.enrolled ? testCard : null));
 }
 
 // ---------- 页面:隐私与通用 ----------
@@ -1319,12 +1350,6 @@ async function pagePrivacy(main) {
   const asrLine = s.asr.provider === "local" ? t("本地转写，录音不离开电脑") : t("云端 {0}:录音会上传到这里", s.asr.cloud.base_url);
   setKids(main, 
     h("h1", {}, t("隐私与通用")),
-    h("div", { class: "card" }, h("h2", {}, t("数据去哪里")), kv([
-      [t("语音识别"), asrLine], [t("记忆整理"), llmLine],
-      [t("语音合成"), s.tts.provider === "local" ? t("本地") : t("云端 {0}", s.tts.cloud_host)],
-      [t("声纹"), s.speaker.enrolled ? t("已录入,只存本机") : t("未录入")],
-      [t("数据目录"), g.data_dir], [t("配置文件"), g.config_path],
-    ]), h("p", { class: "muted small" }, t("录音原件按下面的时长自动删除,除非你在记忆页标记保存。转写和摘要保留到你删除为止。"))),
     s.env_overrides.length ? h("div", { class: "banner warn" }, t("以下配置被环境变量覆盖,在这里修改不会生效:") + s.env_overrides.join(t("、"))) : null,
     h("div", { class: "card" }, h("h2", {}, t("通用")),
       h("label", { class: "field" }, h("span", {}, t("整理间隔(分钟)")), interval),
@@ -1334,7 +1359,13 @@ async function pagePrivacy(main) {
         await act(() => api("/api/admin/general", { summarize_interval_minutes: Number(interval.value), audio_hours: Number(hours.value), timezone: tz.value.trim() }), t("已保存"));
         route();
       } }, t("保存"))),
-    auto && auto.supported ? autostartCard(auto) : null,
+    advanced(t("数据去哪里"), h("div", { class: "card" }, kv([
+      [t("语音识别"), asrLine], [t("记忆整理"), llmLine],
+      [t("语音合成"), s.tts.provider === "local" ? t("本地") : t("云端 {0}", s.tts.cloud_host)],
+      [t("声纹"), s.speaker.enrolled ? t("已录入,只存本机") : t("未录入")],
+      [t("数据目录"), g.data_dir], [t("配置文件"), g.config_path],
+    ]), h("p", { class: "muted small" }, t("录音原件按设定时长自动删除，标记保存的录音除外。转写和摘要会继续保留。")))),
+    auto && auto.supported ? advanced(t("开机自动运行"), autostartCard(auto)) : null,
   );
 }
 
@@ -1355,19 +1386,140 @@ function autostartCard(auto) {
     auto.installed ? kv([[t("日志"), auto.log_file]]) : null);
 }
 
+const ARCHIVE_SCOPES = { memories: t("记忆与转写"), voiceprints: t("声纹样本"), settings: t("系统配置") };
+
+function scopeChoices(scopes, defaults) {
+  const choices = scopes.map((key) => h("input", { type: "checkbox", value: key, checked: defaults.includes(key) }));
+  return {
+    el: h("div", {}, choices.map((check) => h("label", { class: "check" }, check, ARCHIVE_SCOPES[check.value]))),
+    selected: () => choices.filter((check) => check.checked).map((check) => check.value),
+  };
+}
+
+async function archiveRequest(action, params, file) {
+  const headers = { "X-Locket-Admin": "1" };
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (token) headers.Authorization = "Bearer " + token;
+  const init = { headers, credentials: "same-origin" };
+  if (file) {
+    headers["Content-Type"] = "application/octet-stream";
+    init.method = "POST";
+    init.body = file;
+  }
+  const response = await fetch("/api/admin/archive/" + action + "?" + new URLSearchParams(params), init);
+  if (response.ok && action === "export") return response.blob();
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new ApiError(response.status, data);
+  return data;
+}
+
+function pageTransfer(main) {
+  const exportChoices = scopeChoices(Object.keys(ARCHIVE_SCOPES), ["memories"]);
+  const start = h("input", { type: "date" });
+  const end = h("input", { type: "date" });
+  const input = h("input", { type: "file", accept: ".json,application/json" });
+  const preview = h("div", {});
+  let chosen = null;
+  let busy = false;
+  const askPreview = async () => {
+    const file = input.files[0];
+    chosen = file;
+    setKids(preview);
+    if (!file) return;
+    try {
+      const data = await archiveRequest("import", { preview: "1" }, file);
+      if (chosen !== file) return;
+      const available = data.scopes.filter((key) => key !== "settings" || !data.settings_error);
+      const choices = scopeChoices(available, available.includes("memories") ? ["memories"] : []);
+      const voice = h("input", { type: "checkbox" });
+      const cloud = h("input", { type: "checkbox" });
+      const settings = h("details", {}, h("summary", {}, t("查看将修改的设置")), h("ul", {},
+        data.settings.map((key) => h("li", {}, key, data.endpoints[key] ? " · " + data.endpoints[key] : ""))));
+      const submit = h("button", { class: "primary", onclick: async () => {
+        const scopes = choices.selected();
+        if (!scopes.length) { toast(t("请先选择迁移范围"), true); return; }
+        if (busy || !confirm(t("将所选内容合并到当前 Locket？导入的设置会替换相应配置。"))) return;
+        busy = true;
+        submit.disabled = input.disabled = true;
+        try {
+          const result = await archiveRequest("import", {
+            scopes: scopes.join(","), confirm_cloud: cloud.checked ? "1" : "0", consent_voice: voice.checked ? "1" : "0",
+          }, file);
+          setKids(out, h("p", {}, t("已导入 {0} 条记忆、{1} 句转写、{2} 份声纹。", result.memories || 0, result.segments || 0, result.voiceprints || 0)),
+            result.already_imported ? h("p", {}, t("此档案的记忆已导入。")) : null,
+            result.settings_error ? h("p", { class: "banner warn" }, result.settings_error) : null,
+            result.restart_needed?.length ? h("p", {}, t("应用部分配置需要重启。"), " ", restartButton()) : null);
+        } catch (err) { toast(err.message, true); }
+        finally { busy = false; submit.disabled = input.disabled = false; }
+      }, disabled: !available.length }, t("导入所选内容"));
+      const out = h("div", { role: "status" });
+      setKids(preview, h("p", { class: "muted" }, t("档案中有 {0} 条记忆、{1} 句转写、{2} 份声纹。", data.memories, data.segments, data.voiceprints)),
+        choices.el, data.settings.length ? settings : null,
+        data.settings_error ? h("p", { class: "banner warn" }, data.settings_error) : null,
+        data.scopes.includes("voiceprints") ? h("label", { class: "check" }, voice, t("如包含他人声纹，我已获得对方同意。")) : null,
+        data.cloud.length ? h("label", { class: "check" }, cloud, h("span", {}, t("我同意导入后相应数据可发送到这些云端地址。"), " ", data.cloud.join(" · "))) : null,
+        submit, out);
+    } catch (err) {
+      if (chosen === file) setKids(preview, h("p", { class: "banner bad" }, err.message));
+    }
+  };
+  input.addEventListener("change", askPreview);
+  const download = h("button", { class: "primary", onclick: async () => {
+    const scopes = exportChoices.selected();
+    if (!scopes.length) { toast(t("请先选择迁移范围"), true); return; }
+    download.disabled = true;
+    try {
+      const blob = await archiveRequest("export", { scopes: scopes.join(","), since: start.value, until: end.value });
+      const url = URL.createObjectURL(blob);
+      const link = h("a", { href: url, download: "locket-" + today() + ".json" });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) { toast(err.message, true); }
+    finally { download.disabled = false; }
+  } }, t("导出所选内容"));
+  setKids(main, h("h1", {}, t("导入与导出")),
+    h("p", { class: "muted" }, t("迁移档案可在 Windows、macOS 和 Linux 间使用。档案可能包含私密内容，请妥善保管。")),
+    h("div", { class: "card" }, h("h2", {}, t("导出")), exportChoices.el,
+      advanced(t("按日期导出记忆"), h("div", { class: "row" },
+        h("label", { class: "field" }, h("span", {}, t("开始日期")), start),
+        h("label", { class: "field" }, h("span", {}, t("结束日期（不含）")), end))),
+      h("p", { class: "muted small" }, t("包含选中的内容。原始音频、模型文件、API 密钥和令牌需在目标机器上单独处理。")),
+      download),
+    h("div", { class: "card" }, h("h2", {}, t("导入")),
+      h("label", { class: "field" }, h("span", {}, t("选择 Locket 档案")), input), preview));
+}
+
 // ---------- 路由 ----------
 
 const PAGES = {
   overview: pageOverview, memories: pageMemories, sources: pageSources, access: pageAccess, asr: pageASR, llm: pageLLM,
-  agents: pageAgents, devices: pageDevices, voice: pageVoice, privacy: pagePrivacy,
+  agents: pageAgents, devices: pageDevices, voice: pageVoice, privacy: pagePrivacy, transfer: pageTransfer,
+};
+
+const SECTIONS = {
+  overview: [],
+  memories: [["memories", t("记忆")], ["llm", t("记忆整理")]],
+  sources: [["sources", t("输入源")], ["asr", t("语音识别")], ["voice", t("声纹")]],
+  devices: [["devices", t("设备列表")], ["agents", t("Agent 与令牌")], ["access", t("网络接入")]],
+  privacy: [["privacy", t("隐私与通用")], ["transfer", t("导入与导出")]],
 };
 
 async function route() {
-  const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "overview";
-  const page = PAGES[name] || pageOverview;
-  for (const a of document.querySelectorAll("nav a")) {
-    a.classList.toggle("active", a.getAttribute("href") === "#/" + name);
+  const requested = location.hash.replace(/^#\//, "").split("?")[0];
+  const name = Object.hasOwn(PAGES, requested) ? requested : "overview";
+  const page = PAGES[name];
+  const section = Object.keys(SECTIONS).find((key) => key === name || SECTIONS[key].some(([id]) => id === name));
+  for (const a of document.querySelectorAll("#nav a")) {
+    const active = a.getAttribute("href") === "#/" + section;
+    a.classList.toggle("active", active);
+    if (active) a.setAttribute("aria-current", "true");
+    else a.removeAttribute("aria-current");
   }
+  const tabs = document.getElementById("section-nav");
+  tabs.hidden = !SECTIONS[section].length;
+  setKids(tabs, SECTIONS[section].map(([id, label]) => h("a", {
+    href: "#/" + id, class: id === name ? "active" : "", "aria-current": id === name ? "page" : null,
+  }, label)));
   const main = document.getElementById("main");
   try {
     await page(main);

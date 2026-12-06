@@ -21,7 +21,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .config import Config, ConsentRequired, in_container, is_local_url
+from .config import Config, ConsentRequired, in_container, is_local_url, summary_vocabulary
 from .autostart import AutostartError
 from .autostart import current as autostart_current
 from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
@@ -46,6 +46,7 @@ from .settings import (
     config_target,
     env_overrides,
     env_target,
+    prepare_config,
     patch_config,
     save_secret,
     secret_status,
@@ -188,6 +189,7 @@ class AdminService:
                 "timezone": cfg.timezone,
                 "summarize_interval_minutes": cfg.summarize_interval_minutes,
                 "audio_hours": cfg.audio_hours,
+                "vocabulary": list(cfg.summary_vocabulary),
                 "data_dir": str(cfg.data_dir),
                 "config_path": str(config_target(cfg)),
             },
@@ -1035,6 +1037,60 @@ class AdminService:
         removed = self.store.delete_voiceprint("me")
         self.store.add_admin_log(p.name, "forget_voiceprint", f"removed={removed}")
         return {"ok": True, "removed": removed}
+
+    def set_vocabulary(self, p: Principal, terms: Any) -> dict[str, Any]:
+        self._owner(p, "修改记忆纠错词表")
+        return self._patch(p, "set_vocabulary", {"summarize.vocabulary": list(summary_vocabulary(terms))})
+
+    def archive_export(self, p: Principal, scopes: list[str], since: str, until: str) -> dict:
+        from .portable import export_archive
+
+        self._owner(p, "导出迁移档案")
+        archive = export_archive(self.store, self.rt.cfg, scopes, since, until)
+        self.store.add_admin_log(p.name, "archive_export", ",".join(scopes))
+        return archive
+
+    def archive_import(
+        self, p: Principal, raw: bytes, scopes: list[str] | None, confirm_cloud: bool, consent_voice: bool,
+    ) -> dict:
+        from .portable import import_records, read_archive, settings_changes
+
+        self._owner(p, "导入迁移档案")
+        sections = read_archive(raw)
+        if scopes is not None and not set(scopes) <= sections.keys():
+            raise InvalidInput("档案中没有所选的导入范围")
+        changes, cloud = {}, []
+        settings_error = ""
+        if "settings" in sections and (scopes is None or "settings" in scopes):
+            try:
+                changes, cloud = settings_changes(self.rt.cfg, sections["settings"])
+                if changes:
+                    prepare_config(config_target(self.rt.cfg), changes)
+            except (ValueError, ConsentRequired) as err:
+                if scopes is not None:
+                    raise
+                settings_error = str(err)
+                changes, cloud = {}, []
+        if scopes is None:
+            memories = sections.get("memories", {})
+            return {"scopes": list(sections), "memories": len(memories.get("memories", [])),
+                    "segments": len(memories.get("segments", [])), "voiceprints": len(sections.get("voiceprints", [])),
+                    "settings": sorted(changes), "endpoints": {
+                        k: v for k, v in changes.items() if k.endswith((".base_url", "_url"))
+                    }, "cloud": cloud, "settings_error": settings_error}
+        if cloud and not confirm_cloud:
+            raise ConsentRequired("请确认导入后云端服务可接收相应数据：" + "、".join(cloud))
+        if "voiceprints" in scopes and not consent_voice:
+            raise ConsentRequired("导入他人的声纹前，请先确认你已经取得他们的同意")
+        counts = import_records(self.store, sections, scopes)
+        if changes:
+            try:
+                counts.update(self._patch(p, "archive_settings", changes))
+            except (InvalidInput, ConsentRequired) as err:
+                # Records are committed separately from configuration and are idempotent on retry.
+                counts["settings_error"] = str(err)
+        self.store.add_admin_log(p.name, "archive_import", ",".join(scopes))
+        return {"ok": True, **counts}
 
     # ---- 立即整理(需求 3.8) ----
 

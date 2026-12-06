@@ -675,7 +675,7 @@ def cmd_profile(args: argparse.Namespace, cfg: Config) -> int:
     store = Store(cfg.db_path, cfg.audio_dir)
     try:
         now = utcnow()
-        s = Summarizer(store, chat, cfg.tzinfo(), settle=timedelta(0))
+        s = Summarizer(store, chat, cfg.tzinfo(), settle=timedelta(0), vocabulary=cfg.summary_vocabulary)
         s.run_summary(now)
         n = s.run_profile(now, day=now.astimezone(cfg.tzinfo()).date())
         latest = store.memories(kinds=["profile"], limit=1)

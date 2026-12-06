@@ -106,3 +106,11 @@ progress { width: 200px; }
 
 .selectable-transcript { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 0.75rem; }
 .selectable-transcript > input { margin-top: 0.75rem; }
+
+.workspace { min-width: 0; flex: 1; }
+.section-nav { width: auto; display: flex; gap: 4px; padding: 10px 24px; border: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.section-nav a { white-space: nowrap; }
+.advanced { margin: 12px 0; }
+.advanced > summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
+.advanced > .card { margin-top: 2px; }
+@media (max-width: 720px) { .section-nav { padding: 8px 10px; } }
