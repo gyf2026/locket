@@ -29,6 +29,7 @@ from .audio import SAMPLE_RATE, SAMPLE_WIDTH, duration_s, write_wav
 from .config import in_container
 from .segmenter import AudioSegment, Segmenter, SegmenterConfig
 from .overlap import BETTER_FACTOR, MERGE_SLACK_S, MergeConfig, is_duplicate, normalize
+from .speaker import SpeakerClusters
 from .store import Principal, Store, StoredSegment
 from .timeutil import file_stamp, to_iso, utcnow
 
@@ -87,6 +88,7 @@ class Utterance:
 
 
 TranscriptListener = Callable[[list[Utterance]], None]
+TimedUtterance = tuple[datetime, datetime, str, str | None, str | None]
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,8 @@ class _Job:
     segment: AudioSegment
     listener: TranscriptListener | None = None
     source_name: str = ""
+    clusters: SpeakerClusters | None = None
+    voice_source: str = ""
 
 
 def audio_filename(started_at: datetime, source: str) -> str:
@@ -136,12 +140,13 @@ class Pipeline:
         self._thread.start()
 
     def submit(
-        self, source_id: int, source_name: str, segment: AudioSegment, listener: TranscriptListener | None = None
+        self, source_id: int, source_name: str, segment: AudioSegment, listener: TranscriptListener | None = None,
+        clusters: SpeakerClusters | None = None, voice_source: str = "",
     ) -> int:
         filename = audio_filename(segment.started_at, source_name)
         write_wav(self.store.audio_dir / filename, segment.pcm)
-        audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm))
-        self._q.put(_Job(source_id, audio_id, segment, listener, source_name))
+        audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm), voice_source)
+        self._q.put(_Job(source_id, audio_id, segment, listener, source_name, clusters, voice_source))
         return audio_id
 
     def store_recording(self, name: str, recording_id: str, pcm: bytes, at: datetime) -> bool:
@@ -158,7 +163,7 @@ class Pipeline:
             segment = AudioSegment(pcm, at, at + timedelta(seconds=seconds))
             with self._asr_lock:
                 result = self.asr.transcribe(pcm, SAMPLE_RATE)
-            utterances = self._utterances(segment, result) if result.text.strip() else []
+            utterances = self._utterances(segment, result, name) if result.text.strip() else []
             filename = audio_filename(at, name)
             path = self.store.audio_dir / filename
             try:
@@ -171,7 +176,9 @@ class Pipeline:
                         os.fsync(fd)
                     finally:
                         os.close(fd)
-                self.store.save_recording(source_id, recording_id, digest, filename, at, seconds, result.language, utterances)
+                self.store.save_recording(
+                    source_id, recording_id, digest, filename, at, seconds, result.language, utterances, voice_source=name,
+                )
             except BaseException:
                 path.unlink(missing_ok=True)
                 raise
@@ -200,7 +207,7 @@ class Pipeline:
             self._counts["empty"] += 1
             self.store.discard_audio(job.audio_id)
             return
-        utterances = self._utterances(seg, result)
+        utterances = self._utterances(seg, result, job.voice_source, job.clusters)
         saved = self._save(job, seg, result, utterances)
         self._counts["processed"] += 1
         if job.listener is not None:
@@ -212,7 +219,7 @@ class Pipeline:
         log.debug("已转写 audio_id=%s 语言=%s 字数=%d", job.audio_id, result.language, len(result.text))
 
     def _save(
-        self, job: _Job, seg: AudioSegment, result: Any, utterances: list[tuple[datetime, datetime, str, str | None]]
+        self, job: _Job, seg: AudioSegment, result: Any, utterances: list[TimedUtterance]
     ) -> list[Utterance]:
         """入库。多个来源听到同一段话时合并成一份(需求 27);无论怎样,监听者都会收到这段转写。"""
         dups = self._find_duplicates(job, seg, result.text)
@@ -221,12 +228,12 @@ class Pipeline:
         return self._insert(job, result.language, utterances, [])
 
     def _insert(
-        self, job: _Job, language: str | None, utterances: list[tuple[datetime, datetime, str, str | None]],
+        self, job: _Job, language: str | None, utterances: list[TimedUtterance],
         heard_by: list[str],
     ) -> list[Utterance]:  # fmt: skip
         saved: list[Utterance] = []
-        for start, end, text, speaker in utterances:
-            sid = self.store.add_segment(job.source_id, job.audio_id, start, end, language, text, speaker)
+        for start, end, text, speaker, speaker_label in utterances:
+            sid = self.store.add_segment(job.source_id, job.audio_id, start, end, language, text, speaker, speaker_label)
             saved.append(Utterance(sid, text, speaker, start))
         if heard_by:
             self.store.merge_heard_by([u.segment_id for u in saved], heard_by)
@@ -245,7 +252,7 @@ class Pipeline:
         return [g for g in found if is_duplicate(text, g.text, cfg.min_similarity)]
 
     def _merge(
-        self, job: _Job, result: Any, utterances: list[tuple[datetime, datetime, str, str | None]],
+        self, job: _Job, result: Any, utterances: list[TimedUtterance],
         dups: list[_DupGroup],
     ) -> list[Utterance]:  # fmt: skip
         old_len = sum(len(normalize(g.text)) for g in dups)
@@ -260,26 +267,29 @@ class Pipeline:
             new_ids = self.store.replace_segments(
                 old_ids, job.source_id, job.audio_id, utterances, result.language, heard
             )  # fmt: skip
-            return [Utterance(i, text, speaker, start) for i, (start, _e, text, speaker) in zip(new_ids, utterances)]
+            return [Utterance(i, text, speaker, start) for i, (start, _e, text, speaker, _label) in zip(new_ids, utterances)]
         # 保留已有的,记下新来源也听到了;这份重复的转写不入库,录音原件删除
         self.store.merge_heard_by(old_ids, [job.source_name])
         self.store.discard_audio(job.audio_id)
         keep = old_ids[0]
-        return [Utterance(keep, text, speaker, start) for (start, _e, text, speaker) in utterances]
+        return [Utterance(keep, text, speaker, start) for (start, _e, text, speaker, _label) in utterances]
 
 
-    def _utterances(self, seg: AudioSegment, result: Any) -> list[tuple[datetime, datetime, str, str | None]]:
-        """有声纹时按说话人拆句;标注失败不影响入库。"""
+    def _utterances(
+        self, seg: AudioSegment, result: Any, source: str, clusters: SpeakerClusters | None = None,
+    ) -> list[TimedUtterance]:
+        """按说话人拆句，标注失败时保留完整转写。"""
         utts = None
         if self.labeler is not None:
             try:
-                utts = self.labeler.label(seg.pcm, result)
+                utts = self.labeler.label(seg.pcm, result, source=source, clusters=clusters)
             except Exception as err:  # noqa: BLE001 - 声纹模型出错时照常入库,只是不标注
                 log.warning("说话人标注失败,本段不标注: %s", type(err).__name__)
         if not utts:
-            return [(seg.started_at, seg.ended_at, result.text, None)]
+            return [(seg.started_at, seg.ended_at, result.text, None, None)]
         return [
-            (seg.started_at + timedelta(seconds=u.start), seg.started_at + timedelta(seconds=u.end), u.text, u.speaker)
+            (seg.started_at + timedelta(seconds=u.start), seg.started_at + timedelta(seconds=u.end),
+             u.text, u.speaker, u.speaker_label)
             for u in utts
         ]
 
@@ -351,6 +361,9 @@ class SourceSession:
     _clock: datetime | None = None
     _explicit_clock: bool = False
     _closed: bool = field(default=False)
+    voice_source: str = ""
+    _clusters: SpeakerClusters = field(default_factory=SpeakerClusters)
+    _last_segment_end: datetime | None = None
 
     @property
     def name(self) -> str:
@@ -386,7 +399,17 @@ class SourceSession:
         self.state.bytes_received += len(pcm)
         self.state.last_audio_at = to_iso(utcnow())
         for seg in self.segmenter.feed(pcm, start):
-            self.ingest.pipeline.submit(self.source_id, self.name, seg, self.listener)
+            self._submit(seg)
+
+    def _submit(self, segment: AudioSegment) -> None:
+        if self._last_segment_end is not None and (
+            segment.started_at - self._last_segment_end
+        ).total_seconds() > 60:
+            self._clusters = SpeakerClusters()
+        self._last_segment_end = segment.ended_at
+        self.ingest.pipeline.submit(
+            self.source_id, self.name, segment, self.listener, self._clusters, voice_source=self.voice_source,
+        )
 
     def _infer_start(self, pcm: bytes) -> datetime:
         now = utcnow()
@@ -406,8 +429,10 @@ class SourceSession:
         """一段输入结束(例如设备退出聆听):把未切完的语音送去识别,下一段重新计时。"""
         if not self.state.muted and not self.state.paused:
             for seg in self.segmenter.flush():
-                self.ingest.pipeline.submit(self.source_id, self.name, seg, self.listener)
+                self._submit(seg)
         self._clock = None
+        self._clusters = SpeakerClusters()
+        self._last_segment_end = None
 
     def close(self) -> None:
         if self._closed:
@@ -434,14 +459,15 @@ class Ingest:
         self._paused: set[str] = set()  # 被暂停的来源名;服务重启后清空
         self._lock = threading.Lock()
 
-    def open(self, name: str, kind: str) -> SourceSession:
+    def open(self, name: str, kind: str, *, voice_source: str | None = None) -> SourceSession:
         source_id = self.store.ensure_source(name, kind)
         with self._lock:
             state = self._states.setdefault(name, SourceState(name, kind))
             state.paused = name in self._paused
             state.connections += 1
             state.connected_at = to_iso(utcnow())
-            session = SourceSession(self, source_id, state, Segmenter(self._segmenter_cfg))
+            scope = (voice_source or name) if kind != "file" else ""
+            session = SourceSession(self, source_id, state, Segmenter(self._segmenter_cfg), voice_source=scope)
             self._open[id(session)] = session
         log.info("音频来源已连接: %s (%s)", name, kind)
         return session
@@ -623,7 +649,7 @@ def audio_router(ingest: Ingest, store: Store, enabled: Callable[[], bool] = lam
             await ws.close(code=4403, reason="令牌没有 write 权限")
             return
         source = name or ws.query_params.get("source") or principal.name
-        session = ingest.open(source, "device")
+        session = ingest.open(source, "device", voice_source=principal.name)
         loop = asyncio.get_running_loop()
         outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         session.notify = lambda msg: loop.call_soon_threadsafe(outbox.put_nowait, msg)

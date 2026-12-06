@@ -33,9 +33,9 @@ def storage_check(data_dir: Path) -> tuple[bool, str | None]:
 def speaker_mode(cfg: Config, store: Store) -> dict[str, str]:
     if not cfg.speaker.enabled:
         return {"mode": "off", "detail": "已关闭"}
-    count = len(store.voice_samples("me"))
+    count = len(store.voice_samples())
     if not count:
-        return {"mode": "off", "detail": "未录入声纹(在「声纹」页录入)"}
+        return {"mode": "local", "detail": "匿名说话人编号(在「声纹」页可录入已知说话人)"}
     return {"mode": "local", "detail": f"已录入声纹({count} 份样本),阈值 {cfg.speaker.threshold}"}
 
 

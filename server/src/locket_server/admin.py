@@ -13,6 +13,7 @@ import base64
 import io
 import os
 import re
+import wave
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -785,11 +786,20 @@ class AdminService:
     def voice_status(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         vp = self.store.get_voiceprint("me")
-        samples = self.store.voice_samples("me")
+        samples = self.store.voice_samples()
+        recordings = [
+            {key: row[key] for key in ("id", "source", "started_at", "duration_s")}
+            for row in self.store.voice_recordings(10, MAX_PCM_BYTES / 32000)
+            if (self.store.audio_dir / row["path"]).is_file()
+        ] if "owner" in p.scopes else []
         return {
             "enrolled": vp is not None,
             "created_at": vp[3] if vp else None,
-            "samples": [{"id": x.id, "label": x.label, "created_at": x.created_at} for x in samples],
+            "samples": [
+                {"id": x.id, "label": x.label, "created_at": x.created_at, "person": x.person, "source": x.source}
+                for x in samples
+            ],
+            "recordings": recordings,
             "max_samples": MAX_VOICE_SAMPLES,
             "threshold": self.rt.cfg.speaker.threshold,
             "enabled": self.rt.cfg.speaker.enabled,
@@ -806,20 +816,53 @@ class AdminService:
             self._embedder = SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url)  # 首次使用时下载模型
         return self._embedder
 
-    def enroll_voice(self, p: Principal, pcm: bytes, label: str = "") -> dict[str, Any]:
-        """增加一份自己的声音样本(浏览器录的 16kHz 单声道 PCM)。声纹是生物特征,只有本人能录入。"""
+    def enroll_voice(self, p: Principal, pcm: bytes, label: str = "", person: str = "") -> dict[str, Any]:
+        self._owner(p, "录入声纹")
+        return self._enroll_voice(p, pcm, label, person)
+
+    def enroll_voice_recording(self, p: Principal, audio_id: Any, label: str = "", person: str = "") -> dict[str, Any]:
+        """设备专用声纹继承服务器保存的录音来源。"""
+        self._owner(p, "录入设备声纹")
+        try:
+            recording_id = int(audio_id)
+        except (TypeError, ValueError):
+            raise InvalidInput("请选择设备录音") from None
+        rows = self.store.voice_recordings(10, MAX_PCM_BYTES / 32000, recording_id)
+        if not rows:
+            raise InvalidInput("找不到可用于录入的设备录音，需要至少 10 秒")
+        row = rows[0]
+        try:
+            with wave.open(str(self.store.audio_dir / row["path"]), "rb") as audio:
+                if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (16000, 1, 2):
+                    raise InvalidInput("录音应为 16kHz、16bit 单声道 PCM")
+                pcm = audio.readframes(MAX_PCM_BYTES // 2 + 1)
+        except (OSError, EOFError, wave.Error):
+            raise InvalidInput("设备录音已过期或无法读取") from None
+        return self._enroll_voice(p, pcm, label, person, row["source"])
+
+    def _enroll_voice(
+        self, p: Principal, pcm: bytes, label: str, person: str, source: str = "",
+    ) -> dict[str, Any]:
         from .speaker import EnrollError, add_voice_sample, enroll
 
-        self._owner(p, "录入声纹")
         _check_pcm(pcm)
-        if len(self.store.voice_samples("me")) >= MAX_VOICE_SAMPLES:
-            raise InvalidInput(f"最多保存 {MAX_VOICE_SAMPLES} 份声音样本,请先删除不需要的")
+        person = (person or "").strip()
+        if len(person) > 40 or any(ord(char) < 32 for char in person):
+            raise InvalidInput("姓名最多 40 个字符，请使用单行文字")
+        if person.casefold() in {"", "me", "我"}:
+            person = "me"
+        else:
+            person = next((s.person for s in self.store.voice_samples() if s.person.casefold() == person.casefold()), person)
         label = (label or "").strip()[:40]
         try:
             vector = enroll(pcm, self.embedder)
         except EnrollError as err:
             raise InvalidInput(str(err)) from None
-        add_voice_sample(self.store, vector, self.embedder.model_name, label)
+        sample_id = add_voice_sample(
+            self.store, vector, self.embedder.model_name, label, person=person, source=source, limit=MAX_VOICE_SAMPLES,
+        )
+        if sample_id is None:
+            raise InvalidInput(f"同一人每个来源最多保存 {MAX_VOICE_SAMPLES} 份声音样本")
         self.store.add_admin_log(p.name, "enroll_voice", f"seconds={len(pcm) // 32000}")
         return {"ok": True, **self.voice_status(p)}
 
@@ -834,9 +877,9 @@ class AdminService:
         self.store.add_admin_log(p.name, "delete_voice_sample", f"id={sid}")
         return {"ok": True, **self.voice_status(p)}
 
-    def test_voice(self, p: Principal, pcm: bytes) -> dict[str, Any]:
+    def test_voice(self, p: Principal, pcm: bytes, source: str = "") -> dict[str, Any]:
         """一段声音与声纹的相似度,用于校准阈值。不保存这段声音。"""
-        from .speaker import ME, score_windows
+        from .speaker import ME, samples_for_source, score_windows
 
         self._admin(p)
         _check_pcm(pcm)
@@ -845,9 +888,12 @@ class AdminService:
             raise InvalidInput("还没有录入声纹")
         import numpy as np
 
-        samples = [x for x in self.store.voice_samples(ME) if x.model == self.embedder.model_name]
+        available = [x for x in self.store.voice_samples(ME) if x.model == self.embedder.model_name]
+        samples = samples_for_source(available, source)
         if not samples:
-            raise InvalidInput("声纹由另一个模型生成,请重新录入")
+            if not available:
+                raise InvalidInput("声纹由另一个模型生成,请重新录入")
+            raise InvalidInput("此来源没有可用声纹，请先录入同设备或通用样本")
         prints = np.vstack([np.frombuffer(x.vector, dtype=np.float32, count=x.dim) for x in samples])
         scores = [w.score for w in score_windows(pcm, self.embedder, prints)]
         if not scores:

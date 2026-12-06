@@ -17,7 +17,7 @@ flowchart LR
   subgraph Locket["locket serve (your computer)"]
     SEG[Segmenter<br/>energy VAD]
     ASR[ASR<br/>SenseVoice / faster-whisper / cloud]
-    SPK[Speaker labeler<br/>CAM++ voiceprint: me / other]
+    SPK[Speaker labeler<br/>CAM++ enrollment and anonymous speaker labels]
     DB[(SQLite + FTS5<br/>segments, memories, tags)]
     SUM[Summarizer<br/>summaries, conversations,<br/>topics, people, daily profile]
     SVC[MemoryService<br/>scopes: read / write / admin]
@@ -53,7 +53,7 @@ flowchart LR
 1. **Capture.** Each source yields 16 kHz 16-bit mono PCM. The laptop mic is managed by `SourceManager` (start, pause, switch device at runtime). Streaming sources connect over WebSocket with a `write` token. xiaozhi devices speak their own protocol (OTA config, activation code pairing, Opus frames), implemented server-side so the firmware stays unmodified.
 2. **Segment.** An energy VAD cuts speech at pauses (≥0.8 s) or at 30 s. Each segment is saved as a WAV file (kept 24 h) and queued.
 3. **Transcribe.** A worker thread runs the ASR. The default SenseVoiceSmall-int8 backend uses sherpa-onnx and aligns its token timestamps to the original audio for speaker labeling. SenseVoice and the optional faster-whisper models use the bundled Silero VAD.
-4. **Label speakers.** If a voiceprint is enrolled, words are scored against it in 1.5 s windows and regrouped into "me" / "other" sentences.
+4. **Label speakers.** CAM++ compares 1.5-second voiced windows with enrolled samples. A matching source takes priority over general samples for each person. Unmatched voices get temporary speaker numbers within the recording, and ASR timestamps align the labels with the text.
 5. **Organize.** Every few minutes, new sentences are grouped by gaps (15 min) and sent to the LLM, which returns JSON: a summary, or a conversation with decisions, my to-dos, and what the other side promised, plus topic/person/keyword tags (reusing existing topic names). Once a day the previous day's memories update a long-term profile.
 6. **Index.** A background job embeds new and edited memories with a local multilingual model (fastembed, ONNX, about 220 MB) and stores the vectors next to them. Profiles and raw transcripts are not embedded.
 7. **Serve.** `MemoryService` checks the caller's scopes and answers MCP tools, the admin console, and the built-in memory agent from the same code. A search with a query runs keyword (FTS5) and semantic (cosine over the in-memory vectors, threshold 0.35) in parallel and merges them with reciprocal rank fusion; filters for kind, time, topic, person and client apply to both.

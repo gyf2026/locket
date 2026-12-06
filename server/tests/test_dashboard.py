@@ -139,4 +139,4 @@ def test_index_endpoints(store: Store, cfg: Config) -> None:
     assert len(day["conversations"]) == 1 and len(day["summaries"]) == 1
     assert client.get("/api/day?date=bad").status_code == 400
     status = client.get("/api/status").json()
-    assert status["privacy"]["speaker"]["mode"] == "off" and status["counts"]["conversations"] == 1
+    assert status["privacy"]["speaker"]["mode"] == "local" and status["counts"]["conversations"] == 1

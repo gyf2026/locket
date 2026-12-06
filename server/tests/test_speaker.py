@@ -15,8 +15,10 @@ from locket_server.speaker import (
     EnrollError,
     FakeEmbedder,
     SpeakerLabeler,
+    SpeakerClusters,
     WindowScore,
     enroll,
+    add_voice_sample,
     save_voiceprint,
     score_windows,
     split_by_speaker,
@@ -92,12 +94,39 @@ def test_short_utterance_absorbed() -> None:
 def test_labeler_without_voiceprint(store: Store) -> None:
     lab = SpeakerLabeler(store, FakeEmbedder(), 0.7)
     assert lab.label(tone(MY_HZ, 2), Transcript("你好", "zh")) is None
-    assert lab.describe() == "no-voiceprint"
+    assert lab.describe() == "on"
 
 
 def test_labeler_without_words_uses_mean(labeler: SpeakerLabeler) -> None:
     utts = labeler.label(tone(OTHER_HZ, 2), Transcript("别人说的", "zh"))
     assert utts is not None and [(u.speaker, u.text) for u in utts] == [(OTHER, "别人说的")]
+
+
+def test_anonymous_number_survives_turns_and_segments(store: Store) -> None:
+    lab = SpeakerLabeler(store, FakeEmbedder(), 0.7)
+    clusters = SpeakerClusters()
+    words = (Word(0.15, 1.8, "甲"), Word(2.2, 3.85, "乙"), Word(4.2, 5.85, "再见"))
+    pcm = tone(MY_HZ, 2) + tone(OTHER_HZ, 2) + tone(MY_HZ, 2)
+    utterances = lab.label(pcm, Transcript("甲乙再见", "zh", words), clusters=clusters)
+    assert utterances is not None
+    assert [u.speaker_label for u in utterances] == ["speaker:1", "speaker:2", "speaker:1"]
+    utterances = lab.label(tone(OTHER_HZ, 2), Transcript("乙", "zh", (Word(0.3, 1.6, "乙"),)), clusters=clusters)
+    assert utterances is not None and utterances[0].speaker_label == "speaker:2"
+
+
+def test_device_samples_are_selected_per_person(store: Store) -> None:
+    embedder = FakeEmbedder()
+    lab = SpeakerLabeler(store, embedder, 0.7)
+    for hz, source in [(220, ""), (520, "pendant"), (650, "pendant"), (800, "other-device")]:
+        add_voice_sample(store, enroll(tone(hz, 12), embedder), embedder.model_name, source=source)
+    add_voice_sample(store, enroll(tone(340, 12), embedder), embedder.model_name, person="李明")
+    assert lab.voiceprints("pendant").shape == (2, 32)
+    for hz, source, expected in [(520, "pendant", ME), (650, "pendant", ME), (220, "pendant", OTHER),
+                                 (220, "desk", ME), (800, "other-device", ME), (800, "pendant", OTHER)]:
+        utts = lab.label(tone(hz, 2), Transcript("你好", "zh"), source=source)
+        assert utts is not None and utts[0].speaker == expected
+    utts = lab.label(tone(340, 2), Transcript("李明发言", "zh"), source="pendant")
+    assert utts is not None and utts[0].speaker_label == "person:李明"
 
 
 def test_labeler_ignores_mismatched_model(store: Store) -> None:
@@ -129,7 +158,7 @@ def test_pipeline_splits_utterances(store: Store, labeler: SpeakerLabeler) -> No
 
 def test_pipeline_labeler_failure_falls_back(store: Store) -> None:
     class Broken:
-        def label(self, pcm: bytes, t: Transcript) -> None:
+        def label(self, pcm: bytes, t: Transcript, **kwargs: object) -> None:
             raise RuntimeError("model missing")
 
         def describe(self) -> str:

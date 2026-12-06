@@ -21,7 +21,7 @@ from typing import Any
 
 from .timeutil import from_iso, to_iso, utcnow
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SCOPES = frozenset({"read", "write", "delete", "admin"})  # 删除从写入中拆出(需求 25.2)
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS audio (
     path TEXT NOT NULL,
     started_at TEXT NOT NULL,
     duration_s REAL NOT NULL,
+    voice_source TEXT NOT NULL DEFAULT '',
     keep INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS audio_started ON audio(started_at);
@@ -79,6 +80,7 @@ CREATE TABLE IF NOT EXISTS segments (
     language TEXT,
     text TEXT NOT NULL,
     speaker TEXT CHECK (speaker IN ('me', 'other')),
+    speaker_label TEXT,
     heard_by TEXT
 );
 CREATE INDEX IF NOT EXISTS segments_started ON segments(started_at);
@@ -131,6 +133,7 @@ CREATE INDEX IF NOT EXISTS memory_tags_value ON memory_tags(type, value);
 CREATE TABLE IF NOT EXISTS voice_samples (
     id INTEGER PRIMARY KEY,
     person TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
     label TEXT NOT NULL DEFAULT '',
     vector BLOB NOT NULL,
     dim INTEGER NOT NULL,
@@ -256,6 +259,7 @@ class MemoryItem:
     tags: dict[str, list[str]] | None = None
     edited_by: str | None = None
     edited_at: str | None = None
+    speaker_label: str | None = None
     heard_by: list[str] | None = None  # 转写:还被哪些来源听到(合并重复后)
 
     def to_dict(self) -> dict[str, Any]:
@@ -270,6 +274,8 @@ class VoiceSample:
     dim: int
     model: str
     created_at: str
+    person: str = 'me'
+    source: str = ''
 
 
 @dataclass(frozen=True)
@@ -295,6 +301,7 @@ class Segment:
     language: str | None
     text: str
     speaker: str | None = None
+    speaker_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -349,6 +356,14 @@ class Job:
     cursor: str | None
 
 
+SegmentInput = tuple[datetime, datetime, str, str | None] | tuple[datetime, datetime, str, str | None, str | None]
+
+
+def _segment_values(row: SegmentInput, language: str | None) -> tuple[str, str, str | None, str, str | None, str | None]:
+    start, end, text, speaker, *labels = row
+    return to_iso(start), to_iso(end), language, text, speaker, labels[0] if labels else None
+
+
 class Store:
     def __init__(self, db_path: Path, audio_dir: Path) -> None:
         self.db_path = Path(db_path)
@@ -397,7 +412,7 @@ class Store:
         if not has_tables or version >= SCHEMA_VERSION:
             return False
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
-            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5,
+            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -472,11 +487,13 @@ class Store:
 
     # ---- 写入 ----
 
-    def add_audio(self, source_id: int, filename: str, started_at: datetime, duration_s: float) -> int:
+    def add_audio(
+        self, source_id: int, filename: str, started_at: datetime, duration_s: float, voice_source: str = "",
+    ) -> int:
         with self._tx() as c:
             cur = c.execute(
-                "INSERT INTO audio(source_id, path, started_at, duration_s) VALUES (?, ?, ?, ?)",
-                (source_id, filename, to_iso(started_at), duration_s),
+                "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, ?, ?)",
+                (source_id, filename, to_iso(started_at), duration_s, voice_source),
             )
             return int(cur.lastrowid or 0)
 
@@ -488,7 +505,7 @@ class Store:
 
     def save_recording(
         self, source_id: int, recording_id: str, digest: str, filename: str, started_at: datetime,
-        seconds: float, language: str | None, utterances: Iterable[tuple[datetime, datetime, str, str | None]],
+        seconds: float, language: str | None, utterances: Iterable[SegmentInput], voice_source: str = "",
     ) -> None:
         with self._lock:
             self._conn.execute("PRAGMA synchronous = FULL")
@@ -496,14 +513,13 @@ class Store:
                 with self._tx() as c:
                     c.execute("INSERT INTO recording_receipts VALUES (?, ?, ?)", (source_id, recording_id, digest))
                     audio = c.execute(
-                        "INSERT INTO audio(source_id, path, started_at, duration_s) VALUES (?, ?, ?, ?)",
-                        (source_id, filename, to_iso(started_at), seconds),
+                        "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, ?, ?)",
+                        (source_id, filename, to_iso(started_at), seconds, voice_source),
                     )
                     c.executemany(
-                        "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        [(source_id, audio.lastrowid, to_iso(start), to_iso(end), language, text, speaker)
-                         for start, end, text, speaker in utterances],
+                        "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, speaker_label)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        [(source_id, audio.lastrowid, *_segment_values(row, language)) for row in utterances],
                     )
             finally:
                 self._conn.execute("PRAGMA synchronous = NORMAL")
@@ -517,12 +533,13 @@ class Store:
         language: str | None,
         text: str,
         speaker: str | None = None,
+        speaker_label: str | None = None,
     ) -> int:
         with self._tx() as c:
             cur = c.execute(
-                "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (source_id, audio_id, to_iso(started_at), to_iso(ended_at), language, text, speaker),
+                "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, speaker_label)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (source_id, audio_id, to_iso(started_at), to_iso(ended_at), language, text, speaker, speaker_label),
             )
             return int(cur.lastrowid or 0)
 
@@ -638,12 +655,12 @@ class Store:
 
     def segments_after(self, last_id: int, limit: int = 500) -> list[Segment]:
         rows = self._query(
-            "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker"
+            "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label"
             " FROM segments s JOIN sources src ON src.id = s.source_id"
             " WHERE s.id > ? ORDER BY s.id LIMIT ?",
             (last_id, limit),
         )
-        return [Segment(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in rows]
+        return [Segment(*r) for r in rows]
 
     # ---- 多输入源重叠合并(需求 27) ----
 
@@ -674,7 +691,7 @@ class Store:
         old_ids: list[int],
         source_id: int,
         audio_id: int,
-        rows: list[tuple[datetime, datetime, str, str | None]],
+        rows: list[SegmentInput],
         language: str | None,
         heard_by: list[str],
     ) -> list[int]:
@@ -687,11 +704,11 @@ class Store:
             c.execute(f"DELETE FROM segments WHERE id IN ({marks})", old_ids)
             self._delete_audio_rows(c, [a for a, _ in audio])
             ids = []
-            for start, end, text, speaker in rows:
+            for row in rows:
                 cur = c.execute(
-                    "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, heard_by)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (source_id, audio_id, to_iso(start), to_iso(end), language, text, speaker, heard),
+                    "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, speaker_label, heard_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (source_id, audio_id, *_segment_values(row, language), heard),
                 )
                 ids.append(int(cur.lastrowid or 0))
         for _, path in audio:
@@ -747,7 +764,7 @@ class Store:
     ) -> list[MemoryItem]:
         order = "DESC" if newest_first else "ASC"
         rows = self._query(
-            "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, s.heard_by, src.name, src.kind"
+            "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, s.speaker_label, s.heard_by, src.name, src.kind"
             " FROM segments s JOIN sources src ON src.id = s.source_id"
             f" WHERE {where} ORDER BY s.started_at {order} LIMIT ?",
             [*params, limit],
@@ -763,6 +780,7 @@ class Store:
                 ended_at=r["ended_at"],
                 language=r["language"],
                 speaker=r["speaker"],
+                speaker_label=r["speaker_label"],
                 heard_by=_split_names(r["heard_by"]) or None,
             )
             for r in rows
@@ -1307,19 +1325,39 @@ class Store:
                 )
             self._conn.execute("DELETE FROM voiceprints")
 
-    def add_voice_sample(self, person: str, vector: bytes, dim: int, model: str, label: str = "") -> int:
+    def add_voice_sample(
+        self, person: str, vector: bytes, dim: int, model: str, label: str = "", source: str = "",
+        *, limit: int | None = None,
+    ) -> int | None:
         with self._tx() as c:
+            if limit is not None and c.execute(
+                "SELECT COUNT(*) FROM voice_samples WHERE person = ? AND source = ?", (person, source),
+            ).fetchone()[0] >= limit:
+                return None
             cur = c.execute(
-                "INSERT INTO voice_samples(person, label, vector, dim, model, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (person, label[:40], vector, dim, model, to_iso(utcnow())),
+                "INSERT INTO voice_samples(person, source, label, vector, dim, model, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (person, source, label[:40], vector, dim, model, to_iso(utcnow())),
             )
             return int(cur.lastrowid or 0)
 
-    def voice_samples(self, person: str) -> list[VoiceSample]:
+    def voice_samples(self, person: str | None = None) -> list[VoiceSample]:
+        where, params = (" WHERE person = ?", (person,)) if person is not None else ("", ())
         rows = self._query(
-            "SELECT id, label, vector, dim, model, created_at FROM voice_samples WHERE person = ? ORDER BY id", (person,)
+            "SELECT id, label, vector, dim, model, created_at, person, source FROM voice_samples" + where + " ORDER BY id",
+            params,
         )
-        return [VoiceSample(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows]
+        return [VoiceSample(*r) for r in rows]
+
+    def voice_recordings(self, minimum: float, maximum: float, audio_id: int | None = None) -> list[sqlite3.Row]:
+        filters, params = (" AND a.id = ?", (audio_id,)) if audio_id is not None else ("", ())
+        return self._query(
+            "SELECT a.id, a.voice_source AS source, a.started_at, a.duration_s, a.path"
+            " FROM audio a"
+            " WHERE a.voice_source != '' AND a.duration_s BETWEEN ? AND ?" + filters
+            + " ORDER BY a.started_at DESC, a.id DESC LIMIT 50",
+            (minimum, maximum, *params),
+        )
 
     def delete_voice_sample(self, sample_id: int) -> bool:
         with self._tx() as c:
@@ -1328,7 +1366,7 @@ class Store:
     def set_voiceprint(self, name: str, vector: bytes, dim: int, model: str) -> None:
         """替换这个人的全部样本(命令行 locket voice enroll 的默认行为)。"""
         with self._tx() as c:
-            c.execute("DELETE FROM voice_samples WHERE person = ?", (name,))
+            c.execute("DELETE FROM voice_samples WHERE person = ? AND source = ''", (name,))
             c.execute(
                 "INSERT INTO voice_samples(person, label, vector, dim, model, created_at) VALUES (?, '', ?, ?, ?, ?)",
                 (name, vector, dim, model, to_iso(utcnow())),
@@ -1472,6 +1510,18 @@ def _split_ids(ids: list[str]) -> tuple[list[int], list[int]]:
 
 def _split_names(raw: str | None) -> list[str]:
     return [n for n in (raw or "").split(",") if n]
+
+
+def _migrate_v5_to_v6(conn: sqlite3.Connection) -> None:
+    with conn:
+        for table, column, spec in (
+            ("segments", "speaker_label", "TEXT"),
+            ("audio", "voice_source", "TEXT NOT NULL DEFAULT ''"),
+            ("voice_samples", "source", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if columns and column not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {spec}")
 
 
 def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:

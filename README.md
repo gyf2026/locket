@@ -21,7 +21,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 - **Ears and brain in one.** Most agent memory tools only remember what you type into a chat. Locket also captures what is said around you in real life and turns it into structured memories: conversations with decisions and to-dos, topics, people and a daily profile.
 - **Your audio stays home.** Recording, transcription and voiceprints run on your own computer. Raw audio is deleted after 24 hours. Cloud ASR or a cloud LLM only runs after you explicitly consent in the config or the console.
 - **One memory, every agent.** Memories are served over the open MCP standard, so Kiro, Claude, Cursor or your own agent all see the same history. Agents can also write back what they notice about you. Each agent has its own token and scopes.
-- **Knows who said what.** A 20-second voice enrollment lets Locket label every sentence "me" or "other", so the memory is about you, not the whole room.
+- **Labels speakers.** Locket numbers unknown speakers within a recording. Enroll several voice samples per person, including samples from individual devices, to recognize known speakers.
 - **No hardware required, but hardware welcome.** Start with the laptop mic. Add a phone by scanning a QR code, or an ESP32 board running the unmodified open-source xiaozhi firmware, which you can also ask questions by voice.
 - **Any model, switchable live.** GLM, DeepSeek, OpenAI, OpenRouter (one-click login) or a fully offline Ollama model. Switch from the console or by asking an agent, without restarting.
 - **Picks up where you left off.** With the bundled Agent Skill, Kiro, Claude Code, Codex and others log what you finished in them, where to resume and what's next, so any of them can answer "where was I doing X last Thursday?".
@@ -33,7 +33,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 - **耳朵和大脑合一**:多数 Agent 记忆工具只记得你在对话框里打的字。Locket 还能听到现实生活中的对话,整理成结构化的记忆:带决定和待办的交谈、主题、人物和每日画像。
 - **录音不出家门**:录音、转写和声纹都在你自己的电脑上处理。录音原件 24 小时后删除。云端语音识别和云端大模型必须由你明确同意才会启用。
 - **一份记忆,所有 Agent 共用**:记忆通过开放的 MCP 标准提供,Kiro、Claude、Cursor 或你自己写的 Agent 看到的是同一份历史。Agent 也能把观察到的情况写回来。每个 Agent 一个令牌,各有读写范围。
-- **分清谁说的**:朗读 20 秒录入声纹后,每句话都标注「我」或「他人」,记忆围绕你本人。
+- **分清谁说的**。录入声纹后按姓名标注，未录入的人按录音内的说话人编号标注。
 - **不需要硬件,也欢迎硬件**:电脑麦克风即可开始。扫码就能接入手机;也可以接一块运行小智官方固件(不修改)的 ESP32,还能对它语音提问。
 - **模型随你选,随时切换**:智谱 GLM、DeepSeek、OpenAI、OpenRouter(一键登录),或完全离线的 Ollama 本地模型。在管理后台或让 Agent 一句话切换,不用重启。
 - **到处都能跑**:macOS、Windows、Docker;中英文界面;支持世界主要语种的转写。
@@ -42,7 +42,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 
 - **Records**: laptop microphone (default on macOS and Windows), phone browser, ESP32 running the open-source [xiaozhi](https://github.com/78/xiaozhi-esp32) firmware (unmodified), or audio files.
 - **Transcribes locally** with SenseVoiceSmall-int8 by default for Mandarin, Cantonese, English, Japanese, and Korean. Faster Whisper models, including `small`, are available for other languages. Cloud ASR is optional.
-- **Knows who spoke**: enroll your voice once in the console (20 seconds of reading aloud), and every sentence is labeled "me" or "other". Your voiceprint never leaves the machine.
+- **Knows who spoke**. Use the Voiceprint page to enroll named speakers with general or device-specific samples. Unenrolled speakers get numbers within the recording. Voiceprints stay on this computer.
 - **Organizes memories** with an LLM of your choice: GLM, DeepSeek, OpenAI, OpenRouter (API key or one-click OAuth login), or a local model via Ollama.
 - **Serves memories over MCP** (stdio and Streamable HTTP): context, search by keyword/topic/person/date, conversations, profile, and observations written back by agents. Each agent gets its own token with `read` / `write` / `admin` scopes.
 - **Searches by meaning**: keyword search plus a local multilingual embedding model (about 220 MB, 50+ languages), merged with reciprocal rank fusion. "budget" finds a conversation about "预算". Nothing is sent to the cloud.

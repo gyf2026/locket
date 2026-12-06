@@ -53,11 +53,10 @@ Locket listens continuously, so privacy is part of the design, not an add-on. Th
 
 ## Voiceprint
 
-- Telling "me" from "other" requires enrolling a short sample of your own voice (`locket voice enroll`). Locket derives a voiceprint vector from it. This is biometric data.
-- You can add several samples of your own voice (normal, in meetings, hoarse, in a noisy room); each is stored the same way and can be deleted on its own.
-- The voiceprint is stored only in the local database. It is never sent to any service, and never included in cloud recognition or LLM requests.
-- Delete it anytime on the Voiceprint page or with `locket voice forget`. New transcripts are then no longer labeled; existing labels stay.
-- Locket never stores other people's voiceprints. Other speakers are labeled "other" and never identified.
+- CAM++ recognizes enrolled voices and numbers other speakers within a recording. Only enroll a person who has agreed to it.
+- Each person can have several general and device-specific samples. The Voiceprint page can enroll a sample from a recording saved by that device.
+- Voiceprint vectors stay in the local database. If you enable cloud memory organization, speaker names in transcripts are included in the text it receives.
+- Delete individual samples on the Voiceprint page. Existing transcripts retain the labels assigned when they were recorded.
 
 ## Other people's privacy
 

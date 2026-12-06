@@ -11,6 +11,20 @@ const LANG = (() => {
 })();
 
 const UI = {
+ "说话人 {0}": "Speaker {0}",
+ "留空录入「我」": "Leave blank to enroll yourself",
+ "选择设备录音": "Select a device recording",
+ "声纹样本": "Voice samples",
+ "通用": "Any source",
+ "来源": "Source",
+ "姓名": "Name",
+ "每个人在每个来源可保存 {0} 份样本。有同设备的样本时优先使用，否则使用通用样本。": "Store up to {0} samples per person per source. Locket uses samples from the recording device when available and general samples otherwise.",
+ "麦克风录入会保存通用样本。设备样本请选择该说话人独自发言的设备录音。": "Microphone enrollment creates a general sample. For a device sample, select a recording containing only that person's voice.",
+ "从设备录音添加声纹": "Enroll from device recording",
+ "已录入的人按姓名标注，其他人按录音内的说话人编号标注。声纹只保存在本机。": "Locket labels enrolled people by name and numbers other speakers within each recording. Voiceprints stay on this computer.",
+ "标注说话人": "Label speakers",
+ "删除所有属于「我」的样本？": "Delete all of your voice samples?",
+ "删除我的全部样本": "Delete all my samples",
  "正在记录": "Recording",
  "已暂停": "Paused",
  "已关闭": "Off",

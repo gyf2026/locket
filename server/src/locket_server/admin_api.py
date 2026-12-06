@@ -234,6 +234,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")))),
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
+        ("POST", "/voice/enroll_recording", lambda p, b: a.enroll_voice_recording(
+            p, b.get("audio_id"), str(b.get("label") or ""), str(b.get("person") or ""))),
         ("POST", "/voice/forget", lambda p, b: a.forget_voiceprint(p)),
         ("POST", "/voice/samples/delete", lambda p, b: a.delete_voice_sample(p, b.get("id"))),
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
@@ -280,8 +282,9 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     for method, path, fn in admin_routes(admin, service):
         _add(router, store, method, "/api/admin" + path, fn)
 
-    _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(p, raw, q.get("label", "")))
-    _add_binary(router, store, "/api/admin/voice/test", lambda p, raw, q: admin.test_voice(p, raw))
+    _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(
+        p, raw, q.get("label", ""), q.get("person", "")))
+    _add_binary(router, store, "/api/admin/voice/test", lambda p, raw, q: admin.test_voice(p, raw, q.get("source", "")))
 
     @router.post("/api/admin/devices/setup", include_in_schema=False)
     async def device_setup(request: Request) -> Response:

@@ -752,7 +752,7 @@ function memoryItem(m) {
   const el = h("div", { class: "item" },
     h("div", { class: "meta" }, fmtTime(m.time), m.ended ? "– " + fmtClock(m.ended) : "", badge(kindName(m.kind)), m.source,
       m.heard_by && m.heard_by.length ? badge(t("还被 {0} 听到", m.heard_by.join(t("、"))), "") : null,
-      m.speaker ? badge(m.speaker === "me" ? t("我") : t("他人")) : null,
+      speakerName(m) ? badge(speakerName(m)) : null,
       m.edited_by ? badge(t("已由 {0} 修改", editorName(m.edited_by)), "warn") : null),
     m.title ? h("div", { class: "title" }, m.title) : null,
     // 存储的 text 末尾附带决定和待办(给 Agent 读);body 是不含它们的正文
@@ -837,9 +837,16 @@ function kindName(k) {
   return { conversation: t("交谈"), summary: t("摘要"), observation: t("观察"), profile: t("画像"), segment: t("转写"), activity: t("活动") }[k] || k;
 }
 
+function speakerName(item) {
+  const label = item.speaker_label || "";
+  if (label.startsWith("speaker:")) return t("说话人 {0}", label.slice(8));
+  if (label.startsWith("person:")) return label.slice(7);
+  return item.speaker === "me" ? t("我") : item.speaker === "other" ? t("他人") : "";
+}
+
 function transcriptLines(items) {
   return items.map((s) => h("div", { class: "line" }, h("span", { class: "who" + (s.speaker === "me" ? " me" : "") },
-    s.speaker === "me" ? t("我") : s.speaker === "other" ? t("他人") : fmtClock(s.time)), h("span", {}, s.text)));
+    speakerName(s) || fmtClock(s.time)), h("span", {}, s.text)));
 }
 
 async function loadTranscript(box, id) {
@@ -1164,23 +1171,35 @@ async function pageVoice(main) {
   thresholdNote.textContent = t("当前生效:{0}", v.threshold);
   const testResult = h("div", {});
   const label = h("input", { type: "text", maxlength: "40", placeholder: t("备注,如 平时、开会、嗓子哑、嘈杂环境") });
-  const full = v.samples.length >= v.max_samples;
-  const samplesCard = v.samples.length ? h("div", { class: "card" }, h("h2", {}, t("我的声音样本({0}/{1})", v.samples.length, v.max_samples)),
-    h("p", { class: "muted small" }, t("判断时和每份样本比较,取最像的一份。状态不同时(开会、嗓子哑、嘈杂环境)可以各录一份。")),
-    h("table", {}, h("tr", {}, h("th", {}, t("备注")), h("th", {}, t("录入于")), h("th", {}, "")),
-      v.samples.map((x) => h("tr", {}, h("td", {}, tb(x.label) || "—"), h("td", {}, fmtTime(x.created_at)),
+  const person = h("input", { type: "text", maxlength: "40", placeholder: t("留空录入「我」") });
+  const recordings = v.recordings || [];
+  const recording = h("select", {}, h("option", { value: "" }, t("选择设备录音")),
+    recordings.map((r) => h("option", { value: String(r.id) }, r.source + " · " + fmtTime(r.started_at))));
+  const details = () => ({ person: person.value.trim(), label: label.value.trim() });
+  const samplesCard = v.samples.length ? h("div", { class: "card" }, h("h2", {}, t("声纹样本")),
+    h("p", { class: "muted small" }, t("每个人在每个来源可保存 {0} 份样本。有同设备的样本时优先使用，否则使用通用样本。", v.max_samples)),
+    h("table", {}, h("tr", {}, h("th", {}, t("说话人")), h("th", {}, t("来源")), h("th", {}, t("备注")), h("th", {}, t("录入于")), h("th", {}, "")),
+      v.samples.map((x) => h("tr", {}, h("td", {}, x.person === "me" ? t("我") : x.person),
+        h("td", {}, x.source || t("通用")), h("td", {}, x.label || "—"), h("td", {}, fmtTime(x.created_at)),
         h("td", {}, h("button", { class: "danger", onclick: async () => {
-          if (!confirm(v.samples.length === 1 ? t("删除最后一份样本?之后不再区分「我」和「他人」。") : t("删除这份样本?"))) return;
+          if (!confirm(t("删除这份样本?"))) return;
           await act(() => api("/api/admin/voice/samples/delete", { id: x.id }), t("已删除")); route();
         } }, t("删除"))))))) : null;
   const enrollCard = h("div", { class: "card" }, h("h2", {}, v.enrolled ? t("添加一份样本") : t("录入声纹")),
-    full ? h("div", { class: "banner warn" }, t("已有 {0} 份样本,请先删除不需要的。", v.max_samples)) : null,
     h("p", { class: "muted small" }, t("用平常的语气连续说 {0} 秒左右,可以读下面这段话。周围尽量安静,只有你一个人说话。", ENROLL_S)),
+    h("label", { class: "field" }, h("span", {}, t("姓名")), person),
     h("label", { class: "field" }, h("span", {}, t("备注(可选)")), label),
+    h("p", { class: "muted small" }, t("麦克风录入会保存通用样本。设备样本请选择该说话人独自发言的设备录音。")),
+    recordings.length ? h("div", { class: "row" }, recording, h("button", { onclick: async () => {
+      if (!recording.value) return;
+      await act(() => api("/api/admin/voice/enroll_recording", { ...details(), audio_id: Number(recording.value) }),
+        t("已添加一份样本,只保存在本机。"));
+      route();
+    } }, t("从设备录音添加声纹"))) : null,
     h("blockquote", { class: "read-aloud" }, t("今天我想先把手头的工作整理一下,然后和团队开个短会,讨论项目进度、预算和下周的安排。会后我要回几封邮件,下午去看看原型的外壳做得怎么样。晚上回家的路上,顺便买点水果和明天的早饭。")),
     recorderUi(ENROLL_S, t("开始录音"), async (buffer, status) => {
       try {
-        await apiAudio("/api/admin/voice/enroll?" + new URLSearchParams({ label: label.value.trim() }), buffer);
+        await apiAudio("/api/admin/voice/enroll?" + new URLSearchParams(details()), buffer);
       } catch (err) { status.textContent = ""; throw err; }
       toast(v.enrolled ? t("已添加一份样本,只保存在本机。") : t("声纹已录入,只保存在本机。"));
       route();
@@ -1199,17 +1218,17 @@ async function pageVoice(main) {
     h("h1", {}, t("声纹")),
     h("div", { class: "card" },
       kv([[t("状态"), v.enrolled ? badge(t("已录入"), "ok") : badge(t("未录入"), "warn")], [t("录入于"), fmtTime(v.created_at)]]),
-      h("p", { class: "muted small" }, t("录入自己的声音后,每句转写会标注「我」或「他人」,有他人说话的录音整理成交谈记忆。声纹只保存在本机数据库,不会发给任何服务。")),
+      h("p", { class: "muted small" }, t("已录入的人按姓名标注，其他人按录音内的说话人编号标注。声纹只保存在本机。")),
       h("label", { class: "check" }, h("input", { type: "checkbox", checked: v.enabled, onchange: async (e) => {
         try { await act(() => api("/api/admin/speaker", { enabled: e.target.checked }), t("已保存")); } catch (err) { /* 已提示 */ }
         route();
-      } }), h("span", {}, t("区分「我」和「他人」"))),
+      } }), h("span", {}, t("标注说话人"))),
       h("div", { class: "row" }, h("span", { class: "muted small" }, t("判断阈值")), threshold,
         h("button", { onclick: saveThreshold }, t("保存")), thresholdNote),
       v.enrolled ? h("button", { class: "danger", onclick: async () => {
-        if (!confirm(t("删除全部声纹样本?之后不再区分「我」和「他人」。"))) return;
+        if (!confirm(t("删除所有属于「我」的样本？"))) return;
         await act(() => api("/api/admin/voice/forget", {}), t("已删除声纹")); route();
-      } }, t("删除全部样本")) : null),
+      } }, t("删除我的全部样本")) : null),
     samplesCard,
     enrollCard,
     v.enrolled ? testCard : null);

@@ -1,13 +1,11 @@
-"""区分「我」和「他人」:用户录入声纹,每段录音按窗口与声纹比对,再按词级时间戳拆句。
-
-声纹是生物特征数据,只存本机数据库。不保存其他人的声纹。
-"""
+"""在本机匹配已录入的声纹，按时间戳拆句并为未录入的说话人编号。"""
 
 from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -16,7 +14,7 @@ import numpy as np
 
 from .asr import Transcript, Word
 from .audio import SAMPLE_RATE, rms, to_float32
-from .store import Store
+from .store import Store, VoiceSample
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +25,8 @@ HOP_S = 0.5
 MIN_WINDOW_RMS = 0.008  # 与切段器的静音阈值一致
 MIN_ENROLL_S = 10.0
 MIN_UTTERANCE_S = 0.6
+CLUSTER_THRESHOLD = 0.66
+MAX_ANONYMOUS_SPEAKERS = 12
 
 
 class EnrollError(ValueError):
@@ -156,7 +156,8 @@ class Utterance:
     start: float
     end: float
     text: str
-    speaker: str
+    speaker: str | None
+    speaker_label: str | None = None
 
 
 def _score_at(t: float, scores: list[WindowScore]) -> float:
@@ -168,6 +169,12 @@ def _score_at(t: float, scores: list[WindowScore]) -> float:
 def split_by_speaker(words: tuple[Word, ...], scores: list[WindowScore], threshold: float) -> list[Utterance]:
     """每个词按中点所在窗口的平均分标注,相邻同标签合并,过短的句子并入相邻句。"""
     labeled = [(w, ME if _score_at((w.start + w.end) / 2, scores) >= threshold else OTHER) for w in words]
+    return [Utterance(start, end, text, label) for start, end, text, label in _group_words(labeled)]
+
+
+def _group_words(
+    labeled: list[tuple[Word, Any]], established: set[int] | None = None,
+) -> list[tuple[float, float, str, Any]]:
     runs: list[list[Any]] = []
     for word, label in labeled:
         if runs and runs[-1][0] == label:
@@ -175,11 +182,30 @@ def split_by_speaker(words: tuple[Word, ...], scores: list[WindowScore], thresho
         else:
             runs.append([label, [word]])
     runs = _absorb_short(runs)
+    if established is not None:
+        runs = _absorb_transient_clusters(runs, established)
     return [
-        Utterance(ws[0].start, ws[-1].end, "".join(w.text for w in ws).strip(), label)
+        (ws[0].start, ws[-1].end, "".join(w.text for w in ws).strip(), label)
         for label, ws in runs
         if "".join(w.text for w in ws).strip()
     ]
+
+
+def _absorb_transient_clusters(runs: list[list[Any]], established: set[int]) -> list[list[Any]]:
+    # 混入上一位说话人或停顿的短窗口可能形成孤立的新簇。保留已有或反复出现的声音。
+    counts = Counter(label for label, _ in runs)
+    for i, (label, words) in enumerate(runs):
+        if not isinstance(label, int) or label in established or counts[label] > 1:
+            continue
+        if words[-1].end - words[0].start >= WINDOW_S or len(runs) == 1:
+            continue
+        neighbors = []
+        if i:
+            neighbors.append((words[0].start - runs[i - 1][1][-1].end, i - 1))
+        if i + 1 < len(runs):
+            neighbors.append((runs[i + 1][1][0].start - words[-1].end, i + 1))
+        runs[i][0] = runs[min(neighbors)[1]][0]
+    return _merge_same(runs)
 
 
 def _merge_same(runs: list[list[Any]]) -> list[list[Any]]:
@@ -211,41 +237,110 @@ def _absorb_short(runs: list[list[Any]]) -> list[list[Any]]:
 # ---- Pipeline 用的标注器 ----
 
 
+@dataclass
+class SpeakerClusters:
+    """一段连续录音中的临时说话人，音色向量不入库。"""
+
+    centers: list[np.ndarray] = field(default_factory=list)
+    numbers: dict[int, int] = field(default_factory=dict)
+
+    def assign(self, vector: np.ndarray) -> int | None:
+        if self.centers:
+            scores = np.vstack(self.centers) @ vector
+            best = int(np.argmax(scores))
+            if scores[best] >= CLUSTER_THRESHOLD:
+                self.centers[best] = _unit(0.9 * self.centers[best] + 0.1 * vector)
+                return best
+        if len(self.centers) >= MAX_ANONYMOUS_SPEAKERS or not np.any(vector):
+            return None
+        self.centers.append(vector)
+        return len(self.centers) - 1
+
+    def label(self, cluster: int) -> str:
+        return f"speaker:{self.numbers.setdefault(cluster, len(self.numbers) + 1)}"
+
+
+def samples_for_source(samples: list[VoiceSample], source: str) -> list[VoiceSample]:
+    # 每人优先使用同来源的样本，也可匹配只录了通用样本的人。
+    scoped = {sample.person for sample in samples if source and sample.source == source}
+    return [s for s in samples if s.source == (source if s.person in scoped else "")]
+
+
+def _speaker_identity(identity: str | int | None, clusters: SpeakerClusters, has_me: bool) -> tuple[str | None, str | None]:
+    if isinstance(identity, int):
+        return OTHER if has_me else None, clusters.label(identity)
+    if identity == ME:
+        return ME, None
+    if identity is not None:
+        return OTHER, f"person:{identity}"
+    return OTHER if has_me else None, None
+
+
 class SpeakerLabeler:
-    """没有声纹时返回 None,Pipeline 照常入库、不标注说话人。"""
+    """有时间戳时同时标注已知和匿名说话人。"""
 
     def __init__(self, store: Store, embedder: SpeakerEmbedder, threshold: float) -> None:
         self.store = store
         self.embedder = embedder
         self.threshold = threshold
 
-    def voiceprints(self) -> np.ndarray | None:
-        """当前模型生成的全部样本,每行一份;没有时返回 None。"""
-        samples = self.store.voice_samples(ME)
-        usable = [np.frombuffer(x.vector, dtype=np.float32, count=x.dim) for x in samples
-                  if x.model == self.embedder.model_name]  # fmt: skip
-        if samples and not usable:
-            log.warning("声纹样本由另一个模型生成,与当前模型 %s 不一致,请重新录入", self.embedder.model_name)
-        return np.vstack(usable) if usable else None
+    def _samples(self, person: str | None, source: str) -> list[VoiceSample]:
+        return samples_for_source(
+            [s for s in self.store.voice_samples(person) if s.model == self.embedder.model_name], source,
+        )
+
+    def voiceprints(self, source: str = "") -> np.ndarray | None:
+        samples = self._samples(ME, source)
+        return np.vstack([np.frombuffer(s.vector, dtype=np.float32) for s in samples]) if samples else None
 
     def voiceprint(self) -> np.ndarray | None:
         return self.voiceprints()
 
-    def label(self, pcm: bytes, transcript: Transcript) -> list[Utterance] | None:
-        vp = self.voiceprint()
-        if vp is None or not transcript.text:
+    def label(
+        self, pcm: bytes, transcript: Transcript, *, source: str = "", clusters: SpeakerClusters | None = None,
+    ) -> list[Utterance] | None:
+        samples = self._samples(None, source)
+        if not transcript.text or (not samples and not transcript.words):
             return None
-        scores = score_windows(pcm, self.embedder, vp)
-        if not scores:
+        windows = voiced_windows(pcm)
+        if not windows:
             return None
+        clusters = clusters if clusters is not None else SpeakerClusters()
+        vectors = np.vstack([self.embedder.embed(w) for _, _, w in windows])
+        scores = np.array([np.frombuffer(s.vector, dtype=np.float32) for s in samples]) @ vectors.T if samples else None
+        has_me = any(sample.person == ME for sample in samples)
         if not transcript.words:
-            mean = float(np.mean([w.score for w in scores]))
-            end = len(pcm) / (SAMPLE_RATE * 2)
-            return [Utterance(0.0, end, transcript.text, ME if mean >= self.threshold else OTHER)]
-        return split_by_speaker(transcript.words, scores, self.threshold) or None
+            # 没有词时间戳，只能为整段匹配一个身份。
+            assert scores is not None
+            by_person = {
+                name: scores[[i for i, s in enumerate(samples) if s.person == name]].max(axis=0).mean()
+                for name in dict.fromkeys(s.person for s in samples)
+            }
+            best = max(by_person, key=by_person.__getitem__)
+            identity = best if by_person[best] >= self.threshold else None
+            category, label = _speaker_identity(identity, clusters, has_me)
+            return [Utterance(0.0, len(pcm) / (SAMPLE_RATE * 2), transcript.text, category, label)]
+
+        identities: list[str | int | None] = []
+        for index, vector in enumerate(vectors):
+            if scores is not None:
+                best = int(np.argmax(scores[:, index]))
+                if scores[best, index] >= self.threshold:
+                    identities.append(samples[best].person)
+                    continue
+            identities.append(clusters.assign(vector))
+        centers = np.array([(start + end) / 2 for start, end, _ in windows])
+        labeled = [
+            (word, identities[int(np.argmin(np.abs(centers - (word.start + word.end) / 2)))])
+            for word in transcript.words
+        ]
+        return [
+            Utterance(start, end, text, *_speaker_identity(identity, clusters, has_me))
+            for start, end, text, identity in _group_words(labeled, set(clusters.numbers))
+        ] or None
 
     def describe(self) -> str:
-        return "on" if self.store.get_voiceprint(ME) else "no-voiceprint"
+        return "on"
 
 
 def save_voiceprint(store: Store, vector: np.ndarray, model: str) -> None:
@@ -253,7 +348,9 @@ def save_voiceprint(store: Store, vector: np.ndarray, model: str) -> None:
     store.set_voiceprint(ME, vec.tobytes(), int(vec.shape[0]), model)
 
 
-def add_voice_sample(store: Store, vector: np.ndarray, model: str, label: str = "") -> int:
-    """增加一份「我」的样本,不影响已有样本。"""
+def add_voice_sample(
+    store: Store, vector: np.ndarray, model: str, label: str = "", *,
+    person: str = ME, source: str = "", limit: int | None = None,
+) -> int | None:
     vec = np.asarray(vector, dtype=np.float32)
-    return store.add_voice_sample(ME, vec.tobytes(), int(vec.shape[0]), model, label)
+    return store.add_voice_sample(person, vec.tobytes(), int(vec.shape[0]), model, label, source, limit=limit)

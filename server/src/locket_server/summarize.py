@@ -246,11 +246,19 @@ MATERIAL_LABELS = {"summary": "摘要", "conversation": "交谈"}
 
 
 def _speaker_label(s: Segment) -> str:
+    kind, _, label = (s.speaker_label or "").partition(":")
+    if kind == "speaker":
+        return f"说话人{label}"
+    if kind == "person":
+        return label
     return {"me": "我", "other": "他人"}.get(s.speaker or "", s.source)
 
 
 def _is_conversation(window: list[Segment]) -> bool:
-    return sum(len(s.text) for s in window if s.speaker == "other") >= CONVERSATION_MIN_OTHER_CHARS
+    if sum(len(s.text) for s in window if s.speaker == "other") >= CONVERSATION_MIN_OTHER_CHARS:
+        return True
+    numbered = {s.speaker_label for s in window if (s.speaker_label or "").startswith("speaker:")}
+    return len(numbered) >= 2
 
 
 def _str_list(value: object) -> list[str]:
