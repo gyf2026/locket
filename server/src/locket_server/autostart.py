@@ -30,7 +30,10 @@ class AutostartError(Exception):
 
 
 def run_command(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, capture_output=True, text=True, timeout=30, check=False)
+    return subprocess.run(
+        args, capture_output=True, text=True, timeout=30, check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
 
 
 def port_is_free(port: int) -> bool:

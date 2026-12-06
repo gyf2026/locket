@@ -90,6 +90,7 @@ def _run(binary: str) -> Runner:
             done = subprocess.run(
                 [binary, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=COMMAND_TIMEOUT_S, stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )  # fmt: skip
         except subprocess.TimeoutExpired:
             raise TailscaleError(f"tailscale {args[0]} 超过 {COMMAND_TIMEOUT_S} 秒没有完成") from None

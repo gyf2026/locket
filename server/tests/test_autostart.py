@@ -14,8 +14,10 @@ from locket_server.autostart import (
     MacAutostart,
     WindowsAutostart,
     for_platform,
+    run_command,
 )
 from locket_server.cli import _log_to_file
+from locket_server.network import _run as tailscale_runner
 
 PY = Path("/opt/locket/server/.venv/bin/python")
 WORK = Path("/opt/locket/server")
@@ -86,6 +88,26 @@ def test_start_refuses_when_port_taken(tmp_path: Path) -> None:
         a.start()
     with pytest.raises(AutostartError, match="install"):
         mac(tmp_path / "other", FakeRun()).start()
+
+
+@pytest.mark.parametrize("no_window", [0, 0x08000000])
+def test_background_commands_use_no_console_when_supported(
+    monkeypatch: pytest.MonkeyPatch, no_window: int,
+) -> None:
+    calls = []
+
+    def capture(args: list[str], **kwargs):
+        calls.append(kwargs["creationflags"])
+        return subprocess.CompletedProcess(args, 0, "ok", "")
+
+    if no_window:
+        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", no_window, raising=False)
+    else:
+        monkeypatch.delattr(subprocess, "CREATE_NO_WINDOW", raising=False)
+    monkeypatch.setattr(subprocess, "run", capture)
+    assert run_command(["schtasks", "/Query"]).stdout == "ok"
+    assert tailscale_runner("tailscale")(["status", "--json"]) == "ok"
+    assert calls == [no_window, no_window]
 
 
 def test_windows_task(tmp_path: Path) -> None:
