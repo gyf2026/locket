@@ -645,7 +645,6 @@ async function pageAccess(main) {
 
   const lanCard = h("section", { class: "card access-method" },
     h("div", { class: "access-heading" }, h("h2", {}, t("局域网接入")), badge(a.lan_enabled ? t("已开启") : t("未开启"), a.lan_enabled ? "ok" : "")),
-    h("p", { class: "access-description" }, t("同一局域网内的 ESP32 和小智可直接连接。")),
     a.host_locked ? h("div", { class: "banner info" }, a.in_container
       ? t("容器里监听地址固定为 0.0.0.0,局域网设备可以直接访问宿主机的端口。")
       : t("监听地址被环境变量 LOCKET_SERVER_HOST 固定,这里不能修改。")) : null,
@@ -654,9 +653,9 @@ async function pageAccess(main) {
       route();
     } }), h("span", {}, t("允许局域网设备接入。更改后需重启 Locket。"))),
     a.lan_enabled && a.lan_urls.length ? h("table", {},
-      h("tr", {}, h("th", {}, t("本机地址")), h("th", {}, t("流式音频(ESP32)")), h("th", {}, t("小智设备 OTA 地址"))),
+      h("tr", {}, h("th", {}, t("本机地址")), h("th", {}, t("ESP32 音频地址")), h("th", {}, t("小智配网地址"))),
       a.lan_urls.map((u) => h("tr", {}, h("td", {}, u.ip), h("td", {}, h("code", {}, u.ws)), h("td", {}, h("code", {}, u.ota)))))
-      : h("p", { class: "muted small" }, a.lan_enabled ? t("没有检测到局域网地址。") : t("打开后这里会列出 ESP32 和小智设备要填的地址。")),
+      : a.lan_enabled ? h("p", { class: "muted small" }, t("没有检测到局域网地址。")) : null,
     (a.xiaozhi_setup_bases || []).some((url) => url.startsWith("http://"))
       ? h("a", { href: "#/devices" }, t("生成小智局域网配网地址")) : null);
 
@@ -700,18 +699,17 @@ async function pageAccess(main) {
   const httpsCard = h("section", { class: "card access-method" },
     h("div", { class: "access-heading" }, h("h2", {}, t("HTTPS 远程接入")),
       badge(remoteBases.length ? t("已配置") : t("未配置"), remoteBases.length ? "ok" : "")),
-    h("p", { class: "access-description" }, t("小智用 HTTPS 获取 OTA 配置，再用 WSS 连接。ESP32 可直接用 WSS 上传音频。")),
     remoteBases.length ? remoteBases.map((url) => {
       const base = url.replace(/\/$/, "");
       const hostType = url === ts.url && ts.mode === "serve" ? t("仅 Tailnet") : t("公网");
       return h("div", { class: "access-endpoint" }, h("h3", {}, hostType),
-        kv([[t("流式音频(ESP32)"), h("code", {}, base.replace(/^https:/, "wss:") + "/ws/audio")],
-          [t("小智设备 OTA 地址"), h("code", {}, base + "/xiaozhi/ota/")]]),
+        kv([[t("ESP32 音频地址"), h("code", {}, base.replace(/^https:/, "wss:") + "/ws/audio")],
+          [t("小智配网地址"), h("code", {}, base + "/xiaozhi/ota/")]]),
         publicBases.has(url) ? h("a", { href: "#/devices" }, t("生成小智 HTTPS 配网地址")) : null);
-    }) : h("p", { class: "muted small" }, t("外部 Wi-Fi 或手机热点上的设备可通过 Funnel 或其他公网 HTTPS 隧道接入。")),
+    }) : null,
     advanced(t("配置 Tailscale Serve / Funnel"), ...tsBody),
     advanced(t("其他隧道(Cloudflare Tunnel 等)"),
-      h("p", { class: "muted small" }, t("将隧道转发到 {0}，并填写支持 WebSocket 的公网 HTTPS 地址。此地址用于小智、ESP32 和手机接入。", "http://127.0.0.1:" + a.port)),
+      h("p", { class: "muted small" }, t("将隧道转发到 {0}，然后填写它的公网地址。", "http://127.0.0.1:" + a.port)),
       h("div", { class: "row" }, pub, h("button", { onclick: async () => {
         try { await act(() => api("/api/admin/access/public_url", { url: pub.value.trim() }), t("已保存")); } catch (err) { /* 已提示 */ }
         route();
@@ -731,9 +729,10 @@ async function pageAccess(main) {
           h("p", { class: "muted small" }, t("链接里含有令牌 {0},只显示这一次,不要发给别人。不用时在「Agent 与令牌」页吊销。", r.name)));
       } }, t("生成二维码"))),
       phoneOut,
-    ] : h("p", { class: "muted" }, t("先开启 Tailscale 访问，或填写其他隧道的公网地址。")));
+    ] : h("p", { class: "muted" }, t("手机浏览器录音需要 HTTPS。")));
 
-  setKids(main, h("h1", {}, t("网络接入")), ...notes,
+  setKids(main, h("h1", {}, t("网络接入")),
+    h("p", { class: "muted" }, t("局域网和 HTTPS 都支持 ESP32 设备、手机等终端。")), ...notes,
     h("div", { class: "access-methods" }, lanCard, httpsCard), phoneCard);
 }
 

@@ -119,7 +119,6 @@ progress { width: 200px; }
 .access-method { min-width: 0; margin: 0; }
 .access-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .access-heading h2 { margin: 0; }
-.access-description { margin: 8px 0 14px; }
 .access-endpoint { margin: 12px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .access-endpoint h3 { margin-top: 0; }
 .access-endpoint dd, .access-method td { overflow-wrap: anywhere; }
