@@ -597,3 +597,60 @@ def test_admin_events_disconnects_when_token_is_revoked(rt: Runtime, monkeypatch
     with remote(rt).stream("GET", "/api/admin/events", headers={"Authorization": f"Bearer {token}"}) as response:
         assert response.status_code == 200
         assert sum(line.startswith("data: ") for line in response.iter_lines()) == 1
+
+
+def test_admin_search_by_source_and_portable_sources_roundtrip(rt: Runtime, tmp_path: Path) -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    t0 = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
+    mic = rt.store.ensure_source("mic", "mic")
+    agent = rt.store.ensure_source("claude-code", "agent")
+    sys_src = rt.store.ensure_source("locket", "system")
+    seg_id = rt.store.add_segment(mic, None, t0, t0 + timedelta(seconds=5), "zh", "录音片段")
+    rt.store.add_memory(sys_src, "summary", "麦克风摘要", created_at=t0 + timedelta(minutes=1), source_ids=[mic])
+    rt.store.add_memory(agent, "observation", "Claude 观察", created_at=t0 + timedelta(minutes=2))
+
+    c = local(rt)
+    mic_res = c.get("/api/admin/search?source=mic").json()["items"]
+    assert {item["kind"] for item in mic_res} == {"summary", "segment"}
+    seg_only = c.get("/api/admin/search?source=mic&kind=segment").json()["items"]
+    assert [item["id"] for item in seg_only] == [f"s:{seg_id}"]
+    agent_res = c.get("/api/admin/search?source=claude-code").json()["items"]
+    assert len(agent_res) == 1 and agent_res[0]["text"] == "Claude 观察"
+
+    # Portable export preserves memory_sources, and legacy archive without sources field also imports cleanly
+    pkg = c.get("/api/admin/archive/export?scopes=memories", headers=W).json()
+    target_cfg = tmp_path / "target.toml"
+    target_cfg.write_text(f'data_dir = "{(tmp_path / "dest").as_posix()}"\n', encoding="utf-8")
+    target = build_runtime(load_config(target_cfg), asr=FakeASR(), chat=None)
+    try:
+        dest = local(target)
+        r1 = dest.post(
+            "/api/admin/archive/import?scopes=memories",
+            headers={**W, "Content-Type": "application/octet-stream"},
+            content=json.dumps(pkg).encode("utf-8"),
+        )
+        assert r1.status_code == 200 and r1.json()["memories"] == 2
+        assert [m["kind"] for m in dest.get("/api/admin/search?source=mic").json()["items"]] == ["summary", "segment"]
+
+        # Simulate legacy archive without `sources` key on memory rows
+        legacy_pkg = json.loads(json.dumps(pkg))
+        for m in legacy_pkg["sections"]["memories"]["memories"]:
+            m.pop("sources", None)
+        target2_cfg = tmp_path / "target2.toml"
+        target2_cfg.write_text(f'data_dir = "{(tmp_path / "dest2").as_posix()}"\n', encoding="utf-8")
+        target2 = build_runtime(load_config(target2_cfg), asr=FakeASR(), chat=None)
+        try:
+            dest2 = local(target2)
+            r2 = dest2.post(
+                "/api/admin/archive/import?scopes=memories",
+                headers={**W, "Content-Type": "application/octet-stream"},
+                content=json.dumps(legacy_pkg).encode("utf-8"),
+            )
+            assert r2.status_code == 200 and r2.json()["memories"] == 2
+            assert dest2.get("/api/admin/search?source=claude-code").json()["items"][0]["text"] == "Claude 观察"
+        finally:
+            target2.store.close()
+    finally:
+        target.store.close()

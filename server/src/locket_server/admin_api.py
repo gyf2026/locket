@@ -277,7 +277,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         # 记忆(本人查看原始转写、删除、保存录音)
         ("GET", "/search", lambda p, b: {"items": s.search_memory(
             p, b.get("q", ""), b.get("since"), b.get("until"), int(b.get("limit", 30)), b.get("kind") or None,
-            b.get("topic") or None, b.get("person") or None)}),  # fmt: skip
+            b.get("topic") or None, b.get("person") or None, source=b.get("source") or None)}),  # fmt: skip
         ("GET", "/segments", lambda p, b: s.transcript_page(
             p, str(b.get("since", "")), str(b.get("until", "")), int(b.get("offset", 0)))),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),

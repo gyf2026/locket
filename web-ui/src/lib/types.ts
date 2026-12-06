@@ -207,6 +207,11 @@ export interface MemoryTags {
   keyword?: string[];
 }
 
+export interface MemorySourceRef {
+  name: string;
+  kind: string;
+}
+
 export interface MemoryItem {
   id: string;
   kind: MemoryKind | string;
@@ -214,6 +219,7 @@ export interface MemoryItem {
   body?: string;
   source: string;
   source_kind: string;
+  sources?: MemorySourceRef[];
   time: string;
   ended?: string;
   edited?: string;
@@ -253,6 +259,18 @@ export interface TagCount {
 export interface TagsResponse {
   topics: TagCount[];
   people: TagCount[];
+}
+
+export interface SourceCountItem {
+  name: string;
+  kind: string;
+  memories: number;
+  segments: number;
+  last?: string | null;
+}
+
+export interface SourcesResponse {
+  sources: SourceCountItem[];
 }
 
 export interface DayResponse {

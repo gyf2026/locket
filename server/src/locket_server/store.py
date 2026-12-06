@@ -22,7 +22,7 @@ from typing import Any
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .timeutil import from_iso, to_iso, utcnow
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SCOPES = frozenset({"read", "write", "delete", "admin"})  # 删除从写入中拆出(需求 25.2)
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
@@ -157,6 +157,12 @@ CREATE TABLE IF NOT EXISTS memory_tags (
     PRIMARY KEY (memory_id, type, value)
 );
 CREATE INDEX IF NOT EXISTS memory_tags_value ON memory_tags(type, value);
+CREATE TABLE IF NOT EXISTS memory_sources (
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    source_id INTEGER NOT NULL REFERENCES sources(id),
+    PRIMARY KEY (memory_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS memory_sources_source ON memory_sources(source_id);
 CREATE TABLE IF NOT EXISTS voice_samples (
     id INTEGER PRIMARY KEY,
     person TEXT NOT NULL,
@@ -291,6 +297,7 @@ class MemoryItem:
     needs_refresh: bool | None = None
     heard_by: list[str] | None = None  # 转写:还被哪些来源听到(合并重复后)
     has_audio: bool | None = None
+    sources: list[dict[str, str]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -442,7 +449,8 @@ class Store:
         if not has_tables or version >= SCHEMA_VERSION:
             return False
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
-            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6, 6: _migrate_v6_to_v7,
+            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
+            6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -586,12 +594,14 @@ class Store:
         title: str | None = None,
         details: dict[str, Any] | None = None,
         tags: dict[str, list[str]] | None = None,
+        source_ids: list[int] | None = None,
     ) -> int:
         with self._tx() as c:
             memory_id = self._insert_memory(
                 c, source_id, kind, text, created_at or utcnow(), covers_from, covers_to, confidence, title, details,
             )
             self._insert_memory_tags(c, memory_id, tags)
+            self._set_memory_sources(c, memory_id, source_ids or [source_id], source_id)
             return memory_id
 
     @staticmethod
@@ -615,6 +625,30 @@ class Store:
             "INSERT OR IGNORE INTO memory_tags(memory_id, type, value) VALUES (?, ?, ?)",
             [(memory_id, t, v) for t, v in normalize_tags(tags or {})],
         )
+
+    @staticmethod
+    def _set_memory_sources(
+        c: sqlite3.Connection, memory_id: int, source_ids: Iterable[int], fallback_source_id: int
+    ) -> None:
+        ids = list(dict.fromkeys(source_ids)) or [fallback_source_id]
+        c.execute("DELETE FROM memory_sources WHERE memory_id = ?", (memory_id,))
+        c.executemany(
+            "INSERT OR IGNORE INTO memory_sources(memory_id, source_id) VALUES (?, ?)",
+            [(memory_id, sid) for sid in ids],
+        )
+
+    @staticmethod
+    def _window_source_ids(c: sqlite3.Connection, segment_ids: list[int], fallback_source_id: int) -> list[int]:
+        if not segment_ids:
+            return [fallback_source_id]
+        marks = ",".join("?" * len(segment_ids))
+        rows = c.execute(f"SELECT source_id, heard_by FROM segments WHERE id IN ({marks})", segment_ids).fetchall()
+        ids = [r[0] for r in rows]
+        heard_names = list(dict.fromkeys(name for _, hb in rows for name in _split_names(hb)))
+        if heard_names:
+            hmarks = ",".join("?" * len(heard_names))
+            ids.extend(r[0] for r in c.execute(f"SELECT id FROM sources WHERE name IN ({hmarks})", heard_names))
+        return list(dict.fromkeys(ids)) or [fallback_source_id]
 
     def set_segment_speaker(self, ids: list[str], person: str) -> int:
         seg_ids, mem_ids = _split_ids(ids)
@@ -738,6 +772,8 @@ class Store:
                     c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))
                     c.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
                     self._insert_memory_tags(c, mid, tags)
+                    origin_ids = self._window_source_ids(c, [item.id for item in window], source_id)
+                    self._set_memory_sources(c, mid, origin_ids, source_id)
             else:
                 if text:
                     first = min(item.started_at for item in window)
@@ -746,6 +782,8 @@ class Store:
                     self._insert_memory_tags(c, mid, tags)
                     c.execute("INSERT INTO summary_state(memory_id, linked) VALUES (?, 1)", (mid,))
                     c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in window])
+                    origin_ids = self._window_source_ids(c, [item.id for item in window], source_id)
+                    self._set_memory_sources(c, mid, origin_ids, source_id)
                 if not retry_skipped:
                     c.execute(
                         "INSERT INTO jobs(name, last_run_at, cursor) VALUES ('summarize', ?, ?)"
@@ -782,6 +820,66 @@ class Store:
         )
         return [{"value": r[0], "count": r[1], "last": r[2]} for r in rows]
 
+    def source_counts(self, since: datetime | None = None) -> list[dict[str, Any]]:
+        """每个记忆来源的记忆数、转写数和最近时间,按总条目数从多到少。"""
+        since_iso = to_iso(since) if since else ""
+        sources = self._query("SELECT id, name, kind FROM sources ORDER BY name")
+        by_id = {
+            r["id"]: {"name": r["name"], "kind": r["kind"], "memories": 0, "segments": 0, "last": ""}
+            for r in sources
+        }
+        id_by_name = {r["name"]: r["id"] for r in sources}
+        mem_rows = self._query(
+            f"SELECT eff.sid, COUNT(DISTINCT eff.mid) AS n, MAX(eff.at) AS last_at FROM ("
+            f" SELECT ms.source_id AS sid, m.id AS mid, {MEMORY_AT} AS at"
+            " FROM memory_sources ms JOIN memories m ON m.id = ms.memory_id"
+            f" WHERE (? = '' OR {MEMORY_AT} >= ?)"
+            f" UNION SELECT m.source_id AS sid, m.id AS mid, {MEMORY_AT} AS at"
+            " FROM memories m"
+            " WHERE NOT EXISTS (SELECT 1 FROM memory_sources ms2 WHERE ms2.memory_id = m.id)"
+            f" AND (? = '' OR {MEMORY_AT} >= ?)"
+            ") eff GROUP BY eff.sid",
+            (since_iso, since_iso, since_iso, since_iso),
+        )
+        for r in mem_rows:
+            entry = by_id.get(r["sid"])
+            if entry:
+                entry["memories"] = r["n"]
+                if r["last_at"] and r["last_at"] > entry["last"]:
+                    entry["last"] = r["last_at"]
+        seg_rows = self._query(
+            "SELECT source_id, COUNT(*) AS n, MAX(started_at) AS last_at FROM segments"
+            " WHERE (? = '' OR started_at >= ?) GROUP BY source_id",
+            (since_iso, since_iso),
+        )
+        for r in seg_rows:
+            entry = by_id.get(r["source_id"])
+            if entry:
+                entry["segments"] += r["n"]
+                if r["last_at"] and r["last_at"] > entry["last"]:
+                    entry["last"] = r["last_at"]
+        hb_rows = self._query(
+            "SELECT source_id, heard_by, started_at FROM segments"
+            " WHERE heard_by IS NOT NULL AND heard_by != '' AND (? = '' OR started_at >= ?)",
+            (since_iso, since_iso),
+        )
+        for r in hb_rows:
+            for name in _split_names(r["heard_by"]):
+                sid = id_by_name.get(name)
+                if sid is not None and sid != r["source_id"] and sid in by_id:
+                    by_id[sid]["segments"] += 1
+                    if r["started_at"] and r["started_at"] > by_id[sid]["last"]:
+                        by_id[sid]["last"] = r["started_at"]
+        out = [
+            {**v, "last": v["last"] or None}
+            for v in by_id.values()
+            if v["memories"] > 0 or v["segments"] > 0
+        ]
+        out.sort(key=lambda r: r["name"])
+        out.sort(key=lambda r: r["last"] or "", reverse=True)
+        out.sort(key=lambda r: r["memories"] + r["segments"], reverse=True)
+        return out
+
     # ---- 读取 ----
 
     def search(
@@ -804,13 +902,19 @@ class Store:
             return []
         want_segments = (kinds is None or "segment" in kinds) and (
             (not tagged and bool(terms or kinds or since or until))
-            or (kinds == ["segment"] and person and not (topic or source or ids is not None))
+            or (
+                not topic
+                and ids is None
+                and (kinds is None or kinds == ["segment"])
+                and bool(person or source)
+                and (kinds == ["segment"] or not person)
+            )
         )
         mem_kinds = [k for k in kinds if k != "segment"] if kinds else None
         want_memories = mem_kinds is None or bool(mem_kinds)
         items: list[MemoryItem] = []
         if want_segments:
-            items += self._search_segments(terms, since, until, limit, person)
+            items += self._search_segments(terms, since, until, limit, person, source)
         if want_memories:
             items += self._search_memories(terms, since, until, limit, mem_kinds, topic, person, source, ids)
         items.sort(key=lambda i: i.at, reverse=True)
@@ -869,7 +973,7 @@ class Store:
         return [StoredSegment(r[0], r[1], r[2], r[3], r[4], r[5], r[6], tuple(_split_names(r[7]))) for r in rows]
 
     def merge_heard_by(self, segment_ids: list[int], names: list[str]) -> None:
-        """给这些转写行追加「还被谁听到」,已有的不重复。"""
+        """给这些转写行追加「还被谁听到」,已有的不重复,并同步到关联记忆的来源。"""
         clean = [n.replace(",", "_") for n in names if n]
         with self._tx() as c:
             for sid in segment_ids:
@@ -879,6 +983,22 @@ class Store:
                 merged = _split_names(row[0])
                 merged += [n for n in clean if n not in merged]
                 c.execute("UPDATE segments SET heard_by = ? WHERE id = ?", (",".join(merged) or None, sid))
+            if clean and segment_ids:
+                nmarks = ",".join("?" * len(clean))
+                sids = [r[0] for r in c.execute(f"SELECT id FROM sources WHERE name IN ({nmarks})", clean)]
+                if sids:
+                    smarks = ",".join("?" * len(segment_ids))
+                    mids = [
+                        r[0]
+                        for r in c.execute(
+                            f"SELECT DISTINCT memory_id FROM summary_segments WHERE segment_id IN ({smarks})",
+                            segment_ids,
+                        )
+                    ]
+                    c.executemany(
+                        "INSERT OR IGNORE INTO memory_sources(memory_id, source_id) VALUES (?, ?)",
+                        [(mid, sid) for mid in mids for sid in sids],
+                    )
 
     def replace_segments(
         self,
@@ -919,7 +1039,13 @@ class Store:
         return ids
 
     def _search_segments(
-        self, terms: list[str], since: datetime | None, until: datetime | None, limit: int, person: str | None,
+        self,
+        terms: list[str],
+        since: datetime | None,
+        until: datetime | None,
+        limit: int,
+        person: str | None,
+        source: str | None = None,
     ) -> list[MemoryItem]:
         where, params = _time_filter("s.started_at", since, until)
         if person:
@@ -929,6 +1055,9 @@ class Store:
             else:
                 where.append("s.speaker_label = ? COLLATE NOCASE")
                 params.append(f"person:{name}")
+        if source:
+            where.append("(src.name = ? OR (',' || COALESCE(s.heard_by, '') || ',') LIKE ? ESCAPE '\\')")
+            params.extend([source, f"%,{_escape_like(source)},%"])
         if terms:
             match_sql, match_params = _match_clause("s", "segments_fts", terms)
             where, params = [match_sql, *where], match_params + params
@@ -953,8 +1082,11 @@ class Store:
             where.append(f"m.id IN ({','.join('?' * len(ids))})")
             params.extend(ids)
         if source:
-            where.append("src.name = ?")
-            params.append(source)
+            where.append(
+                "(src.name = ? OR EXISTS (SELECT 1 FROM memory_sources ms JOIN sources msrc"
+                " ON msrc.id = ms.source_id WHERE ms.memory_id = m.id AND msrc.name = ?))"
+            )
+            params.extend([source, source])
         if terms:
             for term in terms:
                 match_sql, match_params = _match_clause("m", "memories_fts", [term])
@@ -1021,6 +1153,7 @@ class Store:
             [*params, limit],
         )
         tags = self._tags_for([r["id"] for r in rows])
+        mem_sources = self._sources_for([r["id"] for r in rows])
         return [
             MemoryItem(
                 id=f"m:{r['id']}",
@@ -1037,9 +1170,24 @@ class Store:
                 edited_by=r["edited_by"],
                 edited_at=r["edited_at"],
                 needs_refresh=True if r["revision"] and not r["edited_at"] else None,
+                sources=mem_sources.get(r["id"]) or [{"name": r["name"], "kind": r["skind"]}],
             )
             for r in rows
         ]
+
+    def _sources_for(self, memory_ids: list[int]) -> dict[int, list[dict[str, str]]]:
+        if not memory_ids:
+            return {}
+        rows = self._query(
+            f"SELECT ms.memory_id, src.name, src.kind FROM memory_sources ms"
+            f" JOIN sources src ON src.id = ms.source_id"
+            f" WHERE ms.memory_id IN ({','.join('?' * len(memory_ids))}) ORDER BY src.name",
+            memory_ids,
+        )
+        out: dict[int, list[dict[str, str]]] = {}
+        for r in rows:
+            out.setdefault(r[0], []).append({"name": r[1], "kind": r[2]})
+        return out
 
     def _tags_for(self, memory_ids: list[int]) -> dict[int, dict[str, list[str]]]:
         if not memory_ids:
@@ -1844,6 +1992,70 @@ def _split_ids(ids: list[str]) -> tuple[list[int], list[int]]:
 
 def _split_names(raw: str | None) -> list[str]:
     return [n for n in (raw or "").split(",") if n]
+
+
+def _migrate_v7_to_v8(conn: sqlite3.Connection) -> None:
+    """建立 memory_sources 关联表并回填历史记忆来源（设备、Agent 或系统）。"""
+    conn.execute("BEGIN")
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS memory_sources ("
+            " memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,"
+            " source_id INTEGER NOT NULL REFERENCES sources(id),"
+            " PRIMARY KEY (memory_id, source_id)"
+            ")"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS memory_sources_source ON memory_sources(source_id)")
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'memories'").fetchone():
+            seg_cols = {r[1] for r in conn.execute("PRAGMA table_info(segments)")}
+            has_heard = "heard_by" in seg_cols
+            has_ss = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'summary_segments'").fetchone() is not None
+            id_by_name = {r[1]: r[0] for r in conn.execute("SELECT id, name FROM sources")}
+
+            def add_heard(mid: int, raw_heard: str | None) -> None:
+                for name in _split_names(raw_heard):
+                    sid = id_by_name.get(name)
+                    if sid is not None:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO memory_sources(memory_id, source_id) VALUES (?, ?)", (mid, sid),
+                        )
+
+            if has_ss:
+                conn.execute(
+                    "INSERT OR IGNORE INTO memory_sources(memory_id, source_id)"
+                    " SELECT ss.memory_id, s.source_id FROM summary_segments ss JOIN segments s ON s.id = ss.segment_id"
+                )
+                if has_heard:
+                    for mid, hb in conn.execute(
+                        "SELECT ss.memory_id, s.heard_by FROM summary_segments ss"
+                        " JOIN segments s ON s.id = ss.segment_id WHERE s.heard_by IS NOT NULL AND s.heard_by != ''"
+                    ).fetchall():
+                        add_heard(mid, hb)
+
+            for mid, start, end in conn.execute(
+                "SELECT m.id, m.covers_from, m.covers_to FROM memories m"
+                " WHERE m.kind IN ('conversation', 'summary') AND m.covers_from IS NOT NULL AND m.covers_to IS NOT NULL"
+                " AND NOT EXISTS (SELECT 1 FROM memory_sources ms WHERE ms.memory_id = m.id)"
+            ).fetchall():
+                cols = "source_id, heard_by" if has_heard else "source_id, NULL"
+                for sid, hb in conn.execute(
+                    f"SELECT {cols} FROM segments WHERE started_at >= ? AND started_at < ?", (start, end),
+                ).fetchall():
+                    conn.execute(
+                        "INSERT OR IGNORE INTO memory_sources(memory_id, source_id) VALUES (?, ?)", (mid, sid),
+                    )
+                    if hb:
+                        add_heard(mid, hb)
+
+            conn.execute(
+                "INSERT OR IGNORE INTO memory_sources(memory_id, source_id)"
+                " SELECT m.id, m.source_id FROM memories m"
+                " WHERE NOT EXISTS (SELECT 1 FROM memory_sources ms WHERE ms.memory_id = m.id)"
+            )
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def _migrate_v6_to_v7(conn: sqlite3.Connection) -> None:

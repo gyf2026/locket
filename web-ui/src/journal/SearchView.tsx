@@ -5,11 +5,11 @@ import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { shiftDate } from "../lib/format";
+import { shiftDate, sourceDisplayName } from "../lib/format";
 import { Banner } from "../components/Banner";
 import { apiGet } from "../lib/api";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import type { MemoryItem } from "../lib/types";
+import type { MemoryItem, SourceCountItem, SourcesResponse } from "../lib/types";
 import { navigateTo } from "../router";
 import { MemoryCard } from "./MemoryCard";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
@@ -28,6 +28,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
   const urlQ = params.get("q") || "";
   const urlTopic = params.get("topic") || "";
   const urlPerson = params.get("person") || "";
+  const urlSource = params.get("source") || "";
   const urlKind = params.get("kind") || "";
   const urlSince = params.get("since") || "";
   const urlUntil = params.get("until") || "";
@@ -35,25 +36,38 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
   const [qInput, setQInput] = useState(urlQ);
   const [topicInput, setTopicInput] = useState(urlTopic);
   const [personInput, setPersonInput] = useState(urlPerson);
+  const [sourceInput, setSourceInput] = useState(urlSource);
   const [kindInput, setKindInput] = useState(urlKind);
   const [sinceInput, setSinceInput] = useState(urlSince);
   const [untilInput, setUntilInput] = useState(urlUntil);
+  const [availableSources, setAvailableSources] = useState<SourceCountItem[]>([]);
 
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiGet<SourcesResponse>("/api/sources", controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setAvailableSources(res.sources || []);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   // Sync controlled inputs whenever hash params change
   useEffect(() => {
     setQInput(urlQ);
     setTopicInput(urlTopic);
     setPersonInput(urlPerson);
+    setSourceInput(urlSource);
     setKindInput(urlKind);
     setSinceInput(urlSince);
     setUntilInput(urlUntil);
-  }, [urlQ, urlTopic, urlPerson, urlKind, urlSince, urlUntil]);
+  }, [urlQ, urlTopic, urlPerson, urlSource, urlKind, urlSince, urlUntil]);
 
   const hasAnyUrlFilter = Boolean(
-    urlQ.trim() || urlTopic.trim() || urlPerson.trim() || urlKind || urlSince || urlUntil,
+    urlQ.trim() || urlTopic.trim() || urlPerson.trim() || urlSource.trim() || urlKind || urlSince || urlUntil,
   );
 
   const [attempt, setAttempt] = useState(0);
@@ -72,6 +86,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
     if (urlQ.trim()) qs.set("q", urlQ.trim());
     if (urlTopic.trim()) qs.set("topic", urlTopic.trim());
     if (urlPerson.trim()) qs.set("person", urlPerson.trim());
+    if (urlSource.trim()) qs.set("source", urlSource.trim());
     if (urlKind) qs.set("kind", urlKind);
     if (urlSince) qs.set("since", urlSince);
     if (urlUntil) qs.set("until", /^\d{4}-\d{2}-\d{2}$/.test(urlUntil) ? shiftDate(urlUntil, 1) : urlUntil);
@@ -86,7 +101,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [attempt, hasAnyUrlFilter, invalidDates, urlQ, urlTopic, urlPerson, urlKind, urlSince, urlUntil, showError]);
+  }, [attempt, hasAnyUrlFilter, invalidDates, urlQ, urlTopic, urlPerson, urlSource, urlKind, urlSince, urlUntil, showError]);
 
   useEffect(() => {
     if (!updatedMemory) return;
@@ -97,6 +112,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
     q?: string;
     topic?: string;
     person?: string;
+    source?: string;
     kind?: string;
     since?: string;
     until?: string;
@@ -105,6 +121,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
     if (next.q?.trim()) qs.set("q", next.q.trim());
     if (next.topic?.trim()) qs.set("topic", next.topic.trim());
     if (next.person?.trim()) qs.set("person", next.person.trim());
+    if (next.source?.trim()) qs.set("source", next.source.trim());
     if (next.kind) qs.set("kind", next.kind);
     if (next.since) qs.set("since", next.since);
     if (next.until) qs.set("until", next.until);
@@ -118,6 +135,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
       q: qInput,
       topic: topicInput,
       person: personInput,
+      source: sourceInput,
       kind: kindInput,
       since: sinceInput,
       until: untilInput,
@@ -128,6 +146,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
     setQInput("");
     setTopicInput("");
     setPersonInput("");
+    setSourceInput("");
     setKindInput("");
     setSinceInput("");
     setUntilInput("");
@@ -172,7 +191,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
           <div className="space-y-1">
             <label htmlFor="search-kind" className="block text-[11px] font-medium text-[var(--text-muted)]">
               {t("类型")}
@@ -190,6 +209,28 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
               <option value="observation">{t("观察")}</option>
               <option value="profile">{t("画像")}</option>
               <option value="segment">{t("转写")}</option>
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="search-source" className="block text-[11px] font-medium text-[var(--text-muted)]">
+              {t("来源筛选")}
+            </label>
+            <select
+              id="search-source"
+              value={sourceInput}
+              onChange={(e) => setSourceInput(e.target.value)}
+              className="lk-input w-full text-sm"
+            >
+              <option value="">{t("全部来源")}</option>
+              {sourceInput && !availableSources.some((s) => s.name === sourceInput) && (
+                <option value={sourceInput}>{sourceInput}</option>
+              )}
+              {availableSources.map((src) => (
+                <option key={src.name} value={src.name}>
+                  {sourceDisplayName(src.name, src.kind, t)}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -254,7 +295,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
             <SearchIcon className="h-4 w-4" aria-hidden="true" />
             <span>{t("检索")}</span>
           </Button>
-          {(hasAnyUrlFilter || qInput || topicInput || personInput || kindInput || sinceInput || untilInput) && (
+          {(hasAnyUrlFilter || qInput || topicInput || personInput || sourceInput || kindInput || sinceInput || untilInput) && (
             <Button type="button" variant="ghost" onClick={handleClear}>
               <X className="h-4 w-4" aria-hidden="true" />
               <span>{t("清除筛选")}</span>
@@ -300,6 +341,18 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
                   q: qInput,
                   topic: type === "topic" ? name : topicInput,
                   person: type === "person" ? name : personInput,
+                  source: sourceInput,
+                  kind: kindInput,
+                  since: sinceInput,
+                  until: untilInput,
+                })
+              }
+              onSourceClick={(name) =>
+                pushParams({
+                  q: qInput,
+                  topic: topicInput,
+                  person: personInput,
+                  source: name,
                   kind: kindInput,
                   since: sinceInput,
                   until: untilInput,

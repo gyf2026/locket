@@ -6,6 +6,7 @@ export type JournalView =
   | "timeline"
   | "topics"
   | "people"
+  | "sources"
   | "commitments"
   | "search"
   | "ask"
@@ -23,6 +24,7 @@ const JOURNAL_VIEWS = new Set<string>([
   "timeline",
   "topics",
   "people",
+  "sources",
   "commitments",
   "search",
   "ask",

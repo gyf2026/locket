@@ -95,7 +95,7 @@ def _memory_export(c: sqlite3.Connection, since: str, until: str) -> dict:
     segment_ids = {row["id"] for row in segments}
     by_memory = {row["id"]: row for row in memories}
     for row in memories:
-        row.update(tags={}, edits=[], segments=[])
+        row.update(tags={}, edits=[], segments=[], sources=[])
     for mid, kind, value in c.execute(
         f"SELECT t.memory_id, t.type, t.value FROM memory_tags t JOIN memories m ON m.id=t.memory_id WHERE {mw} ORDER BY t.rowid", mp,
     ):
@@ -120,6 +120,11 @@ def _memory_export(c: sqlite3.Connection, since: str, until: str) -> dict:
     ):
         if sid in segment_ids:
             by_memory[mid]["segments"].append(sid)
+    for mid, sid in c.execute(
+        f"SELECT ms.memory_id, ms.source_id FROM memory_sources ms JOIN memories m ON m.id=ms.memory_id WHERE {mw}", mp,
+    ):
+        by_memory[mid]["sources"].append(sid)
+        sources.add(sid)
     for mid, revision in c.execute(
         f"SELECT st.memory_id, st.revision FROM summary_state st JOIN memories m ON m.id=st.memory_id WHERE {mw}", mp,
     ):
@@ -297,6 +302,14 @@ def _import_memories(c: sqlite3.Connection, data: dict) -> dict:
                       (mid, int(bool(row.get("refresh")))))
             c.executemany("INSERT OR IGNORE INTO summary_segments VALUES (?, ?)",
                           [(mid, segments[old]) for old in row["segments"]])
+        raw_sources = row.get("sources")
+        if isinstance(raw_sources, list) and raw_sources:
+            mapped = [sources[old] for old in raw_sources]
+        elif fields["kind"] in {"conversation", "summary"} and row["segments"]:
+            mapped = Store._window_source_ids(c, [segments[old] for old in row["segments"]], fields["source_id"])
+        else:
+            mapped = [fields["source_id"]]
+        Store._set_memory_sources(c, mid, mapped, fields["source_id"])
     return {"memories": len(memories), "segments": len(segments)}
 
 

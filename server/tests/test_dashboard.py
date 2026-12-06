@@ -190,3 +190,36 @@ def test_days_endpoint_and_timezone_bucketing(store: Store, cfg: Config) -> None
     assert remote_client.get(f"/api/days?token={write_only}").status_code == 401
     reader = store.add_token("reader", ["read"])
     assert remote_client.get("/api/days", headers={"Authorization": f"Bearer {reader}"}).status_code == 200
+
+
+def test_sources_endpoint_and_memories_source_filter(store: Store, cfg: Config) -> None:
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    service = MemoryService(store, ZoneInfo("Asia/Shanghai"))
+    app = FastAPI()
+    app.include_router(dashboard_router(store, service, lambda: build_status(store, cfg)))
+
+    mic = store.ensure_source("mic", "mic")
+    kiro = store.ensure_source("kiro", "agent")
+    store.ensure_source("unused", "device")
+    store.add_segment(mic, None, t0, t0 + timedelta(seconds=5), "zh", "麦克风测试")
+    store.add_memory(kiro, "activity", "Kiro 完成任务", created_at=t0 + timedelta(minutes=1))
+
+    client = TestClient(app, client=("127.0.0.1", 5000))
+    resp = client.get("/api/sources")
+    assert resp.status_code == 200
+    sources = {s["name"]: s for s in resp.json()["sources"]}
+    assert set(sources) == {"mic", "kiro"}
+    assert sources["mic"] == {"name": "mic", "kind": "mic", "memories": 0, "segments": 1, "last": sources["mic"]["last"]}
+    assert sources["kiro"]["memories"] == 1 and sources["kiro"]["kind"] == "agent"
+
+    filtered = client.get("/api/memories?source=kiro")
+    assert filtered.status_code == 200
+    assert [m["text"] for m in filtered.json()["items"]] == ["Kiro 完成任务"]
+
+    remote_client = TestClient(app, client=("192.168.1.30", 5000))
+    assert remote_client.get("/api/sources").status_code == 401
+    reader = store.add_token("reader", ["read"])
+    assert remote_client.get("/api/sources", headers={"Authorization": f"Bearer {reader}"}).status_code == 200

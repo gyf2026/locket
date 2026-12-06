@@ -142,6 +142,7 @@ class MemoryService:
         topic: str | None = None,
         person: str | None = None,
         alternatives: list[str] | None = None,
+        source: str | None = None,
     ) -> list[dict[str, Any]]:
         """检索正文、标题、标签及可用的语义索引。多个改写独立检索后去重。"""
         self._require(p, "read")
@@ -156,11 +157,11 @@ class MemoryService:
         queries = list(dict.fromkeys(value.strip() for value in [query, *(alternatives or [])] if value.strip()))
         if any(len(value) > 500 or len(value.split()) > 12 for value in queries):
             raise InvalidInput("每个查询最多 500 字、12 个词")
-        if not queries and not (kind or topic or person or since or until):
-            raise InvalidInput("请提供查询词或时间、类型、主题、人物筛选条件")
+        if not queries and not (kind or topic or person or source or since or until):
+            raise InvalidInput("请提供查询词或时间、类型、主题、人物或来源筛选条件")
         start, end = self._time(since), self._time(until)
         limit = max(1, min(limit, MAX_LIMIT))
-        matches = [self._search(value, start, end, limit, kinds, topic, person) for value in queries or [""]]
+        matches = [self._search(value, start, end, limit, kinds, topic, person, source) for value in queries or [""]]
         if len(matches) == 1:
             return [self._item(item) for item in matches[0]]
         items, scores = {}, {}
@@ -326,6 +327,11 @@ class MemoryService:
             for s in self.store.list_sources()
             if s.kind != "system" or s.items
         ]
+
+    def list_memory_sources(self, p: Principal, since: str | None = None) -> list[dict[str, Any]]:
+        self._require(p, "read")
+        rows = self.store.source_counts(self._time(since))
+        return [{**r, "last": self._local_iso(r["last"])} for r in rows]
 
     def get_items(self, p: Principal, ids: list[str]) -> list[dict[str, Any]]:
         self._require(p, "read")

@@ -109,3 +109,27 @@ export function micStateLabel(state: MicState, t: TranslateFn): string {
   };
   return map[state] ?? state;
 }
+
+export type SourceCategory = "device" | "agent" | "system";
+
+export function sourceCategory(kind: string): SourceCategory {
+  if (kind === "agent") return "agent";
+  if (kind === "system") return "system";
+  return "device";
+}
+
+export function sourceDisplayName(name: string, kind: string, t: TranslateFn): string {
+  if (name === "mic") return t("电脑麦克风");
+  if (kind === "file" && name.startsWith("file:")) return name.slice(5);
+  if (kind === "system" && name === "locket") return "Locket";
+  return name;
+}
+
+export function sourceKindLabel(name: string, kind: string, t: TranslateFn): string {
+  if (kind === "mic") return t("麦克风");
+  if (kind === "device") return name.startsWith("phone") ? t("手机") : t("硬件设备");
+  if (kind === "file") return t("音频文件");
+  if (kind === "agent") return t("写入 Agent");
+  if (kind === "system") return t("系统");
+  return kind;
+}

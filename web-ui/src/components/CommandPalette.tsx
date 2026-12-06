@@ -4,6 +4,7 @@ import {
   Bot,
   Cpu,
   HardDrive,
+  Layers,
   MessageSquare,
   Mic,
   Network,
@@ -65,6 +66,14 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         hash: "#/journal/search",
         keywords: "search find filter 检索 搜索",
         icon: <Search className="h-4 w-4" aria-hidden="true" />,
+      },
+      {
+        id: "journal-sources",
+        label: t("来源"),
+        subtitle: t("记忆手记"),
+        hash: "#/journal/sources",
+        keywords: "sources devices agents origin 来源 设备",
+        icon: <Layers className="h-4 w-4" aria-hidden="true" />,
       },
       {
         id: "console-overview",

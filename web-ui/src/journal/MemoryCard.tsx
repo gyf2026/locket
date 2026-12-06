@@ -1,5 +1,18 @@
 import { useState } from "react";
-import { BookmarkCheck, BookmarkPlus, History, MessageSquareText, Pencil, Sparkles, Trash2 } from "lucide-react";
+import {
+  BookmarkCheck,
+  BookmarkPlus,
+  Bot,
+  Cpu,
+  FileAudio,
+  History,
+  MessageSquareText,
+  Mic,
+  Pencil,
+  Smartphone,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { Button } from "../components/Button";
@@ -7,7 +20,7 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
-import { editorName, fmtClock, fmtTime, kindLabel, speakerName } from "../lib/format";
+import { editorName, fmtClock, fmtTime, kindLabel, sourceDisplayName, speakerName } from "../lib/format";
 import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
@@ -18,6 +31,7 @@ export interface MemoryCardProps {
   onInspect: (item: MemoryItem, tab: InspectorTab) => void;
   onDeleted?: (id: string) => void;
   onTagClick?: (type: "topic" | "person", name: string) => void;
+  onSourceClick?: (source: string) => void;
 }
 
 const KIND_TONE: Record<string, BadgeTone> = {
@@ -35,6 +49,7 @@ export function MemoryCard({
   onInspect,
   onDeleted,
   onTagClick,
+  onSourceClick,
 }: MemoryCardProps) {
   const { t, lang } = useI18n();
   const confirm = useConfirm();
@@ -50,6 +65,34 @@ export function MemoryCard({
   const details = item.details;
   const topics = item.tags?.topic ?? [];
   const people = item.tags?.person ?? [];
+  const displaySources =
+    item.sources && item.sources.length > 0
+      ? item.sources
+      : item.source
+        ? [{ name: item.source, kind: item.source_kind }]
+        : [];
+
+  const handleSource = (name: string) => {
+    if (onSourceClick) {
+      onSourceClick(name);
+      return;
+    }
+    navigateTo(`#/journal/sources?${new URLSearchParams({ selected: name })}`);
+  };
+
+  const renderSourceIcon = (name: string, kind: string) => {
+    if (kind === "mic") return <Mic className="h-3 w-3" aria-hidden="true" />;
+    if (kind === "device") {
+      return name.startsWith("phone") ? (
+        <Smartphone className="h-3 w-3" aria-hidden="true" />
+      ) : (
+        <Cpu className="h-3 w-3" aria-hidden="true" />
+      );
+    }
+    if (kind === "file") return <FileAudio className="h-3 w-3" aria-hidden="true" />;
+    if (kind === "agent") return <Bot className="h-3 w-3" aria-hidden="true" />;
+    return <Sparkles className="h-3 w-3" aria-hidden="true" />;
+  };
 
   const handleTag = (type: "topic" | "person", value: string) => {
     if (onTagClick) {
@@ -115,7 +158,18 @@ export function MemoryCard({
       <div className="min-w-0 flex-1 space-y-3">
         {/* Metadata pills */}
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {item.source && <Badge>{item.source}</Badge>}
+          {displaySources.map((src) => (
+            <button
+              key={src.name}
+              type="button"
+              onClick={() => handleSource(src.name)}
+              title={t("查看来自 {0} 的记忆", sourceDisplayName(src.name, src.kind, t))}
+              className="lk-pill hover:border-[var(--accent)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            >
+              {renderSourceIcon(src.name, src.kind)}
+              <span>{sourceDisplayName(src.name, src.kind, t)}</span>
+            </button>
+          ))}
           {speaker && <Badge tone="accent">{speaker}</Badge>}
           {item.speaker_confirmed && <Badge tone="ok">{t("已确认")}</Badge>}
           {item.heard_by && item.heard_by.length > 0 && (

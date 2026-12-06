@@ -45,14 +45,20 @@ def dashboard_router(
         limit: int = Query(default=20, ge=1, le=100),
         topic: str | None = Query(default=None),
         person: str | None = Query(default=None),
+        source: str | None = Query(default=None),
     ) -> dict[str, Any]:
         """摘要、交谈、观察、画像;不返回原始转写。"""
         p = principal(request, token)
-        if topic or person:
-            return {"items": service.search_memory(p, limit=limit, topic=topic, person=person)}
+        if topic or person or source:
+            return {"items": service.search_memory(p, limit=limit, topic=topic, person=person, source=source)}
         items = store.memories(kinds=list(DASHBOARD_KINDS), limit=limit)
         by_id = {d["id"]: d for d in service.get_items(p, [i.id for i in items])}
         return {"items": [by_id[i.id] for i in items if i.id in by_id]}  # 保持从新到旧
+
+    @router.get("/api/sources")
+    def api_sources(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:
+        p = principal(request, token)
+        return {"sources": service.list_memory_sources(p)}
 
     @router.get("/api/tags")
     def api_tags(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:

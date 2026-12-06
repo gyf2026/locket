@@ -3,6 +3,7 @@ import {
   BookOpen,
   ClipboardCheck,
   Hash,
+  Layers,
   Loader2,
   MessageSquare,
   Search,
@@ -23,6 +24,7 @@ import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawe
 import { PeopleView } from "./PeopleView";
 import { ProfileView } from "./ProfileView";
 import { SearchView } from "./SearchView";
+import { SourcesView } from "./SourcesView";
 import { TimelineView } from "./TimelineView";
 import { TopicsView } from "./TopicsView";
 
@@ -45,6 +47,7 @@ export function JournalApp({ route, live }: ModeAppProps) {
     { view: "timeline", label: t("时间线"), icon: <BookOpen className="h-4 w-4" aria-hidden="true" /> },
     { view: "topics", label: t("主题"), icon: <Hash className="h-4 w-4" aria-hidden="true" /> },
     { view: "people", label: t("人物"), icon: <Users className="h-4 w-4" aria-hidden="true" /> },
+    { view: "sources", label: t("来源"), icon: <Layers className="h-4 w-4" aria-hidden="true" /> },
     {
       view: "commitments",
       label: t("待办与决定"),
@@ -111,6 +114,14 @@ export function JournalApp({ route, live }: ModeAppProps) {
       case "people":
         return (
           <PeopleView
+            selectedParam={route.params.get("selected")}
+            updatedMemory={updatedMemory}
+            onInspect={handleInspect}
+          />
+        );
+      case "sources":
+        return (
+          <SourcesView
             selectedParam={route.params.get("selected")}
             updatedMemory={updatedMemory}
             onInspect={handleInspect}

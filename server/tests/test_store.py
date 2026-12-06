@@ -280,3 +280,75 @@ def test_stats(store: Store) -> None:
     assert st["memories"]["summary"] == 1
     assert st["audio_files"] == 1 and st["audio_bytes"] > 0
     assert st["last_segment_at"] is not None
+
+
+def test_memory_sources_and_search_by_source(store: Store) -> None:
+    from locket_server.store import Segment
+
+    mic = store.ensure_source("mic", "mic")
+    phone = store.ensure_source("phone-iphone", "device")
+    kiro = store.ensure_source("kiro", "agent")
+    sys_src = store.ensure_source("locket", "system")
+
+    s1 = store.add_segment(mic, None, T0, T0 + timedelta(seconds=10), "zh", "用电脑麦克风讨论方案")
+    store.merge_heard_by([s1], ["phone-iphone"])
+    seg_row = Segment(s1, "mic", T0.isoformat(), (T0 + timedelta(seconds=10)).isoformat(), "zh", "用电脑麦克风讨论方案")
+    assert store.save_summary(sys_src, [seg_row], T0 + timedelta(minutes=1), 0, "summary", "方案讨论摘要", "方案讨论", {}, {})
+    store.add_memory(kiro, "activity", "在 Kiro 里完成了前端模块", created_at=T0 + timedelta(minutes=2))
+
+    # 删除原始转写后,摘要依然保留来源归因
+    store.delete([f"s:{s1}"])
+    mic_hits = store.search(source="mic")
+    assert [m.title for m in mic_hits] == ["方案讨论"]
+    assert {s["name"] for s in mic_hits[0].sources or []} == {"mic", "phone-iphone"}
+
+    phone_hits = store.search(source="phone-iphone")
+    assert [m.title for m in phone_hits] == ["方案讨论"]
+
+    kiro_hits = store.search(source="kiro")
+    assert len(kiro_hits) == 1 and kiro_hits[0].kind == "activity"
+    assert kiro_hits[0].sources == [{"name": "kiro", "kind": "agent"}]
+
+    counts = {c["name"]: c for c in store.source_counts()}
+    assert counts["mic"]["memories"] == 1 and counts["mic"]["segments"] == 0
+    assert counts["phone-iphone"]["memories"] == 1
+    assert counts["kiro"]["memories"] == 1 and counts["kiro"]["kind"] == "agent"
+
+
+def test_migrate_v7_to_v8_backfills_memory_sources(tmp_path: Path) -> None:
+    from locket_server.store import SCHEMA_VERSION
+
+    db = tmp_path / "v7.sqlite3"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE sources (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL);
+        CREATE TABLE audio (id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, path TEXT NOT NULL, started_at TEXT NOT NULL, duration_s REAL NOT NULL, voice_source TEXT NOT NULL DEFAULT '', keep INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE segments (id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, audio_id INTEGER, started_at TEXT NOT NULL, ended_at TEXT NOT NULL, language TEXT, text TEXT NOT NULL, speaker TEXT, speaker_label TEXT, speaker_confirmed INTEGER NOT NULL DEFAULT 0, heard_by TEXT);
+        CREATE TABLE memories (id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, created_at TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, covers_from TEXT, covers_to TEXT, confidence REAL, title TEXT, details TEXT, edited_at TEXT, edited_by TEXT);
+        CREATE TABLE summary_state (memory_id INTEGER PRIMARY KEY, linked INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0, refreshed_at TEXT);
+        CREATE TABLE summary_segments (memory_id INTEGER NOT NULL, segment_id INTEGER NOT NULL, PRIMARY KEY (memory_id, segment_id));
+        INSERT INTO sources(id, name, kind) VALUES (1, 'mic', 'mic'), (2, 'esp', 'device'), (3, 'locket', 'system'), (4, 'kiro', 'agent');
+        INSERT INTO segments(id, source_id, started_at, ended_at, text, heard_by) VALUES
+            (1, 1, '2026-12-01T10:00:00+00:00', '2026-12-01T10:01:00+00:00', '第一句', 'esp'),
+            (2, 2, '2026-12-01T12:00:00+00:00', '2026-12-01T12:01:00+00:00', '第二句', NULL);
+        INSERT INTO memories(id, source_id, created_at, kind, text, covers_from, covers_to) VALUES
+            (10, 3, '2026-12-01T10:05:00+00:00', 'summary', '关联摘要', '2026-12-01T10:00:00+00:00', '2026-12-01T10:01:00+00:00'),
+            (11, 3, '2026-12-01T12:05:00+00:00', 'conversation', '时间段交谈', '2026-12-01T12:00:00+00:00', '2026-12-01T12:02:00+00:00'),
+            (12, 4, '2026-12-01T13:00:00+00:00', 'observation', 'Agent 观察', NULL, NULL);
+        INSERT INTO summary_state(memory_id, linked) VALUES (10, 1);
+        INSERT INTO summary_segments(memory_id, segment_id) VALUES (10, 1);
+        PRAGMA user_version = 7;
+        """
+    )
+    conn.close()
+
+    reopened = Store(db, tmp_path / "audio")
+    try:
+        assert sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        by_id = {m.id: m for m in reopened.get_items(["m:10", "m:11", "m:12"])}
+        assert {s["name"] for s in by_id["m:10"].sources or []} == {"mic", "esp"}
+        assert [s["name"] for s in by_id["m:11"].sources or []] == ["esp"]
+        assert [s["name"] for s in by_id["m:12"].sources or []] == ["kiro"]
+    finally:
+        reopened.close()

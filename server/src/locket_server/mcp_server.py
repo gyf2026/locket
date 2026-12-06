@@ -77,8 +77,8 @@ def build_mcp(
 
     @mcp.tool(
         description="检索记忆正文、标题、标签和可用的语义索引。query 的关键词以空格分开,alternatives 可放最多四种别名或同义改写。"
-        "也可只按类型 kind、主题 topic、人物 person 或 ISO 8601 时间筛选。until 不含边界。"
-        "kind=segment 加 person 会按实际标注的说话人筛选原文。结果含 id、time、source、可用的 details 和 tags。用 get_conversation 核对原文。需要 read。"
+        "也可只按类型 kind、主题 topic、人物 person、来源 source 或 ISO 8601 时间筛选。until 不含边界。"
+        "kind=segment 加 person 会按实际标注的说话人筛选原文。结果含 id、time、source、sources、可用的 details 和 tags。用 get_conversation 核对原文。需要 read。"
     )
     def search_memory(
         ctx: Context,
@@ -90,9 +90,10 @@ def build_mcp(
         topic: str | None = None,
         person: str | None = None,
         alternatives: list[str] | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         return {"items": run(
-            ctx, lambda p: service.search_memory(p, query, since, until, limit, kind, topic, person, alternatives),
+            ctx, lambda p: service.search_memory(p, query, since, until, limit, kind, topic, person, alternatives, source),
         )}
 
     @mcp.tool(description="列出记忆中的主题及条目数、最近出现时间,按条目数排序。需要 read。")
