@@ -22,9 +22,9 @@ min_similarity = 0.6          # 越高越严格,0.3 到 0.95
 enabled = true                # WebSocket /ws/audio,接收 ESP32 设备的音频
 
 [asr]
-provider = "local"            # local = 本机 faster-whisper;cloud = 你选择的云端服务
-model = "small"               # tiny / base / small / medium
-language = ""                 # 空 = 自动识别语言
+provider = "local"            # local = 本机转写;cloud = 你选择的云端服务
+model = "sensevoice-small-int8" # 默认 SenseVoice，也可选择 Whisper small 等模型
+language = ""                 # 空 = 自动识别语言。SenseVoice 支持 zh / yue / en / ja / ko
 models_dir = ""               # 空 = <data_dir>/models
 
 [asr.cloud]

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from locket_server import asr as asr_mod
-from locket_server.asr import CloudASR, FakeASR, LocalWhisperASR, Transcript, build_asr
+from locket_server.asr import CloudASR, FakeASR, LocalSenseVoiceASR, LocalWhisperASR, Transcript, Word, build_asr
 from locket_server.audio import SAMPLE_RATE, from_float32
 from locket_server.config import load_config
 
@@ -140,8 +140,27 @@ def test_build_asr_local_makes_no_network(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr(httpx, "Client", forbidden)
     asr = build_asr(load_config())
+    assert isinstance(asr, LocalSenseVoiceASR)
+    assert asr.describe() == "local:sensevoice-small-int8"
+    monkeypatch.setenv("LOCKET_ASR_MODEL", "small")
+    asr = build_asr(load_config())
     assert isinstance(asr, LocalWhisperASR)
     assert asr.describe() == "local:faster-whisper-small"
+
+
+def test_sensevoice_preserves_tokens_and_bounds_speech_before_a_pause() -> None:
+    words = LocalSenseVoiceASR._words("你好。 Hi!", ["你", "好", "。", " Hi", "!"],
+                                     [0.1, 0.2, 0.25, 2.0, 2.3], 2.5)
+    assert "".join(word.text for word in words) == "你好。 Hi!"
+    assert words[2] == Word(0.25, 0.65, "。")
+    assert words[-1] == Word(2.3, 2.5, "!")
+    assert LocalSenseVoiceASR._words("你好", ["你"], [0.1], 1.0) == ()
+
+
+def test_sensevoice_silence_skips_model_loading(tmp_path: Path) -> None:
+    asr = LocalSenseVoiceASR(tmp_path)
+    assert asr.transcribe(bytes(2 * SAMPLE_RATE), SAMPLE_RATE) == Transcript("", None)
+    assert asr._model is None
 
 
 def test_build_asr_cloud_requires_consent(tmp_path: Path) -> None:

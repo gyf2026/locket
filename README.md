@@ -41,7 +41,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 ## What it does
 
 - **Records**: laptop microphone (default on macOS and Windows), phone browser, ESP32 running the open-source [xiaozhi](https://github.com/78/xiaozhi-esp32) firmware (unmodified), or audio files.
-- **Transcribes locally** with faster-whisper (Chinese, English and other major languages, auto-detected). Cloud ASR is optional.
+- **Transcribes locally** with SenseVoiceSmall-int8 by default for Mandarin, Cantonese, English, Japanese, and Korean. Faster Whisper models, including `small`, are available for other languages. Cloud ASR is optional.
 - **Knows who spoke**: enroll your voice once in the console (20 seconds of reading aloud), and every sentence is labeled "me" or "other". Your voiceprint never leaves the machine.
 - **Organizes memories** with an LLM of your choice: GLM, DeepSeek, OpenAI, OpenRouter (API key or one-click OAuth login), or a local model via Ollama.
 - **Serves memories over MCP** (stdio and Streamable HTTP): context, search by keyword/topic/person/date, conversations, profile, and observations written back by agents. Each agent gets its own token with `read` / `write` / `admin` scopes.
@@ -121,7 +121,7 @@ Without `--extra mic` everything works except the laptop microphone (use a phone
 
 ### What happens next
 
-- The first run downloads the Whisper `small` speech model (~460 MB). **In mainland China** use the mirror: `export HF_ENDPOINT=https://hf-mirror.com` (macOS/Linux) or `$env:HF_ENDPOINT="https://hf-mirror.com"` (Windows) before the first run; later downloads can switch source on the console's Speech recognition page.
+- The first run downloads the SenseVoiceSmall-int8 speech model (~239 MB). **In mainland China** use the mirror: `export HF_ENDPOINT=https://hf-mirror.com` (macOS/Linux) or `$env:HF_ENDPOINT="https://hf-mirror.com"` (Windows) before the first run; later downloads can switch source on the console's Speech recognition page.
 - `locket serve` opens **http://localhost:8765/** in your browser (English or Chinese, follows your browser; switch at the top right). Add `--no-browser` to skip that.
 - The first screen asks you to pick the model that organizes memories (default GLM; DeepSeek, OpenAI, OpenRouter with one-click login, or Ollama to keep everything local), test it, and confirm what will be sent to the cloud. Without a model, transcripts are still saved and searchable, and the demo skips the summary step.
 - Enroll your voice on the **Voiceprint** page to tell "me" from "other". Pause the mic anytime from the console header. Stop the service with Ctrl+C.

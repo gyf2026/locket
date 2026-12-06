@@ -13,7 +13,7 @@ import pytest
 from locket_server.admin import OWNER, AdminService
 from locket_server.app import Runtime, build_runtime
 from locket_server.asr import FakeASR
-from locket_server.asr_models import CATALOG, ModelDownloads, catalog_names
+from locket_server.asr_models import CATALOG, SENSEVOICE, ModelDownloads, catalog_names, is_downloaded
 from locket_server.config import load_config
 from locket_server.service import InvalidInput
 
@@ -79,9 +79,18 @@ def make(rt: Runtime) -> tuple[AdminService, FakeHub]:
 
 def test_catalog() -> None:
     names = catalog_names()
-    assert names[:3] == ["tiny", "base", "small"] and "large-v3" in names and "large-v3-turbo" in names
+    assert names[:4] == [SENSEVOICE, "tiny", "base", "small"] and "large-v3" in names and "large-v3-turbo" in names
     assert all(m.size_mb > 0 for m in CATALOG)
     assert {m.name for m in CATALOG if m.slow_on_cpu} >= {"medium", "large-v3"}
+
+
+def test_sensevoice_local_copy_requires_weights_and_tokens(tmp_path: Path) -> None:
+    path = tmp_path / "asr-candidates" / "SenseVoiceSmall-int8-onnx"
+    path.mkdir(parents=True)
+    (path / "model.int8.onnx").write_bytes(b"weights")
+    assert not is_downloaded(SENSEVOICE, tmp_path)
+    (path / "tokens.txt").write_text("tokens", encoding="utf-8")
+    assert is_downloaded(SENSEVOICE, tmp_path)
 
 
 def test_settings_show_download_state(rt: Runtime) -> None:
@@ -102,7 +111,7 @@ def test_missing_model_downloads_then_switches(rt: Runtime) -> None:
     admin, hub = make(rt)
     r = admin.set_asr_local(OWNER, "large-v3", language="zh")
     assert r["downloading"] is True
-    assert rt.cfg.asr.model == "small"  # 下载期间继续用原来的模型
+    assert rt.cfg.asr.model == SENSEVOICE  # 下载期间继续用原来的模型
     state = admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]
     assert state["state"] == "downloading" and state["total_bytes"] > 0
     wait_for(lambda: admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]["done_bytes"] >= 1000)
@@ -121,7 +130,7 @@ def test_failed_download_keeps_config(rt: Runtime) -> None:
     hub.release.set()
     wait_for(lambda: admin.get_settings(OWNER)["asr"]["downloads"]["medium"]["state"] == "error")
     state = admin.get_settings(OWNER)["asr"]["downloads"]["medium"]
-    assert "连接超时" in state["error"] and rt.cfg.asr.model == "small"
+    assert "连接超时" in state["error"] and rt.cfg.asr.model == SENSEVOICE
 
 
 def test_mirror_setting_is_used(rt: Runtime) -> None:
@@ -171,3 +180,25 @@ def test_download_uses_plain_http_and_mirror(monkeypatch: pytest.MonkeyPatch, tm
     real.download("large-v3", tmp_path, "https://hf-mirror.com")
     assert seen["repo"] == "Systran/faster-whisper-large-v3" and seen["xet_disabled"] is True
     assert seen["endpoint"] == "https://hf-mirror.com" and "model.bin" in seen["allow_patterns"]
+
+
+def test_download_sensevoice_fetches_only_int8_and_tokenizer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import importlib
+
+    import huggingface_hub
+
+    real = importlib.reload(importlib.import_module("locket_server.asr_models"))
+
+    def fake_snapshot(repo: str, **kwargs: object) -> str:
+        assert repo == real.SENSEVOICE_REPO
+        assert kwargs["revision"] == real.SENSEVOICE_REVISION
+        assert kwargs["allow_patterns"] == ["model.int8.onnx", "tokens.txt"]
+        return str(tmp_path)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_XET", False)
+    with pytest.raises(FileNotFoundError):
+        real.download(SENSEVOICE, tmp_path)
+    for filename in real.SENSEVOICE_FILES:
+        (tmp_path / filename).write_bytes(b"ready")
+    real.download(SENSEVOICE, tmp_path)

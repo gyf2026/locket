@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from .asr_models import SENSEVOICE, SENSEVOICE_LANGUAGES, model_label
 from .overlap import MergeConfig
 from .providers import ASR_PROVIDERS, infer_provider
 
@@ -31,7 +32,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "asr": {
         "provider": "local",
-        "model": "small",
+        "model": SENSEVOICE,
         "language": "",
         "models_dir": "",
         "mirror": "",  # 模型下载源:空 = Hugging Face 官方(或 HF_ENDPOINT),https://hf-mirror.com = 国内镜像
@@ -318,6 +319,9 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
     asr, llm = m["asr"], m["llm"]
     if asr["provider"] not in {"local", "cloud"}:
         raise ValueError("asr.provider 只能是 local 或 cloud")
+    model, language = str(asr["model"]), str(asr["language"])
+    if model == SENSEVOICE and language.strip().lower() not in SENSEVOICE_LANGUAGES:
+        model = "small"  # 保留已有配置中 SenseVoice 不支持的指定语言。
     return Config(
         data_dir=Path(m["data_dir"]).resolve(),
         timezone=str(m["timezone"]),
@@ -326,8 +330,8 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         network_enabled=bool(m["sources"]["network"]["enabled"]),
         asr=ASRConfig(
             provider=asr["provider"],
-            model=str(asr["model"]),
-            language=str(asr["language"]),
+            model=model,
+            language=language,
             models_dir=str(asr["models_dir"]),
             cloud=_endpoint(asr["cloud"], ASR_PROVIDERS),
             mirror=str(asr["mirror"]).strip().rstrip("/"),
@@ -422,7 +426,8 @@ def describe_privacy(cfg: Config) -> list[str]:
     from .i18n import tr
 
     if cfg.asr.provider == "local":
-        asr = tr(f"ASR: 本地 (faster-whisper {cfg.asr.model})", f"ASR: local (faster-whisper {cfg.asr.model})")
+        model = model_label(cfg.asr.model)
+        asr = tr(f"ASR: 本地 ({model})", f"ASR: local ({model})")
     elif cfg.asr.cloud.is_local:
         asr = tr(f"ASR: 本地网络服务 {cfg.asr.cloud.host}", f"ASR: local network service {cfg.asr.cloud.host}")
     else:

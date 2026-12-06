@@ -17,15 +17,16 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Request, WebSocket
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.websockets import WebSocketDisconnect
 
 from .agent import AgentResult, MemoryAgent
-from .ingest import Ingest, SourceSession, Utterance, bearer_token
+from .ingest import Ingest, RecordingConflict, SourceSession, Utterance, bearer_token
+from .timeutil import utcnow
 from .llm import ChatClient
 from .opus import FRAME_MS, TTS_RATE, OpusDecoder, encode_opus
 from .service import MemoryService
@@ -41,6 +42,7 @@ FORWARD_HEADERS = (
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 CONFIRM_WORDS = {"确认", "确定", "是的", "对", "删除", "确认删除", "yes", "confirm"}
 PENDING_TTL_S = 90
+MAX_RECORDING_BYTES = 16_000 * 2 * 15
 PREBUFFER_FRAMES = 5
 PUNCT = re.compile(r"[\s,,。.!!??、;;::\"'“”‘’…~～]+")
 
@@ -95,6 +97,7 @@ def ota_router(store: Store, ws_url: str, tz_offset_minutes: Callable[[], int]) 
 
     @router.post("/xiaozhi/ota/")
     @router.get("/xiaozhi/ota/")
+    @router.post("/xiaozhi/setup/{setup_secret}/ota/", include_in_schema=False)
     async def ota(request: Request) -> JSONResponse:
         device_id = (request.headers.get("device-id") or "").strip().lower()
         if not re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", device_id):
@@ -107,6 +110,21 @@ def ota_router(store: Store, ws_url: str, tz_offset_minutes: Callable[[], int]) 
             "firmware": {"version": version, "url": ""},
         }
         url = websocket_url(request, ws_url)
+        setup_secret = request.path_params.get("setup_secret")
+        if setup_secret is not None:
+            headers = {"Cache-Control": "no-store"}
+            if not re.fullmatch(r"[A-Za-z0-9_-]{32}", setup_secret) or not 0 < len(client_id) <= 128:
+                return JSONResponse({"error": "无效的配网地址或设备标识"}, status_code=400, headers=headers)
+            ok, token = await asyncio.to_thread(store.redeem_device_setup_link, setup_secret, device_id, client_id)
+            if not ok:
+                return JSONResponse({"error": "配网地址无效或已经使用，请在 Locket 重新生成"}, status_code=404,
+                                    headers=headers)
+            body["websocket"] = {"url": url}
+            if token:
+                body["websocket"].update({"token": token, "version": 1})
+            await asyncio.to_thread(store.touch_device, device_id)
+            return JSONResponse(body, headers=headers)
+
         device = await asyncio.to_thread(store.device, device_id)
         if device and device.approved:
             await asyncio.to_thread(store.touch_device, device_id)
@@ -327,7 +345,7 @@ class DeviceHub:
         """换模型:新连接和已连接的设备都用新模型,已连接设备的对话历史清空。"""
         self.chat = chat
         for conn in list(self.connections.values()):
-            if conn.principal is not None:
+            if conn.principal is not None and "read" in conn.principal.scopes:
                 conn.agent = MemoryAgent(self.service, conn.principal, chat) if chat else None
                 conn.pending = None
 
@@ -344,11 +362,58 @@ class DeviceHub:
     def router(self) -> APIRouter:
         router = APIRouter()
 
+        @router.get("/xiaozhi/recording/time/", include_in_schema=False)
+        async def recording_time() -> Response:
+            return PlainTextResponse(str(time.time_ns() // 1_000_000), headers={"Cache-Control": "no-store"})
+
+        @router.post("/xiaozhi/recording/")
+        async def recording(request: Request) -> Response:
+            return await self.receive_recording(request)
+
         @router.websocket("/xiaozhi/v1/")
         async def xiaozhi_ws(ws: WebSocket) -> None:
             await self.handle(ws)
 
         return router
+
+    async def receive_recording(self, request: Request) -> Response:
+        headers = request.headers
+        device_id = (headers.get("device-id") or "").strip().lower()
+        token = bearer_token(headers.get("authorization"))
+        principal = await asyncio.to_thread(self.store.verify_token, token) if token else None
+        device = await asyncio.to_thread(self.store.device, device_id) if device_id else None
+        if principal is None or device is None or not device.approved or principal.name != device.name:
+            return Response(status_code=401)
+        if "write" not in principal.scopes:
+            return Response(status_code=403)
+        if self.ingest.is_paused(device.name):
+            return Response(status_code=503)
+
+        recording_id = headers.get("recording-id", "")
+        if not re.fullmatch(r"[a-f0-9]{24}", recording_id):
+            return Response(status_code=400)
+        try:
+            at = datetime.fromtimestamp(int(headers.get("recorded-at-ms", "")) / 1000, UTC)
+        except (ValueError, OverflowError, OSError):
+            return Response(status_code=400)
+        if not datetime(2020, 1, 1, tzinfo=UTC) <= at <= utcnow() + timedelta(minutes=2):
+            return Response(status_code=400)
+        pcm = bytearray()
+        async for chunk in request.stream():
+            if len(pcm) + len(chunk) > MAX_RECORDING_BYTES:
+                return Response(status_code=413)
+            pcm.extend(chunk)
+        if not pcm or len(pcm) % 2:
+            return Response(status_code=400)
+        try:
+            await asyncio.to_thread(self.ingest.pipeline.store_recording, device.name, recording_id, bytes(pcm), at)
+        except RecordingConflict:
+            return Response(status_code=409)
+        except Exception as err:  # The device retains the clip and retries on a non-204 response.
+            log.error("小智录音保存失败: %s", type(err).__name__)
+            return Response(status_code=503)
+        await asyncio.to_thread(self.store.touch_device, device_id)
+        return Response(status_code=204)
 
     async def handle(self, ws: WebSocket) -> None:
         device_id = (ws.headers.get("device-id") or "").strip().lower()
@@ -378,9 +443,11 @@ class DeviceHub:
 
     async def _run(self, ws: WebSocket, name: str, principal: Principal) -> None:
         session = self.ingest.open(name, "device")
-        agent = MemoryAgent(self.service, principal, self.chat) if self.chat else None
+        can_read = "read" in principal.scopes
+        agent = MemoryAgent(self.service, principal, self.chat) if self.chat and can_read else None
         conn = DeviceConnection(ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words, principal)
-        session.listener = conn.on_transcript
+        if can_read:
+            session.listener = conn.on_transcript
         session.state.mode = "paused"
         self.connections[name] = conn
         await ws.send_text(json.dumps({

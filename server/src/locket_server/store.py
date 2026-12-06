@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS audio (
     keep INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS audio_started ON audio(started_at);
+CREATE TABLE IF NOT EXISTS recording_receipts (
+    source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    recording_id TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    PRIMARY KEY (source_id, recording_id)
+);
 CREATE TABLE IF NOT EXISTS segments (
     id INTEGER PRIMARY KEY,
     source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -168,6 +174,12 @@ CREATE TABLE IF NOT EXISTS devices (
     created_at TEXT NOT NULL,
     approved_at TEXT,
     last_seen_at TEXT
+);
+CREATE TABLE IF NOT EXISTS device_setup_links (
+    hash TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL,
+    device_id TEXT REFERENCES devices(device_id) ON DELETE CASCADE,
+    client_id TEXT
 );
 CREATE TABLE IF NOT EXISTS runtime_status (
     key TEXT PRIMARY KEY,
@@ -467,6 +479,34 @@ class Store:
                 (source_id, filename, to_iso(started_at), duration_s),
             )
             return int(cur.lastrowid or 0)
+
+    def recording_receipt(self, source_id: int, recording_id: str) -> str | None:
+        rows = self._query(
+            "SELECT digest FROM recording_receipts WHERE source_id = ? AND recording_id = ?", (source_id, recording_id)
+        )
+        return rows[0]["digest"] if rows else None
+
+    def save_recording(
+        self, source_id: int, recording_id: str, digest: str, filename: str, started_at: datetime,
+        seconds: float, language: str | None, utterances: Iterable[tuple[datetime, datetime, str, str | None]],
+    ) -> None:
+        with self._lock:
+            self._conn.execute("PRAGMA synchronous = FULL")
+            try:
+                with self._tx() as c:
+                    c.execute("INSERT INTO recording_receipts VALUES (?, ?, ?)", (source_id, recording_id, digest))
+                    audio = c.execute(
+                        "INSERT INTO audio(source_id, path, started_at, duration_s) VALUES (?, ?, ?, ?)",
+                        (source_id, filename, to_iso(started_at), seconds),
+                    )
+                    c.executemany(
+                        "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [(source_id, audio.lastrowid, to_iso(start), to_iso(end), language, text, speaker)
+                         for start, end, text, speaker in utterances],
+                    )
+            finally:
+                self._conn.execute("PRAGMA synchronous = NORMAL")
 
     def add_segment(
         self,
@@ -1116,6 +1156,60 @@ class Store:
         rows = self._query("SELECT device_id, name, state, created_at, approved_at, last_seen_at FROM devices ORDER BY name")
         return [_device_info(r) for r in rows]
 
+    def create_device_setup_link(self, ttl_minutes: int = 10) -> str:
+        secret = secrets.token_urlsafe(24)
+        now = utcnow()
+        with self._tx() as c:
+            c.execute("DELETE FROM device_setup_links WHERE device_id IS NULL AND expires_at <= ?", (to_iso(now),))
+            c.execute(
+                "INSERT INTO device_setup_links(hash, expires_at) VALUES (?, ?)",
+                (_hash_token(secret), to_iso(now + timedelta(minutes=ttl_minutes))),
+            )
+        return secret
+
+    def redeem_device_setup_link(self, secret: str, device_id: str, client_id: str) -> tuple[bool, str | None]:
+        """首次配对时下发令牌。同一设备随后用这个地址获取配置，但无法再次取出令牌。"""
+        now = to_iso(utcnow())
+        key = _hash_token(secret)
+        with self._tx() as c:
+            link = c.execute("SELECT * FROM device_setup_links WHERE hash = ?", (key,)).fetchone()
+            if link is None:
+                return False, None
+            if link["device_id"]:
+                return (link["device_id"], link["client_id"]) == (device_id, client_id), None
+            if link["expires_at"] <= now:
+                return False, None
+
+            existing = c.execute("SELECT name FROM devices WHERE device_id = ?", (device_id,)).fetchone()
+            name = existing["name"] if existing else self._new_setup_device_name(c, device_id)
+            token = "lk_" + secrets.token_urlsafe(32)
+            c.execute(
+                "INSERT INTO devices(device_id, client_id, name, state, created_at, approved_at, last_seen_at)"
+                " VALUES (?, ?, ?, 'approved', ?, ?, ?)"
+                " ON CONFLICT(device_id) DO UPDATE SET client_id = excluded.client_id, state = 'approved',"
+                " code = NULL, challenge = NULL, pending_hash = NULL, code_expires_at = NULL,"
+                " approved_at = excluded.approved_at, last_seen_at = excluded.last_seen_at",
+                (device_id, client_id, name, now, now, now),
+            )
+            c.execute(
+                "INSERT INTO tokens(name, hash, scopes, created_at, client) VALUES (?, ?, 'write', ?, 'xiaozhi')"
+                " ON CONFLICT(name) DO UPDATE SET hash = excluded.hash, scopes = excluded.scopes,"
+                " created_at = excluded.created_at, revoked_at = NULL, client = excluded.client",
+                (name, _hash_token(token), now),
+            )
+            c.execute("DELETE FROM device_setup_links WHERE device_id = ?", (device_id,))
+            c.execute("UPDATE device_setup_links SET device_id = ?, client_id = ? WHERE hash = ?", (device_id, client_id, key))
+        return True, token
+
+    @staticmethod
+    def _new_setup_device_name(c: sqlite3.Connection, device_id: str) -> str:
+        base = "xiaozhi-" + device_id.replace(":", "")
+        name = base
+        while c.execute("SELECT name FROM tokens WHERE name = ? UNION SELECT name FROM devices WHERE name = ?",
+                        (name, name)).fetchone():
+            name = f"{base}-{secrets.token_hex(3)}"
+        return name
+
     def start_pairing(self, device_id: str, client_id: str, ttl_minutes: int = 10) -> Pairing:
         """为设备生成新的激活码、challenge 和令牌(只存哈希),设备回到待确认状态。每次调用都换一组。"""
         token = "lk_" + secrets.token_urlsafe(32)
@@ -1170,7 +1264,11 @@ class Store:
     def mark_device_unpaired(self, device_id: str) -> None:
         """设备拿着无效令牌连接(例如重刷后 NVS 丢失):下次 OTA 重新配对。"""
         with self._tx() as c:
-            c.execute("UPDATE devices SET state = 'pending' WHERE device_id = ? AND state = 'approved'", (device_id,))
+            c.execute(
+                "UPDATE devices SET state = 'pending' WHERE device_id = ? AND state = 'approved'"
+                " AND NOT EXISTS (SELECT 1 FROM device_setup_links WHERE device_id = devices.device_id)",
+                (device_id,),
+            )
 
     def restore_device(self, device_id: str) -> None:
         """设备用有效令牌连接成功:恢复为已配对(撤销伪造请求造成的「需要重新配对」标记)。"""

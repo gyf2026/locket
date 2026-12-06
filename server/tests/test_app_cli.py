@@ -98,7 +98,7 @@ def test_banner_warns_when_not_persistent(monkeypatch: pytest.MonkeyPatch) -> No
 def test_example_config_is_valid(tmp_path: Path) -> None:
     shutil.copy(SERVER_DIR / "locket.example.toml", tmp_path / "locket.toml")
     cfg = load_config()
-    assert cfg.asr.model == "small"
+    assert cfg.asr.model == "sensevoice-small-int8"
     assert set(tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8")))
 
 

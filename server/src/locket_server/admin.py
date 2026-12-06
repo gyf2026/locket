@@ -24,7 +24,7 @@ from .config import Config, ConsentRequired, in_container, is_local_url
 from .autostart import AutostartError
 from .autostart import current as autostart_current
 from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
-from .asr_models import CATALOG, MIRRORS, ModelDownloads, catalog_names
+from .asr_models import CATALOG, MIRRORS, SENSEVOICE, SENSEVOICE_LANGUAGES, ModelDownloads, catalog_names, model_label
 from .llm import LLMError, OpenAICompatClient, pick_model
 from .network import Tailscale, TailscaleError, lan_addresses
 from .providers import (
@@ -221,7 +221,7 @@ class AdminService:
     def _asr_view(self, cfg: Config) -> dict[str, Any]:
         cloud = cfg.asr.cloud
         downloads = self.downloads.states()
-        models = [{"name": m.name, "size_mb": m.size_mb, "slow_on_cpu": m.slow_on_cpu,
+        models = [{"name": m.name, "label": model_label(m.name), "size_mb": m.size_mb, "slow_on_cpu": m.slow_on_cpu,
                    "downloaded": self.downloads.is_downloaded(m.name)} for m in CATALOG]  # fmt: skip
         return {
             "provider": cfg.asr.provider,
@@ -369,9 +369,12 @@ class AdminService:
             raise InvalidInput(f"本地模型只能是 {', '.join(catalog_names())}")
         if language is not None and not re.fullmatch(r"[a-z]{0,3}", language):
             raise InvalidInput("language 为语言代码(如 zh、en),留空为自动识别")
+        if language is None and model in self._pending_asr:
+            language = self._pending_asr[model][1]  # 重复点击时沿用之前选的语言
+        selected_language = self.rt.cfg.asr.language if language is None else language
+        if model == SENSEVOICE and selected_language.strip().lower() not in SENSEVOICE_LANGUAGES:
+            raise InvalidInput("SenseVoice 支持 zh、en、ja、ko、yue，留空为自动识别。其他语言可选 Whisper。")
         if not self.downloads.is_downloaded(model):
-            if language is None and model in self._pending_asr:
-                language = self._pending_asr[model][1]  # 重复点击时沿用之前选的语言
             self._pending_asr = {model: (p, language)}  # 只保留最后一次选择
             self.downloads.start(model, self.rt.cfg.asr.mirror, on_done=self._downloaded,
                                  on_error=lambda msg, m=model: self._download_failed(m, msg))  # fmt: skip
@@ -749,6 +752,16 @@ class AdminService:
         self._admin(p)
         return [asdict(d) for d in self.store.list_devices()]
 
+    def create_device_setup(self, p: Principal, base: str) -> dict[str, Any]:
+        self._owner(p, "生成小智配网地址")
+        if not self.rt.cfg.xiaozhi.enabled:
+            raise InvalidInput("请先启用小智设备接入")
+        if base not in self.access_status(p)["xiaozhi_setup_bases"]:
+            raise InvalidInput("请从已启用的局域网或公网接入地址中选择")
+        secret = self.store.create_device_setup_link()
+        self.store.add_admin_log(p.name, "create_device_setup")
+        return {"url": f"{base}/xiaozhi/setup/{secret}/ota/"}
+
     def approve_device(self, p: Principal, code: str) -> dict[str, Any]:
         self._admin(p)
         code = (code or "").strip()
@@ -954,6 +967,11 @@ class AdminService:
         except TailscaleError as err:
             ts = {"installed": True, "running": False, "mode": "off", "url": None, "error": str(err)}
         https = ts.get("url") or cfg.public_url or None
+        setup_bases = [f"http://{ip}:{port}" for ip in addrs] if lan_on else []
+        if ts["mode"] == "funnel" and ts.get("url"):
+            setup_bases.append(ts["url"])
+        if cfg.public_url:
+            setup_bases.append(cfg.public_url.rstrip("/"))
         return {
             "port": port,
             "host": cfg.server.host,
@@ -967,6 +985,7 @@ class AdminService:
             "public_url": cfg.public_url,
             "https_url": https,
             "phone_url": f"{https}/record" if https else None,
+            "xiaozhi_setup_bases": list(dict.fromkeys(setup_bases)) if cfg.xiaozhi.enabled else [],
             "restart_needed": self.rt.pending_restart(),
         }
 

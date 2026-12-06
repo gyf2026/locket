@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .asr_models import model_label
 from .config import Config, in_container
 from .store import Store
 from .timeutil import from_iso, utcnow
@@ -40,7 +41,7 @@ def speaker_mode(cfg: Config, store: Store) -> dict[str, str]:
 
 def privacy_modes(cfg: Config) -> dict[str, dict[str, str]]:
     if cfg.asr.provider == "local":
-        asr = {"mode": "local", "detail": f"faster-whisper {cfg.asr.model}"}
+        asr = {"mode": "local", "detail": model_label(cfg.asr.model)}
     else:
         ep = cfg.asr.cloud
         asr = {"mode": "local" if ep.is_local else "cloud", "detail": f"{ep.host} / {ep.model}"}

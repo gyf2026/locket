@@ -16,7 +16,7 @@ flowchart LR
 
   subgraph Locket["locket serve (your computer)"]
     SEG[Segmenter<br/>energy VAD]
-    ASR[ASR<br/>faster-whisper local / cloud]
+    ASR[ASR<br/>SenseVoice / faster-whisper / cloud]
     SPK[Speaker labeler<br/>CAM++ voiceprint: me / other]
     DB[(SQLite + FTS5<br/>segments, memories, tags)]
     SUM[Summarizer<br/>summaries, conversations,<br/>topics, people, daily profile]
@@ -52,7 +52,7 @@ flowchart LR
 
 1. **Capture.** Each source yields 16 kHz 16-bit mono PCM. The laptop mic is managed by `SourceManager` (start, pause, switch device at runtime). Streaming sources connect over WebSocket with a `write` token. xiaozhi devices speak their own protocol (OTA config, activation code pairing, Opus frames), implemented server-side so the firmware stays unmodified.
 2. **Segment.** An energy VAD cuts speech at pauses (≥0.8 s) or at 30 s. Each segment is saved as a WAV file (kept 24 h) and queued.
-3. **Transcribe.** A worker thread runs the ASR. Local faster-whisper uses its bundled Silero VAD, drops common hallucinations, forces simplified Chinese, and returns word timestamps.
+3. **Transcribe.** A worker thread runs the ASR. The default SenseVoiceSmall-int8 backend uses sherpa-onnx and aligns its token timestamps to the original audio for speaker labeling. SenseVoice and the optional faster-whisper models use the bundled Silero VAD.
 4. **Label speakers.** If a voiceprint is enrolled, words are scored against it in 1.5 s windows and regrouped into "me" / "other" sentences.
 5. **Organize.** Every few minutes, new sentences are grouped by gaps (15 min) and sent to the LLM, which returns JSON: a summary, or a conversation with decisions, my to-dos, and what the other side promised, plus topic/person/keyword tags (reusing existing topic names). Once a day the previous day's memories update a long-term profile.
 6. **Index.** A background job embeds new and edited memories with a local multilingual model (fastembed, ONNX, about 220 MB) and stores the vectors next to them. Profiles and raw transcripts are not embedded.
@@ -90,4 +90,4 @@ One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 
 
 ## Tech
 
-Python 3.12, uv, FastAPI/uvicorn, faster-whisper (CTranslate2), PyAV (decode, Opus), sherpa-onnx (CAM++ speaker embedding, MeloTTS), fastembed (multilingual embeddings on ONNX Runtime), official `mcp` SDK, httpx, tomlkit, segno (QR codes). No PyTorch. Admin console: plain HTML/CSS/JS, no build step, no external resources.
+Python 3.12, uv, FastAPI/uvicorn, faster-whisper (CTranslate2), PyAV (decode, Opus), sherpa-onnx (SenseVoice transcription, CAM++ speaker embedding, MeloTTS), fastembed (multilingual embeddings on ONNX Runtime), official `mcp` SDK, httpx, tomlkit, segno (QR codes). No PyTorch. Admin console: plain HTML/CSS/JS, no build step, no external resources.

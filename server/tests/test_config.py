@@ -31,7 +31,7 @@ def test_defaults_without_file(tmp_path: Path) -> None:
     cfg = load_config()
     assert cfg.data_dir == (tmp_path / "data").resolve()
     assert cfg.asr.provider == "local"
-    assert cfg.asr.model == "small"
+    assert cfg.asr.model == "sensevoice-small-int8"
     assert cfg.server.host == "127.0.0.1"
     assert cfg.server.port == 8765
     assert cfg.network_enabled is True
@@ -39,6 +39,11 @@ def test_defaults_without_file(tmp_path: Path) -> None:
     assert cfg.llm.enabled is False
     assert cfg.audio_hours == 24
     assert cfg.summarize_interval_minutes == 10
+
+
+def test_default_keeps_whisper_for_unsupported_fixed_language(tmp_path: Path) -> None:
+    cfg = load_config(write(tmp_path / "locket.toml", '[asr]\nlanguage = "fr"\n'))
+    assert cfg.asr.model == "small" and cfg.asr.language == "fr"
 
 
 def test_reads_toml_from_locket_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

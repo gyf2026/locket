@@ -1,6 +1,6 @@
 """本地语音识别模型:目录、是否已下载、后台下载与进度。
 
-模型在 Hugging Face 上(faster-whisper 的 CTranslate2 版本)。下载进度按模型目录总字节数的增量估算,
+模型在 Hugging Face 上。下载进度按模型目录总字节数的增量估算,
 不依赖 huggingface_hub 的进度回调(xet 存储下回调不可靠)。
 """
 
@@ -19,6 +19,11 @@ log = logging.getLogger(__name__)
 # faster-whisper 加载模型需要的文件(与 faster_whisper.utils.download_model 一致)
 ALLOW_PATTERNS = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
 MIRRORS = ("", "https://hf-mirror.com")
+SENSEVOICE = "sensevoice-small-int8"
+SENSEVOICE_LANGUAGES = frozenset({"", "auto", "zh", "en", "ja", "ko", "yue"})
+SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+SENSEVOICE_REVISION = "2365baeacb507f821a0c8120fcee3d484dba7a07"
+SENSEVOICE_FILES = ("model.int8.onnx", "tokens.txt")
 
 
 @dataclass(frozen=True)
@@ -29,6 +34,7 @@ class ModelInfo:
 
 
 CATALOG = (
+    ModelInfo(SENSEVOICE, 229),
     ModelInfo("tiny", 75),
     ModelInfo("base", 145),
     ModelInfo("small", 465),
@@ -46,13 +52,37 @@ def model_info(name: str) -> ModelInfo | None:
     return next((m for m in CATALOG if m.name == name), None)
 
 
+def model_label(name: str) -> str:
+    return "SenseVoiceSmall-int8" if name == SENSEVOICE else f"faster-whisper {name}"
+
+
 def repo_id(name: str) -> str:
+    if name == SENSEVOICE:
+        return SENSEVOICE_REPO
     from faster_whisper.utils import _MODELS
 
     return _MODELS.get(name, name)
 
 
+def _has_sensevoice_files(path: Path) -> bool:
+    try:
+        return all((path / name).is_file() and (path / name).stat().st_size > 0 for name in SENSEVOICE_FILES)
+    except OSError:
+        return False
+
+
+def sensevoice_dir(root: Path) -> Path | None:
+    # 兼容已经手动下载、用于模型测试的目录。
+    for path in (root / SENSEVOICE, root / "asr-candidates" / "SenseVoiceSmall-int8-onnx"):
+        if _has_sensevoice_files(path):
+            return path
+    snapshot = root / f"models--{SENSEVOICE_REPO.replace('/', '--')}" / "snapshots" / SENSEVOICE_REVISION
+    return snapshot if _has_sensevoice_files(snapshot) else None
+
+
 def is_downloaded(name: str, root: Path) -> bool:
+    if name == SENSEVOICE:
+        return sensevoice_dir(root) is not None
     try:
         from faster_whisper.utils import download_model
 
@@ -63,7 +93,7 @@ def is_downloaded(name: str, root: Path) -> bool:
 
 
 def download(name: str, root: Path, endpoint: str = "") -> None:
-    """下载到 faster-whisper 能离线加载的位置。endpoint 为空时用官方地址或环境变量 HF_ENDPOINT。"""
+    """下载到本地缓存。endpoint 为空时用官方地址或环境变量 HF_ENDPOINT。"""
     import huggingface_hub
     import huggingface_hub.constants
 
@@ -71,9 +101,13 @@ def download(name: str, root: Path, endpoint: str = "") -> None:
     huggingface_hub.constants.HF_HUB_DISABLE_XET = True
     root.mkdir(parents=True, exist_ok=True)
     kwargs: dict[str, Any] = {"cache_dir": str(root), "allow_patterns": ALLOW_PATTERNS}
+    if name == SENSEVOICE:
+        kwargs.update(revision=SENSEVOICE_REVISION, allow_patterns=list(SENSEVOICE_FILES))
     if endpoint:
         kwargs["endpoint"] = endpoint
-    huggingface_hub.snapshot_download(repo_id(name), **kwargs)
+    path = huggingface_hub.snapshot_download(repo_id(name), **kwargs)
+    if name == SENSEVOICE and not _has_sensevoice_files(Path(path)):
+        raise FileNotFoundError("SenseVoice 权重或词表未下载完整")
 
 
 def folder_bytes(root: Path) -> int:

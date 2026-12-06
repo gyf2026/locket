@@ -1,17 +1,20 @@
 """语音识别接口与实现。
 
-只有 CloudASR 会发出网络请求。LocalWhisperASR 唯一的联网动作是首次下载模型。
+本地 ASR 仅在首次下载模型时联网。CloudASR 会发送音频。
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Any, Protocol
 
+from .asr_models import SENSEVOICE, SENSEVOICE_FILES, sensevoice_dir
 from .audio import SAMPLE_RATE, to_float32, wav_bytes
 from .config import Config, Endpoint, check_consent
 
@@ -169,6 +172,71 @@ class LocalWhisperASR:
         return f"local:faster-whisper-{self.model_name}"
 
 
+class LocalSenseVoiceASR:
+    """用 sherpa-onnx 在 CPU 上转写，并保留 CAM++ 标注所需的词元时间戳。"""
+
+    def __init__(self, models_dir: Path, language: str = "", mirror: str = "") -> None:
+        self.models_dir = models_dir
+        self.language = language.strip().lower() or "auto"
+        self.mirror = mirror
+        self._model: Any = None
+        self._lock = Lock()
+
+    def _ensure_model(self) -> Any:
+        with self._lock:
+            if self._model is None:
+                import sherpa_onnx
+
+                from .asr_models import download
+
+                path = sensevoice_dir(self.models_dir)
+                if path is None:
+                    log.info("首次使用,下载 SenseVoiceSmall-int8 模型")
+                    download(SENSEVOICE, self.models_dir, self.mirror)
+                    path = sensevoice_dir(self.models_dir)
+                if path is None:
+                    raise FileNotFoundError("SenseVoice 权重或词表未下载完整")
+                model, tokens = (str(path / name) for name in SENSEVOICE_FILES)
+                self._model = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                    model=model, tokens=tokens, num_threads=4, provider="cpu", language=self.language, use_itn=True,
+                )
+            return self._model
+
+    def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
+        _require_rate(sample_rate)
+        from faster_whisper.vad import get_speech_timestamps
+
+        audio = to_float32(pcm)
+        # 只用 VAD 判断有没有语音，保留原始时间轴供声纹窗口对齐。
+        if not len(audio) or not get_speech_timestamps(audio):
+            return Transcript("", None)
+        model = self._ensure_model()
+        stream = model.create_stream()
+        stream.accept_waveform(sample_rate, audio)
+        model.decode_stream(stream)
+        result = stream.result
+        text = clean_transcript(result.text.strip())
+        lang = normalize_language(result.lang.removeprefix("<|").removesuffix("|>"))
+        words = self._words(text, result.tokens, result.timestamps, len(audio) / sample_rate)
+        return Transcript(text, lang, words)
+
+    @staticmethod
+    def _words(text: str, tokens: list[str], starts: list[float], duration: float) -> tuple[Word, ...]:
+        if not text or len(tokens) != len(starts) or "".join(tokens).strip() != text:
+            return ()
+        if any(not math.isfinite(start) for start in starts):
+            return ()
+        times = [min(duration, max(0.0, start)) for start in starts]
+        if any(a > b for a, b in zip(times, times[1:])):
+            return ()
+        # SenseVoice 只提供词元起点。用下一起点估计终点，避免把后面的长停顿归到这个词。
+        ends = times[1:] + [duration]
+        return tuple(Word(start, min(end, start + 0.4), token) for token, start, end in zip(tokens, times, ends))
+
+    def describe(self) -> str:
+        return f"local:{SENSEVOICE}"
+
+
 class CloudASR:
     """OpenAI 兼容的 /audio/transcriptions 接口。"""
 
@@ -203,6 +271,8 @@ def build_asr(cfg: Config) -> ASR:
     check_consent(cfg)
     if cfg.asr.provider == "cloud":
         return CloudASR(cfg.asr.cloud)
+    if cfg.asr.model == SENSEVOICE:
+        return LocalSenseVoiceASR(cfg.models_dir, cfg.asr.language, cfg.asr.mirror)
     mirror = cfg.asr.mirror
     return LocalWhisperASR(cfg.asr.model, cfg.models_dir, cfg.asr.language,
                            loader=lambda name, root: _load_whisper(name, root, mirror))  # fmt: skip

@@ -29,7 +29,7 @@ Locket 听取你的日常(电脑麦克风、手机,或一块 ESP32 小设备),�
 ## 功能
 
 - **采集**:电脑麦克风(macOS、Windows 默认开启)、手机浏览器、运行[小智](https://github.com/78/xiaozhi-esp32)官方固件(不修改)的 ESP32 设备、音频文件。
-- **本地转写**:faster-whisper,自动识别中文、英文和其他主要语种。可选云端 ASR。
+- **本地转写**。默认 SenseVoiceSmall-int8，自动识别普通话、粤语、英语、日语和韩语。其他语言可选 Whisper Small 等模型，也可配置云端 ASR。
 - **分清我和他人**:在管理后台录入一次自己的声音(朗读 20 秒),之后每句话标注「我」或「他人」。声纹只存在本机。
 - **整理记忆**:用你选的大模型。内置智谱 GLM、DeepSeek、OpenAI、OpenRouter(API Key 或一键登录),也可以用 Ollama 本地模型。
 - **MCP 接口**(stdio 和 Streamable HTTP):最近上下文,按关键词、主题、人物、日期检索,交谈原文,画像,Agent 写回的观察。每个 Agent 一个令牌,带 `read`、`write`、`admin` 范围。
@@ -109,7 +109,7 @@ uv run locket serve
 
 ### 接下来
 
-- 第一次运行会下载 Whisper `small` 语音识别模型(约 460MB)。**国内网络**先设置镜像:macOS/Linux 运行 `export HF_ENDPOINT=https://hf-mirror.com`,Windows 运行 `$env:HF_ENDPOINT="https://hf-mirror.com"`;之后下载其他模型时,可以在管理后台「语音识别」页切换下载源。
+- 第一次运行会下载 SenseVoiceSmall-int8 语音识别模型（约 239 MB）。**国内网络**先设置镜像:macOS/Linux 运行 `export HF_ENDPOINT=https://hf-mirror.com`,Windows 运行 `$env:HF_ENDPOINT="https://hf-mirror.com"`;之后下载其他模型时,可以在管理后台「语音识别」页切换下载源。
 - `locket serve` 会在浏览器打开 **http://localhost:8765/**(中英文跟随浏览器,右上角可切换)。不想自动打开就加 `--no-browser`。
 - 首页会引导你选择记忆整理用的模型(默认 GLM;也可以选 DeepSeek、OpenAI、一键登录的 OpenRouter,或全部本地运行的 Ollama),发送测试消息并确认会发送哪些数据。不配置模型时转写照常保存并可检索,演示会跳过整理这一步。
 - 在「声纹」页录入自己的声音,区分「我」和「他人」。随时可以在管理后台顶部暂停收音。按 Ctrl+C 停止服务。

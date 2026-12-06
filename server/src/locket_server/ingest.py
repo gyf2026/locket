@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import hashlib
 import logging
+import os
 import queue
 import re
 import threading
@@ -41,6 +43,10 @@ CLOCK_TOLERANCE_S = 2.0
 
 class SourceUnavailable(Exception):
     """音频来源在当前环境下不可用。"""
+
+
+class RecordingConflict(Exception):
+    """同一个录音编号已用于其他内容。"""
 
 
 # ---- 事件与来源接口 ----
@@ -121,6 +127,8 @@ class Pipeline:
         self.asr = asr
         self.labeler = labeler
         self.merge = merge  # 为空或 enabled=False 时不合并;可以在运行时替换
+        self._asr_lock = threading.Lock()
+        self._recording_lock = threading.Lock()
         self._q: queue.Queue[_Job | None] = queue.Queue()
         self._counts = {"processed": 0, "failed": 0, "empty": 0, "merged": 0}
         self._last_transcribed_at: str | None = None
@@ -136,6 +144,39 @@ class Pipeline:
         self._q.put(_Job(source_id, audio_id, segment, listener, source_name))
         return audio_id
 
+    def store_recording(self, name: str, recording_id: str, pcm: bytes, at: datetime) -> bool:
+        """同步保存设备的整段录音。重试返回已有凭据，录制时间随音频原样入库。"""
+        source_id = self.store.ensure_source(name, "device")
+        digest = hashlib.sha256(to_iso(at).encode() + pcm).hexdigest()
+        with self._recording_lock:
+            receipt = self.store.recording_receipt(source_id, recording_id)
+            if receipt is not None:
+                if receipt != digest:
+                    raise RecordingConflict
+                return False
+            seconds = duration_s(pcm)
+            segment = AudioSegment(pcm, at, at + timedelta(seconds=seconds))
+            with self._asr_lock:
+                result = self.asr.transcribe(pcm, SAMPLE_RATE)
+            utterances = self._utterances(segment, result) if result.text.strip() else []
+            filename = audio_filename(at, name)
+            path = self.store.audio_dir / filename
+            try:
+                write_wav(path, pcm)
+                with path.open("r+b") as saved:
+                    os.fsync(saved.fileno())
+                if os.name != "nt":
+                    fd = os.open(path.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                self.store.save_recording(source_id, recording_id, digest, filename, at, seconds, result.language, utterances)
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            return True
+
     def _run(self) -> None:
         while True:
             job = self._q.get()
@@ -149,7 +190,8 @@ class Pipeline:
     def _process(self, job: _Job) -> None:
         seg = job.segment
         try:
-            result = self.asr.transcribe(seg.pcm, SAMPLE_RATE)
+            with self._asr_lock:
+                result = self.asr.transcribe(seg.pcm, SAMPLE_RATE)
         except Exception as err:  # noqa: BLE001 - 任何识别错误都不能让工作线程退出
             self._counts["failed"] += 1
             log.warning("转写失败,保留录音 audio_id=%s 错误类型=%s", job.audio_id, type(err).__name__)

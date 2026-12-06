@@ -283,6 +283,12 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(p, raw, q.get("label", "")))
     _add_binary(router, store, "/api/admin/voice/test", lambda p, raw, q: admin.test_voice(p, raw))
 
+    @router.post("/api/admin/devices/setup", include_in_schema=False)
+    async def device_setup(request: Request) -> Response:
+        response = await _call(request, store, lambda p, b: admin.create_device_setup(p, str(b.get("base", ""))), True)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @router.post("/api/admin/llm/openrouter/start")
     async def openrouter_start(request: Request) -> Response:
         callback = f"{request.url.scheme}://{request.headers.get('host', 'localhost')}/oauth/openrouter/callback"

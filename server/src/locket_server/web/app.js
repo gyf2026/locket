@@ -379,7 +379,7 @@ async function pageASR(main) {
   const s = await loadSettings();
   const asr = s.asr;
   const sizeText = (mb) => (mb >= 1000 ? (mb / 1024).toFixed(1) + " GB" : mb + " MB");
-  const modelLabel = (m) => `${m.name} · ${sizeText(m.size_mb)} · ` + (m.downloaded ? t("已下载") : t("未下载")) + (m.slow_on_cpu ? " · " + t("在 CPU 上较慢") : "");
+  const modelLabel = (m) => `${m.label} · ${sizeText(m.size_mb)} · ` + (m.downloaded ? t("已下载") : t("未下载")) + (m.slow_on_cpu ? " · " + t("在 CPU 上较慢") : "");
   const model = h("select", {}, asr.models.map((m) => h("option", { value: m.name, selected: m.name === asr.model }, modelLabel(m))));
   const mirror = h("select", {}, asr.mirrors.map((u) => h("option", { value: u, selected: u === asr.mirror }, u ? t("国内镜像 {0}", u.replace("https://", "")) : t("Hugging Face 官方"))));
   const slowNote = h("p", { class: "muted small" });
@@ -417,9 +417,9 @@ async function pageASR(main) {
   setKids(main, 
     h("h1", {}, t("语音识别")),
     h("div", { class: "card" }, h("h2", {}, t("当前")),
-      h("p", {}, asr.provider === "local" ? [badge(t("本地"), "local"), ` faster-whisper ${asr.model}`] : [badge(t("云端"), "cloud"), ` ${cloud.base_url} / ${cloud.model}`])),
+      h("p", {}, asr.provider === "local" ? [badge(t("本地"), "local"), ` ${asr.models.find((m) => m.name === asr.model)?.label || asr.model}`] : [badge(t("云端"), "cloud"), ` ${cloud.base_url} / ${cloud.model}`])),
     h("div", { class: "card" }, h("h2", {}, t("本地模型(默认,录音不离开电脑)")),
-      h("p", { class: "muted small" }, t("模型越大越准、越慢。没有下载过的模型会在后台下载,完成后才切换。")),
+      h("p", { class: "muted small" }, t("SenseVoiceSmall-int8 是默认模型，支持普通话、粤语、英语、日语和韩语。其他语言可选 Whisper。未下载的模型会在后台下载，完成后切换。")),
       downloadRows,
       h("label", { class: "field" }, h("span", {}, t("模型")), model),
       slowNote,
@@ -1031,10 +1031,28 @@ function renderTokens(box, items, created) {
 // ---------- 页面:设备 ----------
 
 async function pageDevices(main) {
-  const devices = (await api("/api/admin/devices")).items;
+  const [deviceList, access] = await Promise.all([api("/api/admin/devices"), api("/api/admin/access")]);
+  const devices = deviceList.items;
+  const bases = access.xiaozhi_setup_bases || [];
+  const base = h("select", { "aria-label": t("配网接入地址") }, bases.map((url) => h("option", { value: url }, url)));
+  const setupResult = h("div", { "aria-live": "polite" });
+  const generate = h("button", { class: "primary", onclick: async () => {
+    generate.disabled = true;
+    setKids(setupResult);
+    try {
+      const setup = await act(() => api("/api/admin/devices/setup", { base: base.value }));
+      setKids(setupResult, copyBox(setup.url),
+        h("p", { class: "muted small" }, t("连接小智的热点，在配网页的「高级选项」里把这个地址填入「自定义 OTA 地址」并保存，再选 Wi-Fi。首次连接后自动配对。地址须在 10 分钟内首次使用，只能配对一台设备。")));
+    } catch (err) { /* act 已显示错误 */ }
+    finally { generate.disabled = false; }
+  } }, t("生成配网地址"));
+  base.addEventListener("change", () => setKids(setupResult));
   const code = h("input", { type: "text", placeholder: t("6 位激活码"), maxlength: "6", inputmode: "numeric" });
   setKids(main, 
     h("h1", {}, t("设备")),
+    h("div", { class: "card" }, h("h2", {}, t("热点配网")),
+      bases.length ? [h("div", { class: "row" }, base, generate), setupResult]
+        : h("p", { class: "muted small" }, t("请在「网络接入」启用局域网接入或配置公网地址。"))),
     h("div", { class: "card" }, h("h2", {}, t("确认新设备")),
       h("p", { class: "muted small" }, t("小智设备第一次连上 Locket 时,屏幕会显示并朗读 6 位激活码。输入后设备才能上传音频。")),
       h("div", { class: "row" }, code, h("button", { class: "primary", onclick: async () => {
@@ -1207,7 +1225,7 @@ async function pagePrivacy(main) {
   const hours = h("input", { type: "number", min: "1", max: "8760", value: g.audio_hours });
   const tz = h("input", { type: "text", value: g.timezone, placeholder: t("留空使用系统时区,如 Asia/Shanghai") });
   const llmLine = !s.llm.enabled ? t("未启用") : s.llm.is_local ? t("本地 {0}", s.llm.base_url) : t("云端 {0}:转写文本、摘要和画像会发送到这里", s.llm.base_url);
-  const asrLine = s.asr.provider === "local" ? t("本地 faster-whisper,录音不离开电脑") : t("云端 {0}:录音会上传到这里", s.asr.cloud.base_url);
+  const asrLine = s.asr.provider === "local" ? t("本地转写，录音不离开电脑") : t("云端 {0}:录音会上传到这里", s.asr.cloud.base_url);
   setKids(main, 
     h("h1", {}, t("隐私与通用")),
     h("div", { class: "card" }, h("h2", {}, t("数据去哪里")), kv([
