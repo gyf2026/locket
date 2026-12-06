@@ -1,0 +1,168 @@
+import { useEffect, useState } from "react";
+
+export type AppMode = "journal" | "console";
+
+export type JournalView =
+  | "timeline"
+  | "topics"
+  | "people"
+  | "commitments"
+  | "search"
+  | "ask"
+  | "profile";
+export type ConsoleView = "overview" | "models" | "capture" | "agents" | "devices" | "system";
+
+export interface ParsedRoute {
+  mode: AppMode;
+  view: string;
+  params: URLSearchParams;
+  hash: string;
+}
+
+const JOURNAL_VIEWS = new Set<string>([
+  "timeline",
+  "topics",
+  "people",
+  "commitments",
+  "search",
+  "ask",
+  "profile",
+]);
+const CONSOLE_VIEWS = new Set<string>(["overview", "models", "capture", "agents", "devices", "system"]);
+
+function buildHash(path: string, params?: URLSearchParams): string {
+  const qs = params ? params.toString() : "";
+  return `#${path}${qs ? `?${qs}` : ""}`;
+}
+
+/**
+ * Resolve legacy hashes to canonical `#/journal/...` or `#/console/...` hashes.
+ * Returns null if the hash is already canonical.
+ */
+export function resolveLegacyHash(rawHash: string): string | null {
+  const clean = rawHash.trim();
+  if (!clean || clean === "#" || clean === "#/" || clean === "/") {
+    return "#/journal/timeline";
+  }
+
+  const withoutHash = clean.startsWith("#") ? clean.slice(1) : clean;
+  const qIndex = withoutHash.indexOf("?");
+  const rawPath = (qIndex >= 0 ? withoutHash.slice(0, qIndex) : withoutHash).replace(/^\/+/, "");
+  const rawQuery = qIndex >= 0 ? withoutHash.slice(qIndex + 1) : "";
+  const params = new URLSearchParams(rawQuery);
+
+  if (rawPath === "" || rawPath === "/") {
+    return "#/journal/timeline";
+  }
+
+  // Already canonical?
+  const parts = rawPath.split("/").filter(Boolean);
+  if (parts[0] === "journal") {
+    const v = parts[1] || "timeline";
+    return JOURNAL_VIEWS.has(v) ? null : buildHash("/journal/timeline", params);
+  }
+  if (parts[0] === "console") {
+    const v = parts[1] || "overview";
+    return CONSOLE_VIEWS.has(v) ? null : buildHash("/console/overview", params);
+  }
+
+  // Legacy route mappings
+  switch (parts[0]) {
+    case "memories": {
+      if (params.get("q") || params.get("topic") || params.get("person")) {
+        return buildHash("/journal/search", params);
+      }
+      const next = new URLSearchParams();
+      const date = params.get("date");
+      if (date) next.set("date", date);
+      return buildHash("/journal/timeline", next);
+    }
+    case "overview":
+      return buildHash("/console/overview", params);
+    case "llm":
+      return buildHash("/console/models", params);
+    case "sources": {
+      params.set("tab", "sources");
+      return buildHash("/console/capture", params);
+    }
+    case "asr": {
+      params.set("tab", "asr");
+      return buildHash("/console/capture", params);
+    }
+    case "voice": {
+      params.set("tab", "voice");
+      return buildHash("/console/capture", params);
+    }
+    case "agents":
+      return buildHash("/console/agents", params);
+    case "devices": {
+      if (!params.get("tab")) params.set("tab", "devices");
+      return buildHash("/console/devices", params);
+    }
+    case "access": {
+      params.set("tab", "network");
+      return buildHash("/console/devices", params);
+    }
+    case "privacy": {
+      params.set("tab", "general");
+      return buildHash("/console/system", params);
+    }
+    case "transfer": {
+      params.set("tab", "transfer");
+      return buildHash("/console/system", params);
+    }
+    default:
+      return "#/journal/timeline";
+  }
+}
+
+export function parseHash(rawHash: string): ParsedRoute {
+  const redirected = resolveLegacyHash(rawHash);
+  const canonical = redirected ?? rawHash;
+  const withoutHash = canonical.startsWith("#") ? canonical.slice(1) : canonical;
+  const qIndex = withoutHash.indexOf("?");
+  const path = (qIndex >= 0 ? withoutHash.slice(0, qIndex) : withoutHash).replace(/^\/+/, "");
+  const query = qIndex >= 0 ? withoutHash.slice(qIndex + 1) : "";
+  const parts = path.split("/").filter(Boolean);
+  const mode: AppMode = parts[0] === "console" ? "console" : "journal";
+  const defaultView = mode === "console" ? "overview" : "timeline";
+  const view = parts[1] || defaultView;
+  return {
+    mode,
+    view,
+    params: new URLSearchParams(query),
+    hash: canonical,
+  };
+}
+
+export function navigateTo(hash: string): void {
+  const target = hash.startsWith("#") ? hash : `#${hash}`;
+  if (window.location.hash !== target) {
+    window.location.hash = target;
+  }
+}
+
+export function useHashRoute(): ParsedRoute {
+  const [route, setRoute] = useState<ParsedRoute>(() => {
+    const redirect = resolveLegacyHash(window.location.hash);
+    if (redirect && window.location.hash !== redirect) {
+      window.history.replaceState(null, "", redirect);
+    }
+    return parseHash(window.location.hash);
+  });
+
+  useEffect(() => {
+    const sync = () => {
+      const redirect = resolveLegacyHash(window.location.hash);
+      if (redirect && window.location.hash !== redirect) {
+        window.history.replaceState(null, "", redirect);
+      }
+      setRoute(parseHash(window.location.hash));
+    };
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  return route;
+}

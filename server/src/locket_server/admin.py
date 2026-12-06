@@ -21,6 +21,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .agent import MemoryAgent
 from .config import Config, ConsentRequired, in_container, is_local_url
 from .autostart import AutostartError
 from .autostart import current as autostart_current
@@ -1044,6 +1045,42 @@ class AdminService:
         if chat is None:
             raise InvalidInput("请先在「记忆整理」里启用模型")
         return service.correct_memory(p, memory_id, note, chat)
+
+    def ask(
+        self,
+        p: Principal,
+        service: MemoryService,
+        question: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """用自然语言向记忆助手提问(只生成待确认删除清单,不会直接删除)。"""
+        service._require(p, "read")
+        q = question.strip() if isinstance(question, str) else ""
+        if not 1 <= len(q) <= 2000:
+            raise InvalidInput("请输入 1 至 2000 字的问题")
+        chat = getattr(self.rt, "chat", None)
+        if chat is None:
+            raise InvalidInput("请先在「模型与检索」里启用记忆整理模型")
+        clean_history: list[dict[str, Any]] = []
+        if history is not None:
+            if not isinstance(history, list):
+                raise InvalidInput("history 应为消息列表")
+            for msg in history:
+                if (
+                    isinstance(msg, dict)
+                    and msg.get("role") in {"user", "assistant"}
+                    and isinstance(msg.get("content"), str)
+                ):
+                    clean_history.append({"role": msg["role"], "content": msg["content"][:4000]})
+            clean_history = clean_history[-24:]
+        agent = MemoryAgent(service, p, chat)
+        agent.history = clean_history
+        res = agent.ask(q)
+        return {
+            "answer": res.answer,
+            "pending_delete": res.pending_delete,
+            "pending_range": res.pending_range,
+        }
 
     def archive_export(self, p: Principal, scopes: list[str], since: str, until: str) -> dict:
         from .portable import export_archive

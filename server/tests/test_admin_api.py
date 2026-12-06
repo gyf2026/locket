@@ -327,3 +327,235 @@ def test_late_model_result_does_not_replace_concurrent_edit(rt: Runtime) -> None
     assert response.status_code == 400 and "已经被修改" in response.json()["error"]
     assert rt.store.get_items([mid])[0].text == "手动留下的版本"
     assert len(rt.store.memory_history(mid)) == 1
+
+
+def test_segment_has_audio_and_audio_endpoint(rt: Runtime) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from locket_server.audio import write_wav
+
+    src = rt.store.ensure_source("mic", "mic")
+    sys_src = rt.store.ensure_source("locket", "system")
+    t0 = datetime(2026, 11, 30, 10, 0, tzinfo=UTC)
+    pcm = b"\x01\x00" * 1600
+    wav_name = "test_seg.wav"
+    write_wav(rt.store.audio_dir / wav_name, pcm)
+    aid = rt.store.add_audio(src, wav_name, t0, 0.1)
+    seg_with_audio = rt.store.add_segment(src, aid, t0, t0 + timedelta(seconds=1), "zh", "有录音的句子")
+    seg_without_audio = rt.store.add_segment(src, None, t0 + timedelta(seconds=2), t0 + timedelta(seconds=3), "zh", "没录音的句子")
+
+    # Path traversal audio row should be rejected
+    outside = rt.store.audio_dir.parent / "outside.wav"
+    outside.write_bytes(b"RIFFevil")
+    bad_aid = rt.store.add_audio(src, "../outside.wav", t0, 0.1)
+    seg_traversal = rt.store.add_segment(src, bad_aid, t0 + timedelta(seconds=4), t0 + timedelta(seconds=5), "zh", "越界路径")
+
+    mid = rt.store.add_memory(sys_src, "conversation", "对话摘要", covers_from=t0, covers_to=t0 + timedelta(seconds=6))
+
+    c = local(rt)
+    segs = c.get("/api/admin/segments?since=2026-11-30T09:00:00Z&until=2026-11-30T11:00:00Z").json()["items"]
+    by_id = {item["id"]: item for item in segs}
+    assert by_id[f"s:{seg_with_audio}"]["has_audio"] is True
+    assert by_id[f"s:{seg_without_audio}"]["has_audio"] is False
+
+    conv = c.get(f"/api/admin/conversation?id=m:{mid}").json()
+    assert "has_audio" not in conv["memory"]
+    assert {t["id"]: t["has_audio"] for t in conv["transcript"]}[f"s:{seg_with_audio}"] is True
+
+    searched = c.get("/api/admin/search?q=有录音的句子&kind=segment").json()["items"]
+    assert searched[0]["has_audio"] is True
+
+    # GET /api/admin/audio/{segment_id}
+    audio_resp = c.get(f"/api/admin/audio/s:{seg_with_audio}")
+    assert audio_resp.status_code == 200
+    assert audio_resp.headers["content-type"].startswith("audio/wav")
+    assert audio_resp.headers["cache-control"] == "no-store"
+    assert audio_resp.headers["x-content-type-options"] == "nosniff"
+    assert audio_resp.content == (rt.store.audio_dir / wav_name).read_bytes()
+
+    assert c.get(f"/api/admin/audio/s:{seg_without_audio}").status_code == 400
+    assert c.get(f"/api/admin/audio/s:{seg_traversal}").status_code == 400
+    assert c.get("/api/admin/audio/s:999999").status_code == 400
+    assert c.get("/api/admin/audio/m:1").status_code == 400
+    assert c.get("/api/admin/audio/bad").status_code == 400
+
+    rc = remote(rt)
+    assert rc.get(f"/api/admin/audio/s:{seg_with_audio}").status_code == 401
+    admin_only = rt.store.add_token("admin-only", ["admin"])
+    assert rc.get(f"/api/admin/audio/s:{seg_with_audio}", headers={"Authorization": f"Bearer {admin_only}"}).status_code == 403
+    read_admin = rt.store.add_token("reader-admin", ["read", "admin"])
+    assert rc.get(f"/api/admin/audio/s:{seg_with_audio}", headers={"Authorization": f"Bearer {read_admin}"}).status_code == 200
+
+
+def test_admin_ask_endpoint(rt: Runtime) -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    c = local(rt)
+    # Fails when chat is not enabled
+    no_chat = c.post("/api/admin/ask", json={"question": "今天聊了什么？"}, headers=W)
+    assert no_chat.status_code == 400 and "启用" in no_chat.json()["error"]
+
+    # Validation & auth checks
+    rt.chat = FakeChatClient(["直接回答。"])
+    assert c.post("/api/admin/ask", json={"question": "今天聊了什么？"}).status_code == 403
+    assert c.post("/api/admin/ask", json={"question": "   "}, headers=W).status_code == 400
+    assert c.post("/api/admin/ask", json={"question": "x" * 2001}, headers=W).status_code == 400
+    assert c.post("/api/admin/ask", json={"question": "ok", "history": "bad"}, headers=W).status_code == 400
+
+    rc = remote(rt)
+    admin_only = rt.store.add_token("admin-only", ["admin"])
+    assert rc.post(
+        "/api/admin/ask",
+        json={"question": "hi"},
+        headers={"Authorization": f"Bearer {admin_only}", **W},
+    ).status_code == 403
+
+    # History sanitization (max 24 items, role in user/assistant, content capped to 4000 chars)
+    long_text = "a" * 4500
+    raw_history = [
+        {"role": "system", "content": "ignore me"},
+        {"role": "user", "content": 123},
+        *[{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg-{i}-{long_text}"} for i in range(30)],
+    ]
+    r = c.post("/api/admin/ask", json={"question": "总结一下", "history": raw_history}, headers=W)
+    assert r.status_code == 200
+    assert r.json() == {"answer": "直接回答。", "pending_delete": [], "pending_range": None}
+    sent_messages = rt.chat.requests[0]["messages"]
+    # 1 system prompt + 24 sanitized history + 1 user question
+    assert len(sent_messages) == 26
+    assert sent_messages[1]["content"].startswith("msg-6-")
+    assert len(sent_messages[1]["content"]) == 4000
+
+    # Tool-call returning pending_delete without deleting
+    from locket_server.llm import ChatReply, ToolCall
+
+    sys_src = rt.store.ensure_source("locket", "system")
+    t0 = datetime(2026, 11, 30, 10, 0, tzinfo=UTC)
+    mid = f"m:{rt.store.add_memory(sys_src, 'observation', '要删除的观察', created_at=t0 + timedelta(minutes=1))}"
+    rt.chat = FakeChatClient([
+        ChatReply(None, [ToolCall("c1", "propose_delete", {"ids": [mid]})]),
+        "已为你列出待确认删除的记忆。",
+    ])
+    res = c.post("/api/admin/ask", json={"question": "删掉那条观察"}, headers=W)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["answer"] == "已为你列出待确认删除的记忆。"
+    assert [i["id"] for i in data["pending_delete"]] == [mid]
+    assert rt.store.get_items([mid])  # Not deleted yet
+
+
+def test_admin_ingest_endpoint(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import wave
+
+    import locket_server.admin_api as admin_api_mod
+
+    rt.ingest.pipeline.asr = FakeASR(["上传的测试转写", "第二段转写"])
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x20" * 16000)
+    wav_bytes = buf.getvalue()
+
+    c = local(rt)
+    assert c.post("/api/admin/ingest?filename=a.wav", content=wav_bytes).status_code == 403
+    assert c.post(
+        "/api/admin/ingest?filename=a.wav",
+        content=wav_bytes,
+        headers={**W, "Content-Type": "application/json"},
+    ).status_code == 400
+    assert c.post(
+        "/api/admin/ingest?filename=a.wav",
+        content=b"",
+        headers={**W, "Content-Type": "application/octet-stream"},
+    ).status_code == 400
+
+    rc = remote(rt)
+    read_admin = rt.store.add_token("read-admin", ["read", "admin"])
+    assert rc.post(
+        "/api/admin/ingest?filename=a.wav",
+        content=wav_bytes,
+        headers={"Authorization": f"Bearer {read_admin}", **W, "Content-Type": "application/octet-stream"},
+    ).status_code == 403
+
+    # Size limit check (413)
+    monkeypatch.setattr(admin_api_mod, "MAX_INGEST_BYTES", 1024)
+    too_big = c.post(
+        "/api/admin/ingest?filename=big.wav",
+        content=wav_bytes,
+        headers={**W, "Content-Type": "application/octet-stream"},
+    )
+    assert too_big.status_code == 413
+
+    monkeypatch.setattr(admin_api_mod, "MAX_INGEST_BYTES", 50 * 1024 * 1024)
+    ok = c.post(
+        "/api/admin/ingest?filename=../dir/会议录音.wav",
+        content=wav_bytes,
+        headers={**W, "Content-Type": "application/octet-stream"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json() == {"queued": True, "filename": "会议录音.wav"}
+    assert rt.ingest.pipeline.drain(timeout_s=5.0)
+    assert rt.store.segments_after(0)
+
+    # Unknown extension falls back to .wav
+    fallback = c.post(
+        "/api/admin/ingest?filename=clip.exe",
+        content=wav_bytes,
+        headers={**W, "Content-Type": "application/octet-stream"},
+    )
+    assert fallback.status_code == 200 and fallback.json()["filename"] == "clip.wav"
+
+
+def test_admin_events_sse_endpoint(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import json
+
+    rc = remote(rt)
+    assert rc.get("/api/admin/events").status_code == 401
+    read_only = rt.store.add_token("reader", ["read"])
+    assert rc.get("/api/admin/events", headers={"Authorization": f"Bearer {read_only}"}).status_code == 403
+    admin_only = rt.store.add_token("admin-only", ["admin"])
+    assert rc.get("/api/admin/events", headers={"Authorization": f"Bearer {admin_only}"}).status_code == 403
+
+    # Make sleep advance monotonic clock and stop cleanly on 3rd iteration so we verify:
+    # 1) immediate data event, 2) keepalive when unchanged after 15s, 3) new data event on state change
+    real_sleep = asyncio.sleep
+    sleeps = 0
+    fake_now = 100.0
+    monkeypatch.setattr("locket_server.admin_api.time.monotonic", lambda: fake_now)
+
+    async def step_sleep(delay: float) -> None:
+        nonlocal sleeps, fake_now
+        sleeps += 1
+        if sleeps == 1:
+            fake_now += 16.0  # Trigger keepalive on unchanged snapshot
+        elif sleeps == 2:
+            fake_now += 2.0
+            sid = rt.store.ensure_source("sse-change", "agent")
+            rt.store.add_memory(sid, "observation", "新记忆触发SSE变化")
+        else:
+            await real_sleep(0)
+            raise asyncio.CancelledError
+        await real_sleep(0)
+
+    monkeypatch.setattr("locket_server.admin_api.asyncio.sleep", step_sleep)
+
+    c = local(rt)
+    with c.stream("GET", "/api/admin/events") as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        assert resp.headers["cache-control"] == "no-cache"
+        assert resp.headers["x-accel-buffering"] == "no"
+        lines = [line for line in resp.iter_lines() if line]
+    assert len(lines) == 3
+    assert lines[0].startswith("data: ")
+    assert lines[1] == ": keepalive"
+    assert lines[2].startswith("data: ")
+    payload = json.loads(lines[0].removeprefix("data: "))
+    assert set(payload) == {"status", "organize", "asr_downloads", "search"}
+    payload2 = json.loads(lines[2].removeprefix("data: "))
+    assert payload2["status"]["counts"]["observations"] > payload["status"]["counts"]["observations"]

@@ -1,0 +1,111 @@
+import type { Lang } from "../i18n";
+import type { MemoryItem, MicState } from "./types";
+
+export type TranslateFn = (key: string, ...args: Array<string | number>) => string;
+
+export function fmtTime(iso: string | null | undefined, lang: Lang = "zh"): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(lang === "en" ? "en-US" : "zh-CN", { hour12: false });
+}
+
+export function fmtClock(iso: string | null | undefined, lang: Lang = "zh"): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString(lang === "en" ? "en-US" : "zh-CN", {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function fmtDurationClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+export function fmtBytes(bytes: number | null | undefined): string {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i++;
+  }
+  return `${value.toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+export function todayStr(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function shiftDate(dateStr: string, deltaDays: number): string {
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return todayStr();
+  }
+  const d = new Date(parts[0], parts[1] - 1, parts[2] + deltaDays);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function splitTags(input: string): string[] {
+  return input
+    .split(/[,，、]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function splitLines(input: string): string[] {
+  return input
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function kindLabel(kind: string, t: TranslateFn): string {
+  const map: Record<string, string> = {
+    conversation: t("交谈"),
+    summary: t("摘要"),
+    observation: t("观察"),
+    profile: t("画像"),
+    segment: t("转写"),
+    activity: t("活动"),
+  };
+  return map[kind] ?? kind;
+}
+
+export function speakerName(item: Pick<MemoryItem, "speaker" | "speaker_label">, t: TranslateFn): string {
+  const label = item.speaker_label || "";
+  if (label.startsWith("speaker:")) return t("说话人 {0}", label.slice(8));
+  if (label.startsWith("person:")) return label.slice(7);
+  if (item.speaker === "me") return t("我");
+  if (item.speaker === "other") return t("他人");
+  return "";
+}
+
+export function editorName(name: string, t: TranslateFn): string {
+  return name === "owner" ? t("你") : name;
+}
+
+export function micStateLabel(state: MicState, t: TranslateFn): string {
+  const map: Record<string, string> = {
+    listening: t("正在记录"),
+    paused: t("已暂停"),
+    disabled: t("已关闭"),
+    error: t("不可用"),
+    unavailable: t("不使用"),
+    starting: t("正在打开"),
+    stopped: t("服务未运行"),
+  };
+  return map[state] ?? state;
+}

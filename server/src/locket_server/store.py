@@ -15,7 +15,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -290,6 +290,7 @@ class MemoryItem:
     speaker_confirmed: bool | None = None
     needs_refresh: bool | None = None
     heard_by: list[str] | None = None  # 转写:还被哪些来源听到(合并重复后)
+    has_audio: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -983,8 +984,8 @@ class Store:
     ) -> list[MemoryItem]:
         order = "DESC" if newest_first else "ASC"
         rows = self._query(
-            "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, s.speaker_label, s.speaker_confirmed, s.heard_by, src.name, src.kind"
-            " FROM segments s JOIN sources src ON src.id = s.source_id"
+            "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, s.speaker_label, s.speaker_confirmed, s.heard_by, src.name, src.kind, a.path AS audio_path"
+            " FROM segments s JOIN sources src ON src.id = s.source_id LEFT JOIN audio a ON s.audio_id = a.id"
             f" WHERE {where} ORDER BY s.started_at {order}, s.id {order} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         )
@@ -1002,6 +1003,7 @@ class Store:
                 speaker_label=r["speaker_label"],
                 speaker_confirmed=True if r["speaker_confirmed"] else None,
                 heard_by=_split_names(r["heard_by"]) or None,
+                has_audio=bool(r["audio_path"] and (self.audio_dir / r["audio_path"]).is_file()),
             )
             for r in rows
         ]
@@ -1074,6 +1076,42 @@ class Store:
     def audio_path(self, audio_id: int) -> Path | None:
         rows = self._query("SELECT path FROM audio WHERE id = ?", (audio_id,))
         return self.audio_dir / rows[0][0] if rows else None
+
+    def segment_audio_path(self, segment_id: int) -> Path | None:
+        """返回转写分段关联的录音文件真实路径;不存在或越界则返回 None。"""
+        rows = self._query(
+            "SELECT a.path FROM segments s JOIN audio a ON s.audio_id = a.id WHERE s.id = ?",
+            (segment_id,),
+        )
+        if not rows or not rows[0]["path"]:
+            return None
+        base = self.audio_dir.resolve()
+        resolved = (self.audio_dir / rows[0]["path"]).resolve()
+        if not resolved.is_relative_to(base) or not resolved.is_file():
+            return None
+        return resolved
+
+    def day_counts(self, since: datetime, until: datetime, tz: tzinfo) -> dict[str, dict[str, int]]:
+        """按用户时区统计 [since, until) 内每天的记忆和转写分段数。"""
+        a, b = to_iso(since), to_iso(until)
+        counts: dict[str, dict[str, int]] = {}
+        mem_rows = self._query(
+            f"SELECT {MEMORY_AT} AS at FROM memories m"
+            " WHERE m.kind IN ('activity', 'conversation', 'summary', 'observation')"
+            f" AND {MEMORY_AT} >= ? AND {MEMORY_AT} < ?",
+            (a, b),
+        )
+        for r in mem_rows:
+            day = from_iso(r["at"]).astimezone(tz).date().isoformat()
+            counts.setdefault(day, {"memories": 0, "segments": 0})["memories"] += 1
+        seg_rows = self._query(
+            "SELECT started_at FROM segments WHERE started_at >= ? AND started_at < ?",
+            (a, b),
+        )
+        for r in seg_rows:
+            day = from_iso(r["started_at"]).astimezone(tz).date().isoformat()
+            counts.setdefault(day, {"memories": 0, "segments": 0})["segments"] += 1
+        return dict(sorted(counts.items()))
 
     def discard_audio(self, audio_id: int) -> None:
         """删除一条录音及其文件,例如识别结果为空时。"""

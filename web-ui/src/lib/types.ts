@@ -1,0 +1,490 @@
+export type PrivacyMode = "local" | "cloud" | "off";
+
+export type MicState =
+  | "listening"
+  | "paused"
+  | "disabled"
+  | "error"
+  | "unavailable"
+  | "starting"
+  | "stopped"
+  | string;
+
+export interface MicStatus {
+  state: MicState;
+  enabled: boolean;
+  paused: boolean;
+  device: string;
+  running: boolean;
+  error: string | null;
+}
+
+export interface SourceStatus {
+  name: string;
+  kind: string;
+  online: boolean;
+  paused?: boolean;
+  muted?: boolean;
+  mode?: string | null;
+  last_audio?: string | null;
+  last_audio_at?: string | null;
+}
+
+export interface InputSourceStatus {
+  name: string;
+  kind: string;
+  online: boolean;
+  paused: boolean;
+  muted: boolean;
+  mode: string | null;
+  last_audio_at: string | null;
+  enabled: boolean;
+}
+
+export interface StatusResponse {
+  serve: {
+    running: boolean;
+    version: string;
+    started: string | null;
+    uptime_s: number | null;
+    last_heartbeat: string | null;
+    listen: string | null;
+  };
+  privacy: {
+    asr: { mode: PrivacyMode; detail: string };
+    llm: { mode: PrivacyMode; detail: string };
+    speaker: { mode: PrivacyMode; detail: string };
+  };
+  storage: {
+    persistent: boolean;
+    warning: string | null;
+    data_dir: string;
+    in_container: boolean;
+  };
+  sources: SourceStatus[];
+  pipeline: {
+    queued?: number;
+    processed?: number;
+    failed?: number;
+    empty?: number;
+  };
+  mic: MicStatus;
+  network_enabled: boolean;
+  restart_needed: string[];
+  counts: {
+    segments: number;
+    summaries: number;
+    conversations: number;
+    observations: number;
+    profiles: number;
+  };
+  audio: {
+    files: number;
+    bytes: number;
+    kept: number;
+    retention_hours: number;
+  };
+  last: {
+    segment: string | null;
+    summary: string | null;
+    conversation: string | null;
+    profile: string | null;
+  };
+  timezone: string;
+}
+
+export interface KeyStatus {
+  set: boolean;
+  hint: string;
+}
+
+export interface LlmPreset {
+  id: string;
+  name: string;
+  base_url: string;
+  local: boolean;
+  auth: "required" | "optional" | "none" | string;
+  key_env: string;
+  key_url?: string;
+  oauth?: boolean;
+  key: KeyStatus;
+  consented: boolean;
+}
+
+export interface AsrModelInfo {
+  name: string;
+  label: string;
+  size_mb: number;
+  slow_on_cpu: boolean;
+  downloaded: boolean;
+}
+
+export interface AsrDownloadStatus {
+  state: "downloading" | "done" | "error" | string;
+  done_bytes: number;
+  total_bytes: number;
+  error?: string;
+}
+
+export interface AsrCloudPreset {
+  id: string;
+  name: string;
+  base_url: string;
+  key_env: string;
+  key: KeyStatus;
+}
+
+export interface SettingsResponse {
+  modules: Array<{ id: string; name: string; state: "available" | "planned" | string; detail: string }>;
+  sources: {
+    inputs: InputSourceStatus[];
+    mic: { enabled: boolean; device: string; status: MicStatus | null };
+    merge: { enabled: boolean; min_similarity: number };
+    network: { enabled: boolean; path: string };
+    phone: { path: string; requires: string };
+    xiaozhi: { enabled: boolean; ota_path: string; wake_words: string[] };
+  };
+  asr: {
+    provider: "local" | "cloud" | string;
+    model: string;
+    language: string;
+    models: AsrModelInfo[];
+    downloads: Record<string, AsrDownloadStatus>;
+    pending: string | null;
+    mirror: string;
+    mirrors: string[];
+    cloud: {
+      provider: string;
+      base_url: string;
+      model: string;
+      consent: boolean;
+      configured: boolean;
+      key: KeyStatus;
+    };
+    cloud_presets: AsrCloudPreset[];
+  };
+  llm: {
+    enabled: boolean;
+    provider: string;
+    base_url: string;
+    model: string;
+    is_local: boolean | null;
+    consent: boolean;
+    consented: string[];
+    key: KeyStatus;
+    presets: LlmPreset[];
+    default: string;
+  };
+  tts: { provider: string; cloud_host: string };
+  speaker: { enabled: boolean; threshold: number; enrolled: boolean };
+  search: { semantic: boolean; min_score: number };
+  general: {
+    timezone: string;
+    summarize_interval_minutes: number;
+    audio_hours: number;
+    data_dir: string;
+    config_path: string;
+  };
+  env_overrides: string[];
+  restart_needed: string[];
+  in_container: boolean;
+  admin_url: string;
+}
+
+export type MemoryKind = "conversation" | "summary" | "observation" | "profile" | "segment" | "activity";
+
+export interface MemoryDetails {
+  decisions?: string[];
+  my_todos?: string[];
+  their_commitments?: string[];
+  where?: string;
+  next?: string[];
+}
+
+export interface MemoryTags {
+  topic?: string[];
+  person?: string[];
+  keyword?: string[];
+}
+
+export interface MemoryItem {
+  id: string;
+  kind: MemoryKind | string;
+  text: string;
+  body?: string;
+  source: string;
+  source_kind: string;
+  time: string;
+  ended?: string;
+  edited?: string;
+  language?: string;
+  confidence?: number;
+  speaker?: "me" | "other" | string;
+  title?: string;
+  details?: MemoryDetails;
+  tags?: MemoryTags;
+  edited_by?: string;
+  speaker_label?: string;
+  speaker_confirmed?: boolean;
+  needs_refresh?: boolean;
+  heard_by?: string[];
+  has_audio?: boolean;
+}
+
+export interface MemoryEditEntry {
+  id: number;
+  at: string;
+  editor: string;
+  reason: string;
+  before: {
+    title?: string;
+    text: string;
+    details?: MemoryDetails;
+    tags?: MemoryTags;
+  };
+}
+
+export interface TagCount {
+  name: string;
+  count: number;
+  last?: string | null;
+}
+
+export interface TagsResponse {
+  topics: TagCount[];
+  people: TagCount[];
+}
+
+export interface DayResponse {
+  date: string;
+  timezone: string;
+  conversations: MemoryItem[];
+  summaries: MemoryItem[];
+  observations: MemoryItem[];
+  activities: MemoryItem[];
+  topics: TagCount[];
+  people: TagCount[];
+  utterances: { me?: number; other?: number };
+}
+
+export interface DaysResponse {
+  month: string;
+  timezone: string;
+  days: Record<string, { memories: number; segments: number }>;
+}
+
+export interface ConversationResponse {
+  memory: MemoryItem;
+  transcript: MemoryItem[];
+  transcript_truncated?: boolean;
+}
+
+export interface SegmentsResponse {
+  items: MemoryItem[];
+  has_more: boolean;
+}
+
+export interface TokenInfo {
+  name: string;
+  scopes: string[];
+  created_at: string;
+  revoked: boolean;
+  client: string;
+  via: string;
+  created_by: string;
+  device?: boolean;
+}
+
+export interface ConnectionOption {
+  via: "local" | "lan" | "tailscale" | "public" | string;
+  available: boolean;
+  url?: string;
+  other_urls?: string[];
+  stdio?: boolean;
+  warning?: string;
+  reason?: string;
+  page?: string;
+}
+
+export interface ConnectionOptionsResponse {
+  options: ConnectionOption[];
+  default: string;
+}
+
+export interface ConnectionSetupBlock {
+  link?: string;
+  path?: string;
+  json?: string;
+  command?: string;
+  env_posix?: string;
+  env_windows?: string;
+  stdio?: string;
+}
+
+export interface ConnectionResult {
+  name: string;
+  token: string;
+  client: string;
+  via: string;
+  url: string;
+  scopes: string[];
+  setup: ConnectionSetupBlock;
+  clients: Record<string, ConnectionSetupBlock>;
+  prompt: { zh: string; en: string };
+  notes: string[];
+  mcp_stdio?: string;
+  mcp_http: string;
+}
+
+export interface DeviceInfo {
+  device_id: string;
+  name: string;
+  state: "pending" | "approved" | string;
+  approved: boolean;
+  created_at: string;
+  approved_at: string | null;
+  last_seen_at: string | null;
+}
+
+export interface TailscaleStatus {
+  installed: boolean;
+  running: boolean;
+  mode: "off" | "serve" | "funnel" | string;
+  url: string | null;
+  dns_name?: string;
+  port?: number | null;
+  free_ports?: number[];
+  funnel_allowed?: boolean;
+  error?: string;
+}
+
+export interface AccessStatus {
+  port: number;
+  host: string;
+  lan_enabled: boolean;
+  host_locked: boolean;
+  in_container: boolean;
+  lan_addresses: string[];
+  lan_urls: Array<{ ip: string; ws: string; ota: string }>;
+  tailscale: TailscaleStatus;
+  public_url: string;
+  https_url: string | null;
+  phone_url: string | null;
+  xiaozhi_setup_bases: string[];
+  restart_needed: string[];
+}
+
+export interface VoiceSample {
+  id: number;
+  label: string;
+  created_at: string;
+  person: string;
+  source: string;
+}
+
+export interface VoiceRecording {
+  id: number;
+  source: string;
+  started_at: string;
+  duration_s: number;
+}
+
+export interface VoiceStatus {
+  enrolled: boolean;
+  created_at: string | null;
+  samples: VoiceSample[];
+  recordings: VoiceRecording[];
+  max_samples: number;
+  threshold: number;
+  enabled: boolean;
+  enroll_command: string;
+  min_seconds: number;
+}
+
+export interface OrganizeStatus {
+  pending: number;
+  refresh_pending: number;
+  busy: boolean;
+  enabled: boolean;
+}
+
+export interface SearchSettings {
+  state: "off" | "ready" | "downloading" | "error" | "missing" | "unavailable" | string;
+  enabled: boolean;
+  indexed?: number;
+  total?: number;
+  done_bytes?: number;
+  total_bytes?: number;
+  error?: string;
+}
+
+export interface AutostartStatus {
+  supported: boolean;
+  installed: boolean;
+  running: boolean;
+  log_file?: string;
+}
+
+export interface AdminLogEntry {
+  at: string;
+  actor: string;
+  action: string;
+  detail: string;
+}
+
+export interface AudioDevice {
+  name: string;
+  value?: string;
+  default?: boolean;
+}
+
+export interface AskMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AskResponse {
+  answer: string;
+  pending_delete?: { ids: string[]; count?: number; summary?: string } | null;
+  pending_range?: { since: string; until: string; counts?: Record<string, number> } | null;
+}
+
+export interface ArchivePreview {
+  scopes: string[];
+  memories: number;
+  segments: number;
+  voiceprints: number;
+  settings: string[];
+  endpoints: Record<string, string>;
+  cloud: string[];
+  settings_error: string;
+}
+
+export interface ArchiveImportResult {
+  ok: boolean;
+  memories?: number;
+  segments?: number;
+  voiceprints?: number;
+  already_imported?: boolean;
+  settings_error?: string;
+  restart_needed?: string[];
+}
+
+export interface PhoneAddResult {
+  ok: boolean;
+  name: string;
+  url: string;
+  qr: string;
+}
+
+export interface IngestResult {
+  queued: boolean;
+  filename: string;
+}
+
+export interface LiveEventsSnapshot {
+  status?: StatusResponse;
+  organize?: OrganizeStatus;
+  asr_downloads?: Record<string, AsrDownloadStatus>;
+  search?: SearchSettings;
+}

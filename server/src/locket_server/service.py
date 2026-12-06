@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, tzinfo
+from pathlib import Path
 from typing import Any, Protocol
 
 from .corrections import Correction, contains_term, correction_pairs, unique_aliases
@@ -231,6 +233,38 @@ class MemoryService:
             "people": _ranked(people),
             "utterances": self.store.speaker_counts(start, end),
         }
+
+    def get_days(self, p: Principal, month: str | None = None) -> dict[str, Any]:
+        """某个月(默认当前月)每天的记忆与转写分段计数。"""
+        self._require(p, "read")
+        if month is None:
+            now = self._now().astimezone(self.tz)
+            year, mon = now.year, now.month
+        else:
+            m = re.fullmatch(r"(\d{4})-(\d{2})", month) if isinstance(month, str) else None
+            if m is None:
+                raise InvalidInput(f"月份格式应为 YYYY-MM,例如 2026-11,收到: {month}")
+            year, mon = int(m.group(1)), int(m.group(2))
+            if year < 1 or not 1 <= mon <= 12:
+                raise InvalidInput(f"月份格式应为 YYYY-MM,例如 2026-11,收到: {month}")
+        start = datetime(year, mon, 1, tzinfo=self.tz)
+        next_year, next_mon = (year + 1, 1) if mon == 12 else (year, mon + 1)
+        end = datetime(next_year, next_mon, 1, tzinfo=self.tz)
+        return {
+            "month": f"{year:04d}-{mon:02d}",
+            "timezone": self.tz_name(),
+            "days": self.store.day_counts(start, end, self.tz),
+        }
+
+    def segment_audio(self, p: Principal, segment_id: str) -> Path:
+        """获取转写分段对应的原始录音文件路径。"""
+        self._require(p, "read")
+        if not isinstance(segment_id, str) or not re.fullmatch(r"s:[0-9]+", segment_id):
+            raise InvalidInput(f"转写分段 id 格式应为 s:<数字>,收到: {segment_id}")
+        path = self.store.segment_audio_path(int(segment_id[2:]))
+        if path is None:
+            raise InvalidInput("录音原件不存在或已过期")
+        return path
 
     def get_conversation(self, p: Principal, memory_id: str) -> dict[str, Any]:
         """交谈或摘要记忆,以及它覆盖时间段内的原始分句(带说话人)。"""

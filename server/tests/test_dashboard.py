@@ -140,3 +140,53 @@ def test_index_endpoints(store: Store, cfg: Config) -> None:
     assert client.get("/api/day?date=bad").status_code == 400
     status = client.get("/api/status").json()
     assert status["privacy"]["speaker"]["mode"] == "local" and status["counts"]["conversations"] == 1
+
+
+def test_days_endpoint_and_timezone_bucketing(store: Store, cfg: Config) -> None:
+    from dataclasses import replace
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    cfg = replace(cfg, timezone="Asia/Shanghai")
+    service = MemoryService(store, ZoneInfo("Asia/Shanghai"))
+    app = FastAPI()
+    app.include_router(dashboard_router(store, service, lambda: build_status(store, cfg)))
+
+    src = store.ensure_source("desk", "device")
+    sys_src = store.ensure_source("locket", "system")
+    # 2026-11-30T17:00:00Z -> 2026-12-01 01:00:00+08:00 (falls into 2026-12, not 2026-11)
+    boundary = datetime(2026, 11, 30, 17, 0, tzinfo=UTC)
+    store.add_segment(src, None, boundary, boundary, "zh", "跨月零点后的转写")
+    store.add_memory(sys_src, "summary", "跨月摘要", created_at=boundary + timedelta(hours=2), covers_from=boundary)
+    # profile should NOT be counted in day_counts
+    store.add_memory(sys_src, "profile", "用户画像", created_at=boundary)
+    # Earlier in November (2026-11-15 in Shanghai)
+    nov_day = datetime(2026, 11, 15, 4, 0, tzinfo=UTC)
+    store.add_memory(sys_src, "observation", "十一月观察", created_at=nov_day)
+
+    client = TestClient(app, client=("127.0.0.1", 5000))
+    dec = client.get("/api/days?month=2026-12")
+    assert dec.status_code == 200
+    assert dec.json() == {
+        "month": "2026-12",
+        "timezone": "Asia/Shanghai",
+        "days": {"2026-12-01": {"memories": 1, "segments": 1}},
+    }
+
+    nov = client.get("/api/days?month=2026-11")
+    assert nov.status_code == 200
+    assert nov.json()["days"] == {"2026-11-15": {"memories": 1, "segments": 0}}
+
+    default_month = client.get("/api/days")
+    assert default_month.status_code == 200
+    assert len(default_month.json()["month"]) == 7
+
+    for bad in ("bad", "2026-13", "2026-00", "2026-1", "2026-11-01"):
+        assert client.get(f"/api/days?month={bad}").status_code == 400
+
+    remote_client = TestClient(app, client=("192.168.1.30", 5000))
+    assert remote_client.get("/api/days").status_code == 401
+    write_only = store.add_token("writer", ["write"])
+    assert remote_client.get(f"/api/days?token={write_only}").status_code == 401
+    reader = store.add_token("reader", ["read"])
+    assert remote_client.get("/api/days", headers={"Authorization": f"Bearer {reader}"}).status_code == 200

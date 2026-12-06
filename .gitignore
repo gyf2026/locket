@@ -25,3 +25,7 @@ docs/HANDOFF.md
 docs/HARDWARE.md
 视频剪辑/
 视频剪辑.zip
+
+# 前端构建依赖
+web-ui/node_modules/
+

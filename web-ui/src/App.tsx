@@ -1,0 +1,90 @@
+import { useEffect, useState } from "react";
+import { CommandPalette } from "./components/CommandPalette";
+import { ConfirmProvider } from "./components/ConfirmDialog";
+import { ToastProvider } from "./components/Toast";
+import { TokenPrompt } from "./components/TokenPrompt";
+import { TopBar } from "./components/TopBar";
+import { ConsoleApp } from "./console/ConsoleApp";
+import { I18nProvider, useI18n } from "./i18n";
+import { JournalApp } from "./journal/JournalApp";
+import { onUnauthorized } from "./lib/api";
+import { useTheme } from "./lib/theme";
+import { useLiveStatus } from "./lib/useLiveStatus";
+import { useHashRoute } from "./router";
+
+function AppShell() {
+  const { t } = useI18n();
+  const route = useHashRoute();
+  const { themePreference, cycleTheme } = useTheme();
+  const [needsToken, setNeedsToken] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const live = useLiveStatus(!needsToken);
+
+  useEffect(() => {
+    return onUnauthorized(() => {
+      setNeedsToken(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    document.title =
+      route.mode === "console"
+        ? `Locket · ${t("控制台")}`
+        : `Locket · ${t("记忆手记")}`;
+  }, [route.mode, t]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const handleTokenSubmitted = () => {
+    setNeedsToken(false);
+    void live.refreshNow();
+  };
+
+  return (
+    <div data-mode={route.mode} className="lk-app flex flex-col">
+      <TopBar
+        mode={route.mode}
+        status={live.status}
+        liveConnected={live.connected}
+        themePreference={themePreference}
+        onCycleTheme={cycleTheme}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
+        onRefreshStatus={live.refreshNow}
+      />
+
+      <div className="flex-1">
+        {needsToken ? (
+          <TokenPrompt onSubmitted={handleTokenSubmitted} />
+        ) : route.mode === "console" ? (
+          <ConsoleApp route={route} live={live} />
+        ) : (
+          <JournalApp route={route} live={live} />
+        )}
+      </div>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <I18nProvider>
+      <ToastProvider>
+        <ConfirmProvider>
+          <AppShell />
+        </ConfirmProvider>
+      </ToastProvider>
+    </I18nProvider>
+  );
+}

@@ -9,15 +9,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
+import re
+import tempfile
+import time
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -38,6 +42,7 @@ CSP = (
 PAGE_HEADERS = {"Content-Security-Policy": CSP, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 WRITE_HEADER = "x-locket-admin"
 MAX_BODY = 64 * 1024
+MAX_ASK_BODY = 512 * 1024
 
 Handler = Callable[[Principal, dict[str, Any]], Any]
 
@@ -86,9 +91,9 @@ def check_write(request: Request) -> None:
         raise ApiError(403, "跨站请求被拒绝")
 
 
-async def _body(request: Request) -> dict[str, Any]:
+async def _body(request: Request, max_bytes: int = MAX_BODY) -> dict[str, Any]:
     raw = await request.body()
-    if len(raw) > MAX_BODY:
+    if len(raw) > max_bytes:
         raise ApiError(413, "请求太大")
     if not raw:
         return {}
@@ -105,20 +110,26 @@ def _error(status: int, message: str, **extra: Any) -> JSONResponse:
     return Utf8JSONResponse({"error": message, **extra}, status_code=status)
 
 
-async def _call(request: Request, store: Store, fn: Handler, write: bool) -> Response:
+async def _call(request: Request, store: Store, fn: Handler, write: bool, max_body: int = MAX_BODY) -> Response:
     async def run(p: Principal, body: dict[str, Any]) -> Any:
         return await run_in_threadpool(fn, p, body)
 
-    return await _call_async(request, store, run, write)
+    return await _call_async(request, store, run, write, max_body=max_body)
 
 
-async def _call_async(request: Request, store: Store, fn: Any, write: bool = True) -> Response:
+async def _call_async(
+    request: Request, store: Store, fn: Any, write: bool = True, max_body: int = MAX_BODY,
+) -> Response:
     """鉴权、写操作检查、错误转换。fn(p, body) 是协程;二进制接口自己读取请求体。"""
     try:
         p = resolve_admin(request, store)
         if write:
             check_write(request)
-            body = {} if request.headers.get("content-type", "").startswith("application/octet-stream") else await _body(request)
+            body = (
+                {}
+                if request.headers.get("content-type", "").startswith("application/octet-stream")
+                else await _body(request, max_bytes=max_body)
+            )
         else:
             body = dict(request.query_params)
         result = await fn(p, body)
@@ -268,6 +279,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, str(b.get("since", "")), str(b.get("until", "")), int(b.get("offset", 0)))),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
         ("POST", "/forget", lambda p, b: {"deleted": s.forget(p, _ids(b))}),
+        ("POST", "/ask", lambda p, b: a.ask(p, s, _str(b, "question") or "", b.get("history"))),
         ("POST", "/memories/correct", lambda p, b: a.correct_memory(
             p, s, _str(b, "id") or "", _str(b, "note") or "")),
         ("POST", "/memories/update", lambda p, b: _update_memory(s, p, b)),
@@ -288,11 +300,110 @@ def _forget_range(service: MemoryService, p: Principal, body: dict[str, Any]) ->
 def admin_router(admin: AdminService, store: Store, service: MemoryService) -> APIRouter:
     router = APIRouter()
     for method, path, fn in admin_routes(admin, service):
-        _add(router, store, method, "/api/admin" + path, fn)
+        _add(router, store, method, "/api/admin" + path, fn, max_body=MAX_ASK_BODY if path == "/ask" else MAX_BODY)
 
     _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(
         p, raw, q.get("label", ""), q.get("person", "")))
     _add_binary(router, store, "/api/admin/voice/test", lambda p, raw, q: admin.test_voice(p, raw, q.get("source", "")))
+
+    @router.get("/api/admin/audio/{segment_id}", include_in_schema=False)
+    async def segment_audio(request: Request, segment_id: str) -> Response:
+        async def serve(p: Principal, _: dict[str, Any]) -> Response:
+            path = await run_in_threadpool(service.segment_audio, p, segment_id)
+            return FileResponse(
+                path,
+                media_type="audio/wav",
+                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            )
+
+        return await _call_async(request, store, serve, write=False)
+
+    @router.post("/api/admin/ingest", include_in_schema=False)
+    async def ingest_upload(request: Request) -> Response:
+        async def upload(p: Principal, _: dict[str, Any]) -> dict[str, Any]:
+            if "write" not in p.scopes and "owner" not in p.scopes:
+                raise PermissionDenied(f"{p.name} 没有 write 权限")
+            if not request.headers.get("content-type", "").startswith("application/octet-stream"):
+                raise ApiError(415, "请使用 application/octet-stream 上传音频文件")
+            raw_name = request.query_params.get("filename", "")
+            base = Path(raw_name.replace("\\", "/")).name.strip()
+            ext = Path(base).suffix.lower()
+            if ext not in ALLOWED_AUDIO_EXTS:
+                ext = ".wav"
+            stem = re.sub(r"[^\w.-]+", "_", Path(base).stem).strip("._-") or "upload"
+            safe_name = f"{stem[:80]}{ext}"
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(prefix="locket-ingest-", suffix=ext, delete=False) as tmp:
+                    tmp_path = Path(tmp.name)
+                    total = 0
+                    async for chunk in request.stream():
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > MAX_INGEST_BYTES:
+                            raise ApiError(413, "音频文件超过 50 MB 上限")
+                        tmp.write(chunk)
+                if total == 0:
+                    raise InvalidInput("音频内容不能为空")
+                ingest = getattr(admin.rt, "ingest", None)
+                if ingest is not None:
+                    from .ingest import FileSource, SourceUnavailable
+
+                    try:
+                        await ingest.run_source(FileSource(tmp_path))
+                    except SourceUnavailable as err:
+                        raise InvalidInput(str(err)) from None
+                    except Exception as err:
+                        raise InvalidInput(f"无法解码音频文件: {err}") from None
+                return {"queued": True, "filename": safe_name}
+            finally:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+
+        return await _call_async(request, store, upload, write=True)
+
+    @router.get("/api/admin/events", include_in_schema=False)
+    async def admin_events(request: Request) -> Response:
+        try:
+            p = resolve_admin(request, store)
+            service._require(p, "read")
+        except ApiError as err:
+            return _error(err.status, str(err), **err.extra)
+        except PermissionDenied as err:
+            return _error(403, str(err))
+
+        def snapshot() -> str:
+            payload = {
+                "status": service.get_status(p),
+                "organize": admin.organize_status(p),
+                "asr_downloads": admin.downloads.states(),
+                "search": admin.search_status(p),
+            }
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+        async def stream() -> AsyncIterator[str]:
+            last_json: str | None = None
+            last_sent = time.monotonic()
+            while True:
+                if await request.is_disconnected():
+                    break
+                snap = await run_in_threadpool(snapshot)
+                now = time.monotonic()
+                if snap != last_json:
+                    last_json = snap
+                    last_sent = now
+                    yield f"data: {snap}\n\n"
+                elif now - last_sent >= 15.0:
+                    last_sent = now
+                    yield ": keepalive\n\n"
+                await asyncio.sleep(2.0)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @router.get("/api/admin/archive/export")
     async def archive_export(request: Request) -> Response:
@@ -365,6 +476,8 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
 
 
 MAX_AUDIO_BODY = 4 * 1024 * 1024
+MAX_INGEST_BYTES = 50 * 1024 * 1024
+ALLOWED_AUDIO_EXTS = frozenset({".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm", ".mp4", ".aac"})
 
 
 def _add_binary(
@@ -384,11 +497,13 @@ def _add_binary(
     router.add_api_route(path, endpoint, methods=["POST"], include_in_schema=False)
 
 
-def _add(router: APIRouter, store: Store, method: str, path: str, fn: Handler) -> None:
+def _add(
+    router: APIRouter, store: Store, method: str, path: str, fn: Handler, max_body: int = MAX_BODY,
+) -> None:
     write = method == "POST"
 
     async def endpoint(request: Request) -> Response:
-        return await _call(request, store, fn, write)
+        return await _call(request, store, fn, write, max_body=max_body)
 
     router.add_api_route(path, endpoint, methods=[method], include_in_schema=False)
 

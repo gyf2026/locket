@@ -1,0 +1,313 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Command,
+  Languages,
+  Mic,
+  MicOff,
+  Monitor,
+  Moon,
+  Pause,
+  Play,
+  Radio,
+  Sun,
+} from "lucide-react";
+import { useI18n } from "../i18n";
+import { apiGet, apiPost } from "../lib/api";
+import type { ThemePreference } from "../lib/theme";
+import type { InputSourceStatus, StatusResponse } from "../lib/types";
+import { navigateTo, type AppMode } from "../router";
+import { Badge, type BadgeTone } from "./Badge";
+import { Button } from "./Button";
+import { SegmentedControl } from "./SegmentedControl";
+import { useToast } from "./Toast";
+
+export interface TopBarProps {
+  mode: AppMode;
+  status: StatusResponse | null;
+  liveConnected: boolean;
+  themePreference: ThemePreference;
+  onCycleTheme: () => void;
+  onOpenCommandPalette: () => void;
+  onRefreshStatus: () => Promise<void>;
+}
+
+export function TopBar({
+  mode,
+  status,
+  liveConnected,
+  themePreference,
+  onCycleTheme,
+  onOpenCommandPalette,
+  onRefreshStatus,
+}: TopBarProps) {
+  const { t, lang, toggleLang } = useI18n();
+  const { toast, showError } = useToast();
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [inputs, setInputs] = useState<InputSourceStatus[]>([]);
+  const [loadingInputs, setLoadingInputs] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const loadInputs = useCallback(async () => {
+    setLoadingInputs(true);
+    try {
+      const res = await apiGet<{ items: InputSourceStatus[] }>("/api/admin/inputs");
+      setInputs(res.items || []);
+    } catch {
+      // Fall back to status snapshot if inputs endpoint is unreachable
+      setInputs([]);
+    } finally {
+      setLoadingInputs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!popoverOpen) return;
+    void loadInputs();
+    const onPointerDown = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPopoverOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [popoverOpen, loadInputs]);
+
+  const statusBadge = useMemo<{ label: string; tone: BadgeTone; recording: boolean }>(() => {
+    if (!status) {
+      return { label: t("连接中…"), tone: "neutral", recording: false };
+    }
+    if (!status.serve.running) {
+      return { label: t("服务未运行"), tone: "bad", recording: false };
+    }
+    const mic = status.mic;
+    const activeInputs = [
+      ...(mic && (mic.state === "listening" || mic.state === "paused")
+        ? [{ paused: mic.state === "paused" }]
+        : []),
+      ...(status.sources || []).filter((s) => s.name !== "mic" && (s.online || s.paused)),
+    ];
+    const nPaused = activeInputs.filter((x) => x.paused).length;
+    if (!activeInputs.length) {
+      const rec = mic?.state === "listening";
+      return { label: rec ? t("● 正在记录") : t("运行中"), tone: rec ? "ok" : "warn", recording: rec };
+    }
+    if (nPaused === activeInputs.length) {
+      return { label: t("已暂停收音"), tone: "warn", recording: false };
+    }
+    if (nPaused > 0) {
+      return { label: t("部分暂停"), tone: "warn", recording: true };
+    }
+    return { label: t("● 正在记录"), tone: "ok", recording: true };
+  }, [status, t]);
+
+  const toggleSourcePause = async (paused: boolean, source?: string) => {
+    const key = source ?? "__all__";
+    setBusyKey(key);
+    try {
+      await apiPost("/api/admin/listening", source ? { paused, source } : { paused });
+      toast(paused ? t("已暂停收音") : t("已恢复收音"));
+      await Promise.all([loadInputs(), onRefreshStatus()]);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const renderInputStatus = (item: InputSourceStatus) => {
+    if (item.paused) return <Badge tone="warn">{t("已暂停")}</Badge>;
+    if (item.kind === "mic" && !item.enabled) return <Badge>{t("已关闭")}</Badge>;
+    if (!item.online) return <Badge>{item.kind === "mic" ? t("未连接") : t("离线")}</Badge>;
+    if (item.muted) return <Badge tone="warn">{t("设备端静音")}</Badge>;
+    if (item.mode === "paused") return <Badge>{t("待命")}</Badge>;
+    return <Badge tone="ok">{t("正在记录")}</Badge>;
+  };
+
+  const usableInputs = inputs.filter((i) => i.kind !== "mic" || i.enabled);
+  const canPauseAll = usableInputs.some((i) => !i.paused);
+  const canResumeAll = usableInputs.some((i) => i.paused);
+
+  const themeLabel =
+    themePreference === "system"
+      ? t("主题：跟随系统")
+      : themePreference === "light"
+        ? t("主题：浅色")
+        : t("主题：深色");
+
+  const themeIcon =
+    themePreference === "system" ? (
+      <Monitor className="h-4 w-4" aria-hidden="true" />
+    ) : themePreference === "light" ? (
+      <Sun className="h-4 w-4" aria-hidden="true" />
+    ) : (
+      <Moon className="h-4 w-4" aria-hidden="true" />
+    );
+
+  return (
+    <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 backdrop-blur-sm">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+        <div className="flex items-center gap-3 sm:gap-5">
+          <a
+            href="#/journal/timeline"
+            className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)] no-underline"
+          >
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)]">
+              <Radio className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <span>Locket</span>
+          </a>
+
+          <SegmentedControl<AppMode>
+            value={mode}
+            ariaLabel={t("Locket 管理后台")}
+            onChange={(nextMode) => {
+              navigateTo(nextMode === "console" ? "#/console/overview" : "#/journal/timeline");
+            }}
+            options={[
+              { value: "journal", label: t("记忆手记") },
+              { value: "console", label: t("控制台") },
+            ]}
+          />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="relative" ref={popoverRef}>
+            <button
+              type="button"
+              onClick={() => setPopoverOpen((prev) => !prev)}
+              aria-expanded={popoverOpen}
+              aria-haspopup="dialog"
+              className="cursor-pointer border-0 bg-transparent p-0"
+            >
+              <Badge tone={statusBadge.tone} className="py-1 px-2.5 hover:opacity-90">
+                {statusBadge.recording ? (
+                  <Mic className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <MicOff className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>{statusBadge.label}</span>
+              </Badge>
+            </button>
+
+            {popoverOpen && (
+              <div
+                role="dialog"
+                aria-label={t("收音控制")}
+                className="lk-card absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] p-3.5 shadow-xl z-40"
+              >
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-sm font-semibold">{t("收音控制")}</span>
+                  <Badge tone={liveConnected ? "ok" : "neutral"}>
+                    {liveConnected ? t("实时连接") : t("轮询中")}
+                  </Badge>
+                </div>
+
+                {loadingInputs && inputs.length === 0 ? (
+                  <p className="my-2 text-xs text-[var(--text-muted)]">{t("加载中…")}</p>
+                ) : inputs.length === 0 ? (
+                  <p className="my-2 text-xs text-[var(--text-muted)]">
+                    {t("当前没有活跃输入源")}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {inputs.map((item) => {
+                      const label = item.name === "mic" ? t("电脑麦克风") : item.name;
+                      const isMicDisabled = item.kind === "mic" && !item.enabled;
+                      return (
+                        <div
+                          key={item.name}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-medium">{label}</div>
+                            <div className="mt-1">{renderInputStatus(item)}</div>
+                          </div>
+                          {!isMicDisabled && (
+                            <Button
+                              size="sm"
+                              variant={item.paused ? "primary" : "default"}
+                              disabled={busyKey !== null}
+                              onClick={() => toggleSourcePause(!item.paused, item.name)}
+                            >
+                              {item.paused ? (
+                                <Play className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <Pause className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              <span>{item.paused ? t("恢复") : t("暂停")}</span>
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {usableInputs.length > 0 && (
+                  <div className="mt-3 flex items-center gap-2 border-t border-[var(--border-hairline)] pt-2.5">
+                    <Button
+                      size="sm"
+                      className="flex-1"
+                      disabled={!canPauseAll || busyKey !== null}
+                      onClick={() => toggleSourcePause(true)}
+                    >
+                      {t("全部暂停")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      className="flex-1"
+                      disabled={!canResumeAll || busyKey !== null}
+                      onClick={() => toggleSourcePause(false)}
+                    >
+                      {t("全部恢复")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <Button
+            size="sm"
+            onClick={onOpenCommandPalette}
+            title={t("快速跳转或搜索")}
+            aria-label={t("快速跳转或搜索")}
+          >
+            <Command className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">K</span>
+          </Button>
+
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onCycleTheme}
+            title={themeLabel}
+            aria-label={themeLabel}
+          >
+            {themeIcon}
+          </Button>
+
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={toggleLang}
+            title={t("切换语言")}
+            aria-label={t("切换语言")}
+          >
+            <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{lang === "en" ? "中文" : "EN"}</span>
+          </Button>
+        </div>
+      </div>
+    </header>
+  );
+}

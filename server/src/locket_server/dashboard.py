@@ -67,4 +67,12 @@ def dashboard_router(
         except InvalidInput as err:
             raise HTTPException(400, str(err)) from None
 
+    @router.get("/api/days")
+    def api_days(request: Request, token: str | None = Query(default=None), month: str | None = None) -> dict[str, Any]:
+        p = principal(request, token)
+        try:
+            return service.get_days(p, month)
+        except InvalidInput as err:
+            raise HTTPException(400, str(err)) from None
+
     return router
