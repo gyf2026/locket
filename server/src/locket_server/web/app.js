@@ -517,12 +517,13 @@ async function pageSources(main) {
       h("h3", {}, t("ESP32 或其他设备")),
       h("p", { class: "muted small" }, t("WebSocket 发送 16kHz、16bit、单声道 PCM。首条消息 {\"type\":\"hello\",\"token\":\"…\"},或用 Authorization: Bearer 请求头。令牌需要 write 范围,在「Agent 与令牌」页创建。")),
       h("pre", { class: "code" }, wsUrl.replace("localhost", t("<电脑的局域网 IP>"))),
-      h("p", { class: "small" }, t("局域网设备要先在 "), h("a", { href: "#/access" }, t("网络接入")), t(" 页打开「允许局域网设备接入」,那里会列出完整地址。")),
+      h("p", { class: "small" }, t("在"), h("a", { href: "#/access" }, t("网络接入")), t("查看同网的 WS 地址或远程的 WSS 地址。")),
       h("h3", {}, t("手机")),
       h("p", { class: "muted small" }, t("手机浏览器只在 HTTPS 下允许录音。在 "), h("a", { href: "#/access" }, t("网络接入")), t(" 页开启 HTTPS 访问,再点「添加手机」,用手机扫二维码即可。")),
       h("h3", {}, t("小智设备")),
       h("p", { class: "muted small" }, s.sources.xiaozhi.enabled
-        ? t("设备配网时把 OTA 地址填成 http://<电脑的局域网 IP>:<端口>{0},然后在「设备」页输入屏幕上的激活码。唤起词:{1}", s.sources.xiaozhi.ota_path, s.sources.xiaozhi.wake_words.join(t("、")))
+        ? [t("小智支持局域网 OTA 和远程 HTTPS OTA。"), " ", h("a", { href: "#/devices" }, t("生成配网地址")), " ",
+          t("唤起词：{0}", s.sources.xiaozhi.wake_words.join(t("、")))]
         : t("小智设备接入已关闭。"))),
   );
 }
@@ -642,19 +643,22 @@ async function pageAccess(main) {
     notes.push(h("div", { class: "banner warn" }, t("以下修改需要重启服务才会生效:") + a.restart_needed.map(tb).join(t("、")) + " ", restartButton()));
   }
 
-  const lanCard = h("div", { class: "card" }, h("h2", {}, t("局域网接入(ESP32、小智设备)")),
+  const lanCard = h("section", { class: "card access-method" },
+    h("div", { class: "access-heading" }, h("h2", {}, t("局域网接入")), badge(a.lan_enabled ? t("已开启") : t("未开启"), a.lan_enabled ? "ok" : "")),
+    h("p", { class: "access-description" }, t("同一局域网内的 ESP32 和小智可直接连接。")),
     a.host_locked ? h("div", { class: "banner info" }, a.in_container
       ? t("容器里监听地址固定为 0.0.0.0,局域网设备可以直接访问宿主机的端口。")
       : t("监听地址被环境变量 LOCKET_SERVER_HOST 固定,这里不能修改。")) : null,
     h("label", { class: "check" }, h("input", { type: "checkbox", checked: a.lan_enabled, disabled: a.host_locked, onchange: async (e) => {
       try { await act(() => api("/api/admin/access/lan", { enabled: e.target.checked })); } catch (err) { /* 已提示 */ }
       route();
-    } }), h("span", {}, t("允许局域网设备接入(监听 0.0.0.0)。所有非本机请求仍然需要令牌。改完需要重启服务。"))),
+    } }), h("span", {}, t("允许局域网设备接入。更改后需重启 Locket。"))),
     a.lan_enabled && a.lan_urls.length ? h("table", {},
       h("tr", {}, h("th", {}, t("本机地址")), h("th", {}, t("流式音频(ESP32)")), h("th", {}, t("小智设备 OTA 地址"))),
       a.lan_urls.map((u) => h("tr", {}, h("td", {}, u.ip), h("td", {}, h("code", {}, u.ws)), h("td", {}, h("code", {}, u.ota)))))
       : h("p", { class: "muted small" }, a.lan_enabled ? t("没有检测到局域网地址。") : t("打开后这里会列出 ESP32 和小智设备要填的地址。")),
-    h("p", { class: "muted small" }, t("第一次打开时,Windows 和 macOS 可能弹出防火墙提示,请选择允许(专用网络)。")));
+    (a.xiaozhi_setup_bases || []).some((url) => url.startsWith("http://"))
+      ? h("a", { href: "#/devices" }, t("生成小智局域网配网地址")) : null);
 
   const funnelOk = h("input", { type: "checkbox" });
   const tsBody = [];
@@ -676,12 +680,12 @@ async function pageAccess(main) {
     tsBody.push(
       h("p", { class: "muted small" }, ts.port ? t("Locket 使用 Tailscale 的 HTTPS 端口 {0}。", ts.port) : t("Locket 会选一个没有被占用的 HTTPS 端口(优先 8443),不会改动你已有的 Tailscale Serve 和 Funnel 配置。")),
       h("div", { class: "row" },
-        h("button", { class: ts.mode === "serve" ? "" : "primary", disabled: ts.mode === "serve", onclick: () => set("serve") }, t("开启 Serve(推荐)")),
+        h("button", { disabled: ts.mode === "serve", onclick: () => set("serve") }, t("开启 Serve（仅 Tailnet）")),
         ts.mode !== "off" ? h("button", { class: "danger", onclick: () => set("off") }, t("关闭")) : null),
-      h("p", { class: "muted small" }, t("Serve:手机安装 Tailscale 并登录同一个账号后即可访问,外人访问不到。")),
+      h("p", { class: "muted small" }, t("Serve 仅供能访问你的 Tailnet 的网络使用。普通外部 Wi-Fi 上的小智可用 Funnel 或其他公网隧道。")),
       h("h3", {}, t("公网访问(Funnel)")),
       ts.funnel_allowed ? [
-        h("label", { class: "check" }, funnelOk, h("span", {}, t("我了解:开启后任何人都能访问这个地址(所有请求仍然需要令牌)。适合手机没有安装 Tailscale 的情况。"))),
+        h("label", { class: "check" }, funnelOk, h("span", {}, t("我了解，Funnel 会公开此地址。设备上传音频仍需有效令牌。"))),
         funnelFree ? null : h("p", { class: "muted small" }, t("Funnel 只能用 8443、10000、443 端口,它们都已经被别的服务使用。")),
         h("button", { disabled: ts.mode === "funnel" || !funnelFree, onclick: () => {
           if (!funnelOk.checked) { toast(t("请先勾选确认"), true); return; }
@@ -691,15 +695,27 @@ async function pageAccess(main) {
   }
 
   const pub = h("input", { type: "text", value: a.public_url, placeholder: "https://locket.example.com" });
-  const httpsCard = h("div", { class: "card" }, h("h2", {}, t("HTTPS 访问(手机、外网)")),
-    h("p", { class: "muted small" }, t("手机浏览器只在 HTTPS 下允许录音;设备在外面时也要通过 HTTPS 隧道接入。")),
-    h("h3", {}, "Tailscale"), tsBody,
-    h("h3", {}, t("其他隧道(Cloudflare Tunnel 等)")),
-    h("p", { class: "muted small" }, t("隧道转发到 http://127.0.0.1:") + a.port + t(",把它的公网地址填在这里,用于生成手机链接。")),
-    h("div", { class: "row" }, pub, h("button", { onclick: async () => {
-      try { await act(() => api("/api/admin/access/public_url", { url: pub.value.trim() }), t("已保存")); } catch (err) { /* 已提示 */ }
-      route();
-    } }, t("保存"))));
+  const publicBases = new Set((a.xiaozhi_setup_bases || []).filter((url) => url.startsWith("https://")));
+  const remoteBases = [...new Set([ts.url, a.public_url].filter((url) => url && url.startsWith("https://")))];
+  const httpsCard = h("section", { class: "card access-method" },
+    h("div", { class: "access-heading" }, h("h2", {}, t("HTTPS 远程接入")),
+      badge(remoteBases.length ? t("已配置") : t("未配置"), remoteBases.length ? "ok" : "")),
+    h("p", { class: "access-description" }, t("小智用 HTTPS 获取 OTA 配置，再用 WSS 连接。ESP32 可直接用 WSS 上传音频。")),
+    remoteBases.length ? remoteBases.map((url) => {
+      const base = url.replace(/\/$/, "");
+      const hostType = url === ts.url && ts.mode === "serve" ? t("仅 Tailnet") : t("公网");
+      return h("div", { class: "access-endpoint" }, h("h3", {}, hostType),
+        kv([[t("流式音频(ESP32)"), h("code", {}, base.replace(/^https:/, "wss:") + "/ws/audio")],
+          [t("小智设备 OTA 地址"), h("code", {}, base + "/xiaozhi/ota/")]]),
+        publicBases.has(url) ? h("a", { href: "#/devices" }, t("生成小智 HTTPS 配网地址")) : null);
+    }) : h("p", { class: "muted small" }, t("外部 Wi-Fi 或手机热点上的设备可通过 Funnel 或其他公网 HTTPS 隧道接入。")),
+    advanced(t("配置 Tailscale Serve / Funnel"), ...tsBody),
+    advanced(t("其他隧道(Cloudflare Tunnel 等)"),
+      h("p", { class: "muted small" }, t("将隧道转发到 {0}，并填写支持 WebSocket 的公网 HTTPS 地址。此地址用于小智、ESP32 和手机接入。", "http://127.0.0.1:" + a.port)),
+      h("div", { class: "row" }, pub, h("button", { onclick: async () => {
+        try { await act(() => api("/api/admin/access/public_url", { url: pub.value.trim() }), t("已保存")); } catch (err) { /* 已提示 */ }
+        route();
+      } }, t("保存")))));
 
   const phoneName = h("input", { type: "text", placeholder: t("名称,如 iphone"), maxlength: "30" });
   const phoneOut = h("div", {});
@@ -717,8 +733,8 @@ async function pageAccess(main) {
       phoneOut,
     ] : h("p", { class: "muted" }, t("先开启 Tailscale 访问，或填写其他隧道的公网地址。")));
 
-  setKids(main, h("h1", {}, t("网络接入")), ...notes, a.https_url ? phoneCard : null, lanCard,
-    advanced(t("HTTPS 与远程访问"), httpsCard), a.https_url ? null : phoneCard);
+  setKids(main, h("h1", {}, t("网络接入")), ...notes,
+    h("div", { class: "access-methods" }, lanCard, httpsCard), phoneCard);
 }
 
 // ---------- 页面:记忆 ----------
@@ -1157,9 +1173,12 @@ async function pageDevices(main) {
   const code = h("input", { type: "text", placeholder: t("6 位激活码"), maxlength: "6", inputmode: "numeric" });
   setKids(main, 
     h("h1", {}, t("设备")),
-    h("div", { class: "card" }, h("h2", {}, t("热点配网")),
+    h("div", { class: "card" }, h("h2", {}, t("小智热点配网")),
+      h("p", { class: "muted small" }, t("按小智将使用的网络选择配网地址。同一局域网可用本地地址，跨网可用公网 HTTPS。")),
       bases.length ? [h("div", { class: "row" }, base, generate), setupResult]
-        : h("p", { class: "muted small" }, t("请在「网络接入」启用局域网接入或配置公网地址。"))),
+        : h("p", { class: "muted small" },
+          t("请先启用局域网接入、Tailscale Funnel 或其他公网 HTTPS 隧道。"), " ",
+          h("a", { href: "#/access" }, t("网络接入")))),
     h("div", { class: "card" }, h("h2", {}, t("确认新设备")),
       h("p", { class: "muted small" }, t("小智设备第一次连上 Locket 时,屏幕会显示并朗读 6 位激活码。输入后设备才能上传音频。")),
       h("div", { class: "row" }, code, h("button", { class: "primary", onclick: async () => {
