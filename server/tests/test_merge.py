@@ -99,8 +99,8 @@ def test_migrates_v4_database(tmp_path: Path) -> None:
     assert s.search("旧版本留下的转写")[0].heard_by is None
     s.merge_heard_by([int(s.search("旧版本留下")[0].id[2:])], ["pendant"])
     s.close()
-    assert sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
-    assert list((tmp_path / "backups").glob("before-v6-*.sqlite3"))
+    assert sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert list((tmp_path / "backups").glob(f"before-v{SCHEMA_VERSION}-*.sqlite3"))
 
 
 # ---- Pipeline ----

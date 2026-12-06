@@ -129,8 +129,8 @@ _PROMPT: dict[str, dict[str, str]] = {
         "en": "You can use my personal memory hub, Locket, through the MCP server `locket`. It holds memories organized from what I say during the day (summaries, conversations, to-dos, people, a long-term profile) and what I did in other AI clients.",
     },
     "read": {
-        "zh": "- 开始对话时调用 `get_current_context` 了解我最近在做什么,需要长期背景时调用 `get_profile`。\n- 涉及我过去说过或做过的事时,用 `search_memory` 检索(可以按主题、人物、时间筛选),用 `find_activity` 和 `get_timeline` 找我在哪个客户端做过什么。引用记忆时说明时间和来源。",
-        "en": "- At the start of a conversation, call `get_current_context` to see what I've been doing; call `get_profile` for long-term background.\n- When something I said or did before matters, use `search_memory` (filter by topic, person or time), and `find_activity` and `get_timeline` for work in AI clients. Mention the time and source when you rely on a memory.",
+        "zh": "- 开始对话时调用 `get_current_context` 了解我最近在做什么,需要长期背景时调用 `get_profile`。\n- 涉及我过去说过或做过的事时,用 `search_memory` 检索(可以按主题、人物、时间筛选，别名放在 alternatives),用 `find_activity` 和 `get_timeline` 找我在哪个客户端做过什么。用 `get_conversation` 核对原话和说话人。引用记忆时说明 ID、时间和来源。",
+        "en": "- At the start of a conversation, call `get_current_context` to see what I've been doing; call `get_profile` for long-term background.\n- When something I said or did before matters, use `search_memory` (filter by topic, person or time and pass synonyms in alternatives), and `find_activity` and `get_timeline` for work in AI clients. Use `get_conversation` to verify quotes and speakers. Cite the memory ID, time and source.",
     },
     "read_only": {
         "zh": "- 这个令牌是只读的:不要尝试写入、修改或删除记忆。",

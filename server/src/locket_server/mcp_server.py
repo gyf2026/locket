@@ -26,7 +26,9 @@ Verify = Callable[[str], Principal | None]
 
 INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用户说话,本地转写并整理成记忆。
 开始对话时可以调用 get_current_context 了解用户最近在做什么,用 get_profile 了解用户的长期背景。
-回答涉及用户过去说过的话时,用 search_memory 检索,并说明时间和来源。
+回答涉及用户过去说过的话时,用 search_memory 检索。使用专名、项目名等短词,把别名和同义词放在 alternatives。
+以 id、time、source 引用证据。需要确认谁说了什么时,用 get_conversation 查转写,以 speaker_confirmed 为优先。
+有 needs_refresh 的摘要正在等待重整,请查原文再归因。交谈 details 提供决定、待办、承诺和参与人。
 记忆有索引:按日期用 get_day,按主题和人物先用 list_topics、list_people 查名称,再用 search_memory 的 topic、person 筛选。
 交谈记忆(kind=conversation)区分了用户本人和其他人,包含决定、用户的待办和对方答应的事;原文用 get_conversation。
 观察到值得长期记住的用户状态或偏好时,用 add_observation 写入(需要 write 权限)。
@@ -74,10 +76,9 @@ def build_mcp(
         return run(ctx, lambda p: service.get_current_context(p, minutes))
 
     @mcp.tool(
-        description="检索记忆,结果从新到旧。query 为关键词,多个词用空格分开表示都要出现;可以不给 query,"
-        "只按 kind(segment/summary/conversation/observation/profile)、topic、person 筛选。"
-        "topic 和 person 的取值见 list_topics、list_people。since/until 为 ISO 8601。"
-        "转写分段带 speaker:me 是用户本人,other 是其他人。需要 read。"
+        description="检索记忆正文、标题、标签和可用的语义索引。query 的关键词以空格分开,alternatives 可放最多四种别名或同义改写。"
+        "也可只按类型 kind、主题 topic、人物 person 或 ISO 8601 时间筛选。until 不含边界。"
+        "kind=segment 加 person 会按实际标注的说话人筛选原文。结果含 id、time、source、可用的 details 和 tags。用 get_conversation 核对原文。需要 read。"
     )
     def search_memory(
         ctx: Context,
@@ -88,10 +89,11 @@ def build_mcp(
         kind: str | None = None,
         topic: str | None = None,
         person: str | None = None,
+        alternatives: list[str] | None = None,
     ) -> dict[str, Any]:
-        return {
-            "items": run(ctx, lambda p: service.search_memory(p, query, since, until, limit, kind, topic, person))
-        }
+        return {"items": run(
+            ctx, lambda p: service.search_memory(p, query, since, until, limit, kind, topic, person, alternatives),
+        )}
 
     @mcp.tool(description="列出记忆中的主题及条目数、最近出现时间,按条目数排序。需要 read。")
     def list_topics(ctx: Context, since: str | None = None, limit: int = 50) -> dict[str, Any]:

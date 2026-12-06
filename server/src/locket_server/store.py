@@ -21,7 +21,7 @@ from typing import Any
 
 from .timeutil import from_iso, to_iso, utcnow
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SCOPES = frozenset({"read", "write", "delete", "admin"})  # 删除从写入中拆出(需求 25.2)
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS segments (
     text TEXT NOT NULL,
     speaker TEXT CHECK (speaker IN ('me', 'other')),
     speaker_label TEXT,
+    speaker_confirmed INTEGER NOT NULL DEFAULT 0,
     heard_by TEXT
 );
 CREATE INDEX IF NOT EXISTS segments_started ON segments(started_at);
@@ -94,6 +95,21 @@ CREATE TRIGGER IF NOT EXISTS segments_ad AFTER DELETE ON segments BEGIN
     INSERT INTO segments_fts(segments_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
 CREATE TABLE IF NOT EXISTS memories ({MEMORIES_COLUMNS});
+CREATE TABLE IF NOT EXISTS summary_state (
+    memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+    linked INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 0,
+    refreshed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS summary_segments (
+    memory_id INTEGER NOT NULL REFERENCES summary_state(memory_id) ON DELETE CASCADE,
+    segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+    PRIMARY KEY (memory_id, segment_id)
+);
+CREATE INDEX IF NOT EXISTS summary_segments_segment ON summary_segments(segment_id);
+CREATE TABLE IF NOT EXISTS summary_pending_segments (
+    segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS memories_created ON memories(created_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     text, content='memories', content_rowid='id', tokenize='trigram'
@@ -260,6 +276,8 @@ class MemoryItem:
     edited_by: str | None = None
     edited_at: str | None = None
     speaker_label: str | None = None
+    speaker_confirmed: bool | None = None
+    needs_refresh: bool | None = None
     heard_by: list[str] | None = None  # 转写:还被哪些来源听到(合并重复后)
 
     def to_dict(self) -> dict[str, Any]:
@@ -412,7 +430,7 @@ class Store:
         if not has_tables or version >= SCHEMA_VERSION:
             return False
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
-            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
+            1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6, 6: _migrate_v6_to_v7,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -558,27 +576,171 @@ class Store:
         tags: dict[str, list[str]] | None = None,
     ) -> int:
         with self._tx() as c:
-            cur = c.execute(
-                "INSERT INTO memories(source_id, created_at, kind, text, covers_from, covers_to, confidence,"
-                " title, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    source_id,
-                    to_iso(created_at or utcnow()),
-                    kind,
-                    text,
-                    to_iso(covers_from) if covers_from else None,
-                    to_iso(covers_to) if covers_to else None,
-                    confidence,
-                    title,
-                    json.dumps(details, ensure_ascii=False) if details else None,
-                ),
+            memory_id = self._insert_memory(
+                c, source_id, kind, text, created_at or utcnow(), covers_from, covers_to, confidence, title, details,
             )
-            memory_id = int(cur.lastrowid or 0)
-            c.executemany(
-                "INSERT OR IGNORE INTO memory_tags(memory_id, type, value) VALUES (?, ?, ?)",
-                [(memory_id, t, v) for t, v in normalize_tags(tags or {})],
-            )
+            self._insert_memory_tags(c, memory_id, tags)
             return memory_id
+
+    @staticmethod
+    def _insert_memory(
+        c: sqlite3.Connection, source_id: int, kind: str, text: str, created_at: datetime,
+        covers_from: datetime | None, covers_to: datetime | None, confidence: float | None,
+        title: str | None, details: dict[str, Any] | None,
+    ) -> int:
+        cur = c.execute(
+            "INSERT INTO memories(source_id, created_at, kind, text, covers_from, covers_to, confidence,"
+            " title, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (source_id, to_iso(created_at), kind, text, to_iso(covers_from) if covers_from else None,
+             to_iso(covers_to) if covers_to else None, confidence, title,
+             json.dumps(details, ensure_ascii=False) if details else None),
+        )
+        return int(cur.lastrowid or 0)
+
+    @staticmethod
+    def _insert_memory_tags(c: sqlite3.Connection, memory_id: int, tags: dict[str, list[str]] | None) -> None:
+        c.executemany(
+            "INSERT OR IGNORE INTO memory_tags(memory_id, type, value) VALUES (?, ?, ?)",
+            [(memory_id, t, v) for t, v in normalize_tags(tags or {})],
+        )
+
+    def set_segment_speaker(self, ids: list[str], person: str) -> int:
+        seg_ids, mem_ids = _split_ids(ids)
+        if not seg_ids or mem_ids:
+            raise ValueError("请选择转写片段")
+        seg_ids = list(dict.fromkeys(seg_ids))
+        marks = ",".join("?" * len(seg_ids))
+        speaker, label = ("me", "me") if person == "me" else ("other", f"person:{person}")
+        with self._tx() as c:
+            rows = c.execute(
+                f"SELECT id, speaker_label, speaker_confirmed FROM segments WHERE id IN ({marks})", seg_ids,
+            ).fetchall()
+            if len(rows) != len(seg_ids):
+                raise ValueError("部分转写已删除，请刷新后重试")
+            changed = [r[0] for r in rows if r[1] != label or not r[2]]
+            if not changed:
+                return 0
+            changed_marks = ",".join("?" * len(changed))
+            c.execute(
+                f"UPDATE segments SET speaker = ?, speaker_label = ?, speaker_confirmed = 1"
+                f" WHERE id IN ({changed_marks})", [speaker, label, *changed],
+            )
+            c.execute(
+                "INSERT INTO summary_state(memory_id, revision)"
+                " SELECT m.id, 1 FROM memories m JOIN sources src ON src.id = m.source_id"
+                " LEFT JOIN summary_state st ON st.memory_id = m.id"
+                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation') AND m.edited_at IS NULL"
+                f" AND (EXISTS (SELECT 1 FROM summary_segments l WHERE l.memory_id = m.id AND l.segment_id IN ({changed_marks}))"
+                " OR (COALESCE(st.linked, 0) = 0 AND EXISTS (SELECT 1 FROM segments s"
+                f" WHERE s.id IN ({changed_marks}) AND s.started_at >= m.covers_from"
+                " AND s.started_at < m.covers_to)))"
+                " ON CONFLICT(memory_id) DO UPDATE SET revision = revision + 1", [*changed, *changed],
+            )
+            c.execute(
+                "INSERT OR IGNORE INTO summary_pending_segments(segment_id)"
+                " SELECT s.id FROM segments s WHERE s.id <= (SELECT CAST(cursor AS INTEGER) FROM jobs"
+                " WHERE name = 'summarize')"
+                f" AND s.id IN ({changed_marks})"
+                " AND NOT EXISTS (SELECT 1 FROM summary_segments l WHERE l.segment_id = s.id)"
+                " AND NOT EXISTS (SELECT 1 FROM memories m JOIN sources src ON src.id = m.source_id"
+                " LEFT JOIN summary_state st ON st.memory_id = m.id"
+                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation') AND COALESCE(st.linked, 0) = 0"
+                " AND s.started_at >= m.covers_from AND s.started_at < m.covers_to)", changed,
+            )
+            return len(changed)
+
+    def summary_refreshes(self, limit: int = 20) -> list[tuple[int, int]]:
+        return [tuple(row) for row in self._query(
+            "SELECT st.memory_id, st.revision FROM summary_state st JOIN memories m ON m.id = st.memory_id"
+            " WHERE st.revision > 0 AND m.edited_at IS NULL ORDER BY st.memory_id LIMIT ?", (limit,),
+        )]
+
+    def unorganized_corrections(self, limit: int = 500) -> list[Segment]:
+        rows = self._query(
+            "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label"
+            " FROM summary_pending_segments p JOIN segments s ON s.id = p.segment_id"
+            " JOIN sources src ON src.id = s.source_id ORDER BY s.id LIMIT ?", (limit,),
+        )
+        return [Segment(*r) for r in rows]
+
+    def summary_refresh_count(self) -> int:
+        return int(self._query(
+            "SELECT COUNT(*) FROM summary_state st JOIN memories m ON m.id = st.memory_id"
+            " WHERE st.revision > 0 AND m.edited_at IS NULL",
+        )[0][0])
+
+    def summary_transcript(self, memory_id: str, limit: int = 500) -> list[MemoryItem]:
+        mid = _memory_id(memory_id)
+        rows = self._query(
+            "SELECT m.covers_from, m.covers_to, st.linked FROM memories m"
+            " LEFT JOIN summary_state st ON st.memory_id = m.id WHERE m.id = ?", (mid,),
+        )
+        if not rows:
+            return []
+        start, end, linked = rows[0]
+        if linked:
+            return self._segments_where(
+                "s.id IN (SELECT segment_id FROM summary_segments WHERE memory_id = ?)", [mid], limit,
+            )
+        if start and end:
+            return self._segments_where("s.started_at >= ? AND s.started_at < ?", [start, end], limit)
+        return []
+
+    def save_summary(
+        self, source_id: int, window: list[Segment], now: datetime, cursor: int,
+        kind: str, text: str, title: str | None, details: dict[str, Any], tags: dict[str, list[str]],
+        refresh: tuple[int, int] | None = None, *, retry_skipped: bool = False,
+    ) -> bool:
+        with self._tx() as c:
+            if refresh is None and not retry_skipped:
+                row = c.execute("SELECT cursor FROM jobs WHERE name = 'summarize'").fetchone()
+                if int((row[0] if row else None) or 0) != cursor:
+                    return False
+            if window:
+                ids = [item.id for item in window]
+                labels = c.execute(
+                    f"SELECT id, speaker_label FROM segments WHERE id IN ({','.join('?' * len(ids))})", ids,
+                )
+                if dict(labels) != {item.id: item.speaker_label for item in window}:
+                    return False
+            if retry_skipped:
+                selection = f"FROM summary_pending_segments WHERE segment_id IN ({','.join('?' * len(ids))})"
+                if c.execute(f"SELECT COUNT(*) {selection}", ids).fetchone()[0] != len(ids):
+                    return False
+                c.execute(f"DELETE {selection}", ids)
+            if refresh is not None:
+                mid, revision = refresh
+                updated = c.execute(
+                    "UPDATE summary_state SET revision = 0, refreshed_at = ?"
+                    " WHERE memory_id = ? AND revision = ? AND EXISTS"
+                    " (SELECT 1 FROM memories WHERE id = ? AND edited_at IS NULL)",
+                    (to_iso(now), mid, revision, mid),
+                )
+                if not updated.rowcount:
+                    return False
+                if text:
+                    c.execute(
+                        "UPDATE memories SET kind = ?, text = ?, title = ?, details = ? WHERE id = ?",
+                        (kind, text, title, json.dumps(details, ensure_ascii=False) if details else None, mid),
+                    )
+                    c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))
+                    c.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
+                    self._insert_memory_tags(c, mid, tags)
+            else:
+                if text:
+                    first = min(item.started_at for item in window)
+                    last = max(item.ended_at for item in window)
+                    mid = self._insert_memory(c, source_id, kind, text, now, from_iso(first), from_iso(last), None, title, details)
+                    self._insert_memory_tags(c, mid, tags)
+                    c.execute("INSERT INTO summary_state(memory_id, linked) VALUES (?, 1)", (mid,))
+                    c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in window])
+                if not retry_skipped:
+                    c.execute(
+                        "INSERT INTO jobs(name, last_run_at, cursor) VALUES ('summarize', ?, ?)"
+                        " ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at, cursor = excluded.cursor",
+                        (to_iso(now), str(window[-1].id)),
+                    )
+            return True
 
     def tag_counts(self, tag_type: str, since: datetime | None = None, limit: int = 100) -> list[dict[str, Any]]:
         """某类标签的取值、条目数和最近出现时间,按条目数从多到少。"""
@@ -606,18 +768,21 @@ class Store:
         source: str | None = None,
         ids: list[int] | None = None,
     ) -> list[MemoryItem]:
-        """关键词检索,可加筛选。没有关键词时只按筛选列出记忆;按标签或来源筛选时不返回原始分段。
-        ids 不为空时只在这些记忆里筛选(用于语义检索的候选),不返回原始分段。"""
+        """按词或筛选条件检索。显式查询 segment 时 person 匹配说话人，否则匹配记忆人物标签。
+        ids 用于过滤语义检索候选。"""
         terms = query.split()
         tagged = bool(topic or person or source or ids is not None)
-        if not terms and not tagged and not kinds:
+        if not terms and not tagged and not kinds and not (since or until):
             return []
-        want_segments = not tagged and (kinds is None or "segment" in kinds) and bool(terms or kinds)
+        want_segments = (kinds is None or "segment" in kinds) and (
+            (not tagged and bool(terms or kinds or since or until))
+            or (kinds == ["segment"] and person and not (topic or source or ids is not None))
+        )
         mem_kinds = [k for k in kinds if k != "segment"] if kinds else None
         want_memories = mem_kinds is None or bool(mem_kinds)
         items: list[MemoryItem] = []
         if want_segments:
-            items += self._search_segments(terms, since, until, limit)
+            items += self._search_segments(terms, since, until, limit, person)
         if want_memories:
             items += self._search_memories(terms, since, until, limit, mem_kinds, topic, person, source, ids)
         items.sort(key=lambda i: i.at, reverse=True)
@@ -694,11 +859,20 @@ class Store:
         rows: list[SegmentInput],
         language: str | None,
         heard_by: list[str],
+        *,
+        protect_confirmed: bool = False,
     ) -> list[int]:
-        """一个事务里删除旧转写及其录音,写入更完整的新转写。返回新行的 id。"""
+        """原子替换重复转写。已确认说话人的转写及其同一录音由调用方保留。"""
         marks = ",".join("?" * len(old_ids))
         heard = ",".join(n.replace(",", "_") for n in dict.fromkeys(heard_by) if n) or None
         with self._tx() as c:
+            if protect_confirmed and c.execute(
+                f"SELECT 1 FROM segments s WHERE (s.id IN ({marks}) OR s.audio_id IN"
+                f" (SELECT audio_id FROM segments WHERE id IN ({marks}))) AND (s.speaker_confirmed = 1"
+                " OR s.id <= COALESCE((SELECT CAST(cursor AS INTEGER) FROM jobs WHERE name = 'summarize'), 0)) LIMIT 1",
+                (*old_ids, *old_ids),
+            ).fetchone():
+                return []
             audio = [(r[0], r[1]) for r in c.execute(
                 f"SELECT DISTINCT a.id, a.path FROM audio a JOIN segments s ON s.audio_id = a.id WHERE s.id IN ({marks})", old_ids)]  # fmt: skip
             c.execute(f"DELETE FROM segments WHERE id IN ({marks})", old_ids)
@@ -716,9 +890,16 @@ class Store:
         return ids
 
     def _search_segments(
-        self, terms: list[str], since: datetime | None, until: datetime | None, limit: int
+        self, terms: list[str], since: datetime | None, until: datetime | None, limit: int, person: str | None,
     ) -> list[MemoryItem]:
         where, params = _time_filter("s.started_at", since, until)
+        if person:
+            name = person.strip()
+            if name.casefold() in {"me", "我"}:
+                where.append("s.speaker = 'me'")
+            else:
+                where.append("s.speaker_label = ? COLLATE NOCASE")
+                params.append(f"person:{name}")
         if terms:
             match_sql, match_params = _match_clause("s", "segments_fts", terms)
             where, params = [match_sql, *where], match_params + params
@@ -746,8 +927,14 @@ class Store:
             where.append("src.name = ?")
             params.append(source)
         if terms:
-            match_sql, match_params = _match_clause("m", "memories_fts", terms)
-            where, params = [match_sql, *where], match_params + params
+            for term in terms:
+                match_sql, match_params = _match_clause("m", "memories_fts", [term])
+                where.append(
+                    f"({match_sql} OR m.title LIKE ? ESCAPE '\\' OR EXISTS"
+                    " (SELECT 1 FROM memory_tags tag WHERE tag.memory_id = m.id AND tag.value LIKE ? ESCAPE '\\'))"
+                )
+                pattern = f"%{_escape_like(term)}%"
+                params.extend([*match_params, pattern, pattern])
         if kinds:
             where.append(f"m.kind IN ({','.join('?' * len(kinds))})")
             params.extend(kinds)
@@ -759,15 +946,19 @@ class Store:
                 params.extend([tag_type, value.strip()])
         return self._memories_where(" AND ".join(where) or "1", params, limit, newest_first=True)
 
+    def transcript_between(self, since: datetime, until: datetime, limit: int, offset: int) -> list[MemoryItem]:
+        return self._segments_where("s.started_at >= ? AND s.started_at < ?", [to_iso(since), to_iso(until)],
+                                    limit, offset=offset)
+
     def _segments_where(
-        self, where: str, params: list[Any], limit: int, newest_first: bool = False
+        self, where: str, params: list[Any], limit: int, newest_first: bool = False, offset: int = 0,
     ) -> list[MemoryItem]:
         order = "DESC" if newest_first else "ASC"
         rows = self._query(
-            "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, s.speaker_label, s.heard_by, src.name, src.kind"
+            "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, s.speaker_label, s.speaker_confirmed, s.heard_by, src.name, src.kind"
             " FROM segments s JOIN sources src ON src.id = s.source_id"
-            f" WHERE {where} ORDER BY s.started_at {order} LIMIT ?",
-            [*params, limit],
+            f" WHERE {where} ORDER BY s.started_at {order}, s.id {order} LIMIT ? OFFSET ?",
+            [*params, limit, offset],
         )
         return [
             MemoryItem(
@@ -781,6 +972,7 @@ class Store:
                 language=r["language"],
                 speaker=r["speaker"],
                 speaker_label=r["speaker_label"],
+                speaker_confirmed=True if r["speaker_confirmed"] else None,
                 heard_by=_split_names(r["heard_by"]) or None,
             )
             for r in rows
@@ -792,8 +984,9 @@ class Store:
         order = "DESC" if newest_first else "ASC"
         rows = self._query(
             f"SELECT m.id, m.kind, m.text, {MEMORY_AT} AS at, m.covers_to, m.confidence, m.title, m.details,"
-            " m.edited_by, m.edited_at, src.name, src.kind AS skind"
+            " m.edited_by, m.edited_at, st.revision, src.name, src.kind AS skind"
             " FROM memories m JOIN sources src ON src.id = m.source_id"
+            " LEFT JOIN summary_state st ON st.memory_id = m.id"
             f" WHERE {where} ORDER BY at {order}, m.id {order} LIMIT ?",
             [*params, limit],
         )
@@ -813,6 +1006,7 @@ class Store:
                 tags=tags.get(r["id"]),
                 edited_by=r["edited_by"],
                 edited_at=r["edited_at"],
+                needs_refresh=True if r["revision"] and not r["edited_at"] else None,
             )
             for r in rows
         ]
@@ -1022,6 +1216,11 @@ class Store:
         }
         return [(i, reasons.get(int(i.id[2:]), "")) for i in items]
 
+    def refreshed_between(self, since: datetime, until: datetime) -> list[MemoryItem]:
+        return self._memories_where(
+            "st.refreshed_at >= ? AND st.refreshed_at < ?", [to_iso(since), to_iso(until)], 200,
+        )
+
     def _snapshot(self, c: sqlite3.Connection, mid: int) -> dict[str, Any]:
         row = c.execute("SELECT text, title, details FROM memories WHERE id = ?", (mid,)).fetchone()
         if row is None:
@@ -1044,14 +1243,18 @@ class Store:
         )
         return [(r[0], r[1]) for r in rows]
 
-    def put_vectors(self, model: str, rows: list[tuple[int, bytes]]) -> None:
-        """写入或替换向量。计算期间被删除的记忆跳过。"""
+    def put_vectors(
+        self, model: str, rows: list[tuple[int, bytes]], *, expected: dict[int, str] | None = None,
+    ) -> None:
+        """只写入仍与计算时内容一致的记忆向量。"""
         with self._tx() as c:
             for mid, blob in rows:
                 c.execute(
                     "INSERT OR REPLACE INTO memory_vectors(memory_id, model, vector)"
-                    " SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?)",
-                    (mid, model, blob, mid),
+                    " SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?"
+                    " AND (? IS NULL OR COALESCE(title || '\n', '') || text = ?))",
+                    (mid, model, blob, mid, expected.get(mid) if expected else None,
+                     expected.get(mid) if expected else None),
                 )
 
     def vector_signature(self, model: str) -> tuple[int, int]:
@@ -1349,6 +1552,29 @@ class Store:
         )
         return [VoiceSample(*r) for r in rows]
 
+    def voice_segments(self, ids: list[str], person: str) -> list[sqlite3.Row]:
+        seg_ids, mem_ids = _split_ids(ids)
+        if not seg_ids or mem_ids:
+            raise ValueError("请选择转写片段")
+        marks = ",".join("?" * len(seg_ids))
+        label = "me" if person == "me" else f"person:{person}"
+        rows = self._query(
+            "SELECT a.id, a.path, a.voice_source, a.started_at AS audio_at, s.started_at, s.ended_at"
+            " FROM segments s JOIN audio a ON a.id = s.audio_id"
+            f" WHERE s.id IN ({marks}) AND a.voice_source != '' AND s.speaker_confirmed = 1 AND s.speaker_label = ?"
+            " ORDER BY a.id, s.started_at, s.id", (*seg_ids, label),
+        )
+        if len(rows) != len(set(seg_ids)):
+            raise ValueError("所选片段须已标为此人，且设备录音仍在保留期内")
+        overlap = self._query(
+            f"SELECT 1 FROM segments s JOIN segments other ON other.audio_id = s.audio_id"
+            f" AND other.id NOT IN ({marks}) AND other.started_at < s.ended_at AND other.ended_at > s.started_at"
+            f" WHERE s.id IN ({marks}) LIMIT 1", (*seg_ids, *seg_ids),
+        )
+        if overlap:
+            raise ValueError("所选片段与未选中的转写重叠，请选择该人独自发言的片段")
+        return rows
+
     def voice_recordings(self, minimum: float, maximum: float, audio_id: int | None = None) -> list[sqlite3.Row]:
         filters, params = (" AND a.id = ?", (audio_id,)) if audio_id is not None else ("", ())
         return self._query(
@@ -1510,6 +1736,12 @@ def _split_ids(ids: list[str]) -> tuple[list[int], list[int]]:
 
 def _split_names(raw: str | None) -> list[str]:
     return [n for n in (raw or "").split(",") if n]
+
+
+def _migrate_v6_to_v7(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(segments)")}
+    if columns and "speaker_confirmed" not in columns:
+        conn.execute("ALTER TABLE segments ADD COLUMN speaker_confirmed INTEGER NOT NULL DEFAULT 0")
 
 
 def _migrate_v5_to_v6(conn: sqlite3.Connection) -> None:

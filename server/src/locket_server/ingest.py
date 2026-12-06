@@ -259,15 +259,17 @@ class Pipeline:
         better = len(normalize(result.text)) > old_len * BETTER_FACTOR
         cursor = self.store.get_job("summarize")
         summarized_up_to = int(cursor.cursor) if cursor and cursor.cursor else 0
-        unsummarized = all(max(g.ids) > summarized_up_to for g in dups)
+        unsummarized = all(min(g.ids) > summarized_up_to for g in dups)
         self._counts["merged"] += 1
         old_ids = [i for g in dups for i in g.ids]
         if better and unsummarized:  # 新的明显更完整,而且旧的还没被整理:用新的替换旧的
             heard = [n for g in dups for r in g.rows for n in (r.source, *r.heard_by)]
             new_ids = self.store.replace_segments(
-                old_ids, job.source_id, job.audio_id, utterances, result.language, heard
-            )  # fmt: skip
-            return [Utterance(i, text, speaker, start) for i, (start, _e, text, speaker, _label) in zip(new_ids, utterances)]
+                old_ids, job.source_id, job.audio_id, utterances, result.language, heard, protect_confirmed=True,
+            )
+            if new_ids:
+                return [Utterance(i, text, speaker, start)
+                        for i, (start, _e, text, speaker, _label) in zip(new_ids, utterances)]
         # 保留已有的,记下新来源也听到了;这份重复的转写不入库,录音原件删除
         self.store.merge_heard_by(old_ids, [job.source_name])
         self.store.discard_audio(job.audio_id)

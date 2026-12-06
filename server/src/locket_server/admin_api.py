@@ -236,6 +236,9 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
         ("POST", "/voice/enroll_recording", lambda p, b: a.enroll_voice_recording(
             p, b.get("audio_id"), str(b.get("label") or ""), str(b.get("person") or ""))),
+        ("POST", "/voice/enroll_segments", lambda p, b: a.enroll_voice_segments(
+            p, _ids(b), _str(b, "person") or "", bool(_bool(b, "consent")))),
+        ("POST", "/segments/speaker", lambda p, b: a.label_segments(p, _ids(b), _str(b, "person") or "")),
         ("POST", "/voice/forget", lambda p, b: a.forget_voiceprint(p)),
         ("POST", "/voice/samples/delete", lambda p, b: a.delete_voice_sample(p, b.get("id"))),
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
@@ -259,7 +262,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/search", lambda p, b: {"items": s.search_memory(
             p, b.get("q", ""), b.get("since"), b.get("until"), int(b.get("limit", 30)), b.get("kind") or None,
             b.get("topic") or None, b.get("person") or None)}),  # fmt: skip
-        ("GET", "/segments", lambda p, b: {"items": s.list_between(p, str(b.get("since")), str(b.get("until")), 200)}),
+        ("GET", "/segments", lambda p, b: s.transcript_page(
+            p, str(b.get("since", "")), str(b.get("until", "")), int(b.get("offset", 0)))),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
         ("POST", "/forget", lambda p, b: {"deleted": s.forget(p, _ids(b))}),
         ("POST", "/memories/update", lambda p, b: _update_memory(s, p, b)),

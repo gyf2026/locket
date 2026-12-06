@@ -158,7 +158,9 @@ class SemanticSearch:
             if not rows:
                 break
             vectors = self.embedder.embed([text for _, text in rows])
-            self.store.put_vectors(self.embedder.name, [(mid, v.tobytes()) for (mid, _), v in zip(rows, vectors)])
+            self.store.put_vectors(
+                self.embedder.name, [(mid, v.tobytes()) for (mid, _), v in zip(rows, vectors)], expected=dict(rows),
+            )
             done += len(rows)
         return done
 

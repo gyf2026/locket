@@ -21,7 +21,8 @@ SYSTEM_PROMPT = """你是 Locket 的记忆整理助手,帮用户查找和管理�
 交谈记忆(conversation,含决定、用户的待办 my_todos、对方答应的事 their_commitments)、Agent 写入的观察(observation)和长期画像(profile)。
 记忆带主题和人物标签。问某个主题或某个人时,先用 list_tags 查到准确名称,再用 search_memory 的 topic、person 筛选。
 问某一天发生了什么时用 get_day。
-每条记忆有 id(s: 开头是转写,m: 开头是其他记忆)、时间和来源。
+每条记忆有 id(s: 开头是转写,m: 开头是其他记忆)、时间和来源。检索时优先用短关键词,别名或同义词放在 alternatives。
+核对谁说了什么时,调用 get_conversation 查原文,优先采用 speaker_confirmed 的标记。needs_refresh 表示摘要等待重整。
 
 规则:
 - 只根据工具返回的内容回答,不要编造。找不到就直说。回答时提到时间和来源。
@@ -37,12 +38,12 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_memory",
-            "description": "检索记忆,结果按时间从新到旧。query 为关键词(多个词用空格分开表示都要出现),"
-            "可以不给 query,只用 kind、topic、person 筛选。",
+            "description": "检索正文、标题、标签。query 为关键词,alternatives 为别名或同义改写。也可只按类型、主题、人物或时间筛选。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
+                    "alternatives": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
                     "since": {"type": "string", "description": "起始时间,ISO 8601"},
                     "until": {"type": "string", "description": "结束时间(不含),ISO 8601"},
                     "kind": {"type": "string", "enum": ["segment", "summary", "conversation", "observation", "profile"]},
@@ -116,7 +117,7 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "keep_audio",
-            "description": "保存转写对应的录音原件,不受 24 小时自动删除影响。ids 为 s: 开头的转写 id。",
+            "description": "保存转写对应的录音原件,不受录音保留期自动删除影响。ids 为 s: 开头的转写 id。",
             "parameters": {
                 "type": "object",
                 "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
@@ -219,7 +220,7 @@ class MemoryAgent:
         if name == "search_memory":
             return {"items": svc.search_memory(p, str(args.get("query", "")), args.get("since"), args.get("until"),
                                                int(args.get("limit", 20)), args.get("kind"), args.get("topic"),
-                                               args.get("person"))}  # fmt: skip
+                                               args.get("person"), args.get("alternatives"))}  # fmt: skip
         if name == "list_tags":
             return {"tags": svc.list_tags(p, str(args.get("type", "topic")))}
         if name == "get_day":

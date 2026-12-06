@@ -49,7 +49,7 @@ def test_conversation_detected_and_structured(store: Store) -> None:
     assert "[17:30 我] 老王" in prompt[1]["content"] and "[17:31 他人]" in prompt[1]["content"]
     m = store.memories(kinds=["conversation"])[0]
     assert m.title == "预算会议"
-    assert m.details == {"decisions": ["预算上限五十万"], "my_todos": ["周五前出预算表"], "their_commitments": ["老王去问财务"]}
+    assert m.details == {"decisions": ["预算上限五十万"], "my_todos": ["周五前出预算表"], "their_commitments": ["老王去问财务"], "participants": ["me", "other"]}
     assert m.tags == {"topic": ["预算"], "person": ["老王"], "keyword": ["预算表", "财务"]}
     assert "对方答应:老王去问财务" in m.text
     assert store.search("财务")[0].kind in {"conversation", "segment"}
@@ -64,7 +64,7 @@ def test_self_talk_is_summary(store: Store) -> None:
     Summarizer(store, fake, SH).run_summary(NOW)
     assert "their_commitments" not in fake.requests[0]["messages"][0]["content"]
     m = store.memories(kinds=["summary"])[0]
-    assert m.tags == {"topic": ["演示"]} and m.details == {"my_todos": ["剪视频"]}
+    assert m.tags == {"topic": ["演示"]} and m.details == {"my_todos": ["剪视频"], "participants": ["me", "other"]}
 
 
 def test_existing_topics_offered(store: Store) -> None:
@@ -111,3 +111,51 @@ def test_render_text_labels_follow_language() -> None:
     assert render_text("Talked about the case", {"decisions": ["ship Friday"], "my_todos": ["a", "b"]}) == (
         "Talked about the case\nDecisions: ship Friday\nMy to-dos: a; b"
     )
+
+
+def test_relabels_existing_summary_in_place_with_exact_evidence(store: Store) -> None:
+    from locket_server.service import MemoryService
+    from locket_server.store import Principal
+
+    start = NOW - timedelta(minutes=15)
+    desk = store.ensure_source("desk", "device")
+    first = store.add_segment(desk, None, start, start + timedelta(seconds=7), "zh", "预算建议保持现在的价格", "me")
+    second = store.add_segment(desk, None, start + timedelta(seconds=8), start + timedelta(seconds=12),
+                               "zh", "我会跟财务确认", "other", "speaker:2")
+    chat = FakeChatClient(['{"summary":"等待确认。"}', '{"summary":"孟晴会向财务确认。","keywords":["收支审查"]}'])
+    summarizer = Summarizer(store, chat, SH)
+    svc = MemoryService(store, SH)
+    reader = Principal("reader", frozenset({"read"}))
+    assert summarizer.run_summary(NOW) == 1
+    mid = store.memories()[0].id
+    late = store.add_segment(desk, None, start + timedelta(seconds=3), start + timedelta(seconds=4), "zh", "迟来的转写")
+    store.set_segment_speaker([f"s:{late}"], "迟到者")
+    assert store.summary_refresh_count() == 0
+    store.set_segment_speaker([f"s:{second}"], "孟晴")
+    assert store.summary_refresh_count() == 1
+    evidence = svc.get_conversation(reader, mid)
+    assert evidence["memory"]["needs_refresh"]
+    assert [item["id"] for item in evidence["transcript"]] == [f"s:{first}", f"s:{second}"]
+    assert evidence["transcript"][1]["speaker_confirmed"]
+    # Keep the newly arrived line pending while testing the existing summary refresh.
+    assert summarizer.run_summary(NOW, settle=timedelta(hours=1)) == 1
+    evidence = svc.get_conversation(reader, mid)
+    assert "needs_refresh" not in evidence["memory"]
+    assert evidence["memory"]["details"]["participants"] == ["me", "person:孟晴"]
+    assert "孟晴" in chat.requests[1]["messages"][1]["content"]
+    assert svc.search_memory(reader, query="无匹配", alternatives=["收支审查", "孟晴"])[0]["id"] == mid
+
+
+def test_correcting_previously_skipped_line_requeues_without_rewinding(store: Store) -> None:
+    start = NOW - timedelta(minutes=15)
+    desk = store.ensure_source("desk", "device")
+    row = store.add_segment(desk, None, start, start + timedelta(seconds=3), "en", "I will review the quote.")
+    chat = FakeChatClient(['{"skip":true}', '{"summary":"Alex will review the quote."}'])
+    summarize = Summarizer(store, chat, SH)
+    assert summarize.run_summary(NOW) == 0
+    store.set_segment_speaker([f"s:{row}"], "Alex")
+    assert summarize.pending() == 1
+    assert summarize.run_summary(NOW) == 1
+    assert summarize.pending() == 0
+    assert store.get_job("summarize").cursor == str(row)
+    assert store.memories()[0].tags == {"person": ["Alex"]}

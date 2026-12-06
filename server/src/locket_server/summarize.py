@@ -33,6 +33,7 @@ SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户随
 要求:
 - 使用转写中的主要语言。只写有依据的内容,不要编造;没有的字段给空列表。
 - topics 是 1 到 3 个简短的主题词。已有主题:{topics}。意思相同时必须沿用已有主题的写法。
+- 以已标注的姓名为准。匿名说话人编号只在各自设备和录音会话内有意义。待办和承诺只归给原文中明确承担的人。
 - people 是提到的人名或称呼(如「老王」),不要写「我」「他人」。keywords 是 3 到 6 个便于检索的关键词。
 - 没有实质内容(只有寒暄、噪声、无意义片段)时输出 {{"skip": true}}。"""
 
@@ -106,7 +107,9 @@ class Summarizer:
     def pending(self) -> int:
         """还没整理的转写句数。"""
         job = self.store.get_job(SUMMARY_JOB)
-        return len(self.store.segments_after(int(job.cursor) if job and job.cursor else 0))
+        return len(self.store.segments_after(int(job.cursor) if job and job.cursor else 0)) + len(
+            self.store.unorganized_corrections(),
+        )
 
     # ---- 摘要 ----
 
@@ -118,15 +121,65 @@ class Summarizer:
         cursor = int(job.cursor) if job and job.cursor else 0
         segments = self.store.segments_after(cursor)
         written = 0
+        refresh_failed = False
+        for mid, revision in self.store.summary_refreshes():
+            window = [
+                Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
+                        item.language, item.text, item.speaker, item.speaker_label)
+                for item in self.store.summary_transcript(f"m:{mid}")
+            ]
+            refreshed = self._organize_window(window, now, cursor, refresh=(mid, revision))
+            if not refreshed:
+                refresh_failed = refreshed is None
+                break
+            written += 1
+        for window in self._windows(self.store.unorganized_corrections(), now, timedelta(0)):
+            result = self._organize_window(window, now, cursor, retry_skipped=True)
+            if not result:
+                refresh_failed = refresh_failed or result is None
+                break
+            written += int(result == "written")
         for window in self._windows(segments, now, self.settle if settle is None else settle):
-            is_conversation = _is_conversation(window)
-            text = self._ask(self._summary_prompt(is_conversation), self._format_segments(window))
-            if text is None:
+            saved = self._organize_window(window, now, cursor)
+            if saved is None:
                 return None if written == 0 else written
-            if text and self._save_summary(window, text, is_conversation):
-                written += 1
-            self.store.set_job(SUMMARY_JOB, now, str(window[-1].id))
-        return written
+            if not saved:
+                break
+            cursor = window[-1].id
+            written += int(saved == "written")
+        return None if refresh_failed and written == 0 else written
+
+    def _organize_window(
+        self, window: list[Segment], now: datetime, cursor: int, refresh: tuple[int, int] | None = None,
+        *, retry_skipped: bool = False,
+    ) -> str | None:
+        conversation = _is_conversation(window)
+        reply = self._ask(self._summary_prompt(conversation), self._format_segments(window)) if window else ""
+        if reply is None:
+            return None
+        data = parse_json_object(reply) or {"summary": reply}
+        body = "" if data.get("skip") else str(data.get("summary") or "").strip()
+        details: dict[str, Any] = {k: values for k in DETAIL_FIELDS if (values := _str_list(data.get(k)))}
+        participants = list(dict.fromkeys(
+            s.speaker_label or s.speaker for s in window if s.speaker_label or s.speaker
+        ))
+        if participants:
+            details["participants"] = participants
+        people = [label[7:] for label in participants if label.startswith("person:")]
+        tags = {
+            "topic": _str_list(data.get("topics")),
+            "person": people + _str_list(data.get("people")),
+            "keyword": _str_list(data.get("keywords")),
+        }
+        title = str(data.get("title") or "").strip()[:60] or None
+        if refresh and not body:
+            body, title, details, tags = "这段转写没有提取到可整理的内容。", None, {}, {}
+        source_id = self.store.ensure_source(SYSTEM_SOURCE, "system")
+        saved = self.store.save_summary(
+            source_id, window, now, cursor, "conversation" if conversation else "summary",
+            render_text(body, details) if body else "", title, details, tags, refresh, retry_skipped=retry_skipped,
+        )
+        return ("written" if body else "skipped") if saved else ""
 
     def _windows(self, segments: list[Segment], now: datetime, settle: timedelta) -> list[list[Segment]]:
         windows: list[list[Segment]] = []
@@ -134,7 +187,9 @@ class Summarizer:
         size = 0
         for s in segments:
             starts_new = current and (
-                from_iso(s.started_at) - from_iso(current[-1].ended_at) > self.gap or size + len(s.text) > self.max_chars
+                abs(from_iso(s.started_at) - from_iso(current[-1].ended_at)) > self.gap
+                or self._local(s.started_at).date() != self._local(current[-1].started_at).date()
+                or size + len(s.text) > self.max_chars
             )
             if starts_new:
                 windows.append(current)
@@ -156,27 +211,6 @@ class Summarizer:
     def _format_segments(self, window: list[Segment]) -> str:
         return "\n".join(f"[{self._local(s.started_at):%H:%M} {_speaker_label(s)}] {s.text}" for s in window)
 
-    def _save_summary(self, window: list[Segment], reply: str, is_conversation: bool) -> bool:
-        """返回是否写入。模型没有按 JSON 回复时,把原文当作摘要保存,不带标签。"""
-        data = parse_json_object(reply)
-        if data is None:
-            data = {"summary": reply}
-        if data.get("skip") or not str(data.get("summary", "")).strip():
-            return False
-        details = {k: _str_list(data.get(k)) for k in DETAIL_FIELDS if _str_list(data.get(k))}
-        source_id = self.store.ensure_source(SYSTEM_SOURCE, "system")
-        self.store.add_memory(
-            source_id,
-            "conversation" if is_conversation else "summary",
-            render_text(str(data["summary"]).strip(), details),
-            covers_from=from_iso(window[0].started_at),
-            covers_to=from_iso(window[-1].ended_at),
-            title=str(data.get("title") or "").strip()[:60] or None,
-            details=details or None,
-            tags={k: _str_list(data.get(k + "s" if k != "person" else "people")) for k in ("topic", "person", "keyword")},
-        )
-        return True
-
     # ---- 画像 ----
 
     def run_profile(self, now: datetime, day: date | None = None) -> int | None:
@@ -192,7 +226,11 @@ class Summarizer:
         end = min(start + timedelta(days=1), now)
         kinds = ["summary", "conversation", "observation", "activity"]
         material = self.store.memories(kinds=kinds, since=start, until=end, limit=200)
+        material = [item for item in material if not item.needs_refresh]
         corrections = self.store.edited_between(start, end, kinds)
+        edited = {item.id for item, _ in corrections}
+        corrections.extend((item, "根据用户确认的说话人重新整理")
+                           for item in self.store.refreshed_between(start, end) if item.id not in edited)
         if not material and not corrections:
             self._mark_profile(now, target, manual)
             return 0
@@ -257,8 +295,8 @@ def _speaker_label(s: Segment) -> str:
 def _is_conversation(window: list[Segment]) -> bool:
     if sum(len(s.text) for s in window if s.speaker == "other") >= CONVERSATION_MIN_OTHER_CHARS:
         return True
-    numbered = {s.speaker_label for s in window if (s.speaker_label or "").startswith("speaker:")}
-    return len(numbered) >= 2
+    labels = {s.speaker_label or s.speaker for s in window} - {None, "other"}
+    return len(labels) >= 2
 
 
 def _str_list(value: object) -> list[str]:

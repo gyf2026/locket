@@ -19,7 +19,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 ## Highlights
 
 - **Ears and brain in one.** Most agent memory tools only remember what you type into a chat. Locket also captures what is said around you in real life and turns it into structured memories: conversations with decisions and to-dos, topics, people and a daily profile.
-- **Your audio stays home.** Recording, transcription and voiceprints run on your own computer. Raw audio is deleted after 24 hours. Cloud ASR or a cloud LLM only runs after you explicitly consent in the config or the console.
+- **Your audio stays home.** Recording, transcription and voiceprints run on your own computer. Raw audio retention defaults to 24 hours and can be changed in Privacy & General. Cloud ASR or a cloud LLM only runs after you explicitly consent in the config or the console.
 - **One memory, every agent.** Memories are served over the open MCP standard, so Kiro, Claude, Cursor or your own agent all see the same history. Agents can also write back what they notice about you. Each agent has its own token and scopes.
 - **Labels speakers.** Locket numbers unknown speakers within a recording. Enroll several voice samples per person, including samples from individual devices, to recognize known speakers.
 - **No hardware required, but hardware welcome.** Start with the laptop mic. Add a phone by scanning a QR code, or an ESP32 board running the unmodified open-source xiaozhi firmware, which you can also ask questions by voice.
@@ -31,7 +31,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 ### 特色
 
 - **耳朵和大脑合一**:多数 Agent 记忆工具只记得你在对话框里打的字。Locket 还能听到现实生活中的对话,整理成结构化的记忆:带决定和待办的交谈、主题、人物和每日画像。
-- **录音不出家门**:录音、转写和声纹都在你自己的电脑上处理。录音原件 24 小时后删除。云端语音识别和云端大模型必须由你明确同意才会启用。
+- **录音不出家门**:录音、转写和声纹都在你自己的电脑上处理。录音原件默认保留 24 小时，可在「隐私与通用」里调整。云端语音识别和云端大模型必须由你明确同意才会启用。
 - **一份记忆,所有 Agent 共用**:记忆通过开放的 MCP 标准提供,Kiro、Claude、Cursor 或你自己写的 Agent 看到的是同一份历史。Agent 也能把观察到的情况写回来。每个 Agent 一个令牌,各有读写范围。
 - **分清谁说的**。录入声纹后按姓名标注，未录入的人按录音内的说话人编号标注。
 - **不需要硬件,也欢迎硬件**:电脑麦克风即可开始。扫码就能接入手机;也可以接一块运行小智官方固件(不修改)的 ESP32,还能对它语音提问。
@@ -51,7 +51,7 @@ Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcr
 - **Admin console** at `http://localhost:8765/`: set up models, pause listening, organize now instead of waiting for the next run, manage devices, tokens, phone access, and browse or delete memories. Agents with `admin` scope can do the day-to-day parts ("pause recording", "switch to DeepSeek") through MCP.
 - **Several inputs at once, paused one by one.** Laptop mic, phones and devices can record at the same time. Each input has its own pause button (plus pause all); a paused input's audio is dropped and phones are told to close their mic. When two inputs hear the same speech, Locket keeps the more complete transcript and notes who else heard it (switch it off or tune the threshold in the console, or `[sources.merge]` in the config).
 - **Talk to it**: on the ESP32 device, start a sentence with the wake word ("小智") and the memory agent answers by voice.
-- **Forgets by default**: raw audio is deleted after 24 hours unless you keep it.
+- **Forgets by default**: the default raw audio retention is 24 hours unless you mark a recording to keep.
 - **Runs in the background**: `locket service install` (or a switch in the console) starts Locket at login with no terminal window, and restarts it if it crashes.
 
 Images and video are planned; the console already shows them as "coming soon".
@@ -208,7 +208,7 @@ Tested on macOS (Apple Silicon), Windows 11 native, and Docker Desktop on Window
 
 ## Privacy in one paragraph
 
-Audio and transcription stay on your computer by default. Memory organization uses the model provider you pick; for a cloud provider you must confirm once that transcripts, summaries and profile will be sent to that host, and the console always shows what is local and what is cloud. Raw audio is deleted after 24 hours. Your voiceprint is stored only in the local database. Locket may record people around you: tell them, and pause when appropriate. Details in [docs/PRIVACY.md](docs/PRIVACY.md).
+Audio and transcription stay on your computer by default. Memory organization uses the model provider you pick; for a cloud provider you must confirm once that transcripts, summaries and profile will be sent to that host, and the console always shows what is local and what is cloud. Raw audio retention defaults to 24 hours and can be changed in Privacy & General. Your voiceprint is stored only in the local database. Locket may record people around you: tell them, and pause when appropriate. Details in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Roadmap
 

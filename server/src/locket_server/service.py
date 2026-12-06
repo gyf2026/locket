@@ -128,17 +128,35 @@ class MemoryService:
         kind: str | None = None,
         topic: str | None = None,
         person: str | None = None,
+        alternatives: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """关键词检索,可按类型、主题、人物、时间筛选;至少提供关键词或一个筛选条件。"""
+        """检索正文、标题、标签及可用的语义索引。多个改写独立检索后去重。"""
         self._require(p, "read")
         kinds = [kind] if kind else None
         if kind and kind not in (*MEMORY_KINDS, "segment"):
             raise InvalidInput(f"kind 只能是 segment 或 {'、'.join(MEMORY_KINDS)}")
-        if not query.strip() and not (kind or topic or person):
-            raise InvalidInput("请提供 query,或者 kind、topic、person 中的至少一个")
+        if alternatives is not None and (
+            not isinstance(alternatives, list) or len(alternatives) > 4
+            or any(not isinstance(value, str) for value in alternatives)
+        ):
+            raise InvalidInput("alternatives 应为最多 4 项的字符串列表")
+        queries = list(dict.fromkeys(value.strip() for value in [query, *(alternatives or [])] if value.strip()))
+        if any(len(value) > 500 or len(value.split()) > 12 for value in queries):
+            raise InvalidInput("每个查询最多 500 字、12 个词")
+        if not queries and not (kind or topic or person or since or until):
+            raise InvalidInput("请提供查询词或时间、类型、主题、人物筛选条件")
+        start, end = self._time(since), self._time(until)
         limit = max(1, min(limit, MAX_LIMIT))
-        found = self._search(query, self._time(since), self._time(until), limit, kinds, topic, person)
-        return [self._item(i) for i in found]
+        matches = [self._search(value, start, end, limit, kinds, topic, person) for value in queries or [""]]
+        if len(matches) == 1:
+            return [self._item(item) for item in matches[0]]
+        items, scores = {}, {}
+        for match in matches:
+            for rank, item in enumerate(match):
+                items[item.id] = item
+                scores[item.id] = scores.get(item.id, 0.0) + 1 / (RRF_K + rank)
+        ranked = sorted(sorted(items, key=lambda key: items[key].at, reverse=True), key=lambda key: -scores[key])
+        return [self._item(items[key]) for key in ranked[:limit]]
 
     def _search(
         self,
@@ -209,11 +227,12 @@ class MemoryService:
         items = self.get_items(p, [memory_id])
         if not items or items[0]["kind"] not in {"conversation", "summary"}:
             raise InvalidInput(f"没有找到交谈或摘要记忆 {memory_id}")
-        raw = self.store.get_items([memory_id])[0]
-        start = datetime.fromisoformat(raw.at)
-        end = datetime.fromisoformat(raw.ended_at) if raw.ended_at else start
-        lines = self.store.between(start, end + timedelta(seconds=1), limit=500)
-        return {"memory": items[0], "transcript": [self._item(i) for i in lines if i.kind == "segment"]}
+        lines = self.store.summary_transcript(memory_id, limit=501)
+        return {
+            "memory": items[0],
+            "transcript": [self._item(item) for item in lines[:500]],
+            "transcript_truncated": len(lines) > 500,
+        }
 
     def _date(self, text: str | None) -> date:
         if not text:
@@ -225,6 +244,14 @@ class MemoryService:
 
     def _local_iso(self, iso: str | None) -> str | None:
         return from_iso(iso).astimezone(self.tz).isoformat(timespec="seconds") if iso else None
+
+    def transcript_page(self, p: Principal, since: str, until: str, offset: int = 0) -> dict[str, Any]:
+        self._require(p, "read")
+        start, end = self._range(since, until)
+        if not 0 <= offset <= 1_000_000:
+            raise InvalidInput("offset 超出范围")
+        lines = self.store.transcript_between(start, end, 201, offset)
+        return {"items": [self._item(item) for item in lines[:200]], "has_more": len(lines) > 200}
 
     def list_between(self, p: Principal, since: str, until: str, limit: int = 100) -> list[dict[str, Any]]:
         self._require(p, "read")
@@ -280,7 +307,7 @@ class MemoryService:
         return f"m:{mid}"
 
     def keep_audio(self, p: Principal, ids: list[str], keep: bool = True) -> dict[str, int]:
-        """按转写分段 id(s:)标记对应录音保存,不受 24 小时清理影响。"""
+        """按转写分段 id(s:)标记对应录音保存,不受自动保留期清理影响。"""
         self._require(p, "write")
         if not ids or any(not (i.startswith("s:") and i[2:].isdigit()) for i in ids):
             raise InvalidInput("ids 应为转写分段的 id(s:<数字>),录音只和转写分段关联")

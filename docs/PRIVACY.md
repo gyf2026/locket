@@ -21,7 +21,7 @@ Locket listens continuously, so privacy is part of the design, not an add-on. Th
 
 ## How long it is kept
 
-- Raw audio is kept 24 hours (configurable in the console) and then deleted, unless you mark it "keep" on the Memories page.
+- Raw audio is kept for 24 hours by default (configurable under Privacy & General) and then deleted, unless you mark it "keep" on the Memories page.
 - Transcripts and memories are kept until you delete them, one by one or by time range (the count is shown and must be confirmed). Agents can delete individual items through MCP, but never a whole time range.
 
 ## Your controls

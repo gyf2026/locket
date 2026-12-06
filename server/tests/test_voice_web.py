@@ -150,3 +150,40 @@ def test_sample_limit(rt: Runtime) -> None:
         rt.admin.enroll_voice(OWNER, tone(12), label=str(i))
     with pytest.raises(InvalidInput, match="10"):
         rt.admin.enroll_voice(OWNER, tone(12))
+
+
+def test_batch_label_and_optional_device_enrollment(rt: Runtime) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from locket_server.audio import write_wav
+
+    start = datetime.now(UTC)
+    src = rt.store.ensure_source("pendant", "device")
+    write_wav(rt.store.audio_dir / "dialogue.wav", tone(5, 520) + tone(12, 220))
+    audio = rt.store.add_audio(src, "dialogue.wav", start, 17, "paired-device")
+    other = rt.store.add_segment(src, audio, start, start + timedelta(seconds=5), "en", "First speaker")
+    first = rt.store.add_segment(src, audio, start + timedelta(seconds=5), start + timedelta(seconds=11), "en", "Second speaker")
+    second = rt.store.add_segment(src, audio, start + timedelta(seconds=11), start + timedelta(seconds=17), "en", "Second again")
+    ids = [f"s:{first}", f"s:{second}"]
+    c = client(rt)
+    headers = {"X-Locket-Admin": "1"}
+    payload = {"ids": ids, "person": "Alex"}
+    failure = c.post("/api/admin/segments/speaker", json={**payload, "ids": [*ids, "s:999"]}, headers=headers)
+    assert failure.status_code == 400
+    assert not any(item.speaker_confirmed for item in rt.store.get_items(ids))
+    labeled = c.post("/api/admin/segments/speaker", json=payload, headers=headers)
+    assert labeled.json()["updated"] == 2
+    assert c.post("/api/admin/segments/speaker", json=payload, headers=headers).json()["updated"] == 0
+    assert all(item.speaker_confirmed and item.speaker_label == "person:Alex" for item in rt.store.get_items(ids))
+    assert rt.store.get_items([f"s:{other}"])[0].speaker_label is None
+    denied = c.post("/api/admin/voice/enroll_segments", json=payload, headers=headers)
+    assert denied.status_code == 400 and denied.json()["consent_required"]
+    assert not rt.store.voice_samples()
+    granted = c.post("/api/admin/voice/enroll_segments", json={**payload, "consent": True}, headers=headers)
+    assert granted.status_code == 200, granted.text
+    assert rt.store.voice_samples("Alex")[0].source == "paired-device"
+    rt.store.purge_audio(start + timedelta(hours=25))
+    expired = c.post("/api/admin/voice/enroll_segments", json={**payload, "consent": True}, headers=headers)
+    assert expired.status_code == 400
+    assert len(rt.store.voice_samples("Alex")) == 1
+    assert all(item.speaker_confirmed for item in rt.store.get_items(ids))

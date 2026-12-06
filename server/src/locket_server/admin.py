@@ -840,19 +840,80 @@ class AdminService:
             raise InvalidInput("设备录音已过期或无法读取") from None
         return self._enroll_voice(p, pcm, label, person, row["source"])
 
+    def _voice_person(self, person: str) -> str:
+        person = (person or "").strip()
+        if len(person) > 40 or any(ord(char) < 32 for char in person):
+            raise InvalidInput("姓名最多 40 个字符，请使用单行文字")
+        if person.casefold() in {"", "me", "我"}:
+            return "me"
+        return next((s.person for s in self.store.voice_samples() if s.person.casefold() == person.casefold()), person)
+
+    def label_segments(self, p: Principal, ids: list[str], person: str) -> dict[str, Any]:
+        self._owner(p, "标记说话人")
+        self._validate_speaker_selection(ids, person)
+        person = self._voice_person(person)
+        count = self.store.set_segment_speaker(ids, person)
+        self.store.add_admin_log(p.name, "label_segments", f"segments={count}")
+        return {"updated": count, "person": person, "pending": self.store.summary_refresh_count()}
+
+    @staticmethod
+    def _validate_speaker_selection(ids: list[str], person: str) -> None:
+        if not person.strip() or not 1 <= len(ids) <= 500:
+            raise InvalidInput("请输入说话人姓名并选择 1 至 500 条转写")
+
+    def enroll_voice_segments(
+        self, p: Principal, ids: list[str], person: str, consent: bool,
+    ) -> dict[str, Any]:
+        from collections import defaultdict
+
+        from .timeutil import from_iso
+
+        self._owner(p, "从转写录入设备声纹")
+        self._validate_speaker_selection(ids, person)
+        person = self._voice_person(person)
+        if not consent:
+            raise ConsentRequired("请确认已取得说话人同意，并且选中的录音只有该人发言")
+        rows = self.store.voice_segments(ids, person)
+        sources = {row["voice_source"] for row in rows}
+        if len(sources) != 1:
+            raise InvalidInput("每次录入声纹请选择同一设备的转写")
+        intervals: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for row in rows:
+            audio_at = from_iso(row["audio_at"])
+            start, end = ((from_iso(row[key]) - audio_at).total_seconds() for key in ("started_at", "ended_at"))
+            start_frame, end_frame = max(0, round(start * 16000)), max(0, round(end * 16000))
+            if end_frame <= start_frame:
+                continue
+            spans = intervals[row["path"]]
+            if spans and start_frame <= spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(spans[-1][1], end_frame))
+            else:
+                spans.append((start_frame, end_frame))
+        pcm = bytearray()
+        try:
+            for path, spans in intervals.items():
+                with wave.open(str(self.store.audio_dir / path), "rb") as audio:
+                    if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (16000, 1, 2):
+                        raise InvalidInput("录音应为 16kHz、16bit 单声道 PCM")
+                    for start, end in spans:
+                        end = min(end, audio.getnframes())
+                        if end <= start:
+                            continue
+                        if len(pcm) + (end - start) * 2 > MAX_PCM_BYTES:
+                            raise InvalidInput("所选片段太长，请减少选中的转写")
+                        audio.setpos(start)
+                        pcm.extend(audio.readframes(end - start))
+        except (OSError, EOFError, wave.Error):
+            raise InvalidInput("设备录音已过期或无法读取") from None
+        return self._enroll_voice(p, bytes(pcm), "转写确认", person, sources.pop())
+
     def _enroll_voice(
         self, p: Principal, pcm: bytes, label: str, person: str, source: str = "",
     ) -> dict[str, Any]:
         from .speaker import EnrollError, add_voice_sample, enroll
 
         _check_pcm(pcm)
-        person = (person or "").strip()
-        if len(person) > 40 or any(ord(char) < 32 for char in person):
-            raise InvalidInput("姓名最多 40 个字符，请使用单行文字")
-        if person.casefold() in {"", "me", "我"}:
-            person = "me"
-        else:
-            person = next((s.person for s in self.store.voice_samples() if s.person.casefold() == person.casefold()), person)
+        person = self._voice_person(person)
         label = (label or "").strip()[:40]
         try:
             vector = enroll(pcm, self.embedder)
@@ -981,6 +1042,7 @@ class AdminService:
         self._admin(p)
         summarizer = getattr(self.rt, "summarizer", None)
         return {"pending": summarizer.pending() if summarizer else 0,
+                "refresh_pending": self.store.summary_refresh_count(),
                 "busy": bool(summarizer and summarizer.lock.locked()),
                 "enabled": self.rt.cfg.llm.enabled}  # fmt: skip
 

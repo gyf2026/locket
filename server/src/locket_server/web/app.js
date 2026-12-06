@@ -561,15 +561,16 @@ function organizeBox(enabled) {
   const refresh = async () => {
     try {
       const st = await api("/api/admin/organize");
-      note.textContent = st.busy ? t("正在整理…") : st.pending ? t("{0} 句待整理", st.pending) : t("没有待整理的内容");
-      btn.disabled = !st.enabled || st.busy || !st.pending;
+      const counts = [st.pending ? t("{0} 句待整理", st.pending) : "", st.refresh_pending ? t("{0} 条记忆待重新整理", st.refresh_pending) : ""].filter(Boolean);
+      note.textContent = st.busy ? t("正在整理…") : counts.join(" · ") || t("没有待整理的内容");
+      btn.disabled = !st.enabled || st.busy || !counts.length;
     } catch (err) { note.textContent = ""; }
   };
   btn.addEventListener("click", async () => {
     btn.disabled = true; btn.textContent = t("整理中…"); note.textContent = "";
     try {
       const r = await api("/api/admin/organize", {});
-      toast(t("整理完成:新增 {0} 条记忆", r.summaries) + (r.profile ? t(",画像已更新") : ""));
+      toast(t("已整理 {0} 条记忆", r.summaries) + (r.profile ? t(",画像已更新") : ""));
       route();
     } catch (err) {
       toast(err.message, true);
@@ -753,6 +754,8 @@ function memoryItem(m) {
     h("div", { class: "meta" }, fmtTime(m.time), m.ended ? "– " + fmtClock(m.ended) : "", badge(kindName(m.kind)), m.source,
       m.heard_by && m.heard_by.length ? badge(t("还被 {0} 听到", m.heard_by.join(t("、"))), "") : null,
       speakerName(m) ? badge(speakerName(m)) : null,
+      m.speaker_confirmed ? badge(t("已确认")) : null,
+      m.needs_refresh ? badge(t("待重新整理"), "warn") : null,
       m.edited_by ? badge(t("已由 {0} 修改", editorName(m.edited_by)), "warn") : null),
     m.title ? h("div", { class: "title" }, m.title) : null,
     // 存储的 text 末尾附带决定和待办(给 Agent 读);body 是不含它们的正文
@@ -844,27 +847,96 @@ function speakerName(item) {
   return item.speaker === "me" ? t("我") : item.speaker === "other" ? t("他人") : "";
 }
 
-function transcriptLines(items) {
-  return items.map((s) => h("div", { class: "line" }, h("span", { class: "who" + (s.speaker === "me" ? " me" : "") },
-    speakerName(s) || fmtClock(s.time)), h("span", {}, s.text)));
+function speakerEditor(items, renderLine, reload) {
+  const selected = new Set();
+  const person = h("input", { type: "text", maxlength: "40", placeholder: t("姓名或「我」") });
+  const enroll = h("input", { type: "checkbox" });
+  const submit = h("button", { class: "primary", type: "submit", disabled: true }, t("标记选中片段"));
+  const checkboxes = items.map((item) => {
+    const check = h("input", {
+      type: "checkbox", "aria-label": t("选择片段 {0}", fmtClock(item.time)),
+      onchange: () => {
+        if (check.checked) selected.add(item.id);
+        else selected.delete(item.id);
+        submit.disabled = !selected.size;
+      },
+    });
+    return check;
+  });
+  const all = h("button", { type: "button", onclick: () => {
+    const checked = selected.size !== items.length;
+    items.forEach((item, index) => {
+      checkboxes[index].checked = checked;
+      if (checked) selected.add(item.id);
+      else selected.delete(item.id);
+    });
+    submit.disabled = !selected.size;
+  } }, t("全选／取消全选"));
+  const form = h("form", { class: "card", onsubmit: async (event) => {
+    event.preventDefault();
+    if (!person.value.trim() || !selected.size) {
+      toast(t("请输入说话人姓名并选择转写片段"), true); return;
+    }
+    const ids = [...selected];
+    const saveSample = enroll.checked;
+    submit.disabled = true;
+    all.disabled = true;
+    checkboxes.forEach((check) => { check.disabled = true; });
+    try {
+      const result = await api("/api/admin/segments/speaker", { ids, person: person.value.trim() });
+      toast(t("已保存说话人标记"));
+      if (saveSample && confirm(t("录入他人的声纹前必须获得对方的明确同意。请确认已获得同意，且所选片段中只有此人发言。声纹将保存在 Locket 主机，用于匹配同一设备的录音。是否录入？"))) {
+        try {
+          await api("/api/admin/voice/enroll_segments", { ids, person: result.person, consent: true });
+          toast(t("已添加一份样本,只保存在本机。"));
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+      await reload();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      submit.disabled = !selected.size;
+      all.disabled = false;
+      checkboxes.forEach((check) => { check.disabled = false; });
+    }
+  } },
+    h("div", { class: "row" }, all, h("label", { class: "row" }, t("姓名"), person), submit),
+    h("label", { class: "check" }, enroll, t("同时录入该录音设备的声纹")),
+    h("p", { class: "muted small" }, t("录入声纹需要选中同一设备仍保留录音的片段，并包含至少 10 秒清晰的单人语音。")));
+  return [form, ...items.map((item, index) => h("div", { class: "selectable-transcript" }, checkboxes[index], renderLine(item)))];
+}
+
+function transcriptLine(item) {
+  return h("div", { class: "line" }, h("span", { class: "who" + (item.speaker === "me" ? " me" : "") },
+    speakerName(item) || fmtClock(item.time), item.speaker_confirmed ? badge(t("已确认")) : null),
+    h("span", {}, item.text, h("span", { class: "muted small" }, " · ", fmtClock(item.time), " · ", item.source)));
 }
 
 async function loadTranscript(box, id) {
   try {
     const r = await api("/api/admin/conversation?" + new URLSearchParams({ id }));
-    setKids(box, h("div", { class: "card" }, r.transcript.length ? transcriptLines(r.transcript) : h("p", { class: "muted" }, t("原始转写已被删除。"))));
+    setKids(box, h("div", { class: "card" },
+      r.memory.needs_refresh ? h("p", { class: "muted small" }, t("说话人已更正，摘要将在下一轮整理时更新。")) : null,
+      ...(r.transcript.length ? speakerEditor(r.transcript, transcriptLine, () => loadTranscript(box, id))
+        : [h("p", { class: "muted" }, t("原始转写已被删除。"))])));
   } catch (err) { toast(err.message, true); }
 }
 
-async function loadRaw(box, date) {
+async function loadRaw(box, date, offset = 0) {
   const since = new Date(date + "T00:00:00");
-  const until = new Date(since.getTime() + 86400000);
+  const until = new Date(since);
+  until.setDate(until.getDate() + 1);
   try {
-    const r = await api("/api/admin/segments?" + new URLSearchParams({ since: since.toISOString(), until: until.toISOString() }));
-    const segs = r.items.filter((i) => i.kind === "segment");
+    const r = await api("/api/admin/segments?" + new URLSearchParams({ since: since.toISOString(), until: until.toISOString(), offset }));
+    const segs = r.items;
     setKids(box, h("div", { class: "card" }, h("h2", {}, t("原始转写({0} 句)", segs.length)),
-      segs.length ? segs.map(memoryItem) : h("p", { class: "muted" }, t("没有转写。")),
-      segs.length ? h("div", { class: "row" }, h("button", { class: "danger", onclick: () => forgetRange(since, until) }, t("删除这一天的全部记录"))) : null));
+      ...(segs.length ? speakerEditor(segs, memoryItem, () => loadRaw(box, date, offset)) : [h("p", { class: "muted" }, t("没有转写。"))]),
+      h("div", { class: "row" },
+        offset ? h("button", { onclick: () => loadRaw(box, date, Math.max(0, offset - 200)) }, t("上一页")) : null,
+        r.has_more ? h("button", { onclick: () => loadRaw(box, date, offset + 200) }, t("下一页")) : null,
+        segs.length ? h("button", { class: "danger", onclick: () => forgetRange(since, until) }, t("删除这一天的全部记录")) : null)));
   } catch (err) { toast(err.message, true); }
 }
 
@@ -1256,7 +1328,7 @@ async function pagePrivacy(main) {
     s.env_overrides.length ? h("div", { class: "banner warn" }, t("以下配置被环境变量覆盖,在这里修改不会生效:") + s.env_overrides.join(t("、"))) : null,
     h("div", { class: "card" }, h("h2", {}, t("通用")),
       h("label", { class: "field" }, h("span", {}, t("整理间隔(分钟)")), interval),
-      h("label", { class: "field" }, h("span", {}, t("录音保留(小时)")), hours),
+      h("label", { class: "field" }, h("span", {}, t("录音保留时长（小时，默认 24）")), hours),
       h("label", { class: "field" }, h("span", {}, t("时区")), tz),
       h("button", { class: "primary", onclick: async () => {
         await act(() => api("/api/admin/general", { summarize_interval_minutes: Number(interval.value), audio_hours: Number(hours.value), timezone: tz.value.trim() }), t("已保存"));

@@ -61,7 +61,7 @@ When unsure whether something is sensitive, leave it out or ask.
 
 - "Where did I work on X?", "What was I doing in Kiro yesterday?": `find_activity` with `query`, `since`/`until`, and `client` (the token name of a client, see `list_sources`).
 - "What did I do on Tuesday?": `get_timeline` with the date. It lists activities, conversations, summaries and observations in time order.
-- Broader questions about what the user said or decided: `search_memory`; recent context at the start of a session: `get_current_context`.
+- Broader questions about what the user said or decided: `search_memory` with short terms and any aliases in `alternatives`. Use `get_conversation` to verify statements and attribution against the transcript. Prefer `speaker_confirmed` labels and cite the evidence ID, time, and source. For recent context at the start of a session: `get_current_context`.
 
 When you find the activity, open its `where` and continue from its `next_steps`.
 

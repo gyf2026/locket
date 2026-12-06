@@ -11,6 +11,23 @@ const LANG = (() => {
 })();
 
 const UI = {
+ "标记选中片段": "Label selected segments",
+ "全选／取消全选": "Select or clear all",
+ "选择片段 {0}": "Select segment at {0}",
+ "姓名或「我」": "Name or “me”",
+ "已确认": "Confirmed",
+ "待重新整理": "Waiting to refresh",
+ "{0} 条记忆待重新整理": "{0} memories waiting to refresh",
+ "已整理 {0} 条记忆": "{0} memories organized",
+ "已保存说话人标记": "Speaker labels saved",
+ "同时录入该录音设备的声纹": "Also enroll a voiceprint for this recording device",
+ "录入声纹需要选中同一设备仍保留录音的片段，并包含至少 10 秒清晰的单人语音。": "Select segments from the same device with retained audio and at least 10 seconds of clear speech from one person.",
+ "录入他人的声纹前必须获得对方的明确同意。请确认已获得同意，且所选片段中只有此人发言。声纹将保存在 Locket 主机，用于匹配同一设备的录音。是否录入？": "You must get the speaker’s explicit consent before enrolling their voiceprint. Confirm that you have their consent and that they are the only person speaking in the selected segments. Locket stores the voiceprint on the host and uses it to match recordings from the same device. Enroll?",
+ "请输入说话人姓名并选择转写片段": "Enter a speaker name and select segments",
+ "说话人已更正，摘要将在下一轮整理时更新。": "Speaker labels were corrected. The next organization run will refresh this summary.",
+ "录音保留时长（小时，默认 24）": "Audio retention (hours, default 24)",
+ "上一页": "Previous page",
+ "下一页": "Next page",
  "说话人 {0}": "Speaker {0}",
  "留空录入「我」": "Leave blank to enroll yourself",
  "选择设备录音": "Select a device recording",
