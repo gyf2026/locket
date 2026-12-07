@@ -138,6 +138,21 @@ export function OverviewView({ live }: OverviewViewProps) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="m-0 text-xl font-semibold tracking-tight">{t("概览")}</h1>
+        {status?.serve && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <Badge tone="neutral">v{status.serve.version}</Badge>
+            {status.serve.git_commit && (
+              <Badge tone="neutral" className="font-mono">
+                {status.serve.git_commit}
+              </Badge>
+            )}
+            {status.serve.pid && (
+              <Badge tone="neutral" className="font-mono">
+                PID {status.serve.pid}
+              </Badge>
+            )}
+          </div>
+        )}
       </div>
 
       {settings && !settings.llm.enabled && (

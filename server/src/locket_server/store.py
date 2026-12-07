@@ -22,13 +22,14 @@ from typing import Any
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .timeutil import from_iso, to_iso, utcnow
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SCOPES = frozenset({"read", "write", "delete", "admin"})  # 删除从写入中拆出(需求 25.2)
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
 SOURCE_KINDS = ("device", "mic", "file", "agent", "system")
 MEMORY_KINDS = ("summary", "conversation", "observation", "profile", "activity")
 TAG_TYPES = ("topic", "person", "keyword")
+COMMITMENT_CATEGORIES = ("my_todos", "their_commitments", "decisions", "next")
 SPEAKERS = ("me", "other")
 MAX_TAGS_PER_TYPE = 10
 MAX_TAG_CHARS = 40
@@ -163,6 +164,36 @@ CREATE TABLE IF NOT EXISTS memory_sources (
     PRIMARY KEY (memory_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS memory_sources_source ON memory_sources(source_id);
+CREATE TABLE IF NOT EXISTS commitment_states (
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    category TEXT NOT NULL CHECK (category IN ('my_todos', 'their_commitments', 'decisions', 'next')),
+    item_key TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (memory_id, category, item_key)
+);
+CREATE TABLE IF NOT EXISTS source_meta (
+    source_name TEXT PRIMARY KEY,
+    alias TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trash (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'segment')),
+    original_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    preview TEXT NOT NULL DEFAULT '',
+    memory_kind TEXT NOT NULL DEFAULT '',
+    source_name TEXT NOT NULL DEFAULT '',
+    source_kind TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL,
+    deleted_at TEXT NOT NULL,
+    deleted_by TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trash_deleted ON trash(deleted_at);
 CREATE TABLE IF NOT EXISTS voice_samples (
     id INTEGER PRIMARY KEY,
     person TEXT NOT NULL,
@@ -450,7 +481,7 @@ class Store:
             return False
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
-            6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8,
+            6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -502,6 +533,44 @@ class Store:
         finally:
             target.close()
         return dest
+
+    def auto_backup(
+        self, backups_dir: Path, keep: int = 7, now: datetime | None = None, tz: tzinfo | None = None,
+    ) -> Path | None:
+        """每天最多创建一份 auto-YYYYMMDD-HHMMSS.sqlite3 快照，只保留最近 keep 份。"""
+        backups_dir = Path(backups_dir)
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        current = now or utcnow()
+        local_dt = current.astimezone(tz) if tz is not None else current
+        day_stamp = local_dt.strftime("%Y%m%d")
+        if any(backups_dir.glob(f"auto-{day_stamp}-*.sqlite3")):
+            return None
+        stamp = local_dt.strftime("%Y%m%d-%H%M%S")
+        created = self.backup(backups_dir / f"auto-{stamp}.sqlite3")
+        autos = sorted(backups_dir.glob("auto-*.sqlite3"), key=lambda p: p.name, reverse=True)
+        for stale in autos[max(1, keep):]:
+            stale.unlink(missing_ok=True)
+        return created
+
+    def list_backups(self, backups_dir: Path) -> list[dict[str, Any]]:
+        backups_dir = Path(backups_dir)
+        if not backups_dir.is_dir():
+            return []
+        out: list[dict[str, Any]] = []
+        for path in backups_dir.glob("*.sqlite3"):
+            if not path.is_file():
+                continue
+            stat = path.stat()
+            kind = "auto" if path.name.startswith("auto-") else "migration" if path.name.startswith("before-") else "manual"
+            modified = datetime.fromtimestamp(stat.st_mtime, tz=utcnow().tzinfo)
+            out.append({
+                "name": path.name,
+                "bytes": int(stat.st_size),
+                "modified_at": to_iso(modified),
+                "kind": kind,
+            })
+        out.sort(key=lambda r: (r["modified_at"], r["name"]), reverse=True)
+        return out
 
     # ---- 来源 ----
 
@@ -821,11 +890,17 @@ class Store:
         return [{"value": r[0], "count": r[1], "last": r[2]} for r in rows]
 
     def source_counts(self, since: datetime | None = None) -> list[dict[str, Any]]:
-        """每个记忆来源的记忆数、转写数和最近时间,按总条目数从多到少。"""
+        """每个记忆来源的记忆数、转写数、别名备注和最近时间,按总条目数从多到少。"""
         since_iso = to_iso(since) if since else ""
-        sources = self._query("SELECT id, name, kind FROM sources ORDER BY name")
+        sources = self._query(
+            "SELECT s.id, s.name, s.kind, COALESCE(m.alias, '') AS alias, COALESCE(m.note, '') AS note"
+            " FROM sources s LEFT JOIN source_meta m ON m.source_name = s.name ORDER BY s.name"
+        )
         by_id = {
-            r["id"]: {"name": r["name"], "kind": r["kind"], "memories": 0, "segments": 0, "last": ""}
+            r["id"]: {
+                "name": r["name"], "kind": r["kind"], "alias": r["alias"], "note": r["note"],
+                "memories": 0, "segments": 0, "last": "",
+            }
             for r in sources
         }
         id_by_name = {r["name"]: r["id"] for r in sources}
@@ -873,12 +948,30 @@ class Store:
         out = [
             {**v, "last": v["last"] or None}
             for v in by_id.values()
-            if v["memories"] > 0 or v["segments"] > 0
+            if v["memories"] > 0 or v["segments"] > 0 or v["alias"] or v["note"]
         ]
         out.sort(key=lambda r: r["name"])
         out.sort(key=lambda r: r["last"] or "", reverse=True)
         out.sort(key=lambda r: r["memories"] + r["segments"], reverse=True)
         return out
+
+    def set_source_meta(self, name: str, alias: str = "", note: str = "", at: datetime | None = None) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("来源名称不能为空")
+        clean_alias = alias.strip()[:60]
+        clean_note = note.strip()[:300]
+        when = to_iso(at or utcnow())
+        with self._tx() as c:
+            if not clean_alias and not clean_note:
+                c.execute("DELETE FROM source_meta WHERE source_name = ?", (clean_name,))
+            else:
+                c.execute(
+                    "INSERT INTO source_meta(source_name, alias, note, updated_at) VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT(source_name) DO UPDATE SET alias=excluded.alias, note=excluded.note, updated_at=excluded.updated_at",
+                    (clean_name, clean_alias, clean_note, when),
+                )
+        return {"name": clean_name, "alias": clean_alias, "note": clean_note}
 
     # ---- 读取 ----
 
@@ -893,13 +986,36 @@ class Store:
         person: str | None = None,
         source: str | None = None,
         ids: list[int] | None = None,
+        offset: int = 0,
     ) -> list[MemoryItem]:
         """按词或筛选条件检索。显式查询 segment 时 person 匹配说话人，否则匹配记忆人物标签。
         ids 用于过滤语义检索候选。"""
+        items, _ = self.search_page(
+            query, since=since, until=until, limit=limit, kinds=kinds,
+            topic=topic, person=person, source=source, ids=ids, offset=offset,
+        )
+        return items
+
+    def search_page(
+        self,
+        query: str = "",
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 10,
+        kinds: list[str] | None = None,
+        topic: str | None = None,
+        person: str | None = None,
+        source: str | None = None,
+        ids: list[int] | None = None,
+        offset: int = 0,
+    ) -> tuple[list[MemoryItem], bool]:
+        """分页检索，返回 (当前页条目, 是否还有更多)。"""
         terms = query.split()
         tagged = bool(topic or person or source or ids is not None)
         if not terms and not tagged and not kinds and not (since or until):
-            return []
+            return [], False
+        offset = max(0, offset)
+        fetch = max(1, limit) + offset + 1
         want_segments = (kinds is None or "segment" in kinds) and (
             (not tagged and bool(terms or kinds or since or until))
             or (
@@ -914,11 +1030,12 @@ class Store:
         want_memories = mem_kinds is None or bool(mem_kinds)
         items: list[MemoryItem] = []
         if want_segments:
-            items += self._search_segments(terms, since, until, limit, person, source)
+            items += self._search_segments(terms, since, until, fetch, person, source)
         if want_memories:
-            items += self._search_memories(terms, since, until, limit, mem_kinds, topic, person, source, ids)
+            items += self._search_memories(terms, since, until, fetch, mem_kinds, topic, person, source, ids)
         items.sort(key=lambda i: i.at, reverse=True)
-        return items[:limit]
+        sliced = items[offset:]
+        return sliced[:limit], len(sliced) > limit
 
     def recent(self, minutes: int, now: datetime | None = None) -> list[MemoryItem]:
         since = (now or utcnow()) - timedelta(minutes=minutes)
@@ -942,12 +1059,13 @@ class Store:
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> list[MemoryItem]:
         where, params = _time_filter(MEMORY_AT, since, until)
         if kinds:
             where.append(f"m.kind IN ({','.join('?' * len(kinds))})")
             params.extend(kinds)
-        items = self._memories_where(" AND ".join(where) or "1", params, limit, newest_first=True)
+        items = self._memories_where(" AND ".join(where) or "1", params, limit, newest_first=True, offset=offset)
         return items
 
     def segments_after(self, last_id: int, limit: int = 500, *, for_summary: bool = False) -> list[Segment]:
@@ -1141,7 +1259,7 @@ class Store:
         ]
 
     def _memories_where(
-        self, where: str, params: list[Any], limit: int, newest_first: bool = False
+        self, where: str, params: list[Any], limit: int, newest_first: bool = False, offset: int = 0,
     ) -> list[MemoryItem]:
         order = "DESC" if newest_first else "ASC"
         rows = self._query(
@@ -1149,8 +1267,8 @@ class Store:
             " m.edited_by, m.edited_at, st.revision, src.name, src.kind AS skind"
             " FROM memories m JOIN sources src ON src.id = m.source_id"
             " LEFT JOIN summary_state st ON st.memory_id = m.id"
-            f" WHERE {where} ORDER BY at {order}, m.id {order} LIMIT ?",
-            [*params, limit],
+            f" WHERE {where} ORDER BY at {order}, m.id {order} LIMIT ? OFFSET ?",
+            [*params, limit, max(0, offset)],
         )
         tags = self._tags_for([r["id"] for r in rows])
         mem_sources = self._sources_for([r["id"] for r in rows])
@@ -1299,12 +1417,160 @@ class Store:
     def _unlink(self, filename: str) -> None:
         (self.audio_dir / filename).unlink(missing_ok=True)
 
-    # ---- 删除 ----
+    # ---- 待办与决定状态 ----
 
-    def delete(self, ids: list[str]) -> dict[str, int]:
-        """按条目删除。删除转写分段时一并删除对应录音。"""
-        seg_ids, mem_ids = _split_ids(ids)
+    def list_commitments(
+        self,
+        category: str | None = None,
+        status: str = "all",
+        source: str | None = None,
+        person: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        if category and category not in COMMITMENT_CATEGORIES:
+            raise ValueError(f"category 只能是 {'、'.join(COMMITMENT_CATEGORIES)}")
+        if status not in {"all", "open", "done"}:
+            raise ValueError("status 只能是 all、open 或 done")
+        where = ["m.details IS NOT NULL", "m.details != ''"]
+        params: list[Any] = []
+        if source:
+            where.append(
+                "(src.name = ? OR EXISTS (SELECT 1 FROM memory_sources ms JOIN sources msrc"
+                " ON msrc.id = ms.source_id WHERE ms.memory_id = m.id AND msrc.name = ?))"
+            )
+            params.extend([source, source])
+        if person:
+            where.append("m.id IN (SELECT memory_id FROM memory_tags WHERE type = 'person' AND value = ? COLLATE NOCASE)")
+            params.append(person.strip())
+        rows = self._query(
+            f"SELECT m.id, m.kind, m.title, m.details, {MEMORY_AT} AS at, src.name AS sname, src.kind AS skind"
+            " FROM memories m JOIN sources src ON src.id = m.source_id"
+            f" WHERE {' AND '.join(where)} ORDER BY at DESC, m.id DESC LIMIT 1000",
+            params,
+        )
+        mids = [r["id"] for r in rows]
+        tags = self._tags_for(mids)
+        mem_sources = self._sources_for(mids)
+        states: dict[tuple[int, str, str], dict[str, Any]] = {}
+        if mids:
+            marks = ",".join("?" * len(mids))
+            for st in self._query(
+                f"SELECT memory_id, category, item_key, done, updated_at, updated_by"
+                f" FROM commitment_states WHERE memory_id IN ({marks})",
+                mids,
+            ):
+                states[(st["memory_id"], st["category"], st["item_key"])] = {
+                    "done": bool(st["done"]),
+                    "updated_at": st["updated_at"],
+                    "updated_by": st["updated_by"],
+                }
+        extracted: list[dict[str, Any]] = []
+        open_count = 0
+        done_count = 0
+        categories = (category,) if category else COMMITMENT_CATEGORIES
+        for r in rows:
+            try:
+                details = json.loads(r["details"]) if r["details"] else None
+            except ValueError:
+                continue
+            if not isinstance(details, dict):
+                continue
+            mid = r["id"]
+            mem_tags = tags.get(mid) or {}
+            srcs = mem_sources.get(mid) or [{"name": r["sname"], "kind": r["skind"]}]
+            for cat in categories:
+                if cat == "next" and r["kind"] != "activity":
+                    continue
+                values = details.get(cat)
+                if not isinstance(values, list):
+                    continue
+                for raw_text in values:
+                    if not isinstance(raw_text, str) or not raw_text.strip():
+                        continue
+                    text = raw_text.strip()
+                    key = commitment_key(text)
+                    st = states.get((mid, cat, key))
+                    is_done = bool(st and st["done"])
+                    if is_done:
+                        done_count += 1
+                    else:
+                        open_count += 1
+                    if status == "open" and is_done:
+                        continue
+                    if status == "done" and not is_done:
+                        continue
+                    extracted.append({
+                        "memory_id": f"m:{mid}",
+                        "category": cat,
+                        "item_key": key,
+                        "text": text,
+                        "done": is_done,
+                        "updated_at": st["updated_at"] if st else None,
+                        "updated_by": st["updated_by"] if st else "",
+                        "memory_kind": r["kind"],
+                        "memory_title": r["title"],
+                        "at": r["at"],
+                        "source": r["sname"],
+                        "source_kind": r["skind"],
+                        "sources": srcs,
+                        "people": mem_tags.get("person", []),
+                    })
+        total = len(extracted)
+        offset = max(0, offset)
+        limit = max(1, limit)
+        page = extracted[offset : offset + limit]
+        return {
+            "items": page,
+            "total": total,
+            "has_more": offset + limit < total,
+            "counts": {"open": open_count, "done": done_count},
+        }
+
+    def set_commitment_done(
+        self,
+        memory_id: str,
+        category: str,
+        item_key: str,
+        done: bool,
+        actor: str,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        mid = _memory_id(memory_id)
+        if category not in COMMITMENT_CATEGORIES:
+            raise ValueError(f"category 只能是 {'、'.join(COMMITMENT_CATEGORIES)}")
+        key = item_key.strip()
+        if not key or len(key) > 64:
+            raise ValueError("item_key 无效")
+        when = to_iso(at or utcnow())
         with self._tx() as c:
+            if not c.execute("SELECT 1 FROM memories WHERE id = ?", (mid,)).fetchone():
+                raise ValueError(f"没有找到记忆 {memory_id}")
+            c.execute(
+                "INSERT INTO commitment_states(memory_id, category, item_key, done, updated_at, updated_by)"
+                " VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(memory_id, category, item_key) DO UPDATE SET"
+                " done=excluded.done, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+                (mid, category, key, int(bool(done)), when, actor),
+            )
+        return {
+            "memory_id": f"m:{mid}",
+            "category": category,
+            "item_key": key,
+            "done": bool(done),
+            "updated_at": when,
+            "updated_by": actor,
+        }
+
+    # ---- 删除与回收站 ----
+
+    def delete(self, ids: list[str], *, trash_actor: str | None = None) -> dict[str, int]:
+        """按条目删除。删除转写分段时一并删除对应录音。trash_actor 非空时在删除前写入回收站快照。"""
+        seg_ids, mem_ids = _split_ids(ids)
+        when = to_iso(utcnow())
+        with self._tx() as c:
+            if trash_actor is not None:
+                self._snapshot_to_trash(c, seg_ids, mem_ids, trash_actor, when)
             audio = _audio_of_segments(c, seg_ids)
             segs = _delete_ids(c, "segments", seg_ids)
             mems = _delete_ids(c, "memories", mem_ids)
@@ -1312,6 +1578,221 @@ class Store:
         for _, path in audio:
             self._unlink(path)
         return {"segments": segs, "memories": mems}
+
+    @staticmethod
+    def _snapshot_to_trash(
+        c: sqlite3.Connection, seg_ids: list[int], mem_ids: list[int], actor: str, deleted_at: str,
+    ) -> None:
+        if mem_ids:
+            marks = ",".join("?" * len(mem_ids))
+            rows = c.execute(
+                "SELECT m.id, m.source_id, m.created_at, m.kind, m.text, m.covers_from, m.covers_to,"
+                " m.confidence, m.title, m.details, m.edited_at, m.edited_by, src.name AS sname, src.kind AS skind"
+                f" FROM memories m JOIN sources src ON src.id = m.source_id WHERE m.id IN ({marks})",
+                mem_ids,
+            ).fetchall()
+            for r in rows:
+                mid = r["id"]
+                tags: dict[str, list[str]] = {}
+                for t, v in c.execute("SELECT type, value FROM memory_tags WHERE memory_id = ? ORDER BY rowid", (mid,)):
+                    tags.setdefault(t, []).append(v)
+                srcs = [
+                    {"name": sr[0], "kind": sr[1]}
+                    for sr in c.execute(
+                        "SELECT s.name, s.kind FROM memory_sources ms JOIN sources s ON s.id = ms.source_id"
+                        " WHERE ms.memory_id = ?",
+                        (mid,),
+                    )
+                ]
+                edits = [
+                    dict(er)
+                    for er in c.execute(
+                        "SELECT at, editor, reason, before_json FROM memory_edits WHERE memory_id = ? ORDER BY id",
+                        (mid,),
+                    )
+                ]
+                corrections = [
+                    [cr[0], cr[1]]
+                    for cr in c.execute(
+                        "SELECT observed, canonical FROM memory_corrections WHERE memory_id = ? ORDER BY rowid",
+                        (mid,),
+                    )
+                ]
+                commitments = [
+                    dict(cs)
+                    for cs in c.execute(
+                        "SELECT category, item_key, done, updated_at, updated_by FROM commitment_states"
+                        " WHERE memory_id = ?",
+                        (mid,),
+                    )
+                ]
+                payload = {
+                    "source_name": r["sname"],
+                    "source_kind": r["skind"],
+                    "created_at": r["created_at"],
+                    "kind": r["kind"],
+                    "text": r["text"],
+                    "covers_from": r["covers_from"],
+                    "covers_to": r["covers_to"],
+                    "confidence": r["confidence"],
+                    "title": r["title"],
+                    "details": r["details"],
+                    "edited_at": r["edited_at"],
+                    "edited_by": r["edited_by"],
+                    "tags": tags,
+                    "sources": srcs,
+                    "edits": edits,
+                    "corrections": corrections,
+                    "commitment_states": commitments,
+                }
+                occurred = r["covers_from"] or r["created_at"]
+                preview = (r["text"] or "").strip().replace("\n", " ")[:160]
+                c.execute(
+                    "INSERT INTO trash(kind, original_id, title, preview, memory_kind, source_name, source_kind,"
+                    " occurred_at, deleted_at, deleted_by, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        "memory", f"m:{mid}", r["title"] or "", preview, r["kind"],
+                        r["sname"], r["skind"], occurred, deleted_at, actor,
+                        json.dumps(payload, ensure_ascii=False),
+                    ),
+                )
+        if seg_ids:
+            marks = ",".join("?" * len(seg_ids))
+            rows = c.execute(
+                "SELECT s.id, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label,"
+                " s.speaker_confirmed, s.heard_by, src.name AS sname, src.kind AS skind"
+                f" FROM segments s JOIN sources src ON src.id = s.source_id WHERE s.id IN ({marks})",
+                seg_ids,
+            ).fetchall()
+            for r in rows:
+                payload = {
+                    "source_name": r["sname"],
+                    "source_kind": r["skind"],
+                    "started_at": r["started_at"],
+                    "ended_at": r["ended_at"],
+                    "language": r["language"],
+                    "text": r["text"],
+                    "speaker": r["speaker"],
+                    "speaker_label": r["speaker_label"],
+                    "speaker_confirmed": r["speaker_confirmed"],
+                    "heard_by": r["heard_by"],
+                }
+                preview = (r["text"] or "").strip().replace("\n", " ")[:160]
+                c.execute(
+                    "INSERT INTO trash(kind, original_id, title, preview, memory_kind, source_name, source_kind,"
+                    " occurred_at, deleted_at, deleted_by, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        "segment", f"s:{r['id']}", "", preview, "segment",
+                        r["sname"], r["skind"], r["started_at"], deleted_at, actor,
+                        json.dumps(payload, ensure_ascii=False),
+                    ),
+                )
+
+    def list_trash(self, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        total = int(self._query("SELECT COUNT(*) FROM trash")[0][0])
+        rows = self._query(
+            "SELECT id, kind, original_id, title, preview, memory_kind, source_name, source_kind,"
+            " occurred_at, deleted_at, deleted_by FROM trash ORDER BY id DESC LIMIT ? OFFSET ?",
+            (max(1, limit), max(0, offset)),
+        )
+        items = [
+            {
+                "id": int(r["id"]),
+                "kind": r["kind"],
+                "original_id": r["original_id"],
+                "title": r["title"],
+                "preview": r["preview"],
+                "memory_kind": r["memory_kind"],
+                "source": r["source_name"],
+                "source_kind": r["source_kind"],
+                "occurred_at": r["occurred_at"],
+                "deleted_at": r["deleted_at"],
+                "deleted_by": r["deleted_by"],
+            }
+            for r in rows
+        ]
+        return {"items": items, "total": total, "has_more": offset + limit < total}
+
+    def restore_trash(self, trash_ids: list[int]) -> dict[str, Any]:
+        if not trash_ids:
+            return {"memories": 0, "segments": 0, "ids": []}
+        restored_ids: list[str] = []
+        mem_count = 0
+        seg_count = 0
+        marks = ",".join("?" * len(trash_ids))
+        with self._tx() as c:
+            rows = c.execute(f"SELECT id, kind, payload_json FROM trash WHERE id IN ({marks}) ORDER BY id", trash_ids).fetchall()
+            for r in rows:
+                payload = json.loads(r["payload_json"])
+                c.execute(
+                    "INSERT OR IGNORE INTO sources(name, kind) VALUES (?, ?)",
+                    (payload["source_name"], payload["source_kind"]),
+                )
+                primary_sid = int(
+                    c.execute("SELECT id FROM sources WHERE name = ?", (payload["source_name"],)).fetchone()[0]
+                )
+                if r["kind"] == "memory":
+                    cur = c.execute(
+                        "INSERT INTO memories(source_id, created_at, kind, text, covers_from, covers_to,"
+                        " confidence, title, details, edited_at, edited_by)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            primary_sid, payload["created_at"], payload["kind"], payload["text"],
+                            payload.get("covers_from"), payload.get("covers_to"), payload.get("confidence"),
+                            payload.get("title"), payload.get("details"),
+                            payload.get("edited_at"), payload.get("edited_by"),
+                        ),
+                    )
+                    new_mid = int(cur.lastrowid or 0)
+                    self._insert_memory_tags(c, new_mid, payload.get("tags"))
+                    src_ids: list[int] = []
+                    for sinfo in payload.get("sources") or []:
+                        c.execute("INSERT OR IGNORE INTO sources(name, kind) VALUES (?, ?)", (sinfo["name"], sinfo["kind"]))
+                        sid = int(c.execute("SELECT id FROM sources WHERE name = ?", (sinfo["name"],)).fetchone()[0])
+                        src_ids.append(sid)
+                    self._set_memory_sources(c, new_mid, src_ids or [primary_sid], primary_sid)
+                    for edit in payload.get("edits") or []:
+                        c.execute(
+                            "INSERT INTO memory_edits(memory_id, at, editor, reason, before_json) VALUES (?, ?, ?, ?, ?)",
+                            (new_mid, edit["at"], edit["editor"], edit["reason"], edit["before_json"]),
+                        )
+                    corr = correction_pairs(payload.get("corrections") or [])
+                    if corr:
+                        self._replace_memory_corrections(c, new_mid, corr)
+                    for cs in payload.get("commitment_states") or []:
+                        c.execute(
+                            "INSERT OR IGNORE INTO commitment_states"
+                            "(memory_id, category, item_key, done, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)",
+                            (new_mid, cs["category"], cs["item_key"], cs["done"], cs["updated_at"], cs["updated_by"]),
+                        )
+                    restored_ids.append(f"m:{new_mid}")
+                    mem_count += 1
+                else:
+                    cur = c.execute(
+                        "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text,"
+                        " speaker, speaker_label, speaker_confirmed, heard_by)"
+                        " VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            primary_sid, payload["started_at"], payload["ended_at"], payload.get("language"),
+                            payload["text"], payload.get("speaker"), payload.get("speaker_label"),
+                            int(payload.get("speaker_confirmed") or 0), payload.get("heard_by"),
+                        ),
+                    )
+                    restored_ids.append(f"s:{int(cur.lastrowid or 0)}")
+                    seg_count += 1
+                c.execute("DELETE FROM trash WHERE id = ?", (r["id"],))
+        return {"memories": mem_count, "segments": seg_count, "ids": restored_ids}
+
+    def purge_trash(self, trash_ids: list[int] | None = None, older_than: datetime | None = None) -> int:
+        with self._tx() as c:
+            if trash_ids is not None:
+                if not trash_ids:
+                    return 0
+                marks = ",".join("?" * len(trash_ids))
+                return c.execute(f"DELETE FROM trash WHERE id IN ({marks})", trash_ids).rowcount
+            if older_than is not None:
+                return c.execute("DELETE FROM trash WHERE deleted_at < ?", (to_iso(older_than),)).rowcount
+            return c.execute("DELETE FROM trash").rowcount
 
     def count_range(self, since: datetime, until: datetime) -> dict[str, int]:
         """delete_range 将删除的数量,用于确认前显示。"""
@@ -1992,6 +2473,51 @@ def _split_ids(ids: list[str]) -> tuple[list[int], list[int]]:
 
 def _split_names(raw: str | None) -> list[str]:
     return [n for n in (raw or "").split(",") if n]
+
+
+def commitment_key(text: str) -> str:
+    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
+    """新增待办完成状态、来源别名备注与回收站表。"""
+    with conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS commitment_states ("
+            " memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,"
+            " category TEXT NOT NULL CHECK (category IN ('my_todos', 'their_commitments', 'decisions', 'next')),"
+            " item_key TEXT NOT NULL,"
+            " done INTEGER NOT NULL DEFAULT 0,"
+            " updated_at TEXT NOT NULL,"
+            " updated_by TEXT NOT NULL DEFAULT '',"
+            " PRIMARY KEY (memory_id, category, item_key)"
+            ")"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS source_meta ("
+            " source_name TEXT PRIMARY KEY,"
+            " alias TEXT NOT NULL DEFAULT '',"
+            " note TEXT NOT NULL DEFAULT '',"
+            " updated_at TEXT NOT NULL"
+            ")"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS trash ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " kind TEXT NOT NULL CHECK (kind IN ('memory', 'segment')),"
+            " original_id TEXT NOT NULL,"
+            " title TEXT NOT NULL DEFAULT '',"
+            " preview TEXT NOT NULL DEFAULT '',"
+            " memory_kind TEXT NOT NULL DEFAULT '',"
+            " source_name TEXT NOT NULL DEFAULT '',"
+            " source_kind TEXT NOT NULL DEFAULT '',"
+            " occurred_at TEXT NOT NULL,"
+            " deleted_at TEXT NOT NULL,"
+            " deleted_by TEXT NOT NULL DEFAULT '',"
+            " payload_json TEXT NOT NULL"
+            ")"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS trash_deleted ON trash(deleted_at)")
 
 
 def _migrate_v7_to_v8(conn: sqlite3.Connection) -> None:

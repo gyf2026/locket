@@ -16,7 +16,7 @@ from .asr_models import catalog_names
 from .config import Config, DEFAULTS, is_local_url
 from .corrections import contains_term, correction_pairs
 from .settings import env_overrides
-from .store import MEMORY_KINDS, SOURCE_KINDS, TAG_TYPES, Store
+from .store import COMMITMENT_CATEGORIES, MEMORY_KINDS, SOURCE_KINDS, TAG_TYPES, Store
 from .timeutil import from_iso, to_iso
 
 FORMAT = "locket-portable"
@@ -32,7 +32,8 @@ APP_SETTINGS = (
     "llm.provider", "llm.base_url", "llm.model", "speaker.enabled", "speaker.threshold",
     "tts.provider", "tts.speed", "tts.cloud.base_url", "tts.cloud.model", "tts.cloud.voice",
     "xiaozhi.enabled", "xiaozhi.wake_words", "xiaozhi.websocket_url", "access.public_url",
-    "summarize.interval_minutes", "summarize.vocabulary", "retention.audio_hours", "search.semantic", "search.min_score",
+    "summarize.interval_minutes", "summarize.vocabulary", "summarize.focus", "summarize.ignore",
+    "summarize.window_gap_minutes", "retention.audio_hours", "search.semantic", "search.min_score",
 )
 ENDPOINTS = ("llm", "asr.cloud", "tts.cloud")
 URL_KEYS = frozenset({*(p + ".base_url" for p in ENDPOINTS), "access.public_url", "xiaozhi.websocket_url"})
@@ -50,7 +51,13 @@ def _values(cfg: Config) -> dict[str, Any]:
         "sources": {"mic": asdict(cfg.mic), "network": {"enabled": cfg.network_enabled}, "merge": asdict(cfg.merge)},
         "retention": {"audio_hours": cfg.audio_hours},
         "access": {"public_url": cfg.public_url},
-        "summarize": {"interval_minutes": cfg.summarize_interval_minutes, "vocabulary": list(cfg.summary_vocabulary)},
+        "summarize": {
+            "interval_minutes": cfg.summarize_interval_minutes,
+            "vocabulary": list(cfg.summary_vocabulary),
+            "focus": cfg.summary_focus,
+            "ignore": cfg.summary_ignore,
+            "window_gap_minutes": cfg.summary_gap_minutes,
+        },
     }
     all_settings["tts"]["cloud"]["voice"] = cfg.tts.voice
     return {key: _get(all_settings, key) for key in APP_SETTINGS}
@@ -129,10 +136,27 @@ def _memory_export(c: sqlite3.Connection, since: str, until: str) -> dict:
         f"SELECT st.memory_id, st.revision FROM summary_state st JOIN memories m ON m.id=st.memory_id WHERE {mw}", mp,
     ):
         by_memory[mid]["refresh"] = bool(revision)
-    return {
-        "sources": [row for row in _rows(c, "SELECT id, name, kind FROM sources ORDER BY id") if row["id"] in sources],
+    for cs in _rows(
+        c,
+        f"SELECT cs.memory_id, cs.category, cs.item_key, cs.done, cs.updated_at, cs.updated_by"
+        f" FROM commitment_states cs JOIN memories m ON m.id=cs.memory_id WHERE {mw}",
+        mp,
+    ):
+        by_memory[cs.pop("memory_id")].setdefault("commitment_states", []).append(cs)
+    exported_sources = [row for row in _rows(c, "SELECT id, name, kind FROM sources ORDER BY id") if row["id"] in sources]
+    source_names = {row["name"] for row in exported_sources}
+    source_meta = {
+        r["source_name"]: {"alias": r["alias"], "note": r["note"], "updated_at": r["updated_at"]}
+        for r in _rows(c, "SELECT source_name, alias, note, updated_at FROM source_meta")
+        if r["source_name"] in source_names
+    }
+    res: dict[str, Any] = {
+        "sources": exported_sources,
         "segments": segments, "memories": memories,
     }
+    if source_meta:
+        res["source_meta"] = source_meta
+    return res
 
 
 def export_archive(store: Store, cfg: Config, scopes: list[str], since: str = "", until: str = "") -> dict:
@@ -310,6 +334,33 @@ def _import_memories(c: sqlite3.Connection, data: dict) -> dict:
         else:
             mapped = [fields["source_id"]]
         Store._set_memory_sources(c, mid, mapped, fields["source_id"])
+        for cs in row.get("commitment_states") or []:
+            if not isinstance(cs, dict) or cs.get("category") not in COMMITMENT_CATEGORIES:
+                raise ValueError("待办状态格式无效")
+            key = cs.get("item_key")
+            done = cs.get("done")
+            if not isinstance(key, str) or not key or len(key) > 64 or type(done) is not int or done not in (0, 1):
+                raise ValueError("待办状态格式无效")
+            c.execute(
+                "INSERT OR IGNORE INTO commitment_states(memory_id, category, item_key, done, updated_at, updated_by)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (mid, cs["category"], key, done, _time(cs["updated_at"]), str(cs.get("updated_by") or "")),
+            )
+    raw_meta = data.get("source_meta")
+    if isinstance(raw_meta, dict):
+        for sname, meta in raw_meta.items():
+            if not isinstance(sname, str) or not sname or not isinstance(meta, dict):
+                continue
+            alias = str(meta.get("alias") or "").strip()[:60]
+            note = str(meta.get("note") or "").strip()[:300]
+            if not alias and not note:
+                continue
+            updated_at = _time(meta["updated_at"]) if meta.get("updated_at") else ""
+            if updated_at:
+                c.execute(
+                    "INSERT OR IGNORE INTO source_meta(source_name, alias, note, updated_at) VALUES (?, ?, ?, ?)",
+                    (sname, alias, note, updated_at),
+                )
     return {"memories": len(memories), "segments": len(segments)}
 
 
@@ -360,9 +411,13 @@ def settings_changes(cfg: Config, data: dict) -> tuple[dict, list[str]]:
             changes[key] = value
     effective = existing | changes
     for key, low, high in (("retention.audio_hours", 1, 8760), ("summarize.interval_minutes", 1, 1440),
+                           ("summarize.window_gap_minutes", 5, 120),
                            ("speaker.threshold", 0.3, 0.95), ("tts.speed", 0.3, 3.0)):
         if key in changes and not low <= changes[key] <= high:
             raise ValueError(f"设置超出范围：{key}")
+    for key in ("summarize.focus", "summarize.ignore"):
+        if key in changes and len(changes[key]) > 500:
+            raise ValueError(f"设置超出长度限制：{key}")
     try:
         if "timezone" in changes and changes["timezone"]:
             ZoneInfo(changes["timezone"])

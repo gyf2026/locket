@@ -191,6 +191,15 @@ def _list(body: dict[str, Any], key: str) -> list[str] | None:
     return value
 
 
+def _int_list(body: dict[str, Any], key: str) -> list[int] | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(not isinstance(v, int) or isinstance(v, bool) for v in value):
+        raise InvalidInput(f"{key} 应为整数列表")
+    return value
+
+
 def _update_memory(service: MemoryService, p: Principal, b: dict[str, Any]) -> dict[str, Any]:
     return service.update_memory(
         p, str(b.get("id", "")), _str(b, "text"), _str(b, "title"), _list(b, "decisions"), _list(b, "my_todos"),
@@ -260,6 +269,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
         ("POST", "/general", lambda p, b: a.set_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
+        ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
+            p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"))),  # fmt: skip
         ("GET", "/organize", lambda p, b: a.organize_status(p)),
         ("GET", "/search_settings", lambda p, b: a.search_status(p)),
         ("GET", "/autostart", lambda p, b: a.autostart_status(p)),
@@ -267,22 +278,43 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/search_settings", lambda p, b: a.set_search(p, bool(_bool(b, "enabled")))),
         ("POST", "/search_settings/download", lambda p, b: a.download_search_model(p)),
         ("POST", "/organize", lambda p, b: a.organize_now(p)),
+        # 备份与回收站
+        ("GET", "/backups", lambda p, b: a.list_backups(p)),
+        ("POST", "/backups/create", lambda p, b: a.create_backup(p)),
+        ("GET", "/trash", lambda p, b: s.list_trash(p, int(b.get("limit", 50)), int(b.get("offset", 0)))),
+        ("POST", "/trash/restore", lambda p, b: s.restore_trash(p, _int_list(b, "ids") or [])),
+        ("POST", "/trash/purge", lambda p, b: s.purge_trash(p, _int_list(b, "ids"))),
         # 网络接入
         ("GET", "/access", lambda p, b: a.access_status(p)),
         ("POST", "/access/lan", lambda p, b: a.set_lan_access(p, bool(_bool(b, "enabled")))),
         ("POST", "/access/tailscale", lambda p, b: a.set_tailscale(p, str(b.get("mode", "")), bool(_bool(b, "confirm")))),
         ("POST", "/access/public_url", lambda p, b: a.set_public_url(p, str(b.get("url", "")))),
         ("POST", "/phone", lambda p, b: a.add_phone(p, str(b.get("name", "")))),
-        ("POST", "/restart", lambda p, b: a.restart(p)),
+        ("POST", "/restart", lambda p, b: a.restart(p, _str(b, "mode") or "reload")),
         # 记忆(本人查看原始转写、删除、保存录音)
-        ("GET", "/search", lambda p, b: {"items": s.search_memory(
+        ("GET", "/search", lambda p, b: s.search_memory_page(
             p, b.get("q", ""), b.get("since"), b.get("until"), int(b.get("limit", 30)), b.get("kind") or None,
-            b.get("topic") or None, b.get("person") or None, source=b.get("source") or None)}),  # fmt: skip
+            b.get("topic") or None, b.get("person") or None, source=b.get("source") or None,
+            offset=int(b.get("offset", 0)))),  # fmt: skip
+        ("GET", "/items", lambda p, b: {"items": s.get_items(
+            p, [x.strip() for x in str(b.get("ids", "")).split(",") if x.strip()][:50])}),  # fmt: skip
         ("GET", "/segments", lambda p, b: s.transcript_page(
             p, str(b.get("since", "")), str(b.get("until", "")), int(b.get("offset", 0)))),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
         ("POST", "/forget", lambda p, b: {"deleted": s.forget(p, _ids(b))}),
         ("POST", "/ask", lambda p, b: a.ask(p, s, _str(b, "question") or "", b.get("history"))),
+        ("POST", "/commitments/toggle", lambda p, b: s.set_commitment_done(
+            p, str(b.get("memory_id", "")), str(b.get("category", "")), str(b.get("item_key", "")),
+            bool(_bool(b, "done")))),  # fmt: skip
+        ("POST", "/sources/meta", lambda p, b: s.set_source_meta(
+            p, str(b.get("name", "")), _str(b, "alias") or "", _str(b, "note") or "")),  # fmt: skip
+        ("POST", "/memories/create", lambda p, b: s.create_note(
+            p, _str(b, "text") or "", title=_str(b, "title") or "", kind=_str(b, "kind") or "observation",
+            topics=_list(b, "topics"), people=_list(b, "people"), where=_str(b, "where") or "",
+            next_steps=_list(b, "next_steps"), my_todos=_list(b, "my_todos"))),  # fmt: skip
+        ("POST", "/memories/batch_tag", lambda p, b: s.batch_tag(
+            p, _ids(b), add_topics=_list(b, "add_topics"), add_people=_list(b, "add_people"),
+            remove_topics=_list(b, "remove_topics"), remove_people=_list(b, "remove_people"))),  # fmt: skip
         ("POST", "/memories/correct", lambda p, b: a.correct_memory(
             p, s, _str(b, "id") or "", _str(b, "note") or "")),
         ("POST", "/memories/update", lambda p, b: _update_memory(s, p, b)),
@@ -421,6 +453,69 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @router.post("/api/admin/ask/stream", include_in_schema=False)
+    async def ask_stream_endpoint(request: Request) -> Response:
+        try:
+            p = resolve_admin(request, store)
+            check_write(request)
+            body = await _body(request, max_bytes=MAX_ASK_BODY)
+            question = body.get("question")
+            q_str = question if isinstance(question, str) else ""
+            if question is not None and not isinstance(question, str):
+                raise InvalidInput("question 应为字符串")
+            iterator = await run_in_threadpool(admin.ask_stream, p, service, q_str, body.get("history"))
+        except ApiError as err:
+            return _error(err.status, str(err), **err.extra)
+        except OwnerOnly as err:
+            return _error(403, str(err), owner_only=True)
+        except PermissionDenied as err:
+            return _error(403, str(err))
+        except (InvalidInput, ValueError, TypeError) as err:
+            return _error(400, str(err))
+
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+        def produce() -> None:
+            try:
+                for event in iterator:
+                    loop.call_soon_threadsafe(queue.put_nowait, event)
+            except Exception as err:  # noqa: BLE001
+                loop.call_soon_threadsafe(queue.put_nowait, {"type": "error", "message": str(err)})
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        async def event_stream() -> AsyncIterator[str]:
+            producer = asyncio.create_task(run_in_threadpool(produce))
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            finally:
+                if not producer.done():
+                    producer.cancel()
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @router.get("/api/admin/backups/download", include_in_schema=False)
+    async def download_backup(request: Request, name: str = "") -> Response:
+        async def serve(p: Principal, _: dict[str, Any]) -> Response:
+            path = await run_in_threadpool(admin.backup_file, p, name)
+            return FileResponse(
+                path,
+                media_type="application/octet-stream",
+                filename=path.name,
+                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            )
+
+        return await _call_async(request, store, serve, write=False)
 
     @router.get("/api/admin/archive/export")
     async def archive_export(request: Request) -> Response:

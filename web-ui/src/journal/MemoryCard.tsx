@@ -8,6 +8,7 @@ import {
   History,
   MessageSquareText,
   Mic,
+  PenLine,
   Pencil,
   Smartphone,
   Sparkles,
@@ -28,6 +29,9 @@ import type { InspectorTab } from "./MemoryInspectorDrawer";
 export interface MemoryCardProps {
   item: MemoryItem;
   showDate?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: string, checked: boolean) => void;
   onInspect: (item: MemoryItem, tab: InspectorTab) => void;
   onDeleted?: (id: string) => void;
   onTagClick?: (type: "topic" | "person", name: string) => void;
@@ -46,6 +50,9 @@ const KIND_TONE: Record<string, BadgeTone> = {
 export function MemoryCard({
   item,
   showDate = false,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
   onInspect,
   onDeleted,
   onTagClick,
@@ -91,6 +98,7 @@ export function MemoryCard({
     }
     if (kind === "file") return <FileAudio className="h-3 w-3" aria-hidden="true" />;
     if (kind === "agent") return <Bot className="h-3 w-3" aria-hidden="true" />;
+    if (name === "web") return <PenLine className="h-3 w-3" aria-hidden="true" />;
     return <Sparkles className="h-3 w-3" aria-hidden="true" />;
   };
 
@@ -106,7 +114,7 @@ export function MemoryCard({
   const handleDelete = async () => {
     const ok = await confirm({
       title: t("删除"),
-      message: t("删除这条记忆?不可恢复。"),
+      message: t("将这条记录移入回收站？（30 天内可在控制台恢复，关联录音会立即清除）"),
       confirmLabel: t("删除"),
       danger: true,
     });
@@ -114,7 +122,7 @@ export function MemoryCard({
     setDeleting(true);
     try {
       await apiPost("/api/admin/forget", { ids: [item.id] });
-      toast(t("已删除"));
+      toast(t("已移入回收站"));
       onDeleted?.(item.id);
     } catch (err) {
       showError(err);
@@ -140,9 +148,26 @@ export function MemoryCard({
   const endClock = !showDate && item.ended ? fmtClock(item.ended, lang) : "";
 
   return (
-    <article className="group flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 sm:p-5 shadow-xs transition-colors hover:border-[var(--text-muted)]/35 md:flex-row md:gap-5">
+    <article
+      className={`group flex flex-col gap-3 rounded-xl border p-4 sm:p-5 shadow-xs transition-colors md:flex-row md:gap-5 ${
+        selected
+          ? "border-[var(--accent)] bg-[var(--accent-soft)]/25"
+          : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)]/35"
+      }`}
+    >
       {/* Left editorial time gutter */}
-      <div className="flex shrink-0 flex-row items-baseline gap-2 border-b border-[var(--border-hairline)] pb-2 text-xs text-[var(--text-muted)] md:w-28 md:flex-col md:border-r md:border-b-0 md:pr-4 md:pb-0">
+      <div className="flex shrink-0 flex-row items-center gap-2 border-b border-[var(--border-hairline)] pb-2 text-xs text-[var(--text-muted)] md:w-28 md:flex-col md:items-start md:border-r md:border-b-0 md:pr-4 md:pb-0">
+        {selectable && (
+          <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={selected}
+              aria-label={t("选择记忆")}
+              onChange={(e) => onToggleSelect?.(item.id, e.target.checked)}
+              className="h-4 w-4 rounded accent-[var(--accent)] cursor-pointer"
+            />
+          </label>
+        )}
         <time dateTime={item.time} className="font-mono text-xs font-medium text-[var(--text-primary)]">
           {startClock}
         </time>

@@ -7,7 +7,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI
@@ -58,6 +58,7 @@ class Runtime:
     started_with: Config | None = None
     restart_hook: Callable[[], None] | None = None  # serve 进程设置;测试和 stdio 模式没有
     restart_requested: bool = False
+    restart_mode: str = "reload"
     semantic: SemanticSearch | None = None
 
     def status(self) -> dict[str, Any]:
@@ -100,16 +101,20 @@ class Runtime:
             self.semantic.configure(new.search.semantic, new.search.min_score)
         self.cfg = new
         self.summarizer.vocabulary = new.summary_vocabulary
+        self.summarizer.focus = new.summary_focus
+        self.summarizer.ignore = new.summary_ignore
+        self.summarizer.gap = timedelta(minutes=new.summary_gap_minutes)
         if old.timezone != new.timezone:
             self.summarizer.tz = self.service.tz = new.tzinfo()
         if self.sources is not None:
             self.sources.apply(new.mic)
         return self.pending_restart()
 
-    def request_restart(self) -> bool:
-        """在同一进程内重启 serve。没有重启能力时(stdio、测试)返回 False。"""
+    def request_restart(self, mode: str = "reload") -> bool:
+        """重启 serve（reload=进程内重载，process=退出并拉起新进程）。没有重启能力时返回 False。"""
         if self.restart_hook is None:
             return False
+        self.restart_mode = mode if mode in {"reload", "process"} else "reload"
         self.restart_requested = True
         self.restart_hook()
         return True
@@ -142,7 +147,23 @@ def build_runtime(
     service = MemoryService(store, tz, status_fn=lambda: rt_holder["rt"].status())
     check_consent(cfg)
     ingest = Ingest(store, asr, labeler=build_labeler(cfg, store), merge=cfg.merge)
-    rt = Runtime(cfg, store, ingest, service, Summarizer(store, chat, tz, vocabulary=cfg.summary_vocabulary), chat, started_with=cfg)
+    rt = Runtime(
+        cfg,
+        store,
+        ingest,
+        service,
+        Summarizer(
+            store,
+            chat,
+            tz,
+            gap=timedelta(minutes=cfg.summary_gap_minutes),
+            vocabulary=cfg.summary_vocabulary,
+            focus=cfg.summary_focus,
+            ignore=cfg.summary_ignore,
+        ),
+        chat,
+        started_with=cfg,
+    )
     rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(rt.cfg))
     if mic_disabled_reason is None and in_container():
         mic_disabled_reason = "容器中无法访问电脑麦克风,请用流式接入(设备或手机)或文件输入"
@@ -218,6 +239,16 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         removed = await asyncio.to_thread(rt.store.purge_audio, utcnow(), hours)
         if removed:
             log.info("已删除 %d 段超过 %d 小时的录音", removed, hours)
+        trash_removed = await asyncio.to_thread(rt.store.purge_trash, None, utcnow() - timedelta(days=30))
+        if trash_removed:
+            log.info("已清理 %d 条超过 30 天的回收站记录", trash_removed)
+
+    async def auto_backup() -> None:
+        created = await asyncio.to_thread(
+            rt.store.auto_backup, rt.cfg.backups_dir, 7, utcnow(), rt.cfg.tzinfo(),
+        )
+        if created is not None:
+            log.info("已创建每日自动快照备份: %s", created.name)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -225,6 +256,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             asyncio.create_task(_every(HEARTBEAT_S, beat, "heartbeat")),
             asyncio.create_task(_every(lambda: rt.cfg.summarize_interval_minutes * 60, summarize, "summarize")),
             asyncio.create_task(_every(PURGE_EVERY_S, purge, "purge")),
+            asyncio.create_task(_every(PURGE_EVERY_S, auto_backup, "backup")),
             asyncio.create_task(_every(INDEX_EVERY_S, index, "index")),
         ]
         if rt.semantic is not None and rt.cfg.search.semantic:

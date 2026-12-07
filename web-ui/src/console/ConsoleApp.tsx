@@ -92,7 +92,7 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
                   size="sm"
                   variant="primary"
                   disabled={restart.restarting}
-                  onClick={restart.triggerRestart}
+                  onClick={() => void restart.triggerRestart("reload")}
                 >
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("重启服务")}</span>
@@ -110,6 +110,7 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
 
       <RestartProgressModal
         open={restart.restarting}
+        mode={restart.restartMode}
         elapsedSeconds={restart.elapsedSeconds}
       />
     </div>

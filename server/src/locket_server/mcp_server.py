@@ -29,7 +29,8 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 回答涉及用户过去说过的话时,用 search_memory 检索。使用专名、项目名等短词,把别名和同义词放在 alternatives。
 以 id、time、source 引用证据。需要确认谁说了什么时,用 get_conversation 查转写,以 speaker_confirmed 为优先。
 有 needs_refresh 的摘要正在等待重整,请查原文再归因。交谈 details 提供决定、待办、承诺和参与人。
-记忆有索引:按日期用 get_day,按主题和人物先用 list_topics、list_people 查名称,再用 search_memory 的 topic、person 筛选。
+记忆有索引:按日期用 get_day,按主题和人物先用 list_topics、list_people 查名称,按来源先用 list_sources 查名称,再用 search_memory 的 topic、person、source 筛选。
+查看待办、承诺和决定以及核销完成状态时,用 list_commitments 和 set_commitment_done。
 交谈记忆(kind=conversation)区分了用户本人和其他人,包含决定、用户的待办和对方答应的事;原文用 get_conversation。
 观察到值得长期记住的用户状态或偏好时,用 add_observation 写入(需要 write 权限)。
 完成一件事、切换任务或结束会话时,用 log_activity 记下做了什么、在哪里(项目路径、仓库或链接)、下一步;
@@ -120,9 +121,28 @@ def build_mcp(
     def get_status(ctx: Context) -> dict[str, Any]:
         return run(ctx, service.get_status)
 
-    @mcp.tool(description="列出所有记忆来源(设备、麦克风、文件、Agent)及条目数。需要 read。")
-    def list_sources(ctx: Context) -> dict[str, Any]:
-        return {"sources": run(ctx, service.list_sources)}
+    @mcp.tool(description="列出所有记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。需要 read。")
+    def list_sources(ctx: Context, since: str | None = None) -> dict[str, Any]:
+        return {"sources": run(ctx, lambda p: service.list_memory_sources(p, since))}
+
+    @mcp.tool(
+        description="列出从记忆中提取的待办(my_todos)、对方承诺(their_commitments)、决定(decisions)和后续计划(next)及完成状态。需要 read。"
+    )
+    def list_commitments(
+        ctx: Context,
+        status: str = "open",
+        category: str | None = None,
+        source: str | None = None,
+        person: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        return run(ctx, lambda p: service.list_commitments(p, category=category, status=status, source=source, person=person, limit=limit))
+
+    @mcp.tool(description="标记或取消标记一条待办/承诺/决定为已完成。参数来自 list_commitments 返回的 memory_id、category、item_key。需要 write。")
+    def set_commitment_done(
+        ctx: Context, memory_id: str, category: str, item_key: str, done: bool = True,
+    ) -> dict[str, Any]:
+        return run(ctx, lambda p: service.set_commitment_done(p, memory_id, category, item_key, done))
 
     @mcp.tool(
         description="写入你观察到的用户状态或偏好。kind 为 observation(一般观察)或 profile(长期画像)。"

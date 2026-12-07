@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -79,6 +79,70 @@ class OpenAICompatClient:
         except (KeyError, IndexError, TypeError):
             raise LLMError("模型返回格式不符合 OpenAI chat completions") from None
         return ChatReply(message.get("content"), [_tool_call(c) for c in message.get("tool_calls") or []])
+
+    def chat_stream(
+        self, messages: list[Message], tools: list[dict[str, Any]] | None = None,
+    ) -> Iterator[tuple[str, Any]]:
+        """流式调用 /chat/completions。依次产出 ('delta', str) 和 ('reply', ChatReply)。"""
+        body: dict[str, Any] = {"model": self.model, "messages": messages, "temperature": 0.2, "stream": True}
+        if tools:
+            body["tools"] = tools
+        chunks: list[str] = []
+        raw_calls: dict[int, dict[str, Any]] = {}
+        try:
+            with self._client.stream("POST", self.base_url + "/chat/completions", headers=self._headers(), json=body) as resp:
+                if resp.status_code >= 400:
+                    detail = resp.read().decode("utf-8", errors="replace")[:200]
+                    raise LLMError(f"POST /chat/completions 返回 HTTP {resp.status_code}: {detail}")
+                content_type = resp.headers.get("content-type", "").lower()
+                if "application/json" in content_type and "text/event-stream" not in content_type:
+                    data = json.loads(resp.read())
+                    try:
+                        message = data["choices"][0]["message"]
+                    except (KeyError, IndexError, TypeError):
+                        raise LLMError("模型返回格式不符合 OpenAI chat completions") from None
+                    text = message.get("content")
+                    calls = [_tool_call(c) for c in message.get("tool_calls") or []]
+                    if text and not calls:
+                        yield ("delta", text)
+                    yield ("reply", ChatReply(text, calls))
+                    return
+                for raw_line in resp.iter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(payload)
+                    except ValueError:
+                        continue
+                    choices = event.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if isinstance(text, str) and text:
+                        chunks.append(text)
+                        yield ("delta", text)
+                    for tc in delta.get("tool_calls") or []:
+                        if not isinstance(tc, dict):
+                            continue
+                        idx = int(tc.get("index", 0))
+                        entry = raw_calls.setdefault(idx, {"id": "", "function": {"name": "", "arguments": ""}})
+                        if tc.get("id"):
+                            entry["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            entry["function"]["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            entry["function"]["arguments"] += str(fn["arguments"])
+        except httpx.HTTPError as err:
+            raise LLMError(f"无法连接 {urlparse(self.base_url).hostname}: {type(err).__name__}") from None
+        parsed_calls = [_tool_call(raw_calls[idx]) for idx in sorted(raw_calls)]
+        full_content = "".join(chunks) or None
+        yield ("reply", ChatReply(full_content, parsed_calls))
 
     def list_models(self) -> list[str]:
         data = self._request("GET", "/models")

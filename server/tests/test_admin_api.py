@@ -420,7 +420,7 @@ def test_admin_ask_endpoint(rt: Runtime) -> None:
     ]
     r = c.post("/api/admin/ask", json={"question": "总结一下", "history": raw_history}, headers=W)
     assert r.status_code == 200
-    assert r.json() == {"answer": "直接回答。", "pending_delete": [], "pending_range": None}
+    assert r.json() == {"answer": "直接回答。", "citations": [], "pending_delete": [], "pending_range": None}
     sent_messages = rt.chat.requests[0]["messages"]
     # 1 system prompt + 24 sanitized history + 1 user question
     assert len(sent_messages) == 26

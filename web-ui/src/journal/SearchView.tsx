@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import { Loader2, Search as SearchIcon, Sparkles, X } from "lucide-react";
+import { CheckSquare, Loader2, Search as SearchIcon, Sparkles, Tags, Trash2, X } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
+import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { shiftDate, sourceDisplayName } from "../lib/format";
 import { Banner } from "../components/Banner";
-import { apiGet } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import type { MemoryItem, SourceCountItem, SourcesResponse } from "../lib/types";
 import { navigateTo } from "../router";
+import { BatchTagModal } from "./BatchTagModal";
 import { MemoryCard } from "./MemoryCard";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
 
@@ -23,7 +25,8 @@ export interface SearchViewProps {
 
 export function SearchView({ params, live, updatedMemory, onInspect }: SearchViewProps) {
   const { t } = useI18n();
-  const { showError } = useToast();
+  const confirm = useConfirm();
+  const { toast, showError } = useToast();
 
   const urlQ = params.get("q") || "";
   const urlTopic = params.get("topic") || "";
@@ -43,7 +46,13 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
   const [availableSources, setAvailableSources] = useState<SourceCountItem[]>([]);
 
   const [items, setItems] = useState<MemoryItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [batchTagOpen, setBatchTagOpen] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -76,13 +85,15 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
   useEffect(() => {
     const controller = new AbortController();
     setFailed(false);
+    setSelectedIds({});
     if (!hasAnyUrlFilter || invalidDates) {
       setItems([]);
+      setHasMore(false);
       setLoading(false);
       return;
     }
     setLoading(true);
-    const qs = new URLSearchParams({ limit: "50" });
+    const qs = new URLSearchParams({ limit: "30", offset: "0" });
     if (urlQ.trim()) qs.set("q", urlQ.trim());
     if (urlTopic.trim()) qs.set("topic", urlTopic.trim());
     if (urlPerson.trim()) qs.set("person", urlPerson.trim());
@@ -90,9 +101,12 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
     if (urlKind) qs.set("kind", urlKind);
     if (urlSince) qs.set("since", urlSince);
     if (urlUntil) qs.set("until", /^\d{4}-\d{2}-\d{2}$/.test(urlUntil) ? shiftDate(urlUntil, 1) : urlUntil);
-    apiGet<{ items: MemoryItem[] }>(`/api/admin/search?${qs}`, controller.signal)
+    apiGet<{ items: MemoryItem[]; has_more?: boolean }>(`/api/admin/search?${qs}`, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setItems(res.items || []);
+        if (!controller.signal.aborted) {
+          setItems(res.items || []);
+          setHasMore(Boolean(res.has_more));
+        }
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
@@ -102,6 +116,58 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [attempt, hasAnyUrlFilter, invalidDates, urlQ, urlTopic, urlPerson, urlSource, urlKind, urlSince, urlUntil, showError]);
+
+  const handleLoadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const qs = new URLSearchParams({ limit: "30", offset: String(items.length) });
+      if (urlQ.trim()) qs.set("q", urlQ.trim());
+      if (urlTopic.trim()) qs.set("topic", urlTopic.trim());
+      if (urlPerson.trim()) qs.set("person", urlPerson.trim());
+      if (urlSource.trim()) qs.set("source", urlSource.trim());
+      if (urlKind) qs.set("kind", urlKind);
+      if (urlSince) qs.set("since", urlSince);
+      if (urlUntil) qs.set("until", /^\d{4}-\d{2}-\d{2}$/.test(urlUntil) ? shiftDate(urlUntil, 1) : urlUntil);
+      const res = await apiGet<{ items: MemoryItem[]; has_more?: boolean }>(`/api/admin/search?${qs}`);
+      setItems((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...prev, ...(res.items || []).filter((m) => !seen.has(m.id))];
+      });
+      setHasMore(Boolean(res.has_more));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const selectedList = items.filter((m) => selectedIds[m.id]).map((m) => m.id);
+  const selectedMemoryList = selectedList.filter((id) => id.startsWith("m:"));
+
+  const handleBatchDelete = async () => {
+    if (selectedList.length === 0 || batchDeleting) return;
+    const ok = await confirm({
+      title: t("批量删除"),
+      message: t("将选中的 {0} 条记忆移入回收站？（30 天内可在控制台恢复）", selectedList.length),
+      confirmLabel: t("删除"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBatchDeleting(true);
+    try {
+      await apiPost("/api/admin/forget", { ids: selectedList });
+      toast(t("已移入回收站"));
+      const removed = new Set(selectedList);
+      setItems((prev) => prev.filter((m) => !removed.has(m.id)));
+      setSelectedIds({});
+      await live.refreshNow();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
 
   useEffect(() => {
     if (!updatedMemory) return;
@@ -228,7 +294,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
               )}
               {availableSources.map((src) => (
                 <option key={src.name} value={src.name}>
-                  {sourceDisplayName(src.name, src.kind, t)}
+                  {sourceDisplayName(src.name, src.kind, t, src.alias)}
                 </option>
               ))}
             </select>
@@ -326,14 +392,74 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
         <EmptyState title={t("没有找到。")} />
       ) : (
         <div className="space-y-4">
-          <div className="text-xs text-[var(--text-muted)]">
-            {t("共找到 {0} 条结果", items.length)}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-[var(--text-muted)]">
+              {t("已加载 {0} 条结果", items.length)}
+            </div>
+            <Button
+              size="sm"
+              variant={batchMode ? "primary" : "ghost"}
+              onClick={() => {
+                setBatchMode((v) => !v);
+                setSelectedIds({});
+              }}
+            >
+              <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{batchMode ? t("退出批量") : t("批量管理")}</span>
+            </Button>
           </div>
+
+          {batchMode && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (selectedList.length === items.length) {
+                    setSelectedIds({});
+                  } else {
+                    const next: Record<string, boolean> = {};
+                    for (const item of items) next[item.id] = true;
+                    setSelectedIds(next);
+                  }
+                }}
+              >
+                {selectedList.length === items.length ? t("取消全选") : t("全选")}
+              </Button>
+              <span className="text-xs text-[var(--text-muted)]">
+                {t("已选 {0} 条", selectedList.length)}
+              </span>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  disabled={selectedMemoryList.length === 0}
+                  onClick={() => setBatchTagOpen(true)}
+                >
+                  <Tags className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("批量打标签")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={selectedList.length === 0 || batchDeleting}
+                  onClick={() => void handleBatchDelete()}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("批量删除")}</span>
+                </Button>
+              </div>
+            </div>
+          )}
+
           {items.map((item) => (
             <MemoryCard
               key={item.id}
               item={item}
               showDate
+              selectable={batchMode}
+              selected={Boolean(selectedIds[item.id])}
+              onToggleSelect={(id, checked) =>
+                setSelectedIds((prev) => ({ ...prev, [id]: checked }))
+              }
               onInspect={onInspect}
               onDeleted={(id) => setItems((prev) => prev.filter((m) => m.id !== id))}
               onTagClick={(type, name) =>
@@ -360,8 +486,28 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
               }
             />
           ))}
+
+          {hasMore && (
+            <div className="flex justify-center pt-2">
+              <Button size="sm" disabled={loadingMore} onClick={() => void handleLoadMore()}>
+                {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{loadingMore ? t("加载中…") : t("加载更多")}</span>
+              </Button>
+            </div>
+          )}
         </div>
       )}
+
+      <BatchTagModal
+        open={batchTagOpen}
+        ids={selectedMemoryList}
+        onClose={() => setBatchTagOpen(false)}
+        onUpdated={(updated) => {
+          const map = new Map(updated.map((m) => [m.id, m]));
+          setItems((prev) => prev.map((m) => map.get(m.id) ?? m));
+          setSelectedIds({});
+        }}
+      />
     </div>
   );
 }

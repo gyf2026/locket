@@ -8,6 +8,8 @@ import {
   Layers,
   Loader2,
   Mic,
+  PenLine,
+  Pencil,
   Search,
   Smartphone,
   Sparkles,
@@ -16,10 +18,11 @@ import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { Modal } from "../components/Modal";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiGet } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 import {
   fmtTime,
   sourceCategory,
@@ -52,12 +55,13 @@ function SourceIcon({ name, kind, className = "h-4 w-4" }: { name: string; kind:
   }
   if (kind === "file") return <FileAudio className={className} aria-hidden="true" />;
   if (kind === "agent") return <Bot className={className} aria-hidden="true" />;
+  if (name === "web") return <PenLine className={className} aria-hidden="true" />;
   return <Sparkles className={className} aria-hidden="true" />;
 }
 
 export function SourcesView({ selectedParam, updatedMemory, onInspect }: SourcesViewProps) {
   const { t, lang } = useI18n();
-  const { showError } = useToast();
+  const { toast, showError } = useToast();
 
   const [sources, setSources] = useState<SourceCountItem[]>([]);
   const [loadingSources, setLoadingSources] = useState(true);
@@ -68,9 +72,17 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
 
   const [detailScope, setDetailScope] = useState<DetailScope>("memories");
   const [items, setItems] = useState<MemoryItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [loadingItems, setLoadingItems] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [itemsFailed, setItemsFailed] = useState(false);
   const [itemsAttempt, setItemsAttempt] = useState(0);
+
+  // Alias & note edit modal
+  const [metaOpen, setMetaOpen] = useState(false);
+  const [metaAlias, setMetaAlias] = useState("");
+  const [metaNote, setMetaNote] = useState("");
+  const [savingMeta, setSavingMeta] = useState(false);
 
   const selected = selectedParam || "";
 
@@ -100,6 +112,7 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
   useEffect(() => {
     if (!selected) {
       setItems([]);
+      setHasMore(false);
       setItemsFailed(false);
       setLoadingItems(false);
       return;
@@ -107,13 +120,14 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
     const controller = new AbortController();
     setLoadingItems(true);
     setItemsFailed(false);
-    const qs = new URLSearchParams({ source: selected, limit: "60" });
+    const qs = new URLSearchParams({ source: selected, limit: "40", offset: "0" });
     if (detailScope === "segments") qs.set("kind", "segment");
-    apiGet<{ items: MemoryItem[] }>(`/api/admin/search?${qs.toString()}`, controller.signal)
+    apiGet<{ items: MemoryItem[]; has_more?: boolean }>(`/api/admin/search?${qs.toString()}`, controller.signal)
       .then((res) => {
         if (controller.signal.aborted) return;
         const raw = res.items || [];
         setItems(detailScope === "memories" ? raw.filter((m) => m.kind !== "segment") : raw);
+        setHasMore(Boolean(res.has_more));
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
@@ -126,6 +140,27 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
     return () => controller.abort();
   }, [selected, detailScope, itemsAttempt, showError]);
 
+  const handleLoadMore = async () => {
+    if (!selected || loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const qs = new URLSearchParams({ source: selected, limit: "40", offset: String(items.length) });
+      if (detailScope === "segments") qs.set("kind", "segment");
+      const res = await apiGet<{ items: MemoryItem[]; has_more?: boolean }>(`/api/admin/search?${qs.toString()}`);
+      const raw = res.items || [];
+      const next = detailScope === "memories" ? raw.filter((m) => m.kind !== "segment") : raw;
+      setItems((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...prev, ...next.filter((m) => !seen.has(m.id))];
+      });
+      setHasMore(Boolean(res.has_more));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   useEffect(() => {
     if (!updatedMemory) return;
     setItems((prev) => prev.map((m) => (m.id === updatedMemory.id ? updatedMemory : m)));
@@ -136,8 +171,12 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
     return sources.filter((src) => {
       if (category !== "all" && sourceCategory(src.kind) !== category) return false;
       if (!q) return true;
-      const display = sourceDisplayName(src.name, src.kind, t).toLowerCase();
-      return src.name.toLowerCase().includes(q) || display.includes(q);
+      const display = sourceDisplayName(src.name, src.kind, t, src.alias).toLowerCase();
+      return (
+        src.name.toLowerCase().includes(q) ||
+        display.includes(q) ||
+        (src.note || "").toLowerCase().includes(q)
+      );
     });
   }, [sources, category, filterText, t]);
 
@@ -167,9 +206,37 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
     navigateTo(`#/journal/sources?${new URLSearchParams({ selected: name })}`);
   };
 
+  const openMetaEditor = () => {
+    setMetaAlias(selectedMeta?.alias || "");
+    setMetaNote(selectedMeta?.note || "");
+    setMetaOpen(true);
+  };
+
+  const handleSaveMeta = async () => {
+    if (!selected || savingMeta) return;
+    setSavingMeta(true);
+    try {
+      const updated = await apiPost<{ name: string; alias: string; note: string }>(
+        "/api/admin/sources/meta",
+        { name: selected, alias: metaAlias.trim(), note: metaNote.trim() },
+      );
+      setSources((prev) =>
+        prev.map((s) =>
+          s.name === selected ? { ...s, alias: updated.alias, note: updated.note } : s,
+        ),
+      );
+      toast(t("已更新来源备注"));
+      setMetaOpen(false);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
   if (selected) {
     const kind = selectedMeta?.kind ?? (selected.startsWith("file:") ? "file" : selected === "mic" ? "mic" : "device");
-    const displayName = sourceDisplayName(selected, kind, t);
+    const displayName = sourceDisplayName(selected, kind, t, selectedMeta?.alias);
     return (
       <div className="space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
@@ -178,13 +245,18 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               <span>{t("返回全部来源")}</span>
             </Button>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
                 <SourceIcon name={selected} kind={kind} className="h-4 w-4" />
               </span>
-              <h1 className="font-editorial m-0 text-2xl font-semibold text-[var(--text-primary)]">
-                {displayName}
-              </h1>
+              <div>
+                <h1 className="font-editorial m-0 text-2xl font-semibold text-[var(--text-primary)]">
+                  {displayName}
+                </h1>
+                {selectedMeta?.note && (
+                  <p className="m-0 text-xs text-[var(--text-muted)]">{selectedMeta.note}</p>
+                )}
+              </div>
               <Badge tone="neutral">{sourceKindLabel(selected, kind, t)}</Badge>
               {selectedMeta && (
                 <Badge tone="accent">
@@ -195,6 +267,10 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={openMetaEditor}>
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("编辑别名")}</span>
+            </Button>
             <SegmentedControl<DetailScope>
               value={detailScope}
               onChange={setDetailScope}
@@ -250,14 +326,69 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
                 onDeleted={(id) => setItems((prev) => prev.filter((m) => m.id !== id))}
               />
             ))}
+            {hasMore && (
+              <div className="flex justify-center pt-2">
+                <Button size="sm" disabled={loadingMore} onClick={() => void handleLoadMore()}>
+                  {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  <span>{loadingMore ? t("加载中…") : t("加载更多")}</span>
+                </Button>
+              </div>
+            )}
           </div>
         )}
+
+        <Modal
+          open={metaOpen}
+          onClose={() => !savingMeta && setMetaOpen(false)}
+          title={t("编辑来源别名与备注")}
+          maxWidthClass="max-w-md"
+          footer={
+            <>
+              <Button onClick={() => setMetaOpen(false)} disabled={savingMeta}>
+                {t("取消")}
+              </Button>
+              <Button variant="primary" onClick={() => void handleSaveMeta()} disabled={savingMeta}>
+                {savingMeta && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                <span>{t("保存")}</span>
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div className="text-xs text-[var(--text-muted)]">
+              {t("原始标识：")}
+              <span className="font-mono">{selected}</span>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">{t("显示别名（留空恢复默认）")}</span>
+              <input
+                type="text"
+                value={metaAlias}
+                onChange={(e) => setMetaAlias(e.target.value)}
+                maxLength={60}
+                placeholder={t("例如：书房录音麦、Kiro 助手")}
+                className="lk-input w-full text-sm"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">{t("备注说明（可选）")}</span>
+              <textarea
+                rows={2}
+                value={metaNote}
+                onChange={(e) => setMetaNote(e.target.value)}
+                maxLength={300}
+                placeholder={t("记录这个设备或 Agent 的用途…")}
+                className="lk-input w-full resize-y text-sm"
+              />
+            </label>
+          </div>
+        </Modal>
       </div>
     );
   }
 
   const renderCard = (src: SourceCountItem) => {
-    const displayName = sourceDisplayName(src.name, src.kind, t);
+    const displayName = sourceDisplayName(src.name, src.kind, t, src.alias);
     const cat = sourceCategory(src.kind);
     return (
       <button

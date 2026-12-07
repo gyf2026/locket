@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Cpu, Loader2, MessageSquare, Send, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, BookOpen, Cpu, Loader2, MessageSquare, Send, Sparkles, Square, Trash2 } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiPost } from "../lib/api";
+import { apiGet, apiPost, apiPostStream } from "../lib/api";
 import { fmtTime, kindLabel } from "../lib/format";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import type { AskMessage } from "../lib/types";
+import type { AskMessage, CitationItem, MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
+import type { InspectorTab } from "./MemoryInspectorDrawer";
 
 export interface AskViewProps {
   live: LiveStatusState;
+  onInspect: (item: MemoryItem, tab: InspectorTab) => void;
 }
 
 interface PendingDeleteItem {
@@ -39,10 +41,26 @@ interface ChatTurn {
   id: number;
   role: "user" | "assistant";
   content: string;
+  steps?: string[];
+  citations?: CitationItem[];
   pendingDelete?: NormalizedPendingDelete | null;
   pendingRange?: PendingRangeData | null;
   resolvedNote?: string | null;
 }
+
+interface StreamEvent {
+  type: "step" | "delta" | "done" | "error";
+  label?: string;
+  text?: string;
+  answer?: string;
+  citations?: CitationItem[];
+  pending_delete?: unknown;
+  pending_range?: PendingRangeData | null;
+  message?: string;
+}
+
+const ASK_HISTORY_KEY = "locket.ask.history.v1";
+const MAX_PERSISTED_TURNS = 40;
 
 function normalizePendingDelete(raw: unknown): NormalizedPendingDelete | null {
   if (!raw) return null;
@@ -68,22 +86,58 @@ function normalizePendingDelete(raw: unknown): NormalizedPendingDelete | null {
   return null;
 }
 
-export function AskView({ live }: AskViewProps) {
+function loadStoredTurns(): ChatTurn[] {
+  try {
+    const raw = localStorage.getItem(ASK_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (t): t is ChatTurn =>
+        Boolean(t && typeof t === "object" && typeof t.id === "number" && (t.role === "user" || t.role === "assistant") && typeof t.content === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function AskView({ live, onInspect }: AskViewProps) {
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
 
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [turns, setTurns] = useState<ChatTurn[]>(() => loadStoredTurns());
   const [input, setInput] = useState("");
   const [asking, setAsking] = useState(false);
   const [confirmingTurnId, setConfirmingTurnId] = useState<number | null>(null);
-  const nextIdRef = useRef(1);
+  const [openingCitationId, setOpeningCitationId] = useState<string | null>(null);
+  const nextIdRef = useRef(
+    turns.reduce((max, item) => (item.id >= max ? item.id + 1 : max), 1),
+  );
+  const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const llmOff = !live.status || live.status.privacy.llm.mode === "off";
 
   useEffect(() => {
+    try {
+      const compact = turns
+        .filter((item) => item.content.trim() || item.pendingDelete || item.pendingRange)
+        .slice(-MAX_PERSISTED_TURNS);
+      localStorage.setItem(ASK_HISTORY_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [turns]);
+
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [turns.length, asking]);
+  }, [turns, asking]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const starterPrompts = [
     t("今天有哪些待办？"),
@@ -91,43 +145,124 @@ export function AskView({ live }: AskViewProps) {
     t("总结最近的交谈"),
   ];
 
+  const clearHistory = () => {
+    setTurns([]);
+    try {
+      localStorage.removeItem(ASK_HISTORY_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const openCitation = async (cit: CitationItem) => {
+    setOpeningCitationId(cit.id);
+    try {
+      const res = await apiGet<{ items: MemoryItem[] }>(
+        `/api/admin/items?${new URLSearchParams({ ids: cit.id })}`,
+      );
+      const mem = res.items?.[0];
+      if (!mem) {
+        toast(t("没有找到该记忆"), true);
+        return;
+      }
+      const tab: InspectorTab =
+        mem.kind === "conversation" || mem.kind === "summary" ? "transcript" : "edit";
+      onInspect(mem, tab);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setOpeningCitationId(null);
+    }
+  };
+
   const sendQuestion = async (questionText: string) => {
     const q = questionText.trim();
     if (!q || asking) return;
 
-    const history: AskMessage[] = turns.slice(-20).map((turn) => ({
-      role: turn.role,
-      content: turn.content,
-    }));
+    const history: AskMessage[] = turns
+      .filter((turn) => turn.content.trim())
+      .slice(-20)
+      .map((turn) => ({
+        role: turn.role,
+        content: turn.content,
+      }));
 
     const userTurn: ChatTurn = {
       id: nextIdRef.current++,
       role: "user",
       content: q,
     };
+    const assistantId = nextIdRef.current++;
+    const placeholderTurn: ChatTurn = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      steps: [],
+      citations: [],
+    };
 
-    setTurns((prev) => [...prev, userTurn]);
+    setTurns((prev) => [...prev, userTurn, placeholderTurn]);
     setInput("");
     setAsking(true);
 
-    try {
-      const res = await apiPost<{
-        answer: string;
-        pending_delete?: unknown;
-        pending_range?: PendingRangeData | null;
-      }>("/api/admin/ask", { question: q, history });
+    const controller = new AbortController();
+    abortRef.current = controller;
 
-      const assistantTurn: ChatTurn = {
-        id: nextIdRef.current++,
-        role: "assistant",
-        content: res.answer || "",
-        pendingDelete: normalizePendingDelete(res.pending_delete),
-        pendingRange: res.pending_range ?? null,
-      };
-      setTurns((prev) => [...prev, assistantTurn]);
+    try {
+      await apiPostStream<StreamEvent>(
+        "/api/admin/ask/stream",
+        { question: q, history },
+        (ev) => {
+          if (ev.type === "step" && ev.label) {
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === assistantId
+                  ? { ...item, steps: [...(item.steps || []), ev.label as string] }
+                  : item,
+              ),
+            );
+          } else if (ev.type === "delta" && ev.text) {
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === assistantId
+                  ? { ...item, content: item.content + ev.text }
+                  : item,
+              ),
+            );
+          } else if (ev.type === "done") {
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === assistantId
+                  ? {
+                      ...item,
+                      content: ev.answer || item.content,
+                      citations: ev.citations || [],
+                      pendingDelete: normalizePendingDelete(ev.pending_delete),
+                      pendingRange: ev.pending_range ?? null,
+                    }
+                  : item,
+              ),
+            );
+          } else if (ev.type === "error" && ev.message) {
+            toast(ev.message, true);
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === assistantId && !item.content
+                  ? { ...item, content: ev.message as string }
+                  : item,
+              ),
+            );
+          }
+        },
+        controller.signal,
+      );
     } catch (err) {
-      showError(err);
+      if ((err as Error).name !== "AbortError") {
+        showError(err);
+        setTurns((prev) => prev.filter((item) => item.id !== assistantId || item.content.trim().length > 0));
+      }
     } finally {
+      abortRef.current = null;
       setAsking(false);
     }
   };
@@ -183,12 +318,12 @@ export function AskView({ live }: AskViewProps) {
             {t("问记忆")}
           </h1>
           <p className="mt-1 mb-0 text-sm text-[var(--text-muted)]">
-            {t("向你的记忆提问，AI 会检索相关上下文并回答。")}
+            {t("向你的记忆提问，AI 会流式检索上下文并附上可点击原文引用。")}
           </p>
         </div>
 
         {turns.length > 0 && (
-          <Button size="sm" variant="ghost" onClick={() => setTurns([])} disabled={asking}>
+          <Button size="sm" variant="ghost" onClick={clearHistory} disabled={asking}>
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("清空对话")}</span>
           </Button>
@@ -208,7 +343,6 @@ export function AskView({ live }: AskViewProps) {
         />
       ) : (
         <div className="flex flex-col gap-4">
-          {/* Starter prompts & conversation stream */}
           {turns.length === 0 ? (
             <EmptyState
               icon={<MessageSquare className="h-5 w-5" aria-hidden="true" />}
@@ -227,118 +361,160 @@ export function AskView({ live }: AskViewProps) {
             />
           ) : (
             <div className="space-y-4">
-              {turns.map((turn) => (
-                <div
-                  key={turn.id}
-                  className={`flex flex-col gap-2 rounded-xl border p-4 sm:p-5 ${
-                    turn.role === "user"
-                      ? "ml-auto max-w-2xl border-[var(--accent)]/35 bg-[var(--accent-soft)]/40"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-                  }`}
-                >
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    {turn.role === "user" ? t("我") : t("记忆手记")}
-                  </div>
-                  <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
-                    {turn.content}
-                  </div>
-
-                  {/* Pending Delete Confirmation Card */}
-                  {(turn.pendingDelete || turn.pendingRange) && (
-                    <div className="mt-2 space-y-3 rounded-xl border border-[var(--bad-border)] bg-[var(--bad-bg)]/55 p-3.5">
-                      <div className="flex items-start gap-2 text-sm font-semibold text-[var(--bad-fg)]">
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>
-                          {turn.pendingRange
-                            ? t("确认删除这个时间范围内的记录？")
-                            : t("确认删除这些记录？")}
+              {turns.map((turn, idx) => {
+                const isLatestStreaming = asking && idx === turns.length - 1 && turn.role === "assistant";
+                return (
+                  <div
+                    key={turn.id}
+                    className={`flex flex-col gap-2.5 rounded-xl border p-4 sm:p-5 ${
+                      turn.role === "user"
+                        ? "ml-auto max-w-2xl border-[var(--accent)]/35 bg-[var(--accent-soft)]/40"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      <span>{turn.role === "user" ? t("我") : t("记忆手记")}</span>
+                      {isLatestStreaming && (
+                        <span className="inline-flex items-center gap-1.5 font-normal normal-case text-[var(--accent)]">
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          <span>{turn.steps?.length ? turn.steps[turn.steps.length - 1] : t("思考中…")}</span>
                         </span>
-                      </div>
-
-                      {turn.pendingDelete && (
-                        <div className="space-y-2 text-xs text-[var(--text-primary)]">
-                          <div className="font-medium">
-                            {t("将删除 {0} 条记忆", turn.pendingDelete.ids.length)}
-                          </div>
-                          {turn.pendingDelete.summary && (
-                            <p className="m-0 text-[var(--text-muted)]">{turn.pendingDelete.summary}</p>
-                          )}
-                          {turn.pendingDelete.items.length > 0 && (
-                            <div className="max-h-48 space-y-1.5 overflow-y-auto">
-                              {turn.pendingDelete.items.map((item) => (
-                                <div
-                                  key={item.id}
-                                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2"
-                                >
-                                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                                    {item.kind && <Badge>{kindLabel(item.kind, t)}</Badge>}
-                                    {item.time && <span>{fmtTime(item.time, lang)}</span>}
-                                  </div>
-                                  <div className="mt-1 line-clamp-2 text-xs text-[var(--text-primary)]">
-                                    {item.title || item.text || item.id}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
                       )}
-
-                      {turn.pendingRange && (
-                        <div className="space-y-1 text-xs text-[var(--text-primary)]">
-                          <div>
-                            {t("时间范围：{0} 至 {1}", turn.pendingRange.since, turn.pendingRange.until)}
-                          </div>
-                          {turn.pendingRange.counts && (
-                            <div className="text-[var(--text-muted)]">
-                              {t(
-                                "将删除 {0} 条转写、{1} 条记忆、{2} 段录音,不可恢复。确定?",
-                                turn.pendingRange.counts.segments ?? 0,
-                                turn.pendingRange.counts.memories ?? 0,
-                                turn.pendingRange.counts.audio ?? 0,
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          disabled={confirmingTurnId === turn.id}
-                          onClick={() => void handleConfirmDelete(turn)}
-                        >
-                          {confirmingTurnId === turn.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                          ) : (
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                          <span>{t("确认删除")}</span>
-                        </Button>
-                        <Button
-                          size="sm"
-                          disabled={confirmingTurnId === turn.id}
-                          onClick={() => handleCancelDelete(turn.id)}
-                        >
-                          {t("取消")}
-                        </Button>
-                      </div>
                     </div>
-                  )}
 
-                  {turn.resolvedNote && (
-                    <div className="text-xs text-[var(--text-muted)]">{turn.resolvedNote}</div>
-                  )}
-                </div>
-              ))}
+                    {turn.role === "assistant" && turn.steps && turn.steps.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {turn.steps.map((step, sIdx) => (
+                          <Badge key={`${turn.id}-step-${sIdx}`} tone="neutral">
+                            {step}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
 
-              {asking && (
-                <div className="flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 text-sm text-[var(--text-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" aria-hidden="true" />
-                  <span>{t("思考中…")}</span>
-                </div>
-              )}
+                    {turn.content ? (
+                      <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
+                        {turn.content}
+                      </div>
+                    ) : isLatestStreaming ? (
+                      <div className="text-sm text-[var(--text-muted)]">{t("正在检索记忆并组织回答…")}</div>
+                    ) : null}
+
+                    {/* Clickable citations */}
+                    {turn.citations && turn.citations.length > 0 && (
+                      <div className="space-y-1.5 border-t border-[var(--border-hairline)]/60 pt-2.5">
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                          {t("参考记忆")}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {turn.citations.map((cit) => (
+                            <button
+                              key={cit.id}
+                              type="button"
+                              disabled={openingCitationId === cit.id}
+                              onClick={() => void openCitation(cit)}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                            >
+                              <BookOpen className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                              <span className="font-mono text-[11px] text-[var(--text-muted)]">{cit.id}</span>
+                              {cit.title && <span className="max-w-44 truncate">{cit.title}</span>}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Pending Delete Confirmation Card */}
+                    {(turn.pendingDelete || turn.pendingRange) && (
+                      <div className="mt-2 space-y-3 rounded-xl border border-[var(--bad-border)] bg-[var(--bad-bg)]/55 p-3.5">
+                        <div className="flex items-start gap-2 text-sm font-semibold text-[var(--bad-fg)]">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            {turn.pendingRange
+                              ? t("确认删除这个时间范围内的记录？")
+                              : t("确认删除这些记录？")}
+                          </span>
+                        </div>
+
+                        {turn.pendingDelete && (
+                          <div className="space-y-2 text-xs text-[var(--text-primary)]">
+                            <div className="font-medium">
+                              {t("将删除 {0} 条记忆", turn.pendingDelete.ids.length)}
+                            </div>
+                            {turn.pendingDelete.summary && (
+                              <p className="m-0 text-[var(--text-muted)]">{turn.pendingDelete.summary}</p>
+                            )}
+                            {turn.pendingDelete.items.length > 0 && (
+                              <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                                {turn.pendingDelete.items.map((item) => (
+                                  <div
+                                    key={item.id}
+                                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2"
+                                  >
+                                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                                      {item.kind && <Badge>{kindLabel(item.kind, t)}</Badge>}
+                                      {item.time && <span>{fmtTime(item.time, lang)}</span>}
+                                    </div>
+                                    <div className="mt-1 line-clamp-2 text-xs text-[var(--text-primary)]">
+                                      {item.title || item.text || item.id}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {turn.pendingRange && (
+                          <div className="space-y-1 text-xs text-[var(--text-primary)]">
+                            <div>
+                              {t("时间范围：{0} 至 {1}", turn.pendingRange.since, turn.pendingRange.until)}
+                            </div>
+                            {turn.pendingRange.counts && (
+                              <div className="text-[var(--text-muted)]">
+                                {t(
+                                  "将删除 {0} 条转写、{1} 条记忆、{2} 段录音,不可恢复。确定?",
+                                  turn.pendingRange.counts.segments ?? 0,
+                                  turn.pendingRange.counts.memories ?? 0,
+                                  turn.pendingRange.counts.audio ?? 0,
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={confirmingTurnId === turn.id}
+                            onClick={() => void handleConfirmDelete(turn)}
+                          >
+                            {confirmingTurnId === turn.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>{t("确认删除")}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={confirmingTurnId === turn.id}
+                            onClick={() => handleCancelDelete(turn.id)}
+                          >
+                            {t("取消")}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {turn.resolvedNote && (
+                      <div className="text-xs text-[var(--text-muted)]">{turn.resolvedNote}</div>
+                    )}
+                  </div>
+                );
+              })}
+
               <div ref={bottomRef} />
             </div>
           )}
@@ -361,15 +537,27 @@ export function AskView({ live }: AskViewProps) {
               placeholder={t("输入你想问记忆的问题…（Enter 发送，Shift+Enter 换行）")}
               className="lk-input min-h-11 flex-1 resize-none border-0 bg-transparent text-sm"
             />
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={asking || !input.trim()}
-              className="shrink-0"
-            >
-              <Send className="h-4 w-4" aria-hidden="true" />
-              <span>{t("发送")}</span>
-            </Button>
+            {asking ? (
+              <Button
+                type="button"
+                variant="danger"
+                onClick={() => abortRef.current?.abort()}
+                className="shrink-0"
+              >
+                <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("停止")}</span>
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!input.trim()}
+                className="shrink-0"
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+                <span>{t("发送")}</span>
+              </Button>
+            )}
           </form>
         </div>
       )}

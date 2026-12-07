@@ -201,3 +201,71 @@ export async function apiIngestFile(file: File): Promise<IngestResult> {
   const qs = new URLSearchParams({ filename: file.name }).toString();
   return apiBinary<IngestResult>(`/api/admin/ingest?${qs}`, file);
 }
+
+export async function apiDownloadBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+  const resp = await fetch(path, {
+    method: "GET",
+    signal,
+    headers: authHeaders(),
+    credentials: "same-origin",
+  });
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw new ApiError(401, await parseJsonSafe(resp));
+  }
+  if (!resp.ok) {
+    throw new ApiError(resp.status, await parseJsonSafe(resp));
+  }
+  return resp.blob();
+}
+
+export async function apiPostStream<T = Record<string, unknown>>(
+  path: string,
+  body: unknown,
+  onEvent: (event: T) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const resp = await fetch(path, {
+    method: "POST",
+    signal,
+    headers: authHeaders({
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+      "X-Locket-Admin": "1",
+    }),
+    body: JSON.stringify(body),
+    credentials: "same-origin",
+  });
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw new ApiError(401, await parseJsonSafe(resp));
+  }
+  if (!resp.ok) {
+    throw new ApiError(resp.status, await parseJsonSafe(resp));
+  }
+  const reader = resp.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx = buffer.indexOf("\n\n");
+    while (idx !== -1) {
+      const frame = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      for (const line of frame.split(/\r?\n/)) {
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        try {
+          onEvent(JSON.parse(raw) as T);
+        } catch {
+          // Ignore malformed SSE frame
+        }
+      }
+      idx = buffer.indexOf("\n\n");
+    }
+  }
+}

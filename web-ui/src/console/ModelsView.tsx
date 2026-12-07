@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronDown, Download, PowerOff, Search } from "lucide-react";
+import { ChevronDown, Download, PowerOff, Search, Sparkles } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -7,6 +7,7 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
+import { splitTags } from "../lib/format";
 import type { SearchSettings, SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import type { ParsedRoute } from "../router";
@@ -28,6 +29,11 @@ export function ModelsView({ route, live }: ModelsViewProps) {
   const [fetchedSearch, setFetchedSearch] = useState<SearchSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [busySwitch, setBusySwitch] = useState<string | null>(null);
+  const [vocabText, setVocabText] = useState("");
+  const [focusText, setFocusText] = useState("");
+  const [ignoreText, setIgnoreText] = useState("");
+  const [gapMinutes, setGapMinutes] = useState("15");
+  const [savingRules, setSavingRules] = useState(false);
 
   const openrouterOk = route.params.get("openrouter") === "ok";
 
@@ -38,6 +44,12 @@ export function ModelsView({ route, live }: ModelsViewProps) {
         apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null),
       ]);
       setSettings(s);
+      if (s.summarize) {
+        setVocabText((s.summarize.vocabulary || []).join("、"));
+        setFocusText(s.summarize.focus || "");
+        setIgnoreText(s.summarize.ignore || "");
+        setGapMinutes(String(s.summarize.window_gap_minutes ?? 15));
+      }
       if (searchRes) setFetchedSearch(searchRes);
     } finally {
       setLoading(false);
@@ -99,6 +111,26 @@ export function ModelsView({ route, live }: ModelsViewProps) {
     await act(() => apiPost("/api/admin/search_settings/download", {}), t("开始下载"));
     const next = await apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null);
     if (next) setFetchedSearch(next);
+  };
+
+  const handleSaveRules = async () => {
+    setSavingRules(true);
+    try {
+      const vocab = splitTags(vocabText.replace(/\r?\n/g, ","));
+      await act(
+        () =>
+          apiPost("/api/admin/summarize_rules", {
+            vocabulary: vocab,
+            focus: focusText.trim(),
+            ignore: ignoreText.trim(),
+            window_gap_minutes: Number(gapMinutes),
+          }),
+        t("整理规则已保存并立即生效"),
+      );
+      await loadData();
+    } finally {
+      setSavingRules(false);
+    }
   };
 
   if (loading && !settings) {
@@ -195,6 +227,81 @@ export function ModelsView({ route, live }: ModelsViewProps) {
           <OrganizeControl enabled={llm.enabled} live={live} onOrganized={() => void loadData()} />
         </Card>
       )}
+
+      {/* Summarize rules & vocabulary */}
+      <Card
+        title={
+          <span className="flex items-center gap-1.5">
+            <Sparkles className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+            <span>{t("整理规则与专有名词词表")}</span>
+          </span>
+        }
+        subtitle={t("调整整理时的关注重点、忽略内容与分段间隔；保存后立即热生效，无需重启。")}
+      >
+        <div className="space-y-3">
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-[var(--text-muted)]">
+              {t("专有名词词表（逗号或换行分隔，帮助纠偏人名/项目名发音）")}
+            </span>
+            <textarea
+              rows={2}
+              value={vocabText}
+              onChange={(e) => setVocabText(e.target.value)}
+              placeholder={t("例如：Locket, SenseVoice, 老张")}
+              className="lk-input w-full resize-y text-sm"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">
+                {t("重点关注（可选）")}
+              </span>
+              <input
+                type="text"
+                maxLength={500}
+                value={focusText}
+                onChange={(e) => setFocusText(e.target.value)}
+                placeholder={t("例如：多保留行动项、时间节点与设计决策")}
+                className="lk-input w-full text-sm"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">
+                {t("忽略不整理（可选）")}
+              </span>
+              <input
+                type="text"
+                maxLength={500}
+                value={ignoreText}
+                onChange={(e) => setIgnoreText(e.target.value)}
+                placeholder={t("例如：日常寒暄、外卖取餐电话")}
+                className="lk-input w-full text-sm"
+              />
+            </label>
+          </div>
+
+          <label className="block max-w-xs space-y-1">
+            <span className="text-xs font-medium text-[var(--text-muted)]">
+              {t("分段静默间隔（分钟，5–120，默认 15）")}
+            </span>
+            <input
+              type="number"
+              min={5}
+              max={120}
+              value={gapMinutes}
+              onChange={(e) => setGapMinutes(e.target.value)}
+              className="lk-input w-full text-sm tabular-nums"
+            />
+          </label>
+
+          <div>
+            <Button variant="primary" disabled={savingRules} onClick={() => void handleSaveRules()}>
+              {t("保存整理规则")}
+            </Button>
+          </div>
+        </div>
+      </Card>
 
       {/* Provider configuration */}
       {llm.enabled ? (

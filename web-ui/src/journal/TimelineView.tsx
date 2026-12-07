@@ -8,7 +8,10 @@ import {
   ChevronRight,
   ChevronUp,
   Loader2,
+  PenLine,
+  RefreshCw,
   Sparkles,
+  Tags,
   Trash2,
   Upload,
   UserCheck,
@@ -30,6 +33,7 @@ import type { LiveStatusState } from "../lib/useLiveStatus";
 import type { DayResponse, MemoryItem, SegmentsResponse } from "../lib/types";
 import { navigateTo } from "../router";
 import { AudioUploadModal } from "./AudioUploadModal";
+import { BatchTagModal } from "./BatchTagModal";
 import { MemoryCard } from "./MemoryCard";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
 import { MiniCalendarPopover } from "./MiniCalendarPopover";
@@ -41,6 +45,7 @@ export interface TimelineViewProps {
   updatedMemory: MemoryItem | null;
   refreshSignal?: number;
   onInspect: (item: MemoryItem, tab: InspectorTab) => void;
+  onOpenQuickNote?: () => void;
 }
 
 type KindFilter = "all" | "conversation" | "summary" | "activity" | "observation";
@@ -54,6 +59,7 @@ export function TimelineView({
   updatedMemory,
   refreshSignal = 0,
   onInspect,
+  onOpenQuickNote,
 }: TimelineViewProps) {
   const { t, lang } = useI18n();
   const confirm = useConfirm();
@@ -106,6 +112,22 @@ export function TimelineView({
   const [previewText, setPreviewText] = useState("");
   const [deletingDay, setDeletingDay] = useState(false);
 
+  // Batch manage memories & live new-content watermark
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedMemIds, setSelectedMemIds] = useState<Record<string, boolean>>({});
+  const [batchTagOpen, setBatchTagOpen] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const [loadedMark, setLoadedMark] = useState<{
+    segAt: string | null;
+    sumAt: string | null;
+    convAt: string | null;
+    segCount: number;
+    sumCount: number;
+    convCount: number;
+  } | null>(null);
+  const latestStatusRef = useRef(live.status);
+  latestStatusRef.current = live.status;
+
   const goDate = (nextDate: string) => {
     navigateTo(`#/journal/timeline?${new URLSearchParams({ date: nextDate })}`);
   };
@@ -119,6 +141,17 @@ export function TimelineView({
         if (request !== dayRequest.current) return;
         setDayError(false);
         setDay(res);
+        const st = latestStatusRef.current;
+        if (st) {
+          setLoadedMark({
+            segAt: st.last?.segment ?? null,
+            sumAt: st.last?.summary ?? null,
+            convAt: st.last?.conversation ?? null,
+            segCount: st.counts?.segments ?? 0,
+            sumCount: st.counts?.summaries ?? 0,
+            convCount: st.counts?.conversations ?? 0,
+          });
+        }
       } catch (err) {
         if (request !== dayRequest.current || !mounted.current) return;
         setDayError(true);
@@ -371,6 +404,72 @@ export function TimelineView({
     (!live.organize.pending && !live.organize.refresh_pending);
 
   const isToday = date === todayStr();
+  const hasNewContent = useMemo(() => {
+    if (!isToday || !loadedMark || !live.status) return false;
+    const st = live.status;
+    return (
+      (st.last?.segment ?? null) !== loadedMark.segAt ||
+      (st.last?.summary ?? null) !== loadedMark.sumAt ||
+      (st.last?.conversation ?? null) !== loadedMark.convAt ||
+      (st.counts?.segments ?? 0) > loadedMark.segCount ||
+      (st.counts?.summaries ?? 0) > loadedMark.sumCount ||
+      (st.counts?.conversations ?? 0) > loadedMark.convCount
+    );
+  }, [isToday, loadedMark, live.status]);
+
+  const selectedMemList = useMemo(
+    () => filteredItems.filter((item) => selectedMemIds[item.id]).map((item) => item.id),
+    [filteredItems, selectedMemIds],
+  );
+
+  const toggleAllMemories = () => {
+    if (selectedMemList.length === filteredItems.length) {
+      setSelectedMemIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const item of filteredItems) next[item.id] = true;
+      setSelectedMemIds(next);
+    }
+  };
+
+  const handleBatchDeleteMemories = async () => {
+    if (selectedMemList.length === 0 || batchDeleting) return;
+    const ok = await confirm({
+      title: t("批量删除"),
+      message: t("将选中的 {0} 条记忆移入回收站？（30 天内可在控制台恢复）", selectedMemList.length),
+      confirmLabel: t("删除"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBatchDeleting(true);
+    try {
+      await apiPost("/api/admin/forget", { ids: selectedMemList });
+      toast(t("已移入回收站"));
+      setSelectedMemIds({});
+      await Promise.all([loadDay(true), live.refreshNow()]);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
+  const handleBatchTagged = (updatedList: MemoryItem[]) => {
+    const byId = new Map(updatedList.map((m) => [m.id, m]));
+    setDay((prev) => {
+      if (!prev) return prev;
+      const replaceIn = (list: MemoryItem[]) => list.map((m) => byId.get(m.id) ?? m);
+      return {
+        ...prev,
+        conversations: replaceIn(prev.conversations),
+        summaries: replaceIn(prev.summaries),
+        activities: replaceIn(prev.activities),
+        observations: replaceIn(prev.observations),
+      };
+    });
+    setSelectedMemIds({});
+  };
+
   const counts = day
     ? {
         conv: day.conversations.length,
@@ -421,6 +520,12 @@ export function TimelineView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenQuickNote && (
+            <Button size="sm" onClick={onOpenQuickNote}>
+              <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("记一条")}</span>
+            </Button>
+          )}
           <Button size="sm" onClick={() => setUploadOpen(true)}>
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("上传音频")}</span>
@@ -487,7 +592,29 @@ export function TimelineView({
         </div>
       )}
 
-      {/* Kind filter */}
+      {/* Live new-content indicator */}
+      {hasNewContent && (
+        <Banner
+          tone="info"
+          actions={
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                void loadDay(true);
+                if (transcriptOpen) void loadSegments(0);
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("立即加载")}</span>
+            </Button>
+          }
+        >
+          {t("检测到新的记忆或转写更新。")}
+        </Banner>
+      )}
+
+      {/* Kind filter + batch manage toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl
           className="max-w-full flex-wrap"
@@ -503,7 +630,51 @@ export function TimelineView({
             { value: "observation", label: t("观察") },
           ]}
         />
+
+        {filteredItems.length > 0 && (
+          <Button
+            size="sm"
+            variant={batchMode ? "primary" : "ghost"}
+            onClick={() => {
+              setBatchMode((v) => !v);
+              setSelectedMemIds({});
+            }}
+          >
+            <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{batchMode ? t("退出批量") : t("批量管理")}</span>
+          </Button>
+        )}
       </div>
+
+      {batchMode && filteredItems.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+          <Button size="sm" onClick={toggleAllMemories}>
+            {selectedMemList.length === filteredItems.length ? t("取消全选") : t("全选")}
+          </Button>
+          <span className="text-xs text-[var(--text-muted)]">
+            {t("已选 {0} 条", selectedMemList.length)}
+          </span>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              disabled={selectedMemList.length === 0}
+              onClick={() => setBatchTagOpen(true)}
+            >
+              <Tags className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("批量打标签")}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={selectedMemList.length === 0 || batchDeleting}
+              onClick={() => void handleBatchDeleteMemories()}
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("批量删除")}</span>
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Main chronological stream */}
       {loading ? (
@@ -539,6 +710,11 @@ export function TimelineView({
             <MemoryCard
               key={item.id}
               item={item}
+              selectable={batchMode}
+              selected={Boolean(selectedMemIds[item.id])}
+              onToggleSelect={(id, checked) =>
+                setSelectedMemIds((prev) => ({ ...prev, [id]: checked }))
+              }
               onInspect={onInspect}
               onDeleted={handleDeletedMemory}
             />
@@ -783,6 +959,12 @@ export function TimelineView({
         onUploaded={() => {
           void live.refreshNow();
         }}
+      />
+      <BatchTagModal
+        open={batchTagOpen}
+        ids={selectedMemList}
+        onClose={() => setBatchTagOpen(false)}
+        onUpdated={handleBatchTagged}
       />
     </div>
   );

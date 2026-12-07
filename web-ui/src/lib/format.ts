@@ -118,14 +118,17 @@ export function sourceCategory(kind: string): SourceCategory {
   return "device";
 }
 
-export function sourceDisplayName(name: string, kind: string, t: TranslateFn): string {
+export function sourceDisplayName(name: string, kind: string, t: TranslateFn, alias?: string): string {
+  if (alias?.trim()) return alias.trim();
   if (name === "mic") return t("电脑麦克风");
+  if (name === "web") return t("网页手记");
   if (kind === "file" && name.startsWith("file:")) return name.slice(5);
   if (kind === "system" && name === "locket") return "Locket";
   return name;
 }
 
 export function sourceKindLabel(name: string, kind: string, t: TranslateFn): string {
+  if (name === "web") return t("网页手记");
   if (kind === "mic") return t("麦克风");
   if (kind === "device") return name.startsWith("phone") ? t("手机") : t("硬件设备");
   if (kind === "file") return t("音频文件");

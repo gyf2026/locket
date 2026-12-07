@@ -55,6 +55,8 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         "get_profile",
         "get_status",
         "list_sources",
+        "list_commitments",
+        "set_commitment_done",
         "add_observation",
         "forget",
         "list_topics",

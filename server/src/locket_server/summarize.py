@@ -83,6 +83,8 @@ class Summarizer:
         settle: timedelta = timedelta(minutes=2),
         max_chars: int = 6000,
         vocabulary: tuple[str, ...] = (),
+        focus: str = "",
+        ignore: str = "",
     ) -> None:
         self.store = store
         self.chat = chat
@@ -91,6 +93,8 @@ class Summarizer:
         self.settle = settle  # 最后一段距今不足这个时长,视为对话还在进行,下轮再总结
         self.max_chars = max_chars
         self.vocabulary = vocabulary
+        self.focus = focus
+        self.ignore = ignore
         self.lock = threading.Lock()  # 定时整理和「立即整理」不同时调用模型
 
     def tick(self, now: datetime) -> dict[str, int | None | bool]:
@@ -207,11 +211,16 @@ class Summarizer:
 
     def _summary_prompt(self, is_conversation: bool) -> str:
         topics = [t["value"] for t in self.store.tag_counts("topic", limit=30)]
-        return SUMMARY_PROMPT.format(
+        prompt = SUMMARY_PROMPT.format(
             task=CONVERSATION_TASK if is_conversation else SUMMARY_TASK,
             schema=CONVERSATION_SCHEMA if is_conversation else SUMMARY_SCHEMA,
             topics="、".join(topics) if topics else "(暂无)",
         )
+        if self.focus.strip():
+            prompt += f"\n- 重点关注：{self.focus.strip()}"
+        if self.ignore.strip():
+            prompt += f"\n- 忽略不整理：{self.ignore.strip()}"
+        return prompt
 
     def _format_segments(self, window: list[Segment]) -> str:
         transcript = "\n".join(f"[{self._local(s.started_at):%H:%M} {_speaker_label(s)}] {s.text}" for s in window)

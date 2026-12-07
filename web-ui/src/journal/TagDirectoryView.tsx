@@ -32,7 +32,9 @@ export function TagDirectoryView({
   const [loadingTags, setLoadingTags] = useState(true);
   const [filterText, setFilterText] = useState("");
   const [items, setItems] = useState<MemoryItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [loadingItems, setLoadingItems] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const selected = selectedParam?.trim() || "";
   const routeBase = kind === "topic" ? "#/journal/topics" : "#/journal/people";
@@ -59,28 +61,37 @@ export function TagDirectoryView({
   }, [kind, showError]);
 
   const loadMatches = useCallback(
-    async (tagName: string) => {
+    async (tagName: string, offset = 0, append = false) => {
       if (!tagName) {
         setItems([]);
+        setHasMore(false);
         return;
       }
-      setLoadingItems(true);
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoadingItems(true);
+      }
       try {
-        const qs = new URLSearchParams({ [kind]: tagName, limit: "50" });
-        const res = await apiGet<{ items: MemoryItem[] }>(`/api/admin/search?${qs.toString()}`);
-        setItems(res.items || []);
+        const qs = new URLSearchParams({ [kind]: tagName, limit: "30", offset: String(offset) });
+        const res = await apiGet<{ items: MemoryItem[]; has_more?: boolean }>(
+          `/api/admin/search?${qs.toString()}`,
+        );
+        setItems((prev) => (append ? [...prev, ...(res.items || [])] : res.items || []));
+        setHasMore(Boolean(res.has_more));
       } catch (err) {
         showError(err);
-        setItems([]);
+        if (!append) setItems([]);
       } finally {
         setLoadingItems(false);
+        setLoadingMore(false);
       }
     },
     [kind, showError],
   );
 
   useEffect(() => {
-    void loadMatches(selected);
+    void loadMatches(selected, 0, false);
   }, [selected, loadMatches]);
 
   useEffect(() => {
@@ -222,6 +233,18 @@ export function TagDirectoryView({
                   onDeleted={(id) => setItems((prev) => prev.filter((m) => m.id !== id))}
                 />
               ))}
+              {hasMore && (
+                <div className="flex justify-center pt-2">
+                  <Button
+                    size="sm"
+                    disabled={loadingMore}
+                    onClick={() => void loadMatches(selected, items.length, true)}
+                  >
+                    {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                    <span>{loadingMore ? t("加载中…") : t("加载更多")}</span>
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </section>

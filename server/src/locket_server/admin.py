@@ -14,7 +14,7 @@ import io
 import os
 import re
 import wave
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Protocol
@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .agent import MemoryAgent
-from .config import Config, ConsentRequired, in_container, is_local_url
+from .config import Config, ConsentRequired, in_container, is_local_url, summary_vocabulary
 from .autostart import AutostartError
 from .autostart import current as autostart_current
 from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
@@ -64,6 +64,7 @@ MODULES = (
 TOKEN_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 SERVER_DIR = Path(__file__).resolve().parents[2]
 TEST_PROMPT = "只回复 OK 两个字母。"
+BACKUP_NAME = re.compile(r"^[A-Za-z0-9._-]+\.sqlite3$")
 
 
 class OwnerOnly(PermissionDenied):
@@ -76,7 +77,7 @@ class RuntimeControl(Protocol):
 
     def apply(self, new: Config) -> list[str]: ...
     def pending_restart(self) -> list[str]: ...
-    def request_restart(self) -> bool: ...
+    def request_restart(self, mode: str = "reload") -> bool: ...
 
 
 class ConfigOnlyRuntime:
@@ -93,7 +94,7 @@ class ConfigOnlyRuntime:
     def pending_restart(self) -> list[str]:
         return []
 
-    def request_restart(self) -> bool:
+    def request_restart(self, mode: str = "reload") -> bool:
         return False
 
 
@@ -192,6 +193,13 @@ class AdminService:
                 "audio_hours": cfg.audio_hours,
                 "data_dir": str(cfg.data_dir),
                 "config_path": str(config_target(cfg)),
+            },
+            "summarize": {
+                "interval_minutes": cfg.summarize_interval_minutes,
+                "vocabulary": list(cfg.summary_vocabulary),
+                "focus": cfg.summary_focus,
+                "ignore": cfg.summary_ignore,
+                "window_gap_minutes": cfg.summary_gap_minutes,
             },
             "env_overrides": env_overrides(),
             "restart_needed": self.rt.pending_restart(),
@@ -1046,14 +1054,13 @@ class AdminService:
             raise InvalidInput("请先在「记忆整理」里启用模型")
         return service.correct_memory(p, memory_id, note, chat)
 
-    def ask(
+    def _prepare_ask(
         self,
         p: Principal,
         service: MemoryService,
         question: str,
         history: list[dict[str, str]] | None = None,
-    ) -> dict[str, Any]:
-        """用自然语言向记忆助手提问(只生成待确认删除清单,不会直接删除)。"""
+    ) -> tuple[MemoryAgent, str]:
         service._require(p, "read")
         q = question.strip() if isinstance(question, str) else ""
         if not 1 <= len(q) <= 2000:
@@ -1075,12 +1082,34 @@ class AdminService:
             clean_history = clean_history[-24:]
         agent = MemoryAgent(service, p, chat)
         agent.history = clean_history
+        return agent, q
+
+    def ask(
+        self,
+        p: Principal,
+        service: MemoryService,
+        question: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """用自然语言向记忆助手提问(只生成待确认删除清单,不会直接删除)。"""
+        agent, q = self._prepare_ask(p, service, question, history)
         res = agent.ask(q)
         return {
             "answer": res.answer,
+            "citations": res.citations,
             "pending_delete": res.pending_delete,
             "pending_range": res.pending_range,
         }
+
+    def ask_stream(
+        self,
+        p: Principal,
+        service: MemoryService,
+        question: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        agent, q = self._prepare_ask(p, service, question, history)
+        return agent.ask_stream(q)
 
     def archive_export(self, p: Principal, scopes: list[str], since: str, until: str) -> dict:
         from .portable import export_archive
@@ -1200,12 +1229,16 @@ class AdminService:
         host = "0.0.0.0" if enabled else "127.0.0.1"
         return self._patch(p, "set_lan_access", {"server.host": host}, f"host={host}")
 
-    def restart(self, p: Principal) -> dict[str, Any]:
+    def restart(self, p: Principal, mode: str = "reload") -> dict[str, Any]:
         self._owner(p, "重启服务")
-        self.store.add_admin_log(p.name, "restart")
-        if not self.rt.request_restart():
+        clean_mode = (mode or "reload").strip()
+        if clean_mode not in {"reload", "process"}:
+            raise InvalidInput("restart mode 只能是 reload 或 process")
+        self.store.add_admin_log(p.name, "restart", f"mode={clean_mode}")
+        ok = self.rt.request_restart() if clean_mode == "reload" else self.rt.request_restart(clean_mode)
+        if not ok:
             raise InvalidInput("当前进程不支持自动重启,请在终端里停止 locket serve 后重新运行")
-        return {"ok": True, "restarting": True}
+        return {"ok": True, "restarting": True, "mode": clean_mode}
 
     def set_tailscale(self, p: Principal, mode: str, confirm: bool = False) -> dict[str, Any]:
         self._owner(p, "开启或关闭 Tailscale 访问")
@@ -1276,6 +1309,63 @@ class AdminService:
         if not changes:
             raise InvalidInput("没有要修改的项")
         return self._patch(p, "set_general", changes, _detail(changes))
+
+    def set_summarize_rules(
+        self,
+        p: Principal,
+        vocabulary: list[str] | None = None,
+        focus: str | None = None,
+        ignore: str | None = None,
+        window_gap_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        changes: dict[str, Any] = {}
+        if vocabulary is not None:
+            try:
+                changes["summarize.vocabulary"] = list(summary_vocabulary(vocabulary))
+            except ValueError as err:
+                raise InvalidInput(str(err)) from None
+        if focus is not None:
+            text = str(focus).strip()
+            if len(text) > 500:
+                raise InvalidInput("focus 不能超过 500 个字符")
+            changes["summarize.focus"] = text
+        if ignore is not None:
+            text = str(ignore).strip()
+            if len(text) > 500:
+                raise InvalidInput("ignore 不能超过 500 个字符")
+            changes["summarize.ignore"] = text
+        if window_gap_minutes is not None:
+            changes["summarize.window_gap_minutes"] = _int_in(window_gap_minutes, 5, 120, "分段静默间隔(分钟)")
+        if not changes:
+            raise InvalidInput("没有要修改的项")
+        return self._patch(p, "set_summarize_rules", changes, _detail(changes))
+
+    # ---- 快照备份 ----
+
+    def list_backups(self, p: Principal) -> dict[str, Any]:
+        self._owner(p, "查看数据库备份")
+        return {"items": self.store.list_backups(self.rt.cfg.backups_dir)}
+
+    def create_backup(self, p: Principal) -> dict[str, Any]:
+        from .timeutil import file_stamp, utcnow
+
+        self._owner(p, "创建数据库备份")
+        dest = self.rt.cfg.backups_dir / f"manual-{file_stamp(utcnow())}.sqlite3"
+        self.store.backup(dest)
+        self.store.add_admin_log(p.name, "create_backup", dest.name)
+        return {"ok": True, "name": dest.name, "items": self.store.list_backups(self.rt.cfg.backups_dir)}
+
+    def backup_file(self, p: Principal, name: str) -> Path:
+        self._owner(p, "下载数据库备份")
+        clean = (name or "").strip()
+        if not BACKUP_NAME.match(clean):
+            raise InvalidInput("备份文件名无效")
+        base = self.rt.cfg.backups_dir.resolve()
+        target = (base / clean).resolve()
+        if target.parent != base or not target.is_file():
+            raise InvalidInput("找不到指定的备份文件")
+        return target
 
 
 # ---- 小工具 ----

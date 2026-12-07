@@ -8,6 +8,7 @@ import getpass
 import json
 import logging
 import os
+import subprocess
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -156,7 +157,15 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
         server.run()
         if not rt.restart_requested:
             return 0
-        print("正在重启服务…", file=sys.stderr)
+        if rt.restart_mode == "process":
+            print("正在完整重启服务进程…", file=sys.stderr)
+            argv = [sys.executable, "-m", "locket_server", *sys.argv[1:]]
+            if os.name == "nt":
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+                subprocess.Popen(argv, close_fds=True, creationflags=flags)
+                return 0
+            os.execv(sys.executable, argv)
+        print("正在重载服务…", file=sys.stderr)
         cfg, mic_off = _apply_source_choice(args.source, load_config(config_target(cfg)))
         if in_container():
             mic_off = None

@@ -145,6 +145,26 @@ class MemoryService:
         source: str | None = None,
     ) -> list[dict[str, Any]]:
         """检索正文、标题、标签及可用的语义索引。多个改写独立检索后去重。"""
+        return self.search_memory_page(
+            p, query=query, since=since, until=until, limit=limit, kind=kind,
+            topic=topic, person=person, alternatives=alternatives, source=source, offset=0,
+        )["items"]
+
+    def search_memory_page(
+        self,
+        p: Principal,
+        query: str = "",
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 10,
+        kind: str | None = None,
+        topic: str | None = None,
+        person: str | None = None,
+        alternatives: list[str] | None = None,
+        source: str | None = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """分页检索，返回 items、has_more 与 offset。"""
         self._require(p, "read")
         kinds = [kind] if kind else None
         if kind and kind not in (*MEMORY_KINDS, "segment"):
@@ -161,16 +181,26 @@ class MemoryService:
             raise InvalidInput("请提供查询词或时间、类型、主题、人物或来源筛选条件")
         start, end = self._time(since), self._time(until)
         limit = max(1, min(limit, MAX_LIMIT))
-        matches = [self._search(value, start, end, limit, kinds, topic, person, source) for value in queries or [""]]
-        if len(matches) == 1:
-            return [self._item(item) for item in matches[0]]
+        offset = max(0, offset)
+        if len(queries) <= 1:
+            page_items, has_more = self._search_page(
+                queries[0] if queries else "", start, end, limit, kinds, topic, person, source, offset=offset,
+            )
+            return {"items": [self._item(item) for item in page_items], "has_more": has_more, "offset": offset}
+        fetch = min(MAX_LIMIT * 2, limit + offset + 1)
+        matches = [self._search(value, start, end, fetch, kinds, topic, person, source) for value in queries]
         items, scores = {}, {}
         for match in matches:
             for rank, item in enumerate(match):
                 items[item.id] = item
                 scores[item.id] = scores.get(item.id, 0.0) + 1 / (RRF_K + rank)
         ranked = sorted(sorted(items, key=lambda key: items[key].at, reverse=True), key=lambda key: -scores[key])
-        return [self._item(items[key]) for key in ranked[:limit]]
+        sliced = ranked[offset:]
+        return {
+            "items": [self._item(items[key]) for key in sliced[:limit]],
+            "has_more": len(sliced) > limit,
+            "offset": offset,
+        }
 
     def _search(
         self,
@@ -183,11 +213,27 @@ class MemoryService:
         person: str | None = None,
         source: str | None = None,
     ) -> list[MemoryItem]:
+        items, _ = self._search_page(query, since, until, limit, kinds, topic, person, source, offset=0)
+        return items
+
+    def _search_page(
+        self,
+        query: str,
+        since: datetime | None,
+        until: datetime | None,
+        limit: int,
+        kinds: list[str] | None,
+        topic: str | None = None,
+        person: str | None = None,
+        source: str | None = None,
+        offset: int = 0,
+    ) -> tuple[list[MemoryItem], bool]:
         """有关键词且语义检索就绪时,两路结果按 RRF 合并;否则只用关键词,按时间从新到旧。"""
-        keyword = self.store.search(query, since, until, limit, kinds, topic, person, source)
         mem_kinds = [k for k in kinds if k != "segment"] if kinds else list(MEMORY_KINDS)
         if not query.strip() or not mem_kinds or self.semantic is None or not self.semantic.ready():
-            return keyword
+            return self.store.search_page(query, since, until, limit, kinds, topic, person, source, offset=offset)
+        fetch = limit + offset + 1
+        keyword = self.store.search(query, since, until, fetch, kinds, topic, person, source)
         hits = self.semantic.query(query)
         rank = {mid: i for i, (mid, _) in enumerate(hits)}
         candidates = self.store.search("", since, until, len(hits), mem_kinds, topic, person, source, ids=list(rank))
@@ -200,7 +246,8 @@ class MemoryService:
                 items[item.id] = item
         newest_first = sorted(items, key=lambda k: items[k].at, reverse=True)
         order = sorted(newest_first, key=lambda k: -scores[k])  # 分数相同时新的在前(排序是稳定的)
-        return [items[k] for k in order[:limit]]
+        sliced = order[offset:]
+        return [items[k] for k in sliced[:limit]], len(sliced) > limit
 
     def list_tags(self, p: Principal, tag_type: str, since: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         self._require(p, "read")
@@ -333,6 +380,66 @@ class MemoryService:
         rows = self.store.source_counts(self._time(since))
         return [{**r, "last": self._local_iso(r["last"])} for r in rows]
 
+    def set_source_meta(self, p: Principal, name: str, alias: str = "", note: str = "") -> dict[str, Any]:
+        self._require(p, "write")
+        try:
+            return self.store.set_source_meta(name, alias, note, at=self._now())
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+
+    def list_commitments(
+        self,
+        p: Principal,
+        category: str | None = None,
+        status: str = "all",
+        source: str | None = None,
+        person: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        self._require(p, "read")
+        try:
+            res = self.store.list_commitments(
+                category=category or None,
+                status=status or "all",
+                source=source or None,
+                person=person or None,
+                limit=max(1, min(limit, MAX_LIMIT)),
+                offset=max(0, offset),
+            )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        items = [
+            {
+                "memory_id": entry["memory_id"],
+                "category": entry["category"],
+                "item_key": entry["item_key"],
+                "text": entry["text"],
+                "done": entry["done"],
+                "updated_at": self._local_iso(entry["updated_at"]),
+                "updated_by": entry["updated_by"],
+                "memory_kind": entry["memory_kind"],
+                "memory_title": entry["memory_title"],
+                "time": self._local_iso(entry["at"]),
+                "source": entry["source"],
+                "source_kind": entry["source_kind"],
+                "sources": entry["sources"],
+                "people": entry["people"],
+            }
+            for entry in res["items"]
+        ]
+        return {**res, "items": items}
+
+    def set_commitment_done(
+        self, p: Principal, memory_id: str, category: str, item_key: str, done: bool,
+    ) -> dict[str, Any]:
+        self._require(p, "write")
+        try:
+            res = self.store.set_commitment_done(memory_id, category, item_key, done, p.name, at=self._now())
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        return {**res, "updated_at": self._local_iso(res["updated_at"])}
+
     def get_items(self, p: Principal, ids: list[str]) -> list[dict[str, Any]]:
         self._require(p, "read")
         try:
@@ -392,9 +499,126 @@ class MemoryService:
         if not ids or len(ids) > MAX_FORGET:
             raise InvalidInput(f"ids 应包含 1 到 {MAX_FORGET} 个条目")
         try:
-            return self.store.delete(ids)
+            return self.store.delete(ids, trash_actor=p.name)
         except ValueError as err:
             raise InvalidInput(str(err)) from None
+
+    def list_trash(self, p: Principal, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        self._require(p, "delete")
+        res = self.store.list_trash(max(1, min(limit, MAX_LIMIT)), max(0, offset))
+        res["items"] = [
+            {
+                **item,
+                "occurred_at": self._local_iso(item["occurred_at"]),
+                "deleted_at": self._local_iso(item["deleted_at"]),
+            }
+            for item in res["items"]
+        ]
+        return res
+
+    def restore_trash(self, p: Principal, trash_ids: list[int]) -> dict[str, Any]:
+        self._require(p, "delete")
+        if not trash_ids or len(trash_ids) > MAX_FORGET:
+            raise InvalidInput(f"trash_ids 应包含 1 到 {MAX_FORGET} 个条目")
+        return self.store.restore_trash([int(i) for i in trash_ids])
+
+    def purge_trash(self, p: Principal, trash_ids: list[int] | None = None) -> dict[str, int]:
+        self._require(p, "delete")
+        clean_ids = [int(i) for i in trash_ids] if trash_ids is not None else None
+        return {"purged": self.store.purge_trash(trash_ids=clean_ids)}
+
+    def create_note(
+        self,
+        p: Principal,
+        text: str,
+        title: str = "",
+        kind: str = "observation",
+        topics: list[str] | None = None,
+        people: list[str] | None = None,
+        where: str = "",
+        next_steps: list[str] | None = None,
+        my_todos: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self._require(p, "write")
+        body = text.strip() if isinstance(text, str) else ""
+        if not body or len(body) > MAX_OBSERVATION_CHARS:
+            raise InvalidInput(f"text 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
+        if kind not in {"observation", "activity"}:
+            raise InvalidInput("kind 只能是 observation 或 activity")
+        clean_title = title.strip()[:MAX_TITLE_CHARS] or None
+        clean_topics = _clean_list(topics or [], "topics")
+        clean_people = _clean_list(people or [], "people")
+        source_id = (
+            self.store.ensure_source("web", "system")
+            if p.name == "owner"
+            else self._agent_source(p)
+        )
+        now = self._now()
+        details: dict[str, Any] = {}
+        if kind == "activity":
+            if where.strip():
+                details["where"] = _clean_where(where)
+            clean_next = _clean_list(next_steps or [], "next_steps")
+            if clean_next:
+                details["next"] = clean_next
+            stored_text = render_text(body, details, ACTIVITY_FIELDS) if details else body
+        else:
+            clean_todos = _clean_list(my_todos or [], "my_todos")
+            if clean_todos:
+                details["my_todos"] = clean_todos
+            stored_text = render_text(body, details) if details else body
+        mid = self.store.add_memory(
+            source_id,
+            kind,
+            stored_text,
+            created_at=now,
+            covers_from=now if kind == "activity" else None,
+            covers_to=now if kind == "activity" else None,
+            title=clean_title,
+            details=details or None,
+            tags={k: v for k, v in (("topic", clean_topics), ("person", clean_people)) if v},
+        )
+        return self._item(self._memory(f"m:{mid}"))
+
+    def batch_tag(
+        self,
+        p: Principal,
+        ids: list[str],
+        add_topics: list[str] | None = None,
+        add_people: list[str] | None = None,
+        remove_topics: list[str] | None = None,
+        remove_people: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self._require(p, "write")
+        if not ids or len(ids) > MAX_FORGET:
+            raise InvalidInput(f"ids 应包含 1 到 {MAX_FORGET} 个条目")
+        add_t = _clean_list(add_topics or [], "add_topics")
+        add_p = _clean_list(add_people or [], "add_people")
+        rem_t = {v.casefold() for v in _clean_list(remove_topics or [], "remove_topics")}
+        rem_p = {v.casefold() for v in _clean_list(remove_people or [], "remove_people")}
+        if not (add_t or add_p or rem_t or rem_p):
+            raise InvalidInput("请至少指定一项要添加或移除的标签")
+        updated_items: list[dict[str, Any]] = []
+        now = self._now()
+        for raw_id in ids:
+            item = self._memory(raw_id)
+            old_tags = item.tags or {}
+            next_topics = [v for v in old_tags.get("topic", []) if v.casefold() not in rem_t]
+            for v in add_t:
+                if all(existing.casefold() != v.casefold() for existing in next_topics):
+                    next_topics.append(v)
+            next_people = [v for v in old_tags.get("person", []) if v.casefold() not in rem_p]
+            for v in add_p:
+                if all(existing.casefold() != v.casefold() for existing in next_people):
+                    next_people.append(v)
+            new_tags: dict[str, list[str]] = {}
+            if add_t or rem_t:
+                new_tags["topic"] = next_topics
+            if add_p or rem_p:
+                new_tags["person"] = next_people
+            self.store.update_memory(raw_id, p.name, "批量标签调整", tags=new_tags, at=now)
+            updated_items.append(self._item(self._memory(raw_id)))
+        return {"updated": len(updated_items), "items": updated_items}
 
     # ---- 修改记忆(需求 21) ----
 

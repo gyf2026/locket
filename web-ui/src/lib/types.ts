@@ -45,6 +45,9 @@ export interface StatusResponse {
   serve: {
     running: boolean;
     version: string;
+    git_commit?: string | null;
+    pid?: number | null;
+    restart_mode?: string;
     started: string | null;
     uptime_s: number | null;
     last_heartbeat: string | null;
@@ -185,6 +188,13 @@ export interface SettingsResponse {
     data_dir: string;
     config_path: string;
   };
+  summarize?: {
+    interval_minutes: number;
+    vocabulary: string[];
+    focus: string;
+    ignore: string;
+    window_gap_minutes: number;
+  };
   env_overrides: string[];
   restart_needed: string[];
   in_container: boolean;
@@ -264,6 +274,8 @@ export interface TagsResponse {
 export interface SourceCountItem {
   name: string;
   kind: string;
+  alias?: string;
+  note?: string;
   memories: number;
   segments: number;
   last?: string | null;
@@ -459,6 +471,65 @@ export interface AudioDevice {
 export interface AskMessage {
   role: "user" | "assistant";
   content: string;
+}
+
+export interface CitationItem {
+  id: string;
+  kind?: string;
+  title?: string;
+  time?: string | null;
+  source?: string | null;
+}
+
+export interface CommitmentItem {
+  memory_id: string;
+  category: "my_todos" | "their_commitments" | "decisions" | "next" | string;
+  item_key: string;
+  text: string;
+  done: boolean;
+  updated_at?: string | null;
+  updated_by?: string;
+  memory_kind: string;
+  memory_title?: string | null;
+  time: string;
+  source?: string;
+  source_kind?: string;
+  sources?: MemorySourceRef[];
+  people?: string[];
+}
+
+export interface CommitmentsResponse {
+  items: CommitmentItem[];
+  total: number;
+  has_more: boolean;
+  counts: { open: number; done: number };
+}
+
+export interface BackupItem {
+  name: string;
+  bytes: number;
+  modified_at: string;
+  kind: "auto" | "migration" | "manual" | string;
+}
+
+export interface TrashItem {
+  id: number;
+  kind: "memory" | "segment" | string;
+  original_id: string;
+  title: string;
+  preview: string;
+  memory_kind: string;
+  source: string;
+  source_kind: string;
+  occurred_at: string;
+  deleted_at: string;
+  deleted_by: string;
+}
+
+export interface TrashResponse {
+  items: TrashItem[];
+  total: number;
+  has_more: boolean;
 }
 
 export interface AskResponse {

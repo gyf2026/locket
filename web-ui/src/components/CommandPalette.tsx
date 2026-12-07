@@ -8,6 +8,7 @@ import {
   MessageSquare,
   Mic,
   Network,
+  PenLine,
   Search,
   Sparkles,
   Terminal,
@@ -23,6 +24,7 @@ import { Badge } from "./Badge";
 export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  onNewNote?: () => void;
 }
 
 interface NavCommand {
@@ -34,7 +36,7 @@ interface NavCommand {
   icon: React.ReactNode;
 }
 
-export function CommandPalette({ open, onClose }: CommandPaletteProps) {
+export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps) {
   const { t, lang } = useI18n();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<MemoryItem[]>([]);
@@ -253,6 +255,22 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         </form>
 
         <div className="max-h-[60vh] overflow-y-auto p-2 space-y-3">
+          {onNewNote && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onNewNote();
+              }}
+              className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--bg-secondary)] cursor-pointer"
+            >
+              <span className="flex items-center gap-2.5">
+                <PenLine className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <span className="font-medium text-[var(--text-primary)]">{t("记一条新记忆")}</span>
+              </span>
+              <span className="text-xs text-[var(--text-muted)]">{t("网页手记")}</span>
+            </button>
+          )}
           {query.trim() && (
             <button
               type="button"

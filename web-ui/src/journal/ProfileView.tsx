@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { History, Loader2, Pencil, RefreshCw, Sparkles, UserCircle2 } from "lucide-react";
+import { GitCompare, History, Loader2, Pencil, RefreshCw, Sparkles, UserCircle2 } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -7,6 +7,7 @@ import { EmptyState } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
+import { diffLines } from "../lib/diff";
 import { editorName, fmtTime } from "../lib/format";
 import type { MemoryItem } from "../lib/types";
 import { MemoryCard } from "./MemoryCard";
@@ -22,6 +23,8 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
   const { showError } = useToast();
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [baseId, setBaseId] = useState("");
+  const [targetId, setTargetId] = useState("");
 
   const loadProfiles = useCallback(async () => {
     setLoading(true);
@@ -46,11 +49,37 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
     setItems((prev) => prev.map((m) => (m.id === updatedMemory.id ? updatedMemory : m)));
   }, [updatedMemory]);
 
-  const { primary, agentNotes } = useMemo(() => {
-    const sys = items.find((m) => m.source_kind === "system") ?? null;
-    const notes = items.filter((m) => m.id !== sys?.id);
-    return { primary: sys, agentNotes: notes };
+  const { primary, systemVersions, agentNotes } = useMemo(() => {
+    const sysList = items.filter((m) => m.source_kind === "system");
+    const sys = sysList[0] ?? null;
+    const notes = items.filter((m) => m.source_kind !== "system");
+    return { primary: sys, systemVersions: sysList, agentNotes: notes };
   }, [items]);
+
+  useEffect(() => {
+    if (systemVersions.length >= 2) {
+      setTargetId((prev) =>
+        systemVersions.some((v) => v.id === prev) ? prev : systemVersions[0].id,
+      );
+      setBaseId((prev) =>
+        systemVersions.some((v) => v.id === prev) ? prev : systemVersions[1].id,
+      );
+    } else {
+      setBaseId("");
+      setTargetId("");
+    }
+  }, [systemVersions]);
+
+  const diffResult = useMemo(() => {
+    if (systemVersions.length < 2) return null;
+    const base = systemVersions.find((v) => v.id === baseId) ?? systemVersions[1];
+    const target = systemVersions.find((v) => v.id === targetId) ?? systemVersions[0];
+    return {
+      base,
+      target,
+      lines: diffLines(base.body || base.text || "", target.body || target.text || ""),
+    };
+  }, [systemVersions, baseId, targetId]);
 
   return (
     <div className="space-y-6">
@@ -117,6 +146,75 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
                       <History className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{t("修改历史")}</span>
                     </Button>
+                  )}
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {diffResult && (
+            <Card
+              title={
+                <span className="inline-flex items-center gap-2 font-editorial text-lg">
+                  <GitCompare className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  <span>{t("画像版本差异对比")}</span>
+                </span>
+              }
+              subtitle={t("对比不同日期自动生成或手动修改的长期画像变化。")}
+            >
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block space-y-1">
+                    <span className="text-xs text-[var(--text-muted)]">{t("基准版本（旧）")}</span>
+                    <select
+                      value={diffResult.base.id}
+                      onChange={(e) => setBaseId(e.target.value)}
+                      className="lk-select w-full text-sm"
+                    >
+                      {systemVersions.map((ver) => (
+                        <option key={ver.id} value={ver.id}>
+                          {fmtTime(ver.edited || ver.time, lang)} ({ver.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs text-[var(--text-muted)]">{t("目标版本（新）")}</span>
+                    <select
+                      value={diffResult.target.id}
+                      onChange={(e) => setTargetId(e.target.value)}
+                      className="lk-select w-full text-sm"
+                    >
+                      {systemVersions.map((ver) => (
+                        <option key={ver.id} value={ver.id}>
+                          {fmtTime(ver.edited || ver.time, lang)} ({ver.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="max-h-80 overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 font-mono text-xs leading-relaxed">
+                  {diffResult.lines.every((l) => l.type === "same") ? (
+                    <div className="text-[var(--text-muted)]">{t("两个版本的画像内容完全一致。")}</div>
+                  ) : (
+                    diffResult.lines.map((line, idx) => (
+                      <div
+                        key={idx}
+                        className={
+                          line.type === "add"
+                            ? "rounded bg-[var(--ok-bg)] px-2 py-0.5 text-[var(--ok-fg)]"
+                            : line.type === "del"
+                              ? "rounded bg-[var(--bad-bg)] px-2 py-0.5 text-[var(--bad-fg)] line-through"
+                              : "px-2 py-0.5 text-[var(--text-muted)]"
+                        }
+                      >
+                        <span className="mr-2 select-none">
+                          {line.type === "add" ? "+" : line.type === "del" ? "-" : " "}
+                        </span>
+                        <span>{line.text || " "}</span>
+                      </div>
+                    ))
                   )}
                 </div>
               </div>

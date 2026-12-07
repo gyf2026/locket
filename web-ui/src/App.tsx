@@ -7,6 +7,7 @@ import { TopBar } from "./components/TopBar";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { I18nProvider, useI18n } from "./i18n";
 import { JournalApp } from "./journal/JournalApp";
+import { QuickNoteModal } from "./journal/QuickNoteModal";
 import { onUnauthorized } from "./lib/api";
 import { useTheme } from "./lib/theme";
 import { useLiveStatus } from "./lib/useLiveStatus";
@@ -18,6 +19,8 @@ function AppShell() {
   const { themePreference, cycleTheme } = useTheme();
   const [needsToken, setNeedsToken] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [externalRefreshSignal, setExternalRefreshSignal] = useState(0);
 
   const live = useLiveStatus(!needsToken);
 
@@ -68,11 +71,28 @@ function AppShell() {
         ) : route.mode === "console" ? (
           <ConsoleApp route={route} live={live} />
         ) : (
-          <JournalApp route={route} live={live} />
+          <JournalApp
+            route={route}
+            live={live}
+            externalRefreshSignal={externalRefreshSignal}
+            onOpenQuickNote={() => setQuickNoteOpen(true)}
+          />
         )}
       </div>
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onNewNote={() => setQuickNoteOpen(true)}
+      />
+      <QuickNoteModal
+        open={quickNoteOpen}
+        onClose={() => setQuickNoteOpen(false)}
+        onCreated={() => {
+          setExternalRefreshSignal((n) => n + 1);
+          void live.refreshNow();
+        }}
+      />
     </div>
   );
 }

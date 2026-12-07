@@ -12,8 +12,9 @@ const RESTART_TIMEOUT_SECONDS = 60;
 
 export interface RestartController {
   restarting: boolean;
+  restartMode: "reload" | "process";
   elapsedSeconds: number;
-  triggerRestart: () => Promise<void>;
+  triggerRestart: (mode?: "reload" | "process") => Promise<void>;
 }
 
 export function useRestartServer(
@@ -24,6 +25,7 @@ export function useRestartServer(
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const [restarting, setRestarting] = useState(false);
+  const [restartMode, setRestartMode] = useState<"reload" | "process">("reload");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const cancelledRef = useRef(false);
 
@@ -34,23 +36,27 @@ export function useRestartServer(
     };
   }, []);
 
-  const triggerRestart = useCallback(async () => {
+  const triggerRestart = useCallback(async (mode: "reload" | "process" = "reload") => {
     if (restarting) return;
+    const isProcess = mode === "process";
     const accepted = await confirm({
-      title: t("重启服务"),
-      message: t("重启服务?正在录的一段音频会先转写保存,大约需要几秒。"),
-      confirmLabel: t("重启服务"),
+      title: isProcess ? t("完整重启进程") : t("重载服务"),
+      message: isProcess
+        ? t("结束当前进程并拉起新实例？适合代码更新或深层状态重置，正在录的一段音频会先保存。")
+        : t("重启服务?正在录的一段音频会先转写保存,大约需要几秒。"),
+      confirmLabel: isProcess ? t("完整重启进程") : t("重启服务"),
     });
     if (!accepted) return;
 
     const beforeStarted = live.status?.serve.started ?? null;
     try {
-      await apiPost("/api/admin/restart", {});
+      await apiPost("/api/admin/restart", { mode });
     } catch (err) {
       showError(err);
       return;
     }
 
+    setRestartMode(mode);
     setRestarting(true);
     setElapsedSeconds(0);
 
@@ -81,20 +87,22 @@ export function useRestartServer(
     }
   }, [confirm, live, onRestarted, restarting, showError, t, toast]);
 
-  return { restarting, elapsedSeconds, triggerRestart };
+  return { restarting, restartMode, elapsedSeconds, triggerRestart };
 }
 
 export function RestartProgressModal({
   open,
+  mode = "reload",
   elapsedSeconds,
 }: {
   open: boolean;
+  mode?: "reload" | "process";
   elapsedSeconds: number;
 }) {
   const { t } = useI18n();
 
   return (
-    <Modal open={open} onClose={() => {}} title={t("正在重启…")} maxWidthClass="max-w-sm">
+    <Modal open={open} onClose={() => {}} title={mode === "process" ? t("正在重启进程…") : t("正在重启…")} maxWidthClass="max-w-sm">
       <div className="space-y-4 py-1">
         <div className="flex items-center gap-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">

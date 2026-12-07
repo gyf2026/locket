@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 from datetime import datetime, tzinfo
 from pathlib import Path
@@ -78,6 +79,9 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
         "serve": {
             "running": running,
             "version": rt.get("version", __version__),
+            "git_commit": _git_commit(),
+            "pid": rt.get("pid") if running else os.getpid(),
+            "restart_mode": "process" if running else "reload",
             "started": _local(started, tz),
             "uptime_s": int((now - from_iso(started)).total_seconds()) if running and started else None,
             "last_heartbeat": _local(runtime["updated_at"], tz) if runtime else None,
@@ -126,6 +130,35 @@ def _mic_status(mic: dict[str, Any] | None, running: bool, cfg: Config) -> dict[
         return mic
     return {"state": "stopped", "enabled": cfg.mic.enabled, "paused": False, "device": cfg.mic.device,
             "running": False, "error": None}  # fmt: skip
+
+
+@functools.lru_cache(maxsize=1)
+def _git_commit() -> str | None:
+    """只读 .git 文件获取短 commit hash，不启动子进程。"""
+    for parent in Path(__file__).resolve().parents:
+        git_dir = parent / ".git"
+        if not git_dir.is_dir():
+            continue
+        head_file = git_dir / "HEAD"
+        if not head_file.is_file():
+            return None
+        try:
+            head = head_file.read_text(encoding="utf-8").strip()
+            if head.startswith("ref: "):
+                ref = head[5:].strip()
+                ref_file = git_dir / ref
+                if ref_file.is_file():
+                    return ref_file.read_text(encoding="utf-8").strip()[:7] or None
+                packed = git_dir / "packed-refs"
+                if packed.is_file():
+                    for line in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        if not line.startswith("#") and line.endswith(f" {ref}"):
+                            return line.split(" ", 1)[0][:7] or None
+                return None
+            return head[:7] if len(head) >= 7 else None
+        except OSError:
+            return None
+    return None
 
 
 def _local(iso: str | None, tz: tzinfo) -> str | None:

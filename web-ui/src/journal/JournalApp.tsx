@@ -31,9 +31,16 @@ import { TopicsView } from "./TopicsView";
 export interface ModeAppProps {
   route: ParsedRoute;
   live: LiveStatusState;
+  externalRefreshSignal?: number;
+  onOpenQuickNote?: () => void;
 }
 
-export function JournalApp({ route, live }: ModeAppProps) {
+export function JournalApp({
+  route,
+  live,
+  externalRefreshSignal = 0,
+  onOpenQuickNote,
+}: ModeAppProps) {
   const { t } = useI18n();
   const { toast, showError } = useToast();
 
@@ -139,7 +146,7 @@ export function JournalApp({ route, live }: ModeAppProps) {
           />
         );
       case "ask":
-        return <AskView live={live} />;
+        return <AskView live={live} onInspect={handleInspect} />;
       case "profile":
         return <ProfileView updatedMemory={updatedMemory} onInspect={handleInspect} />;
       case "timeline":
@@ -151,8 +158,9 @@ export function JournalApp({ route, live }: ModeAppProps) {
             dateParam={route.params.get("date")}
             live={live}
             updatedMemory={updatedMemory}
-            refreshSignal={refreshSignal}
+            refreshSignal={refreshSignal + externalRefreshSignal}
             onInspect={handleInspect}
+            onOpenQuickNote={onOpenQuickNote}
           />
         );
     }

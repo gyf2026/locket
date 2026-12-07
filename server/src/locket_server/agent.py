@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -19,13 +20,14 @@ SYSTEM_PROMPT = """你是 Locket 的记忆整理助手,帮用户查找和管理�
 现在是 {now}(时区 {tz})。用户说的「今天」「昨天」「刚才」都按这个时区理解。
 记忆包括:设备听到的语音转写(kind=segment,speaker=me 是用户本人、other 是其他人)、定时摘要(summary)、
 交谈记忆(conversation,含决定、用户的待办 my_todos、对方答应的事 their_commitments)、Agent 写入的观察(observation)和长期画像(profile)。
-记忆带主题和人物标签。问某个主题或某个人时,先用 list_tags 查到准确名称,再用 search_memory 的 topic、person 筛选。
+记忆带主题、人物和来源标签。问某个主题或某个人时,先用 list_tags 查到准确名称,再用 search_memory 的 topic、person 筛选;问某个设备或 Agent 的内容时,先用 list_sources 查来源名,再用 search_memory 的 source 筛选。
+问待办、承诺或决定时可用 list_commitments。
 问某一天发生了什么时用 get_day。
 每条记忆有 id(s: 开头是转写,m: 开头是其他记忆)、时间和来源。检索时优先用短关键词,别名或同义词放在 alternatives。
 核对谁说了什么时,调用 get_conversation 查原文,优先采用 speaker_confirmed 的标记。needs_refresh 表示摘要等待重整。
 
 规则:
-- 只根据工具返回的内容回答,不要编造。找不到就直说。回答时提到时间和来源。
+- 只根据工具返回的内容回答,不要编造。找不到就直说。回答时提到时间和来源,尽量附上对应的记忆编号(例如 [m:12]),方便用户点击查看原文。
 - 工具里的时间参数用 ISO 8601,可以只写日期(2026-11-24)或不带时区的本地时间(2026-11-24T15:00)。
 - 用户要求删除时,先用检索工具找到对应条目,再调用 propose_delete 列出要删的 id。
   propose_delete 不会真正删除,用户确认后才会删。不要说「已删除」。
@@ -46,10 +48,36 @@ TOOLS: list[dict[str, Any]] = [
                     "alternatives": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
                     "since": {"type": "string", "description": "起始时间,ISO 8601"},
                     "until": {"type": "string", "description": "结束时间(不含),ISO 8601"},
-                    "kind": {"type": "string", "enum": ["segment", "summary", "conversation", "observation", "profile"]},
+                    "kind": {"type": "string", "enum": ["segment", "summary", "conversation", "observation", "profile", "activity"]},
                     "topic": {"type": "string"},
                     "person": {"type": "string"},
+                    "source": {"type": "string", "description": "来源名称,见 list_sources"},
                     "limit": {"type": "integer", "default": 20},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_sources",
+            "description": "列出所有记忆来源(设备、麦克风、文件、Agent、网页手记等)及记忆数、转写数。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_commitments",
+            "description": "列出提取出的待办(my_todos)、对方承诺(their_commitments)、决定(decisions)和后续计划(next)及完成状态。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["open", "all", "done"], "default": "open"},
+                    "category": {"type": "string", "enum": ["my_todos", "their_commitments", "decisions", "next"]},
+                    "source": {"type": "string"},
+                    "person": {"type": "string"},
+                    "limit": {"type": "integer", "default": 30},
                 },
             },
         },
@@ -157,6 +185,23 @@ class AgentResult:
     answer: str
     pending_delete: list[dict[str, Any]] = field(default_factory=list)
     pending_range: dict[str, Any] | None = None
+    citations: list[dict[str, Any]] = field(default_factory=list)
+
+
+TOOL_LABELS: dict[str, str] = {
+    "search_memory": "正在检索记忆",
+    "list_tags": "正在查询主题与人物标签",
+    "list_sources": "正在查询记忆来源",
+    "list_commitments": "正在查询待办与决定",
+    "get_day": "正在读取当天记录",
+    "get_conversation": "正在核对原始转写",
+    "recent": "正在读取近期上下文",
+    "list_between": "正在查询时间段记录",
+    "get_profile": "正在读取长期画像",
+    "propose_delete": "正在整理待删除清单",
+    "propose_delete_range": "正在统计时间范围待删除条目",
+    "keep_audio": "正在标记保留录音",
+}
 
 
 class MemoryAgent:
@@ -176,6 +221,7 @@ class MemoryAgent:
         self.history: list[Message] = []
         self._pending: list[dict[str, Any]] = []
         self._pending_range: dict[str, Any] | None = None
+        self._seen: dict[str, dict[str, Any]] = {}
 
     def _system(self) -> Message:
         now = self._now().astimezone(self.service.tz)
@@ -184,6 +230,7 @@ class MemoryAgent:
     def ask(self, question: str) -> AgentResult:
         self._pending = []
         self._pending_range = None
+        self._seen = {}
         turn: list[Message] = [{"role": "user", "content": question}]
         for _ in range(self.max_steps):
             try:
@@ -193,10 +240,67 @@ class MemoryAgent:
             if not reply.tool_calls:
                 answer = (reply.content or "").strip()
                 self.history += [turn[0], {"role": "assistant", "content": answer}]
-                return AgentResult(answer, self._pending, self._pending_range)
+                return AgentResult(answer, self._pending, self._pending_range, self._citations(answer))
             turn.append(_assistant_message(reply.content, reply.tool_calls))
             turn += [self._run_tool(c) for c in reply.tool_calls]
-        return AgentResult("超过了工具调用步数上限,没有得到答案。请换个问法。", self._pending, self._pending_range)
+        return AgentResult(
+            "超过了工具调用步数上限,没有得到答案。请换个问法。",
+            self._pending,
+            self._pending_range,
+            self._citations(""),
+        )
+
+    def ask_stream(self, question: str) -> Iterator[dict[str, Any]]:
+        self._pending = []
+        self._pending_range = None
+        self._seen = {}
+        turn: list[Message] = [{"role": "user", "content": question}]
+        stream_fn = getattr(self.chat, "chat_stream", None)
+        for _ in range(self.max_steps):
+            try:
+                if callable(stream_fn):
+                    reply = None
+                    streamed_any = False
+                    for kind, payload in stream_fn([self._system(), *self.history, *turn], tools=TOOLS):
+                        if kind == "delta" and isinstance(payload, str) and payload:
+                            streamed_any = True
+                            yield {"type": "delta", "text": payload}
+                        elif kind == "reply":
+                            reply = payload
+                    if reply is None:
+                        raise LLMError("模型流式响应意外中断")
+                else:
+                    reply = self.chat.chat([self._system(), *self.history, *turn], tools=TOOLS)
+                    streamed_any = False
+            except LLMError as err:
+                yield {"type": "error", "message": f"模型调用失败:{err}"}
+                return
+            if not reply.tool_calls:
+                answer = (reply.content or "").strip()
+                if not streamed_any and answer:
+                    yield {"type": "delta", "text": answer}
+                self.history += [turn[0], {"role": "assistant", "content": answer}]
+                yield {
+                    "type": "done",
+                    "answer": answer,
+                    "citations": self._citations(answer),
+                    "pending_delete": self._pending,
+                    "pending_range": self._pending_range,
+                }
+                return
+            turn.append(_assistant_message(reply.content, reply.tool_calls))
+            for call in reply.tool_calls:
+                yield {"type": "step", "tool": call.name, "label": TOOL_LABELS.get(call.name, f"正在执行 {call.name}")}
+                turn.append(self._run_tool(call))
+        msg = "超过了工具调用步数上限,没有得到答案。请换个问法。"
+        yield {"type": "delta", "text": msg}
+        yield {
+            "type": "done",
+            "answer": msg,
+            "citations": self._citations(""),
+            "pending_delete": self._pending,
+            "pending_range": self._pending_range,
+        }
 
     def confirm_delete(self, items: list[dict[str, Any]]) -> dict[str, int]:
         counts = self.service.forget(self.principal, [i["id"] for i in items])
@@ -213,16 +317,73 @@ class MemoryAgent:
             result = self._dispatch(call.name, call.arguments)
         except (InvalidInput, PermissionDenied, TypeError) as err:
             result = {"error": str(err)}
+        self._record_seen(call.name, result)
         return {"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)}
+
+    def _record_seen(self, tool_name: str, result: Any) -> None:
+        if not isinstance(result, dict):
+            return
+        candidates: list[dict[str, Any]] = []
+        if isinstance(result.get("items"), list):
+            if tool_name == "list_commitments":
+                for entry in result["items"]:
+                    if isinstance(entry, dict) and entry.get("memory_id"):
+                        candidates.append({
+                            "id": entry["memory_id"],
+                            "kind": entry.get("memory_kind") or "summary",
+                            "title": entry.get("memory_title") or (entry.get("text") or "")[:40],
+                            "time": entry.get("time"),
+                            "source": entry.get("source"),
+                        })
+            else:
+                candidates.extend(i for i in result["items"] if isinstance(i, dict) and i.get("id"))
+        if isinstance(result.get("memories"), list):
+            candidates.extend(i for i in result["memories"] if isinstance(i, dict) and i.get("id"))
+        if isinstance(result.get("memory"), dict) and result["memory"].get("id"):
+            candidates.append(result["memory"])
+        for item in candidates:
+            item_id = str(item["id"])
+            if item_id not in self._seen:
+                self._seen[item_id] = {
+                    "id": item_id,
+                    "kind": item.get("kind") or "",
+                    "title": item.get("title") or (item.get("body") or item.get("text") or "").strip().splitlines()[0][:50] if (item.get("title") or item.get("body") or item.get("text")) else "",
+                    "time": item.get("time"),
+                    "source": item.get("source"),
+                }
+
+    def _citations(self, answer: str) -> list[dict[str, Any]]:
+        mentioned: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for mid in re.findall(r"\b(?:m|s):\d+\b", answer or ""):
+            if mid in self._seen and mid not in seen_ids:
+                seen_ids.add(mid)
+                mentioned.append(self._seen[mid])
+        if mentioned:
+            return mentioned[:8]
+        non_segments = [c for c in self._seen.values() if c.get("kind") != "segment"]
+        fallback = non_segments or list(self._seen.values())
+        return fallback[:5]
 
     def _dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         p, svc = self.principal, self.service
         if name == "search_memory":
             return {"items": svc.search_memory(p, str(args.get("query", "")), args.get("since"), args.get("until"),
                                                int(args.get("limit", 20)), args.get("kind"), args.get("topic"),
-                                               args.get("person"), args.get("alternatives"))}  # fmt: skip
+                                               args.get("person"), args.get("alternatives"), args.get("source"))}  # fmt: skip
         if name == "list_tags":
             return {"tags": svc.list_tags(p, str(args.get("type", "topic")))}
+        if name == "list_sources":
+            return {"sources": svc.list_memory_sources(p)}
+        if name == "list_commitments":
+            return svc.list_commitments(
+                p,
+                category=args.get("category"),
+                status=str(args.get("status") or "open"),
+                source=args.get("source"),
+                person=args.get("person"),
+                limit=int(args.get("limit", 30)),
+            )
         if name == "get_day":
             return svc.get_day(p, args.get("date"))
         if name == "get_conversation":

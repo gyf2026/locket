@@ -212,7 +212,15 @@ def test_sources_endpoint_and_memories_source_filter(store: Store, cfg: Config) 
     assert resp.status_code == 200
     sources = {s["name"]: s for s in resp.json()["sources"]}
     assert set(sources) == {"mic", "kiro"}
-    assert sources["mic"] == {"name": "mic", "kind": "mic", "memories": 0, "segments": 1, "last": sources["mic"]["last"]}
+    assert sources["mic"] == {
+        "name": "mic",
+        "kind": "mic",
+        "alias": "",
+        "note": "",
+        "memories": 0,
+        "segments": 1,
+        "last": sources["mic"]["last"],
+    }
     assert sources["kiro"]["memories"] == 1 and sources["kiro"]["kind"] == "agent"
 
     filtered = client.get("/api/memories?source=kiro")

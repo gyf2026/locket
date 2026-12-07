@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronDown, Download, HardDrive, Shield, Upload } from "lucide-react";
+import { Archive, ChevronDown, Download, HardDrive, Loader2, RefreshCw, RotateCcw, Shield, Trash2, Upload } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -8,19 +8,22 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiGet, apiPost, archiveRequest } from "../lib/api";
-import { todayStr } from "../lib/format";
+import { apiDownloadBlob, apiGet, apiPost, archiveRequest } from "../lib/api";
+import { fmtBytes, fmtTime, kindLabel, todayStr } from "../lib/format";
 import type {
   ArchiveImportResult,
   ArchivePreview,
   AutostartStatus,
+  BackupItem,
   SettingsResponse,
+  TrashItem,
+  TrashResponse,
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
 import { useConsoleAction } from "./consoleHelpers";
 
-type SystemTab = "general" | "transfer";
+type SystemTab = "general" | "transfer" | "recovery";
 type ArchiveScope = "memories" | "voiceprints" | "settings";
 
 const ALL_ARCHIVE_SCOPES: ArchiveScope[] = ["memories", "voiceprints", "settings"];
@@ -28,17 +31,18 @@ const ALL_ARCHIVE_SCOPES: ArchiveScope[] = ["memories", "voiceprints", "settings
 export interface SystemViewProps {
   route: ParsedRoute;
   live: LiveStatusState;
-  onRestart: () => Promise<void>;
+  onRestart: (mode?: "reload" | "process") => Promise<void>;
 }
 
 export function SystemView({ route, live, onRestart }: SystemViewProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const act = useConsoleAction(live);
 
   const rawTab = route.params.get("tab");
-  const activeTab: SystemTab = rawTab === "transfer" ? "transfer" : "general";
+  const activeTab: SystemTab =
+    rawTab === "transfer" ? "transfer" : rawTab === "recovery" ? "recovery" : "general";
   const setTab = (next: SystemTab) => {
     navigateTo(`#/console/system?tab=${next}`);
   };
@@ -68,6 +72,17 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ArchiveImportResult | null>(null);
 
+  // Backups & Trash state
+  const [backups, setBackups] = useState<BackupItem[]>([]);
+  const [loadingRecovery, setLoadingRecovery] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [downloadingName, setDownloadingName] = useState<string | null>(null);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
+  const [trashTotal, setTrashTotal] = useState(0);
+  const [trashHasMore, setTrashHasMore] = useState(false);
+  const [loadingMoreTrash, setLoadingMoreTrash] = useState(false);
+  const [busyTrashId, setBusyTrashId] = useState<number | null>(null);
+
   const loadData = useCallback(async () => {
     try {
       const [s, auto] = await Promise.all([
@@ -87,6 +102,122 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const loadRecovery = useCallback(async () => {
+    setLoadingRecovery(true);
+    try {
+      const [bk, tr] = await Promise.all([
+        apiGet<{ items: BackupItem[] }>("/api/admin/backups").catch(() => ({ items: [] })),
+        apiGet<TrashResponse>("/api/admin/trash?limit=30&offset=0").catch(() => ({
+          items: [],
+          total: 0,
+          has_more: false,
+        })),
+      ]);
+      setBackups(bk.items || []);
+      setTrashItems(tr.items || []);
+      setTrashTotal(tr.total || 0);
+      setTrashHasMore(Boolean(tr.has_more));
+    } finally {
+      setLoadingRecovery(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === "recovery") {
+      void loadRecovery();
+    }
+  }, [activeTab, loadRecovery]);
+
+  const handleCreateBackup = async () => {
+    if (creatingBackup) return;
+    setCreatingBackup(true);
+    try {
+      const res = await apiPost<{ ok: boolean; name: string; items: BackupItem[] }>(
+        "/api/admin/backups/create",
+        {},
+      );
+      setBackups(res.items || []);
+      toast(t("已创建快照备份：{0}", res.name));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setCreatingBackup(false);
+    }
+  };
+
+  const handleDownloadBackup = async (name: string) => {
+    if (downloadingName) return;
+    setDownloadingName(name);
+    try {
+      const blob = await apiDownloadBlob(
+        `/api/admin/backups/download?${new URLSearchParams({ name }).toString()}`,
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setDownloadingName(null);
+    }
+  };
+
+  const handleLoadMoreTrash = async () => {
+    if (loadingMoreTrash || !trashHasMore) return;
+    setLoadingMoreTrash(true);
+    try {
+      const res = await apiGet<TrashResponse>(
+        `/api/admin/trash?${new URLSearchParams({ limit: "30", offset: String(trashItems.length) })}`,
+      );
+      setTrashItems((prev) => [...prev, ...(res.items || [])]);
+      setTrashTotal(res.total || 0);
+      setTrashHasMore(Boolean(res.has_more));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setLoadingMoreTrash(false);
+    }
+  };
+
+  const handleRestoreTrash = async (id: number) => {
+    setBusyTrashId(id);
+    try {
+      await apiPost("/api/admin/trash/restore", { ids: [id] });
+      toast(t("已从回收站恢复"));
+      await Promise.all([loadRecovery(), live.refreshNow()]);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusyTrashId(null);
+    }
+  };
+
+  const handlePurgeTrash = async (id?: number) => {
+    const ok = await confirm({
+      title: id === undefined ? t("清空回收站") : t("彻底删除"),
+      message:
+        id === undefined
+          ? t("彻底清空回收站里的全部 {0} 条记录？不可恢复。", trashTotal)
+          : t("彻底删除这条回收站记录？不可恢复。"),
+      confirmLabel: t("彻底删除"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusyTrashId(id ?? -1);
+    try {
+      await apiPost("/api/admin/trash/purge", id === undefined ? {} : { ids: [id] });
+      toast(id === undefined ? t("回收站已清空") : t("已彻底删除"));
+      await loadRecovery();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusyTrashId(null);
+    }
+  };
 
   const archiveScopeLabel = (scope: ArchiveScope): string => {
     if (scope === "memories") return t("记忆与转写");
@@ -233,6 +364,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           options={[
             { value: "general", label: t("隐私与通用") },
             { value: "transfer", label: t("导入与导出") },
+            { value: "recovery", label: t("备份与回收站") },
           ]}
         />
       </div>
@@ -418,6 +550,44 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               </div>
             </Card>
           )}
+
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <RefreshCw className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{t("服务运行与重启")}</span>
+              </span>
+            }
+            subtitle={t("配置改动通常无需重启，或仅需「重载服务」；更新了后端代码时请用「完整重启进程」。")}
+          >
+            <div className="space-y-3">
+              {live.status?.serve && (
+                <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-xs">
+                  <dt className="text-[var(--text-muted)]">{t("版本")}</dt>
+                  <dd className="m-0 font-mono">
+                    v{live.status.serve.version}
+                    {live.status.serve.git_commit ? ` (${live.status.serve.git_commit})` : ""}
+                  </dd>
+                  {live.status.serve.pid && (
+                    <>
+                      <dt className="text-[var(--text-muted)]">{t("进程 PID")}</dt>
+                      <dd className="m-0 font-mono">{live.status.serve.pid}</dd>
+                    </>
+                  )}
+                </dl>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" onClick={() => void onRestart("reload")}>
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("重载服务（应用配置）")}</span>
+                </Button>
+                <Button size="sm" variant="primary" onClick={() => void onRestart("process")}>
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("完整重启进程")}</span>
+                </Button>
+              </div>
+            </div>
+          </Card>
         </div>
       )}
 
@@ -629,7 +799,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     <Banner
                       tone="warn"
                       actions={
-                        <Button size="sm" variant="primary" onClick={onRestart}>
+                        <Button size="sm" variant="primary" onClick={() => void onRestart("reload")}>
                           {t("重启服务")}
                         </Button>
                       }
@@ -640,6 +810,149 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 </div>
               )}
             </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: BACKUPS & TRASH */}
+      {activeTab === "recovery" && (
+        <div className="space-y-4">
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <Archive className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{t("自动快照备份")}</span>
+              </span>
+            }
+            subtitle={t("服务运行期间每天自动备份一份 SQLite 快照（保留最近 7 天），也可手动立即备份并下载。")}
+            actions={
+              <Button size="sm" variant="primary" disabled={creatingBackup} onClick={() => void handleCreateBackup()}>
+                {creatingBackup && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{t("立即备份")}</span>
+              </Button>
+            }
+          >
+            {loadingRecovery && backups.length === 0 ? (
+              <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
+            ) : backups.length === 0 ? (
+              <p className="m-0 text-sm text-[var(--text-muted)]">{t("还没有生成备份文件。")}</p>
+            ) : (
+              <div className="space-y-2">
+                {backups.map((bk) => (
+                  <div
+                    key={bk.name}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate font-mono text-xs font-medium">{bk.name}</span>
+                        <Badge tone={bk.kind === "auto" ? "ok" : bk.kind === "migration" ? "warn" : "neutral"}>
+                          {bk.kind === "auto"
+                            ? t("自动快照")
+                            : bk.kind === "migration"
+                              ? t("升级前备份")
+                              : t("手动备份")}
+                        </Badge>
+                      </div>
+                      <div className="text-xs text-[var(--text-muted)] tabular-nums">
+                        {fmtBytes(bk.bytes)} · {fmtTime(bk.modified_at, lang)}
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={downloadingName === bk.name}
+                      onClick={() => void handleDownloadBackup(bk.name)}
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("下载")}</span>
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <Trash2 className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{t("回收站")}</span>
+                <Badge>{trashTotal}</Badge>
+              </span>
+            }
+            subtitle={t("单条删除的记忆和转写会在此保留 30 天（原始录音文件已在删除时立即清除）。")}
+            actions={
+              trashItems.length > 0 ? (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={busyTrashId !== null}
+                  onClick={() => void handlePurgeTrash()}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("清空回收站")}</span>
+                </Button>
+              ) : undefined
+            }
+          >
+            {loadingRecovery && trashItems.length === 0 ? (
+              <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
+            ) : trashItems.length === 0 ? (
+              <p className="m-0 text-sm text-[var(--text-muted)]">{t("回收站为空。")}</p>
+            ) : (
+              <div className="space-y-2.5">
+                {trashItems.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex flex-col gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 sm:flex-row sm:items-start sm:justify-between"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                        <Badge>{kindLabel(entry.memory_kind || entry.kind, t)}</Badge>
+                        {entry.source && <span>{entry.source}</span>}
+                        <span>· {t("原时间：{0}", fmtTime(entry.occurred_at, lang))}</span>
+                        <span>· {t("删除于：{0}", fmtTime(entry.deleted_at, lang))}</span>
+                      </div>
+                      {entry.title && (
+                        <div className="text-sm font-medium text-[var(--text-primary)]">{entry.title}</div>
+                      )}
+                      {entry.preview && (
+                        <div className="line-clamp-2 text-xs text-[var(--text-muted)]">{entry.preview}</div>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        disabled={busyTrashId === entry.id}
+                        onClick={() => void handleRestoreTrash(entry.id)}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("恢复")}</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busyTrashId === entry.id}
+                        onClick={() => void handlePurgeTrash(entry.id)}
+                        className="text-[var(--bad-fg)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("彻底删除")}</span>
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+
+                {trashHasMore && (
+                  <div className="flex justify-center pt-1">
+                    <Button size="sm" disabled={loadingMoreTrash} onClick={() => void handleLoadMoreTrash()}>
+                      {loadingMoreTrash && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                      <span>{loadingMoreTrash ? t("加载中…") : t("加载更多")}</span>
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
           </Card>
         </div>
       )}

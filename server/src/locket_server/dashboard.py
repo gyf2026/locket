@@ -43,6 +43,7 @@ def dashboard_router(
         request: Request,
         token: str | None = Query(default=None),
         limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
         topic: str | None = Query(default=None),
         person: str | None = Query(default=None),
         source: str | None = Query(default=None),
@@ -50,10 +51,31 @@ def dashboard_router(
         """摘要、交谈、观察、画像;不返回原始转写。"""
         p = principal(request, token)
         if topic or person or source:
-            return {"items": service.search_memory(p, limit=limit, topic=topic, person=person, source=source)}
-        items = store.memories(kinds=list(DASHBOARD_KINDS), limit=limit)
+            return service.search_memory_page(p, limit=limit, topic=topic, person=person, source=source, offset=offset)
+        raw = store.memories(kinds=list(DASHBOARD_KINDS), limit=limit + 1, offset=offset)
+        has_more = len(raw) > limit
+        items = raw[:limit]
         by_id = {d["id"]: d for d in service.get_items(p, [i.id for i in items])}
-        return {"items": [by_id[i.id] for i in items if i.id in by_id]}  # 保持从新到旧
+        return {"items": [by_id[i.id] for i in items if i.id in by_id], "has_more": has_more}  # 保持从新到旧
+
+    @router.get("/api/commitments")
+    def api_commitments(
+        request: Request,
+        token: str | None = Query(default=None),
+        category: str | None = Query(default=None),
+        status: str = Query(default="all"),
+        source: str | None = Query(default=None),
+        person: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        p = principal(request, token)
+        try:
+            return service.list_commitments(
+                p, category=category, status=status, source=source, person=person, limit=limit, offset=offset,
+            )
+        except InvalidInput as err:
+            raise HTTPException(400, str(err)) from None
 
     @router.get("/api/sources")
     def api_sources(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:
@@ -61,9 +83,13 @@ def dashboard_router(
         return {"sources": service.list_memory_sources(p)}
 
     @router.get("/api/tags")
-    def api_tags(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:
+    def api_tags(
+        request: Request,
+        token: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=200),
+    ) -> dict[str, Any]:
         p = principal(request, token)
-        return {"topics": service.list_tags(p, "topic", limit=30), "people": service.list_tags(p, "person", limit=30)}
+        return {"topics": service.list_tags(p, "topic", limit=limit), "people": service.list_tags(p, "person", limit=limit)}
 
     @router.get("/api/day")
     def api_day(request: Request, token: str | None = Query(default=None), date: str | None = None) -> dict[str, Any]:

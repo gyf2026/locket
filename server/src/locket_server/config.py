@@ -52,7 +52,7 @@ DEFAULTS: dict[str, Any] = {
         "cloud": {"base_url": "", "model": "", "voice": "", "api_key_env": "", "consent": False},
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": ""},
-    "summarize": {"interval_minutes": 10, "vocabulary": []},
+    "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15},
     "access": {"public_url": ""},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
@@ -171,6 +171,9 @@ class Config:
     public_url: str = ""  # 其他隧道的公网地址,只用于生成链接
     config_path: Path | None = field(default=None)
     summary_vocabulary: tuple[str, ...] = ()
+    summary_focus: str = ""
+    summary_ignore: str = ""
+    summary_gap_minutes: int = 15
     search: SearchConfig = field(default_factory=SearchConfig)
     merge: MergeConfig = field(default_factory=MergeConfig)
 
@@ -354,6 +357,9 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         public_url=_public_url(str(m["access"]["public_url"])),
         config_path=path,
         summary_vocabulary=summary_vocabulary(m["summarize"]["vocabulary"]),
+        summary_focus=_summary_rule_text(m["summarize"].get("focus", ""), "summarize.focus"),
+        summary_ignore=_summary_rule_text(m["summarize"].get("ignore", ""), "summarize.ignore"),
+        summary_gap_minutes=_summary_gap_minutes(m["summarize"].get("window_gap_minutes", 15)),
         search=_build_search(m["search"]),
         merge=MergeConfig(
             enabled=bool(m["sources"]["merge"]["enabled"]), min_similarity=float(m["sources"]["merge"]["min_similarity"])
@@ -368,6 +374,28 @@ def summary_vocabulary(values: Any) -> tuple[str, ...]:
     ):
         raise ValueError("纠错词表最多 200 项，每项为不超过 40 字的单行文字")
     return tuple(dict.fromkeys(item.strip() for item in values if item.strip()))
+
+
+def _summary_rule_text(value: Any, name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} 必须是字符串")
+    text = value.strip()
+    if len(text) > 500:
+        raise ValueError(f"{name} 不能超过 500 个字符")
+    return text
+
+
+def _summary_gap_minutes(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        try:
+            gap = int(value)
+        except (TypeError, ValueError) as err:
+            raise ValueError("summarize.window_gap_minutes 必须是整数") from err
+    else:
+        gap = value
+    if not 5 <= gap <= 120:
+        raise ValueError("summarize.window_gap_minutes 应在 5 到 120 分钟之间")
+    return gap
 
 
 def _build_search(s: dict[str, Any]) -> SearchConfig:
