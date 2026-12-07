@@ -134,6 +134,38 @@ def client_setups(token: str, url: str, server_dir: Path, stdio: bool) -> dict[s
 # ---- 推荐提示词(需求 25.5 & v11 细粒度权限与同步策略) ----
 
 
+def _mcp_connection_lines_zh(
+    *, url: str | None, stdio: bool, server_dir: Path | None,
+) -> list[str]:
+    http_desc = f"Streamable HTTP 地址 `{url}`" if url else "Streamable HTTP"
+    stdio_desc = (
+        f"；本机也支持 stdio：`uv run --directory {shlex.quote(str(server_dir))} locket mcp`"
+        f"（环境变量 `{TOKEN_ENV}=<{TOKEN_ENV}>`）"
+        if stdio and server_dir is not None
+        else ""
+    )
+    return [
+        f"- MCP 接入信息：服务器名称 `{SERVER_NAME}`，{http_desc}，认证头 `Authorization: Bearer <{TOKEN_ENV}>`（环境变量 `{TOKEN_ENV}`）{stdio_desc}。",
+        f"- 令牌提供方式：本提示词不包含访问令牌（Token）。如果尚未配置 Locket MCP，请优先通过客户端支持的安全输入方式（如密文输入、密钥管理/Secret Store 或环境变量 `{TOKEN_ENV}`）向我获取令牌；若当前客户端不支持安全输入，再让我直接输入令牌（仅用于配置 MCP，切勿在回复或日志中明文复述）。",
+    ]
+
+
+def _mcp_connection_lines_en(
+    *, url: str | None, stdio: bool, server_dir: Path | None,
+) -> list[str]:
+    http_desc = f"Streamable HTTP at `{url}`" if url else "Streamable HTTP"
+    stdio_desc = (
+        f"; local stdio is also available: `uv run --directory {shlex.quote(str(server_dir))} locket mcp`"
+        f" (env `{TOKEN_ENV}=<{TOKEN_ENV}>`)"
+        if stdio and server_dir is not None
+        else ""
+    )
+    return [
+        f"- MCP connection: server `{SERVER_NAME}`, {http_desc}, auth header `Authorization: Bearer <{TOKEN_ENV}>` (env var `{TOKEN_ENV}`){stdio_desc}.",
+        f"- Token handling: this prompt intentionally omits the access token. If Locket MCP is not configured yet, prefer requesting the token via a secure input method supported by your client (such as a secret/masked input prompt, secret store, or the `{TOKEN_ENV}` environment variable); if your client does not support secure input, ask me to enter/paste the token directly (use it only for MCP setup and never echo or log it in plaintext).",
+    ]
+
+
 def _prompt_zh(
     *,
     can_read_any: bool,
@@ -152,10 +184,14 @@ def _prompt_zh(
     is_admin: bool,
     sync_policy: dict[str, Any] | None,
     timezone: str | None,
+    url: str | None = None,
+    stdio: bool = False,
+    server_dir: Path | None = None,
 ) -> str:
     tz_note = f"（用户时区：{timezone}）" if timezone else ""
     lines = [
         f"你可以通过 MCP 服务器 `locket` 使用我的个人记忆中心 Locket{tz_note}。它保存了我的长期画像、日常语音记忆，以及跨 AI 客户端共享的项目工作进展。",
+        *_mcp_connection_lines_zh(url=url, stdio=stdio, server_dir=server_dir),
         "- 每次新会话或权限可能变更时，可先调用 `get_my_permissions` 自省当前细粒度权限与 `sync_policy`（无需更换令牌即可在后台动态调整）。",
     ]
     if can_read_any:
@@ -234,10 +270,14 @@ def _prompt_en(
     is_admin: bool,
     sync_policy: dict[str, Any] | None,
     timezone: str | None,
+    url: str | None = None,
+    stdio: bool = False,
+    server_dir: Path | None = None,
 ) -> str:
     tz_note = f" (User timezone: {timezone})" if timezone else ""
     lines = [
         f"You can use my personal memory hub, Locket, through the MCP server `locket`{tz_note}. It stores my long-term profile, spoken memories, and shared project work progress across AI clients.",
+        *_mcp_connection_lines_en(url=url, stdio=stdio, server_dir=server_dir),
         "- At session start or if permissions may have changed, call `get_my_permissions` to inspect your granular scopes and `sync_policy` live without rotating your token.",
     ]
     if can_read_any:
@@ -302,6 +342,10 @@ def agent_prompt(
     scopes: Iterable[str],
     sync_policy: dict[str, Any] | None = None,
     timezone: str | None = None,
+    *,
+    url: str | None = None,
+    stdio: bool = False,
+    server_dir: Path | None = None,
 ) -> dict[str, str]:
     """按细粒度权限与同步策略生成中英文推荐提示词。"""
     eff = expand_scopes(scopes)
@@ -323,5 +367,8 @@ def agent_prompt(
         "is_admin": is_owner or "admin" in eff,
         "sync_policy": sync_policy,
         "timezone": timezone,
+        "url": url,
+        "stdio": stdio,
+        "server_dir": server_dir,
     }
     return {"zh": _prompt_zh(**flags), "en": _prompt_en(**flags)}

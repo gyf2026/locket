@@ -125,6 +125,10 @@ def test_connection_detail_sync_policy_and_update_without_rotation(rt: Runtime) 
     assert data["sync_config"]["schedule_times"] == ["12:00", "18:30"]
     assert data["sync_config"]["client_sync_state"] == "awaiting_client"
     assert data["generated_prompt"]["zh"] and data["prompt"]["zh"] == data["generated_prompt"]["zh"]
+    for text in (data["generated_prompt"]["zh"], data["generated_prompt"]["en"]):
+        assert data["mcp_http"] in text
+        assert "LOCKET_TOKEN" in text
+        assert token not in text
 
     # list_connections 包含 sync_config
     listed = c.get("/api/admin/tokens").json()["items"]
@@ -136,8 +140,11 @@ def test_connection_detail_sync_policy_and_update_without_rotation(rt: Runtime) 
     assert detail.status_code == 200
     djson = detail.json()
     assert djson["name"] == "cc-main"
+    assert djson["url"] == data["mcp_http"]
     assert djson["llm_is_cloud"] is False
     assert djson["sync_config"]["sync_profile_auto"] is True
+    assert djson["url"] in djson["generated_prompt"]["zh"] and token not in djson["generated_prompt"]["zh"]
+    assert djson["url"] in djson["generated_prompt"]["en"] and token not in djson["generated_prompt"]["en"]
 
     # 无旋转修改权限与自定义提示词，原 token 依然有效且权限立即更新
     updated = c.post(
@@ -156,6 +163,7 @@ def test_connection_detail_sync_policy_and_update_without_rotation(rt: Runtime) 
     assert ujson["sync_config"]["schedule_times"] == ["09:00", "21:00"]
     assert ujson["prompt"]["zh"] == "仅使用中文自定义提示词"
     assert ujson["prompt"]["en"] == ujson["generated_prompt"]["en"]
+    assert data["mcp_http"] in ujson["generated_prompt"]["en"] and token not in ujson["generated_prompt"]["en"]
 
     verified = rt.store.verify_token(token)
     assert verified is not None and verified.scopes == {"work:read", "work:write"}
@@ -171,10 +179,26 @@ def test_connection_detail_sync_policy_and_update_without_rotation(rt: Runtime) 
     # 实时预览接口
     preview = c.post(
         "/api/admin/connections/preview_prompt",
-        json={"scopes": ["work:read", "work:write"], "sync_policy": {"sync_on_turn": True}},
+        json={
+            "scopes": ["work:read", "work:write"],
+            "sync_policy": {"sync_on_turn": True},
+            "client": "claude-code",
+            "via": "local",
+        },
         headers=W,
     )
     assert preview.status_code == 200 and set(preview.json()) == {"zh", "en"}
+    pjson = preview.json()
+    assert data["mcp_http"] in pjson["zh"] and data["mcp_http"] in pjson["en"]
+    assert "安全输入" in pjson["zh"] and "secure input" in pjson["en"]
+
+    # 轮换令牌后的提示词也不包含真实令牌
+    rotated = c.post("/api/admin/connections/rotate", json={"name": "cc-main"}, headers=W)
+    assert rotated.status_code == 200
+    rjson = rotated.json()
+    assert rjson["token"] != token
+    assert rjson["mcp_http"] in rjson["prompt"]["zh"]
+    assert rjson["token"] not in rjson["prompt"]["zh"] and rjson["token"] not in rjson["prompt"]["en"]
 
 
 # ---- 3. 工作项目管理、LLM 整理与合并建议 REST 接口 ----

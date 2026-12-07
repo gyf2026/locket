@@ -722,11 +722,38 @@ class AdminService:
             raise InvalidInput(f"{name} 是本人令牌,只能用命令行管理")
         return found[0]
 
+    def _resolve_mcp_target(
+        self, p: Principal, client: str | None = None, via: str | None = None,
+    ) -> tuple[str, bool]:
+        """解析该接入当前对应的 MCP 地址与 stdio 支持情况，远端不可用时回退到本地地址。"""
+        safe_client = client if client in CLIENTS else None
+        opts = self.connection_options(p, safe_client)["options"]
+        target_via = via or "local"
+        for opt in opts:
+            if opt.get("via") == target_via and opt.get("url"):
+                return str(opt["url"]), bool(opt.get("stdio"))
+        local_opt = next((opt for opt in opts if opt.get("via") == "local" and opt.get("url")), None)
+        if local_opt:
+            return str(local_opt["url"]), bool(local_opt.get("stdio"))
+        return mcp_url(f"http://127.0.0.1:{self.rt.cfg.port}"), False
+
     def _build_prompts(
-        self, scopes: Iterable[str], sync_config: dict[str, Any] | None = None,
+        self,
+        scopes: Iterable[str],
+        sync_config: dict[str, Any] | None = None,
+        *,
+        url: str | None = None,
+        stdio: bool = False,
     ) -> tuple[dict[str, str], dict[str, str]]:
         try:
-            generated = agent_prompt(scopes, sync_policy=sync_config, timezone=self.rt.cfg.timezone)  # type: ignore[call-arg]
+            generated = agent_prompt(
+                scopes,
+                sync_policy=sync_config,
+                timezone=self.rt.cfg.timezone,
+                url=url,
+                stdio=stdio,
+                server_dir=SERVER_DIR if stdio else None,
+            )  # type: ignore[call-arg]
         except TypeError:
             generated = agent_prompt(scopes)
         zh_custom = ((sync_config or {}).get("custom_prompt_zh") or "").strip()
@@ -784,7 +811,7 @@ class AdminService:
         clients = client_setups(token, opt["url"], SERVER_DIR, stdio=opt["stdio"])
         notes = [opt["warning"]] if opt.get("warning") else []
         sync = sync_config if sync_config is not None else self.store.get_sync_config(name)
-        generated, effective = self._build_prompts(scopes, sync)
+        generated, effective = self._build_prompts(scopes, sync, url=opt["url"], stdio=bool(opt.get("stdio")))
         return {
             "name": name, "token": token, "client": client, "via": via, "url": opt["url"], "scopes": sorted(scopes),
             "setup": clients[client], "clients": clients, "generated_prompt": generated, "prompt": effective,
@@ -810,11 +837,13 @@ class AdminService:
         self._admin(p)
         info = self._mine(p, name)
         sync = self.store.get_sync_config(info.name)
-        generated, effective = self._build_prompts(info.scopes, sync)
+        url, stdio = self._resolve_mcp_target(p, info.client, info.via)
+        generated, effective = self._build_prompts(info.scopes, sync, url=url, stdio=stdio)
         return {
             "name": info.name,
             "client": info.client,
             "via": info.via,
+            "url": url,
             "scopes": info.scopes,
             "created_at": info.created_at,
             "created_by": info.created_by,
@@ -848,7 +877,8 @@ class AdminService:
             sync = self.store.upsert_sync_config(name, **policy_args, **prompt_args)
         else:
             sync = self.store.get_sync_config(name)
-        generated, effective = self._build_prompts(effective_scopes, sync)
+        url, stdio = self._resolve_mcp_target(p, info.client, info.via)
+        generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio)
         self.store.add_admin_log(p.name, "update_connection", f"name={name} scopes={','.join(sorted(effective_scopes))}")
         return {
             "ok": True,
@@ -860,7 +890,12 @@ class AdminService:
         }
 
     def preview_connection_prompt(
-        self, p: Principal, scopes: list[str], sync_policy: dict[str, Any] | None = None,
+        self,
+        p: Principal,
+        scopes: list[str],
+        sync_policy: dict[str, Any] | None = None,
+        client: str | None = None,
+        via: str | None = None,
     ) -> dict[str, str]:
         self._admin(p)
         if not isinstance(scopes, list):
@@ -872,7 +907,8 @@ class AdminService:
                 raise InvalidInput(str(err)) from None
         policy_args = _parse_sync_policy(sync_policy)
         fake_sync = {**self.store._default_sync_config("preview"), **policy_args}
-        generated, _ = self._build_prompts(scopes, fake_sync)
+        url, stdio = self._resolve_mcp_target(p, client, via)
+        generated, _ = self._build_prompts(scopes, fake_sync, url=url, stdio=stdio)
         return generated
 
     def rotate_connection(self, p: Principal, name: str, via: str | None = None) -> dict[str, Any]:

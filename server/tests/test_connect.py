@@ -102,3 +102,24 @@ def test_prompt_follows_scopes() -> None:
     assert "skills/locket" in full["en"] and "skills/locket" in full["zh"]
     write_only = agent_prompt(["write"])
     assert "get_current_context" not in write_only["en"] and "log_activity" in write_only["en"]
+
+
+def test_prompt_includes_mcp_info_without_token() -> None:
+    local = agent_prompt(["work:read"], url=URL, stdio=True, server_dir=SERVER_DIR)
+    for text in (local["zh"], local["en"]):
+        assert "locket" in text
+        assert URL in text
+        assert "Authorization: Bearer <LOCKET_TOKEN>" in text
+        assert "LOCKET_TOKEN" in text
+        assert "uv run --directory" in text
+        assert "lk_" not in text
+    assert "安全输入" in local["zh"] and "直接输入令牌" in local["zh"]
+    assert "secure input" in local["en"] and "enter/paste the token directly" in local["en"]
+
+    remote = agent_prompt(["work:read"], url=REMOTE, stdio=False)
+    assert REMOTE in remote["zh"] and REMOTE in remote["en"]
+    assert "uv run --directory" not in remote["zh"] and "uv run --directory" not in remote["en"]
+
+    bare = agent_prompt(["read"])
+    assert "locket" in bare["zh"] and "LOCKET_TOKEN" in bare["en"]
+    assert "安全输入" in bare["zh"] and "secure input" in bare["en"]

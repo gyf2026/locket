@@ -708,6 +708,8 @@ export function AgentsView({ live }: AgentsViewProps) {
         const res = await apiPost<{ zh: string; en: string }>("/api/admin/connections/preview_prompt", {
           scopes,
           sync_policy: syncPolicy,
+          client,
+          via,
         });
         setCreatePreviewPrompt(res);
       } catch {
@@ -717,7 +719,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       }
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [showCreatePreview, scopes, syncPolicy]);
+  }, [showCreatePreview, scopes, syncPolicy, client, via]);
 
   // Live preview prompt for Edit Modal
   useEffect(() => {
@@ -727,6 +729,8 @@ export function AgentsView({ live }: AgentsViewProps) {
         const res = await apiPost<{ zh: string; en: string }>("/api/admin/connections/preview_prompt", {
           scopes: editingScopes,
           sync_policy: editingSyncPolicy,
+          client: editingDetail?.client ?? editingToken.client,
+          via: editingDetail?.via ?? editingToken.via,
         });
         if (res.zh || res.en) {
           setEditingGeneratedPrompt(res);
@@ -736,7 +740,14 @@ export function AgentsView({ live }: AgentsViewProps) {
       }
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [editingToken, loadingDetail, editingScopes, editingSyncPolicy]);
+  }, [
+    editingToken,
+    loadingDetail,
+    editingScopes,
+    editingSyncPolicy,
+    editingDetail?.client,
+    editingDetail?.via,
+  ]);
 
   const handleClientChange = (nextClient: string) => {
     setClient(nextClient);
