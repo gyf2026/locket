@@ -286,6 +286,15 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const managedDevice = devices.find((device) => device.name === managedName);
   const managedPhone = phones.find((phone) => phone.name === managedName);
   const managedInput = inputs.find((input) => input.name === managedName);
+  const connectionLabels = (input: InputSourceStatus | undefined, seen: string | null, recordingHttp = false) => {
+    const http = recordingHttp || !!input?.last_contact_at;
+    const method = http ? t("HTTP 分段上传") : input?.online ? t("WebSocket 实时连接") : "";
+    const lastContact = input?.last_contact_at || seen;
+    return <>
+      {method && <Badge>{t("连接方式 · {0}", method)}</Badge>}
+      {lastContact && <Badge>{t("上次通信 · {0}", fmtTime(lastContact, lang))}</Badge>}
+    </>;
+  };
   const cacheSettings = access.esp32_cache_max_minutes ? (
     <Card title={t("离线录音缓存")}
       subtitle={t("此设置对接入本机的所有兼容 ESP32 生效。设备联网后自动读取，离线时沿用上次收到的值。")}>
@@ -379,19 +388,19 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             )}
             <div className="divide-y divide-[var(--border-hairline)]">
               {[
-                { name: "mic", kind: null, approved: null, seen: null, remove: null },
+                { name: "mic", kind: null, approved: null, seen: null, remove: null, recordingHttp: false },
                 ...devices.map((device) => ({
                   name: device.name, kind: t("智能设备"), approved: device.approved, seen: device.last_seen_at,
-                  remove: () => handleRemoveDevice(device.name),
+                  remove: () => handleRemoveDevice(device.name), recordingHttp: device.recording_http,
                 })),
                 ...phones.map((phone) => ({
                   name: phone.name, kind: t("手机"), approved: null, seen: null,
-                  remove: () => handleRemovePhone(phone.name),
+                  remove: () => handleRemovePhone(phone.name), recordingHttp: false,
                 })),
                 ...inputs.filter((item) => item.name !== "mic" && item.online &&
                   !devices.some((device) => device.name === item.name) &&
                   !phones.some((phone) => phone.name === item.name)).map((item) => ({
-                    name: item.name, kind: t("自定义音频"), approved: null, seen: null, remove: null,
+                    name: item.name, kind: t("自定义音频"), approved: null, seen: null, remove: null, recordingHttp: false,
                   })),
               ].map((row) => {
                 const input = inputs.find((entry) => entry.name === row.name);
@@ -404,15 +413,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                             onClick={() => openDevice(row.name)}>{inputDisplayName(row.name, t)}</button>
                         ) : <span className="break-all font-medium">{inputDisplayName(row.name, t)}</span>}
                         {row.approved === false && <Badge tone="warn">{t("待确认")}</Badge>}
-                        {row.approved !== false && (input && (input.online || input.paused || input.last_contact_at || row.approved !== true)
+                        {row.approved !== false && (input && (input.online || input.paused || row.approved !== true)
                           ? inputStatusBadge(input, t)
                           : <Badge>{t(row.approved ? "已配对" : "暂无实时状态")}</Badge>)}
+                        {row.name !== "mic" && connectionLabels(input, row.seen, row.recordingHttp)}
                       </div>
                       <div className="mt-1 text-xs text-[var(--text-muted)]">
                         {row.kind}
                         {input?.last_audio_at && " · " + t("最近音频 {0}", fmtTime(input.last_audio_at, lang))}
-                        {(input?.last_contact_at || row.seen)
-                          && " · " + t("最近通信 {0}", fmtTime(input?.last_contact_at || row.seen || "", lang))}
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -441,19 +449,20 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           <>
             <Card title={managedName} subtitle={t(managedPhone ? "手机" : "智能设备")}>
               <div className="space-y-3">
-                {managedDevice?.approved === false
-                  ? <Badge tone="warn">{t("待确认")}</Badge>
-                  : managedInput && (managedInput.online || managedInput.paused || managedInput.last_contact_at)
-                    ? inputStatusBadge(managedInput, t)
-                    : <Badge>{t(managedDevice ? "已配对" : "暂无实时状态")}</Badge>}
-                {managedInput?.last_contact_at && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {managedDevice?.approved === false
+                    ? <Badge tone="warn">{t("待确认")}</Badge>
+                    : managedInput && (managedInput.online || managedInput.paused)
+                      ? inputStatusBadge(managedInput, t)
+                      : <Badge>{t(managedDevice ? "已配对" : "暂无实时状态")}</Badge>}
+                  {connectionLabels(managedInput, managedDevice?.last_seen_at ?? null, managedDevice?.recording_http)}
+                </div>
+                {(managedInput?.last_contact_at || managedDevice?.recording_http) && (
                   <p className="m-0 text-sm text-[var(--text-muted)]">
                     {t("这台设备定期同步配置，并在有录音时分段上传。")}
                   </p>
                 )}
                 {managedInput?.last_audio_at && <p className="m-0 text-sm">{t("最近音频 {0}", fmtTime(managedInput.last_audio_at, lang))}</p>}
-                {(managedInput?.last_contact_at || managedDevice?.last_seen_at) &&
-                  <p className="m-0 text-sm">{t("最近通信 {0}", fmtTime(managedInput?.last_contact_at || managedDevice?.last_seen_at || "", lang))}</p>}
                 <div className="flex flex-wrap gap-2">
                   {managedInput?.enabled && (
                     <Button disabled={busyInput !== null} onClick={() => void handleToggleInput(managedInput)}>
@@ -469,7 +478,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </div>
               </div>
             </Card>
-            {managedInput?.last_contact_at && cacheSettings}
+            {(managedInput?.last_contact_at || managedDevice?.recording_http) && cacheSettings}
           </>
         ) : <Card title={t("设备不存在或已移除")}>{null}</Card>
       )}

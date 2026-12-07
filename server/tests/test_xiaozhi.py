@@ -319,6 +319,7 @@ def test_recording_retains_original_time_and_acknowledges_retries(env: Env) -> N
     assert len(rows) == 1
     assert datetime.fromisoformat(rows[0].at) == original
     assert rows[0].source == env.rt.store.device(MAC).name
+    assert env.rt.store.recording_upload_sources() == {rows[0].source}
     assert len(list(env.rt.store.audio_dir.glob("*.wav"))) == 1
 
 

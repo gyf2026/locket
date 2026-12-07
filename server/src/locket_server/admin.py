@@ -763,7 +763,8 @@ class AdminService:
 
     def list_devices(self, p: Principal) -> list[dict[str, Any]]:
         self._admin(p)
-        return [asdict(d) for d in self.store.list_devices()]
+        recording_uploads = self.store.recording_upload_sources()
+        return [asdict(d) | {"recording_http": d.name in recording_uploads} for d in self.store.list_devices()]
 
     def set_esp32_cache_minutes(self, p: Principal, minutes: int) -> dict[str, Any]:
         self._owner(p, "设置 ESP32 离线缓存")

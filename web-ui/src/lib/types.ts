@@ -375,6 +375,7 @@ export interface DeviceInfo {
   created_at: string;
   approved_at: string | null;
   last_seen_at: string | null;
+  recording_http?: boolean;
 }
 
 export interface TailscaleStatus {

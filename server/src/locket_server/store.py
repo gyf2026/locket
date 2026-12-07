@@ -606,6 +606,13 @@ class Store:
             )
             return int(cur.lastrowid or 0)
 
+    def recording_upload_sources(self) -> set[str]:
+        rows = self._query(
+            "SELECT s.name FROM sources s WHERE EXISTS"
+            " (SELECT 1 FROM recording_receipts r WHERE r.source_id = s.id)"
+        )
+        return {row["name"] for row in rows}
+
     def recording_receipt(self, source_id: int, recording_id: str) -> str | None:
         rows = self._query(
             "SELECT digest FROM recording_receipts WHERE source_id = ? AND recording_id = ?", (source_id, recording_id)
