@@ -12,12 +12,16 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
 
+from .permissions import INFO_CATEGORIES, can_delete_any, can_delete_own, expand_scopes
+
 SERVER_NAME = "locket"
 CLIENTS = ("kiro", "claude-code", "cursor", "vscode", "codex", "other")
 TOKEN_ENV = "LOCKET_TOKEN"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # 只读工具,Kiro 里自动批准,不用每次确认
 READ_TOOLS = (
+    "get_my_permissions",
+    "get_handoff_context",
     "get_current_context",
     "search_memory",
     "get_day",
@@ -25,6 +29,12 @@ READ_TOOLS = (
     "list_topics",
     "list_people",
     "get_profile",
+    "list_projects",
+    "get_project_state",
+    "find_activity",
+    "get_timeline",
+    "list_commitments",
+    "get_memory_history",
     "get_status",
     "list_sources",
 )
@@ -121,54 +131,197 @@ def client_setups(token: str, url: str, server_dir: Path, stdio: bool) -> dict[s
     }
 
 
-# ---- 推荐提示词(需求 25.5) ----
-
-_PROMPT: dict[str, dict[str, str]] = {
-    "intro": {
-        "zh": "你可以通过 MCP 服务器 `locket` 使用我的个人记忆中心 Locket。它保存了我日常说过的话整理成的记忆(摘要、交谈、待办、人物、长期画像),以及我在各个 AI 客户端里做过的事。",
-        "en": "You can use my personal memory hub, Locket, through the MCP server `locket`. It holds memories organized from what I say during the day (summaries, conversations, to-dos, people, a long-term profile) and what I did in other AI clients.",
-    },
-    "read": {
-        "zh": "- 开始对话时调用 `get_current_context` 了解我最近在做什么,需要长期背景时调用 `get_profile`。\n- 涉及我过去说过或做过的事时,用 `search_memory` 检索(可以按主题、人物、时间筛选，别名放在 alternatives),用 `find_activity` 和 `get_timeline` 找我在哪个客户端做过什么。用 `get_conversation` 核对原话和说话人。引用记忆时说明 ID、时间和来源。",
-        "en": "- At the start of a conversation, call `get_current_context` to see what I've been doing; call `get_profile` for long-term background.\n- When something I said or did before matters, use `search_memory` (filter by topic, person or time and pass synonyms in alternatives), and `find_activity` and `get_timeline` for work in AI clients. Use `get_conversation` to verify quotes and speakers. Cite the memory ID, time and source.",
-    },
-    "read_only": {
-        "zh": "- 这个令牌是只读的:不要尝试写入、修改或删除记忆。",
-        "en": "- This token is read-only: don't try to write, edit or delete memories.",
-    },
-    "write": {
-        "zh": "- 完成一件事、切换任务或结束会话时,用 `log_activity` 记下做了什么、在哪里接着做(项目路径、仓库或链接)、下一步。\n- 发现值得长期记住的偏好或状态时,用 `add_observation` 写下来。\n- 发现记忆有错时,先告诉我要改什么,再用 `update_memory` 修改并写明理由。\n- 不要记录密钥、令牌、密码、代码或文档原文、对话原文,以及我说过不要记的内容。",
-        "en": "- When you finish a task, switch tasks or end the session, call `log_activity` with what was done, where to resume (project path, repository or link) and the next steps.\n- When you notice a lasting preference or state worth remembering, write it with `add_observation`.\n- If a memory is wrong, tell me what you want to change, then call `update_memory` with a short reason.\n- Never log secrets, tokens, passwords, source code, document contents, conversation text, or anything I asked you not to record.",
-    },
-    "delete": {
-        "zh": "- 只有在我明确要求、并且你列出要删除的条目让我确认之后,才用 `forget` 删除。删除不可恢复。",
-        "en": "- Use `forget` only when I explicitly ask, and only after you list the items and I confirm. Deletion cannot be undone.",
-    },
-    "admin": {
-        "zh": "- 你可以管理 Locket:`pause_listening` 暂停或恢复收音、`use_llm` 切换整理模型、`get_settings` 查看配置等。修改前先告诉我要改什么。",
-        "en": "- You can manage Locket: `pause_listening` to pause or resume listening, `use_llm` to switch the organizing model, `get_settings` to read the configuration, and more. Tell me what you'll change before you change it.",
-    },
-    "skill": {
-        "zh": "如果你的客户端支持 Agent Skills(Kiro、Claude Code、Codex 等),另外安装 Locket 仓库里的 `skills/locket`,里面有更详细的记录规则。",
-        "en": "If your client supports Agent Skills (Kiro, Claude Code, Codex and others), also install `skills/locket` from the Locket repository; it has more detailed logging rules.",
-    },
-}
+# ---- 推荐提示词(需求 25.5 & v11 细粒度权限与同步策略) ----
 
 
-def agent_prompt(scopes: Iterable[str]) -> dict[str, str]:
-    """按权限生成推荐提示词:只读的不让 Agent 写入,没有删除权限的不提删除。"""
-    granted = set(scopes)
-    parts = ["intro"]
-    if "read" in granted:
-        parts.append("read")
-    if "write" in granted:
-        parts.append("write")
-    elif "read" in granted:
-        parts.append("read_only")
-    if "delete" in granted:
-        parts.append("delete")
-    if "admin" in granted:
-        parts.append("admin")
-    if "write" in granted:
-        parts.append("skill")
-    return {lang: "\n".join(_PROMPT[p][lang] for p in parts) for lang in ("zh", "en")}
+def _prompt_zh(
+    *,
+    can_read_any: bool,
+    can_write_any: bool,
+    can_profile_read: bool,
+    can_profile_write: bool,
+    can_work_read: bool,
+    can_work_write: bool,
+    can_commitments_read: bool,
+    can_commitments_write: bool,
+    can_memory_read: bool,
+    can_memory_write: bool,
+    can_transcript_read: bool,
+    del_own: bool,
+    del_any: bool,
+    is_admin: bool,
+    sync_policy: dict[str, Any] | None,
+    timezone: str | None,
+) -> str:
+    tz_note = f"（用户时区：{timezone}）" if timezone else ""
+    lines = [
+        f"你可以通过 MCP 服务器 `locket` 使用我的个人记忆中心 Locket{tz_note}。它保存了我的长期画像、日常语音记忆，以及跨 AI 客户端共享的项目工作进展。",
+        "- 每次新会话或权限可能变更时，可先调用 `get_my_permissions` 自省当前细粒度权限与 `sync_policy`（无需更换令牌即可在后台动态调整）。",
+    ]
+    if can_read_any:
+        lines.append("- 开始对话或切换工作区时，调用 `get_handoff_context`（尽量传入 `project`/`repo`/`path`）和 `get_current_context` 了解近期上下文。")
+        if can_profile_read:
+            lines.append("- 需要长期背景和偏好事实时，调用 `get_profile`。")
+        if can_work_read:
+            lines.append("- 需要衔接之前在任意客户端的工作时，用 `list_projects`、`get_project_state`、`find_activity` 和 `get_timeline`。")
+        if can_memory_read:
+            conv_hint = "；用 `get_conversation` 核对原话和说话人" if can_transcript_read else ""
+            lines.append(
+                f"- 涉及我过去说过或做过的事时，用 `search_memory` 检索（可按主题、人物、时间筛选，别名放在 `alternatives`）{conv_hint}。引用记忆时说明 ID、时间和来源。"
+            )
+        if can_commitments_read:
+            lines.append("- 查看待办、承诺和决定时，用 `list_commitments`。")
+
+    if can_write_any:
+        if can_work_write:
+            lines.append(
+                "- 完成任务、阶段性推进、切换任务或结束会话时，优先用 `report_work_progress`（也可用 `log_activity`）上报：`project`/`repo`/`path`、`summary`、`stage`、`goal`、`decisions`、`completed`、`blockers`、`resolved_blockers`、`next_steps`、`where`；"
+                "务必设置 `occurred_at`（ISO 8601，写事情真实发生的时间，补录写历史时间，严禁填未来时间），以便按事件时间正确重放项目状态。"
+            )
+        if can_profile_write:
+            lines.append("- 发现值得长期记住的用户偏好、工作流、技术栈或约束时，用 `report_user_profile`（或 `add_observation`）记录。")
+        if can_memory_write:
+            lines.append("- 记录一般观察可用 `add_observation`；发现记忆有错时，先告诉我要改什么，再用 `update_memory` 修改并写明理由。")
+        elif can_work_write or can_profile_write:
+            lines.append("- 发现已有记录有错时，先告诉我要改什么，再用 `update_memory` 修改并写明理由。")
+        if can_commitments_write:
+            lines.append("- 核销待办或承诺完成状态时，用 `set_commitment_done`。")
+        lines.append("- 不要记录密钥、令牌、密码、代码或文档原文、对话原文，以及我说过不要记的内容。")
+    elif can_read_any:
+        lines.append("- 这个令牌是只读的：不要尝试写入、修改或删除记忆。")
+
+    if sync_policy:
+        sync_notes: list[str] = []
+        if sync_policy.get("sync_on_turn") and can_work_write:
+            sync_notes.append(
+                "每轮结束或完成任务时，调用 `report_work_progress`（`report_kind='turn'`，≤100 字核心摘要，带上 `session_id`/`turn_id` 与真实 `occurred_at`）自动同步。"
+            )
+        if sync_policy.get("sync_scheduled") and can_work_write:
+            times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
+            sync_notes.append(
+                f"按定时汇总策略（{times}）补漏遗漏的工作进展（`report_kind='digest'`，填真实 `occurred_at`），配置好定时提醒后调用 `ack_sync_status(mode='scheduled', schedule_confirmed=True)` 确认。"
+            )
+        if sync_policy.get("sync_profile_auto") and can_profile_write:
+            sync_notes.append("对话中观察到新的长期偏好或工作习惯时，主动调用 `report_user_profile` 上报。")
+        if sync_notes:
+            lines.append("- 同步规则：" + " ".join(sync_notes))
+
+    if del_own:
+        scope_note = "拥有 `admin` + `delete:any`，确认后可删除任意来源记录。" if del_any else "仅有 `delete:own`，只能删除当前令牌自己创建的记录。"
+        lines.append(f"- 只有在我明确要求、并且你列出要删除的条目让我确认之后，才用 `forget`、`delete_work_update` 或 `delete_profile_fact` 删除。删除不可恢复。{scope_note}")
+    if is_admin:
+        lines.append("- 你可以管理 Locket：`pause_listening` 暂停或恢复收音、`use_llm` 切换整理模型、`get_settings` 查看配置等。修改前先告诉我要改什么。")
+    if can_write_any:
+        lines.append("如果你的客户端支持 Agent Skills（Kiro、Claude Code、Codex 等），另外安装 Locket 仓库里的 `skills/locket`，里面有更详细的记录规则。")
+    return "\n".join(lines)
+
+
+def _prompt_en(
+    *,
+    can_read_any: bool,
+    can_write_any: bool,
+    can_profile_read: bool,
+    can_profile_write: bool,
+    can_work_read: bool,
+    can_work_write: bool,
+    can_commitments_read: bool,
+    can_commitments_write: bool,
+    can_memory_read: bool,
+    can_memory_write: bool,
+    can_transcript_read: bool,
+    del_own: bool,
+    del_any: bool,
+    is_admin: bool,
+    sync_policy: dict[str, Any] | None,
+    timezone: str | None,
+) -> str:
+    tz_note = f" (User timezone: {timezone})" if timezone else ""
+    lines = [
+        f"You can use my personal memory hub, Locket, through the MCP server `locket`{tz_note}. It stores my long-term profile, spoken memories, and shared project work progress across AI clients.",
+        "- At session start or if permissions may have changed, call `get_my_permissions` to inspect your granular scopes and `sync_policy` live without rotating your token.",
+    ]
+    if can_read_any:
+        lines.append("- At the start of a conversation or workspace switch, call `get_handoff_context` (passing `project`/`repo`/`path` when known) and `get_current_context` for recent context.")
+        if can_profile_read:
+            lines.append("- Call `get_profile` when you need long-term background and structured preferences.")
+        if can_work_read:
+            lines.append("- Use `list_projects`, `get_project_state`, `find_activity`, and `get_timeline` to pick up work across AI clients.")
+        if can_memory_read:
+            conv_hint = " Use `get_conversation` to verify quotes and speakers." if can_transcript_read else ""
+            lines.append(
+                f"- When something I said or did before matters, use `search_memory` (filter by topic, person, or time and pass synonyms in `alternatives`).{conv_hint} Cite the memory ID, time, and source."
+            )
+        if can_commitments_read:
+            lines.append("- Use `list_commitments` to check open to-dos, commitments, and decisions.")
+
+    if can_write_any:
+        if can_work_write:
+            lines.append(
+                "- When you finish a task, reach a checkpoint, switch tasks, or end a session, prefer `report_work_progress` (or `log_activity` for simple notes) with `project`/`repo`/`path`, `summary`, `stage`, `goal`, `decisions`, `completed`, `blockers`, `resolved_blockers`, `next_steps`, and `where`; "
+                "always pass `occurred_at` (ISO 8601 timestamp of when the work actually happened, including backfills; never a future time) so strict event-time replay stays accurate."
+            )
+        if can_profile_write:
+            lines.append("- When you observe lasting user preferences, workflows, tech stack, or constraints, record them with `report_user_profile` (or `add_observation`).")
+        if can_memory_write:
+            lines.append("- Use `add_observation` for general observations; if a memory is wrong, tell me what you want to change, then call `update_memory` with a short reason.")
+        elif can_work_write or can_profile_write:
+            lines.append("- If a record is wrong, tell me what you want to change, then call `update_memory` with a short reason.")
+        if can_commitments_write:
+            lines.append("- Use `set_commitment_done` to mark commitments or to-dos done.")
+        lines.append("- Never log secrets, tokens, passwords, source code, document contents, conversation text, or anything I asked you not to record.")
+    elif can_read_any:
+        lines.append("- This token is read-only: don't try to write, edit or delete memories.")
+
+    if sync_policy:
+        sync_notes: list[str] = []
+        if sync_policy.get("sync_on_turn") and can_work_write:
+            sync_notes.append(
+                "At the end of each meaningful turn or completed task, call `report_work_progress` (`report_kind='turn'`, <=100 words, with `session_id`/`turn_id` and true `occurred_at`)."
+            )
+        if sync_policy.get("sync_scheduled") and can_work_write:
+            times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
+            sync_notes.append(
+                f"Run scheduled digest backfills at {times} via `report_work_progress` (`report_kind='digest'`, true `occurred_at`), and confirm with `ack_sync_status(mode='scheduled', schedule_confirmed=True)` once scheduled."
+            )
+        if sync_policy.get("sync_profile_auto") and can_profile_write:
+            sync_notes.append("Automatically report newly observed user preferences or workflows via `report_user_profile`.")
+        if sync_notes:
+            lines.append("- Sync policy: " + " ".join(sync_notes))
+
+    if del_own:
+        scope_note = "You hold `admin` + `delete:any` and may delete records from any source once confirmed." if del_any else "You hold `delete:own` only and can delete only records created by this token."
+        lines.append(f"- Use `forget`, `delete_work_update`, or `delete_profile_fact` only when I explicitly ask, and only after you list the items and I confirm. Deletion cannot be undone. {scope_note}")
+    if is_admin:
+        lines.append("- You can manage Locket: `pause_listening` to pause or resume listening, `use_llm` to switch the organizing model, `get_settings` to read the configuration, and more. Tell me what you'll change before you change it.")
+    if can_write_any:
+        lines.append("If your client supports Agent Skills (Kiro, Claude Code, Codex and others), also install `skills/locket` from the Locket repository; it has more detailed logging rules.")
+    return "\n".join(lines)
+
+
+def agent_prompt(
+    scopes: Iterable[str],
+    sync_policy: dict[str, Any] | None = None,
+    timezone: str | None = None,
+) -> dict[str, str]:
+    """按细粒度权限与同步策略生成中英文推荐提示词。"""
+    eff = expand_scopes(scopes)
+    is_owner = "owner" in eff
+    flags = {
+        "can_read_any": is_owner or any(f"{cat}:read" in eff for cat in INFO_CATEGORIES),
+        "can_write_any": is_owner or any(f"{cat}:write" in eff for cat in INFO_CATEGORIES),
+        "can_profile_read": is_owner or "profile:read" in eff,
+        "can_profile_write": is_owner or "profile:write" in eff,
+        "can_work_read": is_owner or "work:read" in eff,
+        "can_work_write": is_owner or "work:write" in eff,
+        "can_commitments_read": is_owner or "commitments:read" in eff,
+        "can_commitments_write": is_owner or "commitments:write" in eff,
+        "can_memory_read": is_owner or "memory:read" in eff,
+        "can_memory_write": is_owner or "memory:write" in eff,
+        "can_transcript_read": is_owner or "transcript:read" in eff,
+        "del_own": can_delete_own(type("P", (), {"scopes": eff})()),
+        "del_any": can_delete_any(type("P", (), {"scopes": eff})()),
+        "is_admin": is_owner or "admin" in eff,
+        "sync_policy": sync_policy,
+        "timezone": timezone,
+    }
+    return {"zh": _prompt_zh(**flags), "en": _prompt_en(**flags)}

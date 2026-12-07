@@ -50,24 +50,33 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
     async with Client(mcp) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
     assert tools == {
+        "get_my_permissions",
+        "get_handoff_context",
         "get_current_context",
         "search_memory",
         "get_profile",
+        "report_user_profile",
         "get_status",
         "list_sources",
         "list_commitments",
         "set_commitment_done",
         "add_observation",
         "forget",
+        "delete_work_update",
+        "delete_profile_fact",
         "list_topics",
         "list_people",
         "get_day",
         "get_conversation",
         "update_memory",
         "get_memory_history",
+        "list_projects",
+        "get_project_state",
+        "report_work_progress",
         "log_activity",
         "find_activity",
         "get_timeline",
+        "ack_sync_status",
     }
 
 

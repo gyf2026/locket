@@ -14,7 +14,16 @@ from typing import Any, Protocol
 
 from .corrections import Correction, contains_term, correction_pairs, unique_aliases
 from .llm import ChatClient, LLMError
-from .store import MEMORY_KINDS, TAG_TYPES, MemoryItem, Principal, Store
+from .permissions import (
+    can_delete_any,
+    can_delete_own,
+    can_delete_source,
+    describe_permissions,
+    has_any_read,
+    has_any_write,
+    has_scope,
+)
+from .store import MEMORY_KINDS, PROFILE_FACT_CATEGORIES, TAG_TYPES, MemoryItem, Principal, Store
 from .summarize import ACTIVITY_FIELDS, DETAIL_FIELDS, parse_json_object, render_text, split_body
 from .timeutil import from_iso, utcnow
 
@@ -40,6 +49,22 @@ EDITABLE_DETAILS: dict[str, tuple[str, ...]] = {
 }  # fmt: skip
 TIMELINE_KINDS = ["activity", "conversation", "summary", "observation"]
 RRF_K = 60  # 关键词和语义两路结果用 Reciprocal Rank Fusion 合并
+KIND_READ_SCOPE: dict[str, str] = {
+    "profile": "profile:read",
+    "activity": "work:read",
+    "summary": "memory:read",
+    "conversation": "memory:read",
+    "observation": "memory:read",
+    "segment": "transcript:read",
+}
+KIND_WRITE_SCOPE: dict[str, str] = {
+    "profile": "profile:write",
+    "activity": "work:write",
+    "summary": "memory:write",
+    "conversation": "memory:write",
+    "observation": "memory:write",
+}
+FUTURE_CLOCK_SKEW = timedelta(minutes=5)
 
 
 class Semantic(Protocol):
@@ -91,8 +116,99 @@ class MemoryService:
 
     @staticmethod
     def _require(p: Principal, scope: str) -> None:
-        if scope not in p.scopes:
+        if scope == "read":
+            if not has_any_read(p):
+                raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
+            return
+        if not has_scope(p, scope):
             raise PermissionDenied(f"令牌 {p.name} 没有 {scope} 权限")
+
+    @staticmethod
+    def _can_read_kind(p: Principal, kind: str) -> bool:
+        scope = KIND_READ_SCOPE.get(kind)
+        return bool(scope and has_scope(p, scope))
+
+    def _require_write_for_kind(self, p: Principal, kind: str) -> None:
+        self._require(p, KIND_WRITE_SCOPE.get(kind, "memory:write"))
+
+    def _parse_client_time(self, value: str | datetime | None, field: str) -> datetime | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=self.tz)
+        if isinstance(value, str):
+            return self._time(value)
+        raise InvalidInput(f"{field} 时间格式应为 ISO 8601")
+
+    @staticmethod
+    def _guard_future_time(dt: datetime | None, field: str, now: datetime) -> None:
+        if dt is not None and dt > now + FUTURE_CLOCK_SKEW:
+            raise InvalidInput(f"{field} 不能晚于当前时间超过 5 分钟")
+
+    def _decision(self, dec: dict[str, Any], *, include_superseded: bool = True) -> dict[str, Any]:
+        sources = [
+            {**s, "at": self._local_iso(s.get("at"))}
+            for s in (dec.get("sources") or [])
+        ]
+        out: dict[str, Any] = {
+            "key": dec.get("key", ""),
+            "text": dec.get("text", ""),
+            "status": dec.get("status", "active"),
+            "source": dec.get("source", ""),
+            "valid_from": self._local_iso(dec.get("valid_from")),
+            "valid_until": self._local_iso(dec.get("valid_until")),
+            "sources": sources,
+        }
+        if include_superseded:
+            out["history"] = [
+                {
+                    **h,
+                    "valid_from": self._local_iso(h.get("valid_from")),
+                    "valid_until": self._local_iso(h.get("valid_until")),
+                    "sources": [{**s, "at": self._local_iso(s.get("at"))} for s in (h.get("sources") or [])],
+                }
+                for h in (dec.get("history") or [])
+            ]
+        return out
+
+    def _project(self, proj: dict[str, Any], *, include_superseded: bool = True) -> dict[str, Any]:
+        decisions = [
+            self._decision(d, include_superseded=include_superseded)
+            for d in (proj.get("decisions") or [])
+            if include_superseded or d.get("status", "active") != "superseded"
+        ]
+        return {
+            **proj,
+            "decisions": decisions,
+            "last_occurred_at": self._local_iso(proj.get("last_occurred_at")),
+            "organized_at": self._local_iso(proj.get("organized_at")),
+            "created_at": self._local_iso(proj.get("created_at")),
+            "updated_at": self._local_iso(proj.get("updated_at")),
+        }
+
+    def _work_update(self, upd: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **upd,
+            "occurred_at": self._local_iso(upd.get("occurred_at")),
+            "ingested_at": self._local_iso(upd.get("ingested_at")),
+            "organized_at": self._local_iso(upd.get("organized_at")),
+        }
+
+    def _fact(self, fact: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **fact,
+            "observed_at": self._local_iso(fact.get("observed_at")),
+            "created_at": self._local_iso(fact.get("created_at")),
+            "updated_at": self._local_iso(fact.get("updated_at")),
+        }
+
+    def _sync_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **cfg,
+            "schedule_confirmed_at": self._local_iso(cfg.get("schedule_confirmed_at")),
+            "last_report_at": self._local_iso(cfg.get("last_report_at")),
+            "updated_at": self._local_iso(cfg.get("updated_at")),
+        }
 
     def _item(self, item: MemoryItem) -> dict[str, Any]:
         d = item.to_dict()
@@ -118,16 +234,22 @@ class MemoryService:
     # ---- 读 ----
 
     def get_current_context(self, p: Principal, minutes: int = 30) -> dict[str, Any]:
-        self._require(p, "read")
+        if not has_any_read(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         if not 1 <= minutes <= MAX_MINUTES:
             raise InvalidInput(f"minutes 应在 1 到 {MAX_MINUTES} 之间")
         now = self._now()
-        profile = self.store.memories(kinds=["profile"], limit=1)
+        profile = self.store.memories(kinds=["profile"], limit=1) if has_scope(p, "profile:read") else []
+        recent_items = [
+            self._item(i)
+            for i in self.store.recent(minutes, now=now)
+            if self._can_read_kind(p, i.kind)
+        ]
         return {
             "now": now.astimezone(self.tz).isoformat(timespec="seconds"),
             "timezone": self.tz_name(),
             "minutes": minutes,
-            "items": [self._item(i) for i in self.store.recent(minutes, now=now)],
+            "items": recent_items,
             "profile": profile[0].text if profile else None,
         }
 
@@ -165,10 +287,18 @@ class MemoryService:
         offset: int = 0,
     ) -> dict[str, Any]:
         """分页检索，返回 items、has_more 与 offset。"""
-        self._require(p, "read")
-        kinds = [kind] if kind else None
-        if kind and kind not in (*MEMORY_KINDS, "segment"):
-            raise InvalidInput(f"kind 只能是 segment 或 {'、'.join(MEMORY_KINDS)}")
+        if not has_any_read(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
+        if kind:
+            if kind not in KIND_READ_SCOPE:
+                raise InvalidInput(f"kind 只能是 segment 或 {'、'.join(MEMORY_KINDS)}")
+            self._require(p, KIND_READ_SCOPE[kind])
+            kinds: list[str] | None = [kind]
+        else:
+            permitted = [k for k, scope in KIND_READ_SCOPE.items() if has_scope(p, scope)]
+            if not permitted:
+                raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
+            kinds = None if len(permitted) == len(KIND_READ_SCOPE) else permitted
         if alternatives is not None and (
             not isinstance(alternatives, list) or len(alternatives) > 4
             or any(not isinstance(value, str) for value in alternatives)
@@ -250,7 +380,7 @@ class MemoryService:
         return [items[k] for k in sliced[:limit]], len(sliced) > limit
 
     def list_tags(self, p: Principal, tag_type: str, since: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
-        self._require(p, "read")
+        self._require(p, "memory:read")
         if tag_type not in TAG_TYPES:
             raise InvalidInput(f"标签类型只能是 {'、'.join(TAG_TYPES)}")
         rows = self.store.tag_counts(tag_type, self._time(since), max(1, min(limit, 200)))
@@ -258,11 +388,18 @@ class MemoryService:
 
     def get_day(self, p: Principal, day: str | None = None) -> dict[str, Any]:
         """某一天(默认今天)的记录:交谈、摘要、观察,主题和人物计数,我/他人的分句数。"""
-        self._require(p, "read")
+        can_mem = has_scope(p, "memory:read")
+        can_work = has_scope(p, "work:read")
+        if not (can_mem or can_work):
+            raise PermissionDenied(f"令牌 {p.name} 没有 memory:read 或 work:read 权限")
         target = self._date(day)
         start = datetime.combine(target, time.min, self.tz)
         end = start + timedelta(days=1)
-        mems = list(reversed(self.store.memories(kinds=TIMELINE_KINDS, since=start, until=end, limit=300)))
+        allowed_kinds = [
+            *(["conversation", "summary", "observation"] if can_mem else []),
+            *(["activity"] if can_work else []),
+        ]
+        mems = list(reversed(self.store.memories(kinds=allowed_kinds, since=start, until=end, limit=300)))
         topics: dict[str, int] = {}
         people: dict[str, int] = {}
         for m in mems:
@@ -279,12 +416,13 @@ class MemoryService:
             "activities": [self._item(m) for m in mems if m.kind == "activity"],
             "topics": _ranked(topics),
             "people": _ranked(people),
-            "utterances": self.store.speaker_counts(start, end),
+            "utterances": self.store.speaker_counts(start, end) if (can_mem or has_scope(p, "transcript:read")) else {},
         }
 
     def get_days(self, p: Principal, month: str | None = None) -> dict[str, Any]:
         """某个月(默认当前月)每天的记忆与转写分段计数。"""
-        self._require(p, "read")
+        if not has_any_read(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         if month is None:
             now = self._now().astimezone(self.tz)
             year, mon = now.year, now.month
@@ -306,7 +444,7 @@ class MemoryService:
 
     def segment_audio(self, p: Principal, segment_id: str) -> Path:
         """获取转写分段对应的原始录音文件路径。"""
-        self._require(p, "read")
+        self._require(p, "transcript:read")
         if not isinstance(segment_id, str) or not re.fullmatch(r"s:[0-9]+", segment_id):
             raise InvalidInput(f"转写分段 id 格式应为 s:<数字>,收到: {segment_id}")
         path = self.store.segment_audio_path(int(segment_id[2:]))
@@ -316,7 +454,8 @@ class MemoryService:
 
     def get_conversation(self, p: Principal, memory_id: str) -> dict[str, Any]:
         """交谈或摘要记忆,以及它覆盖时间段内的原始分句(带说话人)。"""
-        self._require(p, "read")
+        self._require(p, "memory:read")
+        self._require(p, "transcript:read")
         items = self.get_items(p, [memory_id])
         if not items or items[0]["kind"] not in {"conversation", "summary"}:
             raise InvalidInput(f"没有找到交谈或摘要记忆 {memory_id}")
@@ -339,7 +478,7 @@ class MemoryService:
         return from_iso(iso).astimezone(self.tz).isoformat(timespec="seconds") if iso else None
 
     def transcript_page(self, p: Principal, since: str, until: str, offset: int = 0) -> dict[str, Any]:
-        self._require(p, "read")
+        self._require(p, "transcript:read")
         start, end = self._range(since, until)
         if not 0 <= offset <= 1_000_000:
             raise InvalidInput("offset 超出范围")
@@ -347,28 +486,61 @@ class MemoryService:
         return {"items": [self._item(item) for item in lines[:200]], "has_more": len(lines) > 200}
 
     def list_between(self, p: Principal, since: str, until: str, limit: int = 100) -> list[dict[str, Any]]:
-        self._require(p, "read")
+        self._require(p, "memory:read")
         start, end = self._time(since), self._time(until)
         if start is None or end is None:
             raise InvalidInput("since 和 until 都必须提供")
-        return [self._item(i) for i in self.store.between(start, end, max(1, min(limit, 200)))]
+        return [
+            self._item(i)
+            for i in self.store.between(start, end, max(1, min(limit, 200)))
+            if self._can_read_kind(p, i.kind)
+        ]
 
-    def get_profile(self, p: Principal) -> dict[str, Any]:
-        self._require(p, "read")
+    def get_profile(
+        self,
+        p: Principal,
+        category: str | None = None,
+        project: str = "",
+        include_conflicts: bool = False,
+    ) -> dict[str, Any]:
+        self._require(p, "profile:read")
+        scope_project_id: int | None = None
+        if project and project.strip():
+            found = self.store.find_project(project=project.strip())
+            scope_project_id = found["id"] if found is not None else -1
+        try:
+            facts = self.store.list_profile_facts(
+                category=category or None,
+                status="active",
+                scope_project_id=scope_project_id,
+                include_global=True,
+            )
+            if include_conflicts:
+                facts = facts + self.store.list_profile_facts(
+                    category=category or None,
+                    status="conflict",
+                    scope_project_id=scope_project_id,
+                    include_global=True,
+                )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
         system = [m for m in self.store.memories(kinds=["profile"], limit=50) if m.source_kind == "system"]
         notes = [m for m in self.store.memories(kinds=["profile"], limit=50) if m.source_kind == "agent"]
         return {
             "profile": system[0].text if system else None,
             "updated": self._item(system[0])["time"] if system else None,
+            "facts": [self._fact(f) for f in facts],
             "agent_notes": [self._item(n) for n in notes],
         }
 
     def get_status(self, p: Principal) -> dict[str, Any]:
-        self._require(p, "read")
+        if not (has_any_read(p) or has_scope(p, "admin")):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         return self._status_fn()
 
     def list_sources(self, p: Principal) -> list[dict[str, Any]]:
-        self._require(p, "read")
+        if not (has_any_read(p) or has_scope(p, "admin")):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         return [
             {"name": s.name, "kind": s.kind, "items": s.items, "last": s.last_at}
             for s in self.store.list_sources()
@@ -376,12 +548,13 @@ class MemoryService:
         ]
 
     def list_memory_sources(self, p: Principal, since: str | None = None) -> list[dict[str, Any]]:
-        self._require(p, "read")
+        if not (has_any_read(p) or has_scope(p, "admin")):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         rows = self.store.source_counts(self._time(since))
         return [{**r, "last": self._local_iso(r["last"])} for r in rows]
 
     def set_source_meta(self, p: Principal, name: str, alias: str = "", note: str = "") -> dict[str, Any]:
-        self._require(p, "write")
+        self._require(p, "memory:write")
         try:
             return self.store.set_source_meta(name, alias, note, at=self._now())
         except ValueError as err:
@@ -397,7 +570,7 @@ class MemoryService:
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
-        self._require(p, "read")
+        self._require(p, "commitments:read")
         try:
             res = self.store.list_commitments(
                 category=category or None,
@@ -433,7 +606,7 @@ class MemoryService:
     def set_commitment_done(
         self, p: Principal, memory_id: str, category: str, item_key: str, done: bool,
     ) -> dict[str, Any]:
-        self._require(p, "write")
+        self._require(p, "commitments:write")
         try:
             res = self.store.set_commitment_done(memory_id, category, item_key, done, p.name, at=self._now())
         except ValueError as err:
@@ -441,9 +614,10 @@ class MemoryService:
         return {**res, "updated_at": self._local_iso(res["updated_at"])}
 
     def get_items(self, p: Principal, ids: list[str]) -> list[dict[str, Any]]:
-        self._require(p, "read")
+        if not has_any_read(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         try:
-            return [self._item(i) for i in self.store.get_items(ids)]
+            return [self._item(i) for i in self.store.get_items(ids) if self._can_read_kind(p, i.kind)]
         except ValueError as err:
             raise InvalidInput(str(err)) from None
 
@@ -453,12 +627,17 @@ class MemoryService:
         self, p: Principal, text: str, kind: str = "observation", confidence: float | None = None
     ) -> str:
         """来源取自令牌的名称,调用方不能自报。"""
-        self._require(p, "write")
+        if kind == "profile":
+            self._require(p, "profile:write")
+        elif kind == "observation":
+            self._require(p, "memory:write")
+        else:
+            if not has_any_write(p):
+                raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
+            raise InvalidInput("kind 只能是 observation 或 profile")
         text = text.strip()
         if not text or len(text) > MAX_OBSERVATION_CHARS:
             raise InvalidInput(f"text 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
-        if kind not in {"observation", "profile"} or kind not in MEMORY_KINDS:
-            raise InvalidInput("kind 只能是 observation 或 profile")
         if confidence is not None and not 0 <= confidence <= 1:
             raise InvalidInput("confidence 应在 0 到 1 之间")
         mid = self.store.add_memory(self._agent_source(p), kind, text, created_at=self._now(), confidence=confidence)
@@ -466,7 +645,7 @@ class MemoryService:
 
     def keep_audio(self, p: Principal, ids: list[str], keep: bool = True) -> dict[str, int]:
         """按转写分段 id(s:)标记对应录音保存,不受自动保留期清理影响。"""
-        self._require(p, "write")
+        self._require(p, "transcript:write")
         if not ids or any(not (i.startswith("s:") and i[2:].isdigit()) for i in ids):
             raise InvalidInput("ids 应为转写分段的 id(s:<数字>),录音只和转写分段关联")
         return {"kept" if keep else "released": self.store.keep_segments([int(i[2:]) for i in ids], keep)}
@@ -480,7 +659,7 @@ class MemoryService:
         return start, end
 
     def preview_delete_range(self, p: Principal, since: str, until: str) -> dict[str, Any]:
-        self._require(p, "read")
+        self._require(p, "memory:read")
         start, end = self._range(since, until)
         return {
             "since": start.astimezone(self.tz).isoformat(timespec="seconds"),
@@ -490,21 +669,33 @@ class MemoryService:
 
     def delete_range(self, p: Principal, since: str, until: str) -> dict[str, int]:
         """不通过 MCP 暴露:只给命令行和 locket ask 在用户确认后调用。"""
-        self._require(p, "delete")
+        if "owner" not in p.scopes and not can_delete_any(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 delete:any 权限，不能按时间范围删除")
         start, end = self._range(since, until)
         return self.store.delete_range(start, end)
 
     def forget(self, p: Principal, ids: list[str]) -> dict[str, int]:
-        self._require(p, "delete")
+        if not (can_delete_own(p) or can_delete_any(p)):
+            raise PermissionDenied(f"令牌 {p.name} 没有 delete 权限")
         if not ids or len(ids) > MAX_FORGET:
             raise InvalidInput(f"ids 应包含 1 到 {MAX_FORGET} 个条目")
+        try:
+            items = self.store.get_items(ids)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        for item in items:
+            if not can_delete_source(p, item.source):
+                raise PermissionDenied(
+                    f"令牌 {p.name} 仅有 delete:own 权限，不能删除来源为 {item.source} 的记录（需要 admin 与 delete:any）"
+                )
         try:
             return self.store.delete(ids, trash_actor=p.name)
         except ValueError as err:
             raise InvalidInput(str(err)) from None
 
     def list_trash(self, p: Principal, limit: int = 50, offset: int = 0) -> dict[str, Any]:
-        self._require(p, "delete")
+        if not (can_delete_own(p) or can_delete_any(p)):
+            raise PermissionDenied(f"令牌 {p.name} 没有 delete 权限")
         res = self.store.list_trash(max(1, min(limit, MAX_LIMIT)), max(0, offset))
         res["items"] = [
             {
@@ -517,13 +708,15 @@ class MemoryService:
         return res
 
     def restore_trash(self, p: Principal, trash_ids: list[int]) -> dict[str, Any]:
-        self._require(p, "delete")
+        if not (can_delete_own(p) or can_delete_any(p)):
+            raise PermissionDenied(f"令牌 {p.name} 没有 delete 权限")
         if not trash_ids or len(trash_ids) > MAX_FORGET:
             raise InvalidInput(f"trash_ids 应包含 1 到 {MAX_FORGET} 个条目")
         return self.store.restore_trash([int(i) for i in trash_ids])
 
     def purge_trash(self, p: Principal, trash_ids: list[int] | None = None) -> dict[str, int]:
-        self._require(p, "delete")
+        if not (can_delete_own(p) or can_delete_any(p)):
+            raise PermissionDenied(f"令牌 {p.name} 没有 delete 权限")
         clean_ids = [int(i) for i in trash_ids] if trash_ids is not None else None
         return {"purged": self.store.purge_trash(trash_ids=clean_ids)}
 
@@ -539,12 +732,17 @@ class MemoryService:
         next_steps: list[str] | None = None,
         my_todos: list[str] | None = None,
     ) -> dict[str, Any]:
-        self._require(p, "write")
+        if kind == "activity":
+            self._require(p, "work:write")
+        elif kind == "observation":
+            self._require(p, "memory:write")
+        else:
+            if not has_any_write(p):
+                raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
+            raise InvalidInput("kind 只能是 observation 或 activity")
         body = text.strip() if isinstance(text, str) else ""
         if not body or len(body) > MAX_OBSERVATION_CHARS:
             raise InvalidInput(f"text 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
-        if kind not in {"observation", "activity"}:
-            raise InvalidInput("kind 只能是 observation 或 activity")
         clean_title = title.strip()[:MAX_TITLE_CHARS] or None
         clean_topics = _clean_list(topics or [], "topics")
         clean_people = _clean_list(people or [], "people")
@@ -589,7 +787,8 @@ class MemoryService:
         remove_topics: list[str] | None = None,
         remove_people: list[str] | None = None,
     ) -> dict[str, Any]:
-        self._require(p, "write")
+        if not has_any_write(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
         if not ids or len(ids) > MAX_FORGET:
             raise InvalidInput(f"ids 应包含 1 到 {MAX_FORGET} 个条目")
         add_t = _clean_list(add_topics or [], "add_topics")
@@ -598,10 +797,12 @@ class MemoryService:
         rem_p = {v.casefold() for v in _clean_list(remove_people or [], "remove_people")}
         if not (add_t or add_p or rem_t or rem_p):
             raise InvalidInput("请至少指定一项要添加或移除的标签")
+        targets = [self._memory(raw_id) for raw_id in ids]
+        for item in targets:
+            self._require_write_for_kind(p, item.kind)
         updated_items: list[dict[str, Any]] = []
         now = self._now()
-        for raw_id in ids:
-            item = self._memory(raw_id)
+        for raw_id, item in zip(ids, targets, strict=True):
             old_tags = item.tags or {}
             next_topics = [v for v in old_tags.get("topic", []) if v.casefold() not in rem_t]
             for v in add_t:
@@ -623,11 +824,13 @@ class MemoryService:
     # ---- 修改记忆(需求 21) ----
 
     def correct_memory(self, p: Principal, memory_id: str, note: str, chat: ChatClient) -> dict[str, Any]:
-        self._require(p, "write")
+        if not has_any_write(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
         note = note.strip()
         if not 1 <= len(note) <= MAX_CORRECTION_NOTE:
             raise InvalidInput(f"请输入 1 至 {MAX_CORRECTION_NOTE} 字的纠正说明")
         item = self._memory(memory_id)
+        self._require_write_for_kind(p, item.kind)
         details = EDITABLE_DETAILS.get(item.kind, ())
         editable = ["text", "title", "topics", "people", "keywords", *(
             "next_steps" if key == "next" else key for key in details
@@ -689,8 +892,10 @@ class MemoryService:
         learned: list[Correction] | None = None,
     ) -> dict[str, Any]:
         """只改给出的字段。修改者记为令牌名称,修改前的内容进入历史,可以恢复。"""
-        self._require(p, "write")
+        if not has_any_write(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
         item = expected or self._memory(memory_id)
+        self._require_write_for_kind(p, item.kind)
         given = {"decisions": decisions, "my_todos": my_todos, "their_commitments": their_commitments, "next": next_steps}
         detail_changes: dict[str, Any] = {k: _clean_list(v, k) for k, v in given.items() if v is not None}
         if where is not None:
@@ -729,13 +934,15 @@ class MemoryService:
         return self._item(self._memory(memory_id))
 
     def memory_history(self, p: Principal, memory_id: str) -> list[dict[str, Any]]:
-        self._require(p, "read")
+        self._require(p, "memory:read")
         self._memory(memory_id)
         return [{**h, "at": self._local_iso(h["at"])} for h in self.store.memory_history(memory_id)]
 
     def revert_memory(self, p: Principal, memory_id: str, edit_id: int) -> dict[str, Any]:
-        self._require(p, "write")
-        self._memory(memory_id)
+        if not has_any_write(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
+        item = self._memory(memory_id)
+        self._require_write_for_kind(p, item.kind)
         try:
             self.store.revert_memory(memory_id, int(edit_id), p.name, at=self._now())
         except ValueError as err:
@@ -756,7 +963,7 @@ class MemoryService:
         topics: list[str] | None = None,
     ) -> dict[str, str]:
         """来源是令牌名称,也就是哪个客户端。时间不给时为现在;只给开始时间时结束时间为现在。"""
-        self._require(p, "write")
+        self._require(p, "work:write")
         body = what.strip()
         if not body or len(body) > MAX_OBSERVATION_CHARS:
             raise InvalidInput(f"what 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
@@ -782,20 +989,344 @@ class MemoryService:
         until: str | None = None,
         client: str | None = None,
         limit: int = 10,
+        project: str | None = None,
     ) -> list[dict[str, Any]]:
         """只查活动。client 是写入活动的令牌名称,例如 kiro、claude-code。"""
-        self._require(p, "read")
+        self._require(p, "work:read")
         limit = max(1, min(limit, MAX_LIMIT))
-        found = self._search(query, self._time(since), self._time(until), limit, ["activity"], source=client or None)
-        return [self._item(i) for i in found]
+        clean_proj = (project or "").strip()
+        if not clean_proj:
+            found = self._search(query, self._time(since), self._time(until), limit, ["activity"], source=client or None)
+            return [self._item(i) for i in found]
+        matched = self.store.find_project(project=clean_proj)
+        candidates = self._search(
+            query, self._time(since), self._time(until), max(limit * 5, 100), ["activity"], source=client or None,
+        )
+        slug_cf = matched["slug"].casefold() if matched else clean_proj.casefold()
+        name_cf = matched["name"].casefold() if matched else clean_proj.casefold()
+        filtered: list[MemoryItem] = []
+        for item in candidates:
+            details = item.details or {}
+            det_proj = str(details.get("project") or "").casefold()
+            det_where = str(details.get("where") or "").casefold()
+            topic_cfs = [t.casefold() for t in (item.tags or {}).get("topic", [])]
+            if (
+                (matched and det_proj == slug_cf)
+                or (not matched and (det_proj == slug_cf or slug_cf in det_where or slug_cf in item.text.casefold()))
+                or name_cf in topic_cfs
+                or name_cf in det_where
+                or name_cf in item.text.casefold()
+            ):
+                filtered.append(item)
+                if len(filtered) >= limit:
+                    break
+        return [self._item(i) for i in filtered]
 
     def get_timeline(self, p: Principal, day: str | None = None) -> dict[str, Any]:
         """某一天按时间顺序的活动、交谈、摘要和观察(不含转写原文)。"""
-        self._require(p, "read")
+        can_mem = has_scope(p, "memory:read")
+        can_work = has_scope(p, "work:read")
+        if not (can_mem or can_work):
+            raise PermissionDenied(f"令牌 {p.name} 没有 memory:read 或 work:read 权限")
         target = self._date(day)
         start = datetime.combine(target, time.min, self.tz)
-        items = self.store.memories(kinds=TIMELINE_KINDS, since=start, until=start + timedelta(days=1), limit=300)
+        allowed_kinds = [
+            *(["conversation", "summary", "observation"] if can_mem else []),
+            *(["activity"] if can_work else []),
+        ]
+        items = self.store.memories(kinds=allowed_kinds, since=start, until=start + timedelta(days=1), limit=300)
         return {"date": target.isoformat(), "timezone": self.tz_name(), "items": [self._item(i) for i in reversed(items)]}
+
+    # ---- v11: 权限自省、跨客户端项目交接、结构化画像与同步确认 ----
+
+    def get_my_permissions(self, p: Principal) -> dict[str, Any]:
+        sync_cfg = self._sync_config(self.store.get_sync_config(p.name))
+        return describe_permissions(p, sync_cfg)
+
+    def get_handoff_context(
+        self,
+        p: Principal,
+        project: str = "",
+        repo: str = "",
+        path: str = "",
+        include_profile: bool = True,
+        include_work: bool = True,
+        include_recent_memory: bool = False,
+        limit: int = 5,
+    ) -> dict[str, Any]:
+        if not has_any_read(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
+        lim = max(1, min(int(limit), MAX_LIMIT))
+        now = self._now()
+        sync_policy = self._sync_config(self.store.get_sync_config(p.name))
+        perms = describe_permissions(p, sync_policy)
+        matched_proj = None
+        if (project or repo or path) and (has_scope(p, "work:read") or has_scope(p, "profile:read")):
+            matched_proj = self.store.find_project(project=project, repo=repo, path=path)
+
+        out: dict[str, Any] = {
+            "now": now.astimezone(self.tz).isoformat(timespec="seconds"),
+            "timezone": self.tz_name(),
+            "permissions": perms,
+            "sync_policy": sync_policy,
+        }
+        if include_profile and has_scope(p, "profile:read"):
+            system = [m for m in self.store.memories(kinds=["profile"], limit=50) if m.source_kind == "system"]
+            scope_pid = matched_proj["id"] if matched_proj is not None else None
+            facts = self.store.list_profile_facts(
+                status="active",
+                scope_project_id=scope_pid,
+                include_global=True,
+                limit=max(lim * 4, 20),
+            )
+            out["profile"] = {
+                "narrative": system[0].text if system else None,
+                "updated": self._item(system[0])["time"] if system else None,
+                "facts": [self._fact(f) for f in facts],
+            }
+        if include_work and has_scope(p, "work:read"):
+            if matched_proj is not None:
+                recent_updates = list(
+                    reversed(self.store.list_project_updates(matched_proj["id"], limit=lim, newest_first=True))
+                )
+                out["work"] = {
+                    "matched_project": self._project(matched_proj, include_superseded=False),
+                    "updates": [self._work_update(u) for u in recent_updates],
+                }
+            else:
+                active = self.store.list_projects(status="active", limit=lim)
+                out["work"] = {
+                    "matched_project": None,
+                    "active_projects": [self._project(proj, include_superseded=False) for proj in active],
+                }
+        if include_recent_memory and has_scope(p, "memory:read"):
+            mems = self.store.memories(kinds=["summary", "conversation"], limit=lim)
+            out["recent_memory"] = [self._item(m) for m in mems]
+        return out
+
+    def list_projects(
+        self, p: Principal, status: str = "active", query: str = "", limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        self._require(p, "work:read")
+        try:
+            projects = self.store.list_projects(
+                status=status or None, query=query, limit=max(1, min(int(limit), MAX_LIMIT)),
+            )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        return [self._project(proj) for proj in projects]
+
+    def get_project_state(
+        self,
+        p: Principal,
+        project: str,
+        include_timeline: bool = True,
+        timeline_limit: int = 20,
+        include_superseded: bool = False,
+    ) -> dict[str, Any]:
+        self._require(p, "work:read")
+        clean = (project or "").strip()
+        if not clean:
+            raise InvalidInput("请提供项目名称、slug 或 id")
+        found = self.store.find_project(project=clean)
+        if found is None:
+            raise InvalidInput(f"没有找到项目: {project}")
+        updates: list[dict[str, Any]] = []
+        if include_timeline:
+            lim = max(1, min(int(timeline_limit), MAX_LIMIT))
+            updates = [
+                self._work_update(u)
+                for u in self.store.list_project_updates(found["id"], limit=lim, newest_first=True)
+            ]
+        return {
+            "project": self._project(found, include_superseded=include_superseded),
+            "updates": updates,
+        }
+
+    def report_work_progress(
+        self,
+        p: Principal,
+        summary: str,
+        project: str = "",
+        repo: str = "",
+        path: str = "",
+        title: str = "",
+        stage: str = "",
+        goal: str = "",
+        decisions: list[Any] | None = None,
+        completed: list[str] | None = None,
+        blockers: list[str] | None = None,
+        resolved_blockers: list[str] | None = None,
+        next_steps: list[str] | None = None,
+        where: str = "",
+        report_kind: str = "checkpoint",
+        event_id: str = "",
+        session_id: str = "",
+        turn_id: str = "",
+        occurred_at: str | datetime | None = None,
+        topics: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self._require(p, "work:write")
+        clean_summary = summary.strip() if isinstance(summary, str) else ""
+        if not clean_summary or len(clean_summary) > MAX_OBSERVATION_CHARS:
+            raise InvalidInput(f"summary 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
+        now = self._now()
+        occ_dt = self._parse_client_time(occurred_at, "occurred_at")
+        self._guard_future_time(occ_dt, "occurred_at", now)
+        client_type = self.store.token_client_type(p.name)
+        clean_topics = _clean_list(topics, "topics") if topics is not None else None
+        try:
+            res = self.store.add_work_update(
+                source_name=p.name,
+                client_type=client_type,
+                project=project,
+                repo=repo,
+                path=path,
+                title=title,
+                summary=clean_summary,
+                stage=stage,
+                goal=goal,
+                decisions=decisions,
+                completed=completed,
+                blockers=blockers,
+                resolved_blockers=resolved_blockers,
+                next_steps=next_steps,
+                where_text=where,
+                report_kind=report_kind,
+                event_id=event_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                occurred_at=occ_dt,
+                occurred_at_from_client=(occ_dt is not None),
+                ingested_at=now,
+                topics=clean_topics,
+            )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        return {
+            **res,
+            "occurred_at": self._local_iso(res["occurred_at"]),
+            "ingested_at": self._local_iso(res["ingested_at"]),
+        }
+
+    def report_user_profile(self, p: Principal, facts: list[dict[str, Any]]) -> dict[str, Any]:
+        self._require(p, "profile:write")
+        if not isinstance(facts, list) or not facts or len(facts) > MAX_LIST_ITEMS:
+            raise InvalidInput(f"facts 应为 1 到 {MAX_LIST_ITEMS} 项的列表")
+        now = self._now()
+        is_owner = "owner" in p.scopes
+        parsed: list[dict[str, Any]] = []
+        for idx, entry in enumerate(facts):
+            if not isinstance(entry, dict):
+                raise InvalidInput(f"facts[{idx}] 必须是对象")
+            category = str(entry.get("category") or "").strip()
+            if category not in PROFILE_FACT_CATEGORIES:
+                raise InvalidInput(f"category 只能是 {'、'.join(PROFILE_FACT_CATEGORIES)}")
+            statement = str(entry.get("statement") or "").strip()
+            if not statement:
+                raise InvalidInput("statement 不能为空")
+            fact_key = str(entry.get("key") if entry.get("key") is not None else (entry.get("fact_key") or "")).strip()
+            raw_conf = entry.get("confidence", 0.8)
+            try:
+                confidence = float(0.8 if raw_conf is None else raw_conf)
+            except (TypeError, ValueError):
+                raise InvalidInput(f"facts[{idx}].confidence 必须是数字") from None
+            if not 0.0 <= confidence <= 1.0:
+                raise InvalidInput("confidence 应在 0 到 1 之间")
+            evidence = str(entry.get("evidence") or "").strip()
+            obs_dt = self._parse_client_time(entry.get("observed_at"), f"facts[{idx}].observed_at")
+            self._guard_future_time(obs_dt, f"facts[{idx}].observed_at", now)
+            proj_ref = str(entry.get("project") or "").strip()
+            scope_project_id: int | None = None
+            if proj_ref:
+                found = self.store.find_project(project=proj_ref)
+                if found is None:
+                    raise InvalidInput(f"没有找到项目: {proj_ref}")
+                scope_project_id = found["id"]
+            parsed.append({
+                "category": category,
+                "statement": statement,
+                "fact_key": fact_key,
+                "scope_project_id": scope_project_id,
+                "confidence": confidence,
+                "observed_at": obs_dt,
+                "evidence": evidence,
+            })
+        results: list[dict[str, Any]] = []
+        for item in parsed:
+            try:
+                res = self.store.upsert_profile_fact(
+                    category=item["category"],
+                    statement=item["statement"],
+                    source_name=p.name,
+                    fact_key=item["fact_key"],
+                    scope_project_id=item["scope_project_id"],
+                    confidence=item["confidence"],
+                    observed_at=item["observed_at"],
+                    evidence=item["evidence"],
+                    is_owner=is_owner,
+                    now=now,
+                )
+            except ValueError as err:
+                raise InvalidInput(str(err)) from None
+            formatted: dict[str, Any] = {"status": res["status"], "fact": self._fact(res["fact"])}
+            if "existing_fact" in res:
+                formatted["existing_fact"] = self._fact(res["existing_fact"])
+            if "active_fact" in res:
+                formatted["active_fact"] = self._fact(res["active_fact"])
+            results.append(formatted)
+        return {"count": len(results), "results": results}
+
+    def delete_work_update(self, p: Principal, update_id: int) -> dict[str, Any]:
+        if not (can_delete_own(p) or can_delete_any(p)):
+            raise PermissionDenied(f"令牌 {p.name} 没有 delete 权限")
+        upd = self.store.get_work_update(int(update_id))
+        if upd is None:
+            raise InvalidInput(f"没有找到工作进展 #{update_id}")
+        if not can_delete_source(p, upd["source_name"]):
+            raise PermissionDenied(
+                f"令牌 {p.name} 仅有 delete:own 权限，不能删除来源为 {upd['source_name']} 的工作进展（需要 admin 与 delete:any）"
+            )
+        try:
+            return self.store.delete_work_update(int(update_id), trash_actor=p.name)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+
+    def delete_profile_fact(self, p: Principal, fact_id: int) -> dict[str, Any]:
+        if not (can_delete_own(p) or can_delete_any(p)):
+            raise PermissionDenied(f"令牌 {p.name} 没有 delete 权限")
+        fact = self.store.get_profile_fact(int(fact_id))
+        if fact is None:
+            raise InvalidInput(f"没有找到画像条目 #{fact_id}")
+        if not can_delete_source(p, fact["source_name"]):
+            raise PermissionDenied(
+                f"令牌 {p.name} 仅有 delete:own 权限，不能删除来源为 {fact['source_name']} 的画像条目（需要 admin 与 delete:any）"
+            )
+        ok = self.store.delete_profile_fact(int(fact_id))
+        return {"deleted": 1 if ok else 0, "fact_id": int(fact_id)}
+
+    def ack_sync_status(
+        self,
+        p: Principal,
+        mode: str = "",
+        schedule_confirmed: bool | None = None,
+        cursor: str | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        if not (has_scope(p, "work:write") or has_scope(p, "profile:write")):
+            raise PermissionDenied(f"令牌 {p.name} 没有 work:write 或 profile:write 权限")
+        try:
+            res = self.store.ack_sync_status(
+                p.name,
+                mode=mode,
+                schedule_confirmed=schedule_confirmed,
+                cursor=cursor,
+                note=note,
+                at=self._now(),
+            )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        return self._sync_config(res)
 
     def _agent_source(self, p: Principal) -> int:
         existing = {s.name: s.kind for s in self.store.list_sources()}

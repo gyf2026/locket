@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from .ingest import bearer_token
+from .permissions import has_any_read
 from .service import InvalidInput, MemoryService
 from .xiaozhi import is_local_request
 from .store import Principal, Store
@@ -31,7 +32,7 @@ def dashboard_router(
             if is_local_request(request.client.host if request.client else None, request.headers):
                 return OWNER
         found = store.verify_token(given) if given else None
-        if found is None or "read" not in found.scopes:
+        if found is None or not has_any_read(found):
             raise HTTPException(401, "从其他设备访问看板需要带 read 权限的令牌:在地址后加 ?token=...")
         return found
 

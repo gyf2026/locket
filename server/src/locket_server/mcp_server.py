@@ -24,18 +24,20 @@ if TYPE_CHECKING:
 
 Verify = Callable[[str], Principal | None]
 
-INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用户说话,本地转写并整理成记忆。
-开始对话时可以调用 get_current_context 了解用户最近在做什么,用 get_profile 了解用户的长期背景。
+INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用户说话,本地转写并整理成记忆,同时也共享跨客户端的 AI 工作上下文与结构化画像。
+每次开始新会话或权限/同步策略可能变更时,先调用 get_my_permissions 查看当前令牌拥有的细粒度权限(profile/work/commitments/memory/transcript 的 read/write,delete:own/delete:any)以及 sync_policy(sync_on_turn、sync_scheduled、sync_profile_auto)。
+开始对话或切换项目时,用 get_handoff_context(传入 project/repo/path)一次拉取权限允许的用户画像、匹配项目的最新状态和事件时间线,必要时再用 get_current_context、get_profile、list_projects、get_project_state 补充。
 回答涉及用户过去说过的话时,用 search_memory 检索。使用专名、项目名等短词,把别名和同义词放在 alternatives。
-以 id、time、source 引用证据。需要确认谁说了什么时,用 get_conversation 查转写,以 speaker_confirmed 为优先。
+以 id、time、source 引用证据。需要确认谁说了什么时,用 get_conversation 查转写(需同时有 memory:read 与 transcript:read),以 speaker_confirmed 为优先。
 有 needs_refresh 的摘要正在等待重整,请查原文再归因。交谈 details 提供决定、待办、承诺和参与人。
 记忆有索引:按日期用 get_day,按主题和人物先用 list_topics、list_people 查名称,按来源先用 list_sources 查名称,再用 search_memory 的 topic、person、source 筛选。
 查看待办、承诺和决定以及核销完成状态时,用 list_commitments 和 set_commitment_done。
-交谈记忆(kind=conversation)区分了用户本人和其他人,包含决定、用户的待办和对方答应的事;原文用 get_conversation。
-观察到值得长期记住的用户状态或偏好时,用 add_observation 写入(需要 write 权限)。
-完成一件事、切换任务或结束会话时,用 log_activity 记下做了什么、在哪里(项目路径、仓库或链接)、下一步;
-用户问「上次在哪做的」「接着做」时,用 find_activity 和 get_timeline 查找。不要记录密钥、代码或文档原文、对话原文。
+观察到用户偏好、工作流、技术栈或约束时,优先用 report_user_profile(支持 category、key、statement、project、confidence、evidence、observed_at)或 add_observation 写入(需要 profile:write 或 memory:write)。
+完成任务、达成里程碑、切换任务或每轮同步时,优先用 report_work_progress 记录项目进展(project/repo/path、summary、stage、goal、decisions、completed、blockers、resolved_blockers、next_steps、where、occurred_at、event_id/session_id/turn_id),也可用 log_activity。
+上报工作进展与画像时,occurred_at / observed_at 必须填真实发生时间(补录请填历史发生时间,严禁填未来时间),服务端按事件时间重放状态。按 sync_policy 开启定时补漏或每轮同步后,可用 ack_sync_status 回传确认状态。
+用户问「上次在哪做的」「接着做」时,优先用 get_handoff_context、get_project_state,或 find_activity、get_timeline 查找。不要记录密钥、代码或文档原文、对话原文。
 发现记忆有错(人名听错、日期不对、待办已变)时,先向用户说明要改什么,再用 update_memory 修改并写明理由;修改会留下历史,用户可以恢复。
+删除(forget、delete_work_update、delete_profile_fact)前必须向用户确认;delete:own 只能删除当前令牌创建的记录,删除其他来源需 admin + delete:any。
 时间参数用 ISO 8601;不带时区时按用户时区理解。记忆 id 以 s:(转写)或 m:(其他记忆)开头。"""
 
 ADMIN_INSTRUCTIONS = """
@@ -43,8 +45,8 @@ ADMIN_INSTRUCTIONS = """
 set_mic、set_network 开关输入源;set_asr 切换语音识别;use_llm 在用户已确认过的服务商之间切换记忆整理模型;
 approve_device 确认小智设备的激活码。修改前先向用户说明要改什么。
 给其他 Agent 接入 Locket:get_connection_options 查看可用的接入方式(本机、局域网、Tailscale、公网),create_connection 创建一份接入,
-返回令牌、各客户端的配置和推荐提示词;权限不能超过你自己的,也不能带 admin。令牌是密钥,只交给用户或要接入的客户端。
-填写密钥、首次启用某个云端服务、创建带管理权限的接入只能由用户本人在管理后台完成,遇到这类请求时把工具返回的管理后台地址告诉用户。"""
+返回令牌、各客户端的配置和推荐提示词;权限不能超过你自己的,也不能带 admin 或 delete:any。令牌是密钥,只交给用户或要接入的客户端。
+填写密钥、首次启用某个云端服务、创建带管理权限或 delete:any 的接入只能由用户本人在管理后台完成,遇到这类请求时把工具返回的管理后台地址告诉用户。"""
 
 
 
@@ -71,6 +73,37 @@ def build_mcp(
             return fn(resolve_principal(ctx.headers, verify, default))
         except (PermissionDenied, InvalidInput, ConsentRequired) as err:
             raise ToolError(str(err)) from None
+
+    @mcp.tool(description="查询当前令牌的细粒度权限矩阵、可用工具列表以及管理员配置的同步策略(sync_policy)。无需额外权限。")
+    def get_my_permissions(ctx: Context) -> dict[str, Any]:
+        return run(ctx, service.get_my_permissions)
+
+    @mcp.tool(
+        description="会话开始或切换工作区时一次性拉取交接上下文:返回权限自省、sync_policy,以及按权限过滤的长期画像、匹配项目状态(按事件时间排序的最近进展)或活跃项目列表、最近摘要。需要任意 read 权限。"
+    )
+    def get_handoff_context(
+        ctx: Context,
+        project: str = "",
+        repo: str = "",
+        path: str = "",
+        include_profile: bool = True,
+        include_work: bool = True,
+        include_recent_memory: bool = False,
+        limit: int = 5,
+    ) -> dict[str, Any]:
+        return run(
+            ctx,
+            lambda p: service.get_handoff_context(
+                p,
+                project=project,
+                repo=repo,
+                path=path,
+                include_profile=include_profile,
+                include_work=include_work,
+                include_recent_memory=include_recent_memory,
+                limit=limit,
+            ),
+        )
 
     @mcp.tool(description="读取用户最近一段时间的记忆(默认 30 分钟)和最新的长期画像。适合在对话开始时调用。需要 read。")
     def get_current_context(ctx: Context, minutes: int = 30) -> dict[str, Any]:
@@ -113,9 +146,25 @@ def build_mcp(
     def get_conversation(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002 - 工具参数名面向 Agent
         return run(ctx, lambda p: service.get_conversation(p, id))
 
-    @mcp.tool(description="读取用户的长期画像,以及各 Agent 写入的画像类观察。需要 read。")
-    def get_profile(ctx: Context) -> dict[str, Any]:
-        return run(ctx, service.get_profile)
+    @mcp.tool(description="读取用户的长期画像、结构化偏好条目,以及各 Agent 写入的画像类观察。需要 profile:read。")
+    def get_profile(
+        ctx: Context,
+        category: str | None = None,
+        project: str = "",
+        include_conflicts: bool = False,
+    ) -> dict[str, Any]:
+        return run(
+            ctx,
+            lambda p: service.get_profile(
+                p, category=category, project=project, include_conflicts=include_conflicts,
+            ),
+        )
+
+    @mcp.tool(
+        description="批量上报结构化用户画像与偏好条目。facts 为对象列表,每项含 category(identity/preference/workflow/tech_stack/constraint/goal)、statement,可选 key、confidence(0-1)、project、evidence、observed_at(ISO 8601,不能超过当前时间 5 分钟)。需要 profile:write。"
+    )
+    def report_user_profile(ctx: Context, facts: list[dict[str, Any]]) -> dict[str, Any]:
+        return run(ctx, lambda p: service.report_user_profile(p, facts))
 
     @mcp.tool(description="读取 Locket 服务状态:设备是否在线、是否静音、ASR 和 LLM 在本地还是云端、数据量。需要 read。")
     def get_status(ctx: Context) -> dict[str, Any]:
@@ -198,9 +247,85 @@ def build_mcp(
     ) -> dict[str, Any]:
         return run(ctx, lambda p: service.log_activity(p, what, title, where, next_steps, started, ended, topics))
 
+    @mcp.tool(description="列出共享工作项目(按最近发生时间排序)。status 可选 active/paused/done/archived/all。需要 work:read。")
+    def list_projects(
+        ctx: Context, status: str = "active", query: str = "", limit: int = 20,
+    ) -> dict[str, Any]:
+        return {"projects": run(ctx, lambda p: service.list_projects(p, status=status, query=query, limit=limit))}
+
+    @mcp.tool(description="读取单个共享项目的当前状态(目标、阶段、有效决定、阻塞、下一步、恢复位置)及严格按发生时间排序的工作进展时间线。需要 work:read。")
+    def get_project_state(
+        ctx: Context,
+        project: str,
+        include_timeline: bool = True,
+        timeline_limit: int = 20,
+        include_superseded: bool = False,
+    ) -> dict[str, Any]:
+        return run(
+            ctx,
+            lambda p: service.get_project_state(
+                p,
+                project,
+                include_timeline=include_timeline,
+                timeline_limit=timeline_limit,
+                include_superseded=include_superseded,
+            ),
+        )
+
+    @mcp.tool(
+        description="上报跨客户端共享的项目工作进展(支持事件时间重放与幂等去重)。summary 简明写做了什么与结果;尽量提供 project/repo/path、stage、goal、decisions(字符串或{key,text,supersedes})、completed、blockers、resolved_blockers、next_steps、where、report_kind(checkpoint/turn/digest/handoff)、event_id/session_id/turn_id 与 occurred_at(真实发生时间 ISO 8601,严禁未来时间)。不要写密钥或代码原文。需要 work:write。"
+    )
+    def report_work_progress(
+        ctx: Context,
+        summary: str,
+        project: str = "",
+        repo: str = "",
+        path: str = "",
+        title: str = "",
+        stage: str = "",
+        goal: str = "",
+        decisions: list[Any] | None = None,
+        completed: list[str] | None = None,
+        blockers: list[str] | None = None,
+        resolved_blockers: list[str] | None = None,
+        next_steps: list[str] | None = None,
+        where: str = "",
+        report_kind: str = "checkpoint",
+        event_id: str = "",
+        session_id: str = "",
+        turn_id: str = "",
+        occurred_at: str | None = None,
+        topics: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return run(
+            ctx,
+            lambda p: service.report_work_progress(
+                p,
+                summary=summary,
+                project=project,
+                repo=repo,
+                path=path,
+                title=title,
+                stage=stage,
+                goal=goal,
+                decisions=decisions,
+                completed=completed,
+                blockers=blockers,
+                resolved_blockers=resolved_blockers,
+                next_steps=next_steps,
+                where=where,
+                report_kind=report_kind,
+                event_id=event_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                occurred_at=occurred_at,
+                topics=topics,
+            ),
+        )
+
     @mcp.tool(
         description="查找用户在各个 AI 客户端里做过的事,从新到旧。query 为关键词(可不给);client 为客户端的令牌名称"
-        "(如 kiro、claude-code、codex,见 list_sources);since/until 为 ISO 8601。结果里的 where 告诉你在哪里接着做。需要 read。"
+        "(如 kiro、claude-code、codex,见 list_sources);project 可按项目筛选;since/until 为 ISO 8601。结果里的 where 告诉你在哪里接着做。需要 work:read。"
     )
     def find_activity(
         ctx: Context,
@@ -209,16 +334,40 @@ def build_mcp(
         until: str | None = None,
         client: str | None = None,
         limit: int = 10,
+        project: str | None = None,
     ) -> dict[str, Any]:
-        return {"items": run(ctx, lambda p: service.find_activity(p, query, since, until, client, limit))}
+        return {"items": run(ctx, lambda p: service.find_activity(p, query, since, until, client, limit, project=project))}
 
     @mcp.tool(description="某一天(YYYY-MM-DD,默认今天)按时间顺序的活动、交谈、摘要和观察,不含转写原文。需要 read。")
     def get_timeline(ctx: Context, date: str | None = None) -> dict[str, Any]:
         return run(ctx, lambda p: service.get_timeline(p, date))
 
-    @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 delete。")
+    @mcp.tool(description="确认或回传客户端同步策略执行状态(如已配置定时任务 schedule_confirmed=true、同步游标 cursor 或说明 note)。需要 work:write 或 profile:write。")
+    def ack_sync_status(
+        ctx: Context,
+        mode: str = "",
+        schedule_confirmed: bool | None = None,
+        cursor: str | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        return run(
+            ctx,
+            lambda p: service.ack_sync_status(
+                p, mode=mode, schedule_confirmed=schedule_confirmed, cursor=cursor, note=note,
+            ),
+        )
+
+    @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 delete:own(仅删自己)或 admin+delete:any。")
     def forget(ctx: Context, ids: list[str]) -> dict[str, Any]:
         return {"deleted": run(ctx, lambda p: service.forget(p, ids))}
+
+    @mcp.tool(description="按 update_id 删除一条工作进展记录并重算项目状态。调用前请向用户确认。需要 delete:own(仅删自己)或 admin+delete:any。")
+    def delete_work_update(ctx: Context, update_id: int) -> dict[str, Any]:
+        return run(ctx, lambda p: service.delete_work_update(p, update_id))
+
+    @mcp.tool(description="按 fact_id 删除一条结构化画像条目。调用前请向用户确认。需要 delete:own(仅删自己)或 admin+delete:any。")
+    def delete_profile_fact(ctx: Context, fact_id: int) -> dict[str, Any]:
+        return run(ctx, lambda p: service.delete_profile_fact(p, fact_id))
 
     if admin is not None:
         _admin_tools(mcp, admin, run)

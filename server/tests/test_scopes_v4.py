@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from locket_server.admin import OWNER
+from locket_server.permissions import ALL_SCOPES
 from locket_server.service import MemoryService, PermissionDenied
 from locket_server.store import SCHEMA_VERSION, SCOPES, Principal, Store
 
@@ -20,7 +21,8 @@ def store(tmp_path: Path) -> Iterator[Store]:
 
 
 def test_delete_is_its_own_scope(store: Store) -> None:
-    assert SCOPES == {"read", "write", "delete", "admin"}
+    assert SCOPES == ALL_SCOPES
+    assert {"read", "write", "delete", "admin"} <= SCOPES
     service = MemoryService(store, ZoneInfo("UTC"))
     writer = Principal("kiro", frozenset({"read", "write"}))
     mid = service.add_observation(writer, "用户喜欢茶")
@@ -28,7 +30,10 @@ def test_delete_is_its_own_scope(store: Store) -> None:
         service.forget(writer, [mid])
     with pytest.raises(PermissionDenied, match="delete"):
         service.delete_range(writer, "2026-01-01", "2030-01-01")
+    with pytest.raises(PermissionDenied, match="delete:any"):
+        service.delete_range(Principal("kiro", frozenset({"delete"})), "2026-01-01", "2030-01-01")
     assert service.forget(Principal("kiro", frozenset({"delete"})), [mid])["memories"] == 1
+    assert service.delete_range(Principal("mgr", frozenset({"admin", "delete:any"})), "2026-01-01", "2030-01-01")["memories"] == 0
     assert "delete" in OWNER.scopes
 
 

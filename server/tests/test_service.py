@@ -146,7 +146,12 @@ def test_agent_name_cannot_collide_with_device(svc: MemoryService, store: Store)
 
 def test_forget(svc: MemoryService, store: Store) -> None:
     sid = add_seg(store, "要删的", NOW)
-    assert svc.forget(DELETER, [f"s:{sid}"]) == {"segments": 1, "memories": 0}
+    with pytest.raises(PermissionDenied, match="delete:any"):
+        svc.forget(DELETER, [f"s:{sid}"])
+    own_mid = svc.add_observation(DELETER, "自己写的观察")
+    assert svc.forget(DELETER, [own_mid]) == {"segments": 0, "memories": 1}
+    admin_deleter = Principal("mgr", frozenset({"admin", "delete:any"}))
+    assert svc.forget(admin_deleter, [f"s:{sid}"]) == {"segments": 1, "memories": 0}
     with pytest.raises(InvalidInput):
         svc.forget(DELETER, ["bogus"])
     with pytest.raises(InvalidInput):
