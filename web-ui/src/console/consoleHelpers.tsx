@@ -109,14 +109,112 @@ export function clientLabel(id: string, t: TranslateFn): string {
   return map[id] ?? (id || "—");
 }
 
+export const INFO_CATEGORIES = [
+  "profile",
+  "work",
+  "commitments",
+  "memory",
+  "transcript",
+] as const;
+
+export type InfoCategory = (typeof INFO_CATEGORIES)[number];
+
+export interface PermissionPreset {
+  id: string;
+  label: string;
+  description: string;
+  scopes: string[];
+}
+
+export const PERMISSION_PRESETS: PermissionPreset[] = [
+  {
+    id: "collab",
+    label: "协作开发 Agent",
+    description: "读写用户画像与跨端项目进展，仅删自己创建的记录",
+    scopes: ["profile:read", "profile:write", "work:read", "work:write", "delete:own"],
+  },
+  {
+    id: "readonly",
+    label: "只读画像与项目",
+    description: "仅读取用户画像、偏好与项目状态，不写入任何数据",
+    scopes: ["profile:read", "work:read"],
+  },
+  {
+    id: "full",
+    label: "完整记忆助手",
+    description: "读写画像、项目、待办与记忆，并读取原始语音转写",
+    scopes: [
+      "profile:read",
+      "profile:write",
+      "work:read",
+      "work:write",
+      "commitments:read",
+      "commitments:write",
+      "memory:read",
+      "memory:write",
+      "transcript:read",
+      "delete:own",
+    ],
+  },
+];
+
+/** Expand legacy coarse scopes (`read`/`write`/`delete`) to granular permissions for the matrix editor. */
+export function expandScopesForEditor(rawScopes: string[]): string[] {
+  const out = new Set<string>();
+  for (const sc of rawScopes) {
+    if (sc === "owner") {
+      for (const cat of INFO_CATEGORIES) {
+        out.add(`${cat}:read`);
+        out.add(`${cat}:write`);
+      }
+      out.add("delete:own");
+      out.add("delete:any");
+      out.add("admin");
+    } else if (sc === "read") {
+      for (const cat of INFO_CATEGORIES) out.add(`${cat}:read`);
+    } else if (sc === "write") {
+      for (const cat of INFO_CATEGORIES) out.add(`${cat}:write`);
+    } else if (sc === "delete") {
+      out.add("delete:own");
+    } else {
+      out.add(sc);
+    }
+  }
+  return Array.from(out);
+}
+
 export function scopeLabel(id: string, t: TranslateFn): string {
   const map: Record<string, string> = {
-    read: t("读取记忆"),
-    write: t("写入(观察、活动、修改记忆、上传音频)"),
-    delete: t("删除记忆"),
+    read: t("读取全部记忆(旧)"),
+    write: t("写入全部记忆(旧)"),
+    delete: t("删除自己创建的记录(旧)"),
     admin: t("管理 Locket"),
+    owner: t("所有者"),
+    "profile:read": t("画像:读"),
+    "profile:write": t("画像:写"),
+    "work:read": t("项目进展:读"),
+    "work:write": t("项目进展:写"),
+    "commitments:read": t("待办决定:读"),
+    "commitments:write": t("待办决定:写"),
+    "memory:read": t("日常记忆:读"),
+    "memory:write": t("日常记忆:写"),
+    "transcript:read": t("原始转写:读"),
+    "transcript:write": t("原始转写:写"),
+    "delete:own": t("仅删自己创建的记录"),
+    "delete:any": t("删任意来源记录"),
   };
   return map[id] ?? id;
+}
+
+export function categoryLabel(cat: InfoCategory, t: TranslateFn): { title: string; hint: string } {
+  const map: Record<InfoCategory, { title: string; hint: string }> = {
+    profile: { title: t("画像与偏好"), hint: t("长期画像、技术栈、工作流偏好") },
+    work: { title: t("项目与工作进展"), hint: t("跨端共享项目状态、决策与进度") },
+    commitments: { title: t("待办与决定"), hint: t("待办事项、承诺与决定核销") },
+    memory: { title: t("日常记忆与观察"), hint: t("摘要、交谈记忆与观察笔记") },
+    transcript: { title: t("原始转写与录音"), hint: t("原始逐句语音转写与音频上传") },
+  };
+  return map[cat];
 }
 
 export function viaLabel(id: string, t: TranslateFn): string {

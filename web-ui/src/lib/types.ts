@@ -315,6 +315,25 @@ export interface SegmentsResponse {
   has_more: boolean;
 }
 
+export interface SyncPolicy {
+  sync_on_turn: boolean;
+  sync_scheduled: boolean;
+  schedule_times: string[];
+  sync_profile_auto: boolean;
+}
+
+export interface AgentSyncConfig extends SyncPolicy {
+  token_name: string;
+  custom_prompt_zh: string | null;
+  custom_prompt_en: string | null;
+  client_sync_state: "unconfigured" | "awaiting_client" | "active" | "error" | string;
+  schedule_confirmed_at: string | null;
+  last_report_at: string | null;
+  last_sync_cursor: string;
+  last_sync_note: string;
+  updated_at: string | null;
+}
+
 export interface TokenInfo {
   name: string;
   scopes: string[];
@@ -324,6 +343,7 @@ export interface TokenInfo {
   via: string;
   created_by: string;
   device?: boolean;
+  sync_config?: AgentSyncConfig;
 }
 
 export interface ConnectionOption {
@@ -361,10 +381,34 @@ export interface ConnectionResult {
   scopes: string[];
   setup: ConnectionSetupBlock;
   clients: Record<string, ConnectionSetupBlock>;
+  sync_config?: AgentSyncConfig;
+  generated_prompt?: { zh: string; en: string };
   prompt: { zh: string; en: string };
   notes: string[];
   mcp_stdio?: string;
   mcp_http: string;
+}
+
+export interface ConnectionDetailResponse {
+  name: string;
+  client: string;
+  via: string;
+  scopes: string[];
+  created_at: string;
+  created_by: string;
+  sync_config: AgentSyncConfig;
+  generated_prompt: { zh: string; en: string };
+  prompt: { zh: string; en: string };
+  llm_is_cloud?: boolean;
+}
+
+export interface ConnectionUpdateResponse {
+  ok: boolean;
+  name: string;
+  scopes: string[];
+  sync_config: AgentSyncConfig;
+  generated_prompt: { zh: string; en: string };
+  prompt: { zh: string; en: string };
 }
 
 export interface DeviceInfo {
@@ -587,4 +631,122 @@ export interface LiveEventsSnapshot {
   organize?: OrganizeStatus;
   asr_downloads?: Record<string, AsrDownloadStatus>;
   search?: SearchSettings;
+}
+
+export interface ProjectDecisionHistoryEntry {
+  text: string;
+  source: string;
+  status: string;
+  valid_from: string;
+  valid_until: string | null;
+  sources?: Array<{ source: string; at: string }>;
+}
+
+export interface ProjectDecision {
+  key: string;
+  text: string;
+  status: "active" | "conflict" | "superseded" | string;
+  source: string;
+  valid_from: string;
+  valid_until: string | null;
+  sources?: Array<{ source: string; at: string }>;
+  history?: ProjectDecisionHistoryEntry[];
+}
+
+export type ProjectStatus = "active" | "paused" | "done" | "archived";
+
+export interface WorkProject {
+  id: number;
+  slug: string;
+  name: string;
+  repo_fingerprint: string;
+  workspace_paths: string[];
+  aliases: string[];
+  goal: string;
+  status: ProjectStatus | string;
+  stage: string;
+  current_summary: string;
+  where_to_resume: string;
+  decisions: ProjectDecision[];
+  completed: string[];
+  blockers: string[];
+  next_steps: string[];
+  last_client: string;
+  last_occurred_at: string | null;
+  needs_organize: boolean;
+  organized_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkUpdateMergedSource {
+  source_name: string;
+  client_type?: string;
+  occurred_at?: string;
+  ingested_at?: string;
+  event_id?: string;
+}
+
+export interface WorkUpdate {
+  id: number;
+  project_id: number | null;
+  source_name: string;
+  client_type: string;
+  event_id: string;
+  session_id: string;
+  turn_id: string;
+  report_kind: "checkpoint" | "turn" | "digest" | "handoff" | string;
+  title: string;
+  summary: string;
+  stage: string;
+  goal: string;
+  decisions: Array<{ key?: string; text: string; supersedes?: string }>;
+  completed: string[];
+  blockers: string[];
+  resolved_blockers: string[];
+  next_steps: string[] | null;
+  where: string;
+  occurred_at: string;
+  occurred_at_source: "client" | "ingested_fallback" | string;
+  ingested_at: string;
+  is_backfill: boolean;
+  memory_id: string | null;
+  merged_sources: WorkUpdateMergedSource[];
+  organized_at: string | null;
+}
+
+export interface ProjectMergeSuggestion {
+  id: number;
+  source_project: WorkProject;
+  target_project: WorkProject;
+  confidence: number;
+  reason: string;
+  status: "pending" | "accepted" | "dismissed" | string;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export type ProfileFactCategory =
+  | "identity"
+  | "preference"
+  | "workflow"
+  | "tech_stack"
+  | "constraint"
+  | "goal";
+
+export interface ProfileFact {
+  id: number;
+  category: ProfileFactCategory | string;
+  fact_key: string;
+  statement: string;
+  scope_project_id: number | null;
+  status: "active" | "superseded" | "conflict" | "archived" | string;
+  confidence: number;
+  source_name: string;
+  evidence_sources: string[];
+  supersedes_id: number | null;
+  verified_by_owner: boolean;
+  observed_at: string;
+  created_at: string;
+  updated_at: string;
 }

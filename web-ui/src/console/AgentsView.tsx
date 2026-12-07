@@ -1,5 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Bot, ChevronDown, ExternalLink, KeyRound, Plus, RefreshCw, Shield, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  Copy,
+  Eye,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -7,20 +23,34 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { Modal } from "../components/Modal";
+import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
-import { fmtTime } from "../lib/format";
+import { fmtTime, type TranslateFn } from "../lib/format";
 import type {
   AdminLogEntry,
+  AgentSyncConfig,
+  ConnectionDetailResponse,
   ConnectionOption,
   ConnectionOptionsResponse,
   ConnectionResult,
   ConnectionSetupBlock,
+  SyncPolicy,
   TokenInfo,
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, resolveLegacyHash } from "../router";
-import { clientLabel, isPhoneToken, scopeLabel, useConsoleAction, viaLabel } from "./consoleHelpers";
+import {
+  categoryLabel,
+  clientLabel,
+  expandScopesForEditor,
+  INFO_CATEGORIES,
+  isPhoneToken,
+  PERMISSION_PRESETS,
+  scopeLabel,
+  useConsoleAction,
+  viaLabel,
+} from "./consoleHelpers";
 
 const CLIENT_IDS = ["kiro", "claude-code", "cursor", "vscode", "codex", "other"] as const;
 const DEFAULT_NAMES: Record<string, string> = {
@@ -31,10 +61,445 @@ const DEFAULT_NAMES: Record<string, string> = {
   codex: "codex",
   other: "agent",
 };
-const SCOPE_IDS = ["read", "write", "delete", "admin"] as const;
+
+const DEFAULT_SYNC_POLICY: SyncPolicy = {
+  sync_on_turn: false,
+  sync_scheduled: false,
+  schedule_times: ["12:00", "18:00"],
+  sync_profile_auto: false,
+};
 
 export interface AgentsViewProps {
   live: LiveStatusState;
+}
+
+function sameScopeSet(a: string[], b: string[]): boolean {
+  const sa = new Set(a);
+  const sb = new Set(b);
+  if (sa.size !== sb.size) return false;
+  for (const item of sa) {
+    if (!sb.has(item)) return false;
+  }
+  return true;
+}
+
+function normalizeScopesAfterToggle(prev: string[], scope: string): string[] {
+  const next = new Set(prev);
+  if (next.has(scope)) {
+    next.delete(scope);
+    if (scope === "admin") {
+      next.delete("delete:any");
+    }
+  } else {
+    if (scope === "delete:any" && !next.has("admin")) {
+      return prev;
+    }
+    next.add(scope);
+  }
+  return Array.from(next);
+}
+
+function clampSyncPolicyWithScopes(policy: SyncPolicy, scopes: string[]): SyncPolicy {
+  const canWorkWrite = scopes.includes("work:write") || scopes.includes("write") || scopes.includes("owner");
+  const canProfileWrite =
+    scopes.includes("profile:write") || scopes.includes("write") || scopes.includes("owner");
+  return {
+    ...policy,
+    sync_on_turn: canWorkWrite ? policy.sync_on_turn : false,
+    sync_scheduled: canWorkWrite ? policy.sync_scheduled : false,
+    sync_profile_auto: canProfileWrite ? policy.sync_profile_auto : false,
+    schedule_times: policy.schedule_times.length > 0 ? policy.schedule_times : ["12:00", "18:00"],
+  };
+}
+
+function PermissionMatrixEditor({
+  scopes,
+  onChange,
+}: {
+  scopes: string[];
+  onChange: (nextScopes: string[]) => void;
+}) {
+  const { t } = useI18n();
+  const hasAdmin = scopes.includes("admin");
+
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1.5">
+        <div className="text-xs font-medium text-[var(--text-muted)]">{t("快捷权限模板")}</div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {PERMISSION_PRESETS.map((preset) => {
+            const active = sameScopeSet(scopes, preset.scopes);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onChange([...preset.scopes])}
+                className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                  active
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-secondary)]"
+                }`}
+              >
+                <div className="text-xs font-semibold text-[var(--text-primary)]">{t(preset.label)}</div>
+                <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                  {t(preset.description)}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="text-xs font-medium text-[var(--text-muted)]">{t("分信息类读写矩阵")}</div>
+        <div className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+          <table className="w-full border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-secondary)]/50 text-xs text-[var(--text-muted)]">
+                <th className="px-3 py-2 text-left font-medium">{t("信息类别")}</th>
+                <th className="w-20 px-3 py-2 text-center font-medium">{t("读取")}</th>
+                <th className="w-20 px-3 py-2 text-center font-medium">{t("写入")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {INFO_CATEGORIES.map((cat) => {
+                const { title, hint } = categoryLabel(cat, t);
+                const readKey = `${cat}:read`;
+                const writeKey = `${cat}:write`;
+                return (
+                  <tr
+                    key={cat}
+                    className="border-b border-[var(--border-hairline)]/70 last:border-b-0"
+                  >
+                    <td className="px-3 py-2">
+                      <div className="text-xs font-medium text-[var(--text-primary)]">{title}</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">{hint}</div>
+                    </td>
+                    <td className="px-3 py-2 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`${title} ${t("读取")}`}
+                        checked={scopes.includes(readKey)}
+                        onChange={() => onChange(normalizeScopesAfterToggle(scopes, readKey))}
+                      />
+                    </td>
+                    <td className="px-3 py-2 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`${title} ${t("写入")}`}
+                        checked={scopes.includes(writeKey)}
+                        onChange={() => onChange(normalizeScopesAfterToggle(scopes, writeKey))}
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="text-xs font-medium text-[var(--text-muted)]">{t("删除与管理权限")}</div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <label className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              className="mt-0.5 shrink-0"
+              checked={scopes.includes("delete:own")}
+              onChange={() => onChange(normalizeScopesAfterToggle(scopes, "delete:own"))}
+            />
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">{t("仅删自己创建的记录")}</div>
+              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">delete:own</div>
+            </div>
+          </label>
+
+          <label className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              className="mt-0.5 shrink-0"
+              checked={hasAdmin}
+              onChange={() => onChange(normalizeScopesAfterToggle(scopes, "admin"))}
+            />
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">{t("管理 Locket")}</div>
+              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {t("允许修改设置与接入")}
+              </div>
+            </div>
+          </label>
+
+          <label
+            className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+              hasAdmin
+                ? "border-[var(--bad-border)] bg-[var(--bad-bg)]/35 cursor-pointer"
+                : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] opacity-60 cursor-not-allowed"
+            }`}
+          >
+            <input
+              type="checkbox"
+              className="mt-0.5 shrink-0"
+              disabled={!hasAdmin}
+              checked={hasAdmin && scopes.includes("delete:any")}
+              onChange={() => onChange(normalizeScopesAfterToggle(scopes, "delete:any"))}
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-[var(--text-primary)]">
+                  {t("删任意来源记录")}
+                </span>
+                <Badge tone="bad">{t("高敏感")}</Badge>
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {hasAdmin ? t("可删除其他 Agent 或录音记忆") : t("需先勾选「管理 Locket」")}
+              </div>
+            </div>
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SyncPolicyEditor({
+  scopes,
+  policy,
+  isCloudLlm,
+  onChange,
+}: {
+  scopes: string[];
+  policy: SyncPolicy;
+  isCloudLlm: boolean;
+  onChange: (next: SyncPolicy) => void;
+}) {
+  const { t } = useI18n();
+  const [newTime, setNewTime] = useState("21:00");
+
+  const hasWorkWrite =
+    scopes.includes("work:write") || scopes.includes("write") || scopes.includes("owner");
+  const hasProfileWrite =
+    scopes.includes("profile:write") || scopes.includes("write") || scopes.includes("owner");
+  const anySyncEnabled = policy.sync_on_turn || policy.sync_scheduled || policy.sync_profile_auto;
+
+  const handleAddTime = () => {
+    const trimmed = newTime.trim();
+    if (!/^\d{2}:\d{2}$/.test(trimmed)) return;
+    if (policy.schedule_times.includes(trimmed)) return;
+    onChange({
+      ...policy,
+      schedule_times: [...policy.schedule_times, trimmed].sort(),
+    });
+  };
+
+  const handleRemoveTime = (timeStr: string) => {
+    const filtered = policy.schedule_times.filter((item) => item !== timeStr);
+    onChange({
+      ...policy,
+      schedule_times: filtered.length > 0 ? filtered : ["12:00", "18:00"],
+    });
+  };
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs font-semibold text-[var(--text-primary)]">{t("记忆同步")}</div>
+        <span className="text-[11px] text-[var(--text-muted)]">
+          {t("Agent 可调用 MCP get_my_permissions 实时读取规则，无需轮换令牌")}
+        </span>
+      </div>
+
+      <div className="space-y-2">
+        <label
+          className={`flex items-start gap-2 text-xs ${
+            hasWorkWrite ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
+          }`}
+        >
+          <input
+            type="checkbox"
+            className="mt-0.5 shrink-0"
+            disabled={!hasWorkWrite}
+            checked={hasWorkWrite && policy.sync_on_turn}
+            onChange={(e) => onChange({ ...policy, sync_on_turn: e.target.checked })}
+          />
+          <span>{t("每次完成任务/每轮结束上报核心进展（≤100 字，需 work:write）")}</span>
+        </label>
+
+        <div className="space-y-1.5">
+          <label
+            className={`flex items-start gap-2 text-xs ${
+              hasWorkWrite ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
+            }`}
+          >
+            <input
+              type="checkbox"
+              className="mt-0.5 shrink-0"
+              disabled={!hasWorkWrite}
+              checked={hasWorkWrite && policy.sync_scheduled}
+              onChange={(e) => onChange({ ...policy, sync_scheduled: e.target.checked })}
+            />
+            <span>{t("定时汇总补漏（默认 12:00, 18:00，可编辑时间列表，需 work:write）")}</span>
+          </label>
+
+          {hasWorkWrite && policy.sync_scheduled && (
+            <div className="ml-5 flex flex-wrap items-center gap-1.5">
+              {policy.schedule_times.map((tm) => (
+                <span
+                  key={tm}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 font-mono text-xs"
+                >
+                  <span>{tm}</span>
+                  {policy.schedule_times.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label={t("移除时间 {0}", tm)}
+                      onClick={() => handleRemoveTime(tm)}
+                      className="cursor-pointer border-0 bg-transparent p-0 text-[var(--text-muted)] hover:text-[var(--bad-fg)]"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </span>
+              ))}
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="time"
+                  value={newTime}
+                  onChange={(e) => setNewTime(e.target.value)}
+                  className="lk-input px-2 py-0.5 text-xs"
+                />
+                <Button size="sm" onClick={handleAddTime}>
+                  {t("添加时间")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <label
+          className={`flex items-start gap-2 text-xs ${
+            hasProfileWrite ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
+          }`}
+        >
+          <input
+            type="checkbox"
+            className="mt-0.5 shrink-0"
+            disabled={!hasProfileWrite}
+            checked={hasProfileWrite && policy.sync_profile_auto}
+            onChange={(e) => onChange({ ...policy, sync_profile_auto: e.target.checked })}
+          />
+          <span>{t("自动上报观察到的用户偏好与画像（需 profile:write）")}</span>
+        </label>
+      </div>
+
+      {anySyncEnabled && (
+        <Banner tone="info" className="text-xs">
+          {t("生成和上传记忆可能增加客户端 Token 消耗，首次同步通常消耗更高。")}
+        </Banner>
+      )}
+
+      {isCloudLlm && (
+        <Banner tone="warn" className="text-xs">
+          {t(
+            "当前使用云端整理模型，Agent 上报的项目进展摘要也会发送给该模型提供商用于整理与合并建议。",
+          )}
+        </Banner>
+      )}
+    </div>
+  );
+}
+
+function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn }) {
+  if (scopes.includes("owner")) {
+    return <Badge tone="accent">{t("所有者")}</Badge>;
+  }
+  const pills: Array<{ key: string; label: string; tone?: "neutral" | "bad" | "accent" }> = [];
+  const shortNames: Record<string, string> = {
+    profile: t("画像"),
+    work: t("项目"),
+    commitments: t("待办"),
+    memory: t("记忆"),
+    transcript: t("转写"),
+  };
+  const hasLegacyRead = scopes.includes("read");
+  const hasLegacyWrite = scopes.includes("write");
+
+  for (const cat of INFO_CATEGORIES) {
+    const r = hasLegacyRead || scopes.includes(`${cat}:read`);
+    const w = hasLegacyWrite || scopes.includes(`${cat}:write`);
+    if (r && w) {
+      pills.push({ key: cat, label: `${shortNames[cat]}:${t("读/写")}` });
+    } else if (r) {
+      pills.push({ key: cat, label: `${shortNames[cat]}:${t("只读")}` });
+    } else if (w) {
+      pills.push({ key: cat, label: `${shortNames[cat]}:${t("只写")}` });
+    }
+  }
+  if (scopes.includes("delete:any")) {
+    pills.push({ key: "delete:any", label: t("删任意"), tone: "bad" });
+  } else if (scopes.includes("delete:own") || scopes.includes("delete")) {
+    pills.push({ key: "delete:own", label: t("删自己") });
+  }
+  if (scopes.includes("admin")) {
+    pills.push({ key: "admin", label: "admin", tone: "accent" });
+  }
+
+  return (
+    <div className="flex flex-wrap gap-1">
+      {pills.map((p) => (
+        <Badge key={p.key} tone={p.tone ?? "neutral"}>
+          {p.label}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
+function SyncStatusCell({
+  syncConfig,
+  lang,
+  t,
+}: {
+  syncConfig?: AgentSyncConfig;
+  lang: "zh" | "en";
+  t: TranslateFn;
+}) {
+  if (!syncConfig) {
+    return <Badge>{t("未配置")}</Badge>;
+  }
+  const anyEnabled =
+    syncConfig.sync_on_turn || syncConfig.sync_scheduled || syncConfig.sync_profile_auto;
+  const state = syncConfig.client_sync_state;
+
+  return (
+    <div className="space-y-1 text-xs">
+      <div className="flex flex-wrap items-center gap-1">
+        {state === "error" ? (
+          <Badge tone="bad">{t("异常")}</Badge>
+        ) : state === "active" ? (
+          <Badge tone="ok">
+            {syncConfig.last_report_at
+              ? t("已生效 · 最近上报 {0}", fmtTime(syncConfig.last_report_at, lang))
+              : t("已生效")}
+          </Badge>
+        ) : anyEnabled || state === "awaiting_client" ? (
+          <Badge tone="warn">{t("等待客户端应用")}</Badge>
+        ) : (
+          <Badge>{t("未配置")}</Badge>
+        )}
+
+        {syncConfig.sync_scheduled && syncConfig.schedule_confirmed_at && (
+          <Badge tone="local">{t("定时已确认")}</Badge>
+        )}
+      </div>
+
+      {syncConfig.last_sync_note && (
+        <div className="max-w-xs truncate text-[11px] text-[var(--text-muted)]" title={syncConfig.last_sync_note}>
+          {syncConfig.last_sync_note}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function SetupInstructions({
@@ -141,6 +606,7 @@ function SetupInstructions({
 
 export function AgentsView({ live }: AgentsViewProps) {
   const { t, tb, lang } = useI18n();
+  const { toast } = useToast();
   const confirm = useConfirm();
   const act = useConsoleAction(live);
 
@@ -151,24 +617,46 @@ export function AgentsView({ live }: AgentsViewProps) {
   // Builder state
   const [client, setClient] = useState<string>("kiro");
   const [name, setName] = useState<string>(DEFAULT_NAMES.kiro);
-  const [scopes, setScopes] = useState<string[]>(["read", "write"]);
+  const [scopes, setScopes] = useState<string[]>([...PERMISSION_PRESETS[0].scopes]);
+  const [syncPolicy, setSyncPolicy] = useState<SyncPolicy>({ ...DEFAULT_SYNC_POLICY });
   const [viaOptions, setViaOptions] = useState<ConnectionOption[]>([]);
   const [via, setVia] = useState<string>("local");
   const [publicAdminConfirmed, setPublicAdminConfirmed] = useState(false);
   const [creating, setCreating] = useState(false);
+
+  // Live preview in Create builder
+  const [showCreatePreview, setShowCreatePreview] = useState(false);
+  const [createPreviewPrompt, setCreatePreviewPrompt] = useState<{ zh: string; en: string } | null>(null);
+  const [loadingCreatePreview, setLoadingCreatePreview] = useState(false);
 
   // Result card
   const [createdResult, setCreatedResult] = useState<ConnectionResult | null>(null);
   const [promptLang, setPromptLang] = useState<"zh" | "en">(lang);
   const resultRef = useRef<HTMLDivElement | null>(null);
 
-  // Scope edit modal
+  // Edit modal (permissions + sync + prompt without rotation)
   const [editingToken, setEditingToken] = useState<TokenInfo | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [editingDetail, setEditingDetail] = useState<ConnectionDetailResponse | null>(null);
   const [editingScopes, setEditingScopes] = useState<string[]>([]);
-  const [savingScopes, setSavingScopes] = useState(false);
+  const [editingSyncPolicy, setEditingSyncPolicy] = useState<SyncPolicy>({ ...DEFAULT_SYNC_POLICY });
+  const [editingGeneratedPrompt, setEditingGeneratedPrompt] = useState<{ zh: string; en: string }>({
+    zh: "",
+    en: "",
+  });
+  const [editingCustomPrompt, setEditingCustomPrompt] = useState<{ zh: string | null; en: string | null }>({
+    zh: null,
+    en: null,
+  });
+  const [editPromptLang, setEditPromptLang] = useState<"zh" | "en">(lang);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [copiedEditPrompt, setCopiedEditPrompt] = useState(false);
+
+  const isCloudLlm = live.status?.privacy.llm.mode === "cloud";
 
   useEffect(() => {
     setPromptLang(lang);
+    setEditPromptLang(lang);
   }, [lang]);
 
   const loadTokensAndLog = useCallback(async () => {
@@ -209,6 +697,45 @@ export function AgentsView({ live }: AgentsViewProps) {
     void loadViaOptions(client);
   }, [client, loadViaOptions]);
 
+  // Live preview prompt for Create form
+  useEffect(() => {
+    if (!showCreatePreview) return;
+    const timer = window.setTimeout(async () => {
+      setLoadingCreatePreview(true);
+      try {
+        const res = await apiPost<{ zh: string; en: string }>("/api/admin/connections/preview_prompt", {
+          scopes,
+          sync_policy: syncPolicy,
+        });
+        setCreatePreviewPrompt(res);
+      } catch {
+        // ignore transient preview error
+      } finally {
+        setLoadingCreatePreview(false);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [showCreatePreview, scopes, syncPolicy]);
+
+  // Live preview prompt for Edit Modal
+  useEffect(() => {
+    if (!editingToken || loadingDetail) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiPost<{ zh: string; en: string }>("/api/admin/connections/preview_prompt", {
+          scopes: editingScopes,
+          sync_policy: editingSyncPolicy,
+        });
+        if (res.zh || res.en) {
+          setEditingGeneratedPrompt(res);
+        }
+      } catch {
+        // ignore transient preview error
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [editingToken, loadingDetail, editingScopes, editingSyncPolicy]);
+
   const handleClientChange = (nextClient: string) => {
     setClient(nextClient);
     const trimmed = name.trim();
@@ -217,11 +744,18 @@ export function AgentsView({ live }: AgentsViewProps) {
     }
   };
 
-  const toggleScope = (sc: string) => {
-    setScopes((prev) => (prev.includes(sc) ? prev.filter((item) => item !== sc) : [...prev, sc]));
+  const handleCreateScopesChange = (nextScopes: string[]) => {
+    setScopes(nextScopes);
+    setSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
   };
 
-  const needsPublicAdminConfirm = via === "public" && scopes.includes("admin");
+  const handleEditScopesChange = (nextScopes: string[]) => {
+    setEditingScopes(nextScopes);
+    setEditingSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
+  };
+
+  const needsPublicAdminConfirm =
+    via === "public" && (scopes.includes("admin") || scopes.includes("delete:any"));
 
   const handleCreate = async () => {
     setCreating(true);
@@ -233,6 +767,7 @@ export function AgentsView({ live }: AgentsViewProps) {
           via,
           scopes,
           confirm: publicAdminConfirmed,
+          sync_policy: syncPolicy,
         }),
       );
       if (res) {
@@ -245,29 +780,87 @@ export function AgentsView({ live }: AgentsViewProps) {
     }
   };
 
-  const openEditScopes = (tok: TokenInfo) => {
+  const openEditModal = async (tok: TokenInfo) => {
     setEditingToken(tok);
-    setEditingScopes([...tok.scopes]);
+    setLoadingDetail(true);
+    setEditingDetail(null);
+    const fallbackScopes = expandScopesForEditor(tok.scopes);
+    setEditingScopes(fallbackScopes);
+    setEditingSyncPolicy(
+      tok.sync_config
+        ? clampSyncPolicyWithScopes(
+            {
+              sync_on_turn: tok.sync_config.sync_on_turn,
+              sync_scheduled: tok.sync_config.sync_scheduled,
+              schedule_times: tok.sync_config.schedule_times?.length
+                ? tok.sync_config.schedule_times
+                : ["12:00", "18:00"],
+              sync_profile_auto: tok.sync_config.sync_profile_auto,
+            },
+            fallbackScopes,
+          )
+        : { ...DEFAULT_SYNC_POLICY },
+    );
+    setEditingCustomPrompt({
+      zh: tok.sync_config?.custom_prompt_zh ?? null,
+      en: tok.sync_config?.custom_prompt_en ?? null,
+    });
+    try {
+      const detail = await apiGet<ConnectionDetailResponse>(
+        `/api/admin/connections/detail?${new URLSearchParams({ name: tok.name })}`,
+      );
+      setEditingDetail(detail);
+      const nextScopes = expandScopesForEditor(detail.scopes ?? tok.scopes);
+      setEditingScopes(nextScopes);
+      const sc = detail.sync_config;
+      if (sc) {
+        setEditingSyncPolicy(
+          clampSyncPolicyWithScopes(
+            {
+              sync_on_turn: sc.sync_on_turn,
+              sync_scheduled: sc.sync_scheduled,
+              schedule_times: sc.schedule_times?.length ? sc.schedule_times : ["12:00", "18:00"],
+              sync_profile_auto: sc.sync_profile_auto,
+            },
+            nextScopes,
+          ),
+        );
+        setEditingCustomPrompt({
+          zh: sc.custom_prompt_zh ?? null,
+          en: sc.custom_prompt_en ?? null,
+        });
+      }
+      setEditingGeneratedPrompt(detail.generated_prompt ?? detail.prompt ?? { zh: "", en: "" });
+    } catch {
+      // Fall back to token info already populated
+    } finally {
+      setLoadingDetail(false);
+    }
   };
 
-  const handleSaveScopes = async () => {
+  const handleSaveEdit = async () => {
     if (!editingToken) return;
-    setSavingScopes(true);
+    setSavingEdit(true);
     try {
       const res = await act(
         () =>
           apiPost("/api/admin/connections/update", {
             name: editingToken.name,
             scopes: editingScopes,
+            sync_policy: editingSyncPolicy,
+            custom_prompt: {
+              zh: editingCustomPrompt.zh ?? "",
+              en: editingCustomPrompt.en ?? "",
+            },
           }),
-        t("权限已修改,立即生效"),
+        t("权限与提示词已更新，立即生效（令牌不变）"),
       );
       if (res) {
         setEditingToken(null);
         await loadTokensAndLog();
       }
     } finally {
-      setSavingScopes(false);
+      setSavingEdit(false);
     }
   };
 
@@ -308,9 +901,30 @@ export function AgentsView({ live }: AgentsViewProps) {
     await loadTokensAndLog();
   };
 
+  const handleCopyEditPrompt = async () => {
+    const text = editingCustomPrompt[editPromptLang] ?? editingGeneratedPrompt[editPromptLang] ?? "";
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedEditPrompt(true);
+      toast(t("已复制"));
+      window.setTimeout(() => setCopiedEditPrompt(false), 1800);
+    } catch {
+      toast(t("复制失败,请手动选中复制"), true);
+    }
+  };
+
   const agentTokens = tokens.filter((tok) => !tok.device && !isPhoneToken(tok));
   const liveTokens = agentTokens.filter((tok) => !tok.revoked);
   const revokedCount = agentTokens.length - liveTokens.length;
+
+  const activeEditPromptText =
+    editingCustomPrompt[editPromptLang] ?? editingGeneratedPrompt[editPromptLang] ?? "";
+  const isCustomEditPrompt = editingCustomPrompt[editPromptLang] !== null;
+
+  const resultPromptMap = useMemo(() => {
+    if (!createdResult) return { zh: "", en: "" };
+    return createdResult.prompt;
+  }, [createdResult]);
 
   return (
     <div className="space-y-4">
@@ -359,24 +973,14 @@ export function AgentsView({ live }: AgentsViewProps) {
             </label>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--text-muted)]">{t("权限")}</div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {SCOPE_IDS.map((sc) => (
-                <label
-                  key={sc}
-                  className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={scopes.includes(sc)}
-                    onChange={() => toggleScope(sc)}
-                  />
-                  <span>{scopeLabel(sc, t)}</span>
-                </label>
-              ))}
-            </div>
-          </div>
+          <PermissionMatrixEditor scopes={scopes} onChange={handleCreateScopesChange} />
+
+          <SyncPolicyEditor
+            scopes={scopes}
+            policy={syncPolicy}
+            isCloudLlm={isCloudLlm}
+            onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
+          />
 
           <div className="space-y-1.5">
             <div className="text-xs font-medium text-[var(--text-muted)]">{t("接入方式")}</div>
@@ -445,11 +1049,53 @@ export function AgentsView({ live }: AgentsViewProps) {
             </Banner>
           )}
 
-          <div>
-            <Button variant="primary" disabled={creating} onClick={handleCreate}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>{t("创建并接入")}</span>
-            </Button>
+          {/* Live Prompt Preview toggle in Create builder */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="primary" disabled={creating} onClick={handleCreate}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>{t("创建并接入")}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowCreatePreview((prev) => !prev)}
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{showCreatePreview ? t("收起提示词预览") : t("实时预览提示词")}</span>
+              </Button>
+            </div>
+
+            {showCreatePreview && (
+              <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/30 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    <span>{t("根据当前权限与同步规则实时生成")}</span>
+                    {loadingCreatePreview && (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    )}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant={promptLang === "zh" ? "primary" : "default"}
+                      onClick={() => setPromptLang("zh")}
+                    >
+                      ZH
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={promptLang === "en" ? "primary" : "default"}
+                      onClick={() => setPromptLang("en")}
+                    >
+                      EN
+                    </Button>
+                  </div>
+                </div>
+                {createPreviewPrompt && <CopyBox text={createPreviewPrompt[promptLang] || ""} />}
+              </div>
+            )}
           </div>
         </div>
       </Card>
@@ -486,6 +1132,14 @@ export function AgentsView({ live }: AgentsViewProps) {
                 <dd className="m-0 text-xs self-center">
                   {createdResult.scopes.map((sc) => scopeLabel(sc, t)).join(t("、"))}
                 </dd>
+                {createdResult.sync_config && (
+                  <>
+                    <dt className="text-[var(--text-muted)]">{t("记忆同步")}</dt>
+                    <dd className="m-0 text-xs self-center">
+                      <SyncStatusCell syncConfig={createdResult.sync_config} lang={lang} t={t} />
+                    </dd>
+                  </>
+                )}
               </dl>
 
               {createdResult.notes?.map((note, idx) => (
@@ -527,7 +1181,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                     </Button>
                   </div>
                 </div>
-                <CopyBox text={createdResult.prompt[promptLang]} />
+                <CopyBox text={resultPromptMap[promptLang]} />
               </div>
             </div>
           </Card>
@@ -548,6 +1202,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                     <th>{t("客户端")}</th>
                     <th>{t("接入方式")}</th>
                     <th>{t("权限")}</th>
+                    <th>{t("同步状态")}</th>
                     <th>{t("创建")}</th>
                     <th className="text-right">{t("操作")}</th>
                   </tr>
@@ -561,11 +1216,10 @@ export function AgentsView({ live }: AgentsViewProps) {
                         <td className="text-sm">{clientLabel(tok.client, t)}</td>
                         <td className="text-sm">{viaLabel(tok.via, t)}</td>
                         <td className="text-xs text-[var(--text-muted)]">
-                          <div className="flex flex-wrap gap-1">
-                            {tok.scopes.map((sc) => (
-                              <Badge key={sc}>{sc}</Badge>
-                            ))}
-                          </div>
+                          <CompactScopeBadges scopes={tok.scopes} t={t} />
+                        </td>
+                        <td>
+                          <SyncStatusCell syncConfig={tok.sync_config} lang={lang} t={t} />
                         </td>
                         <td className="text-xs tabular-nums text-[var(--text-muted)]">
                           <div>{fmtTime(tok.created_at, lang)}</div>
@@ -580,9 +1234,9 @@ export function AgentsView({ live }: AgentsViewProps) {
                             </span>
                           ) : (
                             <div className="inline-flex flex-wrap justify-end gap-1.5">
-                              <Button size="sm" onClick={() => openEditScopes(tok)}>
+                              <Button size="sm" onClick={() => openEditModal(tok)}>
                                 <Shield className="h-3 w-3" aria-hidden="true" />
-                                <span>{t("修改权限")}</span>
+                                <span>{t("权限与提示词")}</span>
                               </Button>
                               <Button size="sm" onClick={() => handleRotate(tok)}>
                                 <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -661,42 +1315,112 @@ export function AgentsView({ live }: AgentsViewProps) {
         </div>
       </details>
 
-      {/* Edit Scopes Modal */}
+      {/* Edit Permissions, Sync Policy & Prompt Modal */}
       <Modal
         open={editingToken !== null}
         onClose={() => setEditingToken(null)}
         title={
-          editingToken ? `${t("修改权限")} · ${editingToken.name}` : t("修改权限")
+          editingToken ? `${t("权限与提示词")} · ${editingToken.name}` : t("权限与提示词")
         }
-        maxWidthClass="max-w-md"
+        maxWidthClass="max-w-3xl"
         footer={
           <>
             <Button onClick={() => setEditingToken(null)}>{t("取消")}</Button>
-            <Button variant="primary" disabled={savingScopes} onClick={handleSaveScopes}>
-              {t("保存")}
+            <Button
+              variant="primary"
+              disabled={savingEdit || loadingDetail}
+              onClick={handleSaveEdit}
+            >
+              {savingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              <span>{t("保存")}</span>
             </Button>
           </>
         }
       >
-        <div className="space-y-2.5">
-          {SCOPE_IDS.map((sc) => (
-            <label
-              key={sc}
-              className="flex items-center gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm cursor-pointer"
-            >
-              <input
-                type="checkbox"
-                checked={editingScopes.includes(sc)}
-                onChange={() =>
-                  setEditingScopes((prev) =>
-                    prev.includes(sc) ? prev.filter((item) => item !== sc) : [...prev, sc],
-                  )
+        {loadingDetail ? (
+          <div className="flex items-center gap-2 py-8 text-sm text-[var(--text-muted)]">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            <span>{t("加载中…")}</span>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <Banner tone="info" className="text-xs">
+              {t("修改权限、同步规则或提示词均不会轮换令牌，客户端无需重新配置密钥。")}
+            </Banner>
+
+            <PermissionMatrixEditor scopes={editingScopes} onChange={handleEditScopesChange} />
+
+            <SyncPolicyEditor
+              scopes={editingScopes}
+              policy={editingSyncPolicy}
+              isCloudLlm={Boolean(editingDetail?.llm_is_cloud ?? isCloudLlm)}
+              onChange={(next) =>
+                setEditingSyncPolicy(clampSyncPolicyWithScopes(next, editingScopes))
+              }
+            />
+
+            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="m-0 text-sm font-semibold">{t("Agent 提示词")}</h3>
+                  <Badge tone={isCustomEditPrompt ? "accent" : "neutral"}>
+                    {isCustomEditPrompt ? t("已自定义") : t("默认模板")}
+                  </Badge>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant={editPromptLang === "zh" ? "primary" : "default"}
+                    onClick={() => setEditPromptLang("zh")}
+                  >
+                    ZH
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={editPromptLang === "en" ? "primary" : "default"}
+                    onClick={() => setEditPromptLang("en")}
+                  >
+                    EN
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={!isCustomEditPrompt}
+                    onClick={() =>
+                      setEditingCustomPrompt((prev) => ({ ...prev, [editPromptLang]: null }))
+                    }
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("恢复默认模板")}</span>
+                  </Button>
+                  <Button size="sm" onClick={handleCopyEditPrompt}>
+                    {copiedEditPrompt ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{copiedEditPrompt ? t("已复制") : t("复制")}</span>
+                  </Button>
+                </div>
+              </div>
+
+              <textarea
+                rows={10}
+                className="lk-input w-full font-mono text-xs leading-relaxed"
+                value={activeEditPromptText}
+                onChange={(e) =>
+                  setEditingCustomPrompt((prev) => ({
+                    ...prev,
+                    [editPromptLang]: e.target.value,
+                  }))
                 }
               />
-              <span>{scopeLabel(sc, t)}</span>
-            </label>
-          ))}
-        </div>
+              <p className="m-0 text-[11px] text-[var(--text-muted)]">
+                {t("可直接编辑当前语言提示词；点击「恢复默认模板」将随上方权限与同步设置自动生成。")}
+              </p>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
