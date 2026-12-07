@@ -114,7 +114,6 @@ export const INFO_CATEGORIES = [
   "work",
   "commitments",
   "memory",
-  "transcript",
 ] as const;
 
 export type InfoCategory = (typeof INFO_CATEGORIES)[number];
@@ -128,21 +127,15 @@ export interface PermissionPreset {
 
 export const PERMISSION_PRESETS: PermissionPreset[] = [
   {
-    id: "collab",
-    label: "协作开发 Agent",
-    description: "读写用户画像与跨端项目进展，仅删自己创建的记录",
-    scopes: ["profile:read", "profile:write", "work:read", "work:write", "delete:own"],
-  },
-  {
     id: "readonly",
-    label: "只读画像与项目",
-    description: "仅读取用户画像、偏好与项目状态，不写入任何数据",
-    scopes: ["profile:read", "work:read"],
+    label: "只读",
+    description: "仅读取画像、项目进展、待办与日常记忆（含录音转写结果与整理摘要），不写入也不删除",
+    scopes: ["profile:read", "work:read", "commitments:read", "memory:read"],
   },
   {
-    id: "full",
-    label: "完整记忆助手",
-    description: "读写画像、项目、待办与记忆，并读取原始语音转写",
+    id: "collab",
+    label: "协作",
+    description: "读写画像、项目进展、待办与日常记忆（含读取录音转写与摘要），仅删除自己创建的记录",
     scopes: [
       "profile:read",
       "profile:write",
@@ -152,8 +145,24 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       "commitments:write",
       "memory:read",
       "memory:write",
-      "transcript:read",
       "delete:own",
+    ],
+  },
+  {
+    id: "admin",
+    label: "管理",
+    description: "完整读写并可管理 Locket 设置与接入（删除他人记录需额外勾选高敏权限）",
+    scopes: [
+      "profile:read",
+      "profile:write",
+      "work:read",
+      "work:write",
+      "commitments:read",
+      "commitments:write",
+      "memory:read",
+      "memory:write",
+      "delete:own",
+      "admin",
     ],
   },
 ];
@@ -176,6 +185,8 @@ export function expandScopesForEditor(rawScopes: string[]): string[] {
       for (const cat of INFO_CATEGORIES) out.add(`${cat}:write`);
     } else if (sc === "delete") {
       out.add("delete:own");
+    } else if (sc === "transcript:read") {
+      out.add("memory:read");
     } else {
       out.add(sc);
     }
@@ -211,8 +222,7 @@ export function categoryLabel(cat: InfoCategory, t: TranslateFn): { title: strin
     profile: { title: t("画像与偏好"), hint: t("长期画像、技术栈、工作流偏好") },
     work: { title: t("项目与工作进展"), hint: t("跨端共享项目状态、决策与进度") },
     commitments: { title: t("待办与决定"), hint: t("待办事项、承诺与决定核销") },
-    memory: { title: t("日常记忆与观察"), hint: t("摘要、交谈记忆与观察笔记") },
-    transcript: { title: t("原始转写与录音"), hint: t("原始逐句语音转写与音频上传") },
+    memory: { title: t("日常记忆与观察"), hint: t("录音转写结果与整理摘要、交谈记忆与观察笔记") },
   };
   return map[cat];
 }

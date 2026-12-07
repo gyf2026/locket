@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bot,
   Check,
   ChevronDown,
   Copy,
@@ -419,13 +418,15 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
     work: t("项目"),
     commitments: t("待办"),
     memory: t("记忆"),
-    transcript: t("转写"),
   };
   const hasLegacyRead = scopes.includes("read");
   const hasLegacyWrite = scopes.includes("write");
 
   for (const cat of INFO_CATEGORIES) {
-    const r = hasLegacyRead || scopes.includes(`${cat}:read`);
+    const r =
+      hasLegacyRead ||
+      scopes.includes(`${cat}:read`) ||
+      (cat === "memory" && scopes.includes("transcript:read"));
     const w = hasLegacyWrite || scopes.includes(`${cat}:write`);
     if (r && w) {
       pills.push({ key: cat, label: `${shortNames[cat]}:${t("读/写")}` });
@@ -614,10 +615,11 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [logItems, setLogItems] = useState<AdminLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Builder state
+  // Create modal & builder state
+  const [createOpen, setCreateOpen] = useState(false);
   const [client, setClient] = useState<string>("kiro");
   const [name, setName] = useState<string>(DEFAULT_NAMES.kiro);
-  const [scopes, setScopes] = useState<string[]>([...PERMISSION_PRESETS[0].scopes]);
+  const [scopes, setScopes] = useState<string[]>([...PERMISSION_PRESETS[1].scopes]);
   const [syncPolicy, setSyncPolicy] = useState<SyncPolicy>({ ...DEFAULT_SYNC_POLICY });
   const [viaOptions, setViaOptions] = useState<ConnectionOption[]>([]);
   const [via, setVia] = useState<string>("local");
@@ -757,6 +759,16 @@ export function AgentsView({ live }: AgentsViewProps) {
   const needsPublicAdminConfirm =
     via === "public" && (scopes.includes("admin") || scopes.includes("delete:any"));
 
+  const openCreateModal = () => {
+    setClient("kiro");
+    setName(DEFAULT_NAMES.kiro);
+    setScopes([...PERMISSION_PRESETS[1].scopes]);
+    setSyncPolicy({ ...DEFAULT_SYNC_POLICY });
+    setPublicAdminConfirmed(false);
+    setShowCreatePreview(false);
+    setCreateOpen(true);
+  };
+
   const handleCreate = async () => {
     setCreating(true);
     try {
@@ -772,8 +784,12 @@ export function AgentsView({ live }: AgentsViewProps) {
       );
       if (res) {
         setCreatedResult(res);
+        setCreateOpen(false);
         setPublicAdminConfirmed(false);
         await loadTokensAndLog();
+        window.setTimeout(() => {
+          resultRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }, 50);
       }
     } finally {
       setCreating(false);
@@ -932,268 +948,12 @@ export function AgentsView({ live }: AgentsViewProps) {
         <h1 className="m-0 text-xl font-semibold tracking-tight">{t("外部Agent集成")}</h1>
       </div>
 
-      {/* Connection Builder */}
-      <Card
-        title={
-          <span className="flex items-center gap-1.5">
-            <Bot className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-            <span>{t("接入 Agent")}</span>
-          </span>
-        }
-        subtitle={t(
-          "选客户端、权限和接入方式,创建后点一下或复制一条命令就能接入,并附推荐提示词。每个 Agent 用一份接入,可以建多份。填写密钥始终只能在这里由你完成。",
-        )}
-      >
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">{t("客户端")}</span>
-              <select
-                className="lk-input w-full text-sm"
-                value={client}
-                onChange={(e) => handleClientChange(e.target.value)}
-              >
-                {CLIENT_IDS.map((id) => (
-                  <option key={id} value={id}>
-                    {clientLabel(id, t)}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">{t("名称")}</span>
-              <input
-                type="text"
-                className="lk-input w-full text-sm"
-                placeholder={t("名称,如 claude、cursor、phone")}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-          </div>
-
-          <PermissionMatrixEditor scopes={scopes} onChange={handleCreateScopesChange} />
-
-          <SyncPolicyEditor
-            scopes={scopes}
-            policy={syncPolicy}
-            isCloudLlm={isCloudLlm}
-            onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
-          />
-
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--text-muted)]">{t("接入方式")}</div>
-            <div className="space-y-2">
-              {viaOptions.map((opt) => {
-                const targetHash = opt.page
-                  ? resolveLegacyHash(`#/${opt.page}`) ?? `#/${opt.page}`
-                  : "#/console/devices?tab=network";
-                return (
-                  <label
-                    key={opt.via}
-                    className={`flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm ${
-                      opt.available ? "cursor-pointer" : "opacity-65"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="agent-via"
-                      value={opt.via}
-                      checked={via === opt.via}
-                      disabled={!opt.available}
-                      onChange={() => setVia(opt.via)}
-                    />
-                    <span className="font-medium">{viaLabel(opt.via, t)}</span>
-                    {opt.available ? (
-                      opt.url && (
-                        <span className="font-mono text-xs text-[var(--text-muted)]">
-                          {opt.url}
-                        </span>
-                      )
-                    ) : (
-                      <span className="text-xs text-[var(--text-muted)]">
-                        {opt.reason ? tb(opt.reason) : ""}{" "}
-                        {opt.page && (
-                          <button
-                            type="button"
-                            className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent)] hover:underline"
-                            onClick={() => navigateTo(targetHash)}
-                          >
-                            {t("去设置")}
-                          </button>
-                        )}
-                      </span>
-                    )}
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          {needsPublicAdminConfirm && (
-            <Banner tone="warn">
-              <label className="inline-flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 shrink-0"
-                  checked={publicAdminConfirmed}
-                  onChange={(e) => setPublicAdminConfirmed(e.target.checked)}
-                />
-                <span>
-                  {t(
-                    "我了解:公网接入带管理权限,任何拿到令牌的人都能改我的 Locket 设置。",
-                  )}
-                </span>
-              </label>
-            </Banner>
-          )}
-
-          {/* Live Prompt Preview toggle in Create builder */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="primary" disabled={creating} onClick={handleCreate}>
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                <span>{t("创建并接入")}</span>
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowCreatePreview((prev) => !prev)}
-              >
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{showCreatePreview ? t("收起提示词预览") : t("实时预览提示词")}</span>
-              </Button>
-            </div>
-
-            {showCreatePreview && (
-              <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/30 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
-                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                    <span>{t("根据当前权限与同步规则实时生成")}</span>
-                    {loadingCreatePreview && (
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    )}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      size="sm"
-                      variant={promptLang === "zh" ? "primary" : "default"}
-                      onClick={() => setPromptLang("zh")}
-                    >
-                      ZH
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={promptLang === "en" ? "primary" : "default"}
-                      onClick={() => setPromptLang("en")}
-                    >
-                      EN
-                    </Button>
-                  </div>
-                </div>
-                {createPreviewPrompt && <CopyBox text={createPreviewPrompt[promptLang] || ""} />}
-              </div>
-            )}
-          </div>
-        </div>
-      </Card>
-
-      {/* Connection Setup Result */}
-      {createdResult && (
-        <div ref={resultRef}>
-          <Card
-            title={
-              <span className="flex items-center gap-1.5">
-                <KeyRound className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-                <span>{createdResult.name}</span>
-              </span>
-            }
-          >
-            <div className="space-y-4">
-              <Banner tone="info">
-                {t(
-                  "接入 {0} 已创建,令牌只显示这一次。不用时在下面的列表里吊销。",
-                  createdResult.name,
-                )}
-              </Banner>
-
-              <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5 text-sm">
-                <dt className="text-[var(--text-muted)]">{t("客户端")}</dt>
-                <dd className="m-0 font-medium">{clientLabel(createdResult.client, t)}</dd>
-                <dt className="text-[var(--text-muted)]">{t("接入方式")}</dt>
-                <dd className="m-0">{viaLabel(createdResult.via, t)}</dd>
-                <dt className="text-[var(--text-muted)]">{t("地址")}</dt>
-                <dd className="m-0 font-mono text-xs self-center break-all">
-                  {createdResult.url}
-                </dd>
-                <dt className="text-[var(--text-muted)]">{t("权限")}</dt>
-                <dd className="m-0 text-xs self-center">
-                  {createdResult.scopes.map((sc) => scopeLabel(sc, t)).join(t("、"))}
-                </dd>
-                {createdResult.sync_config && (
-                  <>
-                    <dt className="text-[var(--text-muted)]">{t("记忆同步")}</dt>
-                    <dd className="m-0 text-xs self-center">
-                      <SyncStatusCell syncConfig={createdResult.sync_config} lang={lang} t={t} />
-                    </dd>
-                  </>
-                )}
-              </dl>
-
-              {createdResult.notes?.map((note, idx) => (
-                <Banner key={idx} tone="warn">
-                  {tb(note)}
-                </Banner>
-              ))}
-
-              <SetupInstructions
-                clientId={createdResult.client}
-                setup={createdResult.setup}
-                token={createdResult.token}
-              />
-
-              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="m-0 text-sm font-semibold">{t("推荐提示词")}</h3>
-                    <p className="mt-0.5 mb-0 text-xs text-[var(--text-muted)]">
-                      {t(
-                        "粘贴到这个 Agent 的规则、指令或系统提示词里,它就知道什么时候读、写记忆。",
-                      )}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      size="sm"
-                      variant={promptLang === "zh" ? "primary" : "default"}
-                      onClick={() => setPromptLang("zh")}
-                    >
-                      ZH
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={promptLang === "en" ? "primary" : "default"}
-                      onClick={() => setPromptLang("en")}
-                    >
-                      EN
-                    </Button>
-                  </div>
-                </div>
-                <CopyBox text={resultPromptMap[promptLang]} />
-              </div>
-            </div>
-          </Card>
-        </div>
-      )}
-
-      {/* Active Connections Table */}
+      {/* Active Connections Table (First!) */}
       <Card title={t("已有接入")}>
         {loading ? (
           <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
         ) : liveTokens.length > 0 ? (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <div className="table-wrap">
               <table>
                 <thead>
@@ -1275,7 +1035,282 @@ export function AgentsView({ live }: AgentsViewProps) {
             )}
           </div>
         )}
+
+        <div className="mt-4 border-t border-[var(--border-hairline)] pt-3">
+          <Button variant="primary" onClick={openCreateModal}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>{t("新增接入")}</span>
+          </Button>
+        </div>
       </Card>
+
+      {/* Connection Setup Result */}
+      {createdResult && (
+        <div ref={resultRef}>
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <KeyRound className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <span>{createdResult.name}</span>
+              </span>
+            }
+          >
+            <div className="space-y-4">
+              <Banner tone="info">
+                {t(
+                  "接入 {0} 已创建,令牌只显示这一次。不用时在上面的列表里吊销。",
+                  createdResult.name,
+                )}
+              </Banner>
+
+              <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5 text-sm">
+                <dt className="text-[var(--text-muted)]">{t("客户端")}</dt>
+                <dd className="m-0 font-medium">{clientLabel(createdResult.client, t)}</dd>
+                <dt className="text-[var(--text-muted)]">{t("接入方式")}</dt>
+                <dd className="m-0">{viaLabel(createdResult.via, t)}</dd>
+                <dt className="text-[var(--text-muted)]">{t("地址")}</dt>
+                <dd className="m-0 font-mono text-xs self-center break-all">
+                  {createdResult.url}
+                </dd>
+                <dt className="text-[var(--text-muted)]">{t("权限")}</dt>
+                <dd className="m-0 text-xs self-center">
+                  {createdResult.scopes.map((sc) => scopeLabel(sc, t)).join(t("、"))}
+                </dd>
+                {createdResult.sync_config && (
+                  <>
+                    <dt className="text-[var(--text-muted)]">{t("记忆同步")}</dt>
+                    <dd className="m-0 text-xs self-center">
+                      <SyncStatusCell syncConfig={createdResult.sync_config} lang={lang} t={t} />
+                    </dd>
+                  </>
+                )}
+              </dl>
+
+              {createdResult.notes?.map((note, idx) => (
+                <Banner key={idx} tone="warn">
+                  {tb(note)}
+                </Banner>
+              ))}
+
+              <SetupInstructions
+                clientId={createdResult.client}
+                setup={createdResult.setup}
+                token={createdResult.token}
+              />
+
+              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="m-0 text-sm font-semibold">{t("推荐提示词")}</h3>
+                    <p className="mt-0.5 mb-0 text-xs text-[var(--text-muted)]">
+                      {t(
+                        "粘贴到这个 Agent 的规则、指令或系统提示词里,它就知道什么时候读、写记忆。",
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant={promptLang === "zh" ? "primary" : "default"}
+                      onClick={() => setPromptLang("zh")}
+                    >
+                      ZH
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={promptLang === "en" ? "primary" : "default"}
+                      onClick={() => setPromptLang("en")}
+                    >
+                      EN
+                    </Button>
+                  </div>
+                </div>
+                <CopyBox text={resultPromptMap[promptLang]} />
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* Create Connection Modal */}
+      <Modal
+        open={createOpen}
+        onClose={() => !creating && setCreateOpen(false)}
+        title={t("新增接入")}
+        maxWidthClass="max-w-3xl"
+        footer={
+          <>
+            <Button onClick={() => setCreateOpen(false)} disabled={creating}>
+              {t("取消")}
+            </Button>
+            <Button variant="primary" disabled={creating} onClick={handleCreate}>
+              {creating ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Plus className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span>{t("创建并接入")}</span>
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+            {t(
+              "选客户端、权限和接入方式,创建后点一下或复制一条命令就能接入,并附推荐提示词。每个 Agent 用一份接入,可以建多份。填写密钥始终只能在这里由你完成。",
+            )}
+          </p>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">{t("客户端")}</span>
+              <select
+                className="lk-input w-full text-sm"
+                value={client}
+                onChange={(e) => handleClientChange(e.target.value)}
+              >
+                {CLIENT_IDS.map((id) => (
+                  <option key={id} value={id}>
+                    {clientLabel(id, t)}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">{t("名称")}</span>
+              <input
+                type="text"
+                className="lk-input w-full text-sm"
+                placeholder={t("名称,如 claude、cursor、phone")}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <PermissionMatrixEditor scopes={scopes} onChange={handleCreateScopesChange} />
+
+          <SyncPolicyEditor
+            scopes={scopes}
+            policy={syncPolicy}
+            isCloudLlm={isCloudLlm}
+            onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
+          />
+
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-[var(--text-muted)]">{t("接入方式")}</div>
+            <div className="space-y-2">
+              {viaOptions.map((opt) => {
+                const targetHash = opt.page
+                  ? resolveLegacyHash(`#/${opt.page}`) ?? `#/${opt.page}`
+                  : "#/console/devices?tab=network";
+                return (
+                  <label
+                    key={opt.via}
+                    className={`flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm ${
+                      opt.available ? "cursor-pointer" : "opacity-65"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="agent-via"
+                      value={opt.via}
+                      checked={via === opt.via}
+                      disabled={!opt.available}
+                      onChange={() => setVia(opt.via)}
+                    />
+                    <span className="font-medium">{viaLabel(opt.via, t)}</span>
+                    {opt.available ? (
+                      opt.url && (
+                        <span className="font-mono text-xs text-[var(--text-muted)]">
+                          {opt.url}
+                        </span>
+                      )
+                    ) : (
+                      <span className="text-xs text-[var(--text-muted)]">
+                        {opt.reason ? tb(opt.reason) : ""}{" "}
+                        {opt.page && (
+                          <button
+                            type="button"
+                            className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent)] hover:underline"
+                            onClick={() => {
+                              setCreateOpen(false);
+                              navigateTo(targetHash);
+                            }}
+                          >
+                            {t("去设置")}
+                          </button>
+                        )}
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          {needsPublicAdminConfirm && (
+            <Banner tone="warn">
+              <label className="inline-flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 shrink-0"
+                  checked={publicAdminConfirmed}
+                  onChange={(e) => setPublicAdminConfirmed(e.target.checked)}
+                />
+                <span>
+                  {t(
+                    "我了解:公网接入带管理权限,任何拿到令牌的人都能改我的 Locket 设置。",
+                  )}
+                </span>
+              </label>
+            </Banner>
+          )}
+
+          <div className="space-y-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowCreatePreview((prev) => !prev)}
+            >
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{showCreatePreview ? t("收起提示词预览") : t("实时预览提示词")}</span>
+            </Button>
+
+            {showCreatePreview && (
+              <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/30 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    <span>{t("根据当前权限与同步规则实时生成")}</span>
+                    {loadingCreatePreview && (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    )}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant={promptLang === "zh" ? "primary" : "default"}
+                      onClick={() => setPromptLang("zh")}
+                    >
+                      ZH
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={promptLang === "en" ? "primary" : "default"}
+                      onClick={() => setPromptLang("en")}
+                    >
+                      EN
+                    </Button>
+                  </div>
+                </div>
+                {createPreviewPrompt && <CopyBox text={createPreviewPrompt[promptLang] || ""} />}
+              </div>
+            )}
+          </div>
+        </div>
+      </Modal>
 
       {/* Collapsible Admin Audit Log */}
       <details className="lk-card overflow-hidden">
