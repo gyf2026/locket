@@ -92,10 +92,14 @@ def test_public_via_funnel_or_custom_url(rt: Runtime) -> None:
     assert option(admin, "public")["url"] == "https://locket.example.com/mcp"
 
 
-def test_container_has_no_lan_or_stdio(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_container_lan_requires_host_address_and_stdio_unavailable(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("locket_server.admin.in_container", lambda: True)
-    admin = make_admin(rt, lan=True)
-    assert option(admin, "lan")["available"] is False and "容器" in option(admin, "lan")["reason"]
+    monkeypatch.setenv("LOCKET_SERVER_HOST", "0.0.0.0")
+    rt.apply(load_config())
+    admin = make_admin(rt)
+    assert option(admin, "lan")["available"] is False and "宿主机" in option(admin, "lan")["reason"]
+    admin.set_docker_lan_url(OWNER, "http://locket-host.local:18765")
+    assert option(admin, "lan")["url"] == "http://locket-host.local:18765/mcp"
     info = admin.create_connection(OWNER, "other", ["read"], "local")
     assert "stdio" not in info["setup"]
 

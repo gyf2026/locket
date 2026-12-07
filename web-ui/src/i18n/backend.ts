@@ -1,7 +1,11 @@
 export type Lang = "zh" | "en";
 
 export const BACKEND: Record<string, string> = {
-  "容器里看不到宿主机的局域网地址,请用 Tailscale 或公网方式": "Inside a container the host's LAN address isn't visible. Use Tailscale or the public option.",
+  "请先在「网络接入」页填写 Docker 宿主机的局域网地址": "Enter the Docker host’s LAN address in Network Access first.",
+  "Docker 宿主机地址必须是可供局域网设备访问的 HTTP 地址，例如 http://192.168.1.20:8765": "Use an HTTP address that LAN devices can reach, such as http://192.168.1.20:8765.",
+  "宿主机地址由 LOCKET_ACCESS_DOCKER_LAN_URL 固定": "The host address is set by LOCKET_ACCESS_DOCKER_LAN_URL.",
+  "此设置仅适用于 Docker 部署": "This setting is available in Docker deployments.",
+  "请在 Docker 宿主机上配置 Tailscale": "Configure Tailscale on the Docker host.",
   "先在「网络接入」页打开「允许局域网设备接入」并重启服务": "First turn on \"Allow LAN devices\" on the Network access page and restart the service.",
   "没有找到这台电脑的局域网地址": "No LAN address was found for this computer.",
   "局域网地址是 http,令牌在局域网里明文传输;只在你信任的网络里使用": "The LAN address uses http, so the token travels unencrypted on your network. Use it only on networks you trust.",

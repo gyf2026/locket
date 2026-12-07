@@ -54,6 +54,7 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
             monkeypatch.delenv(key)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: False)
     monkeypatch.setattr("locket_server.app.in_container", lambda: False)
     yield
 
@@ -72,7 +73,7 @@ def make_admin(rt: Runtime, ts: FakeTailscale | None = None) -> AdminService:
 def test_access_status(rt: Runtime) -> None:
     st = make_admin(rt).access_status(AGENT)
     assert st["lan_enabled"] is False and st["host"] == "127.0.0.1"
-    assert st["lan_urls"][0] == {"ip": "192.168.1.20", "ws": "ws://192.168.1.20:8765/ws/audio",
+    assert st["lan_urls"][0] == {"ip": "192.168.1.20", "base": "http://192.168.1.20:8765", "ws": "ws://192.168.1.20:8765/ws/audio",
                                  "ota": "http://192.168.1.20:8765/xiaozhi/ota/"}  # fmt: skip
     assert st["https_url"] is None and st["phone_url"] is None
 
@@ -91,6 +92,55 @@ def test_lan_toggle_locked_by_env(rt: Runtime, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("LOCKET_SERVER_HOST", "0.0.0.0")
     with pytest.raises(InvalidInput, match="环境变量"):
         make_admin(rt).set_lan_access(OWNER, False)
+
+
+def test_docker_host_address_controls_pairing(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: True)
+    monkeypatch.setenv("LOCKET_SERVER_HOST", "0.0.0.0")
+    rt.apply(load_config())
+    rt.started_with = rt.cfg
+    admin = make_admin(rt)
+
+    assert admin.access_status(OWNER)["lan_urls"] == []
+    assert admin.access_status(OWNER)["xiaozhi_setup_bases"] == []
+    with pytest.raises(OwnerOnly):
+        admin.set_docker_lan_url(AGENT, "http://192.168.1.35:18765")
+    with pytest.raises(InvalidInput, match="宿主机"):
+        admin.set_docker_lan_url(OWNER, "http://localhost:8765")
+    with pytest.raises(InvalidInput, match="宿主机"):
+        admin.set_docker_lan_url(OWNER, "http://192.168.1.35:18765/extra")
+
+    host_url = "http://192.168.1.35:18765"
+    assert admin.set_docker_lan_url(OWNER, host_url + "/")["restart_needed"] == []
+    assert load_config().docker_lan_url == host_url
+    admin.set_public_url(OWNER, "https://locket.example.com")
+    st = admin.access_status(OWNER)
+    assert st["xiaozhi_setup_bases"] == [host_url, "https://locket.example.com"]
+    assert st["lan_urls"][0]["ws"] == "ws://192.168.1.35:18765/ws/audio"
+    assert admin.create_device_setup(OWNER, host_url)["url"].startswith(host_url + "/xiaozhi/setup/")
+    with pytest.raises(InvalidInput):
+        admin.create_device_setup(OWNER, "http://192.168.1.20:8765")
+
+    admin.set_docker_lan_url(OWNER, "")
+    assert admin.access_status(OWNER)["xiaozhi_setup_bases"] == ["https://locket.example.com"]
+    with pytest.raises(InvalidInput, match="宿主机"):
+        admin.set_tailscale(OWNER, "serve")
+
+
+def test_docker_lan_url_environment_override(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    admin = make_admin(rt)
+    with pytest.raises(InvalidInput, match="Docker"):
+        admin.set_docker_lan_url(OWNER, "http://locket-host.local:8765")
+    monkeypatch.setenv("LOCKET_ACCESS_DOCKER_LAN_URL", "http://locket-host.local:18765")
+    monkeypatch.setenv("LOCKET_SERVER_HOST", "0.0.0.0")
+    rt.apply(load_config())
+    assert admin.access_status(OWNER)["docker_lan_url"] == ""
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: True)
+    st = admin.access_status(OWNER)
+    assert st["docker_lan_locked"] is True
+    assert st["xiaozhi_setup_bases"] == ["http://locket-host.local:18765"]
+    with pytest.raises(InvalidInput, match="LOCKET_ACCESS_DOCKER_LAN_URL"):
+        admin.set_docker_lan_url(OWNER, "")
 
 
 def test_restart(rt: Runtime) -> None:

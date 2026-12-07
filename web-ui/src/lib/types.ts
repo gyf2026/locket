@@ -397,6 +397,8 @@ export interface AccessStatus {
   in_container: boolean;
   lan_addresses: string[];
   lan_urls: Array<{ ip: string; ws: string; ota: string }>;
+  docker_lan_url: string;
+  docker_lan_locked: boolean;
   tailscale: TailscaleStatus;
   public_url: string;
   require_access_token: boolean;

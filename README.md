@@ -210,6 +210,13 @@ Open `http://localhost:8765/` and log in with that token (from the host the requ
 
 Tested on macOS (Apple Silicon), Windows 11 native, and Docker Desktop on Windows 11.
 
+### Docker networking and device setup
+
+- **Console access.** Compose publishes container port `8765` on host port `8765` by default. Open `http://localhost:8765/` on the host and sign in with the `owner` token created above. If you change the host port, use that port for browsers, devices, and tunnels.
+- **LAN setup.** Go to **Recording & Devices → Network Access → LAN access** and enter an HTTP address that devices can reach on the Docker host, such as `http://192.168.1.20:8765`. Use the host’s LAN IP or a hostname your devices can resolve, and allow access to the published port through the host firewall. In **Add Xiaozhi** or **Add ESP32**, select **Same Local Network** and generate a one-time setup address.
+- **Public setup.** Enable token authentication under **Public Access Protection**, or set `LOCKET_ACCESS_REQUIRE_TOKEN=true` in `locket.env` and recreate the container. Run Tailscale Funnel or another HTTPS tunnel on the Docker host, forwarding to Docker’s published host port, usually `http://127.0.0.1:8765`. Save the public HTTPS address under **Network Access → Remote access over HTTPS**, then generate a one-time setup address in **Add Xiaozhi** or **Add ESP32**. **Add Phone** uses the same HTTPS address for its QR code. For example, run `tailscale funnel --bg --https=8443 http://127.0.0.1:8765` on a host signed in to Tailscale with Funnel permission. Use the returned HTTPS URL, including its port. [Tailscale Funnel CLI reference](https://tailscale.com/docs/reference/tailscale-cli/funnel)
+- **Persistent settings.** Addresses saved in the console take effect immediately and are stored in `/data/locket.toml` in the named volume. You can also set `LOCKET_ACCESS_DOCKER_LAN_URL` and `LOCKET_ACCESS_PUBLIC_URL` in `locket.env` and run `docker compose up -d` to apply them. Environment variables take precedence.
+
 ## Privacy in one paragraph
 
 Audio and transcription stay on your computer by default. Memory organization uses the model provider you pick; for a cloud provider you must confirm once that transcripts, summaries and profile will be sent to that host, and the console always shows what is local and what is cloud. Raw audio retention defaults to 24 hours and can be changed in Privacy & General. Your voiceprint is stored only in the local database. Locket may record people around you: tell them, and pause when appropriate. Details in [docs/PRIVACY.md](docs/PRIVACY.md).

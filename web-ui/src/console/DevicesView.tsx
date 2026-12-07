@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, ChevronDown, Cpu, ExternalLink, Globe, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, Cpu, ExternalLink, Globe, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -35,6 +35,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const rawTab = route.params.get("tab");
   const activeTab: DevicesTab =
     rawTab === "network" || rawTab === "phone" || rawTab === "xiaozhi" || rawTab === "esp32" || rawTab === "capture" ? rawTab : "devices";
+  const isSetupPage = activeTab === "xiaozhi" || activeTab === "esp32" || activeTab === "phone";
 
   const setTab = (next: DevicesTab) => {
     navigateTo(`#/console/devices?tab=${next}`);
@@ -62,6 +63,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [ownerToken, setOwnerToken] = useState("");
   const [protecting, setProtecting] = useState(false);
   const [publicUrlInput, setPublicUrlInput] = useState("");
+  const [dockerLanInput, setDockerLanInput] = useState("");
 
   // Phone tab state
   const [phoneName, setPhoneName] = useState("");
@@ -78,6 +80,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       setPhones((tokenRes.items ?? []).filter((token) => !token.revoked && isPhoneToken(token)));
       setAccess(accRes);
       setPublicUrlInput(accRes.public_url || "");
+      setDockerLanInput(accRes.docker_lan_url || "");
       const bases = accRes.xiaozhi_setup_bases ?? [];
       setSetupBase((prev) => (prev && bases.includes(prev) ? prev : bases[0] || ""));
     } catch (error) {
@@ -164,6 +167,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     await loadData();
   };
 
+  const handleSaveDockerLan = async () => {
+    const result = await act(
+      () => apiPost("/api/admin/access/docker_lan_url", { url: dockerLanInput.trim() }),
+      t("已保存"),
+    );
+    if (result) await loadData();
+  };
+
   const handleSavePublicUrl = async () => {
     await act(
       () => apiPost("/api/admin/access/public_url", { url: publicUrlInput.trim() }),
@@ -217,6 +228,21 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     new Set([ts?.url, access.public_url].filter((u): u is string => Boolean(u && u.startsWith("https://")))),
   );
   const lanUrls = access.lan_enabled ? access.lan_urls : [];
+  const publicUrlForm = (
+    <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => {
+      e.preventDefault();
+      void handleSavePublicUrl();
+    }}>
+      <input
+        className="lk-input min-w-0 flex-1 text-sm"
+        aria-label={t("公网 HTTPS 地址")}
+        placeholder="https://locket.example.com"
+        value={publicUrlInput}
+        onChange={(e) => setPublicUrlInput(e.target.value)}
+      />
+      <Button type="submit">{t("保存")}</Button>
+    </form>
+  );
   const funnelPorts = [8443, 10000, 443];
   const funnelFree = Boolean(
     ts && funnelPorts.some((p) => (ts.free_ports ?? []).includes(p) || p === ts.port),
@@ -225,10 +251,16 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("录音与设备")}</h1>
-        {activeTab === "xiaozhi" || activeTab === "esp32" || activeTab === "phone"
-          ? <Button size="sm" variant="ghost" onClick={() => setTab("devices")}>{t("查看设备列表")}</Button>
-          : <SegmentedControl<DevicesTab>
+        <div className="flex flex-wrap items-center gap-3">
+          {isSetupPage && (
+            <Button onClick={() => setTab("devices")}>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              {t("返回设备列表")}
+            </Button>
+          )}
+          <h1 className="m-0 text-xl font-semibold tracking-tight">{t("录音与设备")}</h1>
+        </div>
+        {!isSetupPage && <SegmentedControl<DevicesTab>
               value={activeTab}
               onChange={setTab}
               ariaLabel={t("录音与设备")}
@@ -387,7 +419,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </Banner>
               </div>
             ) : <Banner tone="warn" actions={<Button size="sm" onClick={() => setTab("network")}>{t("网络接入")}</Button>}>
-              {t("启用局域网或配置公网 HTTPS 后，即可生成配网地址。")}
+              {access.in_container
+                ? t("填写 Docker 宿主机局域网地址或公网 HTTPS 地址后，即可生成配网地址。")
+                : t("启用局域网或配置公网 HTTPS 后，即可生成配网地址。")}
             </Banner>}
           </Card>
           {activeTab === "xiaozhi" && (
@@ -440,39 +474,76 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </span>
               }
               actions={
-                <Badge tone={access.lan_enabled ? "ok" : "neutral"}>
-                  {access.lan_enabled ? t("已开启") : t("未开启")}
-                </Badge>
+                access.in_container ? (
+                  <Badge tone={lanUrls.length ? "ok" : "neutral"}>
+                    {lanUrls.length ? t("已配置") : t("未配置")}
+                  </Badge>
+                ) : (
+                  <Badge tone={access.lan_enabled ? "ok" : "neutral"}>
+                    {access.lan_enabled ? t("已开启") : t("未开启")}
+                  </Badge>
+                )
               }
             >
               <div className="space-y-3">
-                {access.host_locked && (
-                  <Banner tone="info">
-                    {access.in_container
-                      ? t("容器里监听地址固定为 0.0.0.0,局域网设备可以直接访问宿主机的端口。")
-                      : t("监听地址被环境变量 LOCKET_SERVER_HOST 固定,这里不能修改。")}
-                  </Banner>
+                {access.in_container ? (
+                  <>
+                    <p className="m-0 text-sm text-[var(--text-muted)]">
+                      {t("Docker 部署请填写设备能访问的宿主机局域网 IP 或主机名，以及 Docker 映射到宿主机的端口。此地址将用于小智和 ESP32 的局域网配网。")}
+                    </p>
+                    <form className="space-y-1.5" onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSaveDockerLan();
+                    }}>
+                      <label htmlFor="docker-lan-url" className="block text-sm font-medium">
+                        {t("Docker 宿主机局域网地址")}
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          id="docker-lan-url"
+                          className="lk-input min-w-0 flex-1 text-sm"
+                          placeholder="http://192.168.1.20:8765"
+                          value={dockerLanInput}
+                          disabled={access.docker_lan_locked}
+                          onChange={(e) => setDockerLanInput(e.target.value)}
+                        />
+                        <Button type="submit" disabled={access.docker_lan_locked
+                          || dockerLanInput.trim() === access.docker_lan_url}>{t("保存")}</Button>
+                      </div>
+                    </form>
+                    {access.docker_lan_locked && (
+                      <p className="m-0 text-xs text-[var(--text-muted)]">
+                        {tb("宿主机地址由 LOCKET_ACCESS_DOCKER_LAN_URL 固定")}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {access.host_locked && (
+                      <Banner tone="info">
+                        {t("监听地址被环境变量 LOCKET_SERVER_HOST 固定,这里不能修改。")}
+                      </Banner>
+                    )}
+                    <label className="inline-flex items-start gap-2 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 shrink-0"
+                        checked={access.lan_enabled}
+                        disabled={access.host_locked}
+                        onChange={(e) => handleToggleLan(e.target.checked)}
+                      />
+                      <span>{t("允许局域网设备接入。更改后需重启 Locket。")}</span>
+                    </label>
+                    {access.lan_enabled && lanUrls.length === 0 && (
+                      <p className="m-0 text-xs text-[var(--text-muted)]">
+                        {t("没有检测到局域网地址。")}
+                      </p>
+                    )}
+                  </>
                 )}
-
-                <label className="inline-flex items-start gap-2 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5 shrink-0"
-                    checked={access.lan_enabled}
-                    disabled={access.host_locked}
-                    onChange={(e) => handleToggleLan(e.target.checked)}
-                  />
-                  <span>{t("允许局域网设备接入。更改后需重启 Locket。")}</span>
-                </label>
-
-                {lanUrls.map(({ ip }) => (
-                  <CopyBox key={ip} label={t("局域网服务地址")} text={`http://${ip}:${access.port}`} />
+                {lanUrls.map(({ ota }) => (
+                  <CopyBox key={ota} label={t("局域网服务地址")} text={ota.replace(/\/xiaozhi\/ota\/$/, "")} />
                 ))}
-                {access.lan_enabled && lanUrls.length === 0 && (
-                  <p className="m-0 text-xs text-[var(--text-muted)]">
-                    {t("没有检测到局域网地址。")}
-                  </p>
-                )}
               </div>
             </Card>
 
@@ -499,182 +570,180 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   />
                 ))}
 
-                <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                  <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
-                    <span>{t("配置 Tailscale Serve / Funnel")}</span>
-                    <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-                  </summary>
-                  <div className="space-y-3 border-t border-[var(--border-hairline)] p-3.5 text-sm">
-                    {access.in_container ? (
-                      <p className="m-0 text-xs text-[var(--text-muted)]">
-                        {t("容器里不能控制 Tailscale。请在宿主机上运行 tailscale serve,或用下面的「其他隧道」。")}
-                      </p>
-                    ) : !ts?.installed ? (
-                      <p className="m-0 text-xs text-[var(--text-muted)]">
-                        {t("没有检测到 Tailscale。")}{" "}
-                        <a
-                          href="https://tailscale.com/download"
-                          target="_blank"
-                          rel="noopener"
-                          className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
-                        >
-                          <span>{t("下载 Tailscale")}</span>
-                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                        </a>
-                        {t(",登录后刷新这个页面。")}
-                      </p>
-                    ) : !ts.running ? (
-                      <p className="m-0 text-xs text-[var(--text-muted)]">
-                        {(ts.error && tb(ts.error)) ||
-                          t("Tailscale 没有运行或没有登录。请先打开 Tailscale。")}
-                      </p>
-                    ) : (
-                      <div className="space-y-3">
-                        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-                          <dt className="text-[var(--text-muted)]">{t("设备")}</dt>
-                          <dd className="m-0 font-mono">{ts.dns_name || "—"}</dd>
-                          <dt className="text-[var(--text-muted)]">{t("状态")}</dt>
-                          <dd className="m-0">
-                            <Badge
-                              tone={
-                                ts.mode === "off"
-                                  ? "neutral"
-                                  : ts.mode === "funnel"
-                                    ? "warn"
-                                    : "ok"
-                              }
+                {access.in_container ? (
+                  <div className="space-y-2.5">
+                    <p className="m-0 text-sm text-[var(--text-muted)]">
+                      {t("在宿主机上配置 Tailscale Funnel 或其他 HTTPS 隧道，转发到 Docker 发布的宿主机端口，再把公网 HTTPS 地址填到这里。开启 Funnel 前请先启用令牌鉴权。")}
+                    </p>
+                    {publicUrlForm}
+                  </div>
+                ) : (
+                  <>
+                    <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+                      <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
+                        <span>{t("配置 Tailscale Serve / Funnel")}</span>
+                        <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                      </summary>
+                      <div className="space-y-3 border-t border-[var(--border-hairline)] p-3.5 text-sm">
+                        {!ts?.installed ? (
+                          <p className="m-0 text-xs text-[var(--text-muted)]">
+                            {t("没有检测到 Tailscale。")}{" "}
+                            <a
+                              href="https://tailscale.com/download"
+                              target="_blank"
+                              rel="noopener"
+                              className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
                             >
-                              {ts.mode === "serve"
-                                ? t("已开启(只有你的 tailnet 设备能访问)")
-                                : ts.mode === "funnel"
-                                  ? t("已开启 Funnel(公网可以访问)")
-                                  : t("未开启")}
-                            </Badge>
-                          </dd>
-                          <dt className="text-[var(--text-muted)]">{t("地址")}</dt>
-                          <dd className="m-0 font-mono break-all">
-                            {ts.url ? (
-                              <a
-                                href={ts.url}
-                                target="_blank"
-                                rel="noopener"
-                                className="text-[var(--accent)] hover:underline"
-                              >
-                                {ts.url}
-                              </a>
-                            ) : (
-                              "—"
-                            )}
-                          </dd>
-                        </dl>
+                              <span>{t("下载 Tailscale")}</span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                            {t(",登录后刷新这个页面。")}
+                          </p>
+                        ) : !ts.running ? (
+                          <p className="m-0 text-xs text-[var(--text-muted)]">
+                            {(ts.error && tb(ts.error)) ||
+                              t("Tailscale 没有运行或没有登录。请先打开 Tailscale。")}
+                          </p>
+                        ) : (
+                          <div className="space-y-3">
+                            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+                              <dt className="text-[var(--text-muted)]">{t("设备")}</dt>
+                              <dd className="m-0 font-mono">{ts.dns_name || "—"}</dd>
+                              <dt className="text-[var(--text-muted)]">{t("状态")}</dt>
+                              <dd className="m-0">
+                                <Badge
+                                  tone={
+                                    ts.mode === "off"
+                                      ? "neutral"
+                                      : ts.mode === "funnel"
+                                        ? "warn"
+                                        : "ok"
+                                  }
+                                >
+                                  {ts.mode === "serve"
+                                    ? t("已开启(只有你的 tailnet 设备能访问)")
+                                    : ts.mode === "funnel"
+                                      ? t("已开启 Funnel(公网可以访问)")
+                                      : t("未开启")}
+                                </Badge>
+                              </dd>
+                              <dt className="text-[var(--text-muted)]">{t("地址")}</dt>
+                              <dd className="m-0 font-mono break-all">
+                                {ts.url ? (
+                                  <a
+                                    href={ts.url}
+                                    target="_blank"
+                                    rel="noopener"
+                                    className="text-[var(--accent)] hover:underline"
+                                  >
+                                    {ts.url}
+                                  </a>
+                                ) : (
+                                  "—"
+                                )}
+                              </dd>
+                            </dl>
 
-                        <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                          {ts.port
-                            ? t("Locket 使用 Tailscale 的 HTTPS 端口 {0}。", ts.port)
-                            : t(
-                                "Locket 会选一个没有被占用的 HTTPS 端口(优先 8443),不会改动你已有的 Tailscale Serve 和 Funnel 配置。",
-                              )}
-                        </p>
-
-                        <div className="flex flex-wrap gap-2">
-                          <Button
-                            size="sm"
-                            disabled={ts.mode === "serve"}
-                            onClick={() => handleSetTailscale("serve", false)}
-                          >
-                            {t("开启 Serve（仅 Tailnet）")}
-                          </Button>
-                          {ts.mode !== "off" && (
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              onClick={() => handleSetTailscale("off", false)}
-                            >
-                              {t("关闭")}
-                            </Button>
-                          )}
-                        </div>
-
-                        <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                          {t(
-                            "Serve 仅供能访问你的 Tailnet 的网络使用。普通外部 Wi-Fi 上的小智可用 Funnel 或其他公网隧道。",
-                          )}
-                        </p>
-
-                        <div className="space-y-2 border-t border-[var(--border-hairline)] pt-2.5">
-                          <h4 className="m-0 text-xs font-semibold">{t("公网访问(Funnel)")}</h4>
-                          {ts.funnel_allowed ? (
-                            <div className="space-y-2">
-                              <label className="inline-flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  className="mt-0.5 shrink-0"
-                                  checked={funnelConfirm}
-                                  onChange={(e) => setFunnelConfirm(e.target.checked)}
-                                />
-                                <span>
-                                  {t(
-                                    "我了解，Funnel 会公开此地址。设备上传音频仍需有效令牌。",
+                            <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                              {ts.port
+                                ? t("Locket 使用 Tailscale 的 HTTPS 端口 {0}。", ts.port)
+                                : t(
+                                    "Locket 会选一个没有被占用的 HTTPS 端口(优先 8443),不会改动你已有的 Tailscale Serve 和 Funnel 配置。",
                                   )}
-                                </span>
-                              </label>
-                              {!funnelFree && (
-                                <p className="m-0 text-xs text-[var(--warn-fg)]">
+                            </p>
+
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                size="sm"
+                                disabled={ts.mode === "serve"}
+                                onClick={() => handleSetTailscale("serve", false)}
+                              >
+                                {t("开启 Serve（仅 Tailnet）")}
+                              </Button>
+                              {ts.mode !== "off" && (
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  onClick={() => handleSetTailscale("off", false)}
+                                >
+                                  {t("关闭")}
+                                </Button>
+                              )}
+                            </div>
+
+                            <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                              {t(
+                                "Serve 仅供能访问你的 Tailnet 的网络使用。普通外部 Wi-Fi 上的小智可用 Funnel 或其他公网隧道。",
+                              )}
+                            </p>
+
+                            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-2.5">
+                              <h4 className="m-0 text-xs font-semibold">{t("公网访问(Funnel)")}</h4>
+                              {ts.funnel_allowed ? (
+                                <div className="space-y-2">
+                                  <label className="inline-flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      className="mt-0.5 shrink-0"
+                                      checked={funnelConfirm}
+                                      onChange={(e) => setFunnelConfirm(e.target.checked)}
+                                    />
+                                    <span>
+                                      {t(
+                                        "我了解，Funnel 会公开此地址。设备上传音频仍需有效令牌。",
+                                      )}
+                                    </span>
+                                  </label>
+                                  {!funnelFree && (
+                                    <p className="m-0 text-xs text-[var(--warn-fg)]">
+                                      {t(
+                                        "Funnel 只能用 8443、10000、443 端口,它们都已经被别的服务使用。",
+                                      )}
+                                    </p>
+                                  )}
+                                  <div>
+                                    <Button
+                                      size="sm"
+                                      disabled={ts.mode === "funnel" || !funnelFree || !access.require_access_token}
+                                      onClick={() => {
+                                        if (!funnelConfirm) {
+                                          toast(t("请先勾选确认"), true);
+                                          return;
+                                        }
+                                        void handleSetTailscale("funnel", true);
+                                      }}
+                                    >
+                                      {t("开启 Funnel")}
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <p className="m-0 text-xs text-[var(--text-muted)]">
                                   {t(
-                                    "Funnel 只能用 8443、10000、443 端口,它们都已经被别的服务使用。",
+                                    "这台设备没有 Funnel 权限。需要时在 Tailscale 管理后台的访问策略里允许 funnel。",
                                   )}
                                 </p>
                               )}
-                              <div>
-                                <Button
-                                  size="sm"
-                                  disabled={ts.mode === "funnel" || !funnelFree || !access.require_access_token}
-                                  onClick={() => {
-                                    if (!funnelConfirm) {
-                                      toast(t("请先勾选确认"), true);
-                                      return;
-                                    }
-                                    void handleSetTailscale("funnel", true);
-                                  }}
-                                >
-                                  {t("开启 Funnel")}
-                                </Button>
-                              </div>
                             </div>
-                          ) : (
-                            <p className="m-0 text-xs text-[var(--text-muted)]">
-                              {t(
-                                "这台设备没有 Funnel 权限。需要时在 Tailscale 管理后台的访问策略里允许 funnel。",
-                              )}
-                            </p>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                </details>
+                    </details>
 
-                <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                  <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
-                    <span>{t("其他隧道(Cloudflare Tunnel 等)")}</span>
-                    <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-                  </summary>
-                  <div className="space-y-2.5 border-t border-[var(--border-hairline)] p-3.5">
-                    <p className="m-0 text-xs text-[var(--text-muted)]">
-                      {t("将隧道转发到 {0}，然后填写它的公网地址。", `http://127.0.0.1:${access.port}`)}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        className="lk-input min-w-56 flex-1 text-sm"
-                        placeholder="https://locket.example.com"
-                        value={publicUrlInput}
-                        onChange={(e) => setPublicUrlInput(e.target.value)}
-                      />
-                      <Button onClick={handleSavePublicUrl}>{t("保存")}</Button>
-                    </div>
-                  </div>
-                </details>
+                    <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+                      <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
+                        <span>{t("其他隧道(Cloudflare Tunnel 等)")}</span>
+                        <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                      </summary>
+                      <div className="space-y-2.5 border-t border-[var(--border-hairline)] p-3.5">
+                        <p className="m-0 text-xs text-[var(--text-muted)]">
+                          {t("将隧道转发到 {0}，然后填写它的公网地址。", `http://127.0.0.1:${access.port}`)}
+                        </p>
+                        {publicUrlForm}
+                      </div>
+                    </details>
+                  </>
+                )}
               </div>
             </Card>
           </div>
@@ -722,8 +791,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               <p className="m-0 text-xs text-[var(--text-muted)]">
                 {t("自定义客户端向 /ws/audio 发送 16 kHz、16 位单声道 PCM，并使用仅写入令牌。")}
               </p>
-              {lanUrls.map(({ ip, ws }) => (
-                <CopyBox key={ip} label={t("局域网 PCM 音频地址")} text={ws} />
+              {lanUrls.map(({ ws }) => (
+                <CopyBox key={ws} label={t("局域网 PCM 音频地址")} text={ws} />
               ))}
               {remoteBases.map((url) => (
                 <CopyBox

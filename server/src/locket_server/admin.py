@@ -630,16 +630,16 @@ class AdminService:
         public = (ts_url if ts.get("mode") == "funnel" else None) or st["public_url"] or None
         options = [{"via": "local", "available": True, "url": mcp_url(f"http://127.0.0.1:{port}"), "stdio": not st["in_container"]}]
         lan: dict[str, Any] = {"via": "lan", "available": False, "page": "access"}
-        if st["in_container"]:
-            lan["reason"] = "容器里看不到宿主机的局域网地址,请用 Tailscale 或公网方式"
-        elif not st["lan_enabled"]:
+        if not st["lan_enabled"]:
             lan["reason"] = "先在「网络接入」页打开「允许局域网设备接入」并重启服务"
-        elif not st["lan_addresses"]:
-            lan["reason"] = "没有找到这台电脑的局域网地址"
-        else:
-            urls = [mcp_url(f"http://{ip}:{port}") for ip in st["lan_addresses"]]
+        elif st["lan_urls"]:
+            urls = [mcp_url(entry["base"]) for entry in st["lan_urls"]]
             lan |= {"available": True, "url": urls[0], "other_urls": urls[1:],
                     "warning": "局域网地址是 http,令牌在局域网里明文传输;只在你信任的网络里使用"}  # fmt: skip
+        elif st["in_container"]:
+            lan["reason"] = "请先在「网络接入」页填写 Docker 宿主机的局域网地址"
+        else:
+            lan["reason"] = "没有找到这台电脑的局域网地址"
         options.append(lan)
         options.append({"via": "tailscale", "available": True, "url": mcp_url(ts_url)} if ts_url else
                        {"via": "tailscale", "available": False, "page": "access",
@@ -1194,13 +1194,22 @@ class AdminService:
         cfg = self.rt.cfg
         port = cfg.server.port
         lan_on = cfg.server.host not in {"127.0.0.1", "localhost", "::1"}
-        addrs = self._lan()
+        container = in_container()
+        docker_lan_url = cfg.docker_lan_url if container else ""
+        lan_bases = ([docker_lan_url] if docker_lan_url else []) if container else [
+            f"http://{ip}:{port}" for ip in self._lan()
+        ]
+        lan_urls = [
+            {"ip": urlparse(base).hostname, "base": base, "ws": f"ws://{base[7:]}/ws/audio",
+             "ota": f"{base}/xiaozhi/ota/"}
+            for base in lan_bases
+        ]
         try:
             ts = self.tailscale.status(port)
         except TailscaleError as err:
             ts = {"installed": True, "running": False, "mode": "off", "url": None, "error": str(err)}
         https = ts.get("url") or cfg.public_url or None
-        setup_bases = [f"http://{ip}:{port}" for ip in addrs] if lan_on else []
+        setup_bases = lan_bases.copy() if lan_on else []
         if ts["mode"] == "funnel" and ts.get("url"):
             setup_bases.append(ts["url"])
         if cfg.public_url:
@@ -1211,10 +1220,11 @@ class AdminService:
             "lan_enabled": lan_on,
             "network_enabled": cfg.network_enabled,
             "host_locked": "server.host" in env_overrides(),
-            "in_container": in_container(),
-            "lan_addresses": addrs,
-            "lan_urls": [{"ip": ip, "ws": f"ws://{ip}:{port}/ws/audio", "ota": f"http://{ip}:{port}/xiaozhi/ota/"}
-                         for ip in addrs],  # fmt: skip
+            "in_container": container,
+            "docker_lan_url": docker_lan_url,
+            "docker_lan_locked": "access.docker_lan_url" in env_overrides(),
+            "lan_addresses": [entry["ip"] for entry in lan_urls],
+            "lan_urls": lan_urls,
             "tailscale": ts,
             "public_url": cfg.public_url,
             "require_access_token": cfg.require_access_token,
@@ -1231,6 +1241,14 @@ class AdminService:
         host = "0.0.0.0" if enabled else "127.0.0.1"
         return self._patch(p, "set_lan_access", {"server.host": host}, f"host={host}")
 
+    def set_docker_lan_url(self, p: Principal, url: str) -> dict[str, Any]:
+        self._owner(p, "设置 Docker 宿主机地址")
+        if not in_container():
+            raise InvalidInput("此设置仅适用于 Docker 部署")
+        if "access.docker_lan_url" in env_overrides():
+            raise InvalidInput("宿主机地址由 LOCKET_ACCESS_DOCKER_LAN_URL 固定")
+        return self._patch(p, "set_docker_lan_url", {"access.docker_lan_url": url})
+
     def restart(self, p: Principal, mode: str = "reload") -> dict[str, Any]:
         self._owner(p, "重启服务")
         clean_mode = (mode or "reload").strip()
@@ -1244,6 +1262,8 @@ class AdminService:
 
     def set_tailscale(self, p: Principal, mode: str, confirm: bool = False) -> dict[str, Any]:
         self._owner(p, "开启或关闭 Tailscale 访问")
+        if in_container():
+            raise InvalidInput("请在 Docker 宿主机上配置 Tailscale")
         port = self.rt.cfg.server.port
         if mode == "funnel" and not confirm:
             raise ConsentRequired("Funnel 会让 Locket 可以从公网访问。所有请求仍然需要令牌。请勾选确认后再开启。")

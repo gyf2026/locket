@@ -184,6 +184,13 @@ docker compose exec locket locket token add 我 --scope owner
 
 打开 `http://localhost:8765/`,用这个令牌登录(宿主机的请求经过 Docker 网关,会被当作远程访问)。数据、模型和配置都在命名卷 `locket-data` 里,`docker compose down` 不会删除。容器里不能用电脑麦克风,请用手机、ESP32 或音频文件。在管理后台填写的密钥保存在卷里的 `/data/.env`(权限 600);不想让密钥进数据卷,就写在 `locket.env` 里。
 
+### Docker 网络与设备配网
+
+- **控制台**默认把容器的 `8765` 端口发布到宿主机的 `8765`。在宿主机打开 `http://localhost:8765/`，用上面创建的 `owner` 令牌登录。改成其他宿主机端口时，浏览器、设备和隧道都使用改后的端口。
+- **局域网配网**在「录音与设备 → 网络接入 → 局域网接入」填写设备能访问的宿主机地址，例如 `http://192.168.1.20:8765`。确认宿主机防火墙允许设备访问已发布的端口。保存后进入「添加小智」或「添加 ESP32」，选择「同一局域网」并生成一次性配网地址。这里需要宿主机的局域网 IP 或可解析的主机名。
+- **公网配网**先在「公网访问保护」启用令牌鉴权，或在 `locket.env` 中设置 `LOCKET_ACCESS_REQUIRE_TOKEN=true` 并重新创建容器。在宿主机配置 Tailscale Funnel 或其他 HTTPS 隧道，让它转发到 Docker 发布的宿主机端口，默认是 `http://127.0.0.1:8765`。回到「网络接入 → HTTPS 远程接入」保存公网 HTTPS 地址，再去「添加小智」或「添加 ESP32」生成一次性地址。添加手机也会使用这个 HTTPS 地址生成二维码。 Funnel 示例命令是 `tailscale funnel --bg --https=8443 http://127.0.0.1:8765`。请确认宿主机已登录 Tailscale 且有权使用 Funnel，再使用命令返回的 HTTPS 地址（含端口）。[Tailscale Funnel 命令说明](https://tailscale.com/docs/reference/tailscale-cli/funnel)
+- **持久化配置**通过页面保存的地址会写入命名卷内的 `/data/locket.toml`，即时生效。也可以在 `locket.env` 设置 `LOCKET_ACCESS_DOCKER_LAN_URL` 和 `LOCKET_ACCESS_PUBLIC_URL`，再运行 `docker compose up -d` 让环境变量生效。环境变量优先于页面保存的配置。
+
 已在 macOS(Apple 芯片)、Windows 11 原生和 Windows 11 的 Docker Desktop 上验证。
 
 ## 隐私

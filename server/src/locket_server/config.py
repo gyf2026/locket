@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
@@ -53,7 +54,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": ""},
     "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15},
-    "access": {"public_url": "", "require_token": False},
+    "access": {"public_url": "", "docker_lan_url": "", "require_token": False},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
 }
@@ -169,6 +170,7 @@ class Config:
     summarize_interval_minutes: int
     audio_hours: int
     public_url: str = ""  # 其他隧道的公网地址,只用于生成链接
+    docker_lan_url: str = ""
     require_access_token: bool = False
     config_path: Path | None = field(default=None)
     summary_vocabulary: tuple[str, ...] = ()
@@ -356,6 +358,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         summarize_interval_minutes=int(m["summarize"]["interval_minutes"]),
         audio_hours=int(m["retention"]["audio_hours"]),
         public_url=_public_url(str(m["access"]["public_url"])),
+        docker_lan_url=_docker_lan_url(str(m["access"]["docker_lan_url"])),
         require_access_token=bool(m["access"]["require_token"]),
         config_path=path,
         summary_vocabulary=summary_vocabulary(m["summarize"]["vocabulary"]),
@@ -405,6 +408,38 @@ def _build_search(s: dict[str, Any]) -> SearchConfig:
     if not 0 < score < 1:
         raise ValueError("search.min_score 应在 0 到 1 之间")
     return SearchConfig(semantic=bool(s["semantic"]), min_score=score)
+
+
+def _docker_lan_url(value: str) -> str:
+    url = value.strip()
+    if not url:
+        return ""
+    message = "Docker 宿主机地址必须是可供局域网设备访问的 HTTP 地址，例如 http://192.168.1.20:8765"
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+        port = parsed.port
+        if (
+            parsed.scheme != "http" or not host or parsed.username is not None
+            or parsed.path not in ("", "/") or any(char.isspace() or char in "\\;?#" for char in url)
+            or port == 0 or parsed.netloc.endswith(":")
+        ):
+            raise ValueError(message)
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            name = host.rstrip(".")
+            if (
+                name in LOCAL_HOSTNAMES or name.endswith(".localhost") or name.rsplit(".", 1)[-1].isdigit() or len(name) > 253
+                or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in name.split("."))
+            ):
+                raise ValueError(message) from None
+        else:
+            if address.is_loopback or address.is_unspecified or address.is_multicast:
+                raise ValueError(message)
+    except ValueError:
+        raise ValueError(message) from None
+    return f"http://{parsed.netloc.lower()}"
 
 
 def _public_url(url: str) -> str:
