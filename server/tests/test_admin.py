@@ -97,7 +97,7 @@ def test_settings_have_modules_presets_and_no_secrets(admin: AdminService) -> No
     assert glm["key"] == {"set": True, "hint": "••••1234"}
     assert s["llm"]["default"] == "glm"
     assert "sk-secret" not in repr(s)
-    assert s["sources"]["mic"]["enabled"] is True
+    assert s["sources"]["mic"]["enabled"] is False
 
 
 def test_reader_cannot_read_settings(admin: AdminService) -> None:
@@ -106,9 +106,9 @@ def test_reader_cannot_read_settings(admin: AdminService) -> None:
 
 
 def test_agent_can_toggle_mic_and_is_logged(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
-    admin.set_mic(AGENT, enabled=False)
-    assert rt.cfg.mic.enabled is False
-    assert tomllib.loads(config_text(tmp_path))["sources"]["mic"]["enabled"] is False
+    admin.set_mic(AGENT, enabled=True)
+    assert rt.cfg.mic.enabled is True
+    assert tomllib.loads(config_text(tmp_path))["sources"]["mic"]["enabled"] is True
     assert "# 用户的注释" in config_text(tmp_path)
     admin.pause_listening(AGENT, True)
     assert rt.sources is not None and rt.sources.paused

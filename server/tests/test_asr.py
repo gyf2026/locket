@@ -135,13 +135,23 @@ def test_cloud_asr_http_error_raises(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_build_asr_local_makes_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    from locket_server.asr import UnconfiguredASR
+
     def forbidden(*a: object, **k: object) -> None:
         raise AssertionError("本地 ASR 不应创建 HTTP 客户端")
 
     monkeypatch.setattr(httpx, "Client", forbidden)
     asr = build_asr(load_config())
+    assert isinstance(asr, UnconfiguredASR)
+    assert asr.describe() == "off"
+    with pytest.raises(RuntimeError, match="尚未选择语音识别模型"):
+        asr.transcribe(tone(), SAMPLE_RATE)
+
+    monkeypatch.setenv("LOCKET_ASR_MODEL", "sensevoice-small-int8")
+    asr = build_asr(load_config())
     assert isinstance(asr, LocalSenseVoiceASR)
     assert asr.describe() == "local:sensevoice-small-int8"
+
     monkeypatch.setenv("LOCKET_ASR_MODEL", "small")
     asr = build_asr(load_config())
     assert isinstance(asr, LocalWhisperASR)

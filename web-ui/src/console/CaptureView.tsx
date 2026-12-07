@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
+  Download,
+  ExternalLink,
   FileAudio,
   Mic,
   Pause,
@@ -279,9 +281,9 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   const micStatus = live.status?.mic ?? mic.status;
 
 
-  const selectedAsrModelInfo = settings.asr.models.find((m) => m.name === asrModel);
-  const currentAsrModelLabel =
-    settings.asr.models.find((m) => m.name === settings.asr.model)?.label || settings.asr.model;
+  const currentAsrModelLabel = settings.asr.model
+    ? settings.asr.models.find((m) => m.name === settings.asr.model)?.label || settings.asr.model
+    : "";
 
   // Handlers: Sources
   const handleToggleMic = async (enabled: boolean) => {
@@ -337,17 +339,20 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   };
 
   // Handlers: ASR
-  const handleSaveLocalAsr = async () => {
+  const handleSelectLocalAsr = async (targetModel = asrModel) => {
+    if (!targetModel) return;
+    setAsrModel(targetModel);
     const res = await act(() =>
       apiPost<{ downloading?: boolean }>("/api/admin/asr/local", {
-        model: asrModel,
+        model: targetModel,
         language: asrLang.trim(),
+        mirror: asrMirror,
       }),
     );
     if (res) {
       toast(
         res.downloading
-          ? t("开始下载 {0},完成后自动切换", asrModel)
+          ? t("开始下载 {0},完成后自动切换", targetModel)
           : t("已切换到本地识别"),
       );
       await loadData();
@@ -603,20 +608,31 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
       {activeTab === "asr" && (
         <div className="space-y-4">
           <Card title={t("当前")}>
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              {modeBadge(settings.asr.provider === "local" ? "local" : "cloud", t)}
-              <span className="font-mono text-xs">
-                {settings.asr.provider === "local"
-                  ? currentAsrModelLabel
-                  : `${settings.asr.cloud.base_url} / ${settings.asr.cloud.model}`}
-              </span>
-            </div>
+            {settings.asr.provider === "local" && !settings.asr.model ? (
+              <div className="space-y-1.5 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="warn">{t("未启用")}</Badge>
+                  <span className="text-[var(--text-muted)]">
+                    {t("未选择本地语音识别模型（默认不自动下载，也不默认开启电脑录音）")}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                {modeBadge(settings.asr.provider === "local" ? "local" : "cloud", t)}
+                <span className="font-mono text-xs">
+                  {settings.asr.provider === "local"
+                    ? currentAsrModelLabel
+                    : `${settings.asr.cloud.base_url} / ${settings.asr.cloud.model}`}
+                </span>
+              </div>
+            )}
           </Card>
 
           <Card
-            title={t("本地模型(默认,录音不离开电脑)")}
+            title={t("推荐本地语音识别模型（按需下载，录音不离开电脑）")}
             subtitle={t(
-              "SenseVoiceSmall-int8 是默认模型，支持普通话、粤语、英语、日语和韩语。其他语言可选 Whisper。未下载的模型会在后台下载，完成后切换。",
+              "仓库不内置大模型，也不默认下载。推荐 SenseVoiceSmall-int8（中英日韩粤混读极快）或 faster-whisper small；选择下载源后点击即可从开源或镜像地址按需下载。",
             )}
           >
             <div className="space-y-4">
@@ -661,41 +677,135 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 </div>
               )}
 
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--text-muted)]">{t("模型")}</span>
-                <select
-                  className="lk-input w-full text-sm"
-                  value={asrModel}
-                  onChange={(e) => setAsrModel(e.target.value)}
-                >
-                  {settings.asr.models.map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {m.label} · {sizeText(m.size_mb)} ·{" "}
-                      {m.downloaded ? t("已下载") : t("未下载")}
-                      {m.slow_on_cpu ? ` · ${t("在 CPU 上较慢")}` : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {/* Download Source Selection */}
+              <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                <label className="block min-w-64 flex-1 space-y-1">
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    {t("模型下载源（开源官方 / 国内镜像）")}
+                  </span>
+                  <select
+                    className="lk-input w-full text-sm"
+                    value={asrMirror}
+                    onChange={(e) => setAsrMirror(e.target.value)}
+                  >
+                    {settings.asr.mirrors.map((u) => (
+                      <option key={u || "official"} value={u}>
+                        {u
+                          ? t("国内镜像 {0}", u.replace("https://", ""))
+                          : t("Hugging Face 开源官方 (huggingface.co)")}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <Button size="sm" onClick={handleSaveMirror}>
+                  {t("保存下载源")}
+                </Button>
+              </div>
 
-              {selectedAsrModelInfo &&
-                (!selectedAsrModelInfo.downloaded || selectedAsrModelInfo.slow_on_cpu) && (
-                  <p className="m-0 text-xs leading-relaxed text-[var(--warn-fg)]">
-                    {!selectedAsrModelInfo.downloaded
-                      ? t(
-                          "这个模型还没下载,保存后会先在后台下载 {0},下载完成后才切换,期间继续用现在的模型。",
-                          sizeText(selectedAsrModelInfo.size_mb),
-                        ) + " "
-                      : ""}
-                    {selectedAsrModelInfo.slow_on_cpu
-                      ? t("它在 CPU 上明显慢于 small,连续说话时转写可能跟不上录音。")
-                      : ""}
-                  </p>
-                )}
+              {/* Recommended Model Cards */}
+              <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                {settings.asr.models.map((m) => {
+                  const isCurrent = settings.asr.provider === "local" && settings.asr.model === m.name;
+                  const isDownloading = downloadsMap[m.name]?.state === "downloading";
+                  return (
+                    <div
+                      key={m.name}
+                      className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 ${
+                        isCurrent
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)]/35"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-sm font-semibold text-[var(--text-primary)]">
+                              {m.label}
+                            </span>
+                            {m.recommended && <Badge tone="ok">{t("推荐")}</Badge>}
+                            {m.family && (
+                              <Badge>{m.family === "sensevoice" ? "SenseVoice" : "Whisper"}</Badge>
+                            )}
+                            {m.slow_on_cpu && <Badge tone="warn">{t("在 CPU 上较慢")}</Badge>}
+                          </div>
+                          <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                            {sizeText(m.size_mb)}
+                          </span>
+                        </div>
 
-              <div className="space-y-2">
+                        {m.summary && (
+                          <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                            {tb(m.summary)}
+                          </p>
+                        )}
+                        {m.languages && (
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            {t("支持语言")}: {tb(m.languages)}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          {m.official_url && (
+                            <a
+                              href={m.official_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                            >
+                              <span>{t("开源地址")}</span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                          )}
+                          {m.mirror_url && (
+                            <a
+                              href={m.mirror_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                            >
+                              <span>{t("镜像地址")}</span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {isCurrent ? (
+                            <Badge tone="ok">{t("当前使用")}</Badge>
+                          ) : isDownloading ? (
+                            <Button size="sm" disabled>
+                              {t("正在下载…")}
+                            </Button>
+                          ) : m.downloaded ? (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => void handleSelectLocalAsr(m.name)}
+                            >
+                              {t("切换到此模型")}
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => void handleSelectLocalAsr(m.name)}
+                            >
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{t("下载并启用")}</span>
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
                 <span className="block text-xs font-medium text-[var(--text-muted)]">
-                  {t("语言")}
+                  {t("识别语言设置")}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {ASR_LANGUAGE_CHIPS.map((chip) => {
@@ -712,48 +822,21 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                     );
                   })}
                 </div>
-                <input
-                  type="text"
-                  className="lk-input w-full text-sm"
-                  placeholder={t("留空自动识别,如 zh、en")}
-                  value={asrLang}
-                  onChange={(e) => setAsrLang(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <Button variant="primary" onClick={handleSaveLocalAsr}>
-                  {settings.asr.provider === "local" ? t("保存") : t("切换到本地识别")}
-                </Button>
-              </div>
-
-              <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
-                  <span>{t("模型下载源")}</span>
-                  <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-                </summary>
-                <div className="space-y-3 border-t border-[var(--border-hairline)] p-3.5">
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-[var(--text-muted)]">
-                      {t("模型下载源")}
-                    </span>
-                    <select
-                      className="lk-input w-full text-sm"
-                      value={asrMirror}
-                      onChange={(e) => setAsrMirror(e.target.value)}
-                    >
-                      {settings.asr.mirrors.map((u) => (
-                        <option key={u || "official"} value={u}>
-                          {u
-                            ? t("国内镜像 {0}", u.replace("https://", ""))
-                            : t("Hugging Face 官方")}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <Button onClick={handleSaveMirror}>{t("保存下载源")}</Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    className="lk-input min-w-52 flex-1 text-sm"
+                    placeholder={t("留空自动识别,如 zh、en")}
+                    value={asrLang}
+                    onChange={(e) => setAsrLang(e.target.value)}
+                  />
+                  {settings.asr.model && (
+                    <Button onClick={() => void handleSelectLocalAsr(settings.asr.model)}>
+                      {t("保存语言设置")}
+                    </Button>
+                  )}
                 </div>
-              </details>
+              </div>
             </div>
           </Card>
 

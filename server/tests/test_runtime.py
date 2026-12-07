@@ -91,10 +91,11 @@ def test_apply_updates_device_hub_chat() -> None:
     rt.store.close()
 
 
-def test_mic_is_default_and_unavailable_does_not_block_start() -> None:
+def test_mic_is_off_by_default_and_unavailable_does_not_block_start() -> None:
     cfg = load_config()
-    assert cfg.mic.enabled is True
-    rt = build_runtime(cfg, asr=FakeASR(), chat=None)
+    assert cfg.mic.enabled is False
+    enabled_cfg = replace(cfg, mic=replace(cfg.mic, enabled=True))
+    rt = build_runtime(enabled_cfg, asr=FakeASR(), chat=None)
     with TestClient(create_app(rt), client=("127.0.0.1", 1), base_url="http://localhost:8765") as client:
         assert client.get("/api/status").status_code == 200
         assert rt.sources is not None

@@ -26,7 +26,17 @@ from .config import ESP32_CACHE_MAX_MINUTES, Config, ConsentRequired, in_contain
 from .autostart import AutostartError
 from .autostart import current as autostart_current
 from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
-from .asr_models import CATALOG, MIRRORS, SENSEVOICE, SENSEVOICE_LANGUAGES, ModelDownloads, catalog_names, model_label
+from .asr_models import (
+    CATALOG,
+    MIRRORS,
+    SENSEVOICE,
+    SENSEVOICE_LANGUAGES,
+    ModelDownloads,
+    catalog_names,
+    mirror_url,
+    model_label,
+    official_url,
+)
 from .llm import LLMError, OpenAICompatClient, pick_model
 from .network import Tailscale, TailscaleError, lan_addresses
 from .providers import (
@@ -233,8 +243,22 @@ class AdminService:
     def _asr_view(self, cfg: Config) -> dict[str, Any]:
         cloud = cfg.asr.cloud
         downloads = self.downloads.states()
-        models = [{"name": m.name, "label": model_label(m.name), "size_mb": m.size_mb, "slow_on_cpu": m.slow_on_cpu,
-                   "downloaded": self.downloads.is_downloaded(m.name)} for m in CATALOG]  # fmt: skip
+        models = [
+            {
+                "name": m.name,
+                "label": model_label(m.name),
+                "size_mb": m.size_mb,
+                "slow_on_cpu": m.slow_on_cpu,
+                "family": m.family,
+                "recommended": m.recommended,
+                "summary": m.summary,
+                "languages": m.languages,
+                "official_url": official_url(m.name),
+                "mirror_url": mirror_url(m.name),
+                "downloaded": self.downloads.is_downloaded(m.name),
+            }
+            for m in CATALOG
+        ]
         return {
             "provider": cfg.asr.provider,
             "model": cfg.asr.model,
@@ -376,13 +400,17 @@ class AdminService:
 
     # ---- 语音识别 ----
 
-    def set_asr_local(self, p: Principal, model: str, language: str | None = None) -> dict[str, Any]:
+    def set_asr_local(
+        self, p: Principal, model: str, language: str | None = None, mirror: str | None = None,
+    ) -> dict[str, Any]:
         """模型已下载时立即切换;未下载时先在后台下载,完成后才切换,下载期间继续用原来的模型。"""
         self._admin(p)
         if model not in catalog_names():
             raise InvalidInput(f"本地模型只能是 {', '.join(catalog_names())}")
         if language is not None and not re.fullmatch(r"[a-z]{0,3}", language):
             raise InvalidInput("language 为语言代码(如 zh、en),留空为自动识别")
+        if mirror is not None:
+            self.set_asr_mirror(p, mirror)
         if language is None and model in self._pending_asr:
             language = self._pending_asr[model][1]  # 重复点击时沿用之前选的语言
         selected_language = self.rt.cfg.asr.language if language is None else language
@@ -425,6 +453,8 @@ class AdminService:
         """在本地和已配置好的云端 ASR 之间切换。"""
         self._admin(p)
         if provider == "local":
+            if not self.rt.cfg.asr.model:
+                raise InvalidInput("尚未选择本地语音识别模型，请先从推荐列表中选择并下载")
             return self._patch(p, "use_asr", {"asr.provider": "local"}, "provider=local")
         if provider != "cloud":
             raise InvalidInput("provider 只能是 local 或 cloud")

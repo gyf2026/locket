@@ -48,7 +48,7 @@ def runtime(started: str) -> dict:
 def test_status_when_never_started(store: Store, cfg: Config) -> None:
     s = build_status(store, cfg)
     assert s["serve"]["running"] is False
-    assert s["privacy"]["asr"]["mode"] == "local"
+    assert s["privacy"]["asr"]["mode"] == "off"
     assert s["privacy"]["llm"]["mode"] == "off"
     assert s["storage"]["persistent"] is True
     assert s["sources"] == []

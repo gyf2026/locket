@@ -28,13 +28,13 @@ DEFAULTS: dict[str, Any] = {
     "timezone": "",
     "server": {"host": "127.0.0.1", "port": 8765},
     "sources": {
-        "mic": {"enabled": True, "device": ""},
+        "mic": {"enabled": False, "device": ""},
         "network": {"enabled": True},
         "merge": {"enabled": True, "min_similarity": 0.6},  # 多个来源听到同一段话时合并成一份(需求 27)
     },
     "asr": {
         "provider": "local",
-        "model": SENSEVOICE,
+        "model": "",  # 默认不自动下载本地语音模型，由用户在控制台按需选择 SenseVoice 或 Whisper 后下载
         "language": "",
         "models_dir": "",
         "mirror": "",  # 模型下载源:空 = Hugging Face 官方(或 HF_ENDPOINT),https://hf-mirror.com = 国内镜像
@@ -508,8 +508,11 @@ def describe_privacy(cfg: Config) -> list[str]:
     from .i18n import tr
 
     if cfg.asr.provider == "local":
-        model = model_label(cfg.asr.model)
-        asr = tr(f"ASR: 本地 ({model})", f"ASR: local ({model})")
+        if not cfg.asr.model:
+            asr = tr("ASR: 未启用 (按需选择本地或云端模型)", "ASR: not set up (choose a local or cloud model when needed)")
+        else:
+            model = model_label(cfg.asr.model)
+            asr = tr(f"ASR: 本地 ({model})", f"ASR: local ({model})")
     elif cfg.asr.cloud.is_local:
         asr = tr(f"ASR: 本地网络服务 {cfg.asr.cloud.host}", f"ASR: local network service {cfg.asr.cloud.host}")
     else:

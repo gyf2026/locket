@@ -81,7 +81,7 @@ def test_network_disabled_rejects_ws(tmp_path: Path) -> None:
 def test_banner_mentions_privacy_and_tokens() -> None:
     rt = build_runtime(load_config(), asr=FakeASR(), chat=FakeChatClient())
     text = "\n".join(startup_banner(rt))
-    assert "ASR: 本地" in text and "locket token add" in text and "网络接入" in text
+    assert "ASR: 未启用" in text and "locket token add" in text and "网络接入" in text
     rt.store.close()
 
 
@@ -98,7 +98,8 @@ def test_banner_warns_when_not_persistent(monkeypatch: pytest.MonkeyPatch) -> No
 def test_example_config_is_valid(tmp_path: Path) -> None:
     shutil.copy(SERVER_DIR / "locket.example.toml", tmp_path / "locket.toml")
     cfg = load_config()
-    assert cfg.asr.model == "sensevoice-small-int8"
+    assert cfg.asr.model == ""
+    assert cfg.mic.enabled is False
     assert set(tomllib.loads((tmp_path / "locket.toml").read_text(encoding="utf-8")))
 
 

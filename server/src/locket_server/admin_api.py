@@ -275,7 +275,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/merge", lambda p, b: a.set_merge(p, _bool(b, "enabled"), b.get("min_similarity"))),
         ("POST", "/network", lambda p, b: a.set_network(p, bool(_bool(b, "enabled")))),
         # 语音识别
-        ("POST", "/asr/local", lambda p, b: a.set_asr_local(p, str(b.get("model", "")), _str(b, "language"))),
+        ("POST", "/asr/local", lambda p, b: a.set_asr_local(
+            p, str(b.get("model", "")), _str(b, "language"), _str(b, "mirror"))),  # fmt: skip
         ("POST", "/asr/use", lambda p, b: a.use_asr(p, str(b.get("provider", "")))),
         ("POST", "/asr/mirror", lambda p, b: a.set_asr_mirror(p, str(b.get("mirror", "")))),
         ("POST", "/asr/cloud", lambda p, b: a.configure_asr_cloud(

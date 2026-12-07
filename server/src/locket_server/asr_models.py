@@ -31,16 +31,67 @@ class ModelInfo:
     name: str
     size_mb: int  # 约数,用于显示和估算进度
     slow_on_cpu: bool = False
+    family: str = "whisper"
+    recommended: bool = False
+    summary: str = ""
+    languages: str = ""
 
 
 CATALOG = (
-    ModelInfo(SENSEVOICE, 229),
-    ModelInfo("tiny", 75),
-    ModelInfo("base", 145),
-    ModelInfo("small", 465),
-    ModelInfo("medium", 1530, slow_on_cpu=True),
-    ModelInfo("large-v3-turbo", 1620, slow_on_cpu=True),
-    ModelInfo("large-v3", 3090, slow_on_cpu=True),
+    ModelInfo(
+        SENSEVOICE,
+        229,
+        family="sensevoice",
+        recommended=True,
+        summary="项目当前推荐：CPU 推理极快，中文/粤语/英文混读效果优异",
+        languages="zh / yue / en / ja / ko",
+    ),
+    ModelInfo(
+        "small",
+        465,
+        family="whisper",
+        recommended=True,
+        summary="Whisper 推荐均衡档：多语种通用识别准确，CPU 可用",
+        languages="多语种 (99+ 语言)",
+    ),
+    ModelInfo(
+        "base",
+        145,
+        family="whisper",
+        summary="Whisper 轻量模型：体积小、速度较快，适合简单英文/多语",
+        languages="多语种 (99+ 语言)",
+    ),
+    ModelInfo(
+        "tiny",
+        75,
+        family="whisper",
+        summary="Whisper 超轻量模型：最快下载与启动，精度较低",
+        languages="多语种 (99+ 语言)",
+    ),
+    ModelInfo(
+        "medium",
+        1530,
+        slow_on_cpu=True,
+        family="whisper",
+        summary="Whisper 中大型模型：精度更高，但 CPU 上较慢",
+        languages="多语种 (99+ 语言)",
+    ),
+    ModelInfo(
+        "large-v3-turbo",
+        1620,
+        slow_on_cpu=True,
+        family="whisper",
+        summary="Whisper 大模型加速版：高精度，推荐有较强算力时使用",
+        languages="多语种 (99+ 语言)",
+    ),
+    ModelInfo(
+        "large-v3",
+        3090,
+        slow_on_cpu=True,
+        family="whisper",
+        summary="Whisper 最高精度旗舰模型：体积大、CPU 推理慢",
+        languages="多语种 (99+ 语言)",
+    ),
 )
 
 
@@ -53,6 +104,8 @@ def model_info(name: str) -> ModelInfo | None:
 
 
 def model_label(name: str) -> str:
+    if not name:
+        return "未选择"
     return "SenseVoiceSmall-int8" if name == SENSEVOICE else f"faster-whisper {name}"
 
 
@@ -62,6 +115,14 @@ def repo_id(name: str) -> str:
     from faster_whisper.utils import _MODELS
 
     return _MODELS.get(name, name)
+
+
+def official_url(name: str) -> str:
+    return f"https://huggingface.co/{repo_id(name)}"
+
+
+def mirror_url(name: str) -> str:
+    return f"https://hf-mirror.com/{repo_id(name)}"
 
 
 def _has_sensevoice_files(path: Path) -> bool:

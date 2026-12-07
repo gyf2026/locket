@@ -79,8 +79,9 @@ def make(rt: Runtime) -> tuple[AdminService, FakeHub]:
 
 def test_catalog() -> None:
     names = catalog_names()
-    assert names[:4] == [SENSEVOICE, "tiny", "base", "small"] and "large-v3" in names and "large-v3-turbo" in names
-    assert all(m.size_mb > 0 for m in CATALOG)
+    assert names[:4] == [SENSEVOICE, "small", "base", "tiny"] and "large-v3" in names and "large-v3-turbo" in names
+    assert all(m.size_mb > 0 and m.summary and m.languages for m in CATALOG)
+    assert {m.name for m in CATALOG if m.recommended} == {SENSEVOICE, "small"}
     assert {m.name for m in CATALOG if m.slow_on_cpu} >= {"medium", "large-v3"}
 
 
@@ -98,6 +99,10 @@ def test_settings_show_download_state(rt: Runtime) -> None:
     models = {m["name"]: m for m in admin.get_settings(OWNER)["asr"]["models"]}
     assert models["small"]["downloaded"] is True and models["large-v3"]["downloaded"] is False
     assert models["large-v3"]["size_mb"] > 1000 and models["large-v3"]["slow_on_cpu"] is True
+    assert models[SENSEVOICE]["recommended"] is True and models[SENSEVOICE]["family"] == "sensevoice"
+    assert models["small"]["recommended"] is True and models["small"]["family"] == "whisper"
+    assert models[SENSEVOICE]["official_url"].startswith("https://huggingface.co/")
+    assert models[SENSEVOICE]["mirror_url"].startswith("https://hf-mirror.com/")
 
 
 def test_downloaded_model_switches_immediately(rt: Runtime) -> None:
@@ -111,7 +116,7 @@ def test_missing_model_downloads_then_switches(rt: Runtime) -> None:
     admin, hub = make(rt)
     r = admin.set_asr_local(OWNER, "large-v3", language="zh")
     assert r["downloading"] is True
-    assert rt.cfg.asr.model == SENSEVOICE  # 下载期间继续用原来的模型
+    assert rt.cfg.asr.model == ""  # 下载期间保持未选模型，不阻塞或自动下默认模型
     state = admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]
     assert state["state"] == "downloading" and state["total_bytes"] > 0
     wait_for(lambda: admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]["done_bytes"] >= 1000)
@@ -130,14 +135,13 @@ def test_failed_download_keeps_config(rt: Runtime) -> None:
     hub.release.set()
     wait_for(lambda: admin.get_settings(OWNER)["asr"]["downloads"]["medium"]["state"] == "error")
     state = admin.get_settings(OWNER)["asr"]["downloads"]["medium"]
-    assert "连接超时" in state["error"] and rt.cfg.asr.model == SENSEVOICE
+    assert "连接超时" in state["error"] and rt.cfg.asr.model == ""
 
 
 def test_mirror_setting_is_used(rt: Runtime) -> None:
     admin, hub = make(rt)
-    admin.set_asr_mirror(OWNER, "https://hf-mirror.com")
+    admin.set_asr_local(OWNER, "tiny", mirror="https://hf-mirror.com")
     assert rt.cfg.asr.mirror == "https://hf-mirror.com"
-    admin.set_asr_local(OWNER, "tiny")
     hub.release.set()
     wait_for(lambda: rt.cfg.asr.model == "tiny")
     assert hub.calls == [("tiny", "https://hf-mirror.com")]

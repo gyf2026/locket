@@ -121,6 +121,12 @@ export interface AsrModelInfo {
   size_mb: number;
   slow_on_cpu: boolean;
   downloaded: boolean;
+  family?: string;
+  recommended?: boolean;
+  summary?: string;
+  languages?: string;
+  official_url?: string;
+  mirror_url?: string;
 }
 
 export interface AsrDownloadStatus {

@@ -31,18 +31,18 @@ def test_defaults_without_file(tmp_path: Path) -> None:
     cfg = load_config()
     assert cfg.data_dir == (tmp_path / "data").resolve()
     assert cfg.asr.provider == "local"
-    assert cfg.asr.model == "sensevoice-small-int8"
+    assert cfg.asr.model == ""
     assert cfg.server.host == "127.0.0.1"
     assert cfg.server.port == 8765
     assert cfg.network_enabled is True
-    assert cfg.mic.enabled is True  # 电脑麦克风是默认输入
+    assert cfg.mic.enabled is False  # 默认关闭电脑麦克风，按需开启
     assert cfg.llm.enabled is False
     assert cfg.audio_hours == 24
     assert cfg.summarize_interval_minutes == 10
 
 
 def test_default_keeps_whisper_for_unsupported_fixed_language(tmp_path: Path) -> None:
-    cfg = load_config(write(tmp_path / "locket.toml", '[asr]\nlanguage = "fr"\n'))
+    cfg = load_config(write(tmp_path / "locket.toml", '[asr]\nmodel = "sensevoice-small-int8"\nlanguage = "fr"\n'))
     assert cfg.asr.model == "small" and cfg.asr.language == "fr"
 
 
@@ -148,7 +148,7 @@ def test_local_llm_needs_no_consent(tmp_path: Path) -> None:
 
 def test_describe_privacy_defaults() -> None:
     text = "\n".join(describe_privacy(load_config()))
-    assert "ASR: 本地" in text
+    assert "ASR: 未启用" in text
     assert "LLM: 未启用" in text
 
 

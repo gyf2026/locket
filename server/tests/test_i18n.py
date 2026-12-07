@@ -48,5 +48,5 @@ def test_english_banner(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # n
     rt = build_runtime(load_config(), asr=FakeASR(), chat=None)
     text = "\n".join(startup_banner(rt))
     rt.store.close()
-    assert "Locket is running" in text and "ASR: local" in text
+    assert "Locket is running" in text and "ASR: not set up" in text
     assert not any("\u4e00" <= ch <= "\u9fff" for ch in text)

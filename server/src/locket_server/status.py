@@ -42,7 +42,10 @@ def speaker_mode(cfg: Config, store: Store) -> dict[str, str]:
 
 def privacy_modes(cfg: Config) -> dict[str, dict[str, str]]:
     if cfg.asr.provider == "local":
-        asr = {"mode": "local", "detail": model_label(cfg.asr.model)}
+        if not cfg.asr.model:
+            asr = {"mode": "off", "detail": "未选择模型（请在「语音转写」页按需下载）"}
+        else:
+            asr = {"mode": "local", "detail": model_label(cfg.asr.model)}
     else:
         ep = cfg.asr.cloud
         asr = {"mode": "local" if ep.is_local else "cloud", "detail": f"{ep.host} / {ep.model}"}

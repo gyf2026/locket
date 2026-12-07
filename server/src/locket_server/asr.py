@@ -267,10 +267,23 @@ class CloudASR:
         return f"{scope}:{self.endpoint.host}/{self.endpoint.model}"
 
 
+class UnconfiguredASR:
+    """尚未选择语音识别模型时使用，不触发任何自动下载。"""
+
+    def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
+        _require_rate(sample_rate)
+        raise RuntimeError("尚未选择语音识别模型，请在控制台「模型与处理 → 语音转写」中选择推荐的 SenseVoice 或 Whisper 模型并下载。")
+
+    def describe(self) -> str:
+        return "off"
+
+
 def build_asr(cfg: Config) -> ASR:
     check_consent(cfg)
     if cfg.asr.provider == "cloud":
         return CloudASR(cfg.asr.cloud)
+    if not cfg.asr.model:
+        return UnconfiguredASR()
     if cfg.asr.model == SENSEVOICE:
         return LocalSenseVoiceASR(cfg.models_dir, cfg.asr.language, cfg.asr.mirror)
     mirror = cfg.asr.mirror
