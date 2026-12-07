@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .agent import MemoryAgent
-from .config import Config, ConsentRequired, in_container, is_local_url, summary_vocabulary
+from .config import ESP32_CACHE_MAX_MINUTES, Config, ConsentRequired, in_container, is_local_url, summary_vocabulary
 from .autostart import AutostartError
 from .autostart import current as autostart_current
 from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
@@ -763,6 +763,12 @@ class AdminService:
         self._admin(p)
         return [asdict(d) for d in self.store.list_devices()]
 
+    def set_esp32_cache_minutes(self, p: Principal, minutes: int) -> dict[str, Any]:
+        self._owner(p, "设置 ESP32 离线缓存")
+        if "xiaozhi.cache_minutes" in env_overrides():
+            raise InvalidInput("ESP32 离线缓存由 LOCKET_XIAOZHI_CACHE_MINUTES 固定")
+        return self._patch(p, "set_esp32_cache_minutes", {"xiaozhi.cache_minutes": minutes}, f"minutes={minutes}")
+
     def create_device_setup(self, p: Principal, base: str, *, voice: bool = False) -> dict[str, Any]:
         self._owner(p, "生成小智配网地址")
         if not self.rt.cfg.xiaozhi.enabled:
@@ -1231,6 +1237,9 @@ class AdminService:
             "https_url": https,
             "phone_url": f"{https}/record" if https else None,
             "xiaozhi_setup_bases": list(dict.fromkeys(setup_bases)) if cfg.xiaozhi.enabled else [],
+            "esp32_cache_minutes": cfg.xiaozhi.cache_minutes,
+            "esp32_cache_max_minutes": ESP32_CACHE_MAX_MINUTES,
+            "esp32_cache_locked": "xiaozhi.cache_minutes" in env_overrides(),
             "restart_needed": self.rt.pending_restart(),
         }
 

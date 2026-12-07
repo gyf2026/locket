@@ -21,6 +21,7 @@ from .overlap import MergeConfig
 from .providers import ASR_PROVIDERS, infer_provider
 
 ENV_PREFIX = "LOCKET_"
+ESP32_CACHE_MAX_MINUTES = 360
 
 DEFAULTS: dict[str, Any] = {
     "data_dir": "data",
@@ -52,7 +53,7 @@ DEFAULTS: dict[str, Any] = {
         "speed": 1.0,
         "cloud": {"base_url": "", "model": "", "voice": "", "api_key_env": "", "consent": False},
     },
-    "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": ""},
+    "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": "", "cache_minutes": 180},
     "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15},
     "access": {"public_url": "", "docker_lan_url": "", "require_token": False},
     "retention": {"audio_hours": 24},
@@ -138,6 +139,7 @@ class XiaozhiConfig:
     enabled: bool
     wake_words: tuple[str, ...]
     websocket_url: str
+    cache_minutes: int
 
 
 @dataclass(frozen=True)
@@ -324,6 +326,9 @@ def _coerce(text: str, kind: type, name: str) -> Any:
 
 def _build(m: dict[str, Any], path: Path | None) -> Config:
     asr, llm = m["asr"], m["llm"]
+    cache_minutes = m["xiaozhi"]["cache_minutes"]
+    if type(cache_minutes) is not int or not 1 <= cache_minutes <= ESP32_CACHE_MAX_MINUTES:
+        raise ValueError(f"ESP32 离线缓存时长应为 1 到 {ESP32_CACHE_MAX_MINUTES} 分钟的整数")
     if asr["provider"] not in {"local", "cloud"}:
         raise ValueError("asr.provider 只能是 local 或 cloud")
     model, language = str(asr["model"]), str(asr["language"])
@@ -354,6 +359,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             enabled=bool(m["xiaozhi"]["enabled"]),
             wake_words=tuple(str(w).strip() for w in m["xiaozhi"]["wake_words"] if str(w).strip()),
             websocket_url=str(m["xiaozhi"]["websocket_url"]),
+            cache_minutes=cache_minutes,
         ),
         summarize_interval_minutes=int(m["summarize"]["interval_minutes"]),
         audio_hours=int(m["retention"]["audio_hours"]),

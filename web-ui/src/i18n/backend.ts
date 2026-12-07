@@ -1,6 +1,8 @@
 export type Lang = "zh" | "en";
 
 export const BACKEND: Record<string, string> = {
+  "ESP32 离线缓存由 LOCKET_XIAOZHI_CACHE_MINUTES 固定": "The ESP32 offline buffer is set by LOCKET_XIAOZHI_CACHE_MINUTES.",
+  "ESP32 离线缓存时长应为 1 到 360 分钟的整数": "Enter a whole number from 1 to 360 for the ESP32 offline buffer.",
   "请先在「网络接入」页填写 Docker 宿主机的局域网地址": "Enter the Docker host’s LAN address in Network Access first.",
   "Docker 宿主机地址必须是可供局域网设备访问的 HTTP 地址，例如 http://192.168.1.20:8765": "Use an HTTP address that LAN devices can reach, such as http://192.168.1.20:8765.",
   "宿主机地址由 LOCKET_ACCESS_DOCKER_LAN_URL 固定": "The host address is set by LOCKET_ACCESS_DOCKER_LAN_URL.",

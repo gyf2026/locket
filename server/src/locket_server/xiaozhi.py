@@ -385,6 +385,7 @@ class DeviceHub:
         chat: ChatClient | None,
         tts_factory: Callable[[], TTS],
         wake_words: tuple[str, ...],
+        cache_minutes: Callable[[], int],
     ) -> None:
         self.store = store
         self.ingest = ingest
@@ -392,6 +393,7 @@ class DeviceHub:
         self.chat = chat
         self._tts_factory = tts_factory
         self._tts: TTS | None = None
+        self._cache_minutes = cache_minutes
         self.wake_words = wake_words
         self.connections: dict[str, DeviceConnection] = {}
 
@@ -426,6 +428,16 @@ class DeviceHub:
         async def recording_time() -> Response:
             return PlainTextResponse(str(time.time_ns() // 1_000_000), headers={"Cache-Control": "no-store"})
 
+        @router.get("/xiaozhi/recording/settings/", include_in_schema=False)
+        async def recording_settings(request: Request) -> Response:
+            principal = await self._recording_principal(request)
+            headers = {"Cache-Control": "no-store"}
+            if principal is None:
+                return Response(status_code=401, headers=headers)
+            if "write" not in principal.scopes:
+                return Response(status_code=403, headers=headers)
+            return PlainTextResponse(str(self._cache_minutes()), headers=headers)
+
         @router.post("/xiaozhi/recording/")
         async def recording(request: Request) -> Response:
             return await self.receive_recording(request)
@@ -436,19 +448,26 @@ class DeviceHub:
 
         return router
 
-    async def receive_recording(self, request: Request) -> Response:
+    async def _recording_principal(self, request: Request) -> Principal | None:
         headers = request.headers
         device_id = (headers.get("device-id") or "").strip().lower()
         token = bearer_token(headers.get("authorization"))
         principal = await asyncio.to_thread(self.store.verify_token, token) if token else None
         device = await asyncio.to_thread(self.store.device, device_id) if device_id else None
-        if principal is None or device is None or not device.approved or principal.name != device.name:
+        if device is None or principal is None or not device.approved or principal.name != device.name:
+            return None
+        return principal
+
+    async def receive_recording(self, request: Request) -> Response:
+        principal = await self._recording_principal(request)
+        if principal is None:
             return Response(status_code=401)
         if "write" not in principal.scopes:
             return Response(status_code=403)
-        if self.ingest.is_paused(device.name):
+        if self.ingest.is_paused(principal.name):
             return Response(status_code=503)
 
+        headers = request.headers
         recording_id = headers.get("recording-id", "")
         if not re.fullmatch(r"[a-f0-9]{24}", recording_id):
             return Response(status_code=400)
@@ -466,15 +485,15 @@ class DeviceHub:
         if not pcm or len(pcm) % 2:
             return Response(status_code=400)
         try:
-            saved = await asyncio.to_thread(self.ingest.pipeline.store_recording, device.name, recording_id, bytes(pcm), at)
+            saved = await asyncio.to_thread(self.ingest.pipeline.store_recording, principal.name, recording_id, bytes(pcm), at)
         except RecordingConflict:
             return Response(status_code=409)
         except Exception as err:  # The device retains the clip and retries on a non-204 response.
             log.error("小智录音保存失败: %s", type(err).__name__)
             return Response(status_code=503)
         if saved:
-            self.ingest.note_recording_received(device.name, len(pcm))
-        await asyncio.to_thread(self.store.touch_device, device_id)
+            self.ingest.note_recording_received(principal.name, len(pcm))
+        await asyncio.to_thread(self.store.touch_device, (headers.get("device-id") or "").strip().lower())
         return Response(status_code=204)
 
     async def handle(self, ws: WebSocket) -> None:

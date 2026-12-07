@@ -405,6 +405,9 @@ export interface AccessStatus {
   https_url: string | null;
   phone_url: string | null;
   xiaozhi_setup_bases: string[];
+  esp32_cache_minutes: number;
+  esp32_cache_max_minutes: number;
+  esp32_cache_locked: boolean;
   restart_needed: string[];
 }
 

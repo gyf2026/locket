@@ -281,7 +281,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled))
     if cfg.xiaozhi.enabled:
         hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(rt.cfg)),
-                        cfg.xiaozhi.wake_words)  # fmt: skip
+                        cfg.xiaozhi.wake_words, lambda: rt.cfg.xiaozhi.cache_minutes)  # fmt: skip
         rt.hub = hub
         app.include_router(ota_router(
             rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo()),

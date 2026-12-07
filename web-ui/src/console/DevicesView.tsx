@@ -57,6 +57,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const setupRequest = useRef(0);
   const [approveVoice, setApproveVoice] = useState(false);
   const [approvalCode, setApprovalCode] = useState("");
+  const [cacheMinutes, setCacheMinutes] = useState("");
+  const [savingCache, setSavingCache] = useState(false);
 
   // Network tab state
   const [funnelConfirm, setFunnelConfirm] = useState(false);
@@ -81,6 +83,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       setAccess(accRes);
       setPublicUrlInput(accRes.public_url || "");
       setDockerLanInput(accRes.docker_lan_url || "");
+      setCacheMinutes(accRes.esp32_cache_minutes?.toString() ?? "");
       const bases = accRes.xiaozhi_setup_bases ?? [];
       setSetupBase((prev) => (prev && bases.includes(prev) ? prev : bases[0] || ""));
     } catch (error) {
@@ -151,6 +154,17 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     if (!ok) return;
     await act(() => apiPost("/api/admin/devices/remove", { name: deviceName }), t("已移除"));
     await loadData();
+  };
+
+  const handleSaveCacheMinutes = async (minutes: number) => {
+    setSavingCache(true);
+    try {
+      if (await act(() => apiPost("/api/admin/devices/esp32_cache", { minutes }), t("已保存"))) {
+        await loadData();
+      }
+    } finally {
+      setSavingCache(false);
+    }
   };
 
   // Handlers: Network
@@ -424,6 +438,39 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 : t("启用局域网或配置公网 HTTPS 后，即可生成配网地址。")}
             </Banner>}
           </Card>
+          {activeTab === "esp32" && access.esp32_cache_max_minutes && (
+            <Card title={t("离线录音缓存")}
+              subtitle={t("此设置适用于支持下发配置的 Locket ESP32 固件。设备联网后自动读取，离线时沿用上次收到的值。")}>
+              <form className="space-y-3" onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveCacheMinutes(Number(cacheMinutes));
+              }}>
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="block space-y-1.5">
+                    <span className="block text-sm font-medium">{t("缓存上限（分钟）")}</span>
+                    <input
+                      className="lk-input w-32"
+                      type="number"
+                      min={1}
+                      max={access.esp32_cache_max_minutes}
+                      step={1}
+                      required
+                      value={cacheMinutes}
+                      disabled={access.esp32_cache_locked || savingCache}
+                      onChange={(e) => setCacheMinutes(e.target.value)}
+                    />
+                  </label>
+                  <Button type="submit" disabled={access.esp32_cache_locked || savingCache
+                    || Number(cacheMinutes) === access.esp32_cache_minutes}>{t("保存")}</Button>
+                </div>
+                <p className="m-0 text-xs text-[var(--text-muted)]">
+                  {access.esp32_cache_locked
+                    ? tb("ESP32 离线缓存由 LOCKET_XIAOZHI_CACHE_MINUTES 固定")
+                    : t("缩短上限可能会清除超出新上限的最早待传录音。")}
+                </p>
+              </form>
+            </Card>
+          )}
           {activeTab === "xiaozhi" && (
             <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
               <summary className="cursor-pointer font-medium">{t("设备已显示六位激活码")}</summary>

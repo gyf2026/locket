@@ -289,6 +289,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/trash/purge", lambda p, b: s.purge_trash(p, _int_list(b, "ids"))),
         # 网络接入
         ("GET", "/access", lambda p, b: a.access_status(p)),
+        ("POST", "/devices/esp32_cache", lambda p, b: a.set_esp32_cache_minutes(p, _int(b, "minutes"))),
         ("POST", "/access/lan", lambda p, b: a.set_lan_access(p, bool(_bool(b, "enabled")))),
         ("POST", "/access/tailscale", lambda p, b: a.set_tailscale(p, str(b.get("mode", "")), bool(_bool(b, "confirm")))),
         ("POST", "/access/docker_lan_url", lambda p, b: a.set_docker_lan_url(p, _str(b, "url") or "")),

@@ -268,6 +268,27 @@ def test_expired_hotspot_setup_does_not_create_device(env: Env) -> None:
     assert env.rt.store.device(MAC) is None
 
 
+def test_esp32_cache_settings_require_device_token_and_update_live(env: Env) -> None:
+    device_token = env.pair(voice=False)
+    settings = "/xiaozhi/recording/settings/"
+    device_headers = {**HEADERS, "Authorization": f"Bearer {device_token}"}
+    assert env.client.get(settings, headers=HEADERS).status_code == 401
+    assert env.client.get(settings, headers={**device_headers, "Device-Id": "02:00:00:00:00:02"}).status_code == 401
+    response = env.client.get(settings, headers=device_headers)
+    assert response.status_code == 200 and response.text == "180"
+    assert response.headers["Cache-Control"] == "no-store"
+
+    admin = "/api/admin/devices/esp32_cache"
+    assert env.client.post(admin, headers={**device_headers, "X-Locket-Admin": "1"}, json={"minutes": 200}).status_code == 403
+    owner = env.rt.store.add_token("esp32-settings-owner", ["owner"], allow_owner=True)
+    owner_headers = {"Authorization": f"Bearer {owner}", "X-Locket-Admin": "1"}
+    assert env.client.post(admin, headers=owner_headers, json={"minutes": 361}).status_code == 400
+    response = env.client.post(admin, headers=owner_headers, json={"minutes": 210})
+    assert response.status_code == 200 and response.json()["restart_needed"] == []
+    assert load_config().xiaozhi.cache_minutes == 210
+    assert env.client.get(settings, headers=device_headers).text == "210"
+
+
 def test_recording_retains_original_time_and_acknowledges_retries(env: Env) -> None:
     token = env.pair()
     path = "/xiaozhi/recording/"
