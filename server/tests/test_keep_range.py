@@ -16,7 +16,7 @@ from locket_server.timeutil import file_stamp
 
 SH = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)
-OWNER = Principal("locket-ask", frozenset({"read", "write", "delete"}))
+OWNER = Principal("locket-ask", frozenset({"read", "write", "delete", "owner"}))
 READER = Principal("r", frozenset({"read"}))
 
 

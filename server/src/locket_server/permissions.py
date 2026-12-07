@@ -41,7 +41,7 @@ def validate_scopes(scopes: Iterable[str], *, allow_owner: bool = False) -> froz
     scope_set = {str(s).strip() for s in scopes if str(s).strip()}
     allowed = ALL_SCOPES | ({OWNER_SCOPE} if allow_owner else set())
     if not scope_set or not scope_set <= allowed:
-        raise ValueError(f"权限只能是 {sorted(allowed)} 的组合")
+        raise ValueError(f"权限范围只能是 {sorted(allowed)} 的组合")
     if "delete:any" in scope_set and "admin" not in scope_set and OWNER_SCOPE not in scope_set:
         raise ValueError("delete:any 是高度敏感权限，必须同时拥有 admin 管理权限")
     if OWNER_SCOPE in scope_set:

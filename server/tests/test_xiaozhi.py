@@ -435,7 +435,7 @@ def test_wake_word_command_answered_with_tts(env: Env) -> None:
 def test_existing_device_with_delete_can_still_confirm_delete(env: Env) -> None:
     from locket_server.timeutil import utcnow
 
-    src = env.rt.store.ensure_source("desk", "device")
+    src = env.rt.store.ensure_source("xiaozhi-000001", "device")
     sid = env.rt.store.add_segment(src, None, utcnow() - timedelta(minutes=5), utcnow(), "zh", "银行卡密码是一二三")
     env.rt.ingest.pipeline.asr = FakeASR(["小智,把银行卡那句删掉", "确认"])
     env.chat._replies = iter([

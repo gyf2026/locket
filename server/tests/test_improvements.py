@@ -90,7 +90,7 @@ def test_migrate_v8_to_v9_preserves_data(tmp_path: Path) -> None:
 
     store = Store(db, tmp_path / "audio")
     try:
-        assert int(store._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION == 10
+        assert int(store._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION == 11
         res = store.list_commitments()
         assert len(res["items"]) == 1
         assert res["items"][0]["text"] == "提交周报"

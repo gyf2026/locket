@@ -31,7 +31,7 @@ from .ingest import Ingest, RecordingConflict, SourceSession, Utterance, bearer_
 from .timeutil import utcnow
 from .llm import ChatClient
 from .opus import FRAME_MS, TTS_RATE, OpusDecoder, encode_opus
-from .service import MemoryService
+from .service import MemoryService, PermissionDenied
 from .store import Principal, Store
 from .tts import TTS, split_sentences
 
@@ -365,12 +365,15 @@ class DeviceConnection:
 
 def _confirm(agent: MemoryAgent, result: AgentResult) -> str:
     total = 0
-    if result.pending_delete:
-        c = agent.confirm_delete(result.pending_delete)
-        total += c["segments"] + c["memories"]
-    if result.pending_range:
-        c = agent.confirm_delete_range(result.pending_range)
-        total += c["segments"] + c["memories"]
+    try:
+        if result.pending_delete:
+            c = agent.confirm_delete(result.pending_delete)
+            total += c["segments"] + c["memories"]
+        if result.pending_range:
+            c = agent.confirm_delete_range(result.pending_range)
+            total += c["segments"] + c["memories"]
+    except PermissionDenied as err:
+        return f"没有权限删除：{err}"
     return f"已删除 {total} 条记忆。"
 
 
