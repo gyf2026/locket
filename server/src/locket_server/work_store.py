@@ -1,0 +1,382 @@
+"""跨客户端共享项目、工作进展、结构化画像与同步策略的存储辅助与状态机。
+
+严格事件时间管理原则：
+- 所有工作进展同时记录 occurred_at（真实发生时间）与 ingested_at（服务端入库时间）。
+- 项目当前状态（目标、阶段、有效决定、阻塞、下一步、最后活跃客户端）永远按
+  (occurred_at ASC, id ASC) 从事件流重算，确保后上传的历史补录不会覆盖更新的工作状态。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable
+from typing import Any
+from urllib.parse import urlparse
+
+PROFILE_FACT_CATEGORIES = ("identity", "preference", "workflow", "tech_stack", "constraint", "goal")
+PROJECT_STATUSES = ("active", "paused", "done", "archived")
+REPORT_KINDS = ("checkpoint", "turn", "digest", "handoff")
+SYNC_STATES = ("unconfigured", "awaiting_client", "active", "error")
+
+V11_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS work_projects (
+    id INTEGER PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    repo_fingerprint TEXT NOT NULL DEFAULT '',
+    workspace_paths_json TEXT NOT NULL DEFAULT '[]',
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    goal TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'done', 'archived')),
+    stage TEXT NOT NULL DEFAULT '',
+    current_summary TEXT NOT NULL DEFAULT '',
+    where_to_resume TEXT NOT NULL DEFAULT '',
+    decisions_json TEXT NOT NULL DEFAULT '[]',
+    completed_json TEXT NOT NULL DEFAULT '[]',
+    blockers_json TEXT NOT NULL DEFAULT '[]',
+    next_steps_json TEXT NOT NULL DEFAULT '[]',
+    owner_overrides_json TEXT NOT NULL DEFAULT '{}',
+    last_client TEXT NOT NULL DEFAULT '',
+    last_occurred_at TEXT,
+    needs_organize INTEGER NOT NULL DEFAULT 0,
+    organized_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_projects_repo ON work_projects(repo_fingerprint);
+CREATE INDEX IF NOT EXISTS work_projects_status ON work_projects(status, last_occurred_at);
+
+CREATE TABLE IF NOT EXISTS work_updates (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER REFERENCES work_projects(id) ON DELETE SET NULL,
+    source_name TEXT NOT NULL,
+    client_type TEXT NOT NULL DEFAULT '',
+    event_id TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    turn_id TEXT NOT NULL DEFAULT '',
+    report_kind TEXT NOT NULL DEFAULT 'checkpoint' CHECK (report_kind IN ('checkpoint', 'turn', 'digest', 'handoff')),
+    content_hash TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL,
+    stage TEXT NOT NULL DEFAULT '',
+    goal TEXT NOT NULL DEFAULT '',
+    decisions_json TEXT NOT NULL DEFAULT '[]',
+    completed_json TEXT NOT NULL DEFAULT '[]',
+    blockers_json TEXT NOT NULL DEFAULT '[]',
+    resolved_blockers_json TEXT NOT NULL DEFAULT '[]',
+    next_steps_json TEXT,
+    where_text TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL,
+    occurred_at_source TEXT NOT NULL DEFAULT 'client' CHECK (occurred_at_source IN ('client', 'ingested_fallback')),
+    ingested_at TEXT NOT NULL,
+    is_backfill INTEGER NOT NULL DEFAULT 0,
+    memory_id INTEGER REFERENCES memories(id) ON DELETE SET NULL,
+    merged_sources_json TEXT NOT NULL DEFAULT '[]',
+    organized_at TEXT
+);
+CREATE INDEX IF NOT EXISTS work_updates_project_time ON work_updates(project_id, occurred_at, id);
+CREATE INDEX IF NOT EXISTS work_updates_event ON work_updates(source_name, event_id);
+CREATE INDEX IF NOT EXISTS work_updates_turn ON work_updates(project_id, session_id, turn_id);
+CREATE INDEX IF NOT EXISTS work_updates_hash ON work_updates(project_id, content_hash, occurred_at);
+
+CREATE TABLE IF NOT EXISTS user_profile_facts (
+    id INTEGER PRIMARY KEY,
+    category TEXT NOT NULL CHECK (category IN ('identity', 'preference', 'workflow', 'tech_stack', 'constraint', 'goal')),
+    fact_key TEXT NOT NULL DEFAULT '',
+    statement TEXT NOT NULL,
+    normalized_statement TEXT NOT NULL,
+    scope_project_id INTEGER REFERENCES work_projects(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'conflict', 'archived')),
+    confidence REAL NOT NULL DEFAULT 0.8,
+    source_name TEXT NOT NULL,
+    evidence_sources_json TEXT NOT NULL DEFAULT '[]',
+    supersedes_id INTEGER REFERENCES user_profile_facts(id) ON DELETE SET NULL,
+    verified_by_owner INTEGER NOT NULL DEFAULT 0,
+    observed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS profile_facts_lookup ON user_profile_facts(status, category, scope_project_id);
+CREATE INDEX IF NOT EXISTS profile_facts_key ON user_profile_facts(fact_key, scope_project_id, status);
+
+CREATE TABLE IF NOT EXISTS agent_sync_configs (
+    token_name TEXT PRIMARY KEY,
+    sync_on_turn INTEGER NOT NULL DEFAULT 0,
+    sync_scheduled INTEGER NOT NULL DEFAULT 0,
+    schedule_times_json TEXT NOT NULL DEFAULT '["12:00", "18:00"]',
+    sync_profile_auto INTEGER NOT NULL DEFAULT 0,
+    custom_prompt_zh TEXT,
+    custom_prompt_en TEXT,
+    client_sync_state TEXT NOT NULL DEFAULT 'unconfigured' CHECK (client_sync_state IN ('unconfigured', 'awaiting_client', 'active', 'error')),
+    schedule_confirmed_at TEXT,
+    last_report_at TEXT,
+    last_sync_cursor TEXT NOT NULL DEFAULT '',
+    last_sync_note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_merge_suggestions (
+    id INTEGER PRIMARY KEY,
+    source_project_id INTEGER NOT NULL REFERENCES work_projects(id) ON DELETE CASCADE,
+    target_project_id INTEGER NOT NULL REFERENCES work_projects(id) ON DELETE CASCADE,
+    confidence REAL NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'dismissed')),
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    UNIQUE(source_project_id, target_project_id)
+);
+"""
+
+
+def normalize_repo_fingerprint(repo: str) -> str:
+    """把 git@github.com:User/Repo.git / https://github.com/User/Repo 等规范化为 host/user/repo。"""
+    raw = (repo or "").strip()
+    if not raw:
+        return ""
+    scp = re.match(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$", raw)
+    if scp and "://" not in raw:
+        host, path = scp.group(1), scp.group(2)
+    elif "://" in raw:
+        parsed = urlparse(raw)
+        host = parsed.hostname or ""
+        if parsed.port:
+            host = f"{host}:{parsed.port}"
+        path = parsed.path or ""
+    else:
+        parts = raw.strip("/").split("/", 1)
+        host, path = parts[0], parts[1] if len(parts) > 1 else ""
+    host = host.strip().lower()
+    path = path.strip().strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    path = path.strip("/").lower()
+    if not host and not path:
+        return ""
+    return f"{host}/{path}".strip("/")
+
+
+def normalize_workspace_path(path: str) -> str:
+    raw = (path or "").strip().replace("\\", "/")
+    if not raw:
+        return ""
+    if len(raw) > 1:
+        raw = raw.rstrip("/")
+    return raw
+
+
+def slugify_project(name: str, repo_fp: str = "") -> str:
+    candidate = (name or "").strip().lower()
+    if not candidate and repo_fp:
+        candidate = repo_fp.rsplit("/", 1)[-1]
+    slug = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", candidate, flags=re.UNICODE).strip("-_")
+    slug = re.sub(r"-{2,}", "-", slug)
+    return slug[:60] or "project"
+
+
+def normalize_statement(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip()).casefold()
+
+
+def normalize_decisions_input(decisions: Iterable[Any] | None) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in decisions or ():
+        if isinstance(item, str):
+            txt = item.strip()
+            if txt:
+                out.append({"key": "", "text": txt, "supersedes": ""})
+        elif isinstance(item, dict):
+            txt = str(item.get("text") or "").strip()
+            if txt:
+                out.append({
+                    "key": str(item.get("key") or "").strip()[:80],
+                    "text": txt[:500],
+                    "supersedes": str(item.get("supersedes") or "").strip()[:300],
+                })
+    return out
+
+
+def compute_update_hash(
+    title: str,
+    summary: str,
+    decisions: list[dict[str, str]],
+    completed: list[str],
+    next_steps: list[str] | None,
+) -> str:
+    payload = {
+        "title": normalize_statement(title),
+        "summary": normalize_statement(summary),
+        "decisions": sorted(normalize_statement(d["text"]) for d in decisions),
+        "completed": sorted(normalize_statement(c) for c in completed),
+        "next_steps": [normalize_statement(n) for n in (next_steps or ())],
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _dedup_text_list(existing: list[str], additions: Iterable[str], *, cap: int = 30) -> list[str]:
+    seen = {normalize_statement(x): i for i, x in enumerate(existing)}
+    out = list(existing)
+    for raw in additions:
+        clean = str(raw).strip()
+        if not clean:
+            continue
+        norm = normalize_statement(clean)
+        if norm in seen:
+            out[seen[norm]] = clean
+        else:
+            seen[norm] = len(out)
+            out.append(clean)
+    return out[-cap:] if cap > 0 else out
+
+
+def _matches_blocker(blocker: str, resolved: str) -> bool:
+    b_norm = normalize_statement(blocker)
+    r_norm = normalize_statement(resolved)
+    if not r_norm:
+        return False
+    if b_norm == r_norm:
+        return True
+    return len(r_norm) >= 3 and (r_norm in b_norm or b_norm in r_norm)
+
+
+def replay_project_updates(
+    updates: list[dict[str, Any]],
+    owner_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """按严格事件时间 (occurred_at ASC, id ASC) 重放进展，计算项目当前态。"""
+    goal = ""
+    goal_at = ""
+    stage = ""
+    stage_at = ""
+    where_to_resume = ""
+    where_at = ""
+    next_steps: list[str] = []
+    next_at = ""
+    completed: list[str] = []
+    blockers: list[str] = []
+    decisions: list[dict[str, Any]] = []
+    last_client = ""
+    last_occurred_at: str | None = None
+
+    for upd in updates:
+        occ = upd["occurred_at"]
+        src = upd["source_name"]
+        last_client = src
+        last_occurred_at = occ
+
+        if upd.get("goal"):
+            goal = upd["goal"]
+            goal_at = occ
+        if upd.get("stage"):
+            stage = upd["stage"]
+            stage_at = occ
+        where_val = upd.get("where") if upd.get("where") is not None else upd.get("where_text")
+        if where_val:
+            where_to_resume = where_val
+            where_at = occ
+        if upd.get("next_steps") is not None:
+            next_steps = list(upd["next_steps"])
+            next_at = occ
+        if upd.get("completed"):
+            completed = _dedup_text_list(completed, upd["completed"], cap=30)
+        if upd.get("resolved_blockers"):
+            resolved = upd["resolved_blockers"]
+            blockers = [b for b in blockers if not any(_matches_blocker(b, r) for r in resolved)]
+        if upd.get("blockers"):
+            blockers = _dedup_text_list(blockers, upd["blockers"], cap=30)
+
+        for dec in upd.get("decisions") or ():
+            d_key = str(dec.get("key") or "").strip()
+            d_text = str(dec.get("text") or "").strip()
+            d_sup = str(dec.get("supersedes") or "").strip()
+            if not d_text:
+                continue
+            matched: dict[str, Any] | None = None
+            if d_key:
+                for item in decisions:
+                    if item["key"] == d_key and item["status"] == "active":
+                        matched = item
+                        break
+                if matched is None:
+                    for item in decisions:
+                        if item["key"] == d_key:
+                            matched = item
+                            break
+            elif d_sup:
+                sup_norm = normalize_statement(d_sup)
+                for item in decisions:
+                    if item["status"] == "active" and (
+                        item["key"].casefold() == sup_norm or sup_norm in normalize_statement(item["text"])
+                    ):
+                        matched = item
+                        break
+            if matched is None:
+                text_norm = normalize_statement(d_text)
+                for item in decisions:
+                    if normalize_statement(item["text"]) == text_norm:
+                        matched = item
+                        break
+
+            provenance = {"source": src, "at": occ}
+            if matched is not None:
+                if normalize_statement(matched["text"]) == normalize_statement(d_text) and matched["status"] == "active":
+                    if not any(s["source"] == src and s["at"] == occ for s in matched["sources"]):
+                        matched["sources"].append(provenance)
+                else:
+                    matched["history"].append({
+                        "text": matched["text"],
+                        "source": matched["source"],
+                        "status": "superseded",
+                        "valid_from": matched["valid_from"],
+                        "valid_until": occ,
+                        "sources": list(matched["sources"]),
+                    })
+                    if d_key:
+                        matched["key"] = d_key
+                    matched["text"] = d_text
+                    matched["status"] = "active"
+                    matched["source"] = src
+                    matched["valid_from"] = occ
+                    matched["valid_until"] = None
+                    matched["sources"] = [provenance]
+            else:
+                eff_key = d_key or f"dec_{hashlib.sha256(d_text.encode('utf-8')).hexdigest()[:8]}"
+                decisions.append({
+                    "key": eff_key,
+                    "text": d_text,
+                    "status": "active",
+                    "source": src,
+                    "valid_from": occ,
+                    "valid_until": None,
+                    "sources": [provenance],
+                    "history": [],
+                })
+
+    overrides = owner_overrides or {}
+    if isinstance(overrides.get("goal"), dict) and overrides["goal"].get("edited_at", "") >= goal_at:
+        goal = str(overrides["goal"].get("value") or "")
+    if isinstance(overrides.get("stage"), dict) and overrides["stage"].get("edited_at", "") >= stage_at:
+        stage = str(overrides["stage"].get("value") or "")
+    if isinstance(overrides.get("where_to_resume"), dict) and overrides["where_to_resume"].get("edited_at", "") >= where_at:
+        where_to_resume = str(overrides["where_to_resume"].get("value") or "")
+    if isinstance(overrides.get("next_steps"), dict) and overrides["next_steps"].get("edited_at", "") >= next_at:
+        next_steps = list(overrides["next_steps"].get("value") or [])
+    if isinstance(overrides.get("blockers"), dict) and overrides["blockers"].get("edited_at", "") >= (last_occurred_at or ""):
+        blockers = list(overrides["blockers"].get("value") or [])
+    if isinstance(overrides.get("decisions"), dict) and overrides["decisions"].get("edited_at", "") >= (last_occurred_at or ""):
+        decisions = list(overrides["decisions"].get("value") or [])
+
+    return {
+        "goal": goal,
+        "stage": stage,
+        "where_to_resume": where_to_resume,
+        "next_steps": next_steps,
+        "completed": completed,
+        "blockers": blockers,
+        "decisions": decisions,
+        "last_client": last_client,
+        "last_occurred_at": last_occurred_at,
+    }

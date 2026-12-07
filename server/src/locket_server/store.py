@@ -20,11 +20,26 @@ from pathlib import Path
 from typing import Any
 
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
+from .permissions import ALL_SCOPES, validate_scopes
 from .timeutil import from_iso, to_iso, utcnow
+from .work_store import (
+    PROFILE_FACT_CATEGORIES,
+    PROJECT_STATUSES,
+    REPORT_KINDS,
+    SYNC_STATES,
+    V11_TABLES_SQL,
+    compute_update_hash,
+    normalize_decisions_input,
+    normalize_repo_fingerprint,
+    normalize_statement,
+    normalize_workspace_path,
+    replay_project_updates,
+    slugify_project,
+)
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 MAX_PENDING_DEVICES = 32
-SCOPES = frozenset({"read", "write", "delete", "admin"})  # 删除从写入中拆出(需求 25.2)
+SCOPES = ALL_SCOPES  # 细粒度权限与旧版聚合权限
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
 SOURCE_KINDS = ("device", "mic", "file", "agent", "system")
@@ -260,7 +275,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     last_run_at TEXT,
     cursor TEXT
 );
-"""
+""" + V11_TABLES_SQL
 
 # v1 -> v2:分段加说话人;记忆加 conversation 类型、标题和详情。
 # memories 的 CHECK 约束要变,SQLite 只能重建表。
@@ -484,6 +499,7 @@ class Store:
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
+            10: _migrate_v10_to_v11,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -2028,12 +2044,7 @@ class Store:
         created_by: str = "",
     ) -> str:
         """创建令牌,返回明文。明文只在这里出现一次,数据库只存哈希。owner 令牌自动带上全部范围。"""
-        scope_set = set(scopes)
-        allowed = SCOPES | ({OWNER_SCOPE} if allow_owner else set())
-        if not scope_set or not scope_set <= allowed:
-            raise ValueError(f"范围只能是 {sorted(allowed)} 的组合")
-        if OWNER_SCOPE in scope_set:
-            scope_set |= SCOPES
+        scope_set = validate_scopes(scopes, allow_owner=allow_owner)
         token = "lk_" + secrets.token_urlsafe(32)
         try:
             with self._tx() as c:
@@ -2052,6 +2063,10 @@ class Store:
         if not rows:
             return None
         return Principal(rows[0]["name"], frozenset(rows[0]["scopes"].split(",")))
+
+    def token_client_type(self, name: str) -> str:
+        rows = self._query("SELECT client FROM tokens WHERE name = ?", (name,))
+        return str(rows[0]["client"]) if rows and rows[0]["client"] else ""
 
     def revoke_token(self, name: str) -> bool:
         with self._tx() as c:
@@ -2083,9 +2098,7 @@ class Store:
         return [TokenInfo(r[0], r[1].split(","), r[2], r[3], r[4], r[5], r[6]) for r in rows]
 
     def update_token_scopes(self, name: str, scopes: Iterable[str]) -> None:
-        scope_set = set(scopes)
-        if not scope_set or not scope_set <= SCOPES:
-            raise ValueError(f"范围只能是 {sorted(SCOPES)} 的组合")
+        scope_set = validate_scopes(scopes, allow_owner=False)
         with self._tx() as c:
             done = c.execute(
                 "UPDATE tokens SET scopes = ? WHERE name = ? AND revoked_at IS NULL AND scopes NOT LIKE '%owner%'",
@@ -2434,6 +2447,1115 @@ class Store:
             "last_conversation_at": last["conversation"],
         }
 
+    # ---- v11: 跨客户端共享项目、工作进展、结构化画像与同步策略 ----
+
+    def _project_dict(self, r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(r["id"]),
+            "slug": r["slug"],
+            "name": r["name"],
+            "repo_fingerprint": r["repo_fingerprint"],
+            "workspace_paths": json.loads(r["workspace_paths_json"] or "[]"),
+            "aliases": json.loads(r["aliases_json"] or "[]"),
+            "goal": r["goal"],
+            "status": r["status"],
+            "stage": r["stage"],
+            "current_summary": r["current_summary"],
+            "where_to_resume": r["where_to_resume"],
+            "decisions": json.loads(r["decisions_json"] or "[]"),
+            "completed": json.loads(r["completed_json"] or "[]"),
+            "blockers": json.loads(r["blockers_json"] or "[]"),
+            "next_steps": json.loads(r["next_steps_json"] or "[]"),
+            "last_client": r["last_client"],
+            "last_occurred_at": r["last_occurred_at"],
+            "needs_organize": bool(r["needs_organize"]),
+            "organized_at": r["organized_at"],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    @staticmethod
+    def _update_dict(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(r["id"]),
+            "project_id": r["project_id"],
+            "source_name": r["source_name"],
+            "client_type": r["client_type"],
+            "event_id": r["event_id"],
+            "session_id": r["session_id"],
+            "turn_id": r["turn_id"],
+            "report_kind": r["report_kind"],
+            "title": r["title"],
+            "summary": r["summary"],
+            "stage": r["stage"],
+            "goal": r["goal"],
+            "decisions": json.loads(r["decisions_json"] or "[]"),
+            "completed": json.loads(r["completed_json"] or "[]"),
+            "blockers": json.loads(r["blockers_json"] or "[]"),
+            "resolved_blockers": json.loads(r["resolved_blockers_json"] or "[]"),
+            "next_steps": json.loads(r["next_steps_json"]) if r["next_steps_json"] is not None else None,
+            "where": r["where_text"],
+            "occurred_at": r["occurred_at"],
+            "occurred_at_source": r["occurred_at_source"],
+            "ingested_at": r["ingested_at"],
+            "is_backfill": bool(r["is_backfill"]),
+            "memory_id": f"m:{r['memory_id']}" if r["memory_id"] else None,
+            "merged_sources": json.loads(r["merged_sources_json"] or "[]"),
+            "organized_at": r["organized_at"],
+        }
+
+    @staticmethod
+    def _fact_dict(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(r["id"]),
+            "category": r["category"],
+            "fact_key": r["fact_key"],
+            "statement": r["statement"],
+            "scope_project_id": r["scope_project_id"],
+            "status": r["status"],
+            "confidence": float(r["confidence"]),
+            "source_name": r["source_name"],
+            "evidence_sources": json.loads(r["evidence_sources_json"] or "[]"),
+            "supersedes_id": r["supersedes_id"],
+            "verified_by_owner": bool(r["verified_by_owner"]),
+            "observed_at": r["observed_at"],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    @staticmethod
+    def _sync_dict(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "token_name": r["token_name"],
+            "sync_on_turn": bool(r["sync_on_turn"]),
+            "sync_scheduled": bool(r["sync_scheduled"]),
+            "schedule_times": json.loads(r["schedule_times_json"] or '["12:00", "18:00"]'),
+            "sync_profile_auto": bool(r["sync_profile_auto"]),
+            "custom_prompt_zh": r["custom_prompt_zh"],
+            "custom_prompt_en": r["custom_prompt_en"],
+            "client_sync_state": r["client_sync_state"],
+            "schedule_confirmed_at": r["schedule_confirmed_at"],
+            "last_report_at": r["last_report_at"],
+            "last_sync_cursor": r["last_sync_cursor"],
+            "last_sync_note": r["last_sync_note"],
+            "updated_at": r["updated_at"],
+        }
+
+    def _find_project_row(
+        self,
+        c: sqlite3.Connection,
+        *,
+        project: str = "",
+        repo: str = "",
+        path: str = "",
+    ) -> sqlite3.Row | None:
+        repo_fp = normalize_repo_fingerprint(repo)
+        norm_path = normalize_workspace_path(path)
+        clean_proj = (project or "").strip()
+
+        if clean_proj.isdigit():
+            row = c.execute("SELECT * FROM work_projects WHERE id = ?", (int(clean_proj),)).fetchone()
+            if row:
+                return row
+        if clean_proj.startswith("p:") and clean_proj[2:].isdigit():
+            row = c.execute("SELECT * FROM work_projects WHERE id = ?", (int(clean_proj[2:]),)).fetchone()
+            if row:
+                return row
+
+        if repo_fp:
+            row = c.execute("SELECT * FROM work_projects WHERE repo_fingerprint = ?", (repo_fp,)).fetchone()
+            if row:
+                return row
+
+        all_rows = c.execute("SELECT * FROM work_projects ORDER BY id ASC").fetchall()
+        if norm_path:
+            for row in all_rows:
+                paths = json.loads(row["workspace_paths_json"] or "[]")
+                if norm_path in paths:
+                    if not (repo_fp and row["repo_fingerprint"] and row["repo_fingerprint"] != repo_fp):
+                        return row
+
+        if clean_proj:
+            low = clean_proj.casefold()
+            for row in all_rows:
+                if row["slug"].casefold() == low or row["name"].casefold() == low:
+                    if not (repo_fp and row["repo_fingerprint"] and row["repo_fingerprint"] != repo_fp):
+                        return row
+                aliases = [str(a).casefold() for a in json.loads(row["aliases_json"] or "[]")]
+                if low in aliases:
+                    if not (repo_fp and row["repo_fingerprint"] and row["repo_fingerprint"] != repo_fp):
+                        return row
+        return None
+
+    def find_project(self, *, project: str = "", repo: str = "", path: str = "") -> dict[str, Any] | None:
+        with self._lock:
+            row = self._find_project_row(self._conn, project=project, repo=repo, path=path)
+            return self._project_dict(row) if row else None
+
+    def get_project(self, project_id_or_slug: int | str) -> dict[str, Any] | None:
+        with self._lock:
+            key = str(project_id_or_slug).strip()
+            if key.isdigit():
+                row = self._conn.execute("SELECT * FROM work_projects WHERE id = ?", (int(key),)).fetchone()
+            else:
+                row = self._conn.execute("SELECT * FROM work_projects WHERE slug = ? COLLATE NOCASE", (key,)).fetchone()
+            return self._project_dict(row) if row else None
+
+    def list_projects(
+        self, *, status: str | None = None, query: str = "", limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        where: list[str] = []
+        params: list[Any] = []
+        if status and status != "all":
+            if status not in PROJECT_STATUSES:
+                raise ValueError(f"status 只能是 {'、'.join(PROJECT_STATUSES)} 或 all")
+            where.append("status = ?")
+            params.append(status)
+        q = (query or "").strip()
+        if q:
+            pat = f"%{_escape_like(q)}%"
+            where.append(
+                "(name LIKE ? ESCAPE '\\' OR slug LIKE ? ESCAPE '\\' OR repo_fingerprint LIKE ? ESCAPE '\\'"
+                " OR goal LIKE ? ESCAPE '\\' OR current_summary LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pat, pat, pat, pat, pat])
+        sql = (
+            "SELECT * FROM work_projects"
+            + (" WHERE " + " AND ".join(where) if where else "")
+            + " ORDER BY COALESCE(last_occurred_at, created_at) DESC, id DESC LIMIT ?"
+        )
+        rows = self._query(sql, [*params, max(1, min(limit, 200))])
+        return [self._project_dict(r) for r in rows]
+
+    def _resolve_or_create_project_tx(
+        self,
+        c: sqlite3.Connection,
+        *,
+        project: str = "",
+        repo: str = "",
+        path: str = "",
+        goal: str = "",
+        now_iso: str,
+    ) -> dict[str, Any]:
+        repo_fp = normalize_repo_fingerprint(repo)
+        norm_path = normalize_workspace_path(path)
+        clean_proj = (project or "").strip()
+        row = self._find_project_row(c, project=clean_proj, repo=repo, path=path)
+        if row is not None:
+            paths = json.loads(row["workspace_paths_json"] or "[]")
+            changed = False
+            new_repo = row["repo_fingerprint"]
+            if repo_fp and not new_repo:
+                new_repo = repo_fp
+                changed = True
+            if norm_path and norm_path not in paths:
+                paths.append(norm_path)
+                changed = True
+            if changed:
+                c.execute(
+                    "UPDATE work_projects SET repo_fingerprint = ?, workspace_paths_json = ?, updated_at = ? WHERE id = ?",
+                    (new_repo, json.dumps(paths, ensure_ascii=False), now_iso, row["id"]),
+                )
+                row = c.execute("SELECT * FROM work_projects WHERE id = ?", (row["id"],)).fetchone()
+            return self._project_dict(row)
+
+        display_name = clean_proj or (repo_fp.rsplit("/", 1)[-1] if repo_fp else "") or (
+            norm_path.rsplit("/", 1)[-1] if norm_path else "默认工作项目"
+        )
+        base_slug = slugify_project(display_name, repo_fp)
+        slug = base_slug
+        idx = 2
+        while c.execute("SELECT 1 FROM work_projects WHERE slug = ? COLLATE NOCASE", (slug,)).fetchone():
+            slug = f"{base_slug[:55]}-{idx}"
+            idx += 1
+        paths = [norm_path] if norm_path else []
+        cur = c.execute(
+            "INSERT INTO work_projects(slug, name, repo_fingerprint, workspace_paths_json, goal, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (slug, display_name[:120], repo_fp, json.dumps(paths, ensure_ascii=False), goal[:500], now_iso, now_iso),
+        )
+        new_id = int(cur.lastrowid or 0)
+        created = c.execute("SELECT * FROM work_projects WHERE id = ?", (new_id,)).fetchone()
+        return self._project_dict(created)
+
+    def resolve_or_create_project(
+        self, *, project: str = "", repo: str = "", path: str = "", goal: str = "", now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now_iso = to_iso(now or utcnow())
+        with self._tx() as c:
+            return self._resolve_or_create_project_tx(
+                c, project=project, repo=repo, path=path, goal=goal, now_iso=now_iso,
+            )
+
+    def _rebuild_project_state_tx(self, c: sqlite3.Connection, project_id: int, now_iso: str) -> dict[str, Any]:
+        proj_row = c.execute("SELECT * FROM work_projects WHERE id = ?", (project_id,)).fetchone()
+        if proj_row is None:
+            raise ValueError(f"没有找到项目 #{project_id}")
+        rows = c.execute(
+            "SELECT * FROM work_updates WHERE project_id = ? ORDER BY occurred_at ASC, id ASC",
+            (project_id,),
+        ).fetchall()
+        updates = [self._update_dict(r) for r in rows]
+        overrides = json.loads(proj_row["owner_overrides_json"] or "{}")
+        state = replay_project_updates(updates, owner_overrides=overrides)
+        c.execute(
+            "UPDATE work_projects SET goal = ?, stage = ?, where_to_resume = ?, decisions_json = ?,"
+            " completed_json = ?, blockers_json = ?, next_steps_json = ?, last_client = ?,"
+            " last_occurred_at = ?, needs_organize = 1, updated_at = ? WHERE id = ?",
+            (
+                state["goal"],
+                state["stage"],
+                state["where_to_resume"],
+                json.dumps(state["decisions"], ensure_ascii=False),
+                json.dumps(state["completed"], ensure_ascii=False),
+                json.dumps(state["blockers"], ensure_ascii=False),
+                json.dumps(state["next_steps"], ensure_ascii=False),
+                state["last_client"],
+                state["last_occurred_at"],
+                now_iso,
+                project_id,
+            ),
+        )
+        updated = c.execute("SELECT * FROM work_projects WHERE id = ?", (project_id,)).fetchone()
+        return self._project_dict(updated)
+
+    def _touch_sync_report_tx(self, c: sqlite3.Connection, token_name: str, now_iso: str) -> None:
+        row = c.execute("SELECT client_sync_state FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+        if row is None:
+            c.execute(
+                "INSERT INTO agent_sync_configs(token_name, client_sync_state, last_report_at, updated_at)"
+                " VALUES (?, 'active', ?, ?)",
+                (token_name, now_iso, now_iso),
+            )
+        else:
+            next_state = "active" if row["client_sync_state"] in {"unconfigured", "awaiting_client", "error"} else row["client_sync_state"]
+            c.execute(
+                "UPDATE agent_sync_configs SET last_report_at = ?, client_sync_state = ?, updated_at = ? WHERE token_name = ?",
+                (now_iso, next_state, now_iso, token_name),
+            )
+
+    def add_work_update(
+        self,
+        *,
+        source_name: str,
+        client_type: str = "",
+        project: str = "",
+        repo: str = "",
+        path: str = "",
+        title: str = "",
+        summary: str,
+        stage: str = "",
+        goal: str = "",
+        decisions: Iterable[Any] | None = None,
+        completed: Iterable[str] | None = None,
+        blockers: Iterable[str] | None = None,
+        resolved_blockers: Iterable[str] | None = None,
+        next_steps: list[str] | None = None,
+        where_text: str = "",
+        report_kind: str = "checkpoint",
+        event_id: str = "",
+        session_id: str = "",
+        turn_id: str = "",
+        occurred_at: datetime | None = None,
+        occurred_at_from_client: bool = True,
+        ingested_at: datetime | None = None,
+        topics: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if report_kind not in REPORT_KINDS:
+            raise ValueError(f"report_kind 只能是 {'、'.join(REPORT_KINDS)}")
+        clean_summary = (summary or "").strip()
+        if not clean_summary:
+            raise ValueError("summary 不能为空")
+        clean_title = (title or "").strip()[:100]
+        clean_stage = (stage or "").strip()[:60]
+        clean_goal = (goal or "").strip()[:500]
+        clean_where = (where_text or "").strip()[:500]
+        clean_decisions = normalize_decisions_input(decisions)
+        clean_completed = [str(x).strip()[:300] for x in (completed or ()) if str(x).strip()]
+        clean_blockers = [str(x).strip()[:300] for x in (blockers or ()) if str(x).strip()]
+        clean_resolved = [str(x).strip()[:300] for x in (resolved_blockers or ()) if str(x).strip()]
+        clean_next = [str(x).strip()[:300] for x in next_steps if str(x).strip()] if next_steps is not None else None
+        clean_event_id = (event_id or "").strip()[:120]
+        clean_session_id = (session_id or "").strip()[:120]
+        clean_turn_id = (turn_id or "").strip()[:120]
+
+        ing_dt = ingested_at or utcnow()
+        occ_dt = occurred_at or ing_dt
+        ing_iso = to_iso(ing_dt)
+        occ_iso = to_iso(occ_dt)
+        occ_source = "client" if occurred_at_from_client and occurred_at is not None else "ingested_fallback"
+        content_hash = compute_update_hash(clean_title, clean_summary, clean_decisions, clean_completed, clean_next)
+
+        with self._tx() as c:
+            if not client_type:
+                tok = c.execute("SELECT client FROM tokens WHERE name = ?", (source_name,)).fetchone()
+                if tok and tok["client"]:
+                    client_type = str(tok["client"])
+
+            proj = self._resolve_or_create_project_tx(
+                c, project=project, repo=repo, path=path or clean_where, goal=clean_goal, now_iso=ing_iso,
+            )
+            pid = proj["id"]
+
+            # 三层确定性去重
+            dup_row: sqlite3.Row | None = None
+            dup_mode = ""
+            if clean_event_id:
+                dup_row = c.execute(
+                    "SELECT * FROM work_updates WHERE source_name = ? AND event_id = ? LIMIT 1",
+                    (source_name, clean_event_id),
+                ).fetchone()
+                if dup_row:
+                    dup_mode = "event_id"
+            if dup_row is None and clean_session_id and clean_turn_id:
+                dup_row = c.execute(
+                    "SELECT * FROM work_updates WHERE project_id = ? AND session_id = ? AND turn_id = ? LIMIT 1",
+                    (pid, clean_session_id, clean_turn_id),
+                ).fetchone()
+                if dup_row:
+                    dup_mode = "session_turn"
+            if dup_row is None:
+                win_start = to_iso(occ_dt - timedelta(hours=24))
+                win_end = to_iso(occ_dt + timedelta(hours=24))
+                dup_row = c.execute(
+                    "SELECT * FROM work_updates WHERE project_id = ? AND content_hash = ?"
+                    " AND occurred_at >= ? AND occurred_at <= ? LIMIT 1",
+                    (pid, content_hash, win_start, win_end),
+                ).fetchone()
+                if dup_row:
+                    dup_mode = "content_hash"
+
+            if dup_row is not None:
+                merged = json.loads(dup_row["merged_sources_json"] or "[]")
+                marker = {"source": source_name, "report_kind": report_kind, "at": occ_iso, "event_id": clean_event_id}
+                if not any(
+                    m.get("source") == source_name and m.get("report_kind") == report_kind and m.get("event_id") == clean_event_id
+                    for m in merged
+                ):
+                    merged.append(marker)
+                need_rebuild = False
+                updates_cols: dict[str, Any] = {"merged_sources_json": json.dumps(merged, ensure_ascii=False)}
+                if dup_mode == "session_turn":
+                    if clean_stage and not dup_row["stage"]:
+                        updates_cols["stage"] = clean_stage
+                        need_rebuild = True
+                    if clean_goal and not dup_row["goal"]:
+                        updates_cols["goal"] = clean_goal
+                        need_rebuild = True
+                    if clean_where and not dup_row["where_text"]:
+                        updates_cols["where_text"] = clean_where
+                        need_rebuild = True
+                    if clean_decisions and dup_row["decisions_json"] == "[]":
+                        updates_cols["decisions_json"] = json.dumps(clean_decisions, ensure_ascii=False)
+                        need_rebuild = True
+                    if clean_next is not None and dup_row["next_steps_json"] is None:
+                        updates_cols["next_steps_json"] = json.dumps(clean_next, ensure_ascii=False)
+                        need_rebuild = True
+                set_sql = ", ".join(f"{k} = ?" for k in updates_cols)
+                c.execute(f"UPDATE work_updates SET {set_sql} WHERE id = ?", [*updates_cols.values(), dup_row["id"]])
+                if need_rebuild:
+                    self._rebuild_project_state_tx(c, pid, ing_iso)
+                self._touch_sync_report_tx(c, source_name, ing_iso)
+                return {
+                    "status": "deduplicated",
+                    "dedup_by": dup_mode,
+                    "update_id": int(dup_row["id"]),
+                    "project_id": pid,
+                    "project_slug": proj["slug"],
+                    "memory_id": f"m:{dup_row['memory_id']}" if dup_row["memory_id"] else None,
+                    "occurred_at": dup_row["occurred_at"],
+                    "ingested_at": ing_iso,
+                    "is_backfill": bool(dup_row["is_backfill"]),
+                }
+
+            is_backfill = int(
+                bool(proj["last_occurred_at"] and occ_iso < proj["last_occurred_at"])
+                or (ing_dt - occ_dt > timedelta(minutes=15))
+            )
+
+            # 关联到 memories(activity) 以便统一语义与关键词检索，时间锚定 occurred_at
+            src_kind = "system" if source_name == "owner" else "agent"
+            c.execute("INSERT OR IGNORE INTO sources(name, kind) VALUES (?, ?)", (source_name, src_kind))
+            sid_row = c.execute("SELECT id, kind FROM sources WHERE name = ?", (source_name,)).fetchone()
+            source_id = int(sid_row["id"])
+
+            mem_id: int | None = None
+            has_structured_delta = bool(
+                clean_decisions or clean_completed or clean_blockers or clean_resolved or clean_next
+            )
+            if report_kind != "digest" or has_structured_delta:
+                details: dict[str, Any] = {"project": proj["slug"]}
+                if clean_where:
+                    details["where"] = clean_where
+                if clean_next:
+                    details["next"] = clean_next
+                if clean_stage:
+                    details["stage"] = clean_stage
+                if clean_decisions:
+                    details["decisions"] = [d["text"] for d in clean_decisions]
+                lines = [clean_summary]
+                if clean_where:
+                    lines.append(f"位置:{clean_where}")
+                if clean_next:
+                    lines.append("下一步:" + ";".join(clean_next))
+                mem_text = "\n".join(lines)
+                mem_title = clean_title or proj["name"]
+                mem_id = self._insert_memory(
+                    c, source_id, "activity", mem_text, ing_dt, occ_dt, occ_dt, None, mem_title[:60], details,
+                )
+                merged_topics = list(dict.fromkeys([proj["name"], *(topics or [])]))
+                self._insert_memory_tags(c, mem_id, {"topic": merged_topics})
+                self._set_memory_sources(c, mem_id, [source_id], source_id)
+
+            cur = c.execute(
+                "INSERT INTO work_updates(project_id, source_name, client_type, event_id, session_id, turn_id,"
+                " report_kind, content_hash, title, summary, stage, goal, decisions_json, completed_json,"
+                " blockers_json, resolved_blockers_json, next_steps_json, where_text, occurred_at,"
+                " occurred_at_source, ingested_at, is_backfill, memory_id, merged_sources_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    pid,
+                    source_name,
+                    client_type,
+                    clean_event_id,
+                    clean_session_id,
+                    clean_turn_id,
+                    report_kind,
+                    content_hash,
+                    clean_title,
+                    clean_summary,
+                    clean_stage,
+                    clean_goal,
+                    json.dumps(clean_decisions, ensure_ascii=False),
+                    json.dumps(clean_completed, ensure_ascii=False),
+                    json.dumps(clean_blockers, ensure_ascii=False),
+                    json.dumps(clean_resolved, ensure_ascii=False),
+                    json.dumps(clean_next, ensure_ascii=False) if clean_next is not None else None,
+                    clean_where,
+                    occ_iso,
+                    occ_source,
+                    ing_iso,
+                    is_backfill,
+                    mem_id,
+                    json.dumps([{"source": source_name, "report_kind": report_kind, "at": occ_iso}], ensure_ascii=False),
+                ),
+            )
+            upd_id = int(cur.lastrowid or 0)
+            self._rebuild_project_state_tx(c, pid, ing_iso)
+            self._touch_sync_report_tx(c, source_name, ing_iso)
+            return {
+                "status": "created",
+                "update_id": upd_id,
+                "project_id": pid,
+                "project_slug": proj["slug"],
+                "memory_id": f"m:{mem_id}" if mem_id else None,
+                "occurred_at": occ_iso,
+                "ingested_at": ing_iso,
+                "is_backfill": bool(is_backfill),
+            }
+
+    def list_project_updates(
+        self, project_id: int, *, limit: int = 50, newest_first: bool = True,
+    ) -> list[dict[str, Any]]:
+        order = "DESC" if newest_first else "ASC"
+        rows = self._query(
+            f"SELECT * FROM work_updates WHERE project_id = ? ORDER BY occurred_at {order}, id {order} LIMIT ?",
+            (project_id, max(1, min(limit, 200))),
+        )
+        return [self._update_dict(r) for r in rows]
+
+    def get_work_update(self, update_id: int) -> dict[str, Any] | None:
+        rows = self._query("SELECT * FROM work_updates WHERE id = ?", (update_id,))
+        return self._update_dict(rows[0]) if rows else None
+
+    def delete_work_update(self, update_id: int, *, trash_actor: str | None = None) -> dict[str, Any]:
+        when = to_iso(utcnow())
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM work_updates WHERE id = ?", (update_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"没有找到工作进展 #{update_id}")
+            mem_id = row["memory_id"]
+            if mem_id is not None:
+                if trash_actor is not None:
+                    self._snapshot_to_trash(c, [], [int(mem_id)], trash_actor, when)
+                c.execute("DELETE FROM memories WHERE id = ?", (int(mem_id),))
+            c.execute("DELETE FROM work_updates WHERE id = ?", (update_id,))
+            pid = row["project_id"]
+            if pid is not None:
+                self._rebuild_project_state_tx(c, int(pid), when)
+        return {"deleted": 1, "update_id": update_id, "project_id": pid, "memory_id": f"m:{mem_id}" if mem_id else None}
+
+    def update_project_fields(
+        self,
+        project_id: int,
+        *,
+        name: str | None = None,
+        goal: str | None = None,
+        status: str | None = None,
+        stage: str | None = None,
+        where_to_resume: str | None = None,
+        next_steps: list[str] | None = None,
+        blockers: list[str] | None = None,
+        decisions: list[dict[str, Any]] | None = None,
+        current_summary: str | None = None,
+        aliases: list[str] | None = None,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        now_iso = to_iso(at or utcnow())
+        if status is not None and status not in PROJECT_STATUSES:
+            raise ValueError(f"status 只能是 {'、'.join(PROJECT_STATUSES)}")
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM work_projects WHERE id = ?", (project_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"没有找到项目 #{project_id}")
+            overrides = json.loads(row["owner_overrides_json"] or "{}")
+            sets: dict[str, Any] = {"updated_at": now_iso}
+            if name is not None and name.strip():
+                sets["name"] = name.strip()[:120]
+            if status is not None:
+                sets["status"] = status
+            if current_summary is not None:
+                sets["current_summary"] = current_summary.strip()[:2000]
+            if aliases is not None:
+                clean_aliases = [str(a).strip()[:120] for a in aliases if str(a).strip()]
+                sets["aliases_json"] = json.dumps(list(dict.fromkeys(clean_aliases)), ensure_ascii=False)
+            for key, col, val in (
+                ("goal", "goal", goal.strip()[:500] if goal is not None else None),
+                ("stage", "stage", stage.strip()[:60] if stage is not None else None),
+                ("where_to_resume", "where_to_resume", where_to_resume.strip()[:500] if where_to_resume is not None else None),
+            ):
+                if val is not None:
+                    sets[col] = val
+                    overrides[key] = {"value": val, "edited_at": now_iso}
+            if next_steps is not None:
+                clean_ns = [str(x).strip()[:300] for x in next_steps if str(x).strip()]
+                sets["next_steps_json"] = json.dumps(clean_ns, ensure_ascii=False)
+                overrides["next_steps"] = {"value": clean_ns, "edited_at": now_iso}
+            if blockers is not None:
+                clean_bl = [str(x).strip()[:300] for x in blockers if str(x).strip()]
+                sets["blockers_json"] = json.dumps(clean_bl, ensure_ascii=False)
+                overrides["blockers"] = {"value": clean_bl, "edited_at": now_iso}
+            if decisions is not None:
+                sets["decisions_json"] = json.dumps(decisions, ensure_ascii=False)
+                overrides["decisions"] = {"value": decisions, "edited_at": now_iso}
+            sets["owner_overrides_json"] = json.dumps(overrides, ensure_ascii=False)
+            set_sql = ", ".join(f"{k} = ?" for k in sets)
+            c.execute(f"UPDATE work_projects SET {set_sql} WHERE id = ?", [*sets.values(), project_id])
+            updated = c.execute("SELECT * FROM work_projects WHERE id = ?", (project_id,)).fetchone()
+            return self._project_dict(updated)
+
+    def projects_needing_organize(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM work_projects WHERE needs_organize = 1 ORDER BY updated_at ASC LIMIT ?",
+            (max(1, limit),),
+        )
+        return [self._project_dict(r) for r in rows]
+
+    def save_project_organization(
+        self,
+        project_id: int,
+        *,
+        current_summary: str | None = None,
+        decisions: list[dict[str, Any]] | None = None,
+        organized_at: datetime | None = None,
+    ) -> None:
+        now_iso = to_iso(organized_at or utcnow())
+        with self._tx() as c:
+            sets: dict[str, Any] = {"needs_organize": 0, "organized_at": now_iso, "updated_at": now_iso}
+            if current_summary is not None:
+                sets["current_summary"] = current_summary.strip()[:2000]
+            if decisions is not None:
+                sets["decisions_json"] = json.dumps(decisions, ensure_ascii=False)
+            set_sql = ", ".join(f"{k} = ?" for k in sets)
+            c.execute(f"UPDATE work_projects SET {set_sql} WHERE id = ?", [*sets.values(), project_id])
+
+    def merge_projects(self, source_id: int, target_id: int, *, at: datetime | None = None) -> dict[str, Any]:
+        if source_id == target_id:
+            raise ValueError("源项目和目标项目不能相同")
+        now_iso = to_iso(at or utcnow())
+        with self._tx() as c:
+            src = c.execute("SELECT * FROM work_projects WHERE id = ?", (source_id,)).fetchone()
+            dst = c.execute("SELECT * FROM work_projects WHERE id = ?", (target_id,)).fetchone()
+            if src is None or dst is None:
+                raise ValueError("源项目或目标项目不存在")
+            dst_paths = json.loads(dst["workspace_paths_json"] or "[]")
+            for p in json.loads(src["workspace_paths_json"] or "[]"):
+                if p not in dst_paths:
+                    dst_paths.append(p)
+            dst_aliases = json.loads(dst["aliases_json"] or "[]")
+            for a in [src["name"], src["slug"], *json.loads(src["aliases_json"] or "[]")]:
+                if a and a not in dst_aliases and a.casefold() != dst["name"].casefold():
+                    dst_aliases.append(a)
+            new_repo = dst["repo_fingerprint"] or src["repo_fingerprint"]
+            c.execute("UPDATE work_updates SET project_id = ? WHERE project_id = ?", (target_id, source_id))
+            c.execute("UPDATE user_profile_facts SET scope_project_id = ? WHERE scope_project_id = ?", (target_id, source_id))
+            c.execute(
+                "UPDATE project_merge_suggestions SET status = 'accepted', resolved_at = ?"
+                " WHERE ((source_project_id = ? AND target_project_id = ?) OR (source_project_id = ? AND target_project_id = ?))"
+                " AND status = 'pending'",
+                (now_iso, source_id, target_id, target_id, source_id),
+            )
+            c.execute("DELETE FROM project_merge_suggestions WHERE source_project_id = ? OR target_project_id = ?", (source_id, source_id))
+            c.execute(
+                "UPDATE work_projects SET repo_fingerprint = ?, workspace_paths_json = ?, aliases_json = ?, updated_at = ? WHERE id = ?",
+                (new_repo, json.dumps(dst_paths, ensure_ascii=False), json.dumps(dst_aliases, ensure_ascii=False), now_iso, target_id),
+            )
+            c.execute("DELETE FROM work_projects WHERE id = ?", (source_id,))
+            return self._rebuild_project_state_tx(c, target_id, now_iso)
+
+    def save_merge_suggestion(
+        self, source_id: int, target_id: int, confidence: float, reason: str, *, at: datetime | None = None,
+    ) -> bool:
+        if source_id == target_id:
+            return False
+        a_id, b_id = sorted((source_id, target_id))
+        now_iso = to_iso(at or utcnow())
+        with self._tx() as c:
+            if not c.execute("SELECT 1 FROM work_projects WHERE id = ?", (a_id,)).fetchone():
+                return False
+            if not c.execute("SELECT 1 FROM work_projects WHERE id = ?", (b_id,)).fetchone():
+                return False
+            existing = c.execute(
+                "SELECT id, status FROM project_merge_suggestions WHERE source_project_id = ? AND target_project_id = ?",
+                (a_id, b_id),
+            ).fetchone()
+            if existing:
+                if existing["status"] == "dismissed":
+                    return False
+                c.execute(
+                    "UPDATE project_merge_suggestions SET confidence = ?, reason = ? WHERE id = ?",
+                    (float(confidence), reason[:500], existing["id"]),
+                )
+                return False
+            c.execute(
+                "INSERT INTO project_merge_suggestions(source_project_id, target_project_id, confidence, reason, status, created_at)"
+                " VALUES (?, ?, ?, ?, 'pending', ?)",
+                (a_id, b_id, float(confidence), reason[:500], now_iso),
+            )
+            return True
+
+    def list_merge_suggestions(self, status: str = "pending") -> list[dict[str, Any]]:
+        where = "WHERE s.status = ?" if status and status != "all" else ""
+        params = (status,) if where else ()
+        rows = self._query(
+            f"SELECT s.* FROM project_merge_suggestions s {where} ORDER BY s.confidence DESC, s.id DESC",
+            params,
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            src = self.get_project(int(r["source_project_id"]))
+            dst = self.get_project(int(r["target_project_id"]))
+            if not src or not dst:
+                continue
+            out.append({
+                "id": int(r["id"]),
+                "source_project": src,
+                "target_project": dst,
+                "confidence": float(r["confidence"]),
+                "reason": r["reason"],
+                "status": r["status"],
+                "created_at": r["created_at"],
+                "resolved_at": r["resolved_at"],
+            })
+        return out
+
+    def resolve_merge_suggestion(self, suggestion_id: int, action: str, *, at: datetime | None = None) -> dict[str, Any]:
+        if action not in {"accept", "dismiss"}:
+            raise ValueError("action 只能是 accept 或 dismiss")
+        now_iso = to_iso(at or utcnow())
+        row = self._query("SELECT * FROM project_merge_suggestions WHERE id = ?", (suggestion_id,))
+        if not row:
+            raise ValueError(f"没有找到合并建议 #{suggestion_id}")
+        s = row[0]
+        if action == "accept":
+            merged = self.merge_projects(int(s["source_project_id"]), int(s["target_project_id"]), at=at)
+            return {"status": "accepted", "project": merged}
+        with self._tx() as c:
+            c.execute(
+                "UPDATE project_merge_suggestions SET status = 'dismissed', resolved_at = ? WHERE id = ?",
+                (now_iso, suggestion_id),
+            )
+        return {"status": "dismissed", "id": suggestion_id}
+
+    # ---- 结构化用户画像与偏好 ----
+
+    def upsert_profile_fact(
+        self,
+        *,
+        category: str,
+        statement: str,
+        source_name: str,
+        fact_key: str = "",
+        scope_project_id: int | None = None,
+        confidence: float = 0.8,
+        observed_at: datetime | None = None,
+        evidence: str = "",
+        is_owner: bool = False,
+        fact_id: int | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        if category not in PROFILE_FACT_CATEGORIES:
+            raise ValueError(f"category 只能是 {'、'.join(PROFILE_FACT_CATEGORIES)}")
+        clean_stmt = (statement or "").strip()[:500]
+        if not clean_stmt:
+            raise ValueError("statement 不能为空")
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError("confidence 应在 0 到 1 之间")
+        clean_key = (fact_key or "").strip()[:80]
+        norm_stmt = normalize_statement(clean_stmt)
+        now_dt = now or utcnow()
+        obs_dt = observed_at or now_dt
+        now_iso = to_iso(now_dt)
+        obs_iso = to_iso(obs_dt)
+        ev_entry = {"source": source_name, "at": obs_iso, **({"note": evidence[:200]} if evidence else {})}
+
+        with self._tx() as c:
+            if fact_id is not None:
+                existing = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (fact_id,)).fetchone()
+                if existing is None:
+                    raise ValueError(f"没有找到画像条目 #{fact_id}")
+                c.execute(
+                    "UPDATE user_profile_facts SET category = ?, fact_key = ?, statement = ?, normalized_statement = ?,"
+                    " scope_project_id = ?, confidence = ?, verified_by_owner = ?, updated_at = ? WHERE id = ?",
+                    (
+                        category, clean_key, clean_stmt, norm_stmt, scope_project_id,
+                        float(confidence), int(bool(is_owner or existing["verified_by_owner"])), now_iso, fact_id,
+                    ),
+                )
+                row = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (fact_id,)).fetchone()
+                return {"status": "updated", "fact": self._fact_dict(row)}
+
+            same_stmt = c.execute(
+                "SELECT * FROM user_profile_facts WHERE status = 'active' AND category = ?"
+                " AND scope_project_id IS ? AND normalized_statement = ? LIMIT 1",
+                (category, scope_project_id, norm_stmt),
+            ).fetchone()
+            if same_stmt is not None:
+                ev_list = json.loads(same_stmt["evidence_sources_json"] or "[]")
+                if not any(e.get("source") == source_name and e.get("at") == obs_iso for e in ev_list):
+                    ev_list.append(ev_entry)
+                new_conf = min(1.0, max(float(same_stmt["confidence"]), float(confidence)) + 0.05)
+                verified = int(bool(same_stmt["verified_by_owner"] or is_owner))
+                c.execute(
+                    "UPDATE user_profile_facts SET confidence = ?, evidence_sources_json = ?, verified_by_owner = ?,"
+                    " updated_at = ? WHERE id = ?",
+                    (new_conf, json.dumps(ev_list, ensure_ascii=False), verified, now_iso, same_stmt["id"]),
+                )
+                if not is_owner:
+                    self._touch_sync_report_tx(c, source_name, now_iso)
+                row = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (same_stmt["id"],)).fetchone()
+                return {"status": "deduplicated", "fact": self._fact_dict(row)}
+
+            key_match = None
+            if clean_key:
+                key_match = c.execute(
+                    "SELECT * FROM user_profile_facts WHERE status = 'active' AND category = ?"
+                    " AND scope_project_id IS ? AND fact_key = ? ORDER BY id DESC LIMIT 1",
+                    (category, scope_project_id, clean_key),
+                ).fetchone()
+
+            if key_match is not None:
+                if is_owner:
+                    c.execute(
+                        "UPDATE user_profile_facts SET status = 'superseded', updated_at = ? WHERE id = ?",
+                        (now_iso, key_match["id"]),
+                    )
+                    cur = c.execute(
+                        "INSERT INTO user_profile_facts(category, fact_key, statement, normalized_statement,"
+                        " scope_project_id, status, confidence, source_name, evidence_sources_json, supersedes_id,"
+                        " verified_by_owner, observed_at, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, ?, ?, ?)",
+                        (
+                            category, clean_key, clean_stmt, norm_stmt, scope_project_id, float(confidence),
+                            source_name, json.dumps([ev_entry], ensure_ascii=False), key_match["id"],
+                            obs_iso, now_iso, now_iso,
+                        ),
+                    )
+                    row = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (int(cur.lastrowid or 0),)).fetchone()
+                    return {"status": "updated", "fact": self._fact_dict(row)}
+                if key_match["verified_by_owner"]:
+                    cur = c.execute(
+                        "INSERT INTO user_profile_facts(category, fact_key, statement, normalized_statement,"
+                        " scope_project_id, status, confidence, source_name, evidence_sources_json, supersedes_id,"
+                        " verified_by_owner, observed_at, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, ?, 'conflict', ?, ?, ?, ?, 0, ?, ?, ?)",
+                        (
+                            category, clean_key, clean_stmt, norm_stmt, scope_project_id, float(confidence),
+                            source_name, json.dumps([ev_entry], ensure_ascii=False), key_match["id"],
+                            obs_iso, now_iso, now_iso,
+                        ),
+                    )
+                    self._touch_sync_report_tx(c, source_name, now_iso)
+                    row = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (int(cur.lastrowid or 0),)).fetchone()
+                    return {"status": "conflict", "fact": self._fact_dict(row), "existing_fact": self._fact_dict(key_match)}
+                if obs_iso < key_match["observed_at"]:
+                    cur = c.execute(
+                        "INSERT INTO user_profile_facts(category, fact_key, statement, normalized_statement,"
+                        " scope_project_id, status, confidence, source_name, evidence_sources_json, supersedes_id,"
+                        " verified_by_owner, observed_at, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, ?, 'superseded', ?, ?, ?, NULL, 0, ?, ?, ?)",
+                        (
+                            category, clean_key, clean_stmt, norm_stmt, scope_project_id, float(confidence),
+                            source_name, json.dumps([ev_entry], ensure_ascii=False), obs_iso, now_iso, now_iso,
+                        ),
+                    )
+                    self._touch_sync_report_tx(c, source_name, now_iso)
+                    row = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (int(cur.lastrowid or 0),)).fetchone()
+                    return {
+                        "status": "backfill_superseded",
+                        "fact": self._fact_dict(row),
+                        "active_fact": self._fact_dict(key_match),
+                    }
+                c.execute(
+                    "UPDATE user_profile_facts SET status = 'superseded', updated_at = ? WHERE id = ?",
+                    (now_iso, key_match["id"]),
+                )
+                supersedes_id = int(key_match["id"])
+                result_status = "updated"
+            else:
+                supersedes_id = None
+                result_status = "created"
+
+            cur = c.execute(
+                "INSERT INTO user_profile_facts(category, fact_key, statement, normalized_statement,"
+                " scope_project_id, status, confidence, source_name, evidence_sources_json, supersedes_id,"
+                " verified_by_owner, observed_at, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    category, clean_key, clean_stmt, norm_stmt, scope_project_id, float(confidence),
+                    source_name, json.dumps([ev_entry], ensure_ascii=False), supersedes_id,
+                    int(bool(is_owner)), obs_iso, now_iso, now_iso,
+                ),
+            )
+            if not is_owner:
+                self._touch_sync_report_tx(c, source_name, now_iso)
+            row = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (int(cur.lastrowid or 0),)).fetchone()
+            return {"status": result_status, "fact": self._fact_dict(row)}
+
+    def get_profile_fact(self, fact_id: int) -> dict[str, Any] | None:
+        rows = self._query("SELECT * FROM user_profile_facts WHERE id = ?", (fact_id,))
+        return self._fact_dict(rows[0]) if rows else None
+
+    def list_profile_facts(
+        self,
+        *,
+        category: str | None = None,
+        status: str | None = "active",
+        scope_project_id: int | None = None,
+        include_global: bool = True,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        where: list[str] = []
+        params: list[Any] = []
+        if status and status != "all":
+            where.append("status = ?")
+            params.append(status)
+        if category:
+            if category not in PROFILE_FACT_CATEGORIES:
+                raise ValueError(f"category 只能是 {'、'.join(PROFILE_FACT_CATEGORIES)}")
+            where.append("category = ?")
+            params.append(category)
+        if scope_project_id is not None:
+            if include_global:
+                where.append("(scope_project_id IS NULL OR scope_project_id = ?)")
+                params.append(scope_project_id)
+            else:
+                where.append("scope_project_id = ?")
+                params.append(scope_project_id)
+        sql = (
+            "SELECT * FROM user_profile_facts"
+            + (" WHERE " + " AND ".join(where) if where else "")
+            + " ORDER BY verified_by_owner DESC, observed_at DESC, id DESC LIMIT ?"
+        )
+        rows = self._query(sql, [*params, max(1, min(limit, 300))])
+        return [self._fact_dict(r) for r in rows]
+
+    def verify_profile_fact(self, fact_id: int, verified: bool, *, at: datetime | None = None) -> dict[str, Any]:
+        now_iso = to_iso(at or utcnow())
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (fact_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"没有找到画像条目 #{fact_id}")
+            c.execute(
+                "UPDATE user_profile_facts SET verified_by_owner = ?, updated_at = ? WHERE id = ?",
+                (int(bool(verified)), now_iso, fact_id),
+            )
+            updated = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (fact_id,)).fetchone()
+            return self._fact_dict(updated)
+
+    def resolve_profile_conflict(self, conflict_id: int, action: str, *, at: datetime | None = None) -> dict[str, Any]:
+        if action not in {"accept_incoming", "keep_existing"}:
+            raise ValueError("action 只能是 accept_incoming 或 keep_existing")
+        now_iso = to_iso(at or utcnow())
+        with self._tx() as c:
+            conflict = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (conflict_id,)).fetchone()
+            if conflict is None or conflict["status"] != "conflict":
+                raise ValueError(f"没有找到待解决的画像冲突 #{conflict_id}")
+            target_id = conflict["supersedes_id"]
+            if action == "keep_existing":
+                c.execute(
+                    "UPDATE user_profile_facts SET status = 'archived', updated_at = ? WHERE id = ?",
+                    (now_iso, conflict_id),
+                )
+                return {"status": "kept_existing", "conflict_id": conflict_id}
+            if target_id is not None:
+                c.execute(
+                    "UPDATE user_profile_facts SET status = 'superseded', updated_at = ? WHERE id = ?",
+                    (now_iso, target_id),
+                )
+            c.execute(
+                "UPDATE user_profile_facts SET status = 'active', verified_by_owner = 1, updated_at = ? WHERE id = ?",
+                (now_iso, conflict_id),
+            )
+            updated = c.execute("SELECT * FROM user_profile_facts WHERE id = ?", (conflict_id,)).fetchone()
+            return {"status": "accepted_incoming", "fact": self._fact_dict(updated)}
+
+    def delete_profile_fact(self, fact_id: int) -> bool:
+        with self._tx() as c:
+            return c.execute("DELETE FROM user_profile_facts WHERE id = ?", (fact_id,)).rowcount > 0
+
+    # ---- Agent 同步策略与状态 ----
+
+    @staticmethod
+    def _default_sync_config(token_name: str) -> dict[str, Any]:
+        return {
+            "token_name": token_name,
+            "sync_on_turn": False,
+            "sync_scheduled": False,
+            "schedule_times": ["12:00", "18:00"],
+            "sync_profile_auto": False,
+            "custom_prompt_zh": None,
+            "custom_prompt_en": None,
+            "client_sync_state": "unconfigured",
+            "schedule_confirmed_at": None,
+            "last_report_at": None,
+            "last_sync_cursor": "",
+            "last_sync_note": "",
+            "updated_at": None,
+        }
+
+    def get_sync_config(self, token_name: str) -> dict[str, Any]:
+        rows = self._query("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,))
+        return self._sync_dict(rows[0]) if rows else self._default_sync_config(token_name)
+
+    def list_sync_configs(self) -> dict[str, dict[str, Any]]:
+        rows = self._query("SELECT * FROM agent_sync_configs")
+        return {r["token_name"]: self._sync_dict(r) for r in rows}
+
+    def upsert_sync_config(
+        self,
+        token_name: str,
+        *,
+        sync_on_turn: bool | None = None,
+        sync_scheduled: bool | None = None,
+        schedule_times: list[str] | None = None,
+        sync_profile_auto: bool | None = None,
+        custom_prompt_zh: str | None = None,
+        custom_prompt_en: str | None = None,
+        client_sync_state: str | None = None,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        now_iso = to_iso(at or utcnow())
+        if client_sync_state is not None and client_sync_state not in SYNC_STATES:
+            raise ValueError(f"client_sync_state 只能是 {'、'.join(SYNC_STATES)}")
+        with self._tx() as c:
+            cur = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+            base = self._sync_dict(cur) if cur else self._default_sync_config(token_name)
+            next_on_turn = base["sync_on_turn"] if sync_on_turn is None else bool(sync_on_turn)
+            next_scheduled = base["sync_scheduled"] if sync_scheduled is None else bool(sync_scheduled)
+            next_profile = base["sync_profile_auto"] if sync_profile_auto is None else bool(sync_profile_auto)
+            next_times = base["schedule_times"]
+            if schedule_times is not None:
+                clean_times = [str(t).strip()[:10] for t in schedule_times if str(t).strip()]
+                next_times = clean_times or ["12:00", "18:00"]
+            next_zh = base["custom_prompt_zh"] if custom_prompt_zh is None else (custom_prompt_zh.strip() or None)
+            next_en = base["custom_prompt_en"] if custom_prompt_en is None else (custom_prompt_en.strip() or None)
+            if client_sync_state is not None:
+                next_state = client_sync_state
+            elif next_on_turn or next_scheduled or next_profile:
+                next_state = "awaiting_client" if base["client_sync_state"] == "unconfigured" else base["client_sync_state"]
+            else:
+                next_state = "unconfigured"
+            c.execute(
+                "INSERT INTO agent_sync_configs(token_name, sync_on_turn, sync_scheduled, schedule_times_json,"
+                " sync_profile_auto, custom_prompt_zh, custom_prompt_en, client_sync_state,"
+                " schedule_confirmed_at, last_report_at, last_sync_cursor, last_sync_note, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(token_name) DO UPDATE SET"
+                " sync_on_turn=excluded.sync_on_turn, sync_scheduled=excluded.sync_scheduled,"
+                " schedule_times_json=excluded.schedule_times_json, sync_profile_auto=excluded.sync_profile_auto,"
+                " custom_prompt_zh=excluded.custom_prompt_zh, custom_prompt_en=excluded.custom_prompt_en,"
+                " client_sync_state=excluded.client_sync_state, updated_at=excluded.updated_at",
+                (
+                    token_name,
+                    int(next_on_turn),
+                    int(next_scheduled),
+                    json.dumps(next_times, ensure_ascii=False),
+                    int(next_profile),
+                    next_zh,
+                    next_en,
+                    next_state,
+                    base["schedule_confirmed_at"],
+                    base["last_report_at"],
+                    base["last_sync_cursor"],
+                    base["last_sync_note"],
+                    now_iso,
+                ),
+            )
+            row = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+            return self._sync_dict(row)
+
+    def ack_sync_status(
+        self,
+        token_name: str,
+        *,
+        mode: str = "",
+        schedule_confirmed: bool | None = None,
+        cursor: str | None = None,
+        note: str = "",
+        state: str = "",
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        now_iso = to_iso(at or utcnow())
+        if state and state not in SYNC_STATES:
+            raise ValueError(f"state 只能是 {'、'.join(SYNC_STATES)}")
+        with self._tx() as c:
+            cur = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+            base = self._sync_dict(cur) if cur else self._default_sync_config(token_name)
+            sched_at = now_iso if schedule_confirmed else base["schedule_confirmed_at"]
+            next_state = state or ("active" if (schedule_confirmed or cursor is not None or mode) else base["client_sync_state"])
+            if next_state == "unconfigured":
+                next_state = "active"
+            next_cursor = base["last_sync_cursor"] if cursor is None else str(cursor)[:200]
+            next_note = (note or "").strip()[:300] or base["last_sync_note"]
+            c.execute(
+                "INSERT INTO agent_sync_configs(token_name, sync_on_turn, sync_scheduled, schedule_times_json,"
+                " sync_profile_auto, custom_prompt_zh, custom_prompt_en, client_sync_state,"
+                " schedule_confirmed_at, last_report_at, last_sync_cursor, last_sync_note, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(token_name) DO UPDATE SET"
+                " client_sync_state=excluded.client_sync_state, schedule_confirmed_at=excluded.schedule_confirmed_at,"
+                " last_sync_cursor=excluded.last_sync_cursor, last_sync_note=excluded.last_sync_note,"
+                " updated_at=excluded.updated_at",
+                (
+                    token_name,
+                    int(base["sync_on_turn"]),
+                    int(base["sync_scheduled"]),
+                    json.dumps(base["schedule_times"], ensure_ascii=False),
+                    int(base["sync_profile_auto"]),
+                    base["custom_prompt_zh"],
+                    base["custom_prompt_en"],
+                    next_state,
+                    sched_at,
+                    base["last_report_at"],
+                    next_cursor,
+                    next_note,
+                    now_iso,
+                ),
+            )
+            row = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+            return self._sync_dict(row)
+
 
 def check_fts_support(conn: sqlite3.Connection) -> None:
     try:
@@ -2509,6 +3631,15 @@ def _split_names(raw: str | None) -> list[str]:
 
 def commitment_key(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
+    """新增跨客户端共享项目、工作进展、结构化用户画像、Agent 同步策略与合并建议表。"""
+    with conn:
+        for stmt in V11_TABLES_SQL.split(";"):
+            sql = stmt.strip()
+            if sql:
+                conn.execute(sql)
 
 
 def _migrate_v9_to_v10(conn: sqlite3.Connection) -> None:

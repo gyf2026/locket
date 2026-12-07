@@ -1,0 +1,175 @@
+"""信息分类细粒度权限模型与能力自省。
+
+每一类信息独立控制 read / write：
+- profile: 用户画像与偏好 (profile:read, profile:write)
+- work: 跨客户端项目与工作进展 (work:read, work:write)
+- commitments: 待办、承诺与决定核销 (commitments:read, commitments:write)
+- memory: 日常摘要、交谈记忆与观察 (memory:read, memory:write)
+- transcript: 原始语音转写与录音 (transcript:read, transcript:write)
+
+删除权限分为两级：
+- delete:own: 仅允许删除当前令牌自己创建的记录
+- delete:any: 高度敏感权限，允许删除其他 Agent / 设备 / 系统创建的记录，强制要求同时持有 admin（或 owner）
+
+向后兼容旧作用域：
+- read -> 展开为全部 5 类 *:read
+- write -> 展开为全部 5 类 *:write
+- delete -> 仅展开为 delete:own（不再隐式授予跨来源删除权限）
+- owner -> 全部权限
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any, Protocol
+
+INFO_CATEGORIES = ("profile", "work", "commitments", "memory", "transcript")
+CATEGORY_SCOPES = frozenset(f"{cat}:{action}" for cat in INFO_CATEGORIES for action in ("read", "write"))
+DELETE_SCOPES = frozenset({"delete:own", "delete:any"})
+LEGACY_SCOPES = frozenset({"read", "write", "delete", "admin"})
+ALL_SCOPES = LEGACY_SCOPES | CATEGORY_SCOPES | DELETE_SCOPES
+OWNER_SCOPE = "owner"
+
+
+class PrincipalLike(Protocol):
+    name: str
+    scopes: frozenset[str]
+
+
+def validate_scopes(scopes: Iterable[str], *, allow_owner: bool = False) -> frozenset[str]:
+    """校验并规范化权限列表。delete:any 必须与 admin 或 owner 同时存在。"""
+    scope_set = {str(s).strip() for s in scopes if str(s).strip()}
+    allowed = ALL_SCOPES | ({OWNER_SCOPE} if allow_owner else set())
+    if not scope_set or not scope_set <= allowed:
+        raise ValueError(f"权限只能是 {sorted(allowed)} 的组合")
+    if "delete:any" in scope_set and "admin" not in scope_set and OWNER_SCOPE not in scope_set:
+        raise ValueError("delete:any 是高度敏感权限，必须同时拥有 admin 管理权限")
+    if OWNER_SCOPE in scope_set:
+        scope_set |= LEGACY_SCOPES
+    return frozenset(scope_set)
+
+
+def expand_scopes(scopes: Iterable[str]) -> frozenset[str]:
+    """把旧版聚合权限展开为细粒度权限集合。"""
+    raw = {str(s).strip() for s in scopes if str(s).strip()}
+    if OWNER_SCOPE in raw:
+        return frozenset(ALL_SCOPES | {OWNER_SCOPE})
+    eff = set(raw)
+    if "read" in raw:
+        eff.update(f"{cat}:read" for cat in INFO_CATEGORIES)
+    if "write" in raw:
+        eff.update(f"{cat}:write" for cat in INFO_CATEGORIES)
+    if "delete" in raw:
+        eff.add("delete:own")
+    return frozenset(eff)
+
+
+def has_scope(p: PrincipalLike, scope: str) -> bool:
+    if OWNER_SCOPE in p.scopes:
+        return True
+    return scope in expand_scopes(p.scopes)
+
+
+def has_any_read(p: PrincipalLike) -> bool:
+    eff = expand_scopes(p.scopes)
+    return OWNER_SCOPE in eff or any(f"{cat}:read" in eff for cat in INFO_CATEGORIES)
+
+
+def has_any_write(p: PrincipalLike) -> bool:
+    eff = expand_scopes(p.scopes)
+    return OWNER_SCOPE in eff or any(f"{cat}:write" in eff for cat in INFO_CATEGORIES)
+
+
+def can_delete_any(p: PrincipalLike) -> bool:
+    if OWNER_SCOPE in p.scopes:
+        return True
+    eff = expand_scopes(p.scopes)
+    return "admin" in eff and "delete:any" in eff
+
+
+def can_delete_own(p: PrincipalLike) -> bool:
+    if OWNER_SCOPE in p.scopes:
+        return True
+    eff = expand_scopes(p.scopes)
+    return "delete:own" in eff or "delete:any" in eff
+
+
+def can_delete_source(p: PrincipalLike, source_name: str) -> bool:
+    """判断调用方是否有权删除由 source_name 创建的记录。"""
+    if OWNER_SCOPE in p.scopes:
+        return True
+    if can_delete_any(p):
+        return True
+    return source_name == p.name and can_delete_own(p)
+
+
+def allowed_mcp_tools(p: PrincipalLike) -> list[str]:
+    """返回当前令牌有权调用的 MCP 工具清单。"""
+    eff = expand_scopes(p.scopes)
+    is_owner = OWNER_SCOPE in eff
+    any_read = has_any_read(p)
+    tools = ["get_my_permissions"]
+    if any_read:
+        tools.extend(["get_current_context", "get_handoff_context", "search_memory", "get_status", "list_sources"])
+    elif "admin" in eff:
+        tools.extend(["get_status", "list_sources"])
+    if is_owner or "profile:read" in eff:
+        tools.append("get_profile")
+    if is_owner or "profile:write" in eff:
+        tools.append("report_user_profile")
+    if is_owner or "work:read" in eff:
+        tools.extend(["list_projects", "get_project_state", "find_activity"])
+    if is_owner or "work:write" in eff:
+        tools.extend(["report_work_progress", "log_activity"])
+    if is_owner or "commitments:read" in eff:
+        tools.append("list_commitments")
+    if is_owner or "commitments:write" in eff:
+        tools.append("set_commitment_done")
+    if is_owner or "memory:read" in eff:
+        tools.extend(["get_day", "list_topics", "list_people", "get_memory_history"])
+    if is_owner or "memory:read" in eff or "work:read" in eff:
+        tools.append("get_timeline")
+    if is_owner or ("memory:read" in eff and "transcript:read" in eff):
+        tools.append("get_conversation")
+    if is_owner or "memory:write" in eff or "profile:write" in eff:
+        tools.append("add_observation")
+    if is_owner or "memory:write" in eff or "profile:write" in eff or "work:write" in eff:
+        tools.append("update_memory")
+    if is_owner or "work:write" in eff or "profile:write" in eff:
+        tools.append("ack_sync_status")
+    if can_delete_own(p) or can_delete_any(p):
+        tools.extend(["forget", "delete_work_update", "delete_profile_fact"])
+    if is_owner or "admin" in eff:
+        tools.extend([
+            "get_settings", "pause_listening", "set_mic", "list_audio_devices",
+            "set_network", "set_asr", "use_llm", "list_llm_models",
+            "list_devices", "approve_device", "remove_device", "forget_voiceprint",
+            "organize_now", "get_connection_options", "create_connection",
+            "list_connections", "rotate_connection", "revoke_connection", "get_admin_log",
+        ])
+    return list(dict.fromkeys(tools))
+
+
+def describe_permissions(p: PrincipalLike, sync_config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """返回供 Agent 自省的权限与同步策略描述。"""
+    eff = expand_scopes(p.scopes)
+    is_owner = OWNER_SCOPE in eff
+    return {
+        "principal": p.name,
+        "raw_scopes": sorted(p.scopes),
+        "effective_scopes": sorted(eff),
+        "categories": {
+            cat: {
+                "read": is_owner or f"{cat}:read" in eff,
+                "write": is_owner or f"{cat}:write" in eff,
+            }
+            for cat in INFO_CATEGORIES
+        },
+        "delete": {
+            "own": can_delete_own(p),
+            "any": can_delete_any(p),
+        },
+        "admin": is_owner or ("admin" in eff),
+        "allowed_tools": allowed_mcp_tools(p),
+        "sync_policy": sync_config,
+    }
