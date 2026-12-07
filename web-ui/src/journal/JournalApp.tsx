@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import {
   BookOpen,
   ClipboardCheck,
+  FolderKanban,
   Hash,
   Layers,
   Loader2,
@@ -23,6 +24,7 @@ import { CommitmentsView } from "./CommitmentsView";
 import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawer";
 import { PeopleView } from "./PeopleView";
 import { ProfileView } from "./ProfileView";
+import { ProjectsView } from "./ProjectsView";
 import { SearchView } from "./SearchView";
 import { SourcesView } from "./SourcesView";
 import { TimelineView } from "./TimelineView";
@@ -52,6 +54,7 @@ export function JournalApp({
 
   const navItems: Array<{ view: JournalView; label: string; icon: React.ReactNode }> = [
     { view: "timeline", label: t("时间线"), icon: <BookOpen className="h-4 w-4" aria-hidden="true" /> },
+    { view: "projects", label: t("项目进展"), icon: <FolderKanban className="h-4 w-4" aria-hidden="true" /> },
     { view: "topics", label: t("主题"), icon: <Hash className="h-4 w-4" aria-hidden="true" /> },
     { view: "people", label: t("人物"), icon: <Users className="h-4 w-4" aria-hidden="true" /> },
     { view: "sources", label: t("来源"), icon: <Layers className="h-4 w-4" aria-hidden="true" /> },
@@ -110,6 +113,13 @@ export function JournalApp({
 
   const renderView = () => {
     switch (route.view) {
+      case "projects":
+        return (
+          <ProjectsView
+            selectedParam={route.params.get("selected")}
+            refreshSignal={refreshSignal + externalRefreshSignal}
+          />
+        );
       case "topics":
         return (
           <TopicsView

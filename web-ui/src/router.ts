@@ -4,6 +4,7 @@ export type AppMode = "journal" | "console";
 
 export type JournalView =
   | "timeline"
+  | "projects"
   | "topics"
   | "people"
   | "sources"
@@ -22,6 +23,7 @@ export interface ParsedRoute {
 
 const JOURNAL_VIEWS = new Set<string>([
   "timeline",
+  "projects",
   "topics",
   "people",
   "sources",

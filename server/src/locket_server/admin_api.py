@@ -29,6 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from .admin import OWNER, AdminService, OwnerOnly
 from .config import ConsentRequired
 from .ingest import bearer_token
+from .permissions import has_any_read, has_scope
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .store import Principal, Store
 from .xiaozhi import is_local_request
@@ -203,6 +204,49 @@ def _int_list(body: dict[str, Any], key: str) -> list[int] | None:
     return value
 
 
+def _opt_int(body: dict[str, Any], key: str) -> int | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise InvalidInput(f"{key} 应为整数")
+    return value
+
+
+def _query_opt_int(body: dict[str, Any], key: str) -> int | None:
+    value = body.get(key)
+    if value is None or value == "":
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    raise InvalidInput(f"{key} 应为整数")
+
+
+def _opt_float(body: dict[str, Any], key: str) -> float | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise InvalidInput(f"{key} 应为数字")
+    return float(value)
+
+
+def _bool_req(body: dict[str, Any], key: str) -> bool:
+    value = body.get(key)
+    if not isinstance(value, bool):
+        raise InvalidInput(f"{key} 应为 true 或 false")
+    return value
+
+
+def _decisions_list(body: dict[str, Any], key: str) -> list[dict[str, Any]] | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise InvalidInput(f"{key} 应为决定对象列表")
+    return value
+
+
 def _update_memory(service: MemoryService, p: Principal, b: dict[str, Any]) -> dict[str, Any]:
     return service.update_memory(
         p, str(b.get("id", "")), _str(b, "text"), _str(b, "title"), _list(b, "decisions"), _list(b, "my_todos"),
@@ -252,12 +296,43 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/tokens", lambda p, b: a.add_token(p, str(b.get("name", "")), list(b.get("scopes") or []))),
         ("POST", "/tokens/revoke", lambda p, b: a.revoke_token(p, str(b.get("name", "")))),
         ("GET", "/connections/options", lambda p, b: a.connection_options(p, _str(b, "client"))),
+        ("GET", "/connections/detail", lambda p, b: a.get_connection_detail(p, _str(b, "name") or "")),
         ("POST", "/connections", lambda p, b: a.create_connection(
             p, str(b.get("client", "")), _list(b, "scopes") or [], str(b.get("via") or "local"), _str(b, "name") or "",
-            bool(_bool(b, "confirm")))),  # fmt: skip
-        ("POST", "/connections/update", lambda p, b: a.update_connection(p, str(b.get("name", "")), _list(b, "scopes") or [])),
+            bool(_bool(b, "confirm")), sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"))),  # fmt: skip
+        ("POST", "/connections/update", lambda p, b: a.update_connection(
+            p, str(b.get("name", "")), _list(b, "scopes"),
+            sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"))),  # fmt: skip
+        ("POST", "/connections/preview_prompt", lambda p, b: a.preview_connection_prompt(
+            p, _list(b, "scopes") or [], sync_policy=b.get("sync_policy"))),  # fmt: skip
         ("POST", "/connections/rotate", lambda p, b: a.rotate_connection(p, str(b.get("name", "")), _str(b, "via"))),
         ("POST", "/connections/revoke", lambda p, b: a.revoke_connection(p, str(b.get("name", "")))),
+        # 跨客户端工作项目与结构化画像
+        ("GET", "/projects", lambda p, b: a.list_projects(p, _str(b, "status"), _str(b, "q") or "")),
+        ("GET", "/projects/detail", lambda p, b: a.get_project_detail(p, b.get("id"))),
+        ("POST", "/projects/update", lambda p, b: a.update_project(
+            p, _int(b, "id"), name=_str(b, "name"), goal=_str(b, "goal"), status=_str(b, "status"),
+            stage=_str(b, "stage"), where_to_resume=_str(b, "where_to_resume"), next_steps=_list(b, "next_steps"),
+            blockers=_list(b, "blockers"), decisions=_decisions_list(b, "decisions"),
+            current_summary=_str(b, "current_summary"), aliases=_list(b, "aliases"))),  # fmt: skip
+        ("POST", "/projects/merge", lambda p, b: a.merge_projects(p, _int(b, "source_id"), _int(b, "target_id"))),
+        ("GET", "/projects/merge_suggestions", lambda p, b: a.list_merge_suggestions(
+            p, _str(b, "status") or "pending")),  # fmt: skip
+        ("POST", "/projects/merge_suggestions/resolve", lambda p, b: a.resolve_merge_suggestion(
+            p, _int(b, "id"), str(b.get("action", "")))),  # fmt: skip
+        ("POST", "/projects/organize", lambda p, b: a.organize_projects_now(p)),
+        ("GET", "/profile/facts", lambda p, b: a.list_profile_facts(
+            p, _str(b, "category"), _str(b, "status") or "active", _query_opt_int(b, "project_id"))),  # fmt: skip
+        ("POST", "/profile/facts/upsert", lambda p, b: a.upsert_profile_fact(
+            p, fact_id=_opt_int(b, "id"), category=str(b.get("category", "")),
+            statement=str(b.get("statement", "")), fact_key=_str(b, "fact_key") or "",
+            scope_project_id=_opt_int(b, "scope_project_id"), confidence=_opt_float(b, "confidence"),
+            verified_by_owner=_bool(b, "verified_by_owner"))),  # fmt: skip
+        ("POST", "/profile/facts/verify", lambda p, b: a.verify_profile_fact(
+            p, _int(b, "id"), _bool_req(b, "verified"))),  # fmt: skip
+        ("POST", "/profile/facts/resolve_conflict", lambda p, b: a.resolve_profile_conflict(
+            p, _int(b, "conflict_id"), str(b.get("action", "")))),  # fmt: skip
+        ("POST", "/profile/facts/delete", lambda p, b: a.delete_profile_fact(p, _int(b, "id"))),
         ("GET", "/devices", lambda p, b: a.list_devices(p)),
         ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")), voice=bool(_bool(b, "voice")))),
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
@@ -361,7 +436,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     @router.post("/api/admin/ingest", include_in_schema=False)
     async def ingest_upload(request: Request) -> Response:
         async def upload(p: Principal, _: dict[str, Any]) -> dict[str, Any]:
-            if "write" not in p.scopes and "owner" not in p.scopes:
+            if not has_scope(p, "transcript:write"):
                 raise PermissionDenied(f"{p.name} 没有 write 权限")
             if not request.headers.get("content-type", "").startswith("application/octet-stream"):
                 raise ApiError(415, "请使用 application/octet-stream 上传音频文件")
@@ -416,7 +491,8 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     async def admin_events(request: Request) -> Response:
         try:
             p = resolve_admin(request, store)
-            service._require(p, "read")
+            if not has_any_read(p):
+                raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         except ApiError as err:
             return _error(err.status, str(err), **err.extra)
         except PermissionDenied as err:
@@ -424,7 +500,8 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
 
         def snapshot() -> str:
             p = resolve_admin(request, store)
-            service._require(p, "read")
+            if not has_any_read(p):
+                raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
             payload = {
                 "status": service.get_status(p),
                 "organize": admin.organize_status(p),
