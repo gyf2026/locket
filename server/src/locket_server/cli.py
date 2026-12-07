@@ -14,6 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .config import Config, ConsentRequired, in_container, load_config
+from .connect import CLIENTS
 
 log = logging.getLogger("locket")
 
@@ -781,7 +782,7 @@ def build_parser() -> argparse.ArgumentParser:
     connect = sub.add_parser("connect", help="给其他 Agent 接入 Locket:生成令牌、配置和推荐提示词").add_subparsers(
         dest="connect_command", required=True)  # fmt: skip
     cadd = connect.add_parser("add", help="创建一份接入")
-    cadd.add_argument("client", choices=["kiro", "claude-code", "cursor", "vscode", "codex", "other"])
+    cadd.add_argument("client", choices=list(CLIENTS))
     cadd.add_argument("--name", default="", help="名称,默认用客户端名")
     cadd.add_argument("--scope", default="read,write", help="read、write、delete、admin 的组合,默认 read,write")
     cadd.add_argument("--via", default="local", choices=["local", "lan", "tailscale", "public"], help="接入方式")

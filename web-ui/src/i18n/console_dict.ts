@@ -279,4 +279,8 @@ export const CONSOLE_UI: Record<string, string> = {
   "默认模板": "Default Template",
   "恢复默认模板": "Reset to Default",
   "可直接编辑当前语言提示词；点击「恢复默认模板」将随上方权限与同步设置自动生成。": "Edit the prompt for this language directly; click “Reset to Default” to auto-generate from the permissions and sync settings above.",
+  "标志": "Identifier",
+  "标志,如 antigravity、claude-code、muse": "Identifier, e.g. antigravity, claude-code, muse",
+  "豆包工作": "Doubao Work",
+  "小豆": "Xiaodou",
 };

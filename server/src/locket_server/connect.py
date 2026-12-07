@@ -15,7 +15,24 @@ from urllib.parse import quote, urlencode, urlparse
 from .permissions import INFO_CATEGORIES, can_delete_any, can_delete_own, expand_scopes
 
 SERVER_NAME = "locket"
-CLIENTS = ("kiro", "claude-code", "cursor", "vscode", "codex", "other")
+CLIENTS = (
+    "kiro",
+    "claude-code",
+    "cursor",
+    "vscode",
+    "codex",
+    "antigravity",
+    "workbuddy",
+    "doubao-work",
+    "xiaodou",
+    "muse",
+    "openclaw",
+    "windsurf",
+    "trae",
+    "gemini-cli",
+    "cherry-studio",
+    "other",
+)
 TOKEN_ENV = "LOCKET_TOKEN"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # 只读工具,Kiro 里自动批准,不用每次确认
@@ -121,14 +138,17 @@ def _other(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, str
 def client_setups(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, dict[str, str]]:
     """每个客户端的接入方式:link(点一下)、command(复制到终端)或 json(粘贴到配置文件)。
     stdio 只在本机接入且不在容器里时为 True。"""
-    return {
+    generic = _other(token, url, server_dir, stdio)
+    setups: dict[str, dict[str, str]] = {
         "kiro": _kiro(token, url),
         "claude-code": _claude_code(token, url),
         "cursor": _cursor(token, url),
         "vscode": _vscode(token, url),
         "codex": _codex(token, url, server_dir, stdio),
-        "other": _other(token, url, server_dir, stdio),
     }
+    for cid in CLIENTS:
+        setups.setdefault(cid, dict(generic))
+    return setups
 
 
 # ---- 推荐提示词(需求 25.5 & v11 细粒度权限与同步策略) ----

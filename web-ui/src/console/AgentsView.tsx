@@ -51,13 +51,40 @@ import {
   viaLabel,
 } from "./consoleHelpers";
 
-const CLIENT_IDS = ["kiro", "claude-code", "cursor", "vscode", "codex", "other"] as const;
+const CLIENT_IDS = [
+  "kiro",
+  "claude-code",
+  "cursor",
+  "vscode",
+  "codex",
+  "antigravity",
+  "workbuddy",
+  "doubao-work",
+  "xiaodou",
+  "muse",
+  "openclaw",
+  "windsurf",
+  "trae",
+  "gemini-cli",
+  "cherry-studio",
+  "other",
+] as const;
 const DEFAULT_NAMES: Record<string, string> = {
   kiro: "kiro",
   "claude-code": "claude-code",
   cursor: "cursor",
   vscode: "vscode",
   codex: "codex",
+  antigravity: "antigravity",
+  workbuddy: "workbuddy",
+  "doubao-work": "doubao-work",
+  xiaodou: "xiaodou",
+  muse: "muse",
+  openclaw: "openclaw",
+  windsurf: "windsurf",
+  trae: "trae",
+  "gemini-cli": "gemini-cli",
+  "cherry-studio": "cherry-studio",
   other: "agent",
 };
 
@@ -969,7 +996,7 @@ export function AgentsView({ live }: AgentsViewProps) {
               <table>
                 <thead>
                   <tr>
-                    <th>{t("名称")}</th>
+                    <th>{t("标志")}</th>
                     <th>{t("客户端")}</th>
                     <th>{t("接入方式")}</th>
                     <th>{t("权限")}</th>
@@ -1189,11 +1216,11 @@ export function AgentsView({ live }: AgentsViewProps) {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">{t("名称")}</span>
+              <span className="text-xs font-medium text-[var(--text-muted)]">{t("标志")}</span>
               <input
                 type="text"
                 className="lk-input w-full text-sm"
-                placeholder={t("名称,如 claude、cursor、phone")}
+                placeholder={t("标志,如 antigravity、claude-code、muse")}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />

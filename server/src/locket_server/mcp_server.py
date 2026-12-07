@@ -444,7 +444,8 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
 
     @mcp.tool(
         description="查看给其他 Agent 接入 Locket 的方式:local(本机)、lan(局域网)、tailscale(私网)、public(公网),"
-        "每种的地址、是否可用、不可用的原因。client 为 kiro、claude-code、cursor、vscode、codex 或 other。需要 admin。"
+        "每种的地址、是否可用、不可用的原因。client 可选 kiro、claude-code、cursor、vscode、codex、"
+        "antigravity、workbuddy、doubao-work、xiaodou、muse、openclaw、windsurf、trae、gemini-cli、cherry-studio 或 other。需要 admin。"
     )
     def get_connection_options(ctx: Context, client: str | None = None) -> dict[str, Any]:
         return run(ctx, lambda p: admin.connection_options(p, client))

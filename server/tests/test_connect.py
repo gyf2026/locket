@@ -25,7 +25,29 @@ def http_entry(url: str = URL) -> dict[str, object]:
 
 
 def test_every_client_has_a_setup() -> None:
-    assert set(setups()) == set(CLIENTS) == {"kiro", "claude-code", "cursor", "vscode", "codex", "other"}
+    expected = {
+        "kiro",
+        "claude-code",
+        "cursor",
+        "vscode",
+        "codex",
+        "antigravity",
+        "workbuddy",
+        "doubao-work",
+        "xiaodou",
+        "muse",
+        "openclaw",
+        "windsurf",
+        "trae",
+        "gemini-cli",
+        "cherry-studio",
+        "other",
+    }
+    all_setups = setups()
+    assert set(all_setups) == set(CLIENTS) == expected
+    for cid in ("antigravity", "workbuddy", "doubao-work", "xiaodou", "muse"):
+        assert json.loads(all_setups[cid]["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry()}}}
+        assert "stdio" in all_setups[cid]
     assert mcp_url("http://127.0.0.1:8765") == URL and mcp_url("https://x.ts.net/") == "https://x.ts.net/mcp"
 
 
