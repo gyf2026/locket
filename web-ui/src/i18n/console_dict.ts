@@ -283,4 +283,8 @@ export const CONSOLE_UI: Record<string, string> = {
   "标志,如 antigravity、claude-code、muse": "Identifier, e.g. antigravity, claude-code, muse",
   "豆包工作": "Doubao Work",
   "小豆": "Xiaodou",
+  "已开启启动时自动监听": "Auto-listen on startup enabled",
+  "已关闭启动时自动监听": "Auto-listen on startup disabled",
+  "启动服务时自动开始监听（默认关闭，避免启动即占用麦克风或蓝牙听筒）": "Auto-start listening when the service starts (off by default to avoid occupying mic or Bluetooth headset)",
+  "暂停会关闭音频流,系统的麦克风指示灯和蓝牙听筒占用随之解除;默认启动服务时保持待命不自动监听,需要时点右上角「恢复麦克风」或勾选上方自动监听。macOS 第一次使用时会请求麦克风权限。": "Pausing closes the audio stream, turning off the mic indicator and releasing Bluetooth headset mode. By default the service starts in standby without auto-listening; click “Resume mic” or enable auto-start above when needed. macOS requests microphone permission on first use.",
 };

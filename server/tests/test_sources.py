@@ -124,6 +124,40 @@ def test_list_devices_uses_lister(ingest: Ingest) -> None:
     assert mgr.list_devices()[0]["name"] == "内置麦克风"
 
 
+async def test_startup_does_not_auto_listen_unless_opt_in(ingest: Ingest) -> None:
+    log: list[str] = []
+    mgr = SourceManager(ingest, mic_factory=lambda d: FakeMic(d, log))
+    mgr.bind(asyncio.get_running_loop())
+    mgr.apply(MicConfig(enabled=True, device="", auto_start=False), startup=True)
+    await settle()
+    st = mgr.status()
+    assert log == [] and st["state"] == "paused" and st["paused"] is True and st["running"] is False
+
+    mgr.resume()
+    await settle()
+    assert mgr.status()["state"] == "listening" and log == ["open:"]
+    await mgr.shutdown()
+
+    # Toggling auto_start while paused does not force-open; fresh startup with auto_start=True opens automatically
+    log2: list[str] = []
+    mgr2 = SourceManager(ingest, mic_factory=lambda d: FakeMic(d, log2))
+    mgr2.bind(asyncio.get_running_loop())
+    mgr2.apply(MicConfig(enabled=True, device="", auto_start=False), startup=True)
+    await settle()
+    mgr2.apply(MicConfig(enabled=True, device="", auto_start=True))
+    await settle()
+    assert log2 == [] and mgr2.status()["state"] == "paused"
+    await mgr2.shutdown()
+
+    log3: list[str] = []
+    mgr3 = SourceManager(ingest, mic_factory=lambda d: FakeMic(d, log3))
+    mgr3.bind(asyncio.get_running_loop())
+    mgr3.apply(MicConfig(enabled=True, device="", auto_start=True), startup=True)
+    await settle()
+    assert mgr3.status()["state"] == "listening" and log3 == ["open:"]
+    await mgr3.shutdown()
+
+
 def test_input_devices_dedup_by_default_hostapi() -> None:
     from locket_server.sources import input_devices
 

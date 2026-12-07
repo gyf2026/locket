@@ -284,7 +284,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         sources = [asyncio.create_task(_run_local_source(rt, s)) for s in local_sources or []]
         if rt.sources is not None:
             rt.sources.bind(asyncio.get_running_loop())
-            rt.sources.apply(rt.cfg.mic)
+            rt.sources.apply(rt.cfg.mic, startup=True)
         async with mcp_session:
             try:
                 yield
@@ -344,6 +344,8 @@ def startup_banner(rt: Runtime, now: datetime | None = None) -> list[str]:
     mic = rt.sources.status() if rt.sources else None
     if mic and mic["state"] == "unavailable":
         lines.append(tr(f"电脑麦克风: 不使用({mic['error']})", "Laptop mic: not used"))
+    elif cfg.mic.enabled and (not cfg.mic.auto_start or (mic and mic["state"] == "paused")):
+        lines.append(tr("电脑麦克风: 已启用(待命未自动监听,在管理后台手动开启)", "Laptop mic: enabled, standby until started in the admin console"))
     elif cfg.mic.enabled:
         lines.append(tr("电脑麦克风: 开启,正在记录(在管理后台可以暂停)", "Laptop mic: on and recording (pause it in the admin console)"))
     else:

@@ -27,7 +27,7 @@ MEMORIES = "created_at kind text covers_from covers_to confidence title details 
 EDIT = "at editor reason before_json".split()
 VOICE = "person source label dim model created_at".split()
 APP_SETTINGS = (
-    "timezone", "sources.mic.enabled", "sources.network.enabled", "sources.merge.enabled", "sources.merge.min_similarity",
+    "timezone", "sources.mic.enabled", "sources.mic.auto_start", "sources.network.enabled", "sources.merge.enabled", "sources.merge.min_similarity",
     "asr.provider", "asr.model", "asr.language", "asr.cloud.provider", "asr.cloud.base_url", "asr.cloud.model",
     "llm.provider", "llm.base_url", "llm.model", "speaker.enabled", "speaker.threshold",
     "tts.provider", "tts.speed", "tts.cloud.base_url", "tts.cloud.model", "tts.cloud.voice",

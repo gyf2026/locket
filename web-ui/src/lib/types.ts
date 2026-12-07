@@ -148,7 +148,7 @@ export interface SettingsResponse {
   modules: Array<{ id: string; name: string; state: "available" | "planned" | string; detail: string }>;
   sources: {
     inputs: InputSourceStatus[];
-    mic: { enabled: boolean; device: string; status: MicStatus | null };
+    mic: { enabled: boolean; auto_start?: boolean; device: string; status: MicStatus | null };
     merge: { enabled: boolean; min_similarity: number };
     network: { enabled: boolean; path: string };
     phone: { path: string; requires: string };

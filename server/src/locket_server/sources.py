@@ -90,11 +90,18 @@ class SourceManager:
         """已经绑定到运行中的事件循环,也就是在 serve 进程里。"""
         return self._loop is not None and not self._loop.is_closed()
 
-    def apply(self, mic: MicConfig) -> None:
-        """按配置打开或关闭。设备变化时重新打开。"""
+    def apply(self, mic: MicConfig, *, startup: bool = False) -> None:
+        """按配置打开或关闭。设备变化时重新打开。
+        startup=True(服务刚启动)且未开启 auto_start 时,保持暂停待命,不自动占用系统麦克风或蓝牙听筒。"""
         with self._lock:
+            was_enabled = self.enabled
             changed = mic.device != self.device
             self.enabled, self.device = mic.enabled, mic.device
+            if startup:
+                if mic.enabled and not mic.auto_start:
+                    self.paused = True
+            elif not was_enabled and mic.enabled:
+                self.paused = False
         if self._wanted() and (changed or not self._has_task()):
             self._schedule(self._restart)
         elif not self._wanted():

@@ -11,6 +11,7 @@ port = 8765
 
 [sources.mic]
 enabled = false               # 默认关闭电脑麦克风，按需在控制台开启(容器中自动跳过,Linux 需要 uv sync --extra mic)
+auto_start = false            # 默认不随服务启动自动监听(避免启动即占用麦克风或蓝牙听筒)，可在控制台手动开启
 device = ""                   # 空 = 系统默认输入设备
 
 [sources.merge]

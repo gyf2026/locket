@@ -269,7 +269,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/log", lambda p, b: a.admin_log(p, int(b.get("limit", 50)))),
         # 输入源
         ("GET", "/audio/devices", lambda p, b: a.list_audio_devices(p)),
-        ("POST", "/mic", lambda p, b: a.set_mic(p, _bool(b, "enabled"), _str(b, "device"))),
+        ("POST", "/mic", lambda p, b: a.set_mic(p, _bool(b, "enabled"), _str(b, "device"), _bool(b, "auto_start"))),
         ("POST", "/listening", lambda p, b: a.pause_listening(p, bool(_bool(b, "paused")), _str(b, "source"))),
         ("GET", "/inputs", lambda p, b: {"items": a.input_sources(p)}),
         ("POST", "/merge", lambda p, b: a.set_merge(p, _bool(b, "enabled"), b.get("min_similarity"))),

@@ -182,7 +182,12 @@ class AdminService:
             "modules": [dict(m) for m in MODULES],
             "sources": {
                 "inputs": self._inputs(),
-                "mic": {"enabled": cfg.mic.enabled, "device": cfg.mic.device, "status": mic_status},
+                "mic": {
+                    "enabled": cfg.mic.enabled,
+                    "auto_start": cfg.mic.auto_start,
+                    "device": cfg.mic.device,
+                    "status": mic_status,
+                },
                 "merge": {"enabled": cfg.merge.enabled, "min_similarity": cfg.merge.min_similarity},
                 "network": {"enabled": cfg.network_enabled, "path": "/ws/audio"},
                 "phone": {"path": "/record", "requires": "HTTPS 隧道和带 write 范围的令牌"},
@@ -311,17 +316,25 @@ class AdminService:
 
     # ---- 输入源 ----
 
-    def set_mic(self, p: Principal, enabled: bool | None = None, device: str | None = None) -> dict[str, Any]:
+    def set_mic(
+        self,
+        p: Principal,
+        enabled: bool | None = None,
+        device: str | None = None,
+        auto_start: bool | None = None,
+    ) -> dict[str, Any]:
         self._admin(p)
         changes: dict[str, Any] = {}
         if enabled is not None:
             changes["sources.mic.enabled"] = bool(enabled)
+        if auto_start is not None:
+            changes["sources.mic.auto_start"] = bool(auto_start)
         if device is not None:
             if len(device) > 200:
                 raise InvalidInput("设备名称太长")
             changes["sources.mic.device"] = device
         if not changes:
-            raise InvalidInput("请给出 enabled 或 device")
+            raise InvalidInput("请给出 enabled、auto_start 或 device")
         return self._patch(p, "set_mic", changes, _detail(changes))
 
     def input_sources(self, p: Principal) -> list[dict[str, Any]]:

@@ -389,9 +389,14 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
     def pause_listening(ctx: Context, paused: bool, source: str | None = None) -> dict[str, Any]:
         return run(ctx, lambda p: admin.pause_listening(p, paused, source))
 
-    @mcp.tool(description="打开或关闭电脑麦克风(写入配置),可以指定输入设备名称(见 list_audio_devices)。需要 admin。")
-    def set_mic(ctx: Context, enabled: bool | None = None, device: str | None = None) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.set_mic(p, enabled, device))
+    @mcp.tool(description="打开或关闭电脑麦克风及开机自启监听(写入配置),可以指定输入设备名称(见 list_audio_devices)。需要 admin。")
+    def set_mic(
+        ctx: Context,
+        enabled: bool | None = None,
+        device: str | None = None,
+        auto_start: bool | None = None,
+    ) -> dict[str, Any]:
+        return run(ctx, lambda p: admin.set_mic(p, enabled, device, auto_start))
 
     @mcp.tool(description="列出电脑上的音频输入设备。需要 admin。")
     def list_audio_devices(ctx: Context) -> dict[str, Any]:

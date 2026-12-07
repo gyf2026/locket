@@ -106,14 +106,19 @@ def test_reader_cannot_read_settings(admin: AdminService) -> None:
 
 
 def test_agent_can_toggle_mic_and_is_logged(admin: AdminService, rt: Runtime, tmp_path: Path) -> None:
+    assert admin.get_settings(AGENT)["sources"]["mic"]["auto_start"] is False
     admin.set_mic(AGENT, enabled=True)
     assert rt.cfg.mic.enabled is True
+    assert rt.cfg.mic.auto_start is False
+    admin.set_mic(AGENT, auto_start=True)
+    assert rt.cfg.mic.auto_start is True
     assert tomllib.loads(config_text(tmp_path))["sources"]["mic"]["enabled"] is True
+    assert tomllib.loads(config_text(tmp_path))["sources"]["mic"]["auto_start"] is True
     assert "# 用户的注释" in config_text(tmp_path)
     admin.pause_listening(AGENT, True)
     assert rt.sources is not None and rt.sources.paused
     log = admin.admin_log(AGENT)
-    assert [e["action"] for e in log] == ["pause_listening", "set_mic"] and log[0]["actor"] == "claude"
+    assert [e["action"] for e in log] == ["pause_listening", "set_mic", "set_mic"] and log[0]["actor"] == "claude"
 
 
 def test_agent_cannot_do_owner_things(admin: AdminService) -> None:

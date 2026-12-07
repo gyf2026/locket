@@ -28,7 +28,7 @@ DEFAULTS: dict[str, Any] = {
     "timezone": "",
     "server": {"host": "127.0.0.1", "port": 8765},
     "sources": {
-        "mic": {"enabled": False, "device": ""},
+        "mic": {"enabled": False, "auto_start": False, "device": ""},
         "network": {"enabled": True},
         "merge": {"enabled": True, "min_similarity": 0.6},  # 多个来源听到同一段话时合并成一份(需求 27)
     },
@@ -106,6 +106,7 @@ class ServerConfig:
 class MicConfig:
     enabled: bool
     device: str
+    auto_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -338,7 +339,11 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         data_dir=Path(m["data_dir"]).resolve(),
         timezone=str(m["timezone"]),
         server=ServerConfig(host=str(m["server"]["host"]), port=int(m["server"]["port"])),
-        mic=MicConfig(enabled=bool(m["sources"]["mic"]["enabled"]), device=str(m["sources"]["mic"]["device"])),
+        mic=MicConfig(
+            enabled=bool(m["sources"]["mic"]["enabled"]),
+            device=str(m["sources"]["mic"]["device"]),
+            auto_start=bool(m["sources"]["mic"]["auto_start"]),
+        ),
         network_enabled=bool(m["sources"]["network"]["enabled"]),
         asr=ASRConfig(
             provider=asr["provider"],

@@ -294,6 +294,14 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
     await loadData();
   };
 
+  const handleToggleMicAutoStart = async (autoStart: boolean) => {
+    await act(
+      () => apiPost("/api/admin/mic", { auto_start: autoStart }),
+      autoStart ? t("已开启启动时自动监听") : t("已关闭启动时自动监听"),
+    );
+    await loadData();
+  };
+
   const handleApplyDevice = async () => {
     await act(() => apiPost("/api/admin/mic", { device: selectedDevice }), t("已切换输入设备"));
     await loadData();
@@ -499,6 +507,20 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 <span>{t("启用电脑麦克风(写入配置,下次启动仍然有效)")}</span>
               </label>
 
+              <label
+                className={`flex items-center gap-2 text-sm ${
+                  mic.enabled ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={!mic.enabled}
+                  checked={Boolean(mic.auto_start)}
+                  onChange={(e) => handleToggleMicAutoStart(e.target.checked)}
+                />
+                <span>{t("启动服务时自动开始监听（默认关闭，避免启动即占用麦克风或蓝牙听筒）")}</span>
+              </label>
+
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   aria-label={t("音频输入设备")}
@@ -522,7 +544,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
               <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
                 {t(
-                  "暂停会关闭音频流,系统的麦克风指示灯随之熄灭;服务重启后按配置恢复。macOS 第一次使用时会请求麦克风权限。",
+                  "暂停会关闭音频流,系统的麦克风指示灯和蓝牙听筒占用随之解除;默认启动服务时保持待命不自动监听,需要时点右上角「恢复麦克风」或勾选上方自动监听。macOS 第一次使用时会请求麦克风权限。",
                 )}
               </p>
             </div>
