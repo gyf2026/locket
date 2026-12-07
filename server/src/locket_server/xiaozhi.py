@@ -436,6 +436,8 @@ class DeviceHub:
                 return Response(status_code=401, headers=headers)
             if "write" not in principal.scopes:
                 return Response(status_code=403, headers=headers)
+            self.ingest.note_recording_contact(principal.name)
+            await asyncio.to_thread(self.store.touch_device, (request.headers.get("device-id") or "").strip().lower())
             return PlainTextResponse(str(self._cache_minutes()), headers=headers)
 
         @router.post("/xiaozhi/recording/")

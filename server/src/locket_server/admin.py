@@ -310,6 +310,7 @@ class AdminService:
         paused = ingest.paused_names() if ingest is not None else set()
         mgr = self.rt.sources
         names = {s.name: s.kind for s in self.store.list_sources() if s.kind in {"device", "mic"}}
+        names.update({d.name: "device" for d in self.store.list_devices(approved_only=True)})
         names.update({n: s["kind"] for n, s in live.items()})
         out: list[dict[str, Any]] = []
         mic_status = mgr.status() if mgr is not None else None
@@ -323,7 +324,8 @@ class AdminService:
             s = live.get(name, {})
             out.append({
                 "name": name, "kind": names[name], "online": bool(s.get("online")), "paused": name in paused,
-                "muted": bool(s.get("muted")), "mode": s.get("mode"), "last_audio_at": s.get("last_audio_at"), "enabled": True,
+                "muted": bool(s.get("muted")), "mode": s.get("mode"), "last_audio_at": s.get("last_audio_at"),
+                "last_contact_at": s.get("last_contact_at"), "enabled": True,
             })  # fmt: skip
         return out
 

@@ -287,6 +287,13 @@ def test_esp32_cache_settings_require_device_token_and_update_live(env: Env) -> 
     assert response.status_code == 200 and response.json()["restart_needed"] == []
     assert load_config().xiaozhi.cache_minutes == 210
     assert env.client.get(settings, headers=device_headers).text == "210"
+    device = env.rt.store.device(MAC)
+    assert device is not None
+    inputs = env.client.get("/api/admin/inputs", headers=owner_headers).json()["items"]
+    entry = next(item for item in inputs if item["name"] == device.name)
+    assert entry["online"] is False
+    assert entry["last_contact_at"]
+    assert entry["last_audio_at"] is None
 
 
 def test_recording_retains_original_time_and_acknowledges_retries(env: Env) -> None:

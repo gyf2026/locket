@@ -2112,9 +2112,13 @@ class Store:
         )
         return _device_info(rows[0]) if rows else None
 
-    def list_devices(self) -> list[DeviceInfo]:
-        self.prune_pairing_requests()
-        rows = self._query("SELECT device_id, name, state, created_at, approved_at, last_seen_at FROM devices ORDER BY name")
+    def list_devices(self, *, approved_only: bool = False) -> list[DeviceInfo]:
+        if not approved_only:
+            self.prune_pairing_requests()
+        where = " WHERE state = 'approved'" if approved_only else ""
+        rows = self._query(
+            "SELECT device_id, name, state, created_at, approved_at, last_seen_at FROM devices" + where + " ORDER BY name"
+        )
         return [_device_info(r) for r in rows]
 
     def prune_pairing_requests(self) -> None:

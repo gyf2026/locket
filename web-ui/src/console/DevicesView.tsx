@@ -17,7 +17,7 @@ import { navigateTo, type ParsedRoute } from "../router";
 import { CaptureView } from "./CaptureView";
 import { inputDisplayName, inputStatusBadge, isPhoneToken, useConsoleAction } from "./consoleHelpers";
 
-type DevicesTab = "devices" | "xiaozhi" | "esp32" | "network" | "phone" | "capture";
+type DevicesTab = "manage" | "devices" | "xiaozhi" | "esp32" | "network" | "phone" | "capture";
 const FIRMWARE_URL = "https://github.com/gyf2026/locket/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
 
 export interface DevicesViewProps {
@@ -34,8 +34,10 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   const rawTab = route.params.get("tab");
   const activeTab: DevicesTab =
-    rawTab === "network" || rawTab === "phone" || rawTab === "xiaozhi" || rawTab === "esp32" || rawTab === "capture" ? rawTab : "devices";
-  const isSetupPage = activeTab === "xiaozhi" || activeTab === "esp32" || activeTab === "phone";
+    rawTab === "manage" || rawTab === "network" || rawTab === "phone" || rawTab === "xiaozhi" || rawTab === "esp32" || rawTab === "capture" ? rawTab : "devices";
+  const isChildPage = activeTab === "manage" || activeTab === "xiaozhi" || activeTab === "esp32" || activeTab === "phone";
+  const managedName = route.params.get("device") || "";
+  const openDevice = (name: string) => navigateTo(`#/console/devices?${new URLSearchParams({ tab: "manage", device: name })}`);
 
   const setTab = (next: DevicesTab) => {
     navigateTo(`#/console/devices?tab=${next}`);
@@ -156,6 +158,25 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     await loadData();
   };
 
+  const handleRemovePhone = async (name: string) => {
+    if (!await confirm({ title: t("移除手机"), message: t("移除后，原录音二维码将失效。"),
+      confirmLabel: t("移除"), danger: true })) return;
+    await act(() => apiPost("/api/admin/tokens/revoke", { name }), t("已移除"));
+    await loadData();
+  };
+
+  const handleToggleInput = async (input: InputSourceStatus) => {
+    setBusyInput(input.name);
+    try {
+      await act(() => apiPost("/api/admin/listening", { source: input.name, paused: !input.paused }));
+    } finally {
+      setBusyInput(null);
+    }
+  };
+
+  const openRecordings = (name: string) =>
+    navigateTo(`#/journal/sources?${new URLSearchParams({ selected: name })}`);
+
   const handleSaveCacheMinutes = async (minutes: number) => {
     setSavingCache(true);
     try {
@@ -262,11 +283,48 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     ts && funnelPorts.some((p) => (ts.free_ports ?? []).includes(p) || p === ts.port),
   );
 
+  const managedDevice = devices.find((device) => device.name === managedName);
+  const managedPhone = phones.find((phone) => phone.name === managedName);
+  const managedInput = inputs.find((input) => input.name === managedName);
+  const cacheSettings = access.esp32_cache_max_minutes ? (
+    <Card title={t("离线录音缓存")}
+      subtitle={t("此设置对接入本机的所有兼容 ESP32 生效。设备联网后自动读取，离线时沿用上次收到的值。")}>
+      <form className="space-y-3" onSubmit={(e) => {
+        e.preventDefault();
+        void handleSaveCacheMinutes(Number(cacheMinutes));
+      }}>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="block space-y-1.5">
+            <span className="block text-sm font-medium">{t("缓存上限（分钟）")}</span>
+            <input
+              className="lk-input w-32"
+              type="number"
+              min={1}
+              max={access.esp32_cache_max_minutes}
+              step={1}
+              required
+              value={cacheMinutes}
+              disabled={access.esp32_cache_locked || savingCache}
+              onChange={(e) => setCacheMinutes(e.target.value)}
+            />
+          </label>
+          <Button type="submit" disabled={access.esp32_cache_locked || savingCache
+            || Number(cacheMinutes) === access.esp32_cache_minutes}>{t("保存")}</Button>
+        </div>
+        <p className="m-0 text-xs text-[var(--text-muted)]">
+          {access.esp32_cache_locked
+            ? tb("ESP32 离线缓存由 LOCKET_XIAOZHI_CACHE_MINUTES 固定")
+            : t("缩短上限可能会清除超出新上限的最早待传录音。")}
+        </p>
+      </form>
+    </Card>
+  ) : null;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          {isSetupPage && (
+          {isChildPage && (
             <Button onClick={() => setTab("devices")}>
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               {t("返回设备列表")}
@@ -274,7 +332,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           )}
           <h1 className="m-0 text-xl font-semibold tracking-tight">{t("录音与设备")}</h1>
         </div>
-        {!isSetupPage && <SegmentedControl<DevicesTab>
+        {!isChildPage && <SegmentedControl<DevicesTab>
               value={activeTab}
               onChange={setTab}
               ariaLabel={t("录音与设备")}
@@ -328,13 +386,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 })),
                 ...phones.map((phone) => ({
                   name: phone.name, kind: t("手机"), approved: null, seen: null,
-                  remove: async () => {
-                    if (await confirm({ title: t("移除手机"), message: t("移除后，原录音二维码将失效。"),
-                      confirmLabel: t("移除"), danger: true })) {
-                      await act(() => apiPost("/api/admin/tokens/revoke", { name: phone.name }), t("已移除"));
-                      await loadData();
-                    }
-                  },
+                  remove: () => handleRemovePhone(phone.name),
                 })),
                 ...inputs.filter((item) => item.name !== "mic" && item.online &&
                   !devices.some((device) => device.name === item.name) &&
@@ -347,32 +399,33 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   <div key={row.name} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="break-all font-medium">{inputDisplayName(row.name, t)}</span>
+                        {row.remove ? (
+                          <button type="button" className="cursor-pointer break-all text-left font-medium text-[var(--accent)] hover:underline"
+                            onClick={() => openDevice(row.name)}>{inputDisplayName(row.name, t)}</button>
+                        ) : <span className="break-all font-medium">{inputDisplayName(row.name, t)}</span>}
                         {row.approved === false && <Badge tone="warn">{t("待确认")}</Badge>}
-                        {input ? inputStatusBadge(input, t) : row.approved !== false && <Badge>{t("暂无实时状态")}</Badge>}
+                        {row.approved !== false && (input && (input.online || input.paused || input.last_contact_at || row.approved !== true)
+                          ? inputStatusBadge(input, t)
+                          : <Badge>{t(row.approved ? "已配对" : "暂无实时状态")}</Badge>)}
                       </div>
                       <div className="mt-1 text-xs text-[var(--text-muted)]">
                         {row.kind}
-                        {input?.last_audio_at ? " · " + t("最近音频 {0}", fmtTime(input.last_audio_at, lang))
-                          : row.seen ? " · " + t("最近通信 {0}", fmtTime(row.seen, lang)) : ""}
+                        {input?.last_audio_at && " · " + t("最近音频 {0}", fmtTime(input.last_audio_at, lang))}
+                        {(input?.last_contact_at || row.seen)
+                          && " · " + t("最近通信 {0}", fmtTime(input?.last_contact_at || row.seen || "", lang))}
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {input && input.enabled && (
-                        <Button size="sm" disabled={busyInput !== null} onClick={async () => {
-                          setBusyInput(row.name);
-                          try {
-                            await act(() => apiPost("/api/admin/listening", { source: row.name, paused: !input.paused }));
-                          } finally {
-                            setBusyInput(null);
-                          }
-                        }}>{input.paused ? t("恢复接收") : t("暂停接收")}</Button>
+                        <Button size="sm" disabled={busyInput !== null} onClick={() => void handleToggleInput(input)}>
+                          {input.paused ? t("恢复接收") : t("暂停接收")}
+                        </Button>
                       )}
-                      {input?.last_audio_at && <Button size="sm" variant="ghost" onClick={() =>
-                        navigateTo(`#/journal/sources?${new URLSearchParams({ selected: row.name })}`)
-                      }>{t("查看记录")}</Button>}
-                      {row.remove && <Button size="sm" variant="ghost" onClick={() => void row.remove?.()}>
-                        <Trash2 className="h-3.5 w-3.5" />{t("移除")}
+                      {input?.last_audio_at && <Button size="sm" variant="ghost" onClick={() => openRecordings(row.name)}>
+                        {t("查看记录")}
+                      </Button>}
+                      {row.remove && <Button size="sm" onClick={() => openDevice(row.name)}>
+                        {t("管理设备")}<ArrowRight className="h-4 w-4" aria-hidden="true" />
                       </Button>}
                     </div>
                   </div>
@@ -381,6 +434,44 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             </div>
           </Card>
         </>
+      )}
+
+      {activeTab === "manage" && (
+        managedDevice || managedPhone ? (
+          <>
+            <Card title={managedName} subtitle={t(managedPhone ? "手机" : "智能设备")}>
+              <div className="space-y-3">
+                {managedDevice?.approved === false
+                  ? <Badge tone="warn">{t("待确认")}</Badge>
+                  : managedInput && (managedInput.online || managedInput.paused || managedInput.last_contact_at)
+                    ? inputStatusBadge(managedInput, t)
+                    : <Badge>{t(managedDevice ? "已配对" : "暂无实时状态")}</Badge>}
+                {managedInput?.last_contact_at && (
+                  <p className="m-0 text-sm text-[var(--text-muted)]">
+                    {t("这台设备定期同步配置，并在有录音时分段上传。")}
+                  </p>
+                )}
+                {managedInput?.last_audio_at && <p className="m-0 text-sm">{t("最近音频 {0}", fmtTime(managedInput.last_audio_at, lang))}</p>}
+                {(managedInput?.last_contact_at || managedDevice?.last_seen_at) &&
+                  <p className="m-0 text-sm">{t("最近通信 {0}", fmtTime(managedInput?.last_contact_at || managedDevice?.last_seen_at || "", lang))}</p>}
+                <div className="flex flex-wrap gap-2">
+                  {managedInput?.enabled && (
+                    <Button disabled={busyInput !== null} onClick={() => void handleToggleInput(managedInput)}>
+                      {managedInput.paused ? t("恢复接收") : t("暂停接收")}
+                    </Button>
+                  )}
+                  <Button onClick={() => openRecordings(managedName)}>{t("查看记录")}</Button>
+                  <Button variant="danger" onClick={() => void (managedDevice
+                    ? handleRemoveDevice(managedName)
+                    : handleRemovePhone(managedName))}>
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />{t("移除")}
+                  </Button>
+                </div>
+              </div>
+            </Card>
+            {managedInput?.last_contact_at && cacheSettings}
+          </>
+        ) : <Card title={t("设备不存在或已移除")}>{null}</Card>
       )}
 
       {(activeTab === "xiaozhi" || activeTab === "esp32") && (
@@ -438,39 +529,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 : t("启用局域网或配置公网 HTTPS 后，即可生成配网地址。")}
             </Banner>}
           </Card>
-          {activeTab === "esp32" && access.esp32_cache_max_minutes && (
-            <Card title={t("离线录音缓存")}
-              subtitle={t("此设置适用于支持下发配置的 Locket ESP32 固件。设备联网后自动读取，离线时沿用上次收到的值。")}>
-              <form className="space-y-3" onSubmit={(e) => {
-                e.preventDefault();
-                void handleSaveCacheMinutes(Number(cacheMinutes));
-              }}>
-                <div className="flex flex-wrap items-end gap-2">
-                  <label className="block space-y-1.5">
-                    <span className="block text-sm font-medium">{t("缓存上限（分钟）")}</span>
-                    <input
-                      className="lk-input w-32"
-                      type="number"
-                      min={1}
-                      max={access.esp32_cache_max_minutes}
-                      step={1}
-                      required
-                      value={cacheMinutes}
-                      disabled={access.esp32_cache_locked || savingCache}
-                      onChange={(e) => setCacheMinutes(e.target.value)}
-                    />
-                  </label>
-                  <Button type="submit" disabled={access.esp32_cache_locked || savingCache
-                    || Number(cacheMinutes) === access.esp32_cache_minutes}>{t("保存")}</Button>
-                </div>
-                <p className="m-0 text-xs text-[var(--text-muted)]">
-                  {access.esp32_cache_locked
-                    ? tb("ESP32 离线缓存由 LOCKET_XIAOZHI_CACHE_MINUTES 固定")
-                    : t("缩短上限可能会清除超出新上限的最早待传录音。")}
-                </p>
-              </form>
-            </Card>
-          )}
+          {activeTab === "esp32" && cacheSettings}
           {activeTab === "xiaozhi" && (
             <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
               <summary className="cursor-pointer font-medium">{t("设备已显示六位激活码")}</summary>
@@ -581,6 +640,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                       />
                       <span>{t("允许局域网设备接入。更改后需重启 Locket。")}</span>
                     </label>
+                    {remoteBases.length > 0 && (
+                      <p className="m-0 text-sm text-[var(--text-muted)]">
+                        {t("设备连的是这台电脑开的热点时，可以用宿主机的局域网地址配网。测试公网 Funnel 时，请让设备连接另一条可上网的 Wi-Fi。")}
+                      </p>
+                    )}
                     {access.lan_enabled && lanUrls.length === 0 && (
                       <p className="m-0 text-xs text-[var(--text-muted)]">
                         {t("没有检测到局域网地址。")}

@@ -38,6 +38,7 @@ export interface InputSourceStatus {
   muted: boolean;
   mode: string | null;
   last_audio_at: string | null;
+  last_contact_at?: string | null;
   enabled: boolean;
 }
 

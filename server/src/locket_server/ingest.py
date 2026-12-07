@@ -335,6 +335,7 @@ class SourceState:
     paused: bool = False  # 服务端暂停这个来源(需求 26)
     connected_at: str | None = None
     last_audio_at: str | None = None
+    last_contact_at: str | None = None
     bytes_received: int = 0
     mode: str | None = None  # 小智设备:listening / paused / speaking
 
@@ -348,6 +349,7 @@ class SourceState:
             "paused": self.paused,
             "connected_at": self.connected_at,
             "last_audio_at": self.last_audio_at,
+            "last_contact_at": self.last_contact_at,
             "bytes_received": self.bytes_received,
         }
 
@@ -491,11 +493,16 @@ class Ingest:
         for session in sessions:
             session.set_paused(on)
 
+    def note_recording_contact(self, name: str) -> None:
+        with self._lock:
+            state = self._states.setdefault(name, SourceState(name, "device"))
+            state.last_contact_at = to_iso(utcnow())
+
     def note_recording_received(self, name: str, size: int) -> None:
         """补传是一次 HTTP 上传，更新最近收音时间但不假定设备保持在线。"""
         with self._lock:
             state = self._states.setdefault(name, SourceState(name, "device"))
-            state.last_audio_at = to_iso(utcnow())
+            state.last_audio_at = state.last_contact_at = to_iso(utcnow())
             state.bytes_received += size
 
     def is_paused(self, name: str) -> bool:
