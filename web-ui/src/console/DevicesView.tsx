@@ -216,8 +216,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const remoteBases = Array.from(
     new Set([ts?.url, access.public_url].filter((u): u is string => Boolean(u && u.startsWith("https://")))),
   );
-  const publicSetupBases = new Set(bases.filter((u) => u.startsWith("https://")));
-  const hasLanSetup = bases.some((u) => u.startsWith("http://"));
+  const lanUrls = access.lan_enabled ? access.lan_urls : [];
   const funnelPorts = [8443, 10000, 443];
   const funnelFree = Boolean(
     ts && funnelPorts.some((p) => (ts.free_ports ?? []).includes(p) || p === ts.port),
@@ -414,50 +413,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       {activeTab === "network" && (
         <div className="space-y-4">
           <p className="m-0 text-sm text-[var(--text-muted)]">
-            {t("局域网和 HTTPS 都支持 ESP32 设备、手机等终端。")}
+            {t("配置 Locket 的局域网和 HTTPS 访问。请在添加小智或 ESP32 时生成设备配网地址。")}
           </p>
 
-          <Card title={t("公网访问保护")} actions={
-            access.require_access_token ? <Badge tone="ok">{t("要求令牌")}</Badge>
-              : <Badge tone="warn">{t("本机免密")}</Badge>
-          }>
-            {access.require_access_token ? (
-              <p className="m-0 text-sm text-[var(--text-muted)]">
-                {t("看板和控制台在本机也要求令牌。公网设备使用一次性地址配对。")}
-              </p>
-            ) : (
-              <div className="space-y-3">
-                <Banner tone="warn">
-                  {t("开放 Funnel 或其他公网转发前，请启用令牌鉴权。裸 TCP 转发连到本机控制端口时，无法分辨远端和本机请求。")}
-                </Banner>
-                <p className="m-0 text-sm text-[var(--text-muted)]">
-                  {t("在运行 Locket 的电脑终端创建 owner 令牌，再在这里输入。此令牌只用于管理控制台。")}
-                </p>
-                <CopyBox text="locket token add console-owner --scope owner" />
-                <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void handleProtect(); }}>
-                  <input className="lk-input min-w-48 flex-1" type="password" autoComplete="off"
-                    aria-label={t("owner 令牌")} placeholder={t("owner 令牌")} value={ownerToken}
-                    onChange={(e) => setOwnerToken(e.target.value)} />
-                  <Button type="submit" disabled={protecting || !ownerToken.trim()}>{t("启用令牌鉴权并登录")}</Button>
-                </form>
-              </div>
-            )}
-          </Card>
-          <Card title={t("自定义音频接入")}>
-            <label className="inline-flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={access.network_enabled} onChange={async (e) => {
-                await act(() => apiPost("/api/admin/network", { enabled: e.target.checked }));
-                await loadData();
-              }} />
-              {t("接受手机和自定义音频连接")}
-            </label>
-            <p className="mb-0 mt-2 text-xs text-[var(--text-muted)]">
-              {t("自定义客户端向 /ws/audio 发送 16 kHz、16 位单声道 PCM，并使用仅写入令牌。设备固件和小智请使用各自的配网入口。")}
-            </p>
-            <Button className="mt-3" size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>
-              {t("在外部Agent集成中创建仅写入令牌")}
-            </Button>
-          </Card>
           {access.restart_needed.length > 0 && (
             <Banner
               tone="warn"
@@ -472,7 +430,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             </Banner>
           )}
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
             {/* LAN Access */}
             <Card
               title={
@@ -507,43 +465,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   <span>{t("允许局域网设备接入。更改后需重启 Locket。")}</span>
                 </label>
 
-                {access.lan_enabled && access.lan_urls.length > 0 ? (
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>{t("本机地址")}</th>
-                          <th>{t("自定义 PCM 音频地址")}</th>
-                          <th>{t("小智配网地址")}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {access.lan_urls.map((u) => (
-                          <tr key={u.ip}>
-                            <td className="font-mono text-xs">{u.ip}</td>
-                            <td>
-                              <code className="font-mono text-xs break-all">{u.ws}</code>
-                            </td>
-                            <td>
-                              <code className="font-mono text-xs break-all">{u.ota}</code>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : access.lan_enabled ? (
+                {lanUrls.map(({ ip }) => (
+                  <CopyBox key={ip} label={t("局域网服务地址")} text={`http://${ip}:${access.port}`} />
+                ))}
+                {access.lan_enabled && lanUrls.length === 0 && (
                   <p className="m-0 text-xs text-[var(--text-muted)]">
                     {t("没有检测到局域网地址。")}
                   </p>
-                ) : null}
-
-                {hasLanSetup && (
-                  <div>
-                    <Button size="sm" onClick={() => setTab("xiaozhi")}>
-                      {t("生成小智局域网配网地址")}
-                    </Button>
-                  </div>
                 )}
               </div>
             </Card>
@@ -563,34 +491,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               }
             >
               <div className="space-y-4">
-                {remoteBases.map((url) => {
-                  const base = url.replace(/\/$/, "");
-                  const hostType =
-                    url === ts?.url && ts.mode === "serve" ? t("仅 Tailnet") : t("公网");
-                  return (
-                    <div
-                      key={url}
-                      className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
-                    >
-                      <div className="text-xs font-semibold text-[var(--text-primary)]">
-                        {hostType}
-                      </div>
-                      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-                        <dt className="text-[var(--text-muted)]">{t("自定义 PCM 音频地址")}</dt>
-                        <dd className="m-0 font-mono break-all">
-                          {base.replace(/^https:/, "wss:")}/ws/audio
-                        </dd>
-                                              </dl>
-                      {publicSetupBases.has(url) && (
-                        <div>
-                          <Button size="sm" onClick={() => setTab("xiaozhi")}>
-                            {t("生成小智 HTTPS 配网地址")}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {remoteBases.map((url) => (
+                  <CopyBox
+                    key={url}
+                    label={url === ts?.url && ts.mode === "serve" ? t("仅 Tailnet") : t("公网")}
+                    text={url}
+                  />
+                ))}
 
                 <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                   <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
@@ -771,6 +678,67 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               </div>
             </Card>
           </div>
+
+          <Card title={t("公网访问保护")} actions={
+            access.require_access_token ? <Badge tone="ok">{t("要求令牌")}</Badge>
+              : <Badge tone="warn">{t("本机免密")}</Badge>
+          }>
+            {access.require_access_token ? (
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {t("看板和控制台在本机也要求令牌。公网设备使用一次性地址配对。")}
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <Banner tone="warn">
+                  {t("开放 Funnel 或其他公网转发前，请启用令牌鉴权。裸 TCP 转发连到本机控制端口时，无法分辨远端和本机请求。")}
+                </Banner>
+                <p className="m-0 text-sm text-[var(--text-muted)]">
+                  {t("在运行 Locket 的电脑终端创建 owner 令牌，再在这里输入。此令牌只用于管理控制台。")}
+                </p>
+                <CopyBox text="locket token add console-owner --scope owner" />
+                <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void handleProtect(); }}>
+                  <input className="lk-input min-w-48 flex-1" type="password" autoComplete="off"
+                    aria-label={t("owner 令牌")} placeholder={t("owner 令牌")} value={ownerToken}
+                    onChange={(e) => setOwnerToken(e.target.value)} />
+                  <Button type="submit" disabled={protecting || !ownerToken.trim()}>{t("启用令牌鉴权并登录")}</Button>
+                </form>
+              </div>
+            )}
+          </Card>
+
+          <details className="lk-card p-4 sm:p-5">
+            <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm font-semibold select-none">
+              {t("高级 · 自定义音频接入")}
+              <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+            </summary>
+            <div className="mt-3 space-y-3">
+              <label className="inline-flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={access.network_enabled} onChange={async (e) => {
+                  await act(() => apiPost("/api/admin/network", { enabled: e.target.checked }));
+                  await loadData();
+                }} />
+                {t("接受手机和自定义音频连接")}
+              </label>
+              <p className="m-0 text-xs text-[var(--text-muted)]">
+                {t("自定义客户端向 /ws/audio 发送 16 kHz、16 位单声道 PCM，并使用仅写入令牌。")}
+              </p>
+              {lanUrls.map(({ ip, ws }) => (
+                <CopyBox key={ip} label={t("局域网 PCM 音频地址")} text={ws} />
+              ))}
+              {remoteBases.map((url) => (
+                <CopyBox
+                  key={url}
+                  label={url === ts?.url && ts.mode === "serve"
+                    ? t("Tailnet PCM 音频地址")
+                    : t("公网 PCM 音频地址")}
+                  text={url.replace(/^https:/, "wss:").replace(/\/$/, "") + "/ws/audio"}
+                />
+              ))}
+              <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>
+                {t("在外部Agent集成中创建仅写入令牌")}
+              </Button>
+            </div>
+          </details>
         </div>
       )}
 
