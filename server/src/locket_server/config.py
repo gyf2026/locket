@@ -53,7 +53,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": ""},
     "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15},
-    "access": {"public_url": ""},
+    "access": {"public_url": "", "require_token": False},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
 }
@@ -169,6 +169,7 @@ class Config:
     summarize_interval_minutes: int
     audio_hours: int
     public_url: str = ""  # 其他隧道的公网地址,只用于生成链接
+    require_access_token: bool = False
     config_path: Path | None = field(default=None)
     summary_vocabulary: tuple[str, ...] = ()
     summary_focus: str = ""
@@ -355,6 +356,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         summarize_interval_minutes=int(m["summarize"]["interval_minutes"]),
         audio_hours=int(m["retention"]["audio_hours"]),
         public_url=_public_url(str(m["access"]["public_url"])),
+        require_access_token=bool(m["access"]["require_token"]),
         config_path=path,
         summary_vocabulary=summary_vocabulary(m["summarize"]["vocabulary"]),
         summary_focus=_summary_rule_text(m["summarize"].get("focus", ""), "summarize.focus"),

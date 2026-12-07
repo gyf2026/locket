@@ -17,7 +17,7 @@ from locket_server.asr import FakeASR
 from locket_server.config import load_config
 from locket_server.llm import ChatReply, FakeChatClient, ToolCall
 from locket_server.opus import encode_opus
-from locket_server.store import Store
+from locket_server.store import MAX_PENDING_DEVICES, Store
 from locket_server.tts import FakeTTS
 from locket_server.xiaozhi import is_confirmation, is_local_request, strip_wake_word
 
@@ -41,17 +41,17 @@ class Env:
         self.chat = FakeChatClient(chat_replies)
         self.tts = FakeTTS()
         self.rt = build_runtime(load_config(), asr=self.asr, chat=self.chat, tts=self.tts)
-        self.client = TestClient(create_app(self.rt), base_url="http://192.168.1.10:8765")
+        self.client = TestClient(create_app(self.rt), base_url="http://192.168.1.10:8765", client=("192.168.1.25", 5000))
 
     def ota(self, **headers: str) -> dict:
         r = self.client.post("/xiaozhi/ota/", json=SYSINFO, headers={**HEADERS, **headers})
         assert r.status_code == 200, r.text
         return r.json()
 
-    def pair(self) -> str:
+    def pair(self, *, voice: bool = True) -> str:
         body = self.ota()
         store = Store(self.rt.cfg.db_path, self.rt.cfg.audio_dir)
-        assert store.approve_device(body["activation"]["code"]) is not None
+        assert store.approve_device(body["activation"]["code"], voice=voice) is not None
         store.close()
         return body["websocket"]["token"]
 
@@ -111,7 +111,7 @@ def test_ota_new_device_gets_activation(env: Env) -> None:
     assert body["websocket"]["token"].startswith("lk_")
     act = body["activation"]
     assert len(act["code"]) == 6 and act["code"].isdigit() and act["challenge"]
-    assert "approve " + act["code"] in act["message"]
+    assert "locket" not in act["message"].lower()
 
 
 def test_ota_rejects_bad_device_id(env: Env) -> None:
@@ -126,7 +126,7 @@ def test_activation_flow(env: Env) -> None:
     store = Store(env.rt.cfg.db_path, env.rt.cfg.audio_dir)
     device = store.approve_device(body["activation"]["code"])
     assert device is not None and device.name == "xiaozhi-000001"
-    assert store.verify_token(body["websocket"]["token"]).scopes == frozenset({"read", "write", "delete"})  # type: ignore[union-attr]
+    assert store.verify_token(body["websocket"]["token"]).scopes == frozenset({"write"})  # type: ignore[union-attr]
     assert store.approve_device(body["activation"]["code"]) is None  # 不能重复使用
     store.close()
     assert env.client.post("/xiaozhi/ota/activate", json={"challenge": challenge}).status_code == 200
@@ -157,6 +157,55 @@ def test_expired_code(env: Env) -> None:
 def test_wss_url_behind_tunnel(env: Env) -> None:
     body = env.ota(**{"X-Forwarded-Proto": "https", "X-Forwarded-Host": "locket.tail1234.ts.net"})
     assert body["websocket"]["url"] == "wss://locket.tail1234.ts.net/xiaozhi/v1/"
+
+
+def test_public_ota_cannot_pair_or_disclose_device_state(env: Env) -> None:
+    env.pair()
+    public = TestClient(env.client.app, base_url="https://locket.example.com", client=("203.0.113.24", 1111))
+    relay = TestClient(env.client.app, base_url="https://locket.example.com", client=("127.0.0.1", 2222))
+    for client, proxy in [(public, {}), (relay, {"X-Forwarded-For": "203.0.113.24"})]:
+        known = client.post("/xiaozhi/ota/", headers={**HEADERS, **proxy})
+        unknown = client.post("/xiaozhi/ota/", headers={**HEADERS, **proxy, "Device-Id": "02:00:00:00:00:02"})
+        assert known.json() == unknown.json() == {"websocket": {"url": "wss://locket.example.com/xiaozhi/v1/"}}
+    assert len(env.rt.store.list_devices()) == 1
+
+
+def test_standard_pairing_limits_and_prunes(env: Env) -> None:
+    store = env.rt.store
+    for n in range(12):
+        assert env.client.post("/xiaozhi/ota/", json=SYSINFO, headers={
+            **HEADERS, "Device-Id": f"02:00:00:00:01:{n:02x}",
+        }).status_code == 200
+    limited = env.client.post("/xiaozhi/ota/", json=SYSINFO, headers=HEADERS)
+    assert limited.status_code == 429 and limited.headers["Retry-After"] == "60"
+    assert len(store.list_devices()) == 12
+    for n in range(MAX_PENDING_DEVICES - 12):
+        assert store.start_pairing(f"02:00:00:00:02:{n:02x}", "board")
+    assert store.start_pairing("02:00:00:00:03:01", "board") is None
+    store._conn.execute("UPDATE devices SET code_expires_at = '2000-01-01T00:00:00.000+00:00'")
+    assert store.list_devices() == []
+    assert store.start_pairing("02:00:00:00:03:01", "board")
+
+
+def test_strict_access_does_not_trust_headerless_loopback(env: Env) -> None:
+    from dataclasses import replace
+
+    local = TestClient(env.client.app, base_url="http://localhost:8765", client=("127.0.0.1", 1111))
+    env.rt.cfg = replace(env.rt.cfg, require_access_token=True)
+    assert local.get("/api/status").status_code == 401
+    assert local.get("/api/admin/session").status_code == 401
+    assert "activation" not in local.post("/xiaozhi/ota/", headers=HEADERS).json()
+    owner = env.rt.store.add_token("strict-owner", ["owner"], allow_owner=True)
+    headers = {"Authorization": f"Bearer {owner}"}
+    assert local.get("/api/status", headers=headers).status_code == 200
+    assert local.get("/api/admin/session", headers=headers).status_code == 200
+
+
+def test_setup_voice_is_explicit_and_never_grants_delete(env: Env) -> None:
+    secret = env.rt.store.create_device_setup_link(voice=True)
+    response = env.client.post(f"/xiaozhi/setup/{secret}/ota/", json=SYSINFO, headers=HEADERS)
+    token = env.rt.store.verify_token(response.json()["websocket"]["token"])
+    assert token and token.scopes == frozenset({"read", "write"})
 
 
 def test_hotspot_setup_authorizes_first_boot_and_reuses_address(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,7 +309,7 @@ def test_recording_rejects_other_devices_and_invalid_input(env: Env) -> None:
 
 
 def test_dashboard_behind_tunnel_needs_token(env: Env) -> None:
-    local = TestClient(env.client.app, client=("127.0.0.1", 1))
+    local = TestClient(env.client.app, base_url="http://localhost", client=("127.0.0.1", 1))
     assert local.get("/api/status").status_code == 200
     assert local.get("/api/status", headers={"X-Forwarded-For": "1.2.3.4"}).status_code == 401
 
@@ -275,15 +324,14 @@ def hello(ws) -> dict:  # noqa: ANN001
     return json.loads(ws.receive_text())
 
 
-def test_ws_rejects_unpaired_and_marks_repair(env: Env) -> None:
+def test_ws_invalid_token_cannot_change_pairing(env: Env) -> None:
     token = env.pair()
     with pytest.raises(WebSocketDisconnect) as err:
         with env.client.websocket_connect("/xiaozhi/v1/", headers={**HEADERS, "Authorization": "Bearer wrong"}) as ws:
             ws.receive_text()
     assert err.value.code == 4401
-    # 设备被标记为需要重新配对:下次 OTA 重新显示激活码
-    assert "activation" in env.ota()
-    # 伪造请求不能把真设备挡在外面:持有效令牌的连接照常工作,并恢复为已配对
+    assert "activation" not in env.ota()
+    # 持有效令牌的真设备仍能连接。
     with env.client.websocket_connect("/xiaozhi/v1/", headers={**HEADERS, "Authorization": f"Bearer {token}"}) as ws:
         assert hello(ws)["type"] == "hello"
     assert "activation" not in env.ota()
@@ -355,7 +403,7 @@ def test_wake_word_command_answered_with_tts(env: Env) -> None:
     assert env.rt.store.search("开了什么会")[0].source == "xiaozhi-000001"
 
 
-def test_voice_confirmed_delete(env: Env) -> None:
+def test_existing_device_with_delete_can_still_confirm_delete(env: Env) -> None:
     from locket_server.timeutil import utcnow
 
     src = env.rt.store.ensure_source("desk", "device")
@@ -366,6 +414,7 @@ def test_voice_confirmed_delete(env: Env) -> None:
         "找到 1 条关于银行卡的记录。",
     ])  # fmt: skip
     token = env.pair()
+    env.rt.store._conn.execute("UPDATE tokens SET scopes = 'delete,read,write' WHERE name = 'xiaozhi-000001'")
     with env.client.websocket_connect("/xiaozhi/v1/", headers={**HEADERS, "Authorization": f"Bearer {token}"}) as ws:
         hello(ws)
         ws.send_text(json.dumps({"type": "listen", "state": "start", "mode": "auto"}))
@@ -384,7 +433,7 @@ def test_voice_confirmed_delete(env: Env) -> None:
 def test_no_llm_explains(tmp_path: Path) -> None:
     e = Env(["小智,你好"], [])
     e.rt.chat = None
-    e.client = TestClient(create_app(e.rt), base_url="http://192.168.1.10:8765")
+    e.client = TestClient(create_app(e.rt), base_url="http://192.168.1.10:8765", client=("192.168.1.25", 5000))
     with e.client:
         token = e.pair()
         with e.client.websocket_connect("/xiaozhi/v1/", headers={**HEADERS, "Authorization": f"Bearer {token}"}) as ws:

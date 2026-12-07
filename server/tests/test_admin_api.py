@@ -145,6 +145,22 @@ def test_openrouter_callback_flow(rt: Runtime, tmp_path: Path) -> None:
     assert bad.status_code == 400 and "<script" not in bad.text
 
 
+def test_require_token_keeps_owner_login_and_openrouter(rt: Runtime) -> None:
+    client = local(rt)
+    path = "/api/admin/access/require_token"
+    assert client.post(path, headers=W).status_code == 401
+    owner = rt.store.add_token("console-owner", ["owner"], allow_owner=True)
+    headers = {**W, "Authorization": f"Bearer {owner}"}
+    assert client.post(path, headers=headers).status_code == 200
+    assert client.get("/api/admin/session").status_code == 401
+    assert client.get("/api/admin/session", headers=headers).status_code == 200
+    callback = "/oauth/openrouter/callback?code=abc&state=st"
+    assert client.get(callback, follow_redirects=False).status_code == 400
+    assert client.post("/api/admin/llm/openrouter/start", headers=headers).status_code == 200
+    assert client.get(callback, follow_redirects=False).status_code == 303
+    assert client.get(callback, follow_redirects=False).status_code == 400
+
+
 def test_openrouter_callback_rejects_remote(rt: Runtime) -> None:
     r = remote(rt).get("/oauth/openrouter/callback?code=abc&state=st", follow_redirects=False)
     assert r.status_code == 400

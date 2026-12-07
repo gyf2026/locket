@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { ChevronDown, Cpu, ExternalLink, Globe, QrCode, Smartphone, Trash2, Wifi } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowRight, ChevronDown, Cpu, ExternalLink, Globe, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -9,14 +9,16 @@ import { CopyBox } from "../components/CopyBox";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiGet, apiPost } from "../lib/api";
+import { apiGet, apiPost, setAdminToken } from "../lib/api";
 import { fmtTime } from "../lib/format";
-import type { AccessStatus, DeviceInfo, PhoneAddResult } from "../lib/types";
+import type { AccessStatus, DeviceInfo, InputSourceStatus, PhoneAddResult, TokenInfo } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
-import { useConsoleAction } from "./consoleHelpers";
+import { CaptureView } from "./CaptureView";
+import { inputDisplayName, inputStatusBadge, isPhoneToken, useConsoleAction } from "./consoleHelpers";
 
-type DevicesTab = "devices" | "network" | "phone";
+type DevicesTab = "devices" | "xiaozhi" | "esp32" | "network" | "phone" | "capture";
+const FIRMWARE_URL = "https://github.com/gyf2026/locket/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
 
 export interface DevicesViewProps {
   route: ParsedRoute;
@@ -32,13 +34,18 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   const rawTab = route.params.get("tab");
   const activeTab: DevicesTab =
-    rawTab === "network" || rawTab === "phone" ? rawTab : "devices";
+    rawTab === "network" || rawTab === "phone" || rawTab === "xiaozhi" || rawTab === "esp32" || rawTab === "capture" ? rawTab : "devices";
 
   const setTab = (next: DevicesTab) => {
     navigateTo(`#/console/devices?tab=${next}`);
   };
 
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const [inputs, setInputs] = useState<InputSourceStatus[]>([]);
+  const [phones, setPhones] = useState<TokenInfo[]>([]);
+  const [voice, setVoice] = useState(false);
+  const [busyInput, setBusyInput] = useState<string | null>(null);
+  const { showError } = useToast();
   const [access, setAccess] = useState<AccessStatus | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -46,10 +53,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [setupBase, setSetupBase] = useState("");
   const [setupUrl, setSetupUrl] = useState("");
   const [generatingSetup, setGeneratingSetup] = useState(false);
+  const setupRequest = useRef(0);
+  const [approveVoice, setApproveVoice] = useState(false);
   const [approvalCode, setApprovalCode] = useState("");
 
   // Network tab state
   const [funnelConfirm, setFunnelConfirm] = useState(false);
+  const [ownerToken, setOwnerToken] = useState("");
+  const [protecting, setProtecting] = useState(false);
   const [publicUrlInput, setPublicUrlInput] = useState("");
 
   // Phone tab state
@@ -58,49 +69,72 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   const loadData = useCallback(async () => {
     try {
-      const [devRes, accRes] = await Promise.all([
+      const [devRes, accRes, tokenRes] = await Promise.all([
         apiGet<{ items: DeviceInfo[] }>("/api/admin/devices"),
         apiGet<AccessStatus>("/api/admin/access"),
+        apiGet<{ items: TokenInfo[] }>("/api/admin/tokens"),
       ]);
       setDevices(devRes.items ?? []);
+      setPhones((tokenRes.items ?? []).filter((token) => !token.revoked && isPhoneToken(token)));
       setAccess(accRes);
       setPublicUrlInput(accRes.public_url || "");
       const bases = accRes.xiaozhi_setup_bases ?? [];
       setSetupBase((prev) => (prev && bases.includes(prev) ? prev : bases[0] || ""));
+    } catch (error) {
+      showError(error);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showError]);
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [activeTab, loadData]);
+
+  useEffect(() => {
+    let current = true;
+    apiGet<{ items: InputSourceStatus[] }>("/api/admin/inputs")
+      .then((result) => { if (current) setInputs(result.items); })
+      .catch(() => {});
+    return () => { current = false; };
+  }, [live.status]);
+
+  useEffect(() => {
+    setupRequest.current += 1;
+    setGeneratingSetup(false);
+    setSetupUrl("");
+    setVoice(false);
+    setApproveVoice(false);
+    setApprovalCode("");
+  }, [activeTab]);
 
   // Handlers: Devices
   const handleGenerateSetup = async () => {
     if (!setupBase) return;
+    const request = ++setupRequest.current;
     setGeneratingSetup(true);
     setSetupUrl("");
     try {
       const res = await act(() =>
-        apiPost<{ url: string }>("/api/admin/devices/setup", { base: setupBase }),
+        apiPost<{ url: string }>("/api/admin/devices/setup", { base: setupBase, voice: activeTab === "xiaozhi" && voice }),
       );
-      if (res?.url) {
+      if (res?.url && request === setupRequest.current) {
         setSetupUrl(res.url);
       }
     } finally {
-      setGeneratingSetup(false);
+      if (request === setupRequest.current) setGeneratingSetup(false);
     }
   };
 
   const handleApproveDevice = async () => {
     const res = await act(
-      () => apiPost("/api/admin/devices/approve", { code: approvalCode.trim() }),
+      () => apiPost("/api/admin/devices/approve", { code: approvalCode.trim(), voice: approveVoice }),
       t("设备已确认"),
     );
     if (res) {
       setApprovalCode("");
       await loadData();
+      setTab("devices");
     }
   };
 
@@ -138,6 +172,24 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     await loadData();
   };
 
+  const handleProtect = async () => {
+    const token = ownerToken.trim();
+    if (!token) return;
+    setProtecting(true);
+    try {
+      await apiPost("/api/admin/access/require_token", {}, token);
+      setAdminToken(token);
+      setOwnerToken("");
+      await loadData();
+      await live.refreshNow();
+      toast(t("控制台已要求令牌"));
+    } catch (error) {
+      showError(error);
+    } finally {
+      setProtecting(false);
+    }
+  };
+
   // Handlers: Phone
   const handleGeneratePhoneQr = async () => {
     const res = await act(() =>
@@ -145,12 +197,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     );
     if (res) {
       setPhoneResult(res);
+      await loadData();
     }
   };
 
   if (loading && !access) {
     return (
-      <Card title={t("设备与网络")}>
+      <Card title={t("录音与设备")}>
         <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
       </Card>
     );
@@ -173,151 +226,180 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("设备与网络")}</h1>
-        <SegmentedControl<DevicesTab>
-          value={activeTab}
-          onChange={setTab}
-          ariaLabel={t("设备与网络")}
-          options={[
-            { value: "devices", label: t("设备列表") },
-            { value: "network", label: t("网络接入") },
-            { value: "phone", label: t("添加手机") },
-          ]}
-        />
+        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("录音与设备")}</h1>
+        {activeTab === "xiaozhi" || activeTab === "esp32" || activeTab === "phone"
+          ? <Button size="sm" variant="ghost" onClick={() => setTab("devices")}>{t("查看设备列表")}</Button>
+          : <SegmentedControl<DevicesTab>
+              value={activeTab}
+              onChange={setTab}
+              ariaLabel={t("录音与设备")}
+              className="max-w-full flex-wrap"
+              options={[
+                { value: "devices", label: t("设备列表") },
+                { value: "network", label: t("网络接入") },
+                { value: "capture", label: t("收音设置") },
+              ]}
+            />}
       </div>
 
-      {/* TAB 1: DEVICES */}
+      {activeTab === "capture" && <CaptureView section="sources" live={live} />}
+
       {activeTab === "devices" && (
-        <div className="space-y-4">
-          <Card
-            title={
-              <span className="flex items-center gap-1.5">
-                <Cpu className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-                <span>{t("小智热点配网")}</span>
-              </span>
-            }
-            subtitle={t("按小智将使用的网络选择配网地址。同一局域网可用本地地址，跨网可用公网 HTTPS。")}
-          >
-            {bases.length > 0 ? (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label={t("配网接入地址")}
-                    className="lk-input min-w-64 flex-1 text-sm"
-                    value={setupBase}
-                    onChange={(e) => {
-                      setSetupBase(e.target.value);
-                      setSetupUrl("");
-                    }}
-                  >
-                    {bases.map((url) => (
-                      <option key={url} value={url}>
-                        {url}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    variant="primary"
-                    disabled={generatingSetup || !setupBase}
-                    onClick={handleGenerateSetup}
-                  >
-                    {t("生成配网地址")}
-                  </Button>
-                </div>
-
-                {setupUrl && (
-                  <div className="space-y-2" aria-live="polite">
-                    <CopyBox text={setupUrl} />
-                    <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                      {t(
-                        "连接小智的热点，在配网页的「高级选项」里把这个地址填入「自定义 OTA 地址」并保存，再选 Wi-Fi。首次连接后自动配对。地址须在 10 分钟内首次使用，只能配对一台设备。",
-                      )}
-                    </p>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <Banner
-                tone="warn"
-                actions={
-                  <Button size="sm" onClick={() => setTab("network")}>
-                    {t("网络接入")}
-                  </Button>
-                }
-              >
-                {t("请先启用局域网接入、Tailscale Funnel 或其他公网 HTTPS 隧道。")}
-              </Banner>
-            )}
-          </Card>
-
-          <Card
-            title={t("确认新设备")}
-            subtitle={t(
-              "小智设备第一次连上 Locket 时,屏幕会显示并朗读 6 位激活码。输入后设备才能上传音频。",
-            )}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                className="lk-input w-40 font-mono text-sm tracking-widest"
-                placeholder={t("6 位激活码")}
-                value={approvalCode}
-                onChange={(e) => setApprovalCode(e.target.value)}
-              />
-              <Button variant="primary" onClick={handleApproveDevice}>
-                {t("确认")}
-              </Button>
+        <>
+          <Card title={t("添加设备")}>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {([
+                { tab: "xiaozhi", title: "添加小智", note: "使用支持自定义 OTA 的小智固件", icon: Radio },
+                { tab: "esp32", title: "添加 ESP32", note: "刷入 Locket 固件，支持离线录音", icon: Cpu },
+                { tab: "phone", title: "添加手机", note: "扫描二维码，在浏览器录音", icon: Smartphone },
+              ] as const).map(({ tab, title, note, icon: Icon }) => (
+                <button key={tab} type="button" onClick={() => setTab(tab)}
+                  className="flex min-w-0 items-start gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 text-left transition-colors hover:border-[var(--accent)]">
+                  <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold">{t(title)}</span>
+                    <span className="mt-1 block text-xs leading-relaxed text-[var(--text-muted)]">{t(note)}</span>
+                  </span>
+                  <ArrowRight className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                </button>
+              ))}
             </div>
           </Card>
-
-          <Card title={t("设备列表")}>
-            {devices.length > 0 ? (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{t("名称")}</th>
-                      <th>{t("状态")}</th>
-                      <th>{t("最近在线")}</th>
-                      <th className="text-right">{t("操作")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {devices.map((dev) => (
-                      <tr key={dev.device_id || dev.name}>
-                        <td className="font-medium text-sm">{dev.name}</td>
-                        <td>
-                          {dev.approved ? (
-                            <Badge tone="ok">{t("已确认")}</Badge>
-                          ) : (
-                            <Badge tone="warn">{t("待确认")}</Badge>
-                          )}
-                        </td>
-                        <td className="text-xs tabular-nums text-[var(--text-muted)]">
-                          {fmtTime(dev.last_seen_at, lang)}
-                        </td>
-                        <td className="text-right">
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            onClick={() => handleRemoveDevice(dev.name)}
-                          >
-                            <Trash2 className="h-3 w-3" aria-hidden="true" />
-                            <span>{t("移除")}</span>
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="m-0 text-sm text-[var(--text-muted)]">{t("还没有设备。")}</p>
+          <Card title={t("录音设备")}>
+            {!devices.length && !phones.length && !inputs.some((item) => item.name !== "mic" && item.online) && (
+              <p className="mb-3 mt-0 text-sm text-[var(--text-muted)]">{t("尚未接入外部录音设备。")}</p>
             )}
+            <div className="divide-y divide-[var(--border-hairline)]">
+              {[
+                { name: "mic", kind: null, approved: null, seen: null, remove: null },
+                ...devices.map((device) => ({
+                  name: device.name, kind: t("智能设备"), approved: device.approved, seen: device.last_seen_at,
+                  remove: () => handleRemoveDevice(device.name),
+                })),
+                ...phones.map((phone) => ({
+                  name: phone.name, kind: t("手机"), approved: null, seen: null,
+                  remove: async () => {
+                    if (await confirm({ title: t("移除手机"), message: t("移除后，原录音二维码将失效。"),
+                      confirmLabel: t("移除"), danger: true })) {
+                      await act(() => apiPost("/api/admin/tokens/revoke", { name: phone.name }), t("已移除"));
+                      await loadData();
+                    }
+                  },
+                })),
+                ...inputs.filter((item) => item.name !== "mic" && item.online &&
+                  !devices.some((device) => device.name === item.name) &&
+                  !phones.some((phone) => phone.name === item.name)).map((item) => ({
+                    name: item.name, kind: t("自定义音频"), approved: null, seen: null, remove: null,
+                  })),
+              ].map((row) => {
+                const input = inputs.find((entry) => entry.name === row.name);
+                return (
+                  <div key={row.name} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="break-all font-medium">{inputDisplayName(row.name, t)}</span>
+                        {row.approved === false && <Badge tone="warn">{t("待确认")}</Badge>}
+                        {input ? inputStatusBadge(input, t) : row.approved !== false && <Badge>{t("暂无实时状态")}</Badge>}
+                      </div>
+                      <div className="mt-1 text-xs text-[var(--text-muted)]">
+                        {row.kind}
+                        {input?.last_audio_at ? " · " + t("最近音频 {0}", fmtTime(input.last_audio_at, lang))
+                          : row.seen ? " · " + t("最近通信 {0}", fmtTime(row.seen, lang)) : ""}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {input && input.enabled && (
+                        <Button size="sm" disabled={busyInput !== null} onClick={async () => {
+                          setBusyInput(row.name);
+                          try {
+                            await act(() => apiPost("/api/admin/listening", { source: row.name, paused: !input.paused }));
+                          } finally {
+                            setBusyInput(null);
+                          }
+                        }}>{input.paused ? t("恢复接收") : t("暂停接收")}</Button>
+                      )}
+                      {input?.last_audio_at && <Button size="sm" variant="ghost" onClick={() =>
+                        navigateTo(`#/journal/sources?${new URLSearchParams({ selected: row.name })}`)
+                      }>{t("查看记录")}</Button>}
+                      {row.remove && <Button size="sm" variant="ghost" onClick={() => void row.remove?.()}>
+                        <Trash2 className="h-3.5 w-3.5" />{t("移除")}
+                      </Button>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </Card>
-        </div>
+        </>
+      )}
+
+      {(activeTab === "xiaozhi" || activeTab === "esp32") && (
+        <>
+          {activeTab === "esp32" && (
+            <Card title={t("Locket 录音固件")}
+              subtitle={t("适用于 16 MB Flash 的小智方盒 1.54 英寸 Wi-Fi ESP32-S3。支持自动人声录音、microSD 离线缓存和补传。")}>
+              <div className="space-y-3">
+                <a href={FIRMWARE_URL} target="_blank" rel="noreferrer"
+                  className="lk-btn lk-btn-primary inline-flex items-center gap-1.5 px-3 py-2 text-sm no-underline">
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />{t("固件与刷机说明")}
+                </a>
+                <CopyBox text={FIRMWARE_URL} />
+                <p className="m-0 text-sm text-[var(--text-muted)]">{t("可以把上面的 GitHub 地址交给 Codex、Claude Code、DeepSeek Harness 或 WorkBuddy。让它先识别板型和分区，再按仓库说明刷机。")}</p>
+              </div>
+            </Card>
+          )}
+          <Card title={t(activeTab === "xiaozhi" ? "小智热点配网" : "刷机后配网")}
+            subtitle={t(activeTab === "xiaozhi" ? "适用于支持自定义 OTA 地址的小智固件。先生成一次性地址，再填到设备的热点配网页。"
+              : "插入 FAT32 microSD 卡。连接设备热点，在高级选项中填入生成的自定义 OTA 地址。")}>
+            {bases.length ? (
+              <div className="space-y-3">
+                <label className="block space-y-1.5">
+                  <span className="block text-sm font-medium">{t("设备将使用的网络")}</span>
+                  <select className="lk-select w-full" value={setupBase} disabled={generatingSetup} onChange={(e) => {
+                    setSetupBase(e.target.value); setSetupUrl("");
+                  }}>
+                    {bases.map((base) => <option key={base} value={base}>
+                      {t(base.startsWith("https://") ? "跨网络 · HTTPS" : "同一局域网")} · {base}
+                    </option>)}
+                  </select>
+                </label>
+                {activeTab === "xiaozhi" && <label className="flex items-start gap-2 text-sm">
+                  <input type="checkbox" className="mt-1" checked={voice} disabled={generatingSetup} onChange={(e) => {
+                    setVoice(e.target.checked); setSetupUrl("");
+                  }} />
+                  <span>{t("允许语音查询记忆（额外授予读取权限）")}</span>
+                </label>}
+                <Button variant="primary" disabled={generatingSetup || !setupBase} onClick={handleGenerateSetup}>
+                  {t("生成一次性配网地址")}
+                </Button>
+                {setupUrl && <div aria-live="polite" className="space-y-2">
+                  <CopyBox text={setupUrl} />
+                  <p className="m-0 text-sm text-[var(--text-muted)]">
+                    {t("连接设备热点，打开「高级选项」，粘贴到「自定义 OTA 地址」并保存 Wi-Fi。10 分钟内由第一台设备使用后自动配对；请勿转发此地址。")}
+                  </p>
+                </div>}
+              </div>
+            ) : <Banner tone="warn" actions={<Button size="sm" onClick={() => setTab("network")}>{t("网络接入")}</Button>}>
+              {t("启用局域网或配置公网 HTTPS 后，即可生成配网地址。")}
+            </Banner>}
+          </Card>
+          {activeTab === "xiaozhi" && (
+            <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+              <summary className="cursor-pointer font-medium">{t("设备已显示六位激活码")}</summary>
+              <p className="text-sm text-[var(--text-muted)]">{t("适用于直连局域网的手动配对。只确认你手中设备当前显示的验证码。公网请使用一次性地址。")}</p>
+              <label className="mb-3 flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={approveVoice} onChange={(e) => setApproveVoice(e.target.checked)} />
+                {t("允许语音查询记忆（额外授予读取权限）")}
+              </label>
+              <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void handleApproveDevice(); }}>
+                <input className="lk-input w-44" inputMode="numeric" maxLength={6} value={approvalCode}
+                  aria-label={t("6 位激活码")} placeholder={t("6 位激活码")}
+                  onChange={(e) => setApprovalCode(e.target.value.replace(/[^0-9]/g, ""))} />
+                <Button type="submit" disabled={approvalCode.length !== 6}>{t("确认配对")}</Button>
+              </form>
+            </details>
+          )}
+        </>
       )}
 
       {/* TAB 2: NETWORK */}
@@ -327,6 +409,47 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             {t("局域网和 HTTPS 都支持 ESP32 设备、手机等终端。")}
           </p>
 
+          <Card title={t("公网访问保护")} actions={
+            access.require_access_token ? <Badge tone="ok">{t("要求令牌")}</Badge>
+              : <Badge tone="warn">{t("本机免密")}</Badge>
+          }>
+            {access.require_access_token ? (
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {t("看板和控制台在本机也要求令牌。公网设备使用一次性地址配对。")}
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <Banner tone="warn">
+                  {t("开放 Funnel 或其他公网转发前，请启用令牌鉴权。裸 TCP 转发连到本机控制端口时，无法分辨远端和本机请求。")}
+                </Banner>
+                <p className="m-0 text-sm text-[var(--text-muted)]">
+                  {t("在运行 Locket 的电脑终端创建 owner 令牌，再在这里输入。此令牌只用于管理控制台。")}
+                </p>
+                <CopyBox text="locket token add console-owner --scope owner" />
+                <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void handleProtect(); }}>
+                  <input className="lk-input min-w-48 flex-1" type="password" autoComplete="off"
+                    aria-label={t("owner 令牌")} placeholder={t("owner 令牌")} value={ownerToken}
+                    onChange={(e) => setOwnerToken(e.target.value)} />
+                  <Button type="submit" disabled={protecting || !ownerToken.trim()}>{t("启用令牌鉴权并登录")}</Button>
+                </form>
+              </div>
+            )}
+          </Card>
+          <Card title={t("自定义音频接入")}>
+            <label className="inline-flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={access.network_enabled} onChange={async (e) => {
+                await act(() => apiPost("/api/admin/network", { enabled: e.target.checked }));
+                await loadData();
+              }} />
+              {t("接受手机和自定义音频连接")}
+            </label>
+            <p className="mb-0 mt-2 text-xs text-[var(--text-muted)]">
+              {t("自定义客户端向 /ws/audio 发送 16 kHz、16 位单声道 PCM，并使用仅写入令牌。设备固件和小智请使用各自的配网入口。")}
+            </p>
+            <Button className="mt-3" size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>
+              {t("在外部Agent集成中创建仅写入令牌")}
+            </Button>
+          </Card>
           {access.restart_needed.length > 0 && (
             <Banner
               tone="warn"
@@ -382,7 +505,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                       <thead>
                         <tr>
                           <th>{t("本机地址")}</th>
-                          <th>{t("ESP32 音频地址")}</th>
+                          <th>{t("自定义 PCM 音频地址")}</th>
                           <th>{t("小智配网地址")}</th>
                         </tr>
                       </thead>
@@ -409,7 +532,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
                 {hasLanSetup && (
                   <div>
-                    <Button size="sm" onClick={() => setTab("devices")}>
+                    <Button size="sm" onClick={() => setTab("xiaozhi")}>
                       {t("生成小智局域网配网地址")}
                     </Button>
                   </div>
@@ -445,16 +568,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                         {hostType}
                       </div>
                       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-                        <dt className="text-[var(--text-muted)]">{t("ESP32 音频地址")}</dt>
+                        <dt className="text-[var(--text-muted)]">{t("自定义 PCM 音频地址")}</dt>
                         <dd className="m-0 font-mono break-all">
                           {base.replace(/^https:/, "wss:")}/ws/audio
                         </dd>
-                        <dt className="text-[var(--text-muted)]">{t("小智配网地址")}</dt>
-                        <dd className="m-0 font-mono break-all">{base}/xiaozhi/ota/</dd>
-                      </dl>
+                                              </dl>
                       {publicSetupBases.has(url) && (
                         <div>
-                          <Button size="sm" onClick={() => setTab("devices")}>
+                          <Button size="sm" onClick={() => setTab("xiaozhi")}>
                             {t("生成小智 HTTPS 配网地址")}
                           </Button>
                         </div>
@@ -592,7 +713,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                               <div>
                                 <Button
                                   size="sm"
-                                  disabled={ts.mode === "funnel" || !funnelFree}
+                                  disabled={ts.mode === "funnel" || !funnelFree || !access.require_access_token}
                                   onClick={() => {
                                     if (!funnelConfirm) {
                                       toast(t("请先勾选确认"), true);
@@ -687,7 +808,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   <CopyBox text={phoneResult.url} label={t("或在手机上打开:")} />
                   <Banner tone="info">
                     {t(
-                      "链接里含有令牌 {0},只显示这一次,不要发给别人。不用时在「Agent 与令牌」页吊销。",
+                      "链接里含有令牌 {0},只显示这一次,不要发给别人。不用时可在设备列表中移除手机。",
                       phoneResult.name,
                     )}
                   </Banner>

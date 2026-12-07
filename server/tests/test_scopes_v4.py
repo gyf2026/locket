@@ -52,10 +52,10 @@ def test_update_scopes_and_rotate(store: Store) -> None:
         store.update_token_scopes("nobody", ["read"])
 
 
-def test_approved_device_can_delete(store: Store) -> None:
+def test_approved_device_defaults_to_upload_only(store: Store) -> None:
     pairing = store.start_pairing("aa:bb:cc:dd:ee:ff", "client-1")
-    assert store.approve_device(pairing.code) is not None
-    assert store.verify_token(pairing.token).scopes == {"read", "write", "delete"}  # type: ignore[union-attr]
+    assert pairing and store.approve_device(pairing.code) is not None
+    assert store.verify_token(pairing.token).scopes == {"write"}  # type: ignore[union-attr]
 
 
 def test_migrates_v3(tmp_path: Path) -> None:

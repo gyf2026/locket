@@ -20,7 +20,7 @@ import type {
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, resolveLegacyHash } from "../router";
-import { clientLabel, scopeLabel, useConsoleAction, viaLabel } from "./consoleHelpers";
+import { clientLabel, isPhoneToken, scopeLabel, useConsoleAction, viaLabel } from "./consoleHelpers";
 
 const CLIENT_IDS = ["kiro", "claude-code", "cursor", "vscode", "codex", "other"] as const;
 const DEFAULT_NAMES: Record<string, string> = {
@@ -308,13 +308,14 @@ export function AgentsView({ live }: AgentsViewProps) {
     await loadTokensAndLog();
   };
 
-  const liveTokens = tokens.filter((tok) => !tok.revoked);
-  const revokedCount = tokens.length - liveTokens.length;
+  const agentTokens = tokens.filter((tok) => !tok.device && !isPhoneToken(tok));
+  const liveTokens = agentTokens.filter((tok) => !tok.revoked);
+  const revokedCount = agentTokens.length - liveTokens.length;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("Agent 与令牌")}</h1>
+        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("外部Agent集成")}</h1>
       </div>
 
       {/* Connection Builder */}
@@ -326,7 +327,7 @@ export function AgentsView({ live }: AgentsViewProps) {
           </span>
         }
         subtitle={t(
-          "选客户端、权限和接入方式,创建后点一下或复制一条命令就能接入,并附推荐提示词。每个 Agent 或设备用一份接入,可以建多份。填写密钥始终只能在这里由你完成。",
+          "选客户端、权限和接入方式,创建后点一下或复制一条命令就能接入,并附推荐提示词。每个 Agent 用一份接入,可以建多份。填写密钥始终只能在这里由你完成。",
         )}
       >
         <div className="space-y-4">
@@ -557,9 +558,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                     return (
                       <tr key={tok.name}>
                         <td className="font-mono text-sm font-medium">{tok.name}</td>
-                        <td className="text-sm">
-                          {tok.device ? t("小智设备") : clientLabel(tok.client, t)}
-                        </td>
+                        <td className="text-sm">{clientLabel(tok.client, t)}</td>
                         <td className="text-sm">{viaLabel(tok.via, t)}</td>
                         <td className="text-xs text-[var(--text-muted)]">
                           <div className="flex flex-wrap gap-1">
@@ -585,12 +584,10 @@ export function AgentsView({ live }: AgentsViewProps) {
                                 <Shield className="h-3 w-3" aria-hidden="true" />
                                 <span>{t("修改权限")}</span>
                               </Button>
-                              {!tok.device && (
-                                <Button size="sm" onClick={() => handleRotate(tok)}>
-                                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                                  <span>{t("重新获取")}</span>
-                                </Button>
-                              )}
+                              <Button size="sm" onClick={() => handleRotate(tok)}>
+                                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                                <span>{t("重新获取")}</span>
+                              </Button>
                               <Button
                                 size="sm"
                                 variant="danger"

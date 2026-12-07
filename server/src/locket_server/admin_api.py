@@ -13,6 +13,7 @@ import asyncio
 import html
 import json
 import re
+import secrets
 import tempfile
 import time
 from pathlib import Path
@@ -43,6 +44,7 @@ PAGE_HEADERS = {"Content-Security-Policy": CSP, "Cache-Control": "no-store", "X-
 WRITE_HEADER = "x-locket-admin"
 MAX_BODY = 64 * 1024
 MAX_ASK_BODY = 512 * 1024
+OAUTH_COOKIE = "locket-openrouter-state"
 
 Handler = Callable[[Principal, dict[str, Any]], Any]
 
@@ -70,11 +72,12 @@ def host_name(host_header: str) -> str:
 
 def resolve_admin(request: Request, store: Store) -> Principal:
     client = request.client.host if request.client else None
-    if is_local_request(client, request.headers):
+    token = bearer_token(request.headers.get("authorization"))
+    require_token = getattr(request.app.state, "require_access_token", lambda: False)()
+    if not require_token and not token and is_local_request(client, request.headers):
         if host_name(request.headers.get("host", "")) not in LOOPBACK_NAMES:
             raise ApiError(403, "请用 http://localhost:<端口>/ 打开管理后台")
         return OWNER
-    token = bearer_token(request.headers.get("authorization"))
     found = store.verify_token(token) if token else None
     if found is None:
         raise ApiError(401, "从其他设备访问管理后台需要带 admin 范围的令牌", need_token=True)
@@ -256,7 +259,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/connections/rotate", lambda p, b: a.rotate_connection(p, str(b.get("name", "")), _str(b, "via"))),
         ("POST", "/connections/revoke", lambda p, b: a.revoke_connection(p, str(b.get("name", "")))),
         ("GET", "/devices", lambda p, b: a.list_devices(p)),
-        ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")))),
+        ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")), voice=bool(_bool(b, "voice")))),
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
         ("POST", "/voice/enroll_recording", lambda p, b: a.enroll_voice_recording(
@@ -566,23 +569,44 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
 
     @router.post("/api/admin/devices/setup", include_in_schema=False)
     async def device_setup(request: Request) -> Response:
-        response = await _call(request, store, lambda p, b: admin.create_device_setup(p, str(b.get("base", ""))), True)
+        response = await _call(
+            request, store, lambda p, b: admin.create_device_setup(p, str(b.get("base", "")), voice=bool(_bool(b, "voice"))), True,
+        )
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @router.post("/api/admin/access/require_token", include_in_schema=False)
+    async def require_access_token(request: Request) -> Response:
+        if not bearer_token(request.headers.get("authorization")):
+            return _error(401, "请提供 owner 令牌，以便启用鉴权后继续使用控制台")
+        return await _call(request, store, lambda p, _: admin.require_access_authentication(p), True)
 
     @router.post("/api/admin/llm/openrouter/start")
     async def openrouter_start(request: Request) -> Response:
         callback = f"{request.url.scheme}://{request.headers.get('host', 'localhost')}/oauth/openrouter/callback"
-        return await _call(request, store, lambda p, b: admin.openrouter_start(p, callback), write=True)
+
+        async def start(p: Principal, _: dict[str, Any]) -> Response:
+            login = await run_in_threadpool(admin.openrouter_start, p, callback)
+            response = Utf8JSONResponse({"url": login["url"]}, headers={"Cache-Control": "no-store"})
+            response.set_cookie(
+                OAUTH_COOKIE, login["state"], max_age=600, httponly=True, samesite="lax",
+                secure=request.url.scheme == "https", path="/oauth/openrouter/callback",
+            )
+            return response
+
+        return await _call_async(request, store, start)
 
     @router.get("/oauth/openrouter/callback")
     async def openrouter_callback(request: Request, code: str = "", state: str = "") -> Response:
         try:
-            p = resolve_admin(request, store)
+            previous = request.cookies.get(OAUTH_COOKIE, "")
+            p = OWNER if previous and secrets.compare_digest(previous.encode(), state.encode()) else resolve_admin(request, store)
             await run_in_threadpool(admin.openrouter_finish, p, state, code)
         except (ApiError, PermissionDenied, InvalidInput) as err:
             return HTMLResponse(_callback_error(str(err)), status_code=400)
-        return RedirectResponse("/#/llm?openrouter=ok", status_code=303)
+        response = RedirectResponse("/#/llm?openrouter=ok", status_code=303)
+        response.delete_cookie(OAUTH_COOKIE, path="/oauth/openrouter/callback")
+        return response
 
     return router
 

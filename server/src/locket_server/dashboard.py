@@ -25,9 +25,11 @@ def dashboard_router(
     router = APIRouter()
 
     def principal(request: Request, token: str | None) -> Principal:
-        if is_local_request(request.client.host if request.client else None, request.headers):
-            return OWNER
         given = bearer_token(request.headers.get("authorization")) or token
+        require_token = getattr(request.app.state, "require_access_token", lambda: False)()
+        if not require_token and not given and request.url.hostname in {"localhost", "127.0.0.1", "::1"}:
+            if is_local_request(request.client.host if request.client else None, request.headers):
+                return OWNER
         found = store.verify_token(given) if given else None
         if found is None or "read" not in found.scopes:
             raise HTTPException(401, "从其他设备访问看板需要带 read 权限的令牌:在地址后加 ?token=...")

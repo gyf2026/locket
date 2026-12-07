@@ -22,7 +22,8 @@ from typing import Any
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .timeutil import from_iso, to_iso, utcnow
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
+MAX_PENDING_DEVICES = 32
 SCOPES = frozenset({"read", "write", "delete", "admin"})  # 删除从写入中拆出(需求 25.2)
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
 ADMIN_LOG_KEEP = 200
@@ -246,7 +247,8 @@ CREATE TABLE IF NOT EXISTS device_setup_links (
     hash TEXT PRIMARY KEY,
     expires_at TEXT NOT NULL,
     device_id TEXT REFERENCES devices(device_id) ON DELETE CASCADE,
-    client_id TEXT
+    client_id TEXT,
+    voice INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS runtime_status (
     key TEXT PRIMARY KEY,
@@ -481,7 +483,7 @@ class Store:
             return False
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
-            6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9,
+            6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -2111,17 +2113,29 @@ class Store:
         return _device_info(rows[0]) if rows else None
 
     def list_devices(self) -> list[DeviceInfo]:
+        self.prune_pairing_requests()
         rows = self._query("SELECT device_id, name, state, created_at, approved_at, last_seen_at FROM devices ORDER BY name")
         return [_device_info(r) for r in rows]
 
-    def create_device_setup_link(self, ttl_minutes: int = 10) -> str:
+    def prune_pairing_requests(self) -> None:
+        with self._tx() as c:
+            self._prune_pairing_requests(c, to_iso(utcnow()))
+
+    @staticmethod
+    def _prune_pairing_requests(c: sqlite3.Connection, now: str) -> None:
+        c.execute(
+            "DELETE FROM devices WHERE state = 'pending' AND approved_at IS NULL"
+            " AND (code_expires_at IS NULL OR code_expires_at <= ?)", (now,),
+        )
+
+    def create_device_setup_link(self, ttl_minutes: int = 10, *, voice: bool = False) -> str:
         secret = secrets.token_urlsafe(24)
         now = utcnow()
         with self._tx() as c:
             c.execute("DELETE FROM device_setup_links WHERE device_id IS NULL AND expires_at <= ?", (to_iso(now),))
             c.execute(
-                "INSERT INTO device_setup_links(hash, expires_at) VALUES (?, ?)",
-                (_hash_token(secret), to_iso(now + timedelta(minutes=ttl_minutes))),
+                "INSERT INTO device_setup_links(hash, expires_at, voice) VALUES (?, ?, ?)",
+                (_hash_token(secret), to_iso(now + timedelta(minutes=ttl_minutes)), int(voice)),
             )
         return secret
 
@@ -2150,10 +2164,10 @@ class Store:
                 (device_id, client_id, name, now, now, now),
             )
             c.execute(
-                "INSERT INTO tokens(name, hash, scopes, created_at, client) VALUES (?, ?, 'write', ?, 'xiaozhi')"
+                "INSERT INTO tokens(name, hash, scopes, created_at, client) VALUES (?, ?, ?, ?, 'xiaozhi')"
                 " ON CONFLICT(name) DO UPDATE SET hash = excluded.hash, scopes = excluded.scopes,"
                 " created_at = excluded.created_at, revoked_at = NULL, client = excluded.client",
-                (name, _hash_token(token), now),
+                (name, _hash_token(token), "read,write" if link["voice"] else "write", now),
             )
             c.execute("DELETE FROM device_setup_links WHERE device_id = ?", (device_id,))
             c.execute("UPDATE device_setup_links SET device_id = ?, client_id = ? WHERE hash = ?", (device_id, client_id, key))
@@ -2168,15 +2182,29 @@ class Store:
             name = f"{base}-{secrets.token_hex(3)}"
         return name
 
-    def start_pairing(self, device_id: str, client_id: str, ttl_minutes: int = 10) -> Pairing:
+    def start_pairing(self, device_id: str, client_id: str, ttl_minutes: int = 10) -> Pairing | None:
         """为设备生成新的激活码、challenge 和令牌(只存哈希),设备回到待确认状态。每次调用都换一组。"""
         token = "lk_" + secrets.token_urlsafe(32)
         challenge = secrets.token_hex(16)
         now = utcnow()
         with self._tx() as c:
-            taken = {r[0] for r in c.execute("SELECT code FROM devices WHERE code IS NOT NULL").fetchall()}
-            code = next(x for x in (f"{secrets.randbelow(10**6):06d}" for _ in range(100)) if x not in taken)
-            name = "xiaozhi-" + re.sub(r"[^0-9a-f]", "", device_id.lower())[-6:]
+            at = to_iso(now)
+            self._prune_pairing_requests(c, at)
+            existing = c.execute("SELECT state, approved_at, name FROM devices WHERE device_id = ?", (device_id,)).fetchone()
+            if existing and existing["approved_at"] is not None:
+                return None
+            pending = c.execute("SELECT code FROM devices WHERE state = 'pending' AND code_expires_at > ?", (at,)).fetchall()
+            if not existing and len(pending) >= MAX_PENDING_DEVICES:
+                return None
+            taken = {r[0] for r in pending}
+            code = next((x for x in (f"{secrets.randbelow(10**6):06d}" for _ in range(100)) if x not in taken), None)
+            if code is None:
+                return None
+            name = existing["name"] if existing else "xiaozhi-" + device_id.replace(":", "")[-6:]
+            if not existing and c.execute(
+                "SELECT 1 FROM tokens WHERE name = ? UNION SELECT 1 FROM devices WHERE name = ?", (name, name),
+            ).fetchone():
+                name = self._new_setup_device_name(c, device_id)
             c.execute(
                 "INSERT INTO devices(device_id, client_id, name, state, created_at) VALUES (?, ?, ?, 'pending', ?)"
                 " ON CONFLICT(device_id) DO NOTHING",
@@ -2192,11 +2220,13 @@ class Store:
 
     def pairing_state(self, challenge: str) -> str | None:
         """'pending'、'approved',challenge 不存在时为 None。"""
-        rows = self._query("SELECT state, challenge FROM devices WHERE challenge = ?", (challenge,))
+        rows = self._query(
+            "SELECT state FROM devices WHERE challenge = ? AND code_expires_at > ?", (challenge, to_iso(utcnow())),
+        )
         return rows[0][0] if rows else None
 
-    def approve_device(self, code: str) -> DeviceInfo | None:
-        """确认激活码:把待确认令牌写入 tokens(read,write,delete:语音删除前设备会让用户口头确认),同名旧令牌被替换。"""
+    def approve_device(self, code: str, *, voice: bool = False) -> DeviceInfo | None:
+        """确认激活码，按用途授予收音或语音问答权限。"""
         now = to_iso(utcnow())
         with self._tx() as c:
             row = c.execute(
@@ -2208,8 +2238,8 @@ class Store:
                 return None
             c.execute("DELETE FROM tokens WHERE name = ?", (row["name"],))
             c.execute(
-                "INSERT INTO tokens(name, hash, scopes, created_at, client) VALUES (?, ?, 'delete,read,write', ?, 'xiaozhi')",
-                (row["name"], row["pending_hash"], now),
+                "INSERT INTO tokens(name, hash, scopes, created_at, client) VALUES (?, ?, ?, ?, 'xiaozhi')",
+                (row["name"], row["pending_hash"], "read,write" if voice else "write", now),
             )
             # challenge 保留,设备轮询 /activate 时据此返回 200
             c.execute(
@@ -2218,15 +2248,6 @@ class Store:
                 (now, row["device_id"]),
             )
         return self.device(row["device_id"])
-
-    def mark_device_unpaired(self, device_id: str) -> None:
-        """设备拿着无效令牌连接(例如重刷后 NVS 丢失):下次 OTA 重新配对。"""
-        with self._tx() as c:
-            c.execute(
-                "UPDATE devices SET state = 'pending' WHERE device_id = ? AND state = 'approved'"
-                " AND NOT EXISTS (SELECT 1 FROM device_setup_links WHERE device_id = devices.device_id)",
-                (device_id,),
-            )
 
     def restore_device(self, device_id: str) -> None:
         """设备用有效令牌连接成功:恢复为已配对(撤销伪造请求造成的「需要重新配对」标记)。"""
@@ -2477,6 +2498,12 @@ def _split_names(raw: str | None) -> list[str]:
 
 def commitment_key(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _migrate_v9_to_v10(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(device_setup_links)")}
+    if columns and "voice" not in columns:
+        conn.execute("ALTER TABLE device_setup_links ADD COLUMN voice INTEGER NOT NULL DEFAULT 0")
 
 
 def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:

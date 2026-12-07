@@ -95,7 +95,7 @@ def app_for(store: Store, cfg: Config) -> FastAPI:
 
 
 def test_loopback_needs_no_token(store: Store, cfg: Config) -> None:
-    client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000))
+    client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000), base_url="http://localhost:8765")
     assert client.get("/api/status").json()["serve"]["running"] is False
 
 
@@ -114,7 +114,7 @@ def test_memories_exclude_raw_transcripts(store: Store, cfg: Config) -> None:
     store.add_segment(src, None, now, now, "zh", "原始转写不应出现在看板")
     sys_src = store.ensure_source("locket", "system")
     store.add_memory(sys_src, "summary", "这是一条摘要")
-    client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000))
+    client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000), base_url="http://localhost:8765")
     items = client.get("/api/memories").json()["items"]
     assert [i["text"] for i in items] == ["这是一条摘要"]
 
@@ -128,7 +128,7 @@ def test_index_endpoints(store: Store, cfg: Config) -> None:
     store.add_memory(sys_src, "conversation", "预算会议", created_at=at, covers_from=at, covers_to=at,
                      title="预算", details={"my_todos": ["出表"]}, tags={"topic": ["预算"], "person": ["老王"]})  # fmt: skip
     store.add_memory(sys_src, "summary", "别的事", created_at=at, tags={"topic": ["演示"]})
-    client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000))
+    client = TestClient(app_for(store, cfg), client=("127.0.0.1", 5000), base_url="http://localhost:8765")
     tags = client.get("/api/tags").json()
     assert {t["name"] for t in tags["topics"]} == {"预算", "演示"} and tags["people"][0]["name"] == "老王"
     items = client.get("/api/memories?topic=预算").json()["items"]
@@ -164,7 +164,7 @@ def test_days_endpoint_and_timezone_bucketing(store: Store, cfg: Config) -> None
     nov_day = datetime(2026, 11, 15, 4, 0, tzinfo=UTC)
     store.add_memory(sys_src, "observation", "十一月观察", created_at=nov_day)
 
-    client = TestClient(app, client=("127.0.0.1", 5000))
+    client = TestClient(app, client=("127.0.0.1", 5000), base_url="http://localhost:8765")
     dec = client.get("/api/days?month=2026-12")
     assert dec.status_code == 200
     assert dec.json() == {
@@ -207,7 +207,7 @@ def test_sources_endpoint_and_memories_source_filter(store: Store, cfg: Config) 
     store.add_segment(mic, None, t0, t0 + timedelta(seconds=5), "zh", "麦克风测试")
     store.add_memory(kiro, "activity", "Kiro 完成任务", created_at=t0 + timedelta(minutes=1))
 
-    client = TestClient(app, client=("127.0.0.1", 5000))
+    client = TestClient(app, client=("127.0.0.1", 5000), base_url="http://localhost:8765")
     resp = client.get("/api/sources")
     assert resp.status_code == 200
     sources = {s["name"]: s for s in resp.json()["sources"]}

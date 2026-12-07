@@ -58,5 +58,7 @@ min_score = 0.35              # 相似度阈值,越高越严格
 
 [access]
 # 用 Cloudflare Tunnel 等其他隧道时,填写它的公网地址(https://...),用于生成手机录音链接。
-# 用 Tailscale 时不用填,在管理后台「网络接入」里一键开启。
+# 用 Tailscale 时不用填，在「网络接入」页配置。
 public_url = ""
+# 公网反代或 Funnel 前先创建 owner 令牌，再开启。开启后本机控制台也需要令牌。
+require_token = false

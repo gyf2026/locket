@@ -115,7 +115,7 @@ export function OverviewView({ live }: OverviewViewProps) {
     try {
       await act(
         () => apiPost("/api/admin/listening", source ? { paused, source } : { paused }),
-        paused ? t("已暂停收音") : t("已恢复收音"),
+        paused ? t("已暂停接收") : t("已恢复接收"),
       );
       await loadData();
     } finally {
@@ -157,7 +157,7 @@ export function OverviewView({ live }: OverviewViewProps) {
 
       {settings && !settings.llm.enabled && (
         <Card
-          title={t("第一步:配置记忆整理模型")}
+          title={t("启用记忆整理与语音问答")}
           subtitle={t(
             "录音在本机转写。整理成摘要、交谈记忆和画像需要一个大模型,默认推荐云端服务商。没有配置时转写仍会保存并可检索。",
           )}
@@ -228,7 +228,7 @@ export function OverviewView({ live }: OverviewViewProps) {
             </span>
           }
           actions={
-            <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/capture?tab=asr")}>
+            <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/models?tab=asr")}>
               {t("设置")}
             </Button>
           }
@@ -277,7 +277,7 @@ export function OverviewView({ live }: OverviewViewProps) {
             </span>
           }
           actions={
-            <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/capture?tab=voice")}>
+            <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/models?tab=voice")}>
               {t("设置")}
             </Button>
           }
@@ -293,8 +293,8 @@ export function OverviewView({ live }: OverviewViewProps) {
 
       {/* Unified Input Sources & Pipeline Panel */}
       <Card
-        title={t("输入源与识别管线")}
-        subtitle={t("实时合并电脑麦克风与流式设备状态")}
+        title={t("录音状态")}
+        subtitle={t("查看收音、最近音频和转写队列")}
         actions={
           usableInputs.length > 0 ? (
             <div className="flex items-center gap-2">
@@ -349,7 +349,7 @@ export function OverviewView({ live }: OverviewViewProps) {
                               disabled={busySource !== null}
                               onClick={() => togglePause(!item.paused, item.name)}
                             >
-                              {item.paused ? t("恢复") : t("暂停")}
+                              {item.paused ? t("恢复接收") : t("暂停接收")}
                             </Button>
                           )}
                         </td>

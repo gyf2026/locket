@@ -37,6 +37,14 @@ function buildHash(path: string, params?: URLSearchParams): string {
   return `#${path}${qs ? `?${qs}` : ""}`;
 }
 
+function captureDestination(params: URLSearchParams): string {
+  if (params.get("tab") === "asr" || params.get("tab") === "voice") {
+    return buildHash("/console/models", params);
+  }
+  params.set("tab", "capture");
+  return buildHash("/console/devices", params);
+}
+
 /**
  * Resolve legacy hashes to canonical `#/journal/...` or `#/console/...` hashes.
  * Returns null if the hash is already canonical.
@@ -65,6 +73,7 @@ export function resolveLegacyHash(rawHash: string): string | null {
   }
   if (parts[0] === "console") {
     const v = parts[1] || "overview";
+    if (v === "capture") return captureDestination(params);
     return CONSOLE_VIEWS.has(v) ? null : buildHash("/console/overview", params);
   }
 
@@ -83,18 +92,11 @@ export function resolveLegacyHash(rawHash: string): string | null {
       return buildHash("/console/overview", params);
     case "llm":
       return buildHash("/console/models", params);
-    case "sources": {
-      params.set("tab", "sources");
-      return buildHash("/console/capture", params);
-    }
-    case "asr": {
-      params.set("tab", "asr");
-      return buildHash("/console/capture", params);
-    }
-    case "voice": {
-      params.set("tab", "voice");
-      return buildHash("/console/capture", params);
-    }
+    case "sources":
+    case "asr":
+    case "voice":
+      params.set("tab", parts[0]);
+      return captureDestination(params);
     case "agents":
       return buildHash("/console/agents", params);
     case "devices": {

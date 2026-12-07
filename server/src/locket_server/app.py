@@ -234,6 +234,9 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             if added:
                 log.info("语义检索:新建 %d 条向量", added)
 
+    async def prune_pairings() -> None:
+        await asyncio.to_thread(rt.store.prune_pairing_requests)
+
     async def purge() -> None:
         hours = rt.cfg.audio_hours
         removed = await asyncio.to_thread(rt.store.purge_audio, utcnow(), hours)
@@ -258,6 +261,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             asyncio.create_task(_every(PURGE_EVERY_S, purge, "purge")),
             asyncio.create_task(_every(PURGE_EVERY_S, auto_backup, "backup")),
             asyncio.create_task(_every(INDEX_EVERY_S, index, "index")),
+            asyncio.create_task(_every(60, prune_pairings, "pairing-cleanup")),
         ]
         if rt.semantic is not None and rt.cfg.search.semantic:
             rt.semantic.start_download(rt.cfg.asr.mirror)  # 已下载时什么都不做
@@ -273,12 +277,16 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
 
     app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   default_response_class=Utf8JSONResponse)  # fmt: skip
+    app.state.require_access_token = lambda: rt.cfg.require_access_token
     app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled))
     if cfg.xiaozhi.enabled:
         hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(rt.cfg)),
                         cfg.xiaozhi.wake_words)  # fmt: skip
         rt.hub = hub
-        app.include_router(ota_router(rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo())))
+        app.include_router(ota_router(
+            rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo()),
+            app.state.require_access_token,
+        ))
         app.include_router(hub.router())
     app.include_router(admin_router(rt.admin, rt.store, rt.service))
     app.include_router(web_router())

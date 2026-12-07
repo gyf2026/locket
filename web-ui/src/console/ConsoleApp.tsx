@@ -1,11 +1,10 @@
-import { Bot, Cpu, HardDrive, Mic, Network, RefreshCw, Terminal } from "lucide-react";
+import { Bot, Cpu, HardDrive, Mic, RefreshCw, Terminal } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { useI18n } from "../i18n";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ConsoleView, type ParsedRoute } from "../router";
 import { AgentsView } from "./AgentsView";
-import { CaptureView } from "./CaptureView";
 import { DevicesView } from "./DevicesView";
 import { ModelsView } from "./ModelsView";
 import { OverviewView } from "./OverviewView";
@@ -23,19 +22,16 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
 
   const navItems: Array<{ view: ConsoleView; label: string; icon: React.ReactNode }> = [
     { view: "overview", label: t("概览"), icon: <Terminal className="h-4 w-4" aria-hidden="true" /> },
-    { view: "capture", label: t("采集与声纹"), icon: <Mic className="h-4 w-4" aria-hidden="true" /> },
-    { view: "models", label: t("模型与检索"), icon: <Cpu className="h-4 w-4" aria-hidden="true" /> },
-    { view: "agents", label: t("Agent 与令牌"), icon: <Bot className="h-4 w-4" aria-hidden="true" /> },
-    { view: "devices", label: t("设备与网络"), icon: <Network className="h-4 w-4" aria-hidden="true" /> },
-    { view: "system", label: t("系统与迁移"), icon: <HardDrive className="h-4 w-4" aria-hidden="true" /> },
+    { view: "devices", label: t("录音与设备"), icon: <Mic className="h-4 w-4" aria-hidden="true" /> },
+    { view: "models", label: t("模型与处理"), icon: <Cpu className="h-4 w-4" aria-hidden="true" /> },
+    { view: "agents", label: t("外部Agent集成"), icon: <Bot className="h-4 w-4" aria-hidden="true" /> },
+    { view: "system", label: t("系统与数据"), icon: <HardDrive className="h-4 w-4" aria-hidden="true" /> },
   ];
 
   const status = live.status;
 
   const renderView = () => {
     switch (route.view) {
-      case "capture":
-        return <CaptureView route={route} live={live} />;
       case "models":
         return <ModelsView route={route} live={live} />;
       case "agents":
@@ -53,7 +49,7 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6 md:flex-row">
-        <nav aria-label={t("控制台")} className="flex shrink-0 gap-1.5 overflow-x-auto md:w-52 md:flex-col">
+        <nav aria-label={t("控制台")} className="flex shrink-0 flex-wrap gap-1.5 md:w-52 md:flex-col md:flex-nowrap">
           {navItems.map((item) => {
             const active = route.view === item.view;
             return (

@@ -115,15 +115,22 @@ def test_tailscale_toggle(rt: Runtime) -> None:
     assert ts.calls == [("serve", 8765)]
     st = admin.access_status(AGENT)
     assert st["https_url"] == "https://mac.ts.net:8443" and st["phone_url"] == "https://mac.ts.net:8443/record"
+    with pytest.raises(InvalidInput, match="require_token"):
+        admin.set_tailscale(OWNER, "funnel", confirm=True)
+    admin.require_access_authentication(OWNER)
     admin.set_tailscale(OWNER, "funnel", confirm=True)
     admin.set_tailscale(OWNER, "off")
     assert ts.calls[-1] == ("off", 8765)
-    assert [e["action"] for e in admin.admin_log(OWNER)][:3] == ["set_tailscale"] * 3
+    assert [e["action"] for e in admin.admin_log(OWNER)][:4] == [
+        "set_tailscale", "set_tailscale", "require_access_authentication", "set_tailscale",
+    ]
 
 
 def test_tailscale_error_surfaces(rt: Runtime) -> None:
     with pytest.raises(InvalidInput, match="Funnel"):
-        make_admin(rt, FakeTailscale(fail="没有 Funnel 权限")).set_tailscale(OWNER, "funnel", confirm=True)
+        admin = make_admin(rt, FakeTailscale(fail="没有 Funnel 权限"))
+        admin.require_access_authentication(OWNER)
+        admin.set_tailscale(OWNER, "funnel", confirm=True)
 
 
 def test_public_url(rt: Runtime) -> None:

@@ -5,12 +5,14 @@ import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
+import { SegmentedControl } from "../components/SegmentedControl";
+import { CaptureView } from "./CaptureView";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { splitTags } from "../lib/format";
 import type { SearchSettings, SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import type { ParsedRoute } from "../router";
+import { navigateTo, type ParsedRoute } from "../router";
 import { LlmConfigForm } from "./LlmConfigForm";
 import { OrganizeControl } from "./OrganizeControl";
 import { modeBadge, useConsoleAction } from "./consoleHelpers";
@@ -24,6 +26,8 @@ export function ModelsView({ route, live }: ModelsViewProps) {
   const { t, tb } = useI18n();
   const confirm = useConfirm();
   const act = useConsoleAction(live);
+  const queryTab = route.params.get("tab");
+  const activeTab = queryTab === "asr" || queryTab === "voice" || queryTab === "media" ? queryTab : "llm";
 
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [fetchedSearch, setFetchedSearch] = useState<SearchSettings | null>(null);
@@ -75,9 +79,9 @@ export function ModelsView({ route, live }: ModelsViewProps) {
 
   const handleDisableLlm = async () => {
     const ok = await confirm({
-      title: t("关闭记忆整理"),
-      message: t("关闭记忆整理?转写会继续保存。"),
-      confirmLabel: t("关闭记忆整理"),
+      title: t("停用大模型"),
+      message: t("这也会停用网页与小智的记忆问答。录音和转写仍会继续保存。"),
+      confirmLabel: t("停用大模型"),
       danger: true,
     });
     if (!ok) return;
@@ -135,7 +139,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
 
   if (loading && !settings) {
     return (
-      <Card title={t("模型与检索")}>
+      <Card title={t("模型与处理")}>
         <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
       </Card>
     );
@@ -158,9 +162,24 @@ export function ModelsView({ route, live }: ModelsViewProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("模型与检索")}</h1>
+        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("模型与处理")}</h1>
+        <SegmentedControl
+          value={activeTab}
+          ariaLabel={t("模型与处理")}
+          className="max-w-full flex-wrap"
+          onChange={(tab) => navigateTo(`#/console/models?tab=${tab}`)}
+          options={[
+            { value: "llm", label: t("记忆整理与问答") },
+            { value: "asr", label: t("语音转写") },
+            { value: "voice", label: t("声纹") },
+            { value: "media", label: t("检索与播报") },
+          ]}
+        />
       </div>
 
+      {(activeTab === "asr" || activeTab === "voice") && <CaptureView section={activeTab} live={live} />}
+
+      {activeTab === "llm" && <>
       {openrouterOk && (
         <Banner tone="info">
           {t("OpenRouter 登录成功,密钥已保存。请选择模型、测试并保存。")}
@@ -174,7 +193,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
           llm.enabled ? (
             <Button variant="danger" size="sm" onClick={handleDisableLlm}>
               <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("关闭记忆整理")}</span>
+              <span>{t("停用大模型")}</span>
             </Button>
           ) : undefined
         }
@@ -330,6 +349,17 @@ export function ModelsView({ route, live }: ModelsViewProps) {
         </Card>
       )}
 
+      </>}
+
+      {activeTab === "media" && <>
+        <Card title={t("小智语音播报")}>
+          <span className="text-sm">{settings.tts.provider === "local"
+            ? t("本地 MeloTTS。首次使用时按需下载模型。")
+            : t("云端语音合成 {0}", settings.tts.cloud_host || "")}</span>
+          <p className="mb-0 mt-2 text-xs text-[var(--text-muted)]">
+            {t("小智的问答复用本页的大模型设置。录音和转写无需语音合成。")}
+          </p>
+        </Card>
       {/* Semantic search */}
       {search && (
         <Card
@@ -412,6 +442,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
           </div>
         </Card>
       )}
+      </>}
     </div>
   );
 }

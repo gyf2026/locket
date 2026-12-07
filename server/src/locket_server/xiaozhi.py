@@ -15,12 +15,14 @@ import logging
 import re
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address, ip_network
 from typing import Any
 
-from fastapi import APIRouter, Request, WebSocket
+from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.websockets import WebSocketDisconnect
 
@@ -44,6 +46,9 @@ CONFIRM_WORDS = {"确认", "确定", "是的", "对", "删除", "确认删除", 
 PENDING_TTL_S = 90
 MAX_RECORDING_BYTES = 16_000 * 2 * 15
 PREBUFFER_FRAMES = 5
+PAIRING_NETWORKS = tuple(ip_network(network) for network in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10",
+))
 PUNCT = re.compile(r"[\s,,。.!!??、;;::\"'“”‘’…~～]+")
 
 
@@ -51,7 +56,7 @@ def is_local_request(client_host: str | None, headers: Any) -> bool:
     """只有来自回环地址、且没有任何代理转发头的请求才算本机访问(隧道转发进来的请求也来自 127.0.0.1)。"""
     if client_host not in LOOPBACK:
         return False
-    return not any(headers.get(h) for h in FORWARD_HEADERS)
+    return not any(h in headers for h in FORWARD_HEADERS)
 
 
 def public_base(request: Request | WebSocket) -> tuple[str, str]:
@@ -92,25 +97,64 @@ def is_confirmation(text: str) -> bool:
 # ---- OTA 与配对 ----
 
 
-def ota_router(store: Store, ws_url: str, tz_offset_minutes: Callable[[], int]) -> APIRouter:
+def _direct_lan(request: Request, require_token: bool) -> bool:
+    peer = request.client.host if request.client else ""
+    if any(header in request.headers for header in FORWARD_HEADERS):
+        return False
+    if peer in LOOPBACK:
+        return not require_token and request.url.hostname in LOOPBACK
+    try:
+        peer_ip = ip_address(peer)
+        host_ip = ip_address(request.url.hostname or "")
+    except ValueError:
+        return False
+    return any(peer_ip in network for network in PAIRING_NETWORKS) and any(
+        host_ip in network for network in PAIRING_NETWORKS
+    )
+
+
+def ota_router(store: Store, ws_url: str, tz_offset_minutes: Callable[[], int],
+               require_token: Callable[[], bool] = lambda: False) -> APIRouter:
     router = APIRouter()
+    # Each bucket has a fixed one-minute window. Keep bounded state even if local addresses rotate.
+    attempts: OrderedDict[str, tuple[float, int]] = OrderedDict()
+
+    def allow_attempt(peer: str) -> bool:
+        now = time.monotonic()
+        until, count = attempts.get(peer, (0, 0))
+        if now >= until:
+            until, count = now + 60, 0
+        if count >= 12:
+            return False
+        attempts[peer] = (until, count + 1)
+        attempts.move_to_end(peer)
+        if len(attempts) > 256:
+            attempts.popitem(last=False)
+        return True
+
+    no_store = {"Cache-Control": "no-store"}
 
     @router.post("/xiaozhi/ota/")
     @router.get("/xiaozhi/ota/")
     @router.post("/xiaozhi/setup/{setup_secret}/ota/", include_in_schema=False)
     async def ota(request: Request) -> JSONResponse:
+        setup_secret = request.path_params.get("setup_secret")
+        url = websocket_url(request, ws_url)
+        if setup_secret is None and (request.method == "GET" or not _direct_lan(request, require_token())):
+            # Legacy devices keep their stored token. A public request never reads pairing state.
+            return JSONResponse({"websocket": {"url": url}}, headers=no_store)
         device_id = (request.headers.get("device-id") or "").strip().lower()
         if not re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", device_id):
             return JSONResponse({"error": "缺少有效的 Device-Id"}, status_code=400)
         client_id = request.headers.get("client-id", "")
+        if len(client_id) > 128:
+            return JSONResponse({"error": "无效的设备标识"}, status_code=400, headers=no_store)
         version = await _device_version(request)
         body: dict[str, Any] = {
             "server_time": {"timestamp": int(time.time() * 1000), "timezone_offset": tz_offset_minutes()},
             # 与设备当前版本相同:不触发升级,也不让设备去连小智官方服务
             "firmware": {"version": version, "url": ""},
         }
-        url = websocket_url(request, ws_url)
-        setup_secret = request.path_params.get("setup_secret")
         if setup_secret is not None:
             headers = {"Cache-Control": "no-store"}
             if not re.fullmatch(r"[A-Za-z0-9_-]{32}", setup_secret) or not 0 < len(client_id) <= 128:
@@ -122,46 +166,60 @@ def ota_router(store: Store, ws_url: str, tz_offset_minutes: Callable[[], int]) 
             body["websocket"] = {"url": url}
             if token:
                 body["websocket"].update({"token": token, "version": 1})
-            await asyncio.to_thread(store.touch_device, device_id)
             return JSONResponse(body, headers=headers)
 
         device = await asyncio.to_thread(store.device, device_id)
         if device and device.approved:
-            await asyncio.to_thread(store.touch_device, device_id)
             body["websocket"] = {"url": url}  # 不再下发令牌,设备 NVS 里有
-            return JSONResponse(body)
+            return JSONResponse(body, headers=no_store)
+        peer = request.client.host if request.client else ""
+        if not allow_attempt(peer):
+            return JSONResponse({"error": "配对请求过多"}, status_code=429,
+                                headers={**no_store, "Retry-After": "60"})
         pairing = await asyncio.to_thread(store.start_pairing, device_id, client_id)
+        if pairing is None:
+            return JSONResponse({"error": "暂时无法发起配对，请使用一次性配网地址"}, status_code=429, headers=no_store)
         log.info("小智设备 %s 请求配对,激活码已显示在设备屏幕上", device_id[-8:])
         body["websocket"] = {"url": url, "token": pairing.token}
         body["activation"] = {
             "code": pairing.code,
-            "message": "在电脑上运行 locket device approve " + pairing.code,
+            "message": "请在控制台输入设备验证码",
             "challenge": pairing.challenge,
             "timeout_ms": 30000,
         }
-        return JSONResponse(body)
+        return JSONResponse(body, headers=no_store)
 
     @router.post("/xiaozhi/ota/activate")
     async def activate(request: Request) -> Response:
-        try:
-            challenge = str((await request.json()).get("challenge", ""))
-        except ValueError:
-            challenge = ""
+        info = await _ota_json(request)
+        challenge = info.get("challenge", "")
+        if not isinstance(challenge, str) or not re.fullmatch("[a-f0-9]{32}", challenge):
+            return Response(status_code=404, headers=no_store)
         state = await asyncio.to_thread(store.pairing_state, challenge) if challenge else None
         if state == "approved":
-            return JSONResponse({"status": "ok"})
+            return JSONResponse({"status": "ok"}, headers=no_store)
         if state == "pending":
-            return Response(status_code=202)
-        return JSONResponse({"error": "未知的激活请求,请重启设备"}, status_code=404)
+            return Response(status_code=202, headers=no_store)
+        return Response(status_code=404, headers=no_store)
 
     return router
 
 
-async def _device_version(request: Request) -> str:
+async def _ota_json(request: Request) -> dict[str, Any]:
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 64 * 1024:
+            raise HTTPException(413, "请求体过大")
+        raw.extend(chunk)
     try:
-        info = await request.json()
+        info = json.loads(raw)
     except ValueError:
-        return "0.0.0"
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+async def _device_version(request: Request) -> str:
+    info = await _ota_json(request)
     app = info.get("application") if isinstance(info, dict) else None
     return str(app.get("version", "0.0.0")) if isinstance(app, dict) else "0.0.0"
 
@@ -257,6 +315,8 @@ class DeviceConnection:
 
     def _answer(self, command: str) -> str:
         """同步执行:处理待确认的删除,或交给 Agent。"""
+        if self.principal is not None and "read" not in self.principal.scopes:
+            return "这台设备只允许上传录音。要使用语音问答，请重新配对并启用语音查询记忆。"
         if self.agent is None:
             return "还没有配置大模型,我只能记录,不能回答。请在电脑上运行 locket llm setup。"
         pending, self.pending = self.pending, None
@@ -406,12 +466,14 @@ class DeviceHub:
         if not pcm or len(pcm) % 2:
             return Response(status_code=400)
         try:
-            await asyncio.to_thread(self.ingest.pipeline.store_recording, device.name, recording_id, bytes(pcm), at)
+            saved = await asyncio.to_thread(self.ingest.pipeline.store_recording, device.name, recording_id, bytes(pcm), at)
         except RecordingConflict:
             return Response(status_code=409)
         except Exception as err:  # The device retains the clip and retries on a non-204 response.
             log.error("小智录音保存失败: %s", type(err).__name__)
             return Response(status_code=503)
+        if saved:
+            self.ingest.note_recording_received(device.name, len(pcm))
         await asyncio.to_thread(self.store.touch_device, device_id)
         return Response(status_code=204)
 
@@ -422,10 +484,8 @@ class DeviceHub:
         device = await asyncio.to_thread(self.store.device, device_id) if device_id else None
         await ws.accept()
         # 有效令牌本身就是配对的证明;只看令牌,不看 state,避免伪造请求把真设备挡在外面
-        if principal is None or device is None or principal.name != device.name:
-            if device is not None:
-                await asyncio.to_thread(self.store.mark_device_unpaired, device_id)
-            await ws.close(code=4401, reason="设备未配对或令牌无效,请重启设备重新配对")
+        if principal is None or device is None or principal.name != device.name or "write" not in principal.scopes:
+            await ws.close(code=4401, reason="设备未配对或令牌无效")
             return
         if not device.approved:
             await asyncio.to_thread(self.store.restore_device, device_id)

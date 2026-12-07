@@ -95,7 +95,7 @@ def test_mic_is_default_and_unavailable_does_not_block_start() -> None:
     cfg = load_config()
     assert cfg.mic.enabled is True
     rt = build_runtime(cfg, asr=FakeASR(), chat=None)
-    with TestClient(create_app(rt), client=("127.0.0.1", 1)) as client:
+    with TestClient(create_app(rt), client=("127.0.0.1", 1), base_url="http://localhost:8765") as client:
         assert client.get("/api/status").status_code == 200
         assert rt.sources is not None
         assert rt.sources.status()["state"] in {"error", "starting"}  # 测试里麦克风不可用
@@ -106,7 +106,7 @@ def test_network_toggle_applies_to_new_connections() -> None:
     rt = build_runtime(cfg, asr=FakeASR(), chat=None)
     token = rt.store.add_token("phone", ["write"])
     headers = {"Authorization": f"Bearer {token}"}
-    with TestClient(create_app(rt), client=("127.0.0.1", 1)) as client:
+    with TestClient(create_app(rt), client=("127.0.0.1", 1), base_url="http://localhost:8765") as client:
         with client.websocket_connect("/ws/audio", headers=headers) as ws:
             assert ws.receive_json()["type"] == "ready"
         rt.apply(replace(rt.cfg, network_enabled=False))

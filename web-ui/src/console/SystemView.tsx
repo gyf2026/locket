@@ -328,7 +328,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   if (loading && !settings) {
     return (
-      <Card title={t("系统与迁移")}>
+      <Card title={t("系统与数据")}>
         <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
       </Card>
     );
@@ -356,11 +356,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("系统与迁移")}</h1>
+        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("系统与数据")}</h1>
         <SegmentedControl<SystemTab>
           value={activeTab}
           onChange={setTab}
-          ariaLabel={t("系统与迁移")}
+          ariaLabel={t("系统与数据")}
           options={[
             { value: "general", label: t("隐私与通用") },
             { value: "transfer", label: t("导入与导出") },

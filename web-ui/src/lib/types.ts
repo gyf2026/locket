@@ -392,12 +392,14 @@ export interface AccessStatus {
   port: number;
   host: string;
   lan_enabled: boolean;
+  network_enabled: boolean;
   host_locked: boolean;
   in_container: boolean;
   lan_addresses: string[];
   lan_urls: Array<{ ip: string; ws: string; ota: string }>;
   tailscale: TailscaleStatus;
   public_url: string;
+  require_access_token: boolean;
   https_url: string | null;
   phone_url: string | null;
   xiaozhi_setup_bases: string[];

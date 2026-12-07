@@ -4,7 +4,7 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
 import type { TranslateFn } from "../lib/format";
-import type { InputSourceStatus, MicState, PrivacyMode } from "../lib/types";
+import type { InputSourceStatus, MicState, PrivacyMode, TokenInfo } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 
 export interface RestartNeededResult {
@@ -79,10 +79,16 @@ export function micStateTone(state: MicState): BadgeTone {
 export function inputStatusBadge(item: InputSourceStatus, t: TranslateFn) {
   if (item.paused) return <Badge tone="warn">{t("已暂停")}</Badge>;
   if (item.kind === "mic" && !item.enabled) return <Badge>{t("已关闭")}</Badge>;
-  if (!item.online) return <Badge>{item.kind === "mic" ? t("未连接") : t("离线")}</Badge>;
+  if (!item.online) return <Badge>{item.kind === "mic" ? t("未连接") : t("无实时连接")}</Badge>;
   if (item.muted) return <Badge tone="warn">{t("设备端静音")}</Badge>;
   if (item.mode === "paused") return <Badge>{t("待命")}</Badge>;
-  return <Badge tone="ok">{t("正在记录")}</Badge>;
+  if (item.mode === "speaking") return <Badge>{t("正在播报")}</Badge>;
+  return <Badge tone="ok">{item.mode === "listening" || item.kind === "mic" ? t("正在收音") : t("已连接")}</Badge>;
+}
+
+export function isPhoneToken(token: TokenInfo): boolean {
+  return token.client === "phone" ||
+    (!token.client && token.name.startsWith("phone") && token.scopes.length === 1 && token.scopes[0] === "write");
 }
 
 export function inputDisplayName(name: string, t: TranslateFn): string {

@@ -172,14 +172,18 @@ Tools: `get_current_context`, `search_memory`, `get_day`, `get_timeline`, `get_c
 
 Create the skills directory first if it doesn't exist. The token needs `read` and `write`. Activities show up on the console's **Memories** page, where you can edit or delete them.
 
-### Phone and ESP32
+### Phone, Xiaozhi, and ESP32
 
-Open **Network access** in the console:
+Open **Recording & Devices** in the console.
 
-- **Phone**: turn on Tailscale Serve (only devices in your tailnet can reach it) or Funnel (public, needs confirmation), or paste your own HTTPS tunnel URL. Click **Add phone** and scan the QR code. Mobile browsers only allow recording over HTTPS.
-- **ESP32 / xiaozhi device**: turn on **Allow LAN devices**, click **Restart service**, and use the listed address. A xiaozhi device shows a 6-digit code on first connect; type it into **Devices**. Generic devices can stream 16 kHz 16-bit mono PCM to `ws://<ip>:8765/ws/audio`.
+- **Add Phone**: configure HTTPS access, generate a recording QR code, and scan it in a mobile browser.
+- **Add Xiaozhi**: paste a one-time address into the device's custom OTA field. Use it within 10 minutes. Six-digit pairing is available on direct LAN connections. Devices can upload recordings by default; voice queries grant additional read access.
+- **Add ESP32**: use the [Xiaozhi Cube ESP32-S3 16 MB firmware and flashing guide](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/), then create a one-time setup address.
+- **Custom Audio**: send 16 kHz, 16-bit mono PCM to `/ws/audio` with a write-only token.
 
-Every request that doesn't come directly from this computer needs a token.
+Before exposing Locket via Funnel or another HTTPS proxy, create an owner token on the Locket host with `locket token add console-owner --scope owner`. In **Recording & Devices → Network Access → Public Access Protection**, enter that token and require authentication. Existing Funnel installations should also enable this setting. Alternatively, set `require_token = true` under `[access]` or set `LOCKET_ACCESS_REQUIRE_TOKEN=true`. Authentication then applies even to loopback requests. Raw TCP forwarding can make remote connections appear local, so use an HTTPS reverse proxy and preserve its forwarding headers.
+
+Public OTA requests get generic connection settings. New devices need a one-time setup address; existing devices can reconnect with their stored token.
 
 ### Other commands
 

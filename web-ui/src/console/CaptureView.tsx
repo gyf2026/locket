@@ -15,8 +15,6 @@ import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
-import { CopyBox } from "../components/CopyBox";
-import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiBinary, apiGet, apiIngestFile, apiPost } from "../lib/api";
@@ -30,7 +28,6 @@ import type {
   VoiceStatus,
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import { navigateTo, type ParsedRoute } from "../router";
 import { micStateTone, modeBadge, useConsoleAction } from "./consoleHelpers";
 
 type CaptureTab = "sources" | "asr" | "voice";
@@ -58,7 +55,7 @@ interface VoiceTestVerdict {
 }
 
 export interface CaptureViewProps {
-  route: ParsedRoute;
+  section: CaptureTab;
   live: LiveStatusState;
 }
 
@@ -161,19 +158,13 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
   );
 }
 
-export function CaptureView({ route, live }: CaptureViewProps) {
+export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   const { t, tb, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const act = useConsoleAction(live);
 
-  const rawTab = route.params.get("tab");
-  const activeTab: CaptureTab =
-    rawTab === "asr" || rawTab === "voice" ? rawTab : "sources";
 
-  const setTab = (next: CaptureTab) => {
-    navigateTo(`#/console/capture?tab=${next}`);
-  };
 
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [devices, setDevices] = useState<AudioDevice[]>([]);
@@ -286,9 +277,7 @@ export function CaptureView({ route, live }: CaptureViewProps) {
 
   const mic = settings.sources.mic;
   const micStatus = live.status?.mic ?? mic.status;
-  const wsOrigin =
-    typeof window !== "undefined" ? window.location.origin.replace(/^http/, "ws") : "ws://localhost";
-  const wsUrl = `${wsOrigin}/ws/audio`.replace("localhost", t("<电脑的局域网 IP>"));
+
 
   const selectedAsrModelInfo = settings.asr.models.find((m) => m.name === asrModel);
   const currentAsrModelLabel =
@@ -328,10 +317,7 @@ export function CaptureView({ route, live }: CaptureViewProps) {
     await loadData();
   };
 
-  const handleToggleNetwork = async (enabled: boolean) => {
-    await act(() => apiPost("/api/admin/network", { enabled }), t("已保存"));
-    await loadData();
-  };
+
 
   const handleUploadAudio = async () => {
     if (!uploadFile) return;
@@ -456,20 +442,6 @@ export function CaptureView({ route, live }: CaptureViewProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("采集与声纹")}</h1>
-        <SegmentedControl<CaptureTab>
-          value={activeTab}
-          onChange={setTab}
-          ariaLabel={t("采集与声纹")}
-          options={[
-            { value: "sources", label: t("输入源") },
-            { value: "asr", label: t("语音识别") },
-            { value: "voice", label: t("声纹") },
-          ]}
-        />
-      </div>
-
       {/* TAB 1: SOURCES */}
       {activeTab === "sources" && (
         <div className="space-y-4">
@@ -588,76 +560,6 @@ export function CaptureView({ route, live }: CaptureViewProps) {
                 <span className="text-xs text-[var(--text-muted)]">
                   {t("越高越严格(0.3 到 0.95),默认 0.6。")}
                 </span>
-              </div>
-            </div>
-          </Card>
-
-          <Card title={t("流式接入(ESP32、手机)")}>
-            <div className="space-y-4">
-              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.sources.network.enabled}
-                  onChange={(e) => handleToggleNetwork(e.target.checked)}
-                />
-                <span>{t("接受流式音频连接")}</span>
-              </label>
-
-              <div className="space-y-1.5">
-                <h3 className="m-0 text-sm font-semibold">{t("ESP32 或其他设备")}</h3>
-                <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                  {t(
-                    'WebSocket 发送 16kHz、16bit、单声道 PCM。首条消息 {"type":"hello","token":"…"},或用 Authorization: Bearer 请求头。令牌需要 write 范围,在「Agent 与令牌」页创建。',
-                  )}
-                </p>
-                <CopyBox text={wsUrl} />
-                <p className="m-0 text-xs text-[var(--text-muted)]">
-                  {t("在")}
-                  <button
-                    type="button"
-                    className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent)] hover:underline"
-                    onClick={() => navigateTo("#/console/devices?tab=network")}
-                  >
-                    {t("网络接入")}
-                  </button>
-                  {t("查看同网的 WS 地址或远程的 WSS 地址。")}
-                </p>
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="m-0 text-sm font-semibold">{t("手机")}</h3>
-                <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                  {t("手机浏览器只在 HTTPS 下允许录音。在 ")}
-                  <button
-                    type="button"
-                    className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent)] hover:underline"
-                    onClick={() => navigateTo("#/console/devices?tab=network")}
-                  >
-                    {t("网络接入")}
-                  </button>
-                  {t(" 页开启 HTTPS 访问,再点「添加手机」,用手机扫二维码即可。")}
-                </p>
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="m-0 text-sm font-semibold">{t("小智设备")}</h3>
-                <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                  {settings.sources.xiaozhi.enabled ? (
-                    <>
-                      {t("小智支持局域网 OTA 和远程 HTTPS OTA。")}{" "}
-                      <button
-                        type="button"
-                        className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent)] hover:underline"
-                        onClick={() => navigateTo("#/console/devices?tab=devices")}
-                      >
-                        {t("生成配网地址")}
-                      </button>{" "}
-                      {t("唤起词：{0}", settings.sources.xiaozhi.wake_words.join(t("、")))}
-                    </>
-                  ) : (
-                    t("小智设备接入已关闭。")
-                  )}
-                </p>
               </div>
             </div>
           </Card>

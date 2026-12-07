@@ -593,8 +593,8 @@ class AdminService:
 
     def openrouter_start(self, p: Principal, callback_url: str | None) -> dict[str, str]:
         self._owner(p, "登录 OpenRouter")
-        url, _state = self._login.start(callback_url)
-        return {"url": url}
+        url, state = self._login.start(callback_url)
+        return {"url": url, "state": state}
 
     def openrouter_finish(self, p: Principal, state: str, code: str) -> dict[str, Any]:
         self._owner(p, "登录 OpenRouter")
@@ -763,22 +763,22 @@ class AdminService:
         self._admin(p)
         return [asdict(d) for d in self.store.list_devices()]
 
-    def create_device_setup(self, p: Principal, base: str) -> dict[str, Any]:
+    def create_device_setup(self, p: Principal, base: str, *, voice: bool = False) -> dict[str, Any]:
         self._owner(p, "生成小智配网地址")
         if not self.rt.cfg.xiaozhi.enabled:
             raise InvalidInput("请先启用小智设备接入")
         if base not in self.access_status(p)["xiaozhi_setup_bases"]:
             raise InvalidInput("请从已启用的局域网或公网接入地址中选择")
-        secret = self.store.create_device_setup_link()
+        secret = self.store.create_device_setup_link(voice=voice)
         self.store.add_admin_log(p.name, "create_device_setup")
         return {"url": f"{base}/xiaozhi/setup/{secret}/ota/"}
 
-    def approve_device(self, p: Principal, code: str) -> dict[str, Any]:
+    def approve_device(self, p: Principal, code: str, *, voice: bool = False) -> dict[str, Any]:
         self._admin(p)
         code = (code or "").strip()
         if not re.fullmatch(r"\d{6}", code):
             raise InvalidInput("激活码是设备屏幕上显示的 6 位数字")
-        device = self.store.approve_device(code)
+        device = self.store.approve_device(code, voice=voice)
         if device is None:
             raise InvalidInput("没有找到这个激活码。请确认设备屏幕上显示的是最新的激活码。")
         self.store.add_admin_log(p.name, "approve_device", f"name={device.name}")
@@ -1209,6 +1209,7 @@ class AdminService:
             "port": port,
             "host": cfg.server.host,
             "lan_enabled": lan_on,
+            "network_enabled": cfg.network_enabled,
             "host_locked": "server.host" in env_overrides(),
             "in_container": in_container(),
             "lan_addresses": addrs,
@@ -1216,6 +1217,7 @@ class AdminService:
                          for ip in addrs],  # fmt: skip
             "tailscale": ts,
             "public_url": cfg.public_url,
+            "require_access_token": cfg.require_access_token,
             "https_url": https,
             "phone_url": f"{https}/record" if https else None,
             "xiaozhi_setup_bases": list(dict.fromkeys(setup_bases)) if cfg.xiaozhi.enabled else [],
@@ -1245,6 +1247,8 @@ class AdminService:
         port = self.rt.cfg.server.port
         if mode == "funnel" and not confirm:
             raise ConsentRequired("Funnel 会让 Locket 可以从公网访问。所有请求仍然需要令牌。请勾选确认后再开启。")
+        if mode == "funnel" and not self.rt.cfg.require_access_token:
+            raise InvalidInput("开启 Funnel 前，请先启用 access.require_token 并使用 owner 令牌登录。")
         try:
             st = self.tailscale.disable(port) if mode == "off" else self.tailscale.enable(mode, port)
         except TailscaleError as err:
@@ -1258,6 +1262,12 @@ class AdminService:
         if url and (urlparse(url).scheme != "https" or not urlparse(url).hostname):
             raise InvalidInput("公网地址必须以 https:// 开头")
         return self._patch(p, "set_public_url", {"access.public_url": url}, f"url={urlparse(url).hostname or ''}")
+
+    def require_access_authentication(self, p: Principal) -> dict[str, Any]:
+        self._owner(p, "启用访问令牌")
+        if "access.require_token" in env_overrides() and not self.rt.cfg.require_access_token:
+            raise InvalidInput("请先将 LOCKET_ACCESS_REQUIRE_TOKEN 设为 true 并重启服务")
+        return self._patch(p, "require_access_authentication", {"access.require_token": True})
 
     def _free_token_name(self, base: str) -> str:
         """名称在表里唯一(含已吊销的令牌),被占用时依次加 -2、-3……"""
@@ -1279,7 +1289,7 @@ class AdminService:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,30}", name):
             raise InvalidInput("名称只能包含字母、数字、下划线和短横线,最多 30 个字符")
         token_name = self._free_token_name(name if name.startswith("phone") else f"phone-{name}")
-        token = self.store.add_token(token_name, ["write"])
+        token = self.store.add_token(token_name, ["write"], client="phone", created_by=p.name)
         self.store.add_admin_log(p.name, "add_phone", f"name={token_name}")
         url = f"{https}/record#token={token}&name={token_name}"
         return {"ok": True, "name": token_name, "url": url, "qr": _qr_data_uri(url)}

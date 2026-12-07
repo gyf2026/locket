@@ -16,6 +16,7 @@ import { apiGet, apiPost } from "../lib/api";
 import type { ThemePreference } from "../lib/theme";
 import type { InputSourceStatus, StatusResponse } from "../lib/types";
 import { navigateTo, type AppMode } from "../router";
+import { inputStatusBadge } from "../console/consoleHelpers";
 import { Badge, type BadgeTone } from "./Badge";
 import { Button } from "./Button";
 import { SegmentedControl } from "./SegmentedControl";
@@ -90,22 +91,21 @@ export function TopBar({
     const mic = status.mic;
     const activeInputs = [
       ...(mic && (mic.state === "listening" || mic.state === "paused")
-        ? [{ paused: mic.state === "paused" }]
+        ? [{ paused: mic.state === "paused", receiving: mic.state === "listening" }]
         : []),
-      ...(status.sources || []).filter((s) => s.name !== "mic" && (s.online || s.paused)),
+      ...(status.sources || []).filter((s) => s.name !== "mic" && (s.online || s.paused)).map((source) => ({
+        paused: !!source.paused,
+        receiving: source.online && !source.muted && source.mode === "listening",
+      })),
     ];
-    const nPaused = activeInputs.filter((x) => x.paused).length;
-    if (!activeInputs.length) {
-      const rec = mic?.state === "listening";
-      return { label: rec ? t("● 正在记录") : t("运行中"), tone: rec ? "ok" : "warn", recording: rec };
+    const receiving = activeInputs.some((input) => input.receiving && !input.paused);
+    const paused = activeInputs.filter((input) => input.paused).length;
+    if (paused && paused === activeInputs.length) {
+      return { label: t("已暂停接收"), tone: "warn", recording: false };
     }
-    if (nPaused === activeInputs.length) {
-      return { label: t("已暂停收音"), tone: "warn", recording: false };
-    }
-    if (nPaused > 0) {
-      return { label: t("部分暂停"), tone: "warn", recording: true };
-    }
-    return { label: t("● 正在记录"), tone: "ok", recording: true };
+    if (paused) return { label: t("部分暂停"), tone: "warn", recording: receiving };
+    if (receiving) return { label: t("● 正在收音"), tone: "ok", recording: true };
+    return { label: t("等待收音"), tone: "neutral", recording: false };
   }, [status, t]);
 
   const toggleSourcePause = async (paused: boolean, source?: string) => {
@@ -113,22 +113,13 @@ export function TopBar({
     setBusyKey(key);
     try {
       await apiPost("/api/admin/listening", source ? { paused, source } : { paused });
-      toast(paused ? t("已暂停收音") : t("已恢复收音"));
+      toast(paused ? t("已暂停接收") : t("已恢复接收"));
       await Promise.all([loadInputs(), onRefreshStatus()]);
     } catch (err) {
       showError(err);
     } finally {
       setBusyKey(null);
     }
-  };
-
-  const renderInputStatus = (item: InputSourceStatus) => {
-    if (item.paused) return <Badge tone="warn">{t("已暂停")}</Badge>;
-    if (item.kind === "mic" && !item.enabled) return <Badge>{t("已关闭")}</Badge>;
-    if (!item.online) return <Badge>{item.kind === "mic" ? t("未连接") : t("离线")}</Badge>;
-    if (item.muted) return <Badge tone="warn">{t("设备端静音")}</Badge>;
-    if (item.mode === "paused") return <Badge>{t("待命")}</Badge>;
-    return <Badge tone="ok">{t("正在记录")}</Badge>;
   };
 
   const usableInputs = inputs.filter((i) => i.kind !== "mic" || i.enabled);
@@ -228,7 +219,7 @@ export function TopBar({
                         >
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-xs font-medium">{label}</div>
-                            <div className="mt-1">{renderInputStatus(item)}</div>
+                            <div className="mt-1">{inputStatusBadge(item, t)}</div>
                           </div>
                           {!isMicDisabled && (
                             <Button
@@ -242,7 +233,7 @@ export function TopBar({
                               ) : (
                                 <Pause className="h-3 w-3" aria-hidden="true" />
                               )}
-                              <span>{item.paused ? t("恢复") : t("暂停")}</span>
+                              <span>{item.paused ? t("恢复接收") : t("暂停接收")}</span>
                             </Button>
                           )}
                         </div>
@@ -251,6 +242,11 @@ export function TopBar({
                   </div>
                 )}
 
+                {inputs.some((item) => item.kind === "device") && (
+                  <p className="mb-0 mt-3 text-xs leading-relaxed text-[var(--text-muted)]">
+                    {t("暂停接收时，部分设备仍会录音并稍后补传。要停止设备端录音，请在设备上静音。")}
+                  </p>
+                )}
                 {usableInputs.length > 0 && (
                   <div className="mt-3 flex items-center gap-2 border-t border-[var(--border-hairline)] pt-2.5">
                     <Button

@@ -102,20 +102,22 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   return (data ?? {}) as T;
 }
 
-export async function apiPost<T>(path: string, body: unknown = {}): Promise<T> {
+export async function apiPost<T>(path: string, body: unknown = {}, tokenOverride?: string): Promise<T> {
+  const headers = authHeaders({
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    "X-Locket-Admin": "1",
+  });
+  if (tokenOverride) headers.Authorization = `Bearer ${tokenOverride}`;
   const resp = await fetch(path, {
     method: "POST",
-    headers: authHeaders({
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "X-Locket-Admin": "1",
-    }),
+    headers,
     body: JSON.stringify(body),
     credentials: "same-origin",
   });
   const data = await parseJsonSafe(resp);
   if (resp.status === 401) {
-    notifyUnauthorized();
+    if (!tokenOverride) notifyUnauthorized();
     throw new ApiError(401, data);
   }
   if (!resp.ok) {

@@ -491,6 +491,13 @@ class Ingest:
         for session in sessions:
             session.set_paused(on)
 
+    def note_recording_received(self, name: str, size: int) -> None:
+        """补传是一次 HTTP 上传，更新最近收音时间但不假定设备保持在线。"""
+        with self._lock:
+            state = self._states.setdefault(name, SourceState(name, "device"))
+            state.last_audio_at = to_iso(utcnow())
+            state.bytes_received += size
+
     def is_paused(self, name: str) -> bool:
         with self._lock:
             return name in self._paused
