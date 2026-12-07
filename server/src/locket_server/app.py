@@ -29,6 +29,7 @@ from .store import Store
 from .summarize import Summarizer
 from .timeutil import to_iso, utcnow
 from .tts import TTS, build_tts
+from .work_organizer import WorkOrganizer
 from .xiaozhi import DeviceHub, ota_router, tz_offset_minutes
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,7 @@ class Runtime:
     restart_requested: bool = False
     restart_mode: str = "reload"
     semantic: SemanticSearch | None = None
+    work_organizer: WorkOrganizer | None = None
 
     def status(self) -> dict[str, Any]:
         """在 serve 进程里,麦克风、输入源开关和待重启项用当前的值,不等 5 秒一次的心跳。
@@ -89,6 +91,8 @@ class Runtime:
         if chat_changed:
             self.chat = chat
             self.summarizer.chat = chat
+            if self.work_organizer is not None:
+                self.work_organizer.chat = chat
             if self.hub is not None:
                 self.hub.set_chat(chat)
         if self.hub is not None and new.xiaozhi.wake_words != old.xiaozhi.wake_words:
@@ -105,7 +109,10 @@ class Runtime:
         self.summarizer.ignore = new.summary_ignore
         self.summarizer.gap = timedelta(minutes=new.summary_gap_minutes)
         if old.timezone != new.timezone:
-            self.summarizer.tz = self.service.tz = new.tzinfo()
+            tz = new.tzinfo()
+            self.summarizer.tz = self.service.tz = tz
+            if self.work_organizer is not None:
+                self.work_organizer.tz = tz
         if self.sources is not None:
             self.sources.apply(new.mic)
         return self.pending_restart()
@@ -169,6 +176,7 @@ def build_runtime(
         mic_disabled_reason = "容器中无法访问电脑麦克风,请用流式接入(设备或手机)或文件输入"
     rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)
     rt.semantic = build_semantic(cfg, store)
+    rt.work_organizer = WorkOrganizer(store, chat, tz)
     service.semantic = rt.semantic
     rt_holder["rt"] = rt
     return rt
@@ -227,6 +235,14 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         result = await asyncio.to_thread(rt.summarizer.tick, utcnow())
         if result["summaries"] or result["profiles"]:
             log.info("整理完成: 新摘要 %s 条,新画像 %s 条", result["summaries"], result["profiles"])
+        if rt.work_organizer is not None:
+            work_res = await asyncio.to_thread(rt.work_organizer.tick, utcnow())
+            if work_res.get("organized") or work_res.get("suggestions"):
+                log.info(
+                    "工作项目整理完成: 更新 %s 个项目, 新合并建议 %s 条",
+                    work_res.get("organized"),
+                    work_res.get("suggestions"),
+                )
 
     async def index() -> None:
         if rt.semantic is not None and rt.semantic.ready():

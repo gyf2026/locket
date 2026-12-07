@@ -1,0 +1,330 @@
+"""v11 管理后台接口与权限校验测试:接入同步策略、细粒度权限、项目整理/合并、结构化画像。"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from locket_server.admin import OWNER, AdminService, OwnerOnly
+from locket_server.app import Runtime, build_runtime, create_app
+from locket_server.asr import FakeASR
+from locket_server.config import load_config
+from locket_server.llm import FakeChatClient
+from locket_server.service import InvalidInput, PermissionDenied
+from locket_server.store import Principal
+
+W = {"X-Locket-Admin": "1"}
+T0 = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)
+T1 = datetime(2026, 12, 7, 6, 0, tzinfo=UTC)
+T2 = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
+
+
+class FakeTailscale:
+    def __init__(self, mode: str = "funnel") -> None:
+        self.mode = mode
+
+    def status(self, port: int) -> dict[str, object]:
+        return {"installed": True, "running": True, "mode": self.mode, "url": "https://mac.tailnet.ts.net:8443"}
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.app.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    (tmp_path / "locket.toml").write_text("[speaker]\nenabled = false\n", encoding="utf-8")
+    yield
+
+
+@pytest.fixture
+def rt() -> Iterator[Runtime]:
+    runtime = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    runtime.admin = AdminService(runtime.store, runtime, tailscale=FakeTailscale())  # type: ignore[arg-type]
+    yield runtime
+    runtime.store.close()
+
+
+def local(rt: Runtime) -> TestClient:
+    return TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+
+
+def remote(rt: Runtime) -> TestClient:
+    return TestClient(create_app(rt), base_url="http://192.168.1.5:8765", client=("192.168.1.9", 1))
+
+
+# ---- 1. 细粒度权限与 delete:any 约束 ----
+
+
+def test_delete_any_requires_admin_and_owner_only(rt: Runtime) -> None:
+    admin = rt.admin
+    assert admin is not None
+
+    # 即使是本人，缺少 admin 也不能授予 delete:any
+    with pytest.raises(InvalidInput, match="admin"):
+        admin.create_connection(OWNER, "kiro", ["work:read", "delete:any"], "local")
+
+    # 本人带 admin + delete:any 在公网需要 confirm
+    with pytest.raises(InvalidInput, match="确认"):
+        admin.create_connection(OWNER, "claude-code", ["work:read", "admin", "delete:any"], "public")
+    ok = admin.create_connection(OWNER, "claude-code", ["work:read", "admin", "delete:any"], "public", confirm=True)
+    assert "delete:any" in ok["scopes"]
+
+    # 非 owner 的 admin Agent 不能授予 admin 或 delete:any
+    agent = Principal("mgr-agent", frozenset({"read", "write", "delete", "admin"}))
+    with pytest.raises(OwnerOnly):
+        admin.create_connection(agent, "kiro", ["work:read", "admin", "delete:any"], "local")
+
+    # 展开权限校验: 仅持有 read + admin 的 Agent 可以授予 work:read，不能授予 work:write
+    read_admin = Principal("read-admin", frozenset({"read", "admin"}))
+    sub = admin.create_connection(read_admin, "codex", ["work:read", "profile:read"], "local")
+    assert set(sub["scopes"]) == {"profile:read", "work:read"}
+    with pytest.raises(PermissionDenied):
+        admin.create_connection(read_admin, "codex", ["work:write"], "local")
+
+    # 仅持有 work:read + admin 的 Agent 不能授予聚合 read
+    narrow_admin = Principal("narrow", frozenset({"work:read", "admin"}))
+    with pytest.raises(PermissionDenied):
+        admin.create_connection(narrow_admin, "codex", ["read"], "local")
+
+
+# ---- 2. 接入详情、同步策略、无旋转更新提示词与预览 ----
+
+
+def test_connection_detail_sync_policy_and_update_without_rotation(rt: Runtime) -> None:
+    c = local(rt)
+    created = c.post(
+        "/api/admin/connections",
+        json={
+            "client": "claude-code",
+            "name": "cc-main",
+            "via": "local",
+            "scopes": ["profile:read", "profile:write", "work:read", "work:write", "delete:own"],
+            "sync_policy": {
+                "sync_on_turn": True,
+                "sync_scheduled": True,
+                "schedule_times": ["12:00", "18:30"],
+                "sync_profile_auto": True,
+            },
+        },
+        headers=W,
+    )
+    assert created.status_code == 200, created.text
+    data = created.json()
+    token = data["token"]
+    assert data["sync_config"]["sync_on_turn"] is True
+    assert data["sync_config"]["schedule_times"] == ["12:00", "18:30"]
+    assert data["sync_config"]["client_sync_state"] == "awaiting_client"
+    assert data["generated_prompt"]["zh"] and data["prompt"]["zh"] == data["generated_prompt"]["zh"]
+
+    # list_connections 包含 sync_config
+    listed = c.get("/api/admin/tokens").json()["items"]
+    cc_item = next(x for x in listed if x["name"] == "cc-main")
+    assert cc_item["sync_config"]["sync_scheduled"] is True
+
+    # detail 可在不轮换令牌的情况下读取配置和提示词
+    detail = c.get("/api/admin/connections/detail?name=cc-main")
+    assert detail.status_code == 200
+    djson = detail.json()
+    assert djson["name"] == "cc-main"
+    assert djson["llm_is_cloud"] is False
+    assert djson["sync_config"]["sync_profile_auto"] is True
+
+    # 无旋转修改权限与自定义提示词，原 token 依然有效且权限立即更新
+    updated = c.post(
+        "/api/admin/connections/update",
+        json={
+            "name": "cc-main",
+            "scopes": ["work:read", "work:write"],
+            "sync_policy": {"sync_on_turn": False, "sync_scheduled": True, "schedule_times": ["9:00", "21:00"]},
+            "custom_prompt": {"zh": "仅使用中文自定义提示词"},
+        },
+        headers=W,
+    )
+    assert updated.status_code == 200, updated.text
+    ujson = updated.json()
+    assert ujson["scopes"] == ["work:read", "work:write"]
+    assert ujson["sync_config"]["schedule_times"] == ["09:00", "21:00"]
+    assert ujson["prompt"]["zh"] == "仅使用中文自定义提示词"
+    assert ujson["prompt"]["en"] == ujson["generated_prompt"]["en"]
+
+    verified = rt.store.verify_token(token)
+    assert verified is not None and verified.scopes == {"work:read", "work:write"}
+
+    # 清空 custom_prompt 恢复默认模板
+    restored = c.post(
+        "/api/admin/connections/update",
+        json={"name": "cc-main", "custom_prompt": {"zh": ""}},
+        headers=W,
+    ).json()
+    assert restored["prompt"]["zh"] == restored["generated_prompt"]["zh"]
+
+    # 实时预览接口
+    preview = c.post(
+        "/api/admin/connections/preview_prompt",
+        json={"scopes": ["work:read", "work:write"], "sync_policy": {"sync_on_turn": True}},
+        headers=W,
+    )
+    assert preview.status_code == 200 and set(preview.json()) == {"zh", "en"}
+
+
+# ---- 3. 工作项目管理、LLM 整理与合并建议 REST 接口 ----
+
+
+def test_projects_and_merge_suggestions_rest(rt: Runtime) -> None:
+    p1 = rt.store.add_work_update(
+        source_name="claude-code",
+        project="Locket-Server",
+        repo="git@github.com:u/locket.git",
+        summary="完成了管理后台 API",
+        stage="implementing",
+        goal="发布 v11",
+        occurred_at=T0,
+        ingested_at=T0,
+    )
+    p2 = rt.store.add_work_update(
+        source_name="cursor",
+        project="Locket",
+        summary="补齐了前端样式",
+        occurred_at=T1,
+        ingested_at=T1,
+    )
+    rt.store.upsert_profile_fact(
+        category="constraint",
+        fact_key="no_auto_merge",
+        statement="不能自动合并项目",
+        source_name="owner",
+        scope_project_id=p1["project_id"],
+        is_owner=True,
+    )
+    c = local(rt)
+
+    # 未配置 LLM 时 /projects/organize 返回 llm_enabled=False
+    no_llm = c.post("/api/admin/projects/organize", json={}, headers=W)
+    assert no_llm.status_code == 200 and no_llm.json() == {"organized": 0, "suggestions_created": 0, "llm_enabled": False}
+
+    # 配置 FakeChatClient 后运行 /projects/organize
+    assert rt.work_organizer is not None
+    rt.work_organizer.chat = FakeChatClient([
+        json.dumps({"current_summary": "后端 API 已就绪。", "conflicts": []}, ensure_ascii=False),
+        json.dumps({"current_summary": "前端样式已补齐。", "conflicts": []}, ensure_ascii=False),
+        json.dumps(
+            {
+                "suggestions": [
+                    {
+                        "source_id": p2["project_id"],
+                        "target_id": p1["project_id"],
+                        "confidence": 0.92,
+                        "reason": "同一产品前后端",
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+    ])
+    org = c.post("/api/admin/projects/organize", json={}, headers=W)
+    assert org.status_code == 200
+    assert org.json()["organized"] == 2 and org.json()["suggestions_created"] == 1
+
+    # 列表与详情
+    proj_list = c.get("/api/admin/projects?status=active").json()
+    assert len(proj_list["items"]) == 2 and proj_list["pending_suggestions_count"] == 1
+
+    detail = c.get(f"/api/admin/projects/detail?id={p1['project_id']}").json()
+    assert detail["project"]["current_summary"] == "后端 API 已就绪。"
+    assert len(detail["updates"]) == 1 and len(detail["facts"]) == 1
+
+    # 用户编辑项目字段
+    upd = c.post(
+        "/api/admin/projects/update",
+        json={"id": p1["project_id"], "stage": "testing", "where_to_resume": "server/tests"},
+        headers=W,
+    )
+    assert upd.status_code == 200 and upd.json()["project"]["stage"] == "testing"
+
+    # 查看并接受合并建议
+    sug_list = c.get("/api/admin/projects/merge_suggestions?status=pending").json()["items"]
+    assert len(sug_list) == 1
+    resolved = c.post(
+        "/api/admin/projects/merge_suggestions/resolve",
+        json={"id": sug_list[0]["id"], "action": "accept"},
+        headers=W,
+    )
+    assert resolved.status_code == 200 and resolved.json()["status"] == "accepted"
+    assert len(c.get("/api/admin/projects").json()["items"]) == 1
+
+    # 手动合并接口
+    p3 = rt.store.add_work_update(
+        source_name="codex",
+        project="Extra",
+        summary="额外分支",
+        occurred_at=T2,
+        ingested_at=T2,
+    )
+    merged = c.post(
+        "/api/admin/projects/merge",
+        json={"source_id": p3["project_id"], "target_id": resolved.json()["project"]["id"]},
+        headers=W,
+    )
+    assert merged.status_code == 200
+    assert len(c.get("/api/admin/projects").json()["items"]) == 1
+
+
+# ---- 4. 结构化用户画像与冲突解决 REST 接口 ----
+
+
+def test_profile_facts_rest_and_owner_protection(rt: Runtime) -> None:
+    c = local(rt)
+    rc = remote(rt)
+    agent_token = rt.store.add_token("cursor-mgr", ["profile:read", "profile:write", "admin"])
+    agent_headers = {"Authorization": f"Bearer {agent_token}", **W}
+
+    # Owner 录入一条偏好（自动 verified_by_owner=True）
+    owner_res = c.post(
+        "/api/admin/profile/facts/upsert",
+        json={"category": "preference", "fact_key": "reply_lang", "statement": "用中文沟通"},
+        headers=W,
+    )
+    assert owner_res.status_code == 200
+    fact_id = owner_res.json()["fact"]["id"]
+    assert owner_res.json()["fact"]["verified_by_owner"] is True
+
+    # 非 owner admin 令牌上报同 fact_key 冲突偏好 -> status=conflict，不覆盖 owner 记录
+    conflict_res = rc.post(
+        "/api/admin/profile/facts/upsert",
+        json={"category": "preference", "fact_key": "reply_lang", "statement": "只用英文沟通"},
+        headers=agent_headers,
+    )
+    assert conflict_res.status_code == 200
+    assert conflict_res.json()["status"] == "conflict"
+    conflict_id = conflict_res.json()["fact"]["id"]
+
+    listed = c.get("/api/admin/profile/facts?category=preference").json()
+    assert len(listed["items"]) == 1 and listed["items"][0]["statement"] == "用中文沟通"
+    assert len(listed["conflicts"]) == 1 and listed["conflicts"][0]["id"] == conflict_id
+
+    # 解决冲突: accept_incoming
+    resolved = c.post(
+        "/api/admin/profile/facts/resolve_conflict",
+        json={"conflict_id": conflict_id, "action": "accept_incoming"},
+        headers=W,
+    )
+    assert resolved.status_code == 200 and resolved.json()["status"] == "accepted_incoming"
+    assert c.get("/api/admin/profile/facts?category=preference").json()["items"][0]["statement"] == "只用英文沟通"
+
+    # 取消锁定再重新锁定
+    unverified = c.post("/api/admin/profile/facts/verify", json={"id": conflict_id, "verified": False}, headers=W)
+    assert unverified.status_code == 200 and unverified.json()["fact"]["verified_by_owner"] is False
+
+    # 删除事实
+    deleted = c.post("/api/admin/profile/facts/delete", json={"id": fact_id}, headers=W)
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True

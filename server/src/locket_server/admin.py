@@ -14,7 +14,7 @@ import io
 import os
 import re
 import wave
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Protocol
@@ -40,6 +40,7 @@ from .providers import (
     llm_provider,
     provider_base_url,
 )
+from .permissions import expand_scopes, has_any_read, validate_scopes
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .settings import (
     SettingsError,
@@ -53,7 +54,7 @@ from .settings import (
     secret_status,
 )
 from .sources import SourceManager
-from .store import SCOPES, Principal, Store, TokenInfo
+from .store import Principal, Store, TokenInfo
 
 OWNER = Principal("owner", frozenset({"read", "write", "delete", "admin", "owner"}))
 MODULES = (
@@ -665,16 +666,21 @@ class AdminService:
             raise InvalidInput(found[0]["reason"])
         return found[0]
 
-    def _check_grant(self, p: Principal, scopes: list[str]) -> None:
-        """本人不受限;Agent 不能授予管理权限,也不能超过自己的权限(需求 25.6)。"""
-        if not isinstance(scopes, list) or not scopes or not set(scopes) <= SCOPES:
-            raise InvalidInput(f"权限只能是 {', '.join(sorted(SCOPES))} 的组合")
+    def _check_grant(self, p: Principal, scopes: list[str]) -> frozenset[str]:
+        """本人不受限(仍须满足 delete:any 必须配 admin);Agent 不能授予管理或跨来源删除权限,也不能超过自己的权限(需求 25.6)。"""
+        if not isinstance(scopes, list) or not scopes:
+            raise InvalidInput("请至少选择一项权限")
+        try:
+            scope_set = validate_scopes(scopes, allow_owner=False)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
         if "owner" in p.scopes:
-            return
-        if "admin" in scopes:
-            raise OwnerOnly("创建带管理权限的接入只能由用户本人在管理后台完成")
-        if not set(scopes) <= p.scopes:
+            return scope_set
+        if "admin" in scope_set or "delete:any" in scope_set:
+            raise OwnerOnly("创建带管理或跨来源删除权限的接入只能由用户本人在管理后台完成")
+        if not expand_scopes(scope_set) <= expand_scopes(p.scopes):
             raise PermissionDenied(f"不能授予超过你自己的权限({', '.join(sorted(p.scopes))})")
+        return scope_set
 
     def _mine(self, p: Principal, name: str) -> TokenInfo:
         found = [t for t in self.store.list_tokens() if t.name == name and not t.revoked_at]
@@ -686,32 +692,73 @@ class AdminService:
             raise InvalidInput(f"{name} 是本人令牌,只能用命令行管理")
         return found[0]
 
+    def _build_prompts(
+        self, scopes: Iterable[str], sync_config: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        try:
+            generated = agent_prompt(scopes, sync_policy=sync_config, timezone=self.rt.cfg.timezone)  # type: ignore[call-arg]
+        except TypeError:
+            generated = agent_prompt(scopes)
+        zh_custom = ((sync_config or {}).get("custom_prompt_zh") or "").strip()
+        en_custom = ((sync_config or {}).get("custom_prompt_en") or "").strip()
+        effective = {
+            "zh": zh_custom or generated["zh"],
+            "en": en_custom or generated["en"],
+        }
+        return generated, effective
+
     def create_connection(
-        self, p: Principal, client: str, scopes: list[str], via: str = "local", name: str = "", confirm: bool = False
+        self,
+        p: Principal,
+        client: str,
+        scopes: list[str],
+        via: str = "local",
+        name: str = "",
+        confirm: bool = False,
+        sync_policy: dict[str, Any] | None = None,
+        custom_prompt: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._admin(p)
         if client not in CLIENTS:
             raise InvalidInput(f"客户端只能是 {'、'.join(CLIENTS)}")
-        self._check_grant(p, scopes)
+        scope_set = self._check_grant(p, scopes)
         opt = self._option(p, client, via)
-        if via == "public" and "admin" in scopes and not confirm:
-            raise InvalidInput("公网接入带管理权限:任何拿到令牌的人都能改你的 Locket 设置。确认风险后再创建(confirm)")
+        if via == "public" and ("admin" in scope_set or "delete:any" in scope_set) and not confirm:
+            raise InvalidInput("公网接入带管理或跨来源删除权限:任何拿到令牌的人都能改你的 Locket 设置。确认风险后再创建(confirm)")
         name = (name or "").strip() or ("agent" if client == "other" else client)
         if not TOKEN_NAME.match(name):
             raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
+        policy_args = _parse_sync_policy(sync_policy)
+        prompt_args = _parse_custom_prompt(custom_prompt)
         name = self._free_token_name(name)
-        token = self.store.add_token(name, scopes, client=client, via=via, created_by=p.name)
-        self.store.add_admin_log(p.name, "create_connection", f"name={name} client={client} via={via} scopes={','.join(sorted(scopes))}")
-        return self._connection_info(name, token, client, via, scopes, opt)
+        token = self.store.add_token(name, scope_set, client=client, via=via, created_by=p.name)
+        if policy_args or prompt_args:
+            sync_config = self.store.upsert_sync_config(name, **policy_args, **prompt_args)
+        else:
+            sync_config = self.store.upsert_sync_config(name, sync_on_turn=False, sync_scheduled=False)
+        self.store.add_admin_log(
+            p.name, "create_connection", f"name={name} client={client} via={via} scopes={','.join(sorted(scope_set))}",
+        )
+        return self._connection_info(name, token, client, via, sorted(scope_set), opt, sync_config=sync_config)
 
     def _connection_info(
-        self, name: str, token: str, client: str, via: str, scopes: list[str], opt: dict[str, Any]
+        self,
+        name: str,
+        token: str,
+        client: str,
+        via: str,
+        scopes: Iterable[str],
+        opt: dict[str, Any],
+        sync_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         clients = client_setups(token, opt["url"], SERVER_DIR, stdio=opt["stdio"])
         notes = [opt["warning"]] if opt.get("warning") else []
+        sync = sync_config if sync_config is not None else self.store.get_sync_config(name)
+        generated, effective = self._build_prompts(scopes, sync)
         return {
             "name": name, "token": token, "client": client, "via": via, "url": opt["url"], "scopes": sorted(scopes),
-            "setup": clients[client], "clients": clients, "prompt": agent_prompt(scopes), "notes": notes,
+            "setup": clients[client], "clients": clients, "generated_prompt": generated, "prompt": effective,
+            "sync_config": sync, "notes": notes,
             "mcp_stdio": clients["other"].get("stdio"), "mcp_http": opt["url"],
         }  # fmt: skip
 
@@ -719,23 +766,84 @@ class AdminService:
         """本人看到全部;Agent 只看到自己创建的。"""
         self._admin(p)
         devices = {d.name for d in self.store.list_devices()}
+        sync_map = self.store.list_sync_configs()
         return [
             {"name": t.name, "scopes": t.scopes, "client": t.client, "via": t.via, "created_by": t.created_by,
-             "created_at": t.created_at, "revoked": bool(t.revoked_at), "device": t.name in devices}  # fmt: skip
+             "created_at": t.created_at, "revoked": bool(t.revoked_at), "device": t.name in devices,
+             "sync_config": sync_map.get(t.name, self.store._default_sync_config(t.name))}  # fmt: skip
             for t in self.store.list_tokens()
             if "owner" in p.scopes or t.created_by == p.name
         ]
 
-    def update_connection(self, p: Principal, name: str, scopes: list[str]) -> dict[str, Any]:
+    def get_connection_detail(self, p: Principal, name: str) -> dict[str, Any]:
+        """读取单个接入的权限、同步策略与提示词,无需旋转令牌。"""
         self._admin(p)
-        self._mine(p, name)
-        self._check_grant(p, scopes)
-        try:
-            self.store.update_token_scopes(name, scopes)
-        except ValueError as err:
-            raise InvalidInput(str(err)) from None
-        self.store.add_admin_log(p.name, "update_connection", f"name={name} scopes={','.join(sorted(scopes))}")
-        return {"ok": True, "name": name, "scopes": sorted(scopes)}
+        info = self._mine(p, name)
+        sync = self.store.get_sync_config(info.name)
+        generated, effective = self._build_prompts(info.scopes, sync)
+        return {
+            "name": info.name,
+            "client": info.client,
+            "via": info.via,
+            "scopes": info.scopes,
+            "created_at": info.created_at,
+            "created_by": info.created_by,
+            "sync_config": sync,
+            "generated_prompt": generated,
+            "prompt": effective,
+            "llm_is_cloud": bool(self.rt.cfg.llm.enabled and not self.rt.cfg.llm.is_local),
+        }
+
+    def update_connection(
+        self,
+        p: Principal,
+        name: str,
+        scopes: list[str] | None = None,
+        sync_policy: dict[str, Any] | None = None,
+        custom_prompt: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        info = self._mine(p, name)
+        effective_scopes: Iterable[str] = info.scopes
+        if scopes is not None:
+            scope_set = self._check_grant(p, scopes)
+            try:
+                self.store.update_token_scopes(name, scope_set)
+            except ValueError as err:
+                raise InvalidInput(str(err)) from None
+            effective_scopes = scope_set
+        policy_args = _parse_sync_policy(sync_policy)
+        prompt_args = _parse_custom_prompt(custom_prompt)
+        if policy_args or prompt_args:
+            sync = self.store.upsert_sync_config(name, **policy_args, **prompt_args)
+        else:
+            sync = self.store.get_sync_config(name)
+        generated, effective = self._build_prompts(effective_scopes, sync)
+        self.store.add_admin_log(p.name, "update_connection", f"name={name} scopes={','.join(sorted(effective_scopes))}")
+        return {
+            "ok": True,
+            "name": name,
+            "scopes": sorted(effective_scopes),
+            "sync_config": sync,
+            "generated_prompt": generated,
+            "prompt": effective,
+        }
+
+    def preview_connection_prompt(
+        self, p: Principal, scopes: list[str], sync_policy: dict[str, Any] | None = None,
+    ) -> dict[str, str]:
+        self._admin(p)
+        if not isinstance(scopes, list):
+            raise InvalidInput("scopes 应为字符串列表")
+        if scopes:
+            try:
+                validate_scopes(scopes, allow_owner=False)
+            except ValueError as err:
+                raise InvalidInput(str(err)) from None
+        policy_args = _parse_sync_policy(sync_policy)
+        fake_sync = {**self.store._default_sync_config("preview"), **policy_args}
+        generated, _ = self._build_prompts(scopes, fake_sync)
+        return generated
 
     def rotate_connection(self, p: Principal, name: str, via: str | None = None) -> dict[str, Any]:
         """重新获取接入信息:生成新令牌,旧令牌立即失效。可以顺便换接入方式。"""
@@ -1070,7 +1178,8 @@ class AdminService:
         question: str,
         history: list[dict[str, str]] | None = None,
     ) -> tuple[MemoryAgent, str]:
-        service._require(p, "read")
+        if not has_any_read(p):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         q = question.strip() if isinstance(question, str) else ""
         if not 1 <= len(q) <= 2000:
             raise InvalidInput("请输入 1 至 2000 字的问题")
@@ -1181,7 +1290,7 @@ class AdminService:
                 "enabled": self.rt.cfg.llm.enabled}  # fmt: skip
 
     def organize_now(self, p: Principal) -> dict[str, Any]:
-        """不等定时任务,马上整理还没整理的转写,并更新今天的画像。"""
+        """不等定时任务,马上整理还没整理的转写,并更新今天的画像与工作项目。"""
         from .timeutil import utcnow
 
         self._admin(p)
@@ -1190,11 +1299,207 @@ class AdminService:
             raise InvalidInput("立即整理只能在 serve 运行时进行")
         if summarizer.chat is None:
             raise InvalidInput("还没有配置记忆整理模型,请先在「记忆整理」页配置")
-        result = summarizer.organize_now(utcnow())
+        now = utcnow()
+        result = summarizer.organize_now(now)
         if result["summaries"] is None:
             raise InvalidInput("调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查")
+        wo = getattr(self.rt, "work_organizer", None)
+        if wo is not None and wo.chat is not None:
+            work_res = wo.tick(now)
+            result["work_projects"] = work_res.get("organized")
+            result["merge_suggestions"] = work_res.get("suggestions")
         self.store.add_admin_log(p.name, "organize_now", f"summaries={result['summaries']} profile={result['profile']}")
         return {"ok": True, **result, "pending": summarizer.pending()}
+
+    # ---- 跨客户端工作项目与合并建议 ----
+
+    def list_projects(self, p: Principal, status: str | None = None, query: str = "") -> dict[str, Any]:
+        self._admin(p)
+        try:
+            items = self.store.list_projects(status=status or None, query=query, limit=100)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        pending_count = len(self.store.list_merge_suggestions(status="pending"))
+        return {"items": items, "pending_suggestions_count": pending_count}
+
+    def get_project_detail(self, p: Principal, project_id: Any) -> dict[str, Any]:
+        self._admin(p)
+        key = str(project_id).strip() if project_id is not None else ""
+        if not key:
+            raise InvalidInput("请提供项目 id")
+        proj = self.store.get_project(int(key) if key.isdigit() else key)
+        if proj is None:
+            raise InvalidInput(f"没有找到项目 {key}")
+        updates = self.store.list_project_updates(proj["id"], limit=100, newest_first=True)
+        facts = self.store.list_profile_facts(
+            status="active", scope_project_id=proj["id"], include_global=False, limit=100,
+        )
+        return {"project": proj, "updates": updates, "facts": facts}
+
+    def update_project(
+        self,
+        p: Principal,
+        project_id: int,
+        *,
+        name: str | None = None,
+        goal: str | None = None,
+        status: str | None = None,
+        stage: str | None = None,
+        where_to_resume: str | None = None,
+        next_steps: list[str] | None = None,
+        blockers: list[str] | None = None,
+        decisions: list[dict[str, Any]] | None = None,
+        current_summary: str | None = None,
+        aliases: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            proj = self.store.update_project_fields(
+                project_id,
+                name=name,
+                goal=goal,
+                status=status,
+                stage=stage,
+                where_to_resume=where_to_resume,
+                next_steps=next_steps,
+                blockers=blockers,
+                decisions=decisions,
+                current_summary=current_summary,
+                aliases=aliases,
+            )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "update_project", f"id={project_id}")
+        return {"project": proj}
+
+    def merge_projects(self, p: Principal, source_id: int, target_id: int) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            proj = self.store.merge_projects(source_id, target_id)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "merge_projects", f"source={source_id} target={target_id}")
+        return {"project": proj}
+
+    def list_merge_suggestions(self, p: Principal, status: str = "pending") -> dict[str, Any]:
+        self._admin(p)
+        clean_status = (status or "pending").strip()
+        if clean_status not in {"pending", "accepted", "dismissed", "all"}:
+            raise InvalidInput("status 只能是 pending、accepted、dismissed 或 all")
+        return {"items": self.store.list_merge_suggestions(status=clean_status)}
+
+    def resolve_merge_suggestion(self, p: Principal, suggestion_id: int, action: str) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            res = self.store.resolve_merge_suggestion(suggestion_id, action)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "resolve_merge_suggestion", f"id={suggestion_id} action={action}")
+        return res
+
+    def organize_projects_now(self, p: Principal) -> dict[str, Any]:
+        from .timeutil import utcnow
+
+        self._admin(p)
+        wo = getattr(self.rt, "work_organizer", None)
+        llm_enabled = bool(self.rt.cfg.llm.enabled or (wo is not None and wo.chat is not None))
+        if wo is None or wo.chat is None:
+            return {"organized": 0, "suggestions_created": 0, "llm_enabled": False}
+        res = wo.organize_now(utcnow())
+        self.store.add_admin_log(
+            p.name, "organize_projects", f"organized={res['organized']} suggestions={res['suggestions_created']}",
+        )
+        return {
+            "organized": res["organized"],
+            "suggestions_created": res["suggestions_created"],
+            "llm_enabled": llm_enabled,
+        }
+
+    # ---- 结构化用户画像与偏好 ----
+
+    def list_profile_facts(
+        self,
+        p: Principal,
+        category: str | None = None,
+        status: str | None = "active",
+        project_id: int | None = None,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            items = self.store.list_profile_facts(
+                category=category or None,
+                status=status or "active",
+                scope_project_id=project_id,
+                include_global=(project_id is None),
+                limit=200,
+            )
+            conflicts = self.store.list_profile_facts(
+                category=category or None,
+                status="conflict",
+                scope_project_id=project_id,
+                include_global=(project_id is None),
+                limit=100,
+            )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        return {"items": items, "conflicts": conflicts}
+
+    def upsert_profile_fact(
+        self,
+        p: Principal,
+        *,
+        fact_id: int | None = None,
+        category: str,
+        statement: str,
+        fact_key: str = "",
+        scope_project_id: int | None = None,
+        confidence: float | None = None,
+        verified_by_owner: bool | None = None,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        is_owner = "owner" in p.scopes
+        conf = (1.0 if is_owner else 0.8) if confidence is None else float(confidence)
+        try:
+            res = self.store.upsert_profile_fact(
+                fact_id=fact_id,
+                category=category,
+                fact_key=fact_key,
+                statement=statement,
+                source_name=p.name,
+                scope_project_id=scope_project_id,
+                confidence=conf,
+                is_owner=is_owner,
+            )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        if is_owner and verified_by_owner is False and res.get("fact"):
+            res["fact"] = self.store.verify_profile_fact(res["fact"]["id"], False)
+        self.store.add_admin_log(p.name, "upsert_profile_fact", f"category={category} id={res['fact']['id']}")
+        return res
+
+    def verify_profile_fact(self, p: Principal, fact_id: int, verified: bool) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            fact = self.store.verify_profile_fact(fact_id, verified)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "verify_profile_fact", f"id={fact_id} verified={bool(verified)}")
+        return {"fact": fact}
+
+    def resolve_profile_conflict(self, p: Principal, conflict_id: int, action: str) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            res = self.store.resolve_profile_conflict(conflict_id, action)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "resolve_profile_conflict", f"id={conflict_id} action={action}")
+        return res
+
+    def delete_profile_fact(self, p: Principal, fact_id: int) -> dict[str, Any]:
+        self._admin(p)
+        deleted = self.store.delete_profile_fact(fact_id)
+        self.store.add_admin_log(p.name, "delete_profile_fact", f"id={fact_id} deleted={deleted}")
+        return {"deleted": deleted}
 
     # ---- 网络接入(需求 19) ----
 
@@ -1473,6 +1778,57 @@ def _qr_data_uri(text: str) -> str:
     buf = io.BytesIO()  # 完整 SVG 文档(带 xmlns);svg_inline 没有命名空间,<img> 显示不出来
     segno.make(text, error="m").save(buf, kind="svg", scale=6, border=2, dark="#000", light="#fff", xmldecl=False)
     return "data:image/svg+xml;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _parse_sync_policy(sync_policy: Any) -> dict[str, Any]:
+    if sync_policy is None:
+        return {}
+    if not isinstance(sync_policy, dict):
+        raise InvalidInput("sync_policy 应为对象")
+    out: dict[str, Any] = {}
+    for key in ("sync_on_turn", "sync_scheduled", "sync_profile_auto"):
+        if key in sync_policy and sync_policy[key] is not None:
+            val = sync_policy[key]
+            if not isinstance(val, bool):
+                raise InvalidInput(f"{key} 应为 true 或 false")
+            out[key] = val
+    if "schedule_times" in sync_policy and sync_policy["schedule_times"] is not None:
+        raw_times = sync_policy["schedule_times"]
+        if not isinstance(raw_times, list):
+            raise InvalidInput("schedule_times 应为时间字符串列表")
+        cleaned: list[str] = []
+        for item in raw_times[:12]:
+            if not isinstance(item, str):
+                raise InvalidInput("schedule_times 的每项应为 HH:MM 字符串")
+            m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", item)
+            if not m:
+                raise InvalidInput(f"定时时间格式应为 HH:MM,收到: {item}")
+            hh, mm = int(m.group(1)), int(m.group(2))
+            if not (0 <= hh <= 23 and 0 <= mm <= 59):
+                raise InvalidInput(f"定时时间超出范围: {item}")
+            norm = f"{hh:02d}:{mm:02d}"
+            if norm not in cleaned:
+                cleaned.append(norm)
+        out["schedule_times"] = cleaned
+    return out
+
+
+def _parse_custom_prompt(custom_prompt: Any) -> dict[str, str]:
+    if custom_prompt is None:
+        return {}
+    if not isinstance(custom_prompt, dict):
+        raise InvalidInput("custom_prompt 应为对象")
+    out: dict[str, str] = {}
+    for lang, key in (("zh", "custom_prompt_zh"), ("en", "custom_prompt_en")):
+        if lang in custom_prompt:
+            val = custom_prompt[lang]
+            if val is None:
+                out[key] = ""
+            elif isinstance(val, str):
+                out[key] = val.strip()[:4000]
+            else:
+                raise InvalidInput(f"custom_prompt.{lang} 应为字符串")
+    return out
 
 
 def _restore(path: Path, old_text: str | None) -> None:

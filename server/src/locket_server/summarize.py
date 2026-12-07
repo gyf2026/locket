@@ -68,6 +68,7 @@ PROFILE_PROMPT = (
     "不超过 15 条,每条一行,以「- 」开头。只保留有依据的信息,过时的信息删去。"
     "使用材料中的主要语言。只输出画像本身。"
     "标注「已更正」的条目是用户或 Agent 改正过的内容,以它为准,覆盖已有画像中与它矛盾的说法。"
+    "标注「[用户已确认权威]」的结构化事实是用户本人确认过的权威信息,必须保留且优先于冲突说法。"
 )
 
 EMPTY_REPLIES = {"", "无", "无。", "none", "n/a"}
@@ -279,7 +280,33 @@ class Summarizer:
         fixed = {m.id: reason for m, reason in corrections}
         items = list(reversed(material)) + [m for m, _ in corrections if m.id not in {x.id for x in material}]
         lines = [self._material_line(m, fixed, target) for m in items]
-        return f"## 已有画像\n{old}\n\n## {target.isoformat()} 的摘要与观察\n" + "\n".join(lines)
+        sections = [
+            f"## 已有画像\n{old}",
+            f"## {target.isoformat()} 的摘要与观察\n" + "\n".join(lines),
+        ]
+        facts = self.store.list_profile_facts(status="active", limit=50)
+        if facts:
+            fact_lines = []
+            for fact in facts:
+                auth = "[用户已确认权威] " if fact.get("verified_by_owner") else ""
+                fact_lines.append(
+                    f"- {auth}[{fact['category']}] {fact['statement']} (来源: {fact['source_name']})"
+                )
+            sections.append("## 结构化用户画像事实\n" + "\n".join(fact_lines))
+        projects = self.store.list_projects(status="active", limit=20)
+        if projects:
+            proj_lines = []
+            for proj in projects:
+                meta: list[str] = []
+                if proj.get("stage"):
+                    meta.append(f"阶段:{proj['stage']}")
+                if proj.get("last_client"):
+                    meta.append(f"最近客户端:{proj['last_client']}")
+                meta_str = f" ({', '.join(meta)})" if meta else ""
+                body = proj.get("current_summary") or proj.get("goal") or ""
+                proj_lines.append(f"- {proj['name']}{meta_str}" + (f": {body}" if body else ""))
+            sections.append("## 活跃工作项目\n" + "\n".join(proj_lines))
+        return "\n\n".join(sections)
 
     def _material_line(self, m: MemoryItem, fixed: dict[str, str], target: date) -> str:
         label = MATERIAL_LABELS.get(m.kind) or ("活动:" if m.kind == "activity" else "观察:") + m.source
