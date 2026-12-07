@@ -141,7 +141,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const handleRemoveDevice = async (deviceName: string) => {
     const ok = await confirm({
       title: t("移除"),
-      message: t("移除 {0}?设备需要重新配对。", deviceName),
+      message: t("移除 {0}？这会吊销设备令牌。要再次使用该设备，需要重新配对。", deviceName),
       confirmLabel: t("移除"),
       danger: true,
     });
@@ -266,6 +266,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             </div>
           </Card>
           <Card title={t("录音设备")}>
+            {devices.length > 0 && (
+              <p className="mb-3 mt-0 text-sm text-[var(--text-muted)]">
+                {t("设备会保存配对令牌。设备丢失或怀疑令牌泄露时，请及时移除该设备，吊销旧令牌。")}
+              </p>
+            )}
             {!devices.length && !phones.length && !inputs.some((item) => item.name !== "mic" && item.online) && (
               <p className="mb-3 mt-0 text-sm text-[var(--text-muted)]">{t("尚未接入外部录音设备。")}</p>
             )}
@@ -375,9 +380,12 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 {setupUrl && <div aria-live="polite" className="space-y-2">
                   <CopyBox text={setupUrl} />
                   <p className="m-0 text-sm text-[var(--text-muted)]">
-                    {t("连接设备热点，打开「高级选项」，粘贴到「自定义 OTA 地址」并保存 Wi-Fi。10 分钟内由第一台设备使用后自动配对；请勿转发此地址。")}
+                    {t("连接设备热点，打开「高级选项」，粘贴到「自定义 OTA 地址」并保存 Wi-Fi。10 分钟内由第一台设备使用后自动配对。")}
                   </p>
                 </div>}
+                <Banner tone="warn">
+                  {t("一次性配网地址含配对凭证，请勿转发或公开截图。设备丢失或怀疑令牌泄露时，请在「设备列表」及时移除该设备，吊销旧令牌。")}
+                </Banner>
               </div>
             ) : <Banner tone="warn" actions={<Button size="sm" onClick={() => setTab("network")}>{t("网络接入")}</Button>}>
               {t("启用局域网或配置公网 HTTPS 后，即可生成配网地址。")}
