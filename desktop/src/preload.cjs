@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("locket", {
   status: call("status"),
   useLocal: call("use-local"),
   importConfig: call("import"),
+  pairWithUrl: call("pair"),
   connect: call("connect"),
   setRecording: call("recording"),
   enqueue: call("enqueue"),

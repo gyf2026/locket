@@ -9,6 +9,7 @@ let language = ["zh", "en"].includes(preferredLanguage) ? preferredLanguage
   : navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 const t = text => translateRecorder(text, language);
 const unconfigured = ui.server.textContent;
+const pairPlaceholder = ui["pair-url"].placeholder;
 const consoleTip = ui["console-tip"].textContent;
 let connectionStatus = ui["connection-status"].textContent;
 let errorMessage = "";
@@ -39,6 +40,7 @@ function applyLanguage() {
   ui.language.title = t("切换语言");
   ui.language.lang = language === "zh" ? "en" : "zh-CN";
   for (const [node, label] of labels) node.textContent = t(label);
+  ui["pair-url"].placeholder = t(pairPlaceholder);
   message(errorMessage);
   updateConnectionStatus(connectionStatus);
   render();
@@ -48,7 +50,7 @@ function render(status = current) {
   current = status;
   const config = current?.config;
   ui.server.textContent = config ? `${t(config.mode === "local" ? "本机服务" : "另一台设备")} · ${config.server}` : t(unconfigured);
-  ui.local.disabled = ui.import.disabled = busy || Boolean(capture);
+  ui.local.disabled = ui.import.disabled = ui["pair-url"].disabled = ui["pair-submit"].disabled = busy || Boolean(capture);
   ui.connect.disabled = busy || !config || Boolean(capture);
   ui.record.disabled = busy || !current?.connected;
   ui.record.textContent = t(capture ? "停止录音" : "开始录音并上传");
@@ -169,6 +171,16 @@ ui.import.onclick = () => task(async () => {
   render(status);
   if (!status.connected && status.config && (before !== status.config || !before)) await connect();
 });
+ui["pair-form"].onsubmit = event => {
+  event.preventDefault();
+  void task(async () => {
+    const status = await api.pairWithUrl(ui["pair-url"].value);
+    ui["pair-url"].value = "";
+    tokenCopied = false;
+    render(status);
+    await connect();
+  });
+};
 ui.connect.onclick = () => task(connect);
 ui.record.onclick = () => task(() => capture ? stop() : start());
 ui.retry.onclick = () => task(api.retry);

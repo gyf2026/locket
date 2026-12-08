@@ -789,6 +789,7 @@ class AdminService:
         *,
         url: str | None = None,
         stdio: bool = False,
+        name: str | None = None,
     ) -> tuple[dict[str, str], dict[str, str]]:
         global_inst = self.store.get_global_instructions()
         gz = (global_inst.get("zh") or "").strip()
@@ -801,6 +802,7 @@ class AdminService:
                 url=url,
                 stdio=stdio,
                 server_dir=SERVER_DIR if stdio else None,
+                name=name,
                 global_zh=gz,
                 global_en=ge,
             )  # type: ignore[call-arg]
@@ -860,10 +862,10 @@ class AdminService:
         opt: dict[str, Any],
         sync_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        clients = client_setups(token, opt["url"], SERVER_DIR, stdio=opt["stdio"])
+        clients = client_setups(token, opt["url"], SERVER_DIR, stdio=opt["stdio"], name=name)
         notes = [opt["warning"]] if opt.get("warning") else []
         sync = sync_config if sync_config is not None else self.store.get_sync_config(name)
-        generated, effective = self._build_prompts(scopes, sync, url=opt["url"], stdio=bool(opt.get("stdio")))
+        generated, effective = self._build_prompts(scopes, sync, url=opt["url"], stdio=bool(opt.get("stdio")), name=name)
         return {
             "name": name, "token": token, "client": client, "via": via, "url": opt["url"], "scopes": sorted(scopes),
             "setup": clients[client], "clients": clients, "generated_prompt": generated, "prompt": effective,
@@ -890,7 +892,7 @@ class AdminService:
         info = self._mine(p, name)
         sync = self.store.get_sync_config(info.name)
         url, stdio = self._resolve_mcp_target(p, info.client, info.via)
-        generated, effective = self._build_prompts(info.scopes, sync, url=url, stdio=stdio)
+        generated, effective = self._build_prompts(info.scopes, sync, url=url, stdio=stdio, name=info.name)
         return {
             "name": info.name,
             "client": info.client,
@@ -930,7 +932,7 @@ class AdminService:
         else:
             sync = self.store.get_sync_config(name)
         url, stdio = self._resolve_mcp_target(p, info.client, info.via)
-        generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio)
+        generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio, name=name)
         self.store.add_admin_log(p.name, "update_connection", f"name={name} scopes={','.join(sorted(effective_scopes))}")
         return {
             "ok": True,
@@ -1833,15 +1835,24 @@ class AdminService:
             raise InvalidInput("请先将 LOCKET_ACCESS_REQUIRE_TOKEN 设为 true 并重启服务")
         return self._patch(p, "require_access_authentication", {"access.require_token": True})
 
+    def enable_access_protection(self, p: Principal) -> dict[str, Any]:
+        self._owner(p, "一键启用访问令牌鉴权")
+        if self.rt.cfg.require_access_token:
+            raise InvalidInput("访问令牌鉴权已开启")
+        if "access.require_token" in env_overrides():
+            raise InvalidInput("请先将 LOCKET_ACCESS_REQUIRE_TOKEN 设为 true 并重启服务")
+        token_name = self.store.free_token_name("console-owner")
+        token = self.store.add_token(token_name, ["owner"], allow_owner=True, created_by=p.name)
+        try:
+            self._patch(p, "enable_access_protection", {"access.require_token": True}, f"name={token_name}")
+        except Exception:
+            self.store.revoke_token(token_name)
+            raise
+        return {"ok": True, "name": token_name, "token": token}
+
     def _free_token_name(self, base: str) -> str:
         """名称在表里唯一(含已吊销的令牌),被占用时依次加 -2、-3……"""
-        taken = {t.name for t in self.store.list_tokens()}
-        n = 1
-        name = base
-        while name in taken:
-            n += 1
-            name = f"{base}-{n}"
-        return name
+        return self.store.free_token_name(base)
 
     def add_phone(self, p: Principal, name: str, base: str = "") -> dict[str, Any]:
         """手机录音链接:write 令牌放在 # 后面,浏览器不会把它发给服务器或代理。"""
@@ -1861,35 +1872,58 @@ class AdminService:
         url = f"{https}/record#token={token}&name={token_name}"
         return {"ok": True, "name": token_name, "url": url, "qr": _qr_data_uri(url)}
 
+    def _validate_desktop_target(
+        self, platform: str, name: str, base: str,
+    ) -> tuple[str, str, str, bool]:
+        if platform not in {"macos", "windows"}:
+            raise InvalidInput("请选择 macOS 或 Windows")
+        clean_name = name.strip()
+        if clean_name and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", clean_name):
+            raise InvalidInput("设备名称只能包含字母、数字、下划线和短横线，最多 24 个字符")
+        access = self.access_status(OWNER)
+        via = next((entry["via"] for entry in access["desktop_bases"] if entry["url"] == base), None)
+        if not via:
+            raise InvalidInput("请选择一个已启用的客户端接入地址")
+        return platform, clean_name, via, bool(access["require_access_token"])
+
     def add_desktop_recorder(
         self, p: Principal, platform: str, name: str, base: str, *, console: bool = False,
     ) -> dict[str, Any]:
         self._owner(p, "生成桌面录音客户端配置")
-        if platform not in {"macos", "windows"}:
-            raise InvalidInput("请选择 macOS 或 Windows")
-        name = name.strip()
-        if name and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
-            raise InvalidInput("设备名称只能包含字母、数字、下划线和短横线，最多 24 个字符")
-        access = self.access_status(p)
-        via = next((entry["via"] for entry in access["desktop_bases"] if entry["url"] == base), None)
-        if not via:
-            raise InvalidInput("请选择一个已启用的客户端接入地址")
-        token_name = self._free_token_name(f"{platform}-{name}" if name else platform)
-        if via == "local" and not access["require_access_token"]:
-            return {"format": 1, "mode": "local", "name": token_name, "server": base, "console": console}
-        token = self.store.add_token(token_name, ["transcript:write"], client=platform, via=via, created_by=p.name)
+        platform, clean_name, via, require_token = self._validate_desktop_target(platform, name, base)
         try:
-            admin_token = self.store.add_token(
-                f"{token_name}-ui", ["admin", "read"], client="desktop-console", via=via, created_by=p.name,
-            ) if console else None
+            config = self.store.issue_desktop_recorder_config(
+                platform=platform,
+                name=clean_name,
+                base=base,
+                via=via,
+                console=console,
+                require_token=require_token,
+                created_by=p.name,
+            )
         except ValueError as err:
-            self.store.revoke_token(token_name)
             raise InvalidInput(str(err)) from None
-        self.store.add_admin_log(p.name, "add_desktop_recorder", f"name={token_name} via={via} console={console}")
-        config = {"format": 1, "mode": "remote", "name": token_name, "server": base, "recording_token": token}
-        if admin_token:
-            config["console_token"] = admin_token
+        if config["mode"] == "remote":
+            self.store.add_admin_log(
+                p.name, "add_desktop_recorder", f"name={config['name']} via={via} console={console}",
+            )
         return config
+
+    def create_desktop_pairing(
+        self, p: Principal, platform: str, name: str, base: str, *, console: bool = False,
+    ) -> dict[str, Any]:
+        self._owner(p, "生成桌面录音客户端配对链接")
+        platform, clean_name, via, _ = self._validate_desktop_target(platform, name, base)
+        secret = self.store.create_desktop_pairing_link(
+            platform=platform,
+            name=clean_name,
+            base=base,
+            via=via,
+            console=console,
+            created_by=p.name,
+        )
+        self.store.add_admin_log(p.name, "create_desktop_pairing", f"platform={platform} via={via} console={console}")
+        return {"url": f"{base}/api/recordings/pair/{secret}", "expires_in_minutes": 10}
 
     def revoke_desktop_recorder(self, p: Principal, name: str) -> dict[str, Any]:
         self._owner(p, "移除桌面录音客户端")

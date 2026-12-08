@@ -46,7 +46,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 MAX_PENDING_DEVICES = 32
 SCOPES = ALL_SCOPES  # 细粒度权限与旧版聚合权限
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
@@ -297,6 +297,16 @@ CREATE TABLE IF NOT EXISTS device_setup_links (
     client_id TEXT,
     voice INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS desktop_pairing_links (
+    hash TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    base TEXT NOT NULL,
+    via TEXT NOT NULL,
+    console INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS runtime_status (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL,
@@ -532,7 +542,7 @@ class Store:
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
-            13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15,
+            13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -2356,6 +2366,95 @@ class Store:
             c.execute("UPDATE device_setup_links SET device_id = ?, client_id = ? WHERE hash = ?", (device_id, client_id, key))
         return True, token
 
+    def free_token_name(self, base: str) -> str:
+        """名称在表里唯一(含已吊销的令牌),被占用时依次加 -2、-3……。"""
+        taken = {t.name for t in self.list_tokens()}
+        n = 1
+        name = base
+        while name in taken:
+            n += 1
+            name = f"{base}-{n}"
+        return name
+
+    def create_desktop_pairing_link(
+        self,
+        *,
+        platform: str,
+        name: str,
+        base: str,
+        via: str,
+        console: bool,
+        created_by: str,
+        ttl_minutes: int = 10,
+    ) -> str:
+        secret = secrets.token_urlsafe(24)
+        now = utcnow()
+        with self._tx() as c:
+            c.execute("DELETE FROM desktop_pairing_links WHERE expires_at <= ?", (to_iso(now),))
+            c.execute(
+                "INSERT INTO desktop_pairing_links(hash, expires_at, platform, name, base, via, console, created_by)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    _hash_token(secret),
+                    to_iso(now + timedelta(minutes=ttl_minutes)),
+                    platform,
+                    name,
+                    base,
+                    via,
+                    int(console),
+                    created_by,
+                ),
+            )
+        return secret
+
+    def claim_desktop_pairing_link(self, secret: str) -> dict[str, Any] | None:
+        """一次性认领桌面录音客户端配对链接；校验通过后立即删除记录。"""
+        now = to_iso(utcnow())
+        key = _hash_token(secret)
+        with self._tx() as c:
+            c.execute("DELETE FROM desktop_pairing_links WHERE expires_at <= ?", (now,))
+            row = c.execute("SELECT * FROM desktop_pairing_links WHERE hash = ?", (key,)).fetchone()
+            if row is None:
+                return None
+            c.execute("DELETE FROM desktop_pairing_links WHERE hash = ?", (key,))
+        return {
+            "platform": str(row["platform"]),
+            "name": str(row["name"]),
+            "base": str(row["base"]),
+            "via": str(row["via"]),
+            "console": bool(row["console"]),
+            "created_by": str(row["created_by"]),
+        }
+
+    def issue_desktop_recorder_config(
+        self,
+        *,
+        platform: str,
+        name: str,
+        base: str,
+        via: str,
+        console: bool,
+        require_token: bool,
+        created_by: str,
+    ) -> dict[str, Any]:
+        token_name = self.free_token_name(f"{platform}-{name}" if name else platform)
+        if via == "local" and not require_token:
+            return {"format": 1, "mode": "local", "name": token_name, "server": base, "console": console}
+        token = self.add_token(token_name, ["transcript:write"], client=platform, via=via, created_by=created_by)
+        try:
+            admin_token = self.add_token(
+                f"{token_name}-ui", ["admin", "read"], client="desktop-console", via=via, created_by=created_by,
+            ) if console else None
+        except ValueError:
+            self.revoke_token(token_name)
+            raise
+        config: dict[str, Any] = {
+            "format": 1, "mode": "remote", "name": token_name, "server": base, "recording_token": token,
+        }
+        if admin_token:
+            config["console_token"] = admin_token
+        return config
+
     @staticmethod
     def _new_setup_device_name(c: sqlite3.Connection, device_id: str) -> str:
         base = "xiaozhi-" + device_id.replace(":", "")
@@ -4169,6 +4268,22 @@ def _undo_project_topics_tx(c: sqlite3.Connection, merge_id: int) -> None:
             (row["memory_id"], row["source_topic"]),
         )
     c.execute("DELETE FROM project_topic_rewrites WHERE merge_id = ?", (merge_id,))
+
+
+MIGRATE_V15_TO_V16 = """
+BEGIN;
+CREATE TABLE IF NOT EXISTS desktop_pairing_links (
+    hash TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    base TEXT NOT NULL,
+    via TEXT NOT NULL,
+    console INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT ''
+);
+COMMIT;
+"""
 
 
 def _migrate_v14_to_v15(conn: sqlite3.Connection) -> None:

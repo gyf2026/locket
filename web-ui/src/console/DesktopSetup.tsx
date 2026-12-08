@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, ExternalLink, Laptop, Monitor, RefreshCw } from "lucide-react";
+import { Download, ExternalLink, Laptop, Link2, Monitor, RefreshCw, ShieldCheck } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -12,6 +12,11 @@ import { viaLabel } from "./consoleHelpers";
 
 export type DesktopPlatform = "macos" | "windows";
 type DesktopMode = "local" | "lan" | "tailscale" | "public";
+
+const CLI_INSTALL_COMMANDS: Record<DesktopPlatform, string> = {
+  macos: "curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.sh | sh",
+  windows: 'powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.ps1 | iex"',
+};
 
 const DOWNLOADS = {
   macos: [
@@ -74,10 +79,12 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
   const [selectedPublicUrl, setSelectedPublicUrl] = useState(publicBases[0]?.url ?? "");
   const [name, setName] = useState("");
   const [consoleAccess, setConsoleAccess] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<"pair" | "config" | null>(null);
+  const [pairingUrl, setPairingUrl] = useState("");
 
   // Inline setup states
   const [ownerToken, setOwnerToken] = useState("");
+  const [generatedOwnerToken, setGeneratedOwnerToken] = useState("");
   const [protecting, setProtecting] = useState(false);
   const [funnelConfirm, setFunnelConfirm] = useState(false);
   const [publicUrlInput, setPublicUrlInput] = useState(access.public_url || "");
@@ -121,6 +128,10 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
     setDockerLanInput(access.docker_lan_url || "");
   }, [access.docker_lan_url]);
 
+  useEffect(() => {
+    setPairingUrl("");
+  }, [mode, selectedLanUrl, selectedPublicUrl, name, consoleAccess]);
+
   const Icon = platform === "macos" ? Laptop : Monitor;
 
   const readyBase = mode === "local"
@@ -141,6 +152,23 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
       await onCreated();
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const handleEnableProtection = async () => {
+    if (protecting) return;
+    setProtecting(true);
+    try {
+      const res = await apiPost<{ ok: boolean; name: string; token: string }>("/api/admin/access/enable_protection", {});
+      setAdminToken(res.token);
+      setGeneratedOwnerToken(res.token);
+      await onCreated();
+      await onRefreshLive();
+      toast(t("已自动生成管理员令牌并开启鉴权"));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setProtecting(false);
     }
   };
 
@@ -205,18 +233,18 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
     }
   };
 
-  const handleDownloadSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const runConfigAction = async (kind: "pair" | "config") => {
     if (creating) return;
-    setCreating(true);
+    setCreating(kind);
     try {
       let targetBase = readyBase;
-      let successMessage = t("接入配置已下载");
+      let lanNewlyEnabled = false;
+      let funnelNewlyEnabled = false;
 
       if (!targetBase && canEnableLanInline) {
         await apiPost("/api/admin/access/lan", { enabled: true });
         targetBase = targetLanUrl;
-        successMessage = t("已开启局域网接入并下载配置，请重启服务使其生效");
+        lanNewlyEnabled = true;
       } else if (!targetBase && canAutoFunnelInline) {
         if (!funnelConfirm) {
           toast(t("请先勾选确认"), true);
@@ -231,23 +259,47 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
           throw new Error(t("Tailscale Funnel 已开启，但未获取到公网地址，请刷新后重试。"));
         }
         targetBase = funnelUrl;
-        successMessage = t("已自动开启 Tailscale Funnel 并下载配置");
+        funnelNewlyEnabled = true;
       }
 
       if (!targetBase) return;
-      const config = await apiPost<{ name: string }>("/api/admin/desktop/config", {
-        platform,
-        name: name.trim(),
-        base: targetBase,
-        console: consoleAccess,
-      });
-      downloadConfig(config);
-      toast(successMessage);
+
+      if (kind === "pair") {
+        const res = await apiPost<{ url: string }>("/api/admin/desktop/pair", {
+          platform,
+          name: name.trim(),
+          base: targetBase,
+          console: consoleAccess,
+        });
+        setPairingUrl(res.url);
+        toast(
+          lanNewlyEnabled
+            ? t("已开启局域网接入并生成配对链接，请重启服务后在客户端配对")
+            : funnelNewlyEnabled
+              ? t("已自动开启 Tailscale Funnel 并生成配对链接")
+              : t("一次性配对链接已生成"),
+        );
+      } else {
+        const config = await apiPost<{ name: string }>("/api/admin/desktop/config", {
+          platform,
+          name: name.trim(),
+          base: targetBase,
+          console: consoleAccess,
+        });
+        downloadConfig(config);
+        toast(
+          lanNewlyEnabled
+            ? t("已开启局域网接入并下载配置，请重启服务使其生效")
+            : funnelNewlyEnabled
+              ? t("已自动开启 Tailscale Funnel 并下载配置")
+              : t("接入配置已下载"),
+        );
+      }
       await onCreated();
     } catch (err) {
       showError(err);
     } finally {
-      setCreating(false);
+      setCreating(null);
     }
   };
 
@@ -287,18 +339,43 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
       </span>
     }>
       <div className="space-y-5">
-        <div className="flex flex-wrap gap-2">
-          {DOWNLOADS[platform].map((item, index) => (
-            <a key={item.file} href={"/downloads/" + item.file}
-              className={`lk-btn px-3 py-1.5 text-sm${platform === "windows" && index === 0 ? " lk-btn-primary" : ""}`}>
-              <Download className="h-4 w-4" aria-hidden="true" /> {t(item.label)}
-            </a>
-          ))}
+        {/* Step 1: Install desktop client (CLI primary, direct download secondary) */}
+        <div className="space-y-2.5">
+          <div className="space-y-1">
+            <h3 className="m-0 text-sm font-semibold">{t("推荐：命令行一键安装（免系统安全拦截）")}</h3>
+            <p className="m-0 text-xs text-[var(--text-muted)]">
+              {t(platform === "macos"
+                ? "在目标 Mac 的终端粘贴执行，自动安装到「应用程序」（启动台和聚焦搜索可见），升级时直接重跑即可。"
+                : "在目标 Windows 的 PowerShell 粘贴执行，自动静默安装（生成桌面与开始菜单快捷方式，支持系统卸载），升级时直接重跑即可。")}
+            </p>
+          </div>
+          <CopyBox text={CLI_INSTALL_COMMANDS[platform]} />
+          <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
+            <summary className="cursor-pointer font-medium text-[var(--text-muted)] select-none">
+              {t("或者直接下载安装包（浏览器下载可能触发系统安全提示）")}
+            </summary>
+            <div className="mt-2.5 space-y-2">
+              <div className="flex flex-wrap gap-2">
+                {DOWNLOADS[platform].map(item => (
+                  <a key={item.file} href={"/downloads/" + item.file} className="lk-btn px-3 py-1.5 text-sm">
+                    <Download className="h-4 w-4" aria-hidden="true" /> {t(item.label)}
+                  </a>
+                ))}
+              </div>
+              <p className="m-0 text-xs text-[var(--text-muted)]">
+                {t(platform === "macos"
+                  ? "未签名包经浏览器下载后会带有隔离标记，首次打开可能被 macOS「无法验证开发者」拦截；优先推荐使用上方命令行安装。"
+                  : "未签名安装包经浏览器下载后，首次运行可能弹出 Windows SmartScreen 安全提示；优先推荐使用上方 PowerShell 命令安装。")}
+              </p>
+            </div>
+          </details>
         </div>
+
         <p className="m-0 text-sm text-[var(--text-muted)]">
-          {t("同一台电脑可直接在客户端选择「使用本机服务」。连接另一台设备时，下载下方配置并导入客户端。")}
+          {t("同一台电脑可直接在客户端选择「使用本机服务」。连接另一台设备时，下方生成一次性配对链接粘贴进客户端即可（也可下载配置文件）。")}
         </p>
 
+        {/* Step 2: Connection / pairing */}
         <div className="space-y-4 border-t border-[var(--border-hairline)] pt-4">
           <label className="block space-y-1.5">
             <span className="text-sm font-medium">{t("客户端接入地址")}</span>
@@ -333,12 +410,21 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
             </select>
           </label>
 
+          {generatedOwnerToken && (
+            <div className="space-y-2 rounded-lg border border-[var(--ok-border,var(--border-hairline))] bg-[var(--bg-canvas)] p-3.5">
+              <Banner tone="ok">
+                {t("已自动生成管理员令牌并开启公网访问保护（当前浏览器已自动登录），请妥善保存此令牌（仅显示一次）：")}
+              </Banner>
+              <CopyBox text={generatedOwnerToken} />
+            </div>
+          )}
+
           {/* Inline blockers / guidance when chosen mode is not yet ready */}
           {mode === "lan" && lanBases.length === 0 && (
             access.in_container ? (
               <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
                 <p className="m-0 text-sm text-[var(--text-muted)]">
-                  {t("当前为容器部署，尚未设置宿主机局域网地址。填写 Docker 宿主机 IP 与映射端口并保存后，即可生成局域网配置。")}
+                  {t("当前为容器部署，尚未设置宿主机局域网地址。填写 Docker 宿主机 IP 与映射端口并保存后，即可生成局域网配对链接。")}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <input
@@ -373,32 +459,49 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
             <div className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
               <Banner tone="warn">
                 {(access.public_url || ts.mode === "funnel")
-                  ? t("已检测到公网地址或 Tailscale Funnel，但公网访问需先启用访问令牌鉴权，启用后即可直接生成远程配置。")
+                  ? t("已检测到公网地址或 Tailscale Funnel，但公网访问需先启用访问令牌鉴权，开启后即可直接生成配对链接。")
                   : t("开启公网访问（包括 Tailscale Funnel 或自定义公网 HTTPS）前，请先启用访问令牌鉴权以保护控制台和数据。")}
               </Banner>
-              <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("在运行 Locket 的电脑终端创建 owner 令牌，再粘贴到下方启用并登录：")}
-              </p>
-              <CopyBox text="locket token add console-owner --scope owner" />
-              <div className="flex flex-wrap gap-2">
-                <input
-                  className="lk-input min-w-48 flex-1 text-sm"
-                  type="password"
-                  autoComplete="off"
-                  aria-label={t("owner 令牌")}
-                  placeholder={t("owner 令牌")}
-                  value={ownerToken}
-                  onChange={event => setOwnerToken(event.target.value)}
-                />
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="primary"
-                  disabled={protecting || !ownerToken.trim()}
-                  onClick={() => void handleProtect()}
+                  disabled={protecting}
+                  onClick={() => void handleEnableProtection()}
                 >
-                  {t("启用令牌鉴权并登录")}
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                  {protecting ? t("正在开启…") : t("一键生成管理员令牌并开启鉴权")}
                 </Button>
               </div>
+              <details className="text-xs">
+                <summary className="cursor-pointer font-medium text-[var(--text-muted)] select-none">
+                  {t("已有管理员令牌？手动输入")}
+                </summary>
+                <div className="mt-2.5 space-y-2.5">
+                  <p className="m-0 text-[var(--text-muted)]">
+                    {t("在运行 Locket 的电脑终端创建 owner 令牌，再粘贴到下方启用并登录：")}
+                  </p>
+                  <CopyBox text="locket token add console-owner --scope owner" />
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      className="lk-input min-w-48 flex-1 text-sm"
+                      type="password"
+                      autoComplete="off"
+                      aria-label={t("owner 令牌")}
+                      placeholder={t("owner 令牌")}
+                      value={ownerToken}
+                      onChange={event => setOwnerToken(event.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      disabled={protecting || !ownerToken.trim()}
+                      onClick={() => void handleProtect()}
+                    >
+                      {t("启用令牌鉴权并登录")}
+                    </Button>
+                  </div>
+                </div>
+              </details>
             </div>
           )}
 
@@ -464,9 +567,15 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
             </div>
           )}
 
-          {/* Main config generation form */}
+          {/* Main pairing / config generation form */}
           {showConfigForm && (
-            <form className="space-y-3" onSubmit={handleDownloadSubmit}>
+            <form
+              className="space-y-3"
+              onSubmit={event => {
+                event.preventDefault();
+                void runConfigAction("pair");
+              }}
+            >
               {mode === "lan" && lanBases.length > 0 && access.restart_needed.length > 0 && (
                 <Banner tone="warn" actions={
                   <Button type="button" size="sm" variant="primary" onClick={() => void onRestart()}>{t("重启服务")}</Button>
@@ -477,14 +586,14 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
 
               {canEnableLanInline && (
                 <Banner tone="info">
-                  {t("当前尚未开启局域网接入。填写下方设备名称并点击按钮后，将自动开启局域网接入（{0}）并直接下载配置文件；随后请重启 Locket 服务使其生效。", targetLanUrl)}
+                  {t("当前尚未开启局域网接入。填写下方设备名称并点击按钮后，将自动开启局域网接入（{0}）并生成配对链接；随后请重启 Locket 服务使其生效。", targetLanUrl)}
                 </Banner>
               )}
 
               {canAutoFunnelInline && (
                 <div className="space-y-2.5">
                   <Banner tone="info">
-                    {t("检测到本机已安装并登录 Tailscale（{0}）。勾选确认并点击下方按钮后，将自动为你开启 Tailscale Funnel 公网访问并直接下载配置文件。", ts.dns_name || "Tailscale")}
+                    {t("检测到本机已安装并登录 Tailscale（{0}）。勾选确认并点击下方按钮后，将自动为你开启 Tailscale Funnel 公网访问并生成配对链接。", ts.dns_name || "Tailscale")}
                   </Banner>
                   <label className="flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
                     <input
@@ -557,9 +666,9 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
               <p className="m-0 text-xs text-[var(--text-muted)]">
                 {mode === "local"
                   ? (!access.require_access_token
-                    ? t("同一台电脑可直接在客户端选择「使用本机服务」，无需导入配置；本机地址（127.0.0.1）导入到其他电脑会无法连接。")
-                    : t("当前已开启令牌鉴权，本机客户端也需导入含令牌的配置；此配置仅限本机使用（127.0.0.1）。"))
-                  : t("下载的文件包含接入令牌，请只导入你管理的客户端。")}
+                    ? t("同一台电脑可直接在客户端选择「使用本机服务」，无需配对；本机地址（127.0.0.1）导入到其他电脑会无法连接。")
+                    : t("当前已开启令牌鉴权，本机客户端也需通过配对链接或配置文件接入；此地址仅限本机使用（127.0.0.1）。"))
+                  : t("一次性配对链接和配置文件均包含接入凭据，请只提供给你管理的客户端。")}
                 {mode === "lan" && (" " + t("局域网 HTTP 会明文传输令牌，请仅在可信网络使用。"))}
                 {!access.network_enabled && (" " + t("当前已暂停网络录音，请在收音设置中恢复。"))}
               </p>
@@ -568,16 +677,24 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={creating || (canAutoFunnelInline && !funnelConfirm)}
+                  disabled={creating !== null || (canAutoFunnelInline && !funnelConfirm)}
+                >
+                  <Link2 className="h-4 w-4" aria-hidden="true" />
+                  {creating === "pair"
+                    ? t("正在生成配对链接…")
+                    : canEnableLanInline
+                      ? t("开启局域网并生成配对链接")
+                      : canAutoFunnelInline
+                        ? t("自动开启 Funnel 并生成配对链接")
+                        : t("生成一次性配对链接")}
+                </Button>
+                <Button
+                  type="button"
+                  disabled={creating !== null || (canAutoFunnelInline && !funnelConfirm)}
+                  onClick={() => void runConfigAction("config")}
                 >
                   <Download className="h-4 w-4" aria-hidden="true" />
-                  {creating
-                    ? t("正在生成配置…")
-                    : canEnableLanInline
-                      ? t("开启局域网并生成配置")
-                      : canAutoFunnelInline
-                        ? t("自动开启 Funnel 并生成配置")
-                        : t("生成并下载配置")}
+                  {creating === "config" ? t("正在生成配置…") : t("改为下载 JSON 配置")}
                 </Button>
                 {mode === "public" && publicBases.length > 0 && (
                   <Button type="button" size="sm" variant="ghost" onClick={onOpenNetwork}>
@@ -585,6 +702,15 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
                   </Button>
                 )}
               </div>
+
+              {pairingUrl && (
+                <div aria-live="polite" className="space-y-2 rounded-lg border border-[var(--ok-border,var(--border-hairline))] bg-[var(--bg-canvas)] p-3.5">
+                  <CopyBox text={pairingUrl} />
+                  <p className="m-0 text-xs text-[var(--text-muted)]">
+                    {t("打开目标电脑上的 Locket 录音客户端，粘贴此配对链接并点击「配对并连接」。链接 10 分钟内有效，使用一次后立即失效。")}
+                  </p>
+                </div>
+              )}
 
               {canAutoFunnelInline && (
                 <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-xs">

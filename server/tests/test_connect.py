@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 
-from locket_server.connect import CLIENTS, READ_TOOLS, agent_prompt, client_setups, client_supports, mcp_url
+from locket_server.connect import CLIENTS, READ_TOOLS, agent_prompt, client_setups, client_supports, mcp_url, token_env_name
 
 TOKEN = "lk_test-Token_123"
 URL = "http://127.0.0.1:8765/mcp"
@@ -195,3 +195,26 @@ def test_prompt_includes_mcp_info_without_token() -> None:
     bare = agent_prompt(["read"])
     assert "locket" in bare["zh"] and "LOCKET_TOKEN" in bare["en"]
     assert "安全输入" in bare["zh"] and "secure input" in bare["en"]
+
+
+def test_per_connection_token_env_isolates_multiple_clients() -> None:
+    assert token_env_name() == "LOCKET_TOKEN"
+    assert token_env_name("codex-Mac") == "LOCKET_TOKEN_CODEX_MAC"
+    assert token_env_name("antigravity.win") == "LOCKET_TOKEN_ANTIGRAVITY_WIN"
+
+    named_setups = client_setups(TOKEN, REMOTE, SERVER_DIR, stdio=False, name="codex-Mac")
+    codex = named_setups["codex"]
+    assert codex["token_env"] == "LOCKET_TOKEN_CODEX_MAC"
+    assert shlex.split(codex["command"]) == [
+        "codex", "mcp", "add", "locket", "--url", REMOTE, "--bearer-token-env-var", "LOCKET_TOKEN_CODEX_MAC",
+    ]
+    assert codex["env_posix"] == f"export LOCKET_TOKEN_CODEX_MAC={TOKEN}"
+    assert codex["env_windows"] == f"setx LOCKET_TOKEN_CODEX_MAC {TOKEN}"
+
+    prompt = agent_prompt(["work:read"], url=REMOTE, stdio=False, name="codex-Mac")
+    for text in (prompt["zh"], prompt["en"]):
+        assert "LOCKET_TOKEN_CODEX_MAC" in text
+        assert "codex-Mac" in text
+        assert "get_my_permissions" in text
+    assert "切勿复用通用的 `LOCKET_TOKEN`" in prompt["zh"]
+    assert "do NOT reuse a shared `LOCKET_TOKEN`" in prompt["en"]

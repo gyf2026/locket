@@ -11,6 +11,19 @@ button:not(:disabled) { cursor: pointer; }
 button:focus-visible { outline: 2px solid #47a878; outline-offset: 2px; }
 button:disabled { opacity: .55; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pair-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+.pair-row input {
+  flex: 1 1 220px;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: light-dark(white, #202622);
+  border: 1px solid light-dark(#c6cec8, #536556);
+  border-radius: 6px;
+  padding: 5px 10px;
+}
+.pair-row input:focus-visible { outline: 2px solid #47a878; outline-offset: 2px; }
+.pair-row input:disabled { opacity: .55; }
 .primary { color: white; background: #246045; border-color: #246045; }
 .primary[aria-pressed="true"] { background: #9c342e; border-color: #9c342e; }
 #connect { margin-top: 7px; }

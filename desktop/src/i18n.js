@@ -6,8 +6,15 @@ const english = new Map(Object.entries({
   "最小化": "Minimize",
   "后端连接": "Server connection",
   "使用本机服务": "Use local server",
-  "导入接入配置": "Import connection file",
-  "尚未配置。连接另一台设备时，请导入该设备控制台生成的配置。": "To connect to another device, import a connection file from its console.",
+  "导入配置文件": "Import connection file",
+  "配对并连接": "Pair & connect",
+  "粘贴控制台生成的一次性配对链接": "Paste the one-time pairing link from the console",
+  "尚未配置。连接另一台设备时，请粘贴配对链接或导入配置文件。": "To connect to another device, paste a one-time pairing link or import a connection file from its console.",
+  "请输入控制台生成的一次性配对链接。": "Enter the one-time pairing link from the Locket console.",
+  "配对链接格式无效，请粘贴控制台完整的一次性配对链接。": "Invalid pairing link. Paste the full one-time pairing link from the console.",
+  "配对链接无效、已过期或已被使用，请在控制台重新生成。": "The pairing link is invalid, expired, or already used. Generate a new one in the console.",
+  "服务端返回的配对配置无效，请重试。": "The server returned an invalid pairing configuration. Try again.",
+  "配对响应中的服务地址与链接不一致。": "The server address in the pairing response did not match the link.",
   "连接后端": "Connect",
   "等待连接": "Waiting to connect",
   "录音与上传": "Recording and uploads",
@@ -78,6 +85,7 @@ const dynamicEnglish = [
   [/^本机后端尚未就绪(?:（([^）]+)）)?，请查看 (.+)。$/s, (_, reason, log) =>
     `The local server is still unavailable${reason ? ` (${reason})` : ""}. See ${log}.`],
   [/^后端暂未接收录音（HTTP (\d+)），已保留待上传录音。$/, "The server returned HTTP $1. Pending recordings have been saved."],
+  [/^配对失败（HTTP (\d+)），请检查后端版本或重新生成链接。$/, "Pairing failed (HTTP $1). Update the server or generate a new pairing link."],
   [/^无法开始录音，请检查麦克风权限。(.*)$/s, "Could not start recording. Check microphone permissions.$1"],
 ];
 

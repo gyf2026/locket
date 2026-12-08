@@ -20,9 +20,13 @@
       <h2 id="connection-heading" data-i18n>后端连接</h2>
       <div class="actions">
         <button id="local" type="button" data-i18n>使用本机服务</button>
-        <button id="import" type="button" data-i18n>导入接入配置</button>
+        <button id="import" type="button" data-i18n>导入配置文件</button>
       </div>
-      <p id="server">尚未配置。连接另一台设备时，请导入该设备控制台生成的配置。</p>
+      <form id="pair-form" class="pair-row">
+        <input id="pair-url" type="url" autocomplete="off" placeholder="粘贴控制台生成的一次性配对链接">
+        <button id="pair-submit" type="submit" class="primary" data-i18n>配对并连接</button>
+      </form>
+      <p id="server">尚未配置。连接另一台设备时，请粘贴配对链接或导入配置文件。</p>
       <button id="connect" type="button" data-i18n disabled>连接后端</button>
       <p id="connection-status" role="status">等待连接</p>
     </section>

@@ -420,6 +420,7 @@ export interface ConnectionSetupBlock {
   env_windows?: string;
   stdio?: string;
   auth_header?: string;
+  token_env?: string;
   stdio_command?: string;
   stdio_env?: string;
 }

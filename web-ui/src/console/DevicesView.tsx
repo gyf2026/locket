@@ -67,6 +67,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   // Network tab state
   const [funnelConfirm, setFunnelConfirm] = useState(false);
   const [ownerToken, setOwnerToken] = useState("");
+  const [generatedOwnerToken, setGeneratedOwnerToken] = useState("");
   const [protecting, setProtecting] = useState(false);
   const [publicUrlInput, setPublicUrlInput] = useState("");
   const [dockerLanInput, setDockerLanInput] = useState("");
@@ -235,6 +236,23 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       await loadData();
       await live.refreshNow();
       toast(t("控制台已要求令牌"));
+    } catch (error) {
+      showError(error);
+    } finally {
+      setProtecting(false);
+    }
+  };
+
+  const handleEnableProtection = async () => {
+    if (protecting) return;
+    setProtecting(true);
+    try {
+      const res = await apiPost<{ ok: boolean; name: string; token: string }>("/api/admin/access/enable_protection", {});
+      setAdminToken(res.token);
+      setGeneratedOwnerToken(res.token);
+      await loadData();
+      await live.refreshNow();
+      toast(t("已自动生成管理员令牌并开启鉴权"));
     } catch (error) {
       showError(error);
     } finally {
@@ -915,6 +933,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             access.require_access_token ? <Badge tone="ok">{t("要求令牌")}</Badge>
               : <Badge tone="warn">{t("本机免密")}</Badge>
           }>
+            {generatedOwnerToken && (
+              <div className="mb-3 space-y-2">
+                <Banner tone="ok">
+                  {t("已自动生成管理员令牌并开启公网访问保护（当前浏览器已自动登录），请妥善保存此令牌（仅显示一次）：")}
+                </Banner>
+                <CopyBox text={generatedOwnerToken} />
+              </div>
+            )}
             {access.require_access_token ? (
               <p className="m-0 text-sm text-[var(--text-muted)]">
                 {t("看板和控制台在本机也要求令牌。公网设备使用一次性地址配对。")}
@@ -924,16 +950,28 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 <Banner tone="warn">
                   {t("开放 Funnel 或其他公网转发前，请启用令牌鉴权。裸 TCP 转发连到本机控制端口时，无法分辨远端和本机请求。")}
                 </Banner>
-                <p className="m-0 text-sm text-[var(--text-muted)]">
-                  {t("在运行 Locket 的电脑终端创建 owner 令牌，再在这里输入。此令牌只用于管理控制台。")}
-                </p>
-                <CopyBox text="locket token add console-owner --scope owner" />
-                <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void handleProtect(); }}>
-                  <input className="lk-input min-w-48 flex-1" type="password" autoComplete="off"
-                    aria-label={t("owner 令牌")} placeholder={t("owner 令牌")} value={ownerToken}
-                    onChange={(e) => setOwnerToken(e.target.value)} />
-                  <Button type="submit" disabled={protecting || !ownerToken.trim()}>{t("启用令牌鉴权并登录")}</Button>
-                </form>
+                <div>
+                  <Button type="button" variant="primary" disabled={protecting} onClick={() => void handleEnableProtection()}>
+                    {protecting ? t("正在开启…") : t("一键生成管理员令牌并开启鉴权")}
+                  </Button>
+                </div>
+                <details className="text-xs">
+                  <summary className="cursor-pointer font-medium text-[var(--text-muted)] select-none">
+                    {t("已有管理员令牌？手动输入")}
+                  </summary>
+                  <div className="mt-2.5 space-y-2.5">
+                    <p className="m-0 text-sm text-[var(--text-muted)]">
+                      {t("在运行 Locket 的电脑终端创建 owner 令牌，再在这里输入。此令牌只用于管理控制台。")}
+                    </p>
+                    <CopyBox text="locket token add console-owner --scope owner" />
+                    <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void handleProtect(); }}>
+                      <input className="lk-input min-w-48 flex-1" type="password" autoComplete="off"
+                        aria-label={t("owner 令牌")} placeholder={t("owner 令牌")} value={ownerToken}
+                        onChange={(e) => setOwnerToken(e.target.value)} />
+                      <Button type="submit" disabled={protecting || !ownerToken.trim()}>{t("启用令牌鉴权并登录")}</Button>
+                    </form>
+                  </div>
+                </details>
               </div>
             )}
           </Card>

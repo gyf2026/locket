@@ -4,7 +4,7 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, net, protocol, safeStora
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { connectionStatus, readConnection } = require("./connection.cjs");
+const { claimPairing, connectionStatus, readConnection } = require("./connection.cjs");
 const { ensureLocalBackend, probe } = require("./backend.cjs");
 const { UploadQueue } = require("./queue.cjs");
 const { translateRecorder } = require("./i18n.js");
@@ -145,6 +145,7 @@ function registerIpc() {
     }
     return selectConfig(readConnection(raw));
   });
+  handle("pair", async url => selectConfig(await claimPairing(send, url)));
   handle("connect", connect);
   handle("recording", async value => {
     if (value === true) {

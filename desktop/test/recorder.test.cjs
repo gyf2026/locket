@@ -7,7 +7,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
 const { selectRelease, verifyArchive } = require("../src/backend.cjs");
-const { connectionStatus, readConnection } = require("../src/connection.cjs");
+const { claimPairing, connectionStatus, readConnection, readPairingUrl } = require("../src/connection.cjs");
 const { UploadQueue } = require("../src/queue.cjs");
 
 const local = { format: 1, mode: "local", server: "http://127.0.0.1:8765", name: "local" };
@@ -21,6 +21,59 @@ test("only direct loopback is tokenless; remote permissions remain separate", ()
   assert.throws(() => readConnection({ ...remote, recording_token: undefined }));
   assert.throws(() => readConnection({ ...remote, server: "http://locket.example" }));
   assert.throws(() => readConnection({ ...remote, server: "https://user@locket.example" }));
+});
+
+test("one-time pairing links validate origin and claim remote credentials", async () => {
+  const secret = "AbCdEfGhIjKlMnOpQrStUvWx";
+  const pairingUrl = `https://locket.example:8443/api/recordings/pair/${secret}`;
+  assert.deepEqual(readPairingUrl(`  ${pairingUrl}  `), {
+    url: pairingUrl,
+    server: "https://locket.example:8443",
+  });
+  assert.throws(() => readPairingUrl(`http://locket.example/api/recordings/pair/${secret}`));
+  assert.throws(() => readPairingUrl("https://locket.example/api/recordings/pair/short"));
+  assert.throws(() => readPairingUrl(`${pairingUrl}?token=1`));
+
+  const claimed = await claimPairing(async (url, options) => {
+    assert.equal(url, pairingUrl);
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers["X-Locket-Recorder"], "1");
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        format: 1,
+        mode: "remote",
+        name: "windows-work",
+        server: "https://locket.example:8443",
+        recording_token: "lk_" + "C".repeat(43),
+        console_token: "lk_" + "D".repeat(43),
+      }),
+    };
+  }, pairingUrl);
+  assert.equal(claimed.mode, "remote");
+  assert.equal(claimed.name, "windows-work");
+  assert.equal(connectionStatus(claimed).needsConsoleToken, true);
+
+  await assert.rejects(
+    () => claimPairing(async () => ({ ok: false, status: 404 }), pairingUrl),
+    /已过期或已被使用/,
+  );
+  await assert.rejects(
+    () => claimPairing(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        format: 1,
+        mode: "remote",
+        name: "evil",
+        server: "https://other.example",
+        recording_token: "lk_" + "E".repeat(43),
+      }),
+    }), pairingUrl),
+    /不一致/,
+  );
 });
 
 test("backend bootstrap selects and verifies the platform's official release archive", () => {

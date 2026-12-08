@@ -578,7 +578,7 @@ function SetupInstructions({
 
       <CopyBox text={url} label={t("MCP 地址:")} />
       <CopyBox text={authHeader} label={t("Authorization 请求头值（已含 Bearer 前缀）:")} />
-      <CopyBox text={token} label={t("纯令牌（用于客户端安全输入框或环境变量 LOCKET_TOKEN）:")} />
+      <CopyBox text={token} label={t("纯令牌（用于客户端安全输入框或环境变量 {0}）:", setup.token_env || "LOCKET_TOKEN")} />
 
       {setup.stdio ? (
         <details

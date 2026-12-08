@@ -5,7 +5,9 @@ VS Code vscode:mcp/install,Claude Code `claude mcp add`,Codex `codex mcp add`。
 """
 
 import base64
+import hashlib
 import json
+import re
 import shlex
 from collections.abc import Iterable
 from pathlib import Path
@@ -35,6 +37,17 @@ CLIENTS = (
 )
 TOKEN_ENV = "LOCKET_TOKEN"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def token_env_name(name: str | None = None) -> str:
+    """为每条接入生成独立的环境变量名，避免同机多客户端共用 LOCKET_TOKEN 串身份。"""
+    raw = (name or "").strip()
+    if not raw:
+        return TOKEN_ENV
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", raw).strip("_").upper()
+    if not slug:
+        slug = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:6].upper()
+    return f"{TOKEN_ENV}_{slug}"
 # 只读工具,Kiro 里自动批准,不用每次确认
 READ_TOOLS = (
     "get_my_permissions",
@@ -129,7 +142,7 @@ def _claude_code(token: str, url: str) -> dict[str, str]:
     }
 
 
-def _codex(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, str]:
+def _codex(token: str, url: str, server_dir: Path, stdio: bool, token_env: str = TOKEN_ENV) -> dict[str, str]:
     toml = (
         f"[mcp_servers.{SERVER_NAME}]\n"
         f"url = {json.dumps(url)}\n"
@@ -144,9 +157,9 @@ def _codex(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, str
     return {
         "toml": toml,
         "path": path,
-        "command": shlex.join(["codex", "mcp", "add", SERVER_NAME, "--url", url, "--bearer-token-env-var", TOKEN_ENV]),
-        "env_posix": f"export {TOKEN_ENV}={token}",
-        "env_windows": f"setx {TOKEN_ENV} {token}",
+        "command": shlex.join(["codex", "mcp", "add", SERVER_NAME, "--url", url, "--bearer-token-env-var", token_env]),
+        "env_posix": f"export {token_env}={token}",
+        "env_windows": f"setx {token_env} {token}",
     }
 
 
@@ -200,9 +213,9 @@ def _other(token: str, url: str) -> dict[str, str]:
     return {"json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}})}
 
 
-def _universal_fields(token: str, server_dir: Path, stdio: bool) -> dict[str, str]:
+def _universal_fields(token: str, server_dir: Path, stdio: bool, token_env: str = TOKEN_ENV) -> dict[str, str]:
     """所有客户端通用的认证头与本机 stdio 接入参数(stdio 仅在本机且非容器时提供)。"""
-    extra = {"auth_header": f"Bearer {token}"}
+    extra = {"auth_header": f"Bearer {token}", "token_env": token_env}
     if stdio:
         extra["stdio"] = _dumps({"mcpServers": {SERVER_NAME: _stdio_entry(token, server_dir)}})
         extra["stdio_command"] = shlex.join(["uv", "run", "--directory", str(server_dir), "locket", "mcp"])
@@ -210,17 +223,20 @@ def _universal_fields(token: str, server_dir: Path, stdio: bool) -> dict[str, st
     return extra
 
 
-def client_setups(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, dict[str, str]]:
+def client_setups(
+    token: str, url: str, server_dir: Path, stdio: bool, *, name: str | None = None,
+) -> dict[str, dict[str, str]]:
     """每个客户端的接入方式:link(点一下)、command(复制到终端)或 json/toml(粘贴到配置文件)。
     stdio 只在本机接入且不在容器里时为 True。"""
+    env_var = token_env_name(name)
     generic = _other(token, url)
-    universal = _universal_fields(token, server_dir, stdio)
+    universal = _universal_fields(token, server_dir, stdio, token_env=env_var)
     setups: dict[str, dict[str, str]] = {
         "kiro": _kiro(token, url),
         "claude-code": _claude_code(token, url),
         "cursor": _cursor(token, url),
         "vscode": _vscode(token, url),
-        "codex": _codex(token, url, server_dir, stdio),
+        "codex": _codex(token, url, server_dir, stdio, token_env=env_var),
         "antigravity": _antigravity(token, url),
         "windsurf": _windsurf(token, url),
         "gemini-cli": _gemini_cli(token, url),
@@ -239,34 +255,48 @@ def client_setups(token: str, url: str, server_dir: Path, stdio: bool) -> dict[s
 
 
 def _mcp_connection_lines_zh(
-    *, url: str | None, stdio: bool, server_dir: Path | None,
+    *, url: str | None, stdio: bool, server_dir: Path | None, name: str | None = None,
 ) -> list[str]:
+    env_var = token_env_name(name)
     http_desc = f"Streamable HTTP 地址 `{url}`" if url else "Streamable HTTP"
     stdio_desc = (
         f"；本机也支持 stdio：`uv run --directory {shlex.quote(str(server_dir))} locket mcp`"
-        f"（环境变量 `{TOKEN_ENV}=<{TOKEN_ENV}>`）"
+        f"（环境变量 `{TOKEN_ENV}=<{env_var}>`）"
         if stdio and server_dir is not None
         else ""
     )
+    identity_line = (
+        f"- 令牌隔离与身份核验：本次接入身份为 `{name}`（专属环境变量 `{env_var}`）。如果同一台电脑上已有其他客户端接入 Locket，切勿复用通用的 `{TOKEN_ENV}` 或别的客户端的环境变量；请优先写入当前客户端独立的配置文件或密钥存储（或使用 `{env_var}`）。配置完成后调用 `get_my_permissions`，确认返回的 `principal` 等于 `{name}`，如不一致请立即提示我更换令牌。"
+        if (name or "").strip()
+        else f"- 令牌隔离：如果同一台电脑上有多个客户端接入 Locket，切勿复用通用的 `{TOKEN_ENV}` 或其他客户端的环境变量，请优先使用当前客户端独立配置或专属环境变量并核对 `get_my_permissions` 返回的 `principal`。"
+    )
     return [
-        f"- MCP 接入信息：服务器名称 `{SERVER_NAME}`，{http_desc}，认证头 `Authorization: Bearer <{TOKEN_ENV}>`（环境变量 `{TOKEN_ENV}`）{stdio_desc}。",
-        f"- 令牌提供方式：本提示词不包含访问令牌（Token）。如果尚未配置 Locket MCP，请优先通过客户端支持的安全输入方式（如密文输入、密钥管理/Secret Store 或环境变量 `{TOKEN_ENV}`）向我获取令牌；若当前客户端不支持安全输入，再让我直接输入令牌（仅用于配置 MCP，切勿在回复或日志中明文复述）。",
+        f"- MCP 接入信息：服务器名称 `{SERVER_NAME}`，{http_desc}，认证头 `Authorization: Bearer <{env_var}>`（专属环境变量 `{env_var}`）{stdio_desc}。",
+        f"- 令牌提供方式：本提示词不包含访问令牌（Token）。如果尚未配置 Locket MCP，请优先通过客户端支持的安全输入方式（如密文输入、密钥管理/Secret Store 或专属环境变量 `{env_var}`）向我获取令牌；若当前客户端不支持安全输入，再让我直接输入令牌（仅用于配置 MCP，切勿在回复或日志中明文复述）。",
+        identity_line,
     ]
 
 
 def _mcp_connection_lines_en(
-    *, url: str | None, stdio: bool, server_dir: Path | None,
+    *, url: str | None, stdio: bool, server_dir: Path | None, name: str | None = None,
 ) -> list[str]:
+    env_var = token_env_name(name)
     http_desc = f"Streamable HTTP at `{url}`" if url else "Streamable HTTP"
     stdio_desc = (
         f"; local stdio is also available: `uv run --directory {shlex.quote(str(server_dir))} locket mcp`"
-        f" (env `{TOKEN_ENV}=<{TOKEN_ENV}>`)"
+        f" (env `{TOKEN_ENV}=<{env_var}>`)"
         if stdio and server_dir is not None
         else ""
     )
+    identity_line = (
+        f"- Token isolation & identity check: this connection's identity is `{name}` (dedicated env var `{env_var}`). If another client on the same device already uses Locket, do NOT reuse a shared `{TOKEN_ENV}` or another client's env var—prefer this client's isolated config/secret store (or `{env_var}`). After setup, call `get_my_permissions` and verify `principal` equals `{name}`; warn me immediately if it differs."
+        if (name or "").strip()
+        else f"- Token isolation: if multiple clients on the same device connect to Locket, do NOT reuse a shared `{TOKEN_ENV}` or another client's env var; prefer each client's isolated config/env var and verify `principal` from `get_my_permissions`."
+    )
     return [
-        f"- MCP connection: server `{SERVER_NAME}`, {http_desc}, auth header `Authorization: Bearer <{TOKEN_ENV}>` (env var `{TOKEN_ENV}`){stdio_desc}.",
-        f"- Token handling: this prompt intentionally omits the access token. If Locket MCP is not configured yet, prefer requesting the token via a secure input method supported by your client (such as a secret/masked input prompt, secret store, or the `{TOKEN_ENV}` environment variable); if your client does not support secure input, ask me to enter/paste the token directly (use it only for MCP setup and never echo or log it in plaintext).",
+        f"- MCP connection: server `{SERVER_NAME}`, {http_desc}, auth header `Authorization: Bearer <{env_var}>` (env var `{env_var}`){stdio_desc}.",
+        f"- Token handling: this prompt intentionally omits the access token. If Locket MCP is not configured yet, prefer requesting the token via a secure input method supported by your client (such as a secret/masked input prompt, secret store, or the `{env_var}` environment variable); if your client does not support secure input, ask me to enter/paste the token directly (use it only for MCP setup and never echo or log it in plaintext).",
+        identity_line,
     ]
 
 
@@ -292,6 +322,7 @@ def _prompt_zh(
     stdio: bool = False,
     server_dir: Path | None = None,
     include_mcp_setup: bool = True,
+    name: str | None = None,
     global_instructions: str = "",
 ) -> str:
     tz_note = f"（用户时区：{timezone}）" if timezone else ""
@@ -299,7 +330,7 @@ def _prompt_zh(
         f"你可以通过 MCP 服务器 `locket` 使用我的个人记忆中心 Locket{tz_note}。它保存了我的长期画像、日常语音记忆，以及跨 AI 客户端共享的项目工作进展。",
         *(
             [
-                *_mcp_connection_lines_zh(url=url, stdio=stdio, server_dir=server_dir),
+                *_mcp_connection_lines_zh(url=url, stdio=stdio, server_dir=server_dir, name=name),
                 "- 动态热更新：接入后若后续我在后台修改了权限、同步策略、全局指令或 Locket 升级，MCP 会自动在 `get_handoff_context`、`get_my_permissions` 或 `_locket_update` 提示中下发最新 `instructions` 与 `pending_actions`，无需我手动重新复制提示词。",
             ]
             if include_mcp_setup
@@ -421,6 +452,7 @@ def _prompt_en(
     stdio: bool = False,
     server_dir: Path | None = None,
     include_mcp_setup: bool = True,
+    name: str | None = None,
     global_instructions: str = "",
 ) -> str:
     tz_note = f" (User timezone: {timezone})" if timezone else ""
@@ -428,7 +460,7 @@ def _prompt_en(
         f"You can use my personal memory hub, Locket, through the MCP server `locket`{tz_note}. It stores my long-term profile, spoken memories, and shared project work progress across AI clients.",
         *(
             [
-                *_mcp_connection_lines_en(url=url, stdio=stdio, server_dir=server_dir),
+                *_mcp_connection_lines_en(url=url, stdio=stdio, server_dir=server_dir, name=name),
                 "- Live sync: once connected, if I change permissions, sync rules, global rules, or upgrade Locket in the console, the latest `instructions` and `pending_actions` are pushed automatically via `get_handoff_context`, `get_my_permissions`, or `_locket_update` without re-pasting this prompt.",
             ]
             if include_mcp_setup
@@ -537,6 +569,7 @@ def agent_prompt(
     stdio: bool = False,
     server_dir: Path | None = None,
     include_mcp_setup: bool = True,
+    name: str | None = None,
     global_zh: str = "",
     global_en: str = "",
 ) -> dict[str, str]:
@@ -564,6 +597,7 @@ def agent_prompt(
         "stdio": stdio,
         "server_dir": server_dir,
         "include_mcp_setup": include_mcp_setup,
+        "name": name,
     }
     return {
         "zh": _prompt_zh(**common_flags, global_instructions=global_zh),

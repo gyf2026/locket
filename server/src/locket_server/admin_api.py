@@ -684,6 +684,28 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @router.post("/api/admin/desktop/pair", include_in_schema=False)
+    async def desktop_pair(request: Request) -> Response:
+        response = await _call(
+            request, store,
+            lambda p, b: admin.create_desktop_pairing(
+                p, _str(b, "platform") or "", _str(b, "name") or "", _str(b, "base") or "",
+                console=bool(_bool(b, "console")),
+            ),
+            True,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @router.post("/api/admin/access/enable_protection", include_in_schema=False)
+    async def enable_access_protection(request: Request) -> Response:
+        client = request.client.host if request.client else None
+        if not is_local_request(client, request.headers) or host_name(request.headers.get("host", "")) not in LOOPBACK_NAMES:
+            return _error(403, "一键开启访问令牌鉴权仅支持在本机浏览器操作")
+        response = await _call(request, store, lambda p, _: admin.enable_access_protection(p), True)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @router.post("/api/admin/access/require_token", include_in_schema=False)
     async def require_access_token(request: Request) -> Response:
         if not bearer_token(request.headers.get("authorization")):

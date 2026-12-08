@@ -525,3 +525,71 @@ def test_existing_merge_gains_topic_rewrites_on_upgrade(rt: Runtime) -> None:
         assert upgraded.get_items([x["memory_id"]])[0].tags["topic"] == ["合并前"]
     finally:
         upgraded.close()
+
+
+def test_enable_access_protection_is_local_only_and_idempotent(rt: Runtime) -> None:
+    c = local(rt)
+    r = remote(rt)
+    path = "/api/admin/access/enable_protection"
+    # Forwarded/remote requests must never be allowed to mint an owner token.
+    assert r.post(path, headers=W).status_code == 403
+    assert c.post(path, headers=W | {"X-Forwarded-For": "203.0.113.5"}).status_code == 403
+
+    res = c.post(path, headers=W)
+    assert res.status_code == 200
+    assert res.headers["Cache-Control"] == "no-store"
+    body = res.json()
+    owner_token = body["token"]
+    assert body["ok"] is True and owner_token.startswith("lk_")
+    assert rt.cfg.require_access_token is True
+    assert "owner" in rt.store.verify_token(owner_token).scopes  # type: ignore[union-attr]
+    # Anonymous local requests are now rejected, and repeat enablement returns 400.
+    assert c.get("/api/admin/session").status_code == 401
+    assert c.post(path, headers=W | {"Authorization": f"Bearer {owner_token}"}).status_code == 400
+
+
+def test_desktop_one_time_pairing_link_lifecycle(rt: Runtime) -> None:
+    c = local(rt)
+    r = remote(rt)
+    owner_token = c.post("/api/admin/access/enable_protection", headers=W).json()["token"]
+    owner_headers = W | {"Authorization": f"Bearer {owner_token}"}
+
+    public = "https://locket.example:8443"
+    assert c.post("/api/admin/access/public_url", json={"url": public}, headers=owner_headers).status_code == 200
+
+    pair_res = c.post("/api/admin/desktop/pair", headers=owner_headers, json={
+        "platform": "windows",
+        "name": "studio",
+        "base": public,
+        "console": True,
+    })
+    assert pair_res.status_code == 200
+    assert pair_res.headers["Cache-Control"] == "no-store"
+    pair_url = pair_res.json()["url"]
+    assert pair_url.startswith(f"{public}/api/recordings/pair/")
+    secret = pair_url.rsplit("/", 1)[-1]
+
+    # First claim succeeds (over remote client without admin auth) and returns credentials.
+    claim1 = r.post(f"/api/recordings/pair/{secret}")
+    assert claim1.status_code == 200
+    assert claim1.headers["Cache-Control"] == "no-store"
+    cfg = claim1.json()
+    assert cfg["format"] == 1 and cfg["mode"] == "remote" and cfg["server"] == public
+    assert cfg["name"] == "windows-studio"
+    upload_token = cfg["recording_token"]
+    console_token = cfg["console_token"]
+    assert rt.store.verify_token(upload_token).scopes == frozenset({"transcript:write"})  # type: ignore[union-attr]
+    assert rt.store.verify_token(console_token).scopes == frozenset({"admin", "read"})  # type: ignore[union-attr]
+
+    # Second claim is strictly rejected (single-use).
+    assert r.post(f"/api/recordings/pair/{secret}").status_code == 404
+    assert r.post("/api/recordings/pair/invalid-short").status_code == 404
+
+    # Claimed recording token can upload, while console token cannot.
+    upload_headers = {
+        "Authorization": f"Bearer {upload_token}",
+        "Recording-Id": "fedcba987654321001234567",
+        "Recorded-At-Ms": "1767225600000",
+    }
+    assert r.post("/api/recordings", content=bytes(32000), headers=upload_headers).status_code == 204
+    assert r.get("/api/recordings/status", headers={"Authorization": f"Bearer {console_token}"}).status_code == 403

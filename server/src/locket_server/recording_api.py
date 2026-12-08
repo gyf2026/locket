@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from .audio import BYTES_PER_SECOND
 from .ingest import Ingest, RecordingConflict, bearer_token
@@ -109,5 +110,33 @@ def desktop_recording_router(
             elif not await sources.hold_for_desktop(lease):
                 return Response(status_code=409)
         return Response(status_code=204)
+
+    @router.post("/api/recordings/pair/{secret}", include_in_schema=False)
+    async def claim_desktop_pairing(secret: str) -> Response:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,80}", secret):
+            return Response(status_code=404)
+        claimed = await asyncio.to_thread(store.claim_desktop_pairing_link, secret)
+        if claimed is None:
+            return Response(status_code=404)
+        try:
+            config = await asyncio.to_thread(
+                store.issue_desktop_recorder_config,
+                platform=claimed["platform"],
+                name=claimed["name"],
+                base=claimed["base"],
+                via=claimed["via"],
+                console=claimed["console"],
+                require_token=require_token(),
+                created_by=claimed["created_by"] or "owner",
+            )
+        except ValueError:
+            return Response(status_code=409)
+        await asyncio.to_thread(
+            store.add_admin_log,
+            claimed["created_by"] or "owner",
+            "claim_desktop_pairing",
+            f"name={config['name']} via={claimed['via']}",
+        )
+        return JSONResponse(config, headers={"Cache-Control": "no-store"})
 
     return router

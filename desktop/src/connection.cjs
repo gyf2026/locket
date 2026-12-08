@@ -58,4 +58,52 @@ function connectionStatus(config) {
   };
 }
 
-module.exports = { readConnection, connectionStatus };
+function readPairingUrl(rawInput) {
+  const text = typeof rawInput === "string" ? rawInput.trim() : "";
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new Error("请输入控制台生成的一次性配对链接。");
+  }
+  const loopback = LOOPBACK.has(url.hostname);
+  if (
+    !["http:", "https:"].includes(url.protocol) || url.username || url.password
+    || url.search || url.hash
+    || (url.protocol === "http:" && !loopback && !privateLan(url.hostname))
+    || !/^\/api\/recordings\/pair\/[A-Za-z0-9_-]{20,80}$/.test(url.pathname)
+  ) {
+    throw new Error("配对链接格式无效，请粘贴控制台完整的一次性配对链接。");
+  }
+  return { url: url.origin + url.pathname, server: url.origin };
+}
+
+async function claimPairing(send, rawInput) {
+  const { url, server } = readPairingUrl(rawInput);
+  const res = await send(url, {
+    method: "POST",
+    headers: { "X-Locket-Recorder": "1", Accept: "application/json" },
+    redirect: "error",
+    credentials: "omit",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status === 404 || res.status === 410) {
+    throw new Error("配对链接无效、已过期或已被使用，请在控制台重新生成。");
+  }
+  if (!res.ok) {
+    throw new Error(`配对失败（HTTP ${res.status}），请检查后端版本或重新生成链接。`);
+  }
+  let raw;
+  try {
+    raw = await res.json();
+  } catch {
+    throw new Error("服务端返回的配对配置无效，请重试。");
+  }
+  const config = readConnection(raw);
+  if (config.server !== server) {
+    throw new Error("配对响应中的服务地址与链接不一致。");
+  }
+  return config;
+}
+
+module.exports = { readConnection, connectionStatus, readPairingUrl, claimPairing };
