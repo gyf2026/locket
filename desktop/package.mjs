@@ -18,6 +18,9 @@ const out = path.join(directory, "dist");
 const baseName = `recorder-locket-${platform === "darwin" ? "macos" : "windows"}-${arch}.zip`;
 const archive = path.join(out, baseName);
 const pendingArchive = path.join(out, `.${process.pid}-${baseName}`);
+const installerBase = "recorder-locket-windows-x64-setup";
+const pendingInstallerBase = `.${process.pid}-${installerBase}`;
+const pendingInstaller = path.join(out, `${pendingInstallerBase}.exe`);
 
 try {
   const src = path.join(staging, "app");
@@ -53,16 +56,17 @@ try {
       }
       const chinese = path.join(staging, "ChineseSimplified.isl");
       await writeFile(chinese, messages);
-      execFileSync(compiler, ["/Qp", `/O${staging}`, `/DAppVersion=${pkg.version}`, `/DAppSource=${result}`,
+      execFileSync(compiler, ["/Qp", `/O${out}`, `/F${pendingInstallerBase}`, `/DAppVersion=${pkg.version}`, `/DAppSource=${result}`,
         `/DChineseMessages=${chinese}`, path.join(directory, "windows-installer.iss")], { stdio: "inherit" });
-      const installerName = "recorder-locket-windows-x64-setup.exe";
-      await rename(path.join(staging, installerName), path.join(out, installerName));
-      console.log(path.join(out, installerName));
+      const installer = path.join(out, `${installerBase}.exe`);
+      await rename(pendingInstaller, installer);
+      console.log(installer);
     }
   }
   await rename(pendingArchive, archive);
   console.log(archive);
 } finally {
   await rm(pendingArchive, { force: true });
+  await rm(pendingInstaller, { force: true });
   await rm(staging, { recursive: true, force: true });
 }
