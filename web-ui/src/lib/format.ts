@@ -136,3 +136,35 @@ export function sourceKindLabel(name: string, kind: string, t: TranslateFn): str
   if (kind === "system") return t("系统");
   return kind;
 }
+
+const CLIENT_KEY_ALIASES: Record<string, string> = {
+  kiro: "Kiro",
+  "claude-code": "Claude Code",
+  claudecode: "Claude Code",
+  cursor: "Cursor",
+  vscode: "VS Code",
+  "vs-code": "VS Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  workbuddy: "Workbuddy",
+  muse: "Muse",
+  openclaw: "OpenClaw",
+  windsurf: "Windsurf",
+  trae: "Trae",
+  "gemini-cli": "Gemini CLI",
+  "cherry-studio": "Cherry Studio",
+};
+
+export function clientLabel(id: string, t: TranslateFn): string {
+  const trimmed = (id || "").trim();
+  if (!trimmed) return "—";
+  const key = trimmed.toLowerCase().replace(/[\s_]+/g, "-");
+  if (key in CLIENT_KEY_ALIASES) return CLIENT_KEY_ALIASES[key];
+  const localized: Record<string, string> = {
+    "doubao-work": t("豆包工作"),
+    xiaodou: t("小豆"),
+    other: t("其他客户端"),
+    xiaozhi: t("小智设备"),
+  };
+  return localized[key] ?? trimmed;
+}

@@ -324,7 +324,7 @@ def _prompt_zh(
     if can_write_any:
         if can_work_write:
             lines.append(
-                "- 完成任务、阶段性推进、切换任务或结束会话时，优先用 `report_work_progress`（也可用 `log_activity`）上报：`project`（项目/目录名）、`repo`（脱敏后的 git remote 地址，不含凭证）、`path`（工作区根目录绝对路径，切勿写入自然语言；恢复位置描述请填到 `where`）、`summary`、`stage`、`goal`、`decisions`、`completed`、`blockers`、`resolved_blockers`、`next_steps`；"
+                "- 完成任务、阶段性推进、切换任务或结束会话时，优先用 `report_work_progress`（也可用 `log_activity`）上报：`project`（项目/目录名）、`repo`（脱敏后的 git remote 地址，不含凭证）、`path`（工作区根目录绝对路径，切勿写入自然语言；恢复位置描述请填到 `where`）、`summary`、`stage`（建议使用统一小写枚举：`planning` / `setup` / `implementing` / `testing` / `blocked` / `releasing` / `released` / `maintaining` / `done`，版本号等细节写到 `summary` 或 `where`）、`goal`、`decisions`、`completed`、`blockers`、`resolved_blockers`、`next_steps`；"
                 "务必设置 `occurred_at`（ISO 8601，写事情真实发生的时间，补录写历史时间，严禁填未来时间），以便按事件时间正确重放项目状态。"
             )
         if can_profile_write:
@@ -453,7 +453,7 @@ def _prompt_en(
     if can_write_any:
         if can_work_write:
             lines.append(
-                "- When you finish a task, reach a checkpoint, switch tasks, or end a session, prefer `report_work_progress` (or `log_activity` for simple notes) with `project` (project/folder name), `repo` (credential-stripped git remote URL), `path` (absolute workspace root path only—never put prose descriptions in `path`; put resume notes in `where`), `summary`, `stage`, `goal`, `decisions`, `completed`, `blockers`, `resolved_blockers`, `next_steps`; "
+                "- When you finish a task, reach a checkpoint, switch tasks, or end a session, prefer `report_work_progress` (or `log_activity` for simple notes) with `project` (project/folder name), `repo` (credential-stripped git remote URL), `path` (absolute workspace root path only—never put prose descriptions in `path`; put resume notes in `where`), `summary`, `stage` (use canonical lowercase values: `planning` / `setup` / `implementing` / `testing` / `blocked` / `releasing` / `released` / `maintaining` / `done`; put release versions or extra details in `summary` or `where`), `goal`, `decisions`, `completed`, `blockers`, `resolved_blockers`, `next_steps`; "
                 "always pass `occurred_at` (ISO 8601 timestamp of when the work actually happened, including backfills; never a future time) so strict event-time replay stays accurate."
             )
         if can_profile_write:

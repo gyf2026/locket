@@ -27,7 +27,7 @@ import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
-import { fmtTime, splitLines, type TranslateFn } from "../lib/format";
+import { clientLabel, fmtTime, splitLines, type TranslateFn } from "../lib/format";
 import type {
   ProfileFact,
   ProjectDecision,
@@ -69,6 +69,75 @@ function projectStatusLabel(status: string, t: TranslateFn): string {
   return map[status] ?? status;
 }
 
+function projectStageLabel(
+  stage: string,
+  t: TranslateFn,
+  options?: { projectStatus?: string },
+): string {
+  const raw = (stage || "").trim();
+  if (!raw) return "";
+  const releasedMatch = /^released[\s._-]+(v?\d+(?:\.\d+)*.*)$/i.exec(raw);
+  if (releasedMatch) {
+    return t("已发布 {0}", releasedMatch[1]);
+  }
+  const key = raw.toLowerCase().replace(/[\s-]+/g, "_");
+  switch (key) {
+    case "planning":
+    case "design":
+    case "scoping":
+    case "discovery":
+      return t("规划中");
+    case "setup":
+    case "init":
+    case "onboarding":
+    case "configuring":
+      return t("环境配置");
+    case "implementing":
+    case "developing":
+    case "in_progress":
+    case "building":
+    case "coding":
+      return t("开发中");
+    case "reviewing":
+    case "review":
+      return t("评审中");
+    case "testing":
+    case "verifying":
+    case "qa":
+    case "debugging":
+      return t("测试验证");
+    case "releasing":
+    case "deploying":
+    case "shipping":
+    case "rollout":
+      return t("发布中");
+    case "released":
+    case "deployed":
+    case "shipped":
+      return t("已发布");
+    case "blocked":
+    case "stuck":
+      return t("阻塞中");
+    case "paused":
+    case "on_hold":
+      return t("已暂停");
+    case "maintaining":
+    case "maintenance":
+    case "monitoring":
+      return t("维护中");
+    case "done":
+    case "completed":
+    case "finished":
+      return options?.projectStatus === "active" ? t("阶段已完成") : t("已完成");
+    default:
+      if (/[\u3400-\u9fff]/.test(raw)) return raw;
+      if (/^[a-z0-9_.-]+$/i.test(raw) && raw.includes("_")) {
+        return raw.replace(/_/g, " ");
+      }
+      return raw;
+  }
+}
+
 function reportKindLabel(kind: string, t: TranslateFn): string {
   const map: Record<string, string> = {
     checkpoint: t("阶段检查点"),
@@ -85,18 +154,29 @@ const DEVICE_SUFFIXES: Record<string, RegExp> = {
   Linux: /[\s._-]+(?:linux|ubuntu|debian|fedora)$/i,
 };
 
+function resolveProjectOrigins(project: WorkProject) {
+  return (
+    project.origins ?? [
+      ...(project.devices ?? []).map((device) => ({ device, sources: [] })),
+      ...(project.sources?.length ? [{ device: "", sources: project.sources }] : []),
+    ]
+  );
+}
+
+function formatOriginSource(source: string, device: string, t: TranslateFn): string {
+  const suffix = DEVICE_SUFFIXES[device];
+  const stripped = suffix ? source.replace(suffix, "").trim() || source : source;
+  return clientLabel(stripped, t);
+}
+
 function ProjectOriginTags({ project, compact = false }: { project: WorkProject; compact?: boolean }) {
   const { t, lang } = useI18n();
-  const origins = project.origins ?? [
-    ...(project.devices ?? []).map((device) => ({ device, sources: [] })),
-    ...(project.sources?.length ? [{ device: "", sources: project.sources }] : []),
-  ];
+  const origins = resolveProjectOrigins(project);
   const separator = lang === "zh" ? "、" : ", ";
 
   return origins.map(({ device, sources }) => {
     const label = device || t("未知设备");
-    const suffix = DEVICE_SUFFIXES[device];
-    const names = compact && suffix ? sources.map((source) => source.replace(suffix, "") || source) : sources;
+    const names = Array.from(new Set(sources.map((source) => formatOriginSource(source, device, t))));
     const shown = compact && names.length > 2 ? names.slice(0, 1) : names;
     const fullLabel = sources.length ? `${label} · ${sources.join(separator)}` : label;
     return (
@@ -515,7 +595,17 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                 <Badge tone={projectStatusTone(detailProject.status)}>
                   {projectStatusLabel(detailProject.status, t)}
                 </Badge>
-                {detailProject.stage && <Badge tone="accent">{detailProject.stage}</Badge>}
+                {(() => {
+                  const stageText = projectStageLabel(detailProject.stage, t, {
+                    projectStatus: detailProject.status,
+                  });
+                  if (!stageText || stageText === projectStatusLabel(detailProject.status, t)) return null;
+                  return (
+                    <Badge tone="accent">
+                      <span title={detailProject.stage}>{stageText}</span>
+                    </Badge>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -718,10 +808,14 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                             <Badge tone="accent">{t("来源 {0}", upd.source_name)}</Badge>
                             <Badge>{t("设备 {0}", upd.device || t("未知设备"))}</Badge>
                             {upd.client_type && upd.client_type !== upd.source_name && (
-                              <Badge>{upd.client_type}</Badge>
+                              <Badge>{clientLabel(upd.client_type, t)}</Badge>
                             )}
                             <Badge>{reportKindLabel(upd.report_kind, t)}</Badge>
-                            {upd.stage && <Badge tone="local">{upd.stage}</Badge>}
+                            {upd.stage && (
+                              <Badge tone="local">
+                                <span title={upd.stage}>{projectStageLabel(upd.stage, t)}</span>
+                              </Badge>
+                            )}
                           </div>
                         </div>
 
@@ -1124,7 +1218,12 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
         <div className="@container">
           <div className="grid gap-3 @min-[49rem]:grid-cols-2">
             {projects.map((project) => (
-              <ProjectCard key={project.id} project={project} onOpen={() => openProject(project)} />
+              <ProjectCard
+                key={project.id}
+                project={project}
+                showStatus={statusFilter === "all"}
+                onOpen={() => openProject(project)}
+              />
             ))}
           </div>
         </div>
@@ -1133,7 +1232,15 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
   );
 }
 
-function ProjectCard({ project, onOpen }: { project: WorkProject; onOpen: () => void }) {
+function ProjectCard({
+  project,
+  showStatus = true,
+  onOpen,
+}: {
+  project: WorkProject;
+  showStatus?: boolean;
+  onOpen: () => void;
+}) {
   const { t, lang } = useI18n();
   const name = project.display_name || project.name;
   const summary = project.latest_summary || project.current_summary || project.where_to_resume || project.goal;
@@ -1142,6 +1249,9 @@ function ProjectCard({ project, onOpen }: { project: WorkProject; onOpen: () => 
   const conflicts = project.decisions.filter((decision) => decision.status === "conflict").length;
   const blockers = project.blockers.length;
   const titleId = `project-card-title-${project.id}`;
+  const hasOrigins = resolveProjectOrigins(project).length > 0;
+  const hasCounters = decisions > 0 || blockers > 0 || conflicts > 0;
+  const hasRightColumn = showStatus || hasOrigins || hasCounters;
 
   return (
     <button
@@ -1150,7 +1260,11 @@ function ProjectCard({ project, onOpen }: { project: WorkProject; onOpen: () => 
       onClick={onOpen}
       className="lk-card lk-project-card @container flex min-w-0 cursor-pointer items-start p-3.5 text-left transition-colors hover:border-[var(--accent)] sm:p-4"
     >
-      <div className="grid w-full min-w-0 items-start gap-3 @min-[22rem]:grid-cols-[minmax(0,1fr)_minmax(0,38%)]">
+      <div
+        className={`grid w-full min-w-0 items-start gap-3 ${
+          hasRightColumn ? "@min-[22rem]:grid-cols-[minmax(0,1fr)_minmax(0,38%)]" : ""
+        }`}
+      >
         <div className="min-w-0">
           <h2 id={titleId} title={name} className="font-editorial m-0 truncate text-lg font-semibold leading-tight">
             {name}
@@ -1178,24 +1292,23 @@ function ProjectCard({ project, onOpen }: { project: WorkProject; onOpen: () => 
           )}
         </div>
 
-        <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-1.5 border-t border-[var(--border-hairline)] pt-2 @min-[22rem]:flex-col @min-[22rem]:items-end @min-[22rem]:justify-start @min-[22rem]:self-stretch @min-[22rem]:border-t-0 @min-[22rem]:border-l @min-[22rem]:pt-0 @min-[22rem]:pl-2.5">
-          <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1">
-            <Badge tone={projectStatusTone(project.status)}>{projectStatusLabel(project.status, t)}</Badge>
-            {project.stage && (
-              <Badge tone="accent" className="min-w-0 max-w-full">
-                <span title={project.stage} className="truncate">{project.stage}</span>
-              </Badge>
+        {hasRightColumn && (
+          <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-1.5 border-t border-[var(--border-hairline)] pt-2 @min-[22rem]:flex-col @min-[22rem]:items-end @min-[22rem]:justify-start @min-[22rem]:self-stretch @min-[22rem]:border-t-0 @min-[22rem]:border-l @min-[22rem]:pt-0 @min-[22rem]:pl-2.5">
+            {showStatus && (
+              <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1">
+                <Badge tone={projectStatusTone(project.status)}>{projectStatusLabel(project.status, t)}</Badge>
+              </div>
+            )}
+            <ProjectOriginTags project={project} compact />
+            {hasCounters && (
+              <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1 @min-[22rem]:mt-auto">
+                {decisions > 0 && <Badge>{t("{0} 决策", decisions)}</Badge>}
+                {blockers > 0 && <Badge tone="warn">{t("{0} 阻塞", blockers)}</Badge>}
+                {conflicts > 0 && <Badge tone="bad">{t("{0} 冲突", conflicts)}</Badge>}
+              </div>
             )}
           </div>
-          <ProjectOriginTags project={project} compact />
-          {(decisions > 0 || blockers > 0 || conflicts > 0) && (
-            <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1 @min-[22rem]:mt-auto">
-              {decisions > 0 && <Badge>{t("{0} 决策", decisions)}</Badge>}
-              {blockers > 0 && <Badge tone="warn">{t("{0} 阻塞", blockers)}</Badge>}
-              {conflicts > 0 && <Badge tone="bad">{t("{0} 冲突", conflicts)}</Badge>}
-            </div>
-          )}
-        </div>
+        )}
       </div>
     </button>
   );

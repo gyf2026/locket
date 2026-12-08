@@ -37,7 +37,7 @@ Prefer `report_work_progress` when finishing a task, reaching a meaningful check
 |---|---|
 | `summary` | Concise summary of what was done and the result (<= 100 words for turn sync). Plain words, no code. |
 | `project`, `repo`, `path` | Project name/slug, credential-stripped git remote URL, and **absolute workspace root path** (never put prose/branch notes in `path`; put resume notes in `where`) so cross-client updates link to the same project. |
-| `stage`, `goal` | Current project stage (e.g. `planning`, `implementing`, `testing`, `blocked`, `done`) and project goal. |
+| `stage`, `goal` | Current project stage using canonical lowercase values (`planning` \| `setup` \| `implementing` \| `testing` \| `blocked` \| `releasing` \| `released` \| `maintaining` \| `done`) — put version numbers or extra details in `summary`/`where` instead — and project goal. |
 | `decisions` | List of decisions (strings or `{"key": "...", "text": "...", "supersedes": "..."}` to supersede an earlier decision). |
 | `completed`, `blockers`, `resolved_blockers`, `next_steps` | Structured lists of completed items, active blockers, resolved blockers, and ordered next steps. |
 | `where` | Where the user can resume: path + branch, PR, doc link, or session name. |

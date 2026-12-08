@@ -35,7 +35,7 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 记忆有索引:按日期用 get_day,按主题和人物先用 list_topics、list_people 查名称,按来源先用 list_sources 查名称,再用 search_memory 的 topic、person、source 筛选。
 查看待办、承诺和决定以及核销完成状态时,用 list_commitments 和 set_commitment_done。
 观察到用户偏好、工作流、技术栈或约束时,优先用 report_user_profile(支持 category、key、statement、project、confidence、evidence、observed_at)或 add_observation 写入(需要 profile:write 或 memory:write)。
-完成任务、达成里程碑、切换任务或每轮同步时,优先用 report_work_progress 记录项目进展(project/repo/path、summary、stage、goal、decisions、completed、blockers、resolved_blockers、next_steps、where、occurred_at、event_id/session_id/turn_id),也可用 log_activity。
+完成任务、达成里程碑、切换任务或每轮同步时,优先用 report_work_progress 记录项目进展(project/repo/path、summary、stage(建议枚举: planning/setup/implementing/testing/blocked/releasing/released/maintaining/done)、goal、decisions、completed、blockers、resolved_blockers、next_steps、where、occurred_at、event_id/session_id/turn_id),也可用 log_activity。
 上报工作进展与画像时,occurred_at / observed_at 必须填真实发生时间(补录请填历史发生时间,严禁填未来时间),服务端按事件时间重放状态。按 sync_policy 开启定时补漏或每轮同步后,可用 ack_sync_status 回传确认状态与 applied_schedule_times。
 用户问「上次在哪做的」「接着做」时,优先用 get_handoff_context、get_project_state,或 find_activity、get_timeline 查找。不要记录密钥、代码或文档原文、对话原文。
 发现记忆有错(人名听错、日期不对、待办已变)时,先向用户说明要改什么,再用 update_memory 修改并写明理由;修改会留下历史,用户可以恢复。
@@ -304,7 +304,7 @@ def build_mcp(
         )
 
     @mcp.tool(
-        description="上报跨客户端共享的项目工作进展(支持事件时间重放与幂等去重)。summary 简明写做了什么与结果;尽量提供 project/repo/path、stage、goal、decisions(字符串或{key,text,supersedes})、completed、blockers、resolved_blockers、next_steps、where、report_kind(checkpoint/turn/digest/handoff)、event_id/session_id/turn_id 与 occurred_at(真实发生时间 ISO 8601,严禁未来时间)。不要写密钥或代码原文。需要 work:write。"
+        description="上报跨客户端共享的项目工作进展(支持事件时间重放与幂等去重)。summary 简明写做了什么与结果;尽量提供 project/repo/path、stage(建议枚举: planning/setup/implementing/testing/blocked/releasing/released/maintaining/done, 版本号等写到 summary/where)、goal、decisions(字符串或{key,text,supersedes})、completed、blockers、resolved_blockers、next_steps、where、report_kind(checkpoint/turn/digest/handoff)、event_id/session_id/turn_id 与 occurred_at(真实发生时间 ISO 8601,严禁未来时间)。不要写密钥或代码原文。需要 work:write。"
     )
     def report_work_progress(
         ctx: Context,

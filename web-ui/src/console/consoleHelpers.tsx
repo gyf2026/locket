@@ -96,28 +96,7 @@ export function inputDisplayName(name: string, t: TranslateFn): string {
   return name === "mic" ? t("电脑麦克风") : name;
 }
 
-export function clientLabel(id: string, t: TranslateFn): string {
-  const map: Record<string, string> = {
-    kiro: "Kiro",
-    "claude-code": "Claude Code",
-    cursor: "Cursor",
-    vscode: "VS Code",
-    codex: "Codex",
-    antigravity: "Antigravity",
-    workbuddy: "Workbuddy",
-    "doubao-work": t("豆包工作"),
-    xiaodou: t("小豆"),
-    muse: "Muse",
-    openclaw: "OpenClaw",
-    windsurf: "Windsurf",
-    trae: "Trae",
-    "gemini-cli": "Gemini CLI",
-    "cherry-studio": "Cherry Studio",
-    other: t("其他客户端"),
-    xiaozhi: t("小智设备"),
-  };
-  return map[id] ?? (id || "—");
-}
+export { clientLabel } from "../lib/format";
 
 export const INFO_CATEGORIES = [
   "profile",
