@@ -12,6 +12,8 @@ from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import __version__
+from .connect import build_runtime_instructions
 from .corrections import Correction, contains_term, correction_pairs, unique_aliases
 from .llm import ChatClient, LLMError
 from .permissions import (
@@ -19,6 +21,7 @@ from .permissions import (
     can_delete_own,
     can_delete_source,
     describe_permissions,
+    expand_scopes,
     has_any_read,
     has_any_write,
     has_scope,
@@ -27,6 +30,7 @@ from .sanitize import sanitize_decisions, sanitize_list, sanitize_text
 from .store import MEMORY_KINDS, PROFILE_FACT_CATEGORIES, TAG_TYPES, MemoryItem, Principal, Store
 from .summarize import ACTIVITY_FIELDS, DETAIL_FIELDS, parse_json_object, render_text, split_body
 from .timeutil import from_iso, utcnow
+from .work_store import compute_pending_actions, compute_policy_version
 
 MAX_MINUTES = 60 * 24 * 7
 MAX_LIMIT = 100
@@ -1058,9 +1062,91 @@ class MemoryService:
 
     # ---- v11: 权限自省、跨客户端项目交接、结构化画像与同步确认 ----
 
-    def get_my_permissions(self, p: Principal) -> dict[str, Any]:
-        sync_cfg = self._sync_config(self.store.get_sync_config(p.name))
-        return describe_permissions(p, sync_cfg)
+    def _policy_bundle(self, p: Principal) -> dict[str, Any]:
+        sync_raw = self.store.get_sync_config(p.name)
+        global_inst = self.store.get_global_instructions()
+        policy_version = compute_policy_version(
+            server_version=__version__,
+            scopes=expand_scopes(p.scopes),
+            sync_cfg=sync_raw,
+            global_zh=global_inst["zh"],
+            global_en=global_inst["en"],
+        )
+        instructions = build_runtime_instructions(
+            p.scopes,
+            sync_policy=sync_raw,
+            timezone=self.tz_name(),
+            global_zh=global_inst["zh"],
+            global_en=global_inst["en"],
+            custom_zh=sync_raw.get("custom_prompt_zh") or "",
+            custom_en=sync_raw.get("custom_prompt_en") or "",
+        )
+        return {
+            "sync_raw": sync_raw,
+            "sync_policy": self._sync_config(sync_raw),
+            "policy_version": policy_version,
+            "instructions": instructions,
+            "pending_actions": compute_pending_actions(sync_raw, self.tz_name()),
+        }
+
+    def check_policy_update(self, p: Principal) -> dict[str, Any] | None:
+        sync_raw = self.store.get_sync_config(p.name)
+        seen = sync_raw.get("last_seen_policy_version") or ""
+        if not seen:
+            return None
+        global_inst = self.store.get_global_instructions()
+        current = compute_policy_version(
+            server_version=__version__,
+            scopes=expand_scopes(p.scopes),
+            sync_cfg=sync_raw,
+            global_zh=global_inst["zh"],
+            global_en=global_inst["en"],
+        )
+        if current == seen:
+            return None
+        pending = compute_pending_actions(sync_raw, self.tz_name())
+        return {
+            "policy_version": current,
+            "server_version": __version__,
+            "has_pending_actions": bool(pending),
+            "action": "Locket 后台配置、全局规则或功能已更新，请调用 get_my_permissions 获取最新 instructions、sync_policy 与 pending_actions。",
+        }
+
+    def get_runtime_instructions(self, p: Principal, lang: str = "zh") -> str:
+        bundle = self._policy_bundle(p)
+        self.store.mark_policy_seen(p.name, bundle["policy_version"], at=self._now())
+        key = "en" if str(lang).strip().lower().startswith("en") else "zh"
+        return bundle["instructions"][key]
+
+    def get_runtime_policy(self, p: Principal, lang: str = "zh") -> dict[str, Any]:
+        bundle = self._policy_bundle(p)
+        self.store.mark_policy_seen(p.name, bundle["policy_version"], at=self._now())
+        perms = describe_permissions(p, bundle["sync_policy"])
+        key = "en" if str(lang).strip().lower().startswith("en") else "zh"
+        return {
+            **perms,
+            "server_version": __version__,
+            "policy_version": bundle["policy_version"],
+            "pending_actions": bundle["pending_actions"],
+            "instructions": bundle["instructions"] if lang == "both" else bundle["instructions"][key],
+        }
+
+    def get_my_permissions(
+        self, p: Principal, lang: str = "zh", known_policy_version: str = "",
+    ) -> dict[str, Any]:
+        bundle = self._policy_bundle(p)
+        ver = bundle["policy_version"]
+        self.store.mark_policy_seen(p.name, ver, at=self._now())
+        out = describe_permissions(p, bundle["sync_policy"])
+        out["server_version"] = __version__
+        out["policy_version"] = ver
+        out["pending_actions"] = bundle["pending_actions"]
+        if known_policy_version and known_policy_version.strip() == ver:
+            out["policy_unchanged"] = True
+        else:
+            key = "en" if str(lang).strip().lower().startswith("en") else "zh"
+            out["instructions"] = bundle["instructions"] if lang == "both" else bundle["instructions"][key]
+        return out
 
     def get_handoff_context(
         self,
@@ -1072,12 +1158,17 @@ class MemoryService:
         include_work: bool = True,
         include_recent_memory: bool = False,
         limit: int = 5,
+        known_policy_version: str = "",
+        lang: str = "zh",
     ) -> dict[str, Any]:
         if not has_any_read(p):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         lim = max(1, min(int(limit), MAX_LIMIT))
         now = self._now()
-        sync_policy = self._sync_config(self.store.get_sync_config(p.name))
+        bundle = self._policy_bundle(p)
+        ver = bundle["policy_version"]
+        self.store.mark_policy_seen(p.name, ver, at=now)
+        sync_policy = bundle["sync_policy"]
         perms = describe_permissions(p, compact=True)
         matched_proj = None
         if (project or repo or path) and (has_scope(p, "work:read") or has_scope(p, "profile:read")):
@@ -1086,9 +1177,18 @@ class MemoryService:
         out: dict[str, Any] = {
             "now": now.astimezone(self.tz).isoformat(timespec="seconds"),
             "timezone": self.tz_name(),
+            "server_version": __version__,
+            "policy_version": ver,
             "permissions": perms,
             "sync_policy": sync_policy,
         }
+        if bundle["pending_actions"]:
+            out["pending_actions"] = bundle["pending_actions"]
+        if known_policy_version and known_policy_version.strip() == ver:
+            out["policy_unchanged"] = True
+        else:
+            key = "en" if str(lang).strip().lower().startswith("en") else "zh"
+            out["instructions"] = bundle["instructions"] if lang == "both" else bundle["instructions"][key]
         if include_profile and has_scope(p, "profile:read"):
             system = [m for m in self.store.memories(kinds=["profile"], limit=50) if m.source_kind == "system"]
             scope_pid = matched_proj["id"] if matched_proj is not None else None
@@ -1360,6 +1460,7 @@ class MemoryService:
         p: Principal,
         mode: str = "",
         schedule_confirmed: bool | None = None,
+        applied_schedule_times: list[str] | None = None,
         cursor: str | None = None,
         note: str = "",
     ) -> dict[str, Any]:
@@ -1370,6 +1471,7 @@ class MemoryService:
                 p.name,
                 mode=mode,
                 schedule_confirmed=schedule_confirmed,
+                applied_schedule_times=applied_schedule_times,
                 cursor=cursor,
                 note=note,
                 at=self._now(),

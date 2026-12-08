@@ -752,6 +752,23 @@ class AdminService:
             return str(local_opt["url"]), bool(local_opt.get("stdio"))
         return mcp_url(f"http://127.0.0.1:{self.rt.cfg.port}"), False
 
+    def get_global_instructions(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        return self.store.get_global_instructions()
+
+    def set_global_instructions(
+        self, p: Principal, zh: str | None = None, en: str | None = None,
+    ) -> dict[str, Any]:
+        self._owner(p, "修改全局 Agent 指令")
+        if zh is None and en is None:
+            raise InvalidInput("请至少提供 zh 或 en")
+        for label, val in (("zh", zh), ("en", en)):
+            if val is not None and len(val) > 4000:
+                raise InvalidInput(f"{label} 最多 4000 个字符")
+        res = self.store.set_global_instructions(zh=zh, en=en)
+        self.store.add_admin_log(p.name, "set_global_instructions", f"zh={len(res['zh'])} en={len(res['en'])}")
+        return res
+
     def _build_prompts(
         self,
         scopes: Iterable[str],
@@ -760,6 +777,9 @@ class AdminService:
         url: str | None = None,
         stdio: bool = False,
     ) -> tuple[dict[str, str], dict[str, str]]:
+        global_inst = self.store.get_global_instructions()
+        gz = (global_inst.get("zh") or "").strip()
+        ge = (global_inst.get("en") or "").strip()
         try:
             generated = agent_prompt(
                 scopes,
@@ -768,14 +788,18 @@ class AdminService:
                 url=url,
                 stdio=stdio,
                 server_dir=SERVER_DIR if stdio else None,
+                global_zh=gz,
+                global_en=ge,
             )  # type: ignore[call-arg]
         except TypeError:
             generated = agent_prompt(scopes)
         zh_custom = ((sync_config or {}).get("custom_prompt_zh") or "").strip()
         en_custom = ((sync_config or {}).get("custom_prompt_en") or "").strip()
+        eff_zh = f"{zh_custom}\n\n【全局规则】\n{gz}" if (zh_custom and gz) else (zh_custom or generated["zh"])
+        eff_en = f"{en_custom}\n\n[Global Rules]\n{ge}" if (en_custom and ge) else (en_custom or generated["en"])
         effective = {
-            "zh": zh_custom or generated["zh"],
-            "en": en_custom or generated["en"],
+            "zh": eff_zh,
+            "en": eff_en,
         }
         return generated, effective
 

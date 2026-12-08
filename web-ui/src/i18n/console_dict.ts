@@ -314,4 +314,11 @@ export const CONSOLE_UI: Record<string, string> = {
   "在 OpenClaw 控制台（Settings → MCP → Add server）选择 Streamable HTTP，或导入以下 JSON：": "In OpenClaw Control UI (Settings → MCP → Add server), choose Streamable HTTP or import this JSON:",
   "在 {0} 的 MCP 设置中选择导入 JSON，或直接使用下方通用参数手填：": "Import this JSON in {0}'s MCP settings, or fill in the universal parameters below:",
   "HTTP/HTTPS JSON 配置（复制到客户端 MCP 配置文件）:": "HTTP/HTTPS JSON config (copy into your client's MCP config file):",
+  "已保存全局指令，接入的 Agent 将在下次交互时自动感知并同步": "Global instructions saved; connected Agents will auto-discover and sync them on next MCP interaction",
+  "全局 Agent 指令": "Global Agent Instructions",
+  "在这里填写对所有已接入 Agent 生效的统一规范。保存后各客户端会在新会话或下次调用 MCP 工具时自动发现并同步最新指令，无需逐个重新复制提示词（仅本人可修改）。": "Define shared rules for all connected Agents. Saved updates are automatically discovered and pushed via MCP on next session or tool call—no prompt re-pasting needed (owner-only).",
+  "最近更新：{0}": "Last updated: {0}",
+  "当前尚未设置全局指令": "No global instructions configured yet",
+  "例如：所有涉及前端 UI 的修改必须同时核对中英双语词典；每日 18:00 前主动汇总工作进展。": "Example: verify bilingual UI dictionaries on every frontend change; summarize daily progress before 18:00.",
+  "保存并下发": "Save & Push",
 };

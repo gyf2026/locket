@@ -291,11 +291,20 @@ def _prompt_zh(
     url: str | None = None,
     stdio: bool = False,
     server_dir: Path | None = None,
+    include_mcp_setup: bool = True,
+    global_instructions: str = "",
 ) -> str:
     tz_note = f"（用户时区：{timezone}）" if timezone else ""
     lines = [
         f"你可以通过 MCP 服务器 `locket` 使用我的个人记忆中心 Locket{tz_note}。它保存了我的长期画像、日常语音记忆，以及跨 AI 客户端共享的项目工作进展。",
-        *_mcp_connection_lines_zh(url=url, stdio=stdio, server_dir=server_dir),
+        *(
+            [
+                *_mcp_connection_lines_zh(url=url, stdio=stdio, server_dir=server_dir),
+                "- 动态热更新：接入后若后续我在后台修改了权限、同步策略、全局指令或 Locket 升级，MCP 会自动在 `get_handoff_context`、`get_my_permissions` 或 `_locket_update` 提示中下发最新 `instructions` 与 `pending_actions`，无需我手动重新复制提示词。",
+            ]
+            if include_mcp_setup
+            else []
+        ),
         "- 每次新会话或权限可能变更时，可先调用 `get_my_permissions` 自省当前细粒度权限与 `sync_policy`（无需更换令牌即可在后台动态调整）。",
     ]
     if can_read_any:
@@ -353,6 +362,8 @@ def _prompt_zh(
         lines.append("- 你可以管理 Locket：`pause_listening` 暂停或恢复收音、`use_llm` 切换整理模型、`get_settings` 查看配置等。修改前先告诉我要改什么。")
     if can_write_any:
         lines.append("如果你的客户端支持 Agent Skills（Kiro、Claude Code、Codex 等），另外安装 Locket 仓库里的 `skills/locket`，里面有更详细的记录规则。")
+    if global_instructions.strip():
+        lines.append(f"\n【全局规则】\n{global_instructions.strip()}")
     return "\n".join(lines)
 
 
@@ -377,11 +388,20 @@ def _prompt_en(
     url: str | None = None,
     stdio: bool = False,
     server_dir: Path | None = None,
+    include_mcp_setup: bool = True,
+    global_instructions: str = "",
 ) -> str:
     tz_note = f" (User timezone: {timezone})" if timezone else ""
     lines = [
         f"You can use my personal memory hub, Locket, through the MCP server `locket`{tz_note}. It stores my long-term profile, spoken memories, and shared project work progress across AI clients.",
-        *_mcp_connection_lines_en(url=url, stdio=stdio, server_dir=server_dir),
+        *(
+            [
+                *_mcp_connection_lines_en(url=url, stdio=stdio, server_dir=server_dir),
+                "- Live sync: once connected, if I change permissions, sync rules, global rules, or upgrade Locket in the console, the latest `instructions` and `pending_actions` are pushed automatically via `get_handoff_context`, `get_my_permissions`, or `_locket_update` without re-pasting this prompt.",
+            ]
+            if include_mcp_setup
+            else []
+        ),
         "- At session start or if permissions may have changed, call `get_my_permissions` to inspect your granular scopes and `sync_policy` live without rotating your token.",
     ]
     if can_read_any:
@@ -439,6 +459,8 @@ def _prompt_en(
         lines.append("- You can manage Locket: `pause_listening` to pause or resume listening, `use_llm` to switch the organizing model, `get_settings` to read the configuration, and more. Tell me what you'll change before you change it.")
     if can_write_any:
         lines.append("If your client supports Agent Skills (Kiro, Claude Code, Codex and others), also install `skills/locket` from the Locket repository; it has more detailed logging rules.")
+    if global_instructions.strip():
+        lines.append(f"\n[Global Rules]\n{global_instructions.strip()}")
     return "\n".join(lines)
 
 
@@ -450,11 +472,14 @@ def agent_prompt(
     url: str | None = None,
     stdio: bool = False,
     server_dir: Path | None = None,
+    include_mcp_setup: bool = True,
+    global_zh: str = "",
+    global_en: str = "",
 ) -> dict[str, str]:
     """按细粒度权限与同步策略生成中英文推荐提示词。"""
     eff = expand_scopes(scopes)
     is_owner = "owner" in eff
-    flags = {
+    common_flags = {
         "can_read_any": is_owner or any(f"{cat}:read" in eff for cat in INFO_CATEGORIES),
         "can_write_any": is_owner or any(f"{cat}:write" in eff for cat in INFO_CATEGORIES),
         "can_profile_read": is_owner or "profile:read" in eff,
@@ -474,5 +499,37 @@ def agent_prompt(
         "url": url,
         "stdio": stdio,
         "server_dir": server_dir,
+        "include_mcp_setup": include_mcp_setup,
     }
-    return {"zh": _prompt_zh(**flags), "en": _prompt_en(**flags)}
+    return {
+        "zh": _prompt_zh(**common_flags, global_instructions=global_zh),
+        "en": _prompt_en(**common_flags, global_instructions=global_en),
+    }
+
+
+def build_runtime_instructions(
+    scopes: Iterable[str],
+    sync_policy: dict[str, Any] | None = None,
+    timezone: str | None = None,
+    *,
+    global_zh: str = "",
+    global_en: str = "",
+    custom_zh: str = "",
+    custom_en: str = "",
+) -> dict[str, str]:
+    """为已连接 MCP 的 Agent 动态合成精简的运行时指令（含全局指令与自定义提示词）。"""
+    generated = agent_prompt(
+        scopes,
+        sync_policy=sync_policy,
+        timezone=timezone,
+        include_mcp_setup=False,
+        global_zh=global_zh,
+        global_en=global_en,
+    )
+    zh_custom = (custom_zh or "").strip()
+    en_custom = (custom_en or "").strip()
+    gz = (global_zh or "").strip()
+    ge = (global_en or "").strip()
+    zh = f"{zh_custom}\n\n【全局规则】\n{gz}" if (zh_custom and gz) else (zh_custom or generated["zh"])
+    en = f"{en_custom}\n\n[Global Rules]\n{ge}" if (en_custom and ge) else (en_custom or generated["en"])
+    return {"zh": zh, "en": en}

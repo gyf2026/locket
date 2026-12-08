@@ -115,6 +115,15 @@ CREATE TABLE IF NOT EXISTS agent_sync_configs (
     last_report_at TEXT,
     last_sync_cursor TEXT NOT NULL DEFAULT '',
     last_sync_note TEXT NOT NULL DEFAULT '',
+    last_seen_policy_version TEXT NOT NULL DEFAULT '',
+    applied_schedule_times_json TEXT,
+    applied_sync_scheduled INTEGER,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
 
@@ -419,3 +428,74 @@ def replay_project_updates(
         "last_client": last_client,
         "last_occurred_at": last_occurred_at,
     }
+
+
+def compute_policy_version(
+    *,
+    server_version: str,
+    scopes: Iterable[str],
+    sync_cfg: dict[str, Any],
+    global_zh: str = "",
+    global_en: str = "",
+) -> str:
+    """对服务端版本、有效权限、同步策略与全局/自定义提示词计算稳定的短版本号。"""
+    payload = {
+        "server_version": server_version,
+        "scopes": sorted(scopes),
+        "sync_on_turn": bool(sync_cfg.get("sync_on_turn")),
+        "sync_scheduled": bool(sync_cfg.get("sync_scheduled")),
+        "schedule_times": list(sync_cfg.get("schedule_times") or ["12:00", "18:00"]),
+        "sync_profile_auto": bool(sync_cfg.get("sync_profile_auto")),
+        "custom_zh": (sync_cfg.get("custom_prompt_zh") or "").strip(),
+        "custom_en": (sync_cfg.get("custom_prompt_en") or "").strip(),
+        "global_zh": (global_zh or "").strip(),
+        "global_en": (global_en or "").strip(),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+
+
+def compute_pending_actions(sync_cfg: dict[str, Any], timezone: str) -> list[dict[str, Any]]:
+    """计算 Locket 后台同步策略与客户端上次 ack 状态之间的差集待办动作。"""
+    want_sched = bool(sync_cfg.get("sync_scheduled"))
+    times = list(sync_cfg.get("schedule_times") or ["12:00", "18:00"])
+    confirmed_at = sync_cfg.get("schedule_confirmed_at")
+    applied_sched = sync_cfg.get("applied_sync_scheduled")
+    applied_times = sync_cfg.get("applied_schedule_times")
+
+    if want_sched and not confirmed_at:
+        return [
+            {
+                "type": "configure_schedule",
+                "schedule_times": times,
+                "timezone": timezone,
+                "message": (
+                    f"Locket 已开启定时汇总同步（{', '.join(times)}，时区 {timezone}），"
+                    "请询问用户是否允许在当前客户端配置定时任务，并在完成后调用 ack_sync_status(mode='scheduled', schedule_confirmed=True)。"
+                ),
+            }
+        ]
+    if want_sched and applied_times is not None and sorted(applied_times) != sorted(times):
+        return [
+            {
+                "type": "update_schedule",
+                "from": applied_times,
+                "to": times,
+                "timezone": timezone,
+                "message": (
+                    f"Locket 定时汇总时间已从 {', '.join(applied_times)} 改为 {', '.join(times)}（时区 {timezone}），"
+                    "请提示用户是否更新客户端本地定时任务，并调用 ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) 确认。"
+                ),
+            }
+        ]
+    if not want_sched and applied_sched is True:
+        return [
+            {
+                "type": "disable_schedule",
+                "message": (
+                    "Locket 后台已关闭定时汇总同步，请提示用户是否停用客户端本地对应的定时任务，"
+                    "并调用 ack_sync_status(mode='scheduled', schedule_confirmed=False) 确认。"
+                ),
+            }
+        ]
+    return []

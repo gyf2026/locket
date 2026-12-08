@@ -44,7 +44,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 MAX_PENDING_DEVICES = 32
 SCOPES = ALL_SCOPES  # 细粒度权限与旧版聚合权限
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
@@ -518,7 +518,7 @@ class Store:
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
-            10: _migrate_v10_to_v11,
+            10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -2604,6 +2604,9 @@ class Store:
 
     @staticmethod
     def _sync_dict(r: sqlite3.Row) -> dict[str, Any]:
+        keys = set(r.keys())
+        raw_applied = r["applied_schedule_times_json"] if "applied_schedule_times_json" in keys else None
+        raw_applied_sched = r["applied_sync_scheduled"] if "applied_sync_scheduled" in keys else None
         return {
             "token_name": r["token_name"],
             "sync_on_turn": bool(r["sync_on_turn"]),
@@ -2617,6 +2620,9 @@ class Store:
             "last_report_at": r["last_report_at"],
             "last_sync_cursor": r["last_sync_cursor"],
             "last_sync_note": r["last_sync_note"],
+            "last_seen_policy_version": r["last_seen_policy_version"] if "last_seen_policy_version" in keys else "",
+            "applied_schedule_times": json.loads(raw_applied) if raw_applied is not None else None,
+            "applied_sync_scheduled": None if raw_applied_sched is None else bool(raw_applied_sched),
             "updated_at": r["updated_at"],
         }
 
@@ -3554,6 +3560,9 @@ class Store:
             "last_report_at": None,
             "last_sync_cursor": "",
             "last_sync_note": "",
+            "last_seen_policy_version": "",
+            "applied_schedule_times": None,
+            "applied_sync_scheduled": None,
             "updated_at": None,
         }
 
@@ -3628,12 +3637,59 @@ class Store:
             row = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
             return self._sync_dict(row)
 
+    def get_global_instructions(self) -> dict[str, Any]:
+        rows = self._query(
+            "SELECT key, value, updated_at FROM app_kv"
+            " WHERE key IN ('global_agent_instructions_zh', 'global_agent_instructions_en')"
+        )
+        by_key = {r["key"]: r for r in rows}
+        zh_row = by_key.get("global_agent_instructions_zh")
+        en_row = by_key.get("global_agent_instructions_en")
+        times = [r["updated_at"] for r in (zh_row, en_row) if r is not None and r["updated_at"]]
+        return {
+            "zh": str(zh_row["value"]) if zh_row is not None else "",
+            "en": str(en_row["value"]) if en_row is not None else "",
+            "updated_at": max(times) if times else None,
+        }
+
+    def set_global_instructions(
+        self, *, zh: str | None = None, en: str | None = None, at: datetime | None = None,
+    ) -> dict[str, Any]:
+        now_iso = to_iso(at or utcnow())
+        with self._tx() as c:
+            for col_key, val in (("global_agent_instructions_zh", zh), ("global_agent_instructions_en", en)):
+                if val is None:
+                    continue
+                c.execute(
+                    "INSERT INTO app_kv(key, value, updated_at) VALUES (?, ?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                    (col_key, val.strip(), now_iso),
+                )
+        return self.get_global_instructions()
+
+    def mark_policy_seen(self, token_name: str, policy_version: str, *, at: datetime | None = None) -> None:
+        now_iso = to_iso(at or utcnow())
+        clean_ver = (policy_version or "").strip()[:32]
+        if not clean_ver:
+            return
+        with self._tx() as c:
+            cur = c.execute("SELECT last_seen_policy_version FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+            if cur is not None and cur["last_seen_policy_version"] == clean_ver:
+                return
+            c.execute(
+                "INSERT INTO agent_sync_configs(token_name, last_seen_policy_version, updated_at)"
+                " VALUES (?, ?, ?)"
+                " ON CONFLICT(token_name) DO UPDATE SET last_seen_policy_version=excluded.last_seen_policy_version",
+                (token_name, clean_ver, now_iso),
+            )
+
     def ack_sync_status(
         self,
         token_name: str,
         *,
         mode: str = "",
         schedule_confirmed: bool | None = None,
+        applied_schedule_times: list[str] | None = None,
         cursor: str | None = None,
         note: str = "",
         state: str = "",
@@ -3645,8 +3701,32 @@ class Store:
         with self._tx() as c:
             cur = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
             base = self._sync_dict(cur) if cur else self._default_sync_config(token_name)
-            sched_at = now_iso if schedule_confirmed else base["schedule_confirmed_at"]
-            next_state = state or ("active" if (schedule_confirmed or cursor is not None or mode) else base["client_sync_state"])
+            if schedule_confirmed is True:
+                sched_at = now_iso
+                applied_sched_val: int | None = 1
+                clean_applied = (
+                    [str(t).strip()[:10] for t in applied_schedule_times if str(t).strip()]
+                    if applied_schedule_times is not None
+                    else list(base["schedule_times"])
+                )
+                applied_times_json: str | None = json.dumps(clean_applied, ensure_ascii=False)
+            elif schedule_confirmed is False:
+                sched_at = None
+                applied_sched_val = 0
+                applied_times_json = None
+            else:
+                sched_at = base["schedule_confirmed_at"]
+                applied_sched_val = (
+                    None if base["applied_sync_scheduled"] is None else int(base["applied_sync_scheduled"])
+                )
+                applied_times_json = (
+                    json.dumps(base["applied_schedule_times"], ensure_ascii=False)
+                    if base["applied_schedule_times"] is not None
+                    else None
+                )
+            next_state = state or (
+                "active" if (schedule_confirmed is not None or cursor is not None or mode) else base["client_sync_state"]
+            )
             if next_state == "unconfigured":
                 next_state = "active"
             next_cursor = base["last_sync_cursor"] if cursor is None else str(cursor)[:200]
@@ -3654,11 +3734,14 @@ class Store:
             c.execute(
                 "INSERT INTO agent_sync_configs(token_name, sync_on_turn, sync_scheduled, schedule_times_json,"
                 " sync_profile_auto, custom_prompt_zh, custom_prompt_en, client_sync_state,"
-                " schedule_confirmed_at, last_report_at, last_sync_cursor, last_sync_note, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " schedule_confirmed_at, last_report_at, last_sync_cursor, last_sync_note,"
+                " applied_schedule_times_json, applied_sync_scheduled, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(token_name) DO UPDATE SET"
                 " client_sync_state=excluded.client_sync_state, schedule_confirmed_at=excluded.schedule_confirmed_at,"
                 " last_sync_cursor=excluded.last_sync_cursor, last_sync_note=excluded.last_sync_note,"
+                " applied_schedule_times_json=excluded.applied_schedule_times_json,"
+                " applied_sync_scheduled=excluded.applied_sync_scheduled,"
                 " updated_at=excluded.updated_at",
                 (
                     token_name,
@@ -3673,6 +3756,8 @@ class Store:
                     base["last_report_at"],
                     next_cursor,
                     next_note,
+                    applied_times_json,
+                    applied_sched_val,
                     now_iso,
                 ),
             )
@@ -3754,6 +3839,27 @@ def _split_names(raw: str | None) -> list[str]:
 
 def commitment_key(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _migrate_v11_to_v12(conn: sqlite3.Connection) -> None:
+    """新增全局 Agent 指令 KV 表与客户端策略版本/已应用定时状态追踪字段。"""
+    with conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_kv ("
+            " key TEXT PRIMARY KEY,"
+            " value TEXT NOT NULL DEFAULT '',"
+            " updated_at TEXT NOT NULL"
+            ")"
+        )
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(agent_sync_configs)")}
+        if cols:
+            for col, spec in (
+                ("last_seen_policy_version", "TEXT NOT NULL DEFAULT ''"),
+                ("applied_schedule_times_json", "TEXT"),
+                ("applied_sync_scheduled", "INTEGER"),
+            ):
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE agent_sync_configs ADD COLUMN {col} {spec}")
 
 
 def _migrate_v10_to_v11(conn: sqlite3.Connection) -> None:

@@ -905,21 +905,41 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [savingEdit, setSavingEdit] = useState(false);
   const [copiedEditPrompt, setCopiedEditPrompt] = useState(false);
 
+  // Global instructions state
+  const [globalInst, setGlobalInst] = useState<{ zh: string; en: string; updated_at?: string | null }>({
+    zh: "",
+    en: "",
+    updated_at: null,
+  });
+  const [globalLang, setGlobalLang] = useState<"zh" | "en">(lang);
+  const [savingGlobal, setSavingGlobal] = useState(false);
+
   const isCloudLlm = live.status?.privacy.llm.mode === "cloud";
 
   useEffect(() => {
     setPromptLang(lang);
     setEditPromptLang(lang);
+    setGlobalLang(lang);
   }, [lang]);
 
   const loadTokensAndLog = useCallback(async () => {
     try {
-      const [tokRes, logRes] = await Promise.all([
+      const [tokRes, logRes, globalRes] = await Promise.all([
         apiGet<{ items: TokenInfo[] }>("/api/admin/tokens"),
         apiGet<{ items: AdminLogEntry[] }>("/api/admin/log").catch(() => ({ items: [] })),
+        apiGet<{ zh: string; en: string; updated_at?: string | null }>("/api/admin/agents/global_instructions").catch(() => ({
+          zh: "",
+          en: "",
+          updated_at: null,
+        })),
       ]);
       setTokens(tokRes.items ?? []);
       setLogItems(logRes.items ?? []);
+      setGlobalInst({
+        zh: globalRes.zh ?? "",
+        en: globalRes.en ?? "",
+        updated_at: globalRes.updated_at ?? null,
+      });
     } finally {
       setLoading(false);
     }
@@ -1191,6 +1211,29 @@ export function AgentsView({ live }: AgentsViewProps) {
     }
   };
 
+  const handleSaveGlobalInstructions = async () => {
+    setSavingGlobal(true);
+    try {
+      const res = await act(
+        () =>
+          apiPost<{ zh: string; en: string; updated_at?: string | null }>(
+            "/api/admin/agents/global_instructions",
+            { zh: globalInst.zh, en: globalInst.en },
+          ),
+        t("已保存全局指令，接入的 Agent 将在下次交互时自动感知并同步"),
+      );
+      if (res) {
+        setGlobalInst({
+          zh: res.zh ?? "",
+          en: res.en ?? "",
+          updated_at: res.updated_at ?? null,
+        });
+      }
+    } finally {
+      setSavingGlobal(false);
+    }
+  };
+
   const agentTokens = tokens.filter((tok) => !tok.device && !isPhoneToken(tok));
   const liveTokens = agentTokens.filter((tok) => !tok.revoked);
   const revokedCount = agentTokens.length - liveTokens.length;
@@ -1303,6 +1346,62 @@ export function AgentsView({ live }: AgentsViewProps) {
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>{t("新增接入")}</span>
           </Button>
+        </div>
+      </Card>
+
+      {/* Global Agent Instructions Card */}
+      <Card
+        title={t("全局 Agent 指令")}
+        subtitle={t(
+          "在这里填写对所有已接入 Agent 生效的统一规范。保存后各客户端会在新会话或下次调用 MCP 工具时自动发现并同步最新指令，无需逐个重新复制提示词（仅本人可修改）。",
+        )}
+      >
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-[var(--text-muted)]">
+              {globalInst.updated_at
+                ? t("最近更新：{0}", fmtTime(globalInst.updated_at, lang))
+                : t("当前尚未设置全局指令")}
+            </div>
+            <div className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant={globalLang === "zh" ? "primary" : "default"}
+                onClick={() => setGlobalLang("zh")}
+              >
+                ZH
+              </Button>
+              <Button
+                size="sm"
+                variant={globalLang === "en" ? "primary" : "default"}
+                onClick={() => setGlobalLang("en")}
+              >
+                EN
+              </Button>
+            </div>
+          </div>
+
+          <textarea
+            rows={4}
+            className="lk-input w-full text-xs leading-relaxed"
+            placeholder={t(
+              "例如：所有涉及前端 UI 的修改必须同时核对中英双语词典；每日 18:00 前主动汇总工作进展。",
+            )}
+            value={globalInst[globalLang]}
+            onChange={(e) =>
+              setGlobalInst((prev) => ({
+                ...prev,
+                [globalLang]: e.target.value,
+              }))
+            }
+          />
+
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="primary" disabled={savingGlobal} onClick={handleSaveGlobalInstructions}>
+              {savingGlobal && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              <span>{t("保存并下发")}</span>
+            </Button>
+          </div>
         </div>
       </Card>
 

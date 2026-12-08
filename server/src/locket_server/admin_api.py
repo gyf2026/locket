@@ -297,6 +297,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/tokens", lambda p, b: a.add_token(p, str(b.get("name", "")), list(b.get("scopes") or []))),
         ("POST", "/tokens/revoke", lambda p, b: a.revoke_token(p, str(b.get("name", "")))),
         ("GET", "/connections/options", lambda p, b: a.connection_options(p, _str(b, "client"))),
+        ("GET", "/agents/global_instructions", lambda p, b: a.get_global_instructions(p)),
+        ("POST", "/agents/global_instructions", lambda p, b: a.set_global_instructions(p, _str(b, "zh"), _str(b, "en"))),
         ("GET", "/connections/detail", lambda p, b: a.get_connection_detail(p, _str(b, "name") or "")),
         ("POST", "/connections", lambda p, b: a.create_connection(
             p, str(b.get("client", "")), _list(b, "scopes") or [], str(b.get("via") or "local"), _str(b, "name") or "",

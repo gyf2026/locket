@@ -25,8 +25,9 @@ if TYPE_CHECKING:
 Verify = Callable[[str], Principal | None]
 
 INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用户说话,本地转写并整理成记忆,同时也共享跨客户端的 AI 工作上下文与结构化画像。
-每次开始新会话或权限/同步策略可能变更时,先调用 get_my_permissions 查看当前令牌拥有的细粒度权限(profile/work/commitments/memory/transcript 的 read/write,delete:own/delete:any)以及 sync_policy(sync_on_turn、sync_scheduled、sync_profile_auto)。
-开始对话或切换项目时,用 get_handoff_context(传入 project/repo/path)一次拉取权限允许的用户画像、匹配项目的最新状态和事件时间线,必要时再用 get_current_context、get_profile、list_projects、get_project_state 补充。
+每次开始新会话或权限/同步策略可能变更时,调用 get_handoff_context(传入 project/repo/path 和可选 known_policy_version)或 get_my_permissions,它们会自动下发最新的运行时 instructions、policy_version、sync_policy 与 pending_actions。
+若任一 Locket MCP 工具返回里附带了 `_locket_update`,说明用户在后台修改了规则、同步策略或升级了服务端,请立刻调用 get_my_permissions 获取最新 instructions 并按 pending_actions 询问用户同步本地配置。
+你也可以读取 MCP Resource `locket://instructions/{lang}` 或 `locket://policy/{lang}`（lang 为 zh 或 en）,或调用 MCP Prompt `locket_rules`。
 回答涉及用户过去说过的话时,用 search_memory 检索。使用专名、项目名等短词,把别名和同义词放在 alternatives。
 以 id、time、source 引用证据。需要确认谁说了什么时,用 get_conversation 查转写(需同时有 memory:read 与 transcript:read),以 speaker_confirmed 为优先。
 有 needs_refresh 的摘要正在等待重整,请查原文再归因。交谈 details 提供决定、待办、承诺和参与人。
@@ -34,7 +35,7 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 查看待办、承诺和决定以及核销完成状态时,用 list_commitments 和 set_commitment_done。
 观察到用户偏好、工作流、技术栈或约束时,优先用 report_user_profile(支持 category、key、statement、project、confidence、evidence、observed_at)或 add_observation 写入(需要 profile:write 或 memory:write)。
 完成任务、达成里程碑、切换任务或每轮同步时,优先用 report_work_progress 记录项目进展(project/repo/path、summary、stage、goal、decisions、completed、blockers、resolved_blockers、next_steps、where、occurred_at、event_id/session_id/turn_id),也可用 log_activity。
-上报工作进展与画像时,occurred_at / observed_at 必须填真实发生时间(补录请填历史发生时间,严禁填未来时间),服务端按事件时间重放状态。按 sync_policy 开启定时补漏或每轮同步后,可用 ack_sync_status 回传确认状态。
+上报工作进展与画像时,occurred_at / observed_at 必须填真实发生时间(补录请填历史发生时间,严禁填未来时间),服务端按事件时间重放状态。按 sync_policy 开启定时补漏或每轮同步后,可用 ack_sync_status 回传确认状态与 applied_schedule_times。
 用户问「上次在哪做的」「接着做」时,优先用 get_handoff_context、get_project_state,或 find_activity、get_timeline 查找。不要记录密钥、代码或文档原文、对话原文。
 发现记忆有错(人名听错、日期不对、待办已变)时,先向用户说明要改什么,再用 update_memory 修改并写明理由;修改会留下历史,用户可以恢复。
 删除(forget、delete_work_update、delete_profile_fact)前必须向用户确认;delete:own 只能删除当前令牌创建的记录,删除其他来源需 admin + delete:any。
@@ -68,18 +69,42 @@ def build_mcp(
     instructions = INSTRUCTIONS + (ADMIN_INSTRUCTIONS if admin is not None else "")
     mcp: MCPServer = MCPServer(name="locket", instructions=instructions, version=__version__)
 
-    def run(ctx: Context, fn: Callable[[Principal], Any]) -> Any:
+    def run(ctx: Context, fn: Callable[[Principal], Any], *, piggyback: bool = True) -> Any:
         try:
-            return fn(resolve_principal(ctx.headers, verify, default))
+            principal = resolve_principal(ctx.headers, verify, default)
+            res = fn(principal)
         except (PermissionDenied, InvalidInput, ConsentRequired) as err:
             raise ToolError(str(err)) from None
+        if piggyback and isinstance(res, dict):
+            notice = service.check_policy_update(principal)
+            if notice is not None:
+                res = {**res, "_locket_update": notice}
+        return res
 
-    @mcp.tool(description="查询当前令牌的细粒度权限矩阵、可用工具列表以及管理员配置的同步策略(sync_policy)。无需额外权限。")
-    def get_my_permissions(ctx: Context) -> dict[str, Any]:
-        return run(ctx, service.get_my_permissions)
+    @mcp.resource("locket://instructions/{lang}", mime_type="text/markdown")
+    def instructions_resource(lang: str, ctx: Context) -> str:
+        """动态获取当前令牌的最新 Locket 运行时指令（zh 或 en）。"""
+        return str(run(ctx, lambda p: service.get_runtime_instructions(p, lang), piggyback=False))
+
+    @mcp.resource("locket://policy/{lang}", mime_type="application/json")
+    def policy_resource(lang: str, ctx: Context) -> str:
+        """动态获取当前令牌的权限、sync_policy、pending_actions 与 instructions JSON。"""
+        data = run(ctx, lambda p: service.get_runtime_policy(p, lang), piggyback=False)
+        return json.dumps(data, ensure_ascii=False, indent=2)
+
+    @mcp.prompt("locket_rules", description="获取当前 Locket 令牌最新的全局指令、权限规则与同步策略")
+    def locket_rules_prompt(ctx: Context, lang: str = "zh") -> str:
+        return str(run(ctx, lambda p: service.get_runtime_instructions(p, lang), piggyback=False))
 
     @mcp.tool(
-        description="会话开始或切换工作区时一次性拉取交接上下文:返回权限自省、sync_policy,以及按权限过滤的长期画像、匹配项目状态(按事件时间排序的最近进展)或活跃项目列表、最近摘要。需要任意 read 权限。"
+        description="查询当前令牌的细粒度权限矩阵、可用工具列表、同步策略(sync_policy)、待处理同步动作(pending_actions)以及最新运行时指令(instructions)。"
+        "可传 known_policy_version 做增量校验，未变更时跳过下发 instructions。无需额外权限。"
+    )
+    def get_my_permissions(ctx: Context, lang: str = "zh", known_policy_version: str = "") -> dict[str, Any]:
+        return run(ctx, lambda p: service.get_my_permissions(p, lang=lang, known_policy_version=known_policy_version), piggyback=False)
+
+    @mcp.tool(
+        description="会话开始或切换工作区时一次性拉取交接上下文:返回精简权限、sync_policy、policy_version、待确认动作(pending_actions)、最新 instructions(传 known_policy_version 未变更时省略),以及长期画像与项目进展。需要任意 read 权限。"
     )
     def get_handoff_context(
         ctx: Context,
@@ -90,6 +115,8 @@ def build_mcp(
         include_work: bool = True,
         include_recent_memory: bool = False,
         limit: int = 5,
+        known_policy_version: str = "",
+        lang: str = "zh",
     ) -> dict[str, Any]:
         return run(
             ctx,
@@ -102,7 +129,10 @@ def build_mcp(
                 include_work=include_work,
                 include_recent_memory=include_recent_memory,
                 limit=limit,
+                known_policy_version=known_policy_version,
+                lang=lang,
             ),
+            piggyback=False,
         )
 
     @mcp.tool(description="读取用户最近一段时间的记忆(默认 30 分钟)和最新的长期画像。适合在对话开始时调用。需要 read。")
@@ -342,19 +372,26 @@ def build_mcp(
     def get_timeline(ctx: Context, date: str | None = None) -> dict[str, Any]:
         return run(ctx, lambda p: service.get_timeline(p, date))
 
-    @mcp.tool(description="确认或回传客户端同步策略执行状态(如已配置定时任务 schedule_confirmed=true、同步游标 cursor 或说明 note)。需要 work:write 或 profile:write。")
+    @mcp.tool(description="确认或回传客户端同步策略执行状态(如已配置定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。需要 work:write 或 profile:write。")
     def ack_sync_status(
         ctx: Context,
         mode: str = "",
         schedule_confirmed: bool | None = None,
+        applied_schedule_times: list[str] | None = None,
         cursor: str | None = None,
         note: str = "",
     ) -> dict[str, Any]:
         return run(
             ctx,
             lambda p: service.ack_sync_status(
-                p, mode=mode, schedule_confirmed=schedule_confirmed, cursor=cursor, note=note,
+                p,
+                mode=mode,
+                schedule_confirmed=schedule_confirmed,
+                applied_schedule_times=applied_schedule_times,
+                cursor=cursor,
+                note=note,
             ),
+            piggyback=False,
         )
 
     @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 delete:own(仅删自己)或 admin+delete:any。")
