@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckSquare, History, Loader2, MessageSquareText, Pencil, RotateCcw, Sparkles, UserCheck } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge } from "../components/Badge";
@@ -47,6 +47,7 @@ export function MemoryInspectorDrawer({
   const [alsoEnroll, setAlsoEnroll] = useState(false);
   const [savingSpeaker, setSavingSpeaker] = useState(false);
   const [speakerUpdatedBanner, setSpeakerUpdatedBanner] = useState(false);
+  const speakerInputRef = useRef<HTMLInputElement | null>(null);
 
   // Correct tab state
   const [correctNote, setCorrectNote] = useState("");
@@ -378,6 +379,7 @@ export function MemoryInspectorDrawer({
                       <span>{t("全选／取消全选")}</span>
                     </Button>
                     <input
+                      ref={speakerInputRef}
                       type="text"
                       value={speakerPerson}
                       onChange={(e) => setSpeakerPerson(e.target.value)}
@@ -403,7 +405,7 @@ export function MemoryInspectorDrawer({
                     <span>
                       <span className="font-medium">{t("同时录入该录音设备的声纹")}</span>
                       <span className="block text-[var(--text-muted)]">
-                        {t("录入声纹需要选中同一设备仍保留录音的片段，并包含至少 10 秒清晰的单人语音。")}
+                        {t("选择单条超过 15 字的单人清晰长句（或多条合计超过 15 字）即可直接登记该设备声纹。")}
                       </span>
                     </span>
                   </label>
@@ -464,11 +466,33 @@ export function MemoryInspectorDrawer({
                             <p className="m-0 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
                               {seg.text}
                             </p>
-                            {seg.has_audio && (
-                              <div className="pt-1">
-                                <AudioPlayer segmentId={seg.id} compact />
-                              </div>
-                            )}
+                            {seg.has_audio && (() => {
+                              const charCount = seg.text.replace(/\s+/g, "").length;
+                              const isLongSentence = charCount > 15;
+                              return (
+                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                  <AudioPlayer segmentId={seg.id} compact />
+                                  <Button
+                                    size="sm"
+                                    variant={isLongSentence ? "primary" : "default"}
+                                    title={
+                                      isLongSentence
+                                        ? t("长句可直接登记声纹")
+                                        : t("选择多条合计超过 15 字或选长句")
+                                    }
+                                    onClick={() => {
+                                      setLabelingMode(true);
+                                      setAlsoEnroll(true);
+                                      setSelectedSegIds((prev) => ({ ...prev, [seg.id]: true }));
+                                      requestAnimationFrame(() => speakerInputRef.current?.focus());
+                                    }}
+                                  >
+                                    <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>{t("登记声纹")}</span>
+                                  </Button>
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
                       </div>

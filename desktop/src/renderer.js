@@ -20,7 +20,14 @@ let capture;
 let packets = [];
 let startedAt = 0;
 let pendingWrite = Promise.resolve();
+let voicePanelOpen = false;
+let voiceRecording = false;
+let voiceBusy = false;
+let voiceElapsedS = 0;
+let voiceDoneResult = null;
+let voiceSession = null;
 const CLIP_PACKETS = 100;
+const VOICE_MAX_S = 25;
 
 function viaLabel(config) {
   const via = config?.via || (config?.mode === "local" ? "local" : "remote");
@@ -52,9 +59,11 @@ function applyLanguage() {
 function render(status = current) {
   current = status;
   const config = current?.config;
+  const isVoiceActive = voiceRecording || voiceBusy;
   const showSetup = !config || reauthorizing;
+
   ui.reauth.hidden = !config;
-  ui.reauth.disabled = busy || Boolean(capture);
+  ui.reauth.disabled = busy || Boolean(capture) || isVoiceActive;
   ui["connected-panel"].hidden = showSetup;
   ui["setup-panel"].hidden = !showSetup;
   ui["cancel-reauth"].hidden = !config || !reauthorizing;
@@ -68,16 +77,38 @@ function render(status = current) {
   ui["connection-detail"].hidden = !detail;
   ui["connection-detail"].textContent = t(detail);
 
-  ui.import.disabled = ui["pair-url"].disabled = ui["pair-submit"].disabled = busy || Boolean(capture);
-  ui.record.disabled = busy || !isConnected;
+  ui.import.disabled = ui["pair-url"].disabled = ui["pair-submit"].disabled = busy || Boolean(capture) || isVoiceActive;
+  ui.record.disabled = busy || !isConnected || isVoiceActive;
   ui.record.textContent = t(capture ? "停止录音" : "开始录音并上传");
   ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
   ui["recording-status"].textContent = t(capture ? "正在录音。最小化后继续录音和上传。" : "录音已关闭。开始后可以最小化。");
+
+  ui["voice-open"].disabled = !isConnected || busy || isVoiceActive;
+  ui["voice-panel"].hidden = !voicePanelOpen;
+  ui["voice-live-badge"].hidden = !voiceRecording;
+  ui["voice-elapsed"].textContent = voiceBusy
+    ? t("正在上传声纹录音…")
+    : voiceRecording
+      ? t(`已录制 ${voiceElapsedS} 秒`)
+      : "";
+  ui["voice-peak"].value = voiceSession ? voiceSession.peak : 0;
+  ui["voice-start"].hidden = voiceRecording;
+  ui["voice-start"].disabled = busy || voiceBusy || !isConnected;
+  ui["voice-stop"].hidden = !voiceRecording;
+  ui["voice-stop"].disabled = voiceBusy;
+  ui["voice-cancel"].hidden = !voiceRecording;
+  ui["voice-cancel"].disabled = voiceBusy;
+  ui["voice-close"].hidden = voiceRecording;
+  ui["voice-close"].disabled = voiceBusy;
+  ui["voice-done"].hidden = !voiceDoneResult;
+  ui["voice-open-console"].hidden = !voiceDoneResult || !config?.console;
+  ui["voice-open-console"].disabled = busy || !isConnected || voiceBusy;
+
   ui.admin.disabled = busy || !isConnected || !config?.console;
   ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken;
   ui["console-tip"].textContent = t(tokenCopied ? "令牌已复制，请粘贴到网页控制台的登录框。" : consoleTip);
   const { pending, uploading, error } = current?.upload || {};
-  ui.retry.disabled = busy || !isConnected || !pending || uploading;
+  ui.retry.disabled = busy || !isConnected || !pending || uploading || isVoiceActive;
   ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).map(t).join(" · ");
 }
 
@@ -176,6 +207,161 @@ async function connect() {
   }
 }
 
+function measureLevel(buffer) {
+  const samples = new Int16Array(buffer);
+  if (!samples.length) return 0;
+  let sumSquares = 0;
+  let maxAbs = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const norm = samples[i] / 32768;
+    const abs = norm < 0 ? -norm : norm;
+    if (abs > maxAbs) maxAbs = abs;
+    sumSquares += norm * norm;
+  }
+  const rms = Math.sqrt(sumSquares / samples.length);
+  return Math.min(1, Math.max(maxAbs * 0.4, rms * 2.5));
+}
+
+async function teardownVoiceSession(session) {
+  if (!session) return;
+  clearInterval(session.timerId);
+  session.node.port.onmessage = null;
+  session.stream.getTracks().forEach(track => track.stop());
+  session.source.disconnect();
+  await session.context.close().catch(() => {});
+}
+
+async function stopAndUploadVoiceSample() {
+  const session = voiceSession;
+  if (!session || !voiceRecording || voiceBusy) return;
+  voiceRecording = false;
+  voiceBusy = true;
+  voiceSession = null;
+  render();
+  try {
+    await teardownVoiceSession(session);
+    const totalBytes = session.chunks.reduce((sum, buf) => sum + buf.byteLength, 0);
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const buf of session.chunks) {
+      combined.set(new Uint8Array(buf), offset);
+      offset += buf.byteLength;
+    }
+    const res = await api.uploadVoiceSample(combined.buffer);
+    voiceDoneResult = res;
+    if (res?.resume && !capture) {
+      await start();
+    }
+  } catch (error) {
+    const r = await api.setVoiceSampleActive(false).catch(() => null);
+    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+    if (r?.resume && !capture) {
+      await start().catch(() => {});
+    }
+  } finally {
+    voiceBusy = false;
+    render();
+  }
+}
+
+async function cancelVoiceSample(errorMsg = "") {
+  const session = voiceSession;
+  if (voiceBusy) return;
+  voiceRecording = false;
+  voiceBusy = true;
+  voiceSession = null;
+  render();
+  try {
+    await teardownVoiceSession(session);
+    const res = await api.setVoiceSampleActive(false);
+    if (errorMsg) message(errorMsg);
+    if (res?.resume && !capture) {
+      await start();
+    }
+  } catch (error) {
+    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+  } finally {
+    voiceBusy = false;
+    render();
+  }
+}
+
+async function startVoiceSample() {
+  if (voiceRecording || voiceBusy || busy || !current?.connected) return;
+  voiceBusy = true;
+  voiceDoneResult = null;
+  voiceElapsedS = 0;
+  message("");
+  render();
+
+  let stream;
+  let context;
+  try {
+    await api.setVoiceSampleActive(true);
+    if (capture) {
+      await stop();
+    }
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
+    context = new AudioContext({ sampleRate: 16000 });
+    await context.audioWorklet.addModule("./pcm.js");
+    const node = new AudioWorkletNode(context, "locket-pcm", {
+      numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: "explicit",
+    });
+    const source = context.createMediaStreamSource(stream);
+    const mutedOutput = context.createGain();
+    mutedOutput.gain.value = 0;
+    source.connect(node).connect(mutedOutput).connect(context.destination);
+    await context.resume();
+
+    const session = {
+      startedAtMs: Date.now(),
+      timerId: 0,
+      chunks: [],
+      stream,
+      context,
+      source,
+      node,
+      peak: 0,
+    };
+    node.port.onmessage = ({ data }) => {
+      if (voiceSession !== session || !voiceRecording) return;
+      session.chunks.push(data);
+      session.peak = measureLevel(data);
+      ui["voice-peak"].value = session.peak;
+    };
+    session.timerId = setInterval(() => {
+      if (voiceSession !== session || !voiceRecording) return;
+      const elapsed = Math.floor((Date.now() - session.startedAtMs) / 1000);
+      if (elapsed !== voiceElapsedS) {
+        voiceElapsedS = elapsed;
+        ui["voice-elapsed"].textContent = t(`已录制 ${voiceElapsedS} 秒`);
+      }
+      if (Date.now() - session.startedAtMs >= VOICE_MAX_S * 1000) {
+        void stopAndUploadVoiceSample();
+      }
+    }, 200);
+    stream.getAudioTracks()[0]?.addEventListener("ended", () => {
+      if (voiceSession === session && voiceRecording) {
+        void cancelVoiceSample("麦克风连接中断");
+      }
+    }, { once: true });
+
+    voiceSession = session;
+    voiceRecording = true;
+  } catch (error) {
+    stream?.getTracks().forEach(track => track.stop());
+    await context?.close().catch(() => {});
+    const r = await api.setVoiceSampleActive(false).catch(() => null);
+    message(`无法开始录音，请检查麦克风权限。${error?.message ? " " + error.message : ""}`);
+    if (r?.resume && !capture) {
+      await start().catch(() => {});
+    }
+  } finally {
+    voiceBusy = false;
+    render();
+  }
+}
+
 ui.language.onclick = () => {
   language = language === "zh" ? "en" : "zh";
   localStorage.setItem(languageKey, language);
@@ -215,12 +401,29 @@ ui["pair-form"].onsubmit = event => {
 };
 ui.record.onclick = () => task(() => capture ? stop() : start());
 ui.retry.onclick = () => task(api.retry);
-ui.admin.onclick = () => task(api.openConsole);
+ui.admin.onclick = () => task(() => api.openConsole("/console/overview"));
 ui["copy-token"].onclick = () => task(async () => {
   await api.copyConsoleToken();
   tokenCopied = true;
 });
 ui.minimize.onclick = () => task(api.minimize);
+ui["voice-open"].onclick = () => {
+  if (!current?.connected || busy || voiceBusy || voiceRecording) return;
+  voicePanelOpen = true;
+  voiceDoneResult = null;
+  message("");
+  render();
+};
+ui["voice-close"].onclick = () => {
+  if (voiceRecording || voiceBusy) return;
+  voicePanelOpen = false;
+  voiceDoneResult = null;
+  render();
+};
+ui["voice-start"].onclick = () => { void startVoiceSample(); };
+ui["voice-stop"].onclick = () => { void stopAndUploadVoiceSample(); };
+ui["voice-cancel"].onclick = () => { void cancelVoiceSample(); };
+ui["voice-open-console"].onclick = () => task(() => api.openConsole("/console/models?tab=voice"));
 api.onProgress(text => {
   if (current && text === "已连接" && !current.connected) {
     render({ ...current, connected: true, connectionDetail: "" });

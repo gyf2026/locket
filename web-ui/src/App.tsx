@@ -8,7 +8,7 @@ import { ConsoleApp } from "./console/ConsoleApp";
 import { I18nProvider, useI18n } from "./i18n";
 import { JournalApp } from "./journal/JournalApp";
 import { QuickNoteModal } from "./journal/QuickNoteModal";
-import { onUnauthorized } from "./lib/api";
+import { bootstrapTokenFromHash, onUnauthorized } from "./lib/api";
 import { useTheme } from "./lib/theme";
 import { useLiveStatus } from "./lib/useLiveStatus";
 import { useHashRoute } from "./router";
@@ -29,6 +29,17 @@ function AppShell() {
       setNeedsToken(true);
     });
   }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (bootstrapTokenFromHash()) {
+        setNeedsToken(false);
+        void live.refreshNow();
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [live.refreshNow]);
 
   useEffect(() => {
     document.title =

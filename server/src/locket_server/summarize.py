@@ -26,6 +26,8 @@ PROFILE_JOB = "profile"
 PROFILE_REVIEW_JOB = "profile_review"
 COMMITMENT_REVIEW_JOB = "commitment_review"
 REVIEW_INTERVAL = timedelta(hours=6)
+CONTINUATION_LOOKBACK = timedelta(hours=6)
+SUMMARY_SEGMENT_LIMIT = 5000
 REVIEW_KINDS = ["summary", "conversation", "observation", "activity"]
 
 SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户随身设备在一段时间内听到的语音转写,
@@ -44,6 +46,17 @@ SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户随
 - people 是提到的人名或称呼(如「老王」),不要写「我」「他人」。keywords 是 3 到 6 个便于检索的关键词。
 - 遇到「以下是录制声纹，不需要保存到记忆」或明显同义的声纹采样声明，忽略声明及随后用于采样的朗读。纯声纹采样返回 {{"skip": true}}。同一窗口如果还有独立的正常对话，只整理正常对话。
 - 没有实质内容(只有寒暄、噪声、无意义片段)时输出 {{"skip": true}}。"""
+
+CONTINUATION_PROMPT_GUIDE = (
+    "\n- 若输入同时提供了「上一阶段整理（同一输入源）」，请结合语义判断新转写与上一阶段是否为同一场谈话/同一场景的接续：\n"
+    '  1. 完全属于新话题或新场景：按上述标准格式输出单个 JSON 对象（可附加 "continuation": "none"）；若这段新转写本身明显包含多个互不相关的独立场景，也可输出 {"items": [{"start_line": 起始行号, "end_line": 结束行号, ...}, ...]} 进行切分。\n'
+    '  2. 整段新转写都是上一阶段的接续：输出 {"continuation": "merge", ...}，并给出覆盖「上一阶段 + 新增转写」完整内容的 title、summary、topics、people、keywords 及相应待办/决定字段。\n'
+    '  3. 前半部分延续上一阶段、从某一行开始明显切入新场景：输出 {"continuation": "split", "split_before_line": 新场景起始行号, "merged": {...合并到上一阶段的完整对象...}, "new_items": [{"start_line": 起始行号, "end_line": 结束行号, ...}]}。'
+)
+MULTI_SCENE_PROMPT_GUIDE = (
+    "\n- 若这段转写明显横跨多个互不相关的独立场景或话题，可输出 "
+    '{"items": [{"start_line": 起始行号, "end_line": 结束行号, ...}, ...]} 分别整理（按每行开头的 #行号 切分）；同一场谈话请合并为单个对象输出。'
+)
 
 SUMMARY_TASK = "用 1 到 3 句话总结这段时间用户在做什么、想了什么、有哪些待办和时间点。"
 SUMMARY_SCHEMA = (
@@ -93,8 +106,8 @@ class Summarizer:
         chat: ChatClient | None,
         tz: tzinfo,
         gap: timedelta = timedelta(minutes=15),
-        settle: timedelta = timedelta(minutes=2),
-        max_chars: int = 6000,
+        settle: timedelta = timedelta(minutes=5),
+        max_chars: int = 50_000,
         vocabulary: tuple[str, ...] = (),
         focus: str = "",
         ignore: str = "",
@@ -138,9 +151,9 @@ class Summarizer:
     def pending(self) -> int:
         """还没整理的转写句数。"""
         job = self.store.get_job(SUMMARY_JOB)
-        return len(self.store.segments_after(int(job.cursor) if job and job.cursor else 0, for_summary=True)) + len(
-            self.store.unorganized_corrections(),
-        )
+        return len(self.store.segments_after(
+            int(job.cursor) if job and job.cursor else 0, limit=SUMMARY_SEGMENT_LIMIT, for_summary=True,
+        )) + len(self.store.unorganized_corrections())
 
     # ---- 摘要 ----
 
@@ -150,51 +163,63 @@ class Summarizer:
             return None
         job = self.store.get_job(SUMMARY_JOB)
         cursor = int(job.cursor) if job and job.cursor else 0
-        segments = self.store.segments_after(cursor, for_summary=True)
+        segments = self.store.segments_after(cursor, limit=SUMMARY_SEGMENT_LIMIT, for_summary=True)
         written = 0
         refresh_failed = False
         for mid, revision in self.store.summary_refreshes():
             window = [
                 Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
                         item.language, item.text, item.speaker, item.speaker_label)
-                for item in self.store.summary_transcript(f"m:{mid}")
+                for item in self.store.summary_transcript(f"m:{mid}", limit=SUMMARY_SEGMENT_LIMIT)
             ]
             refreshed = self._organize_window(window, now, cursor, refresh=(mid, revision))
-            if not refreshed:
+            if refreshed is None or refreshed < 0:
                 refresh_failed = refreshed is None
                 break
-            written += 1
+            written += refreshed
         for window in self._windows(self.store.unorganized_corrections(), now, timedelta(0)):
             result = self._organize_window(window, now, cursor, retry_skipped=True)
-            if not result:
+            if result is None or result < 0:
                 refresh_failed = refresh_failed or result is None
                 break
-            written += int(result == "written")
+            written += result
         for window in self._windows(segments, now, self.settle if settle is None else settle):
             saved = self._organize_window(window, now, cursor)
             if saved is None:
                 return None if written == 0 else written
-            if not saved:
+            if saved < 0:
                 break
             job = self.store.get_job(SUMMARY_JOB)
             cursor = int(job.cursor) if job and job.cursor else 0
-            written += int(saved == "written")
+            written += saved
         return None if refresh_failed and written == 0 else written
 
-    def _organize_window(
-        self, window: list[Segment], now: datetime, cursor: int, refresh: tuple[int, int] | None = None,
-        *, retry_skipped: bool = False,
-    ) -> str | None:
-        conversation = _is_conversation(window)
-        reply = self._ask(self._summary_prompt(conversation), self._format_segments(window)) if window else ""
-        if reply is None:
+    def _previous_context(self, window: list[Segment]) -> tuple[MemoryItem, list[Segment]] | None:
+        sources = sorted({s.source for s in window if s.source})
+        if not sources:
             return None
-        data = parse_json_object(reply) or {"summary": reply}
+        win_start = from_iso(min(s.started_at for s in window))
+        win_end = from_iso(max(s.ended_at for s in window))
+        day_start = datetime.combine(win_start.astimezone(self.tz).date(), time.min, self.tz)
+        since = max(day_start, win_start - CONTINUATION_LOOKBACK)
+        return self.store.latest_summary_for_sources(
+            sources, before_start=win_start, before_end=win_end, since=since,
+        )
+
+    @staticmethod
+    def _build_memory_payload(
+        data: dict[str, Any], segs: list[Segment], *, prev_item: MemoryItem | None = None,
+    ) -> tuple[str, str, str | None, dict[str, Any], dict[str, list[str]]]:
         body = "" if data.get("skip") else str(data.get("summary") or "").strip()
         details: dict[str, Any] = {k: values for k in DETAIL_FIELDS if (values := _str_list(data.get(k)))}
-        participants = list(dict.fromkeys(
-            s.speaker_label or s.speaker for s in window if s.speaker_label or s.speaker
-        ))
+        seg_participants = [s.speaker_label or s.speaker for s in segs if s.speaker_label or s.speaker]
+        if prev_item is not None:
+            prev_participants = prev_item.details.get("participants", []) if isinstance(prev_item.details, dict) else []
+            participants = list(dict.fromkeys([*prev_participants, *seg_participants]))
+            is_conv = prev_item.kind == "conversation" or _is_conversation(segs)
+        else:
+            participants = list(dict.fromkeys(seg_participants))
+            is_conv = _is_conversation(segs)
         if participants:
             details["participants"] = participants
         people = [label[7:] for label in participants if label.startswith("person:")]
@@ -204,14 +229,156 @@ class Summarizer:
             "keyword": _str_list(data.get("keywords")),
         }
         title = str(data.get("title") or "").strip()[:60] or None
-        if refresh and not body:
-            body, title, details, tags = "这段转写没有提取到可整理的内容。", None, {}, {}
+        kind = "conversation" if is_conv else "summary"
+        text = render_text(body, details) if body else ""
+        return kind, text, title, details, tags
+
+    @staticmethod
+    def _slice_items(
+        segs: list[Segment], line_offset: int, raw_items: list[Any],
+    ) -> list[tuple[list[Segment], dict[str, Any]]]:
+        items = [x for x in raw_items if isinstance(x, dict)]
+        if not items or not segs:
+            return []
+        if len(items) == 1:
+            return [(segs, items[0])]
+        n = len(segs)
+
+        def _line_int(val: Any) -> int | None:
+            return val if type(val) is int else None
+
+        indexed = list(enumerate(items))
+        indexed.sort(key=lambda pair: (_line_int(pair[1].get("start_line")) or 10**9, pair[0]))
+        ordered = [item for _, item in indexed]
+        slices: list[tuple[int, int, dict[str, Any]]] = []
+        cursor = 0
+        total = len(ordered)
+        for i, item in enumerate(ordered):
+            remaining = total - i - 1
+            raw_start = _line_int(item.get("start_line"))
+            if raw_start is not None:
+                s_idx = max(cursor, min(n - 1 - remaining, raw_start - 1 - line_offset))
+            else:
+                s_idx = cursor
+            if i == total - 1:
+                e_idx = n
+            else:
+                raw_end = _line_int(item.get("end_line"))
+                next_raw_start = _line_int(ordered[i + 1].get("start_line"))
+                if raw_end is not None:
+                    e_idx = max(s_idx + 1, min(n - remaining, raw_end - line_offset))
+                elif next_raw_start is not None:
+                    e_idx = max(s_idx + 1, min(n - remaining, next_raw_start - 1 - line_offset))
+                else:
+                    e_idx = s_idx + 1
+            slices.append((s_idx, e_idx, item))
+            cursor = e_idx
+        if cursor < n:
+            last_s, _, last_item = slices[-1]
+            slices[-1] = (last_s, n, last_item)
+        return [(segs[s_idx:e_idx], item) for s_idx, e_idx, item in slices]
+
+    def _organize_window(
+        self, window: list[Segment], now: datetime, cursor: int, refresh: tuple[int, int] | None = None,
+        *, retry_skipped: bool = False,
+    ) -> int | None:
+        conversation = _is_conversation(window)
+        prev_ctx = self._previous_context(window) if (window and refresh is None and not retry_skipped) else None
+        allow_split = bool(window and refresh is None and not retry_skipped and len(window) >= 4)
+        if window:
+            system_prompt = self._summary_prompt(conversation, has_previous=prev_ctx is not None, allow_split=allow_split)
+            user_content = self._format_segments(window, prev_ctx=prev_ctx)
+            reply = self._ask(system_prompt, user_content)
+        else:
+            reply = ""
+        if reply is None:
+            return None
+        data = parse_json_object(reply) or {"summary": reply}
         source_id = self.store.ensure_source(SYSTEM_SOURCE, "system")
+
+        if prev_ctx is not None and refresh is None and not retry_skipped:
+            prev_item, _ = prev_ctx
+            prev_mid = int(prev_item.id[2:])
+            cont = str(data.get("continuation") or "").strip().lower()
+            if cont == "merge":
+                if data.get("skip"):
+                    saved = self.store.save_summary_plan(source_id, window, now, cursor, new_entries=[])
+                    return 0 if saved else -1
+                kind, text, title, details, tags = self._build_memory_payload(data, window, prev_item=prev_item)
+                if not text:
+                    saved = self.store.save_summary_plan(source_id, window, now, cursor, new_entries=[])
+                    return 0 if saved else -1
+                saved = self.store.save_summary_plan(
+                    source_id, window, now, cursor,
+                    merge_target=(prev_mid, window, kind, text, title, details, tags),
+                )
+                return 1 if saved else -1
+            if cont == "split":
+                split_before = data.get("split_before_line")
+                merged_obj = data.get("merged")
+                new_items_raw = data.get("new_items")
+                if type(split_before) is int and 2 <= split_before <= len(window) and isinstance(merged_obj, dict):
+                    head, tail = window[: split_before - 1], window[split_before - 1 :]
+                    merge_target = None
+                    if not merged_obj.get("skip"):
+                        m_kind, m_text, m_title, m_details, m_tags = self._build_memory_payload(
+                            merged_obj, head, prev_item=prev_item,
+                        )
+                        merge_target = (prev_mid, head, m_kind, m_text, m_title, m_details, m_tags)
+                    sliced_new = self._slice_items(tail, split_before - 1, new_items_raw if isinstance(new_items_raw, list) else [])
+                    if not sliced_new:
+                        sliced_new = [(tail, data if "summary" in data else {})]
+                    new_entries = [
+                        (s_segs, *self._build_memory_payload(item_obj, s_segs))
+                        for s_segs, item_obj in sliced_new
+                    ]
+                    saved = self.store.save_summary_plan(
+                        source_id, window, now, cursor, merge_target=merge_target, new_entries=new_entries,
+                    )
+                    if not saved:
+                        return -1
+                    updated_count = 1 if (merge_target and merge_target[3]) else 0
+                    created_count = sum(1 for entry in new_entries if entry[2])
+                    return updated_count + created_count
+                if type(split_before) is int and split_before > len(window) and isinstance(merged_obj, dict):
+                    if merged_obj.get("skip"):
+                        saved = self.store.save_summary_plan(source_id, window, now, cursor, new_entries=[])
+                        return 0 if saved else -1
+                    kind, text, title, details, tags = self._build_memory_payload(merged_obj, window, prev_item=prev_item)
+                    if not text:
+                        saved = self.store.save_summary_plan(source_id, window, now, cursor, new_entries=[])
+                        return 0 if saved else -1
+                    saved = self.store.save_summary_plan(
+                        source_id, window, now, cursor,
+                        merge_target=(prev_mid, window, kind, text, title, details, tags),
+                    )
+                    return 1 if saved else -1
+
+        raw_items = data.get("items")
+        if refresh is None and not retry_skipped and isinstance(raw_items, list) and raw_items:
+            sliced = self._slice_items(window, 0, raw_items)
+            if sliced:
+                new_entries = [
+                    (s_segs, *self._build_memory_payload(item_obj, s_segs))
+                    for s_segs, item_obj in sliced
+                ]
+                saved = self.store.save_summary_plan(source_id, window, now, cursor, new_entries=new_entries)
+                if not saved:
+                    return -1
+                return sum(1 for entry in new_entries if entry[2])
+
+        kind, text, title, details, tags = self._build_memory_payload(data, window)
+        if refresh and not text:
+            body = "这段转写没有提取到可整理的内容。"
+            title, details, tags = None, {}, {}
+            text = render_text(body, details)
         saved = self.store.save_summary(
-            source_id, window, now, cursor, "conversation" if conversation else "summary",
-            render_text(body, details) if body else "", title, details, tags, refresh, retry_skipped=retry_skipped,
+            source_id, window, now, cursor, kind,
+            text, title, details, tags, refresh, retry_skipped=retry_skipped,
         )
-        return ("written" if body else "skipped") if saved else ""
+        if not saved:
+            return -1
+        return 1 if text else 0
 
     def _windows(self, segments: list[Segment], now: datetime, settle: timedelta) -> list[list[Segment]]:
         windows: list[list[Segment]] = []
@@ -235,7 +402,7 @@ class Summarizer:
             windows.append(current)
         return windows
 
-    def _summary_prompt(self, is_conversation: bool) -> str:
+    def _summary_prompt(self, is_conversation: bool, *, has_previous: bool = False, allow_split: bool = False) -> str:
         topics = [t["value"] for t in self.store.tag_counts("topic", limit=30)]
         prompt = SUMMARY_PROMPT.format(
             task=CONVERSATION_TASK if is_conversation else SUMMARY_TASK,
@@ -246,12 +413,42 @@ class Summarizer:
             prompt += f"\n- 重点关注：{self.focus.strip()}"
         if self.ignore.strip():
             prompt += f"\n- 忽略不整理：{self.ignore.strip()}"
+        if has_previous:
+            prompt += CONTINUATION_PROMPT_GUIDE
+        elif allow_split:
+            prompt += MULTI_SCENE_PROMPT_GUIDE
         return prompt
 
-    def _format_segments(self, window: list[Segment]) -> str:
+    def _format_previous_context(self, prev: MemoryItem, tail: list[Segment]) -> str:
+        budget = min(1500, max(200, self.max_chars // 6))
+        start_local = self._local(prev.at)
+        end_local = self._local(prev.ended_at or prev.at)
+        kind_label = MATERIAL_LABELS.get(prev.kind, "摘要")
+        header_lines = [
+            f"上一阶段整理（同一输入源，时间 {start_local:%H:%M}–{end_local:%H:%M}，类型：{kind_label}）",
+        ]
+        if prev.title:
+            header_lines.append(f"标题：{prev.title}")
+        summary_body = split_body(prev.text, prev.details) if prev.text else ""
+        if summary_body:
+            header_lines.append(f"摘要：{summary_body[:max(80, budget // 2)]}")
+        block = "\n".join(header_lines)
+        if tail and len(block) + 40 < budget:
+            tail_lines = [
+                f"[{self._local(s.started_at):%H:%M:%S}–{self._local(s.ended_at):%H:%M:%S} {_speaker_label(s)}] {s.text}"
+                for s in tail[-4:]
+            ]
+            tail_section = "\n末尾片段：\n" + "\n".join(tail_lines)
+            if len(block) + len(tail_section) <= budget:
+                block += tail_section
+        return block[:budget]
+
+    def _format_segments(
+        self, window: list[Segment], *, prev_ctx: tuple[MemoryItem, list[Segment]] | None = None,
+    ) -> str:
         transcript = "\n".join(
-            f"[{self._local(s.started_at):%H:%M:%S}–{self._local(s.ended_at):%H:%M:%S} {_speaker_label(s)}] {s.text}"
-            for s in window
+            f"#{idx} [{self._local(s.started_at):%H:%M:%S}–{self._local(s.ended_at):%H:%M:%S} {_speaker_label(s)}] {s.text}"
+            for idx, s in enumerate(window, 1)
         )
         texts = [s.text for s in window]
         joined = "\n".join(texts)
@@ -260,11 +457,18 @@ class Summarizer:
         candidates = unique_aliases(learned)[:8]
         phonetic = suggestions(texts, [*self.vocabulary, *self.store.known_vocabulary()])
         candidates.extend(pair for pair in phonetic if normalized(pair[0]) not in learned_forms)
-        if not candidates:
-            return transcript
-        return "读音候选（转写写法 → 可能的名称）\n" + "\n".join(
-            f"{written} → {name}" for written, name in candidates[:8]
-        ) + "\n\n原始转写\n" + transcript
+        sections: list[str] = []
+        if prev_ctx is not None:
+            sections.append(self._format_previous_context(*prev_ctx))
+        if candidates:
+            sections.append(
+                "读音候选（转写写法 → 可能的名称）\n"
+                + "\n".join(f"{written} → {name}" for written, name in candidates[:8]),
+            )
+        if sections:
+            sections.append("原始转写\n" + transcript)
+            return "\n\n".join(sections)
+        return transcript
 
     # ---- 画像 ----
 

@@ -134,4 +134,12 @@ async function claimPairing(send, rawInput) {
   return config;
 }
 
-module.exports = { readConnection, connectionStatus, readPairingUrl, claimPairing };
+function consoleUrl(config, targetPath = "/console/overview") {
+  const normalized = targetPath.startsWith("/") ? targetPath : `/${targetPath}`;
+  const base = `${config.server}/#${normalized}`;
+  if (!config.console_token) return base;
+  const sep = normalized.includes("?") ? "&" : "?";
+  return `${base}${sep}token=${encodeURIComponent(config.console_token)}`;
+}
+
+module.exports = { readConnection, connectionStatus, readPairingUrl, claimPairing, consoleUrl };

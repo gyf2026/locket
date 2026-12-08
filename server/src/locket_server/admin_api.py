@@ -345,6 +345,9 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
         ("POST", "/voice/capture/start", lambda p, b: a.start_voice_capture(p, str(b.get("device") or ""))),
+        ("POST", "/voice/pending/confirm", lambda p, b: a.confirm_pending_voiceprint(
+            p, b.get("id"), str(b.get("owner_type") or ""), str(b.get("person") or ""), str(b.get("label") or ""))),
+        ("POST", "/voice/pending/dismiss", lambda p, b: a.dismiss_pending_voiceprint(p, b.get("id"))),
         ("POST", "/voice/enroll_recording", lambda p, b: a.enroll_voice_recording(
             p, b.get("audio_id"), str(b.get("label") or ""), str(b.get("person") or ""),
             audio_ids=b.get("audio_ids"))),
@@ -437,6 +440,20 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(
         p, raw, q.get("label", ""), q.get("person", "")))
     _add_binary(router, store, "/api/admin/voice/test", lambda p, raw, q: admin.test_voice(p, raw, q.get("source", "")))
+
+    @router.get("/api/admin/voice/recording/{audio_id}", include_in_schema=False)
+    async def voice_recording_audio(request: Request, audio_id: str) -> Response:
+        async def serve(p: Principal, _: dict[str, Any]) -> Response:
+            if not re.fullmatch(r"[0-9]+", audio_id):
+                raise InvalidInput("录音编号应为整数")
+            path = await run_in_threadpool(admin.voice_recording_audio, p, int(audio_id))
+            return FileResponse(
+                path,
+                media_type="audio/wav",
+                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            )
+
+        return await _call_async(request, store, serve, write=False)
 
     @router.get("/api/admin/audio/{segment_id}", include_in_schema=False)
     async def segment_audio(request: Request, segment_id: str) -> Response:

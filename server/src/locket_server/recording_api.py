@@ -4,24 +4,85 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from .audio import BYTES_PER_SECOND
-from .ingest import Ingest, RecordingConflict, bearer_token
+from .audio import BYTES_PER_SECOND, duration_s, write_wav
+from .ingest import Ingest, RecordingConflict, audio_filename, bearer_token
 from .network import LOOPBACK, is_local_request
 from .permissions import has_scope
 from .sources import SourceManager
+from .speaker import EnrollError, enroll
 from .store import Store
 from .timeutil import utcnow
 
 log = logging.getLogger(__name__)
 MAX_RECORDING_BYTES = BYTES_PER_SECOND * 15
+MAX_VOICE_CAPTURE_BYTES = 4 * 1024 * 1024
+
+
+def save_pending_voice_sample(
+    store: Store,
+    name: str,
+    device_kind: str,
+    pcm: bytes,
+    embedder_fn: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Validate raw 16kHz 16-bit mono PCM, extract vector if embedder is ready, save WAV & queue for confirmation."""
+    if not pcm or len(pcm) % 2:
+        raise ValueError("音频应为 16kHz、16bit 单声道 PCM")
+    if len(pcm) > MAX_VOICE_CAPTURE_BYTES:
+        raise ValueError("录音太长，请控制在 2 分钟以内")
+    seconds = duration_s(pcm)
+    embedder = embedder_fn() if embedder_fn is not None else None
+    vector_bytes: bytes | None = None
+    dim = 0
+    model = ""
+    if embedder is not None:
+        try:
+            vector = enroll(pcm, embedder, min_seconds=3.0)
+        except EnrollError as err:
+            raise ValueError(str(err)) from None
+        vector_bytes = vector.astype("<f4").tobytes()
+        dim = int(vector.shape[0])
+        model = str(embedder.model_name)
+    now = utcnow()
+    started_at = now - timedelta(seconds=seconds)
+    source_id = store.ensure_source(name, "device")
+    filename = audio_filename(started_at, name)
+    path = store.audio_dir / filename
+    try:
+        write_wav(path, pcm)
+        with path.open("r+b") as saved:
+            os.fsync(saved.fileno())
+        if os.name != "nt":
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        audio_id = store.save_voice_capture_audio(source_id, filename, started_at, seconds, voice_source=name)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    pending_id = store.add_pending_voiceprint(
+        audio_id, name, device_kind, vector_bytes, dim, model, seconds,
+    )
+    return {
+        "ok": True,
+        "pending_id": pending_id,
+        "audio_id": audio_id,
+        "source": name,
+        "duration_s": round(seconds, 2),
+        "has_vector": vector_bytes is not None,
+    }
 
 
 async def save_recording_request(request: Request, ingest: Ingest, name: str) -> Response:
@@ -59,7 +120,7 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
 
 def desktop_recording_router(
     store: Store, ingest: Ingest, enabled: Callable[[], bool], require_token: Callable[[], bool],
-    sources: SourceManager | None,
+    sources: SourceManager | None, embedder_fn: Callable[[], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -77,7 +138,10 @@ def desktop_recording_router(
             principal = await asyncio.to_thread(store.verify_token, token) if token else None
             if principal is None:
                 raise HTTPException(401, "需要录音上传令牌")
-            if not has_scope(principal, "transcript:write"):
+            if (
+                await asyncio.to_thread(store.token_client_type, principal.name) == "desktop-console"
+                or not has_scope(principal, "transcript:write")
+            ):
                 raise HTTPException(403, "令牌没有录音上传权限")
             name = principal.name
         if not enabled() or ingest.is_paused(name):
@@ -103,6 +167,31 @@ def desktop_recording_router(
         if sources is not None and await asyncio.to_thread(store.is_local_desktop_token, name):
             sources.set_local_client(name)
         return await save_recording_request(request, ingest, name)
+
+    @router.post("/api/recordings/voice-sample", include_in_schema=False)
+    async def upload_voice_sample(request: Request) -> Response:
+        name = await recording_source(request)
+        first_verified = ingest.note_recording_heartbeat(name)
+        if first_verified:
+            await asyncio.to_thread(store.note_recorder_verified, name)
+        if sources is not None and await asyncio.to_thread(store.is_local_desktop_token, name):
+            sources.set_local_client(name)
+        pcm = bytearray()
+        async for chunk in request.stream():
+            if len(pcm) + len(chunk) > MAX_VOICE_CAPTURE_BYTES:
+                return JSONResponse({"error": "录音太长，请控制在 2 分钟以内"}, status_code=413)
+            pcm.extend(chunk)
+        if not pcm or len(pcm) % 2:
+            return JSONResponse({"error": "音频应为 16kHz、16bit 单声道 PCM"}, status_code=400)
+        device_kind = (await asyncio.to_thread(store.token_client_type, name)) or "desktop"
+        try:
+            result = await asyncio.to_thread(
+                save_pending_voice_sample, store, name, device_kind, bytes(pcm), embedder_fn,
+            )
+        except ValueError as err:
+            return JSONResponse({"error": str(err)}, status_code=400)
+        ingest.note_recording_heartbeat(name)
+        return JSONResponse(result)
 
     @router.api_route("/api/recordings/local-mic/{lease}", methods=["POST", "DELETE"], include_in_schema=False)
     async def local_mic_handoff(request: Request, lease: str) -> Response:

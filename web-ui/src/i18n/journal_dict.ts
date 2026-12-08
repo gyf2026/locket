@@ -375,4 +375,8 @@ export const JOURNAL_UI: Record<string, string> = {
   "作用范围": "Scope",
   "全局（适用所有项目与对话）": "Global (applies to all projects & chats)",
   "锁定为权威事实（防止被 Agent 自动观察覆盖）": "Lock as authoritative (prevent auto-overwrite by agents)",
+  "登记声纹": "Enroll Voiceprint",
+  "长句可直接登记声纹": "Long sentence ready for direct voiceprint enrollment",
+  "选择多条合计超过 15 字或选长句": "Select multiple clips totaling >15 characters or pick a longer sentence",
+  "选择单条超过 15 字的单人清晰长句（或多条合计超过 15 字）即可直接登记该设备声纹。": "Select a single clear single-speaker sentence over 15 characters (or multiple clips totaling >15 characters) to enroll this device's voiceprint directly.",
 };

@@ -134,11 +134,13 @@ def voiced_windows(pcm: bytes) -> list[tuple[float, float, np.ndarray]]:
     return out
 
 
-def enroll(pcm: bytes, embedder: SpeakerEmbedder) -> np.ndarray:
+def enroll(pcm: bytes, embedder: SpeakerEmbedder, *, min_seconds: float = MIN_ENROLL_S) -> np.ndarray:
     windows = voiced_windows(pcm)
     voiced_s = len(windows) * HOP_S + (WINDOW_S - HOP_S if windows else 0)
-    if voiced_s < MIN_ENROLL_S:
-        raise EnrollError(f"有效语音约 {voiced_s:.0f} 秒,至少需要 {MIN_ENROLL_S:.0f} 秒。请靠近麦克风多说一会儿。")
+    if voiced_s < min_seconds:
+        raise EnrollError(
+            f"有效语音约 {voiced_s:.0f} 秒,至少需要 {min_seconds:.0f} 秒。请靠近麦克风多说一会儿。"
+        )
     return _unit(np.mean([embedder.embed(w) for _, _, w in windows], axis=0).astype(np.float32))
 
 

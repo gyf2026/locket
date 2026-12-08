@@ -21,4 +21,28 @@ test("the recorder can switch languages without losing live connection and uploa
   assert.equal(translateRecorder("取消", "en"), "Cancel");
   assert.equal(translateRecorder("无法连接后端，将自动重试", "en"),
     "Unable to reach server; retrying automatically");
+  assert.equal(translateRecorder("录制声纹", "en"), "Record voiceprint");
+  assert.equal(translateRecorder("录制声纹样本", "en"), "Record voiceprint sample");
+  assert.equal(translateRecorder("录制声纹中", "en"), "Recording voiceprint");
+  assert.equal(translateRecorder("开始录制", "en"), "Start recording");
+  assert.equal(translateRecorder("结束并上传", "en"), "Finish & upload");
+  assert.equal(translateRecorder("收起", "en"), "Close");
+  assert.equal(translateRecorder("正在上传声纹录音…", "en"), "Uploading voiceprint recording…");
+  assert.equal(translateRecorder("前往后台确认归属", "en"), "Open console to assign speaker");
+  assert.equal(translateRecorder("声纹已上传至后台（已记录设备来源），请前往管理后台选择归属。", "en"),
+    "Voiceprint uploaded (device source recorded). Open the admin console to assign its speaker.");
+  assert.equal(translateRecorder("已录制 12 秒", "en"), "12s recorded");
+  assert.equal(translateRecorder("声纹上传失败（HTTP 500）", "en"), "Voiceprint upload failed (HTTP 500).");
+  assert.equal(
+    translateRecorder("以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。", "en"),
+    "This is a voiceprint recording and does not need to be saved to memory. A morning breeze blows around the street corner, and the small shop by the road has just opened. I walk slowly along the river and watch the shadows of trees fall on the water. After crossing that little bridge, I pause to listen to the birds for a while.",
+  );
+  assert.equal(
+    translateRecorder("点击「开始录制」后，请在安静环境下清晰朗读上方文字。", "en"),
+    "After clicking Start recording, read the text above clearly in a quiet environment.",
+  );
+  assert.equal(
+    translateRecorder("点击「打开管理后台」会自动携带令牌登录；如要在其他浏览器打开，可复制令牌。", "en"),
+    "Clicking Open admin console signs you in automatically; copy the token if you want to open it in another browser.",
+  );
 });

@@ -1048,14 +1048,40 @@ class AdminService:
 
     # ---- 声纹 ----
 
+    def _enrollable_desktop_tokens(self) -> list[TokenInfo]:
+        return [
+            t for t in self.store.list_tokens()
+            if not t.revoked_at and t.client in {"macos", "windows"}
+        ]
+
     def voice_status(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         vp = self.store.get_voiceprint("me")
         samples = self.store.voice_samples()
+        approved_devices = self.store.list_devices(approved_only=True)
+        desktop_tokens = self._enrollable_desktop_tokens()
+        ingest = getattr(self.rt, "ingest", None)
+        live = {s["name"]: s for s in ingest.sources_status()} if ingest is not None else {}
+        device_items_by_name: dict[str, dict[str, Any]] = {}
+        for d in approved_devices:
+            device_items_by_name.setdefault(
+                d.name,
+                {"name": d.name, "kind": "xiaozhi", "online": bool(live.get(d.name, {}).get("online")), "via": ""},
+            )
+        for t in desktop_tokens:
+            device_items_by_name.setdefault(
+                t.name,
+                {"name": t.name, "kind": t.client, "online": bool(live.get(t.name, {}).get("online")), "via": t.via},
+            )
         recordings = [
             {key: row[key] for key in ("id", "source", "started_at", "duration_s")}
             | {"voice_only": bool(row["voice_only"])}
             for row in self.store.voice_recordings(MAX_PCM_BYTES / 32000)
+            if (self.store.audio_dir / row["path"]).is_file()
+        ] if "owner" in p.scopes else []
+        pending_voiceprints = [
+            {k: v for k, v in row.items() if k != "path"}
+            for row in self.store.list_pending_voiceprints()
             if (self.store.audio_dir / row["path"]).is_file()
         ] if "owner" in p.scopes else []
         return {
@@ -1065,8 +1091,11 @@ class AdminService:
                 {"id": x.id, "label": x.label, "created_at": x.created_at, "person": x.person, "source": x.source}
                 for x in samples
             ],
-            "devices": [d.name for d in self.store.list_devices(approved_only=True)],
+            "devices": list(device_items_by_name.keys()),
+            "device_items": list(device_items_by_name.values()),
             "active_captures": self.store.active_voice_captures(utcnow()) if "owner" in p.scopes else {},
+            "pending_voiceprints": pending_voiceprints,
+            "sample_text": VOICE_SAMPLE_TEXT,
             "recordings": recordings,
             "max_samples": MAX_VOICE_SAMPLES,
             "threshold": self.rt.cfg.speaker.threshold,
@@ -1077,11 +1106,115 @@ class AdminService:
 
     def start_voice_capture(self, p: Principal, device: str) -> dict[str, Any]:
         self._owner(p, "开始设备声纹录音")
-        if device not in {d.name for d in self.store.list_devices(approved_only=True)}:
-            raise InvalidInput("请选择已配对的 ESP32 录音设备")
+        allowed = {d.name for d in self.store.list_devices(approved_only=True)} | {
+            t.name for t in self._enrollable_desktop_tokens()
+        }
+        if device not in allowed:
+            raise InvalidInput("请选择已配对的录音设备")
         now = utcnow()
         self.store.start_voice_capture(device, now, now + timedelta(seconds=45))
         return self.voice_status(p)
+
+    def confirm_pending_voiceprint(
+        self, p: Principal, pending_id: Any, owner_type: str, person: str = "", label: str = "",
+    ) -> dict[str, Any]:
+        import numpy as np
+
+        from .speaker import EnrollError, add_voice_sample, enroll
+
+        self._owner(p, "确认待登记声纹")
+        if isinstance(pending_id, bool):
+            raise InvalidInput("pending_id 应为整数")
+        try:
+            pid = int(pending_id)
+        except (TypeError, ValueError):
+            raise InvalidInput("pending_id 应为整数") from None
+        if not 0 < pid < 2**63:
+            raise InvalidInput("pending_id 无效")
+        row = self.store.get_pending_voiceprint(pid)
+        if row is None:
+            raise InvalidInput("找不到待确认的声纹记录，可能已处理或已过期")
+        if owner_type not in {"me", "other"}:
+            raise InvalidInput("owner_type 只能是 me 或 other")
+        if owner_type == "me":
+            target_person = "me"
+        else:
+            if not (person or "").strip():
+                raise InvalidInput("选择「其他人」时请填写姓名或备注")
+            target_person = self._voice_person(person)
+        clean_label = (label or "").strip()[:40]
+        if row["vector"] and int(row["dim"]) > 0:
+            vector = np.frombuffer(row["vector"], dtype="<f4").copy()
+            model_name = str(row["model"] or self.embedder.model_name)
+        else:
+            base = self.store.audio_dir.resolve()
+            resolved = (self.store.audio_dir / row["path"]).resolve()
+            if not resolved.is_relative_to(base) or not resolved.is_file():
+                raise InvalidInput("录音原件不存在或已过期")
+            try:
+                with wave.open(str(resolved), "rb") as audio:
+                    if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (16000, 1, 2):
+                        raise InvalidInput("录音应为 16kHz、16bit 单声道 PCM")
+                    pcm = audio.readframes(MAX_PCM_BYTES // 2 + 1)
+                    if len(pcm) > MAX_PCM_BYTES:
+                        raise InvalidInput("录音太长,请控制在 2 分钟以内")
+            except (OSError, EOFError, wave.Error):
+                raise InvalidInput("设备录音已过期或无法读取") from None
+            try:
+                vector = enroll(pcm, self.embedder, min_seconds=3.0)
+            except EnrollError as err:
+                raise InvalidInput(str(err)) from None
+            model_name = str(self.embedder.model_name)
+        sample_id = add_voice_sample(
+            self.store,
+            vector,
+            model_name,
+            clean_label,
+            person=target_person,
+            source=str(row["source"]),
+            limit=MAX_VOICE_SAMPLES,
+        )
+        if sample_id is None:
+            raise InvalidInput(f"同一人每个来源最多保存 {MAX_VOICE_SAMPLES} 份声音样本")
+        self.store.set_pending_voiceprint_status(pid, "confirmed")
+        self.store.add_admin_log(
+            p.name, "confirm_pending_voiceprint", f"id={pid} person={target_person} source={row['source']}",
+        )
+        return {"ok": True, **self.voice_status(p)}
+
+    def dismiss_pending_voiceprint(self, p: Principal, pending_id: Any) -> dict[str, Any]:
+        self._owner(p, "忽略待确认声纹")
+        if isinstance(pending_id, bool):
+            raise InvalidInput("pending_id 应为整数")
+        try:
+            pid = int(pending_id)
+        except (TypeError, ValueError):
+            raise InvalidInput("pending_id 应为整数") from None
+        if not 0 < pid < 2**63:
+            raise InvalidInput("pending_id 无效")
+        if not self.store.set_pending_voiceprint_status(pid, "dismissed"):
+            raise InvalidInput("找不到待确认的声纹记录，可能已处理或已过期")
+        self.store.add_admin_log(p.name, "dismiss_pending_voiceprint", f"id={pid}")
+        return {"ok": True, **self.voice_status(p)}
+
+    def voice_recording_audio(self, p: Principal, audio_id: Any) -> Path:
+        self._owner(p, "试听声纹录音")
+        if isinstance(audio_id, bool):
+            raise InvalidInput("录音编号应为整数")
+        try:
+            int_id = int(audio_id)
+        except (TypeError, ValueError):
+            raise InvalidInput("录音编号应为整数") from None
+        if not 0 < int_id < 2**63:
+            raise InvalidInput("录音编号无效")
+        rows = self.store.voice_recordings(MAX_PCM_BYTES / 32000, (int_id,))
+        if not rows:
+            raise InvalidInput("找不到所选设备录音，可能已过期")
+        base = self.store.audio_dir.resolve()
+        resolved = (self.store.audio_dir / rows[0]["path"]).resolve()
+        if not resolved.is_relative_to(base) or not resolved.is_file():
+            raise InvalidInput("录音原件不存在或已过期")
+        return resolved
 
     @property
     def embedder(self) -> Any:
@@ -1164,6 +1297,9 @@ class AdminService:
         if not consent:
             raise ConsentRequired("请确认已取得说话人同意，并且选中的录音只有该人发言")
         rows = self.store.voice_segments(ids, person)
+        total_chars = sum(len("".join(str(row["text"]).split())) for row in rows)
+        if total_chars <= 15:
+            raise InvalidInput("请至少选择超过 15 个字的单人清晰长句片段")
         sources = {row["voice_source"] or row["source_id"] for row in rows}
         if len(sources) != 1:
             raise InvalidInput("每次录入声纹请选择同一设备的转写")
@@ -1195,10 +1331,10 @@ class AdminService:
                         pcm.extend(audio.readframes(end - start))
         except (OSError, EOFError, wave.Error):
             raise InvalidInput("设备录音已过期或无法读取") from None
-        return self._enroll_voice(p, bytes(pcm), "转写确认", person, rows[0]["voice_source"])
+        return self._enroll_voice(p, bytes(pcm), "转写确认", person, rows[0]["voice_source"], min_seconds=2.5)
 
     def _enroll_voice(
-        self, p: Principal, pcm: bytes, label: str, person: str, source: str = "",
+        self, p: Principal, pcm: bytes, label: str, person: str, source: str = "", *, min_seconds: float | None = None,
     ) -> dict[str, Any]:
         from .speaker import EnrollError, add_voice_sample, enroll
 
@@ -1206,7 +1342,7 @@ class AdminService:
         person = self._voice_person(person)
         label = (label or "").strip()[:40]
         try:
-            vector = enroll(pcm, self.embedder)
+            vector = enroll(pcm, self.embedder) if min_seconds is None else enroll(pcm, self.embedder, min_seconds=min_seconds)
         except EnrollError as err:
             raise InvalidInput(str(err)) from None
         sample_id = add_voice_sample(
@@ -2091,6 +2227,10 @@ def _detail(changes: dict[str, Any]) -> str:
 
 MAX_VOICE_SAMPLES = 10
 MAX_PCM_BYTES = 4 * 1024 * 1024  # 约 2 分钟的 16kHz 单声道
+VOICE_SAMPLE_TEXT = (
+    "以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。"
+    "我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。"
+)
 
 
 def _check_pcm(pcm: bytes) -> None:

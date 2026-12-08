@@ -28,7 +28,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from .agent import AgentResult, MemoryAgent
 from .network import FORWARD_HEADERS, LOOPBACK, is_local_request
-from .recording_api import save_recording_request
+from .recording_api import MAX_VOICE_CAPTURE_BYTES, save_pending_voice_sample, save_recording_request
 from .ingest import Ingest, SourceSession, Utterance, bearer_token
 from .timeutil import utcnow
 from .llm import ChatClient
@@ -239,10 +239,22 @@ class DeviceConnection:
     pending: Pending | None = None
     decoder: OpusDecoder = field(default_factory=OpusDecoder)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _store: Store | None = None
+    _embedder_fn: Callable[[], Any] | None = None
+    _voice_sample_pcm: bytearray | None = None
+    _voice_sample_too_large: bool = False
 
     # -- 设备 -> 服务端 --
 
     def on_audio(self, packet: bytes) -> None:
+        if self._voice_sample_pcm is not None:
+            pcm = self.decoder.decode(packet)
+            if pcm:
+                if len(self._voice_sample_pcm) + len(pcm) <= MAX_VOICE_CAPTURE_BYTES:
+                    self._voice_sample_pcm.extend(pcm)
+                else:
+                    self._voice_sample_too_large = True
+            return
         if not self.listening or self.speaking is not None:
             return
         pcm = self.decoder.decode(packet)
@@ -260,6 +272,43 @@ class DeviceConnection:
             self._set_listening(True)
         elif kind == "abort" and self.speaking is not None:
             self.speaking.cancel()
+        elif kind == "voice_sample":
+            if state == "start":
+                self._voice_sample_pcm = bytearray()
+                self._voice_sample_too_large = False
+            elif state == "cancel":
+                self._voice_sample_pcm = None
+                self._voice_sample_too_large = False
+            elif state == "stop":
+                too_large = self._voice_sample_too_large
+                pcm = bytes(self._voice_sample_pcm or b"")
+                self._voice_sample_pcm = None
+                self._voice_sample_too_large = False
+                try:
+                    self.loop.create_task(self._finish_voice_sample(pcm, too_large=too_large))
+                except RuntimeError:
+                    pass
+
+    async def _finish_voice_sample(self, pcm: bytes, *, too_large: bool = False) -> None:
+        store = self._store or self.session.ingest.store
+        try:
+            if too_large:
+                raise ValueError("录音太长，请控制在 2 分钟以内")
+            result = await asyncio.to_thread(
+                save_pending_voice_sample,
+                store,
+                self.session.name,
+                "xiaozhi",
+                pcm,
+                self._embedder_fn,
+            )
+            self.session.ingest.note_recording_heartbeat(self.session.name)
+            await self._send({"type": "voice_sample", "status": "ok", **result})
+        except ValueError as err:
+            await self._send({"type": "voice_sample", "status": "error", "message": str(err)})
+        except Exception as err:  # noqa: BLE001
+            log.warning("保存设备声纹样本失败: %s", type(err).__name__)
+            await self._send({"type": "voice_sample", "status": "error", "message": "声纹样本保存失败"})
 
     def _set_listening(self, on: bool) -> None:
         if self.listening and not on:
@@ -378,6 +427,7 @@ class DeviceHub:
         tts_factory: Callable[[], TTS],
         wake_words: tuple[str, ...],
         cache_minutes: Callable[[], int],
+        embedder_fn: Callable[[], Any] | None = None,
     ) -> None:
         self.store = store
         self.ingest = ingest
@@ -387,6 +437,7 @@ class DeviceHub:
         self._tts: TTS | None = None
         self._cache_minutes = cache_minutes
         self.wake_words = wake_words
+        self._embedder_fn = embedder_fn
         self.connections: dict[str, DeviceConnection] = {}
 
     @property
@@ -431,6 +482,30 @@ class DeviceHub:
             self.ingest.note_recording_contact(principal.name)
             await asyncio.to_thread(self.store.touch_device, (request.headers.get("device-id") or "").strip().lower())
             return PlainTextResponse(str(self._cache_minutes()), headers=headers)
+
+        @router.post("/xiaozhi/recording/voice-sample", include_in_schema=False)
+        async def voice_sample_upload(request: Request) -> Response:
+            principal = await self._recording_principal(request)
+            if principal is None:
+                return Response(status_code=401)
+            if "write" not in principal.scopes:
+                return Response(status_code=403)
+            pcm = bytearray()
+            async for chunk in request.stream():
+                if len(pcm) + len(chunk) > MAX_VOICE_CAPTURE_BYTES:
+                    return JSONResponse({"error": "录音太长，请控制在 2 分钟以内"}, status_code=413)
+                pcm.extend(chunk)
+            if not pcm or len(pcm) % 2:
+                return JSONResponse({"error": "音频应为 16kHz、16bit 单声道 PCM"}, status_code=400)
+            try:
+                result = await asyncio.to_thread(
+                    save_pending_voice_sample, self.store, principal.name, "xiaozhi", bytes(pcm), self._embedder_fn,
+                )
+            except ValueError as err:
+                return JSONResponse({"error": str(err)}, status_code=400)
+            self.ingest.note_recording_heartbeat(principal.name)
+            await asyncio.to_thread(self.store.touch_device, (request.headers.get("device-id") or "").strip().lower())
+            return JSONResponse(result)
 
         @router.post("/xiaozhi/recording/")
         async def recording(request: Request) -> Response:
@@ -494,7 +569,8 @@ class DeviceHub:
         can_read = "read" in principal.scopes
         agent = MemoryAgent(self.service, principal, self.chat) if self.chat and can_read else None
         conn = DeviceConnection(
-            ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words, principal, decoder=decoder,
+            ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words, principal,
+            decoder=decoder, _store=self.store, _embedder_fn=self._embedder_fn,
         )
         if can_read:
             session.listener = conn.on_transcript

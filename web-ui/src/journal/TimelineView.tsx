@@ -800,7 +800,7 @@ export function TimelineView({
                   <span>
                     <span className="font-medium">{t("同时录入该录音设备的声纹")}</span>
                     <span className="block text-[var(--text-muted)]">
-                      {t("录入声纹需要选中同一设备仍保留录音的片段，并包含至少 10 秒清晰的单人语音。")}
+                      {t("选择单条超过 15 字的单人清晰长句（或多条合计超过 15 字）即可直接登记该设备声纹。")}
                     </span>
                   </span>
                 </label>
@@ -868,35 +868,45 @@ export function TimelineView({
                           <p className="m-0 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
                             {seg.text}
                           </p>
-                          {seg.has_audio && (
-                            <div className="flex flex-wrap items-center gap-2 pt-1">
-                              <AudioPlayer segmentId={seg.id} compact />
-                              <Button
-                                size="sm"
-                                onClick={() => {
-                                  setLabelingOpen(true);
-                                  setAlsoEnroll(true);
-                                  setSelectedSegIds((prev) => ({ ...prev, [seg.id]: true }));
-                                  requestAnimationFrame(() => speakerInput.current?.focus());
-                                }}
-                              >
-                                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                                {t("标记声纹")}
-                              </Button>
-                              <Button
-                                size="sm"
-                                disabled={keepingId === seg.id || kept}
-                                onClick={() => handleKeepSegment(seg.id)}
-                              >
-                                {kept ? (
-                                  <BookmarkCheck className="h-3.5 w-3.5 text-[var(--ok-fg)]" aria-hidden="true" />
-                                ) : (
-                                  <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                                )}
-                                <span>{kept ? t("已保存录音,不会被自动删除") : t("保存录音")}</span>
-                              </Button>
-                            </div>
-                          )}
+                          {seg.has_audio && (() => {
+                            const charCount = seg.text.replace(/\s+/g, "").length;
+                            const isLongSentence = charCount > 15;
+                            return (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <AudioPlayer segmentId={seg.id} compact />
+                                <Button
+                                  size="sm"
+                                  variant={isLongSentence ? "primary" : "default"}
+                                  title={
+                                    isLongSentence
+                                      ? t("长句可直接登记声纹")
+                                      : t("选择多条合计超过 15 字或选长句")
+                                  }
+                                  onClick={() => {
+                                    setLabelingOpen(true);
+                                    setAlsoEnroll(true);
+                                    setSelectedSegIds((prev) => ({ ...prev, [seg.id]: true }));
+                                    requestAnimationFrame(() => speakerInput.current?.focus());
+                                  }}
+                                >
+                                  <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>{t("登记声纹")}</span>
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  disabled={keepingId === seg.id || kept}
+                                  onClick={() => handleKeepSegment(seg.id)}
+                                >
+                                  {kept ? (
+                                    <BookmarkCheck className="h-3.5 w-3.5 text-[var(--ok-fg)]" aria-hidden="true" />
+                                  ) : (
+                                    <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  )}
+                                  <span>{kept ? t("已保存录音,不会被自动删除") : t("保存录音")}</span>
+                                </Button>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>

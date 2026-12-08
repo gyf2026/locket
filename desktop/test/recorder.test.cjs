@@ -7,8 +7,8 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
 const { LocalMicHandoff } = require("../src/local-mic.cjs");
-const { selectRelease, verifyArchive } = require("../src/backend.cjs");
-const { claimPairing, connectionStatus, readConnection, readPairingUrl } = require("../src/connection.cjs");
+const { probe, selectRelease, verifyArchive } = require("../src/backend.cjs");
+const { claimPairing, connectionStatus, consoleUrl, readConnection, readPairingUrl } = require("../src/connection.cjs");
 const { UploadQueue } = require("../src/queue.cjs");
 
 const local = { format: 1, mode: "local", server: "http://127.0.0.1:8765", name: "local" };
@@ -150,4 +150,34 @@ test("recordings wait for consent and retry with the original id and recording t
   assert.equal(requests[1].headers["Recorded-At-Ms"], String(at));
   assert.equal(requests[1].headers.Authorization, "Bearer " + remote.recording_token);
   assert.equal(requests[1].redirect, "error");
+});
+
+test("probe reports backend readiness and status codes cleanly", async () => {
+  assert.equal(
+    await probe(async (url, options) => {
+      assert.equal(url, "https://locket.example/api/recordings/status");
+      assert.equal(options.headers.Authorization, "Bearer " + remote.recording_token);
+      return { ok: true, status: 200, json: async () => ({ ready: true }) };
+    }, remote.server, remote.recording_token),
+    "ready",
+  );
+  assert.equal(await probe(async () => ({ ok: false, status: 401 }), remote.server), "protected");
+  assert.equal(await probe(async () => ({ ok: false, status: 503 }), remote.server), "paused");
+  assert.equal(await probe(async () => ({ ok: false, status: 404 }), remote.server), "unsupported");
+  assert.equal(await probe(async () => { throw new Error("ECONNREFUSED"); }, remote.server), "offline");
+});
+
+test("consoleUrl embeds console_token in the hash and joins existing query params cleanly", () => {
+  assert.equal(consoleUrl(readConnection(local)), "http://127.0.0.1:8765/#/console/overview");
+  assert.equal(consoleUrl(readConnection(local), "/console/models?tab=voice"), "http://127.0.0.1:8765/#/console/models?tab=voice");
+  const withToken = readConnection({ ...remote, console_token: "lk_" + "B".repeat(43) });
+  const encoded = encodeURIComponent(withToken.console_token);
+  assert.equal(
+    consoleUrl(withToken),
+    `https://locket.example/#/console/overview?token=${encoded}`,
+  );
+  assert.equal(
+    consoleUrl(withToken, "/console/models?tab=voice"),
+    `https://locket.example/#/console/models?tab=voice&token=${encoded}`,
+  );
 });

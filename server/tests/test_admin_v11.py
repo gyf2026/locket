@@ -468,7 +468,8 @@ def test_recorder_local_and_remote_config_and_upload(rt: Runtime) -> None:
     upload_token = config["recording_token"]
     console_token = config["console_token"]
     assert rt.store.verify_token(upload_token).scopes == frozenset({"transcript:write"})
-    assert rt.store.verify_token(console_token).scopes == frozenset({"admin", "read"})
+    assert frozenset({"owner"}) <= rt.store.verify_token(console_token).scopes
+    assert r.get("/api/admin/tokens", headers={"Authorization": f"Bearer {console_token}"}).status_code == 200
     assert r.get(recording_path + "/status", headers={"Authorization": f"Bearer {console_token}"}).status_code == 403
 
     headers = {
@@ -582,7 +583,10 @@ def test_desktop_one_time_pairing_link_lifecycle(rt: Runtime) -> None:
     upload_token = cfg["recording_token"]
     console_token = cfg["console_token"]
     assert rt.store.verify_token(upload_token).scopes == frozenset({"transcript:write"})  # type: ignore[union-attr]
-    assert rt.store.verify_token(console_token).scopes == frozenset({"admin", "read"})  # type: ignore[union-attr]
+    assert frozenset({"owner"}) <= rt.store.verify_token(console_token).scopes  # type: ignore[union-attr]
+    listed = r.get("/api/admin/tokens", headers={"Authorization": f"Bearer {console_token}"})
+    assert listed.status_code == 200
+    assert {item["name"] for item in listed.json()["items"]} >= {cfg["name"], f"{cfg['name']}-ui", "owner"} or len(listed.json()["items"]) >= 2
 
     # Second claim is strictly rejected (single-use).
     assert r.post(f"/api/recordings/pair/{secret}").status_code == 404

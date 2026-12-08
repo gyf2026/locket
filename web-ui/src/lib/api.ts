@@ -63,6 +63,26 @@ export function clearAdminToken(): void {
   }
 }
 
+export function bootstrapTokenFromHash(): boolean {
+  if (typeof window === "undefined") return false;
+  const rawHash = window.location.hash || "";
+  const withoutHash = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
+  const qIndex = withoutHash.indexOf("?");
+  if (qIndex < 0) return false;
+
+  const path = withoutHash.slice(0, qIndex);
+  const params = new URLSearchParams(withoutHash.slice(qIndex + 1));
+  const token = params.get("token")?.trim();
+  if (!token) return false;
+
+  setAdminToken(token);
+  params.delete("token");
+  const qs = params.toString();
+  const cleanedHash = `#${path}${qs ? `?${qs}` : ""}`;
+  window.history.replaceState(null, "", cleanedHash);
+  return true;
+}
+
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = { ...(extra ?? {}) };
   const token = getAdminToken();
@@ -148,8 +168,8 @@ export async function apiBinary<T>(path: string, buffer: ArrayBuffer | Blob): Pr
   return (data ?? {}) as T;
 }
 
-export async function apiAudioBlobUrl(segmentId: string, signal?: AbortSignal): Promise<string> {
-  const resp = await fetch(`/api/admin/audio/${encodeURIComponent(segmentId)}`, {
+async function fetchAudioBlobUrl(path: string, signal?: AbortSignal): Promise<string> {
+  const resp = await fetch(path, {
     method: "GET",
     headers: authHeaders(),
     credentials: "same-origin",
@@ -164,6 +184,14 @@ export async function apiAudioBlobUrl(segmentId: string, signal?: AbortSignal): 
   }
   const blob = await resp.blob();
   return URL.createObjectURL(blob);
+}
+
+export async function apiAudioBlobUrl(segmentId: string, signal?: AbortSignal): Promise<string> {
+  return fetchAudioBlobUrl(`/api/admin/audio/${encodeURIComponent(segmentId)}`, signal);
+}
+
+export async function apiVoiceRecordingBlobUrl(audioId: number, signal?: AbortSignal): Promise<string> {
+  return fetchAudioBlobUrl(`/api/admin/voice/recording/${encodeURIComponent(String(audioId))}`, signal);
 }
 
 export async function archiveRequest<T>(

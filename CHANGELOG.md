@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.17] - 2026-12-08
+
+- Reduce conversation fragmentation during periodic summarization: raise `settle` wait buffer to 5 minutes and window `max_chars` to 50,000, compare new windows against recent same-source unedited summaries, and let the LLM merge continuations or split scene boundaries.
+- Auto-login to Admin Console from remote desktop clients by passing `console_token` in the URL hash (stripped cleanly on load) and upgrading `desktop-console` tokens to full `owner` permissions so External Agents and system settings work identically to local access.
+- Include active Mac and Windows desktop recorders alongside ESP32/Xiaozhi devices on the Console Voice tab, add a clear 3-way enrollment guide, and highlight >15-character transcript sentences for direct voiceprint enrollment.
+- Add device-initiated voiceprint recording with a pending confirmation queue (Schema v17 `pending_voiceprints`): Mac/Windows client `录制声纹` button & upload (`POST /api/recordings/voice-sample`), ESP32/Xiaozhi long-press WebSocket (`voice_sample`) & HTTP adaptation (`docs/esp32-voice-capture-protocol.md`), inline WAV preview playback, and confirm/assign owner (`本人` / `其他人`) or dismiss controls in Console.
+
 ## [1.0.16] - 2026-12-08
 
 - Unify one-time pairing links across local, LAN, and public desktop recorders: local mode now issues a real recording token (`via="local"`) so local clients register consistently in the console.
@@ -105,7 +112,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.16...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.17...HEAD
+[1.0.17]: https://github.com/gyf2026/locket/compare/v1.0.16...v1.0.17
 [1.0.16]: https://github.com/gyf2026/locket/compare/v1.0.15...v1.0.16
 [1.0.15]: https://github.com/gyf2026/locket/compare/v1.0.14...v1.0.15
 [1.0.14]: https://github.com/gyf2026/locket/compare/v1.0.13...v1.0.14

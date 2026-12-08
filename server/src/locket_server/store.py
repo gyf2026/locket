@@ -46,7 +46,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 MAX_PENDING_DEVICES = 32
 SCOPES = ALL_SCOPES  # 细粒度权限与旧版聚合权限
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
@@ -118,6 +118,19 @@ CREATE TABLE IF NOT EXISTS voice_capture_windows (
 CREATE TABLE IF NOT EXISTS voice_capture_audio (
     audio_id INTEGER PRIMARY KEY REFERENCES audio(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS pending_voiceprints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    audio_id INTEGER NOT NULL UNIQUE REFERENCES audio(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    device_kind TEXT NOT NULL DEFAULT '',
+    vector BLOB,
+    dim INTEGER NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT '',
+    duration_s REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'dismissed')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pending_voiceprints_status ON pending_voiceprints(status, created_at);
 CREATE TABLE IF NOT EXISTS segments (
     id INTEGER PRIMARY KEY,
     source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -508,6 +521,11 @@ class Store:
         if migrated:
             self._conn.execute("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")
         self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        with self._tx() as c:
+            c.execute(
+                "UPDATE tokens SET scopes = 'admin,delete,owner,read,write'"
+                " WHERE client = 'desktop-console' AND revoked_at IS NULL AND scopes NOT LIKE '%owner%'"
+            )
 
     # ---- 连接管理 ----
 
@@ -542,7 +560,7 @@ class Store:
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
-            13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16,
+            13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16, 16: MIGRATE_V16_TO_V17,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -702,13 +720,34 @@ class Store:
             finally:
                 self._conn.execute("PRAGMA synchronous = NORMAL")
 
+    def save_voice_capture_audio(
+        self, source_id: int, filename: str, started_at: datetime, seconds: float, voice_source: str,
+    ) -> int:
+        with self._lock:
+            self._conn.execute("PRAGMA synchronous = FULL")
+            try:
+                with self._tx() as c:
+                    audio = c.execute(
+                        "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, ?, ?)",
+                        (source_id, filename, to_iso(started_at), seconds, voice_source),
+                    )
+                    audio_id = int(audio.lastrowid or 0)
+                    c.execute("INSERT INTO voice_capture_audio VALUES (?)", (audio_id,))
+                    return audio_id
+            finally:
+                self._conn.execute("PRAGMA synchronous = NORMAL")
+
     def start_voice_capture(self, device: str, now: datetime, until: datetime) -> None:
         with self._tx() as c:
+            c.execute("DELETE FROM voice_capture_windows WHERE device = ?", (device,))
             c.execute(
-                "INSERT INTO voice_capture_windows SELECT ?, ?, ? WHERE NOT EXISTS ("
-                "SELECT 1 FROM voice_capture_windows WHERE device = ? AND ends_at > ?)",
-                (device, to_iso(now), to_iso(until), device, to_iso(now)),
+                "INSERT INTO voice_capture_windows(device, starts_at, ends_at) VALUES (?, ?, ?)",
+                (device, to_iso(now), to_iso(until)),
             )
+
+    def clear_voice_capture(self, device: str) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM voice_capture_windows WHERE device = ?", (device,))
 
     def active_voice_captures(self, now: datetime) -> dict[str, str]:
         return dict(self._query(
@@ -892,6 +931,167 @@ class Store:
             return self._segments_where("s.started_at >= ? AND s.started_at < ?", [start, end], limit)
         return []
 
+    def latest_summary_for_sources(
+        self,
+        source_names: list[str],
+        *,
+        before_start: datetime,
+        before_end: datetime,
+        since: datetime,
+    ) -> tuple[MemoryItem, list[Segment]] | None:
+        """读取同输入源在当前窗口之前、尚未人工编辑的最近一条摘要记忆及其末尾几条原转写。"""
+        clean_sources = [name for name in dict.fromkeys(source_names) if name]
+        if not clean_sources:
+            return None
+        marks = ",".join("?" * len(clean_sources))
+        params: list[Any] = [
+            to_iso(before_start),
+            to_iso(since),
+            to_iso(before_end),
+            *clean_sources,
+            *clean_sources,
+        ]
+        rows = self._query(
+            "SELECT m.id FROM memories m"
+            " JOIN summary_state st ON st.memory_id = m.id"
+            " WHERE m.kind IN ('summary', 'conversation')"
+            " AND st.linked = 1 AND st.revision = 0"
+            " AND m.edited_at IS NULL"
+            " AND m.covers_from IS NOT NULL AND m.covers_to IS NOT NULL"
+            " AND m.covers_from < ?"
+            " AND m.covers_to >= ? AND m.covers_to <= ?"
+            f" AND (EXISTS (SELECT 1 FROM memory_sources ms JOIN sources s ON s.id = ms.source_id WHERE ms.memory_id = m.id AND s.name IN ({marks}))"
+            f" OR EXISTS (SELECT 1 FROM summary_segments ss JOIN segments seg ON seg.id = ss.segment_id JOIN sources s ON s.id = seg.source_id WHERE ss.memory_id = m.id AND s.name IN ({marks})))"
+            " ORDER BY m.covers_to DESC, m.id DESC LIMIT 1",
+            tuple(params),
+        )
+        if not rows:
+            return None
+        mid = int(rows[0][0])
+        items = self.get_items([f"m:{mid}"])
+        if not items:
+            return None
+        seg_rows = self._query(
+            "SELECT seg.id, s.name, seg.started_at, seg.ended_at, seg.language, seg.text, seg.speaker, seg.speaker_label"
+            " FROM summary_segments ss"
+            " JOIN segments seg ON seg.id = ss.segment_id"
+            " JOIN sources s ON s.id = seg.source_id"
+            " WHERE ss.memory_id = ? ORDER BY seg.started_at DESC, seg.id DESC LIMIT 4",
+            (mid,),
+        )
+        tail = [Segment(*r) for r in reversed(seg_rows)]
+        return items[0], tail
+
+    @staticmethod
+    def _validate_summary_window(
+        c: sqlite3.Connection, window: list[Segment], cursor: int, advance_cursor: bool,
+    ) -> list[int] | None:
+        ids = [item.id for item in window]
+        marks = ",".join("?" * len(ids))
+        if advance_cursor:
+            row = c.execute("SELECT cursor FROM jobs WHERE name = 'summarize'").fetchone()
+            if not ids or int((row[0] if row else None) or 0) != cursor or min(ids) <= cursor:
+                return None
+            if c.execute(
+                f"SELECT 1 FROM summary_processed_segments WHERE segment_id IN ({marks}) LIMIT 1", ids,
+            ).fetchone():
+                return None
+        if window:
+            labels = c.execute(
+                f"SELECT id, speaker_label FROM segments WHERE id IN ({marks})", ids,
+            )
+            if dict(labels) != {item.id: item.speaker_label for item in window}:
+                return None
+        return ids
+
+    @staticmethod
+    def _advance_summary_cursor(c: sqlite3.Connection, ids: list[int], now: datetime, cursor: int) -> None:
+        # Chronological windows may finish later IDs before earlier ones.
+        c.executemany("INSERT INTO summary_processed_segments VALUES (?)", [(sid,) for sid in ids])
+        first_pending = c.execute(
+            "SELECT MIN(s.id) FROM segments s WHERE s.id > ?"
+            " AND NOT EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
+            " AND NOT EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id)",
+            (cursor,),
+        ).fetchone()[0]
+        advanced = c.execute(
+            "SELECT COALESCE(MAX(segment_id), ?) FROM summary_processed_segments"
+            " WHERE ? IS NULL OR segment_id < ?",
+            (cursor, first_pending, first_pending),
+        ).fetchone()[0]
+        c.execute("DELETE FROM summary_processed_segments WHERE segment_id <= ?", (advanced,))
+        c.execute(
+            "INSERT INTO jobs(name, last_run_at, cursor) VALUES ('summarize', ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at, cursor = excluded.cursor",
+            (to_iso(now), str(advanced)),
+        )
+
+    def save_summary_plan(
+        self,
+        source_id: int,
+        window: list[Segment],
+        now: datetime,
+        cursor: int,
+        merge_target: tuple[int, list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]] | None = None,
+        new_entries: list[tuple[list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]]] | tuple[()] = (),
+    ) -> bool:
+        """原子提交延续合并、多段拆分与新增摘要写入，并推进 summarize 游标。"""
+        with self._tx() as c:
+            ids = self._validate_summary_window(c, window, cursor, advance_cursor=True)
+            if ids is None:
+                return False
+            if merge_target is not None:
+                mid, m_segs, m_kind, m_text, m_title, m_details, m_tags = merge_target
+                row = c.execute(
+                    "SELECT m.covers_from, m.covers_to FROM memories m"
+                    " JOIN summary_state st ON st.memory_id = m.id"
+                    " WHERE m.id = ? AND m.edited_at IS NULL AND st.revision = 0",
+                    (mid,),
+                ).fetchone()
+                if row is None:
+                    return False
+                if m_segs:
+                    c.executemany(
+                        "INSERT OR IGNORE INTO summary_segments VALUES (?, ?)",
+                        [(mid, item.id) for item in m_segs],
+                    )
+                    seg_first = min(item.started_at for item in m_segs)
+                    seg_last = max(item.ended_at for item in m_segs)
+                    old_from, old_to = row[0], row[1]
+                    new_from = min(old_from, seg_first) if old_from else seg_first
+                    new_to = max(old_to, seg_last) if old_to else seg_last
+                else:
+                    new_from, new_to = row[0], row[1]
+                if m_text:
+                    c.execute(
+                        "UPDATE memories SET kind = ?, text = ?, title = ?, details = ?, covers_from = ?, covers_to = ? WHERE id = ?",
+                        (m_kind, m_text, m_title, json.dumps(m_details, ensure_ascii=False) if m_details else None, new_from, new_to, mid),
+                    )
+                    c.execute("UPDATE summary_state SET refreshed_at = ? WHERE memory_id = ?", (to_iso(now), mid))
+                    c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))
+                    c.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
+                    self._insert_memory_tags(c, mid, m_tags)
+                elif m_segs:
+                    c.execute(
+                        "UPDATE memories SET covers_from = ?, covers_to = ? WHERE id = ?",
+                        (new_from, new_to, mid),
+                    )
+                all_sids = [int(r[0]) for r in c.execute("SELECT segment_id FROM summary_segments WHERE memory_id = ?", (mid,)).fetchall()]
+                origin_ids = self._window_source_ids(c, all_sids, source_id)
+                self._set_memory_sources(c, mid, origin_ids, source_id)
+            for e_segs, e_kind, e_text, e_title, e_details, e_tags in new_entries:
+                if e_text and e_segs:
+                    first = min(item.started_at for item in e_segs)
+                    last = max(item.ended_at for item in e_segs)
+                    mid = self._insert_memory(c, source_id, e_kind, e_text, now, from_iso(first), from_iso(last), None, e_title, e_details)
+                    self._insert_memory_tags(c, mid, e_tags)
+                    c.execute("INSERT INTO summary_state(memory_id, linked) VALUES (?, 1)", (mid,))
+                    c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in e_segs])
+                    origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id)
+                    self._set_memory_sources(c, mid, origin_ids, source_id)
+            self._advance_summary_cursor(c, ids, now, cursor)
+            return True
+
     def save_summary(
         self, source_id: int, window: list[Segment], now: datetime, cursor: int,
         kind: str, text: str, title: str | None, details: dict[str, Any], tags: dict[str, list[str]],
@@ -899,22 +1099,10 @@ class Store:
     ) -> bool:
         with self._tx() as c:
             advance_cursor = refresh is None and not retry_skipped
-            ids = [item.id for item in window]
+            ids = self._validate_summary_window(c, window, cursor, advance_cursor)
+            if ids is None:
+                return False
             marks = ",".join("?" * len(ids))
-            if advance_cursor:
-                row = c.execute("SELECT cursor FROM jobs WHERE name = 'summarize'").fetchone()
-                if not ids or int((row[0] if row else None) or 0) != cursor or min(ids) <= cursor:
-                    return False
-                if c.execute(
-                    f"SELECT 1 FROM summary_processed_segments WHERE segment_id IN ({marks}) LIMIT 1", ids,
-                ).fetchone():
-                    return False
-            if window:
-                labels = c.execute(
-                    f"SELECT id, speaker_label FROM segments WHERE id IN ({marks})", ids,
-                )
-                if dict(labels) != {item.id: item.speaker_label for item in window}:
-                    return False
             if retry_skipped:
                 selection = f"FROM summary_pending_segments WHERE segment_id IN ({marks})"
                 if c.execute(f"SELECT COUNT(*) {selection}", ids).fetchone()[0] != len(ids):
@@ -951,25 +1139,7 @@ class Store:
                     origin_ids = self._window_source_ids(c, [item.id for item in window], source_id)
                     self._set_memory_sources(c, mid, origin_ids, source_id)
                 if advance_cursor:
-                    # Chronological windows may finish later IDs before earlier ones.
-                    c.executemany("INSERT INTO summary_processed_segments VALUES (?)", [(sid,) for sid in ids])
-                    first_pending = c.execute(
-                        "SELECT MIN(s.id) FROM segments s WHERE s.id > ?"
-                        " AND NOT EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
-                        " AND NOT EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id)",
-                        (cursor,),
-                    ).fetchone()[0]
-                    advanced = c.execute(
-                        "SELECT COALESCE(MAX(segment_id), ?) FROM summary_processed_segments"
-                        " WHERE ? IS NULL OR segment_id < ?",
-                        (cursor, first_pending, first_pending),
-                    ).fetchone()[0]
-                    c.execute("DELETE FROM summary_processed_segments WHERE segment_id <= ?", (advanced,))
-                    c.execute(
-                        "INSERT INTO jobs(name, last_run_at, cursor) VALUES ('summarize', ?, ?)"
-                        " ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at, cursor = excluded.cursor",
-                        (to_iso(now), str(advanced)),
-                    )
+                    self._advance_summary_cursor(c, ids, now, cursor)
             return True
 
     def known_vocabulary(self) -> list[str]:
@@ -2442,7 +2612,8 @@ class Store:
         try:
             need_console_token = bool(console and (require_token or via != "local"))
             admin_token = self.add_token(
-                f"{token_name}-ui", ["admin", "read"], client="desktop-console", via=via, created_by=created_by,
+                f"{token_name}-ui", ["owner"], allow_owner=True, client="desktop-console", via=via,
+                created_by=created_by,
             ) if need_console_token else None
         except ValueError:
             self.revoke_token(token_name)
@@ -2670,8 +2841,10 @@ class Store:
         marks = ",".join("?" * len(seg_ids))
         label = "me" if person == "me" else f"person:{person}"
         rows = self._query(
-            "SELECT a.id, a.path, a.source_id, a.voice_source, a.started_at AS audio_at, s.started_at, s.ended_at"
-            " FROM segments s JOIN audio a ON a.id = s.audio_id"
+            "SELECT a.id, a.path, a.source_id,"
+            " COALESCE(NULLIF(a.voice_source, ''), src.name) AS voice_source,"
+            " a.started_at AS audio_at, s.started_at, s.ended_at, s.text"
+            " FROM segments s JOIN audio a ON a.id = s.audio_id JOIN sources src ON src.id = s.source_id"
             f" WHERE s.id IN ({marks}) AND s.speaker_confirmed = 1 AND s.speaker_label = ?"
             " ORDER BY a.id, s.started_at, s.id", (*seg_ids, label),
         )
@@ -2707,6 +2880,64 @@ class Store:
             + eligible + ") WHERE rank <= 50 ORDER BY source, rank",
             (maximum,),
         )
+
+    def add_pending_voiceprint(
+        self,
+        audio_id: int,
+        source: str,
+        device_kind: str,
+        vector: bytes | None,
+        dim: int,
+        model: str,
+        duration_s: float,
+    ) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO pending_voiceprints"
+                "(audio_id, source, device_kind, vector, dim, model, duration_s, status, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                (audio_id, source, device_kind, vector, dim, model, duration_s, to_iso(utcnow())),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_pending_voiceprints(self) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT p.id, p.audio_id, p.source, p.device_kind, p.vector, p.dim, p.duration_s, p.created_at, a.path"
+            " FROM pending_voiceprints p JOIN audio a ON a.id = p.audio_id"
+            " WHERE p.status = 'pending'"
+            " ORDER BY p.created_at DESC, p.id DESC"
+        )
+        return [
+            {
+                "id": int(r["id"]),
+                "audio_id": int(r["audio_id"]),
+                "source": str(r["source"]),
+                "device_kind": str(r["device_kind"]),
+                "duration_s": float(r["duration_s"]),
+                "created_at": str(r["created_at"]),
+                "has_vector": bool(r["vector"] and int(r["dim"]) > 0),
+                "path": str(r["path"]),
+            }
+            for r in rows
+        ]
+
+    def get_pending_voiceprint(self, pending_id: int) -> sqlite3.Row | None:
+        rows = self._query(
+            "SELECT p.*, a.path FROM pending_voiceprints p JOIN audio a ON a.id = p.audio_id"
+            " WHERE p.id = ? AND p.status = 'pending'",
+            (pending_id,),
+        )
+        return rows[0] if rows else None
+
+    def set_pending_voiceprint_status(self, pending_id: int, status: str) -> bool:
+        if status not in {"confirmed", "dismissed"}:
+            raise ValueError(f"无效的待确认声纹状态: {status}")
+        with self._tx() as c:
+            cur = c.execute(
+                "UPDATE pending_voiceprints SET status = ? WHERE id = ? AND status = 'pending'",
+                (status, pending_id),
+            )
+            return cur.rowcount > 0
 
     def delete_voice_sample(self, sample_id: int) -> bool:
         with self._tx() as c:
@@ -4353,6 +4584,24 @@ CREATE TABLE IF NOT EXISTS desktop_pairing_links (
     console INTEGER NOT NULL DEFAULT 0,
     created_by TEXT NOT NULL DEFAULT ''
 );
+COMMIT;
+"""
+
+MIGRATE_V16_TO_V17 = """
+BEGIN;
+CREATE TABLE IF NOT EXISTS pending_voiceprints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    audio_id INTEGER NOT NULL UNIQUE REFERENCES audio(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    device_kind TEXT NOT NULL DEFAULT '',
+    vector BLOB,
+    dim INTEGER NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT '',
+    duration_s REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'dismissed')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pending_voiceprints_status ON pending_voiceprints(status, created_at);
 COMMIT;
 """
 

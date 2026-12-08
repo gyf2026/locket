@@ -43,9 +43,32 @@
       <div class="actions">
         <button id="record" type="button" class="primary" disabled>开始录音并上传</button>
         <button id="retry" type="button" data-i18n disabled>重试上传</button>
+        <button id="voice-open" type="button" data-i18n disabled>录制声纹</button>
       </div>
       <p id="recording-status" role="status">录音已关闭。开始后可以最小化。</p>
       <p id="queue" role="status"></p>
+    </section>
+    <section id="voice-panel" aria-labelledby="voice-heading" hidden>
+      <h2 id="voice-heading" data-i18n>录制声纹样本</h2>
+      <blockquote id="voice-sample-text" class="sample-quote" data-i18n>以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。</blockquote>
+      <div class="voice-meter">
+        <span id="voice-live-badge" class="voice-badge" hidden data-i18n>录制声纹中</span>
+        <span id="voice-elapsed" class="muted"></span>
+        <progress id="voice-peak" max="1" value="0"></progress>
+      </div>
+      <p id="voice-hint" class="muted" data-i18n>点击「开始录制」后，请在安静环境下清晰朗读上方文字。</p>
+      <div class="actions voice-actions">
+        <button id="voice-start" type="button" class="primary" data-i18n>开始录制</button>
+        <button id="voice-stop" type="button" class="primary" data-i18n hidden>结束并上传</button>
+        <button id="voice-cancel" type="button" data-i18n hidden>取消</button>
+        <button id="voice-close" type="button" data-i18n>收起</button>
+      </div>
+      <div id="voice-done" class="voice-done" hidden>
+        <p id="voice-done-text" data-i18n>声纹已上传至后台（已记录设备来源），请前往管理后台选择归属。</p>
+        <div class="actions voice-done-actions">
+          <button id="voice-open-console" type="button" data-i18n hidden>前往后台确认归属</button>
+        </div>
+      </div>
     </section>
     <section aria-labelledby="admin-heading">
       <h2 id="admin-heading" data-i18n>管理后台</h2>
@@ -53,7 +76,7 @@
         <button id="admin" type="button" data-i18n disabled>打开管理后台</button>
         <button id="copy-token" type="button" data-i18n hidden>复制控制台令牌</button>
       </div>
-      <p id="console-tip" hidden>首次打开网页时，将复制的控制台令牌粘贴到登录框。</p>
+      <p id="console-tip" hidden>点击「打开管理后台」会自动携带令牌登录；如要在其他浏览器打开，可复制令牌。</p>
     </section>
     <p id="error" role="alert" hidden></p>
   </main>

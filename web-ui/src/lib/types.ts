@@ -533,12 +533,32 @@ export interface VoiceRecording {
   voice_only: boolean;
 }
 
+export interface VoiceDeviceItem {
+  name: string;
+  kind: "macos" | "windows" | "xiaozhi" | string;
+  online: boolean;
+  via: string;
+}
+
+export interface PendingVoiceprint {
+  id: number;
+  audio_id: number;
+  source: string;
+  device_kind: string;
+  duration_s: number;
+  created_at: string;
+  has_vector: boolean;
+}
+
 export interface VoiceStatus {
   enrolled: boolean;
   created_at: string | null;
   samples: VoiceSample[];
   devices: string[];
+  device_items?: VoiceDeviceItem[];
   active_captures: Record<string, string>;
+  pending_voiceprints?: PendingVoiceprint[];
+  sample_text?: string;
   recordings: VoiceRecording[];
   max_samples: number;
   threshold: number;

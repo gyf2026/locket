@@ -4,6 +4,7 @@ import {
   Download,
   ExternalLink,
   FileAudio,
+  Loader2,
   Mic,
   Pause,
   Play,
@@ -17,16 +18,19 @@ import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
+import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiBinary, apiGet, apiIngestFile, apiPost } from "../lib/api";
+import { apiBinary, apiGet, apiIngestFile, apiPost, apiVoiceRecordingBlobUrl } from "../lib/api";
 import { recordPcm } from "../lib/audioRecorder";
 import { fmtTime, micStateLabel } from "../lib/format";
 import type {
   AsrDownloadStatus,
   AudioDevice,
   IngestResult,
+  PendingVoiceprint,
   SettingsResponse,
+  VoiceDeviceItem,
   VoiceStatus,
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
@@ -199,7 +203,21 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   const [voiceDevice, setVoiceDevice] = useState("");
   const [selectedRecordingIds, setSelectedRecordingIds] = useState<number[]>([]);
   const [enrollingDeviceVoice, setEnrollingDeviceVoice] = useState(false);
-  const [startingVoiceCapture, setStartingVoiceCapture] = useState(false);
+  const [refreshingVoice, setRefreshingVoice] = useState(false);
+  const [pendingForms, setPendingForms] = useState<
+    Record<number, { ownerType: "me" | "other"; person: string; label: string }>
+  >({});
+  const [pendingBusyId, setPendingBusyId] = useState<number | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<{
+    scope: "pending" | "history";
+    id: number;
+    audioId: number;
+  } | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
   const [thresholdInput, setThresholdInput] = useState("0.65");
   const [savedThreshold, setSavedThreshold] = useState(0.65);
   const [testVerdict, setTestVerdict] = useState<VoiceTestVerdict | null>(null);
@@ -270,6 +288,55 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
     prevDownloadingCountRef.current = downloadingCount;
   }, [downloadsMap, loadData]);
 
+  const deviceItemsMap = useMemo(() => {
+    const map: Record<string, VoiceDeviceItem> = {};
+    for (const item of voice?.device_items ?? []) {
+      map[item.name] = item;
+    }
+    return map;
+  }, [voice?.device_items]);
+
+  const voiceDevices = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...(voice?.device_items?.map((d) => d.name) ?? []),
+          ...(voice?.devices ?? []),
+          ...(voice?.recordings.map((recording) => recording.source) ?? []),
+        ]),
+      ),
+    [voice?.device_items, voice?.devices, voice?.recordings],
+  );
+
+  const clearAudioPreview = useCallback(() => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setPreviewTarget(null);
+    setPreviewUrl(null);
+    setPreviewLoading(false);
+    setPreviewError(null);
+  }, []);
+
+  useEffect(() => {
+    clearAudioPreview();
+  }, [activeTab, clearAudioPreview]);
+
+  useEffect(() => {
+    if (previewTarget?.scope === "history") {
+      clearAudioPreview();
+    }
+  }, [voiceDevice, previewTarget?.scope, clearAudioPreview]);
+
+  useEffect(() => {
+    return () => {
+      clearAudioPreview();
+    };
+  }, [clearAudioPreview]);
+
   if (loading && !settings) {
     return (
       <Card title={t("采集与声纹")}>
@@ -282,13 +349,37 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
   const mic = settings.sources.mic;
   const micStatus = live.status?.mic ?? mic.status;
-  const voiceDevices = Array.from(new Set([
-    ...(voice?.devices ?? []),
-    ...(voice?.recordings.map((recording) => recording.source) ?? []),
-  ]));
   const deviceRecordings = voice?.recordings.filter((recording) => recording.source === voiceDevice) ?? [];
   const selectedRecordings = deviceRecordings.filter((recording) => selectedRecordingIds.includes(recording.id));
   const selectedSeconds = selectedRecordings.reduce((total, recording) => total + recording.duration_s, 0);
+  const pendingVoiceprints = voice?.pending_voiceprints ?? [];
+
+  const deviceKindLabel = (kind: string): string => {
+    if (kind === "macos") return "macOS";
+    if (kind === "windows") return "Windows";
+    if (kind === "xiaozhi") return "ESP32";
+    return kind;
+  };
+
+  const formatDeviceOptionLabel = (name: string): string => {
+    const item = deviceItemsMap[name];
+    if (!item) return name;
+    const statusLabel = item.online ? t("已连接") : t("未连接");
+    return `${item.name} (${deviceKindLabel(item.kind)} · ${statusLabel})`;
+  };
+
+  const getPendingForm = (id: number) =>
+    pendingForms[id] ?? { ownerType: "me" as const, person: "", label: "" };
+
+  const updatePendingForm = (
+    id: number,
+    patch: Partial<{ ownerType: "me" | "other"; person: string; label: string }>,
+  ) => {
+    setPendingForms((prev) => ({
+      ...prev,
+      [id]: { ...(prev[id] ?? { ownerType: "me" as const, person: "", label: "" }), ...patch },
+    }));
+  };
 
 
   const currentAsrModelLabel = settings.asr.model
@@ -444,18 +535,105 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
     }
   };
 
-  const startVoiceCapture = async () => {
-    setStartingVoiceCapture(true);
+  const handleRefreshVoice = async () => {
+    setRefreshingVoice(true);
     try {
-      const updated = await act(() => apiPost<VoiceStatus>("/api/admin/voice/capture/start", {
-        device: voiceDevice,
-      }));
-      if (updated) {
-        setVoice(updated);
-        setSelectedRecordingIds([]);
+      const updated = await act(() => apiGet<VoiceStatus>("/api/admin/voice"));
+      if (updated) setVoice(updated);
+    } finally {
+      setRefreshingVoice(false);
+    }
+  };
+
+  const handleToggleAudioPreview = async (target: {
+    scope: "pending" | "history";
+    id: number;
+    audioId: number;
+  }) => {
+    const isSame =
+      previewTarget?.scope === target.scope &&
+      previewTarget.id === target.id &&
+      previewTarget.audioId === target.audioId;
+    if (isSame && previewUrl) {
+      clearAudioPreview();
+      return;
+    }
+    clearAudioPreview();
+    const ctrl = new AbortController();
+    previewAbortRef.current = ctrl;
+    setPreviewTarget(target);
+    setPreviewLoading(true);
+    try {
+      const url = await apiVoiceRecordingBlobUrl(target.audioId, ctrl.signal);
+      if (ctrl.signal.aborted) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      previewUrlRef.current = url;
+      setPreviewUrl(url);
+    } catch (err) {
+      if (!ctrl.signal.aborted) {
+        setPreviewError(err instanceof Error ? tb(err.message) : t("音频加载失败"));
       }
     } finally {
-      setStartingVoiceCapture(false);
+      if (previewAbortRef.current === ctrl) {
+        previewAbortRef.current = null;
+        setPreviewLoading(false);
+      }
+    }
+  };
+
+  const handleConfirmPending = async (pv: PendingVoiceprint) => {
+    const form = getPendingForm(pv.id);
+    if (form.ownerType === "other" && !form.person.trim()) return;
+    setPendingBusyId(pv.id);
+    try {
+      const updated = await act(
+        () =>
+          apiPost<VoiceStatus>("/api/admin/voice/pending/confirm", {
+            id: pv.id,
+            owner_type: form.ownerType,
+            person: form.ownerType === "me" ? "" : form.person.trim(),
+            label: form.label.trim(),
+          }),
+        t("声纹已确认并保存"),
+      );
+      if (updated) {
+        setVoice(updated);
+        setPendingForms((prev) => {
+          const next = { ...prev };
+          delete next[pv.id];
+          return next;
+        });
+        if (previewTarget?.scope === "pending" && previewTarget.id === pv.id) {
+          clearAudioPreview();
+        }
+      }
+    } finally {
+      setPendingBusyId(null);
+    }
+  };
+
+  const handleDismissPending = async (pendingId: number) => {
+    setPendingBusyId(pendingId);
+    try {
+      const updated = await act(
+        () => apiPost<VoiceStatus>("/api/admin/voice/pending/dismiss", { id: pendingId }),
+        t("已忽略"),
+      );
+      if (updated) {
+        setVoice(updated);
+        setPendingForms((prev) => {
+          const next = { ...prev };
+          delete next[pendingId];
+          return next;
+        });
+        if (previewTarget?.scope === "pending" && previewTarget.id === pendingId) {
+          clearAudioPreview();
+        }
+      }
+    } finally {
+      setPendingBusyId(null);
     }
   };
 
@@ -1029,6 +1207,227 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
           </Card>
 
           <Card
+            title={t("如何录入声纹")}
+            subtitle={t("支持以下三种方式录入声纹，所有声纹仅保存在本机。")}
+          >
+            <div className="space-y-4">
+              <ol className="m-0 space-y-2 pl-4 text-sm leading-relaxed text-[var(--text-primary)]">
+                <li>
+                  <strong>{t("Mac / Windows 客户端")}</strong>
+                  {t("：")}
+                  <span className="text-[var(--text-muted)]">
+                    {t("在桌面客户端点击「录制声纹」，按提示朗读文字后自动上传至下方「待确认声纹」，试听并选择归属即可。")}
+                  </span>
+                </li>
+                <li>
+                  <strong>{t("小智 / ESP32 设备")}</strong>
+                  {t("：")}
+                  <span className="text-[var(--text-muted)]">
+                    {t("长按设备按钮不松手并朗读下方标准文字，读完松手后自动上传至「待确认声纹」进行标记。")}
+                  </span>
+                </li>
+                <li>
+                  <strong>{t("语音转文字界面")}</strong>
+                  {t("：")}
+                  <span className="text-[var(--text-muted)]">
+                    {t("在「记忆仓库 → 时间线 → 原始转写」中，点击超过 15 字的单人清晰长句旁的「登记声纹」直接录入。")}
+                  </span>
+                </li>
+              </ol>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-[var(--text-muted)]">
+                  {t("已接入录音设备")}
+                </div>
+                {voice.device_items && voice.device_items.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {voice.device_items.map((d) => (
+                      <span
+                        key={d.name}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/60 px-2.5 py-1 text-xs"
+                      >
+                        <span className="font-medium text-[var(--text-primary)]">{d.name}</span>
+                        <Badge>{deviceKindLabel(d.kind)}</Badge>
+                        <Badge tone={d.online ? "ok" : "neutral"}>
+                          {d.online ? t("已连接") : t("未连接")}
+                        </Badge>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="m-0 text-xs text-[var(--text-muted)]">
+                    {t("暂无已接入的录音设备")}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-[var(--text-muted)]">
+                  {t("标准朗读文字")}
+                </div>
+                <blockquote className="m-0 rounded-lg border-l-4 border-[var(--accent)] bg-[var(--bg-secondary)]/60 px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)]">
+                  {voice.sample_text ||
+                    t(
+                      "以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。",
+                    )}
+                </blockquote>
+              </div>
+            </div>
+          </Card>
+
+          <Card
+            title={
+              <span className="flex items-center gap-2">
+                <span>{t("待确认声纹")}</span>
+                {pendingVoiceprints.length > 0 && (
+                  <Badge tone="accent">{pendingVoiceprints.length}</Badge>
+                )}
+              </span>
+            }
+            actions={
+              <Button size="sm" disabled={refreshingVoice} onClick={() => void handleRefreshVoice()}>
+                {t("刷新")}
+              </Button>
+            }
+          >
+            {pendingVoiceprints.length === 0 ? (
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {t("暂无待确认声纹。通过桌面客户端点击「录制声纹」或长按小智/ESP32 按钮录制上传后，将出现在这里。")}
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {pendingVoiceprints.map((pv) => {
+                  const form = getPendingForm(pv.id);
+                  const isBusy = pendingBusyId === pv.id;
+                  const isPreviewActive =
+                    previewTarget?.scope === "pending" && previewTarget.id === pv.id;
+                  const isPreviewLoading = isPreviewActive && previewLoading;
+                  const showPreviewPlayer = isPreviewActive && previewUrl;
+                  return (
+                    <div
+                      key={pv.id}
+                      className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="text-sm font-medium text-[var(--text-primary)]">
+                            {pv.source}
+                          </span>
+                          <Badge>{deviceKindLabel(pv.device_kind)}</Badge>
+                          <span className="tabular-nums text-[var(--text-muted)]">
+                            {t("{0} 秒", pv.duration_s.toFixed(1))}
+                          </span>
+                          <span className="tabular-nums text-[var(--text-muted)]">
+                            {fmtTime(pv.created_at, lang)}
+                          </span>
+                          {pv.has_vector && <Badge tone="ok">{t("声纹已提取")}</Badge>}
+                        </div>
+                        <Button
+                          size="sm"
+                          disabled={isPreviewLoading}
+                          onClick={() =>
+                            void handleToggleAudioPreview({
+                              scope: "pending",
+                              id: pv.id,
+                              audioId: pv.audio_id,
+                            })
+                          }
+                        >
+                          {isPreviewLoading ? (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Play className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          <span>{showPreviewPlayer ? t("收起试听") : t("试听")}</span>
+                        </Button>
+                      </div>
+
+                      {isPreviewLoading && (
+                        <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          <span>{t("正在加载试听音频…")}</span>
+                        </div>
+                      )}
+                      {isPreviewActive && previewError && (
+                        <p className="m-0 text-xs text-[var(--bad-fg)]">{previewError}</p>
+                      )}
+                      {showPreviewPlayer && (
+                        <audio controls autoPlay src={previewUrl} className="h-9 w-full" />
+                      )}
+
+                      <div className="space-y-2.5">
+                        <SegmentedControl
+                          size="sm"
+                          ariaLabel={t("声纹归属")}
+                          value={form.ownerType}
+                          onChange={(ownerType) => updatePendingForm(pv.id, { ownerType })}
+                          options={[
+                            { value: "me", label: t("本人") },
+                            { value: "other", label: t("其他人") },
+                          ]}
+                        />
+
+                        {form.ownerType === "other" ? (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <input
+                              type="text"
+                              maxLength={40}
+                              className="lk-input w-full text-sm"
+                              placeholder={t("填写说话人姓名或备注（如：老王、客户张总）")}
+                              value={form.person}
+                              onChange={(e) =>
+                                updatePendingForm(pv.id, { person: e.target.value })
+                              }
+                            />
+                            <input
+                              type="text"
+                              maxLength={40}
+                              className="lk-input w-full text-sm"
+                              placeholder={t("场景备注（可选，如：开会）")}
+                              value={form.label}
+                              onChange={(e) =>
+                                updatePendingForm(pv.id, { label: e.target.value })
+                              }
+                            />
+                          </div>
+                        ) : (
+                          <input
+                            type="text"
+                            maxLength={40}
+                            className="lk-input w-full text-sm"
+                            placeholder={t("备注（可选，如：平时、开会）")}
+                            value={form.label}
+                            onChange={(e) => updatePendingForm(pv.id, { label: e.target.value })}
+                          />
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={isBusy || (form.ownerType === "other" && !form.person.trim())}
+                          onClick={() => void handleConfirmPending(pv)}
+                        >
+                          {t("确认保存声纹")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={isBusy}
+                          onClick={() => void handleDismissPending(pv.id)}
+                        >
+                          {t("忽略")}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+
+          <Card
             title={voice.enrolled ? t("添加一份样本") : t("录入声纹")}
             subtitle={t(
               "用平常的语气连续说 {0} 秒左右,可以读下面这段话。周围尽量安静,只有你一个人说话。",
@@ -1064,91 +1463,6 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 </label>
               </div>
 
-              <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("麦克风录入会保存通用样本。设备样本请选择该说话人独自发言的设备录音。")}
-              </p>
-
-              <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label={t("选择录音设备")}
-                    className="lk-input flex-1 text-sm"
-                    disabled={enrollingDeviceVoice}
-                    value={voiceDevice}
-                    onChange={(e) => {
-                      setVoiceDevice(e.target.value);
-                      setSelectedRecordingIds([]);
-                    }}
-                  >
-                    <option value="">{t("选择录音设备")}</option>
-                    {voiceDevices.map((name) => (
-                      <option key={name} value={name}>{name}</option>
-                    ))}
-                  </select>
-                  <Button disabled={enrollingDeviceVoice} onClick={async () => {
-                    const updated = await act(() => apiGet<VoiceStatus>("/api/admin/voice"));
-                    if (updated) setVoice(updated);
-                  }}>{t("刷新")}</Button>
-                </div>
-                {!voiceDevices.length && (
-                  <p className="text-sm">{t("请先在「录音与设备」中确认 ESP32 已配对，再点刷新。")}</p>
-                )}
-                {voice.devices?.includes(voiceDevice) && (
-                  <div className="space-y-2">
-                    <Button disabled={startingVoiceCapture || enrollingDeviceVoice} onClick={startVoiceCapture}>
-                      {t("开始 ESP32 专用声纹录制")}
-                    </Button>
-                    <p className="m-0 text-xs text-[var(--text-muted)]">
-                      {t("开始后请在 45 秒内对着 ESP32 独自朗读。该时段的录音只用于录入声纹，上传后点刷新。")}
-                    </p>
-                    {voice.active_captures?.[voiceDevice] && (
-                      <p className="m-0 text-sm" role="status">
-                        {t("专用录制截止时间 {0}", fmtTime(voice.active_captures[voiceDevice], lang))}
-                      </p>
-                    )}
-                  </div>
-                )}
-                {voiceDevice && (deviceRecordings.length ? (
-                  <fieldset className="space-y-2" disabled={enrollingDeviceVoice}>
-                    <legend className="text-sm">{t("选择设备录音")}</legend>
-                    <div className="max-h-48 space-y-1 overflow-y-auto">
-                      {deviceRecordings.map((recording) => (
-                        <label key={recording.id} className="flex items-center gap-2 py-1 text-sm">
-                          <input
-                            type="checkbox"
-                            checked={selectedRecordingIds.includes(recording.id)}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setSelectedRecordingIds((ids) => checked
-                                ? [...ids, recording.id]
-                                : ids.filter((id) => id !== recording.id));
-                            }}
-                          />
-                          {fmtTime(recording.started_at, lang)} · {recording.duration_s.toFixed(1)} s
-                          {Boolean(recording.voice_only) && <Badge>{t("仅声纹")}</Badge>}
-                        </label>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button disabled={selectedSeconds < voice.min_seconds} onClick={handleEnrollFromRecording}>
-                        {t("从设备录音添加声纹")}
-                      </Button>
-                      <span className="text-xs text-[var(--text-muted)]">
-                        {t("已选 {0} 秒，至少需要 {1} 秒有效人声。", selectedSeconds.toFixed(1), voice.min_seconds)}
-                      </span>
-                    </div>
-                  </fieldset>
-                ) : (
-                  <p className="text-sm">{t("暂无已上传的片段。请对着设备独自说 20 秒左右，等录音上传后点刷新。")}</p>
-                ))}
-              </div>
-
-              <blockquote className="m-0 rounded-lg border-l-4 border-[var(--accent)] bg-[var(--bg-secondary)]/60 px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)]">
-                {t(
-                  "以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。",
-                )}
-              </blockquote>
-
               <PcmRecorderBox
                 seconds={ENROLL_SECONDS}
                 buttonLabel={t("用浏览器麦克风录入")}
@@ -1172,6 +1486,116 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                   }
                 }}
               />
+
+              <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+                <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
+                  <span>{t("历史设备录音补录")}</span>
+                  <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                </summary>
+                <div className="space-y-2.5 border-t border-[var(--border-hairline)] p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label={t("选择录音设备")}
+                      className="lk-input flex-1 text-sm"
+                      disabled={enrollingDeviceVoice}
+                      value={voiceDevice}
+                      onChange={(e) => {
+                        setVoiceDevice(e.target.value);
+                        setSelectedRecordingIds([]);
+                      }}
+                    >
+                      <option value="">{t("选择录音设备")}</option>
+                      {voiceDevices.map((name) => (
+                        <option key={name} value={name}>
+                          {formatDeviceOptionLabel(name)}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      disabled={enrollingDeviceVoice || refreshingVoice}
+                      onClick={() => void handleRefreshVoice()}
+                    >
+                      {t("刷新")}
+                    </Button>
+                  </div>
+
+                  {!voiceDevices.length && (
+                    <p className="m-0 text-sm text-[var(--text-muted)]">
+                      {t("请先在「录音与设备」中接入 Mac、Windows 或 ESP32 录音设备，再点刷新。")}
+                    </p>
+                  )}
+
+                  {voiceDevice && (deviceRecordings.length ? (
+                    <fieldset className="space-y-2" disabled={enrollingDeviceVoice}>
+                      <legend className="text-sm">{t("选择设备录音")}</legend>
+                      <div className="max-h-48 space-y-1 overflow-y-auto">
+                        {deviceRecordings.map((recording) => {
+                          const isPreviewActive =
+                            previewTarget?.scope === "history" && previewTarget.id === recording.id;
+                          const isLoadingThis = isPreviewActive && previewLoading;
+                          const showHistoryPlayer = isPreviewActive && previewUrl;
+                          return (
+                            <div key={recording.id} className="flex items-center justify-between gap-2 py-1 text-sm">
+                              <label className="flex flex-1 cursor-pointer items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedRecordingIds.includes(recording.id)}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setSelectedRecordingIds((ids) =>
+                                      checked ? [...ids, recording.id] : ids.filter((id) => id !== recording.id),
+                                    );
+                                  }}
+                                />
+                                <span>
+                                  {fmtTime(recording.started_at, lang)} · {recording.duration_s.toFixed(1)} s
+                                </span>
+                                {Boolean(recording.voice_only) && <Badge>{t("仅声纹")}</Badge>}
+                              </label>
+                              <Button
+                                size="sm"
+                                disabled={isLoadingThis}
+                                onClick={() =>
+                                  void handleToggleAudioPreview({
+                                    scope: "history",
+                                    id: recording.id,
+                                    audioId: recording.id,
+                                  })
+                                }
+                              >
+                                {isLoadingThis ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Play className="h-3 w-3" aria-hidden="true" />
+                                )}
+                                <span>{showHistoryPlayer ? t("收起试听") : t("试听")}</span>
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {previewTarget?.scope === "history" && previewError && (
+                        <p className="m-0 text-xs text-[var(--bad-fg)]">{previewError}</p>
+                      )}
+                      {previewTarget?.scope === "history" && previewUrl && (
+                        <audio controls autoPlay src={previewUrl} className="h-9 w-full" />
+                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button disabled={selectedSeconds < voice.min_seconds} onClick={handleEnrollFromRecording}>
+                          {t("从设备录音添加声纹")}
+                        </Button>
+                        <span className="text-xs text-[var(--text-muted)]">
+                          {t("已选 {0} 秒，至少需要 {1} 秒有效人声。", selectedSeconds.toFixed(1), voice.min_seconds)}
+                        </span>
+                      </div>
+                    </fieldset>
+                  ) : (
+                    <p className="m-0 text-sm text-[var(--text-muted)]">
+                      {t("暂无已上传的片段。请对着设备独自说 20 秒左右，等录音上传后点刷新。")}
+                    </p>
+                  ))}
+                </div>
+              </details>
             </div>
           </Card>
 

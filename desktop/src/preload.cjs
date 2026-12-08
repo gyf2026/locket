@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld("locket", {
   openConsole: call("open-console"),
   copyConsoleToken: call("copy-console-token"),
   minimize: call("minimize"),
+  setVoiceSampleActive: call("voice-sample-active"),
+  uploadVoiceSample: call("voice-sample-upload"),
   onProgress: on("progress"),
   onQueue: on("queue"),
   onStatus: on("status"),

@@ -4,7 +4,7 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, net, protocol, safeStora
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { claimPairing, connectionStatus, readConnection } = require("./connection.cjs");
+const { claimPairing, connectionStatus, consoleUrl, readConnection } = require("./connection.cjs");
 const { ensureLocalBackend, probe } = require("./backend.cjs");
 const { UploadQueue } = require("./queue.cjs");
 const { translateRecorder } = require("./i18n.js");
@@ -28,6 +28,8 @@ let connectionDetail = "";
 let checkingHealth = false;
 let quitting = false;
 let upload = { pending: 0, uploading: false, error: "" };
+let voiceSampleActive = false;
+let resumeAfterVoiceSample = false;
 const HEALTH_CHECK_MS = 10_000;
 const storage = () => app.getPath("userData");
 const configPath = () => path.join(storage(), "connection.bin");
@@ -63,7 +65,7 @@ function detailForProbe(result) {
 }
 
 async function selectConfig(next) {
-  if (recording || connection) throw new Error("请先停止录音或等待连接完成。");
+  if (recording || voiceSampleActive || connection) throw new Error("请先停止录音或等待连接完成。");
   if (!safeStorage.isEncryptionAvailable()) throw new Error("系统凭据加密不可用，无法保存配置。");
   const previous = queue;
   const replacement = new UploadQueue(path.join(storage(), "recordings"), next, send, updateQueue);
@@ -76,6 +78,8 @@ async function selectConfig(next) {
   config = next;
   connected = false;
   connectionDetail = "";
+  voiceSampleActive = false;
+  resumeAfterVoiceSample = false;
   queue = replacement;
   emitStatus();
   return status();
@@ -194,6 +198,7 @@ function registerIpc() {
   handle("connect", connect);
   handle("recording", async value => {
     if (value === true) {
+      if (voiceSampleActive) throw new Error("正在录制声纹，请先完成或取消。");
       if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
       if (recording) return;
       recording = true;
@@ -210,7 +215,7 @@ function registerIpc() {
     }
   });
   handle("enqueue", async (pcm, at) => {
-    if (!recording || !queue) throw new Error("请先开始录音。");
+    if ((!recording && !voiceSampleActive) || !queue) throw new Error("请先开始录音。");
     await queue.enqueue(pcm, at);
     void queue.pump();
   });
@@ -219,14 +224,61 @@ function registerIpc() {
     queue.start();
     await queue.pump();
   });
-  handle("open-console", async () => {
+  handle("open-console", async (targetPath = "/console/overview") => {
     if (!(config?.console || config?.console_token)) throw new Error("此配置没有控制台权限。");
     if (!connected) throw new Error("请先连接 Locket 服务。");
-    await shell.openExternal(config.server + "/#/console/overview");
+    const safePath = typeof targetPath === "string" && targetPath.startsWith("/") ? targetPath : "/console/overview";
+    await shell.openExternal(consoleUrl(config, safePath));
   });
   handle("copy-console-token", () => {
     if (!config?.console_token) throw new Error("此配置不包含控制台令牌。");
     clipboard.writeText(config.console_token);
+  });
+  handle("voice-sample-active", async active => {
+    if (active === true) {
+      if (!connected) throw new Error("请先连接 Locket 服务。");
+      if (recording) {
+        resumeAfterVoiceSample = true;
+        await stopRecording();
+      }
+      voiceSampleActive = true;
+      return { resume: false };
+    }
+    voiceSampleActive = false;
+    const resume = resumeAfterVoiceSample;
+    resumeAfterVoiceSample = false;
+    return { resume };
+  });
+  handle("voice-sample-upload", async pcmArrayBuffer => {
+    if (!config) throw new Error("请先连接 Locket 服务。");
+    const headers = {
+      "Content-Type": "application/octet-stream",
+      ...(config.recording_token ? { Authorization: `Bearer ${config.recording_token}` } : {}),
+    };
+    try {
+      const res = await send(`${config.server}/api/recordings/voice-sample`, {
+        method: "POST",
+        headers,
+        body: Buffer.from(pcmArrayBuffer),
+        redirect: "error",
+        credentials: "omit",
+        signal: AbortSignal.timeout(30_000),
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok) {
+        throw new Error(data?.error || data?.detail || `声纹上传失败（HTTP ${res.status}）`);
+      }
+      const resume = resumeAfterVoiceSample;
+      resumeAfterVoiceSample = false;
+      return { ...(data || {}), resume };
+    } finally {
+      voiceSampleActive = false;
+    }
   });
   handle("minimize", () => window.minimize());
 }
@@ -239,7 +291,7 @@ async function initialize() {
     return net.fetch(pathToFileURL(path.join(__dirname, url.pathname.slice(1))).href);
   });
   const localMedia = (contents, requestingUrl) => {
-    if (!recording || contents !== window?.webContents || !requestingUrl) return false;
+    if (!(recording || voiceSampleActive) || contents !== window?.webContents || !requestingUrl) return false;
     const url = new URL(requestingUrl);
     return url.protocol === SCHEME + ":" && url.host === "app";
   };
@@ -270,7 +322,11 @@ async function initialize() {
       window.minimize();
     }
   });
-  window.webContents.on("render-process-gone", () => { void stopRecording(); });
+  window.webContents.on("render-process-gone", () => {
+    voiceSampleActive = false;
+    resumeAfterVoiceSample = false;
+    void stopRecording();
+  });
   await window.loadURL(HOME);
   setInterval(() => { if (queue) void queue.pump(); }, 2_000).unref();
   setInterval(() => { void checkHealth(); }, HEALTH_CHECK_MS).unref();

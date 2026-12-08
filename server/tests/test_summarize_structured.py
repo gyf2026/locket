@@ -176,3 +176,172 @@ def test_phonetic_hints_use_known_names_and_places_without_rewriting_transcript(
     assert "周闵 → 周敏" in prompt and "北海工园 → 北海公园" in prompt
     assert "中山广场 → 钟山广场" not in prompt
     assert store.get_items([f"s:{sid}"])[0].text == "周闵明天去北海工园和中山广场"
+
+
+def test_default_settle_five_minutes_and_large_window_limit(store: Store) -> None:
+    src = store.ensure_source("desk", "device")
+    # 3 minutes since end -> must wait for 5-minute default settle buffer.
+    store.add_segment(src, None, NOW - timedelta(minutes=4), NOW - timedelta(minutes=3), "zh", "第一句")
+    fake = FakeChatClient(['{"title":"会议","summary":"完整总结"}'])
+    summarizer = Summarizer(store, fake, SH)
+    assert summarizer.settle == timedelta(minutes=5)
+    assert summarizer.max_chars == 50_000
+    assert summarizer.run_summary(NOW) == 0
+    assert fake.requests == []
+    assert summarizer.run_summary(NOW + timedelta(minutes=2)) == 1
+
+    # A 12,000-char continuous conversation remains a single window under the 50,000-char default.
+    later = NOW + timedelta(minutes=30)
+    for i in range(40):
+        at = later + timedelta(seconds=i * 15)
+        store.add_segment(src, None, at, at + timedelta(seconds=10), "zh", "连续讨论项目细节" * 40)
+    fake2 = FakeChatClient(['{"title":"长会议","summary":"四十分钟连续讨论。"}'])
+    assert Summarizer(store, fake2, SH).run_summary(later + timedelta(minutes=20)) == 1
+    assert len(fake2.requests) == 1
+
+
+def test_same_source_continuation_merges_into_previous_memory(store: Store) -> None:
+    src = store.ensure_source("desk", "device")
+    store.add_segment(src, None, NOW - timedelta(minutes=50), NOW - timedelta(minutes=49), "zh", "先看下季度预算", speaker="me")
+    store.add_segment(src, None, NOW - timedelta(minutes=48), NOW - timedelta(minutes=47), "zh", "我建议先把下季度研发预算的框架定下来", speaker="other")
+
+    chat = FakeChatClient([
+        json.dumps({
+            "title": "Q3 预算讨论",
+            "summary": "讨论了下季度研发预算框架。",
+            "my_todos": ["整理研发预算"],
+            "topics": ["预算"],
+        }, ensure_ascii=False),
+        json.dumps({
+            "continuation": "merge",
+            "title": "Q3 预算讨论（完整）",
+            "summary": "讨论并敲定了下季度研发与市场预算上限。",
+            "decisions": ["总预算上限一百万"],
+            "my_todos": ["整理研发预算", "同步财务部"],
+            "their_commitments": ["孟晴核对市场部报价"],
+            "topics": ["预算"],
+            "people": ["孟晴"],
+        }, ensure_ascii=False),
+    ])
+    summarizer = Summarizer(store, chat, SH)
+    assert summarizer.run_summary(NOW - timedelta(minutes=40)) == 1
+    first_mem = store.memories(kinds=["conversation"])[0]
+
+    # New segments on the same source 20 minutes later (> 15m gap, same day).
+    store.add_segment(src, None, NOW - timedelta(minutes=25), NOW - timedelta(minutes=24), "zh", "接着刚才的预算，市场部报价也一起定掉", speaker="me")
+    store.add_segment(src, None, NOW - timedelta(minutes=23), NOW - timedelta(minutes=22), "zh", "好，总预算一百万，我去找市场部确认", speaker="other", speaker_label="person:孟晴")
+
+    assert summarizer.run_summary(NOW) == 1
+    second_prompt = chat.requests[1]["messages"][1]["content"]
+    assert "上一阶段整理（同一输入源" in second_prompt
+    assert "Q3 预算讨论" in second_prompt
+
+    all_mems = store.memories(kinds=["conversation", "summary"])
+    assert len(all_mems) == 1
+    merged = all_mems[0]
+    assert merged.id == first_mem.id
+    assert merged.title == "Q3 预算讨论（完整）"
+    assert "总预算上限一百万" in merged.text
+    assert datetime.fromisoformat(merged.ended_at) == NOW - timedelta(minutes=22)
+    assert len(store.summary_transcript(merged.id)) == 4
+
+
+def test_same_source_continuation_splits_at_llm_boundary(store: Store) -> None:
+    src = store.ensure_source("desk", "device")
+    store.add_segment(src, None, NOW - timedelta(minutes=50), NOW - timedelta(minutes=49), "zh", "讨论产品发布节奏", speaker="me")
+    store.add_segment(src, None, NOW - timedelta(minutes=48), NOW - timedelta(minutes=47), "zh", "先定在周三发版", speaker="other")
+
+    split_reply = {
+        "continuation": "split",
+        "split_before_line": 3,
+        "merged": {
+            "title": "产品发版确认",
+            "summary": "补充确认了周三发版由测试团队最终把关。",
+            "decisions": ["周三下午正式发版"],
+            "topics": ["产品发版"],
+        },
+        "new_items": [
+            {
+                "start_line": 3,
+                "end_line": 4,
+                "title": "秋招面试安排",
+                "summary": "我和 HR 确定了下周安排三场前端候选人面试。",
+                "my_todos": ["周日前输出面试题"],
+                "topics": ["招聘"],
+            },
+        ],
+    }
+    chat = FakeChatClient([
+        json.dumps({"title": "产品发版讨论", "summary": "初步定周三发版。", "topics": ["产品发版"]}, ensure_ascii=False),
+        json.dumps(split_reply, ensure_ascii=False),
+    ])
+    summarizer = Summarizer(store, chat, SH)
+    assert summarizer.run_summary(NOW - timedelta(minutes=40)) == 1
+    first_mem = store.memories()[0]
+
+    s1 = store.add_segment(src, None, NOW - timedelta(minutes=25), NOW - timedelta(minutes=24), "zh", "顺便补充，周三发版测试把关", speaker="me")
+    s2 = store.add_segment(src, None, NOW - timedelta(minutes=23), NOW - timedelta(minutes=22), "zh", "没问题，测试全权负责", speaker="other")
+    s3 = store.add_segment(src, None, NOW - timedelta(minutes=21), NOW - timedelta(minutes=20), "zh", "换个事，下周秋招前端面试怎么排", speaker="me")
+    s4 = store.add_segment(src, None, NOW - timedelta(minutes=19), NOW - timedelta(minutes=18), "zh", "下周先安排三场，我发你日程", speaker="other")
+
+    assert summarizer.run_summary(NOW) == 2
+    mems = store.memories()
+    assert len(mems) == 2
+    by_id = {m.id: m for m in mems}
+    updated_first = by_id[first_mem.id]
+    assert updated_first.title == "产品发版确认"
+    assert [int(item.id[2:]) for item in store.summary_transcript(updated_first.id)][-2:] == [s1, s2]
+    assert datetime.fromisoformat(updated_first.ended_at) == NOW - timedelta(minutes=22)
+
+    new_mem = next(m for m in mems if m.id != first_mem.id)
+    assert new_mem.title == "秋招面试安排"
+    assert [int(item.id[2:]) for item in store.summary_transcript(new_mem.id)] == [s3, s4]
+    assert datetime.fromisoformat(new_mem.at) == NOW - timedelta(minutes=21)
+    assert datetime.fromisoformat(new_mem.ended_at) == NOW - timedelta(minutes=18)
+
+
+def test_different_source_and_edited_memory_skip_continuation(store: Store) -> None:
+    mac = store.ensure_source("macbook", "device")
+    win = store.ensure_source("windows-home", "device")
+    store.add_segment(mac, None, NOW - timedelta(minutes=40), NOW - timedelta(minutes=39), "zh", "Mac 端记录的工作讨论")
+    chat = FakeChatClient([
+        json.dumps({"title": "Mac 工作", "summary": "工作讨论。"}, ensure_ascii=False),
+        json.dumps({"title": "Win 场景", "summary": "Windows 端独立记录。"}, ensure_ascii=False),
+        json.dumps({"title": "Mac 新话题", "summary": "编辑后不再自动覆盖。"}, ensure_ascii=False),
+    ])
+    summarizer = Summarizer(store, chat, SH)
+    assert summarizer.run_summary(NOW - timedelta(minutes=30)) == 1
+    mac_mem = store.memories()[0]
+
+    # Different source must not receive macbook's summary as previous context.
+    store.add_segment(win, None, NOW - timedelta(minutes=20), NOW - timedelta(minutes=19), "zh", "Windows 端录的一句话")
+    assert summarizer.run_summary(NOW) == 1
+    assert "上一阶段整理（同一输入源" not in chat.requests[1]["messages"][1]["content"]
+
+    # Edited memory on the same source must never be auto-merged/overwritten.
+    store.update_memory(mac_mem.id, "owner", "手动修改标题", title="用户已锁定标题")
+    store.add_segment(mac, None, NOW - timedelta(minutes=10), NOW - timedelta(minutes=9), "zh", "Mac 端之后的补充")
+    assert summarizer.run_summary(NOW) == 1
+    assert "上一阶段整理（同一输入源" not in chat.requests[2]["messages"][1]["content"]
+
+
+def test_multi_scene_items_split_within_single_window(store: Store) -> None:
+    src = store.ensure_source("desk", "device")
+    s1 = store.add_segment(src, None, NOW - timedelta(minutes=30), NOW - timedelta(minutes=29), "zh", "先对一下周报数据")
+    s2 = store.add_segment(src, None, NOW - timedelta(minutes=28), NOW - timedelta(minutes=27), "zh", "本周留存提升了 3%")
+    s3 = store.add_segment(src, None, NOW - timedelta(minutes=25), NOW - timedelta(minutes=24), "zh", "对了，晚上回家买点牛奶")
+    s4 = store.add_segment(src, None, NOW - timedelta(minutes=23), NOW - timedelta(minutes=22), "zh", "顺便去拿快递")
+    reply = {
+        "items": [
+            {"start_line": 1, "end_line": 2, "title": "周报数据", "summary": "本周留存提升 3%。"},
+            {"start_line": 3, "end_line": 4, "title": "下班采购", "summary": "晚上买牛奶并取快递。", "my_todos": ["买牛奶", "拿快递"]},
+        ],
+    }
+    chat = FakeChatClient([json.dumps(reply, ensure_ascii=False)])
+    summarizer = Summarizer(store, chat, SH)
+    assert summarizer.run_summary(NOW) == 2
+    mems = list(reversed(store.memories()))
+    assert [m.title for m in mems] == ["周报数据", "下班采购"]
+    assert [int(item.id[2:]) for item in store.summary_transcript(mems[0].id)] == [s1, s2]
+    assert [int(item.id[2:]) for item in store.summary_transcript(mems[1].id)] == [s3, s4]
+    assert int(store.get_job("summarize").cursor) >= s4
