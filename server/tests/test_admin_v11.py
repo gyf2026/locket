@@ -457,6 +457,20 @@ def test_recorder_local_and_remote_config_and_upload(rt: Runtime) -> None:
     assert not rt.store.verify_token(console_token)
 
 
+def test_mic_handoff_requires_direct_local_requests(rt: Runtime) -> None:
+    path = "/api/recordings/local-mic/" + "a" * 32
+    headers = {"X-Locket-Recorder": "1"}
+    c = local(rt)
+    # A loopback Host alone is not enough. The peer must also be local.
+    assert remote(rt).post(path, headers=headers | {"Host": "localhost:8765"}).status_code == 403
+    assert c.post(path, headers=headers | {"X-Forwarded-For": "203.0.113.4"}).status_code == 403
+    assert c.post(path, headers=headers | {"Origin": "http://localhost:8765"}).status_code == 403
+    assert c.post(path).status_code == 403
+    assert c.post(path + "x", headers=headers).status_code == 400
+    assert c.post(path, headers=headers).status_code == 204
+    assert c.delete(path, headers=headers).status_code == 204
+
+
 def test_existing_merge_gains_topic_rewrites_on_upgrade(rt: Runtime) -> None:
     store = rt.store
     x = store.add_work_update(source_name="codex", project="合并前", summary="已开始")

@@ -8,6 +8,7 @@ const { connectionStatus, readConnection } = require("./connection.cjs");
 const { ensureLocalBackend, probe } = require("./backend.cjs");
 const { UploadQueue } = require("./queue.cjs");
 const { translateRecorder } = require("./i18n.js");
+const { LocalMicHandoff } = require("./local-mic.cjs");
 
 const SCHEME = "locket-recorder";
 const HOME = `${SCHEME}://app/index.html`;
@@ -21,6 +22,7 @@ let config;
 let queue;
 let connection;
 let recording = false;
+let handoff;
 let connected = false;
 let quitting = false;
 let upload = { pending: 0, uploading: false, error: "" };
@@ -111,6 +113,13 @@ function handle(name, fn) {
   });
 }
 
+async function stopRecording() {
+  recording = false;
+  const previous = handoff;
+  handoff = undefined;
+  await previous?.stop();
+}
+
 function registerIpc() {
   handle("status", status);
   handle("use-local", async () => {
@@ -140,10 +149,18 @@ function registerIpc() {
   handle("recording", async value => {
     if (value === true) {
       if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
-      queue.start();
+      if (recording) return;
       recording = true;
+      handoff = LocalMicHandoff.forConnection(config, progress);
+      try {
+        await handoff?.start();
+        if (recording) queue.start();
+      } catch (error) {
+        await stopRecording();
+        throw error;
+      }
     } else {
-      recording = false;
+      await stopRecording();
     }
   });
   handle("enqueue", async (pcm, at) => {
@@ -207,7 +224,7 @@ async function initialize() {
       window.minimize();
     }
   });
-  window.webContents.on("render-process-gone", () => { recording = false; });
+  window.webContents.on("render-process-gone", () => { void stopRecording(); });
   await window.loadURL(HOME);
   setInterval(() => { if (queue) void queue.pump(); }, 2_000).unref();
 }
@@ -217,6 +234,11 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => { if (window && !window.isDestroyed()) { window.restore(); window.focus(); } });
   app.on("before-quit", () => { quitting = true; });
+  app.on("will-quit", event => {
+    if (!handoff) return;
+    event.preventDefault();
+    void stopRecording().finally(() => app.quit());
+  });
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(initialize).catch(error => {
     dialog.showErrorBox("Locket", error.message);

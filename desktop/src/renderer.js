@@ -119,9 +119,12 @@ async function start() {
     capture = { stream, context, source, node };
     stream.getAudioTracks()[0]?.addEventListener("ended", () => { if (capture) void stop(); }, { once: true });
   } catch (error) {
-    stream?.getTracks().forEach(track => track.stop());
-    await context?.close();
-    await api.setRecording(false);
+    try {
+      stream?.getTracks().forEach(track => track.stop());
+      await context?.close();
+    } finally {
+      await api.setRecording(false);
+    }
     throw new Error(`无法开始录音，请检查麦克风权限。${error.message ? " " + error.message : ""}`);
   }
 }
@@ -130,14 +133,17 @@ async function stop() {
   if (!capture) return;
   const { stream, context, source, node } = capture;
   capture = undefined;
-  node.port.onmessage = null;
-  source.disconnect();
-  stream.getTracks().forEach(track => track.stop());
-  submitClip();
-  await pendingWrite;
-  await context.close();
-  await api.setRecording(false);
-  render();
+  try {
+    node.port.onmessage = null;
+    stream.getTracks().forEach(track => track.stop());
+    source.disconnect();
+    submitClip();
+    await pendingWrite;
+    await context.close();
+  } finally {
+    await api.setRecording(false);
+    render();
+  }
 }
 
 async function connect() {

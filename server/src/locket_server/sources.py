@@ -75,6 +75,9 @@ class SourceManager:
         self.disabled_reason = disabled_reason  # 例如 serve --source network:本次不使用麦克风
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
+        self._closing: set[asyncio.Task[None]] = set()
+        self._desktop_lease: str | None = None
+        self._desktop_timeout: asyncio.TimerHandle | None = None
         self._lock = threading.Lock()
         self.enabled = False
         self.paused = False
@@ -120,10 +123,11 @@ class SourceManager:
         return self._lister()
 
     def status(self) -> dict[str, Any]:
+        paused = self.paused or self._desktop_lease is not None
         state = "disabled"
         if self.disabled_reason:
             state = "unavailable"
-        elif self.enabled and self.paused:
+        elif self.enabled and paused:
             state = "paused"
         elif self.enabled and self.running:
             state = "listening"
@@ -134,19 +138,51 @@ class SourceManager:
         return {
             "state": state,
             "enabled": self.enabled,
-            "paused": self.paused,
+            "paused": paused,
             "device": self.device,
             "running": self.running,
             "error": self.disabled_reason or self.error,
         }
 
     async def shutdown(self) -> None:
+        if self._desktop_timeout is not None:
+            self._desktop_timeout.cancel()
+        self._loop = None
         await self._stop_async()
+
+    async def hold_for_desktop(self, lease: str, timeout: float = 30) -> bool:
+        """Temporarily release the device without changing the user's microphone settings."""
+        if self._desktop_lease not in (None, lease):
+            return False
+        self._desktop_lease = lease
+        if self._desktop_timeout is not None:
+            self._desktop_timeout.cancel()
+        self._desktop_timeout = asyncio.get_running_loop().call_later(timeout, self.release_desktop, lease)
+        await self._stop_async()
+        return self._desktop_lease == lease
+
+    def release_desktop(self, lease: str) -> None:
+        if self._desktop_lease != lease:
+            return
+        self._desktop_lease = None
+        if self._desktop_timeout is not None:
+            self._desktop_timeout.cancel()
+            self._desktop_timeout = None
+        if self._wanted() and not self._has_task():
+            if self._closing:
+                asyncio.get_running_loop().create_task(self._restore_after_close())
+            else:
+                self._restart()
+
+    async def _restore_after_close(self) -> None:
+        await asyncio.shield(asyncio.gather(*self._closing, return_exceptions=True))
+        if self.active and self._wanted() and not self._has_task():
+            self._restart()
 
     # ---- 事件循环里执行 ----
 
     def _wanted(self) -> bool:
-        return self.enabled and not self.paused and not self.disabled_reason
+        return self.enabled and not self.paused and not self.disabled_reason and self._desktop_lease is None
 
     def _has_task(self) -> bool:
         return self._task is not None and not self._task.done()
@@ -173,14 +209,15 @@ class SourceManager:
     def _stop(self) -> None:
         if self._task is not None and not self._task.done():
             self._task.cancel()
+            self._closing.add(self._task)
+            self._task.add_done_callback(self._closing.discard)
         self._task = None
         self.running = False
 
     async def _stop_async(self) -> None:
-        task = self._task
         self._stop()
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+        if self._closing:
+            await asyncio.shield(asyncio.gather(*self._closing, return_exceptions=True))
 
     async def _run(self, source: AudioSource) -> None:
         self.running = True

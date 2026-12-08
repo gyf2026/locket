@@ -323,7 +323,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     app.state.require_access_token = lambda: rt.cfg.require_access_token
     app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled))
     app.include_router(desktop_recording_router(
-        rt.store, rt.ingest, lambda: rt.cfg.network_enabled, app.state.require_access_token,
+        rt.store, rt.ingest, lambda: rt.cfg.network_enabled, app.state.require_access_token, rt.sources,
     ))
     if cfg.xiaozhi.enabled:
         hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(rt.cfg)),

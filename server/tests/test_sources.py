@@ -91,6 +91,40 @@ async def test_unavailable_mic_is_reported_not_raised(ingest: Ingest) -> None:
     assert st["state"] == "error" and "没有麦克风" in st["error"]
 
 
+async def test_desktop_handoff_waits_for_mic_and_restores_only_if_wanted(ingest: Ingest) -> None:
+    log: list[str] = []
+    mgr = SourceManager(ingest, mic_factory=lambda d: FakeMic(d, log))
+    mgr.bind(asyncio.get_running_loop())
+    mgr.apply(MicConfig(True, "USB", auto_start=True), startup=True)
+    await settle()
+    assert await mgr.hold_for_desktop("first")
+    assert log == ["open:USB", "close:USB"]
+    assert mgr.status()["state"] == "paused" and not mgr.paused
+    assert not await mgr.hold_for_desktop("other")
+    mgr.release_desktop("other")
+    assert mgr.status()["state"] == "paused"
+    assert await mgr.hold_for_desktop("first", timeout=0.01)
+    await settle()
+    assert mgr.status()["state"] == "listening"
+    assert log[-1] == "open:USB"
+
+    assert await mgr.hold_for_desktop("second")
+    mgr.pause()
+    mgr.release_desktop("second")
+    assert mgr.status()["state"] == "paused"
+    assert await mgr.hold_for_desktop("third")
+    mgr.release_desktop("third")
+    await settle()
+    assert mgr.status()["state"] == "paused" and log[-1] == "close:USB"
+
+    mgr.apply(MicConfig(False, "USB"))
+    assert await mgr.hold_for_desktop("fourth")
+    mgr.release_desktop("fourth")
+    await settle()
+    assert mgr.status()["state"] == "disabled" and log[-1] == "close:USB"
+    await mgr.shutdown()
+
+
 async def test_stream_error_is_reported(ingest: Ingest) -> None:
     class Crashing(FakeMic):
         async def events(self) -> AsyncIterator[AudioEvent]:

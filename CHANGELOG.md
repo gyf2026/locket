@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-08
+
+- Temporarily release the local server microphone during desktop recording and restore its configured state when recording ends. Remote recording connections leave the server microphone alone.
+
 ## [1.0.5] - 2026-12-08
 
 - Package the Windows recorder as a standard ZIP and verify that Windows Explorer can find the executable at the root.
@@ -71,7 +75,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.5...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.6...HEAD
+[1.0.6]: https://github.com/gyf2026/locket/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/gyf2026/locket/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/gyf2026/locket/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/gyf2026/locket/compare/v1.0.2...v1.0.3

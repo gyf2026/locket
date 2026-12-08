@@ -15,6 +15,7 @@ from .audio import BYTES_PER_SECOND
 from .ingest import Ingest, RecordingConflict, bearer_token
 from .network import LOOPBACK, is_local_request
 from .permissions import has_scope
+from .sources import SourceManager
 from .store import Store
 from .timeutil import utcnow
 
@@ -57,6 +58,7 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
 
 def desktop_recording_router(
     store: Store, ingest: Ingest, enabled: Callable[[], bool], require_token: Callable[[], bool],
+    sources: SourceManager | None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -90,5 +92,22 @@ def desktop_recording_router(
     async def desktop_recording(request: Request) -> Response:
         name = await recording_source(request)
         return await save_recording_request(request, ingest, name)
+
+    @router.api_route("/api/recordings/local-mic/{lease}", methods=["POST", "DELETE"], include_in_schema=False)
+    async def local_mic_handoff(request: Request, lease: str) -> Response:
+        peer = request.client.host if request.client else None
+        if (
+            request.url.hostname not in LOOPBACK or not is_local_request(peer, request.headers)
+            or "origin" in request.headers or request.headers.get("x-locket-recorder") != "1"
+        ):
+            return Response(status_code=403)
+        if not re.fullmatch(r"[a-f0-9]{32}", lease):
+            return Response(status_code=400)
+        if sources is not None:
+            if request.method == "DELETE":
+                sources.release_desktop(lease)
+            elif not await sources.hold_for_desktop(lease):
+                return Response(status_code=409)
+        return Response(status_code=204)
 
     return router
