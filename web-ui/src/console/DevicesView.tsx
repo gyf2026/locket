@@ -377,6 +377,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           platform={route.params.get("platform") === "windows" ? "windows" : "macos"}
           access={access}
           onCreated={loadData}
+          onRefreshLive={live.refreshNow}
+          onOpenNetwork={() => setTab("network")}
+          onRestart={onRestart}
         />
       )}
 
