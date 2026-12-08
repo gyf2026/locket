@@ -53,26 +53,27 @@ jobs:
             TAG="${{ github.event.inputs.tag }}"
           fi
           STAGE="dist/locket-${TAG}"
-          rm -rf dist && mkdir -p "${STAGE}/server/src"
+          rm -rf dist dist-assets && mkdir -p "${STAGE}/server/src" dist-assets
           cp -R server/src/locket_server "${STAGE}/server/src/"
           find "${STAGE}" -name "__pycache__" -type d -exec rm -rf {} +
           find "${STAGE}" -name "*.pyc" -delete
           cp server/pyproject.toml server/uv.lock server/locket.example.toml "${STAGE}/server/"
-          [ -d skills ] && cp -R skills "${STAGE}/"
-          [ -f README.md ] && cp README.md "${STAGE}/"
-          [ -f LICENSE ] && cp LICENSE "${STAGE}/"
+          if [ -d skills ]; then cp -R skills "${STAGE}/"; fi
+          if [ -f README.md ]; then cp README.md "${STAGE}/"; fi
+          if [ -f LICENSE ]; then cp LICENSE "${STAGE}/"; fi
 
-          mkdir -p dist-assets
           tar -czf "dist-assets/locket-${TAG}.tar.gz" -C dist "locket-${TAG}"
           python3 -c '
-          import pathlib, zipfile
-          root = pathlib.Path("dist") / ("locket-" + "${TAG}")
-          out = pathlib.Path("dist-assets") / ("locket-" + "${TAG}.zip")
+          import pathlib, sys, zipfile
+          tag = sys.argv[1]
+          root = pathlib.Path("dist") / f"locket-{tag}"
+          out = pathlib.Path("dist-assets") / f"locket-{tag}.zip"
           with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
               for p in sorted(root.rglob("*")):
                   if p.is_file():
                       zf.write(p, p.relative_to("dist").as_posix())
-          '
+          assert out.stat().st_size > 0, "empty zip archive"
+          ' "${TAG}"
           (cd dist-assets && sha256sum "locket-${TAG}.tar.gz" "locket-${TAG}.zip" > SHA256SUMS.txt)
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
