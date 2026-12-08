@@ -101,27 +101,49 @@ def _kiro(token: str, url: str) -> dict[str, str]:
 
 
 def _cursor(token: str, url: str) -> dict[str, str]:
-    config = base64.b64encode(_compact(_http_entry(token, url)).encode("utf-8")).decode("ascii")
-    return {"link": f"cursor://anysphere.cursor-deeplink/mcp/install?name={SERVER_NAME}&config={quote(config, safe='')}"}
+    entry = _http_entry(token, url)
+    config = base64.b64encode(_compact(entry).encode("utf-8")).decode("ascii")
+    return {
+        "link": f"cursor://anysphere.cursor-deeplink/mcp/install?name={SERVER_NAME}&config={quote(config, safe='')}",
+        "json": _dumps({"mcpServers": {SERVER_NAME: entry}}),
+        "path": "~/.cursor/mcp.json(Windows: %USERPROFILE%\\.cursor\\mcp.json)",
+    }
 
 
 def _vscode(token: str, url: str) -> dict[str, str]:
-    config = {"name": SERVER_NAME, "type": "http", **_http_entry(token, url)}
-    return {"link": f"vscode:mcp/install?{quote(_compact(config), safe='')}"}
+    entry = {"type": "http", **_http_entry(token, url)}
+    config = {"name": SERVER_NAME, **entry}
+    return {
+        "link": f"vscode:mcp/install?{quote(_compact(config), safe='')}",
+        "json": _dumps({"servers": {SERVER_NAME: entry}}),
+        "path": ".vscode/mcp.json",
+    }
 
 
 def _claude_code(token: str, url: str) -> dict[str, str]:
     args = ["claude", "mcp", "add", "--transport", "http", SERVER_NAME, url, "--header", f"Authorization: Bearer {token}"]
-    return {"command": shlex.join(args)}
+    return {
+        "command": shlex.join(args),
+        "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}}),
+        "path": "~/.claude.json(Windows: %USERPROFILE%\\.claude.json)",
+    }
 
 
 def _codex(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, str]:
-    if stdio:  # 本机:stdio 可以直接带上令牌
+    toml = (
+        f"[mcp_servers.{SERVER_NAME}]\n"
+        f"url = {json.dumps(url)}\n"
+        f'http_headers = {{ Authorization = {json.dumps(f"Bearer {token}")} }}\n'
+    )
+    path = "~/.codex/config.toml(Windows: %USERPROFILE%\\.codex\\config.toml)"
+    if stdio:  # 本机:提供直接 TOML 与 stdio CLI 两种方式
         args = ["codex", "mcp", "add", SERVER_NAME, "--env", f"{TOKEN_ENV}={token}", "--",
                 "uv", "run", "--directory", str(server_dir), "locket", "mcp"]  # fmt: skip
-        return {"command": shlex.join(args)}
-    # 远程:Codex 的 HTTP 模式只能从环境变量读令牌
+        return {"toml": toml, "path": path, "command": shlex.join(args)}
+    # 远程:优先提供免 CLI、免环境变量的 config.toml 片段，命令行作为可选项
     return {
+        "toml": toml,
+        "path": path,
         "command": shlex.join(["codex", "mcp", "add", SERVER_NAME, "--url", url, "--bearer-token-env-var", TOKEN_ENV]),
         "env_posix": f"export {TOKEN_ENV}={token}",
         "env_windows": f"setx {TOKEN_ENV} {token}",

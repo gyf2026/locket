@@ -534,13 +534,30 @@ function SetupInstructions({
   clientId,
   setup,
   token,
+  url,
 }: {
   clientId: string;
   setup: ConnectionSetupBlock;
   token: string;
+  url: string;
 }) {
   const { t } = useI18n();
   const name = clientLabel(clientId, t);
+
+  const manualFallbackBlock = (
+    <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3">
+      <div className="text-xs font-medium text-[var(--text-primary)]">
+        {t("手动填入设置页 / 配合下方提示词使用")}
+      </div>
+      <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+        {t(
+          "如果客户端支持在界面里手填 MCP，或由 Agent 通过安全输入框向你索取令牌，直接复制下面的地址和令牌即可（令牌仅显示这一次）：",
+        )}
+      </p>
+      <CopyBox text={url} label={t("MCP 地址:")} />
+      <CopyBox text={token} label={t("令牌:")} />
+    </div>
+  );
 
   if (clientId === "kiro") {
     return (
@@ -567,13 +584,14 @@ function SetupInstructions({
           </p>
         )}
         {setup.json && <CopyBox text={setup.json} />}
+        {manualFallbackBlock}
       </div>
     );
   }
 
   if (clientId === "cursor" || clientId === "vscode") {
     return (
-      <div className="space-y-2">
+      <div className="space-y-3">
         {setup.link && (
           <div>
             <a
@@ -590,31 +608,78 @@ function SetupInstructions({
         <p className="m-0 text-xs text-[var(--text-muted)]">
           {t("点击后 {0} 会打开并请你确认添加。", name)}
         </p>
-        {setup.json && <CopyBox text={setup.json} />}
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={
+              setup.path
+                ? t("跨设备配置或一键链接未生效时，可直接粘贴到 {0} 并保存：", setup.path)
+                : t("HTTP 方式(服务运行时可用,管理工具立即生效):")
+            }
+          />
+        )}
+        {manualFallbackBlock}
       </div>
     );
   }
 
-  if (clientId === "codex" && setup.env_posix) {
+  if (clientId === "codex") {
     return (
       <div className="space-y-3">
-        <CopyBox text={setup.env_posix} label={t("先把令牌设为环境变量。macOS、Linux:")} />
-        {setup.env_windows && (
-          <CopyBox text={setup.env_windows} label={t("Windows(设置后重新打开终端):")} />
+        {setup.toml && (
+          <div className="space-y-1.5">
+            <CopyBox
+              text={setup.toml}
+              label={t(
+                "推荐（最稳妥，无需安装 codex 命令或配置环境变量）：将以下内容追加到 {0}（如已有 [mcp_servers.locket] 请先替换），保存后重启 Codex：",
+                setup.path || "~/.codex/config.toml",
+              )}
+            />
+          </div>
         )}
+
         {setup.command && (
-          <CopyBox text={setup.command} label={t("再运行这条命令,然后重新打开 Codex:")} />
+          <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2">
+            <summary className="cursor-pointer text-xs font-medium text-[var(--text-muted)]">
+              {t("改用命令行方式（仅限已在当前电脑终端安装 codex CLI）")}
+            </summary>
+            <div className="mt-2.5 space-y-2.5">
+              {setup.env_posix && (
+                <CopyBox
+                  text={setup.env_posix}
+                  label={t("先把令牌设为环境变量（建议写入 ~/.zshrc 或 ~/.bashrc 以免重开失效）。macOS、Linux:")}
+                />
+              )}
+              {setup.env_windows && (
+                <CopyBox text={setup.env_windows} label={t("Windows(设置后重新打开终端):")} />
+              )}
+              <CopyBox text={setup.command} label={t("再运行这条命令,然后重新打开 Codex:")} />
+            </div>
+          </details>
         )}
+
+        {manualFallbackBlock}
       </div>
     );
   }
 
-  if (clientId === "claude-code" || clientId === "codex") {
+  if (clientId === "claude-code") {
     return (
       <div className="space-y-3">
         {setup.command && (
           <CopyBox text={setup.command} label={t("在终端运行这条命令,然后重新打开 {0}:", name)} />
         )}
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={
+              setup.path
+                ? t("若终端未安装 claude 命令或使用桌面/插件版，可直接将以下配置加入 {0}：", setup.path)
+                : t("HTTP 方式(服务运行时可用,管理工具立即生效):")
+            }
+          />
+        )}
+        {manualFallbackBlock}
       </div>
     );
   }
@@ -627,7 +692,7 @@ function SetupInstructions({
       {setup.stdio && (
         <CopyBox text={setup.stdio} label={t("stdio 方式(客户端自己启动 Locket 的 MCP 进程):")} />
       )}
-      <CopyBox text={token} label={t("令牌:")} />
+      {manualFallbackBlock}
     </div>
   );
 }
@@ -1134,6 +1199,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                 clientId={createdResult.client}
                 setup={createdResult.setup}
                 token={createdResult.token}
+                url={createdResult.url}
               />
 
               <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">

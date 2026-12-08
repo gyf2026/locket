@@ -372,6 +372,7 @@ export interface ConnectionSetupBlock {
   link?: string;
   path?: string;
   json?: string;
+  toml?: string;
   command?: string;
   env_posix?: string;
   env_windows?: string;

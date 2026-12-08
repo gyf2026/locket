@@ -3,6 +3,7 @@
 import base64
 import json
 import shlex
+import tomllib
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -64,34 +65,50 @@ def test_kiro_link_and_json() -> None:
 
 
 def test_cursor_link() -> None:
-    link = setups()["cursor"]["link"]
+    s = setups()["cursor"]
+    link = s["link"]
     assert link.startswith("cursor://anysphere.cursor-deeplink/mcp/install?name=locket&config=")
     encoded = unquote(link.split("config=", 1)[1])
     assert json.loads(base64.b64decode(encoded)) == http_entry()
+    assert json.loads(s["json"]) == {"mcpServers": {"locket": http_entry()}}
+    assert "~/.cursor/mcp.json" in s["path"]
 
 
 def test_vscode_link() -> None:
-    link = setups()["vscode"]["link"]
+    s = setups()["vscode"]
+    link = s["link"]
     assert link.startswith("vscode:mcp/install?")
     assert json.loads(unquote(link.split("?", 1)[1])) == {"name": "locket", "type": "http", **http_entry()}
+    assert json.loads(s["json"]) == {"servers": {"locket": {"type": "http", **http_entry()}}}
+    assert s["path"] == ".vscode/mcp.json"
 
 
 def test_claude_code_command() -> None:
-    args = shlex.split(setups(REMOTE)["claude-code"]["command"])
+    s = setups(REMOTE)["claude-code"]
+    args = shlex.split(s["command"])
     assert args == ["claude", "mcp", "add", "--transport", "http", "locket", REMOTE,
                     "--header", f"Authorization: Bearer {TOKEN}"]  # fmt: skip
+    assert json.loads(s["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry(REMOTE)}}}
+    assert "~/.claude.json" in s["path"]
 
 
 def test_codex_local_uses_stdio() -> None:
-    args = shlex.split(setups()["codex"]["command"])
+    s = setups()["codex"]
+    args = shlex.split(s["command"])
     assert args == ["codex", "mcp", "add", "locket", "--env", f"LOCKET_TOKEN={TOKEN}", "--",
                     "uv", "run", "--directory", str(SERVER_DIR), "locket", "mcp"]  # fmt: skip
+    parsed = tomllib.loads(s["toml"])
+    assert parsed == {"mcp_servers": {"locket": {"url": URL, "http_headers": {"Authorization": f"Bearer {TOKEN}"}}}}
+    assert "~/.codex/config.toml" in s["path"]
 
 
 def test_codex_remote_uses_url_and_env_var() -> None:
     s = setups(REMOTE, stdio=False)["codex"]
     assert shlex.split(s["command"]) == ["codex", "mcp", "add", "locket", "--url", REMOTE, "--bearer-token-env-var", "LOCKET_TOKEN"]
     assert s["env_posix"] == f"export LOCKET_TOKEN={TOKEN}" and s["env_windows"] == f"setx LOCKET_TOKEN {TOKEN}"
+    parsed = tomllib.loads(s["toml"])
+    assert parsed == {"mcp_servers": {"locket": {"url": REMOTE, "http_headers": {"Authorization": f"Bearer {TOKEN}"}}}}
+    assert "~/.codex/config.toml" in s["path"] and r"%USERPROFILE%\.codex\config.toml" in s["path"]
 
 
 def test_other_gives_http_and_stdio_only_when_local() -> None:

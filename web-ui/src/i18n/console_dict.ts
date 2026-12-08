@@ -287,4 +287,12 @@ export const CONSOLE_UI: Record<string, string> = {
   "已关闭启动时自动监听": "Auto-listen on startup disabled",
   "启动服务时自动开始监听（默认关闭，避免启动即占用麦克风或蓝牙听筒）": "Auto-start listening when the service starts (off by default to avoid occupying mic or Bluetooth headset)",
   "暂停会关闭音频流,系统的麦克风指示灯和蓝牙听筒占用随之解除;默认启动服务时保持待命不自动监听,需要时点右上角「恢复麦克风」或勾选上方自动监听。macOS 第一次使用时会请求麦克风权限。": "Pausing closes the audio stream, turning off the mic indicator and releasing Bluetooth headset mode. By default the service starts in standby without auto-listening; click “Resume mic” or enable auto-start above when needed. macOS requests microphone permission on first use.",
+  "手动填入设置页 / 配合下方提示词使用": "Manual GUI setup / use with the prompt below",
+  "如果客户端支持在界面里手填 MCP，或由 Agent 通过安全输入框向你索取令牌，直接复制下面的地址和令牌即可（令牌仅显示这一次）：": "If your client has a GUI form for MCP, or your Agent prompts for a secret token via secure input, copy the URL and token below (shown only once):",
+  "MCP 地址:": "MCP URL:",
+  "跨设备配置或一键链接未生效时，可直接粘贴到 {0} 并保存：": "For cross-device setup or if the one-click link doesn't open, paste this into {0} and save:",
+  "推荐（最稳妥，无需安装 codex 命令或配置环境变量）：将以下内容追加到 {0}（如已有 [mcp_servers.locket] 请先替换），保存后重启 Codex：": "Recommended (most reliable, no codex CLI or env vars needed): append this to {0} (replace any existing [mcp_servers.locket] block), save, and restart Codex:",
+  "改用命令行方式（仅限已在当前电脑终端安装 codex CLI）": "Use CLI command instead (only if codex CLI is installed in this terminal)",
+  "先把令牌设为环境变量（建议写入 ~/.zshrc 或 ~/.bashrc 以免重开失效）。macOS、Linux:": "First set the token as an env var (persist it in ~/.zshrc or ~/.bashrc so new shells keep it). macOS, Linux:",
+  "若终端未安装 claude 命令或使用桌面/插件版，可直接将以下配置加入 {0}：": "If claude CLI isn't installed or you use the desktop/IDE extension, add this directly to {0}:",
 };
