@@ -7,10 +7,11 @@ const { pathToFileURL } = require("node:url");
 const { connectionStatus, readConnection } = require("./connection.cjs");
 const { ensureLocalBackend, probe } = require("./backend.cjs");
 const { UploadQueue } = require("./queue.cjs");
+const { translateRecorder } = require("./i18n.js");
 
 const SCHEME = "locket-recorder";
 const HOME = `${SCHEME}://app/index.html`;
-const FILES = new Set(["/index.html", "/style.css", "/renderer.js", "/pcm.js"]);
+const FILES = new Set(["/index.html", "/style.css", "/i18n.js", "/renderer.js", "/pcm.js"]);
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
 } }]);
@@ -118,9 +119,10 @@ function registerIpc() {
     }));
     return status();
   });
-  handle("import", async () => {
+  handle("import", async language => {
     const pick = await dialog.showOpenDialog(window, {
-      title: "导入 Locket 录音配置", filters: [{ name: "Locket 配置", extensions: ["json"] }],
+      title: translateRecorder("导入 Locket 录音配置", language),
+      filters: [{ name: translateRecorder("Locket 配置", language), extensions: ["json"] }],
       properties: ["openFile"],
     });
     if (pick.canceled) return status();

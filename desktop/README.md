@@ -14,7 +14,7 @@
 
 ## 构建
 
-在仓库根目录使用 Node.js 24 或更新版本：
+在仓库根目录使用 Node.js 24 或更新版本。构建 Windows ZIP 还需要 Python 3。
 
 ```sh
 npm --prefix desktop ci
@@ -25,3 +25,5 @@ npm --prefix desktop run package -- win32 x64
 ```
 
 macOS 包应在 Mac 上构建。ZIP 输出到 `desktop/dist/`，本地后端会优先提供这些文件，正式发布工作流则会把三种 ZIP 附到同一 GitHub Release。构建仅包含 macOS 临时签名，正式分发时如有 Apple Developer ID 或 Windows 代码签名证书，可另行对相应程序签名。
+
+客户端提供中文和英文界面，默认跟随系统语言，也可在窗口顶部切换。录音客户端内置 Electron 和 Chromium，后端、Python 环境和语音识别模型均独立安装。

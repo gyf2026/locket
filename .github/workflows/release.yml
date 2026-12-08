@@ -30,9 +30,30 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.13"
       - run: npm --prefix desktop ci
       - run: npm --prefix desktop test
       - run: npm --prefix desktop run package -- ${{ matrix.platform }} ${{ matrix.arch }}
+      - name: Verify Windows ZIP with Explorer and Expand-Archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = (Resolve-Path 'desktop/dist/recorder-locket-windows-x64.zip').Path
+          $shell = New-Object -ComObject Shell.Application
+          $folder = $shell.NameSpace($archive)
+          if ($null -eq $folder -or $null -eq $folder.ParseName('Locket Recorder.exe')) {
+            throw 'Explorer could not find Locket Recorder.exe in the ZIP root'
+          }
+          $destination = Join-Path $env:RUNNER_TEMP 'locket-recorder-zip-check'
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          foreach ($file in @('Locket Recorder.exe', 'resources/app.asar', 'locales/en-US.pak')) {
+            if (!(Test-Path -LiteralPath (Join-Path $destination $file) -PathType Leaf)) {
+              throw "Missing extracted recorder file $file"
+            }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}

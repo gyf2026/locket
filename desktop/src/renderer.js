@@ -2,6 +2,17 @@
 
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
 const api = window.locket;
+const labels = Array.from(document.querySelectorAll("[data-i18n]"), node => [node, node.textContent]);
+const languageKey = "locket-recorder-language";
+const preferredLanguage = localStorage.getItem(languageKey);
+let language = ["zh", "en"].includes(preferredLanguage) ? preferredLanguage
+  : navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
+const t = text => translateRecorder(text, language);
+const unconfigured = ui.server.textContent;
+const consoleTip = ui["console-tip"].textContent;
+let connectionStatus = ui["connection-status"].textContent;
+let errorMessage = "";
+let tokenCopied = false;
 let current;
 let busy = false;
 let capture;
@@ -11,27 +22,44 @@ let pendingWrite = Promise.resolve();
 const CLIP_PACKETS = 100;
 
 function message(text) {
+  errorMessage = text;
   ui.error.hidden = !text;
-  ui.error.textContent = text;
+  ui.error.textContent = t(text);
+}
+
+function updateConnectionStatus(text) {
+  connectionStatus = text;
+  ui["connection-status"].textContent = t(text);
+}
+
+function applyLanguage() {
+  document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+  document.title = t("Locket 录音客户端");
+  ui.language.textContent = language === "zh" ? "English" : "中文";
+  ui.language.title = t("切换语言");
+  ui.language.lang = language === "zh" ? "en" : "zh-CN";
+  for (const [node, label] of labels) node.textContent = t(label);
+  message(errorMessage);
+  updateConnectionStatus(connectionStatus);
+  render();
 }
 
 function render(status = current) {
   current = status;
   const config = current?.config;
-  if (config) {
-    ui.server.textContent = `${config.mode === "local" ? "本机服务" : "另一台设备"} · ${config.server}`;
-  }
+  ui.server.textContent = config ? `${t(config.mode === "local" ? "本机服务" : "另一台设备")} · ${config.server}` : t(unconfigured);
   ui.local.disabled = ui.import.disabled = busy || Boolean(capture);
   ui.connect.disabled = busy || !config || Boolean(capture);
   ui.record.disabled = busy || !current?.connected;
-  ui.record.textContent = capture ? "停止录音" : "开始录音并上传";
+  ui.record.textContent = t(capture ? "停止录音" : "开始录音并上传");
   ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
-  ui["recording-status"].textContent = capture ? "正在录音。最小化后继续录音和上传。" : "录音已关闭。开始后可以最小化。";
+  ui["recording-status"].textContent = t(capture ? "正在录音。最小化后继续录音和上传。" : "录音已关闭。开始后可以最小化。");
   ui.admin.disabled = busy || !current?.connected || !config?.console;
   ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken;
+  ui["console-tip"].textContent = t(tokenCopied ? "令牌已复制，请粘贴到网页控制台的登录框。" : consoleTip);
   const { pending, uploading, error } = current?.upload || {};
   ui.retry.disabled = busy || !current?.connected || !pending || uploading;
-  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).join(" · ");
+  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).map(t).join(" · ");
 }
 
 async function task(action) {
@@ -113,19 +141,25 @@ async function stop() {
 }
 
 async function connect() {
-  ui["connection-status"].textContent = "正在连接…";
+  updateConnectionStatus("正在连接…");
   try {
     render(await api.connect());
   } catch (error) {
-    ui["connection-status"].textContent = "连接未完成";
+    updateConnectionStatus("连接未完成");
     throw error;
   }
 }
 
-ui.local.onclick = () => task(async () => { render(await api.useLocal()); await connect(); });
+ui.language.onclick = () => {
+  language = language === "zh" ? "en" : "zh";
+  localStorage.setItem(languageKey, language);
+  applyLanguage();
+};
+ui.local.onclick = () => task(async () => { tokenCopied = false; render(await api.useLocal()); await connect(); });
 ui.import.onclick = () => task(async () => {
   const before = current?.config;
-  const status = await api.importConfig();
+  const status = await api.importConfig(language);
+  tokenCopied = false;
   render(status);
   if (!status.connected && status.config && (before !== status.config || !before)) await connect();
 });
@@ -135,11 +169,12 @@ ui.retry.onclick = () => task(api.retry);
 ui.admin.onclick = () => task(api.openConsole);
 ui["copy-token"].onclick = () => task(async () => {
   await api.copyConsoleToken();
-  ui["console-tip"].textContent = "令牌已复制，请粘贴到网页控制台的登录框。";
+  tokenCopied = true;
 });
 ui.minimize.onclick = () => task(api.minimize);
-api.onProgress(text => { ui["connection-status"].textContent = text; });
+api.onProgress(updateConnectionStatus);
 api.onQueue(upload => { render({ ...current, upload }); });
+applyLanguage();
 void task(async () => {
   render(await api.status());
   if (current.config) await connect();

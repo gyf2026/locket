@@ -10,38 +10,42 @@
 <body>
   <main>
     <header>
-      <h1>Locket 录音客户端</h1>
-      <button id="minimize" type="button">最小化</button>
+      <h1 data-i18n>Locket 录音客户端</h1>
+      <div class="actions">
+        <button id="language" type="button">English</button>
+        <button id="minimize" type="button" data-i18n>最小化</button>
+      </div>
     </header>
     <section aria-labelledby="connection-heading">
-      <h2 id="connection-heading">后端连接</h2>
+      <h2 id="connection-heading" data-i18n>后端连接</h2>
       <div class="actions">
-        <button id="local" type="button">使用本机服务</button>
-        <button id="import" type="button">导入接入配置</button>
+        <button id="local" type="button" data-i18n>使用本机服务</button>
+        <button id="import" type="button" data-i18n>导入接入配置</button>
       </div>
       <p id="server">尚未配置。连接另一台设备时，请导入该设备控制台生成的配置。</p>
-      <button id="connect" type="button" disabled>连接后端</button>
+      <button id="connect" type="button" data-i18n disabled>连接后端</button>
       <p id="connection-status" role="status">等待连接</p>
     </section>
     <section aria-labelledby="recording-heading">
-      <h2 id="recording-heading">录音与上传</h2>
+      <h2 id="recording-heading" data-i18n>录音与上传</h2>
       <div class="actions">
         <button id="record" type="button" class="primary" disabled>开始录音并上传</button>
-        <button id="retry" type="button" disabled>重试上传</button>
+        <button id="retry" type="button" data-i18n disabled>重试上传</button>
       </div>
       <p id="recording-status" role="status">录音已关闭。开始后可以最小化。</p>
       <p id="queue" role="status"></p>
     </section>
     <section aria-labelledby="admin-heading">
-      <h2 id="admin-heading">管理后台</h2>
+      <h2 id="admin-heading" data-i18n>管理后台</h2>
       <div class="actions">
-        <button id="admin" type="button" disabled>打开管理后台</button>
-        <button id="copy-token" type="button" hidden>复制控制台令牌</button>
+        <button id="admin" type="button" data-i18n disabled>打开管理后台</button>
+        <button id="copy-token" type="button" data-i18n hidden>复制控制台令牌</button>
       </div>
       <p id="console-tip" hidden>首次打开网页时，将复制的控制台令牌粘贴到登录框。</p>
     </section>
     <p id="error" role="alert" hidden></p>
   </main>
+  <script src="./i18n.js" defer></script>
   <script src="./renderer.js" defer></script>
 </body>
 </html>

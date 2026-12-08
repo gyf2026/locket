@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ const staging = await mkdtemp(path.join(tmpdir(), "locket-recorder-build-"));
 const out = path.join(directory, "dist");
 const baseName = `recorder-locket-${platform === "darwin" ? "macos" : "windows"}-${arch}.zip`;
 const archive = path.join(out, baseName);
+const pendingArchive = path.join(out, `.${process.pid}-${baseName}`);
 
 try {
   const src = path.join(staging, "app");
@@ -32,17 +33,17 @@ try {
       .map(file => path.join(root, file)),
     usageDescription: { Microphone: "Locket records only while you have explicitly enabled recording." },
   });
-  await rm(archive, { force: true });
-  if (platform === "darwin" && process.platform === "darwin") {
+  if (platform === "darwin") {
     const app = path.join(result, "Locket Recorder.app");
     execFileSync("codesign", ["--force", "--sign", "-", "--deep", app], { stdio: "inherit" });
-    execFileSync("ditto", ["-c", "-k", "--keepParent", app, archive], { stdio: "inherit" });
-  } else if (process.platform === "win32") {
-    execFileSync("tar.exe", ["-a", "-c", "-f", archive, "-C", result, "."], { stdio: "inherit" });
+    execFileSync("ditto", ["-c", "-k", "--norsrc", "--keepParent", app, pendingArchive], { stdio: "inherit" });
   } else {
-    execFileSync("zip", ["-qry", archive, "."], { cwd: result, stdio: "inherit" });
+    const python = process.platform === "win32" ? "python" : "python3";
+    execFileSync(python, [path.join(directory, "package-windows.py"), result, pendingArchive], { stdio: "inherit" });
   }
+  await rename(pendingArchive, archive);
   console.log(archive);
 } finally {
+  await rm(pendingArchive, { force: true });
   await rm(staging, { recursive: true, force: true });
 }
