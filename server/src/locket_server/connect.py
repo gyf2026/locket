@@ -339,6 +339,38 @@ def _prompt_zh(
     elif can_read_any:
         lines.append("- 这个令牌是只读的：不要尝试写入、修改或删除记忆。")
 
+    if can_read_any or can_write_any:
+        init_parts_zh: list[str] = []
+        if can_read_any:
+            read_cats_zh = [
+                label
+                for ok, label in (
+                    (can_profile_read, "长期画像"),
+                    (can_work_read, "项目进展"),
+                    (can_commitments_read, "待办与承诺"),
+                    (can_memory_read, "日常记忆"),
+                )
+                if ok
+            ]
+            if read_cats_zh:
+                init_parts_zh.append(f"拉取授权读取范围内的全量基线数据（{'、'.join(read_cats_zh)}）")
+        if can_write_any:
+            write_cats_zh = [
+                label
+                for ok, label in (
+                    (can_work_write, "项目工作进展"),
+                    (can_profile_write, "结构化偏好"),
+                    (can_memory_write, "观察记忆"),
+                    (can_commitments_write, "待办状态"),
+                )
+                if ok
+            ]
+            if write_cats_zh:
+                init_parts_zh.append(f"补录本地对应范围的非涉密历史上下文（{'、'.join(write_cats_zh)}）")
+        init_body_zh = "；".join(init_parts_zh) if init_parts_zh else "在授权范围内执行一次基线同步"
+        lines.append(
+            f"- **首次全量、后续增量**：首次接入 Locket MCP（`sync_policy.sync_mode == 'initial_full'` 或 `pending_actions` 含 `initial_full_sync`）时，{init_body_zh}，并调用 `ack_sync_status(mode='initial_full', initial_sync_completed=True)` 确认；之后统一按 `sync_policy`（`recommended_since`/游标、每轮同步或定时汇总）采用增量同步。"
+        )
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
@@ -436,6 +468,38 @@ def _prompt_en(
     elif can_read_any:
         lines.append("- This token is read-only: don't try to write, edit or delete memories.")
 
+    if can_read_any or can_write_any:
+        init_parts_en: list[str] = []
+        if can_read_any:
+            read_cats_en = [
+                label
+                for ok, label in (
+                    (can_profile_read, "profile"),
+                    (can_work_read, "projects"),
+                    (can_commitments_read, "commitments"),
+                    (can_memory_read, "memories"),
+                )
+                if ok
+            ]
+            if read_cats_en:
+                init_parts_en.append(f"pull a full baseline across your authorized read scopes ({', '.join(read_cats_en)})")
+        if can_write_any:
+            write_cats_en = [
+                label
+                for ok, label in (
+                    (can_work_write, "project progress"),
+                    (can_profile_write, "profile preferences"),
+                    (can_memory_write, "observations"),
+                    (can_commitments_write, "commitment updates"),
+                )
+                if ok
+            ]
+            if write_cats_en:
+                init_parts_en.append(f"backfill non-secret local history for your authorized write scopes ({', '.join(write_cats_en)})")
+        init_body_en = " and ".join(init_parts_en) if init_parts_en else "complete one baseline sync within your authorized scopes"
+        lines.append(
+            f"- **Initial full sync, then incremental**: On your first session with Locket MCP (`sync_policy.sync_mode == 'initial_full'` or `initial_full_sync` in `pending_actions`), {init_body_en}, then confirm with `ack_sync_status(mode='initial_full', initial_sync_completed=True)`. Subsequent syncs run incrementally via `sync_policy` (`recommended_since`/cursor, turn sync, and scheduled catch-ups)."
+        )
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:

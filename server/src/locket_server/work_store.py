@@ -16,6 +16,8 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlparse
 
+from .permissions import INFO_CATEGORIES, expand_scopes
+
 PROFILE_FACT_CATEGORIES = ("identity", "preference", "workflow", "tech_stack", "constraint", "goal")
 PROJECT_STATUSES = ("active", "paused", "done", "archived")
 REPORT_KINDS = ("checkpoint", "turn", "digest", "handoff")
@@ -118,6 +120,8 @@ CREATE TABLE IF NOT EXISTS agent_sync_configs (
     last_seen_policy_version TEXT NOT NULL DEFAULT '',
     applied_schedule_times_json TEXT,
     applied_sync_scheduled INTEGER,
+    initial_sync_completed_at TEXT,
+    initial_sync_scopes_json TEXT,
     updated_at TEXT NOT NULL
 );
 
@@ -455,8 +459,95 @@ def compute_policy_version(
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
 
 
-def compute_pending_actions(sync_cfg: dict[str, Any], timezone: str) -> list[dict[str, Any]]:
+_READ_TOOLS_BY_CAT: dict[str, tuple[str, ...]] = {
+    "profile": ("get_profile",),
+    "work": ("list_projects", "get_project_state", "find_activity"),
+    "commitments": ("list_commitments",),
+    "memory": ("get_timeline", "get_day", "search_memory"),
+}
+
+_WRITE_TOOLS_BY_CAT: dict[str, tuple[str, ...]] = {
+    "work": ("report_work_progress",),
+    "profile": ("report_user_profile",),
+    "memory": ("add_observation",),
+    "commitments": ("set_commitment_done",),
+}
+
+_CAT_LABELS_ZH: dict[str, str] = {
+    "profile": "用户画像与偏好",
+    "work": "项目进展与跨客户端上下文",
+    "commitments": "待办、承诺与决定",
+    "memory": "日常记忆与交谈摘要",
+    "transcript": "原始语音转写",
+}
+
+
+def build_initial_sync_plan(scopes: Iterable[str]) -> dict[str, Any]:
+    """根据令牌授权范围生成首次全量同步计划与授权数据边界。"""
+    eff = expand_scopes(scopes)
+    is_owner = "owner" in eff
+    read_scopes = [cat for cat in INFO_CATEGORIES if is_owner or f"{cat}:read" in eff]
+    write_scopes = [cat for cat in ("work", "profile", "commitments", "memory") if is_owner or f"{cat}:write" in eff]
+
+    read_tools: list[str] = []
+    for cat in read_scopes:
+        read_tools.extend(_READ_TOOLS_BY_CAT.get(cat, ()))
+    if ("memory" in read_scopes and "transcript" in read_scopes) or is_owner:
+        read_tools.append("get_conversation")
+
+    write_tools: list[str] = []
+    for cat in write_scopes:
+        write_tools.extend(_WRITE_TOOLS_BY_CAT.get(cat, ()))
+
+    effective_sync_scopes = sorted([f"{cat}:read" for cat in read_scopes] + [f"{cat}:write" for cat in write_scopes])
+    return {
+        "read_scopes": read_scopes,
+        "write_scopes": write_scopes,
+        "read_tools": list(dict.fromkeys(read_tools)),
+        "write_tools": list(dict.fromkeys(write_tools)),
+        "effective_sync_scopes": effective_sync_scopes,
+        "has_syncable_scopes": bool(read_scopes or write_scopes),
+    }
+
+
+def compute_pending_actions(
+    sync_cfg: dict[str, Any],
+    timezone: str,
+    *,
+    scopes: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
     """计算 Locket 后台同步策略与客户端上次 ack 状态之间的差集待办动作。"""
+    actions: list[dict[str, Any]] = []
+    if not sync_cfg.get("initial_sync_completed_at"):
+        plan = build_initial_sync_plan(scopes) if scopes is not None else None
+        if plan is None or plan["has_syncable_scopes"]:
+            read_scopes = plan["read_scopes"] if plan else []
+            write_scopes = plan["write_scopes"] if plan else []
+            parts: list[str] = []
+            if read_scopes:
+                read_desc = "、".join(_CAT_LABELS_ZH.get(c, c) for c in read_scopes)
+                parts.append(f"拉取授权读取范围内的全量基线数据（{read_desc}）")
+            if write_scopes:
+                write_desc = "、".join(_CAT_LABELS_ZH.get(c, c) for c in write_scopes)
+                parts.append(f"梳理并补录本地对应范围的非涉密历史进展/偏好（{write_desc}）")
+            scope_detail = "；".join(parts) if parts else "按授权范围执行一次基线同步"
+            actions.append(
+                {
+                    "type": "initial_full_sync",
+                    "mode": "initial_full",
+                    "next_mode": "incremental",
+                    "read_scopes": read_scopes,
+                    "write_scopes": write_scopes,
+                    "read_tools": plan["read_tools"] if plan else [],
+                    "write_tools": plan["write_tools"] if plan else [],
+                    "message": (
+                        f"首次接入 Locket MCP：{scope_detail}。"
+                        "完成后请调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 确认，"
+                        "后续按当前 sync_policy 配置切换为增量同步。"
+                    ),
+                }
+            )
+
     want_sched = bool(sync_cfg.get("sync_scheduled"))
     times = list(sync_cfg.get("schedule_times") or ["12:00", "18:00"])
     confirmed_at = sync_cfg.get("schedule_confirmed_at")
@@ -464,7 +555,7 @@ def compute_pending_actions(sync_cfg: dict[str, Any], timezone: str) -> list[dic
     applied_times = sync_cfg.get("applied_schedule_times")
 
     if want_sched and not confirmed_at:
-        return [
+        actions.append(
             {
                 "type": "configure_schedule",
                 "schedule_times": times,
@@ -474,9 +565,9 @@ def compute_pending_actions(sync_cfg: dict[str, Any], timezone: str) -> list[dic
                     "请询问用户是否允许在当前客户端配置定时任务，并在完成后调用 ack_sync_status(mode='scheduled', schedule_confirmed=True)。"
                 ),
             }
-        ]
-    if want_sched and applied_times is not None and sorted(applied_times) != sorted(times):
-        return [
+        )
+    elif want_sched and applied_times is not None and sorted(applied_times) != sorted(times):
+        actions.append(
             {
                 "type": "update_schedule",
                 "from": applied_times,
@@ -487,9 +578,9 @@ def compute_pending_actions(sync_cfg: dict[str, Any], timezone: str) -> list[dic
                     "请提示用户是否更新客户端本地定时任务，并调用 ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) 确认。"
                 ),
             }
-        ]
-    if not want_sched and applied_sched is True:
-        return [
+        )
+    elif not want_sched and applied_sched is True:
+        actions.append(
             {
                 "type": "disable_schedule",
                 "message": (
@@ -497,5 +588,5 @@ def compute_pending_actions(sync_cfg: dict[str, Any], timezone: str) -> list[dic
                     "并调用 ack_sync_status(mode='scheduled', schedule_confirmed=False) 确认。"
                 ),
             }
-        ]
-    return []
+        )
+    return actions

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -200,9 +201,10 @@ def test_collect_daily_activity_script(tmp_path: Path) -> None:
     subprocess.run(["git", "commit", "-q", "-m", "feat: add initial readme"], cwd=repo_dir, check=True)
 
     proc = subprocess.run(
-        ["python3", str(COLLECTOR_PATH), "--roots", str(tmp_path)],
+        [sys.executable, str(COLLECTOR_PATH), "--roots", str(tmp_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     data = json.loads(proc.stdout)

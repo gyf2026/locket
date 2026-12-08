@@ -44,7 +44,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MAX_PENDING_DEVICES = 32
 SCOPES = ALL_SCOPES  # 细粒度权限与旧版聚合权限
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
@@ -518,7 +518,7 @@ class Store:
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
-            10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12,
+            10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -2607,6 +2607,7 @@ class Store:
         keys = set(r.keys())
         raw_applied = r["applied_schedule_times_json"] if "applied_schedule_times_json" in keys else None
         raw_applied_sched = r["applied_sync_scheduled"] if "applied_sync_scheduled" in keys else None
+        raw_init_scopes = r["initial_sync_scopes_json"] if "initial_sync_scopes_json" in keys else None
         return {
             "token_name": r["token_name"],
             "sync_on_turn": bool(r["sync_on_turn"]),
@@ -2623,6 +2624,8 @@ class Store:
             "last_seen_policy_version": r["last_seen_policy_version"] if "last_seen_policy_version" in keys else "",
             "applied_schedule_times": json.loads(raw_applied) if raw_applied is not None else None,
             "applied_sync_scheduled": None if raw_applied_sched is None else bool(raw_applied_sched),
+            "initial_sync_completed_at": r["initial_sync_completed_at"] if "initial_sync_completed_at" in keys else None,
+            "initial_sync_scopes": json.loads(raw_init_scopes) if raw_init_scopes else [],
             "updated_at": r["updated_at"],
         }
 
@@ -3563,6 +3566,8 @@ class Store:
             "last_seen_policy_version": "",
             "applied_schedule_times": None,
             "applied_sync_scheduled": None,
+            "initial_sync_completed_at": None,
+            "initial_sync_scopes": [],
             "updated_at": None,
         }
 
@@ -3690,6 +3695,8 @@ class Store:
         mode: str = "",
         schedule_confirmed: bool | None = None,
         applied_schedule_times: list[str] | None = None,
+        initial_sync_completed: bool | None = None,
+        initial_sync_scopes: list[str] | None = None,
         cursor: str | None = None,
         note: str = "",
         state: str = "",
@@ -3698,6 +3705,10 @@ class Store:
         now_iso = to_iso(at or utcnow())
         if state and state not in SYNC_STATES:
             raise ValueError(f"state 只能是 {'、'.join(SYNC_STATES)}")
+        clean_mode = (mode or "").strip().lower()
+        init_flag = initial_sync_completed
+        if init_flag is None and clean_mode in {"initial_full", "initial_full_sync", "full"}:
+            init_flag = True
         with self._tx() as c:
             cur = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
             base = self._sync_dict(cur) if cur else self._default_sync_config(token_name)
@@ -3724,24 +3735,48 @@ class Store:
                     if base["applied_schedule_times"] is not None
                     else None
                 )
+            if init_flag is True:
+                init_at: str | None = now_iso
+                clean_init_scopes = sorted({str(s).strip() for s in (initial_sync_scopes or base["initial_sync_scopes"]) if str(s).strip()})
+                init_scopes_json: str | None = json.dumps(clean_init_scopes, ensure_ascii=False)
+            elif init_flag is False:
+                init_at = None
+                init_scopes_json = None
+            else:
+                init_at = base["initial_sync_completed_at"]
+                init_scopes_json = (
+                    json.dumps(base["initial_sync_scopes"], ensure_ascii=False)
+                    if base["initial_sync_completed_at"]
+                    else None
+                )
             next_state = state or (
-                "active" if (schedule_confirmed is not None or cursor is not None or mode) else base["client_sync_state"]
+                "active"
+                if (schedule_confirmed is not None or init_flag is not None or cursor is not None or mode)
+                else base["client_sync_state"]
             )
             if next_state == "unconfigured":
                 next_state = "active"
-            next_cursor = base["last_sync_cursor"] if cursor is None else str(cursor)[:200]
+            if cursor is not None:
+                next_cursor = str(cursor)[:200]
+            elif init_flag is True and not base["last_sync_cursor"]:
+                next_cursor = now_iso
+            else:
+                next_cursor = base["last_sync_cursor"]
             next_note = (note or "").strip()[:300] or base["last_sync_note"]
             c.execute(
                 "INSERT INTO agent_sync_configs(token_name, sync_on_turn, sync_scheduled, schedule_times_json,"
                 " sync_profile_auto, custom_prompt_zh, custom_prompt_en, client_sync_state,"
                 " schedule_confirmed_at, last_report_at, last_sync_cursor, last_sync_note,"
-                " applied_schedule_times_json, applied_sync_scheduled, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " applied_schedule_times_json, applied_sync_scheduled,"
+                " initial_sync_completed_at, initial_sync_scopes_json, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(token_name) DO UPDATE SET"
                 " client_sync_state=excluded.client_sync_state, schedule_confirmed_at=excluded.schedule_confirmed_at,"
                 " last_sync_cursor=excluded.last_sync_cursor, last_sync_note=excluded.last_sync_note,"
                 " applied_schedule_times_json=excluded.applied_schedule_times_json,"
                 " applied_sync_scheduled=excluded.applied_sync_scheduled,"
+                " initial_sync_completed_at=excluded.initial_sync_completed_at,"
+                " initial_sync_scopes_json=excluded.initial_sync_scopes_json,"
                 " updated_at=excluded.updated_at",
                 (
                     token_name,
@@ -3758,6 +3793,8 @@ class Store:
                     next_note,
                     applied_times_json,
                     applied_sched_val,
+                    init_at,
+                    init_scopes_json,
                     now_iso,
                 ),
             )
@@ -3839,6 +3876,19 @@ def _split_names(raw: str | None) -> list[str]:
 
 def commitment_key(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _migrate_v12_to_v13(conn: sqlite3.Connection) -> None:
+    """为 Agent 同步策略新增首次全量同步完成时间与授权同步范围追踪字段。"""
+    with conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(agent_sync_configs)")}
+        if cols:
+            for col, spec in (
+                ("initial_sync_completed_at", "TEXT"),
+                ("initial_sync_scopes_json", "TEXT"),
+            ):
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE agent_sync_configs ADD COLUMN {col} {spec}")
 
 
 def _migrate_v11_to_v12(conn: sqlite3.Connection) -> None:

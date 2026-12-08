@@ -30,7 +30,7 @@ from .sanitize import sanitize_decisions, sanitize_list, sanitize_text
 from .store import MEMORY_KINDS, PROFILE_FACT_CATEGORIES, TAG_TYPES, MemoryItem, Principal, Store
 from .summarize import ACTIVITY_FIELDS, DETAIL_FIELDS, parse_json_object, render_text, split_body
 from .timeutil import from_iso, utcnow
-from .work_store import compute_pending_actions, compute_policy_version
+from .work_store import build_initial_sync_plan, compute_pending_actions, compute_policy_version
 
 MAX_MINUTES = 60 * 24 * 7
 MAX_LIMIT = 100
@@ -207,17 +207,30 @@ class MemoryService:
             "updated_at": self._local_iso(fact.get("updated_at")),
         }
 
-    def _sync_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+    def _sync_config(self, cfg: dict[str, Any], *, principal: Principal | None = None) -> dict[str, Any]:
         out = {
             **cfg,
             "schedule_confirmed_at": self._local_iso(cfg.get("schedule_confirmed_at")),
             "last_report_at": self._local_iso(cfg.get("last_report_at")),
+            "initial_sync_completed_at": self._local_iso(cfg.get("initial_sync_completed_at")),
             "updated_at": self._local_iso(cfg.get("updated_at")),
         }
         # 提示词正文是控制台配置项，MCP 运行时返回中移除以节省上下文 Token
         out.pop("custom_prompt_zh", None)
         out.pop("custom_prompt_en", None)
-        anchor_raw = cfg.get("last_report_at") or cfg.get("schedule_confirmed_at")
+        plan = build_initial_sync_plan(principal.scopes) if principal is not None else None
+        initial_required = (not cfg.get("initial_sync_completed_at")) and (
+            True if plan is None else plan["has_syncable_scopes"]
+        )
+        out["sync_mode"] = "initial_full" if initial_required else "incremental"
+        out["initial_sync_required"] = initial_required
+        out["initial_sync_scopes"] = list(cfg.get("initial_sync_scopes") or [])
+        if plan is not None:
+            out["authorized_sync_scopes"] = {
+                "read": plan["read_scopes"],
+                "write": plan["write_scopes"],
+            }
+        anchor_raw = cfg.get("last_report_at") or cfg.get("initial_sync_completed_at") or cfg.get("schedule_confirmed_at")
         if anchor_raw:
             since_dt = from_iso(anchor_raw) - timedelta(minutes=15)
         else:
@@ -1083,17 +1096,17 @@ class MemoryService:
         )
         return {
             "sync_raw": sync_raw,
-            "sync_policy": self._sync_config(sync_raw),
+            "sync_policy": self._sync_config(sync_raw, principal=p),
             "policy_version": policy_version,
             "instructions": instructions,
-            "pending_actions": compute_pending_actions(sync_raw, self.tz_name()),
+            "pending_actions": compute_pending_actions(sync_raw, self.tz_name(), scopes=p.scopes),
         }
 
     def check_policy_update(self, p: Principal) -> dict[str, Any] | None:
         sync_raw = self.store.get_sync_config(p.name)
         seen = sync_raw.get("last_seen_policy_version") or ""
-        if not seen:
-            return None
+        plan = build_initial_sync_plan(p.scopes)
+        initial_required = (not sync_raw.get("initial_sync_completed_at")) and plan["has_syncable_scopes"]
         global_inst = self.store.get_global_instructions()
         current = compute_policy_version(
             server_version=__version__,
@@ -1102,13 +1115,34 @@ class MemoryService:
             global_zh=global_inst["zh"],
             global_en=global_inst["en"],
         )
+        if not seen:
+            if not initial_required:
+                return None
+            return {
+                "policy_version": current,
+                "server_version": __version__,
+                "has_pending_actions": True,
+                "initial_sync_required": True,
+                "sync_mode": "initial_full",
+                "authorized_sync_scopes": {
+                    "read": plan["read_scopes"],
+                    "write": plan["write_scopes"],
+                },
+                "action": (
+                    "首次使用 Locket MCP：请先调用 get_my_permissions 或 get_handoff_context 获取授权数据范围、"
+                    "instructions 与 pending_actions，完成一次授权范围内的全量基线同步后，"
+                    "调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 切换为增量同步。"
+                ),
+            }
         if current == seen:
             return None
-        pending = compute_pending_actions(sync_raw, self.tz_name())
+        pending = compute_pending_actions(sync_raw, self.tz_name(), scopes=p.scopes)
         return {
             "policy_version": current,
             "server_version": __version__,
             "has_pending_actions": bool(pending),
+            "initial_sync_required": initial_required,
+            "sync_mode": "initial_full" if initial_required else "incremental",
             "action": "Locket 后台配置、全局规则或功能已更新，请调用 get_my_permissions 获取最新 instructions、sync_policy 与 pending_actions。",
         }
 
@@ -1461,24 +1495,32 @@ class MemoryService:
         mode: str = "",
         schedule_confirmed: bool | None = None,
         applied_schedule_times: list[str] | None = None,
+        initial_sync_completed: bool | None = None,
         cursor: str | None = None,
         note: str = "",
     ) -> dict[str, Any]:
-        if not (has_scope(p, "work:write") or has_scope(p, "profile:write")):
+        if not (has_any_read(p) or has_any_write(p)):
+            raise PermissionDenied(f"令牌 {p.name} 没有 read 或 write 权限")
+        if (schedule_confirmed is not None or applied_schedule_times is not None) and not (
+            has_scope(p, "work:write") or has_scope(p, "profile:write")
+        ):
             raise PermissionDenied(f"令牌 {p.name} 没有 work:write 或 profile:write 权限")
+        plan = build_initial_sync_plan(p.scopes)
         try:
             res = self.store.ack_sync_status(
                 p.name,
                 mode=mode,
                 schedule_confirmed=schedule_confirmed,
                 applied_schedule_times=applied_schedule_times,
+                initial_sync_completed=initial_sync_completed,
+                initial_sync_scopes=plan["effective_sync_scopes"],
                 cursor=cursor,
                 note=note,
                 at=self._now(),
             )
         except ValueError as err:
             raise InvalidInput(str(err)) from None
-        return self._sync_config(res)
+        return self._sync_config(res, principal=p)
 
     def _agent_source(self, p: Principal) -> int:
         existing = {s.name: s.kind for s in self.store.list_sources()}

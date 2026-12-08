@@ -343,4 +343,7 @@ export const CONSOLE_UI: Record<string, string> = {
   "自动检查 GitHub 正式版更新（仅发公开只读请求，不上传任何个人或设备数据）": "Automatically check GitHub official releases (read-only public request; uploads no personal or device data)",
   "GitHub 下载镜像前缀（可选，如 https://gh-proxy.com）": "GitHub download mirror prefix (optional, e.g. https://gh-proxy.com)",
   "保存更新设置": "Save Update Settings",
+  "增量同步中": "Incremental sync",
+  "待首次全量同步": "Pending initial sync",
+  "首次全量同步完成于 {0}": "Initial full sync completed at {0}",
 };

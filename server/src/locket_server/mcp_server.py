@@ -26,6 +26,7 @@ Verify = Callable[[str], Principal | None]
 
 INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用户说话,本地转写并整理成记忆,同时也共享跨客户端的 AI 工作上下文与结构化画像。
 每次开始新会话或权限/同步策略可能变更时,调用 get_handoff_context(传入 project/repo/path 和可选 known_policy_version)或 get_my_permissions,它们会自动下发最新的运行时 instructions、policy_version、sync_policy 与 pending_actions。
+首次使用 Locket MCP 时(sync_policy.sync_mode='initial_full' 或 pending_actions 含 initial_full_sync),应当严格按当前令牌被授予的 read/write 数据范围先做一次全量基线同步,完成后调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 确认;之后按 sync_policy 配置切换为增量同步(基于 recommended_since/游标或每轮、定时同步)。
 若任一 Locket MCP 工具返回里附带了 `_locket_update`,说明用户在后台修改了规则、同步策略或升级了服务端,请立刻调用 get_my_permissions 获取最新 instructions 并按 pending_actions 询问用户同步本地配置。
 你也可以读取 MCP Resource `locket://instructions/{lang}` 或 `locket://policy/{lang}`（lang 为 zh 或 en）,或调用 MCP Prompt `locket_rules`。
 回答涉及用户过去说过的话时,用 search_memory 检索。使用专名、项目名等短词,把别名和同义词放在 alternatives。
@@ -198,7 +199,7 @@ def build_mcp(
 
     @mcp.tool(description="读取 Locket 服务状态:设备是否在线、是否静音、ASR 和 LLM 在本地还是云端、数据量。需要 read。")
     def get_status(ctx: Context) -> dict[str, Any]:
-        return run(ctx, service.get_status)
+        return run(ctx, service.get_status, piggyback=False)
 
     @mcp.tool(description="列出所有记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。需要 read。")
     def list_sources(ctx: Context, since: str | None = None) -> dict[str, Any]:
@@ -372,12 +373,16 @@ def build_mcp(
     def get_timeline(ctx: Context, date: str | None = None) -> dict[str, Any]:
         return run(ctx, lambda p: service.get_timeline(p, date))
 
-    @mcp.tool(description="确认或回传客户端同步策略执行状态(如已配置定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。需要 work:write 或 profile:write。")
+    @mcp.tool(
+        description="确认或回传客户端同步策略执行状态(首次全量基线同步完成后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
+        "或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。需要任意 read 或 write 权限(定时确认需 work:write 或 profile:write)。"
+    )
     def ack_sync_status(
         ctx: Context,
         mode: str = "",
         schedule_confirmed: bool | None = None,
         applied_schedule_times: list[str] | None = None,
+        initial_sync_completed: bool | None = None,
         cursor: str | None = None,
         note: str = "",
     ) -> dict[str, Any]:
@@ -388,6 +393,7 @@ def build_mcp(
                 mode=mode,
                 schedule_confirmed=schedule_confirmed,
                 applied_schedule_times=applied_schedule_times,
+                initial_sync_completed=initial_sync_completed,
                 cursor=cursor,
                 note=note,
             ),

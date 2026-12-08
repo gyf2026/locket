@@ -1,102 +1,101 @@
 # Locket
 
 [![test](https://github.com/gyf2026/locket/actions/workflows/test.yml/badge.svg)](https://github.com/gyf2026/locket/actions/workflows/test.yml)
+[![release](https://github.com/gyf2026/locket/actions/workflows/release.yml/badge.svg)](https://github.com/gyf2026/locket/actions/workflows/release.yml)
 
-**One local memory for all your AI agents.**
+**One local-first memory & shared project context hub for all your AI agents.**
 
-Locket listens to your day (laptop mic, phone, or a small ESP32 device), transcribes it **on your own computer**, and organizes it into memories: summaries, conversations with decisions and to-dos, topics, people, and a long-term profile. Any agent (Kiro, Claude, Cursor, your own) reads and writes those memories through **MCP**. Switch assistants without explaining your life again.
+Locket captures spoken real-world context (laptop mic, phone browser, ESP32 / xiaozhi device, or audio files), transcribes and organizes it **on your own computer**, and also aggregates cross-client project progress, decisions, and structured user preferences across AI coding assistants (Kiro, Claude Code, Codex, Cursor, Antigravity, and more). Everything is served over standard **MCP (stdio & Streamable HTTP)** with granular permissions so switching assistants never means starting over.
 
 [中文说明](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [How we used Kiro](docs/KIRO.md) · [Changelog](CHANGELOG.md)
 
-> Built for Kiroween 2026 (Frankenstein category): local Whisper + cloud or local LLMs + MCP + a hacked-together ESP32 voice gadget, stitched into one memory system.
+> Built for Kiroween 2026 (Frankenstein category): local speech + cloud or local LLMs + MCP + an ESP32 voice gadget, unified into one personal memory system.
 >
-> **For Kiroween reviewers:** The [submission snapshot (`kiroween-submission`)](https://github.com/gyf2026/locket/tree/kiroween-submission) is the repository version preserved for review alongside the submitted demo video. The `main` branch includes post-submission development. To run the submission snapshot, check out the tag and follow its manual installation steps.
+> **For Kiroween reviewers:** The [submission snapshot (`kiroween-submission`)](https://github.com/gyf2026/locket/tree/kiroween-submission) preserves the original submitted version alongside the demo video. The `main` branch continues through formal release **`v1.0.0`**. To run the submission snapshot, check out that tag and follow its manual installation steps.
 
 | First-run setup | A day of memories |
 |---|---|
 | ![Admin console: pick a model provider](docs/images/console-overview-en.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories-en.png) |
 
+## Feature & Support Matrix
+
+| Area | Current Support |
+|---|---|
+| **OS & Deployment** | **macOS** (Apple Silicon / Intel native), **Windows 11** (native logon background service without console window), **Linux** (systemd user service), **Docker** (cross-platform compose deployment) |
+| **Releases & Auto-Update** | Official GitHub Releases starting at **`v1.0.0`**. Native deployments check GitHub every 6h and support **one-click update** in the TopBar / **System** page (SHA-256 verification, automatic DB backup, rollback on failure; preserves `data/`, `locket.toml`, `.env`, `.venv/`, local models; optional mirror prefix). Docker deployments display the `docker compose` upgrade command. |
+| **Audio Inputs** | Laptop mic (`sources.mic.auto_start` defaults to `false`, opt-in), phone browser (QR code over HTTPS), xiaozhi official firmware & ESP32-S3 Cube recording firmware, custom PCM WebSocket (`/ws/audio`), audio file ingestion; supports simultaneous sources, **per-input pause**, and **automatic overlap deduplication** (`heard_by`) |
+| **Speech & Voiceprint** | On-demand local ASR from the Speech Recognition page: **SenseVoiceSmall-int8** (Mandarin/Cantonese/English/Japanese/Korean) or **Faster Whisper** models, plus opt-in cloud ASR; local **CAM++** speaker recognition with both general and device-specific voice samples |
+| **LLM & Semantic Search** | GLM, DeepSeek, OpenAI, OpenRouter (API key or one-click OAuth login), or offline **Ollama**; hybrid FTS5 trigram keyword search + local multilingual embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) merged with RRF |
+| **Supported MCP Clients** | Guided setup for **Kiro, Claude Code, Cursor, VS Code, Codex, Antigravity, WorkBuddy, Doubao Work, Xiaodou, Muse, OpenClaw, Windsurf, Trae, Gemini CLI, Cherry Studio**, plus **universal Streamable HTTP & stdio** MCP instructions |
+| **Cross-Client Sync & Safety** | Granular per-category read/write scopes + `delete:own` vs. `admin` + `delete:any`; repository fingerprint normalization & event-time replay (`occurred_at`); pre-storage redaction of secrets/tokens/code blocks; live push of **global instructions / per-agent prompts / sync rules** via `_locket_update`; **initial full sync -> incremental sync** two-stage protocol |
+
 ## Highlights
 
-- **Ears and brain in one.** Most agent memory tools only remember what you type into a chat. Locket also captures what is said around you in real life and turns it into structured memories: conversations with decisions and to-dos, topics, people and a daily profile.
-- **Your audio stays home.** Recording, transcription and voiceprints run on your own computer. Raw audio retention defaults to 24 hours and can be changed in Privacy & General. Cloud ASR or a cloud LLM only runs after you explicitly consent in the config or the console.
-- **One memory, every agent.** Memories are served over the open MCP standard, so Kiro, Claude, Cursor or your own agent all see the same history. Agents can also write back what they notice about you. Each agent has its own token and scopes.
-- **Labels speakers.** Locket numbers unknown speakers within a recording. Enroll several voice samples per person, including samples from individual devices, to recognize known speakers.
-- **No hardware required, but hardware welcome.** Start with the laptop mic. Add a phone by scanning a QR code, or an ESP32 board running the unmodified open-source xiaozhi firmware, which you can also ask questions by voice.
-- **Any model, switchable live.** GLM, DeepSeek, OpenAI, OpenRouter (one-click login) or a fully offline Ollama model. Switch from the console or by asking an agent, without restarting.
-- **Picks up where you left off.** With the bundled Agent Skill, Kiro, Claude Code, Codex and others log what you finished in them, where to resume and what's next, so any of them can answer "where was I doing X last Thursday?".
-- **Finds by meaning, fixes mistakes.** Search matches meaning across languages with a small local model. Wrong memories can be corrected by you or by an agent, with full edit history.
-- **Runs everywhere.** One-line install on macOS, Linux and Windows, or Docker; starts at login in the background; Chinese and English UI; transcription in major world languages.
+- **Ears and brain in one.** Captures real-world conversations (summaries, decisions, commitments, topics, people) alongside project progress and engineering preferences from all your AI clients in one local SQLite store.
+- **Audio & core data stay home.** Recording, transcription, voiceprints, and semantic search run locally by default. Raw audio retention defaults to 24 hours (configurable in Privacy & General). Cloud ASR or cloud LLMs run only after explicit consent.
+- **One MCP, live configuration sync.** Each agent has its own scoped token. When you update **Global Agent Instructions**, per-agent prompts, or sync policies in the console, connected clients automatically discover the update via `_locket_update`, `policy_version`, and `pending_actions` on their next session or tool call—no re-pasting prompts required.
+- **Initial full sync, then incremental sync.** Every first-time MCP Agent (`sync_policy.sync_mode == "initial_full"`) performs a one-time baseline full sync strictly within its authorized read/write categories (`profile`, `work`, `commitments`, `memory`, `transcript`), confirms completion via `ack_sync_status(mode="initial_full", initial_sync_completed=True)`, and transitions automatically to incremental sync governed by `sync_policy`.
+- **Pick up where you left off.** `get_handoff_context` and `report_work_progress` normalize repository fingerprints and replay project state strictly in `occurred_at` event-time order so backfills never overwrite newer progress.
+- **Structured user profile & corrections.** Record preferences, workflows, tech stack, and constraints via `report_user_profile`, lock owner-verified facts, resolve conflicts in the console, and edit/restore any memory with full revision history (`update_memory`, `get_memory_history`).
+- **No hardware required, hardware welcome.** Start with your laptop mic, add a phone via QR code, or connect xiaozhi / ESP32-S3 hardware with per-device status badges and offline cache limit configuration.
 
-### 特色
+## What It Does
 
-- **耳朵和大脑合一**:多数 Agent 记忆工具只记得你在对话框里打的字。Locket 还能听到现实生活中的对话,整理成结构化的记忆:带决定和待办的交谈、主题、人物和每日画像。
-- **录音不出家门**:录音、转写和声纹都在你自己的电脑上处理。录音原件默认保留 24 小时，可在「隐私与通用」里调整。云端语音识别和云端大模型必须由你明确同意才会启用。
-- **一份记忆,所有 Agent 共用**:记忆通过开放的 MCP 标准提供,Kiro、Claude、Cursor 或你自己写的 Agent 看到的是同一份历史。Agent 也能把观察到的情况写回来。每个 Agent 一个令牌,各有读写范围。
-- **分清谁说的**。录入声纹后按姓名标注，未录入的人按录音内的说话人编号标注。
-- **不需要硬件,也欢迎硬件**:电脑麦克风即可开始。扫码就能接入手机;也可以接一块运行小智官方固件(不修改)的 ESP32,还能对它语音提问。
-- **模型随你选,随时切换**:智谱 GLM、DeepSeek、OpenAI、OpenRouter(一键登录),或完全离线的 Ollama 本地模型。在管理后台或让 Agent 一句话切换,不用重启。
-- **到处都能跑**:macOS、Windows、Docker;中英文界面;支持世界主要语种的转写。
+- **Admin Console** at `http://localhost:8765/`: bilingual English/Chinese UI covering Overview, Memories & Conversations, Projects & Profile, Recording & Devices (ESP32, phone, mic, network access), Voiceprint, Agents & Tokens, Privacy & General, and System (updates & cross-platform import/export).
+- **Granular MCP Permission Model**:
+  - Independent `read` / `write` scopes across `profile`, `work`, `commitments`, `memory`, and `transcript`.
+  - Split deletion safety: `delete:own` (records created by the token) vs. `admin` + `delete:any` (records from any source, after explicit user confirmation).
+  - Automatic server-side redaction scrubs API keys, Bearer tokens, credentialed URLs, private keys, and long code blocks before writing MCP records.
+- **MCP Tools, Resources & Prompts**:
+  - **Discovery & Sync**: `get_my_permissions`, `get_handoff_context`, `get_current_context`, `ack_sync_status`; MCP Resources `locket://instructions/{lang}`, `locket://policy/{lang}`; MCP Prompt `locket_rules`.
+  - **Cross-Client Work & Profile**: `list_projects`, `get_project_state`, `report_work_progress`, `log_activity`, `find_activity`, `get_timeline`, `get_profile`, `report_user_profile`.
+  - **Memory Search & Curation**: `search_memory`, `get_day`, `get_conversation`, `list_topics`, `list_people`, `get_status`, `list_sources`, `list_commitments`, `set_commitment_done`, `add_observation`, `update_memory`, `get_memory_history`, `forget`, `delete_work_update`, `delete_profile_fact`.
+  - **Admin Tools (`admin` scope)**: `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `organize_now`, `get_connection_options`, `create_connection`, `list_connections`, `rotate_connection`, `revoke_connection`, `get_admin_log`.
+- **Cross-Platform Export & Import**: Migrate memories, transcripts, voiceprint samples, and system settings as UTF-8 JSON archives between macOS, Windows, and Linux via **System → Import & Export**.
 
-## What it does
+Images and video remain on the roadmap and are marked "coming soon" in the console.
 
-- **Records**: laptop microphone (default on macOS and Windows), phone browser, ESP32 running the open-source [xiaozhi](https://github.com/78/xiaozhi-esp32) firmware (unmodified), or audio files.
-- **Transcribes locally** with SenseVoiceSmall-int8 by default for Mandarin, Cantonese, English, Japanese, and Korean. Faster Whisper models, including `small`, are available for other languages. Cloud ASR is optional.
-- **Knows who spoke**. Use the Voiceprint page to enroll named speakers with general or device-specific samples. Unenrolled speakers get numbers within the recording. Voiceprints stay on this computer.
-- **Organizes memories** with an LLM of your choice: GLM, DeepSeek, OpenAI, OpenRouter (API key or one-click OAuth login), or a local model via Ollama.
-- **Serves memories over MCP** (stdio and Streamable HTTP): context, search by keyword/topic/person/date, conversations, profile, and observations written back by agents. Each agent gets its own token with `read` / `write` / `admin` scopes.
-- **Searches by meaning**: keyword search plus a local multilingual embedding model (about 220 MB, 50+ languages), merged with reciprocal rank fusion. "budget" finds a conversation about "预算". Nothing is sent to the cloud.
-- **Lets you and your agents fix memories**: edit a summary, to-do, person or the profile in the console, or let an agent call `update_memory`. Every edit records who and why, and can be reverted. The next profile update follows your corrections.
-- **Logs your work in AI clients**: activities (what, where to resume, next steps) written by agents through `log_activity`, found again with `find_activity` and `get_timeline`.
-- **Admin console** at `http://localhost:8765/`: set up models, pause listening, organize now instead of waiting for the next run, manage devices, tokens, phone access, and browse or delete memories. Agents with `admin` scope can do the day-to-day parts ("pause recording", "switch to DeepSeek") through MCP.
-- **Several inputs at once, paused one by one.** Laptop mic, phones and devices can record at the same time. Each input has its own pause button (plus pause all); a paused input's audio is dropped and phones are told to close their mic. When two inputs hear the same speech, Locket keeps the more complete transcript and notes who else heard it (switch it off or tune the threshold in the console, or `[sources.merge]` in the config).
-- **Talk to it**: on the ESP32 device, start a sentence with the wake word ("小智") and the memory agent answers by voice.
-- **Forgets by default**: the default raw audio retention is 24 hours unless you mark a recording to keep.
-- **Runs in the background**: `locket service install` (or a switch in the console) starts Locket at login with no terminal window, and restarts it if it crashes.
-
-Images and video are planned; the console already shows them as "coming soon".
-
-## Quick start (no hardware needed)
+## Quick Start (No Hardware Needed)
 
 ### One-line install
 
-macOS or Linux, in a terminal:
+macOS or Linux:
 
 ```bash
 curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install.sh | sh
 ```
 
-Windows, in PowerShell:
+Windows (PowerShell):
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
 
-The script installs [uv](https://docs.astral.sh/uv/) (which brings Python 3.12) if needed, downloads Locket to `~/Locket` (no git needed), installs the dependencies, asks whether Locket should start in the background when you log in, then starts it and opens the console. Run it again to upgrade; your data, config and keys are kept. Set `LOCKET_HOME` to install somewhere else.
+The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies, optionally configures the background logon service, and opens the console. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
 
-To run Locket in the background later: `uv run locket service install` (start at login) and `uv run locket service start`; `stop`, `status` and `uninstall` do what they say. The console's **Privacy & settings** page has the same switch.
+Background service management: `uv run locket service install`, `start`, `stop`, `status`, `uninstall` (or toggle in **Privacy & General**).
 
 ### Manual install (git)
 
-You need [git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs Python 3.12 and every dependency for you; nothing else is required.
+Requires [git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 #### macOS
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh     # install uv (open a new terminal afterwards)
+curl -LsSf https://astral.sh/uv/install.sh | sh     # install uv, then open a new terminal
 git clone https://github.com/gyf2026/locket.git
 cd locket/server
 uv sync
-uv run locket demo      # sample conversation -> local transcription -> summary -> an agent reads it over MCP
-uv run locket serve     # records from the laptop mic and opens the console
+uv run locket demo      # sample conversation -> local transcription -> summary -> MCP read
+uv run locket serve     # starts server and opens the admin console
 ```
 
-macOS asks for microphone permission the first time (allow it for your terminal app).
+Grant microphone permission to your terminal app if you enable the laptop mic.
 
 #### Windows (PowerShell)
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # install uv (open a new terminal afterwards)
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 git clone https://github.com/gyf2026/locket.git
 cd locket\server
 uv sync
@@ -104,7 +103,7 @@ uv run locket demo
 uv run locket serve
 ```
 
-If Windows Firewall asks about Python, "Private networks" is enough. The microphone works natively; check *Settings → Privacy & security → Microphone* if nothing is recorded.
+Allow "Private networks" if Windows Defender Firewall prompts for Python.
 
 #### Linux
 
@@ -112,92 +111,80 @@ If Windows Firewall asks about Python, "Private networks" is enough. The microph
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/gyf2026/locket.git
 cd locket/server
-uv sync --extra mic     # --extra mic adds the laptop microphone; also run: sudo apt install libportaudio2
+uv sync --extra mic     # --extra mic includes laptop mic capture; also install libportaudio2
 uv run locket demo
 uv run locket serve
 ```
 
-Without `--extra mic` everything works except the laptop microphone (use a phone, an ESP32 or audio files).
+Without `--extra mic`, everything else (phone, ESP32, audio files, multi-agent MCP memory) works normally.
 
 ### What happens next
 
-- The first run downloads the SenseVoiceSmall-int8 speech model (~239 MB). **In mainland China** use the mirror: `export HF_ENDPOINT=https://hf-mirror.com` (macOS/Linux) or `$env:HF_ENDPOINT="https://hf-mirror.com"` (Windows) before the first run; later downloads can switch source on the console's Speech recognition page.
-- `locket serve` opens **http://localhost:8765/** in your browser (English or Chinese, follows your browser; switch at the top right). Add `--no-browser` to skip that.
-- The first screen asks you to pick the model that organizes memories (default GLM; DeepSeek, OpenAI, OpenRouter with one-click login, or Ollama to keep everything local), test it, and confirm what will be sent to the cloud. Without a model, transcripts are still saved and searchable, and the demo skips the summary step.
-- Enroll your voice on the **Voiceprint** page to tell "me" from "other". Pause the mic anytime from the console header. Stop the service with Ctrl+C.
-- Prefer Docker? See [Docker](#docker) below (works on all three platforms, no microphone inside the container).
+- **Safe startup defaults**: `sources.mic.auto_start` and eager ASR download are disabled by default so starting Locket won't open your mic or download large models unexpectedly. When ready for local transcription, select and download **SenseVoiceSmall-int8** or a **Whisper** model on the **Speech Recognition** page (or set `HF_ENDPOINT=https://hf-mirror.com` in mainland China).
+- **Open the console**: `locket serve` opens **http://localhost:8765/** (pass `--no-browser` to skip). Pick an organizing LLM provider (GLM, DeepSeek, OpenAI, OpenRouter OAuth, or local Ollama) and review the data disclosure prompt.
+- **Voiceprints**: Enroll general or device-specific samples on the **Voiceprint** page. Pause any input or all inputs anytime from the top bar.
 
-### Connect an agent (MCP)
+## Releases & Online Updates
 
-**One click:** in the console, open **Agents & tokens**, pick your client and press **Create and connect**. Locket creates a token and gives you exactly what that client needs, with the token already filled in:
+- **Official release channel**: Checks GitHub Releases every 6 hours (skipping drafts and pre-releases). Sends only read-only public requests with zero personal, device, or usage telemetry.
+- **One-click auto-update (Windows, macOS, Linux native)**: When a newer official release exists, a clickable update badge appears in the console header. On **System → Version & Updates**, you can view release notes and trigger a one-click update that backs up the database, downloads and verifies `SHA256SUMS.txt`, swaps program files (preserving `data/`, `locket.toml`, `.env`, `.venv/`, `.git/`, and local models), rolls back on failure, and restarts the service.
+- **Mirror & opt-out**: Configure an optional GitHub download mirror prefix or disable automatic checks in **System** (or `[updates]` in `locket.toml`).
+- **Docker**: Displays the `docker compose pull && docker compose up -d` command instead of modifying files inside the container.
 
-- **Kiro, Cursor, VS Code**: an *Add to …* button that opens the app and asks you to confirm. For Kiro there is also a JSON block for `~/.kiro/settings/mcp.json`.
-- **Claude Code, Codex**: one command to paste into a terminal.
-- **Other clients**: HTTP and stdio MCP configs.
+## Connect an Agent (MCP)
 
-Each connection also comes with a **suggested prompt** (English and Chinese) to paste into the agent's rules, written for the scopes you granted. Create as many connections as you like, each with its own:
+### One-click & universal setup
 
-- **Scopes**: read, write (observations, activities, edits, audio upload), delete, admin. Delete is separate from write.
-- **Network**: this computer, LAN (`http://<LAN IP>:8765/mcp`), Tailscale (`https://<machine>.ts.net/mcp`, only your tailnet), or public (Tailscale Funnel or your own HTTPS tunnel). The page shows which ones are ready and links to the Network access page for the rest. Kiro needs https, so LAN is marked unsupported for it.
+In **Agents & tokens**, pick your client and click **Create and connect**. Locket creates a scoped token, generates client-ready configuration, and builds a tailored prompt:
 
-The connection list lets you change scopes, get fresh details (a new token; the old one stops working right away) or revoke. Without a browser, for example in Docker, use the command line: `docker compose exec locket locket connect add claude-code --via tailscale` (also `connect list`, `rotate`, `revoke`, `options`). An agent with `admin` scope can do the same over MCP (`create_connection` and friends), but only with scopes it has itself, never `admin`, and only for connections it created.
+- **Deep links & CLI installers**: One-click install links / JSON for Kiro, Cursor, and VS Code; terminal commands for Claude Code, Codex, and Gemini CLI.
+- **Desktop & partner clients**: Ready-to-paste configurations and paths for Antigravity, WorkBuddy, Doubao Work, Xiaodou, Muse, OpenClaw, Windsurf, Trae, Cherry Studio, and more.
+- **Universal HTTP & stdio templates**: Connect any custom agent or framework supporting **Streamable HTTP** (`http://127.0.0.1:8765/mcp` or LAN / Tailscale / public URL with `Authorization: Bearer <token>`) or **stdio** (`uv run --directory <server-dir> locket mcp` with `LOCKET_TOKEN=<token>`).
 
-Locket never edits other apps' config files. You can also create a token with `uv run locket token add claude --scope read,write`, which prints a stdio config like this:
+Without a browser (e.g., Docker), manage connections via CLI (`docker compose exec locket locket connect add codex --via tailscale`, `list`, `rotate`, `revoke`, `options`) or `admin`-scoped MCP tools.
 
-```json
-{
-  "mcpServers": {
-    "locket": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/locket/server", "locket", "mcp"],
-      "env": { "LOCKET_TOKEN": "lk_..." }
-    }
-  }
-}
-```
+### Initial Full Sync -> Incremental Sync Protocol
 
-Or use HTTP: `http://localhost:8765/mcp` with `Authorization: Bearer <token>`. Admin tools (pause, switch models, approve devices) take effect immediately over HTTP.
+1. **First-time baseline sync**: On an Agent's first session (`sync_policy.sync_mode == "initial_full"`, `pending_actions` contains `initial_full_sync`, or a tool response includes `_locket_update.initial_sync_required == true`), the Agent performs a baseline full sync strictly bounded by its granted read/write categories (pulling authorized baseline profile/projects/commitments/recent memories, and backfilling non-secret local workspace context/preferences within its granted write categories).
+2. **Confirm transition**: Once finished, the Agent calls `ack_sync_status(mode="initial_full", initial_sync_completed=True)` so Locket records `initial_sync_completed_at`, `initial_sync_scopes`, and baseline `last_sync_cursor` (shown as **Incremental sync** in the console).
+3. **Ongoing incremental sync & live config discovery**: Subsequent runs operate incrementally via `sync_policy` (`recommended_since` lookback window, per-turn `turn` updates, scheduled `digest` catch-ups, or automatic profile observations). Whenever console global rules, agent prompts, or sync rules change, connected clients receive `_locket_update` on their next tool call and refresh `instructions` + `pending_actions` automatically.
 
-Tools: `get_current_context`, `search_memory`, `get_day`, `get_timeline`, `get_conversation`, `list_topics`, `list_people`, `get_profile`, `get_status`, `list_sources`, `add_observation`, `update_memory`, `get_memory_history`, `log_activity`, `find_activity`, `forget` (needs `delete`), plus admin tools `get_connection_options`, `create_connection`, `list_connections`, `rotate_connection`, `revoke_connection`, `get_settings`, `pause_listening` (all inputs, or one with `source`), `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `get_admin_log`.
+### Install the Agent Skill
 
-### Log what you do in each AI client (Agent Skill)
-
-[`skills/locket/SKILL.md`](skills/locket/SKILL.md) is a portable [Agent Skill](https://agentskills.io). With it, a connected agent logs what you finished, where to resume and what's next (`log_activity`), and can answer "where was I doing X last Thursday?" (`find_activity`, `get_timeline`). It never logs secrets, code or conversation text. Copy the folder to your client's skills directory, from the repository root:
+[`skills/locket/SKILL.md`](skills/locket/SKILL.md) follows the open [Agent Skills](https://agentskills.io) format and documents the two-stage sync flow, strict `occurred_at` replay rules, and read-only git/session catch-up protocol:
 
 | Client | macOS / Linux | Windows (PowerShell) |
 |---|---|---|
 | Kiro | `cp -r skills/locket ~/.kiro/skills/` | `Copy-Item -Recurse skills\locket $HOME\.kiro\skills\` |
 | Claude Code | `cp -r skills/locket ~/.claude/skills/` | `Copy-Item -Recurse skills\locket $HOME\.claude\skills\` |
-| Codex and other Agent Skills clients | `cp -r skills/locket ~/.agents/skills/` | `Copy-Item -Recurse skills\locket $HOME\.agents\skills\` |
+| Codex / Antigravity / other Agent Skills clients | `cp -r skills/locket ~/.agents/skills/` | `Copy-Item -Recurse skills\locket $HOME\.agents\skills\` |
 
-Create the skills directory first if it doesn't exist. The token needs `read` and `write`. Activities show up on the console's **Memories** page, where you can edit or delete them.
+## Phone, Xiaozhi, and ESP32
 
-### Phone, Xiaozhi, and ESP32
+Open **Recording & Devices** in the console:
 
-Open **Recording & Devices** in the console.
+- **Add Phone**: configure HTTPS access, scan the QR code in a mobile browser, and let Locket pause/resume the mobile mic automatically.
+- **Add Xiaozhi**: paste a 10-minute one-time setup URL into custom OTA firmware or pair via 6-digit code on LAN; defaults to upload-only unless voice queries are enabled.
+- **Add ESP32**: flash the [Xiaozhi Cube ESP32-S3 16 MB recording firmware](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/), monitor connection status and segment upload state in the console, and configure device offline cache limits (`ESP32_CACHE_MAX_MINUTES`).
+- **Custom Audio**: stream 16 kHz, 16-bit mono PCM to `/ws/audio` with a write-scoped token.
 
-- **Add Phone**: configure HTTPS access, generate a recording QR code, and scan it in a mobile browser.
-- **Add Xiaozhi**: paste a one-time address into the device's custom OTA field. Use it within 10 minutes. Six-digit pairing is available on direct LAN connections. Devices can upload recordings by default; voice queries grant additional read access.
-- **Add ESP32**: use the [Xiaozhi Cube ESP32-S3 16 MB firmware and flashing guide](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/), then create a one-time setup address.
-- **Custom Audio**: send 16 kHz, 16-bit mono PCM to `/ws/audio` with a write-only token.
+### Public Access Protection
 
-Before exposing Locket via Funnel or another HTTPS proxy, create an owner token on the Locket host with `locket token add console-owner --scope owner`. In **Recording & Devices → Network Access → Public Access Protection**, enter that token and require authentication. Existing Funnel installations should also enable this setting. Alternatively, set `require_token = true` under `[access]` or set `LOCKET_ACCESS_REQUIRE_TOKEN=true`. Authentication then applies even to loopback requests. Raw TCP forwarding can make remote connections appear local, so use an HTTPS reverse proxy and preserve its forwarding headers.
+Create an owner token (`locket token add console-owner --scope owner`) and enable **Public Access Protection** (or `[access].require_token = true` / `LOCKET_ACCESS_REQUIRE_TOKEN=true`) before exposing Locket through Funnel or an HTTPS reverse proxy. When enabled, loopback requests also require an appropriately scoped token.
 
-Public OTA requests get generic connection settings. New devices need a one-time setup address; existing devices can reconnect with their stored token.
-
-### Other commands
+### Other CLI Commands
 
 ```bash
-uv run locket ask "what did I promise Alice?"    # natural-language search; deletions ask for confirmation
-uv run locket ingest meeting.m4a --summarize      # process an audio file
+uv run locket ask "what did I promise Alice?"    # natural-language search; asks before deleting
+uv run locket ingest meeting.m4a --summarize      # ingest a local audio file
 uv run locket forget --since 2026-11-30T09:00 --until 2026-11-30T10:00
-uv run locket backup                              # consistent DB backup while running
-uv run locket status
+uv run locket backup                              # consistent online SQLite backup
+uv run locket status                              # inspect service and module health
 ```
 
 ## Docker
 
-Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (macOS, Windows) or Docker Engine (Linux), then from the repository root:
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (macOS, Windows) or Docker Engine (Linux), then run from the repository root:
 
 ```bash
 git clone https://github.com/gyf2026/locket.git && cd locket
@@ -206,43 +193,45 @@ docker compose up -d --build
 docker compose exec locket locket token add me --scope owner
 ```
 
-Open `http://localhost:8765/` and log in with that token (from the host the request comes through Docker's gateway, so it's treated as remote). Data, models and config live in the named volume `locket-data`; `docker compose down` keeps it. The laptop mic isn't available in containers; use phone/ESP32 streaming or files. Keys entered in the console are stored in `/data/.env` inside the volume (mode 600); to keep keys out of the volume, set them in `locket.env` instead.
-
-Tested on macOS (Apple Silicon), Windows 11 native, and Docker Desktop on Windows 11.
+Open `http://localhost:8765/` and sign in with the `owner` token. Data, models, and config persist in the `locket-data` named volume across `docker compose down`. Containers cannot access the host microphone; use phone, ESP32, audio file ingestion, and multi-agent MCP memory.
 
 ### Docker networking and device setup
 
-- **Console access.** Compose publishes container port `8765` on host port `8765` by default. Open `http://localhost:8765/` on the host and sign in with the `owner` token created above. If you change the host port, use that port for browsers, devices, and tunnels.
-- **LAN setup.** Go to **Recording & Devices → Network Access → LAN access** and enter an HTTP address that devices can reach on the Docker host, such as `http://192.168.1.20:8765`. Use the host’s LAN IP or a hostname your devices can resolve, and allow access to the published port through the host firewall. In **Add Xiaozhi** or **Add ESP32**, select **Same Local Network** and generate a one-time setup address.
-- **Public setup.** Enable token authentication under **Public Access Protection**, or set `LOCKET_ACCESS_REQUIRE_TOKEN=true` in `locket.env` and recreate the container. Run Tailscale Funnel or another HTTPS tunnel on the Docker host, forwarding to Docker’s published host port, usually `http://127.0.0.1:8765`. Save the public HTTPS address under **Network Access → Remote access over HTTPS**, then generate a one-time setup address in **Add Xiaozhi** or **Add ESP32**. **Add Phone** uses the same HTTPS address for its QR code. For example, run `tailscale funnel --bg --https=8443 http://127.0.0.1:8765` on a host signed in to Tailscale with Funnel permission. Use the returned HTTPS URL, including its port. [Tailscale Funnel CLI reference](https://tailscale.com/docs/reference/tailscale-cli/funnel)
-- **Persistent settings.** Addresses saved in the console take effect immediately and are stored in `/data/locket.toml` in the named volume. You can also set `LOCKET_ACCESS_DOCKER_LAN_URL` and `LOCKET_ACCESS_PUBLIC_URL` in `locket.env` and run `docker compose up -d` to apply them. Environment variables take precedence.
+- **Console access**: Publishes port `8765` by default; if remapped on the host, use the mapped host port across browsers, devices, and tunnels.
+- **LAN pairing**: Set your Docker host's LAN URL (e.g. `http://192.168.1.20:8765`) under **Network Access → LAN access**, then generate one-time setup links for Xiaozhi or ESP32.
+- **Public pairing**: Enable **Public Access Protection** (or `LOCKET_ACCESS_REQUIRE_TOKEN=true`), forward Tailscale Funnel (e.g. `tailscale funnel --bg --https=8443 http://127.0.0.1:8765`) or an HTTPS proxy, save the public URL in **Network Access → Remote access over HTTPS**, and use it for phone QR codes and remote devices.
+- **Persistence**: Console URLs save to `/data/locket.toml` immediately; `LOCKET_ACCESS_DOCKER_LAN_URL` and `LOCKET_ACCESS_PUBLIC_URL` in `locket.env` take precedence.
 
-## Privacy in one paragraph
+Verified on macOS (Apple Silicon), native Windows 11, and Windows 11 Docker Desktop.
 
-Audio and transcription stay on your computer by default. Memory organization uses the model provider you pick; for a cloud provider you must confirm once that transcripts, summaries and profile will be sent to that host, and the console always shows what is local and what is cloud. Raw audio retention defaults to 24 hours and can be changed in Privacy & General. Your voiceprint is stored only in the local database. Locket may record people around you: tell them, and pause when appropriate. Details in [docs/PRIVACY.md](docs/PRIVACY.md).
+## Privacy, Portability & Corrections
+
+- **Privacy**: See [docs/PRIVACY.md](docs/PRIVACY.md). Audio, voiceprints, and search vectors stay local by default; cloud providers require explicit opt-in; secrets/code snippets are scrubbed before MCP storage; update checks are read-only with zero telemetry.
+- **Portability**: Export or import memories, transcripts, voiceprint samples, and settings as UTF-8 JSON across Windows, macOS, and Linux in **System → Import & Export**.
+- **Corrections & learning**: Click **Correct** on any memory to tell the LLM what's wrong in plain language; verified corrections teach names, places, and terminology while preserving full version history for rollback.
 
 ## Roadmap
 
-Locket is both the ears and the brain: it captures what happens in the real world and is a complete memory hub on its own. Next:
+- **Mirror to external memory hubs**: Sync Locket memories and deletions to Basic Memory, Graphiti, or OpenMemory.
+- **More capture inputs**: Image and video capture; additional open wearable devices such as Omi.
+- **Cloud assistant integrations**: Smoother OAuth over HTTPS tunnels for hosted assistants.
 
-- **Sync to memory hubs you already use**: mirror Locket memories (and deletions) into Basic Memory, Graphiti or OpenMemory.
-- **More ears**: images and video; other open capture devices such as Omi.
-- **Cloud assistants**: Amazon Quick and other hosted assistants over an HTTPS tunnel with OAuth.
+## Repository Layout
 
-## Repository layout
-
-- `server/` Python service (FastAPI, faster-whisper, sherpa-onnx, MCP SDK) and the admin console (`src/locket_server/web/`)
-- `.kiro/` steering, specs (requirements, design, tasks) and hooks used to build this project with Kiro
-- `docs/` architecture, privacy, Kiro write-up
-- `skills/locket/` the portable Agent Skill for logging activities
-- `install.sh`, `install.ps1` one-line installers; `.github/workflows/` tests on Linux, macOS and Windows
+- `server/` Python service (FastAPI, faster-whisper, sherpa-onnx, MCP SDK) and built Web Console (`src/locket_server/web/`)
+- `web-ui/` React + TypeScript + Tailwind Web Console source
+- `firmware/` ESP32-S3 recording firmware builds & flashing guides
+- `.kiro/` steering, specs, and hooks used to build this project with Kiro
+- `docs/` architecture, privacy, and Kiro documentation
+- `skills/locket/` portable Agent Skill for cross-client sync and catch-up
+- `install.sh`, `install.ps1` one-line installers; `.github/workflows/` CI tests and `release.yml` release automation
 
 ## Development
 
 ```bash
 cd server
-uv run pytest           # ~400 tests incl. property-based tests, no network or models needed
-uv run pytest -m slow   # also runs real Whisper
+uv run pytest           # 630+ unit, MCP, API & property-based tests (no network or models needed)
+uv run pytest -m slow   # also runs real Whisper transcription tests
 ```
 
 ## License

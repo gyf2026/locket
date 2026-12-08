@@ -16,6 +16,7 @@ from mcp import Client
 from locket_server.admin import AdminService, OwnerOnly
 from locket_server.app import build_runtime, create_app
 from locket_server.config import load_config
+from locket_server.connect import agent_prompt, build_runtime_instructions
 from locket_server.mcp_server import build_mcp
 from locket_server.service import MemoryService
 from locket_server.store import SCHEMA_VERSION, Principal, Store
@@ -68,9 +69,10 @@ def test_schema_v11_migrates_to_v12_preserving_sync_configs(tmp_path: Path) -> N
 
     migrated = Store(db, tmp_path / "audio")
     try:
-        assert int(migrated._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION == 12
+        assert int(migrated._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION == 13
         cfg = migrated.get_sync_config("codex-main")
         assert cfg["sync_on_turn"] is True and cfg["last_seen_policy_version"] == ""
+        assert cfg["initial_sync_completed_at"] is None and cfg["initial_sync_scopes"] == []
         migrated.set_global_instructions(zh="统一使用简体中文回答。")
         assert migrated.get_global_instructions()["zh"] == "统一使用简体中文回答。"
     finally:
@@ -109,22 +111,38 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
     mcp = build_mcp(service, store.verify_token, p)
 
     async with Client(mcp) as client:
-        # 1. Initial get_handoff_context delivers instructions, policy_version, and pending_actions
+        # 1. Initial get_handoff_context delivers instructions, policy_version, and pending_actions (initial_full_sync + configure_schedule)
         h1 = _payload(await client.call_tool("get_handoff_context", {"lang": "zh"}))
         ver1 = h1["policy_version"]
         assert "report_work_progress" in h1["instructions"]
-        assert h1["pending_actions"][0]["type"] == "configure_schedule"
-        assert h1["pending_actions"][0]["schedule_times"] == ["12:00", "18:00"]
+        assert h1["sync_policy"]["sync_mode"] == "initial_full"
+        assert h1["sync_policy"]["initial_sync_required"] is True
+        assert h1["sync_policy"]["authorized_sync_scopes"] == {"read": ["profile", "work"], "write": ["work"]}
+        pending_types = [act["type"] for act in h1["pending_actions"]]
+        assert pending_types == ["initial_full_sync", "configure_schedule"]
+        init_act = h1["pending_actions"][0]
+        assert init_act["read_scopes"] == ["profile", "work"] and init_act["write_scopes"] == ["work"]
+        sched_act = h1["pending_actions"][1]
+        assert sched_act["schedule_times"] == ["12:00", "18:00"]
 
         # Calling with same known_policy_version skips repeating instructions
         h_cached = _payload(await client.call_tool("get_handoff_context", {"known_policy_version": ver1}))
         assert h_cached.get("policy_unchanged") is True
         assert "instructions" not in h_cached
 
-        # Confirm schedule -> pending_actions clears
+        # Confirm initial full sync -> transitions to incremental mode, sets baseline cursor, keeps configure_schedule
+        ack_init = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_full", "initial_sync_completed": True}))
+        assert ack_init["sync_mode"] == "incremental"
+        assert ack_init["initial_sync_required"] is False
+        assert ack_init["initial_sync_completed_at"] is not None
+        assert ack_init["last_sync_cursor"]
+        assert ack_init["initial_sync_scopes"] == ["profile:read", "work:read", "work:write"]
+
+        # Confirm schedule -> pending_actions clears completely
         await client.call_tool("ack_sync_status", {"mode": "scheduled", "schedule_confirmed": True})
         p_cleared = _payload(await client.call_tool("get_my_permissions", {"known_policy_version": ver1}))
         assert p_cleared["pending_actions"] == [] and p_cleared.get("policy_unchanged") is True
+        assert p_cleared["sync_policy"]["sync_mode"] == "incremental"
 
         # Before any backend change, normal MCP tools do NOT carry _locket_update
         cur_ok = _payload(await client.call_tool("get_current_context", {}))
@@ -170,3 +188,48 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         assert "locket_rules" in {pr.name for pr in prompts.prompts}
         got_prompt = await client.get_prompt("locket_rules", {"lang": "zh"})
         assert "请优先记录每次架构决策。" in got_prompt.messages[0].content.text
+
+
+async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: Store) -> None:
+    store.add_token("reader-agent", ["profile:read", "work:read"], client="cursor")
+    service = MemoryService(store, SH, status_fn=lambda: {"serve": {"running": True}}, now_fn=lambda: NOW)
+    p = Principal("reader-agent", frozenset({"profile:read", "work:read"}))
+    mcp = build_mcp(service, store.verify_token, p)
+
+    async with Client(mcp) as client:
+        # Unseen first-time agent calling a regular tool receives _locket_update prompting initial full sync
+        cur = _payload(await client.call_tool("get_current_context", {}))
+        assert "_locket_update" in cur
+        assert cur["_locket_update"]["initial_sync_required"] is True
+        assert cur["_locket_update"]["sync_mode"] == "initial_full"
+        assert cur["_locket_update"]["authorized_sync_scopes"] == {"read": ["profile", "work"], "write": []}
+
+        # Inspect permissions: strictly scoped initial_full_sync action with zero write scopes/tools
+        perms = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
+        assert "ack_sync_status" in perms["allowed_tools"]
+        assert perms["sync_policy"]["sync_mode"] == "initial_full"
+        assert len(perms["pending_actions"]) == 1
+        act = perms["pending_actions"][0]
+        assert act["type"] == "initial_full_sync"
+        assert act["read_scopes"] == ["profile", "work"] and act["write_scopes"] == []
+        assert act["write_tools"] == []
+
+        # Read-only agent cannot confirm schedule, but CAN confirm initial full sync completion
+        bad_sched = await client.call_tool("ack_sync_status", {"mode": "scheduled", "schedule_confirmed": True})
+        assert bad_sched.is_error
+
+        acked = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_full", "initial_sync_completed": True}))
+        assert acked["sync_mode"] == "incremental"
+        assert acked["initial_sync_required"] is False
+        assert acked["initial_sync_scopes"] == ["profile:read", "work:read"]
+
+        perms_after = _payload(await client.call_tool("get_my_permissions", {"lang": "en"}))
+        assert perms_after["pending_actions"] == []
+        assert "Initial full sync, then incremental" in perms_after["instructions"]
+
+    prompts = agent_prompt(["profile:read", "work:read", "work:write"], timezone="Asia/Shanghai")
+    assert "首次全量、后续增量" in prompts["zh"]
+    assert "Initial full sync, then incremental" in prompts["en"]
+    runtime_inst = build_runtime_instructions(["profile:read"], timezone="Asia/Shanghai")
+    assert "首次全量、后续增量" in runtime_inst["zh"]
+    assert "Initial full sync, then incremental" in runtime_inst["en"]

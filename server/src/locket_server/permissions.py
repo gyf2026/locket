@@ -137,7 +137,7 @@ def allowed_mcp_tools(p: PrincipalLike) -> list[str]:
         tools.append("add_observation")
     if is_owner or "memory:write" in eff or "profile:write" in eff or "work:write" in eff:
         tools.append("update_memory")
-    if is_owner or "work:write" in eff or "profile:write" in eff:
+    if is_owner or any_read or has_any_write(p):
         tools.append("ack_sync_status")
     if can_delete_own(p) or can_delete_any(p):
         tools.extend(["forget", "delete_work_update", "delete_profile_fact"])

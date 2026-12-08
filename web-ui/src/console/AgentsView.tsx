@@ -519,6 +519,14 @@ function SyncStatusCell({
         {syncConfig.sync_scheduled && syncConfig.schedule_confirmed_at && (
           <Badge tone="local">{t("定时已确认")}</Badge>
         )}
+
+        {syncConfig.initial_sync_completed_at ? (
+          <span title={t("首次全量同步完成于 {0}", fmtTime(syncConfig.initial_sync_completed_at, lang))}>
+            <Badge tone="local">{t("增量同步中")}</Badge>
+          </span>
+        ) : (
+          <Badge tone="warn">{t("待首次全量同步")}</Badge>
+        )}
       </div>
 
       {syncConfig.last_sync_note && (

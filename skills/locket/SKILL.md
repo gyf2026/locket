@@ -12,11 +12,22 @@ Locket is the user's personal memory hub. It holds what the user said out loud d
 
 All tools below come from the `locket` MCP server. If they are missing, tell the user to connect Locket first (console page **Agents & tokens**, "Create and connect") and stop.
 
-## Session start & permissions
+## Session start, permissions & dynamic sync discovery
 
-1. Call `get_my_permissions` to inspect your granted category scopes (`profile`, `work`, `commitments`, `memory`, `transcript`, `delete:own`/`delete:any`) and `sync_policy` (`sync_on_turn`, `sync_scheduled`, `sync_profile_auto`). Permissions can change in the console without rotating your token.
-2. Call `get_handoff_context` (passing `project`, `repo`, or `path` when working in a repository) to load the authorized user profile, matched project state and chronological updates (or active projects), and optional recent memories in one shot.
-3. Also use `get_current_context` or `get_profile` when you need recent audio context or category/project-filtered profile facts.
+1. Call `get_my_permissions` (or `get_handoff_context` with `known_policy_version`) to inspect your granted category scopes (`profile`, `work`, `commitments`, `memory`, `transcript`, `delete:own`/`delete:any`), `sync_policy`, `policy_version`, and `pending_actions`. Permissions, global rules, and sync rules can change in the console without rotating your token.
+2. If any MCP tool response carries `_locket_update`, immediately call `get_my_permissions` to fetch the updated `instructions`, `sync_policy`, and `pending_actions`.
+3. Call `get_handoff_context` (passing `project`, `repo`, or `path` when working in a repository) to load the authorized user profile, matched project state and chronological updates (or active projects), and optional recent memories in one shot.
+4. Also use `get_current_context` or `get_profile` when you need recent audio context or category/project-filtered profile facts.
+
+## Initial full sync -> incremental sync
+
+Every first-time Agent connected to Locket MCP (`sync_policy.sync_mode == "initial_full"`, `sync_policy.initial_sync_required == true`, or `pending_actions` containing `initial_full_sync`) must perform **one full baseline sync strictly scoped to its granted permissions**, then transition to **incremental sync**:
+
+1. Inspect `sync_policy.authorized_sync_scopes` (or `pending_actions[0].read_scopes` / `write_scopes` / `read_tools` / `write_tools`):
+   - **Within granted `*:read` scopes**: pull a complete baseline (`profile:read` -> `get_profile`; `work:read` -> `list_projects` / `get_project_state` / `find_activity`; `commitments:read` -> `list_commitments`; `memory:read` -> `get_timeline` / `get_day` / `search_memory`; plus `get_conversation` if `transcript:read` is also granted).
+   - **Within granted `*:write` scopes**: organize and backfill non-secret local workspace history/decisions (`work:write` -> `report_work_progress` with true `occurred_at`), observed lasting preferences (`profile:write` -> `report_user_profile`), or open observations (`memory:write` -> `add_observation`). Never read or upload secrets, raw source code, or verbatim chat logs.
+2. Once the baseline sync completes, call `ack_sync_status(mode="initial_full", initial_sync_completed=True, cursor=<ISO8601>)` so Locket records your `initial_sync_completed_at` and baseline `last_sync_cursor`.
+3. From that point onward, `sync_policy.sync_mode` switches to `"incremental"`, and subsequent syncs follow your configured `sync_policy` (`recommended_since`, `sync_on_turn`, `sync_scheduled`, `sync_profile_auto`).
 
 ## Reporting work progress
 
