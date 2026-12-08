@@ -1707,6 +1707,48 @@ class AdminService:
             raise InvalidInput("当前进程不支持自动重启,请在终端里停止 locket serve 后重新运行")
         return {"ok": True, "restarting": True, "mode": clean_mode}
 
+    def _require_updater(self):
+        updater = getattr(self.rt, "updater", None)
+        if updater is None:
+            raise InvalidInput("当前运行模式不支持版本检查与更新")
+        return updater
+
+    def update_status(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        return self._require_updater().detail()
+
+    def check_update(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        return self._require_updater().check_now(force=True)
+
+    def apply_update(self, p: Principal) -> dict[str, Any]:
+        self._owner(p, "在线更新 Locket")
+        updater = self._require_updater()
+        try:
+            detail = updater.start_update()
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "apply_update", f"target={detail.get('latest_version') or ''}")
+        return detail
+
+    def set_update_settings(
+        self, p: Principal, check_enabled: bool | None = None, mirror: str | None = None,
+    ) -> dict[str, Any]:
+        self._owner(p, "修改更新设置")
+        changes: dict[str, Any] = {}
+        if check_enabled is not None:
+            changes["updates.check_enabled"] = bool(check_enabled)
+        if mirror is not None:
+            clean = mirror.strip().rstrip("/")
+            if clean:
+                parsed = urlparse(clean)
+                if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                    raise InvalidInput("下载镜像地址必须以 http:// 或 https:// 开头")
+            changes["updates.mirror"] = clean
+        if not changes:
+            raise InvalidInput("请给出 check_enabled 或 mirror")
+        return self._patch(p, "set_update_settings", changes, _detail(changes))
+
     def set_tailscale(self, p: Principal, mode: str, confirm: bool = False) -> dict[str, Any]:
         self._owner(p, "开启或关闭 Tailscale 访问")
         if in_container():

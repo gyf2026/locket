@@ -1,0 +1,254 @@
+"""Tests for version parsing, release checking, SHA-256 verification, safe extraction, rollback, and Admin API."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import tarfile
+import zipfile
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from locket_server.admin import AdminService, OwnerOnly
+from locket_server.app import build_runtime, create_app
+from locket_server.config import UpdateConfig, load_config
+from locket_server.store import Principal
+from locket_server.updater import (
+    UpdateManager,
+    apply_mirror,
+    is_newer_version,
+    parse_semver,
+    parse_sha256sums,
+    safe_extract_archive,
+    verify_sha256,
+)
+
+AGENT_ADMIN = Principal("helper-admin", frozenset({"admin", "read", "write"}))
+
+
+def _build_tar_gz(files: dict[str, str], top_dir: str = "locket-v1.1.0") -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for rel, content in files.items():
+            raw = content.encode("utf-8")
+            info = tarfile.TarInfo(name=f"{top_dir}/{rel}")
+            info.size = len(raw)
+            tf.addfile(info, io.BytesIO(raw))
+    return buf.getvalue()
+
+
+def _build_zip(files: dict[str, str], top_dir: str = "locket-v1.1.0") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel, content in files.items():
+            zf.writestr(f"{top_dir}/{rel}", content)
+    return buf.getvalue()
+
+
+def test_semver_mirror_and_sha256_helpers(tmp_path: Path) -> None:
+    assert parse_semver("V1.0.0") == (1, 0, 0)
+    assert parse_semver("v2.3.4") == (2, 3, 4)
+    assert parse_semver("v1.0.0-rc1") is None
+    assert parse_semver("invalid") is None
+    assert is_newer_version("v1.1.0", "1.0.0") is True
+    assert is_newer_version("1.0.0", "1.0.0") is False
+    assert is_newer_version("0.9.9", "1.0.0") is False
+
+    raw = "https://github.com/gyf2026/locket/releases/download/v1.1.0/locket.tar.gz"
+    assert apply_mirror(raw, "https://gh-proxy.com/") == f"https://gh-proxy.com/{raw}"
+    assert apply_mirror(f"https://gh-proxy.com/{raw}", "https://gh-proxy.com") == f"https://gh-proxy.com/{raw}"
+
+    p = tmp_path / "pkg.zip"
+    p.write_bytes(b"hello-locket")
+    digest = hashlib.sha256(b"hello-locket").hexdigest()
+    assert verify_sha256(p, digest) is True
+    assert verify_sha256(p, "0" * 64) is False
+    assert parse_sha256sums(f"{digest}  locket-v1.1.0.zip\n", "locket-v1.1.0.zip") == digest
+
+
+def test_safe_extract_rejects_traversal(tmp_path: Path) -> None:
+    bad_tar = tmp_path / "evil.tar.gz"
+    with tarfile.open(bad_tar, "w:gz") as tf:
+        info = tarfile.TarInfo(name="../escape.txt")
+        info.size = 3
+        tf.addfile(info, io.BytesIO(b"bad"))
+    with pytest.raises(ValueError, match="穿越|越界"):
+        safe_extract_archive(bad_tar, tmp_path / "out1")
+
+    good_zip = tmp_path / "good.zip"
+    good_zip.write_bytes(_build_zip({"server/src/locket_server/__init__.py": '__version__ = "1.1.0"\n'}))
+    root = safe_extract_archive(good_zip, tmp_path / "out2")
+    assert (root / "server" / "src" / "locket_server" / "__init__.py").is_file()
+
+
+def _fake_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / "server" / "src" / "locket_server").mkdir(parents=True)
+    (repo / "server" / "src" / "locket_server" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+    (repo / "server" / "pyproject.toml").write_text('[project]\nversion = "1.0.0"\n', encoding="utf-8")
+    (repo / "server" / "uv.lock").write_text("lock = 1\n", encoding="utf-8")
+    (repo / "server" / "data").mkdir(parents=True)
+    (repo / "server" / "data" / "user.txt").write_text("keep-me", encoding="utf-8")
+    (repo / "server" / "data" / "locket.toml").write_text("timezone = 'Asia/Shanghai'\n", encoding="utf-8")
+    (repo / "server" / ".env").write_text("SECRET=keep\n", encoding="utf-8")
+    (repo / "skills" / "locket").mkdir(parents=True)
+    (repo / "skills" / "locket" / "SKILL.md").write_text("old-skill\n", encoding="utf-8")
+    return repo
+
+
+def test_check_and_apply_update_with_sha256_and_rollback(tmp_path: Path) -> None:
+    repo = _fake_repo(tmp_path)
+    # Bump own package version in archive while keeping dependencies identical -> must NOT trigger deps_changed even across CRLF/LF!
+    archive_bytes = _build_tar_gz({
+        "server/src/locket_server/__init__.py": '__version__ = "1.1.0"\n',
+        "server/pyproject.toml": '[project]\nversion = "1.1.0"\ndependencies = ["httpx>=0.28.1"]\n',
+        "server/uv.lock": '[[package]]\nname = "locket-server"\nversion = "1.1.0"\n',
+        "skills/locket/SKILL.md": "new-skill\n",
+    })
+    (repo / "server" / "pyproject.toml").write_text('[project]\nversion = "1.0.0"\ndependencies = ["httpx>=0.28.1"]\n', encoding="utf-8")
+    (repo / "server" / "uv.lock").write_text('[[package]]\nname = "locket-server"\nversion = "1.0.0"\n', encoding="utf-8")
+    sha = hashlib.sha256(archive_bytes).hexdigest()
+    release_payload = {
+        "tag_name": "v1.1.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/gyf2026/locket/releases/tag/v1.1.0",
+        "body": "## Changes\n- Better MCP sync",
+        "published_at": "2026-12-08T04:00:00Z",
+        "assets": [
+            {
+                "name": "locket-v1.1.0.tar.gz",
+                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
+            },
+            {
+                "name": "locket-v1.1.0.zip",
+                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.zip",
+            },
+            {
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
+            },
+        ],
+    }
+
+    bad_sha = {"corrupt": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u.endswith("/releases/latest"):
+            return httpx.Response(200, json=release_payload)
+        if u.endswith("SHA256SUMS.txt"):
+            digest = "f" * 64 if bad_sha["corrupt"] else sha
+            return httpx.Response(
+                200,
+                text=f"{digest}  locket-v1.1.0.tar.gz\n{digest}  locket-v1.1.0.zip\n",
+            )
+        if u.endswith("locket-v1.1.0.tar.gz") or u.endswith("locket-v1.1.0.zip"):
+            return httpx.Response(200, content=archive_bytes, headers={"content-length": str(len(archive_bytes))})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    backed_up: list[str] = []
+    restarted: list[str] = []
+
+    mgr = UpdateManager(
+        repo_root=repo,
+        current_version="1.0.0",
+        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket", mirror="https://gh-proxy.com"),
+        in_container_fn=lambda: False,
+        backup_fn=lambda: backed_up.append("ok") or (tmp_path / "b.bak"),
+        restart_fn=lambda mode="process": restarted.append(mode) or True,
+        http_client_factory=lambda: httpx.Client(transport=transport),
+    )
+
+    detail = mgr.check_now(force=True)
+    assert detail["available"] is True and detail["latest_version"] == "1.1.0"
+    assert detail["can_auto_update"] is True
+
+    # Corrupted SHA-256 must abort BEFORE modifying any file
+    bad_sha["corrupt"] = True
+    with pytest.raises(ValueError, match="SHA-256"):
+        mgr.apply_update_sync(
+            target_version="1.1.0",
+            asset_name="locket-v1.1.0.tar.gz",
+            asset_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
+            sums_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
+            mirror="https://gh-proxy.com",
+        )
+    assert '__version__ = "1.0.0"' in (repo / "server" / "src" / "locket_server" / "__init__.py").read_text(encoding="utf-8")
+
+    # Valid SHA-256 applies cleanly while preserving data/, locket.toml, .env
+    bad_sha["corrupt"] = False
+    ok = mgr.apply_update_sync(
+        target_version="1.1.0",
+        asset_name="locket-v1.1.0.tar.gz",
+        asset_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
+        sums_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
+        mirror="https://gh-proxy.com",
+    )
+    assert ok is True
+    assert backed_up == ["ok"] and restarted == ["process"]
+    assert '__version__ = "1.1.0"' in (repo / "server" / "src" / "locket_server" / "__init__.py").read_text(encoding="utf-8")
+    assert "new-skill" in (repo / "skills" / "locket" / "SKILL.md").read_text(encoding="utf-8")
+    assert (repo / "server" / "data" / "user.txt").read_text(encoding="utf-8") == "keep-me"
+    assert "Asia/Shanghai" in (repo / "server" / "data" / "locket.toml").read_text(encoding="utf-8")
+    assert (repo / "server" / ".env").read_text(encoding="utf-8") == "SECRET=keep\n"
+
+    # Draft/prerelease must be ignored
+    release_payload["prerelease"] = True
+    assert mgr.check_now(force=True)["available"] is False
+
+
+def test_update_admin_rest_and_container_guard(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "locket.toml"
+    cfg = load_config(cfg_path)
+    cfg = cfg.__class__(**{**cfg.__dict__, "data_dir": tmp_path / "data", "config_path": cfg_path})
+    rt = build_runtime(cfg, chat=None)
+    assert rt.updater is not None
+    release_payload = {
+        "tag_name": "v2.0.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/gyf2026/locket/releases/tag/v2.0.0",
+        "body": "Major update",
+        "assets": [{"name": "locket-v2.0.0.tar.gz", "browser_download_url": "https://example.com/v2.tar.gz"}],
+    }
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=release_payload))
+    rt.updater = UpdateManager(
+        repo_root=_fake_repo(tmp_path),
+        current_version="1.0.0",
+        config_fn=lambda: rt.cfg.updates,
+        in_container_fn=lambda: True,
+        http_client_factory=lambda: httpx.Client(transport=transport),
+    )
+    admin = AdminService(rt.store, rt)
+    with pytest.raises(OwnerOnly):
+        admin.apply_update(AGENT_ADMIN)
+
+    with TestClient(create_app(rt), client=("127.0.0.1", 1), base_url="http://localhost:8765") as client:
+        st = client.get("/api/status").json()
+        assert st["update"]["current_version"] == "1.0.0"
+
+        chk = client.post("/api/admin/update/check", json={}, headers={"X-Locket-Admin": "1"})
+        assert chk.status_code == 200
+        cdata = chk.json()
+        assert cdata["available"] is True and cdata["latest_version"] == "2.0.0"
+        assert cdata["in_container"] is True and cdata["can_auto_update"] is False
+
+        # In container mode, /update/apply rejects cleanly with Docker instruction
+        app_res = client.post("/api/admin/update/apply", json={}, headers={"X-Locket-Admin": "1"})
+        assert app_res.status_code == 400 and "Docker" in app_res.json()["error"]
+
+        upd_cfg = client.post(
+            "/api/admin/update/settings",
+            json={"check_enabled": False, "mirror": "https://gh-proxy.com/"},
+            headers={"X-Locket-Admin": "1"},
+        )
+        assert upd_cfg.status_code == 200
+        got = client.get("/api/admin/update").json()
+        assert got["settings"]["check_enabled"] is False
+        assert got["settings"]["mirror"] == "https://gh-proxy.com"

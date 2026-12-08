@@ -95,6 +95,45 @@ export interface StatusResponse {
     profile: string | null;
   };
   timezone: string;
+  update?: UpdateSummary;
+}
+
+export interface UpdateSummary {
+  current_version: string;
+  latest_version: string | null;
+  available: boolean;
+  release_url: string | null;
+  state: "idle" | "running" | "restarting" | "error" | string;
+  message: string;
+  can_auto_update: boolean;
+  checked_at: string | null;
+}
+
+export interface UpdateStatusResponse {
+  current_version: string;
+  latest_version: string | null;
+  available: boolean;
+  release_url: string | null;
+  release_notes: string;
+  published_at: string | null;
+  asset_name: string | null;
+  checked_at: string | null;
+  check_error: string | null;
+  apply: {
+    state: "idle" | "running" | "restarting" | "error" | string;
+    message: string;
+    downloaded_bytes: number;
+    total_bytes: number;
+  };
+  can_auto_update: boolean;
+  auto_update_reason: string | null;
+  in_container: boolean;
+  platform: string;
+  settings: {
+    check_enabled: boolean;
+    repo: string;
+    mirror: string;
+  };
 }
 
 export interface KeyStatus {

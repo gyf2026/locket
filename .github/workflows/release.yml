@@ -1,0 +1,89 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+
+      - name: Build web-ui
+        run: |
+          npm --prefix web-ui ci
+          npm --prefix web-ui run typecheck
+          npm --prefix web-ui run build
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-path: server/uv.lock
+
+      - name: Run test suite
+        working-directory: server
+        run: |
+          uv sync --locked
+          uv run pytest -q
+        env:
+          PYTHONUTF8: "1"
+
+      - name: Package release archives & checksums
+        id: pkg
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          STAGE="dist/locket-${TAG}"
+          rm -rf dist && mkdir -p "${STAGE}/server/src"
+          cp -R server/src/locket_server "${STAGE}/server/src/"
+          find "${STAGE}" -name "__pycache__" -type d -exec rm -rf {} +
+          find "${STAGE}" -name "*.pyc" -delete
+          cp server/pyproject.toml server/uv.lock server/locket.example.toml "${STAGE}/server/"
+          [ -d skills ] && cp -R skills "${STAGE}/"
+          [ -f README.md ] && cp README.md "${STAGE}/"
+          [ -f LICENSE ] && cp LICENSE "${STAGE}/"
+
+          mkdir -p dist-assets
+          tar -czf "dist-assets/locket-${TAG}.tar.gz" -C dist "locket-${TAG}"
+          python3 -c '
+          import pathlib, zipfile
+          root = pathlib.Path("dist") / ("locket-" + "${TAG}")
+          out = pathlib.Path("dist-assets") / ("locket-" + "${TAG}.zip")
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file():
+                      zf.write(p, p.relative_to("dist").as_posix())
+          '
+          (cd dist-assets && sha256sum "locket-${TAG}.tar.gz" "locket-${TAG}.zip" > SHA256SUMS.txt)
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: "Locket ${{ steps.pkg.outputs.tag }}"
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            dist-assets/locket-${{ steps.pkg.outputs.tag }}.tar.gz
+            dist-assets/locket-${{ steps.pkg.outputs.tag }}.zip
+            dist-assets/SHA256SUMS.txt

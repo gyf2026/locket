@@ -1,10 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
-import { Archive, ChevronDown, Download, HardDrive, Loader2, RefreshCw, RotateCcw, Shield, Trash2, Upload } from "lucide-react";
+import {
+  Archive,
+  ArrowUpCircle,
+  ChevronDown,
+  Download,
+  ExternalLink,
+  HardDrive,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
+import { CopyBox } from "../components/CopyBox";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
@@ -18,6 +32,7 @@ import type {
   SettingsResponse,
   TrashItem,
   TrashResponse,
+  UpdateStatusResponse,
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
@@ -35,7 +50,7 @@ export interface SystemViewProps {
 }
 
 export function SystemView({ route, live, onRestart }: SystemViewProps) {
-  const { t, lang } = useI18n();
+  const { t, tb, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const act = useConsoleAction(live);
@@ -55,6 +70,14 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [intervalMin, setIntervalMin] = useState("10");
   const [audioHours, setAudioHours] = useState("24");
   const [timezone, setTimezone] = useState("");
+
+  // Online update state
+  const [updateInfo, setUpdateInfo] = useState<UpdateStatusResponse | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateCheckEnabled, setUpdateCheckEnabled] = useState(true);
+  const [updateMirror, setUpdateMirror] = useState("");
+  const [savingUpdateSettings, setSavingUpdateSettings] = useState(false);
 
   // Export state
   const [exportScopes, setExportScopes] = useState<ArchiveScope[]>(["memories"]);
@@ -85,12 +108,18 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   const loadData = useCallback(async () => {
     try {
-      const [s, auto] = await Promise.all([
+      const [s, auto, upd] = await Promise.all([
         apiGet<SettingsResponse>("/api/admin/settings"),
         apiGet<AutostartStatus>("/api/admin/autostart").catch(() => null),
+        apiGet<UpdateStatusResponse>("/api/admin/update").catch(() => null),
       ]);
       setSettings(s);
       setAutostart(auto);
+      setUpdateInfo(upd);
+      if (upd) {
+        setUpdateCheckEnabled(upd.settings.check_enabled);
+        setUpdateMirror(upd.settings.mirror || "");
+      }
       setIntervalMin(String(s.general.summarize_interval_minutes));
       setAudioHours(String(s.general.audio_hours));
       setTimezone(s.general.timezone || "");
@@ -102,6 +131,87 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Poll online update progress and detect restart completion
+  useEffect(() => {
+    if (!updateInfo) return;
+    const st = updateInfo.apply.state;
+    if (st !== "running" && st !== "restarting") return;
+    const prevVersion = updateInfo.current_version;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await apiGet<UpdateStatusResponse>("/api/admin/update");
+        setUpdateInfo(next);
+        if (next.current_version !== prevVersion || (st === "restarting" && next.apply.state === "idle")) {
+          setApplyingUpdate(false);
+          toast(t("已升级至 v{0} 并重新启动完成", next.current_version));
+          await Promise.all([loadData(), live.refreshNow()]);
+        } else if (next.apply.state === "error") {
+          setApplyingUpdate(false);
+        }
+      } catch {
+        // Server is restarting; keep polling until it comes back
+      }
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [updateInfo, loadData, live, t, toast]);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await apiPost<UpdateStatusResponse>("/api/admin/update/check", {});
+      setUpdateInfo(res);
+      if (res.check_error) {
+        toast(tb(res.check_error), true);
+      } else if (res.available && res.latest_version) {
+        toast(t("发现正式新版本 v{0}", res.latest_version));
+      } else {
+        toast(t("当前已是最新正式版本"));
+      }
+      await live.refreshNow();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    if (!updateInfo?.latest_version) return;
+    const ok = await confirm({
+      title: t("一键更新到 v{0}", updateInfo.latest_version),
+      message: t(
+        "Locket 将先自动备份数据库，再从 GitHub Release 下载并校验 SHA-256 后替换程序文件（保留所有数据、配置与本地模型），最后自动重启服务。确认继续？",
+      ),
+      confirmLabel: t("确认更新并重启"),
+    });
+    if (!ok) return;
+    setApplyingUpdate(true);
+    try {
+      const res = await apiPost<UpdateStatusResponse>("/api/admin/update/apply", {});
+      setUpdateInfo(res);
+    } catch (err) {
+      setApplyingUpdate(false);
+      showError(err);
+    }
+  };
+
+  const handleSaveUpdateSettings = async () => {
+    setSavingUpdateSettings(true);
+    try {
+      await act(
+        () =>
+          apiPost("/api/admin/update/settings", {
+            check_enabled: updateCheckEnabled,
+            mirror: updateMirror,
+          }),
+        t("已保存更新设置"),
+      );
+      await loadData();
+    } finally {
+      setSavingUpdateSettings(false);
+    }
+  };
 
   const loadRecovery = useCallback(async () => {
     setLoadingRecovery(true);
@@ -377,6 +487,158 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               {t("以下配置被环境变量覆盖,在这里修改不会生效:")}
               {settings.env_overrides.join(t("、"))}
             </Banner>
+          )}
+
+          {updateInfo && (
+            <Card
+              title={
+                <span className="flex items-center gap-1.5">
+                  <ArrowUpCircle className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  <span>{t("版本与在线更新")}</span>
+                </span>
+              }
+              subtitle={t(
+                "仅从 GitHub 官方正式发行版检测（跳过预发布），自动更新会保留 data/、locket.toml、.env 与本地模型。",
+              )}
+              actions={
+                <Button size="sm" disabled={checkingUpdate || applyingUpdate} onClick={handleCheckUpdate}>
+                  {checkingUpdate ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{t("检查更新")}</span>
+                </Button>
+              }
+            >
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-[var(--text-muted)]">{t("当前版本：")}</span>
+                  <span className="font-mono font-semibold">v{updateInfo.current_version}</span>
+                  {updateInfo.available && updateInfo.latest_version ? (
+                    <Badge tone="accent">{t("发现新版本 v{0}", updateInfo.latest_version)}</Badge>
+                  ) : (
+                    <Badge tone="ok">{t("已是最新")}</Badge>
+                  )}
+                  {updateInfo.checked_at && (
+                    <span className="text-xs text-[var(--text-muted)]">
+                      {t("上次检查：{0}", fmtTime(updateInfo.checked_at, lang))}
+                    </span>
+                  )}
+                </div>
+
+                {updateInfo.check_error && (
+                  <Banner tone="warn" className="text-xs">
+                    {tb(updateInfo.check_error)}
+                  </Banner>
+                )}
+
+                {updateInfo.apply.state !== "idle" && updateInfo.apply.message && (
+                  <Banner
+                    tone={updateInfo.apply.state === "error" ? "bad" : "info"}
+                    className="text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{updateInfo.apply.message}</span>
+                      {updateInfo.apply.total_bytes > 0 && updateInfo.apply.state === "running" && (
+                        <span className="font-mono tabular-nums">
+                          {Math.round((updateInfo.apply.downloaded_bytes / updateInfo.apply.total_bytes) * 100)}%
+                        </span>
+                      )}
+                    </div>
+                  </Banner>
+                )}
+
+                {updateInfo.available && updateInfo.latest_version && (
+                  <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3">
+                    {updateInfo.release_notes && (
+                      <details className="text-xs">
+                        <summary className="cursor-pointer font-medium text-[var(--text-primary)]">
+                          {t("查看 v{0} 更新说明", updateInfo.latest_version)}
+                        </summary>
+                        <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 font-sans text-xs text-[var(--text-primary)]">
+                          {updateInfo.release_notes}
+                        </pre>
+                      </details>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {updateInfo.can_auto_update ? (
+                        <Button
+                          variant="primary"
+                          disabled={
+                            applyingUpdate ||
+                            updateInfo.apply.state === "running" ||
+                            updateInfo.apply.state === "restarting"
+                          }
+                          onClick={handleApplyUpdate}
+                        >
+                          {applyingUpdate || updateInfo.apply.state === "running" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{t("一键更新到 v{0}", updateInfo.latest_version)}</span>
+                        </Button>
+                      ) : updateInfo.in_container ? (
+                        <div className="w-full space-y-2">
+                          <CopyBox
+                            text="docker compose pull && docker compose up -d"
+                            label={t("Docker 容器部署请使用以下升级命令：")}
+                          />
+                        </div>
+                      ) : (
+                        updateInfo.auto_update_reason && (
+                          <span className="text-xs text-[var(--text-muted)]">
+                            {tb(updateInfo.auto_update_reason)}
+                          </span>
+                        )
+                      )}
+
+                      {updateInfo.release_url && (
+                        <a
+                          href={updateInfo.release_url}
+                          target="_blank"
+                          rel="noopener"
+                          className="lk-btn px-3 py-1.5 text-xs no-underline"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t("GitHub Release 页面")}</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                  <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={updateCheckEnabled}
+                      onChange={(e) => setUpdateCheckEnabled(e.target.checked)}
+                    />
+                    <span>{t("自动检查 GitHub 正式版更新（仅发公开只读请求，不上传任何个人或设备数据）")}</span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="url"
+                      className="lk-input min-w-64 flex-1 text-xs"
+                      placeholder={t("GitHub 下载镜像前缀（可选，如 https://gh-proxy.com）")}
+                      value={updateMirror}
+                      onChange={(e) => setUpdateMirror(e.target.value)}
+                    />
+                    <Button size="sm" disabled={savingUpdateSettings} onClick={handleSaveUpdateSettings}>
+                      {savingUpdateSettings ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <span>{t("保存更新设置")}</span>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </Card>
           )}
 
           <Card title={t("通用")}>

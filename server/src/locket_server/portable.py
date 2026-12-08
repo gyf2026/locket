@@ -34,6 +34,7 @@ APP_SETTINGS = (
     "xiaozhi.enabled", "xiaozhi.wake_words", "xiaozhi.websocket_url", "access.public_url",
     "summarize.interval_minutes", "summarize.vocabulary", "summarize.focus", "summarize.ignore",
     "summarize.window_gap_minutes", "retention.audio_hours", "search.semantic", "search.min_score",
+    "updates.check_enabled", "updates.mirror",
 )
 ENDPOINTS = ("llm", "asr.cloud", "tts.cloud")
 URL_KEYS = frozenset({*(p + ".base_url" for p in ENDPOINTS), "access.public_url", "xiaozhi.websocket_url"})

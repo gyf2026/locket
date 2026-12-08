@@ -58,6 +58,7 @@ DEFAULTS: dict[str, Any] = {
     "access": {"public_url": "", "docker_lan_url": "", "require_token": False},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
+    "updates": {"check_enabled": True, "repo": "gyf2026/locket", "mirror": ""},
 }
 
 LOCAL_HOSTNAMES = {"localhost", "host.docker.internal"}
@@ -150,6 +151,13 @@ class SearchConfig:
 
 
 @dataclass(frozen=True)
+class UpdateConfig:
+    check_enabled: bool = True
+    repo: str = "gyf2026/locket"
+    mirror: str = ""
+
+
+@dataclass(frozen=True)
 class LLMConfig(Endpoint):
     consented: tuple[str, ...] = ()  # 用户确认过隐私风险的服务商 id
 
@@ -182,6 +190,7 @@ class Config:
     summary_gap_minutes: int = 15
     search: SearchConfig = field(default_factory=SearchConfig)
     merge: MergeConfig = field(default_factory=MergeConfig)
+    updates: UpdateConfig = field(default_factory=UpdateConfig)
 
     @property
     def db_path(self) -> Path:
@@ -379,6 +388,11 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         search=_build_search(m["search"]),
         merge=MergeConfig(
             enabled=bool(m["sources"]["merge"]["enabled"]), min_similarity=float(m["sources"]["merge"]["min_similarity"])
+        ),
+        updates=UpdateConfig(
+            check_enabled=bool(m["updates"]["check_enabled"]),
+            repo=str(m["updates"]["repo"]).strip() or "gyf2026/locket",
+            mirror=str(m["updates"]["mirror"]).strip().rstrip("/"),
         ),
     )
 

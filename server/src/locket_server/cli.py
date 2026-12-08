@@ -158,6 +158,8 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
         server.run()
         if not rt.restart_requested:
             return 0
+        if rt.restart_mode == "exit":
+            return 0
         if rt.restart_mode == "process":
             print("正在完整重启服务进程…", file=sys.stderr)
             argv = [sys.executable, "-m", "locket_server", *sys.argv[1:]]

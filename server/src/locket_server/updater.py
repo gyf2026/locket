@@ -1,0 +1,564 @@
+"""跨平台正式版更新检查与一键在线升级（Windows / macOS / Linux 原生 + 容器提示）。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import tomllib
+import zipfile
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .config import UpdateConfig
+from .timeutil import to_iso, utcnow
+
+log = logging.getLogger(__name__)
+
+_SEMVER_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)$")
+_CHECK_TTL_SECONDS = 6 * 3600
+_CHUNK_SIZE = 65536
+_MANAGED_PATHS = (
+    ("server/src/locket_server", True),
+    ("server/pyproject.toml", False),
+    ("server/uv.lock", False),
+    ("server/locket.example.toml", False),
+    ("skills", True),
+)
+
+
+def parse_semver(raw: str) -> tuple[int, int, int] | None:
+    """仅解析正式语义化版本号（如 v1.0.0 / V1.0.0 / 1.0.0），忽略预发布标签。"""
+    m = _SEMVER_RE.match((raw or "").strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def is_newer_version(candidate: str, current: str) -> bool:
+    cand = parse_semver(candidate)
+    curr = parse_semver(current)
+    return cand is not None and curr is not None and cand > curr
+
+
+def apply_mirror(url: str, mirror: str) -> str:
+    """为 GitHub 下载地址拼接可选加速镜像前缀，避免重复拼接。"""
+    clean_mirror = (mirror or "").strip().rstrip("/")
+    clean_url = (url or "").strip()
+    if not clean_mirror or not clean_url:
+        return clean_url
+    if clean_url.startswith(clean_mirror + "/") or clean_url == clean_mirror:
+        return clean_url
+    if clean_url.startswith("https://") or clean_url.startswith("http://"):
+        return f"{clean_mirror}/{clean_url}"
+    return clean_url
+
+
+def verify_sha256(file_path: Path, expected_hex: str) -> bool:
+    expected = (expected_hex or "").strip().lower()
+    if not expected or len(expected) != 64:
+        return False
+    h = hashlib.sha256()
+    with file_path.open("rb") as fh:
+        while chunk := fh.read(_CHUNK_SIZE):
+            h.update(chunk)
+    return h.hexdigest().lower() == expected
+
+
+def parse_sha256sums(text: str, filename: str) -> str | None:
+    target = Path(filename).name
+    for line in (text or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) < 2:
+            continue
+        digest = parts[0].strip().lower()
+        name = Path(parts[-1].lstrip("*")).name
+        if name == target and len(digest) == 64:
+            return digest
+    return None
+
+
+def _ensure_within(root: Path, rel: str) -> Path:
+    rel_clean = rel.replace("\\", "/").lstrip("/")
+    if not rel_clean or rel_clean.startswith("/") or ":" in rel_clean.split("/", 1)[0]:
+        raise ValueError(f"非法的归档路径: {rel}")
+    parts = [p for p in rel_clean.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"拒绝目录穿越路径: {rel}")
+    target = (root / Path(*parts)).resolve()
+    root_resolved = root.resolve()
+    if target != root_resolved and root_resolved not in target.parents:
+        raise ValueError(f"路径越界: {rel}")
+    return target
+
+
+def safe_extract_archive(archive_path: Path, dest_dir: Path) -> Path:
+    """安全解压 .tar.gz / .zip（防 zip-slip 穿越与越界符号链接），返回包含 server/src/locket_server 的根目录。"""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    name_low = archive_path.name.lower()
+    if name_low.endswith((".tar.gz", ".tgz")):
+        with tarfile.open(archive_path, "r:gz") as tf:
+            for member in tf.getmembers():
+                if member.issym() or member.islnk() or member.isdev():
+                    raise ValueError(f"发行包包含不安全的特殊文件: {member.name}")
+                if member.name in ("", "."):
+                    continue
+                target = _ensure_within(dest_dir, member.name)
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                elif member.isfile():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    src = tf.extractfile(member)
+                    if src is None:
+                        continue
+                    with src, target.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+    elif name_low.endswith(".zip"):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for info in zf.infolist():
+                if not info.filename or info.filename in (".", "./"):
+                    continue
+                # 检测 Unix symlink mode (0o120000)
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise ValueError(f"发行包包含符号链接: {info.filename}")
+                target = _ensure_within(dest_dir, info.filename)
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src, target.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+    else:
+        raise ValueError(f"不支持的发行包格式: {archive_path.name}")
+
+    init_marker = Path("server") / "src" / "locket_server" / "__init__.py"
+    if (dest_dir / init_marker).is_file():
+        return dest_dir
+    for child in dest_dir.iterdir():
+        if child.is_dir() and (child / init_marker).is_file():
+            return child
+    raise ValueError("发行包中未找到 server/src/locket_server/__init__.py")
+
+
+def _select_release_assets(release: dict[str, Any], prefer_zip: bool) -> tuple[str, str, str]:
+    """返回 (archive_name, archive_url, sha256sums_url)。"""
+    assets = release.get("assets") or []
+    by_name = {str(a.get("name") or ""): str(a.get("browser_download_url") or "") for a in assets if isinstance(a, dict)}
+    sums_url = by_name.get("SHA256SUMS.txt", "")
+
+    preferred_exts = (".zip", ".tar.gz", ".tgz") if prefer_zip else (".tar.gz", ".tgz", ".zip")
+    for ext in preferred_exts:
+        for name, url in by_name.items():
+            if name.startswith("locket-") and name.endswith(ext) and url:
+                return name, url, sums_url
+    tag = str(release.get("tag_name") or "release").strip()
+    if not prefer_zip and release.get("tarball_url"):
+        return f"locket-{tag}.tar.gz", str(release["tarball_url"]), ""
+    if release.get("zipball_url"):
+        return f"locket-{tag}.zip", str(release["zipball_url"]), ""
+    if release.get("tarball_url"):
+        return f"locket-{tag}.tar.gz", str(release["tarball_url"]), ""
+    return "", "", ""
+
+
+def _deps_fingerprint(root: Path) -> str:
+    """对第三方依赖清单计算稳定指纹，忽略 CRLF 换行及 locket-server 自身版本号变化。"""
+    server_dir = root / "server"
+    data: dict[str, Any] = {}
+    py_path = server_dir / "pyproject.toml"
+    if py_path.is_file():
+        try:
+            doc = tomllib.loads(py_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+            proj = doc.get("project") if isinstance(doc.get("project"), dict) else {}
+            data["pyproject"] = {
+                "dependencies": proj.get("dependencies", []),
+                "optional": proj.get("optional-dependencies", {}),
+                "groups": doc.get("dependency-groups", {}),
+            }
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            data["pyproject"] = hashlib.sha256(py_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    lock_path = server_dir / "uv.lock"
+    if lock_path.is_file():
+        try:
+            ldoc = tomllib.loads(lock_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+            pkgs = [
+                {k: v for k, v in p.items() if k != "version" or p.get("name") != "locket-server"}
+                for p in (ldoc.get("package") or [])
+                if isinstance(p, dict)
+            ]
+            data["uv_lock"] = pkgs
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            data["uv_lock"] = hashlib.sha256(lock_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _spawn_windows_update_helper(
+    wait_pid: int, server_dir: Path, sync_deps: bool, relaunch_argv: list[str],
+) -> None:
+    """Windows 上依赖变更需要等主进程退出释放 .pyd/.dll 文件锁后再 uv sync 并拉起新进程。"""
+    uv_bin = shutil.which("uv")
+    script_lines = [
+        "import os, subprocess, sys, time",
+        f"pid = {wait_pid}",
+        "deadline = time.monotonic() + 30.0",
+        "while time.monotonic() < deadline:",
+        "    try:",
+        "        os.kill(pid, 0)",
+        "        time.sleep(0.3)",
+        "    except OSError:",
+        "        break",
+    ]
+    if sync_deps and uv_bin:
+        script_lines.extend([
+            f"subprocess.run([{uv_bin!r}, 'sync', '--locked', '--directory', {str(server_dir)!r}], check=False)",
+        ])
+    script_lines.append(
+        f"subprocess.Popen({relaunch_argv!r}, close_fds=True, "
+        "creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0))"
+    )
+    code = "\n".join(script_lines)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    subprocess.Popen([sys.executable, "-c", code], close_fds=True, creationflags=flags)
+
+
+class UpdateManager:
+    """管理官方 Release 版本检查与跨平台在线更新。"""
+
+    def __init__(
+        self,
+        *,
+        repo_root: Path,
+        current_version: str,
+        config_fn: Callable[[], UpdateConfig],
+        in_container_fn: Callable[[], bool],
+        backup_fn: Callable[[], Path] | None = None,
+        restart_fn: Callable[[str], bool] | None = None,
+        http_client_factory: Callable[[], httpx.Client] | None = None,
+        windows_helper_fn: Callable[[int, Path, bool, list[str]], None] | None = None,
+    ) -> None:
+        self.repo_root = repo_root
+        self.current_version = current_version
+        self._config_fn = config_fn
+        self._in_container_fn = in_container_fn
+        self._backup_fn = backup_fn
+        self._restart_fn = restart_fn
+        self._client_factory = http_client_factory or (
+            lambda: httpx.Client(timeout=20.0, follow_redirects=True, headers={"User-Agent": f"locket/{current_version}"})
+        )
+        self._windows_helper_fn = windows_helper_fn or _spawn_windows_update_helper
+        self._lock = threading.Lock()
+        self._last_checked_at: datetime | None = None
+        self._available = False
+        self._latest_version: str | None = None
+        self._release_url: str | None = None
+        self._release_notes: str = ""
+        self._published_at: str | None = None
+        self._asset_name: str = ""
+        self._asset_url: str = ""
+        self._sha256sums_url: str = ""
+        self._check_error: str | None = None
+
+        self._apply_state: str = "idle"  # idle | running | restarting | error
+        self._apply_message: str = ""
+        self._downloaded_bytes: int = 0
+        self._total_bytes: int = 0
+
+    def _can_auto_update(self) -> tuple[bool, str | None]:
+        if self._in_container_fn():
+            return False, "当前运行在 Docker 容器中，请通过重新拉取镜像升级（docker compose pull && docker compose up -d）"
+        init_marker = self.repo_root / "server" / "src" / "locket_server" / "__init__.py"
+        if not init_marker.is_file():
+            return False, "当前安装目录缺少可更新的源码结构，请从 GitHub Release 手动更新"
+        return True, None
+
+    def summary(self) -> dict[str, Any]:
+        """供 /api/status 返回的轻量摘要（绝不触发网络请求）。"""
+        with self._lock:
+            can_auto, _ = self._can_auto_update()
+            return {
+                "current_version": self.current_version,
+                "latest_version": self._latest_version,
+                "available": self._available,
+                "release_url": self._release_url,
+                "state": self._apply_state,
+                "message": self._apply_message,
+                "can_auto_update": can_auto,
+                "checked_at": to_iso(self._last_checked_at) if self._last_checked_at else None,
+            }
+
+    def detail(self) -> dict[str, Any]:
+        cfg = self._config_fn()
+        with self._lock:
+            can_auto, reason = self._can_auto_update()
+            return {
+                "current_version": self.current_version,
+                "latest_version": self._latest_version,
+                "available": self._available,
+                "release_url": self._release_url,
+                "release_notes": self._release_notes,
+                "published_at": self._published_at,
+                "asset_name": self._asset_name or None,
+                "checked_at": to_iso(self._last_checked_at) if self._last_checked_at else None,
+                "check_error": self._check_error,
+                "apply": {
+                    "state": self._apply_state,
+                    "message": self._apply_message,
+                    "downloaded_bytes": self._downloaded_bytes,
+                    "total_bytes": self._total_bytes,
+                },
+                "can_auto_update": can_auto,
+                "auto_update_reason": reason,
+                "in_container": self._in_container_fn(),
+                "platform": platform.system().lower(),
+                "settings": {
+                    "check_enabled": cfg.check_enabled,
+                    "repo": cfg.repo,
+                    "mirror": cfg.mirror,
+                },
+            }
+
+    def check_now(self, *, force: bool = False) -> dict[str, Any]:
+        now = utcnow()
+        cfg = self._config_fn()
+        with self._lock:
+            if not force and not cfg.check_enabled:
+                return self.detail()
+            if (
+                not force
+                and self._last_checked_at is not None
+                and (now - self._last_checked_at).total_seconds() < _CHECK_TTL_SECONDS
+            ):
+                return self.detail()
+
+        url = f"https://api.github.com/repos/{cfg.repo}/releases/latest"
+        try:
+            with self._client_factory() as client:
+                resp = client.get(url, headers={"Accept": "application/vnd.github+json"})
+                if resp.status_code == 404:
+                    with self._lock:
+                        self._last_checked_at = now
+                        self._available = False
+                        self._check_error = None
+                    return self.detail()
+                resp.raise_for_status()
+                release = resp.json()
+        except Exception as err:  # noqa: BLE001
+            with self._lock:
+                self._last_checked_at = now
+                self._check_error = f"检查更新失败: {err}"
+            return self.detail()
+
+        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+            with self._lock:
+                self._last_checked_at = now
+                self._available = False
+                self._check_error = None
+            return self.detail()
+
+        tag = str(release.get("tag_name") or "").strip()
+        parsed_latest = parse_semver(tag)
+        if parsed_latest is None:
+            with self._lock:
+                self._last_checked_at = now
+                self._available = False
+                self._check_error = None
+            return self.detail()
+
+        latest_norm = f"{parsed_latest[0]}.{parsed_latest[1]}.{parsed_latest[2]}"
+        available = is_newer_version(latest_norm, self.current_version)
+        asset_name, asset_url, sums_url = _select_release_assets(release, prefer_zip=(os.name == "nt"))
+
+        with self._lock:
+            self._last_checked_at = now
+            self._latest_version = latest_norm
+            self._available = available
+            self._release_url = str(release.get("html_url") or "") or None
+            self._release_notes = str(release.get("body") or "")[:4000]
+            self._published_at = str(release.get("published_at") or "") or None
+            self._asset_name = asset_name
+            self._asset_url = asset_url
+            self._sha256sums_url = sums_url
+            self._check_error = None
+        return self.detail()
+
+    def start_update(self) -> dict[str, Any]:
+        can_auto, reason = self._can_auto_update()
+        if not can_auto:
+            raise ValueError(reason or "当前环境不支持自动在线更新")
+        with self._lock:
+            if self._apply_state == "running":
+                raise ValueError("更新正在进行中，请勿重复点击")
+            if not self._available or not self._asset_url:
+                raise ValueError("当前已是最新版本，或未发现可用的发行包")
+            self._apply_state = "running"
+            self._apply_message = f"正在准备更新到 v{self._latest_version}…"
+            self._downloaded_bytes = 0
+            self._total_bytes = 0
+            target_version = self._latest_version or ""
+            asset_name = self._asset_name
+            asset_url = self._asset_url
+            sums_url = self._sha256sums_url
+        cfg = self._config_fn()
+        thread = threading.Thread(
+            target=self._run_update_worker,
+            args=(target_version, asset_name, asset_url, sums_url, cfg.mirror),
+            daemon=True,
+            name="locket-updater",
+        )
+        thread.start()
+        return self.detail()
+
+    def _set_progress(self, state: str, message: str, *, done: int | None = None, total: int | None = None) -> None:
+        with self._lock:
+            self._apply_state = state
+            self._apply_message = message
+            if done is not None:
+                self._downloaded_bytes = done
+            if total is not None:
+                self._total_bytes = total
+
+    def _run_update_worker(
+        self,
+        target_version: str,
+        asset_name: str,
+        asset_url: str,
+        sums_url: str,
+        mirror: str,
+    ) -> None:
+        try:
+            self.apply_update_sync(
+                target_version=target_version,
+                asset_name=asset_name,
+                asset_url=asset_url,
+                sums_url=sums_url,
+                mirror=mirror,
+            )
+        except Exception as err:  # noqa: BLE001
+            log.exception("自动更新失败")
+            self._set_progress("error", f"自动更新失败（已保持原版本）: {err}")
+
+    def apply_update_sync(
+        self,
+        *,
+        target_version: str,
+        asset_name: str,
+        asset_url: str,
+        sums_url: str,
+        mirror: str = "",
+    ) -> bool:
+        """同步执行下载、SHA-256 校验、备份、文件替换（失败自动回滚）与依赖同步/重启。"""
+        download_url = apply_mirror(asset_url, mirror)
+        sums_dl_url = apply_mirror(sums_url, mirror) if sums_url else ""
+
+        with tempfile.TemporaryDirectory(prefix="locket-update-") as tmp:
+            tmp_dir = Path(tmp)
+            archive_path = tmp_dir / (asset_name or f"locket-v{target_version}.tar.gz")
+            self._set_progress("running", f"正在下载发行包 v{target_version}…", done=0, total=0)
+            with self._client_factory() as client:
+                with client.stream("GET", download_url) as resp:
+                    resp.raise_for_status()
+                    total = int(resp.headers.get("content-length") or 0)
+                    done = 0
+                    self._set_progress("running", f"正在下载发行包 v{target_version}…", done=0, total=total)
+                    with archive_path.open("wb") as fh:
+                        for chunk in resp.iter_bytes(_CHUNK_SIZE):
+                            fh.write(chunk)
+                            done += len(chunk)
+                            self._set_progress("running", f"正在下载发行包 v{target_version}…", done=done, total=total)
+
+                if sums_dl_url:
+                    self._set_progress("running", "正在校验 SHA-256 完整性…")
+                    sums_resp = client.get(sums_dl_url)
+                    sums_resp.raise_for_status()
+                    expected = parse_sha256sums(sums_resp.text, archive_path.name)
+                    if expected is None:
+                        raise ValueError(f"SHA256SUMS.txt 中未找到 {archive_path.name} 的校验摘要")
+                    if not verify_sha256(archive_path, expected):
+                        raise ValueError(f"{archive_path.name} SHA-256 校验失败，已中止更新")
+
+            self._set_progress("running", "正在安全解压发行包…")
+            extract_root = safe_extract_archive(archive_path, tmp_dir / "extracted")
+
+            if self._backup_fn is not None:
+                self._set_progress("running", "正在创建更新前数据备份…")
+                try:
+                    self._backup_fn()
+                except Exception as err:  # noqa: BLE001
+                    log.warning("更新前备份失败，继续尝试更新: %s", err)
+
+            deps_changed = _deps_fingerprint(self.repo_root) != _deps_fingerprint(extract_root)
+
+            self._set_progress("running", "正在替换程序文件（保留数据与配置）…")
+            rollback_dir = tmp_dir / "rollback"
+            self._swap_managed_files(extract_root, rollback_dir)
+
+            server_dir = self.repo_root / "server"
+            uv_bin = shutil.which("uv")
+            if os.name == "nt" and deps_changed and uv_bin and self._restart_fn is not None:
+                self._set_progress("restarting", "正在移交 Windows 更新助手同步依赖并重启服务…")
+                relaunch = [sys.executable, "-m", "locket_server", *sys.argv[1:]]
+                self._windows_helper_fn(os.getpid(), server_dir, True, relaunch)
+                self._restart_fn("exit")
+                return True
+
+            if deps_changed and uv_bin:
+                self._set_progress("running", "检测到依赖变更，正在同步环境…")
+                subprocess.run([uv_bin, "sync", "--locked", "--directory", str(server_dir)], check=False)
+
+        self._set_progress("restarting", f"已更新到 v{target_version}，正在重启 Locket 服务…")
+        if self._restart_fn is not None:
+            self._restart_fn("process")
+        return True
+
+    def _swap_managed_files(self, src_root: Path, rollback_dir: Path) -> None:
+        backups: list[tuple[Path, Path, bool]] = []  # (target, backup_copy, existed)
+        try:
+            for rel, is_dir in _MANAGED_PATHS:
+                src = src_root / rel
+                dst = self.repo_root / rel
+                if not src.exists():
+                    continue
+                bak = rollback_dir / rel
+                bak.parent.mkdir(parents=True, exist_ok=True)
+                existed = dst.exists()
+                if existed:
+                    if dst.is_dir():
+                        shutil.copytree(dst, bak, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(dst, bak)
+                backups.append((dst, bak, existed))
+                if is_dir:
+                    if dst.exists():
+                        shutil.rmtree(dst)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(src, dst)
+                else:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+        except Exception:
+            for dst, bak, existed in reversed(backups):
+                if dst.exists():
+                    if dst.is_dir():
+                        shutil.rmtree(dst, ignore_errors=True)
+                    else:
+                        dst.unlink(missing_ok=True)
+                if existed and bak.exists():
+                    if bak.is_dir():
+                        shutil.copytree(bak, dst, dirs_exist_ok=True)
+                    else:
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(bak, dst)
+            raise

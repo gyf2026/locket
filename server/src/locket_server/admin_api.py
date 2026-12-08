@@ -377,6 +377,11 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/access/public_url", lambda p, b: a.set_public_url(p, str(b.get("url", "")))),
         ("POST", "/phone", lambda p, b: a.add_phone(p, str(b.get("name", "")))),
         ("POST", "/restart", lambda p, b: a.restart(p, _str(b, "mode") or "reload")),
+        # 版本与在线更新
+        ("GET", "/update", lambda p, b: a.update_status(p)),
+        ("POST", "/update/check", lambda p, b: a.check_update(p)),
+        ("POST", "/update/apply", lambda p, b: a.apply_update(p)),
+        ("POST", "/update/settings", lambda p, b: a.set_update_settings(p, _bool(b, "check_enabled"), _str(b, "mirror"))),
         # 记忆(本人查看原始转写、删除、保存录音)
         ("GET", "/search", lambda p, b: s.search_memory_page(
             p, b.get("q", ""), b.get("since"), b.get("until"), int(b.get("limit", 30)), b.get("kind") or None,

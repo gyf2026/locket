@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+
+from . import __version__
 
 from .admin import AdminService
 from .admin_api import Utf8JSONResponse, admin_router, web_router, web_static
@@ -29,6 +33,7 @@ from .store import Store
 from .summarize import Summarizer
 from .timeutil import to_iso, utcnow
 from .tts import TTS, build_tts
+from .updater import UpdateManager
 from .work_organizer import WorkOrganizer
 from .xiaozhi import DeviceHub, ota_router, tz_offset_minutes
 
@@ -62,6 +67,7 @@ class Runtime:
     restart_mode: str = "reload"
     semantic: SemanticSearch | None = None
     work_organizer: WorkOrganizer | None = None
+    updater: UpdateManager | None = None
 
     def status(self) -> dict[str, Any]:
         """在 serve 进程里,麦克风、输入源开关和待重启项用当前的值,不等 5 秒一次的心跳。
@@ -76,6 +82,8 @@ class Runtime:
             status["sources"] = sorted(known.values(), key=lambda s: s["name"])
             status["network_enabled"] = self.cfg.network_enabled
             status["restart_needed"] = self.pending_restart()
+        if self.updater is not None:
+            status["update"] = self.updater.summary()
         return status
 
     def apply(self, new: Config) -> list[str]:
@@ -118,10 +126,10 @@ class Runtime:
         return self.pending_restart()
 
     def request_restart(self, mode: str = "reload") -> bool:
-        """重启 serve（reload=进程内重载，process=退出并拉起新进程）。没有重启能力时返回 False。"""
+        """重启 serve（reload=进程内重载，process=退出并拉起新进程，exit=交由外部助手重启）。没有重启能力时返回 False。"""
         if self.restart_hook is None:
             return False
-        self.restart_mode = mode if mode in {"reload", "process"} else "reload"
+        self.restart_mode = mode if mode in {"reload", "process", "exit"} else "reload"
         self.restart_requested = True
         self.restart_hook()
         return True
@@ -177,6 +185,14 @@ def build_runtime(
     rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)
     rt.semantic = build_semantic(cfg, store)
     rt.work_organizer = WorkOrganizer(store, chat, tz)
+    rt.updater = UpdateManager(
+        repo_root=Path(__file__).resolve().parents[3],
+        current_version=__version__,
+        config_fn=lambda: rt.cfg.updates,
+        in_container_fn=in_container,
+        backup_fn=lambda: store.create_backup(rt.cfg.backups_dir),
+        restart_fn=lambda mode="process": rt.request_restart(mode),
+    )
     service.semantic = rt.semantic
     rt_holder["rt"] = rt
     return rt
@@ -269,6 +285,10 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         if created is not None:
             log.info("已创建每日自动快照备份: %s", created.name)
 
+    async def check_updates() -> None:
+        if rt.updater is not None and rt.cfg.updates.check_enabled and not os.environ.get("PYTEST_CURRENT_TEST"):
+            await asyncio.to_thread(rt.updater.check_now)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         tasks = [
@@ -278,6 +298,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             asyncio.create_task(_every(PURGE_EVERY_S, auto_backup, "backup")),
             asyncio.create_task(_every(INDEX_EVERY_S, index, "index")),
             asyncio.create_task(_every(60, prune_pairings, "pairing-cleanup")),
+            asyncio.create_task(_every(6 * 3600, check_updates, "update-check")),
         ]
         if rt.semantic is not None and rt.cfg.search.semantic:
             rt.semantic.start_download(rt.cfg.asr.mirror)  # 已下载时什么都不做
