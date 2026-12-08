@@ -544,18 +544,57 @@ function SetupInstructions({
   const { t } = useI18n();
   const name = clientLabel(clientId, t);
 
-  const manualFallbackBlock = (
-    <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3">
-      <div className="text-xs font-medium text-[var(--text-primary)]">
-        {t("手动填入设置页 / 配合下方提示词使用")}
+  const authHeader = setup.auth_header || `Bearer ${token}`;
+
+  const universalGuideBlock = (
+    <div className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3.5">
+      <div className="space-y-1">
+        <div className="text-xs font-semibold text-[var(--text-primary)]">
+          {t("通用 MCP 接入参数（支持 HTTP/HTTPS 或 stdio 的任意 Agent 通用）")}
+        </div>
+        <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+          {t(
+            "无论客户端在界面里手动填写、还是 Agent 通过安全输入框向你索取令牌，都可直接使用以下标准参数（令牌仅显示这一次）：",
+          )}
+        </p>
       </div>
-      <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-        {t(
-          "如果客户端支持在界面里手填 MCP，或由 Agent 通过安全输入框向你索取令牌，直接复制下面的地址和令牌即可（令牌仅显示这一次）：",
-        )}
-      </p>
+
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
+        <dt className="text-[var(--text-muted)]">{t("服务器名称")}</dt>
+        <dd className="m-0 font-mono font-medium">locket</dd>
+        <dt className="text-[var(--text-muted)]">{t("传输类型")}</dt>
+        <dd className="m-0 font-mono">Streamable HTTP (HTTP/HTTPS)</dd>
+        <dt className="text-[var(--text-muted)]">{t("请求头名称")}</dt>
+        <dd className="m-0 font-mono">Authorization</dd>
+      </dl>
+
       <CopyBox text={url} label={t("MCP 地址:")} />
-      <CopyBox text={token} label={t("令牌:")} />
+      <CopyBox text={authHeader} label={t("Authorization 请求头值（已含 Bearer 前缀）:")} />
+      <CopyBox text={token} label={t("纯令牌（用于客户端安全输入框或环境变量 LOCKET_TOKEN）:")} />
+
+      {setup.stdio ? (
+        <details
+          open={clientId === "other"}
+          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2"
+        >
+          <summary className="cursor-pointer text-xs font-medium text-[var(--text-primary)]">
+            {t("本机 stdio 方式（客户端直接拉起 Locket MCP 进程，无需 HTTP 地址）")}
+          </summary>
+          <div className="mt-2.5 space-y-2.5">
+            {setup.stdio_command && (
+              <CopyBox text={setup.stdio_command} label={t("启动命令:")} />
+            )}
+            {setup.stdio_env && (
+              <CopyBox text={setup.stdio_env} label={t("环境变量:")} />
+            )}
+            <CopyBox text={setup.stdio} label={t("stdio JSON 配置:")} />
+          </div>
+        </details>
+      ) : (
+        <p className="m-0 text-[11px] text-[var(--text-muted)]">
+          {t("当前为远程或容器接入，请使用上方的 HTTP/HTTPS 方式（stdio 仅适用于与 Locket 同机的本机客户端）。")}
+        </p>
+      )}
     </div>
   );
 
@@ -584,7 +623,7 @@ function SetupInstructions({
           </p>
         )}
         {setup.json && <CopyBox text={setup.json} />}
-        {manualFallbackBlock}
+        {universalGuideBlock}
       </div>
     );
   }
@@ -618,7 +657,7 @@ function SetupInstructions({
             }
           />
         )}
-        {manualFallbackBlock}
+        {universalGuideBlock}
       </div>
     );
   }
@@ -627,15 +666,13 @@ function SetupInstructions({
     return (
       <div className="space-y-3">
         {setup.toml && (
-          <div className="space-y-1.5">
-            <CopyBox
-              text={setup.toml}
-              label={t(
-                "推荐（最稳妥，无需安装 codex 命令或配置环境变量）：将以下内容追加到 {0}（如已有 [mcp_servers.locket] 请先替换），保存后重启 Codex：",
-                setup.path || "~/.codex/config.toml",
-              )}
-            />
-          </div>
+          <CopyBox
+            text={setup.toml}
+            label={t(
+              "推荐（最稳妥，无需安装 codex 命令或配置环境变量）：将以下内容追加到 {0}（如已有 [mcp_servers.locket] 请先替换），保存后重启 Codex：",
+              setup.path || "~/.codex/config.toml",
+            )}
+          />
         )}
 
         {setup.command && (
@@ -658,7 +695,7 @@ function SetupInstructions({
           </details>
         )}
 
-        {manualFallbackBlock}
+        {universalGuideBlock}
       </div>
     );
   }
@@ -679,7 +716,132 @@ function SetupInstructions({
             }
           />
         )}
-        {manualFallbackBlock}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (clientId === "gemini-cli") {
+    return (
+      <div className="space-y-3">
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={t(
+              "推荐：将以下配置加入 {0}（Gemini CLI 的 Streamable HTTP 使用 httpUrl 字段），保存后生效：",
+              setup.path || "~/.gemini/settings.json",
+            )}
+          />
+        )}
+        {setup.command && (
+          <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2">
+            <summary className="cursor-pointer text-xs font-medium text-[var(--text-muted)]">
+              {t("或通过命令行添加（需已在终端安装 gemini CLI）")}
+            </summary>
+            <div className="mt-2.5">
+              <CopyBox text={setup.command} label={t("在终端运行这条命令,然后重新打开 {0}:", name)} />
+            </div>
+          </details>
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (clientId === "antigravity") {
+    return (
+      <div className="space-y-3">
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={t(
+              "将以下配置添加到 {0}（或工作区 .agents/mcp_config.json，注意远程地址字段为 serverUrl）：",
+              setup.path || "~/.gemini/config/mcp_config.json",
+            )}
+          />
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (clientId === "windsurf") {
+    return (
+      <div className="space-y-3">
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={t(
+              "在 Windsurf（Cascade → Manage MCPs → View raw config）或 {0} 中加入以下配置：",
+              setup.path || "~/.codeium/windsurf/mcp_config.json",
+            )}
+          />
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (clientId === "trae") {
+    return (
+      <div className="space-y-3">
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={t(
+              "在 Trae（设置 → MCP → 手动创建/粘贴 JSON）或 {0}（也可放在项目 .trae/mcp.json）中加入：",
+              setup.path || "~/.trae/mcp.json",
+            )}
+          />
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (clientId === "cherry-studio") {
+    return (
+      <div className="space-y-3">
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={t("在 Cherry Studio（设置 → MCP 服务器 → 添加 → 从 JSON 导入）粘贴以下配置：")}
+          />
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (clientId === "openclaw") {
+    return (
+      <div className="space-y-3">
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={t("在 OpenClaw 控制台（Settings → MCP → Add server）选择 Streamable HTTP，或导入以下 JSON：")}
+          />
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (
+    clientId === "workbuddy" ||
+    clientId === "doubao-work" ||
+    clientId === "xiaodou" ||
+    clientId === "muse"
+  ) {
+    return (
+      <div className="space-y-3">
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={t("在 {0} 的 MCP 设置中选择导入 JSON，或直接使用下方通用参数手填：", name)}
+          />
+        )}
+        {universalGuideBlock}
       </div>
     );
   }
@@ -687,12 +849,9 @@ function SetupInstructions({
   return (
     <div className="space-y-3">
       {setup.json && (
-        <CopyBox text={setup.json} label={t("HTTP 方式(服务运行时可用,管理工具立即生效):")} />
+        <CopyBox text={setup.json} label={t("HTTP/HTTPS JSON 配置（复制到客户端 MCP 配置文件）:")} />
       )}
-      {setup.stdio && (
-        <CopyBox text={setup.stdio} label={t("stdio 方式(客户端自己启动 Locket 的 MCP 进程):")} />
-      )}
-      {manualFallbackBlock}
+      {universalGuideBlock}
     </div>
   );
 }

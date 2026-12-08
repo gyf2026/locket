@@ -46,9 +46,14 @@ def test_every_client_has_a_setup() -> None:
     }
     all_setups = setups()
     assert set(all_setups) == set(CLIENTS) == expected
-    for cid in ("antigravity", "workbuddy", "doubao-work", "xiaodou", "muse"):
+    assert json.loads(all_setups["antigravity"]["json"]) == {
+        "mcpServers": {"locket": {"serverUrl": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
+    }
+    assert "~/.gemini/config/mcp_config.json" in all_setups["antigravity"]["path"]
+    for cid in ("workbuddy", "doubao-work", "xiaodou", "muse"):
         assert json.loads(all_setups[cid]["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry()}}}
-        assert "stdio" in all_setups[cid]
+        assert all_setups[cid]["auth_header"] == f"Bearer {TOKEN}"
+        assert "stdio" in all_setups[cid] and "stdio_command" in all_setups[cid] and "stdio_env" in all_setups[cid]
     assert mcp_url("http://127.0.0.1:8765") == URL and mcp_url("https://x.ts.net/") == "https://x.ts.net/mcp"
 
 
@@ -116,7 +121,35 @@ def test_other_gives_http_and_stdio_only_when_local() -> None:
     assert json.loads(s["other"]["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry()}}}
     stdio = json.loads(s["other"]["stdio"])["mcpServers"]["locket"]
     assert stdio["command"] == "uv" and stdio["env"] == {"LOCKET_TOKEN": TOKEN}
-    assert "stdio" not in setups(REMOTE, stdio=False)["other"]  # 远程和容器里没有本机 stdio
+    assert s["other"]["auth_header"] == f"Bearer {TOKEN}"
+    assert "uv run --directory" in s["other"]["stdio_command"]
+    assert s["other"]["stdio_env"] == f"LOCKET_TOKEN={TOKEN}"
+    remote = setups(REMOTE, stdio=False)["other"]
+    assert "stdio" not in remote and "stdio_command" not in remote and "stdio_env" not in remote  # 远程和容器里没有本机 stdio
+
+
+def test_dedicated_client_setups_match_schemas() -> None:
+    s = setups(REMOTE, stdio=False)
+    assert json.loads(s["windsurf"]["json"]) == {
+        "mcpServers": {"locket": {"serverUrl": REMOTE, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
+    }
+    assert "~/.codeium/windsurf/mcp_config.json" in s["windsurf"]["path"]
+
+    assert json.loads(s["gemini-cli"]["json"]) == {
+        "mcpServers": {"locket": {"httpUrl": REMOTE, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
+    }
+    assert "~/.gemini/settings.json" in s["gemini-cli"]["path"]
+    assert shlex.split(s["gemini-cli"]["command"]) == [
+        "gemini", "mcp", "add", "--transport", "http", "locket", REMOTE,
+        "--header", f"Authorization: Bearer {TOKEN}",
+    ]  # fmt: skip
+
+    assert json.loads(s["trae"]["json"]) == {"mcpServers": {"locket": {"type": "streamable-http", **http_entry(REMOTE)}}}
+    assert "~/.trae/mcp.json" in s["trae"]["path"]
+    assert json.loads(s["openclaw"]["json"]) == {"mcpServers": {"locket": {"type": "streamable-http", **http_entry(REMOTE)}}}
+    assert json.loads(s["cherry-studio"]["json"]) == {"mcpServers": {"locket": {"type": "streamableHttp", **http_entry(REMOTE)}}}
+    for cid in CLIENTS:
+        assert s[cid]["auth_header"] == f"Bearer {TOKEN}"
 
 
 @pytest.mark.parametrize(

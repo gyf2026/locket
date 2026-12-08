@@ -150,26 +150,88 @@ def _codex(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, str
     }
 
 
-def _other(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, str]:
-    out = {"json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}})}
+def _server_url_json(url: str, token: str) -> str:
+    return _dumps({"mcpServers": {SERVER_NAME: {"serverUrl": url, "headers": {"Authorization": f"Bearer {token}"}}}})
+
+
+def _antigravity(token: str, url: str) -> dict[str, str]:
+    return {
+        "json": _server_url_json(url, token),
+        "path": "~/.gemini/config/mcp_config.json(Windows: %USERPROFILE%\\.gemini\\config\\mcp_config.json)",
+    }
+
+
+def _windsurf(token: str, url: str) -> dict[str, str]:
+    return {
+        "json": _server_url_json(url, token),
+        "path": "~/.codeium/windsurf/mcp_config.json(Windows: %USERPROFILE%\\.codeium\\windsurf\\mcp_config.json)",
+    }
+
+
+def _gemini_cli(token: str, url: str) -> dict[str, str]:
+    args = ["gemini", "mcp", "add", "--transport", "http", SERVER_NAME, url, "--header", f"Authorization: Bearer {token}"]
+    return {
+        "json": _dumps({"mcpServers": {SERVER_NAME: {"httpUrl": url, "headers": {"Authorization": f"Bearer {token}"}}}}),
+        "path": "~/.gemini/settings.json(Windows: %USERPROFILE%\\.gemini\\settings.json)",
+        "command": shlex.join(args),
+    }
+
+
+def _trae(token: str, url: str) -> dict[str, str]:
+    return {
+        "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "streamable-http", **_http_entry(token, url)}}}),
+        "path": "~/.trae/mcp.json(Windows: %USERPROFILE%\\.trae\\mcp.json)",
+    }
+
+
+def _cherry_studio(token: str, url: str) -> dict[str, str]:
+    return {
+        "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "streamableHttp", **_http_entry(token, url)}}}),
+    }
+
+
+def _openclaw(token: str, url: str) -> dict[str, str]:
+    return {
+        "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "streamable-http", **_http_entry(token, url)}}}),
+    }
+
+
+def _other(token: str, url: str) -> dict[str, str]:
+    return {"json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}})}
+
+
+def _universal_fields(token: str, server_dir: Path, stdio: bool) -> dict[str, str]:
+    """所有客户端通用的认证头与本机 stdio 接入参数(stdio 仅在本机且非容器时提供)。"""
+    extra = {"auth_header": f"Bearer {token}"}
     if stdio:
-        out["stdio"] = _dumps({"mcpServers": {SERVER_NAME: _stdio_entry(token, server_dir)}})
-    return out
+        extra["stdio"] = _dumps({"mcpServers": {SERVER_NAME: _stdio_entry(token, server_dir)}})
+        extra["stdio_command"] = shlex.join(["uv", "run", "--directory", str(server_dir), "locket", "mcp"])
+        extra["stdio_env"] = f"{TOKEN_ENV}={token}"
+    return extra
 
 
 def client_setups(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, dict[str, str]]:
-    """每个客户端的接入方式:link(点一下)、command(复制到终端)或 json(粘贴到配置文件)。
+    """每个客户端的接入方式:link(点一下)、command(复制到终端)或 json/toml(粘贴到配置文件)。
     stdio 只在本机接入且不在容器里时为 True。"""
-    generic = _other(token, url, server_dir, stdio)
+    generic = _other(token, url)
+    universal = _universal_fields(token, server_dir, stdio)
     setups: dict[str, dict[str, str]] = {
         "kiro": _kiro(token, url),
         "claude-code": _claude_code(token, url),
         "cursor": _cursor(token, url),
         "vscode": _vscode(token, url),
         "codex": _codex(token, url, server_dir, stdio),
+        "antigravity": _antigravity(token, url),
+        "windsurf": _windsurf(token, url),
+        "gemini-cli": _gemini_cli(token, url),
+        "trae": _trae(token, url),
+        "cherry-studio": _cherry_studio(token, url),
+        "openclaw": _openclaw(token, url),
     }
     for cid in CLIENTS:
-        setups.setdefault(cid, dict(generic))
+        entry = setups.setdefault(cid, dict(generic))
+        for k, v in universal.items():
+            entry.setdefault(k, v)
     return setups
 
 

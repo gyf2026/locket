@@ -377,6 +377,9 @@ export interface ConnectionSetupBlock {
   env_posix?: string;
   env_windows?: string;
   stdio?: string;
+  auth_header?: string;
+  stdio_command?: string;
+  stdio_env?: string;
 }
 
 export interface ConnectionResult {
