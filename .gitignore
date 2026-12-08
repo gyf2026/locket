@@ -33,3 +33,6 @@ web-ui/node_modules/
 # Desktop build dependencies and packages
 desktop/node_modules/
 desktop/dist/
+
+# Windows update helper log
+server/.locket-update.log

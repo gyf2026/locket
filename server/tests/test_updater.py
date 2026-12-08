@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -19,6 +22,7 @@ from locket_server.config import UpdateConfig, load_config
 from locket_server.store import Principal
 from locket_server.updater import (
     UpdateManager,
+    _spawn_windows_update_helper,
     apply_mirror,
     is_newer_version,
     parse_semver,
@@ -252,3 +256,33 @@ def test_update_admin_rest_and_container_guard(tmp_path: Path) -> None:
         got = client.get("/api/admin/update").json()
         assert got["settings"]["check_enabled"] is False
         assert got["settings"]["mirror"] == "https://gh-proxy.com"
+
+
+
+@pytest.mark.parametrize("wait_result", [0, 258])
+def test_windows_helper_waits_without_signalling_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wait_result: int,
+) -> None:
+    script: list[str] = []
+    monkeypatch.setattr("locket_server.updater.shutil.which", lambda _: "uv.exe")
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: script.append(argv[2]))
+    _spawn_windows_update_helper(1234, tmp_path, True, ["python.exe", "-m", "locket_server", "serve"])
+    calls = []
+    monkeypatch.setitem(sys.modules, "_winapi", SimpleNamespace(
+        OpenProcess=lambda *args: calls.append(("open", args)) or "process-handle",
+        WaitForSingleObject=lambda *args: calls.append(("wait", args)) or wait_result,
+        CloseHandle=lambda handle: calls.append(("close", handle)),
+        WAIT_OBJECT_0=0,
+    ))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(("sync", argv)))
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: calls.append(("restart", argv)))
+
+    if wait_result == 0:
+        exec(script[0], {})
+        assert [call[0] for call in calls] == ["open", "wait", "close", "sync", "restart"]
+    else:
+        with pytest.raises(TimeoutError):
+            exec(script[0], {})
+        assert [call[0] for call in calls] == ["open", "wait", "close"]
+    assert calls[0][1] == (0x00100000, False, 1234)
+    assert calls[1][1] == ("process-handle", 90_000)

@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-08
+
+- Keep the update page open during service downtime. Show a countdown to the next readiness check and reload after the upgraded backend responds.
+- On Windows, wait for the old service to exit before syncing dependencies without sending it a termination signal.
+
 ## [1.0.3] - 2026-12-08
 
 - Defer loading the Opus codec until a device needs it. Give the desktop recorder more time to await a first local backend startup and stop a managed process that never becomes ready.
@@ -61,7 +66,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/gyf2026/locket/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/gyf2026/locket/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/gyf2026/locket/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/gyf2026/locket/compare/v1.0.0...v1.0.1

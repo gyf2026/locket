@@ -1,6 +1,13 @@
 // Mode-specific strings for Console ("控制台").
 // Wave 2 workers may add Console-only keys here.
 export const CONSOLE_UI: Record<string, string> = {
+  "即将更新 Locket。服务重启时会短暂断开，请保留此页面。重启期间每 {0} 秒检查一次，确认新版本启动后自动刷新。": "Locket is about to update. The service will briefly disconnect during restart. Keep this page open. It will check every {0} seconds during restart and reload when the new version is ready.",
+  "Locket 即将更新并重启": "Locket is about to update and restart",
+  "正在等待 Locket 服务恢复": "Waiting for Locket to come back online",
+  "请保留此页面，确认新版本可访问后会自动刷新。": "Keep this page open. It will refresh when the new version is reachable.",
+  "{0} 秒后再次检查服务是否恢复。": "Checking again in {0} seconds.",
+  "已等待超过 60 秒，服务可能还在同步依赖或启动。页面会继续检查。": "More than 60 seconds have elapsed. Locket may still be syncing dependencies or starting. This page will keep checking.",
+  "服务已恢复，仍在运行 v{0}。请检查更新结果。": "The service is back and is still running v{0}. Check the update result.",
   "添加 Mac": "Add Mac",
   "添加 Windows": "Add Windows",
   "下载客户端并接入录音": "Download and connect a recorder",

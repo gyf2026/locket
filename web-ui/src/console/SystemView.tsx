@@ -43,6 +43,19 @@ type ArchiveScope = "memories" | "voiceprints" | "settings";
 
 const ALL_ARCHIVE_SCOPES: ArchiveScope[] = ["memories", "voiceprints", "settings"];
 
+const UPDATE_PROGRESS_POLL_MS = 1_200;
+const UPDATE_RESTART_POLL_MS = 5_000;
+const UPDATE_LONG_WAIT_MS = 60_000;
+
+interface UpdateAttempt {
+  previousVersion: string;
+}
+
+interface UpdateWait {
+  startedAt: number;
+  nextCheckAt: number;
+}
+
 export interface SystemViewProps {
   route: ParsedRoute;
   live: LiveStatusState;
@@ -75,6 +88,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [updateInfo, setUpdateInfo] = useState<UpdateStatusResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateAttempt, setUpdateAttempt] = useState<UpdateAttempt | null>(null);
+  const [updateWait, setUpdateWait] = useState<UpdateWait | null>(null);
+  const [clock, setClock] = useState(0);
   const [updateCheckEnabled, setUpdateCheckEnabled] = useState(true);
   const [updateMirror, setUpdateMirror] = useState("");
   const [savingUpdateSettings, setSavingUpdateSettings] = useState(false);
@@ -132,29 +148,87 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     void loadData();
   }, [loadData]);
 
-  // Poll online update progress and detect restart completion
+  const updateState = updateInfo?.apply.state;
+  const currentVersion = updateInfo?.current_version;
   useEffect(() => {
-    if (!updateInfo) return;
-    const st = updateInfo.apply.state;
-    if (st !== "running" && st !== "restarting") return;
-    const prevVersion = updateInfo.current_version;
-    const timer = window.setInterval(async () => {
+    if (!applyingUpdate && currentVersion && (updateState === "running" || updateState === "restarting")) {
+      setApplyingUpdate(true);
+      setUpdateAttempt({ previousVersion: currentVersion });
+    }
+  }, [applyingUpdate, currentVersion, updateState]);
+
+  useEffect(() => {
+    if (updateWait === null) return;
+    const tick = () => setClock(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [updateWait]);
+
+  useEffect(() => {
+    if (!updateAttempt) return;
+    let timer: number;
+    let controller: AbortController | undefined;
+    let disposed = false;
+    let restartStartedAt: number | undefined;
+
+    const finish = () => {
+      setUpdateAttempt(null);
+      setUpdateWait(null);
+      setApplyingUpdate(false);
+    };
+
+    const schedule = (waiting = false) => {
+      const delay = waiting ? UPDATE_RESTART_POLL_MS : UPDATE_PROGRESS_POLL_MS;
+      if (waiting) {
+        const now = Date.now();
+        restartStartedAt ??= now;
+        setClock(now);
+        setUpdateWait({ startedAt: restartStartedAt, nextCheckAt: now + delay });
+      } else {
+        restartStartedAt = undefined;
+        setUpdateWait(null);
+      }
+      timer = window.setTimeout(() => void poll(), delay);
+    };
+
+    const poll = async () => {
+      controller = new AbortController();
+      const requestTimeout = window.setTimeout(() => controller?.abort(), UPDATE_RESTART_POLL_MS);
       try {
-        const next = await apiGet<UpdateStatusResponse>("/api/admin/update");
+        const next = await apiGet<UpdateStatusResponse>("/api/admin/update", controller.signal);
+        if (disposed) return;
+        if (!next.current_version || !next.apply) {
+          schedule(true);
+          return;
+        }
         setUpdateInfo(next);
-        if (next.current_version !== prevVersion || (st === "restarting" && next.apply.state === "idle")) {
-          setApplyingUpdate(false);
-          toast(t("已升级至 v{0} 并重新启动完成", next.current_version));
-          await Promise.all([loadData(), live.refreshNow()]);
+        if (next.apply.state === "running" || next.apply.state === "restarting") {
+          schedule(next.apply.state === "restarting");
         } else if (next.apply.state === "error") {
-          setApplyingUpdate(false);
+          finish();
+        } else if (next.apply.state === "idle" && next.current_version !== updateAttempt.previousVersion) {
+          // This reply is from the new server. A hard reload can now fetch the new frontend.
+          window.location.reload();
+        } else {
+          finish();
+          toast(t("服务已恢复，仍在运行 v{0}。请检查更新结果。", next.current_version), true);
         }
       } catch {
-        // Server is restarting; keep polling until it comes back
+        if (!disposed) schedule(true);
+      } finally {
+        window.clearTimeout(requestTimeout);
       }
-    }, 1200);
-    return () => window.clearInterval(timer);
-  }, [updateInfo, loadData, live, t, toast]);
+    };
+
+    // A first request right away also covers updates already underway when this page opens.
+    void poll();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [updateAttempt, t, toast]);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -178,10 +252,12 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   const handleApplyUpdate = async () => {
     if (!updateInfo?.latest_version) return;
+    const previousVersion = updateInfo.current_version;
     const ok = await confirm({
       title: t("一键更新到 v{0}", updateInfo.latest_version),
       message: t(
-        "Locket 将先自动备份数据库，再从 GitHub Release 下载并校验 SHA-256 后替换程序文件（保留所有数据、配置与本地模型），最后自动重启服务。确认继续？",
+        "即将更新 Locket。服务重启时会短暂断开，请保留此页面。重启期间每 {0} 秒检查一次，确认新版本启动后自动刷新。",
+        UPDATE_RESTART_POLL_MS / 1_000,
       ),
       confirmLabel: t("确认更新并重启"),
     });
@@ -190,9 +266,18 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     try {
       const res = await apiPost<UpdateStatusResponse>("/api/admin/update/apply", {});
       setUpdateInfo(res);
+      setUpdateAttempt({ previousVersion });
     } catch (err) {
-      setApplyingUpdate(false);
-      showError(err);
+      if (err instanceof TypeError) {
+        // The server may have accepted the update before the response was interrupted.
+        const now = Date.now();
+        setClock(now);
+        setUpdateWait({ startedAt: now, nextCheckAt: now + UPDATE_RESTART_POLL_MS });
+        setUpdateAttempt({ previousVersion });
+      } else {
+        setApplyingUpdate(false);
+        showError(err);
+      }
     }
   };
 
@@ -526,6 +611,25 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     </span>
                   )}
                 </div>
+
+                {applyingUpdate && (
+                  <Banner tone="warn">
+                    <div className="space-y-1">
+                      <div className="font-medium">
+                        {updateWait ? t("正在等待 Locket 服务恢复") : t("Locket 即将更新并重启")}
+                      </div>
+                      <div>{t("请保留此页面，确认新版本可访问后会自动刷新。")}</div>
+                      {updateWait && (
+                        <div>
+                          {t("{0} 秒后再次检查服务是否恢复。", Math.max(0, Math.ceil((updateWait.nextCheckAt - clock) / 1_000)))}
+                          {clock - updateWait.startedAt >= UPDATE_LONG_WAIT_MS && (
+                            <div>{t("已等待超过 60 秒，服务可能还在同步依赖或启动。页面会继续检查。")}</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </Banner>
+                )}
 
                 {updateInfo.check_error && (
                   <Banner tone="warn" className="text-xs">

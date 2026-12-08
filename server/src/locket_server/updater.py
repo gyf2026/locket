@@ -211,15 +211,19 @@ def _spawn_windows_update_helper(
     """Windows 上依赖变更需要等主进程退出释放 .pyd/.dll 文件锁后再 uv sync 并拉起新进程。"""
     uv_bin = shutil.which("uv")
     script_lines = [
-        "import os, subprocess, sys, time",
-        f"pid = {wait_pid}",
-        "deadline = time.monotonic() + 30.0",
-        "while time.monotonic() < deadline:",
+        "import _winapi, subprocess",
+        "synchronize = 0x00100000",
+        "try:",
+        f"    process = _winapi.OpenProcess(synchronize, False, {wait_pid})",
+        "except OSError as error:",
+        "    if error.winerror != 87:  # PID has already exited.",
+        "        raise",
+        "else:",
         "    try:",
-        "        os.kill(pid, 0)",
-        "        time.sleep(0.3)",
-        "    except OSError:",
-        "        break",
+        "        if _winapi.WaitForSingleObject(process, 90_000) != _winapi.WAIT_OBJECT_0:",
+        "            raise TimeoutError('Locket did not stop before the update deadline')",
+        "    finally:",
+        "        _winapi.CloseHandle(process)",
     ]
     if sync_deps and uv_bin:
         script_lines.extend([
@@ -231,7 +235,14 @@ def _spawn_windows_update_helper(
     )
     code = "\n".join(script_lines)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen([sys.executable, "-c", code], close_fds=True, creationflags=flags)
+    with (server_dir / ".locket-update.log").open("ab") as output:
+        subprocess.Popen(
+            [sys.executable, "-c", code],
+            close_fds=True,
+            creationflags=flags,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
 
 
 class UpdateManager:
@@ -399,7 +410,7 @@ class UpdateManager:
         if not can_auto:
             raise ValueError(reason or "当前环境不支持自动在线更新")
         with self._lock:
-            if self._apply_state == "running":
+            if self._apply_state in {"running", "restarting"}:
                 raise ValueError("更新正在进行中，请勿重复点击")
             if not self._available or not self._asset_url:
                 raise ValueError("当前已是最新版本，或未发现可用的发行包")
