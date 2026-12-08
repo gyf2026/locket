@@ -182,7 +182,7 @@ export function JournalApp({
         {/* Responsive Left Rail */}
         <aside className="flex shrink-0 flex-col gap-4 md:sticky md:top-20 md:w-56">
           <nav
-            aria-label={t("记忆手记")}
+            aria-label={t("记忆仓库")}
             className="flex gap-1.5 overflow-x-auto pb-1 md:flex-col md:overflow-visible md:pb-0"
           >
             {navItems.map((item) => {

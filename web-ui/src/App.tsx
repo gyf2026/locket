@@ -34,7 +34,7 @@ function AppShell() {
     document.title =
       route.mode === "console"
         ? `Locket · ${t("控制台")}`
-        : `Locket · ${t("记忆手记")}`;
+        : `Locket · ${t("记忆仓库")}`;
   }, [route.mode, t]);
 
   useEffect(() => {

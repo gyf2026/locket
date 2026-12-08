@@ -23,12 +23,14 @@ from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_
 from .permissions import ALL_SCOPES, validate_scopes
 from .timeutil import from_iso, to_iso, utcnow
 from .work_store import (
+    JOURNAL_TABLES_SQL,
     PROFILE_FACT_CATEGORIES,
     PROJECT_STATUSES,
     REPORT_KINDS,
     SYNC_STATES,
     V11_TABLES_SQL,
     compute_update_hash,
+    infer_work_device,
     is_workspace_path,
     normalize_decisions_input,
     normalize_repo_fingerprint,
@@ -44,7 +46,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 MAX_PENDING_DEVICES = 32
 SCOPES = ALL_SCOPES  # 细粒度权限与旧版聚合权限
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
@@ -294,7 +296,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     last_run_at TEXT,
     cursor TEXT
 );
-""" + V11_TABLES_SQL
+""" + V11_TABLES_SQL + JOURNAL_TABLES_SQL
 
 # v1 -> v2:分段加说话人;记忆加 conversation 类型、标题和详情。
 # memories 的 CHECK 约束要变,SQLite 只能重建表。
@@ -519,6 +521,7 @@ class Store:
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
+            13: _migrate_v13_to_v14,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -976,6 +979,38 @@ class Store:
         )
         return [{"value": r[0], "count": r[1], "last": r[2]} for r in rows]
 
+    def topic_previews(self, names: list[str], kinds: list[str]) -> dict[str, str]:
+        sql = (
+            "SELECT m.text FROM memory_tags t JOIN memories m ON m.id = t.memory_id"
+            " WHERE t.type = 'topic' AND t.value = ? COLLATE NOCASE"
+            f" AND m.kind IN ({','.join('?' * len(kinds))})"
+            f" ORDER BY {MEMORY_AT} DESC, m.id DESC LIMIT 1"
+        )
+        with self._lock:
+            previews = {}
+            for name in names:
+                row = self._conn.execute(sql, (name, *kinds)).fetchone()
+                if row and row[0].strip():
+                    first = row[0].strip().splitlines()[0]
+                    sentence = re.split(r"(?<=[。！？!?])|(?<=\.)\s", first, maxsplit=1)[0].strip()
+                    previews[name] = sentence if len(sentence) <= 110 else sentence[:109] + "…"
+        return previews
+
+    def delete_topic(self, name: str, *, delete_memories: bool, trash_actor: str) -> dict[str, int]:
+        where = "type = 'topic' AND value = ? COLLATE NOCASE"
+        when = to_iso(utcnow())
+        with self._tx() as c:
+            if not delete_memories:
+                tags = c.execute(f"DELETE FROM memory_tags WHERE {where}", (name,)).rowcount
+                return {"tags": tags, "memories": 0}
+            ids = [r[0] for r in c.execute(f"SELECT DISTINCT memory_id FROM memory_tags WHERE {where}", (name,))]
+            # Chunk the snapshot and delete operations for SQLite builds with smaller parameter limits.
+            for index in range(0, len(ids), 500):
+                batch = ids[index : index + 500]
+                self._snapshot_to_trash(c, [], batch, trash_actor, when)
+                _delete_ids(c, "memories", batch)
+            return {"tags": len(ids), "memories": len(ids)}
+
     def source_counts(self, since: datetime | None = None) -> list[dict[str, Any]]:
         """每个记忆来源的记忆数、转写数、别名备注和最近时间,按总条目数从多到少。"""
         since_iso = to_iso(since) if since else ""
@@ -1154,6 +1189,21 @@ class Store:
             params.extend(kinds)
         items = self._memories_where(" AND ".join(where) or "1", params, limit, newest_first=True, offset=offset)
         return items
+
+    def recent_review_material(self, since: datetime, until: datetime, kinds: list[str]) -> list[MemoryItem]:
+        bounds = [to_iso(since), to_iso(until)]
+        where = (
+            f"((m.created_at >= ? AND m.created_at < ?) OR ({MEMORY_AT} >= ? AND {MEMORY_AT} < ?))"
+            f" AND m.kind IN ({','.join('?' * len(kinds))})"
+        )
+        return self._memories_where(where, [*bounds, *bounds, *kinds], 200, newest_first=True)
+
+    def recent_review_reports(self, since: datetime, until: datetime) -> list[dict[str, Any]]:
+        return [self._update_dict(r) for r in self._query(
+            "SELECT * FROM work_updates WHERE ingested_at >= ? AND ingested_at < ?"
+            " ORDER BY ingested_at DESC, id DESC LIMIT 50",
+            (to_iso(since), to_iso(until)),
+        )]
 
     def segments_after(self, last_id: int, limit: int = 500, *, for_summary: bool = False) -> list[Segment]:
         pending = (
@@ -1557,6 +1607,12 @@ class Store:
                     "updated_at": st["updated_at"],
                     "updated_by": st["updated_by"],
                 }
+        reviews = {
+            (r["memory_id"], r["category"], r["item_key"]): {
+                "status": r["status"], "evidence_id": f"m:{r['evidence_id']}",
+            }
+            for r in self._query("SELECT * FROM commitment_reviews")
+        }
         extracted: list[dict[str, Any]] = []
         open_count = 0
         done_count = 0
@@ -1607,6 +1663,7 @@ class Store:
                         "source_kind": r["skind"],
                         "sources": srcs,
                         "people": mem_tags.get("person", []),
+                        "review": None if st else reviews.get((mid, cat, key)),
                     })
         total = len(extracted)
         offset = max(0, offset)
@@ -1618,6 +1675,30 @@ class Store:
             "has_more": offset + limit < total,
             "counts": {"open": open_count, "done": done_count},
         }
+
+    def save_commitment_reviews(
+        self, reviews: list[tuple[dict[str, Any], str, str]], reviewed_at: datetime,
+    ) -> None:
+        with self._tx() as c:
+            for item, status, evidence_id in reviews:
+                if status == "open":
+                    c.execute(
+                        "DELETE FROM commitment_reviews WHERE memory_id = ? AND category = ? AND item_key = ?",
+                        (_memory_id(item["memory_id"]), item["category"], item["item_key"]),
+                    )
+                    continue
+                mid, evid = _memory_id(item["memory_id"]), _memory_id(evidence_id)
+                c.execute(
+                    "INSERT INTO commitment_reviews(memory_id, category, item_key, evidence_id, status)"
+                    " SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?)"
+                    " AND EXISTS (SELECT 1 FROM memories WHERE id = ?)"
+                    " AND NOT EXISTS (SELECT 1 FROM commitment_states WHERE memory_id = ? AND category = ? AND item_key = ?)"
+                    " ON CONFLICT(memory_id, category, item_key) DO UPDATE SET"
+                    " evidence_id = excluded.evidence_id, status = excluded.status",
+                    (mid, item["category"], item["item_key"], evid, status, mid, evid,
+                     mid, item["category"], item["item_key"]),
+                )
+            self._set_job_tx(c, "commitment_review", reviewed_at, None)
 
     def set_commitment_done(
         self,
@@ -2498,13 +2579,17 @@ class Store:
         rows = self._query("SELECT name, last_run_at, cursor FROM jobs WHERE name = ?", (name,))
         return Job(rows[0][0], rows[0][1], rows[0][2]) if rows else None
 
+    @staticmethod
+    def _set_job_tx(c: sqlite3.Connection, name: str, last_run_at: datetime, cursor: str | None) -> None:
+        c.execute(
+            "INSERT INTO jobs(name, last_run_at, cursor) VALUES (?, ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at, cursor = excluded.cursor",
+            (name, to_iso(last_run_at), cursor),
+        )
+
     def set_job(self, name: str, last_run_at: datetime, cursor: str | None) -> None:
         with self._tx() as c:
-            c.execute(
-                "INSERT INTO jobs(name, last_run_at, cursor) VALUES (?, ?, ?)"
-                " ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at, cursor = excluded.cursor",
-                (name, to_iso(last_run_at), cursor),
-            )
+            self._set_job_tx(c, name, last_run_at, cursor)
 
     def stats(self) -> dict[str, Any]:
         mem_counts = {k: 0 for k in MEMORY_KINDS}
@@ -2533,6 +2618,7 @@ class Store:
             "id": int(r["id"]),
             "slug": r["slug"],
             "name": r["name"],
+            "display_name": r["display_name"],
             "repo_fingerprint": r["repo_fingerprint"],
             "workspace_paths": json.loads(r["workspace_paths_json"] or "[]"),
             "aliases": json.loads(r["aliases_json"] or "[]"),
@@ -2555,11 +2641,16 @@ class Store:
 
     @staticmethod
     def _update_dict(r: sqlite3.Row) -> dict[str, Any]:
+        sources = json.loads(r["merged_sources_json"] or "[]")
+        device = (sources[0].get("device") if sources else "") or infer_work_device(
+            r["source_name"], r["client_type"], r["where_text"],
+        )
         return {
             "id": int(r["id"]),
             "project_id": r["project_id"],
             "source_name": r["source_name"],
             "client_type": r["client_type"],
+            "device": device,
             "event_id": r["event_id"],
             "session_id": r["session_id"],
             "turn_id": r["turn_id"],
@@ -2579,7 +2670,7 @@ class Store:
             "ingested_at": r["ingested_at"],
             "is_backfill": bool(r["is_backfill"]),
             "memory_id": f"m:{r['memory_id']}" if r["memory_id"] else None,
-            "merged_sources": json.loads(r["merged_sources_json"] or "[]"),
+            "merged_sources": sources,
             "organized_at": r["organized_at"],
         }
 
@@ -2689,10 +2780,18 @@ class Store:
                             return row
         return None
 
+    @staticmethod
+    def _canonical_project_tx(c: sqlite3.Connection, row: sqlite3.Row) -> sqlite3.Row:
+        while merge := c.execute(
+            "SELECT target_id FROM project_merges WHERE source_id = ? AND undone_at IS NULL", (row["id"],),
+        ).fetchone():
+            row = c.execute("SELECT * FROM work_projects WHERE id = ?", (merge["target_id"],)).fetchone()
+        return row
+
     def find_project(self, *, project: str = "", repo: str = "", path: str = "") -> dict[str, Any] | None:
         with self._lock:
             row = self._find_project_row(self._conn, project=project, repo=repo, path=path)
-            return self._project_dict(row) if row else None
+            return self._project_dict(self._canonical_project_tx(self._conn, row)) if row else None
 
     def get_project(self, project_id_or_slug: int | str) -> dict[str, Any] | None:
         with self._lock:
@@ -2701,12 +2800,14 @@ class Store:
                 row = self._conn.execute("SELECT * FROM work_projects WHERE id = ?", (int(key),)).fetchone()
             else:
                 row = self._conn.execute("SELECT * FROM work_projects WHERE slug = ? COLLATE NOCASE", (key,)).fetchone()
-            return self._project_dict(row) if row else None
+            return self._project_dict(self._canonical_project_tx(self._conn, row)) if row else None
 
     def list_projects(
         self, *, status: str | None = None, query: str = "", limit: int = 50,
     ) -> list[dict[str, Any]]:
-        where: list[str] = []
+        where = [
+            "NOT EXISTS (SELECT 1 FROM project_merges WHERE source_id = work_projects.id AND undone_at IS NULL)",
+        ]
         params: list[Any] = []
         if status and status != "all":
             if status not in PROJECT_STATUSES:
@@ -2718,9 +2819,9 @@ class Store:
             pat = f"%{_escape_like(q)}%"
             where.append(
                 "(name LIKE ? ESCAPE '\\' OR slug LIKE ? ESCAPE '\\' OR repo_fingerprint LIKE ? ESCAPE '\\'"
-                " OR goal LIKE ? ESCAPE '\\' OR current_summary LIKE ? ESCAPE '\\')"
+                " OR display_name LIKE ? ESCAPE '\\' OR goal LIKE ? ESCAPE '\\' OR current_summary LIKE ? ESCAPE '\\')"
             )
-            params.extend([pat, pat, pat, pat, pat])
+            params.extend([pat] * 6)
         sql = (
             "SELECT * FROM work_projects"
             + (" WHERE " + " AND ".join(where) if where else "")
@@ -2738,6 +2839,7 @@ class Store:
         path: str = "",
         goal: str = "",
         now_iso: str,
+        follow_merges: bool = True,
     ) -> dict[str, Any]:
         repo_fp = normalize_repo_fingerprint(repo)
         valid_path = is_workspace_path(path)
@@ -2760,7 +2862,7 @@ class Store:
                     (new_repo, json.dumps(paths, ensure_ascii=False), now_iso, row["id"]),
                 )
                 row = c.execute("SELECT * FROM work_projects WHERE id = ?", (row["id"],)).fetchone()
-            return self._project_dict(row)
+            return self._project_dict(self._canonical_project_tx(c, row) if follow_merges else row)
 
         display_name = clean_proj or (repo_fp.rsplit("/", 1)[-1] if repo_fp else "") or (
             norm_path.rsplit("/", 1)[-1] if norm_path else "默认工作项目"
@@ -2905,12 +3007,21 @@ class Store:
                 if tok and tok["client"]:
                     client_type = str(tok["client"])
 
-            proj = self._resolve_or_create_project_tx(
-                c, project=project, repo=repo, path=valid_path, goal=clean_goal, now_iso=ing_iso,
+            matched = self._resolve_or_create_project_tx(
+                c, project=project, repo=repo, path=valid_path, goal=clean_goal, now_iso=ing_iso, follow_merges=False,
             )
+            row = c.execute("SELECT * FROM work_projects WHERE id = ?", (matched["id"],)).fetchone()
+            proj = self._project_dict(self._canonical_project_tx(c, row))
             pid = proj["id"]
+            device = infer_work_device(source_name, client_type, valid_path or clean_where)
+            report_source = {
+                "source": source_name, "client_type": client_type, "device": device,
+                "report_kind": report_kind, "at": occ_iso, "event_id": clean_event_id,
+            }
 
             # 四层确定性 + 近义去重
+            origin_match = "project_id = ? AND COALESCE(origin_project_id, project_id) = ?"
+            identity = (pid, matched["id"])
             dup_row: sqlite3.Row | None = None
             dup_mode = ""
             if clean_event_id:
@@ -2922,8 +3033,8 @@ class Store:
                     dup_mode = "event_id"
             if dup_row is None and clean_session_id and clean_turn_id:
                 dup_row = c.execute(
-                    "SELECT * FROM work_updates WHERE project_id = ? AND session_id = ? AND turn_id = ? LIMIT 1",
-                    (pid, clean_session_id, clean_turn_id),
+                    f"SELECT * FROM work_updates WHERE {origin_match} AND session_id = ? AND turn_id = ? LIMIT 1",
+                    (*identity, clean_session_id, clean_turn_id),
                 ).fetchone()
                 if dup_row:
                     dup_mode = "session_turn"
@@ -2931,9 +3042,9 @@ class Store:
                 win_start = to_iso(occ_dt - timedelta(hours=24))
                 win_end = to_iso(occ_dt + timedelta(hours=24))
                 dup_row = c.execute(
-                    "SELECT * FROM work_updates WHERE project_id = ? AND content_hash = ?"
+                    f"SELECT * FROM work_updates WHERE {origin_match} AND content_hash = ?"
                     " AND occurred_at >= ? AND occurred_at <= ? LIMIT 1",
-                    (pid, content_hash, win_start, win_end),
+                    (*identity, content_hash, win_start, win_end),
                 ).fetchone()
                 if dup_row:
                     dup_mode = "content_hash"
@@ -2941,9 +3052,9 @@ class Store:
                 sim_start = to_iso(occ_dt - timedelta(hours=6))
                 sim_end = to_iso(occ_dt + timedelta(hours=6))
                 sim_rows = c.execute(
-                    "SELECT * FROM work_updates WHERE project_id = ?"
+                    f"SELECT * FROM work_updates WHERE {origin_match}"
                     " AND occurred_at >= ? AND occurred_at <= ? ORDER BY id DESC LIMIT 30",
-                    (pid, sim_start, sim_end),
+                    (*identity, sim_start, sim_end),
                 ).fetchall()
                 for cand in sim_rows:
                     if summaries_are_similar(clean_summary, cand["summary"]):
@@ -2953,9 +3064,10 @@ class Store:
 
             if dup_row is not None:
                 merged = json.loads(dup_row["merged_sources_json"] or "[]")
-                marker = {"source": source_name, "report_kind": report_kind, "at": occ_iso, "event_id": clean_event_id}
+                marker = report_source
                 if not any(
-                    m.get("source") == source_name and m.get("report_kind") == report_kind and m.get("event_id") == clean_event_id
+                    m.get("source") == source_name and m.get("report_kind") == report_kind
+                    and m.get("event_id") == clean_event_id and m.get("device", "") == device
                     for m in merged
                 ):
                     merged.append(marker)
@@ -3013,7 +3125,7 @@ class Store:
                 clean_decisions or clean_completed or clean_blockers or clean_resolved or clean_next
             )
             if report_kind != "digest" or has_structured_delta:
-                details: dict[str, Any] = {"project": proj["slug"]}
+                details: dict[str, Any] = {"project": matched["slug"]}
                 if clean_where:
                     details["where"] = clean_where
                 if clean_next:
@@ -3022,28 +3134,31 @@ class Store:
                     details["stage"] = clean_stage
                 if clean_decisions:
                     details["decisions"] = [d["text"] for d in clean_decisions]
+                if clean_completed:
+                    details["completed"] = clean_completed
                 lines = [clean_summary]
                 if clean_where:
                     lines.append(f"位置:{clean_where}")
                 if clean_next:
                     lines.append("下一步:" + ";".join(clean_next))
                 mem_text = "\n".join(lines)
-                mem_title = clean_title or proj["name"]
+                mem_title = clean_title or matched["name"]
                 mem_id = self._insert_memory(
                     c, source_id, "activity", mem_text, ing_dt, occ_dt, occ_dt, None, mem_title[:60], details,
                 )
-                merged_topics = list(dict.fromkeys([proj["name"], *(topics or [])]))
+                merged_topics = list(dict.fromkeys([matched["name"], *(topics or [])]))
                 self._insert_memory_tags(c, mem_id, {"topic": merged_topics})
                 self._set_memory_sources(c, mem_id, [source_id], source_id)
 
             cur = c.execute(
-                "INSERT INTO work_updates(project_id, source_name, client_type, event_id, session_id, turn_id,"
+                "INSERT INTO work_updates(project_id, origin_project_id, source_name, client_type, event_id, session_id, turn_id,"
                 " report_kind, content_hash, title, summary, stage, goal, decisions_json, completed_json,"
                 " blockers_json, resolved_blockers_json, next_steps_json, where_text, occurred_at,"
                 " occurred_at_source, ingested_at, is_backfill, memory_id, merged_sources_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     pid,
+                    matched["id"],
                     source_name,
                     client_type,
                     clean_event_id,
@@ -3066,7 +3181,7 @@ class Store:
                     ing_iso,
                     is_backfill,
                     mem_id,
-                    json.dumps([{"source": source_name, "report_kind": report_kind, "at": occ_iso}], ensure_ascii=False),
+                    json.dumps([report_source], ensure_ascii=False),
                 ),
             )
             upd_id = int(cur.lastrowid or 0)
@@ -3096,6 +3211,30 @@ class Store:
         )
         return [self._update_dict(r) for r in rows]
 
+    def project_provenance(self, project_id: int) -> dict[str, list[str]]:
+        rows = self._query(
+            "SELECT DISTINCT source_name, client_type, where_text, merged_sources_json FROM work_updates WHERE project_id = ?",
+            (project_id,),
+        )
+        sources: set[str] = set()
+        devices: set[str] = set()
+        for row in rows:
+            sources.add(row["source_name"])
+            devices.add(infer_work_device(row["source_name"], row["client_type"], row["where_text"]))
+            for marker in json.loads(row["merged_sources_json"] or "[]"):
+                source = marker.get("source", "")
+                sources.add(source)
+                devices.add(marker.get("device") or infer_work_device(source, marker.get("client_type", "")))
+        projects = self._query(
+            "WITH RECURSIVE branch(id) AS (SELECT ? UNION ALL SELECT m.source_id FROM project_merges m"
+            " JOIN branch b ON b.id = m.target_id WHERE m.undone_at IS NULL)"
+            " SELECT workspace_paths_json FROM work_projects WHERE id IN (SELECT id FROM branch)",
+            (project_id,),
+        )
+        for project in projects:
+            devices.update(infer_work_device(path=path) for path in json.loads(project[0]))
+        return {"sources": sorted(sources - {""}), "devices": sorted(devices - {""})}
+
     def get_work_update(self, update_id: int) -> dict[str, Any] | None:
         rows = self._query("SELECT * FROM work_updates WHERE id = ?", (update_id,))
         return self._update_dict(rows[0]) if rows else None
@@ -3122,6 +3261,7 @@ class Store:
         project_id: int,
         *,
         name: str | None = None,
+        display_name: str | None = None,
         goal: str | None = None,
         status: str | None = None,
         stage: str | None = None,
@@ -3144,6 +3284,8 @@ class Store:
             sets: dict[str, Any] = {"updated_at": now_iso}
             if name is not None and name.strip():
                 sets["name"] = name.strip()[:120]
+            if display_name is not None:
+                sets["display_name"] = display_name.strip()[:120]
             if status is not None:
                 sets["status"] = status
             if current_summary is not None:
@@ -3178,7 +3320,9 @@ class Store:
 
     def projects_needing_organize(self, limit: int = 10) -> list[dict[str, Any]]:
         rows = self._query(
-            "SELECT * FROM work_projects WHERE needs_organize = 1 ORDER BY updated_at ASC LIMIT ?",
+            "SELECT * FROM work_projects WHERE needs_organize = 1"
+            " AND NOT EXISTS (SELECT 1 FROM project_merges WHERE source_id = work_projects.id AND undone_at IS NULL)"
+            " ORDER BY updated_at ASC LIMIT ?",
             (max(1, limit),),
         )
         return [self._project_dict(r) for r in rows]
@@ -3202,38 +3346,80 @@ class Store:
             c.execute(f"UPDATE work_projects SET {set_sql} WHERE id = ?", [*sets.values(), project_id])
 
     def merge_projects(self, source_id: int, target_id: int, *, at: datetime | None = None) -> dict[str, Any]:
+        with self._tx() as c:
+            return self._merge_projects_tx(c, source_id, target_id, to_iso(at or utcnow()))
+
+    def _merge_projects_tx(
+        self, c: sqlite3.Connection, source_id: int, target_id: int, now_iso: str,
+    ) -> dict[str, Any]:
         if source_id == target_id:
             raise ValueError("源项目和目标项目不能相同")
+        src = c.execute("SELECT * FROM work_projects WHERE id = ?", (source_id,)).fetchone()
+        dst = c.execute("SELECT * FROM work_projects WHERE id = ?", (target_id,)).fetchone()
+        if src is None or dst is None:
+            raise ValueError("源项目或目标项目不存在")
+        if any(self._canonical_project_tx(c, row)["id"] != row["id"] for row in (src, dst)):
+            raise ValueError("项目已合并，请重新选择")
+        c.execute(
+            "INSERT INTO project_merges(source_id, target_id, source_name, target_name, merged_at) VALUES (?, ?, ?, ?, ?)",
+            (source_id, target_id, src["display_name"] or src["name"], dst["display_name"] or dst["name"], now_iso),
+        )
+        for table, column in (("work_updates", "project_id"), ("user_profile_facts", "scope_project_id")):
+            c.execute(
+                f"UPDATE {table} SET origin_project_id = COALESCE(origin_project_id, {column}), {column} = ?"
+                f" WHERE {column} = ?", (target_id, source_id),
+            )
+        a, b = sorted((source_id, target_id))
+        c.execute(
+            "UPDATE project_merge_suggestions SET status = 'accepted', resolved_at = ?"
+            " WHERE source_project_id = ? AND target_project_id = ? AND status = 'pending'",
+            (now_iso, a, b),
+        )
+        return self._rebuild_project_state_tx(c, target_id, now_iso)
+
+    def list_project_merges(self) -> list[dict[str, Any]]:
+        return [dict(r) for r in self._query(
+            "SELECT m.*, (m.undone_at IS NULL AND NOT EXISTS (SELECT 1 FROM project_merges later"
+            " WHERE later.source_id = m.target_id AND later.undone_at IS NULL)) AS can_undo"
+            " FROM project_merges m ORDER BY m.id DESC",
+        )]
+
+    def undo_project_merge(self, merge_id: int, *, at: datetime | None = None) -> dict[str, Any]:
         now_iso = to_iso(at or utcnow())
         with self._tx() as c:
-            src = c.execute("SELECT * FROM work_projects WHERE id = ?", (source_id,)).fetchone()
-            dst = c.execute("SELECT * FROM work_projects WHERE id = ?", (target_id,)).fetchone()
-            if src is None or dst is None:
-                raise ValueError("源项目或目标项目不存在")
-            dst_paths = json.loads(dst["workspace_paths_json"] or "[]")
-            for p in json.loads(src["workspace_paths_json"] or "[]"):
-                if p not in dst_paths:
-                    dst_paths.append(p)
-            dst_aliases = json.loads(dst["aliases_json"] or "[]")
-            for a in [src["name"], src["slug"], *json.loads(src["aliases_json"] or "[]")]:
-                if a and a not in dst_aliases and a.casefold() != dst["name"].casefold():
-                    dst_aliases.append(a)
-            new_repo = dst["repo_fingerprint"] or src["repo_fingerprint"]
-            c.execute("UPDATE work_updates SET project_id = ? WHERE project_id = ?", (target_id, source_id))
-            c.execute("UPDATE user_profile_facts SET scope_project_id = ? WHERE scope_project_id = ?", (target_id, source_id))
+            merge = c.execute("SELECT * FROM project_merges WHERE id = ?", (merge_id,)).fetchone()
+            if merge is None:
+                raise ValueError("没有找到合并记录")
+            source_id, target_id = merge["source_id"], merge["target_id"]
+            if merge["undone_at"] is not None:
+                return dict(merge)
+            if c.execute(
+                "SELECT 1 FROM project_merges WHERE source_id = ? AND undone_at IS NULL", (target_id,),
+            ).fetchone():
+                raise ValueError("请先撤销目标项目的后续合并")
+            c.execute("UPDATE project_merges SET undone_at = ? WHERE id = ?", (now_iso, merge_id))
+            # Bring back work associated with the restored identity, including reports received after the merge.
+            for table, column in (("work_updates", "project_id"), ("user_profile_facts", "scope_project_id")):
+                c.execute(
+                    "WITH RECURSIVE branch(id) AS (SELECT ? UNION ALL SELECT m.source_id FROM project_merges m"
+                    " JOIN branch b ON b.id = m.target_id WHERE m.undone_at IS NULL)"
+                    f" UPDATE {table} SET {column} = ? WHERE {column} = ? AND origin_project_id IN (SELECT id FROM branch)",
+                    (source_id, source_id, target_id),
+                )
+            a, b = sorted((source_id, target_id))
             c.execute(
-                "UPDATE project_merge_suggestions SET status = 'accepted', resolved_at = ?"
-                " WHERE ((source_project_id = ? AND target_project_id = ?) OR (source_project_id = ? AND target_project_id = ?))"
-                " AND status = 'pending'",
-                (now_iso, source_id, target_id, target_id, source_id),
+                "UPDATE project_merge_suggestions SET status = 'pending', resolved_at = NULL"
+                " WHERE source_project_id = ? AND target_project_id = ? AND status = 'accepted'",
+                (a, b),
             )
-            c.execute("DELETE FROM project_merge_suggestions WHERE source_project_id = ? OR target_project_id = ?", (source_id, source_id))
-            c.execute(
-                "UPDATE work_projects SET repo_fingerprint = ?, workspace_paths_json = ?, aliases_json = ?, updated_at = ? WHERE id = ?",
-                (new_repo, json.dumps(dst_paths, ensure_ascii=False), json.dumps(dst_aliases, ensure_ascii=False), now_iso, target_id),
-            )
-            c.execute("DELETE FROM work_projects WHERE id = ?", (source_id,))
-            return self._rebuild_project_state_tx(c, target_id, now_iso)
+            for project_id in (source_id, target_id):
+                self._rebuild_project_state_tx(c, project_id, now_iso)
+                c.execute(
+                    "UPDATE work_projects SET current_summary = COALESCE((SELECT summary FROM work_updates"
+                    " WHERE project_id = ? ORDER BY occurred_at DESC, id DESC LIMIT 1), ''), organized_at = NULL"
+                    " WHERE id = ?", (project_id, project_id),
+                )
+            return dict(c.execute("SELECT * FROM project_merges WHERE id = ?", (merge_id,)).fetchone())
 
     def save_merge_suggestion(
         self, source_id: int, target_id: int, confidence: float, reason: str, *, at: datetime | None = None,
@@ -3267,11 +3453,16 @@ class Store:
             return True
 
     def list_merge_suggestions(self, status: str = "pending") -> list[dict[str, Any]]:
-        where = "WHERE s.status = ?" if status and status != "all" else ""
-        params = (status,) if where else ()
+        where = ["s.status = ?"] if status and status != "all" else []
+        if status == "pending":
+            where.append(
+                "NOT EXISTS (SELECT 1 FROM project_merges m WHERE m.undone_at IS NULL"
+                " AND m.source_id IN (s.source_project_id, s.target_project_id))",
+            )
+        params = (status,) if status and status != "all" else ()
         rows = self._query(
-            f"SELECT s.* FROM project_merge_suggestions s {where} ORDER BY s.confidence DESC, s.id DESC",
-            params,
+            "SELECT s.* FROM project_merge_suggestions s" + (" WHERE " + " AND ".join(where) if where else "")
+            + " ORDER BY s.confidence DESC, s.id DESC", params,
         )
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -3291,18 +3482,23 @@ class Store:
             })
         return out
 
-    def resolve_merge_suggestion(self, suggestion_id: int, action: str, *, at: datetime | None = None) -> dict[str, Any]:
+    def resolve_merge_suggestion(
+        self, suggestion_id: int, action: str, *, target_id: int | None = None, at: datetime | None = None,
+    ) -> dict[str, Any]:
         if action not in {"accept", "dismiss"}:
             raise ValueError("action 只能是 accept 或 dismiss")
         now_iso = to_iso(at or utcnow())
-        row = self._query("SELECT * FROM project_merge_suggestions WHERE id = ?", (suggestion_id,))
-        if not row:
-            raise ValueError(f"没有找到合并建议 #{suggestion_id}")
-        s = row[0]
-        if action == "accept":
-            merged = self.merge_projects(int(s["source_project_id"]), int(s["target_project_id"]), at=at)
-            return {"status": "accepted", "project": merged}
         with self._tx() as c:
+            s = c.execute("SELECT * FROM project_merge_suggestions WHERE id = ?", (suggestion_id,)).fetchone()
+            if not s or s["status"] != "pending":
+                raise ValueError(f"没有待处理的合并建议 #{suggestion_id}")
+            if action == "accept":
+                a, b = s["source_project_id"], s["target_project_id"]
+                if target_id is not None and target_id not in (a, b):
+                    raise ValueError("保留的项目必须来自当前合并建议")
+                source, target = (b, a) if target_id == a else (a, b)
+                merged = self._merge_projects_tx(c, source, target, now_iso)
+                return {"status": "accepted", "project": merged}
             c.execute(
                 "UPDATE project_merge_suggestions SET status = 'dismissed', resolved_at = ? WHERE id = ?",
                 (now_iso, suggestion_id),
@@ -3876,6 +4072,17 @@ def _split_names(raw: str | None) -> list[str]:
 
 def commitment_key(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _migrate_v13_to_v14(conn: sqlite3.Connection) -> None:
+    for table, column, spec in (
+        ("work_projects", "display_name", "TEXT NOT NULL DEFAULT ''"),
+        ("work_updates", "origin_project_id", "INTEGER REFERENCES work_projects(id) ON DELETE SET NULL"),
+        ("user_profile_facts", "origin_project_id", "INTEGER REFERENCES work_projects(id) ON DELETE SET NULL"),
+    ):
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if columns and column not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {spec}")
 
 
 def _migrate_v12_to_v13(conn: sqlite3.Connection) -> None:

@@ -164,7 +164,7 @@ export function TopBar({
               navigateTo(nextMode === "console" ? "#/console/overview" : "#/journal/timeline");
             }}
             options={[
-              { value: "journal", label: t("记忆手记") },
+              { value: "journal", label: t("记忆仓库") },
               { value: "console", label: t("控制台") },
             ]}
           />

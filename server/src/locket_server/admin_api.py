@@ -315,15 +315,18 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/projects", lambda p, b: a.list_projects(p, _str(b, "status"), _str(b, "q") or "")),
         ("GET", "/projects/detail", lambda p, b: a.get_project_detail(p, b.get("id"))),
         ("POST", "/projects/update", lambda p, b: a.update_project(
-            p, _int(b, "id"), name=_str(b, "name"), goal=_str(b, "goal"), status=_str(b, "status"),
+            p, _int(b, "id"), name=_str(b, "name"), display_name=_str(b, "display_name"), goal=_str(b, "goal"), status=_str(b, "status"),
             stage=_str(b, "stage"), where_to_resume=_str(b, "where_to_resume"), next_steps=_list(b, "next_steps"),
             blockers=_list(b, "blockers"), decisions=_decisions_list(b, "decisions"),
             current_summary=_str(b, "current_summary"), aliases=_list(b, "aliases"))),  # fmt: skip
         ("POST", "/projects/merge", lambda p, b: a.merge_projects(p, _int(b, "source_id"), _int(b, "target_id"))),
+        ("GET", "/projects/merges", lambda p, b: a.list_project_merges(p)),
+        ("POST", "/projects/merges/undo", lambda p, b: a.undo_project_merge(p, _int(b, "id"))),
+        ("GET", "/journal/review", lambda p, b: a.journal_review_status(p)),
         ("GET", "/projects/merge_suggestions", lambda p, b: a.list_merge_suggestions(
             p, _str(b, "status") or "pending")),  # fmt: skip
         ("POST", "/projects/merge_suggestions/resolve", lambda p, b: a.resolve_merge_suggestion(
-            p, _int(b, "id"), str(b.get("action", "")))),  # fmt: skip
+            p, _int(b, "id"), str(b.get("action", "")), _opt_int(b, "target_id"))),  # fmt: skip
         ("POST", "/projects/organize", lambda p, b: a.organize_projects_now(p)),
         ("GET", "/profile/facts", lambda p, b: a.list_profile_facts(
             p, _str(b, "category"), _str(b, "status") or "active", _query_opt_int(b, "project_id"))),  # fmt: skip
@@ -392,6 +395,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/segments", lambda p, b: s.transcript_page(
             p, str(b.get("since", "")), str(b.get("until", "")), int(b.get("offset", 0)))),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
+        ("POST", "/topics/delete", lambda p, b: s.delete_topic(
+            p, _str(b, "name") or "", _str(b, "action") or "")),
         ("POST", "/forget", lambda p, b: {"deleted": s.forget(p, _ids(b))}),
         ("POST", "/ask", lambda p, b: a.ask(p, s, _str(b, "question") or "", b.get("history"))),
         ("POST", "/commitments/toggle", lambda p, b: s.set_commitment_done(

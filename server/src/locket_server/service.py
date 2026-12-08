@@ -415,6 +415,24 @@ class MemoryService:
         rows = self.store.tag_counts(tag_type, self._time(since), max(1, min(limit, 200)))
         return [{"name": r["value"], "count": r["count"], "last": self._local_iso(r["last"])} for r in rows]
 
+    def list_topic_directory(self, p: Principal, limit: int) -> list[dict[str, Any]]:
+        topics = self.list_tags(p, "topic", limit=limit)
+        kinds = [kind for kind, scope in KIND_READ_SCOPE.items() if has_scope(p, scope) and kind != "segment"]
+        previews = self.store.topic_previews([topic["name"] for topic in topics], kinds)
+        return [{**topic, "summary": previews.get(topic["name"], "")} for topic in topics]
+
+    def delete_topic(self, p: Principal, name: str, action: str) -> dict[str, int]:
+        if not name.strip() or action not in {"topic", "memories"}:
+            raise InvalidInput("请选择主题和删除范围")
+        if action == "memories":
+            if not can_delete_any(p):
+                raise PermissionDenied("删除主题下的记忆需要 delete:any 权限")
+        elif not has_scope(p, "admin"):
+            raise PermissionDenied("删除主题需要 admin 权限")
+        result = self.store.delete_topic(name.strip(), delete_memories=action == "memories", trash_actor=p.name)
+        self.store.add_admin_log(p.name, "delete_topic", f"{action} tags={result['tags']} memories={result['memories']}")
+        return result
+
     def get_day(self, p: Principal, day: str | None = None) -> dict[str, Any]:
         """某一天(默认今天)的记录:交谈、摘要、观察,主题和人物计数,我/他人的分句数。"""
         can_mem = has_scope(p, "memory:read")
@@ -627,6 +645,7 @@ class MemoryService:
                 "source_kind": entry["source_kind"],
                 "sources": entry["sources"],
                 "people": entry["people"],
+                "review": entry["review"],
             }
             for entry in res["items"]
         ]

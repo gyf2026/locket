@@ -17,6 +17,7 @@ import type {
   SourcesResponse,
 } from "../lib/types";
 import { navigateTo } from "../router";
+import { useJournalReview } from "./useJournalReview";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
 
 export interface CommitmentsViewProps {
@@ -31,6 +32,7 @@ const PAGE_SIZE = 60;
 export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewProps) {
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
+  const reviewedAt = useJournalReview("commitments");
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [sourceFilter, setSourceFilter] = useState("");
@@ -87,7 +89,7 @@ export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewPro
 
   useEffect(() => {
     void loadCommitments(0, false);
-  }, [loadCommitments]);
+  }, [loadCommitments, reviewedAt]);
 
   useEffect(() => {
     if (!updatedMemory) return;
@@ -134,11 +136,11 @@ export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewPro
     }
   };
 
-  const openSource = async (entry: CommitmentItem) => {
-    setInspectingId(entry.memory_id);
+  const openSource = async (memoryId: string) => {
+    setInspectingId(memoryId);
     try {
       const res = await apiGet<{ items: MemoryItem[] }>(
-        `/api/admin/items?${new URLSearchParams({ ids: entry.memory_id })}`,
+        `/api/admin/items?${new URLSearchParams({ ids: memoryId })}`,
       );
       const mem = res.items?.[0];
       if (!mem) {
@@ -212,6 +214,21 @@ export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewPro
                         </span>
                       )}
                     </div>
+                    {entry.review && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <Badge tone="warn">
+                          {entry.review.status === "completed" ? t("建议标为完成") : t("可能已被替代或取消")}
+                        </Badge>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={inspectingId === entry.review.evidence_id}
+                          onClick={() => entry.review && void openSource(entry.review.evidence_id)}
+                        >
+                          {t("查看复核依据")}
+                        </Button>
+                      </div>
+                    )}
                     {people.length > 0 && (
                       <div className="flex flex-wrap gap-1 pt-0.5">
                         {people.map((person) => (
@@ -235,7 +252,7 @@ export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewPro
                   size="sm"
                   variant="ghost"
                   disabled={inspectingId === entry.memory_id}
-                  onClick={() => void openSource(entry)}
+                  onClick={() => void openSource(entry.memory_id)}
                   className="shrink-0 self-start"
                 >
                   <span>{t("查看来源记忆")}</span>
@@ -256,6 +273,9 @@ export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewPro
           <h1 className="font-editorial m-0 text-2xl font-semibold text-[var(--text-primary)]">
             {t("待办与决定")}
           </h1>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">
+            {reviewedAt ? t("最近自动复核：{0}", fmtTime(reviewedAt, lang)) : t("每 6 小时复核")}
+          </p>
           <p className="mt-1 mb-0 text-sm text-[var(--text-muted)]">
             {t("从记忆中提取的待办、承诺、决定与后续计划，支持勾选完成与筛选。")}
           </p>

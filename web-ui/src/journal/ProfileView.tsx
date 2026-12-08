@@ -28,6 +28,7 @@ import { diffLines } from "../lib/diff";
 import { editorName, fmtTime, type TranslateFn } from "../lib/format";
 import type { MemoryItem, ProfileFact, ProfileFactCategory, WorkProject } from "../lib/types";
 import { MemoryCard } from "./MemoryCard";
+import { useJournalReview } from "./useJournalReview";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
 
 export interface ProfileViewProps {
@@ -63,6 +64,8 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
   const confirm = useConfirm();
+
+  const reviewedAt = useJournalReview("profile");
 
   // Narrative profile state
   const [items, setItems] = useState<MemoryItem[]>([]);
@@ -130,11 +133,11 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
 
   useEffect(() => {
     void loadProfiles();
-  }, [loadProfiles]);
+  }, [loadProfiles, reviewedAt]);
 
   useEffect(() => {
     void loadFacts();
-  }, [loadFacts]);
+  }, [loadFacts, reviewedAt]);
 
   useEffect(() => {
     if (!updatedMemory) return;
@@ -305,6 +308,9 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
           <p className="mt-1 mb-0 text-sm text-[var(--text-muted)]">
             {t("由系统根据你的长期对话、活动和观察自动综合而成。")}
           </p>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">
+            {reviewedAt ? t("最近自动复核：{0}", fmtTime(reviewedAt, lang)) : t("每 6 小时复核")}
+          </p>
         </div>
 
         <Button size="sm" onClick={handleRefreshAll} disabled={loading || factsLoading}>
@@ -338,7 +344,7 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
                   {primary.title || t("长期画像")}
                 </span>
               }
-              subtitle={t("最后更新：{0}", fmtTime(primary.edited || primary.time, lang))}
+              subtitle={t("最后更新：{0}", fmtTime(primary.edited || primary.ended || primary.time, lang))}
               actions={
                 primary.edited_by ? (
                   <Badge>{t("已由 {0} 修改", editorName(primary.edited_by, t))}</Badge>

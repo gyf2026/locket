@@ -308,6 +308,7 @@ export interface MemoryEditEntry {
 
 export interface TagCount {
   name: string;
+  summary?: string;
   count: number;
   last?: string | null;
 }
@@ -596,6 +597,7 @@ export interface CommitmentItem {
   done: boolean;
   updated_at?: string | null;
   updated_by?: string;
+  review?: { status: "completed" | "superseded"; evidence_id: string } | null;
   memory_kind: string;
   memory_title?: string | null;
   time: string;
@@ -713,6 +715,9 @@ export interface WorkProject {
   id: number;
   slug: string;
   name: string;
+  display_name?: string;
+  sources?: string[];
+  devices?: string[];
   repo_fingerprint: string;
   workspace_paths: string[];
   aliases: string[];
@@ -734,9 +739,10 @@ export interface WorkProject {
 }
 
 export interface WorkUpdateMergedSource {
-  source_name: string;
+  source: string;
+  device?: string;
   client_type?: string;
-  occurred_at?: string;
+  at?: string;
   ingested_at?: string;
   event_id?: string;
 }
@@ -746,6 +752,7 @@ export interface WorkUpdate {
   project_id: number | null;
   source_name: string;
   client_type: string;
+  device?: string;
   event_id: string;
   session_id: string;
   turn_id: string;
@@ -767,6 +774,15 @@ export interface WorkUpdate {
   memory_id: string | null;
   merged_sources: WorkUpdateMergedSource[];
   organized_at: string | null;
+}
+
+export interface ProjectMergeRecord {
+  id: number;
+  source_name: string;
+  target_name: string;
+  merged_at: string;
+  undone_at: string | null;
+  can_undo: boolean;
 }
 
 export interface ProjectMergeSuggestion {

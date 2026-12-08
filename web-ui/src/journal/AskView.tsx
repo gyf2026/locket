@@ -373,7 +373,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      <span>{turn.role === "user" ? t("我") : t("记忆手记")}</span>
+                      <span>{turn.role === "user" ? t("我") : t("记忆仓库")}</span>
                       {isLatestStreaming && (
                         <span className="inline-flex items-center gap-1.5 font-normal normal-case text-[var(--accent)]">
                           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />

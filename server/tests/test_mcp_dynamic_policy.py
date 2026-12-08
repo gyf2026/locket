@@ -69,7 +69,7 @@ def test_schema_v11_migrates_to_v12_preserving_sync_configs(tmp_path: Path) -> N
 
     migrated = Store(db, tmp_path / "audio")
     try:
-        assert int(migrated._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION == 13
+        assert int(migrated._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION
         cfg = migrated.get_sync_config("codex-main")
         assert cfg["sync_on_turn"] is True and cfg["last_seen_policy_version"] == ""
         assert cfg["initial_sync_completed_at"] is None and cfg["initial_sync_scopes"] == []

@@ -352,3 +352,59 @@ def test_profile_facts_rest_and_owner_protection(rt: Runtime) -> None:
     # 删除事实
     deleted = c.post("/api/admin/profile/facts/delete", json={"id": fact_id}, headers=W)
     assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+
+
+def test_board_alias_and_reverse_merge_undo_preserve_agent_identity(rt: Runtime) -> None:
+    store = rt.store
+    first = store.add_work_update(
+        source_name="codex-mac", project="第一项目", path="/Users/test/project",
+        summary="第一阶段完成", occurred_at=T0, ingested_at=T0,
+    )
+    second = store.add_work_update(
+        source_name="cursor-windows", project="第二项目", path="D:\\Projects\\other",
+        summary="等待 Windows 构建", occurred_at=T1, ingested_at=T1,
+    )
+    a, b = first["project_id"], second["project_id"]
+    c = local(rt)
+    assert c.post("/api/admin/projects/update", json={"id": a, "display_name": "看板名"}, headers=W).status_code == 200
+    assert c.get("/api/admin/projects?q=看板名").json()["items"][0]["id"] == a
+    assert store.find_project(project="看板名") is None
+    assert store.find_project(project="第一项目")["id"] == a
+    assert store.save_merge_suggestion(a, b, 0.95, "相似项目")
+    suggestion = store.list_merge_suggestions()[0]
+    merged = c.post("/api/admin/projects/merge_suggestions/resolve", json={
+        "id": suggestion["id"], "action": "accept", "target_id": a,
+    }, headers=W)
+    assert merged.json()["project"]["id"] == a
+    backfill = store.add_work_update(
+        source_name="cursor-windows", project="第二项目", summary="收到签名包", occurred_at=T2, ingested_at=T2,
+    )
+    assert backfill["project_id"] == a
+    detail = c.get(f"/api/admin/projects/detail?id={a}").json()
+    assert detail["project"]["devices"] == ["Windows", "macOS"]
+    assert detail["project"]["sources"] == ["codex-mac", "cursor-windows"]
+    history = c.get("/api/admin/projects/merges").json()["items"]
+    assert history[0]["source_id"] == b and history[0]["can_undo"]
+    undone = c.post("/api/admin/projects/merges/undo", json={"id": history[0]["id"]}, headers=W)
+    assert undone.json()["undone_at"]
+    assert [row["id"] for row in store.list_project_updates(b)] == [backfill["update_id"], second["update_id"]]
+    assert [row["id"] for row in store.list_project_updates(a)] == [first["update_id"]]
+    assert store.get_items([backfill["memory_id"]])[0].tags["topic"] == ["第二项目"]
+
+
+def test_topic_delete_modes_and_preview(rt: Runtime) -> None:
+    store = rt.store
+    source = store.ensure_source("notes", "system")
+    preserved = store.add_memory(source, "observation", "第一句。第二句。", tags={"topic": ["Alpha", "Beta"]})
+    removed = store.add_memory(source, "observation", "另一条记忆。", tags={"topic": ["Beta", "Gamma"]})
+    c = local(rt)
+    topics = {entry["name"]: entry for entry in c.get("/api/tags").json()["topics"]}
+    assert topics["Alpha"]["summary"] == "第一句。"
+    label_only = c.post("/api/admin/topics/delete", json={"name": "alpha", "action": "topic"}, headers=W)
+    assert label_only.json() == {"tags": 1, "memories": 0}
+    assert store.get_items([f"m:{preserved}"])[0].tags == {"topic": ["Beta"]}
+    trash = c.post("/api/admin/topics/delete", json={"name": "Gamma", "action": "memories"}, headers=W)
+    assert trash.json() == {"tags": 1, "memories": 1}
+    assert store.get_items([f"m:{removed}"]) == []
+    assert [item["count"] for item in c.get("/api/tags").json()["topics"]] == [1]
+    assert store.list_trash()["total"] == 1

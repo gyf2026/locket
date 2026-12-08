@@ -92,7 +92,7 @@ def dashboard_router(
         limit: int = Query(default=100, ge=1, le=200),
     ) -> dict[str, Any]:
         p = principal(request, token)
-        return {"topics": service.list_tags(p, "topic", limit=limit), "people": service.list_tags(p, "person", limit=limit)}
+        return {"topics": service.list_topic_directory(p, limit), "people": service.list_tags(p, "person", limit=limit)}
 
     @router.get("/api/day")
     def api_day(request: Request, token: str | None = Query(default=None), date: str | None = None) -> dict[str, Any]:

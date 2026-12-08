@@ -31,6 +31,7 @@ import { fmtTime, splitLines, type TranslateFn } from "../lib/format";
 import type {
   ProfileFact,
   ProjectDecision,
+  ProjectMergeRecord,
   ProjectMergeSuggestion,
   ProjectStatus,
   WorkProject,
@@ -171,6 +172,9 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
 
   const [projects, setProjects] = useState<WorkProject[]>([]);
   const [suggestions, setSuggestions] = useState<ProjectMergeSuggestion[]>([]);
+  const [mergeHistory, setMergeHistory] = useState<ProjectMergeRecord[]>([]);
+  const [suggestionTargets, setSuggestionTargets] = useState<Record<number, number>>({});
+  const [undoingId, setUndoingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [organizing, setOrganizing] = useState(false);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
@@ -208,14 +212,16 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
     try {
       const qs = new URLSearchParams({ status: statusFilter });
       if (query.trim()) qs.set("q", query.trim());
-      const [projRes, sugRes] = await Promise.all([
+      const [projRes, sugRes, historyRes] = await Promise.all([
         apiGet<{ items: WorkProject[]; pending_suggestions_count?: number }>(
           `/api/admin/projects?${qs.toString()}`,
         ),
         apiGet<{ items: ProjectMergeSuggestion[] }>(
           "/api/admin/projects/merge_suggestions?status=pending",
-        ).catch(() => ({ items: [] })),
+        ),
+        apiGet<{ items: ProjectMergeRecord[] }>("/api/admin/projects/merges"),
       ]);
+      setMergeHistory(historyRes.items ?? []);
       setProjects(projRes.items ?? []);
       setSuggestions(sugRes.items ?? []);
     } catch (err) {
@@ -302,7 +308,14 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
   const handleResolveSuggestion = async (id: number, action: "accept" | "dismiss") => {
     setResolvingId(id);
     try {
-      await apiPost("/api/admin/projects/merge_suggestions/resolve", { id, action });
+      await apiPost("/api/admin/projects/merge_suggestions/resolve", {
+        id, action, target_id: action === "accept" ? suggestionTargets[id] : undefined,
+      });
+      setSuggestionTargets((targets) => {
+        const next = { ...targets };
+        delete next[id];
+        return next;
+      });
       toast(action === "accept" ? t("已合并为同一项目") : t("已忽略合并建议"));
       await loadListAndSuggestions();
     } catch (err) {
@@ -312,9 +325,22 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
     }
   };
 
+  const handleUndoMerge = async (id: number) => {
+    setUndoingId(id);
+    try {
+      await apiPost("/api/admin/projects/merges/undo", { id });
+      toast(t("已撤销合并"));
+      await loadListAndSuggestions();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setUndoingId(null);
+    }
+  };
+
   const openEditModal = () => {
     if (!detailProject) return;
-    setEditName(detailProject.name);
+    setEditName(detailProject.display_name || "");
     setEditStatus((detailProject.status as ProjectStatus) || "active");
     setEditStage(detailProject.stage || "");
     setEditGoal(detailProject.goal || "");
@@ -330,7 +356,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
     try {
       const res = await apiPost<{ project: WorkProject }>("/api/admin/projects/update", {
         id: detailProject.id,
-        name: editName.trim() || detailProject.name,
+        display_name: editName.trim(),
         status: editStatus,
         stage: editStage.trim(),
         goal: editGoal.trim(),
@@ -449,7 +475,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
             <header className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="font-editorial m-0 text-2xl font-semibold text-[var(--text-primary)]">
-                  {detailProject.name}
+                  {detailProject.display_name || detailProject.name}
                 </h1>
                 <Badge tone={projectStatusTone(detailProject.status)}>
                   {projectStatusLabel(detailProject.status, t)}
@@ -464,14 +490,10 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                     <span>{detailProject.repo_fingerprint}</span>
                   </span>
                 )}
-                {detailProject.last_client && (
-                  <span>
-                    {t("最近活跃客户端：")}
-                    <strong className="font-medium text-[var(--text-primary)]">
-                      {detailProject.last_client}
-                    </strong>
-                  </span>
-                )}
+                {(detailProject.devices?.length ? detailProject.devices : [t("未知设备")]).map((device) => (
+                  <Badge key={device}>{t("设备 {0}", device)}</Badge>
+                ))}
+                {detailProject.sources?.map((source) => <Badge key={source}>{t("来源 {0}", source)}</Badge>)}
                 {detailProject.last_occurred_at && (
                   <span>
                     · {t("最近事件：")}
@@ -661,7 +683,8 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge tone="accent">{upd.source_name}</Badge>
+                            <Badge tone="accent">{t("来源 {0}", upd.source_name)}</Badge>
+                            <Badge>{t("设备 {0}", upd.device || t("未知设备"))}</Badge>
                             {upd.client_type && upd.client_type !== upd.source_name && (
                               <Badge>{upd.client_type}</Badge>
                             )}
@@ -716,13 +739,13 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                           </div>
                         )}
 
-                        {upd.merged_sources && upd.merged_sources.length > 0 && (
+                        {upd.merged_sources && upd.merged_sources.length > 1 && (
                           <div className="rounded bg-[var(--bg-secondary)]/45 px-2.5 py-1.5 text-[11px] text-[var(--text-muted)]">
                             {t("已折叠同源/去重上报 ({0})：", upd.merged_sources.length)}
                             {upd.merged_sources
                               .map(
                                 (ms) =>
-                                  `${ms.source_name}${ms.occurred_at ? ` (${fmtTime(ms.occurred_at, lang)})` : ""}`,
+                                  `${ms.source}${ms.device ? ` · ${ms.device}` : ""}${ms.at ? ` (${fmtTime(ms.at, lang)})` : ""}`,
                               )
                               .join(" · ")}
                           </div>
@@ -754,11 +777,13 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
           <div className="space-y-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--text-muted)]">{t("项目名称")}</span>
+                <span className="text-xs font-medium text-[var(--text-muted)]">{t("看板显示名称")}</span>
                 <input
                   type="text"
                   className="lk-input w-full text-sm"
                   value={editName}
+                  placeholder={detailProject?.name}
+                  maxLength={120}
                   onChange={(e) => setEditName(e.target.value)}
                 />
               </label>
@@ -876,7 +901,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                 >
                   {allProjectsForMerge.map((p) => (
                     <option key={p.id} value={String(p.id)}>
-                      {p.name} ({projectStatusLabel(p.status, t)}
+                      {p.display_name || p.name} ({projectStatusLabel(p.status, t)}
                       {p.repo_fingerprint ? ` · ${p.repo_fingerprint}` : ""})
                     </option>
                   ))}
@@ -934,14 +959,14 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                     <Button
                       size="sm"
                       variant="primary"
-                      disabled={resolvingId === sug.id}
+                      disabled={resolvingId !== null || !suggestionTargets[sug.id]}
                       onClick={() => handleResolveSuggestion(sug.id, "accept")}
                     >
                       {t("合并为同一项目")}
                     </Button>
                     <Button
                       size="sm"
-                      disabled={resolvingId === sug.id}
+                      disabled={resolvingId !== null}
                       onClick={() => handleResolveSuggestion(sug.id, "dismiss")}
                     >
                       {t("忽略")}
@@ -951,9 +976,24 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
               >
                 <div className="space-y-1 text-xs">
                   <div className="flex flex-wrap items-center gap-1.5 font-medium">
-                    <span>{sug.source_project.name}</span>
-                    <span>→</span>
-                    <span>{sug.target_project.name}</span>
+                    <label className="flex flex-wrap items-center gap-2">
+                      <span>{t("选择保留的项目")}</span>
+                      <select
+                        className="lk-input text-xs"
+                        value={suggestionTargets[sug.id] ?? ""}
+                        disabled={resolvingId !== null}
+                        onChange={(event) => setSuggestionTargets((prev) => ({
+                          ...prev, [sug.id]: Number(event.target.value),
+                        }))}
+                      >
+                        <option value="">{t("待选合并方向")}</option>
+                        {[[sug.source_project, sug.target_project], [sug.target_project, sug.source_project]].map(([source, target]) => (
+                          <option value={target.id} key={target.id}>
+                            {t("将 {0} 合并到 {1}", source.display_name || source.name, target.display_name || target.name)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     <Badge tone="accent">
                       {t("置信度 {0}%", Math.round(sug.confidence * 100))}
                     </Badge>
@@ -964,6 +1004,34 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
             ))}
           </div>
         </section>
+      )}
+
+      {mergeHistory.length > 0 && (
+        <details className="lk-card px-4 py-3 text-sm">
+          <summary className="cursor-pointer font-medium">{t("合并记录")}</summary>
+          <ul className="m-0 mt-2 list-none divide-y divide-[var(--border-hairline)] p-0">
+            {mergeHistory.map((record) => (
+              <li key={record.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div>
+                  <div>{t("将 {0} 合并到 {1}", record.source_name, record.target_name)}</div>
+                  <div className="text-xs text-[var(--text-muted)]">{fmtTime(record.merged_at, lang)}</div>
+                </div>
+                {record.undone_at ? (
+                  <Badge>{t("已撤销合并")} · {fmtTime(record.undone_at, lang)}</Badge>
+                ) : (
+                  <Button
+                    size="sm"
+                    disabled={!record.can_undo || undoingId !== null}
+                    title={record.can_undo ? undefined : t("先撤销目标项目的后续合并")}
+                    onClick={() => void handleUndoMerge(record.id)}
+                  >
+                    {t("撤销合并")}
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
 
       {/* Filter Bar */}
@@ -1037,7 +1105,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <h2 className="font-editorial m-0 truncate text-lg font-semibold text-[var(--text-primary)]">
-                        {proj.name}
+                        {proj.display_name || proj.name}
                       </h2>
                       {proj.repo_fingerprint && (
                         <div className="mt-1 inline-flex items-center gap-1 rounded bg-[var(--bg-secondary)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
@@ -1063,7 +1131,10 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2.5 text-xs text-[var(--text-muted)]">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {proj.last_client && <Badge>{proj.last_client}</Badge>}
+                      {(proj.devices?.length ? proj.devices : [t("未知设备")]).map((device) => (
+                        <Badge key={device}>{t("设备 {0}", device)}</Badge>
+                      ))}
+                      {proj.sources?.map((source) => <Badge key={source}>{t("来源 {0}", source)}</Badge>)}
                       {proj.last_occurred_at && (
                         <span>{fmtTime(proj.last_occurred_at, lang)}</span>
                       )}

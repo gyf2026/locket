@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, Hash, Loader2, Search, User, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, Hash, Loader2, Search, Trash2, User, X } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
+import { Modal } from "../components/Modal";
 import { EmptyState } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiGet } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import type { MemoryItem, TagCount, TagsResponse } from "../lib/types";
 import { navigateTo } from "../router";
@@ -26,7 +27,7 @@ export function TagDirectoryView({
   onInspect,
 }: TagDirectoryViewProps) {
   const { t, lang } = useI18n();
-  const { showError } = useToast();
+  const { showError, toast } = useToast();
 
   const [tags, setTags] = useState<TagCount[]>([]);
   const [loadingTags, setLoadingTags] = useState(true);
@@ -35,6 +36,12 @@ export function TagDirectoryView({
   const [hasMore, setHasMore] = useState(false);
   const [loadingItems, setLoadingItems] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+
+  const [deletingTag, setDeletingTag] = useState<TagCount | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const requestId = useRef(0);
+  const detailRef = useRef<HTMLElement>(null);
 
   const selected = selectedParam?.trim() || "";
   const routeBase = kind === "topic" ? "#/journal/topics" : "#/journal/people";
@@ -58,11 +65,14 @@ export function TagDirectoryView({
     return () => {
       cancelled = true;
     };
-  }, [kind, showError]);
+  }, [kind, revision, showError]);
 
   const loadMatches = useCallback(
     async (tagName: string, offset = 0, append = false) => {
+      const id = ++requestId.current;
       if (!tagName) {
+        setLoadingItems(false);
+        setLoadingMore(false);
         setItems([]);
         setHasMore(false);
         return;
@@ -77,14 +87,18 @@ export function TagDirectoryView({
         const res = await apiGet<{ items: MemoryItem[]; has_more?: boolean }>(
           `/api/admin/search?${qs.toString()}`,
         );
+        if (id !== requestId.current) return;
         setItems((prev) => (append ? [...prev, ...(res.items || [])] : res.items || []));
         setHasMore(Boolean(res.has_more));
       } catch (err) {
+        if (id !== requestId.current) return;
         showError(err);
         if (!append) setItems([]);
       } finally {
-        setLoadingItems(false);
-        setLoadingMore(false);
+        if (id === requestId.current) {
+          setLoadingItems(false);
+          setLoadingMore(false);
+        }
       }
     },
     [kind, showError],
@@ -92,7 +106,11 @@ export function TagDirectoryView({
 
   useEffect(() => {
     void loadMatches(selected, 0, false);
-  }, [selected, loadMatches]);
+  }, [selected, loadMatches, revision]);
+
+  useEffect(() => {
+    if (selected) detailRef.current?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
 
   useEffect(() => {
     if (!updatedMemory) return;
@@ -111,6 +129,25 @@ export function TagDirectoryView({
       return;
     }
     navigateTo(`${routeBase}?${new URLSearchParams({ selected: name })}`);
+  };
+
+  const handleDelete = async (action: "topic" | "memories") => {
+    if (!deletingTag) return;
+    setDeleting(true);
+    try {
+      const result = await apiPost<{ memories: number }>("/api/admin/topics/delete", {
+        name: deletingTag.name, action,
+      });
+      setTags((prev) => prev.filter((tag) => tag.name !== deletingTag.name));
+      if (selected === deletingTag.name) selectTag("");
+      setDeletingTag(null);
+      setRevision((value) => value + 1);
+      toast(action === "topic" ? t("已删除主题") : t("已将 {0} 条记忆移入回收站", result.memories));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -164,28 +201,50 @@ export function TagDirectoryView({
           {filteredTags.map((tag) => {
             const active = tag.name === selected;
             return (
-              <button
+              <div
                 key={tag.name}
-                type="button"
-                onClick={() => selectTag(active ? "" : tag.name)}
-                className={`flex flex-col gap-1.5 rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
+                className={`flex items-start gap-2 rounded-xl border p-3.5 transition-colors ${
                   active
                     ? "border-[var(--accent)] bg-[var(--accent-soft)]/50"
                     : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)]/40"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-editorial text-base font-semibold text-[var(--text-primary)]">
-                    {kind === "topic" ? `# ${tag.name}` : tag.name}
-                  </span>
-                  <Badge tone={active ? "accent" : "neutral"}>{t("共 {0} 条", tag.count)}</Badge>
-                </div>
-                {tag.last && (
-                  <div className="text-xs text-[var(--text-muted)]">
-                    {t("最近活跃：{0}", fmtTime(tag.last, lang))}
+                <button
+                  type="button"
+                  onClick={() => selectTag(active ? "" : tag.name)}
+                  aria-expanded={active}
+                  aria-controls={active ? "tag-details" : undefined}
+                  className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5 text-left"
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="truncate font-editorial text-base font-semibold text-[var(--text-primary)]">
+                      {kind === "topic" ? `# ${tag.name}` : tag.name}
+                    </span>
+                    <Badge tone={active ? "accent" : "neutral"}>{t("共 {0} 条", tag.count)}</Badge>
                   </div>
+                  {tag.summary && (
+                    <span className="w-full truncate text-sm text-[var(--text-primary)]" title={tag.summary}>
+                      {tag.summary}
+                    </span>
+                  )}
+                  {tag.last && (
+                    <div className="text-xs text-[var(--text-muted)]">
+                      {t("最近活跃：{0}", fmtTime(tag.last, lang))}
+                    </div>
+                  )}
+                </button>
+                {kind === "topic" && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={t("删除主题「{0}」", tag.name)}
+                    title={t("删除主题「{0}」", tag.name)}
+                    onClick={() => setDeletingTag(tag)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
@@ -193,7 +252,7 @@ export function TagDirectoryView({
 
       {/* Selected tag detail panel */}
       {selected ? (
-        <section className="space-y-4 border-t border-[var(--border-hairline)] pt-5">
+        <section id="tag-details" ref={detailRef} className="space-y-4 border-t border-[var(--border-hairline)] pt-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-editorial m-0 text-xl font-semibold text-[var(--text-primary)]">
               {kind === "topic" ? t("「{0}」的结果", selected) : t("{0} 的记忆", selected)}
@@ -255,6 +314,25 @@ export function TagDirectoryView({
           </p>
         )
       )}
+      <Modal
+        open={Boolean(deletingTag)}
+        title={t("删除主题「{0}」", deletingTag?.name || "")}
+        onClose={() => { if (!deleting) setDeletingTag(null); }}
+        footer={<Button disabled={deleting} onClick={() => setDeletingTag(null)}>{t("取消")}</Button>}
+      >
+        <div className="space-y-4">
+          <div className="space-y-1">
+            <p className="m-0 text-sm">{t("移除「{0}」标签，保留所有记忆。", deletingTag?.name || "")}</p>
+            <Button size="sm" disabled={deleting} onClick={() => void handleDelete("topic")}>{t("只删除主题")}</Button>
+          </div>
+          <div className="space-y-1">
+            <p className="m-0 text-sm">{t("将带有此标签的 {0} 条记忆移入回收站，也会从其他主题中移除这些记忆。", deletingTag?.count || 0)}</p>
+            <Button size="sm" variant="danger" disabled={deleting} onClick={() => void handleDelete("memories")}>
+              {t("删除相关记忆")}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

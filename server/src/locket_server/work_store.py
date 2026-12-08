@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS work_projects (
     id INTEGER PRIMARY KEY,
     slug TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
     repo_fingerprint TEXT NOT NULL DEFAULT '',
     workspace_paths_json TEXT NOT NULL DEFAULT '[]',
     aliases_json TEXT NOT NULL DEFAULT '[]',
@@ -54,6 +55,7 @@ CREATE INDEX IF NOT EXISTS work_projects_status ON work_projects(status, last_oc
 CREATE TABLE IF NOT EXISTS work_updates (
     id INTEGER PRIMARY KEY,
     project_id INTEGER REFERENCES work_projects(id) ON DELETE SET NULL,
+    origin_project_id INTEGER REFERENCES work_projects(id) ON DELETE SET NULL,
     source_name TEXT NOT NULL,
     client_type TEXT NOT NULL DEFAULT '',
     event_id TEXT NOT NULL DEFAULT '',
@@ -91,6 +93,7 @@ CREATE TABLE IF NOT EXISTS user_profile_facts (
     statement TEXT NOT NULL,
     normalized_statement TEXT NOT NULL,
     scope_project_id INTEGER REFERENCES work_projects(id) ON DELETE SET NULL,
+    origin_project_id INTEGER REFERENCES work_projects(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'conflict', 'archived')),
     confidence REAL NOT NULL DEFAULT 0.8,
     source_name TEXT NOT NULL,
@@ -143,6 +146,45 @@ CREATE TABLE IF NOT EXISTS project_merge_suggestions (
     UNIQUE(source_project_id, target_project_id)
 );
 """
+
+
+JOURNAL_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS project_merges (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES work_projects(id),
+    target_id INTEGER NOT NULL REFERENCES work_projects(id),
+    source_name TEXT NOT NULL,
+    target_name TEXT NOT NULL,
+    merged_at TEXT NOT NULL,
+    undone_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS project_merges_active_source ON project_merges(source_id) WHERE undone_at IS NULL;
+CREATE TABLE IF NOT EXISTS commitment_reviews (
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    evidence_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK(status IN ('completed', 'superseded')),
+    PRIMARY KEY(memory_id, category, item_key)
+);
+"""
+
+def infer_work_device(source: str = "", client: str = "", path: str = "") -> str:
+    """Return an OS family when the report identifies one."""
+    if _WIN_DRIVE_PATH_RE.match(path) or path.startswith("\\\\"):
+        return "Windows"
+    if path.startswith("/Users/"):
+        return "macOS"
+    for pattern, label in (
+        (r"\b(?:windows|win(?:10|11)?)\b", "Windows"),
+        (r"\b(?:mac|macos|darwin|osx)\b", "macOS"),
+        (r"\b(?:linux|ubuntu|debian|fedora)\b", "Linux"),
+    ):
+        if re.search(pattern, f"{source} {client}", re.IGNORECASE):
+            return label
+    if path.startswith("/home/"):
+        return "Linux"
+    return ""
 
 
 _DEFAULT_GIT_PORTS = {80, 443, 22}

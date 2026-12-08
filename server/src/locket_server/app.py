@@ -248,9 +248,9 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         await asyncio.to_thread(heartbeat, rt.store, runtime)
 
     async def summarize() -> None:
-        result = await asyncio.to_thread(rt.summarizer.tick, utcnow())
-        if result["summaries"] or result["profiles"]:
-            log.info("整理完成: 新摘要 %s 条,新画像 %s 条", result["summaries"], result["profiles"])
+        result = await asyncio.to_thread(rt.summarizer.tick, utcnow(), run_reviews=False)
+        if result["summaries"]:
+            log.info("整理完成: 新摘要 %s 条", result["summaries"])
         if rt.work_organizer is not None:
             work_res = await asyncio.to_thread(rt.work_organizer.tick, utcnow())
             if work_res.get("organized") or work_res.get("suggestions"):
@@ -259,6 +259,10 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
                     work_res.get("organized"),
                     work_res.get("suggestions"),
                 )
+
+    async def review_journal() -> None:
+        if profiles := await asyncio.to_thread(rt.summarizer.review_tick, utcnow()):
+            log.info("复核完成: 新画像 %s 条", profiles)
 
     async def index() -> None:
         if rt.semantic is not None and rt.semantic.ready():
@@ -294,6 +298,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         tasks = [
             asyncio.create_task(_every(HEARTBEAT_S, beat, "heartbeat")),
             asyncio.create_task(_every(lambda: rt.cfg.summarize_interval_minutes * 60, summarize, "summarize")),
+            asyncio.create_task(_every(60, review_journal, "review-journal")),
             asyncio.create_task(_every(PURGE_EVERY_S, purge, "purge")),
             asyncio.create_task(_every(PURGE_EVERY_S, auto_backup, "backup")),
             asyncio.create_task(_every(INDEX_EVERY_S, index, "index")),

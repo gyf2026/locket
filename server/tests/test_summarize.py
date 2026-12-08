@@ -195,3 +195,30 @@ def test_profile_uses_corrections(store: Store) -> None:
     assert "已更正" in system
     line = next(x for x in user.splitlines() if "老李" in x)
     assert "已更正" in line and "名字听错了" in line
+
+
+def test_six_hour_review_uses_recent_agent_evidence(store: Store) -> None:
+    source = store.ensure_source("owner-note", "system")
+    todo = store.add_memory(
+        source, "observation", "待提交报告", details={"my_todos": ["提交报告"]},
+        created_at=NOW - timedelta(hours=8),
+    )
+    initial = FakeChatClient(["- 正在准备报告", '{"reviews":[]}'])
+    summarizer = Summarizer(store, initial, SH)
+    assert summarizer.review_tick(NOW) == 1
+    evidence = store.add_work_update(
+        source_name="codex", project="报告", summary="已提交最终报告", completed=["提交报告"],
+        occurred_at=NOW + timedelta(hours=1), ingested_at=NOW + timedelta(hours=2),
+    )["memory_id"]
+    fake = FakeChatClient([
+        "- 报告已提交", f'{{"reviews":[{{"item":1,"status":"completed","evidence":"{evidence}"}}]}}',
+    ])
+    summarizer.chat = fake
+    assert summarizer.review_tick(NOW + timedelta(hours=5)) == 0
+    assert fake.requests == []
+    assert summarizer.review_tick(NOW + timedelta(hours=6)) == 1
+    assert "已提交最终报告" in fake.requests[0]["messages"][-1]["content"]
+    item = store.list_commitments(status="open")["items"][0]
+    assert item["review"] == {"status": "completed", "evidence_id": evidence} and not item["done"]
+    store.set_commitment_done(f"m:{todo}", item["category"], item["item_key"], False, "owner")
+    assert store.list_commitments(status="open")["items"][0]["review"] is None

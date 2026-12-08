@@ -4,6 +4,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-08
+
+- Choose which project to keep when accepting a duplicate suggestion. Merge history supports undo, including reports matched to the restored project while it was merged.
+- Set a board display name without changing Agent matching. The board labels the reporting sources and device platforms it can identify.
+- Topic cards show a one-line preview and expand to show related memories. Remove a topic label or move its tagged memories to Trash directly from the card.
+- When the memory organization model is configured, review the long-term profile and commitments every six hours using recent memories and Agent reports. Commitment suggestions include links to the evidence and preserve manually recorded status.
+- Rename the Journal to Memory Library.
+
 ### Added
 
 - **Initial full sync -> incremental sync for first-time MCP Agents.** First-time Agents (`sync_policy.sync_mode == "initial_full"`, `pending_actions` includes `initial_full_sync`, or `_locket_update` on first normal tool call) perform a one-time baseline full sync strictly within their authorized read/write categories, confirm via `ack_sync_status(mode="initial_full", initial_sync_completed=True)`, and automatically transition to configured incremental sync (`sync_policy.recommended_since`, turn sync, scheduled digest catch-up, auto profile reporting).
@@ -42,6 +50,7 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/gyf2026/locket/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/gyf2026/locket/compare/a6bd892...v1.0.0
 [0.1.0]: https://github.com/gyf2026/locket/tree/a6bd892

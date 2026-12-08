@@ -1450,7 +1450,10 @@ class AdminService:
         except ValueError as err:
             raise InvalidInput(str(err)) from None
         pending_count = len(self.store.list_merge_suggestions(status="pending"))
-        return {"items": items, "pending_suggestions_count": pending_count}
+        return {
+            "items": [{**item, **self.store.project_provenance(item["id"])} for item in items],
+            "pending_suggestions_count": pending_count,
+        }
 
     def get_project_detail(self, p: Principal, project_id: Any) -> dict[str, Any]:
         self._admin(p)
@@ -1464,7 +1467,7 @@ class AdminService:
         facts = self.store.list_profile_facts(
             status="active", scope_project_id=proj["id"], include_global=False, limit=100,
         )
-        return {"project": proj, "updates": updates, "facts": facts}
+        return {"project": {**proj, **self.store.project_provenance(proj["id"])}, "updates": updates, "facts": facts}
 
     def update_project(
         self,
@@ -1472,6 +1475,7 @@ class AdminService:
         project_id: int,
         *,
         name: str | None = None,
+        display_name: str | None = None,
         goal: str | None = None,
         status: str | None = None,
         stage: str | None = None,
@@ -1487,6 +1491,7 @@ class AdminService:
             proj = self.store.update_project_fields(
                 project_id,
                 name=name,
+                display_name=display_name,
                 goal=goal,
                 status=status,
                 stage=stage,
@@ -1500,7 +1505,7 @@ class AdminService:
         except ValueError as err:
             raise InvalidInput(str(err)) from None
         self.store.add_admin_log(p.name, "update_project", f"id={project_id}")
-        return {"project": proj}
+        return {"project": {**proj, **self.store.project_provenance(proj["id"])}}
 
     def merge_projects(self, p: Principal, source_id: int, target_id: int) -> dict[str, Any]:
         self._admin(p)
@@ -1511,6 +1516,27 @@ class AdminService:
         self.store.add_admin_log(p.name, "merge_projects", f"source={source_id} target={target_id}")
         return {"project": proj}
 
+    def list_project_merges(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        return {"items": self.store.list_project_merges()}
+
+    def undo_project_merge(self, p: Principal, merge_id: int) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            result = self.store.undo_project_merge(merge_id)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "undo_project_merge", f"id={merge_id}")
+        return result
+
+    def journal_review_status(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        def last_review(name: str) -> str | None:
+            job = self.store.get_job(name)
+            return job.last_run_at if job else None
+
+        return {"profile": last_review("profile_review"), "commitments": last_review("commitment_review")}
+
     def list_merge_suggestions(self, p: Principal, status: str = "pending") -> dict[str, Any]:
         self._admin(p)
         clean_status = (status or "pending").strip()
@@ -1518,10 +1544,12 @@ class AdminService:
             raise InvalidInput("status 只能是 pending、accepted、dismissed 或 all")
         return {"items": self.store.list_merge_suggestions(status=clean_status)}
 
-    def resolve_merge_suggestion(self, p: Principal, suggestion_id: int, action: str) -> dict[str, Any]:
+    def resolve_merge_suggestion(
+        self, p: Principal, suggestion_id: int, action: str, target_id: int | None = None,
+    ) -> dict[str, Any]:
         self._admin(p)
         try:
-            res = self.store.resolve_merge_suggestion(suggestion_id, action)
+            res = self.store.resolve_merge_suggestion(suggestion_id, action, target_id=target_id)
         except ValueError as err:
             raise InvalidInput(str(err)) from None
         self.store.add_admin_log(p.name, "resolve_merge_suggestion", f"id={suggestion_id} action={action}")

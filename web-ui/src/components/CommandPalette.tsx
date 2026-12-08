@@ -48,7 +48,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
       {
         id: "journal-timeline",
         label: t("时间线"),
-        subtitle: t("记忆手记"),
+        subtitle: t("记忆仓库"),
         hash: "#/journal/timeline",
         keywords: "timeline journal memories 记忆 时间线",
         icon: <Sparkles className="h-4 w-4" aria-hidden="true" />,
@@ -56,7 +56,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
       {
         id: "journal-ask",
         label: t("问记忆"),
-        subtitle: t("记忆手记"),
+        subtitle: t("记忆仓库"),
         hash: "#/journal/ask",
         keywords: "ask ai chat qa 问答 问记忆",
         icon: <MessageSquare className="h-4 w-4" aria-hidden="true" />,
@@ -64,7 +64,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
       {
         id: "journal-search",
         label: t("检索"),
-        subtitle: t("记忆手记"),
+        subtitle: t("记忆仓库"),
         hash: "#/journal/search",
         keywords: "search find filter 检索 搜索",
         icon: <Search className="h-4 w-4" aria-hidden="true" />,
@@ -72,7 +72,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
       {
         id: "journal-sources",
         label: t("来源"),
-        subtitle: t("记忆手记"),
+        subtitle: t("记忆仓库"),
         hash: "#/journal/sources",
         keywords: "sources devices agents origin 来源 设备",
         icon: <Layers className="h-4 w-4" aria-hidden="true" />,
