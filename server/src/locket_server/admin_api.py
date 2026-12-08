@@ -770,12 +770,14 @@ def web_router() -> APIRouter:
     async def recorder_download(filename: str) -> Response:
         if filename not in {
             "recorder-locket-macos-arm64.zip", "recorder-locket-macos-x64.zip", "recorder-locket-windows-x64.zip",
+            "recorder-locket-windows-x64-setup.exe",
         }:
             return Response(status_code=404)
         directory = Path(__file__).resolve().parents[3] / "desktop" / "dist"
         local = directory / filename
         if local.is_file():
-            return FileResponse(local, filename=filename, media_type="application/zip")
+            media_type = "application/zip" if filename.endswith(".zip") else "application/octet-stream"
+            return FileResponse(local, filename=filename, media_type=media_type)
         return RedirectResponse(f"https://github.com/gyf2026/locket/releases/latest/download/{filename}")
 
     @router.get("/", include_in_schema=False)

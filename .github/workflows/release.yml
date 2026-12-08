@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - { runner: macos-latest, platform: darwin, arch: arm64 }
-          - { runner: macos-latest, platform: darwin, arch: x64 }
+          - { runner: macos-15-intel, platform: darwin, arch: x64 }
           - { runner: windows-latest, platform: win32, arch: x64 }
     runs-on: ${{ matrix.runner }}
     steps:
@@ -34,6 +34,16 @@ jobs:
         if: runner.os == 'Windows'
         with:
           python-version: "3.13"
+      - name: Locate Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path -LiteralPath $compiler)) {
+            choco install innosetup --version=6.7.1 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the Inno Setup compiler' }
+          }
+          "ISCC_PATH=$compiler" >> $env:GITHUB_ENV
       - run: npm --prefix desktop ci
       - run: npm --prefix desktop test
       - run: npm --prefix desktop run package -- ${{ matrix.platform }} ${{ matrix.arch }}
@@ -54,10 +64,16 @@ jobs:
               throw "Missing extracted recorder file $file"
             }
           }
+      - name: Verify Windows installer and uninstaller
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./desktop/test/windows-installer.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
-          path: desktop/dist/*.zip
+          path: |
+            desktop/dist/*.zip
+            desktop/dist/*-setup.exe
           if-no-files-found: error
           compression-level: 0
 
@@ -132,7 +148,7 @@ jobs:
 
       - name: Generate release checksums
         working-directory: dist-assets
-        run: sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+        run: sha256sum *.tar.gz *.zip *.exe > SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -145,4 +161,5 @@ jobs:
             dist-assets/locket-${{ steps.pkg.outputs.tag }}.tar.gz
             dist-assets/locket-${{ steps.pkg.outputs.tag }}.zip
             dist-assets/recorder-locket-*.zip
+            dist-assets/recorder-locket-windows-x64-setup.exe
             dist-assets/SHA256SUMS.txt

@@ -480,6 +480,18 @@ def test_recorder_local_and_remote_config_and_upload(rt: Runtime) -> None:
     assert not rt.store.verify_token(console_token)
 
 
+def test_windows_installer_redirects_to_official_release(rt: Runtime) -> None:
+    filename = "recorder-locket-windows-x64-setup.exe"
+    response = local(rt).get(f"/downloads/{filename}", follow_redirects=False)
+    if response.status_code == 200:
+        assert response.headers["Content-Type"] == "application/octet-stream"
+        assert filename in response.headers["Content-Disposition"]
+    else:
+        assert response.status_code == 307
+        assert response.headers["Location"] == f"https://github.com/gyf2026/locket/releases/latest/download/{filename}"
+    assert local(rt).get("/downloads/arbitrary.exe").status_code == 404
+
+
 def test_mic_handoff_requires_direct_local_requests(rt: Runtime) -> None:
     path = "/api/recordings/local-mic/" + "a" * 32
     headers = {"X-Locket-Recorder": "1"}

@@ -15,7 +15,10 @@ const DOWNLOADS = {
     { file: "recorder-locket-macos-arm64.zip", label: "下载 macOS · Apple 芯片" },
     { file: "recorder-locket-macos-x64.zip", label: "下载 macOS · Intel" },
   ],
-  windows: [{ file: "recorder-locket-windows-x64.zip", label: "下载 Windows · x64" }],
+  windows: [
+    { file: "recorder-locket-windows-x64-setup.exe", label: "下载 Windows 安装程序 · x64" },
+    { file: "recorder-locket-windows-x64.zip", label: "下载 Windows 便携版 · ZIP" },
+  ],
 };
 
 function downloadConfig(config: { name: string }) {
@@ -57,8 +60,9 @@ export function DesktopSetup({ platform, access, onCreated }: {
     }>
       <div className="space-y-5">
         <div className="flex flex-wrap gap-2">
-          {DOWNLOADS[platform].map(item => (
-            <a key={item.file} href={"/downloads/" + item.file} className="lk-btn px-3 py-1.5 text-sm">
+          {DOWNLOADS[platform].map((item, index) => (
+            <a key={item.file} href={"/downloads/" + item.file}
+              className={`lk-btn px-3 py-1.5 text-sm${platform === "windows" && index === 0 ? " lk-btn-primary" : ""}`}>
               <Download className="h-4 w-4" aria-hidden="true" /> {t(item.label)}
             </a>
           ))}

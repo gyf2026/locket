@@ -1,0 +1,36 @@
+[Setup]
+AppId=LocketRecorder
+AppName=Locket Recorder
+AppVersion={#AppVersion}
+AppPublisher=Locket contributors
+AppPublisherURL=https://github.com/gyf2026/locket
+DefaultDirName={localappdata}\Programs\Locket Recorder
+DefaultGroupName=Locket Recorder
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayIcon={app}\Locket Recorder.exe
+OutputBaseFilename=recorder-locket-windows-x64-setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinese"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[Files]
+Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\Locket Recorder.exe"; Description: "{cm:LaunchProgram,Locket Recorder}"; Flags: nowait postinstall skipifsilent

@@ -40,6 +40,14 @@ try {
   } else {
     const python = process.platform === "win32" ? "python" : "python3";
     execFileSync(python, [path.join(directory, "package-windows.py"), result, pendingArchive], { stdio: "inherit" });
+    if (process.platform === "win32" && arch === "x64") {
+      const compiler = process.env.ISCC_PATH || path.join(process.env["ProgramFiles(x86)"], "Inno Setup 6", "ISCC.exe");
+      execFileSync(compiler, ["/Qp", `/O${staging}`, `/DAppVersion=${pkg.version}`, `/DAppSource=${result}`,
+        path.join(directory, "windows-installer.iss")], { stdio: "inherit" });
+      const installerName = "recorder-locket-windows-x64-setup.exe";
+      await rename(path.join(staging, installerName), path.join(out, installerName));
+      console.log(path.join(out, installerName));
+    }
   }
   await rename(pendingArchive, archive);
   console.log(archive);
