@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -42,8 +43,18 @@ try {
     execFileSync(python, [path.join(directory, "package-windows.py"), result, pendingArchive], { stdio: "inherit" });
     if (process.platform === "win32" && arch === "x64") {
       const compiler = process.env.ISCC_PATH || path.join(process.env["ProgramFiles(x86)"], "Inno Setup 6", "ISCC.exe");
+      // Inno Setup 6.7.1 ships without Simplified Chinese. Use its upstream translation.
+      const translation = await fetch("https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_1/Files/Languages/Unofficial/ChineseSimplified.isl",
+        { signal: AbortSignal.timeout(30_000) });
+      if (!translation.ok) throw new Error(`Could not download the Inno Setup translation (${translation.status})`);
+      const messages = Buffer.from(await translation.arrayBuffer());
+      if (createHash("sha256").update(messages).digest("hex") !== "7d544b9bb1d142cfa11f2e5d3cc8abe2e55f8e066c5124e3772675aa236e1278") {
+        throw new Error("Inno Setup translation checksum did not match");
+      }
+      const chinese = path.join(staging, "ChineseSimplified.isl");
+      await writeFile(chinese, messages);
       execFileSync(compiler, ["/Qp", `/O${staging}`, `/DAppVersion=${pkg.version}`, `/DAppSource=${result}`,
-        path.join(directory, "windows-installer.iss")], { stdio: "inherit" });
+        `/DChineseMessages=${chinese}`, path.join(directory, "windows-installer.iss")], { stdio: "inherit" });
       const installerName = "recorder-locket-windows-x64-setup.exe";
       await rename(path.join(staging, installerName), path.join(out, installerName));
       console.log(path.join(out, installerName));

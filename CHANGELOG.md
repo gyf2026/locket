@@ -4,7 +4,7 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
-## [1.0.8] - 2026-12-08
+## [1.0.9] - 2026-12-08
 
 - Publish a per-user Windows recorder installer with Simplified Chinese and English setup, desktop and Start menu shortcuts, and standard Windows uninstall support. Keep a portable ZIP available.
 
@@ -83,8 +83,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.8...HEAD
-[1.0.8]: https://github.com/gyf2026/locket/compare/v1.0.7...v1.0.8
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.9...HEAD
+[1.0.9]: https://github.com/gyf2026/locket/compare/v1.0.7...v1.0.9
 [1.0.7]: https://github.com/gyf2026/locket/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/gyf2026/locket/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/gyf2026/locket/compare/v1.0.4...v1.0.5

@@ -8,7 +8,7 @@ $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Locke
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Locket Recorder.lnk'
 $startLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Locket Recorder.lnk'
 
-$setupArgs = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=`"$destination`""
+$setupArgs = "/LANG=chinese /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=`"$destination`""
 $setup = Start-Process -FilePath $installer -ArgumentList $setupArgs -Wait -PassThru
 if ($setup.ExitCode -ne 0) { throw "Installation failed with exit code $($setup.ExitCode)" }
 foreach ($file in @($binary, $uninstaller, (Join-Path $destination 'resources\app.asar'))) {
