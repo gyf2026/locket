@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.14] - 2026-12-08
+
+- Unify the desktop recorder setup selector to always present Local, LAN, and Public (including Tailscale Funnel) modes, with inline enablement for LAN, token protection, automatic Tailscale Funnel setup, and custom public HTTPS addresses.
+
 ## [1.0.13] - 2026-12-08
 
 - Remove raw stage badges from project board cards, hide redundant status badges on single-status tabs, localize stage labels in project detail/timeline views, normalize client display names on origin pills, and standardize canonical stage values in MCP/Skill guidance.
@@ -87,7 +91,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.13...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.14...HEAD
+[1.0.14]: https://github.com/gyf2026/locket/compare/v1.0.13...v1.0.14
 [1.0.13]: https://github.com/gyf2026/locket/compare/v1.0.12...v1.0.13
 [1.0.12]: https://github.com/gyf2026/locket/compare/v1.0.7...v1.0.12
 [1.0.7]: https://github.com/gyf2026/locket/compare/v1.0.6...v1.0.7
