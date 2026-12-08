@@ -512,6 +512,12 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 </Banner>
               )}
 
+              {micStatus?.state === "local_client" && (
+                <Banner tone="info">
+                  {t("已启用本地客户端（{0}），后台内置麦克风已自动关闭，默认使用桌面客户端录音。如需恢复后台内置麦克风，请在「设备列表」移除本地客户端。", micStatus.local_client || "")}
+                </Banner>
+              )}
+
               <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-sm">
                 <dt className="text-[var(--text-muted)]">{t("状态")}</dt>
                 <dd className="m-0">
@@ -529,10 +535,15 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 </dd>
               </dl>
 
-              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+              <label
+                className={`inline-flex items-center gap-2 text-sm ${
+                  micStatus?.state === "local_client" ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                }`}
+              >
                 <input
                   type="checkbox"
-                  checked={mic.enabled}
+                  disabled={micStatus?.state === "local_client"}
+                  checked={micStatus?.state === "local_client" ? false : mic.enabled}
                   onChange={(e) => handleToggleMic(e.target.checked)}
                 />
                 <span>{t("启用电脑麦克风(写入配置,下次启动仍然有效)")}</span>
@@ -540,12 +551,12 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
               <label
                 className={`flex items-center gap-2 text-sm ${
-                  mic.enabled ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
+                  mic.enabled && micStatus?.state !== "local_client" ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
                 }`}
               >
                 <input
                   type="checkbox"
-                  disabled={!mic.enabled}
+                  disabled={!mic.enabled || micStatus?.state === "local_client"}
                   checked={Boolean(mic.auto_start)}
                   onChange={(e) => handleToggleMicAutoStart(e.target.checked)}
                 />
@@ -556,6 +567,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 <select
                   aria-label={t("音频输入设备")}
                   className="lk-input min-w-60 text-sm"
+                  disabled={micStatus?.state === "local_client"}
                   value={selectedDevice}
                   onChange={(e) => setSelectedDevice(e.target.value)}
                 >
@@ -570,7 +582,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                     );
                   })}
                 </select>
-                <Button onClick={handleApplyDevice}>{t("使用这个设备")}</Button>
+                <Button disabled={micStatus?.state === "local_client"} onClick={handleApplyDevice}>{t("使用这个设备")}</Button>
               </div>
 
               <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">

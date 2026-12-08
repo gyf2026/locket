@@ -338,6 +338,9 @@ class Pipeline:
 # ---- 会话:每个来源连接一个 ----
 
 
+DESKTOP_HEARTBEAT_TTL_S = 35.0
+
+
 @dataclass
 class SourceState:
     name: str
@@ -348,20 +351,27 @@ class SourceState:
     connected_at: str | None = None
     last_audio_at: str | None = None
     last_contact_at: str | None = None
+    verified_at: str | None = None
+    last_heartbeat_at: datetime | None = None
     bytes_received: int = 0
     mode: str | None = None  # 小智设备:listening / paused / speaking
 
     def to_dict(self) -> dict[str, Any]:
+        heartbeat_online = bool(
+            self.last_heartbeat_at is not None
+            and (utcnow() - self.last_heartbeat_at).total_seconds() <= DESKTOP_HEARTBEAT_TTL_S
+        )
         return {
             "mode": self.mode,
             "name": self.name,
             "kind": self.kind,
-            "online": self.connections > 0,
+            "online": self.connections > 0 or heartbeat_online,
             "muted": self.muted,
             "paused": self.paused,
             "connected_at": self.connected_at,
             "last_audio_at": self.last_audio_at,
             "last_contact_at": self.last_contact_at,
+            "verified_at": self.verified_at,
             "bytes_received": self.bytes_received,
         }
 
@@ -510,12 +520,34 @@ class Ingest:
             state = self._states.setdefault(name, SourceState(name, "device"))
             state.last_contact_at = to_iso(utcnow())
 
-    def note_recording_received(self, name: str, size: int) -> None:
-        """补传是一次 HTTP 上传，更新最近收音时间但不假定设备保持在线。"""
+    def note_recording_heartbeat(self, name: str) -> bool:
+        """记录录音客户端心跳并返回是否首次通过连接测试。"""
         with self._lock:
             state = self._states.setdefault(name, SourceState(name, "device"))
-            state.last_audio_at = state.last_contact_at = to_iso(utcnow())
+            first_verified = state.verified_at is None
+            now = utcnow()
+            now_iso = to_iso(now)
+            state.last_contact_at = now_iso
+            state.last_heartbeat_at = now
+            state.verified_at = state.verified_at or now_iso
+            return first_verified
+
+    def note_recording_received(self, name: str, size: int) -> None:
+        """补传是一次 HTTP 上传，更新最近收音时间与心跳窗口。"""
+        with self._lock:
+            state = self._states.setdefault(name, SourceState(name, "device"))
+            now = utcnow()
+            now_iso = to_iso(now)
+            state.last_audio_at = state.last_contact_at = now_iso
+            state.last_heartbeat_at = now
+            state.verified_at = state.verified_at or now_iso
             state.bytes_received += size
+
+    def clear_source_state(self, name: str) -> None:
+        with self._lock:
+            state = self._states.get(name)
+            if state is not None and state.connections <= 0:
+                self._states.pop(name, None)
 
     def is_paused(self, name: str) -> bool:
         with self._lock:

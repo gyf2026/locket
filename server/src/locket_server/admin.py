@@ -349,23 +349,32 @@ class AdminService:
         live = {s["name"]: s for s in ingest.sources_status()} if ingest is not None else {}
         paused = ingest.paused_names() if ingest is not None else set()
         mgr = self.rt.sources
+        verified_map = self.store.get_recorder_verified_map()
         names = {s.name: s.kind for s in self.store.list_sources() if s.kind in {"device", "mic"}}
         names.update({d.name: "device" for d in self.store.list_devices(approved_only=True)})
+        for tok in self.store.list_tokens():
+            if not tok.revoked_at and tok.client in {"macos", "windows"}:
+                names.setdefault(tok.name, "device")
         names.update({n: s["kind"] for n, s in live.items()})
         out: list[dict[str, Any]] = []
         mic_status = mgr.status() if mgr is not None else None
         out.append({
             "name": "mic", "kind": "mic", "online": bool(mic_status and mic_status["state"] == "listening"),
             "paused": bool(mic_status and mic_status["paused"]), "muted": False, "mode": None,
+            "state": mic_status["state"] if mic_status else "disabled",
+            "local_client": mic_status.get("local_client") if mic_status else None,
             "last_audio_at": live.get("mic", {}).get("last_audio_at"),
             "enabled": bool(mic_status and mic_status["enabled"]),
         })  # fmt: skip
         for name in sorted(n for n in names if n != "mic"):
             s = live.get(name, {})
+            last_contact_at = s.get("last_contact_at") or verified_map.get(name)
+            verified_at = s.get("verified_at") or verified_map.get(name) or s.get("last_audio_at")
             out.append({
                 "name": name, "kind": names[name], "online": bool(s.get("online")), "paused": name in paused,
                 "muted": bool(s.get("muted")), "mode": s.get("mode"), "last_audio_at": s.get("last_audio_at"),
-                "last_contact_at": s.get("last_contact_at"), "enabled": True,
+                "last_contact_at": last_contact_at, "verified_at": verified_at,
+                "verified": bool(verified_at or last_contact_at), "enabled": True,
             })  # fmt: skip
         return out
 
@@ -983,7 +992,16 @@ class AdminService:
     def revoke_connection(self, p: Principal, name: str) -> dict[str, Any]:
         self._admin(p)
         self._mine(p, name)
+        was_desktop = self.store.token_client_type(name) in {"macos", "windows"}
         self.store.revoke_token(name)
+        if was_desktop:
+            if self.store.token_client_type(f"{name}-ui") == "desktop-console":
+                self.store.revoke_token(f"{name}-ui")
+            self.store.clear_recorder_verified(name)
+            if getattr(self.rt, "ingest", None) is not None:
+                self.rt.ingest.clear_source_state(name)
+            if self.rt.sources is not None:
+                self.rt.sources.set_local_client(self.store.active_local_desktop_recorder())
         self.store.add_admin_log(p.name, "revoke_connection", f"name={name}")
         return {"ok": True}
 
@@ -1903,10 +1921,11 @@ class AdminService:
             )
         except ValueError as err:
             raise InvalidInput(str(err)) from None
-        if config["mode"] == "remote":
-            self.store.add_admin_log(
-                p.name, "add_desktop_recorder", f"name={config['name']} via={via} console={console}",
-            )
+        if via == "local" and self.rt.sources is not None:
+            self.rt.sources.set_local_client(config["name"])
+        self.store.add_admin_log(
+            p.name, "add_desktop_recorder", f"name={config['name']} via={via} console={console}",
+        )
         return config
 
     def create_desktop_pairing(
@@ -1932,6 +1951,11 @@ class AdminService:
         self.store.revoke_token(name)
         if self.store.token_client_type(f"{name}-ui") == "desktop-console":
             self.store.revoke_token(f"{name}-ui")
+        self.store.clear_recorder_verified(name)
+        if getattr(self.rt, "ingest", None) is not None:
+            self.rt.ingest.clear_source_state(name)
+        if self.rt.sources is not None:
+            self.rt.sources.set_local_client(self.store.active_local_desktop_recorder())
         self.store.add_admin_log(p.name, "revoke_desktop_recorder", f"name={name}")
         return {"ok": True}
 

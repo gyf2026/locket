@@ -24,8 +24,11 @@ let connection;
 let recording = false;
 let handoff;
 let connected = false;
+let connectionDetail = "";
+let checkingHealth = false;
 let quitting = false;
 let upload = { pending: 0, uploading: false, error: "" };
+const HEALTH_CHECK_MS = 10_000;
 const storage = () => app.getPath("userData");
 const configPath = () => path.join(storage(), "connection.bin");
 const resources = () => app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "../..");
@@ -41,7 +44,22 @@ function updateQueue(status) {
 }
 
 function status() {
-  return { config: connectionStatus(config), connected, upload };
+  return { config: connectionStatus(config), connected, connectionDetail, upload };
+}
+
+function emitStatus() {
+  if (window && !window.isDestroyed()) window.webContents.send("recorder:status", status());
+}
+
+function detailForProbe(result) {
+  const details = {
+    ready: "",
+    protected: "授权已失效，请点击右上角「重新授权」",
+    paused: "后端已暂停录音接入，请在控制台恢复",
+    unsupported: "后端版本不支持桌面录音，请先更新服务",
+    offline: "无法连接后端，将自动重试",
+  };
+  return details[result] ?? "无法连接后端，将自动重试";
 }
 
 async function selectConfig(next) {
@@ -57,7 +75,9 @@ async function selectConfig(next) {
   previous?.deactivate();
   config = next;
   connected = false;
+  connectionDetail = "";
   queue = replacement;
+  emitStatus();
   return status();
 }
 
@@ -75,30 +95,55 @@ async function loadSaved() {
 }
 
 async function connect() {
-  if (!config) throw new Error("请先选择本机服务，或导入另一台设备的配置。");
+  if (!config) throw new Error("请先粘贴配对链接完成授权，或导入配置文件。");
   if (!connection) {
     const current = config;
     connection = (async () => {
-      if (current.mode === "local") {
-        await ensureLocalBackend(send, current.server, storage(), resources(), progress);
-      } else {
+      if (current.recording_token || current.mode !== "local") {
         const result = await probe(send, current.server, current.recording_token);
         if (result !== "ready") {
+          connected = false;
+          connectionDetail = detailForProbe(result);
+          emitStatus();
           const messages = {
-            protected: "上传令牌无效或已撤销，请重新导入配置。",
+            protected: "上传令牌无效或已撤销，请点击右上角「重新授权」。",
             paused: "后端已暂停录音接入，请在控制台恢复。",
             unsupported: "后端版本不支持桌面录音，请先更新服务。",
             offline: "无法连接后端，请检查服务器地址和网络。",
           };
           throw new Error(messages[result]);
         }
+      } else {
+        await ensureLocalBackend(send, current.server, storage(), resources(), progress, current.recording_token);
       }
       connected = true;
+      connectionDetail = "";
+      emitStatus();
       progress("已连接");
       return status();
     })().finally(() => { connection = undefined; });
   }
   return connection;
+}
+
+async function checkHealth() {
+  if (!config || connection || checkingHealth) return;
+  checkingHealth = true;
+  const target = config;
+  try {
+    const result = await probe(send, target.server, target.recording_token);
+    if (target !== config) return;
+    const nextConnected = result === "ready";
+    const nextDetail = detailForProbe(result);
+    if (nextConnected !== connected || nextDetail !== connectionDetail) {
+      connected = nextConnected;
+      connectionDetail = nextDetail;
+      emitStatus();
+      if (nextConnected && recording && queue) queue.start();
+    }
+  } finally {
+    checkingHealth = false;
+  }
 }
 
 function ownFrame(event) {
@@ -228,6 +273,7 @@ async function initialize() {
   window.webContents.on("render-process-gone", () => { void stopRecording(); });
   await window.loadURL(HOME);
   setInterval(() => { if (queue) void queue.pump(); }, 2_000).unref();
+  setInterval(() => { void checkHealth(); }, HEALTH_CHECK_MS).unref();
 }
 
 if (!app.requestSingleInstanceLock()) {

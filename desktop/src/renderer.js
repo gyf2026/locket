@@ -8,29 +8,33 @@ const preferredLanguage = localStorage.getItem(languageKey);
 let language = ["zh", "en"].includes(preferredLanguage) ? preferredLanguage
   : navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 const t = text => translateRecorder(text, language);
-const unconfigured = ui.server.textContent;
 const pairPlaceholder = ui["pair-url"].placeholder;
 const consoleTip = ui["console-tip"].textContent;
-let connectionStatus = ui["connection-status"].textContent;
 let errorMessage = "";
 let tokenCopied = false;
 let current;
 let busy = false;
+let reauthorizing = false;
+let connecting = false;
 let capture;
 let packets = [];
 let startedAt = 0;
 let pendingWrite = Promise.resolve();
 const CLIP_PACKETS = 100;
 
+function viaLabel(config) {
+  const via = config?.via || (config?.mode === "local" ? "local" : "remote");
+  if (via === "local") return t("本机");
+  if (via === "lan") return t("局域网");
+  if (via === "tailscale") return "Tailscale";
+  if (via === "public" || via === "custom") return t("公网");
+  return t("远程服务");
+}
+
 function message(text) {
   errorMessage = text;
   ui.error.hidden = !text;
   ui.error.textContent = t(text);
-}
-
-function updateConnectionStatus(text) {
-  connectionStatus = text;
-  ui["connection-status"].textContent = t(text);
 }
 
 function applyLanguage() {
@@ -42,25 +46,38 @@ function applyLanguage() {
   for (const [node, label] of labels) node.textContent = t(label);
   ui["pair-url"].placeholder = t(pairPlaceholder);
   message(errorMessage);
-  updateConnectionStatus(connectionStatus);
   render();
 }
 
 function render(status = current) {
   current = status;
   const config = current?.config;
-  ui.server.textContent = config ? `${t(config.mode === "local" ? "本机服务" : "另一台设备")} · ${config.server}` : t(unconfigured);
-  ui.local.disabled = ui.import.disabled = ui["pair-url"].disabled = ui["pair-submit"].disabled = busy || Boolean(capture);
-  ui.connect.disabled = busy || !config || Boolean(capture);
-  ui.record.disabled = busy || !current?.connected;
+  const showSetup = !config || reauthorizing;
+  ui.reauth.hidden = !config;
+  ui.reauth.disabled = busy || Boolean(capture);
+  ui["connected-panel"].hidden = showSetup;
+  ui["setup-panel"].hidden = !showSetup;
+  ui["cancel-reauth"].hidden = !config || !reauthorizing;
+  ui["cancel-reauth"].disabled = busy;
+
+  const isConnected = Boolean(current?.connected);
+  ui["status-pill"].textContent = t(connecting && !isConnected ? "正在连接…" : isConnected ? "已连接" : "未连接");
+  ui["status-pill"].className = `status-pill ${isConnected ? "is-connected" : "is-disconnected"}`;
+  ui["server-summary"].textContent = config ? `${viaLabel(config)} · ${config.server}` : "";
+  const detail = !isConnected ? (current?.connectionDetail || "") : "";
+  ui["connection-detail"].hidden = !detail;
+  ui["connection-detail"].textContent = t(detail);
+
+  ui.import.disabled = ui["pair-url"].disabled = ui["pair-submit"].disabled = busy || Boolean(capture);
+  ui.record.disabled = busy || !isConnected;
   ui.record.textContent = t(capture ? "停止录音" : "开始录音并上传");
   ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
   ui["recording-status"].textContent = t(capture ? "正在录音。最小化后继续录音和上传。" : "录音已关闭。开始后可以最小化。");
-  ui.admin.disabled = busy || !current?.connected || !config?.console;
+  ui.admin.disabled = busy || !isConnected || !config?.console;
   ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken;
   ui["console-tip"].textContent = t(tokenCopied ? "令牌已复制，请粘贴到网页控制台的登录框。" : consoleTip);
   const { pending, uploading, error } = current?.upload || {};
-  ui.retry.disabled = busy || !current?.connected || !pending || uploading;
+  ui.retry.disabled = busy || !isConnected || !pending || uploading;
   ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).map(t).join(" · ");
 }
 
@@ -149,12 +166,13 @@ async function stop() {
 }
 
 async function connect() {
-  updateConnectionStatus("正在连接…");
+  connecting = true;
+  render();
   try {
     render(await api.connect());
-  } catch (error) {
-    updateConnectionStatus("连接未完成");
-    throw error;
+  } finally {
+    connecting = false;
+    render();
   }
 }
 
@@ -163,11 +181,24 @@ ui.language.onclick = () => {
   localStorage.setItem(languageKey, language);
   applyLanguage();
 };
-ui.local.onclick = () => task(async () => { tokenCopied = false; render(await api.useLocal()); await connect(); });
+ui.reauth.onclick = () => {
+  if (busy || capture) return;
+  reauthorizing = true;
+  message("");
+  render();
+  ui["pair-url"].focus();
+};
+ui["cancel-reauth"].onclick = () => {
+  if (busy) return;
+  reauthorizing = false;
+  message("");
+  render();
+};
 ui.import.onclick = () => task(async () => {
   const before = current?.config;
   const status = await api.importConfig(language);
   tokenCopied = false;
+  if (status.config && status.config !== before) reauthorizing = false;
   render(status);
   if (!status.connected && status.config && (before !== status.config || !before)) await connect();
 });
@@ -177,11 +208,11 @@ ui["pair-form"].onsubmit = event => {
     const status = await api.pairWithUrl(ui["pair-url"].value);
     ui["pair-url"].value = "";
     tokenCopied = false;
+    reauthorizing = false;
     render(status);
     await connect();
   });
 };
-ui.connect.onclick = () => task(connect);
 ui.record.onclick = () => task(() => capture ? stop() : start());
 ui.retry.onclick = () => task(api.retry);
 ui.admin.onclick = () => task(api.openConsole);
@@ -190,10 +221,21 @@ ui["copy-token"].onclick = () => task(async () => {
   tokenCopied = true;
 });
 ui.minimize.onclick = () => task(api.minimize);
-api.onProgress(updateConnectionStatus);
-api.onQueue(upload => { render({ ...current, upload }); });
+api.onProgress(text => {
+  if (current && text === "已连接" && !current.connected) {
+    render({ ...current, connected: true, connectionDetail: "" });
+  }
+});
+api.onStatus(next => { render(next); });
+api.onQueue(upload => { if (current) render({ ...current, upload }); });
 applyLanguage();
 void task(async () => {
   render(await api.status());
-  if (current.config) await connect();
+  if (current?.config) {
+    try {
+      await connect();
+    } catch {
+      render(await api.status());
+    }
+  }
 });

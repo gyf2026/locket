@@ -4,6 +4,7 @@ const { isIP } = require("node:net");
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const TOKEN = /^lk_[A-Za-z0-9_-]{43}$/;
+const VIA_MODES = new Set(["local", "lan", "tailscale", "public", "custom"]);
 
 function privateLan(host) {
   if (host.endsWith(".local")) return true;
@@ -32,29 +33,56 @@ function readConnection(raw) {
     throw new Error("请输入本机、局域网或公网 HTTPS 服务的源地址。");
   }
   const name = typeof raw.name === "string" && /^[A-Za-z0-9_.-]{1,40}$/.test(raw.name) ? raw.name : "recorder";
-  if (raw.mode === "local") {
-    if (!loopback || raw.recording_token || raw.console_token) {
-      throw new Error("本机模式仅接受回环地址，并且无需令牌。");
-    }
-    return { format: 1, mode: "local", name, server: url.origin, console: raw.console !== false };
+  if (raw.via !== undefined && (typeof raw.via !== "string" || !VIA_MODES.has(raw.via))) {
+    throw new Error("无法识别配置文件，请在 Locket 控制台重新下载。");
   }
-  if (typeof raw.recording_token !== "string" || !TOKEN.test(raw.recording_token)) {
+  if (raw.recording_token !== undefined && (typeof raw.recording_token !== "string" || !TOKEN.test(raw.recording_token))) {
     throw new Error("连接另一台设备需要录音上传令牌。");
   }
   if (raw.console_token !== undefined && (typeof raw.console_token !== "string" || !TOKEN.test(raw.console_token))) {
     throw new Error("控制台令牌无效。");
   }
+  if (raw.mode === "local") {
+    if (!loopback) {
+      throw new Error("本机模式仅接受回环地址。");
+    }
+    const config = {
+      format: 1,
+      mode: "local",
+      via: raw.via || "local",
+      name,
+      server: url.origin,
+      console: Boolean(raw.console ?? raw.console_token ?? !raw.recording_token),
+    };
+    if (raw.recording_token) config.recording_token = raw.recording_token;
+    if (raw.console_token) config.console_token = raw.console_token;
+    return config;
+  }
+  if (!raw.recording_token) {
+    throw new Error("连接另一台设备需要录音上传令牌。");
+  }
+  const inferredVia = loopback ? "local" : privateLan(url.hostname) ? "lan" : "public";
   return {
-    format: 1, mode: "remote", name, server: url.origin,
-    recording_token: raw.recording_token, console_token: raw.console_token,
+    format: 1,
+    mode: "remote",
+    via: raw.via || inferredVia,
+    name,
+    server: url.origin,
+    console: Boolean(raw.console || raw.console_token),
+    recording_token: raw.recording_token,
+    console_token: raw.console_token,
   };
 }
 
 function connectionStatus(config) {
   return config && {
-    mode: config.mode, server: config.server, name: config.name,
+    mode: config.mode,
+    via: config.via || (config.mode === "local" ? "local" : "remote"),
+    server: config.server,
+    name: config.name,
     console: Boolean(config.console || config.console_token),
     needsConsoleToken: Boolean(config.console_token),
+    paired: Boolean(config.recording_token),
   };
 }
 

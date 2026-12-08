@@ -20,4 +20,5 @@ contextBridge.exposeInMainWorld("locket", {
   minimize: call("minimize"),
   onProgress: on("progress"),
   onQueue: on("queue"),
+  onStatus: on("status"),
 });

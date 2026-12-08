@@ -16,7 +16,7 @@ import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
 import { DesktopSetup } from "./DesktopSetup";
 import { CaptureView } from "./CaptureView";
-import { inputDisplayName, inputStatusBadge, isPhoneToken, useConsoleAction } from "./consoleHelpers";
+import { inputDisplayName, inputStatusBadge, isPhoneToken, useConsoleAction, viaLabel } from "./consoleHelpers";
 
 type DevicesTab = "desktop" | "manage" | "devices" | "xiaozhi" | "esp32" | "network" | "phone" | "capture";
 const FIRMWARE_URL = "https://github.com/gyf2026/locket/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
@@ -53,6 +53,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const { showError } = useToast();
   const [access, setAccess] = useState<AccessStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const knownTokenNamesRef = useRef<Set<string>>(new Set());
 
   // Devices tab state
   const [setupBase, setSetupBase] = useState("");
@@ -86,8 +87,15 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       ]);
       setDevices(devRes.items ?? []);
       const activeTokens = (tokenRes.items ?? []).filter(token => !token.revoked);
-      setPhones(activeTokens.filter(isPhoneToken));
-      setDesktops(activeTokens.filter(token => token.client === "macos" || token.client === "windows"));
+      const nextPhones = activeTokens.filter(isPhoneToken);
+      const nextDesktops = activeTokens.filter(token => token.client === "macos" || token.client === "windows");
+      setPhones(nextPhones);
+      setDesktops(nextDesktops);
+      knownTokenNamesRef.current = new Set([
+        ...(devRes.items ?? []).map(d => d.name),
+        ...nextPhones.map(t => t.name),
+        ...nextDesktops.map(t => t.name),
+      ]);
       setAccess(accRes);
       setPhoneBase(prev => accRes.desktop_bases.some(item => item.url === prev) ? prev : accRes.https_url || "");
       setPublicUrlInput(accRes.public_url || "");
@@ -109,10 +117,16 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   useEffect(() => {
     let current = true;
     apiGet<{ items: InputSourceStatus[] }>("/api/admin/inputs")
-      .then((result) => { if (current) setInputs(result.items); })
+      .then((result) => {
+        if (!current) return;
+        setInputs(result.items);
+        if (result.items.some((item) => item.name !== "mic" && !knownTokenNamesRef.current.has(item.name))) {
+          void loadData();
+        }
+      })
       .catch(() => {});
     return () => { current = false; };
-  }, [live.status]);
+  }, [live.status, loadData]);
 
   useEffect(() => {
     setupRequest.current += 1;
@@ -330,6 +344,28 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       {lastContact && <Badge>{t("上次通信 · {0}", fmtTime(lastContact, lang))}</Badge>}
     </>;
   };
+  const captureDeviceBadges = (
+    input: InputSourceStatus | undefined,
+    opts: { via?: string | null; seen?: string | null; approved?: boolean | null },
+  ) => {
+    if (opts.approved === false) {
+      return <Badge tone="warn">{t("待确认")}</Badge>;
+    }
+    const passed = Boolean(input?.verified || input?.verified_at || input?.last_contact_at || input?.last_audio_at || opts.seen);
+    return (
+      <>
+        {opts.via && <Badge tone={opts.via === "local" ? "local" : "neutral"}>{viaLabel(opts.via, t)}</Badge>}
+        {input?.paused ? (
+          <Badge tone="warn">{t("已暂停")}</Badge>
+        ) : input?.online ? (
+          <Badge tone="ok">{t("已连接")}</Badge>
+        ) : (
+          <Badge>{t("未连接")}</Badge>
+        )}
+        {passed ? <Badge tone="ok">{t("测试通过")}</Badge> : <Badge tone="warn">{t("待连接测试")}</Badge>}
+      </>
+    );
+  };
   const cacheSettings = access.esp32_cache_max_minutes ? (
     <Card title={t("离线录音缓存")}
       subtitle={t("此设置对接入本机的所有兼容 ESP32 生效。设备联网后自动读取，离线时沿用上次收到的值。")}>
@@ -442,27 +478,30 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             )}
             <div className="divide-y divide-[var(--border-hairline)]">
               {[
-                { name: "mic", kind: null, approved: null, seen: null, remove: null, recordingHttp: false },
+                { name: "mic", kind: null, via: null as string | null, approved: null, seen: null, remove: null, recordingHttp: false },
                 ...devices.map((device) => ({
-                  name: device.name, kind: t("智能设备"), approved: device.approved, seen: device.last_seen_at,
+                  name: device.name, kind: t("智能设备"), via: null as string | null, approved: device.approved, seen: device.last_seen_at,
                   remove: () => handleRemoveDevice(device.name), recordingHttp: device.recording_http,
                 })),
                 ...phones.map((phone) => ({
-                  name: phone.name, kind: t("手机"), approved: null, seen: null,
+                  name: phone.name, kind: t("手机"), via: phone.via || null, approved: null, seen: null,
                   remove: () => handleRemovePhone(phone.name), recordingHttp: false,
                 })),
                 ...desktops.map(token => ({
-                  name: token.name, kind: token.client === "macos" ? "macOS" : "Windows", approved: null, seen: null,
+                  name: token.name, kind: token.client === "macos" ? "macOS" : "Windows", via: token.via || null, approved: null, seen: null,
                   remove: () => handleRemoveDesktop(token.name), recordingHttp: true,
                 })),
                 ...inputs.filter((item) => item.name !== "mic" && (item.online || item.last_contact_at) &&
                   !devices.some((device) => device.name === item.name) &&
                   !phones.some((phone) => phone.name === item.name) &&
                   !desktops.some((token) => token.name === item.name)).map((item) => ({
-                    name: item.name, kind: t("自定义音频"), approved: null, seen: null, remove: null, recordingHttp: false,
+                    name: item.name, kind: t("自定义音频"), via: null as string | null, approved: null, seen: null, remove: null, recordingHttp: false,
                   })),
               ].map((row) => {
                 const input = inputs.find((entry) => entry.name === row.name);
+                const localMicClient = row.name === "mic"
+                  ? (input?.local_client || (live.status?.mic?.state === "local_client" ? live.status.mic.local_client : null))
+                  : null;
                 return (
                   <div key={row.name} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
                     <div className="min-w-0">
@@ -471,19 +510,30 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                           <button type="button" className="cursor-pointer break-all text-left font-medium text-[var(--accent)] hover:underline"
                             onClick={() => openDevice(row.name)}>{inputDisplayName(row.name, t)}</button>
                         ) : <span className="break-all font-medium">{inputDisplayName(row.name, t)}</span>}
-                        {row.approved === false && <Badge tone="warn">{t("待确认")}</Badge>}
-                        {row.approved !== false && (input && (input.online || input.paused || row.approved !== true)
-                          ? inputStatusBadge(input, t)
-                          : <Badge>{t(row.approved ? "已配对" : "暂无实时状态")}</Badge>)}
-                        {row.name !== "mic" && connectionLabels(input, row.seen, row.recordingHttp)}
+                        {row.name === "mic" ? (
+                          localMicClient ? (
+                            <Badge tone="local">{t("已启用本地客户端")}</Badge>
+                          ) : input ? (
+                            inputStatusBadge(input, t)
+                          ) : (
+                            <Badge>{t("暂无实时状态")}</Badge>
+                          )
+                        ) : (
+                          <>
+                            {captureDeviceBadges(input, { via: row.via, seen: row.seen, approved: row.approved })}
+                            {connectionLabels(input, row.seen, row.recordingHttp)}
+                          </>
+                        )}
                       </div>
                       <div className="mt-1 text-xs text-[var(--text-muted)]">
-                        {row.kind}
-                        {input?.last_audio_at && " · " + t("最近音频 {0}", fmtTime(input.last_audio_at, lang))}
+                        {row.name === "mic" && localMicClient
+                          ? t("已交由本地客户端 {0} 录音", localMicClient)
+                          : row.kind}
+                        {input?.last_audio_at && (row.kind || localMicClient ? " · " : "") + t("最近音频 {0}", fmtTime(input.last_audio_at, lang))}
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {input && input.enabled && (
+                      {input && input.enabled && !localMicClient && (
                         <Button size="sm" disabled={busyInput !== null} onClick={() => void handleToggleInput(input)}>
                           {input.paused ? t("恢复接收") : t("暂停接收")}
                         </Button>
@@ -511,11 +561,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               : t(managedPhone ? "手机" : "智能设备")}>
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  {managedDevice?.approved === false
-                    ? <Badge tone="warn">{t("待确认")}</Badge>
-                    : managedInput && (managedInput.online || managedInput.paused)
-                      ? inputStatusBadge(managedInput, t)
-                      : <Badge>{t(managedDevice ? "已配对" : "暂无实时状态")}</Badge>}
+                  {captureDeviceBadges(managedInput, {
+                    via: managedDesktop?.via || managedPhone?.via || null,
+                    seen: managedDevice?.last_seen_at ?? null,
+                    approved: managedDevice?.approved ?? null,
+                  })}
                   {connectionLabels(managedInput, managedDevice?.last_seen_at ?? null, Boolean(managedDesktop || managedDevice?.recording_http))}
                 </div>
                 {(managedInput?.last_contact_at || managedDevice?.recording_http) && (

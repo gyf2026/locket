@@ -64,6 +64,8 @@ export function micStateTone(state: MicState): BadgeTone {
   switch (state) {
     case "listening":
       return "ok";
+    case "local_client":
+      return "local";
     case "paused":
     case "unavailable":
     case "starting":
@@ -77,6 +79,7 @@ export function micStateTone(state: MicState): BadgeTone {
 }
 
 export function inputStatusBadge(item: InputSourceStatus, t: TranslateFn) {
+  if (item.kind === "mic" && item.state === "local_client") return <Badge tone="local">{t("已启用本地客户端")}</Badge>;
   if (item.paused) return <Badge tone="warn">{t("已暂停")}</Badge>;
   if (item.kind === "mic" && !item.enabled) return <Badge>{t("已关闭")}</Badge>;
   if (!item.online && item.last_contact_at) return <Badge>{t("分段上传")}</Badge>;
@@ -90,6 +93,10 @@ export function inputStatusBadge(item: InputSourceStatus, t: TranslateFn) {
 export function isPhoneToken(token: TokenInfo): boolean {
   return token.client === "phone" ||
     (!token.client && token.name.startsWith("phone") && token.scopes.length === 1 && token.scopes[0] === "write");
+}
+
+export function isDesktopToken(token: TokenInfo): boolean {
+  return token.client === "macos" || token.client === "windows" || token.client === "desktop-console";
 }
 
 export function inputDisplayName(name: string, t: TranslateFn): string {

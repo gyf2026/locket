@@ -2438,22 +2438,93 @@ class Store:
         created_by: str,
     ) -> dict[str, Any]:
         token_name = self.free_token_name(f"{platform}-{name}" if name else platform)
-        if via == "local" and not require_token:
-            return {"format": 1, "mode": "local", "name": token_name, "server": base, "console": console}
         token = self.add_token(token_name, ["transcript:write"], client=platform, via=via, created_by=created_by)
         try:
+            need_console_token = bool(console and (require_token or via != "local"))
             admin_token = self.add_token(
                 f"{token_name}-ui", ["admin", "read"], client="desktop-console", via=via, created_by=created_by,
-            ) if console else None
+            ) if need_console_token else None
         except ValueError:
             self.revoke_token(token_name)
             raise
         config: dict[str, Any] = {
-            "format": 1, "mode": "remote", "name": token_name, "server": base, "recording_token": token,
+            "format": 1,
+            "mode": "local" if via == "local" else "remote",
+            "via": via,
+            "name": token_name,
+            "server": base,
+            "recording_token": token,
         }
+        if console:
+            config["console"] = True
         if admin_token:
             config["console_token"] = admin_token
         return config
+
+    def active_local_desktop_recorder(self) -> str | None:
+        rows = self._query(
+            "SELECT name FROM tokens"
+            " WHERE revoked_at IS NULL AND client IN ('macos', 'windows') AND via = 'local'"
+            " ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        return str(rows[0][0]) if rows else None
+
+    def is_local_desktop_token(self, name: str) -> bool:
+        rows = self._query(
+            "SELECT 1 FROM tokens"
+            " WHERE name = ? AND revoked_at IS NULL AND client IN ('macos', 'windows') AND via = 'local'"
+            " LIMIT 1",
+            (name,),
+        )
+        return bool(rows)
+
+    def get_recorder_verified_map(self) -> dict[str, str]:
+        rows = self._query("SELECT value_json FROM runtime_status WHERE key = 'recorder_verified'")
+        if not rows:
+            return {}
+        try:
+            data = json.loads(rows[0][0])
+        except Exception:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): str(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+
+    def note_recorder_verified(self, name: str, at: str | None = None) -> None:
+        stamp = at or to_iso(utcnow())
+        with self._tx() as c:
+            row = c.execute("SELECT value_json FROM runtime_status WHERE key = 'recorder_verified'").fetchone()
+            current: dict[str, str] = {}
+            if row:
+                try:
+                    loaded = json.loads(row[0])
+                    if isinstance(loaded, dict):
+                        current = {str(k): str(v) for k, v in loaded.items() if isinstance(k, str) and isinstance(v, str)}
+                except Exception:
+                    current = {}
+            current[name] = stamp
+            c.execute(
+                "INSERT INTO runtime_status(key, value_json, updated_at) VALUES ('recorder_verified', ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                (json.dumps(current, ensure_ascii=False), stamp),
+            )
+
+    def clear_recorder_verified(self, name: str) -> None:
+        with self._tx() as c:
+            row = c.execute("SELECT value_json FROM runtime_status WHERE key = 'recorder_verified'").fetchone()
+            if not row:
+                return
+            try:
+                loaded = json.loads(row[0])
+            except Exception:
+                return
+            if not isinstance(loaded, dict) or name not in loaded:
+                return
+            loaded.pop(name, None)
+            c.execute(
+                "UPDATE runtime_status SET value_json = ?, updated_at = ? WHERE key = 'recorder_verified'",
+                (json.dumps(loaded, ensure_ascii=False), to_iso(utcnow())),
+            )
 
     @staticmethod
     def _new_setup_device_name(c: sqlite3.Connection, device_id: str) -> str:

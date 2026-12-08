@@ -113,10 +113,12 @@ async function installLatest(send, storage, destination, resources, onProgress) 
   }
 }
 
-async function ensureLocalBackend(send, server, storage, resources, onProgress) {
-  const status = await probe(send, server);
+async function ensureLocalBackend(send, server, storage, resources, onProgress, token) {
+  const status = await probe(send, server, token);
   if (status === "ready") return;
-  if (status === "protected") throw new Error("本机服务已开启令牌保护，请从该控制台导入带令牌的配置。");
+  if (status === "protected") {
+    throw new Error(token ? "上传令牌无效或已撤销，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从该控制台导入带令牌的配置。");
+  }
   if (status === "paused") throw new Error("本机服务已暂停录音接入，请在控制台恢复。");
   if (status === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
   if (server !== "http://127.0.0.1:8765") throw new Error("此地址未运行后端，请确认已有服务的端口。");
@@ -145,7 +147,7 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress) 
     child.unref();
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     while (!failure && Date.now() < deadline) {
-      if (await probe(send, server) === "ready") return;
+      if (await probe(send, server, token) === "ready") return;
       await sleep(1_000);
     }
     if (!failure) {

@@ -311,6 +311,9 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         sources = [asyncio.create_task(_run_local_source(rt, s)) for s in local_sources or []]
         if rt.sources is not None:
             rt.sources.bind(asyncio.get_running_loop())
+            local_client = rt.store.active_local_desktop_recorder()
+            if local_client:
+                rt.sources.set_local_client(local_client)
             rt.sources.apply(rt.cfg.mic, startup=True)
         async with mcp_session:
             try:

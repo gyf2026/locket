@@ -44,6 +44,7 @@ import {
   clientLabel,
   expandScopesForEditor,
   INFO_CATEGORIES,
+  isDesktopToken,
   isPhoneToken,
   PERMISSION_PRESETS,
   scopeLabel,
@@ -1242,7 +1243,7 @@ export function AgentsView({ live }: AgentsViewProps) {
     }
   };
 
-  const agentTokens = tokens.filter((tok) => !tok.device && !isPhoneToken(tok));
+  const agentTokens = tokens.filter((tok) => !tok.device && !isPhoneToken(tok) && !isDesktopToken(tok));
   const liveTokens = agentTokens.filter((tok) => !tok.revoked);
   const revokedCount = agentTokens.length - liveTokens.length;
 

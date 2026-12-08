@@ -102,6 +102,7 @@ export function micStateLabel(state: MicState, t: TranslateFn): string {
     listening: t("正在记录"),
     paused: t("已暂停"),
     disabled: t("已关闭"),
+    local_client: t("已启用本地客户端"),
     error: t("不可用"),
     unavailable: t("不使用"),
     starting: t("正在打开"),

@@ -86,12 +86,22 @@ def desktop_recording_router(
 
     @router.get("/api/recordings/status", include_in_schema=False)
     async def recording_status(request: Request) -> dict[str, bool]:
-        await recording_source(request)
+        name = await recording_source(request)
+        first_verified = ingest.note_recording_heartbeat(name)
+        if first_verified:
+            await asyncio.to_thread(store.note_recorder_verified, name)
+        if sources is not None and await asyncio.to_thread(store.is_local_desktop_token, name):
+            sources.set_local_client(name)
         return {"ready": True}
 
     @router.post("/api/recordings", include_in_schema=False)
     async def desktop_recording(request: Request) -> Response:
         name = await recording_source(request)
+        first_verified = ingest.note_recording_heartbeat(name)
+        if first_verified:
+            await asyncio.to_thread(store.note_recorder_verified, name)
+        if sources is not None and await asyncio.to_thread(store.is_local_desktop_token, name):
+            sources.set_local_client(name)
         return await save_recording_request(request, ingest, name)
 
     @router.api_route("/api/recordings/local-mic/{lease}", methods=["POST", "DELETE"], include_in_schema=False)
@@ -131,6 +141,8 @@ def desktop_recording_router(
             )
         except ValueError:
             return Response(status_code=409)
+        if claimed["via"] == "local" and sources is not None:
+            sources.set_local_client(config["name"])
         await asyncio.to_thread(
             store.add_admin_log,
             claimed["created_by"] or "owner",

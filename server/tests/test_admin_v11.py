@@ -445,8 +445,11 @@ def test_recorder_local_and_remote_config_and_upload(rt: Runtime) -> None:
     recording_path = "/api/recordings"
     base = "http://127.0.0.1:8765"
     local_config = c.post(config_path, headers=W, json={"platform": "macos", "base": base}).json()
-    assert local_config["mode"] == "local" and "recording_token" not in local_config
-    assert c.get(recording_path + "/status").json() == {"ready": True}
+    assert local_config["mode"] == "local" and local_config["via"] == "local"
+    assert local_config["recording_token"].startswith("lk_")
+    assert rt.store.verify_token(local_config["recording_token"]).scopes == frozenset({"transcript:write"})  # type: ignore[union-attr]
+    assert c.get(recording_path + "/status", headers={"Authorization": f"Bearer {local_config['recording_token']}"}).json() == {"ready": True}
+    assert c.post("/api/admin/desktop/revoke", json={"name": local_config["name"]}, headers=W).status_code == 200
     assert r.get(recording_path + "/status").status_code == 401
     assert c.get(recording_path + "/status", headers={"X-Forwarded-For": "203.0.113.4"}).status_code == 401
 
@@ -593,3 +596,52 @@ def test_desktop_one_time_pairing_link_lifecycle(rt: Runtime) -> None:
     }
     assert r.post("/api/recordings", content=bytes(32000), headers=upload_headers).status_code == 204
     assert r.get("/api/recordings/status", headers={"Authorization": f"Bearer {console_token}"}).status_code == 403
+
+
+def test_local_desktop_pairing_registers_token_heartbeat_and_yields_mic(rt: Runtime) -> None:
+    rt.sources.enabled = True
+    c = local(rt)
+    base = "http://127.0.0.1:8765"
+
+    pair_res = c.post("/api/admin/desktop/pair", headers=W, json={
+        "platform": "windows",
+        "name": "my-pc",
+        "base": base,
+        "console": True,
+    })
+    assert pair_res.status_code == 200
+    secret = pair_res.json()["url"].rsplit("/", 1)[-1]
+
+    claimed = c.post(f"/api/recordings/pair/{secret}").json()
+    assert claimed["mode"] == "local"
+    assert claimed["via"] == "local"
+    assert claimed["name"] == "windows-my-pc"
+    assert claimed["recording_token"].startswith("lk_")
+
+    # Local pairing immediately hands off the backend's built-in mic to the local desktop client.
+    mic = rt.sources.status()
+    assert mic["state"] == "local_client"
+    assert mic["enabled"] is False
+    assert mic["local_client"] == "windows-my-pc"
+
+    # Registered in tokens as local desktop client.
+    tok = next(t for t in c.get("/api/admin/tokens").json()["items"] if t["name"] == "windows-my-pc")
+    assert tok["via"] == "local" and tok["client"] == "windows" and tok["revoked"] is False
+
+    # Before heartbeat, verified is False; after status check, device is online & test-passed.
+    inputs_before = {item["name"]: item for item in c.get("/api/admin/inputs").json()["items"]}
+    assert inputs_before["windows-my-pc"]["online"] is False
+    assert inputs_before["windows-my-pc"]["verified"] is False
+    assert inputs_before["mic"]["state"] == "local_client"
+
+    assert c.get("/api/recordings/status", headers={"Authorization": f"Bearer {claimed['recording_token']}"}).json() == {"ready": True}
+    inputs_after = {item["name"]: item for item in c.get("/api/admin/inputs").json()["items"]}
+    assert inputs_after["windows-my-pc"]["online"] is True
+    assert inputs_after["windows-my-pc"]["verified"] is True
+    assert inputs_after["windows-my-pc"]["last_contact_at"]
+    assert "windows-my-pc" in rt.store.get_recorder_verified_map()
+
+    # Revoking the local desktop client releases the backend mic and clears verification.
+    assert c.post("/api/admin/desktop/revoke", headers=W, json={"name": "windows-my-pc"}).status_code == 200
+    assert rt.sources.status()["state"] != "local_client"
+    assert "windows-my-pc" not in rt.store.get_recorder_verified_map()

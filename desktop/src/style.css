@@ -11,6 +11,37 @@ button:not(:disabled) { cursor: pointer; }
 button:focus-visible { outline: 2px solid #47a878; outline-offset: 2px; }
 button:disabled { opacity: .55; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.setup-actions { margin-top: 9px; }
+.status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid light-dark(#c6cec8, #536556);
+}
+.status-pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.status-pill.is-connected {
+  color: light-dark(#1b5e3c, #8ee2b4);
+  background: light-dark(#e9f5ee, #1d3528);
+  border-color: light-dark(#b2d8c3, #315a43);
+}
+.status-pill.is-disconnected {
+  color: light-dark(#8a3b20, #ffb99f);
+  background: light-dark(#fdf0eb, #3a231b);
+  border-color: light-dark(#e7c2b4, #653c2e);
+}
+.server-summary { color: light-dark(#4e5850, #b8c2ba); overflow-wrap: anywhere; }
+.muted { font-size: 13px; color: light-dark(#586259, #aeb8b0); }
 .pair-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
 .pair-row input {
   flex: 1 1 220px;
@@ -26,5 +57,4 @@ button:disabled { opacity: .55; }
 .pair-row input:disabled { opacity: .55; }
 .primary { color: white; background: #246045; border-color: #246045; }
 .primary[aria-pressed="true"] { background: #9c342e; border-color: #9c342e; }
-#connect { margin-top: 7px; }
 #error { color: light-dark(#9b2521, #ffaaa3); padding-bottom: 6px; }

@@ -6,18 +6,35 @@ const { mkdtemp, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
+const { LocalMicHandoff } = require("../src/local-mic.cjs");
 const { selectRelease, verifyArchive } = require("../src/backend.cjs");
 const { claimPairing, connectionStatus, readConnection, readPairingUrl } = require("../src/connection.cjs");
 const { UploadQueue } = require("../src/queue.cjs");
 
 const local = { format: 1, mode: "local", server: "http://127.0.0.1:8765", name: "local" };
+const localPaired = {
+  format: 1, mode: "local", via: "local", server: "http://127.0.0.1:8765", name: "windows-pc",
+  recording_token: "lk_" + "F".repeat(43), console: true,
+};
 const remote = { format: 1, mode: "remote", server: "https://locket.example", recording_token: "lk_" + "A".repeat(43) };
 
-test("only direct loopback is tokenless; remote permissions remain separate", () => {
+test("local supports both legacy tokenless and unified paired configs; remote remains separate", () => {
   assert.equal(readConnection(local).recording_token, undefined);
+  assert.equal(connectionStatus(readConnection(local)).via, "local");
+  assert.equal(connectionStatus(readConnection(local)).paired, false);
+
+  const parsedLocalPaired = readConnection(localPaired);
+  assert.equal(parsedLocalPaired.mode, "local");
+  assert.equal(parsedLocalPaired.via, "local");
+  assert.equal(parsedLocalPaired.recording_token, localPaired.recording_token);
+  assert.equal(connectionStatus(parsedLocalPaired).paired, true);
+  assert.equal(connectionStatus(parsedLocalPaired).console, true);
+  assert.ok(LocalMicHandoff.forConnection(parsedLocalPaired, () => {}) !== null);
+
   assert.equal(connectionStatus(readConnection(remote)).console, false);
   assert.equal(connectionStatus(readConnection({ ...remote, console_token: "lk_" + "B".repeat(43) })).console, true);
   assert.throws(() => readConnection({ ...local, server: "https://locket.example" }));
+  assert.throws(() => readConnection({ ...local, recording_token: "invalid" }));
   assert.throws(() => readConnection({ ...remote, recording_token: undefined }));
   assert.throws(() => readConnection({ ...remote, server: "http://locket.example" }));
   assert.throws(() => readConnection({ ...remote, server: "https://user@locket.example" }));
@@ -74,6 +91,25 @@ test("one-time pairing links validate origin and claim remote credentials", asyn
     }), pairingUrl),
     /不一致/,
   );
+
+  const localPairUrl = `http://127.0.0.1:8765/api/recordings/pair/${secret}`;
+  const localClaimed = await claimPairing(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      format: 1,
+      mode: "local",
+      via: "local",
+      name: "windows-local",
+      server: "http://127.0.0.1:8765",
+      recording_token: "lk_" + "G".repeat(43),
+      console: true,
+    }),
+  }), localPairUrl);
+  assert.equal(localClaimed.mode, "local");
+  assert.equal(localClaimed.via, "local");
+  assert.equal(localClaimed.recording_token, "lk_" + "G".repeat(43));
+  assert.equal(connectionStatus(localClaimed).paired, true);
 });
 
 test("backend bootstrap selects and verifies the platform's official release archive", () => {

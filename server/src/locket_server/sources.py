@@ -78,6 +78,7 @@ class SourceManager:
         self._closing: set[asyncio.Task[None]] = set()
         self._desktop_lease: str | None = None
         self._desktop_timeout: asyncio.TimerHandle | None = None
+        self._local_client: str | None = None
         self._lock = threading.Lock()
         self.enabled = False
         self.paused = False
@@ -110,6 +111,16 @@ class SourceManager:
         elif not self._wanted():
             self._schedule(self._stop)
 
+    def set_local_client(self, name: str | None) -> None:
+        """启用或解除本机桌面录音客户端接管；启用后自动停止后台内置麦克风。"""
+        with self._lock:
+            self._local_client = name or None
+            wanted = self._wanted()
+        if self._local_client:
+            self._schedule(self._stop)
+        elif wanted and not self._has_task():
+            self._schedule(self._restart)
+
     def pause(self) -> None:
         self.paused = True
         self._schedule(self._stop)
@@ -124,9 +135,12 @@ class SourceManager:
 
     def status(self) -> dict[str, Any]:
         paused = self.paused or self._desktop_lease is not None
+        local_client = self._local_client
         state = "disabled"
         if self.disabled_reason:
             state = "unavailable"
+        elif local_client:
+            state = "local_client"
         elif self.enabled and paused:
             state = "paused"
         elif self.enabled and self.running:
@@ -137,10 +151,11 @@ class SourceManager:
             state = "starting"
         return {
             "state": state,
-            "enabled": self.enabled,
+            "enabled": self.enabled and not local_client,
             "paused": paused,
             "device": self.device,
             "running": self.running,
+            "local_client": local_client,
             "error": self.disabled_reason or self.error,
         }
 
@@ -182,7 +197,10 @@ class SourceManager:
     # ---- 事件循环里执行 ----
 
     def _wanted(self) -> bool:
-        return self.enabled and not self.paused and not self.disabled_reason and self._desktop_lease is None
+        return (
+            self.enabled and not self.paused and not self.disabled_reason
+            and self._desktop_lease is None and self._local_client is None
+        )
 
     def _has_task(self) -> bool:
         return self._task is not None and not self._task.done()

@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.16] - 2026-12-08
+
+- Unify one-time pairing links across local, LAN, and public desktop recorders: local mode now issues a real recording token (`via="local"`) so local clients register consistently in the console.
+- Simplify the paired desktop recorder UI: hide pairing/config controls once authorized, show live `已连接` / `未连接` status via periodic `/api/recordings/status` heartbeat checks, and add a top-right `重新授权` action.
+- Automatically hand off and disable the backend's built-in microphone when a local desktop recorder is connected (shown as `已启用本地客户端` in Console).
+- Show per-device access type (`本机` / `局域网` / `Tailscale` / `公网`), live connection state (`已连接` / `未连接`), and test verification state (`测试通过` / `待连接测试`) in the Console device list, and exclude desktop recorder tokens from the External Agents table.
+
 ## [1.0.15] - 2026-12-08
 
 - Add one-line CLI recorder installers (`install-recorder.sh` for macOS and `install-recorder.ps1` for Windows) with SHA-256 verification and put browser downloads behind a secondary disclosure with security-prompt guidance.
@@ -98,7 +105,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.15...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.16...HEAD
+[1.0.16]: https://github.com/gyf2026/locket/compare/v1.0.15...v1.0.16
 [1.0.15]: https://github.com/gyf2026/locket/compare/v1.0.14...v1.0.15
 [1.0.14]: https://github.com/gyf2026/locket/compare/v1.0.13...v1.0.14
 [1.0.13]: https://github.com/gyf2026/locket/compare/v1.0.12...v1.0.13

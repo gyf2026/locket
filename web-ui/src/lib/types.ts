@@ -4,6 +4,7 @@ export type MicState =
   | "listening"
   | "paused"
   | "disabled"
+  | "local_client"
   | "error"
   | "unavailable"
   | "starting"
@@ -16,6 +17,7 @@ export interface MicStatus {
   paused: boolean;
   device: string;
   running: boolean;
+  local_client?: string | null;
   error: string | null;
 }
 
@@ -37,8 +39,12 @@ export interface InputSourceStatus {
   paused: boolean;
   muted: boolean;
   mode: string | null;
+  state?: string;
+  local_client?: string | null;
   last_audio_at: string | null;
   last_contact_at?: string | null;
+  verified_at?: string | null;
+  verified?: boolean;
   enabled: boolean;
 }
 

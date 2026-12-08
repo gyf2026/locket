@@ -372,7 +372,7 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
         </div>
 
         <p className="m-0 text-sm text-[var(--text-muted)]">
-          {t("同一台电脑可直接在客户端选择「使用本机服务」。连接另一台设备时，下方生成一次性配对链接粘贴进客户端即可（也可下载配置文件）。")}
+          {t("本机、局域网与公网客户端均统一使用一次性配对链接授权：在下方生成链接后粘贴进客户端即可完成配对与连接测试（也可改为下载 JSON 配置文件）。")}
         </p>
 
         {/* Step 2: Connection / pairing */}
@@ -665,9 +665,7 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
 
               <p className="m-0 text-xs text-[var(--text-muted)]">
                 {mode === "local"
-                  ? (!access.require_access_token
-                    ? t("同一台电脑可直接在客户端选择「使用本机服务」，无需配对；本机地址（127.0.0.1）导入到其他电脑会无法连接。")
-                    : t("当前已开启令牌鉴权，本机客户端也需通过配对链接或配置文件接入；此地址仅限本机使用（127.0.0.1）。"))
+                  ? t("本机客户端也通过一次性配对链接授权；配对成功后控制台将显示为「本机」，自动关闭后台内置麦克风（显示「已启用本地客户端」），默认使用桌面客户端录音。此地址仅限本机使用（127.0.0.1）。")
                   : t("一次性配对链接和配置文件均包含接入凭据，请只提供给你管理的客户端。")}
                 {mode === "lan" && (" " + t("局域网 HTTP 会明文传输令牌，请仅在可信网络使用。"))}
                 {!access.network_enabled && (" " + t("当前已暂停网络录音，请在收音设置中恢复。"))}
