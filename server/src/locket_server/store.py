@@ -89,6 +89,15 @@ CREATE TABLE IF NOT EXISTS recording_receipts (
     digest TEXT NOT NULL,
     PRIMARY KEY (source_id, recording_id)
 );
+CREATE TABLE IF NOT EXISTS voice_capture_windows (
+    device TEXT NOT NULL,
+    starts_at TEXT NOT NULL,
+    ends_at TEXT NOT NULL,
+    PRIMARY KEY (device, starts_at)
+);
+CREATE TABLE IF NOT EXISTS voice_capture_audio (
+    audio_id INTEGER PRIMARY KEY REFERENCES audio(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS segments (
     id INTEGER PRIMARY KEY,
     source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -130,6 +139,9 @@ CREATE TABLE IF NOT EXISTS portable_segments (
     segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS summary_pending_segments (
+    segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS summary_processed_segments (
     segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS memories_created ON memories(created_at);
@@ -638,6 +650,7 @@ class Store:
     def save_recording(
         self, source_id: int, recording_id: str, digest: str, filename: str, started_at: datetime,
         seconds: float, language: str | None, utterances: Iterable[SegmentInput], voice_source: str = "",
+        *, voice_only: bool = False,
     ) -> None:
         with self._lock:
             self._conn.execute("PRAGMA synchronous = FULL")
@@ -648,6 +661,8 @@ class Store:
                         "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, ?, ?)",
                         (source_id, filename, to_iso(started_at), seconds, voice_source),
                     )
+                    if voice_only:
+                        c.execute("INSERT INTO voice_capture_audio VALUES (?)", (audio.lastrowid,))
                     c.executemany(
                         "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, speaker_label)"
                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -655,6 +670,25 @@ class Store:
                     )
             finally:
                 self._conn.execute("PRAGMA synchronous = NORMAL")
+
+    def start_voice_capture(self, device: str, now: datetime, until: datetime) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO voice_capture_windows SELECT ?, ?, ? WHERE NOT EXISTS ("
+                "SELECT 1 FROM voice_capture_windows WHERE device = ? AND ends_at > ?)",
+                (device, to_iso(now), to_iso(until), device, to_iso(now)),
+            )
+
+    def active_voice_captures(self, now: datetime) -> dict[str, str]:
+        return dict(self._query(
+            "SELECT device, ends_at FROM voice_capture_windows WHERE ends_at > ?", (to_iso(now),),
+        ))
+
+    def is_voice_capture(self, device: str, start: datetime, end: datetime) -> bool:
+        return bool(self._query(
+            "SELECT 1 FROM voice_capture_windows WHERE device = ? AND starts_at < ? AND ends_at > ? LIMIT 1",
+            (device, to_iso(end), to_iso(start)),
+        ))
 
     def add_segment(
         self,
@@ -779,7 +813,8 @@ class Store:
             c.execute(
                 "INSERT OR IGNORE INTO summary_pending_segments(segment_id)"
                 " SELECT s.id FROM segments s WHERE (s.id <= (SELECT CAST(cursor AS INTEGER) FROM jobs"
-                " WHERE name = 'summarize') OR EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id))"
+                " WHERE name = 'summarize') OR EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
+                " OR EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id))"
                 f" AND s.id IN ({changed_marks})"
                 " AND NOT EXISTS (SELECT 1 FROM summary_segments l WHERE l.segment_id = s.id)"
                 " AND NOT EXISTS (SELECT 1 FROM memories m JOIN sources src ON src.id = m.source_id"
@@ -832,19 +867,25 @@ class Store:
         refresh: tuple[int, int] | None = None, *, retry_skipped: bool = False,
     ) -> bool:
         with self._tx() as c:
-            if refresh is None and not retry_skipped:
+            advance_cursor = refresh is None and not retry_skipped
+            ids = [item.id for item in window]
+            marks = ",".join("?" * len(ids))
+            if advance_cursor:
                 row = c.execute("SELECT cursor FROM jobs WHERE name = 'summarize'").fetchone()
-                if int((row[0] if row else None) or 0) != cursor:
+                if not ids or int((row[0] if row else None) or 0) != cursor or min(ids) <= cursor:
+                    return False
+                if c.execute(
+                    f"SELECT 1 FROM summary_processed_segments WHERE segment_id IN ({marks}) LIMIT 1", ids,
+                ).fetchone():
                     return False
             if window:
-                ids = [item.id for item in window]
                 labels = c.execute(
-                    f"SELECT id, speaker_label FROM segments WHERE id IN ({','.join('?' * len(ids))})", ids,
+                    f"SELECT id, speaker_label FROM segments WHERE id IN ({marks})", ids,
                 )
                 if dict(labels) != {item.id: item.speaker_label for item in window}:
                     return False
             if retry_skipped:
-                selection = f"FROM summary_pending_segments WHERE segment_id IN ({','.join('?' * len(ids))})"
+                selection = f"FROM summary_pending_segments WHERE segment_id IN ({marks})"
                 if c.execute(f"SELECT COUNT(*) {selection}", ids).fetchone()[0] != len(ids):
                     return False
                 c.execute(f"DELETE {selection}", ids)
@@ -878,11 +919,25 @@ class Store:
                     c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in window])
                     origin_ids = self._window_source_ids(c, [item.id for item in window], source_id)
                     self._set_memory_sources(c, mid, origin_ids, source_id)
-                if not retry_skipped:
+                if advance_cursor:
+                    # Chronological windows may finish later IDs before earlier ones.
+                    c.executemany("INSERT INTO summary_processed_segments VALUES (?)", [(sid,) for sid in ids])
+                    first_pending = c.execute(
+                        "SELECT MIN(s.id) FROM segments s WHERE s.id > ?"
+                        " AND NOT EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
+                        " AND NOT EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id)",
+                        (cursor,),
+                    ).fetchone()[0]
+                    advanced = c.execute(
+                        "SELECT COALESCE(MAX(segment_id), ?) FROM summary_processed_segments"
+                        " WHERE ? IS NULL OR segment_id < ?",
+                        (cursor, first_pending, first_pending),
+                    ).fetchone()[0]
+                    c.execute("DELETE FROM summary_processed_segments WHERE segment_id <= ?", (advanced,))
                     c.execute(
                         "INSERT INTO jobs(name, last_run_at, cursor) VALUES ('summarize', ?, ?)"
                         " ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at, cursor = excluded.cursor",
-                        (to_iso(now), str(window[-1].id)),
+                        (to_iso(now), str(advanced)),
                     )
             return True
 
@@ -1094,11 +1149,15 @@ class Store:
         return items
 
     def segments_after(self, last_id: int, limit: int = 500, *, for_summary: bool = False) -> list[Segment]:
-        pending = " AND NOT EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)" if for_summary else ""
+        pending = (
+            " AND NOT EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
+            " AND NOT EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id)"
+        ) if for_summary else ""
+        order = "s.started_at, s.id" if for_summary else "s.id"
         rows = self._query(
             "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label"
             " FROM segments s JOIN sources src ON src.id = s.source_id"
-            f" WHERE s.id > ?{pending} ORDER BY s.id LIMIT ?",
+            f" WHERE s.id > ?{pending} ORDER BY {order} LIMIT ?",
             (last_id, limit),
         )
         return [Segment(*r) for r in rows]
@@ -1161,7 +1220,8 @@ class Store:
             if protect_confirmed and c.execute(
                 f"SELECT 1 FROM segments s WHERE (s.id IN ({marks}) OR s.audio_id IN"
                 f" (SELECT audio_id FROM segments WHERE id IN ({marks}))) AND (s.speaker_confirmed = 1"
-                " OR s.id <= COALESCE((SELECT CAST(cursor AS INTEGER) FROM jobs WHERE name = 'summarize'), 0)) LIMIT 1",
+                " OR s.id <= COALESCE((SELECT CAST(cursor AS INTEGER) FROM jobs WHERE name = 'summarize'), 0)"
+                " OR EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id)) LIMIT 1",
                 (*old_ids, *old_ids),
             ).fetchone():
                 return []
@@ -2341,9 +2401,9 @@ class Store:
         marks = ",".join("?" * len(seg_ids))
         label = "me" if person == "me" else f"person:{person}"
         rows = self._query(
-            "SELECT a.id, a.path, a.voice_source, a.started_at AS audio_at, s.started_at, s.ended_at"
+            "SELECT a.id, a.path, a.source_id, a.voice_source, a.started_at AS audio_at, s.started_at, s.ended_at"
             " FROM segments s JOIN audio a ON a.id = s.audio_id"
-            f" WHERE s.id IN ({marks}) AND a.voice_source != '' AND s.speaker_confirmed = 1 AND s.speaker_label = ?"
+            f" WHERE s.id IN ({marks}) AND s.speaker_confirmed = 1 AND s.speaker_label = ?"
             " ORDER BY a.id, s.started_at, s.id", (*seg_ids, label),
         )
         if len(rows) != len(set(seg_ids)):
@@ -2357,14 +2417,26 @@ class Store:
             raise ValueError("所选片段与未选中的转写重叠，请选择该人独自发言的片段")
         return rows
 
-    def voice_recordings(self, minimum: float, maximum: float, audio_id: int | None = None) -> list[sqlite3.Row]:
-        filters, params = (" AND a.id = ?", (audio_id,)) if audio_id is not None else ("", ())
+    def voice_recordings(self, maximum: float, audio_ids: tuple[int, ...] = ()) -> list[sqlite3.Row]:
+        selection = (
+            "SELECT a.id, a.voice_source AS source, a.started_at, a.duration_s, a.path,"
+            " EXISTS (SELECT 1 FROM voice_capture_audio v WHERE v.audio_id = a.id) AS voice_only"
+        )
+        eligible = (
+            " FROM audio a JOIN sources s ON s.id = a.source_id"
+            " WHERE s.kind = 'device' AND a.voice_source != '' AND a.duration_s > 0 AND a.duration_s <= ?"
+        )
+        if audio_ids:
+            placeholders = ",".join("?" for _ in audio_ids)
+            return self._query(
+                selection + eligible + f" AND a.id IN ({placeholders}) ORDER BY a.started_at, a.id",
+                (maximum, *audio_ids),
+            )
         return self._query(
-            "SELECT a.id, a.voice_source AS source, a.started_at, a.duration_s, a.path"
-            " FROM audio a"
-            " WHERE a.voice_source != '' AND a.duration_s BETWEEN ? AND ?" + filters
-            + " ORDER BY a.started_at DESC, a.id DESC LIMIT 50",
-            (minimum, maximum, *params),
+            "SELECT id, source, started_at, duration_s, path, voice_only FROM (" + selection
+            + ", ROW_NUMBER() OVER (PARTITION BY a.voice_source ORDER BY a.started_at DESC, a.id DESC) AS rank"
+            + eligible + ") WHERE rank <= 50 ORDER BY source, rank",
+            (maximum,),
         )
 
     def delete_voice_sample(self, sample_id: int) -> bool:

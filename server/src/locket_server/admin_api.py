@@ -339,8 +339,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")), voice=bool(_bool(b, "voice")))),
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
+        ("POST", "/voice/capture/start", lambda p, b: a.start_voice_capture(p, str(b.get("device") or ""))),
         ("POST", "/voice/enroll_recording", lambda p, b: a.enroll_voice_recording(
-            p, b.get("audio_id"), str(b.get("label") or ""), str(b.get("person") or ""))),
+            p, b.get("audio_id"), str(b.get("label") or ""), str(b.get("person") or ""),
+            audio_ids=b.get("audio_ids"))),
         ("POST", "/voice/enroll_segments", lambda p, b: a.enroll_voice_segments(
             p, _ids(b), _str(b, "person") or "", bool(_bool(b, "consent")))),
         ("POST", "/segments/speaker", lambda p, b: a.label_segments(p, _ids(b), _str(b, "person") or "")),

@@ -196,7 +196,10 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   // Voice form state
   const [voicePerson, setVoicePerson] = useState("");
   const [voiceLabel, setVoiceLabel] = useState("");
-  const [selectedRecordingId, setSelectedRecordingId] = useState("");
+  const [voiceDevice, setVoiceDevice] = useState("");
+  const [selectedRecordingIds, setSelectedRecordingIds] = useState<number[]>([]);
+  const [enrollingDeviceVoice, setEnrollingDeviceVoice] = useState(false);
+  const [startingVoiceCapture, setStartingVoiceCapture] = useState(false);
   const [thresholdInput, setThresholdInput] = useState("0.65");
   const [savedThreshold, setSavedThreshold] = useState(0.65);
   const [testVerdict, setTestVerdict] = useState<VoiceTestVerdict | null>(null);
@@ -279,6 +282,13 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
   const mic = settings.sources.mic;
   const micStatus = live.status?.mic ?? mic.status;
+  const voiceDevices = Array.from(new Set([
+    ...(voice?.devices ?? []),
+    ...(voice?.recordings.map((recording) => recording.source) ?? []),
+  ]));
+  const deviceRecordings = voice?.recordings.filter((recording) => recording.source === voiceDevice) ?? [];
+  const selectedRecordings = deviceRecordings.filter((recording) => selectedRecordingIds.includes(recording.id));
+  const selectedSeconds = selectedRecordings.reduce((total, recording) => total + recording.duration_s, 0);
 
 
   const currentAsrModelLabel = settings.asr.model
@@ -414,18 +424,39 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   };
 
   const handleEnrollFromRecording = async () => {
-    if (!selectedRecordingId) return;
-    await act(
-      () =>
-        apiPost("/api/admin/voice/enroll_recording", {
+    if (!voice || selectedSeconds < voice.min_seconds || enrollingDeviceVoice) return;
+    setEnrollingDeviceVoice(true);
+    try {
+      const updated = await act(
+        () => apiPost<VoiceStatus>("/api/admin/voice/enroll_recording", {
           person: voicePerson.trim(),
           label: voiceLabel.trim(),
-          audio_id: Number(selectedRecordingId),
+          audio_ids: selectedRecordings.map((recording) => recording.id),
         }),
-      t("已添加一份样本,只保存在本机。"),
-    );
-    setSelectedRecordingId("");
-    await loadData();
+        t("已添加一份样本,只保存在本机。"),
+      );
+      if (updated) {
+        setVoice(updated);
+        setSelectedRecordingIds([]);
+      }
+    } finally {
+      setEnrollingDeviceVoice(false);
+    }
+  };
+
+  const startVoiceCapture = async () => {
+    setStartingVoiceCapture(true);
+    try {
+      const updated = await act(() => apiPost<VoiceStatus>("/api/admin/voice/capture/start", {
+        device: voiceDevice,
+      }));
+      if (updated) {
+        setVoice(updated);
+        setSelectedRecordingIds([]);
+      }
+    } finally {
+      setStartingVoiceCapture(false);
+    }
   };
 
   const handleDeleteSample = async (id: number) => {
@@ -1025,36 +1056,90 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 {t("麦克风录入会保存通用样本。设备样本请选择该说话人独自发言的设备录音。")}
               </p>
 
-              {voice.recordings.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+              <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] p-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <select
-                    aria-label={t("选择设备录音")}
-                    className="lk-input min-w-56 flex-1 text-sm"
-                    value={selectedRecordingId}
-                    onChange={(e) => setSelectedRecordingId(e.target.value)}
+                    aria-label={t("选择录音设备")}
+                    className="lk-input flex-1 text-sm"
+                    disabled={enrollingDeviceVoice}
+                    value={voiceDevice}
+                    onChange={(e) => {
+                      setVoiceDevice(e.target.value);
+                      setSelectedRecordingIds([]);
+                    }}
                   >
-                    <option value="">{t("选择设备录音")}</option>
-                    {voice.recordings.map((rec) => (
-                      <option key={rec.id} value={String(rec.id)}>
-                        {rec.source} · {fmtTime(rec.started_at, lang)}
-                      </option>
+                    <option value="">{t("选择录音设备")}</option>
+                    {voiceDevices.map((name) => (
+                      <option key={name} value={name}>{name}</option>
                     ))}
                   </select>
-                  <Button disabled={!selectedRecordingId} onClick={handleEnrollFromRecording}>
-                    {t("从设备录音添加声纹")}
-                  </Button>
+                  <Button disabled={enrollingDeviceVoice} onClick={async () => {
+                    const updated = await act(() => apiGet<VoiceStatus>("/api/admin/voice"));
+                    if (updated) setVoice(updated);
+                  }}>{t("刷新")}</Button>
                 </div>
-              )}
+                {!voiceDevices.length && (
+                  <p className="text-sm">{t("请先在「录音与设备」中确认 ESP32 已配对，再点刷新。")}</p>
+                )}
+                {voice.devices?.includes(voiceDevice) && (
+                  <div className="space-y-2">
+                    <Button disabled={startingVoiceCapture || enrollingDeviceVoice} onClick={startVoiceCapture}>
+                      {t("开始 ESP32 专用声纹录制")}
+                    </Button>
+                    <p className="m-0 text-xs text-[var(--text-muted)]">
+                      {t("开始后请在 45 秒内对着 ESP32 独自朗读。该时段的录音只用于录入声纹，上传后点刷新。")}
+                    </p>
+                    {voice.active_captures?.[voiceDevice] && (
+                      <p className="m-0 text-sm" role="status">
+                        {t("专用录制截止时间 {0}", fmtTime(voice.active_captures[voiceDevice], lang))}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {voiceDevice && (deviceRecordings.length ? (
+                  <fieldset className="space-y-2" disabled={enrollingDeviceVoice}>
+                    <legend className="text-sm">{t("选择设备录音")}</legend>
+                    <div className="max-h-48 space-y-1 overflow-y-auto">
+                      {deviceRecordings.map((recording) => (
+                        <label key={recording.id} className="flex items-center gap-2 py-1 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={selectedRecordingIds.includes(recording.id)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSelectedRecordingIds((ids) => checked
+                                ? [...ids, recording.id]
+                                : ids.filter((id) => id !== recording.id));
+                            }}
+                          />
+                          {fmtTime(recording.started_at, lang)} · {recording.duration_s.toFixed(1)} s
+                          {Boolean(recording.voice_only) && <Badge>{t("仅声纹")}</Badge>}
+                        </label>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button disabled={selectedSeconds < voice.min_seconds} onClick={handleEnrollFromRecording}>
+                        {t("从设备录音添加声纹")}
+                      </Button>
+                      <span className="text-xs text-[var(--text-muted)]">
+                        {t("已选 {0} 秒，至少需要 {1} 秒有效人声。", selectedSeconds.toFixed(1), voice.min_seconds)}
+                      </span>
+                    </div>
+                  </fieldset>
+                ) : (
+                  <p className="text-sm">{t("暂无已上传的片段。请对着设备独自说 20 秒左右，等录音上传后点刷新。")}</p>
+                ))}
+              </div>
 
               <blockquote className="m-0 rounded-lg border-l-4 border-[var(--accent)] bg-[var(--bg-secondary)]/60 px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)]">
                 {t(
-                  "今天我想先把手头的工作整理一下,然后和团队开个短会,讨论项目进度、预算和下周的安排。会后我要回几封邮件,下午去看看原型的外壳做得怎么样。晚上回家的路上,顺便买点水果和明天的早饭。",
+                  "以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。",
                 )}
               </blockquote>
 
               <PcmRecorderBox
                 seconds={ENROLL_SECONDS}
-                buttonLabel={t("开始录音")}
+                buttonLabel={t("用浏览器麦克风录入")}
                 onRecorded={async (buffer, setStatus) => {
                   try {
                     const qs = new URLSearchParams({

@@ -13,10 +13,11 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from locket_server.app import build_runtime, create_app
-from locket_server.asr import FakeASR
+from locket_server.asr import FakeASR, Transcript, Word
 from locket_server.config import load_config
 from locket_server.llm import ChatReply, FakeChatClient, ToolCall
 from locket_server.opus import encode_opus
+from locket_server.speaker import FakeEmbedder
 from locket_server.store import MAX_PENDING_DEVICES, Store
 from locket_server.tts import FakeTTS
 from locket_server.xiaozhi import is_confirmation, is_local_request, strip_wake_word
@@ -321,6 +322,54 @@ def test_recording_retains_original_time_and_acknowledges_retries(env: Env) -> N
     assert rows[0].source == env.rt.store.device(MAC).name
     assert env.rt.store.recording_upload_sources() == {rows[0].source}
     assert len(list(env.rt.store.audio_dir.glob("*.wav"))) == 1
+
+
+def test_recording_keeps_word_times_without_speaker_labeling(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    token = env.pair()
+    pipeline = env.rt.ingest.pipeline
+    pipeline.labeler = None
+    monkeypatch.setattr(pipeline.asr, "transcribe", lambda *_: Transcript("约好开会", "zh", (
+        Word(2.5, 3.0, "约好"), Word(3.1, 3.6, "开会"),
+    )))
+    started_at = datetime(2026, 1, 1, 3, 4, 5, tzinfo=UTC)
+    response = env.client.post("/xiaozhi/recording/", content=bytes(32000 * 12), headers={
+        **HEADERS, "Authorization": f"Bearer {token}", "Recording-Id": "0123456789abcdef01234568",
+        "Recorded-At-Ms": str(int(started_at.timestamp() * 1000)),
+    })
+    assert response.status_code == 204
+    clip, = env.rt.store.search("约好开会")
+    assert datetime.fromisoformat(clip.at) == started_at + timedelta(seconds=2.5)
+    assert datetime.fromisoformat(clip.ended_at) == started_at + timedelta(seconds=3.6)
+    audio, = env.rt.store.voice_recordings(15)
+    assert audio["started_at"] == started_at.isoformat(timespec="milliseconds")
+    assert audio["duration_s"] == 12
+
+
+def test_dedicated_voice_capture_skips_transcription_and_keeps_old_backlog(env: Env) -> None:
+    token = env.pair()
+    device = env.rt.store.device(MAC)
+    assert device is not None
+    admin = TestClient(create_app(env.rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+    admin_headers = {"X-Locket-Admin": "1"}
+    env.rt.admin._embedder = FakeEmbedder()
+    started = admin.post("/api/admin/voice/capture/start", headers=admin_headers, json={"device": device.name})
+    assert started.status_code == 200
+    deadline = datetime.fromisoformat(started.json()["active_captures"][device.name])
+    at = deadline - timedelta(seconds=46)
+    pcm = (10000 * np.sin(2 * np.pi * 220 * np.arange(12 * 16000) / 16000)).astype("<i2").tobytes()
+    for seq, recorded_at in [(1, at - timedelta(hours=2)), (2, at), (2, at)]:
+        assert env.client.post("/xiaozhi/recording/", content=pcm, headers={
+            **HEADERS, "Authorization": f"Bearer {token}", "Recording-Id": f"{seq:024x}",
+            "Recorded-At-Ms": str(int(recorded_at.timestamp() * 1000)),
+        }).status_code == 204
+    assert env.asr.calls == [len(pcm)]
+    voice = admin.get("/api/admin/voice").json()
+    private, ordinary = voice["recordings"]
+    assert private["voice_only"] and not ordinary["voice_only"]
+    response = admin.post("/api/admin/voice/enroll_recording", headers=admin_headers, json={"audio_id": private["id"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["samples"][0]["source"] == device.name
+    assert env.rt.store.stats()["segments"] == 0
 
 
 def test_recording_rejects_other_devices_and_invalid_input(env: Env) -> None:

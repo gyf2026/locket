@@ -70,6 +70,27 @@ def test_splits_on_long_gap(store: Store) -> None:
     assert summaries(store) == ["早上摘要", "傍晚摘要"]
 
 
+def test_late_recordings_use_capture_order_without_advancing_past_pending_speech(store: Store) -> None:
+    live = seg(store, "现在的对话", NOW - timedelta(seconds=30))
+    late = seg(store, "离线录音的后一句", NOW - timedelta(minutes=25))
+    seg(store, "离线录音的前一句", NOW - timedelta(minutes=26))
+    fake = FakeChatClient(["离线对话摘要", "现在的对话摘要"])
+    summarizer = Summarizer(store, fake, SH)
+
+    assert summarizer.run_summary(NOW) == 1
+    prompt = fake.requests[0]["messages"][-1]["content"]
+    assert prompt.index("离线录音的前一句") < prompt.index("离线录音的后一句")
+    assert "17:34:00–17:34:05" in prompt
+    assert "现在的对话" not in prompt
+    assert summarizer.pending() == 1
+    assert int(store.get_job("summarize").cursor) < live
+    assert summarizer.run_summary(NOW) == 0
+
+    assert summarizer.run_summary(NOW + timedelta(minutes=5)) == 1
+    assert summarizer.pending() == 0
+    assert int(store.get_job("summarize").cursor) > late
+
+
 def test_waits_for_ongoing_conversation(store: Store) -> None:
     seg(store, "还在说", NOW - timedelta(seconds=30))
     fake = FakeChatClient(["不应调用"])

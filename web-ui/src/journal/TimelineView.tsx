@@ -291,6 +291,7 @@ export function TimelineView({
     () => segments.filter((s) => selectedSegIds[s.id]).map((s) => s.id),
     [segments, selectedSegIds],
   );
+  const speakerInput = useRef<HTMLInputElement>(null);
 
   const toggleAllSegments = () => {
     if (selectedIdsList.length === segments.length) {
@@ -774,6 +775,7 @@ export function TimelineView({
                   </Button>
                   <input
                     type="text"
+                    ref={speakerInput}
                     value={speakerPerson}
                     onChange={(e) => setSpeakerPerson(e.target.value)}
                     placeholder={t("姓名或「我」")}
@@ -869,6 +871,18 @@ export function TimelineView({
                           {seg.has_audio && (
                             <div className="flex flex-wrap items-center gap-2 pt-1">
                               <AudioPlayer segmentId={seg.id} compact />
+                              <Button
+                                size="sm"
+                                onClick={() => {
+                                  setLabelingOpen(true);
+                                  setAlsoEnroll(true);
+                                  setSelectedSegIds((prev) => ({ ...prev, [seg.id]: true }));
+                                  requestAnimationFrame(() => speakerInput.current?.focus());
+                                }}
+                              >
+                                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                {t("标记声纹")}
+                              </Button>
                               <Button
                                 size="sm"
                                 disabled={keepingId === seg.id || kept}

@@ -46,7 +46,8 @@ def test_conversation_detected_and_structured(store: Store) -> None:
     assert Summarizer(store, fake, SH).run_summary(NOW) == 1
     prompt = fake.requests[0]["messages"]
     assert "交谈" in prompt[0]["content"] and "their_commitments" in prompt[0]["content"]
-    assert "[17:30 我] 老王" in prompt[1]["content"] and "[17:31 他人]" in prompt[1]["content"]
+    assert "[17:30:00–17:30:05 我] 老王" in prompt[1]["content"]
+    assert "[17:31:00–17:31:05 他人]" in prompt[1]["content"]
     m = store.memories(kinds=["conversation"])[0]
     assert m.title == "预算会议"
     assert m.details == {"decisions": ["预算上限五十万"], "my_todos": ["周五前出预算表"], "their_commitments": ["老王去问财务"], "participants": ["me", "other"]}
@@ -74,7 +75,7 @@ def test_existing_topics_offered(store: Store) -> None:
     fake = FakeChatClient(['{"summary": "x"}'])
     Summarizer(store, fake, SH).run_summary(NOW)
     assert "Kiroween 黑客松" in fake.requests[0]["messages"][0]["content"]
-    assert "[17:30 desk]" in fake.requests[0]["messages"][1]["content"]
+    assert "[17:30:00–17:30:05 desk]" in fake.requests[0]["messages"][1]["content"]
 
 
 def test_skip_and_code_fence(store: Store) -> None:

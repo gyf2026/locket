@@ -9,6 +9,7 @@ import asyncio
 import json
 import hashlib
 import logging
+import math
 import os
 import queue
 import re
@@ -24,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from fastapi import APIRouter, WebSocket
 
-from .asr import ASR
+from .asr import ASR, Transcript
 from .audio import SAMPLE_RATE, SAMPLE_WIDTH, duration_s, write_wav
 from .config import in_container
 from .segmenter import AudioSegment, Segmenter, SegmenterConfig
@@ -161,8 +162,11 @@ class Pipeline:
                 return False
             seconds = duration_s(pcm)
             segment = AudioSegment(pcm, at, at + timedelta(seconds=seconds))
-            with self._asr_lock:
-                result = self.asr.transcribe(pcm, SAMPLE_RATE)
+            voice_only = self.store.is_voice_capture(name, segment.started_at, segment.ended_at)
+            result = Transcript("", None)
+            if not voice_only:
+                with self._asr_lock:
+                    result = self.asr.transcribe(pcm, SAMPLE_RATE)
             utterances = self._utterances(segment, result, name) if result.text.strip() else []
             filename = audio_filename(at, name)
             path = self.store.audio_dir / filename
@@ -177,7 +181,8 @@ class Pipeline:
                     finally:
                         os.close(fd)
                 self.store.save_recording(
-                    source_id, recording_id, digest, filename, at, seconds, result.language, utterances, voice_source=name,
+                    source_id, recording_id, digest, filename, at, seconds, result.language, utterances,
+                    voice_source=name, voice_only=voice_only,
                 )
             except BaseException:
                 path.unlink(missing_ok=True)
@@ -278,7 +283,7 @@ class Pipeline:
 
 
     def _utterances(
-        self, seg: AudioSegment, result: Any, source: str, clusters: SpeakerClusters | None = None,
+        self, seg: AudioSegment, result: Transcript, source: str, clusters: SpeakerClusters | None = None,
     ) -> list[TimedUtterance]:
         """按说话人拆句，标注失败时保留完整转写。"""
         utts = None
@@ -288,7 +293,14 @@ class Pipeline:
             except Exception as err:  # noqa: BLE001 - 声纹模型出错时照常入库,只是不标注
                 log.warning("说话人标注失败,本段不标注: %s", type(err).__name__)
         if not utts:
-            return [(seg.started_at, seg.ended_at, result.text, None, None)]
+            start, end = seg.started_at, seg.ended_at
+            if result.words and all(math.isfinite(word.start) and math.isfinite(word.end) for word in result.words):
+                first = max(0.0, min(word.start for word in result.words))
+                last = min((end - start).total_seconds(), max(word.end for word in result.words))
+                if first < last:
+                    end = start + timedelta(seconds=last)
+                    start += timedelta(seconds=first)
+            return [(start, end, result.text, None, None)]
         return [
             (seg.started_at + timedelta(seconds=u.start), seg.started_at + timedelta(seconds=u.end),
              u.text, u.speaker, u.speaker_label)

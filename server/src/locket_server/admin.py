@@ -16,6 +16,7 @@ import re
 import wave
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -65,6 +66,7 @@ from .settings import (
 )
 from .sources import SourceManager
 from .store import Principal, Store, TokenInfo
+from .timeutil import utcnow
 
 OWNER = Principal("owner", frozenset({"read", "write", "delete", "admin", "owner"}))
 MODULES = (
@@ -995,7 +997,8 @@ class AdminService:
         samples = self.store.voice_samples()
         recordings = [
             {key: row[key] for key in ("id", "source", "started_at", "duration_s")}
-            for row in self.store.voice_recordings(10, MAX_PCM_BYTES / 32000)
+            | {"voice_only": bool(row["voice_only"])}
+            for row in self.store.voice_recordings(MAX_PCM_BYTES / 32000)
             if (self.store.audio_dir / row["path"]).is_file()
         ] if "owner" in p.scopes else []
         return {
@@ -1005,6 +1008,8 @@ class AdminService:
                 {"id": x.id, "label": x.label, "created_at": x.created_at, "person": x.person, "source": x.source}
                 for x in samples
             ],
+            "devices": [d.name for d in self.store.list_devices(approved_only=True)],
+            "active_captures": self.store.active_voice_captures(utcnow()) if "owner" in p.scopes else {},
             "recordings": recordings,
             "max_samples": MAX_VOICE_SAMPLES,
             "threshold": self.rt.cfg.speaker.threshold,
@@ -1012,6 +1017,14 @@ class AdminService:
             "enroll_command": "locket voice enroll",
             "min_seconds": 10,
         }
+
+    def start_voice_capture(self, p: Principal, device: str) -> dict[str, Any]:
+        self._owner(p, "开始设备声纹录音")
+        if device not in {d.name for d in self.store.list_devices(approved_only=True)}:
+            raise InvalidInput("请选择已配对的 ESP32 录音设备")
+        now = utcnow()
+        self.store.start_voice_capture(device, now, now + timedelta(seconds=45))
+        return self.voice_status(p)
 
     @property
     def embedder(self) -> Any:
@@ -1026,25 +1039,39 @@ class AdminService:
         self._owner(p, "录入声纹")
         return self._enroll_voice(p, pcm, label, person)
 
-    def enroll_voice_recording(self, p: Principal, audio_id: Any, label: str = "", person: str = "") -> dict[str, Any]:
+    def enroll_voice_recording(
+        self, p: Principal, audio_id: Any, label: str = "", person: str = "", *, audio_ids: Any = None,
+    ) -> dict[str, Any]:
         """设备专用声纹继承服务器保存的录音来源。"""
         self._owner(p, "录入设备声纹")
+        if audio_ids is None:
+            try:
+                audio_ids = [int(audio_id)]
+            except (TypeError, ValueError, OverflowError):
+                raise InvalidInput("请选择设备录音") from None
+        if not isinstance(audio_ids, list) or not 1 <= len(audio_ids) <= 50 or any(
+            type(item) is not int or not 0 < item < 2**63 for item in audio_ids
+        ):
+            raise InvalidInput("请选择 1 至 50 条设备录音")
+        ids = tuple(dict.fromkeys(audio_ids))
+        rows = self.store.voice_recordings(MAX_PCM_BYTES / 32000, ids)
+        if len(rows) != len(ids):
+            raise InvalidInput("找不到所选设备录音，可能已过期")
+        sources = {row["source"] for row in rows}
+        if len(sources) != 1:
+            raise InvalidInput("每次录入声纹请选择同一设备的录音")
+        pcm = bytearray()
         try:
-            recording_id = int(audio_id)
-        except (TypeError, ValueError):
-            raise InvalidInput("请选择设备录音") from None
-        rows = self.store.voice_recordings(10, MAX_PCM_BYTES / 32000, recording_id)
-        if not rows:
-            raise InvalidInput("找不到可用于录入的设备录音，需要至少 10 秒")
-        row = rows[0]
-        try:
-            with wave.open(str(self.store.audio_dir / row["path"]), "rb") as audio:
-                if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (16000, 1, 2):
-                    raise InvalidInput("录音应为 16kHz、16bit 单声道 PCM")
-                pcm = audio.readframes(MAX_PCM_BYTES // 2 + 1)
+            for row in rows:
+                with wave.open(str(self.store.audio_dir / row["path"]), "rb") as audio:
+                    if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (16000, 1, 2):
+                        raise InvalidInput("录音应为 16kHz、16bit 单声道 PCM")
+                    pcm.extend(audio.readframes((MAX_PCM_BYTES - len(pcm)) // 2 + 1))
+                    if len(pcm) > MAX_PCM_BYTES:
+                        raise InvalidInput("所选录音过长，请减少片段数量")
         except (OSError, EOFError, wave.Error):
             raise InvalidInput("设备录音已过期或无法读取") from None
-        return self._enroll_voice(p, pcm, label, person, row["source"])
+        return self._enroll_voice(p, bytes(pcm), label, person, rows[0]["source"])
 
     def _voice_person(self, person: str) -> str:
         person = (person or "").strip()
@@ -1080,7 +1107,7 @@ class AdminService:
         if not consent:
             raise ConsentRequired("请确认已取得说话人同意，并且选中的录音只有该人发言")
         rows = self.store.voice_segments(ids, person)
-        sources = {row["voice_source"] for row in rows}
+        sources = {row["voice_source"] or row["source_id"] for row in rows}
         if len(sources) != 1:
             raise InvalidInput("每次录入声纹请选择同一设备的转写")
         intervals: dict[str, list[tuple[int, int]]] = defaultdict(list)
@@ -1111,7 +1138,7 @@ class AdminService:
                         pcm.extend(audio.readframes(end - start))
         except (OSError, EOFError, wave.Error):
             raise InvalidInput("设备录音已过期或无法读取") from None
-        return self._enroll_voice(p, bytes(pcm), "转写确认", person, sources.pop())
+        return self._enroll_voice(p, bytes(pcm), "转写确认", person, rows[0]["voice_source"])
 
     def _enroll_voice(
         self, p: Principal, pcm: bytes, label: str, person: str, source: str = "",

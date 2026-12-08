@@ -38,6 +38,7 @@ SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户随
 - 「读音候选」来自已知词表，只在上下文明显支持时用于纠正名称。候选可能不相关；不确定时保留原说法，不补写事实。
 - 以已标注的姓名为准。匿名说话人编号只在各自设备和录音会话内有意义。待办和承诺只归给原文中明确承担的人。
 - people 是提到的人名或称呼(如「老王」),不要写「我」「他人」。keywords 是 3 到 6 个便于检索的关键词。
+- 遇到「以下是录制声纹，不需要保存到记忆」或明显同义的声纹采样声明，忽略声明及随后用于采样的朗读。纯声纹采样返回 {{"skip": true}}。同一窗口如果还有独立的正常对话，只整理正常对话。
 - 没有实质内容(只有寒暄、噪声、无意义片段)时输出 {{"skip": true}}。"""
 
 SUMMARY_TASK = "用 1 到 3 句话总结这段时间用户在做什么、想了什么、有哪些待办和时间点。"
@@ -155,7 +156,8 @@ class Summarizer:
                 return None if written == 0 else written
             if not saved:
                 break
-            cursor = window[-1].id
+            job = self.store.get_job(SUMMARY_JOB)
+            cursor = int(job.cursor) if job and job.cursor else 0
             written += int(saved == "written")
         return None if refresh_failed and written == 0 else written
 
@@ -194,19 +196,22 @@ class Summarizer:
     def _windows(self, segments: list[Segment], now: datetime, settle: timedelta) -> list[list[Segment]]:
         windows: list[list[Segment]] = []
         current: list[Segment] = []
+        window_end = now
         size = 0
-        for s in segments:
+        for s in sorted(segments, key=lambda segment: (segment.started_at, segment.id)):
+            start, end = from_iso(s.started_at), from_iso(s.ended_at)
             starts_new = current and (
-                abs(from_iso(s.started_at) - from_iso(current[-1].ended_at)) > self.gap
+                start - window_end > self.gap
                 or self._local(s.started_at).date() != self._local(current[-1].started_at).date()
                 or size + len(s.text) > self.max_chars
             )
             if starts_new:
                 windows.append(current)
                 current, size = [], 0
+            window_end = max(window_end, end) if current else end
             current.append(s)
             size += len(s.text) + 20
-        if current and now - from_iso(current[-1].ended_at) >= settle:
+        if current and now - window_end >= settle:
             windows.append(current)
         return windows
 
@@ -224,7 +229,10 @@ class Summarizer:
         return prompt
 
     def _format_segments(self, window: list[Segment]) -> str:
-        transcript = "\n".join(f"[{self._local(s.started_at):%H:%M} {_speaker_label(s)}] {s.text}" for s in window)
+        transcript = "\n".join(
+            f"[{self._local(s.started_at):%H:%M:%S}–{self._local(s.ended_at):%H:%M:%S} {_speaker_label(s)}] {s.text}"
+            for s in window
+        )
         texts = [s.text for s in window]
         joined = "\n".join(texts)
         learned = [pair for pair in self.store.learned_corrections() if contains_term(joined, pair[0])]

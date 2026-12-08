@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 from locket_server.admin import OWNER, AdminService, OwnerOnly
 from locket_server.app import Runtime, build_runtime, create_app
 from locket_server.asr import FakeASR
-from locket_server.audio import SAMPLE_RATE, from_float32
+from locket_server.audio import SAMPLE_RATE, from_float32, write_wav
 from locket_server.config import load_config
 from locket_server.service import InvalidInput
 from locket_server.speaker import FakeEmbedder
@@ -187,3 +188,45 @@ def test_batch_label_and_optional_device_enrollment(rt: Runtime) -> None:
     assert expired.status_code == 400
     assert len(rt.store.voice_samples("Alex")) == 1
     assert all(item.speaker_confirmed for item in rt.store.get_items(ids))
+
+
+def test_device_enrollment_lists_clips_per_source(rt: Runtime) -> None:
+    at = datetime.now(UTC)
+    device_id = "aa:bb:cc:dd:ee:ff"
+    setup = rt.store.create_device_setup_link()
+    assert rt.store.redeem_device_setup_link(setup, device_id, "test-client")[0]
+    device = rt.store.device(device_id)
+    assert device is not None
+
+    write_wav(rt.store.audio_dir / "sample.wav", tone(11))
+    mic_id = None
+    for name, kind, count in [("esp32-a", "device", 1), ("mic", "mic", 51), ("esp32-b", "device", 51)]:
+        src = rt.store.ensure_source(name, kind)
+        for _ in range(count):
+            audio_id = rt.store.add_audio(src, "sample.wav", at, 11, name)
+            if name == "mic":
+                mic_id = audio_id
+    write_wav(rt.store.audio_dir / "short.wav", tone(6))
+    src = rt.store.ensure_source("esp32-a", "device")
+    short_ids = [
+        rt.store.add_audio(src, "short.wav", at + timedelta(seconds=seconds), 6, "esp32-a")
+        for seconds in (20, 40)
+    ]
+
+    c = client(rt)
+    voice = c.get("/api/admin/voice").json()
+    assert device.name in voice["devices"]
+    clips = voice["recordings"]
+    assert len(clips) == 53
+    assert {r["source"] for r in clips} == {"esp32-a", "esp32-b"}
+    assert set(short_ids) <= {r["id"] for r in clips}
+
+    headers = {"X-Locket-Admin": "1"}
+    endpoint = "/api/admin/voice/enroll_recording"
+    other_id = next(r["id"] for r in clips if r["source"] == "esp32-b")
+    for ids in ([short_ids[0]], [short_ids[0], short_ids[0]], [other_id, short_ids[0]], [mic_id]):
+        assert c.post(endpoint, json={"audio_ids": ids}, headers=headers).status_code == 400
+    enrolled = c.post(endpoint, json={"audio_ids": short_ids[::-1]}, headers=headers)
+    assert enrolled.status_code == 200, enrolled.text
+    assert enrolled.json()["samples"][0]["source"] == "esp32-a"
+    assert c.post(endpoint, json={"audio_id": other_id}, headers=headers).status_code == 200

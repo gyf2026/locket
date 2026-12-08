@@ -476,12 +476,15 @@ export interface VoiceRecording {
   source: string;
   started_at: string;
   duration_s: number;
+  voice_only: boolean;
 }
 
 export interface VoiceStatus {
   enrolled: boolean;
   created_at: string | null;
   samples: VoiceSample[];
+  devices: string[];
+  active_captures: Record<string, string>;
   recordings: VoiceRecording[];
   max_samples: number;
   threshold: number;
