@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import av
 import numpy as np
 
 from .audio import SAMPLE_RATE
@@ -15,6 +14,9 @@ class OpusDecoder:
     """把一个个原始 Opus 包解码成 16kHz 单声道 16 位 PCM。libopus 解码输出 48kHz,这里重采样。"""
 
     def __init__(self, input_rate: int = SAMPLE_RATE) -> None:
+        import av
+
+        self._av = av
         self._ctx = av.CodecContext.create("libopus", "r")
         self._ctx.sample_rate = input_rate
         self._ctx.layout = "mono"
@@ -24,8 +26,8 @@ class OpusDecoder:
         if not packet:
             return b""
         try:
-            frames = self._ctx.decode(av.Packet(packet))
-        except av.error.InvalidDataError:
+            frames = self._ctx.decode(self._av.Packet(packet))
+        except self._av.error.InvalidDataError:
             return b""  # 坏包丢掉,不影响后续
         out: list[bytes] = []
         for frame in frames:
@@ -38,6 +40,8 @@ def resample(samples: np.ndarray, from_rate: int, to_rate: int) -> np.ndarray:
     """float32 单声道重采样。"""
     if from_rate == to_rate or samples.size == 0:
         return samples.astype(np.float32)
+    import av
+
     frame = av.AudioFrame.from_ndarray(samples.astype(np.float32).reshape(1, -1), format="flt", layout="mono")
     frame.sample_rate = from_rate
     resampler = av.AudioResampler(format="flt", layout="mono", rate=to_rate)
@@ -48,6 +52,8 @@ def resample(samples: np.ndarray, from_rate: int, to_rate: int) -> np.ndarray:
 
 def encode_opus(samples: np.ndarray, sample_rate: int, rate: int = TTS_RATE, frame_ms: int = FRAME_MS) -> list[bytes]:
     """float32 音频 -> 原始 Opus 包列表(每包 frame_ms 毫秒),末尾不足一帧时补静音。"""
+    import av
+
     pcm = resample(np.asarray(samples, dtype=np.float32), sample_rate, rate)
     n = rate * frame_ms // 1000
     if pcm.size % n:

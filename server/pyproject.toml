@@ -1,6 +1,6 @@
 [project]
 name = "locket-server"
-version = "1.0.2"
+version = "1.0.3"
 description = "Locket: a local-first personal memory hub for your agents, served over MCP"
 authors = [
     { name = "Locket contributors" }

@@ -489,10 +489,13 @@ class DeviceHub:
         return isinstance(first, dict) and first.get("type") == "hello"
 
     async def _run(self, ws: WebSocket, name: str, principal: Principal) -> None:
+        decoder = await asyncio.to_thread(OpusDecoder)
         session = self.ingest.open(name, "device")
         can_read = "read" in principal.scopes
         agent = MemoryAgent(self.service, principal, self.chat) if self.chat and can_read else None
-        conn = DeviceConnection(ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words, principal)
+        conn = DeviceConnection(
+            ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words, principal, decoder=decoder,
+        )
         if can_read:
             session.listener = conn.on_transcript
         session.state.mode = "paused"

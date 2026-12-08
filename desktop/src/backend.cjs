@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const REPO = "gyf2026/locket";
+const STARTUP_TIMEOUT_MS = 120_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function selectRelease(release, platform) {
@@ -133,23 +134,29 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress) 
   }
   onProgress("正在启动本机 Locket 后端…");
   const output = await fs.open(path.join(storage, "backend.log"), "a", 0o600);
-  let failed = false;
+  let failure = "";
   try {
-    const child = spawn(binary, ["-m", "locket_server", "serve", "--no-browser"], {
+    const child = spawn(binary, ["-u", "-m", "locket_server", "serve", "--no-browser"], {
       cwd, env: localEnvironment(), detached: true, windowsHide: true,
       stdio: ["ignore", output.fd, output.fd],
     });
-    child.once("error", () => { failed = true; });
-    child.once("exit", () => { failed = true; });
+    child.once("error", error => { failure = error.code || error.name; });
+    child.once("exit", (code, signal) => { failure = signal || String(code); });
     child.unref();
-    for (let attempt = 0; attempt < 30 && !failed; attempt++) {
+    const deadline = Date.now() + STARTUP_TIMEOUT_MS;
+    while (!failure && Date.now() < deadline) {
       if (await probe(send, server) === "ready") return;
       await sleep(1_000);
+    }
+    if (!failure) {
+      // The managed child never opened its port. Stop only the instance launched by this attempt.
+      child.kill();
     }
   } finally {
     await output.close();
   }
-  throw new Error(`本机后端尚未就绪，请查看 ${path.join(storage, "backend.log")}。`);
+  const detail = failure ? "（" + failure + "）" : "";
+  throw new Error(`本机后端尚未就绪${detail}，请查看 ${path.join(storage, "backend.log")}。`);
 }
 
 module.exports = { ensureLocalBackend, probe, selectRelease, verifyArchive };
