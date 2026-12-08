@@ -712,6 +712,11 @@ export interface ProjectDecision {
 
 export type ProjectStatus = "active" | "paused" | "done" | "archived";
 
+export interface ProjectOrigin {
+  device: string;
+  sources: string[];
+}
+
 export interface WorkProject {
   id: number;
   slug: string;
@@ -719,6 +724,7 @@ export interface WorkProject {
   display_name?: string;
   sources?: string[];
   devices?: string[];
+  origins?: ProjectOrigin[];
   repo_fingerprint: string;
   workspace_paths: string[];
   aliases: string[];
@@ -726,6 +732,7 @@ export interface WorkProject {
   status: ProjectStatus | string;
   stage: string;
   current_summary: string;
+  latest_summary?: string;
   where_to_resume: string;
   decisions: ProjectDecision[];
   completed: string[];

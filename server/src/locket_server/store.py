@@ -2814,8 +2814,12 @@ class Store:
             return self._project_dict(self._canonical_project_tx(self._conn, row)) if row else None
 
     def list_projects(
-        self, *, status: str | None = None, query: str = "", limit: int = 50,
+        self, *, status: str | None = None, query: str = "", limit: int = 50, include_latest_summary: bool = False,
     ) -> list[dict[str, Any]]:
+        latest_summary = (
+            "(SELECT summary FROM work_updates WHERE project_id = work_projects.id"
+            " ORDER BY occurred_at DESC, id DESC LIMIT 1)"
+        )
         where = [
             "NOT EXISTS (SELECT 1 FROM project_merges WHERE source_id = work_projects.id AND undone_at IS NULL)",
         ]
@@ -2828,17 +2832,22 @@ class Store:
         q = (query or "").strip()
         if q:
             pat = f"%{_escape_like(q)}%"
+            latest_match = f" OR {latest_summary} LIKE ? ESCAPE '\\'" if include_latest_summary else ""
             where.append(
                 "(name LIKE ? ESCAPE '\\' OR slug LIKE ? ESCAPE '\\' OR repo_fingerprint LIKE ? ESCAPE '\\'"
-                " OR display_name LIKE ? ESCAPE '\\' OR goal LIKE ? ESCAPE '\\' OR current_summary LIKE ? ESCAPE '\\')"
+                " OR display_name LIKE ? ESCAPE '\\' OR goal LIKE ? ESCAPE '\\' OR current_summary LIKE ? ESCAPE '\\'"
+                + latest_match + ")"
             )
-            params.extend([pat] * 6)
+            params.extend([pat] * (7 if include_latest_summary else 6))
+        columns = f"*, {latest_summary} AS latest_summary" if include_latest_summary else "*"
         sql = (
-            "SELECT * FROM work_projects"
+            f"SELECT {columns} FROM work_projects"
             + (" WHERE " + " AND ".join(where) if where else "")
             + " ORDER BY COALESCE(last_occurred_at, created_at) DESC, id DESC LIMIT ?"
         )
         rows = self._query(sql, [*params, max(1, min(limit, 200))])
+        if include_latest_summary:
+            return [{**self._project_dict(row), "latest_summary": row["latest_summary"] or ""} for row in rows]
         return [self._project_dict(r) for r in rows]
 
     def _resolve_or_create_project_tx(
@@ -3223,20 +3232,24 @@ class Store:
         )
         return [self._update_dict(r) for r in rows]
 
-    def project_provenance(self, project_id: int) -> dict[str, list[str]]:
+    def project_provenance(self, project_id: int) -> dict[str, Any]:
         rows = self._query(
             "SELECT DISTINCT source_name, client_type, where_text, merged_sources_json FROM work_updates WHERE project_id = ?",
             (project_id,),
         )
-        sources: set[str] = set()
-        devices: set[str] = set()
+        by_device: dict[str, set[str]] = {}
         for row in rows:
-            sources.add(row["source_name"])
-            devices.add(infer_work_device(row["source_name"], row["client_type"], row["where_text"]))
-            for marker in json.loads(row["merged_sources_json"] or "[]"):
+            source = row["source_name"]
+            markers = json.loads(row["merged_sources_json"] or "[]")
+            original = markers[0] if markers and markers[0].get("source") == source else {}
+            device = original.get("device") or infer_work_device(source, row["client_type"], row["where_text"])
+            by_device.setdefault(device, set()).add(source)
+            for marker in markers:
                 source = marker.get("source", "")
-                sources.add(source)
-                devices.add(marker.get("device") or infer_work_device(source, marker.get("client_type", "")))
+                device = marker.get("device") or infer_work_device(source, marker.get("client_type", ""))
+                if not device and source == row["source_name"]:
+                    continue
+                by_device.setdefault(device, set()).add(source)
         projects = self._query(
             "WITH RECURSIVE branch(id) AS (SELECT ? UNION ALL SELECT m.source_id FROM project_merges m"
             " JOIN branch b ON b.id = m.target_id WHERE m.undone_at IS NULL)"
@@ -3244,8 +3257,22 @@ class Store:
             (project_id,),
         )
         for project in projects:
-            devices.update(infer_work_device(path=path) for path in json.loads(project[0]))
-        return {"sources": sorted(sources - {""}), "devices": sorted(devices - {""})}
+            for path in json.loads(project[0]):
+                if device := infer_work_device(path=path):
+                    by_device.setdefault(device, set())
+        sources = {source for names in by_device.values() for source in names if source}
+        known_sources = {source for device, names in by_device.items() if device for source in names}
+        if "" in by_device:
+            by_device[""].difference_update(known_sources)
+        return {
+            "sources": sorted(sources),
+            "devices": sorted(device for device in by_device if device),
+            "origins": [
+                {"device": device, "sources": sorted(names - {""})}
+                for device, names in sorted(by_device.items(), key=lambda pair: (not pair[0], pair[0]))
+                if device or names - {""}
+            ],
+        }
 
     def get_work_update(self, update_id: int) -> dict[str, Any] | None:
         rows = self._query("SELECT * FROM work_updates WHERE id = ?", (update_id,))

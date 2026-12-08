@@ -337,6 +337,30 @@
   border-color: color-mix(in srgb, var(--accent-fg, var(--accent)) 30%, transparent);
 }
 
+.lk-project-card .lk-pill,
+.lk-project-origin {
+  padding: 0.125rem 0.45rem;
+  font-size: 0.6875rem;
+}
+
+.lk-project-origin {
+  --origin-ink: var(--text-muted);
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: baseline;
+  gap: 0.25rem;
+  border: 1px solid color-mix(in srgb, var(--origin-ink) 24%, var(--bg-elevated));
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--origin-ink) 10%, var(--bg-elevated));
+  color: var(--origin-ink);
+  line-height: 1.4;
+}
+
+.lk-project-origin[data-device="Windows"] { --origin-ink: var(--cloud-fg); }
+.lk-project-origin[data-device="macOS"] { --origin-ink: light-dark(#673a99, #dbbdfd); }
+.lk-project-origin[data-device="Linux"] { --origin-ink: light-dark(#795710, #f0d27a); }
+
 /* Banners */
 .lk-banner {
   border-radius: 0.625rem;

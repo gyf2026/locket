@@ -79,6 +79,41 @@ function reportKindLabel(kind: string, t: TranslateFn): string {
   return map[kind] ?? kind;
 }
 
+const DEVICE_SUFFIXES: Record<string, RegExp> = {
+  Windows: /[\s._-]+(?:windows|win(?:10|11)?)$/i,
+  macOS: /[\s._-]+(?:mac|macos|darwin|osx)$/i,
+  Linux: /[\s._-]+(?:linux|ubuntu|debian|fedora)$/i,
+};
+
+function ProjectOriginTags({ project, compact = false }: { project: WorkProject; compact?: boolean }) {
+  const { t, lang } = useI18n();
+  const origins = project.origins ?? [
+    ...(project.devices ?? []).map((device) => ({ device, sources: [] })),
+    ...(project.sources?.length ? [{ device: "", sources: project.sources }] : []),
+  ];
+  const separator = lang === "zh" ? "、" : ", ";
+
+  return origins.map(({ device, sources }) => {
+    const label = device || t("未知设备");
+    const suffix = DEVICE_SUFFIXES[device];
+    const names = compact && suffix ? sources.map((source) => source.replace(suffix, "") || source) : sources;
+    const shown = compact && names.length > 2 ? names.slice(0, 1) : names;
+    const fullLabel = sources.length ? `${label} · ${sources.join(separator)}` : label;
+    return (
+      <span key={device} className="lk-project-origin" data-device={device} title={fullLabel}>
+        <span className="shrink-0 font-semibold">{label}</span>
+        {shown.length > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className={compact ? "truncate" : "min-w-0 [overflow-wrap:anywhere]"}>{shown.join(separator)}</span>
+            {shown.length < names.length && <span className="shrink-0">+{names.length - shown.length}</span>}
+          </>
+        )}
+      </span>
+    );
+  });
+}
+
 function DecisionRow({
   decision,
   lang,
@@ -490,10 +525,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                     <span>{detailProject.repo_fingerprint}</span>
                   </span>
                 )}
-                {(detailProject.devices?.length ? detailProject.devices : [t("未知设备")]).map((device) => (
-                  <Badge key={device}>{t("设备 {0}", device)}</Badge>
-                ))}
-                {detailProject.sources?.map((source) => <Badge key={source}>{t("来源 {0}", source)}</Badge>)}
+                <ProjectOriginTags project={detailProject} />
                 {detailProject.last_occurred_at && (
                   <span>
                     · {t("最近事件：")}
@@ -1089,73 +1121,82 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
           description={t("当接入的编程 Agent 或助手上报项目进展后，会在此自动聚合为共享项目卡片。")}
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {projects.map((proj) => {
-            const activeDecisions = proj.decisions.filter((d) => d.status === "active").length;
-            const conflictDecisions = proj.decisions.filter((d) => d.status === "conflict").length;
-            const blockerCount = proj.blockers.length;
-            return (
-              <button
-                key={proj.id}
-                type="button"
-                onClick={() => openProject(proj)}
-                className="lk-card block w-full cursor-pointer p-4 text-left transition-colors hover:border-[var(--accent)] sm:p-5"
-              >
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h2 className="font-editorial m-0 truncate text-lg font-semibold text-[var(--text-primary)]">
-                        {proj.display_name || proj.name}
-                      </h2>
-                      {proj.repo_fingerprint && (
-                        <div className="mt-1 inline-flex items-center gap-1 rounded bg-[var(--bg-secondary)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                          <FolderGit2 className="h-3 w-3" aria-hidden="true" />
-                          <span className="truncate">{proj.repo_fingerprint}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      <Badge tone={projectStatusTone(proj.status)}>
-                        {projectStatusLabel(proj.status, t)}
-                      </Badge>
-                      {proj.stage && <Badge tone="accent">{proj.stage}</Badge>}
-                    </div>
-                  </div>
-
-                  {(proj.where_to_resume || proj.current_summary || proj.goal) && (
-                    <p className="m-0 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
-                      {proj.where_to_resume || proj.current_summary || proj.goal}
-                    </p>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2.5 text-xs text-[var(--text-muted)]">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(proj.devices?.length ? proj.devices : [t("未知设备")]).map((device) => (
-                        <Badge key={device}>{t("设备 {0}", device)}</Badge>
-                      ))}
-                      {proj.sources?.map((source) => <Badge key={source}>{t("来源 {0}", source)}</Badge>)}
-                      {proj.last_occurred_at && (
-                        <span>{fmtTime(proj.last_occurred_at, lang)}</span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge>{t("{0} 决策", activeDecisions)}</Badge>
-                      {blockerCount > 0 && (
-                        <Badge tone="warn">{t("{0} 阻塞", blockerCount)}</Badge>
-                      )}
-                      {conflictDecisions > 0 && (
-                        <Badge tone="bad">{t("{0} 冲突", conflictDecisions)}</Badge>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </button>
-            );
-          })}
+        <div className="@container">
+          <div className="grid gap-3 @min-[49rem]:grid-cols-2">
+            {projects.map((project) => (
+              <ProjectCard key={project.id} project={project} onOpen={() => openProject(project)} />
+            ))}
+          </div>
         </div>
       )}
     </div>
+  );
+}
+
+function ProjectCard({ project, onOpen }: { project: WorkProject; onOpen: () => void }) {
+  const { t, lang } = useI18n();
+  const name = project.display_name || project.name;
+  const summary = project.latest_summary || project.current_summary || project.where_to_resume || project.goal;
+  const next = project.next_steps.find((step) => step !== summary);
+  const decisions = project.decisions.filter((decision) => decision.status === "active").length;
+  const conflicts = project.decisions.filter((decision) => decision.status === "conflict").length;
+  const blockers = project.blockers.length;
+  const titleId = `project-card-title-${project.id}`;
+
+  return (
+    <button
+      type="button"
+      aria-labelledby={titleId}
+      onClick={onOpen}
+      className="lk-card lk-project-card @container flex min-w-0 cursor-pointer items-start p-3.5 text-left transition-colors hover:border-[var(--accent)] sm:p-4"
+    >
+      <div className="grid w-full min-w-0 items-start gap-3 @min-[22rem]:grid-cols-[minmax(0,1fr)_minmax(0,38%)]">
+        <div className="min-w-0">
+          <h2 id={titleId} title={name} className="font-editorial m-0 truncate text-lg font-semibold leading-tight">
+            {name}
+          </h2>
+          {project.repo_fingerprint && (
+            <span title={project.repo_fingerprint} className="mt-1 flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+              <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate font-mono">{project.repo_fingerprint}</span>
+            </span>
+          )}
+          {summary && (
+            <p className="mt-2 mb-0 line-clamp-4 text-sm leading-snug whitespace-pre-line [overflow-wrap:anywhere]">
+              {summary}
+            </p>
+          )}
+          {next && (
+            <p className="mt-1.5 mb-0 line-clamp-2 text-xs leading-snug text-[var(--text-muted)] [overflow-wrap:anywhere]">
+              <span className="mr-1.5 font-semibold text-[var(--accent)]">{t("下一步")}</span>{next}
+            </p>
+          )}
+          {project.last_occurred_at && (
+            <time dateTime={project.last_occurred_at} className="mt-2 block text-[11px] tabular-nums text-[var(--text-muted)]">
+              {fmtTime(project.last_occurred_at, lang)}
+            </time>
+          )}
+        </div>
+
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-1.5 border-t border-[var(--border-hairline)] pt-2 @min-[22rem]:flex-col @min-[22rem]:items-end @min-[22rem]:justify-start @min-[22rem]:self-stretch @min-[22rem]:border-t-0 @min-[22rem]:border-l @min-[22rem]:pt-0 @min-[22rem]:pl-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1">
+            <Badge tone={projectStatusTone(project.status)}>{projectStatusLabel(project.status, t)}</Badge>
+            {project.stage && (
+              <Badge tone="accent" className="min-w-0 max-w-full">
+                <span title={project.stage} className="truncate">{project.stage}</span>
+              </Badge>
+            )}
+          </div>
+          <ProjectOriginTags project={project} compact />
+          {(decisions > 0 || blockers > 0 || conflicts > 0) && (
+            <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1 @min-[22rem]:mt-auto">
+              {decisions > 0 && <Badge>{t("{0} 决策", decisions)}</Badge>}
+              {blockers > 0 && <Badge tone="warn">{t("{0} 阻塞", blockers)}</Badge>}
+              {conflicts > 0 && <Badge tone="bad">{t("{0} 冲突", conflicts)}</Badge>}
+            </div>
+          )}
+        </div>
+      </div>
+    </button>
   );
 }

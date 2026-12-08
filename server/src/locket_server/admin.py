@@ -1459,7 +1459,7 @@ class AdminService:
     def list_projects(self, p: Principal, status: str | None = None, query: str = "") -> dict[str, Any]:
         self._admin(p)
         try:
-            items = self.store.list_projects(status=status or None, query=query, limit=100)
+            items = self.store.list_projects(status=status or None, query=query, limit=100, include_latest_summary=True)
         except ValueError as err:
             raise InvalidInput(str(err)) from None
         pending_count = len(self.store.list_merge_suggestions(status="pending"))

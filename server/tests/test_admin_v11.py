@@ -387,6 +387,10 @@ def test_board_alias_and_reverse_merge_undo_preserve_agent_identity(rt: Runtime)
     detail = c.get(f"/api/admin/projects/detail?id={a}").json()
     assert detail["project"]["devices"] == ["Windows", "macOS"]
     assert detail["project"]["sources"] == ["codex-mac", "cursor-windows"]
+    assert detail["project"]["origins"] == [
+        {"device": "Windows", "sources": ["cursor-windows"]},
+        {"device": "macOS", "sources": ["codex-mac"]},
+    ]
     history = c.get("/api/admin/projects/merges").json()["items"]
     assert history[0]["source_id"] == b and history[0]["can_undo"]
     undone = c.post("/api/admin/projects/merges/undo", json={"id": history[0]["id"]}, headers=W)
@@ -413,6 +417,25 @@ def test_topic_delete_modes_and_preview(rt: Runtime) -> None:
     assert [item["count"] for item in c.get("/api/tags").json()["topics"]] == [1]
     assert store.list_trash()["total"] == 1
 
+
+
+def test_project_cards_use_latest_event_and_group_recorded_sources_by_device(rt: Runtime) -> None:
+    rt.store.add_work_update(
+        source_name="codex-Mac", project="跨端项目", path="C:\\Projects\\demo",
+        summary="已完成 Windows 构建", occurred_at=T2, ingested_at=T2,
+    )
+    rt.store.add_work_update(
+        source_name="manual-note", project="跨端项目", summary="补录以前的设计决定",
+        occurred_at=T1, ingested_at=T2 + timedelta(hours=1),
+    )
+    client = local(rt)
+    project, = client.get("/api/admin/projects").json()["items"]
+    assert project["latest_summary"] == "已完成 Windows 构建"
+    assert [item["id"] for item in client.get("/api/admin/projects", params={"q": "已完成 Windows"}).json()["items"]] == [project["id"]]
+    assert project["origins"] == [
+        {"device": "Windows", "sources": ["codex-Mac"]},
+        {"device": "", "sources": ["manual-note"]},
+    ]
 
 
 def test_recorder_local_and_remote_config_and_upload(rt: Runtime) -> None:
