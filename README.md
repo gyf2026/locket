@@ -234,6 +234,10 @@ uv run pytest           # 630+ unit, MCP, API & property-based tests (no network
 uv run pytest -m slow   # also runs real Whisper transcription tests
 ```
 
+## Desktop recorder
+
+Download the macOS or Windows recorder from **Console → Capture & Devices**, or from a [GitHub release](https://github.com/gyf2026/locket/releases). Local mode reuses a running backend or installs the latest verified release for your system. A recorder on another computer imports a recording configuration with a scoped upload token and optional console credentials. See the [desktop recorder guide](desktop/README.md).
+
 ## License
 
-MIT
+[Apache License 2.0](LICENSE)

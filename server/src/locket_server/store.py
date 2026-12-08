@@ -46,7 +46,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 MAX_PENDING_DEVICES = 32
 SCOPES = ALL_SCOPES  # 细粒度权限与旧版聚合权限
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
@@ -74,6 +74,17 @@ MEMORIES_COLUMNS = f"""
     details TEXT,
     edited_at TEXT,
     edited_by TEXT
+"""
+
+PROJECT_TOPIC_REWRITES_SQL = """
+CREATE TABLE IF NOT EXISTS project_topic_rewrites (
+    merge_id INTEGER NOT NULL REFERENCES project_merges(id) ON DELETE CASCADE,
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    source_topic TEXT NOT NULL,
+    target_topic TEXT NOT NULL,
+    added_target INTEGER NOT NULL,
+    PRIMARY KEY(merge_id, memory_id)
+);
 """
 
 SCHEMA = f"""
@@ -296,7 +307,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     last_run_at TEXT,
     cursor TEXT
 );
-""" + V11_TABLES_SQL + JOURNAL_TABLES_SQL
+""" + V11_TABLES_SQL + JOURNAL_TABLES_SQL + PROJECT_TOPIC_REWRITES_SQL
 
 # v1 -> v2:分段加说话人;记忆加 conversation 类型、标题和详情。
 # memories 的 CHECK 约束要变,SQLite 只能重建表。
@@ -521,7 +532,7 @@ class Store:
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
-            13: _migrate_v13_to_v14,
+            13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -3149,6 +3160,7 @@ class Store:
                 merged_topics = list(dict.fromkeys([matched["name"], *(topics or [])]))
                 self._insert_memory_tags(c, mem_id, {"topic": merged_topics})
                 self._set_memory_sources(c, mem_id, [source_id], source_id)
+                _apply_project_topic_chain_tx(c, mem_id, matched["id"])
 
             cur = c.execute(
                 "INSERT INTO work_updates(project_id, origin_project_id, source_name, client_type, event_id, session_id, turn_id,"
@@ -3360,10 +3372,15 @@ class Store:
             raise ValueError("源项目或目标项目不存在")
         if any(self._canonical_project_tx(c, row)["id"] != row["id"] for row in (src, dst)):
             raise ValueError("项目已合并，请重新选择")
-        c.execute(
+        merge = c.execute(
             "INSERT INTO project_merges(source_id, target_id, source_name, target_name, merged_at) VALUES (?, ?, ?, ?, ?)",
             (source_id, target_id, src["display_name"] or src["name"], dst["display_name"] or dst["name"], now_iso),
         )
+        for update in c.execute(
+            "SELECT DISTINCT memory_id FROM work_updates WHERE project_id = ? AND memory_id IS NOT NULL",
+            (source_id,),
+        ).fetchall():
+            _rewrite_project_topic_tx(c, merge.lastrowid, update["memory_id"], src["name"], dst["name"])
         for table, column in (("work_updates", "project_id"), ("user_profile_facts", "scope_project_id")):
             c.execute(
                 f"UPDATE {table} SET origin_project_id = COALESCE(origin_project_id, {column}), {column} = ?"
@@ -3397,6 +3414,7 @@ class Store:
                 "SELECT 1 FROM project_merges WHERE source_id = ? AND undone_at IS NULL", (target_id,),
             ).fetchone():
                 raise ValueError("请先撤销目标项目的后续合并")
+            _undo_project_topics_tx(c, merge_id)
             c.execute("UPDATE project_merges SET undone_at = ? WHERE id = ?", (now_iso, merge_id))
             # Bring back work associated with the restored identity, including reports received after the merge.
             for table, column in (("work_updates", "project_id"), ("user_profile_facts", "scope_project_id")):
@@ -4072,6 +4090,74 @@ def _split_names(raw: str | None) -> list[str]:
 
 def commitment_key(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _rewrite_project_topic_tx(
+    c: sqlite3.Connection, merge_id: int, memory_id: int, source_name: str, target_name: str,
+) -> None:
+    source = normalize_tags({"topic": [source_name]})
+    target = normalize_tags({"topic": [target_name]})
+    if not source or not target:
+        return
+    source_topic, target_topic = source[0][1], target[0][1]
+    if source_topic.casefold() == target_topic.casefold():
+        return
+    removed = c.execute(
+        "DELETE FROM memory_tags WHERE memory_id = ? AND type = 'topic' AND value = ? RETURNING value",
+        (memory_id, source_topic),
+    ).fetchone()
+    if removed is None:
+        return
+    added = c.execute(
+        "INSERT OR IGNORE INTO memory_tags(memory_id, type, value) VALUES (?, 'topic', ?)",
+        (memory_id, target_topic),
+    ).rowcount
+    c.execute(
+        "INSERT INTO project_topic_rewrites(merge_id, memory_id, source_topic, target_topic, added_target)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (merge_id, memory_id, removed[0], target_topic, added),
+    )
+
+
+def _apply_project_topic_chain_tx(c: sqlite3.Connection, memory_id: int, project_id: int) -> None:
+    while merge := c.execute(
+        "SELECT m.id, m.target_id, src.name AS source_topic, dst.name AS target_topic FROM project_merges m"
+        " JOIN work_projects src ON src.id = m.source_id JOIN work_projects dst ON dst.id = m.target_id"
+        " WHERE m.source_id = ? AND m.undone_at IS NULL", (project_id,),
+    ).fetchone():
+        _rewrite_project_topic_tx(c, merge["id"], memory_id, merge["source_topic"], merge["target_topic"])
+        project_id = merge["target_id"]
+
+
+def _undo_project_topics_tx(c: sqlite3.Connection, merge_id: int) -> None:
+    rewrites = c.execute("SELECT * FROM project_topic_rewrites WHERE merge_id = ?", (merge_id,)).fetchall()
+    for row in rewrites:
+        tag = (row["memory_id"], row["target_topic"])
+        if not c.execute("SELECT 1 FROM memory_tags WHERE memory_id = ? AND type = 'topic' AND value = ?", tag).fetchone():
+            continue  # A user may have removed this tag while projects were merged.
+        if row["added_target"]:
+            c.execute("DELETE FROM memory_tags WHERE memory_id = ? AND type = 'topic' AND value = ?", tag)
+        c.execute(
+            "INSERT OR IGNORE INTO memory_tags(memory_id, type, value) VALUES (?, 'topic', ?)",
+            (row["memory_id"], row["source_topic"]),
+        )
+    c.execute("DELETE FROM project_topic_rewrites WHERE merge_id = ?", (merge_id,))
+
+
+def _migrate_v14_to_v15(conn: sqlite3.Connection) -> None:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_merges'").fetchone():
+        return  # Databases older than v14 have no merge history to replay.
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        for statement in PROJECT_TOPIC_REWRITES_SQL.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+        updates = conn.execute(
+            "SELECT DISTINCT u.memory_id, u.origin_project_id FROM work_updates u JOIN project_merges m"
+            " ON m.source_id = u.origin_project_id AND m.undone_at IS NULL WHERE u.memory_id IS NOT NULL",
+        ).fetchall()
+        for update in updates:
+            _apply_project_topic_chain_tx(conn, update["memory_id"], update["origin_project_id"])
 
 
 def _migrate_v13_to_v14(conn: sqlite3.Connection) -> None:

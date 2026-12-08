@@ -29,3 +29,7 @@ docs/HARDWARE.md
 # 前端构建依赖
 web-ui/node_modules/
 
+
+# Desktop build dependencies and packages
+desktop/node_modules/
+desktop/dist/

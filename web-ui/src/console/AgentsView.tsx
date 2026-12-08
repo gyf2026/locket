@@ -941,7 +941,7 @@ export function AgentsView({ live }: AgentsViewProps) {
           updated_at: null,
         })),
       ]);
-      setTokens(tokRes.items ?? []);
+      setTokens((tokRes.items ?? []).filter(token => !["macos", "windows", "desktop-console"].includes(token.client)));
       setLogItems(logRes.items ?? []);
       setGlobalInst({
         zh: globalRes.zh ?? "",
@@ -1047,7 +1047,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const needsPublicAdminConfirm =
-    via === "public" && (scopes.includes("admin") || scopes.includes("delete:any"));
+    (via === "public" || via === "custom") && (scopes.includes("admin") || scopes.includes("delete:any"));
 
   const openCreateModal = () => {
     setClient("kiro");

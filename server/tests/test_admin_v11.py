@@ -17,7 +17,7 @@ from locket_server.asr import FakeASR
 from locket_server.config import load_config
 from locket_server.llm import FakeChatClient
 from locket_server.service import InvalidInput, PermissionDenied
-from locket_server.store import Principal
+from locket_server.store import Principal, Store
 
 W = {"X-Locket-Admin": "1"}
 T0 = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)
@@ -73,6 +73,7 @@ def test_delete_any_requires_admin_and_owner_only(rt: Runtime) -> None:
     with pytest.raises(InvalidInput, match="admin"):
         admin.create_connection(OWNER, "kiro", ["work:read", "delete:any"], "local")
 
+    admin.require_access_authentication(OWNER)
     # 本人带 admin + delete:any 在公网需要 confirm
     with pytest.raises(InvalidInput, match="确认"):
         admin.create_connection(OWNER, "claude-code", ["work:read", "admin", "delete:any"], "public")
@@ -362,7 +363,7 @@ def test_board_alias_and_reverse_merge_undo_preserve_agent_identity(rt: Runtime)
     )
     second = store.add_work_update(
         source_name="cursor-windows", project="第二项目", path="D:\\Projects\\other",
-        summary="等待 Windows 构建", occurred_at=T1, ingested_at=T1,
+        summary="等待 Windows 构建", occurred_at=T1, ingested_at=T1, topics=["保留标签"],
     )
     a, b = first["project_id"], second["project_id"]
     c = local(rt)
@@ -380,6 +381,9 @@ def test_board_alias_and_reverse_merge_undo_preserve_agent_identity(rt: Runtime)
         source_name="cursor-windows", project="第二项目", summary="收到签名包", occurred_at=T2, ingested_at=T2,
     )
     assert backfill["project_id"] == a
+    assert {item["name"] for item in c.get("/api/tags").json()["topics"]} == {"第一项目", "保留标签"}
+    assert len(c.get("/api/admin/search?topic=第一项目").json()["items"]) == 3
+    assert store.get_items([second["memory_id"]])[0].tags["topic"] == ["保留标签", "第一项目"]
     detail = c.get(f"/api/admin/projects/detail?id={a}").json()
     assert detail["project"]["devices"] == ["Windows", "macOS"]
     assert detail["project"]["sources"] == ["codex-mac", "cursor-windows"]
@@ -408,3 +412,67 @@ def test_topic_delete_modes_and_preview(rt: Runtime) -> None:
     assert store.get_items([f"m:{removed}"]) == []
     assert [item["count"] for item in c.get("/api/tags").json()["topics"]] == [1]
     assert store.list_trash()["total"] == 1
+
+
+
+def test_recorder_local_and_remote_config_and_upload(rt: Runtime) -> None:
+    c = local(rt)
+    r = remote(rt)
+    config_path = "/api/admin/desktop/config"
+    recording_path = "/api/recordings"
+    base = "http://127.0.0.1:8765"
+    local_config = c.post(config_path, headers=W, json={"platform": "macos", "base": base}).json()
+    assert local_config["mode"] == "local" and "recording_token" not in local_config
+    assert c.get(recording_path + "/status").json() == {"ready": True}
+    assert r.get(recording_path + "/status").status_code == 401
+    assert c.get(recording_path + "/status", headers={"X-Forwarded-For": "203.0.113.4"}).status_code == 401
+
+    owner_token = rt.store.add_token("recorder-test-owner", ["owner"], allow_owner=True)
+    owner_headers = W | {"Authorization": f"Bearer {owner_token}"}
+    assert c.post("/api/admin/access/require_token", json={}, headers=owner_headers).status_code == 200
+    assert c.get(recording_path + "/status").status_code == 401
+    public = "https://example.test:8443"
+    assert c.post("/api/admin/access/public_url", json={"url": public}, headers=owner_headers).status_code == 200
+    config_result = c.post(config_path, headers=owner_headers, json={
+        "platform": "windows", "base": public, "console": True, "name": "home",
+    })
+    assert config_result.headers["Cache-Control"] == "no-store"
+    config = config_result.json()
+    assert config["mode"] == "remote" and config["server"] == public
+    upload_token = config["recording_token"]
+    console_token = config["console_token"]
+    assert rt.store.verify_token(upload_token).scopes == frozenset({"transcript:write"})
+    assert rt.store.verify_token(console_token).scopes == frozenset({"admin", "read"})
+    assert r.get(recording_path + "/status", headers={"Authorization": f"Bearer {console_token}"}).status_code == 403
+
+    headers = {
+        "Authorization": f"Bearer {upload_token}", "Recording-Id": "0123456789abcdef01234567",
+        "Recorded-At-Ms": "1767225600000",
+    }
+    assert r.post(recording_path, content=bytes(32000), headers=headers).status_code == 204
+    assert r.post(recording_path, content=bytes(32000), headers=headers).status_code == 204
+    assert r.post(recording_path, content=bytes(32002), headers=headers).status_code == 409
+    assert c.post("/api/admin/desktop/revoke", json={"name": config["name"]}, headers=owner_headers).status_code == 200
+    assert r.get(recording_path + "/status", headers=headers).status_code == 401
+    assert not rt.store.verify_token(console_token)
+
+
+def test_existing_merge_gains_topic_rewrites_on_upgrade(rt: Runtime) -> None:
+    store = rt.store
+    x = store.add_work_update(source_name="codex", project="合并前", summary="已开始")
+    y = store.add_work_update(source_name="codex", project="保留项目", summary="将继续")
+    store.merge_projects(x["project_id"], y["project_id"])
+    merge_id = store.list_project_merges()[0]["id"]
+    mem = int(x["memory_id"][2:])
+    # Model a database saved by v1.0.1, where project IDs moved but topic tags did not.
+    with store._tx() as conn:
+        conn.execute("UPDATE memory_tags SET value = '合并前' WHERE memory_id = ? AND type = 'topic'", (mem,))
+        conn.execute("DROP TABLE project_topic_rewrites")
+        conn.execute("PRAGMA user_version = 14")
+    upgraded = Store(rt.cfg.db_path, rt.cfg.audio_dir)
+    try:
+        assert upgraded.get_items([x["memory_id"]])[0].tags["topic"] == ["保留项目"]
+        upgraded.undo_project_merge(merge_id)
+        assert upgraded.get_items([x["memory_id"]])[0].tags["topic"] == ["合并前"]
+    finally:
+        upgraded.close()

@@ -214,6 +214,10 @@ docker compose exec locket locket token add 我 --scope owner
 - **更多感知入口**：图片与视频采集；Omi 等更多开源可穿戴设备支持。
 - **更多云端与协作入口**：完善通过 HTTPS + OAuth 接入托管云端助手的体验。
 
+## 桌面录音客户端
+
+在 **控制台 → 录音与设备** 下载 macOS 或 Windows 客户端。本机模式复用现有后端，也可校验并安装最新正式版。异机模式导入控制台生成的录音配置，可按需额外授权访问管理后台。录音需在客户端手动开始，最小化后可继续。详见 [桌面录音客户端文档](desktop/README.md)。
+
 ## 许可证
 
-MIT
+[Apache License 2.0](LICENSE)

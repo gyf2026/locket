@@ -1,0 +1,146 @@
+"use strict";
+
+const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
+const api = window.locket;
+let current;
+let busy = false;
+let capture;
+let packets = [];
+let startedAt = 0;
+let pendingWrite = Promise.resolve();
+const CLIP_PACKETS = 100;
+
+function message(text) {
+  ui.error.hidden = !text;
+  ui.error.textContent = text;
+}
+
+function render(status = current) {
+  current = status;
+  const config = current?.config;
+  if (config) {
+    ui.server.textContent = `${config.mode === "local" ? "本机服务" : "另一台设备"} · ${config.server}`;
+  }
+  ui.local.disabled = ui.import.disabled = busy || Boolean(capture);
+  ui.connect.disabled = busy || !config || Boolean(capture);
+  ui.record.disabled = busy || !current?.connected;
+  ui.record.textContent = capture ? "停止录音" : "开始录音并上传";
+  ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
+  ui["recording-status"].textContent = capture ? "正在录音。最小化后继续录音和上传。" : "录音已关闭。开始后可以最小化。";
+  ui.admin.disabled = busy || !current?.connected || !config?.console;
+  ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken;
+  const { pending, uploading, error } = current?.upload || {};
+  ui.retry.disabled = busy || !current?.connected || !pending || uploading;
+  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).join(" · ");
+}
+
+async function task(action) {
+  if (busy) return;
+  busy = true;
+  message("");
+  render();
+  try {
+    await action();
+  } catch (error) {
+    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+function submitClip() {
+  if (!packets.length) return;
+  const all = new Uint8Array(packets.reduce((size, data) => size + data.byteLength, 0));
+  let offset = 0;
+  for (const data of packets) {
+    all.set(new Uint8Array(data), offset);
+    offset += data.byteLength;
+  }
+  const at = startedAt;
+  startedAt += Math.round(all.byteLength / 32);
+  packets = [];
+  pendingWrite = pendingWrite.then(() => api.enqueue(all.buffer, at)).catch(error => {
+    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+    if (capture) void stop();
+  });
+}
+
+async function start() {
+  await api.setRecording(true);
+  let stream;
+  let context;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
+    context = new AudioContext({ sampleRate: 16000 });
+    await context.audioWorklet.addModule("./pcm.js");
+    const node = new AudioWorkletNode(context, "locket-pcm", {
+      numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: "explicit",
+    });
+    startedAt = Date.now();
+    node.port.onmessage = ({ data }) => {
+      if (!capture) return;
+      packets.push(data);
+      if (packets.length >= CLIP_PACKETS) submitClip();
+    };
+    const source = context.createMediaStreamSource(stream);
+    const mutedOutput = context.createGain();
+    mutedOutput.gain.value = 0;
+    source.connect(node).connect(mutedOutput).connect(context.destination);
+    await context.resume();
+    capture = { stream, context, source, node };
+    stream.getAudioTracks()[0]?.addEventListener("ended", () => { if (capture) void stop(); }, { once: true });
+  } catch (error) {
+    stream?.getTracks().forEach(track => track.stop());
+    await context?.close();
+    await api.setRecording(false);
+    throw new Error(`无法开始录音，请检查麦克风权限。${error.message ? " " + error.message : ""}`);
+  }
+}
+
+async function stop() {
+  if (!capture) return;
+  const { stream, context, source, node } = capture;
+  capture = undefined;
+  node.port.onmessage = null;
+  source.disconnect();
+  stream.getTracks().forEach(track => track.stop());
+  submitClip();
+  await pendingWrite;
+  await context.close();
+  await api.setRecording(false);
+  render();
+}
+
+async function connect() {
+  ui["connection-status"].textContent = "正在连接…";
+  try {
+    render(await api.connect());
+  } catch (error) {
+    ui["connection-status"].textContent = "连接未完成";
+    throw error;
+  }
+}
+
+ui.local.onclick = () => task(async () => { render(await api.useLocal()); await connect(); });
+ui.import.onclick = () => task(async () => {
+  const before = current?.config;
+  const status = await api.importConfig();
+  render(status);
+  if (!status.connected && status.config && (before !== status.config || !before)) await connect();
+});
+ui.connect.onclick = () => task(connect);
+ui.record.onclick = () => task(() => capture ? stop() : start());
+ui.retry.onclick = () => task(api.retry);
+ui.admin.onclick = () => task(api.openConsole);
+ui["copy-token"].onclick = () => task(async () => {
+  await api.copyConsoleToken();
+  ui["console-tip"].textContent = "令牌已复制，请粘贴到网页控制台的登录框。";
+});
+ui.minimize.onclick = () => task(api.minimize);
+api.onProgress(text => { ui["connection-status"].textContent = text; });
+api.onQueue(upload => { render({ ...current, upload }); });
+void task(async () => {
+  render(await api.status());
+  if (current.config) await connect();
+});

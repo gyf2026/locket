@@ -215,6 +215,7 @@ def test_hotspot_setup_authorizes_first_boot_and_reuses_address(env: Env, monkey
     endpoint = "/api/admin/devices/setup"
     owner_token = env.rt.store.add_token("test-owner", ["owner"], allow_owner=True)
     admin_headers = {"X-Locket-Admin": "1", "Authorization": f"Bearer {owner_token}"}
+    assert env.client.post("/api/admin/access/require_token", json={}, headers=admin_headers).status_code == 200
     admin_token = env.rt.store.add_token("test-admin", ["admin"])
     assert env.client.post(endpoint, json={"base": base}, headers={
         **admin_headers, "Authorization": f"Bearer {admin_token}",

@@ -377,7 +377,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         ),
         summarize_interval_minutes=int(m["summarize"]["interval_minutes"]),
         audio_hours=int(m["retention"]["audio_hours"]),
-        public_url=_public_url(str(m["access"]["public_url"])),
+        public_url=public_https_origin(str(m["access"]["public_url"])),
         docker_lan_url=_docker_lan_url(str(m["access"]["docker_lan_url"])),
         require_access_token=bool(m["access"]["require_token"]),
         config_path=path,
@@ -467,11 +467,23 @@ def _docker_lan_url(value: str) -> str:
     return f"http://{parsed.netloc.lower()}"
 
 
-def _public_url(url: str) -> str:
-    url = url.strip().rstrip("/")
-    if url and (urlparse(url).scheme != "https" or not urlparse(url).hostname):
-        raise ValueError("access.public_url 必须是 https:// 开头的地址")
-    return url
+def public_https_origin(url: str) -> str:
+    url = url.strip()
+    if not url:
+        return ""
+    message = "公网地址必须为 HTTPS 源地址，例如 https://locket.example.com，可指定端口"
+    try:
+        parsed = urlparse(url)
+        if (
+            parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.path not in {"", "/"} or parsed.params
+            or "?" in url or "#" in url or "\\" in url or any(ch.isspace() for ch in url)
+        ):
+            raise ValueError(message)
+        parsed.port  # urlparse validates the port only on access.
+    except ValueError:
+        raise ValueError(message) from None
+    return f"https://{parsed.netloc.lower()}"
 
 
 def _endpoint(raw: dict[str, Any], presets: dict[str, Any]) -> Endpoint:

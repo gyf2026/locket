@@ -242,7 +242,8 @@ export function viaLabel(id: string, t: TranslateFn): string {
     local: t("本机"),
     lan: t("局域网"),
     tailscale: t("Tailscale 私网"),
-    public: t("公网"),
+    public: t("Tailscale Funnel（公网）"),
+    custom: t("自定义公网 HTTPS"),
   };
   return map[id] ?? (id || "—");
 }

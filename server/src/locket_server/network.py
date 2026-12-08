@@ -12,7 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -200,3 +200,17 @@ def _used_ports(serve: dict[str, Any], dns: str) -> dict[int, str]:
 
 def _is_ours(target: str, local_port: int) -> bool:
     return target.rstrip("/") in {f"http://127.0.0.1:{local_port}", f"http://localhost:{local_port}"}
+
+
+FORWARD_HEADERS = (
+    "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "forwarded",
+    "cf-connecting-ip", "tailscale-user-login", "tailscale-funnel-request",
+)  # fmt: skip
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def is_local_request(client_host: str | None, headers: Mapping[str, str]) -> bool:
+    """只有来自回环地址、且没有任何代理转发头的请求才算本机访问(隧道转发进来的请求也来自 127.0.0.1)。"""
+    if client_host not in LOOPBACK:
+        return False
+    return not any(h in headers for h in FORWARD_HEADERS)

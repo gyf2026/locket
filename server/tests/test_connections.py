@@ -70,7 +70,7 @@ def option(admin: AdminService, via: str, client: str | None = None) -> dict[str
 def test_options_when_only_local(rt: Runtime) -> None:
     admin = make_admin(rt)
     assert option(admin, "local") | {"available": True, "url": "http://127.0.0.1:8765/mcp"} == option(admin, "local")
-    for via in ("lan", "tailscale", "public"):
+    for via in ("lan", "tailscale", "public", "custom"):
         o = option(admin, via)
         assert o["available"] is False and o["reason"] and o["page"] == "access"
 
@@ -86,10 +86,17 @@ def test_options_with_lan_and_tailscale(rt: Runtime) -> None:
 
 
 def test_public_via_funnel_or_custom_url(rt: Runtime) -> None:
-    assert option(make_admin(rt, mode="funnel"), "public")["url"] == "https://mac.tailnet.ts.net:8443/mcp"
-    admin = make_admin(rt)
+    admin = make_admin(rt, mode="funnel")
+    assert option(admin, "public")["available"] is False
+    admin.require_access_authentication(OWNER)
     admin.set_public_url(OWNER, "https://locket.example.com")
-    assert option(admin, "public")["url"] == "https://locket.example.com/mcp"
+    assert option(admin, "public")["url"] == "https://mac.tailnet.ts.net:8443/mcp"
+    assert option(admin, "custom")["url"] == "https://locket.example.com/mcp"
+    result = admin.create_connection(OWNER, "other", ["read"], "custom")
+    assert result["via"] == "custom"
+    assert rt.store.verify_token(result["token"]).scopes == frozenset({"read"})
+    with pytest.raises(InvalidInput):
+        admin.create_connection(OWNER, "other", ["admin"], "custom")
 
 
 def test_container_lan_requires_host_address_and_stdio_unavailable(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,7 +141,9 @@ def test_update_rotate_revoke(rt: Runtime) -> None:
 
 
 def test_validation(rt: Runtime) -> None:
-    admin = make_admin(rt, mode="funnel", lan=True)
+    admin = make_admin(rt, mode="funnel")
+    admin.require_access_authentication(OWNER)
+    admin.set_lan_access(OWNER, True)
     with pytest.raises(InvalidInput):
         admin.create_connection(OWNER, "nope", ["read"], "local")
     with pytest.raises(InvalidInput):

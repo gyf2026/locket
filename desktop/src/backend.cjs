@@ -1,0 +1,155 @@
+"use strict";
+
+const { createHash } = require("node:crypto");
+const { spawn } = require("node:child_process");
+const { constants } = require("node:fs");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+
+const REPO = "gyf2026/locket";
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function selectRelease(release, platform) {
+  if (release.draft || release.prerelease || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) {
+    throw new Error("GitHub 上没有可用的 Locket 正式版。");
+  }
+  const [major, minor, patch] = release.tag_name.slice(1).split(".").map(Number);
+  if (major < 1 || (major === 1 && minor === 0 && patch < 2)) {
+    throw new Error("GitHub 最新正式版还不支持桌面录音，请升级到 v1.0.2 或更新版本。");
+  }
+  const suffix = platform === "win32" ? "zip" : "tar.gz";
+  const archive = `locket-${release.tag_name}.${suffix}`;
+  const asset = name => {
+    const asset = release.assets?.find(item => item.name === name);
+    const expected = `https://github.com/${REPO}/releases/download/${release.tag_name}/${name}`;
+    if (asset?.browser_download_url !== expected) throw new Error(`正式版缺少附件 ${name}。`);
+    return expected;
+  };
+  return { archive, downloadUrl: asset(archive), checksumsUrl: asset("SHA256SUMS.txt") };
+}
+
+function verifyArchive(name, bytes, sums) {
+  const expected = sums.split(/\r?\n/).map(line => line.match(/^([a-f0-9]{64}) [ *](.+)$/))
+    .find(line => line?.[2] === name)?.[1];
+  if (!expected || createHash("sha256").update(bytes).digest("hex") !== expected) {
+    throw new Error("后端发布包的 SHA-256 校验失败。");
+  }
+}
+
+async function probe(send, server, token) {
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  try {
+    const reply = await send(server + "/api/recordings/status", {
+      headers, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(3_000),
+    });
+    if (reply.ok && (await reply.json()).ready === true) return "ready";
+    if ([401, 403].includes(reply.status)) return "protected";
+    if (reply.status === 503) return "paused";
+    return "unsupported";
+  } catch {
+    // Distinguish an unavailable port from an older or non-Locket service when possible.
+    try {
+      await send(server + "/", { redirect: "manual", signal: AbortSignal.timeout(2_000) });
+      return "unsupported";
+    } catch {
+      return "offline";
+    }
+  }
+}
+
+function localEnvironment(extra = {}) {
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LOCKET_")));
+  if (process.platform === "darwin") {
+    environment.PATH = ["/opt/homebrew/bin", "/usr/local/bin", environment.PATH].filter(Boolean).join(":");
+  }
+  return { ...environment, LOCKET_SERVER_HOST: "127.0.0.1", LOCKET_SOURCES_MIC_ENABLED: "false", ...extra };
+}
+
+async function runInstaller(command, args, environment, logFile) {
+  const output = await fs.open(logFile, "a", 0o600);
+  try {
+    await new Promise((resolve, reject) => {
+      const process = spawn(command, args, {
+        env: environment, windowsHide: true, stdio: ["ignore", output.fd, output.fd],
+      });
+      process.once("error", reject);
+      process.once("exit", code => code === 0 ? resolve() : reject(new Error(`安装后端失败（退出码 ${code}），请查看 ${logFile}`)));
+    });
+  } finally {
+    await output.close();
+  }
+}
+
+async function installLatest(send, storage, destination, resources, onProgress) {
+  onProgress("正在获取 GitHub 最新正式版…");
+  const request = url => send(url, { signal: AbortSignal.timeout(120_000) });
+  const response = await request(`https://api.github.com/repos/${REPO}/releases/latest`);
+  if (!response.ok) throw new Error("无法读取 GitHub 正式版，请检查网络连接。");
+  const { archive, downloadUrl, checksumsUrl } = selectRelease(await response.json(), process.platform);
+  const [payload, checksums] = await Promise.all([request(downloadUrl), request(checksumsUrl)]);
+  if (!payload.ok || !checksums.ok) throw new Error("无法下载后端发布包及其校验文件。");
+  const bytes = Buffer.from(await payload.arrayBuffer());
+  verifyArchive(archive, bytes, await checksums.text());
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "locket-recorder-"));
+  try {
+    const file = path.join(temp, archive);
+    await fs.writeFile(file, bytes, { mode: 0o600 });
+    onProgress("正在安装 Python 和后端依赖，首次安装可能需要几分钟…");
+    const windows = process.platform === "win32";
+    const script = path.join(resources, windows ? "install.ps1" : "install.sh");
+    const env = localEnvironment({
+      LOCKET_HOME: destination, LOCKET_ARCHIVE: file, LOCKET_DEFAULTS: "1", LOCKET_NO_START: "1",
+    });
+    await runInstaller(
+      windows ? "powershell.exe" : "/bin/sh",
+      windows ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script] : [script],
+      env,
+      path.join(storage, "backend-install.log"),
+    );
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+}
+
+async function ensureLocalBackend(send, server, storage, resources, onProgress) {
+  const status = await probe(send, server);
+  if (status === "ready") return;
+  if (status === "protected") throw new Error("本机服务已开启令牌保护，请从该控制台导入带令牌的配置。");
+  if (status === "paused") throw new Error("本机服务已暂停录音接入，请在控制台恢复。");
+  if (status === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
+  if (server !== "http://127.0.0.1:8765") throw new Error("此地址未运行后端，请确认已有服务的端口。");
+
+  const destination = path.join(storage, "backend");
+  const cwd = path.join(destination, "server");
+  const binary = path.join(cwd, ...(
+    process.platform === "win32" ? [".venv", "Scripts", "python.exe"] : [".venv", "bin", "python"]
+  ));
+  const installed = await fs.access(path.join(destination, ".locket-recorder-ready"), constants.R_OK)
+    .then(() => fs.access(binary, constants.F_OK)).then(() => true, () => false);
+  if (!installed) {
+    await installLatest(send, storage, destination, resources, onProgress);
+    await fs.writeFile(path.join(destination, ".locket-recorder-ready"), "", { mode: 0o600 });
+  }
+  onProgress("正在启动本机 Locket 后端…");
+  const output = await fs.open(path.join(storage, "backend.log"), "a", 0o600);
+  let failed = false;
+  try {
+    const child = spawn(binary, ["-m", "locket_server", "serve", "--no-browser"], {
+      cwd, env: localEnvironment(), detached: true, windowsHide: true,
+      stdio: ["ignore", output.fd, output.fd],
+    });
+    child.once("error", () => { failed = true; });
+    child.once("exit", () => { failed = true; });
+    child.unref();
+    for (let attempt = 0; attempt < 30 && !failed; attempt++) {
+      if (await probe(send, server) === "ready") return;
+      await sleep(1_000);
+    }
+  } finally {
+    await output.close();
+  }
+  throw new Error(`本机后端尚未就绪，请查看 ${path.join(storage, "backend.log")}。`);
+}
+
+module.exports = { ensureLocalBackend, probe, selectRelease, verifyArchive };

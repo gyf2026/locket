@@ -1,0 +1,223 @@
+"use strict";
+
+const { app, BrowserWindow, clipboard, dialog, ipcMain, net, protocol, safeStorage, session, shell } = require("electron");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { connectionStatus, readConnection } = require("./connection.cjs");
+const { ensureLocalBackend, probe } = require("./backend.cjs");
+const { UploadQueue } = require("./queue.cjs");
+
+const SCHEME = "locket-recorder";
+const HOME = `${SCHEME}://app/index.html`;
+const FILES = new Set(["/index.html", "/style.css", "/renderer.js", "/pcm.js"]);
+protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
+  standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
+} }]);
+
+let window;
+let config;
+let queue;
+let connection;
+let recording = false;
+let connected = false;
+let quitting = false;
+let upload = { pending: 0, uploading: false, error: "" };
+const storage = () => app.getPath("userData");
+const configPath = () => path.join(storage(), "connection.bin");
+const resources = () => app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "../..");
+const send = (url, options) => net.fetch(url, options);
+
+function progress(message) {
+  if (window && !window.isDestroyed()) window.webContents.send("recorder:progress", message);
+}
+
+function updateQueue(status) {
+  upload = status;
+  if (window && !window.isDestroyed()) window.webContents.send("recorder:queue", status);
+}
+
+function status() {
+  return { config: connectionStatus(config), connected, upload };
+}
+
+async function selectConfig(next) {
+  if (recording || connection) throw new Error("请先停止录音或等待连接完成。");
+  if (!safeStorage.isEncryptionAvailable()) throw new Error("系统凭据加密不可用，无法保存配置。");
+  const previous = queue;
+  const replacement = new UploadQueue(path.join(storage(), "recordings"), next, send, updateQueue);
+  await replacement.initialize();
+  const target = configPath();
+  const temp = target + ".tmp";
+  await fs.writeFile(temp, safeStorage.encryptString(JSON.stringify(next)), { mode: 0o600 });
+  await fs.rename(temp, target);
+  previous?.deactivate();
+  config = next;
+  connected = false;
+  queue = replacement;
+  return status();
+}
+
+async function loadSaved() {
+  try {
+    const encrypted = await fs.readFile(configPath());
+    config = readConnection(JSON.parse(safeStorage.decryptString(encrypted)));
+    queue = new UploadQueue(path.join(storage(), "recordings"), config, send, updateQueue);
+    await queue.initialize();
+  } catch (error) {
+    config = undefined;
+    queue = undefined;
+    if (error.code !== "ENOENT") progress("无法读取已保存的连接，请重新导入配置。");
+  }
+}
+
+async function connect() {
+  if (!config) throw new Error("请先选择本机服务，或导入另一台设备的配置。");
+  if (!connection) {
+    const current = config;
+    connection = (async () => {
+      if (current.mode === "local") {
+        await ensureLocalBackend(send, current.server, storage(), resources(), progress);
+      } else {
+        const result = await probe(send, current.server, current.recording_token);
+        if (result !== "ready") {
+          const messages = {
+            protected: "上传令牌无效或已撤销，请重新导入配置。",
+            paused: "后端已暂停录音接入，请在控制台恢复。",
+            unsupported: "后端版本不支持桌面录音，请先更新服务。",
+            offline: "无法连接后端，请检查服务器地址和网络。",
+          };
+          throw new Error(messages[result]);
+        }
+      }
+      connected = true;
+      progress("已连接");
+      return status();
+    })().finally(() => { connection = undefined; });
+  }
+  return connection;
+}
+
+function ownFrame(event) {
+  return Boolean(window && !window.isDestroyed() && event.sender === window.webContents
+    && event.senderFrame?.url === HOME && event.senderFrame.parent === null);
+}
+
+function handle(name, fn) {
+  ipcMain.handle("recorder:" + name, (event, ...args) => {
+    if (!ownFrame(event)) throw new Error("无效的客户端窗口。");
+    return fn(...args);
+  });
+}
+
+function registerIpc() {
+  handle("status", status);
+  handle("use-local", async () => {
+    await selectConfig(readConnection({
+      format: 1, mode: "local", server: "http://127.0.0.1:8765", name: "recorder-local", console: true,
+    }));
+    return status();
+  });
+  handle("import", async () => {
+    const pick = await dialog.showOpenDialog(window, {
+      title: "导入 Locket 录音配置", filters: [{ name: "Locket 配置", extensions: ["json"] }],
+      properties: ["openFile"],
+    });
+    if (pick.canceled) return status();
+    const file = pick.filePaths[0];
+    if ((await fs.stat(file)).size > 16_384) throw new Error("配置文件过大。");
+    let raw;
+    try {
+      raw = JSON.parse(await fs.readFile(file, "utf8"));
+    } catch {
+      throw new Error("无法读取配置文件。");
+    }
+    return selectConfig(readConnection(raw));
+  });
+  handle("connect", connect);
+  handle("recording", async value => {
+    if (value === true) {
+      if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
+      queue.start();
+      recording = true;
+    } else {
+      recording = false;
+    }
+  });
+  handle("enqueue", async (pcm, at) => {
+    if (!recording || !queue) throw new Error("请先开始录音。");
+    await queue.enqueue(pcm, at);
+    void queue.pump();
+  });
+  handle("retry", async () => {
+    if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
+    queue.start();
+    await queue.pump();
+  });
+  handle("open-console", async () => {
+    if (!(config?.console || config?.console_token)) throw new Error("此配置没有控制台权限。");
+    if (!connected) throw new Error("请先连接 Locket 服务。");
+    await shell.openExternal(config.server + "/#/console/overview");
+  });
+  handle("copy-console-token", () => {
+    if (!config?.console_token) throw new Error("此配置不包含控制台令牌。");
+    clipboard.writeText(config.console_token);
+  });
+  handle("minimize", () => window.minimize());
+}
+
+async function initialize() {
+  await fs.mkdir(storage(), { recursive: true, mode: 0o700 });
+  protocol.handle(SCHEME, request => {
+    const url = new URL(request.url);
+    if (url.hostname !== "app" || !FILES.has(url.pathname) || url.search || url.hash) return new Response("", { status: 404 });
+    return net.fetch(pathToFileURL(path.join(__dirname, url.pathname.slice(1))).href);
+  });
+  const localMedia = (contents, requestingUrl) => {
+    if (!recording || contents !== window?.webContents || !requestingUrl) return false;
+    const url = new URL(requestingUrl);
+    return url.protocol === SCHEME + ":" && url.host === "app";
+  };
+  session.defaultSession.setPermissionRequestHandler((contents, permission, respond, details) => {
+    respond(permission === "media" && localMedia(contents, details.requestingUrl)
+      && details.mediaTypes?.includes("audio") && !details.mediaTypes?.includes("video"));
+  });
+  session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) =>
+    permission === "media" && localMedia(contents, details.requestingUrl || origin + "/index.html")
+      && details.mediaType !== "video",
+  );
+
+  await loadSaved();
+  registerIpc();
+  window = new BrowserWindow({
+    width: 580, height: 530, minWidth: 470, minHeight: 430,
+    title: "Locket 录音客户端",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+    },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", event => event.preventDefault());
+  window.on("close", event => {
+    if (recording && !quitting) {
+      event.preventDefault();
+      window.minimize();
+    }
+  });
+  window.webContents.on("render-process-gone", () => { recording = false; });
+  await window.loadURL(HOME);
+  setInterval(() => { if (queue) void queue.pump(); }, 2_000).unref();
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => { if (window && !window.isDestroyed()) { window.restore(); window.focus(); } });
+  app.on("before-quit", () => { quitting = true; });
+  app.on("window-all-closed", () => app.quit());
+  app.whenReady().then(initialize).catch(error => {
+    dialog.showErrorBox("Locket", error.message);
+    app.quit();
+  });
+}

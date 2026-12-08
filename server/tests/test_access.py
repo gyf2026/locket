@@ -113,6 +113,7 @@ def test_docker_host_address_controls_pairing(rt: Runtime, monkeypatch: pytest.M
     host_url = "http://192.168.1.35:18765"
     assert admin.set_docker_lan_url(OWNER, host_url + "/")["restart_needed"] == []
     assert load_config().docker_lan_url == host_url
+    admin.require_access_authentication(OWNER)
     admin.set_public_url(OWNER, "https://locket.example.com")
     st = admin.access_status(OWNER)
     assert st["xiaozhi_setup_bases"] == [host_url, "https://locket.example.com"]
@@ -187,6 +188,11 @@ def test_public_url(rt: Runtime) -> None:
     admin = make_admin(rt)
     with pytest.raises(InvalidInput):
         admin.set_public_url(OWNER, "http://insecure.example.com")
+    with pytest.raises(InvalidInput, match="令牌鉴权"):
+        admin.set_public_url(OWNER, "https://locket.example.com/")
+    admin.require_access_authentication(OWNER)
+    with pytest.raises(InvalidInput):
+        admin.set_public_url(OWNER, "https://user:password@locket.example.com")
     admin.set_public_url(OWNER, "https://locket.example.com/")
     assert rt.cfg.public_url == "https://locket.example.com"
     assert admin.access_status(AGENT)["https_url"] == "https://locket.example.com"
@@ -196,6 +202,7 @@ def test_add_phone(rt: Runtime) -> None:
     admin = make_admin(rt)
     with pytest.raises(InvalidInput, match="HTTPS"):
         admin.add_phone(OWNER, "iphone")
+    admin.require_access_authentication(OWNER)
     admin.set_public_url(OWNER, "https://locket.example.com")
     with pytest.raises(OwnerOnly):
         admin.add_phone(AGENT, "iphone")

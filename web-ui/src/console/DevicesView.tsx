@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, ChevronDown, Cpu, ExternalLink, Globe, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, Cpu, ExternalLink, Globe, Laptop, Monitor, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -14,10 +14,11 @@ import { fmtTime } from "../lib/format";
 import type { AccessStatus, DeviceInfo, InputSourceStatus, PhoneAddResult, TokenInfo } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
+import { DesktopSetup } from "./DesktopSetup";
 import { CaptureView } from "./CaptureView";
 import { inputDisplayName, inputStatusBadge, isPhoneToken, useConsoleAction } from "./consoleHelpers";
 
-type DevicesTab = "manage" | "devices" | "xiaozhi" | "esp32" | "network" | "phone" | "capture";
+type DevicesTab = "desktop" | "manage" | "devices" | "xiaozhi" | "esp32" | "network" | "phone" | "capture";
 const FIRMWARE_URL = "https://github.com/gyf2026/locket/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
 
 export interface DevicesViewProps {
@@ -34,8 +35,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   const rawTab = route.params.get("tab");
   const activeTab: DevicesTab =
-    rawTab === "manage" || rawTab === "network" || rawTab === "phone" || rawTab === "xiaozhi" || rawTab === "esp32" || rawTab === "capture" ? rawTab : "devices";
-  const isChildPage = activeTab === "manage" || activeTab === "xiaozhi" || activeTab === "esp32" || activeTab === "phone";
+    rawTab === "manage" || rawTab === "desktop" || rawTab === "network" || rawTab === "phone" || rawTab === "xiaozhi" || rawTab === "esp32" || rawTab === "capture" ? rawTab : "devices";
+  const isChildPage = activeTab === "desktop" || activeTab === "manage" || activeTab === "xiaozhi" || activeTab === "esp32" || activeTab === "phone";
   const managedName = route.params.get("device") || "";
   const openDevice = (name: string) => navigateTo(`#/console/devices?${new URLSearchParams({ tab: "manage", device: name })}`);
 
@@ -46,6 +47,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [inputs, setInputs] = useState<InputSourceStatus[]>([]);
   const [phones, setPhones] = useState<TokenInfo[]>([]);
+  const [desktops, setDesktops] = useState<TokenInfo[]>([]);
   const [voice, setVoice] = useState(false);
   const [busyInput, setBusyInput] = useState<string | null>(null);
   const { showError } = useToast();
@@ -71,6 +73,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   // Phone tab state
   const [phoneName, setPhoneName] = useState("");
+  const [phoneBase, setPhoneBase] = useState("");
   const [phoneResult, setPhoneResult] = useState<PhoneAddResult | null>(null);
 
   const loadData = useCallback(async () => {
@@ -81,8 +84,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         apiGet<{ items: TokenInfo[] }>("/api/admin/tokens"),
       ]);
       setDevices(devRes.items ?? []);
-      setPhones((tokenRes.items ?? []).filter((token) => !token.revoked && isPhoneToken(token)));
+      const activeTokens = (tokenRes.items ?? []).filter(token => !token.revoked);
+      setPhones(activeTokens.filter(isPhoneToken));
+      setDesktops(activeTokens.filter(token => token.client === "macos" || token.client === "windows"));
       setAccess(accRes);
+      setPhoneBase(prev => accRes.desktop_bases.some(item => item.url === prev) ? prev : accRes.https_url || "");
       setPublicUrlInput(accRes.public_url || "");
       setDockerLanInput(accRes.docker_lan_url || "");
       setCacheMinutes(accRes.esp32_cache_minutes?.toString() ?? "");
@@ -236,10 +242,17 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     }
   };
 
+  const handleRemoveDesktop = async (name: string) => {
+    if (!await confirm({
+      title: t("移除录音客户端"), message: t("将同时吊销此客户端的录音和控制台令牌。"), danger: true,
+    })) return;
+    if (await act(() => apiPost("/api/admin/desktop/revoke", { name }), t("已移除设备"))) await loadData();
+  };
+
   // Handlers: Phone
   const handleGeneratePhoneQr = async () => {
     const res = await act(() =>
-      apiPost<PhoneAddResult>("/api/admin/phone", { name: phoneName.trim() || "phone" }),
+      apiPost<PhoneAddResult>("/api/admin/phone", { name: phoneName.trim() || "phone", base: phoneBase }),
     );
     if (res) {
       setPhoneResult(res);
@@ -275,7 +288,10 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         value={publicUrlInput}
         onChange={(e) => setPublicUrlInput(e.target.value)}
       />
-      <Button type="submit">{t("保存")}</Button>
+      <Button type="submit" disabled={Boolean(publicUrlInput.trim()) && !access.require_access_token}>{t("保存")}</Button>
+      {!access.require_access_token && (
+        <p className="m-0 w-full text-xs text-[var(--text-muted)]">{t("保存公网地址前，请在下方启用访问令牌鉴权。")}</p>
+      )}
     </form>
   );
   const funnelPorts = [8443, 10000, 443];
@@ -285,6 +301,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   const managedDevice = devices.find((device) => device.name === managedName);
   const managedPhone = phones.find((phone) => phone.name === managedName);
+  const managedDesktop = desktops.find((token) => token.name === managedName);
   const managedInput = inputs.find((input) => input.name === managedName);
   const connectionLabels = (input: InputSourceStatus | undefined, seen: string | null, recordingHttp = false) => {
     const http = recordingHttp || !!input?.last_contact_at;
@@ -354,6 +371,15 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             />}
       </div>
 
+      {activeTab === "desktop" && (
+        <DesktopSetup
+          key={route.params.get("platform")}
+          platform={route.params.get("platform") === "windows" ? "windows" : "macos"}
+          access={access}
+          onCreated={loadData}
+        />
+      )}
+
       {activeTab === "capture" && <CaptureView section="sources" live={live} />}
 
       {activeTab === "devices" && (
@@ -364,8 +390,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 { tab: "xiaozhi", title: "添加小智", note: "使用支持自定义 OTA 的小智固件", icon: Radio },
                 { tab: "esp32", title: "添加 ESP32", note: "刷入 Locket 固件，支持离线录音", icon: Cpu },
                 { tab: "phone", title: "添加手机", note: "扫描二维码，在浏览器录音", icon: Smartphone },
-              ] as const).map(({ tab, title, note, icon: Icon }) => (
-                <button key={tab} type="button" onClick={() => setTab(tab)}
+                { tab: "desktop", platform: "macos", title: "添加 Mac", note: "下载客户端并接入录音", icon: Laptop },
+                { tab: "desktop", platform: "windows", title: "添加 Windows", note: "下载客户端并接入录音", icon: Monitor },
+              ] as const).map(entry => {
+                const { tab, title, note, icon: Icon } = entry;
+                const platform = "platform" in entry ? entry.platform : null;
+                return (
+                <button key={platform ?? tab} type="button" onClick={() => platform
+                  ? navigateTo("#/console/devices?tab=desktop&platform=" + platform) : setTab(tab)}
                   className="flex min-w-0 items-start gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 text-left transition-colors hover:border-[var(--accent)]">
                   <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
                   <span className="min-w-0 flex-1">
@@ -374,7 +406,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   </span>
                   <ArrowRight className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                 </button>
-              ))}
+                );
+              })}
             </div>
           </Card>
           <Card title={t("录音设备")}>
@@ -383,7 +416,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 {t("设备会保存配对令牌。设备丢失或怀疑令牌泄露时，请及时移除该设备，吊销旧令牌。")}
               </p>
             )}
-            {!devices.length && !phones.length && !inputs.some((item) => item.name !== "mic" && item.online) && (
+            {!devices.length && !phones.length && !desktops.length && !inputs.some((item) => item.name !== "mic" && (item.online || item.last_contact_at)) && (
               <p className="mb-3 mt-0 text-sm text-[var(--text-muted)]">{t("尚未接入外部录音设备。")}</p>
             )}
             <div className="divide-y divide-[var(--border-hairline)]">
@@ -397,9 +430,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   name: phone.name, kind: t("手机"), approved: null, seen: null,
                   remove: () => handleRemovePhone(phone.name), recordingHttp: false,
                 })),
-                ...inputs.filter((item) => item.name !== "mic" && item.online &&
+                ...desktops.map(token => ({
+                  name: token.name, kind: token.client === "macos" ? "macOS" : "Windows", approved: null, seen: null,
+                  remove: () => handleRemoveDesktop(token.name), recordingHttp: true,
+                })),
+                ...inputs.filter((item) => item.name !== "mic" && (item.online || item.last_contact_at) &&
                   !devices.some((device) => device.name === item.name) &&
-                  !phones.some((phone) => phone.name === item.name)).map((item) => ({
+                  !phones.some((phone) => phone.name === item.name) &&
+                  !desktops.some((token) => token.name === item.name)).map((item) => ({
                     name: item.name, kind: t("自定义音频"), approved: null, seen: null, remove: null, recordingHttp: false,
                   })),
               ].map((row) => {
@@ -445,9 +483,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       )}
 
       {activeTab === "manage" && (
-        managedDevice || managedPhone ? (
+        managedDevice || managedPhone || managedDesktop ? (
           <>
-            <Card title={managedName} subtitle={t(managedPhone ? "手机" : "智能设备")}>
+            <Card title={managedName} subtitle={managedDesktop
+              ? (managedDesktop.client === "macos" ? "macOS" : "Windows")
+              : t(managedPhone ? "手机" : "智能设备")}>
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
                   {managedDevice?.approved === false
@@ -455,7 +495,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     : managedInput && (managedInput.online || managedInput.paused)
                       ? inputStatusBadge(managedInput, t)
                       : <Badge>{t(managedDevice ? "已配对" : "暂无实时状态")}</Badge>}
-                  {connectionLabels(managedInput, managedDevice?.last_seen_at ?? null, managedDevice?.recording_http)}
+                  {connectionLabels(managedInput, managedDevice?.last_seen_at ?? null, Boolean(managedDesktop || managedDevice?.recording_http))}
                 </div>
                 {(managedInput?.last_contact_at || managedDevice?.recording_http) && (
                   <p className="m-0 text-sm text-[var(--text-muted)]">
@@ -472,13 +512,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   <Button onClick={() => openRecordings(managedName)}>{t("查看记录")}</Button>
                   <Button variant="danger" onClick={() => void (managedDevice
                     ? handleRemoveDevice(managedName)
-                    : handleRemovePhone(managedName))}>
+                    : managedDesktop ? handleRemoveDesktop(managedName) : handleRemovePhone(managedName))}>
                     <Trash2 className="h-4 w-4" aria-hidden="true" />{t("移除")}
                   </Button>
                 </div>
               </div>
             </Card>
-            {(managedInput?.last_contact_at || managedDevice?.recording_http) && cacheSettings}
+            {managedDevice && (managedInput?.last_contact_at || managedDevice.recording_http) && cacheSettings}
           </>
         ) : <Card title={t("设备不存在或已移除")}>{null}</Card>
       )}
@@ -946,6 +986,17 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         >
           {access.https_url ? (
             <div className="space-y-4">
+              <label className="block space-y-1.5">
+                <span className="text-sm font-medium">{t("录音接入 HTTPS 地址")}</span>
+                <select className="lk-input block w-full text-sm" value={phoneBase} onChange={event => {
+                  setPhoneBase(event.target.value);
+                  setPhoneResult(null);
+                }}>
+                  {access.desktop_bases.filter(item => item.url.startsWith("https://")).map(item => (
+                    <option key={item.url} value={item.url}>{item.url}</option>
+                  ))}
+                </select>
+              </label>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"

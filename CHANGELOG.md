@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-08
+
+- Add native desktop recorders for macOS and Windows with explicit microphone activation, background recording, and retryable uploads. The recorder can reuse a local server or install the latest verified backend release. Remote recorders import narrowly scoped credentials.
+- Add a separate custom HTTPS access option for Agents, phone capture and device pairing. Publishing a custom origin requires token authentication.
+- Move the default topic of project-linked memories when projects merge and restore it on undo, while retaining unrelated tags.
+- Relicense the Locket project under Apache-2.0 and retain third-party notices.
+
 ## [1.0.1] - 2026-12-08
 
 - Choose which project to keep when accepting a duplicate suggestion. Merge history supports undo, including reports matched to the restored project while it was merged.
@@ -50,7 +57,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/gyf2026/locket/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/gyf2026/locket/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/gyf2026/locket/compare/a6bd892...v1.0.0
 [0.1.0]: https://github.com/gyf2026/locket/tree/a6bd892

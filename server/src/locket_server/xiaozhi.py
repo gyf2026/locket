@@ -27,7 +27,9 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.websockets import WebSocketDisconnect
 
 from .agent import AgentResult, MemoryAgent
-from .ingest import Ingest, RecordingConflict, SourceSession, Utterance, bearer_token
+from .network import FORWARD_HEADERS, LOOPBACK, is_local_request
+from .recording_api import save_recording_request
+from .ingest import Ingest, SourceSession, Utterance, bearer_token
 from .timeutil import utcnow
 from .llm import ChatClient
 from .opus import FRAME_MS, TTS_RATE, OpusDecoder, encode_opus
@@ -37,26 +39,13 @@ from .tts import TTS, split_sentences
 
 log = logging.getLogger(__name__)
 
-FORWARD_HEADERS = (
-    "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "forwarded",
-    "cf-connecting-ip", "tailscale-user-login", "tailscale-funnel-request",
-)  # fmt: skip
-LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 CONFIRM_WORDS = {"确认", "确定", "是的", "对", "删除", "确认删除", "yes", "confirm"}
 PENDING_TTL_S = 90
-MAX_RECORDING_BYTES = 16_000 * 2 * 15
 PREBUFFER_FRAMES = 5
 PAIRING_NETWORKS = tuple(ip_network(network) for network in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10",
 ))
 PUNCT = re.compile(r"[\s,,。.!!??、;;::\"'“”‘’…~～]+")
-
-
-def is_local_request(client_host: str | None, headers: Any) -> bool:
-    """只有来自回环地址、且没有任何代理转发头的请求才算本机访问(隧道转发进来的请求也来自 127.0.0.1)。"""
-    if client_host not in LOOPBACK:
-        return False
-    return not any(h in headers for h in FORWARD_HEADERS)
 
 
 def public_base(request: Request | WebSocket) -> tuple[str, str]:
@@ -469,36 +458,10 @@ class DeviceHub:
             return Response(status_code=401)
         if "write" not in principal.scopes:
             return Response(status_code=403)
-        if self.ingest.is_paused(principal.name):
-            return Response(status_code=503)
-
-        headers = request.headers
-        recording_id = headers.get("recording-id", "")
-        if not re.fullmatch(r"[a-f0-9]{24}", recording_id):
-            return Response(status_code=400)
-        try:
-            at = datetime.fromtimestamp(int(headers.get("recorded-at-ms", "")) / 1000, UTC)
-        except (ValueError, OverflowError, OSError):
-            return Response(status_code=400)
-        if not datetime(2020, 1, 1, tzinfo=UTC) <= at <= utcnow() + timedelta(minutes=2):
-            return Response(status_code=400)
-        pcm = bytearray()
-        async for chunk in request.stream():
-            if len(pcm) + len(chunk) > MAX_RECORDING_BYTES:
-                return Response(status_code=413)
-            pcm.extend(chunk)
-        if not pcm or len(pcm) % 2:
-            return Response(status_code=400)
-        try:
-            saved = await asyncio.to_thread(self.ingest.pipeline.store_recording, principal.name, recording_id, bytes(pcm), at)
-        except RecordingConflict:
-            return Response(status_code=409)
-        except Exception as err:  # The device retains the clip and retries on a non-204 response.
-            log.error("小智录音保存失败: %s", type(err).__name__)
-            return Response(status_code=503)
-        if saved:
-            self.ingest.note_recording_received(principal.name, len(pcm))
-        await asyncio.to_thread(self.store.touch_device, (headers.get("device-id") or "").strip().lower())
+        response = await save_recording_request(request, self.ingest, principal.name)
+        if response.status_code != 204:
+            return response
+        await asyncio.to_thread(self.store.touch_device, (request.headers.get("device-id") or "").strip().lower())
         return Response(status_code=204)
 
     async def handle(self, ws: WebSocket) -> None:

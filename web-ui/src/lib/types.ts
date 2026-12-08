@@ -498,6 +498,7 @@ export interface AccessStatus {
   docker_lan_url: string;
   docker_lan_locked: boolean;
   tailscale: TailscaleStatus;
+  desktop_bases: Array<{ url: string; via: string }>;
   public_url: string;
   require_access_token: boolean;
   https_url: string | null;

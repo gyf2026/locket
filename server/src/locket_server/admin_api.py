@@ -377,8 +377,9 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/access/lan", lambda p, b: a.set_lan_access(p, bool(_bool(b, "enabled")))),
         ("POST", "/access/tailscale", lambda p, b: a.set_tailscale(p, str(b.get("mode", "")), bool(_bool(b, "confirm")))),
         ("POST", "/access/docker_lan_url", lambda p, b: a.set_docker_lan_url(p, _str(b, "url") or "")),
+        ("POST", "/desktop/revoke", lambda p, b: a.revoke_desktop_recorder(p, _str(b, "name") or "")),
         ("POST", "/access/public_url", lambda p, b: a.set_public_url(p, str(b.get("url", "")))),
-        ("POST", "/phone", lambda p, b: a.add_phone(p, str(b.get("name", "")))),
+        ("POST", "/phone", lambda p, b: a.add_phone(p, str(b.get("name", "")), _str(b, "base") or "")),
         ("POST", "/restart", lambda p, b: a.restart(p, _str(b, "mode") or "reload")),
         # 版本与在线更新
         ("GET", "/update", lambda p, b: a.update_status(p)),
@@ -670,6 +671,19 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @router.post("/api/admin/desktop/config", include_in_schema=False)
+    async def desktop_config(request: Request) -> Response:
+        response = await _call(
+            request, store,
+            lambda p, b: admin.add_desktop_recorder(
+                p, _str(b, "platform") or "", _str(b, "name") or "", _str(b, "base") or "",
+                console=bool(_bool(b, "console")),
+            ),
+            True,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @router.post("/api/admin/access/require_token", include_in_schema=False)
     async def require_access_token(request: Request) -> Response:
         if not bearer_token(request.headers.get("authorization")):
@@ -751,6 +765,18 @@ def _callback_error(message: str) -> str:
 def web_router() -> APIRouter:
     """管理后台和手机录音页。页面本身不含数据,数据接口另有鉴权,所以页面对所有来源返回。"""
     router = APIRouter()
+
+    @router.get("/downloads/{filename}", include_in_schema=False)
+    async def recorder_download(filename: str) -> Response:
+        if filename not in {
+            "recorder-locket-macos-arm64.zip", "recorder-locket-macos-x64.zip", "recorder-locket-windows-x64.zip",
+        }:
+            return Response(status_code=404)
+        directory = Path(__file__).resolve().parents[3] / "desktop" / "dist"
+        local = directory / filename
+        if local.is_file():
+            return FileResponse(local, filename=filename, media_type="application/zip")
+        return RedirectResponse(f"https://github.com/gyf2026/locket/releases/latest/download/{filename}")
 
     @router.get("/", include_in_schema=False)
     def index() -> FileResponse:

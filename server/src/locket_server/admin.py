@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .agent import MemoryAgent
-from .config import ESP32_CACHE_MAX_MINUTES, Config, ConsentRequired, in_container, is_local_url, summary_vocabulary
+from .config import ESP32_CACHE_MAX_MINUTES, Config, ConsentRequired, in_container, is_local_url, public_https_origin, summary_vocabulary
 from .autostart import AutostartError
 from .autostart import current as autostart_current
 from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
@@ -670,12 +670,13 @@ class AdminService:
     # ---- MCP 接入管理(需求 25) ----
 
     def connection_options(self, p: Principal, client: str | None = None) -> dict[str, Any]:
-        """四种接入方式的地址和是否可用;不可用时给出原因和要去的页面。"""
+        """各种接入方式的地址和是否可用;不可用时给出原因和要去的页面。"""
         self._admin(p)
         st = self.access_status(p)
         port, ts = st["port"], st["tailscale"]
         ts_url = ts.get("url") if ts.get("mode") in {"serve", "funnel"} else None
-        public = (ts_url if ts.get("mode") == "funnel" else None) or st["public_url"] or None
+        public = ts_url if ts.get("mode") == "funnel" and st["require_access_token"] else None
+        custom = st["public_url"] if st["require_access_token"] else None
         options = [{"via": "local", "available": True, "url": mcp_url(f"http://127.0.0.1:{port}"), "stdio": not st["in_container"]}]
         lan: dict[str, Any] = {"via": "lan", "available": False, "page": "access"}
         if not st["lan_enabled"]:
@@ -689,12 +690,15 @@ class AdminService:
         else:
             lan["reason"] = "没有找到这台电脑的局域网地址"
         options.append(lan)
-        options.append({"via": "tailscale", "available": True, "url": mcp_url(ts_url)} if ts_url else
+        options.append({"via": "tailscale", "available": True, "url": mcp_url(ts_url)} if ts_url and ts.get("mode") == "serve" else
                        {"via": "tailscale", "available": False, "page": "access",
                         "reason": "先在「网络接入」页开启 Tailscale Serve(只有你 tailnet 里的设备能访问)"})  # fmt: skip
         options.append({"via": "public", "available": True, "url": mcp_url(public)} if public else
                        {"via": "public", "available": False, "page": "access",
-                        "reason": "先在「网络接入」页开启 Tailscale Funnel,或填写其他隧道的公网地址"})  # fmt: skip
+                        "reason": "先在「网络接入」页开启 Tailscale Funnel"})  # fmt: skip
+        options.append({"via": "custom", "available": True, "url": mcp_url(custom)} if custom else
+                       {"via": "custom", "available": False, "page": "access",
+                        "reason": "先在「网络接入」页启用令牌鉴权并填写自定义公网 HTTPS 地址"})  # fmt: skip
         for o in options:
             o.setdefault("stdio", False)
             if client and o["available"]:
@@ -704,12 +708,16 @@ class AdminService:
         return {"options": options, "default": "local"}
 
     def _option(self, p: Principal, client: str, via: str) -> dict[str, Any]:
-        found = [o for o in self.connection_options(p, client)["options"] if o["via"] == via]
-        if not found:
-            raise InvalidInput("via 只能是 local、lan、tailscale 或 public")
-        if not found[0]["available"]:
-            raise InvalidInput(found[0]["reason"])
-        return found[0]
+        options = {o["via"]: o for o in self.connection_options(p, client)["options"]}
+        found = options.get(via)
+        if found is None:
+            raise InvalidInput("via 只能是 local、lan、tailscale、public 或 custom")
+        # Previous versions stored custom HTTPS connections as public.
+        if via == "public" and not found["available"] and options["custom"]["available"]:
+            return options["custom"]
+        if not found["available"]:
+            raise InvalidInput(found["reason"])
+        return found
 
     def _check_grant(self, p: Principal, scopes: list[str]) -> frozenset[str]:
         """本人不受限(仍须满足 delete:any 必须配 admin);Agent 不能授予管理或跨来源删除权限,也不能超过自己的权限(需求 25.6)。"""
@@ -747,6 +755,11 @@ class AdminService:
         for opt in opts:
             if opt.get("via") == target_via and opt.get("url"):
                 return str(opt["url"]), bool(opt.get("stdio"))
+        if target_via in {"public", "tailscale"}:
+            fallback = "custom" if target_via == "public" else "public"
+            custom_opt = next((opt for opt in opts if opt["via"] == fallback and opt["available"]), None)
+            if custom_opt:
+                return str(custom_opt["url"]), False
         local_opt = next((opt for opt in opts if opt.get("via") == "local" and opt.get("url")), None)
         if local_opt:
             return str(local_opt["url"]), bool(local_opt.get("stdio"))
@@ -819,7 +832,7 @@ class AdminService:
             raise InvalidInput(f"客户端只能是 {'、'.join(CLIENTS)}")
         scope_set = self._check_grant(p, scopes)
         opt = self._option(p, client, via)
-        if via == "public" and ("admin" in scope_set or "delete:any" in scope_set) and not confirm:
+        if via in {"public", "custom"} and ("admin" in scope_set or "delete:any" in scope_set) and not confirm:
             raise InvalidInput("公网接入带管理或跨来源删除权限:任何拿到令牌的人都能改你的 Locket 设置。确认风险后再创建(confirm)")
         name = (name or "").strip() or ("agent" if client == "other" else client)
         if not TOKEN_NAME.match(name):
@@ -1680,12 +1693,20 @@ class AdminService:
             ts = self.tailscale.status(port)
         except TailscaleError as err:
             ts = {"installed": True, "running": False, "mode": "off", "url": None, "error": str(err)}
-        https = ts.get("url") or cfg.public_url or None
+        ts_mode, ts_url = ts.get("mode"), ts.get("url")
+        custom = cfg.public_url if cfg.require_access_token else ""
+        https = (ts_url if ts_mode != "funnel" or cfg.require_access_token else None) or custom or None
         setup_bases = lan_bases.copy() if lan_on else []
-        if ts["mode"] == "funnel" and ts.get("url"):
-            setup_bases.append(ts["url"])
-        if cfg.public_url:
-            setup_bases.append(cfg.public_url.rstrip("/"))
+        desktop_bases = [{"url": f"http://127.0.0.1:{port}", "via": "local"}] if not container else []
+        desktop_bases.extend({"url": base, "via": "lan"} for base in setup_bases)
+        if ts_url and ts_mode == "serve":
+            desktop_bases.append({"url": ts_url, "via": "tailscale"})
+        elif ts_url and ts_mode == "funnel" and cfg.require_access_token:
+            setup_bases.append(ts_url)
+            desktop_bases.append({"url": ts_url, "via": "public"})
+        if custom:
+            setup_bases.append(custom)
+            desktop_bases.append({"url": custom, "via": "custom"})
         return {
             "port": port,
             "host": cfg.server.host,
@@ -1701,6 +1722,7 @@ class AdminService:
             "public_url": cfg.public_url,
             "require_access_token": cfg.require_access_token,
             "https_url": https,
+            "desktop_bases": list({item["url"]: item for item in desktop_bases}.values()),
             "phone_url": f"{https}/record" if https else None,
             "xiaozhi_setup_bases": list(dict.fromkeys(setup_bases)) if cfg.xiaozhi.enabled else [],
             "esp32_cache_minutes": cfg.xiaozhi.cache_minutes,
@@ -1795,9 +1817,14 @@ class AdminService:
 
     def set_public_url(self, p: Principal, url: str) -> dict[str, Any]:
         self._owner(p, "设置公网地址")
-        url = (url or "").strip().rstrip("/")
-        if url and (urlparse(url).scheme != "https" or not urlparse(url).hostname):
-            raise InvalidInput("公网地址必须以 https:// 开头")
+        try:
+            url = public_https_origin(url or "")
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        if url and not self.rt.cfg.require_access_token:
+            raise InvalidInput("保存自定义公网地址前，请先启用访问令牌鉴权")
+        if "access.public_url" in env_overrides():
+            raise InvalidInput("公网地址由 LOCKET_ACCESS_PUBLIC_URL 固定")
         return self._patch(p, "set_public_url", {"access.public_url": url}, f"url={urlparse(url).hostname or ''}")
 
     def require_access_authentication(self, p: Principal) -> dict[str, Any]:
@@ -1816,10 +1843,13 @@ class AdminService:
             name = f"{base}-{n}"
         return name
 
-    def add_phone(self, p: Principal, name: str) -> dict[str, Any]:
+    def add_phone(self, p: Principal, name: str, base: str = "") -> dict[str, Any]:
         """手机录音链接:write 令牌放在 # 后面,浏览器不会把它发给服务器或代理。"""
         self._owner(p, "添加手机")
-        https = self.access_status(p)["https_url"]
+        access = self.access_status(p)
+        https = base.strip() or access["https_url"]
+        if base and not any(item["url"] == https and https.startswith("https://") for item in access["desktop_bases"]):
+            raise InvalidInput("请选择已启用的 HTTPS 接入地址")
         if not https:
             raise InvalidInput("手机浏览器只能在 HTTPS 下录音。请先开启 Tailscale 访问,或填写其他隧道的公网地址。")
         name = (name or "phone").strip()
@@ -1830,6 +1860,46 @@ class AdminService:
         self.store.add_admin_log(p.name, "add_phone", f"name={token_name}")
         url = f"{https}/record#token={token}&name={token_name}"
         return {"ok": True, "name": token_name, "url": url, "qr": _qr_data_uri(url)}
+
+    def add_desktop_recorder(
+        self, p: Principal, platform: str, name: str, base: str, *, console: bool = False,
+    ) -> dict[str, Any]:
+        self._owner(p, "生成桌面录音客户端配置")
+        if platform not in {"macos", "windows"}:
+            raise InvalidInput("请选择 macOS 或 Windows")
+        name = name.strip()
+        if name and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
+            raise InvalidInput("设备名称只能包含字母、数字、下划线和短横线，最多 24 个字符")
+        access = self.access_status(p)
+        via = next((entry["via"] for entry in access["desktop_bases"] if entry["url"] == base), None)
+        if not via:
+            raise InvalidInput("请选择一个已启用的客户端接入地址")
+        token_name = self._free_token_name(f"{platform}-{name}" if name else platform)
+        if via == "local" and not access["require_access_token"]:
+            return {"format": 1, "mode": "local", "name": token_name, "server": base, "console": console}
+        token = self.store.add_token(token_name, ["transcript:write"], client=platform, via=via, created_by=p.name)
+        try:
+            admin_token = self.store.add_token(
+                f"{token_name}-ui", ["admin", "read"], client="desktop-console", via=via, created_by=p.name,
+            ) if console else None
+        except ValueError as err:
+            self.store.revoke_token(token_name)
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "add_desktop_recorder", f"name={token_name} via={via} console={console}")
+        config = {"format": 1, "mode": "remote", "name": token_name, "server": base, "recording_token": token}
+        if admin_token:
+            config["console_token"] = admin_token
+        return config
+
+    def revoke_desktop_recorder(self, p: Principal, name: str) -> dict[str, Any]:
+        self._owner(p, "移除桌面录音客户端")
+        if self.store.token_client_type(name) not in {"macos", "windows"}:
+            raise InvalidInput("没有找到桌面录音客户端")
+        self.store.revoke_token(name)
+        if self.store.token_client_type(f"{name}-ui") == "desktop-console":
+            self.store.revoke_token(f"{name}-ui")
+        self.store.add_admin_log(p.name, "revoke_desktop_recorder", f"name={name}")
+        return {"ok": True}
 
     # ---- 通用 ----
 

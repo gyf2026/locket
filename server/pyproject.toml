@@ -1,10 +1,11 @@
 [project]
 name = "locket-server"
-version = "1.0.1"
+version = "1.0.2"
 description = "Locket: a local-first personal memory hub for your agents, served over MCP"
 authors = [
     { name = "Locket contributors" }
 ]
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",
