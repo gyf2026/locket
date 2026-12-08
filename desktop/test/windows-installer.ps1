@@ -14,14 +14,18 @@ if ($setup.ExitCode -ne 0) { throw "Installation failed with exit code $($setup.
 foreach ($file in @($binary, $uninstaller, (Join-Path $destination 'resources\app.asar'))) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing installed file: $file" }
 }
-if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name 'DisplayName') -ne 'Locket Recorder') {
-    throw 'The installer did not register Locket Recorder for uninstall'
+if (!(Test-Path -LiteralPath $uninstallKey)) { throw 'Missing uninstall registry entry' }
+$entry = Get-ItemProperty -LiteralPath $uninstallKey
+if ($entry.DisplayName -ne 'Locket Recorder' -or $entry.UninstallString -notlike "*$uninstaller*") {
+    throw "Unexpected uninstall registration: $($entry.DisplayName) / $($entry.UninstallString)"
 }
+Write-Output 'Installed application and registered the uninstaller.'
 $shell = New-Object -ComObject WScript.Shell
 foreach ($link in @($desktopLink, $startLink)) {
     if (!(Test-Path -LiteralPath $link -PathType Leaf)) { throw "Missing shortcut: $link" }
     if ($shell.CreateShortcut($link).TargetPath -ne $binary) { throw "Incorrect shortcut target: $link" }
 }
+Write-Output 'Verified desktop and Start menu shortcuts.'
 
 $app = Start-Process -FilePath $binary -PassThru
 try {
@@ -48,3 +52,4 @@ foreach ($item in @($binary, $desktopLink, $startLink, $uninstallKey)) {
     if (Test-Path -LiteralPath $item) { throw "Uninstall left behind: $item" }
 }
 if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Uninstall removed user data' }
+Write-Output 'Uninstall removed the application and shortcuts and kept user data.'

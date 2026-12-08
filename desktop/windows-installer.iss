@@ -10,6 +10,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayName=Locket Recorder
 UninstallDisplayIcon={app}\Locket Recorder.exe
 OutputBaseFilename=recorder-locket-windows-x64-setup
 Compression=lzma2
