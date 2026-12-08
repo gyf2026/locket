@@ -315,7 +315,7 @@ def _prompt_zh(
     if can_write_any:
         if can_work_write:
             lines.append(
-                "- 完成任务、阶段性推进、切换任务或结束会话时，优先用 `report_work_progress`（也可用 `log_activity`）上报：`project`/`repo`/`path`、`summary`、`stage`、`goal`、`decisions`、`completed`、`blockers`、`resolved_blockers`、`next_steps`、`where`；"
+                "- 完成任务、阶段性推进、切换任务或结束会话时，优先用 `report_work_progress`（也可用 `log_activity`）上报：`project`（项目/目录名）、`repo`（脱敏后的 git remote 地址，不含凭证）、`path`（工作区根目录绝对路径，切勿写入自然语言；恢复位置描述请填到 `where`）、`summary`、`stage`、`goal`、`decisions`、`completed`、`blockers`、`resolved_blockers`、`next_steps`；"
                 "务必设置 `occurred_at`（ISO 8601，写事情真实发生的时间，补录写历史时间，严禁填未来时间），以便按事件时间正确重放项目状态。"
             )
         if can_profile_write:
@@ -339,7 +339,7 @@ def _prompt_zh(
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             sync_notes.append(
-                f"按定时汇总策略（{times}）补漏遗漏的工作进展（`report_kind='digest'`，填真实 `occurred_at`），配置好定时提醒后调用 `ack_sync_status(mode='scheduled', schedule_confirmed=True)` 确认。"
+                f"按定时汇总策略（{times}）补漏：先扫描 `sync_policy.recommended_since` 以来客户端本地活跃会话摘要与工作区 `git log --no-patch` 提交标题/时间（只读，不读源码/diff/密钥），再与 `get_timeline` 和 `find_activity` 对比，仅补录遗漏的工作进展（`report_kind='digest'`，标准幂等 `event_id` 格式 `digest:<client>:<YYYY-MM-DD>:<project_slug>`，填真实历史 `occurred_at`）；配置好定时提醒后调用 `ack_sync_status(mode='scheduled', schedule_confirmed=True)` 确认。"
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("对话中观察到新的长期偏好或工作习惯时，主动调用 `report_user_profile` 上报。")
@@ -401,7 +401,7 @@ def _prompt_en(
     if can_write_any:
         if can_work_write:
             lines.append(
-                "- When you finish a task, reach a checkpoint, switch tasks, or end a session, prefer `report_work_progress` (or `log_activity` for simple notes) with `project`/`repo`/`path`, `summary`, `stage`, `goal`, `decisions`, `completed`, `blockers`, `resolved_blockers`, `next_steps`, and `where`; "
+                "- When you finish a task, reach a checkpoint, switch tasks, or end a session, prefer `report_work_progress` (or `log_activity` for simple notes) with `project` (project/folder name), `repo` (credential-stripped git remote URL), `path` (absolute workspace root path only—never put prose descriptions in `path`; put resume notes in `where`), `summary`, `stage`, `goal`, `decisions`, `completed`, `blockers`, `resolved_blockers`, `next_steps`; "
                 "always pass `occurred_at` (ISO 8601 timestamp of when the work actually happened, including backfills; never a future time) so strict event-time replay stays accurate."
             )
         if can_profile_write:
@@ -425,7 +425,7 @@ def _prompt_en(
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             sync_notes.append(
-                f"Run scheduled digest backfills at {times} via `report_work_progress` (`report_kind='digest'`, true `occurred_at`), and confirm with `ack_sync_status(mode='scheduled', schedule_confirmed=True)` once scheduled."
+                f"Run scheduled digest catch-ups at {times}: read local active session summaries and `git log --no-patch` commit titles/timestamps since `sync_policy.recommended_since` (read-only; never read code/diffs/secrets), diff against `get_timeline`/`find_activity`, and backfill only missing work via `report_work_progress` (`report_kind='digest'`, idempotent `event_id` like `digest:<client>:<YYYY-MM-DD>:<project_slug>`, true `occurred_at`); confirm with `ack_sync_status(mode='scheduled', schedule_confirmed=True)` once scheduled."
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("Automatically report newly observed user preferences or workflows via `report_user_profile`.")

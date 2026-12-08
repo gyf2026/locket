@@ -152,14 +152,17 @@ def allowed_mcp_tools(p: PrincipalLike) -> list[str]:
     return list(dict.fromkeys(tools))
 
 
-def describe_permissions(p: PrincipalLike, sync_config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """返回供 Agent 自省的权限与同步策略描述。"""
+def describe_permissions(
+    p: PrincipalLike,
+    sync_config: dict[str, Any] | None = None,
+    *,
+    compact: bool = False,
+) -> dict[str, Any]:
+    """返回供 Agent 自省的权限与同步策略描述。compact=True 时精简掉完整工具清单与重复 sync_policy。"""
     eff = expand_scopes(p.scopes)
     is_owner = OWNER_SCOPE in eff
-    return {
+    summary: dict[str, Any] = {
         "principal": p.name,
-        "raw_scopes": sorted(p.scopes),
-        "effective_scopes": sorted(eff),
         "categories": {
             cat: {
                 "read": is_owner or f"{cat}:read" in eff,
@@ -172,6 +175,11 @@ def describe_permissions(p: PrincipalLike, sync_config: dict[str, Any] | None = 
             "any": can_delete_any(p),
         },
         "admin": is_owner or ("admin" in eff),
-        "allowed_tools": allowed_mcp_tools(p),
-        "sync_policy": sync_config,
     }
+    if compact:
+        return summary
+    summary["raw_scopes"] = sorted(p.scopes)
+    summary["effective_scopes"] = sorted(eff)
+    summary["allowed_tools"] = allowed_mcp_tools(p)
+    summary["sync_policy"] = sync_config
+    return summary

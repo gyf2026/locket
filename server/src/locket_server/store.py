@@ -29,13 +29,20 @@ from .work_store import (
     SYNC_STATES,
     V11_TABLES_SQL,
     compute_update_hash,
+    is_workspace_path,
     normalize_decisions_input,
     normalize_repo_fingerprint,
     normalize_statement,
     normalize_workspace_path,
     replay_project_updates,
     slugify_project,
+    summaries_are_similar,
 )
+
+GENERIC_DIR_BASENAMES = frozenset({
+    "src", "app", "server", "client", "web", "code", "workspace",
+    "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
+})
 
 SCHEMA_VERSION = 11
 MAX_PENDING_DEVICES = 32
@@ -2622,7 +2629,8 @@ class Store:
         path: str = "",
     ) -> sqlite3.Row | None:
         repo_fp = normalize_repo_fingerprint(repo)
-        norm_path = normalize_workspace_path(path)
+        valid_path = is_workspace_path(path)
+        norm_path = normalize_workspace_path(path) if valid_path else ""
         clean_proj = (project or "").strip()
 
         if clean_proj.isdigit():
@@ -2657,6 +2665,19 @@ class Store:
                 if low in aliases:
                     if not (repo_fp and row["repo_fingerprint"] and row["repo_fingerprint"] != repo_fp):
                         return row
+        elif norm_path:
+            base = norm_path.rsplit("/", 1)[-1].strip()
+            base_low = base.casefold()
+            if len(base) >= 2 and base_low not in GENERIC_DIR_BASENAMES:
+                for row in all_rows:
+                    aliases = [str(a).casefold() for a in json.loads(row["aliases_json"] or "[]")]
+                    if (
+                        row["slug"].casefold() == base_low
+                        or row["name"].casefold() == base_low
+                        or base_low in aliases
+                    ):
+                        if not (repo_fp and row["repo_fingerprint"] and row["repo_fingerprint"] != repo_fp):
+                            return row
         return None
 
     def find_project(self, *, project: str = "", repo: str = "", path: str = "") -> dict[str, Any] | None:
@@ -2710,9 +2731,10 @@ class Store:
         now_iso: str,
     ) -> dict[str, Any]:
         repo_fp = normalize_repo_fingerprint(repo)
-        norm_path = normalize_workspace_path(path)
+        valid_path = is_workspace_path(path)
+        norm_path = normalize_workspace_path(path) if valid_path else ""
         clean_proj = (project or "").strip()
-        row = self._find_project_row(c, project=clean_proj, repo=repo, path=path)
+        row = self._find_project_row(c, project=clean_proj, repo=repo, path=norm_path)
         if row is not None:
             paths = json.loads(row["workspace_paths_json"] or "[]")
             changed = False
@@ -2842,6 +2864,16 @@ class Store:
         clean_stage = (stage or "").strip()[:60]
         clean_goal = (goal or "").strip()[:500]
         clean_where = (where_text or "").strip()[:500]
+        raw_path = (path or "").strip()
+        warnings: list[str] = []
+        valid_path = ""
+        if raw_path:
+            if is_workspace_path(raw_path):
+                valid_path = raw_path
+            else:
+                if not clean_where:
+                    clean_where = raw_path[:500]
+                warnings.append("path 不是有效的绝对路径，已忽略（恢复位置描述请填到 where）")
         clean_decisions = normalize_decisions_input(decisions)
         clean_completed = [str(x).strip()[:300] for x in (completed or ()) if str(x).strip()]
         clean_blockers = [str(x).strip()[:300] for x in (blockers or ()) if str(x).strip()]
@@ -2865,11 +2897,11 @@ class Store:
                     client_type = str(tok["client"])
 
             proj = self._resolve_or_create_project_tx(
-                c, project=project, repo=repo, path=path or clean_where, goal=clean_goal, now_iso=ing_iso,
+                c, project=project, repo=repo, path=valid_path, goal=clean_goal, now_iso=ing_iso,
             )
             pid = proj["id"]
 
-            # 三层确定性去重
+            # 四层确定性 + 近义去重
             dup_row: sqlite3.Row | None = None
             dup_mode = ""
             if clean_event_id:
@@ -2896,6 +2928,19 @@ class Store:
                 ).fetchone()
                 if dup_row:
                     dup_mode = "content_hash"
+            if dup_row is None:
+                sim_start = to_iso(occ_dt - timedelta(hours=6))
+                sim_end = to_iso(occ_dt + timedelta(hours=6))
+                sim_rows = c.execute(
+                    "SELECT * FROM work_updates WHERE project_id = ?"
+                    " AND occurred_at >= ? AND occurred_at <= ? ORDER BY id DESC LIMIT 30",
+                    (pid, sim_start, sim_end),
+                ).fetchall()
+                for cand in sim_rows:
+                    if summaries_are_similar(clean_summary, cand["summary"]):
+                        dup_row = cand
+                        dup_mode = "similar_summary"
+                        break
 
             if dup_row is not None:
                 merged = json.loads(dup_row["merged_sources_json"] or "[]")
@@ -2928,7 +2973,7 @@ class Store:
                 if need_rebuild:
                     self._rebuild_project_state_tx(c, pid, ing_iso)
                 self._touch_sync_report_tx(c, source_name, ing_iso)
-                return {
+                dedup_out: dict[str, Any] = {
                     "status": "deduplicated",
                     "dedup_by": dup_mode,
                     "update_id": int(dup_row["id"]),
@@ -2939,6 +2984,9 @@ class Store:
                     "ingested_at": ing_iso,
                     "is_backfill": bool(dup_row["is_backfill"]),
                 }
+                if warnings:
+                    dedup_out["warnings"] = warnings
+                return dedup_out
 
             is_backfill = int(
                 bool(proj["last_occurred_at"] and occ_iso < proj["last_occurred_at"])
@@ -3015,7 +3063,7 @@ class Store:
             upd_id = int(cur.lastrowid or 0)
             self._rebuild_project_state_tx(c, pid, ing_iso)
             self._touch_sync_report_tx(c, source_name, ing_iso)
-            return {
+            created_out: dict[str, Any] = {
                 "status": "created",
                 "update_id": upd_id,
                 "project_id": pid,
@@ -3025,6 +3073,9 @@ class Store:
                 "ingested_at": ing_iso,
                 "is_backfill": bool(is_backfill),
             }
+            if warnings:
+                created_out["warnings"] = warnings
+            return created_out
 
     def list_project_updates(
         self, project_id: int, *, limit: int = 50, newest_first: bool = True,

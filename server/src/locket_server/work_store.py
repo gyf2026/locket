@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -131,8 +132,13 @@ CREATE TABLE IF NOT EXISTS project_merge_suggestions (
 """
 
 
+_DEFAULT_GIT_PORTS = {80, 443, 22}
+_WIN_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
+_PROSE_PUNCT_RE = re.compile(r"[。，；！？\n\r]")
+
+
 def normalize_repo_fingerprint(repo: str) -> str:
-    """把 git@github.com:User/Repo.git / https://github.com/User/Repo 等规范化为 host/user/repo。"""
+    """把 git@github.com:User/Repo.git / https://user:pass@github.com:443/User/Repo 等规范化为 host/user/repo。"""
     raw = (repo or "").strip()
     if not raw:
         return ""
@@ -142,8 +148,12 @@ def normalize_repo_fingerprint(repo: str) -> str:
     elif "://" in raw:
         parsed = urlparse(raw)
         host = parsed.hostname or ""
-        if parsed.port:
-            host = f"{host}:{parsed.port}"
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        if port and port not in _DEFAULT_GIT_PORTS:
+            host = f"{host}:{port}"
         path = parsed.path or ""
     else:
         parts = raw.strip("/").split("/", 1)
@@ -158,6 +168,21 @@ def normalize_repo_fingerprint(repo: str) -> str:
     return f"{host}/{path}".strip("/")
 
 
+def is_workspace_path(path: str) -> bool:
+    """校验 path 是否为合法的工作区路径（Unix 绝对路径、~ 路径或 Windows 盘符路径），拒绝自然语言或 URL。"""
+    raw = (path or "").strip()
+    if not raw or len(raw) > 500:
+        return False
+    if "://" in raw or _PROSE_PUNCT_RE.search(raw):
+        return False
+    return (
+        raw.startswith("/")
+        or raw.startswith("~/")
+        or raw.startswith("~\\")
+        or bool(_WIN_DRIVE_PATH_RE.match(raw))
+    )
+
+
 def normalize_workspace_path(path: str) -> str:
     raw = (path or "").strip().replace("\\", "/")
     if not raw:
@@ -165,6 +190,20 @@ def normalize_workspace_path(path: str) -> str:
     if len(raw) > 1:
         raw = raw.rstrip("/")
     return raw
+
+
+def summaries_are_similar(a: str, b: str) -> bool:
+    """用于 turn 同步与 digest 补漏之间的近义摘要软去重。"""
+    na = normalize_statement(a)
+    nb = normalize_statement(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    shorter, longer = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(shorter) >= 12 and shorter in longer and (len(shorter) / len(longer)) >= 0.72:
+        return True
+    return len(shorter) >= 12 and difflib.SequenceMatcher(None, na, nb).ratio() >= 0.82
 
 
 def slugify_project(name: str, repo_fp: str = "") -> str:

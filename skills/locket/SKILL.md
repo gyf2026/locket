@@ -25,7 +25,7 @@ Prefer `report_work_progress` when finishing a task, reaching a meaningful check
 | Field | What to put in it |
 |---|---|
 | `summary` | Concise summary of what was done and the result (<= 100 words for turn sync). Plain words, no code. |
-| `project`, `repo`, `path` | Project name/slug, git remote URL, and workspace path so cross-client updates link to the same project. |
+| `project`, `repo`, `path` | Project name/slug, credential-stripped git remote URL, and **absolute workspace root path** (never put prose/branch notes in `path`; put resume notes in `where`) so cross-client updates link to the same project. |
 | `stage`, `goal` | Current project stage (e.g. `planning`, `implementing`, `testing`, `blocked`, `done`) and project goal. |
 | `decisions` | List of decisions (strings or `{"key": "...", "text": "...", "supersedes": "..."}` to supersede an earlier decision). |
 | `completed`, `blockers`, `resolved_blockers`, `next_steps` | Structured lists of completed items, active blockers, resolved blockers, and ordered next steps. |
@@ -42,9 +42,15 @@ When `profile:write` is granted (especially if `sync_profile_auto` is enabled), 
 - Each item in `facts`: `{"category": "identity|preference|workflow|tech_stack|constraint|goal", "key": "...", "statement": "...", "confidence": 0.8, "project": "...", "evidence": "...", "observed_at": "..."}`.
 - Owner-verified facts (`verified_by_owner`) are locked against silent overwrites; conflicting reports are queued for the user to resolve.
 
-## Sync confirmation
+## Sync confirmation & scheduled catch-up protocol
 
-If `sync_scheduled` is active in `sync_policy`, once your client configures scheduled digest checks (e.g. at `12:00`, `18:00`), call `ack_sync_status(mode="scheduled", schedule_confirmed=True)` so the console shows the sync rule is active.
+If `sync_scheduled` is active in `sync_policy`:
+
+1. Once your client configures its recurring schedule (e.g. at `12:00`, `18:00`), call `ack_sync_status(mode="scheduled", schedule_confirmed=True)` so the console shows the sync rule is active.
+2. Do **not** rely solely on Locket records to find missed work (scheduled tasks often run in an isolated session). Instead, gather local read-only signals since `sync_policy.recommended_since` (falling back to the last 24 hours):
+   - Local client active session/conversation summaries (titles/metadata only, no raw logs or secrets);
+   - Each workspace's git activity (`git log --no-patch` commit titles and timestamps + credential-stripped remote URL). You can run the bundled read-only helper `scripts/collect_daily_activity.py --roots <workspace_root>... --since <recommended_since>`.
+3. Compare collected local projects against `get_timeline` and `find_activity`, and backfill **only missing** progress using `report_kind="digest"`, idempotent `event_id="digest:<client>:<YYYY-MM-DD>:<project_slug>"`, and the true historical `occurred_at`.
 
 ## Never log
 

@@ -23,6 +23,7 @@ from .permissions import (
     has_any_write,
     has_scope,
 )
+from .sanitize import sanitize_decisions, sanitize_list, sanitize_text
 from .store import MEMORY_KINDS, PROFILE_FACT_CATEGORIES, TAG_TYPES, MemoryItem, Principal, Store
 from .summarize import ACTIVITY_FIELDS, DETAIL_FIELDS, parse_json_object, render_text, split_body
 from .timeutil import from_iso, utcnow
@@ -203,12 +204,23 @@ class MemoryService:
         }
 
     def _sync_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        return {
+        out = {
             **cfg,
             "schedule_confirmed_at": self._local_iso(cfg.get("schedule_confirmed_at")),
             "last_report_at": self._local_iso(cfg.get("last_report_at")),
             "updated_at": self._local_iso(cfg.get("updated_at")),
         }
+        # 提示词正文是控制台配置项，MCP 运行时返回中移除以节省上下文 Token
+        out.pop("custom_prompt_zh", None)
+        out.pop("custom_prompt_en", None)
+        anchor_raw = cfg.get("last_report_at") or cfg.get("schedule_confirmed_at")
+        if anchor_raw:
+            since_dt = from_iso(anchor_raw) - timedelta(minutes=15)
+        else:
+            since_dt = self._now() - timedelta(hours=24)
+        out["recommended_since"] = since_dt.astimezone(self.tz).isoformat(timespec="seconds")
+        out["recommended_digest_event_id_format"] = "digest:<client>:<YYYY-MM-DD>:<project_slug>"
+        return out
 
     def _item(self, item: MemoryItem) -> dict[str, Any]:
         d = item.to_dict()
@@ -635,7 +647,7 @@ class MemoryService:
             if not has_any_write(p):
                 raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
             raise InvalidInput("kind 只能是 observation 或 profile")
-        text = text.strip()
+        text, _ = sanitize_text(text.strip())
         if not text or len(text) > MAX_OBSERVATION_CHARS:
             raise InvalidInput(f"text 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
         if confidence is not None and not 0 <= confidence <= 1:
@@ -740,10 +752,11 @@ class MemoryService:
             if not has_any_write(p):
                 raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
             raise InvalidInput("kind 只能是 observation 或 activity")
-        body = text.strip() if isinstance(text, str) else ""
+        body, _ = sanitize_text(text.strip() if isinstance(text, str) else "")
         if not body or len(body) > MAX_OBSERVATION_CHARS:
             raise InvalidInput(f"text 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
-        clean_title = title.strip()[:MAX_TITLE_CHARS] or None
+        clean_title_raw, _ = sanitize_text(title.strip()[:MAX_TITLE_CHARS])
+        clean_title = clean_title_raw or None
         clean_topics = _clean_list(topics or [], "topics")
         clean_people = _clean_list(people or [], "people")
         source_id = (
@@ -755,13 +768,16 @@ class MemoryService:
         details: dict[str, Any] = {}
         if kind == "activity":
             if where.strip():
-                details["where"] = _clean_where(where)
-            clean_next = _clean_list(next_steps or [], "next_steps")
+                safe_where, _ = sanitize_text(where)
+                details["where"] = _clean_where(safe_where)
+            safe_next, _ = sanitize_list(next_steps or [])
+            clean_next = _clean_list(safe_next or [], "next_steps")
             if clean_next:
                 details["next"] = clean_next
             stored_text = render_text(body, details, ACTIVITY_FIELDS) if details else body
         else:
-            clean_todos = _clean_list(my_todos or [], "my_todos")
+            safe_todos, _ = sanitize_list(my_todos or [])
+            clean_todos = _clean_list(safe_todos or [], "my_todos")
             if clean_todos:
                 details["my_todos"] = clean_todos
             stored_text = render_text(body, details) if details else body
@@ -964,19 +980,22 @@ class MemoryService:
     ) -> dict[str, str]:
         """来源是令牌名称,也就是哪个客户端。时间不给时为现在;只给开始时间时结束时间为现在。"""
         self._require(p, "work:write")
-        body = what.strip()
+        body, _ = sanitize_text(what.strip())
         if not body or len(body) > MAX_OBSERVATION_CHARS:
             raise InvalidInput(f"what 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
         end = self._time(ended) or self._now()
         start = self._time(started) or end
         if end < start:
             raise InvalidInput("ended 不能早于 started")
-        details = {"where": _clean_where(where or ""), "next": _clean_list(next_steps or [], "next_steps")}
+        safe_where, _ = sanitize_text(where or "")
+        safe_next, _ = sanitize_list(next_steps or [])
+        safe_title, _ = sanitize_text((title or "").strip()[:MAX_TITLE_CHARS])
+        details = {"where": _clean_where(safe_where), "next": _clean_list(safe_next or [], "next_steps")}
         details = {k: v for k, v in details.items() if v}
         mid = self.store.add_memory(
             self._agent_source(p), "activity", render_text(body, details, ACTIVITY_FIELDS),
             created_at=self._now(), covers_from=start, covers_to=end,
-            title=(title or "").strip()[:MAX_TITLE_CHARS] or None, details=details or None,
+            title=safe_title or None, details=details or None,
             tags={"topic": _clean_list(topics or [], "topics")},
         )  # fmt: skip
         return {"id": f"m:{mid}"}
@@ -1059,7 +1078,7 @@ class MemoryService:
         lim = max(1, min(int(limit), MAX_LIMIT))
         now = self._now()
         sync_policy = self._sync_config(self.store.get_sync_config(p.name))
-        perms = describe_permissions(p, sync_policy)
+        perms = describe_permissions(p, compact=True)
         matched_proj = None
         if (project or repo or path) and (has_scope(p, "work:read") or has_scope(p, "profile:read")):
             matched_proj = self.store.find_project(project=project, repo=repo, path=path)
@@ -1167,9 +1186,35 @@ class MemoryService:
         topics: list[str] | None = None,
     ) -> dict[str, Any]:
         self._require(p, "work:write")
-        clean_summary = summary.strip() if isinstance(summary, str) else ""
-        if not clean_summary or len(clean_summary) > MAX_OBSERVATION_CHARS:
+        raw_summary = summary.strip() if isinstance(summary, str) else ""
+        if not raw_summary or len(raw_summary) > MAX_OBSERVATION_CHARS:
             raise InvalidInput(f"summary 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
+        sanitize_warnings: list[str] = []
+
+        def _collect_san(w: list[str]) -> None:
+            for msg in w:
+                if msg not in sanitize_warnings:
+                    sanitize_warnings.append(msg)
+
+        clean_summary, w = sanitize_text(raw_summary)
+        _collect_san(w)
+        clean_title, w = sanitize_text(title)
+        _collect_san(w)
+        clean_goal, w = sanitize_text(goal)
+        _collect_san(w)
+        clean_where, w = sanitize_text(where)
+        _collect_san(w)
+        clean_decisions, w = sanitize_decisions(decisions)
+        _collect_san(w)
+        clean_completed, w = sanitize_list(completed)
+        _collect_san(w)
+        clean_blockers, w = sanitize_list(blockers)
+        _collect_san(w)
+        clean_resolved, w = sanitize_list(resolved_blockers)
+        _collect_san(w)
+        clean_next_steps, w = sanitize_list(next_steps)
+        _collect_san(w)
+
         now = self._now()
         occ_dt = self._parse_client_time(occurred_at, "occurred_at")
         self._guard_future_time(occ_dt, "occurred_at", now)
@@ -1182,16 +1227,16 @@ class MemoryService:
                 project=project,
                 repo=repo,
                 path=path,
-                title=title,
+                title=clean_title,
                 summary=clean_summary,
                 stage=stage,
-                goal=goal,
-                decisions=decisions,
-                completed=completed,
-                blockers=blockers,
-                resolved_blockers=resolved_blockers,
-                next_steps=next_steps,
-                where_text=where,
+                goal=clean_goal,
+                decisions=clean_decisions,
+                completed=clean_completed,
+                blockers=clean_blockers,
+                resolved_blockers=clean_resolved,
+                next_steps=clean_next_steps,
+                where_text=clean_where,
                 report_kind=report_kind,
                 event_id=event_id,
                 session_id=session_id,
@@ -1203,11 +1248,15 @@ class MemoryService:
             )
         except ValueError as err:
             raise InvalidInput(str(err)) from None
-        return {
+        merged_warnings = list(dict.fromkeys([*sanitize_warnings, *res.get("warnings", [])]))
+        out = {
             **res,
             "occurred_at": self._local_iso(res["occurred_at"]),
             "ingested_at": self._local_iso(res["ingested_at"]),
         }
+        if merged_warnings:
+            out["warnings"] = merged_warnings
+        return out
 
     def report_user_profile(self, p: Principal, facts: list[dict[str, Any]]) -> dict[str, Any]:
         self._require(p, "profile:write")
@@ -1222,7 +1271,8 @@ class MemoryService:
             category = str(entry.get("category") or "").strip()
             if category not in PROFILE_FACT_CATEGORIES:
                 raise InvalidInput(f"category 只能是 {'、'.join(PROFILE_FACT_CATEGORIES)}")
-            statement = str(entry.get("statement") or "").strip()
+            statement_raw = str(entry.get("statement") or "").strip()
+            statement, _ = sanitize_text(statement_raw)
             if not statement:
                 raise InvalidInput("statement 不能为空")
             fact_key = str(entry.get("key") if entry.get("key") is not None else (entry.get("fact_key") or "")).strip()
@@ -1233,7 +1283,7 @@ class MemoryService:
                 raise InvalidInput(f"facts[{idx}].confidence 必须是数字") from None
             if not 0.0 <= confidence <= 1.0:
                 raise InvalidInput("confidence 应在 0 到 1 之间")
-            evidence = str(entry.get("evidence") or "").strip()
+            evidence, _ = sanitize_text(str(entry.get("evidence") or "").strip())
             obs_dt = self._parse_client_time(entry.get("observed_at"), f"facts[{idx}].observed_at")
             self._guard_future_time(obs_dt, f"facts[{idx}].observed_at", now)
             proj_ref = str(entry.get("project") or "").strip()
