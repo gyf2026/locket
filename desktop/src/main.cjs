@@ -454,6 +454,10 @@ function registerIpc() {
     await queue.enqueue(pcm, at, id, final);
     if (final !== false) void queue.pump().catch(() => {});
   });
+  handle("open-logs", async () => {
+    const error = await shell.openPath(storage());
+    if (error) throw new Error("无法打开日志目录。");
+  });
   handle("open-failed-recordings", async () => {
     if (!queue) return;
     const error = await shell.openPath(queue.failedDir);

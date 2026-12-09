@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("locket", {
   enqueue: call("enqueue"),
   retry: call("retry"),
   openFailedRecordings: call("open-failed-recordings"),
+  openLogs: call("open-logs"),
   openConsole: call("open-console"),
   openLocalConsole: call("open-local-console"),
   copyConsoleToken: call("copy-console-token"),

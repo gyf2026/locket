@@ -62,6 +62,8 @@ const english = new Map(Object.entries({
   "录音与上传": "Recording and uploads",
   "开始录音并上传": "Start recording and uploading",
   "查看上传失败的录音": "Open failed recordings",
+  "打开日志目录": "Open log folder",
+  "无法打开日志目录。": "Could not open the log folder.",
   "录音上传权限已失效，请重新授权。": "Recording authorization expired. Reauthorize to upload.",
   "无法打开上传失败的录音目录。": "Could not open the failed recordings folder.",
   "无法从 GitHub 获取校验文件，请检查网络或手动下载安装。": "Could not fetch checksums from GitHub. Check your connection or install manually.",

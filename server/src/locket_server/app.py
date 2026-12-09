@@ -251,6 +251,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             "sources": rt.ingest.sources_status(),
             "pipeline": rt.ingest.pipeline.stats(),
             "mic": rt.sources.status() if rt.sources else None,
+            "update": rt.updater.summary() if rt.updater else None,
             "network_enabled": rt.cfg.network_enabled,
             "restart_needed": rt.pending_restart(),
         }

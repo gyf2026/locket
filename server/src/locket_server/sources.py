@@ -21,6 +21,10 @@ MicFactory = Callable[[str], AudioSource]
 DeviceLister = Callable[[], list[dict[str, Any]]]
 
 
+def _dropped_seconds(source: AudioSource | None) -> float:
+    return float(getattr(source, "dropped_seconds", 0.0) or 0.0)
+
+
 def default_mic_factory(device: str) -> AudioSource:
     return MicSource(device)
 
@@ -85,6 +89,8 @@ class SourceManager:
         self.device = ""
         self.error: str | None = None
         self.running = False
+        self._source: AudioSource | None = None
+        self._dropped_seconds = 0.0
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -157,6 +163,8 @@ class SourceManager:
             "running": self.running,
             "local_client": local_client,
             "error": self.disabled_reason or self.error,
+            # 处理跟不上时丢弃的音频时长(秒),本次运行累计
+            "dropped_seconds": round(self._dropped_seconds + _dropped_seconds(self._source), 1),
         }
 
     async def shutdown(self) -> None:
@@ -222,9 +230,12 @@ class SourceManager:
             log.warning("麦克风不可用: %s", err)
             return
         self.error = None
+        self._source = source
         self._task = asyncio.get_running_loop().create_task(self._run(source))
 
     def _stop(self) -> None:
+        self._dropped_seconds += _dropped_seconds(self._source)
+        self._source = None
         if self._task is not None and not self._task.done():
             self._task.cancel()
             self._closing.add(self._task)

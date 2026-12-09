@@ -12,6 +12,8 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - Page source details by the raw fetched count so "Load more" no longer re-fetches records it already has.
 - Prevent repeated submissions on the semantic search switch and download, phone QR code and general settings save, and confirm before closing unsaved edits in the memory inspector, project editor and connection permissions dialog.
 - Ignore stale responses when filters or selection change in commitments, projects and the memory inspector, and validate numeric inputs before submitting.
+- Count audio dropped by the built-in microphone when transcription cannot keep up, and show the dropped seconds in `locket doctor` and the console capture settings.
+- Add transcription backlog, version update and pending voiceprint checks to `locket doctor`, and an "Open log folder" entry to the desktop client.
 
 - Surface saved recordings with failed transcriptions and let the owner retry them. Show recent organization failures in the console.
 - Restore and validate a SQLite backup in a fresh data directory, and guide new users through recording, organizing and finding their first memory.

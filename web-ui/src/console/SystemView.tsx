@@ -504,6 +504,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   const doctorActionHash = (item: DoctorCheckItem): string | null => {
     if (item.action_hash) return item.action_hash;
+    if (item.action?.startsWith("#/")) return resolveLegacyHash(item.action) ?? item.action;
     if (item.page) return resolveLegacyHash(`#/${item.page}`) ?? `#/${item.page}`;
     const key = `${item.id ?? ""} ${item.name}`.toLowerCase();
     if (key.includes("asr") || key.includes("whisper") || key.includes("sensevoice")) {

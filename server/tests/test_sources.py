@@ -10,7 +10,7 @@ import pytest
 
 from locket_server.asr import FakeASR
 from locket_server.config import MicConfig
-from locket_server.ingest import AudioChunk, AudioEvent, Ingest, SourceUnavailable
+from locket_server.ingest import AudioChunk, AudioEvent, Ingest, MicSource, SourceUnavailable
 from locket_server.sources import SourceManager
 from locket_server.store import Store
 
@@ -204,3 +204,42 @@ def test_input_devices_dedup_by_default_hostapi() -> None:
     ]
     found = input_devices(devs, apis, default_in=0, default_api=0)
     assert found == [{"index": 0, "name": "本机麦克风", "value": "本机麦克风, MME", "default": True, "channels": 2}]
+
+
+def test_mic_source_counts_dropped_blocks() -> None:
+    """采集队列满时丢弃的块要计数,不能静默丢。"""
+    try:
+        src = MicSource("")
+    except SourceUnavailable:
+        pytest.skip("测试环境没有 sounddevice")
+    queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=1)
+    src.offer(queue, b"a")
+    src.offer(queue, b"b")  # 队列已满:丢弃并计数
+    assert queue.qsize() == 1
+    assert src.dropped_blocks == 1
+    assert src.dropped_seconds == pytest.approx(0.03)
+
+
+async def test_dropped_audio_is_reported_and_survives_restart(ingest: Ingest) -> None:
+    """状态里按秒显示丢弃的音频;暂停再恢复后累计值不归零。"""
+    log: list[str] = []
+    dropped = {"seconds": 0.0}
+
+    class DroppingMic(FakeMic):
+        @property
+        def dropped_seconds(self) -> float:
+            return dropped["seconds"]
+
+    mgr = SourceManager(ingest, mic_factory=lambda d: DroppingMic(d, log))
+    mgr.bind(asyncio.get_running_loop())
+    mgr.apply(MicConfig(enabled=True, device=""))
+    await settle()
+    assert mgr.status()["dropped_seconds"] == 0.0
+    dropped["seconds"] = 1.5
+    assert mgr.status()["dropped_seconds"] == 1.5
+    mgr.pause()
+    await settle()
+    dropped["seconds"] = 4.0  # 恢复后新开的来源
+    mgr.resume()
+    await settle()
+    assert mgr.status()["dropped_seconds"] == 5.5

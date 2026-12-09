@@ -7,6 +7,7 @@ export const SHARED_UI: Record<string, string> = {
   "关闭后这些修改不会保存。": "These changes will not be saved if you close now.",
   "放弃修改": "Discard changes",
   "请输入有效的数字": "Please enter a valid number",
+  "本次运行已丢弃约 {0} 秒音频（转写跟不上采集），期间的记忆可能不完整。": "About {0} seconds of audio were dropped in this run (transcription could not keep up), so memories from that period may be incomplete.",
   "{0} 段录音转写失败": "{0} recording(s) failed transcription",
   "语音识别失败": "Speech recognition failed",
   "转写结果保存失败": "Could not save the transcript",

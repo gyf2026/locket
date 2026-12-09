@@ -684,6 +684,7 @@ ui.record.onclick = () => task(async () => {
 });
 ui.retry.onclick = () => task(api.retry);
 ui["open-failed-recordings"].onclick = () => task(api.openFailedRecordings);
+ui["open-logs"].onclick = () => task(api.openLogs);
 ui.admin.onclick = () => task(() => api.openConsole("/console/overview"));
 ui["open-local-console"].onclick = () => task(api.openLocalConsole);
 ui["copy-token"].onclick = () => task(async () => {

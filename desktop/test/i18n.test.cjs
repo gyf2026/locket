@@ -10,6 +10,11 @@ test("requests carry the interface language so server messages match the UI", ()
   assert.equal(acceptLanguage(undefined), "zh-CN,zh;q=0.9");
 });
 
+test("the log folder entry is translated", () => {
+  assert.equal(translateRecorder("打开日志目录", "en"), "Open log folder");
+  assert.equal(translateRecorder("无法打开日志目录。", "en"), "Could not open the log folder.");
+});
+
 test("the recorder can switch languages without losing live connection and upload details", () => {
   assert.equal(translateRecorder("已连接", "zh"), "已连接");
   assert.equal(translateRecorder("已连接", "en"), "Connected");

@@ -105,6 +105,7 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
         "pipeline": {**rt.get("pipeline", {}), "retryable": store.transcription_failure_count()},
         "organize_health": saved_status.get("organize_health", {}).get("value", {}),
         "mic": _mic_status(rt.get("mic"), running, cfg),
+        "update": rt.get("update"),
         "network_enabled": rt.get("network_enabled", cfg.network_enabled),
         "restart_needed": rt.get("restart_needed", []) if running else [],
         "counts": {

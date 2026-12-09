@@ -17,6 +17,7 @@ from locket_server.app import build_runtime, create_app
 from locket_server.asr import FakeASR
 from locket_server.config import load_config
 from locket_server.doctor import run_doctor
+from locket_server.status import heartbeat
 from locket_server.llm import LLMError
 from locket_server.service import PermissionDenied
 from locket_server.store import Principal, Store
@@ -58,7 +59,10 @@ def test_run_doctor_covers_all_checks(tmp_path: Path, monkeypatch: pytest.Monkey
         store.close()
 
     by_id = {c["id"]: c for c in report["checks"]}
-    assert set(by_id) == {"server", "storage", "mic", "asr", "search", "llm", "tailscale", "connections", "config"}
+    assert set(by_id) == {
+        "server", "storage", "mic", "asr", "search", "llm", "tailscale", "connections", "config",
+        "backlog", "updates", "voice_pending",
+    }
     assert report["ok"] is True
     assert by_id["storage"]["status"] == "ok"
     assert by_id["mic"]["status"] == "ok"
@@ -68,6 +72,9 @@ def test_run_doctor_covers_all_checks(tmp_path: Path, monkeypatch: pytest.Monkey
     assert by_id["tailscale"]["status"] == "ok"
     assert by_id["connections"]["status"] == "ok"
     assert by_id["config"]["status"] == "ok"
+    assert by_id["backlog"]["status"] == "info"  # 服务未运行,没有实时积压可看
+    assert by_id["updates"]["status"] == "info"
+    assert by_id["voice_pending"]["status"] == "ok"
 
 
 def test_run_doctor_reports_errors_and_warnings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,6 +108,37 @@ def test_run_doctor_reports_errors_and_warnings(tmp_path: Path, monkeypatch: pyt
     assert report["summary"]["error"] == 3
 
 
+def test_doctor_reports_backlog_updates_voice_pending_and_dropped_audio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_file = tmp_path / "locket.toml"
+    cfg_file.write_text('[asr]\nmodel = "small"\n', encoding="utf-8")
+    cfg = load_config(cfg_file)
+    store = Store(cfg.db_path, cfg.audio_dir)
+    try:
+        heartbeat(store, {
+            "version": "1.0.21",
+            "pid": os.getpid(),
+            "pipeline": {"queued": 30, "retryable": 2, "alive": True},
+            "mic": {"state": "listening", "enabled": True, "paused": False, "device": "", "running": True,
+                    "error": None, "dropped_seconds": 12.5},
+            "update": {"available": True, "latest_version": "9.9.9", "current_version": "1.0.21"},
+        })
+        monkeypatch.setattr(store, "list_pending_voiceprints", lambda: [{"id": 1}, {"id": 2}])
+        monkeypatch.setattr(store, "transcription_failure_count", lambda: 2)
+        report = run_doctor(
+            cfg, store, port_probe=lambda _h, _p: False, device_lister=lambda: [], tailscale_finder=lambda: None
+        )
+    finally:
+        store.close()
+    by_id = {c["id"]: c for c in report["checks"]}
+    assert by_id["backlog"]["status"] == "warn"
+    assert by_id["backlog"]["meta"] == {"queued": 30, "retryable": 2}
+    assert by_id["updates"]["status"] == "info" and "9.9.9" in by_id["updates"]["summary"]
+    assert by_id["voice_pending"]["status"] == "warn" and by_id["voice_pending"]["meta"]["pending"] == 2
+    assert by_id["mic"]["status"] == "warn" and "12.5" in by_id["mic"]["summary"]
+
+
 def test_doctor_env_permissions_warning(tmp_path: Path) -> None:
     if sys.platform == "win32":
         pytest.skip("POSIX file permissions only")
@@ -128,13 +166,13 @@ def test_doctor_admin_service_and_rest_api(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(PermissionDenied):
         admin.doctor(reader)
     assert admin.doctor(OWNER)["ok"] is True
-    assert admin.run_doctor(OWNER)["summary"]["total"] == 9
+    assert admin.run_doctor(OWNER)["summary"]["total"] == 12
 
     with TestClient(create_app(rt), client=("127.0.0.1", 1), base_url="http://localhost:8765") as client:
         resp = client.get("/api/admin/doctor")
         assert resp.status_code == 200
         body = resp.json()
-        assert body["ok"] is True and len(body["checks"]) == 9
+        assert body["ok"] is True and len(body["checks"]) == 12
 
 
 def test_cli_doctor_and_init_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -153,7 +191,7 @@ def test_cli_doctor_and_init_message(tmp_path: Path, monkeypatch: pytest.MonkeyP
     code, out = run_cli(["doctor", "--json"])
     assert code == 0
     data = json.loads(out)
-    assert data["ok"] is True and len(data["checks"]) == 9
+    assert data["ok"] is True and len(data["checks"]) == 12
 
     code, out = run_cli(["doctor"])
     assert code == 0 and "体检结果:" in out

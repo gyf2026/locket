@@ -19,6 +19,8 @@ export interface MicStatus {
   running: boolean;
   local_client?: string | null;
   error: string | null;
+  /** 处理跟不上时丢弃的音频时长(秒),本次运行累计 */
+  dropped_seconds?: number;
 }
 
 export interface SourceStatus {
@@ -510,6 +512,7 @@ export interface DoctorCheckItem {
   detail?: string;
   message?: string;
   hint?: string;
+  action?: string;
   action_hash?: string;
   page?: string;
 }

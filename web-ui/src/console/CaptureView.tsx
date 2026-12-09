@@ -783,6 +783,15 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 </dd>
               </dl>
 
+              {Number(micStatus?.dropped_seconds ?? 0) > 0 && (
+                <Banner tone="warn" className="text-xs">
+                  {t(
+                    "本次运行已丢弃约 {0} 秒音频（转写跟不上采集），期间的记忆可能不完整。",
+                    String(micStatus?.dropped_seconds),
+                  )}
+                </Banner>
+              )}
+
               <label
                 className={`inline-flex items-center gap-2 text-sm ${
                   micStatus?.state === "local_client" ? "opacity-60 cursor-not-allowed" : "cursor-pointer"

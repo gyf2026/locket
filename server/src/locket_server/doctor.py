@@ -64,8 +64,10 @@ def _default_llm_probe(cfg: Config) -> list[str]:
     return client.list_models()
 
 
-def _check_server(cfg: Config, store: Store, port_probe: PortProbe) -> dict[str, Any]:
-    status = build_status(store, cfg)
+BACKLOG_WARN = 20
+
+
+def _check_server(status: dict[str, Any], port_probe: PortProbe, cfg: Config) -> dict[str, Any]:
     serve = status["serve"]
     if serve["running"] and status["pipeline"].get("alive") is False:
         return _check(
@@ -148,7 +150,17 @@ def _check_storage(cfg: Config) -> dict[str, Any]:
     )
 
 
-def _check_mic(cfg: Config, device_lister: DeviceLister | None) -> dict[str, Any]:
+def _check_mic(cfg: Config, device_lister: DeviceLister | None, dropped: float) -> dict[str, Any]:
+    if dropped > 0:
+        return _check(
+            "mic",
+            "本机麦克风",
+            "warn",
+            f"本机麦克风本次运行已丢弃约 {dropped:g} 秒音频",
+            detail="转写跟不上采集时音频块会被丢弃,期间的记忆可能不完整;可换用更快的识别模型,或改用桌面客户端录音",
+            action="#/console/devices?tab=capture",
+            meta={"dropped_seconds": dropped},
+        )
     if in_container():
         return _check(
             "mic",
@@ -433,6 +445,65 @@ def _check_tailscale(
     )
 
 
+def _check_backlog(status: dict[str, Any]) -> dict[str, Any]:
+    pipeline = status.get("pipeline") or {}
+    queued = int(pipeline.get("queued") or 0)
+    retryable = int(pipeline.get("retryable") or 0)
+    meta = {"queued": queued, "retryable": retryable}
+    if not status["serve"]["running"]:
+        if retryable:
+            return _check(
+                "backlog", "转写积压", "warn", f"有 {retryable} 段录音转写失败,等待重试",
+                detail="启动服务后可在控制台重试", action="#/console/overview", meta=meta,
+            )
+        return _check("backlog", "转写积压", "info", "服务未运行,无法查看转写积压", meta=meta)
+    if queued >= BACKLOG_WARN or retryable:
+        parts = []
+        if queued >= BACKLOG_WARN:
+            parts.append(f"待转写 {queued} 段")
+        if retryable:
+            parts.append(f"{retryable} 段失败待重试")
+        return _check(
+            "backlog", "转写积压", "warn", "转写积压:" + "、".join(parts),
+            detail="积压通常会自行消化;失败片段可在控制台重试", action="#/console/overview", meta=meta,
+        )
+    return _check("backlog", "转写积压", "ok", "转写无积压", meta=meta)
+
+
+def _check_updates(status: dict[str, Any]) -> dict[str, Any]:
+    update = status.get("update") or {}
+    current = update.get("current_version")
+    latest = update.get("latest_version")
+    meta = {"available": bool(update.get("available")), "current_version": current, "latest_version": latest}
+    if not status["serve"]["running"] or not current:
+        return _check(
+            "updates", "版本更新", "info", "服务未运行,无法查看更新状态",
+            action="#/console/system", meta=meta,
+        )
+    if update.get("available") and latest:
+        return _check(
+            "updates", "版本更新", "info", f"发现新版本 v{latest}(当前 v{current})",
+            action="#/console/system", meta=meta,
+        )
+    if not update.get("checked_at"):
+        return _check(
+            "updates", "版本更新", "info", "尚未检查过更新(服务运行后会自动检查)",
+            action="#/console/system", meta=meta,
+        )
+    return _check("updates", "版本更新", "ok", f"已是最新版本 v{current}", action="#/console/system", meta=meta)
+
+
+def _check_voice_pending(store: Store) -> dict[str, Any]:
+    pending = len(store.list_pending_voiceprints())
+    if pending:
+        return _check(
+            "voice_pending", "待确认声纹", "warn", f"有 {pending} 条声纹样本待确认归属",
+            detail="设备录入的声纹要本人确认归属后才会生效", action="#/console/models?tab=voice",
+            meta={"pending": pending},
+        )
+    return _check("voice_pending", "待确认声纹", "ok", "没有待确认的声纹样本", meta={"pending": 0})
+
+
 def _check_connections(store: Store) -> dict[str, Any]:
     tokens = [t for t in store.list_tokens() if not t.revoked_at]
     devices = [d for d in store.list_devices() if d.approved]
@@ -520,16 +591,21 @@ def run_doctor(
     tailscale_finder: TailscaleFinder | None = None,
 ) -> dict[str, Any]:
     """执行一次按需环境体检并返回结构化诊断结果（绝不在后台周期性执行）。"""
+    status = build_status(store, cfg)
+    mic = status["mic"]
     checks = [
-        _check_server(cfg, store, port_probe or _default_port_in_use),
+        _check_server(status, port_probe or _default_port_in_use, cfg),
         _check_storage(cfg),
-        _check_mic(cfg, device_lister),
+        _check_mic(cfg, device_lister, float(mic.get("dropped_seconds") or 0)),
         _check_asr(cfg),
         _check_search(cfg),
         _check_llm(cfg, probe_llm=probe_llm, llm_probe=llm_probe),
         _check_tailscale(cfg, probe_tailscale=probe_tailscale, tailscale_finder=tailscale_finder),
         _check_connections(store),
         _check_config(cfg),
+        _check_backlog(status),
+        _check_updates(status),
+        _check_voice_pending(store),
     ]
     counts = {"ok": 0, "warn": 0, "error": 0, "info": 0}
     for item in checks:

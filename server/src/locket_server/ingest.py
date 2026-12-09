@@ -738,15 +738,28 @@ class MicSource:
         self._sd = sounddevice
         self.device = device or None
         self.name = name
+        self.block_ms = block_ms
         self.blocksize = SAMPLE_RATE * block_ms // 1000
+        self.dropped_blocks = 0
+
+    @property
+    def dropped_seconds(self) -> float:
+        """处理跟不上时丢弃的音频时长(秒)。"""
+        return self.dropped_blocks * self.block_ms / 1000
+
+    def offer(self, queue: asyncio.Queue[bytes], pcm: bytes) -> None:
+        """把一块音频放进队列。队列满时丢弃并计数,不阻塞音频线程。"""
+        if queue.full():
+            self.dropped_blocks += 1
+            return
+        queue.put_nowait(pcm)
 
     async def events(self) -> AsyncIterator[AudioEvent]:
         loop = asyncio.get_running_loop()
         chunks: asyncio.Queue[bytes] = asyncio.Queue(maxsize=2000)
 
         def put(pcm: bytes) -> None:
-            if not chunks.full():  # 处理跟不上时丢弃,不阻塞音频线程
-                chunks.put_nowait(pcm)
+            self.offer(chunks, pcm)
 
         def callback(indata: Any, frames: int, time_info: Any, status: Any) -> None:
             loop.call_soon_threadsafe(put, bytes(indata))
