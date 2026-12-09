@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+- Unify the API contract across web, desktop, phone and MCP: stable error codes with `retry` and `X-Locket-Retry`, recording status fields (`version`, `paused_reason`, `source_name`, `server_time`, `timezone`), shared pagination (`limit` / `offset` / `has_more` / `next_offset`, MCP included) and user-timezone ISO 8601 timestamps.
+- Return runtime messages in the requested language: MCP `lang` and `Accept-Language`, recording-channel errors in Chinese or English, error-code based translations in the web console, and `Accept-Language` on every desktop and phone request.
+- Unify wording and navigation: `docs/GLOSSARY.md` and `docs/API_CONTRACT.md`, one navigation source for sidebar, command palette and tabs, "Remove / Move to Trash / Delete permanently" for deletions, consistent microphone status and organize button wording, and a shared `danger-ghost` button style.
+- Serve voiceprint reading text and ASR language recommendations from the backend (`GET /api/recordings/voice-sample`, `GET /api/admin/asr/recommend`) so the web console and desktop client no longer hardcode them.
+
 - Surface saved recordings with failed transcriptions and let the owner retry them. Show recent organization failures in the console.
 - Restore and validate a SQLite backup in a fresh data directory, and guide new users through recording, organizing and finding their first memory.
 

@@ -7,7 +7,7 @@
 
 Locket captures spoken real-world context (laptop mic, phone browser, ESP32 / xiaozhi device, or audio files), transcribes and organizes it **on your own computer**, and also aggregates cross-client project progress, decisions, and structured user preferences across AI coding assistants (Kiro, Claude Code, Codex, Cursor, Antigravity, and more). Everything is served over standard **MCP (stdio & Streamable HTTP)** with granular permissions so switching assistants never means starting over.
 
-[中文说明](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [How we used Kiro](docs/KIRO.md) · [Changelog](CHANGELOG.md)
+[中文说明](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [API contract](docs/API_CONTRACT.md) · [Glossary](docs/GLOSSARY.md) · [How we used Kiro](docs/KIRO.md) · [Changelog](CHANGELOG.md)
 
 > Built for Kiroween 2026 (Frankenstein category): local speech + cloud or local LLMs + MCP + an ESP32 voice gadget, unified into one personal memory system.
 >

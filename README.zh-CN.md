@@ -7,7 +7,7 @@
 
 Locket 既能听取你的日常语音（电脑麦克风、手机浏览器、ESP32 / 小智硬件或音频文件）并在**你自己的电脑上**完成本地转写与整理，也能汇聚你在多个 AI 编程助手（Kiro、Claude Code、Codex、Cursor、Antigravity 等）里的项目进展、决策与长期画像。所有能力通过标准 **MCP（stdio / Streamable HTTP）** 按细粒度权限提供，换一个助手也不用从头交代背景。
 
-[English](README.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [Kiro 使用说明](docs/KIRO.md) · [更新日志](CHANGELOG.md)
+[English](README.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [Kiro 使用说明](docs/KIRO.md) · [更新日志](CHANGELOG.md)
 
 > **Kiroween 2026 评审入口。** 请结合已提交的演示视频查看[参赛快照 `kiroween-submission`](https://github.com/gyf2026/locket/tree/kiroween-submission)。`main` 分支包含提交后的持续演进与首个正式版 `v1.0.0`。如需运行当年参赛版本，请检出 `kiroween-submission` 标签并按该版本说明安装。
 

@@ -1,0 +1,174 @@
+# 接口契约（HTTP / MCP）
+
+网页、桌面客户端、手机页和 MCP 客户端都按这里的约定实现。需求见 `.kiro/specs/memory-hub/requirements.md` 第 28 条，术语见 [GLOSSARY.md](GLOSSARY.md)。
+
+## 1. 错误响应
+
+所有 JSON 错误响应的形状统一为：
+
+```json
+{"error": "人类可读说明", "code": "permission_denied", "params": {"scope": "admin"}, "retry": false}
+```
+
+- `code`：稳定的 snake_case 错误码，客户端按它分支和翻译，不依赖 `error` 文本。
+- `error`：人类可读说明，保留一个版本以兼容只读它的旧客户端。
+- `params`：可选，只放可翻译的插值参数，不放转写内容、令牌或密钥。
+- `retry`：是否值得原样重试。
+
+重试规则：
+
+| 情况 | `retry` | 响应头 |
+|---|---|---|
+| 4xx | `false` | `X-Locket-Retry: no` |
+| 5xx、429 | `true` | 无 |
+| 503 且 `code` 为 `recording_paused` 或 `recording_disabled` | `false` | 无（靠 `code` 和 `retry` 判断） |
+
+### 通用错误码
+
+| `code` | HTTP | 含义 |
+|---|---|---|
+| `invalid_input` | 400、422 | 参数或请求体不合法 |
+| `invalid_json` | 400 | 请求体不是 JSON 对象 |
+| `token_required` | 401 | 访问需要令牌 |
+| `token_invalid` | 401 | 令牌无效或已撤销 |
+| `unauthorized` | 401 | 未通过鉴权 |
+| `permission_denied` | 403 | 权限不足，`params.scope` 给出缺少的范围 |
+| `owner_only` | 403 | 仅限本人（owner）操作 |
+| `host_not_allowed` | 403 | 管理后台要用 `http://localhost:<端口>/` 打开 |
+| `csrf_header_missing` | 403 | 缺少 `X-Locket-Admin: 1` 请求头 |
+| `cross_origin_denied` | 403 | 跨站请求被拒绝 |
+| `local_only` | 403 | 仅限本机操作 |
+| `not_found` | 404 | 资源不存在 |
+| `method_not_allowed` | 405 | 方法不允许 |
+| `conflict` | 409 | 与现有记录冲突 |
+| `payload_too_large` | 413 | 请求体过大 |
+| `unsupported_media_type` | 415 | 内容类型不支持 |
+| `rate_limited` | 429 | 限流 |
+| `server_error` | 500 | 服务端内部错误 |
+| `upstream_error` | 502 | 上游服务失败 |
+| `service_unavailable` | 503 | 服务暂时不可用 |
+
+### 录音通道错误码
+
+| `code` | HTTP | 含义 | `retry` |
+|---|---|---|---|
+| `recording_unauthorized` | 401 | 需要录音上传令牌 | `false` |
+| `recording_forbidden` | 403 | 令牌没有 `transcript:write` 权限 | `false` |
+| `invalid_recording` | 400 | `recording-id`、`recorded-at-ms` 或音频数据不合法 | `false` |
+| `recording_too_large` | 413 | 单段超过 15 秒 | `false` |
+| `recording_conflict` | 409 | 同一 `recording-id` 已保存 | `false` |
+| `recording_paused` | 503 | 服务端已暂停接收 | `false` |
+| `recording_disabled` | 503 | 录音接入已关闭 | `false` |
+| `recording_unavailable` | 503 | 录音服务暂时不可用 | `true` |
+| `pairing_expired` | 404 | 配对链接已失效 | `false` |
+| `pairing_conflict` | 409 | 配对链接已被使用 | `false` |
+
+网页另有客户端伪码 `unsupported`，表示浏览器不支持某项能力，由客户端自己生成。
+
+### 客户端处理规则
+
+- 按 `code` 分支和翻译；`retry` 为 `false` 时停止重试并把片段标为失败。
+- 英文界面下，服务端返回的 `error` 仍含中文且有 `code` 时，改用该码的英文说明。
+- 录音通道的 `error` 说明按请求的 `Accept-Language` 返回中英文（见第 5 节）。
+
+## 2. 录音通道（`/api/recordings*`）
+
+鉴权：`Authorization: Bearer <令牌>`，令牌需要 `transcript:write` 权限且不是 `desktop-console` 类型。未开启令牌鉴权时，本机（loopback）请求可以不带令牌；带 `?client=phone` 的请求始终要令牌。
+
+错误响应同时带 `X-Locket-Error: <code>` 头，旧桌面客户端和固件依赖它。
+
+### `GET /api/recordings/status`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `ready` | boolean | 当前能否上传 |
+| `version` | string | 服务端版本 |
+| `paused_reason` | `null` / `"paused"` / `"disabled"` | 不就绪的原因 |
+| `source_name` | string | 令牌对应的来源名 |
+| `server_time` | string | 服务端当前时间，带时区偏移的 ISO 8601 |
+| `server_time_ms` | number | 毫秒时间戳 |
+| `timezone` | string | 服务端时区名 |
+
+就绪时返回 200；暂停或关闭时仍返回 503（旧客户端靠状态码），响应体同上并带 `error`、`code`、`retry: false`。响应带 `Cache-Control: no-store`。可选查询参数 `capture=on|off` 表示客户端是否正在录音。
+
+### `POST /api/recordings`
+
+上传一段录音。请求体是原始 PCM（16 kHz、16 bit、单声道，字节数为偶数）。
+
+| 请求头 | 说明 |
+|---|---|
+| `recording-id` | 24 位小写十六进制，客户端生成的片段 ID，重试时保持不变 |
+| `recorded-at-ms` | 录音开始时间，毫秒时间戳；不能早于 2020-01-01，不能晚于服务端时间 2 分钟 |
+
+| 结果 | 状态码 | 客户端动作 |
+|---|---|---|
+| 成功 | 204 | 从本地队列删除 |
+| `invalid_recording` | 400 | 标为失败，不重试 |
+| `recording_too_large` | 413 | 标为失败，不重试 |
+| `recording_conflict` | 409 | 已保存过；标为失败、不再重试，原件保留在本地 |
+| `recording_unauthorized` / `recording_forbidden` | 401 / 403 | 停止上传并提示重新授权 |
+| `recording_paused` / `recording_disabled` | 503 | 停止上传并提示服务端已暂停 |
+| `recording_unavailable` | 503 | 保留片段，稍后重试 |
+
+### `GET /api/recordings/voice-sample`
+
+返回声纹录入的朗读文本：`{"sample_text": "…"}`。鉴权同上传通道，服务端暂停接收时也可用。朗读文本只在服务端定义一处（`recording_api.VOICE_SAMPLE_TEXT`）。
+
+### `POST /api/recordings/voice-sample`
+
+上传声纹样本，请求体是原始 PCM，上限 4 MB。成功返回 `{"ok": true, "pending_id", "audio_id", "source", "duration_s", "has_vector"}`，样本进入控制台的待确认队列。
+
+### `POST /api/recordings/pair/{secret}`
+
+桌面客户端用一次性配对链接换取令牌。链接失效返回 404 `pairing_expired`，已被使用返回 409 `pairing_conflict`。
+
+## 3. 分页
+
+列表接口统一用 `limit`（默认 20，上限 100）和 `offset`（默认 0），响应带：
+
+| 字段 | 说明 |
+|---|---|
+| `items` | 当前页 |
+| `has_more` | 是否还有下一页 |
+| `next_offset` | 下一页的 `offset`；没有下一页时为 `null` |
+| `offset` | 当前页起点（部分接口返回） |
+
+已分页的接口：
+
+- 管理后台：`/api/admin/log`、`/api/admin/trash`、`/api/admin/search`、`/api/admin/segments`
+- 仪表盘：`/api/memories`、`/api/commitments`
+- MCP：`search_memory`、`list_topics`、`list_people`、`list_memory_sources`、`list_commitments`、`list_projects`、`find_activity`
+
+MCP 翻页时把 `next_offset` 原样传给 `offset`。`list_projects` 的返回键是 `items`。`/api/admin/projects` 不分页。
+
+## 4. 时间与时区
+
+- 响应里的时间一律是带时区偏移的 ISO 8601，按用户时区表示。
+- 状态、设置和列表响应在顶层带 `timezone`。
+- 网页格式化时间统一走 `web-ui/src/lib/format.ts`，优先用服务端时区。
+
+## 5. 语言
+
+- 录音通道的错误说明按请求的 `Accept-Language` 返回中文或英文（以 `en` 开头时返回英文）。
+- 其他接口的错误带稳定 `code`，由客户端按 `code` 翻译。
+- MCP 的运行时说明和待办动作按 `lang` 参数（`zh` / `en`）或请求的 `Accept-Language` 返回；资源 `locket://instructions/{lang}`、`locket://policy/{lang}` 和 Prompt `locket_rules` 同样支持 `lang`。
+- 网页（`web-ui/src/lib/lang.ts`）和桌面客户端（`desktop/src/i18n.js`）的每个请求都带 `Accept-Language`。
+
+## 6. 语音识别推荐
+
+前端不维护语言列表和推荐规则，改用后端字段：
+
+| 来源 | 内容 |
+|---|---|
+| `GET /api/admin/settings` → `asr.language_catalog` | `[{code, label, label_en}]`，含 `other` |
+| `GET /api/admin/settings` → `asr.recommended_for_language` | 当前语言的推荐 |
+| `GET /api/admin/asr/recommend?language=<code>` | 指定语言的推荐，需要 admin 权限 |
+
+推荐结果：`{"language", "primary", "secondary", "recommended", "unsupported"}`。`language` 为空、`auto`、`zh`、`yue`、`ja`、`ko` 时首选 SenseVoice；`en` 首选 faster-whisper small；其余语言首选 small、备选 medium，SenseVoice 不支持。
+
+## 7. 兼容策略
+
+- `error` 字符串保留一个版本；新客户端按 `code` 处理。
+- `X-Locket-Error` 响应头保留，旧桌面客户端和固件依赖它。
+- 录音状态接口在暂停或关闭时仍返回 503，旧客户端靠状态码判断。
+- 桌面客户端从 `GET /api/recordings/voice-sample` 取朗读文本；旧后端没有这个接口时回退到本地内置文本。
