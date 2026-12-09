@@ -216,7 +216,8 @@ try {
                 Invoke-AssetDownload -FileName $ManifestAsset -DestPath $ManifestPath -ShowProgress $false -Direct
                 Invoke-AssetDownload -FileName "SHA256SUMS.txt" -DestPath $SumsPath -ShowProgress $false -Direct
                 $Manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
-                if ($Manifest.electronVersion -and ($Manifest.electronVersion.Trim() -eq $LocalElectron)) {
+                $RemoteElectron = if ($Manifest.format -eq 2) { $Manifest.runtimeVersion } else { $Manifest.electronVersion }
+                if ($RemoteElectron -and ($RemoteElectron.Trim() -eq $LocalElectron)) {
                     Write-Host "Runtime matches ($LocalElectron); downloading incremental code update (~150 KB)..."
                     $AsarTmp = Join-Path $TempDir $AsarAsset
                     Invoke-AssetDownload -FileName $AsarAsset -DestPath $AsarTmp -ShowProgress $true

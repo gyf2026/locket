@@ -247,7 +247,7 @@ if [ -n "$EXISTING_APP" ] && [ -f "${EXISTING_APP}/Contents/Resources/app.asar" 
     say "检测到已安装客户端，正在检查增量更新…" "Existing installation found, checking incremental update..."
     if download_fast "${BASE_URL}/${MANIFEST_ASSET}" "$MANIFEST" 0 &&
        download_fast "${BASE_URL}/SHA256SUMS.txt" "$SUMS" 0; then
-      REMOTE_ELECTRON="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("electronVersion") or "").strip())' "$MANIFEST" 2>/dev/null || true)"
+      REMOTE_ELECTRON="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("runtimeVersion" if d.get("format") == 2 else "electronVersion") or "").strip())' "$MANIFEST" 2>/dev/null || true)"
       MANIFEST_SHA="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("asarSha256") or "").strip().lower())' "$MANIFEST" 2>/dev/null || true)"
       if [ -n "$REMOTE_ELECTRON" ] && [ "$REMOTE_ELECTRON" = "$LOCAL_ELECTRON" ]; then
         say "Electron 内核一致（${LOCAL_ELECTRON}），正在秒级增量更新代码包（~150 KB）…" "Runtime matches (${LOCAL_ELECTRON}); downloading incremental code update (~150 KB)..."

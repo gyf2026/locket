@@ -59,9 +59,10 @@ try {
   await writeFile(
     pendingManifest,
     JSON.stringify({
-      format: 1,
+      format: 2,
       version: pkg.version,
-      electronVersion,
+      // Older recorders only understand electronVersion and safely choose a full update.
+      runtimeVersion: electronVersion,
       asarAsset: asarName,
       asarSha256,
       asarSize: asarBytes.length,

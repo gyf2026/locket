@@ -5,7 +5,7 @@ const { createHash } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const { mkdtemp, mkdir, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
-const { join } = require("node:path");
+const { extname, join } = require("node:path");
 const { test } = require("node:test");
 
 const { readConnection } = require("../src/connection.cjs");
@@ -244,6 +244,7 @@ test("checkClientUpdate chooses incremental asar update when electronVersion mat
   const manifestName = "recorder-locket-manifest.json";
   const release = makeRelease("v1.0.21", [
     "recorder-locket-macos-arm64.zip",
+    "recorder-locket-windows-x64-setup.exe",
     asarName,
     manifestName,
     "SHA256SUMS.txt",
@@ -252,9 +253,9 @@ test("checkClientUpdate chooses incremental asar update when electronVersion mat
   const digest = createHash("sha256").update(asarBytes).digest("hex");
   const sumsText = `${digest}  ${asarName}\n`;
   const manifest = {
-    format: 1,
+    format: 2,
     version: "1.0.21",
-    electronVersion: "45.6.1",
+    runtimeVersion: "45.6.1",
     asarAsset: asarName,
     asarSha256: digest,
     asarSize: asarBytes.length,
@@ -284,7 +285,15 @@ test("checkClientUpdate chooses incremental asar update when electronVersion mat
   t.after(() => rm(downloaded.tempDir, { recursive: true, force: true }));
   assert.equal(downloaded.updateMode, "asar");
   assert.equal(downloaded.assetName, asarName);
+  assert.notEqual(extname(downloaded.assetPath), ".asar", "Electron must write the download as an ordinary file");
   assert.deepEqual(readFileSync(downloaded.assetPath), asarBytes);
+
+  const windowsCheck = await checkClientUpdate(mockSend, "1.0.20", "win32", "x64", {
+    electronVersion: "45.6.1",
+    resourcesPath: resDir,
+  });
+  assert.equal(windowsCheck.updateMode, "asar");
+  assert.equal(windowsCheck.fullAssetName, "recorder-locket-windows-x64-setup.exe");
 
   const kernelUpgrade = await checkClientUpdate(mockSend, "1.0.20", "darwin", "arm64", {
     isPackaged: true,

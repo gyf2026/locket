@@ -191,7 +191,8 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
       const manifestRes = await send(info.manifestUrl, { signal: AbortSignal.timeout(15_000) });
       if (manifestRes?.ok) {
         const manifest = await manifestRes.json();
-        const manifestElectron = typeof manifest?.electronVersion === "string" ? manifest.electronVersion.trim() : "";
+        const runtimeVersion = manifest?.format === 2 ? manifest.runtimeVersion : manifest?.electronVersion;
+        const manifestElectron = typeof runtimeVersion === "string" ? runtimeVersion.trim() : "";
         if (manifestElectron && semverEqual(manifest?.version, info.version)) {
           targetElectronVersion = manifestElectron;
           if (manifestElectron === currentElectron) {
@@ -416,8 +417,16 @@ async function downloadRecorderAsset(send, info, mirrorEnv, onProgress) {
   verifyArchive(info.assetName, bytes, await checksums.text());
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "locket-client-update-"));
-  const assetPath = path.join(tempDir, info.assetName);
-  await fs.writeFile(assetPath, bytes, { mode: 0o600 });
+  // Electron's fs interprets .asar paths as archives, even when writing a new download.
+  // The detached installer gives the verified file its final app.asar name.
+  const stagedName = info.updateMode === "asar" ? `${info.assetName}.download` : info.assetName;
+  const assetPath = path.join(tempDir, stagedName);
+  try {
+    await fs.writeFile(assetPath, bytes, { mode: 0o600 });
+  } catch (error) {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
   return {
     tempDir,
     assetPath,
@@ -428,6 +437,11 @@ async function downloadRecorderAsset(send, info, mirrorEnv, onProgress) {
 
 function psSingleQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+function writePowerShellScript(scriptPath, script) {
+  // Windows PowerShell 5.1 uses the system code page for UTF-8 files without a BOM.
+  return fs.writeFile(scriptPath, "\uFEFF" + script, "utf8");
 }
 
 function spawnDetached(command, args) {
@@ -518,7 +532,7 @@ async function applyAsarUpdate({
       `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
       "",
     ].join("\r\n");
-    await fs.writeFile(scriptPath, ps, "utf8");
+    await writePowerShellScript(scriptPath, ps);
     spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
     return { relaunching: true, updateMode: "asar" };
   }
@@ -635,7 +649,7 @@ async function applyClientUpdate({
         `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
         "",
       ].join("\r\n");
-      await fs.writeFile(scriptPath, ps, "utf8");
+      await writePowerShellScript(scriptPath, ps);
       spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
       return { relaunching: true };
     }
@@ -675,7 +689,7 @@ async function applyClientUpdate({
       `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
       "",
     ].join("\r\n");
-    await fs.writeFile(scriptPath, ps, "utf8");
+    await writePowerShellScript(scriptPath, ps);
     spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
     return { relaunching: true };
   }

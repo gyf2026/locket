@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.23] - 2026-12-10
+
+- Fix desktop incremental updates that failed with `Invalid package` on macOS and Windows when Electron treated the temporary download path as an ASAR archive before it was written.
+- Write Windows update helpers with a UTF-8 BOM so Windows PowerShell can read installation paths containing accented or Chinese characters.
+- Use a new recorder update manifest so older clients use the full installer once and install the corrected updater.
+
 ## [1.0.22] - 2026-12-09
 
 - Document current user workflows and platform boundaries in both repository READMEs and the new capabilities guide. Update the desktop guide to match one-time pairing links.
@@ -186,7 +192,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.22...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.23...HEAD
+[1.0.23]: https://github.com/gyf2026/locket/compare/v1.0.22...v1.0.23
 [1.0.22]: https://github.com/gyf2026/locket/compare/v1.0.21...v1.0.22
 [1.0.21]: https://github.com/gyf2026/locket/compare/v1.0.20...v1.0.21
 [1.0.20]: https://github.com/gyf2026/locket/compare/v1.0.19...v1.0.20
