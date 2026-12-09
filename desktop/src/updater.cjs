@@ -452,7 +452,7 @@ function psSingleQuote(value) {
 
 function writePowerShellScript(scriptPath, script, execPath) {
   // Windows PowerShell 5.1 uses the system code page for UTF-8 files without a BOM.
-  const restartAfterError = `trap { Start-Process -FilePath ${psSingleQuote(execPath)} -ErrorAction SilentlyContinue; exit 1 }`;
+  const restartAfterError = `trap { Write-Error -ErrorRecord $_ -ErrorAction Continue; Start-Process -FilePath ${psSingleQuote(execPath)} -ErrorAction SilentlyContinue; exit 1 }`;
   return fs.writeFile(scriptPath, "\uFEFF" + restartAfterError + "\r\n" + script, "utf8");
 }
 
@@ -472,6 +472,7 @@ async function applyAsarUpdate({
   execPath = process.execPath,
   resourcesPath = process.resourcesPath,
   pid = process.pid,
+  launchHelper = spawnDetached,
 }) {
   const targetAsar = resourcesPath ? path.join(resourcesPath, "app.asar") : "";
   if (!resourcesPath || !existsSync(targetAsar)) {
@@ -546,7 +547,7 @@ async function applyAsarUpdate({
       "",
     ].join("\r\n");
     await writePowerShellScript(scriptPath, ps, execPath);
-    spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
+    await launchHelper("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
     return { relaunching: true, updateMode: "asar" };
   }
 
@@ -592,6 +593,7 @@ async function applyClientUpdate({
   isPackaged = true,
   pid = process.pid,
   onProgress,
+  launchHelper,
 }) {
   if (!isPackaged) {
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -600,7 +602,7 @@ async function applyClientUpdate({
   onProgress?.("正在准备安装客户端更新…");
 
   if (updateMode === "asar") {
-    return applyAsarUpdate({ tempDir, assetPath, platform, execPath, resourcesPath, pid });
+    return applyAsarUpdate({ tempDir, assetPath, platform, execPath, resourcesPath, pid, launchHelper });
   }
 
   if (platform === "darwin") {

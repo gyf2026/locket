@@ -60,3 +60,14 @@ jobs:
           node-version: "24"
       - run: npm test
         working-directory: desktop
+      - if: runner.os == 'Windows'
+        run: npm ci
+        working-directory: desktop
+      - if: runner.os == 'Windows'
+        name: Test the Windows updater in Electron
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          $probe = Start-Process -FilePath 'node_modules\electron\dist\electron.exe' -ArgumentList 'test\windows-update.test.cjs' -NoNewWindow -Wait -PassThru
+          exit $probe.ExitCode
