@@ -93,7 +93,7 @@
 | B-14 | 迁移档案不含跨客户端项目、画像事实与同步策略 | ⬜ | `portable.py:163-177` sections 仍只有 `settings` / `memories` / `voiceprints`，`version: 1`（无 `schema_version`） | M/L |
 | B-15 | SQLite 写锁无重试，跨进程并发直接 500 | ⬜ | `store.py:539` `busy_timeout = 5000`；`store.py:543-552` `_tx` 无退避重试 | S/M |
 | B-16 | `recording_receipts` 永不清理；麦克风缓冲满时静默丢音频 | 🟡 | 丢帧已不静默：`ingest.py` `MicSource` 计数丢弃块与秒数，`sources.py` 状态里按秒累计（重开不归零），体检与控制台「收音设置」显示提示（2026-12-09）。**剩余**：`recording_receipts` 仍不清理（`app.py:281-288` `purge` 只清音频与回收站；`store.py:111` 表无 DELETE） | S |
-| B-17 | 小智设备重连竞态会误删新连接的注册 | ⬜ | `xiaozhi.py:603` 仍 `self.connections.pop(name, None)`；`session_id` 已有（`:237,380,581`）但未用于移除判断 | S |
+| B-17 | 小智设备重连竞态会误删新连接的注册 | ✅ | `xiaozhi.py` `_run` 收尾只在注册表里还是自己这条连接时才移除（按对象判断，不靠 `session_id` 字符串）；来源状态 `mode` 只在最后一个会话关闭后清空；`server/tests/test_xiaozhi.py::test_reconnect_keeps_the_new_connection_registered`（2026-12-09）。只改服务端，不动固件；新旧连接重叠期间不主动踢旧连接 | S |
 | B-18 | 转写失败无重试入口，24h 后录音被清理 | ✅ | `store.py:106` 新增 `transcription_failures`；`ingest.py:224` `retry_transcription`；`admin.py:1738`；`admin_api.py:384` `POST /transcription/retry`；`store.py:1789` 清理时排除失败录音；前端 `web-ui/src/console/TranscriptionFailures.tsx` | M |
 | B-19 | MCP 运行时消息不随 `lang` 切换（X8） | ⬜ | `work_store.py:558` `compute_pending_actions` 无 `lang`；`mcp_server.py:171-189` 仅资源 / 提示词带 `lang` | M |
 | B-20 | 一键写入客户端配置沿用原文件权限；YAML 整体重写丢注释 | ⬜ | `client_detect.py:648-650,796` 仍 `(path.stat().st_mode & 0o777) or 0o600`；无 `ruamel.yaml` | S/M |
@@ -374,8 +374,8 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 
 ### 第 3 批 · 可观测性与可恢复性（4–6 天）
 
-- **已完成（2026-12-09）**：B-25 `/api/admin/ask` 失败语义；F-3 分页 offset 修正；F-11 ~ F-14 竞态 / dirty / busy / 校验；B-16 丢帧计数与提示；B-23 `doctor` 补 backlog / updates / voice_pending；C-8 桌面端「打开日志目录」。回归：后端 `uv run pytest` 721 通过 / 1 跳过；前端 `tsc --noEmit` 0 错误、构建成功；桌面 31/31。
-- B-12 长任务进度 / 取消 / 重试；B-15 写锁重试；B-16 回执清理；B-17 小智重连竞态；B-24 事件推送降载；B-27 更新器取消与回滚保留。
+- **已完成（2026-12-09）**：B-25 `/api/admin/ask` 失败语义；F-3 分页 offset 修正；F-11 ~ F-14 竞态 / dirty / busy / 校验；B-16 丢帧计数与提示；B-23 `doctor` 补 backlog / updates / voice_pending；C-8 桌面端「打开日志目录」；B-17 小智重连竞态。回归：后端 `uv run pytest` 722 通过 / 1 跳过；前端 `tsc --noEmit` 0 错误、构建成功；桌面 31/31。
+- B-12 长任务进度 / 取消 / 重试；B-15 写锁重试；B-16 回执清理；B-24 事件推送降载；B-27 更新器取消与回滚保留。
 - 前端：F-9 按 scope 禁用；F-10 实时状态断线提示。
 - 客户端：C-11 队列预警；C-12 时间戳；C-21 配对信息与解除配对。
 - **验收**：`locket doctor` 能发现「转写线程已死 / 积压 / 有更新 / 待确认声纹」；控制台可一键恢复备份（已具备）；范围删除不动画像且可恢复（已具备）。

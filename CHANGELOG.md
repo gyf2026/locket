@@ -14,6 +14,7 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - Ignore stale responses when filters or selection change in commitments, projects and the memory inspector, and validate numeric inputs before submitting.
 - Count audio dropped by the built-in microphone when transcription cannot keep up, and show the dropped seconds in `locket doctor` and the console capture settings.
 - Add transcription backlog, version update and pending voiceprint checks to `locket doctor`, and an "Open log folder" entry to the desktop client.
+- Keep a reconnected device registered when its previous connection is closed afterwards, so model and wake-word changes still reach the live connection.
 
 - Surface saved recordings with failed transcriptions and let the owner retry them. Show recent organization failures in the console.
 - Restore and validate a SQLite backup in a fresh data directory, and guide new users through recording, organizing and finding their first memory.

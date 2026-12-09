@@ -600,9 +600,12 @@ class DeviceHub:
         finally:
             if conn.speaking is not None:
                 conn.speaking.cancel()
-            self.connections.pop(name, None)
-            session.state.mode = None
+            # 设备重连时旧连接可能还没被服务端发现:注册表里已经是新连接,不能照名字删
+            if self.connections.get(name) is conn:
+                del self.connections[name]
             session.close()
+            if session.state.connections == 0:
+                session.state.mode = None  # 还有别的连接在用这个来源时,状态由那条连接维护
             await asyncio.to_thread(self.store.touch_device, (ws.headers.get("device-id") or "").lower())
 
 
