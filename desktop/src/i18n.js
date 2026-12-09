@@ -188,12 +188,17 @@ const english = new Map(Object.entries({
   "无法开始录音：没有找到可用的麦克风，请接入设备后重试。": "Could not start recording: no microphone was found. Connect one and try again.",
   "无法开始录音：麦克风可能正被其他程序占用，请关闭后重试。": "Could not start recording: the microphone may be in use by another app. Close it and try again.",
   "无法开始录音：麦克风启动被中断，请重试。": "Could not start recording: the microphone was interrupted while starting. Try again.",
+  "离线缓存时长": "Offline cache duration",
+  "15 分钟": "15 minutes",
+  "1 小时": "1 hour",
+  "3 小时": "3 hours",
 }));
 
 const dynamicEnglish = [
   [/^上传失败 (\d+) 段（原件已保留）$/, "$1 failed recording(s) kept on disk"],
   [/^有录音无法上传（HTTP (\d+)），原件已保留。$/, "The server refused a recording (HTTP $1). The original was kept."],
   [/^待上传 (\d+) 段$/, (_, count) => `${count} recording${count === "1" ? "" : "s"} pending`],
+  [/^离线缓存已用 (\d+)%$/, "Offline cache $1% used"],
   [/^正式版缺少附件 (.+)。$/, "The release is missing its $1 asset."],
   [/^安装后端失败（退出码 (.+)），请查看 (.+)$/s, "Server installation failed (exit code $1). See $2"],
   [/^本机后端尚未就绪(?:（([^）]+)）)?，请查看 (.+)。$/s, (_, reason, log) =>

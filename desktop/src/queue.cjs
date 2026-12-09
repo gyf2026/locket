@@ -5,16 +5,18 @@ const path = require("node:path");
 const { errorCode, messages } = require("./recording-errors.cjs");
 const { createHash, randomBytes } = require("node:crypto");
 
-const MAX_CLIP_BYTES = 15 * 32_000;
+const MAX_CLIP_BYTES = 60 * 32_000;
 const MAX_CLIPS = 360;
+const DEFAULT_MAX_BYTES = 60 * 60 * 32_000;
 const FILE = /^(\d{13})-([a-f0-9]{24})\.pcm$/;
+const PARTIAL = /\.pcm\.partial$/;
 
 function partition(root, server, identity) {
   return path.join(root, createHash("sha256").update(server).update("\n").update(identity).digest("hex"));
 }
 
 class UploadQueue {
-  constructor(root, config, send, onStatus) {
+  constructor(root, config, send, onStatus, options = {}) {
     const identity = config.recording_token && config.name ? `device:${config.name}` : `token:${config.recording_token || "local"}`;
     this.dir = partition(root, config.server, identity);
     this.legacyDir = partition(root, config.server, config.recording_token || "local");
@@ -22,6 +24,7 @@ class UploadQueue {
     this.config = config;
     this.send = send;
     this.onStatus = onStatus;
+    this.maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : DEFAULT_MAX_BYTES;
     this.write = Promise.resolve();
     this.active = false;
     this.pumping = null;
@@ -54,11 +57,34 @@ class UploadQueue {
     return (await fs.readdir(this.dir)).filter(name => FILE.test(name)).sort();
   }
 
+  // 待上传片段与正在写的中间存档,合计占用磁盘。
+  async stored() {
+    const all = await fs.readdir(this.dir);
+    let bytes = 0;
+    for (const name of all.filter(name => FILE.test(name) || PARTIAL.test(name))) {
+      try {
+        bytes += (await fs.stat(path.join(this.dir, name))).size;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    return { names: all.filter(name => FILE.test(name)).sort(), partials: all.filter(name => PARTIAL.test(name)), bytes };
+  }
+
   async status(error = this.error) {
     this.error = error;
     const failed = (await fs.readdir(this.failedDir)).filter(name => FILE.test(name)).length;
-    const pending = (await this.files()).length;
-    this.onStatus({ pending, failed, uploading: this.abort !== null, error, errorCode: this.errorCode });
+    const { names, bytes } = await this.stored();
+    this.onStatus({
+      pending: names.length, pendingBytes: bytes, maxBytes: this.maxBytes,
+      failed, uploading: this.abort !== null, error, errorCode: this.errorCode,
+    });
+  }
+
+  setMaxBytes(bytes) {
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error("离线缓存时长无效。");
+    this.maxBytes = bytes;
+    void this.status().catch(() => {});
   }
 
   enqueue(pcm, startedAt, id = randomBytes(12).toString("hex"), final = true) {
@@ -67,11 +93,15 @@ class UploadQueue {
       || typeof id !== "string" || !/^[a-f0-9]{24}$/.test(id) || typeof final !== "boolean") {
       return Promise.reject(new Error("录音格式或时间无效。"));
     }
+    const name = `${startedAt}-${id}.pcm`;
     const write = this.write.then(async () => {
-      if ((await this.files()).length >= MAX_CLIPS) {
+      const { names, partials, bytes } = await this.stored();
+      // 缓存写满后还允许写完正在录的那一段(最多一段),再往后才拒绝,所以"已满"之后不会再丢音频。
+      const known = names.includes(name) || partials.includes(name + ".partial");
+      if (names.length >= MAX_CLIPS || (!known && bytes >= this.maxBytes + MAX_CLIP_BYTES)) {
         throw new Error("待上传录音已满，请恢复连接后再录音。");
       }
-      const file = path.join(this.dir, `${startedAt}-${id}.pcm`);
+      const file = path.join(this.dir, name);
       const partial = file + ".partial";
       const tempPath = file + ".tmp";
       const temp = await fs.open(tempPath, "w", 0o600);
@@ -126,12 +156,13 @@ class UploadQueue {
         const file = path.join(this.dir, name);
         const headers = {
           "Content-Type": "application/octet-stream", "Recording-Id": id, "Recorded-At-Ms": at,
+          "Device-Now-Ms": String(Date.now()),
         };
         if (this.config.recording_token) headers.Authorization = `Bearer ${this.config.recording_token}`;
         await this.status();
         const res = await this.send(this.config.server + "/api/recordings", {
           method: "POST", headers, body: await fs.readFile(file), redirect: "error",
-          credentials: "omit", signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
+          credentials: "omit", signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
         });
         if (signal.aborted) break;
         const code = errorCode(res);

@@ -148,7 +148,9 @@ test("recordings wait for consent and retry with the original id and recording t
   queue.start();
   await queue.pump();
   assert.equal((await queue.files()).length, 0);
-  assert.deepEqual(requests[0].headers, requests[1].headers);
+  // 重试沿用原来的片段编号和录制时间;只有"设备当前时间"是每次上传现取的。
+  const stable = headers => ({ ...headers, "Device-Now-Ms": "" });
+  assert.deepEqual(stable(requests[0].headers), stable(requests[1].headers));
   assert.equal(requests[1].headers["Recorded-At-Ms"], String(at));
   assert.equal(requests[1].headers.Authorization, "Bearer " + remote.recording_token);
   assert.equal(requests[1].redirect, "error");
@@ -513,4 +515,103 @@ test("desktop client removes JSON config import and exposes dual-mode + install-
   assert.equal(isLoopbackUrl("http://192.168.1.10:8765/"), false);
   assert.equal(isLoopbackUrl("https://locket.example/"), false);
   assert.equal(isLoopbackUrl("not-a-url"), false);
+});
+
+test("clip timestamps follow the monotonic clock and re-anchor after a clock change or sleep", () => {
+  const { createClipClock } = require("../src/clip-time.js");
+  let wall = 1_800_000_000_000;
+  let mono = 5_000;
+  const clock = createClipClock(() => wall, () => mono);
+  const first = clock();
+  assert.equal(first, wall);
+  wall += 30_000;
+  mono += 30_000;
+  assert.equal(clock(), first + 30_000);
+
+  // 系统时钟被往回拨 1 小时(或休眠唤醒后重新对齐):以当前墙上时间为准,不再沿用旧偏移。
+  wall -= 3_600_000;
+  assert.equal(clock(), wall);
+
+  // 小幅校时(不到 2 秒)不重新对齐,片段时间继续单调前进。
+  wall += 500;
+  const before = clock();
+  mono += 1_000;
+  assert.equal(clock(), before + 1_000);
+});
+
+test("the offline cache is capped by time and reports how full it is", async t => {
+  const root = await mkdtemp(join(tmpdir(), "locket-offline-cap-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const clip = 60 * 32_000;
+  let snapshot;
+  const queue = new UploadQueue(root, readConnection(remote), async () => assert.fail("not started"),
+    value => { snapshot = value; }, { maxBytes: 3 * clip });
+  await queue.initialize();
+  const at = Date.now() - 600_000;
+  await queue.enqueue(new ArrayBuffer(clip), at, "a".repeat(24));
+  await queue.enqueue(new ArrayBuffer(clip), at + 60_000, "b".repeat(24));
+  await queue.status();
+  assert.equal(snapshot.pending, 2);
+  assert.equal(snapshot.pendingBytes, 2 * clip);
+  assert.equal(snapshot.maxBytes, 3 * clip);
+
+  // 缓存写满后,正在录的那一段仍能落盘;再往后才拒绝新片段。
+  await queue.enqueue(new ArrayBuffer(clip), at + 120_000, "c".repeat(24));
+  await queue.enqueue(new ArrayBuffer(clip), at + 180_000, "d".repeat(24));
+  await assert.rejects(() => queue.enqueue(new ArrayBuffer(clip), at + 240_000, "e".repeat(24)), /已满/);
+  assert.equal((await queue.files()).length, 4);
+
+  // 正在录的那一段的中间存档仍可覆盖写入,不占新空间。
+  await queue.enqueue(new ArrayBuffer(clip / 2), at + 180_000, "d".repeat(24), false);
+  assert.equal((await queue.files()).length, 4);
+
+  // 上限可以随时调整,调大后继续录。
+  queue.setMaxBytes(10 * clip);
+  await queue.enqueue(new ArrayBuffer(clip), at + 240_000, "e".repeat(24));
+  await queue.status();
+  assert.equal((await queue.files()).length, 5);
+  assert.equal(snapshot.pendingBytes, 5 * clip + clip / 2); // 含那段尚未收尾的中间存档
+  assert.equal(snapshot.maxBytes, 10 * clip);
+});
+
+test("a sixty-second clip is accepted and uploads with the device time", async t => {
+  const root = await mkdtemp(join(tmpdir(), "locket-long-clip-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const requests = [];
+  const queue = new UploadQueue(root, readConnection(remote), async (url, options) => {
+    requests.push({ url, ...options });
+    return { status: 204 };
+  }, () => {});
+  await queue.initialize();
+  const at = Date.now() - 61_000;
+  await queue.enqueue(new ArrayBuffer(60 * 32_000), at);
+  queue.start();
+  await queue.pump();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.byteLength, 60 * 32_000);
+  assert.equal(requests[0].headers["Recorded-At-Ms"], String(at));
+  assert.ok(Math.abs(Number(requests[0].headers["Device-Now-Ms"]) - Date.now()) < 5_000);
+  await assert.rejects(() => queue.enqueue(new ArrayBuffer(60 * 32_000 + 2), Date.now()), /无效/);
+});
+
+test("the recorder splits clips by connection, caps the offline cache and uses the clip clock", async () => {
+  const srcDir = join(__dirname, "../src");
+  const [preload, main, html, renderer, queueSource] = await Promise.all([
+    readFile(join(srcDir, "preload.cjs"), "utf8"),
+    readFile(join(srcDir, "main.cjs"), "utf8"),
+    readFile(join(srcDir, "index.html"), "utf8"),
+    readFile(join(srcDir, "renderer.js"), "utf8"),
+    readFile(join(srcDir, "queue.cjs"), "utf8"),
+  ]);
+
+  assert.ok(renderer.includes("CLIP_PACKETS_ONLINE"));
+  assert.ok(renderer.includes("CLIP_PACKETS_OFFLINE"));
+  assert.ok(renderer.includes("createClipClock"));
+  assert.ok(renderer.includes("api.setOfflineMinutes"));
+  assert.ok(html.includes('id="offline-minutes"'));
+  assert.ok(html.includes('src="./clip-time.js"'));
+  assert.ok(preload.includes('setOfflineMinutes: call("set-offline-minutes")'));
+  assert.ok(main.includes('handle("set-offline-minutes"'));
+  assert.ok(queueSource.includes("Device-Now-Ms"));
+  assert.ok(queueSource.includes("setMaxBytes"));
 });

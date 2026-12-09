@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("locket", {
   connect: call("connect"),
   setRecording: call("recording"),
   enqueue: call("enqueue"),
+  setOfflineMinutes: call("set-offline-minutes"),
   retry: call("retry"),
   openFailedRecordings: call("open-failed-recordings"),
   openLogs: call("open-logs"),

@@ -26,7 +26,9 @@ from .store import Store
 from .timeutil import to_user_iso, tz_name, utcnow
 
 log = logging.getLogger(__name__)
-MAX_RECORDING_BYTES = BYTES_PER_SECOND * 15
+MAX_RECORDING_BYTES = BYTES_PER_SECOND * 60
+# 设备时钟偏差超过这个时长时,按设备自己报的"当前时间"校正录音时间。
+CLOCK_SKEW_TOLERANCE = timedelta(minutes=1)
 MAX_VOICE_CAPTURE_BYTES = 4 * 1024 * 1024
 # 声纹录入的朗读文本,由服务端统一维护:桌面端、固件和网页都从这里取,不再各自硬编码(需求 28.7)。
 VOICE_SAMPLE_TEXT = (
@@ -98,6 +100,25 @@ def save_pending_voice_sample(
     }
 
 
+def _correct_device_clock(at: datetime, device_now_ms: str) -> datetime:
+    """设备时钟不准时,用它上传时自己报的当前时间校正录音时间。
+
+    偏差 = 服务端当前时间 - 设备当前时间。离线补传的旧录音设备时间是对的,偏差接近 0,不会被挪动。
+    头缺失或不合法时照旧用设备时间。先校正再校验时间范围,设备时钟偏快也不会被当成非法时间拒绝。
+    """
+    if not device_now_ms:
+        return at
+    try:
+        device_now = datetime.fromtimestamp(int(device_now_ms) / 1000, UTC)
+    except (ValueError, OverflowError, OSError):
+        return at
+    skew = utcnow() - device_now
+    if abs(skew) <= CLOCK_SKEW_TOLERANCE:
+        return at
+    log.info("设备时钟偏差 %d 秒,已按偏差校正录音时间", round(skew.total_seconds()))
+    return at + skew
+
+
 async def save_recording_request(request: Request, ingest: Ingest, name: str) -> Response:
     if ingest.is_paused(name):
         return _recording_error(503, "recording_paused")
@@ -110,6 +131,7 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
         at = datetime.fromtimestamp(int(headers.get("recorded-at-ms", "")) / 1000, UTC)
     except (ValueError, OverflowError, OSError):
         return _recording_error(400, "invalid_recording", headers)
+    at = _correct_device_clock(at, headers.get("device-now-ms", ""))
     if not datetime(2020, 1, 1, tzinfo=UTC) <= at <= utcnow() + timedelta(minutes=2):
         return _recording_error(400, "invalid_recording", headers)
     pcm = bytearray()

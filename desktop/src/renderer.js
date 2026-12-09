@@ -45,9 +45,22 @@ let backendPollTimer = null;
 let backendRestartPreviousVersion = "";
 let backendPollStartedAt = 0;
 const BACKEND_POLL_TIMEOUT_MS = 180_000;
-const CLIP_PACKETS = 100;
+// 在线 30 秒一段、离线 60 秒一段:离线时没必要切那么碎,在线时让记忆延迟别超过半分钟。
+const CLIP_PACKETS_ONLINE = 300;
+const CLIP_PACKETS_OFFLINE = 600;
 const CHECKPOINT_PACKETS = 20;
+const OFFLINE_MINUTES_KEY = "locket-offline-minutes";
+const OFFLINE_MINUTES_CHOICES = ["15", "60", "180"];
 const VOICE_MAX_S = 25;
+const clipNow = createClipClock(() => Date.now(), () => performance.now());
+let offlineMinutes = OFFLINE_MINUTES_CHOICES.includes(localStorage.getItem(OFFLINE_MINUTES_KEY))
+  ? localStorage.getItem(OFFLINE_MINUTES_KEY)
+  : "60";
+
+function queueFull() {
+  const { pendingBytes = 0, maxBytes = 0 } = current?.upload || {};
+  return Boolean(maxBytes) && pendingBytes >= maxBytes;
+}
 
 function viaLabel(config) {
   const via = config?.via || (config?.mode === "local" ? "local" : "remote");
@@ -118,7 +131,7 @@ function render(status = current) {
   ui["local-progress"].hidden = !(showSetup && progressMessage);
   ui["local-progress"].textContent = progressMessage ? t(progressMessage) : "";
 
-  ui.record.disabled = busy || (!capture && !isConnected) || isVoiceActive;
+  ui.record.disabled = busy || (!capture && !isConnected) || isVoiceActive || (!capture && queueFull());
   ui.record.textContent = t(capture ? "暂停录音" : locallyPaused ? "继续录音" : "开始录音并上传");
   ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
   ui["recording-status"].textContent = t(capture
@@ -153,10 +166,13 @@ function render(status = current) {
   ui.admin.disabled = busy || !canOpenConsole;
   ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken;
   ui["console-tip"].textContent = t(tokenCopied ? "令牌已复制，请粘贴到网页控制台的登录框。" : consoleTip);
-  const { pending, failed, uploading, error } = current?.upload || {};
+  const { pending, failed, uploading, error, pendingBytes = 0, maxBytes = 0 } = current?.upload || {};
+  const percent = maxBytes ? Math.floor((pendingBytes / maxBytes) * 100) : 0;
   ui["open-failed-recordings"].hidden = !failed;
   ui.retry.disabled = busy || !isConnected || !pending || uploading || isVoiceActive;
-  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", failed ? `上传失败 ${failed} 段（原件已保留）` : "", uploading && pending ? "正在补传录音" : "", error].filter(Boolean).map(t).join(" · ");
+  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", failed ? `上传失败 ${failed} 段（原件已保留）` : "", uploading && pending ? "正在补传录音" : "",
+    queueFull() ? "待上传录音已满，请恢复连接后再录音。" : percent >= 80 ? `离线缓存已用 ${percent}%` : "", error].filter(Boolean).map(t).join(" · ");
+  ui["offline-minutes"].value = offlineMinutes;
 
   const appVer = current?.appVersion || "—";
   ui["client-version-label"].textContent = t(`客户端 v${appVer}`);
@@ -228,9 +244,9 @@ function submitClip(final = true) {
   const id = recordingId ??= Array.from(crypto.getRandomValues(new Uint8Array(12)),
     byte => byte.toString(16).padStart(2, "0")).join("");
   if (final) {
-    startedAt += Math.round(all.byteLength / 32);
     packets = [];
     recordingId = undefined;
+    startedAt = 0;
   }
   pendingWrite = pendingWrite.then(() => api.enqueue(all.buffer, at, id, final)).catch(error => {
     writeError = error;
@@ -262,8 +278,13 @@ async function startCapture() {
     startedAt = Date.now();
     node.port.onmessage = ({ data }) => {
       if (!capture || !(data instanceof ArrayBuffer)) return;
+      if (!packets.length) {
+        // 缓存已满就不再开新片段:直接停录,这样不会有录完却写不进去的片段。
+        if (queueFull()) { stopWhenBlocked(); return; }
+        startedAt = clipNow();
+      }
       packets.push(data);
-      if (packets.length >= CLIP_PACKETS) submitClip();
+      if (packets.length >= (current?.connected ? CLIP_PACKETS_ONLINE : CLIP_PACKETS_OFFLINE)) submitClip();
       else if (packets.length % CHECKPOINT_PACKETS === 0) submitClip(false);
     };
     const source = context.createMediaStreamSource(stream);
@@ -843,11 +864,22 @@ api.onStatus(next => {
   render(next);
   if (next.uploadBlocked) stopWhenBlocked();
 });
+ui["offline-minutes"].onchange = () => {
+  offlineMinutes = OFFLINE_MINUTES_CHOICES.includes(ui["offline-minutes"].value) ? ui["offline-minutes"].value : "60";
+  localStorage.setItem(OFFLINE_MINUTES_KEY, offlineMinutes);
+  void api.setOfflineMinutes(Number(offlineMinutes)).then(value => {
+    offlineMinutes = String(value);
+    render();
+  }).catch(() => {});
+};
 api.onQueue(upload => {
   if (current) render({ ...current, upload });
   if (["recording_unauthorized", "recording_forbidden", "recording_paused", "recording_disabled"].includes(upload.errorCode)) {
     stopWhenBlocked();
+    return;
   }
+  // 离线缓存已满:主动停止录音,正在录的那一段仍会写完。
+  if (upload.maxBytes && upload.pendingBytes >= upload.maxBytes) stopWhenBlocked();
 });
 api.onToggleRecording?.(shouldRecord => {
   void task(() => shouldRecord ? start() : stop());
@@ -855,6 +887,7 @@ api.onToggleRecording?.(shouldRecord => {
 applyLanguage();
 void task(async () => {
   render(await api.status());
+  await api.setOfflineMinutes(Number(offlineMinutes)).catch(() => {});
   if (current?.config) {
     try {
       await connect();

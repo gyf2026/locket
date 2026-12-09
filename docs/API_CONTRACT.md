@@ -55,7 +55,7 @@
 | `recording_unauthorized` | 401 | 需要录音上传令牌 | `false` |
 | `recording_forbidden` | 403 | 令牌没有 `transcript:write` 权限 | `false` |
 | `invalid_recording` | 400 | `recording-id`、`recorded-at-ms` 或音频数据不合法 | `false` |
-| `recording_too_large` | 413 | 单段超过 15 秒 | `false` |
+| `recording_too_large` | 413 | 单段超过 60 秒 | `false` |
 | `recording_conflict` | 409 | 同一 `recording-id` 已保存 | `false` |
 | `recording_paused` | 503 | 服务端已暂停接收 | `false` |
 | `recording_disabled` | 503 | 录音接入已关闭 | `false` |
@@ -101,6 +101,7 @@
 |---|---|
 | `recording-id` | 24 位小写十六进制，客户端生成的片段 ID，重试时保持不变 |
 | `recorded-at-ms` | 录音开始时间，毫秒时间戳；不能早于 2020-01-01，不能晚于服务端时间 2 分钟 |
+| `device-now-ms` | 可选。设备上传时的当前时间，毫秒时间戳。设备时钟与服务端相差超过 1 分钟时，服务端按差值校正录音时间；不传或偏差很小则照旧用 `recorded-at-ms` |
 
 | 结果 | 状态码 | 客户端动作 |
 |---|---|---|

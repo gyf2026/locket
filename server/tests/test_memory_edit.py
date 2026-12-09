@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from locket_server.service import InvalidInput, MemoryService, PermissionDenied
-from locket_server.store import MAX_EDIT_VERSIONS, SCHEMA_VERSION, Principal, Store
+from locket_server.store import SCHEMA_VERSION, Principal, Store
 
 T0 = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)
 WRITER = Principal("kiro", frozenset({"read", "write"}))
@@ -110,11 +110,13 @@ def test_history_and_revert(store: Store) -> None:
     assert store.memory_history(mid)[0]["reason"].startswith("恢复")  # 恢复本身也可以再恢复
 
 
-def test_history_is_capped(store: Store) -> None:
+def test_history_keeps_every_version(store: Store) -> None:
     mid = add_conv(store)
-    for n in range(MAX_EDIT_VERSIONS + 5):
+    for n in range(25):
         store.update_memory(mid, "kiro", "", text=f"版本 {n}")
-    assert len(store.memory_history(mid)) == MAX_EDIT_VERSIONS
+    history = store.memory_history(mid)
+    assert len(history) == 25
+    assert history[0]["before"]["text"] == "版本 23" and history[-1]["before"]["text"].startswith("和老王")
 
 
 def test_cannot_edit_segments_or_missing(store: Store) -> None:

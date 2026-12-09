@@ -64,7 +64,6 @@ SPEAKERS = ("me", "other")
 MAX_TAGS_PER_TYPE = 10
 MAX_TAG_CHARS = 40
 MIN_FTS_QUERY = 3  # trigram 分词器至少需要 3 个字符
-MAX_EDIT_VERSIONS = 20  # 每条记忆保留的修改历史条数
 SEMANTIC_KINDS = ("summary", "conversation", "observation", "activity")  # 画像不建向量(需求 23.4)
 MEMORIES_COLUMNS = f"""
     id INTEGER PRIMARY KEY,
@@ -1815,15 +1814,18 @@ class Store:
             self._unlink(r["path"])
 
     def purge_audio(self, now: datetime | None = None, max_age_hours: int = 24) -> int:
-        """删除超过保留期且未标记保存的录音。转写文本保留。返回删除的录音条数。"""
+        """删除超过保留期且未标记保存的录音。转写文本保留。返回删除的录音条数。
+
+        转写失败的录音不自动删除:它没有文字,音频是唯一的原件,只随用户的主动删除而消失。
+        """
         cutoff = (now or utcnow()) - timedelta(hours=max_age_hours)
         with self._tx() as c:
             rows = c.execute(
                 "SELECT id, path FROM audio WHERE keep = 0 AND started_at < ?"
                 " AND NOT EXISTS (SELECT 1 FROM pending_voiceprints p WHERE p.audio_id = audio.id"
                 " AND p.status = 'pending')"
-                " AND NOT EXISTS (SELECT 1 FROM transcription_failures f WHERE f.audio_id = audio.id"
-                " AND f.failed_at >= ?)", (to_iso(cutoff), to_iso(cutoff))
+                " AND NOT EXISTS (SELECT 1 FROM transcription_failures f WHERE f.audio_id = audio.id)",
+                (to_iso(cutoff),)
             ).fetchall()
             self._delete_audio_rows(c, [r["id"] for r in rows])
             known = {r[0] for r in c.execute("SELECT path FROM audio").fetchall()}
@@ -2336,11 +2338,6 @@ class Store:
             c.execute(
                 "INSERT INTO memory_edits(memory_id, at, editor, reason, before_json) VALUES (?, ?, ?, ?, ?)",
                 (mid, when, editor, reason[:300], json.dumps(before, ensure_ascii=False)),
-            )
-            c.execute(
-                "DELETE FROM memory_edits WHERE memory_id = ? AND id NOT IN"
-                " (SELECT id FROM memory_edits WHERE memory_id = ? ORDER BY id DESC LIMIT ?)",
-                (mid, mid, MAX_EDIT_VERSIONS),
             )
             sets: dict[str, Any] = {"edited_at": when, "edited_by": editor}
             if text is not None:

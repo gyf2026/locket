@@ -22,6 +22,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - Stop showing the "Live status disconnected" badge while fallback polling still delivers status.
 - Delete recording upload receipts older than 30 days during the scheduled purge (schema v18) instead of keeping every receipt forever. Retention counts from the moment a receipt was written, so late uploads of offline recordings are still recognised.
 - Keep a snapshot of the previous files after an online update (`.locket-rollback/`, last two kept) and add a one-click rollback in the console; updates can be cancelled while downloading or before files are replaced, interrupted downloads resume from where they stopped, and an update now aborts if the pre-update data backup fails.
+- Accept recording clips of up to 60 seconds (was 15). The desktop recorder now cuts a clip every 30 seconds while online and every 60 seconds while offline, and allows 180 seconds for an upload to finish.
+- Let the desktop recorder choose how long it caches recordings while the server is unreachable (15 minutes, 1 hour or 3 hours; 1 hour by default). It warns at 80% of the cache, stops recording when the cache is full, and still writes the clip being recorded so no audio is lost.
+- Timestamp desktop clips with a monotonic clock that re-anchors after the system clock changes or the machine wakes from sleep, and send the device's current time (`Device-Now-Ms`) so the server can correct a device clock that is off by more than a minute.
+- Keep every version of a memory's edit history instead of only the latest 20, and stop deleting recordings whose transcription failed after the audio retention period: they have no text, so the audio is kept until the user deletes it.
 
 - Surface saved recordings with failed transcriptions and let the owner retry them. Show recent organization failures in the console.
 - Restore and validate a SQLite backup in a fresh data directory, and guide new users through recording, organizing and finding their first memory.

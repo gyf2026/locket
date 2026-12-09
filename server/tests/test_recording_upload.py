@@ -1,0 +1,99 @@
+"""设备录音上传:单段时长上限与设备时钟偏差校正。"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from locket_server.app import Runtime, build_runtime, create_app
+from locket_server.asr import FakeASR
+from locket_server.audio import BYTES_PER_SECOND
+from locket_server.config import load_config
+from locket_server.recording_api import MAX_RECORDING_BYTES
+from locket_server.timeutil import from_iso, utcnow
+
+
+@pytest.fixture
+def rt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Runtime]:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "locket.toml").write_text("[speaker]\nenabled = false\n", encoding="utf-8")
+    runtime = build_runtime(load_config(), asr=FakeASR(["测试一句话"] * 6), chat=None)
+    yield runtime
+    runtime.store.close()
+
+
+def _client(rt: Runtime) -> TestClient:
+    return TestClient(create_app(rt), client=("127.0.0.1", 10), base_url="http://localhost:8765")
+
+
+def _upload(c: TestClient, *, at, recording_id: str, pcm: bytes, device_now=None):
+    headers = {"Recording-Id": recording_id, "Recorded-At-Ms": str(int(at.timestamp() * 1000))}
+    if device_now is not None:
+        headers["Device-Now-Ms"] = str(int(device_now.timestamp() * 1000))
+    return c.post("/api/recordings", headers=headers, content=pcm)
+
+
+def _last_started_at(rt: Runtime):
+    rows = rt.store._query("SELECT started_at FROM segments ORDER BY id DESC LIMIT 1")
+    return from_iso(rows[0][0])
+
+
+def test_a_sixty_second_clip_is_accepted_and_a_longer_one_is_rejected(rt: Runtime) -> None:
+    c = _client(rt)
+    assert MAX_RECORDING_BYTES == 60 * BYTES_PER_SECOND
+    at = utcnow() - timedelta(seconds=61)
+    assert _upload(c, at=at, recording_id="a" * 24, pcm=bytes(MAX_RECORDING_BYTES)).status_code == 204
+    too_long = _upload(c, at=at, recording_id="b" * 24, pcm=bytes(MAX_RECORDING_BYTES + 2))
+    assert too_long.status_code == 413
+    assert too_long.headers["X-Locket-Error"] == "recording_too_large"
+
+
+def test_a_wrong_device_clock_is_corrected_by_the_device_time_it_reports(rt: Runtime) -> None:
+    c = _client(rt)
+    now = utcnow()
+    # 设备时钟慢了 2 小时:它以为现在是 2 小时前,录下来的时间也跟着慢 2 小时。
+    recorded = now - timedelta(hours=2, seconds=5)
+    res = _upload(
+        c, at=recorded, recording_id="c" * 24, pcm=bytes(3200), device_now=now - timedelta(hours=2),
+    )
+    assert res.status_code == 204
+    started = _last_started_at(rt)
+    assert abs((now - timedelta(seconds=5) - started).total_seconds()) < 5
+
+    # 设备时钟快了 2 小时:它以为现在是 2 小时后,同样按偏差校正,而不是当成非法时间拒绝。
+    recorded_fast = now + timedelta(hours=2, seconds=5)
+    res = _upload(
+        c, at=recorded_fast, recording_id="9" * 24, pcm=bytes(3200), device_now=now + timedelta(hours=2),
+    )
+    assert res.status_code == 204
+    started = _last_started_at(rt)
+    assert abs((now + timedelta(seconds=5) - started).total_seconds()) < 5
+
+
+def test_a_small_skew_or_a_missing_header_keeps_the_device_time(rt: Runtime) -> None:
+    c = _client(rt)
+    now = utcnow()
+    recorded = now - timedelta(minutes=30)
+    # 偏差只有 20 秒:不校正,照旧用设备时间。
+    assert _upload(
+        c, at=recorded, recording_id="d" * 24, pcm=bytes(3200), device_now=now - timedelta(seconds=20),
+    ).status_code == 204
+    assert abs((_last_started_at(rt) - recorded).total_seconds()) < 0.01
+
+    # 旧客户端不带 Device-Now-Ms:照旧用设备时间。
+    recorded2 = now - timedelta(minutes=40)
+    assert _upload(c, at=recorded2, recording_id="e" * 24, pcm=bytes(3200)).status_code == 204
+    assert abs((_last_started_at(rt) - recorded2).total_seconds()) < 0.01
+
+    # 头里的值不合法:忽略校正,不拒绝上传。
+    res = c.post(
+        "/api/recordings",
+        headers={"Recording-Id": "f" * 24, "Recorded-At-Ms": str(int(recorded2.timestamp() * 1000)), "Device-Now-Ms": "abc"},
+        content=bytes(3200),
+    )
+    assert res.status_code == 204
+    assert abs((_last_started_at(rt) - recorded2).total_seconds()) < 0.01

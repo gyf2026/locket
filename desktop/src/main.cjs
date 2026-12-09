@@ -26,7 +26,7 @@ const { version: APP_VERSION } = require("../package.json");
 const SCHEME = "locket-recorder";
 const HOME = `${SCHEME}://app/index.html`;
 const LOCAL_SERVER = "http://127.0.0.1:8765";
-const FILES = new Set(["/index.html", "/style.css", "/i18n.js", "/renderer.js", "/pcm.js"]);
+const FILES = new Set(["/index.html", "/style.css", "/i18n.js", "/clip-time.js", "/renderer.js", "/pcm.js"]);
 const TRAY_ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAPUlEQVR4nGNgoBVQSXD9j4zJ1kiSQYQ04zWEWM04DaHIAGwK0AFeQ4aBAQMfC1RJSMQaglczPoOI1kgqAACcJirwwuFpFgAAAABJRU5ErkJggg==";
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
@@ -50,6 +50,10 @@ let quitInFlight = false;
 let flushRequest;
 let nextFlushId = 0;
 let upload = { pending: 0, uploading: false, error: "" };
+// 连不上后端时本机最多缓存多久的录音;满了就停止录音,已录的不会丢。
+const OFFLINE_MINUTES_CHOICES = [15, 60, 180];
+let offlineMinutes = 60;
+const offlineBytes = () => offlineMinutes * 60 * 32_000;
 let voiceSampleActive = false;
 let resumeAfterVoiceSample = false;
 let lastClientUpdate = null;
@@ -187,7 +191,7 @@ function detailForProbe(result) {
 async function applyConfig(next) {
   if (!safeStorage.isEncryptionAvailable()) throw new Error("系统凭据加密不可用，无法保存配置。");
   const previous = queue;
-  const replacement = new UploadQueue(path.join(storage(), "recordings"), next, send, updateQueue);
+  const replacement = new UploadQueue(path.join(storage(), "recordings"), next, send, updateQueue, { maxBytes: offlineBytes() });
   const target = configPath();
   const temp = target + ".tmp";
   await fs.writeFile(temp, safeStorage.encryptString(JSON.stringify(next)), { mode: 0o600 });
@@ -222,7 +226,7 @@ async function loadSaved() {
   try {
     const encrypted = await fs.readFile(configPath());
     config = readConnection(JSON.parse(safeStorage.decryptString(encrypted)));
-    queue = new UploadQueue(path.join(storage(), "recordings"), config, send, updateQueue);
+    queue = new UploadQueue(path.join(storage(), "recordings"), config, send, updateQueue, { maxBytes: offlineBytes() });
     await queue.initialize();
   } catch (error) {
     config = undefined;
@@ -453,6 +457,11 @@ function registerIpc() {
     if ((!recording && !voiceSampleActive) || !queue) throw new Error("请先开始录音。");
     await queue.enqueue(pcm, at, id, final);
     if (final !== false) void queue.pump().catch(() => {});
+  });
+  handle("set-offline-minutes", minutes => {
+    offlineMinutes = OFFLINE_MINUTES_CHOICES.includes(minutes) ? minutes : 60;
+    queue?.setMaxBytes(offlineBytes());
+    return offlineMinutes;
   });
   handle("open-logs", async () => {
     const error = await shell.openPath(storage());

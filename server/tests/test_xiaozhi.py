@@ -17,6 +17,7 @@ from locket_server.asr import FakeASR, Transcript, Word
 from locket_server.config import load_config
 from locket_server.llm import ChatReply, FakeChatClient, ToolCall
 from locket_server.opus import encode_opus
+from locket_server.recording_api import MAX_RECORDING_BYTES
 from locket_server.speaker import FakeEmbedder
 from locket_server.store import MAX_PENDING_DEVICES, Store
 from locket_server.tts import FakeTTS
@@ -333,7 +334,7 @@ def test_recording_retains_original_time_and_acknowledges_retries(env: Env) -> N
     assert len(list(env.rt.store.audio_dir.glob("*.wav"))) == 1
 
 
-def test_old_failed_device_recording_expires_after_retry_window(env: Env) -> None:
+def test_failed_device_recording_is_kept_until_the_user_deletes_it(env: Env) -> None:
     token = env.pair()
     env.rt.ingest.pipeline.asr = FakeASR(fail=True)
     recorded = datetime(2026, 1, 1, tzinfo=UTC)
@@ -344,7 +345,11 @@ def test_old_failed_device_recording_expires_after_retry_window(env: Env) -> Non
     assert response.status_code == 204
     failed, = env.rt.ingest.pipeline.failed_transcriptions()
     expired = datetime.fromisoformat(failed["failed_at"]) + timedelta(hours=25)
-    assert env.rt.store.purge_audio(expired) == 1
+    # 转写失败的录音没有文字,音频就是唯一的原件:自动清理不动它。
+    assert env.rt.store.purge_audio(expired) == 0
+    assert env.rt.ingest.pipeline.failed_transcriptions()[0]["available"]
+    # 用户主动删除(按时间范围)才会清掉。
+    assert env.rt.store.delete_range(recorded, recorded + timedelta(seconds=1))["audio"] == 1
     assert env.rt.ingest.pipeline.failed_transcriptions() == []
     assert list(env.rt.store.audio_dir.glob("*.wav")) == []
 
@@ -406,7 +411,7 @@ def test_recording_rejects_other_devices_and_invalid_input(env: Env) -> None:
     }
     assert env.client.post(path, content=b"ab", headers={**headers, "Device-Id": "02:00:00:00:00:02"}).status_code == 401
     assert env.client.post(path, content=b"a", headers=headers).status_code == 400
-    assert env.client.post(path, content=bytes(500_000), headers=headers).status_code == 413
+    assert env.client.post(path, content=bytes(MAX_RECORDING_BYTES + 2), headers=headers).status_code == 413
     env.rt.ingest.set_paused(env.rt.store.device(MAC).name, True)
     assert env.client.post(path, content=b"ab", headers=headers).status_code == 503
 

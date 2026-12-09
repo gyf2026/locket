@@ -71,6 +71,14 @@
       </div>
       <p id="recording-status" role="status">录音已关闭。开始后可以最小化。</p>
       <p id="queue" role="status"></p>
+      <p class="muted">
+        <label for="offline-minutes" data-i18n>离线缓存时长</label>
+        <select id="offline-minutes">
+          <option value="15" data-i18n>15 分钟</option>
+          <option value="60" data-i18n selected>1 小时</option>
+          <option value="180" data-i18n>3 小时</option>
+        </select>
+      </p>
       <button id="open-failed-recordings" type="button" data-i18n hidden>查看上传失败的录音</button>
     </section>
     <section id="voice-panel" aria-labelledby="voice-heading" hidden>
@@ -129,6 +137,7 @@
     <p id="error" role="alert" hidden></p>
   </main>
   <script src="./i18n.js" defer></script>
+  <script src="./clip-time.js" defer></script>
   <script src="./renderer.js" defer></script>
 </body>
 </html>
