@@ -73,7 +73,9 @@ def test_detect_all_local_platforms_darwin(tmp_path: Path) -> None:
         assert by_id[cid]["detected"] is True, f"{cid} should be detected"
     assert by_id["cherry-studio"]["can_auto_write"] is False
     assert by_id["cherry-studio"]["config_path"] is None
-    assert by_id["claude-desktop"]["config_path"].endswith("Library/Application Support/Claude/claude_desktop_config.json")
+    assert Path(by_id["claude-desktop"]["config_path"]).as_posix().endswith(
+        "Library/Application Support/Claude/claude_desktop_config.json"
+    )
 
 
 def test_detect_win32_and_linux_paths_and_clis(tmp_path: Path) -> None:
@@ -297,6 +299,8 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Pa
     work_dir.mkdir()
     monkeypatch.chdir(work_dir)
     monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
     monkeypatch.setattr("locket_server.admin.in_container", lambda: False)
     monkeypatch.setattr("locket_server.app.in_container", lambda: False)
     monkeypatch.setattr("locket_server.status.in_container", lambda: False)

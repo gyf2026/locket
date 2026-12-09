@@ -161,13 +161,16 @@ async function findLocalBackend(storage, options = {}) {
     }
   }
 
-  const sep = platform === "win32" ? ";" : ":";
+  const sep = options.pathDelimiter || (platform === "win32" ? ";" : ":");
   const extraDirs = [
     ...(home ? [path.join(home, ".local", "bin")] : []),
     ...(platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : []),
   ];
+  const explicitPathDirs = Array.isArray(options.pathDirs)
+    ? options.pathDirs
+    : pathEnv.split(sep).filter(Boolean);
   const searchDirs = [...new Set([
-    ...pathEnv.split(sep).filter(Boolean),
+    ...explicitPathDirs,
     ...extraDirs,
   ])];
   const names = platform === "win32" ? ["locket.exe", "locket.cmd", "locket.bat"] : ["locket"];

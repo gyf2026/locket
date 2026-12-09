@@ -238,13 +238,24 @@ test("findLocalBackend detects managed, user-home, and PATH backends without dow
   assert.equal(foundHome.command, homePython);
 
   const binDir = join(root, "bin");
-  const locketBin = join(binDir, "locket");
   await mkdir(binDir, { recursive: true });
-  await writeFile(locketBin, "#!/bin/sh\n");
-  await chmod(locketBin, 0o755);
-  const foundPath = await findLocalBackend(emptyStorage, { home: emptyHome, pathEnv: binDir, platform: "linux" });
+  const hostLocketBin = join(binDir, process.platform === "win32" ? "locket.cmd" : "locket");
+  await writeFile(hostLocketBin, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n");
+  if (process.platform !== "win32") await chmod(hostLocketBin, 0o755);
+  const foundPath = await findLocalBackend(emptyStorage, {
+    home: emptyHome, pathEnv: binDir, platform: process.platform,
+  });
   assert.equal(foundPath.kind, "path");
-  assert.equal(foundPath.command, locketBin);
+  assert.equal(foundPath.command, hostLocketBin);
+
+  const linuxLocketBin = join(binDir, "locket");
+  await writeFile(linuxLocketBin, "#!/bin/sh\n");
+  if (process.platform !== "win32") await chmod(linuxLocketBin, 0o755);
+  const foundCross = await findLocalBackend(emptyStorage, {
+    home: emptyHome, pathDirs: [binDir], platform: "linux",
+  });
+  assert.equal(foundCross.kind, "path");
+  assert.equal(foundCross.command, linuxLocketBin);
 });
 
 test("install-time mirror fallback applies only during downloadReleaseArchive and enforces SHA-256", async () => {
