@@ -1,0 +1,407 @@
+# Locket 功能改进与一致性分析报告（v2）
+
+> 更新日期：2026-12-09 · 代码版本：`c9e6e89`（v1.0.21）+ 工作区未提交改动
+> 上一版：基于 `e6e8b80` 的首版评审（4 路并行评审 + 主审抽查）。本版由主审在当前代码上**逐条核对**首版结论，刷新状态与证据行号，并重排路线图。**全程只读，未修改任何项目文件。**
+> 范围：`server/`（Python 后端）、`web-ui/`（React 控制台 / 记忆仓库 / 手机录音页）、`desktop/`（Electron 录音客户端）、`firmware/`（ESP32-S3 / ESP32-C3）
+> 工作量约定：**S** ≤ 0.5 天 · **M** 1–2 天 · **L** 3–5 天
+
+## 0. 阅读说明
+
+### 0.1 状态图例
+
+| 标记 | 含义 |
+|---|---|
+| ✅ | 已完成：已在当前代码里验证落地，附新证据 |
+| 🟡 | 部分完成：主体已做，剩余部分见「剩余」 |
+| ⬜ | 仍有效：核对后确认问题仍在 |
+| ❓ | 未复核：本轮未逐条验证，实施前需先确认 |
+
+### 0.2 结论摘要（对比首版）
+
+| 维度 | 首版 P0 | 当前状态 |
+|---|---|---|
+| 后端 | 6 | ✅ 6/6 已完成（B-1 ~ B-6） |
+| 前端（功能与一致性） | 7 | ✅ 5/7 已完成（F-1、F-2、F-4、F-6、F-7）；🟡 F-5 基本完成；⬜ F-3 仍有效 |
+| 客户端（桌面 / 手机 / 固件） | 5 | ✅ 5/5 已完成（C-1 ~ C-5） |
+| 网页端美化 | 4 阶段 + 10 条快速项 | ⬜ 未开始（Phase 1 前提 `@theme` 仍为 0 处） |
+
+首版「最值得优先处理的 8 件事」中，第 1、2、3、5、6 条已处理完，第 4、7 条部分处理，第 8 条（三端语义与文案）剩术语表与个别措辞。**第 1 批「止损」已清空，下一步是第 2 批「契约与术语统一」。**
+
+### 0.3 证据行号的有效范围
+
+自 `e6e8b80` 起变更过的文件，首版行号已失效（结论大多仍成立，位置需重新定位）：
+
+- **后端**：`admin.py`、`admin_api.py`、`app.py`、`cli.py`、`dashboard.py`、`doctor.py`、`ingest.py`、`recording_api.py`、`service.py`、`status.py`、`store.py`、`summarize.py`、`xiaozhi.py`
+- **前端**：`App.tsx`、`CopyBox.tsx`、`OnboardingCard.tsx`、`TopBar.tsx`、`AgentsView.tsx`、`CaptureView.tsx`、`ConsoleLoadError.tsx`（新增）、`DevicesView.tsx`、`ModelsView.tsx`、`OrganizeControl.tsx`、`OverviewView.tsx`、`SystemView.tsx`、`consoleHelpers.tsx`、`zh_en.ts`、`AskView.tsx`、`TimelineView.tsx`、`askHistory.ts`（新增）、`copyText.ts`（新增）、`types.ts`、`useLiveStatus.ts`、`RecordApp.tsx`、`recordingApi.ts`（新增）、`recordingQueue.ts`（新增）、`usePhoneRecorder.ts`（新增）
+- **桌面端**：`backend.cjs`、`connection.cjs`、`i18n.js`、`index.html`、`main.cjs`、`pcm.js`、`preload.cjs`、`queue.cjs`、`recording-errors.cjs`（新增）、`renderer.js`、`updater.cjs`
+- **其他**：`.github/workflows/test.yml`、`install-recorder.sh`、`install-recorder.ps1`、`docs/ARCHITECTURE.md`、`docs/PRIVACY*.md`、`CHANGELOG.md`、`README*.md`
+
+未变更的文件，首版行号仍有效，例如 `mcp_server.py`、`portable.py`、`work_store.py`、`client_detect.py`、`connect.py`、`updater.py`、`asr_models.py`、`agent.py`、`permissions.py`、`MemoryCard.tsx`、`ProfileView.tsx`、`ProjectsView.tsx`、`CommitmentsView.tsx`、`SearchView.tsx`、`SourcesView.tsx`、`TagDirectoryView.tsx`、`CommandPalette.tsx`、`Modal.tsx`、`Drawer.tsx`、`ConfirmDialog.tsx`、`router.ts`、`format.ts`、`api.ts`、`styles/index.css`。
+
+### 0.4 本轮核对方法与局限
+
+- **方法**：对首版全部 P0 与高优 P1 用检索 + 读码逐条核对；P2 与部分 P1 未逐条复核，标 ❓。
+- **未覆盖**（与首版一致）：真实设备上的固件运行、Electron 运行时行为、真实 ASR/LLM 模型路径、性能压测、Docker 部署实测。
+- **本轮未修改任何项目文件**，唯一产出是本文件；首版原文保留为 `docs/IMPROVEMENT_PLAN.v1.md`。
+
+---
+
+## 1. 跨端一致性问题（改动必须三端协同）
+
+| # | 问题 | 状态 | 当前证据 / 剩余 | 量 |
+|---|---|---|---|---|
+| X1 | **错误契约三套**：`{error}` / FastAPI `{detail}` / 空 body；无稳定错误码 | 🟡 | 录音通道已有稳定码：桌面 `desktop/src/recording-errors.cjs`（新增）、手机 `web-ui/src/record/recordingApi.ts:6,47`。管理接口仍是字符串 `admin_api.py:117`（`{"error": message, **extra}`），前端仍兼容两种 `web-ui/src/lib/api.ts:11-13`，MCP `ToolError` 无 code。**剩余**：统一 `{"error": {"code","message","params"}}`，保留旧 `error` 字符串一个版本；设备通道也返回 JSON | M |
+| X2 | **鉴权 scope 语义分叉**：WS / 小智用字面量 `write`/`read` | ✅ | `ingest.py:799,863` 改走 `has_scope(principal, "transcript:write")`；`xiaozhi.py:29,357,454,481,492,535,550,570` 改走 `has_any_read` / `has_scope` | S |
+| X3 | **来源名可伪造**：WS 接受 `hello.device` / `?source=` | ✅ | `ingest.py:804` `source = principal.name`；手机页设备名改为只读展示 `web-ui/src/record/RecordApp.tsx:212-218` | S |
+| X4 | **「暂停」三端三种语义** | ✅ | 桌面 `main.cjs:75-76`（`paused` / `uploadBlocked`）+ `renderer.js:827 stopWhenBlocked()`；手机 `usePhoneRecorder.ts:167,179` 收到 `recording_paused` / `recording_disabled` 即停麦；文案统一为「暂停接收 / 恢复接收」「服务端已暂停接收」（`TopBar.tsx:116,128,301`、`OverviewView.tsx:126,388`、`DevicesView.tsx:544,586`、`consoleHelpers.tsx:83`、`RecordApp.tsx:87`）。**剩余**：三端状态徽章的颜色与文案对照表（P2） | M |
+| X5 | **「删除」可恢复性不一致** | 🟡 | 记忆类已统一「移入回收站」：`MemoryCard.tsx:117,125`、`TimelineView.tsx:373,448,456`、`SearchView.tsx:152,160`、`TagDirectoryView.tsx:145,329`；回收站彻底删除已标注「不可恢复」`SystemView.tsx:431-432`。**剩余**：主题删除仍写「已删除主题」（`TagDirectoryView.tsx:145`）、声纹样本与画像事实的措辞、MCP 工具描述区分「移入回收站」与「永久删除」 | M |
+| X6 | **状态接口信息过薄** | 🟡 | `recording_api.py:171-173` 已补 `source_name`。**剩余**：`version`、`paused_reason`、`server_time` | S |
+| X7 | **术语不统一** | ⬜ | `docs/` 仍无 `GLOSSARY.md`；命令面板与侧栏名称仍各自维护 | M |
+| X8 | **i18n 三套词条 + 后端中文消息** | ⬜ | `web-ui/src/i18n/backend.ts:4+` 仍以中文原文作 key；`work_store.py:558 compute_pending_actions` 无 `lang`；客户端 `Accept-Language` 未复核 | L |
+| X9 | **时间 / 时区口径不一** | ⬜ | `recording_api.py:24,64,107` 用 UTC；`admin_api.py:537` 用 `service.tz`；前端一律浏览器时区 | S/M |
+| X10 | **分页语义不一** | ⬜ | `admin_api.py:271`（log 50）、`:395`（trash 50）、`:415`（items 30）；`dashboard.py:48`（20）、`:72`（100）；MCP `mcp_server.py:233` 无 `offset` / `has_more`（service 层已有 `service.py:304-348`） | S |
+| X11 | **配置 / 规则双写且已分歧** | 🟡 | 朗读文本：后端 `admin.py:1249`、前端 `CaptureView.tsx:1520` 已读后端，**剩余** `desktop/src/index.html:78` 硬编码与协议文档；ASR 推荐：后端已提供 `admin.py:298-299`，前端 `CaptureView.tsx` 未使用；doctor `action`：已补 `types.ts:513 action_hash`、`SystemView.tsx:492`、`router.ts:42-47,78-110` | M |
+| X12 | **版本与更新通道不齐** | 🟡 | CI 已补齐：`.github/workflows/test.yml` 含后端 pytest 矩阵、`web-ui` 的 `npm ci` + `typecheck` + `build`、`desktop` 的 `npm test`。**剩余**：固件 manifest 无 `version`、控制台不展示固件版本 | S |
+| X13 | **平台覆盖不一致**（Linux 可下载可更新，但无法配对） | ⬜ | `admin.py:2210` 仍 `if platform not in {"macos", "windows"}`；`:378,1205,2263` 同样只认 macOS / Windows | M |
+
+---
+
+## 2. 后端改进点（`server/`）
+
+### P0（全部已完成）
+
+| # | 改进点 | 状态 | 当前证据 |
+|---|---|---|---|
+| B-1 | ASR 工作线程遇非识别异常静默死亡 | ✅ | `ingest.py:254-287` `_run` / `_process` 整体兜底（`:274` 注释「任何识别错误都不能让工作线程退出」）；`ingest.py:390-395` `stats()` 暴露 `alive`；`doctor.py:70-73` 新增「转写线程」检查 |
+| B-2 | 按时间范围删除误删长期画像与 Agent 活动，且不进回收站 | ✅ | `store.py:2224-2237` `_range_rows` 排除 `kind IN ('profile','activity')`；`store.py:2245-2260` `delete_range` 走 `_snapshot_to_trash` |
+| B-3 | 待确认声纹随音频 24h 清理被级联删除 | ✅ | `store.py:123` 新增 `voice_capture_audio`；`store.py:1787` `purge_audio` 排除待确认声纹音频；`store.py:2235` 范围删除同样排除 |
+| B-4 | WS / 小智通道用旧版字面量 scope | ✅ | `ingest.py:799,863`；`xiaozhi.py:481,492,535,550` |
+| B-5 | `/ws/audio` 允许伪造来源名 | ✅ | `ingest.py:804` `source = principal.name` |
+| B-6 | 看板接口未捕获 `PermissionDenied`，窄权限令牌得到 500 | ✅ | `dashboard.py:80-119` 三个路由均捕 `InvalidInput` → 400、`PermissionDenied` → 403 |
+
+### P1
+
+| # | 改进点 | 状态 | 当前证据 / 剩余 | 量 |
+|---|---|---|---|---|
+| B-7 | 统一错误契约与错误码（X1） | ⬜ | 见 X1：`admin_api.py:117` 仍是字符串错误 | M |
+| B-8 | 设备上传「非 204 即重试」会把 400/413 也无限重试 | 🟡 | 客户端已按状态码分流：`desktop/src/queue.cjs:138-147`（400/409/413 入 `failed/`，401/403 停传并给码）。**剩余**：服务端 4xx 返回 `X-Locket-Retry: no` / `{"retry": false}`，并写入协议文档 | S |
+| B-9 | MCP `search_memory` / `list_commitments` 无分页与 `has_more`（X10） | ⬜ | `mcp_server.py:233,298` 仍只有 `limit`；service 层已有 `service.py:304-348` `search_memory_page` | S |
+| B-10 | MCP 缺 `revert_memory` / `keep_audio` / 回收站 | ⬜ | `mcp_server.py:233-501` 工具清单里没有这三类；`admin_api.py:393-395,441-442` 已有 HTTP 能力 | M |
+| B-11 | 定时整理失败对用户完全不可见 | ✅ | `admin.py:1750-1756` `organize_status` 暴露 `last_attempt_at` / `last_success_at`（及错误字段）；前端 `web-ui/src/console/OrganizeControl.tsx` 展示 | S/M |
+| B-12 | 长任务缺进度 / 取消 / 重试（整理、上传、模型下载、更新） | ⬜ | `admin_api.py` 无 `/jobs`；`asr_models.py` 无 `cancel()` | L |
+| B-13 | 备份只能创建，没有任何恢复入口 | ✅ | 新增 `server/src/locket_server/recovery.py`；`cli.py:909` `locket backup --restore <快照> --into <目录>`；`server/tests/test_recovery_flow.py` | M |
+| B-14 | 迁移档案不含跨客户端项目、画像事实与同步策略 | ⬜ | `portable.py:163-177` sections 仍只有 `settings` / `memories` / `voiceprints`，`version: 1`（无 `schema_version`） | M/L |
+| B-15 | SQLite 写锁无重试，跨进程并发直接 500 | ⬜ | `store.py:539` `busy_timeout = 5000`；`store.py:543-552` `_tx` 无退避重试 | S/M |
+| B-16 | `recording_receipts` 永不清理；麦克风缓冲满时静默丢音频 | ⬜ | `app.py:281-288` `purge` 只清音频与回收站；`store.py:111` 表无 DELETE | S |
+| B-17 | 小智设备重连竞态会误删新连接的注册 | ⬜ | `xiaozhi.py:603` 仍 `self.connections.pop(name, None)`；`session_id` 已有（`:237,380,581`）但未用于移除判断 | S |
+| B-18 | 转写失败无重试入口，24h 后录音被清理 | ✅ | `store.py:106` 新增 `transcription_failures`；`ingest.py:224` `retry_transcription`；`admin.py:1738`；`admin_api.py:384` `POST /transcription/retry`；`store.py:1789` 清理时排除失败录音；前端 `web-ui/src/console/TranscriptionFailures.tsx` | M |
+| B-19 | MCP 运行时消息不随 `lang` 切换（X8） | ⬜ | `work_store.py:558` `compute_pending_actions` 无 `lang`；`mcp_server.py:171-189` 仅资源 / 提示词带 `lang` | M |
+| B-20 | 一键写入客户端配置沿用原文件权限；YAML 整体重写丢注释 | ⬜ | `client_detect.py:648-650,796` 仍 `(path.stat().st_mode & 0o777) or 0o600`；无 `ruamel.yaml` | S/M |
+| B-21 | 生成的 stdio 配置用 `LOCKET_TOKEN`，与「专属环境变量」自相矛盾 | ✅ | `connect.py:71-72` `token_env_name()`；`:223,294` 接受 `token_env`；`:309-318,342,365` 按接入生成独立变量名 | S |
+| B-22 | CLI 能力明显弱于 Web；两个令牌命令默认值不一致 | 🟡 | `cli.py:909` `backup` 已含恢复；仍无 `update` / `search` / `day` / `trash` / `archive` / `organize` 子命令 | M |
+| B-23 | `doctor` 缺运行时健康检查 | 🟡 | `doctor.py:70-73` 已加「转写线程已死」；**剩余** `backlog` / `updates` / `voice_pending` | S |
+| B-24 | `/api/admin/events` 每 2 秒为每个客户端重算全套状态并 `os.walk` 模型目录 | ⬜ | `admin_api.py:545-586` 仍是 `asyncio.sleep(2.0)` 循环；`asr_models.py:227` 仍 `os.walk` | S/M |
+| B-25 | `/api/admin/ask` 把模型失败当 200 正常回答；`int()` 异常原文返回 | ❓ | `admin.py:1655` `ask` / `:1672` `ask_stream` 未逐行复核 | S |
+| B-26 | `desktop-console` 令牌每次打开数据库被静默升级为 owner | ⬜ | `store.py:529-533` 仍执行 `UPDATE tokens SET scopes = 'admin,delete,owner,read,write' WHERE client = 'desktop-console'` | S |
+| B-27 | 更新器无取消 / 断点续传；备份失败仍继续；成功后丢弃回滚目录 | 🟡 | `updater.py:696-697` 已有 `rollback_dir`；无 `cancel()`；回滚目录保留策略未复核 | M |
+
+### P2（16 条摘要，❓ 未逐条复核）
+
+时间格式 / 时区（`store.py:644-650`、`admin.py:1228-1244`、`updater.py:412,427`）；分页默认值（X10）；`q` vs `query`（`admin_api.py:334,412` vs `mcp_server.py:233,370`）；隐式响应包装 `{"items": ...}`（`admin_api.py:155`）；文件上传整段进内存无进度（`admin_api.py:782-783`、`ingest.py:594-652`）；内部 Agent 与 MCP 工具定义重复且默认值已分叉（`agent.py:38-180` vs `mcp_server.py:185-502`）；权限判断散落 6 处（X2 完成后 WS / 小智 / 看板已统一到 `permissions.py`，**部分缓解**）；`allowed_mcp_tools` 与 service 层按 kind 再校验导致「工具可见却 403」；超大文件与领域混杂（`store.py` 4900+ 行、`admin.py` 2400+ 行）；私有 API 调用（`connect.py:673-674`、`portable.py:169,313-337`）；测试覆盖缺口（并发写锁、范围删除与回收站、待确认声纹与 purge 的组合）；图片 / 视频 `planned` 缺方向说明（`admin.py:92-96`）。
+
+---
+
+## 3. 前端功能与一致性改进点（`web-ui/`）
+
+### P0
+
+| # | 改进点 | 状态 | 当前证据 / 剩余 | 量 |
+|---|---|---|---|---|
+| F-1 | 手机录音页令牌被吊销后无限重连 | ✅ | 页面重构为 `record/usePhoneRecorder.ts` + `record/recordingApi.ts`（稳定错误码，如 `recording_unauthorized`）+ `record/recordingQueue.ts`；`usePhoneRecorder.ts:179` 对 `recording_paused` / `recording_disabled` 停麦 | M |
+| F-2 | 「问记忆」历史明文常驻 localStorage，退出登录不清除 | ✅ | `journal/AskView.tsx:91,126` 改用 `sessionStorage`；新增 `lib/askHistory.ts` | S |
+| F-3 | 来源详情「记忆」范围分页 offset 用过滤后长度，会漏记录 | ⬜ | `journal/SourcesView.tsx:147` 仍 `offset: String(items.length)`，`:129,151` 仍客户端过滤（`:154` 已加去重） | S |
+| F-4 | 控制台 6 个视图加载失败后整页空白 | ✅ | 新增 `console/ConsoleLoadError.tsx`（Banner + 「重新加载」），6 个视图全部接入：`ModelsView.tsx:146`、`AgentsView.tsx:1534`、`OverviewView.tsx:144`、`CaptureView.tsx:380`、`DevicesView.tsx`、`SystemView.tsx` | M |
+| F-5 | 体检「前往检查」忽略后端 `action`；深链落到错误页签 | 🟡 | 已补 `types.ts:513 action_hash`、`SystemView.tsx:492` 优先用 `action_hash`、`router.ts:42-47,78-110` 补齐 capture / devices / models 映射。**剩余**：深度体检 `probe=1`、CLI 命令用 CopyBox 展示、快速 / 深度体检拆分 | M |
+| F-6 | 局域网 HTTP 下所有「复制」按钮必然失败 | ✅ | 新增 `lib/copyText.ts`，`components/CopyBox.tsx:1,21` 统一调用 | S |
+| F-7 | 实时状态通道的错误从不展示 | ✅ | `App.tsx:84` 传入 `liveError={!!live.error}` | S |
+
+### P1（按主题归并）
+
+**反馈与错误处理**
+- ⬜ F-8 令牌输入错误无反馈，且错误令牌被回填（`TokenPrompt.tsx:14,17-21`；`App.tsx:28-32,63-67`）→ error 态、标红并清空（S）
+- ❓ F-9 非 owner 用户看到全部 owner-only 操作（`consoleHelpers.tsx:41-47`；`/api/admin/session` 只暴露 `can_delete_day`）→ session 返回 `scopes`，按 scope 禁用；`ApiError` 识别 `owner_only`（M）
+- 🟡 F-10 错误态覆盖不一致 → 控制台加载失败已统一到 `ConsoleLoadError`，其余 toast 类仍分散（M）
+- ❓ F-11 3 处请求竞态无取消 / 序号保护（`CommitmentsView.tsx:61-88`、`ProjectsView.tsx:325-369`、`MemoryInspectorDrawer.tsx:95-134`）（M）
+- ❓ F-12 未保存的编辑被静默丢弃（`MemoryInspectorDrawer.tsx:75-93`、`AgentsView.tsx:2332`、`ProjectsView.tsx:889`）（S）
+- ❓ F-13 开关 / 生成类按钮可重复提交（`ModelsView.tsx:105-118`、`DevicesView.tsx:285-293`、`SystemView.tsx:462-468`）（S）
+- ❓ F-14 数字 / 必填项无前端校验，发出 `NaN` / `null`（`ModelsView.tsx:120-138`、`CaptureView.tsx:462-472,543-553`、`SystemView.tsx:449-460`、`LlmConfigForm.tsx:173-191`、`AgentsView.tsx:1334-1356`）（M）
+
+**一致性（文案、术语、样式）**
+- ✅ F-15 「暂停 / 恢复收音」3 套文案 → 已统一为「暂停接收 / 恢复接收」（服务端）与「暂停麦克风 / 恢复麦克风」（本机），证据见 X4
+- 🟡 F-16 「删除」对应 3 种可恢复性（X5）→ 记忆类已统一，剩余见 X5（M）
+- ❓ F-17 破坏性按钮两套样式（`variant="danger"` vs ghost + 红字，`SystemView.tsx:1439,1485`）→ 增加 `danger-ghost` 并统一（S）
+- ❓ F-18 「编辑 / 修改」两种叫法（`MemoryCard.tsx:339` vs `MemoryInspectorDrawer.tsx:160`、`ProfileView.tsx:364`）（S）
+- ❓ F-19 同一麦克风在卡片与表格显示不同状态文案（`format.ts:100-112` vs `consoleHelpers.tsx:81-91`）；Overview 直接显示原始 `kind`（`OverviewView.tsx:374`）（S）
+- 🟡 F-20 「立即整理」3 处实现 2 套文案 → `OrganizeControl.tsx` 本轮已改，其余两处未复核（S）
+- ❓ F-21 网络接入设置在 `DesktopSetup.tsx:148-308` 与 `DevicesView.tsx:242-328,1014-1059` 重复约 200 行 → 抽公共组件（M）
+- ⬜ F-22 ASR 推荐与语言表前端硬编码且已与后端分歧（X11）→ 后端已提供 `admin.py:298-299`，前端改用即可（M）
+- ❓ F-23 命令面板覆盖不全、名称与侧栏不一致、引用废弃 hash、无 ↑/↓ 键盘导航（M）
+
+**功能缺口（后端已有但前端未暴露）**
+- ⬜ F-24 `POST /api/admin/voice/capture/start` 零引用（`admin_api.py:366`）→ 每台在线设备加「让设备开始录制」+ 倒计时（M）
+- ⬜ F-25 `POST /api/admin/tokens`（通用令牌）未接入（前端只有 `apiGet("/api/admin/tokens")` 与 `/revoke`）→ 「高级 · 自定义音频接入」入口（S）
+- ⬜ F-26 `keep:false`（取消保存录音）未接入（`admin_api.py:442`）→ 接入切换并持久化展示（S）
+- ⬜ F-27 回收站不支持批量（后端 `ids` 已支持）→ `SystemView.tsx:416,439` 仍单条，多选 + 批量恢复 / 清除（S）
+- ❓ F-28 画像事实只能看 `active`（`ProfileView.tsx:112` vs `admin_api.py:350-351`）→ 加「已取代 / 全部」筛选（S）
+- ⬜ F-29 `settings.modules`（图片 / 视频「暂未开放」）从未展示 → 在「数据去哪里」列出支持类型（S）
+- ❓ F-30 TTS 无配置入口（`ModelsView.tsx:355-362` 只读）→ 补 `POST /api/admin/tts` 或明确标注由 `locket.toml` 决定（S/M）
+- ❓ F-31 未选本地模型时无法保存识别语言（`CaptureView.tsx:1127-1131`）（S）
+- ❓ F-32 语义检索阈值 `min_score` 只读无入口（S）
+- ❓ F-33 列表分页 3 套模式；时间线全量渲染无虚拟滚动（L）
+- ❓ F-34 `live.status` 每次变化都触发 `/api/admin/inputs` 重拉，Overview 与 TopBar 合并口径不同（M）
+- ❓ F-35 命令面板搜索命中只跳到日期，不定位具体记忆 → `?focus=<id>`（M）
+- ⬜ F-36 Modal / Drawer 无焦点陷阱 / 初始焦点 / 滚动锁 / 焦点还原；Esc 会同时关闭两层 → 全仓无 `createPortal` / focus trap（M）
+- ❓ F-37 AgentsView 令牌表与审计日志无搜索 / 分页，「标志」译法不一致（S）
+- 🟡 F-38 退出登录不清除其它本地偏好 → AskView 已改 `sessionStorage`；`OnboardingCard.tsx` 本轮已改，能否重新显示未复核（S）
+
+### P2（20 条摘要，❓ 未逐条复核）
+
+i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`，无 CI 约束）；中文标点半角 / 全角混用；无 `prefers-reduced-motion`；Toast 错误用 `role="status"`；Journal 导航缺 `aria-current`（全仓仅 `ConsoleApp.tsx` 有）；Badge `cloud` tone 语义冲突；排序无控件且升降序不统一；`useJournalReview` 60 秒轮询触发整表重载；时间线空状态标题不含日期；日历无方向键 / `role="grid"`；项目合并 / 撤销合并无确认；「清空对话」无确认；导出 / 导入无进度与体积预检；时区为自由文本；`SegmentedControl` 缺 `tabpanel` / `aria-controls`；「结束日期」两处语义相反；保存按钮层级不统一；手机录音页状态文案硬编码中文未走 `t()`（该页有语言切换按钮）。
+
+---
+
+## 4. 客户端改进点（`desktop/` · 手机录音页 · `firmware/`）
+
+> 桌面端 `node --check` 与 `npm test` 当前为 **28/28 通过**（首版时为 23）。
+
+### P0（全部已完成）
+
+| # | 改进点 | 状态 | 当前证据 |
+|---|---|---|---|
+| C-1 | 客户端更新与安装的完整性校验可被镜像整体替换 | ✅ | `updater.cjs:86,107` 校验文件用 `findStrictAsset("SHA256SUMS.txt")` 且只认 `github.com`；`backend.cjs:57` 同样构造 `github.com` 期望地址；`install-recorder.sh:53` 强制镜像 HTTPS。**剩余（中期）**：minisign / TUF |
+| C-2 | 录音中退出 / 崩溃 / 自动更新丢弃未落盘音频 | ✅ | `main.cjs:333` 向 renderer 发 `recorder:flush`；`before-quit` 先 `flushRecording()` 再退出；`render-process-gone` 走 `stopRecording()` + `queue.recoverPartial()` + reload |
+| C-3 | 待上传队列：单条永久失败阻塞整条队列；重新配对后旧录音变孤儿 | ✅ | `queue.cjs:21,36` 新增 `failed/` 死信目录；`:138-147` 400/409/413 入死信并继续，401/403 立即停传并给错误码；`renderer.js:151-154` 显示「待上传 N 段 / 上传失败 N 段（原件已保留）」+「打开失败录音目录」 |
+| C-4 | 手机录音页断线期间直接丢帧 | ✅ | 新增 `record/recordingQueue.ts`（IndexedDB，约 5 分钟上限）；`RecordApp.tsx:226,285,290` 提供「补传本机缓存」与说明文案 |
+| C-5 | 手机录音页设备名称可伪造来源名 | ✅ | `RecordApp.tsx:212-218` 设备名只读（占位「连接后显示设备名称」）；服务端 `ingest.py:804` 只认 `principal.name` |
+
+### P1
+
+**平台与安装**
+- ⬜ C-6 Linux 客户端可下载 / 可更新但无法配对（X13）→ 后端放开 + 控制台入口 + Linux 安装脚本（M）
+- ⬜ C-7 桌面端硬编码 `127.0.0.1:8765`（`main.cjs:27`）→ 支持端口输入 / 读取 `locket.toml`、探测常见端口（M）
+- ⬜ C-8 安装的本机后端不开机自启；无诊断入口（无 `setLoginItemSettings`、无 `service install`、无「打开日志目录」）→ 安装后 `service install`（可开关）+ 诊断入口（M）
+
+**录音体验**
+- ✅ C-9 服务端暂停 / 关闭网络录音时桌面端仍继续录音并堆缓存 → 已统一：`main.cjs:75-76` 暴露 `paused` / `uploadBlocked`，`renderer.js:827` `stopWhenBlocked()` 停录；手机端 `usePhoneRecorder.ts:167,179` 同样停麦
+- ⬜ C-10 桌面端没有暂停 / 继续、录音时长与音量指示（电平与计时只服务声纹：`index.html:79-81`、`renderer.js:465-468`）→ 补主录音的暂停 / 计时 / 电平条（M）
+- 🟡 C-11 离线缓存上限约 1 小时且无预警 → `queue.cjs:8-9,71` 已有 `MAX_CLIPS` / `MAX_CLIP_BYTES` 上限；**剩余** 80% 预警、上限可配置（S）
+- 🟡 C-12 录音时间戳用墙钟 + 字节数推算 → `queue.cjs:66` 已校验时间范围；**剩余** 改用 `AudioContext.currentTime` + `timeOrigin`（S）
+- ⬜ C-13 声纹录入结果字段被丢弃（`duration_s` / `has_vector`）→ 显示字段与「模型未就绪」提示（S）
+- 🟡 C-14 声纹朗读文本四处硬编码 → 后端 `admin.py:1249` + 前端 `CaptureView.tsx:1520` 已收敛；**剩余** `desktop/src/index.html:78` 与协议文档（S）
+- ⬜ C-15 声纹 25 秒自动停止无提示且与后端 120 秒上限不一致（`renderer.js:49 VOICE_MAX_S = 25`）（S）
+
+**错误提示与安全**
+- ⬜ C-16 麦克风错误一律「请检查权限」；代理 5xx 被误报为「后端版本不支持」（`renderer.js:253,431`；`backend.cjs:71-90`）→ 按 `error.name` 分支 + 「打开系统麦克风设置」；`probe` 区分 5xx / 404 / 超时（S/M）
+- 🟡 C-17 桌面端把 owner 级控制台令牌写进浏览器 URL 与剪贴板 → `connection.cjs:144-151` 仍把 `console_token` 拼进 URL；`main.cjs:466-468` 复制到剪贴板无自动清空；`store.py:2687` 仍签发 `["owner"]`。**剩余**：签发最小权限 console 令牌、剪贴板 60 秒清空（M）
+- ⬜ C-18 令牌落盘未校验安全存储后端（无 `getSelectedStorageBackend()` 检查）→ 不安全则拒绝保存 `console_token`（S）
+- 🟡 C-19 局域网 HTTP 明文传输令牌与音频 → `connection.cjs:30-32,100-102` 已校验协议与网段；一次性警告与确认未复核（S）
+- 🟡 C-20 服务端中文错误在英文界面不翻译 → 新增 `recording-errors.cjs` + `i18n.js`；客户端 `Accept-Language` 未复核（M）
+
+**可见性与更新**
+- 🟡 C-21 配对状态与设备身份在桌面端不可见，也没有「解除配对」→ 已有「重新授权」（`renderer.js:89`）；**剩余** 显示设备名 / 配对状态 / 令牌时间 + 「解除配对并清除本地令牌」（S）
+- ⬜ C-22 客户端更新只能手动检查、只有文字进度、不可取消、失败无指引（`renderer.js:117-118` 文本进度，无 `<progress>`、无取消）（M）
+- 🟡 C-23 关闭窗口即退出应用 → `main.cjs:626-631` 录音中关闭改为最小化（不再丢录音）；**剩余** 默认关闭到托盘、托盘 tooltip 反映状态（`main.cjs:130,140` 仍是固定文案）（S/M）
+- ❓ C-24 未利用的后端能力（`/api/admin/desktop/config` 兜底、`force=false` 更新检查、自身输入源状态）（S/M）
+- ⬜ C-25 `desktop/README.md:9-10` 仍描述已删除的「导入接入配置」流程；`i18n.js` 死词条；`queue.cjs:76` 旧文案（S）
+
+**固件**
+- ⬜ C-26 ESP32-C3 测试固件：配置只在 RAM（`main.c` 无 `nvs_get` / `nvs_set`，README 明写「设备重启后需重新配置」）、样本上限 5 秒（`main.c:34 MAX_SECONDS 5`）、上传结果只打日志（`main.c:225`）、屏幕只有线条无文字（`main.c:55-59`）→ NVS 持久化或自助配网、上限提到 15–30 秒并本地校验、解析状态码与 `error` 并在 OLED 显示（M）
+- ⬜ C-27 S3 固件只有二进制，无源码与构建说明（目录仅 `locket-recorder.bin` / `README.md` / `SHA256SUMS` / `recover_clock.py`）→ 以 patch / 组件形式入库 + `idf.py` 构建步骤 + 刷机脚本（L）
+- ⬜ C-28 `docs/HARDWARE.md:3-29` 与实际固件矛盾（仍写 3.5 寸屏、未确认引脚）→ 拆分为「已支持板型」与「待确认板型」（S）
+- ⬜ C-29 两款固件长按手势 / 时长 / 反馈不一致（S3 长按 `+` 1.5 秒、上限 120 秒、有离线排队；C3 按住 BOOT 4–5 秒、上限 5 秒、无排队）→ 统一并加三端对照表（M）
+
+### P2（9 条摘要，❓ 未逐条复核）
+
+死 i18n 词条（桌面 14 条 + Web 6 条）并加「无未使用词条」测试；启动失败对话框与托盘初始语言固定中文；队列 `.tmp` 与空分区不清理；无麦克风设备选择与录音前测试；健康检查固定间隔无退避、无「上次同步时间」；Linux 托盘失败被静默吞掉且无安装脚本；三端状态徽章语义不统一（X4 剩余）。
+
+---
+
+## 5. 网页端美化计划（`web-ui/` 视觉与交互）
+
+### 5.1 现状评估：设计系统成熟度 **6.5 / 10**（本轮复核，数字未变）
+
+| 维度 | 分 | 依据（括号内为本轮复核值） |
+|---|---|---|
+| 颜色令牌化 | 9/10 | 全仓 0 个硬编码 `#rrggbb`、0 个 Tailwind 调色板类；4 套主题变量齐备（`styles/index.css:16-145`） |
+| 深色模式 | 6/10 | 机制完整，但 Console 深色 `--accent` 作文字仅 ≈3.7:1（AA 失败）；`--accent-fg` 在 css 定义 3 处、**tsx 使用 0 处** |
+| 间距 / 圆角 / 字号体系 | 4/10 | 无 spacing / radius / font-size 令牌；`text-[11px]` **46 处**；`.lk-card` / `.lk-btn` 用裸 rem |
+| 组件基类 | 6/10 | 有 `.lk-card/.lk-btn/.lk-input/.lk-pill/.lk-banner/.table-wrap`，内嵌面板配方在 tsx 内联重复约 45 次 |
+| 排版与信息密度 | 5/10 | 正文无阅读宽度约束（`max-w-[68ch]` **0 处**）；长摘要不截断（`line-clamp` 全仓 7 处，记忆卡正文是否折叠待确认）；时间线没有时间轴结构 |
+| 动效与反馈 | 3/10 | `animate-spin` **56 处**、0 个骨架屏；Modal / Drawer / Toast 硬切；`prefers-reduced-motion` **0 处** |
+| 响应式 | 5/10 | 断点止于 `xl`；手机导航横向滚动无提示；触控目标普遍 < 44px |
+| 无障碍视觉 | 5/10 | 全局 focus ring 被 `CommandPalette.tsx:245` 的 `outline-none` 覆盖（**仍存在**）；Modal / Drawer 无焦点陷阱；多数 `label` 无 `htmlFor` |
+| 品牌与数据可视化 | 3/10 | `public/` 只有 `pcm-worklet.js`，**无 favicon / theme-color / description**；Overview 零图表；日历密度只用 1px 圆点 |
+
+**三个全局性问题（决定阶段顺序，均未处理）**
+
+1. **令牌没有桥接到 Tailwind v4 的 `@theme`**（`index.css` 中 `@theme` **0 处**），导致 800+ 处 `text-[var(--…)]` 任意值写法。
+   ⚠️ **技术陷阱**：`data-mode` 挂在内层 div（`App.tsx:76`），`data-theme` 挂在 `<html>`（`theme.ts:29`）。直接写 `@theme { --color-canvas: var(--bg-canvas) }` 会让 Console 模式覆盖失效，**必须用 `@theme inline`**，或把 `data-mode` 一并写到 `<html>`。
+2. **CSS 变量块 4 份、每份 2 套选择器**（`index.css:13-15,47-49,81-82,114-115`），新增一个语义色要改 4 处。
+3. **动效层完全缺失**：无 `@keyframes`、无 `--motion-*`、无 reduced-motion 兜底。
+
+### 5.2 分阶段计划（全部未开始）
+
+#### Phase 1 — 设计令牌与基类（不逐页手改，全局收益）· **M（约 1 天）**
+
+- `styles/index.css` 重写：新增 `@theme inline`（颜色别名 `--color-canvas/-elevated/-secondary/-ink/-muted/-hairline/-accent/-accent-fg/-accent-soft/-ok-*/-warn-*/-bad-*/-cloud-*/-local-*`；`--radius-card/-control/-pill`；`--shadow-card/-overlay/-popover`；`--font-editorial/-mono`；`--text-micro`（取代 46 处 `text-[11px]`）、`--text-body`（取代 `text-[15px]`）；`--ease-out`、`--duration-fast/-base/-slow`）。
+- 4 套主题块收敛为 `[data-theme][data-mode]` 双属性挂 `<html>`（`theme.ts` 一起写），每块补齐 `--accent-fg`、`--overlay`、`--origin-*`。
+- `.lk-*` 全部改用令牌；新增 `.lk-panel`（替换 45 处内联面板配方）、`.lk-surface-interactive`、`.lk-table`（行 hover + sticky th + `th[scope]`）、`.lk-skeleton`、`.lk-ring`、`.lk-num`（`tabular-nums`）。
+- 末尾追加 `@media (prefers-reduced-motion: reduce)` 与 `@media (pointer: coarse)`（最小 44px 命中区）两段兜底。
+- 一次性 codemod（脚本，不入库）：8 类高频任意值替换、`text-[11px]`→`text-micro`、`break-all`→`break-words [overflow-wrap:anywhere]`、裸 `shadow-xs/xl/2xl`→语义阴影。
+- **验收**：`npm run typecheck` + `npm run build` 通过；4 套主题 × 3 入口（journal / console / record）截图与改动前像素级近似；`text-[var(` < 40 处、`text-[11px]` 与 `break-all` 归零；Console 深色 `text-accent-fg` 对 canvas ≥ 4.5:1。
+- **风险**：中。`@theme inline` 用错会静默丢 Console 主题 → 先写最小验证页确认 `bg-canvas` 在 Console 深色下是 `#0F1115`；保留 `data-mode` 双写一周。
+
+#### Phase 2 — 核心页面重做（Journal 时间线 + Console Overview）· **L（2–3 天）**
+
+- Timeline / MemoryCard：阅读列 `max-w-[68ch]`；时间轴（竖线 + 节点 + 按小时 sticky 分段）；正文 `line-clamp-6` + 「展开 / 收起」；操作栏桌面 hover 显隐、移动端收进「⋯」；5 类 callout 由「左边框颜色」改为「图标 + `--callout-*` 令牌」；骨架屏替换 spinner；抽屉历史补「修改后」并复用 `lib/diff.ts` 做行级 diff。
+- Overview：管线句子 → 4 个 KPI 卡（`tabular-nums` + 失败率语义色）；`dl` 计数（`OverviewView.tsx:422,441,471`）→ 统计卡；新增「近 14 天记忆量」纯 SVG 柱状图 + 「存储占用」条；加载态 → 骨架。
+  > 本轮复核：`OverviewView.tsx:204` 已有 4 列状态卡条，但仍是控制卡（麦克风等），不是 KPI 数字块。
+- 日历：1px 圆点 → 4 档密度；加载态 "·" → spinner / 骨架；触屏 44px；移动端底部 sheet。
+- 空状态统一走 `EmptyState`。
+- **验收**：1440×900 下一屏 ≥ 4 条记忆且摘要行宽 ≤ 75 中文字符；长记忆（>600 字）默认折叠；Overview 首屏 ≥ 3 个大数字 + 1 张趋势图；切换日期无布局跳变。
+- **风险**：中。`line-clamp` 与 `whitespace-pre-wrap` 组合需回归；趋势图数据若无按日统计接口，先用 `status.counts` 前端累加或加轻量接口。
+
+#### Phase 3 — 动效 / 响应式 / 无障碍 · **L（2–3 天）**
+
+- 动效层：`@keyframes lk-fade-in/-scale-in/-slide-in-right/-sheet-up/-toast-out/-shimmer/-pulse`，全部受 reduced-motion 兜底；Modal / Drawer / Toast / Popover 加 `data-state` 与退场延迟卸载；Toast 悬停暂停计时；按钮 active / disabled / focus-visible 补齐；列表删除过渡。
+- 对话框无障碍：新增 `lib/useDialogFocus.ts`（焦点陷阱 + 初始焦点 + `aria-labelledby` + 背景锁滚 + 焦点还原），三处共用；Esc 用栈只关最上层（与 F-36 合并做）。
+- 响应式：手机导航统一为横向滚动 + 渐隐遮罩 + 激活项自动居中；顶栏窄屏把「主题 / 语言 / 退出」收进「⋯」；Drawer `< 640px` 变底部 sheet；表格移动端卡片化；`2xl` 容器放宽到 1440px；录音页安全区留白、输入框与按钮 44px、电平改 rAF 节流 + `role="meter"`、「正在录音」脉冲指示。
+- 无障碍补齐：去掉 `CommandPalette.tsx:245` 的 `outline-none` 并补 ↑/↓ + `aria-activedescendant`；`SegmentedControl` 补 roving tabindex / `aria-controls`；Journal 导航补 `aria-current`；Toast 关闭按钮 aria-label 改「关闭提示」；全部 `label` 补 `htmlFor`（约 60 处）；Console 深色 59 处 `text-[var(--accent)]` 迁到 `--accent-fg`。
+- **验收**：开启「减少动态效果」后无旋转 / 位移；纯键盘可完成 ⌘K → ↑↓ → Enter → Esc 并还原焦点，Modal / Drawer 内 Tab 不逃逸；375×812 下顶栏单行、抽屉为底部 sheet、录音按钮不被 Home Indicator 遮挡、可点元素 ≥ 44px；axe 扫描 0 个 critical / serious。
+
+#### Phase 4 — 品牌与数据可视化 · **M–L（1.5–2.5 天）**
+
+- `public/favicon.svg` + `apple-touch-icon.png` + `og-image.png`；`index.html` / `record.html` 补 meta；顶栏换新 SVG 标 + 一句话副标题；4 张空状态插画；图标尺寸三档（16/14/12）+ 统一 `stroke-width`；修命令面板 3 个入口共用 `Mic` 的问题；重出 `docs/images/*.png`（截图已过期）。
+- 自绘音频播放器（播放键 + 可拖动进度 + 时间 + 波形 / 峰值条），替换被压到 `h-8` 的原生 `<audio controls>`；Overview 趋势图交互（tooltip、7/30 天切换）；日历密度图例；Profile / Projects 占比条。
+- **验收**：标签页 / 主屏图标正确、分享有卡片；播放器在三大浏览器深浅色下外观一致且可键盘操作；README 截图与当前 UI 一致。
+
+### 5.3 快速见效清单（单条 < 1 小时，合计约 5 小时；本轮逐条复核）
+
+| # | 项目 | 状态 | 现状证据 | 预估 |
+|---|---|---|---|---|
+| 1 | Console 深色补用 `--accent-fg #60A5FA`（唯一 WCAG AA 硬失败） | ⬜ | css 定义 3 处，tsx 使用 **0 处** | 10 min |
+| 2 | 追加 `prefers-reduced-motion` 与 `pointer: coarse` 两段全局兜底 | ⬜ | `index.css` 中 **0 处** | 10 min |
+| 3 | 删掉 `CommandPalette.tsx:245` 的 `outline-none` | ⬜ | 仍存在（1 处） | 2 min |
+| 4 | Journal 导航补 `aria-current`、Toast 关闭按钮 aria-label | 🟡 | `aria-current` 仅 `ConsoleApp.tsx` 有，Journal 导航未补 | 10 min |
+| 5 | `text-[11px]` → `text-xs`（46 处） | ⬜ | 仍 46 处 | 20 min |
+| 6 | `break-all` → `break-words [overflow-wrap:anywhere]`（12 处） | ⬜ | 仍 12 处 | 15 min |
+| 7 | 记忆卡正文 `line-clamp-6` + 「展开」 | 🟡 | 全仓 `line-clamp` 7 处，记忆卡正文是否已折叠待确认 | 40 min |
+| 8 | 记忆流阅读宽度 `max-w-[68ch]` | ⬜ | **0 处** | 15 min |
+| 9 | Overview 管线句子 → 4 个 KPI 数字块 | 🟡 | `OverviewView.tsx:204` 已有 4 卡条，但非 KPI 数字；`dl` 计数仍在 | 45 min |
+| 10 | 补 favicon + `theme-color` + description | ⬜ | `public/` 仅 `pcm-worklet.js`；`index.html` 无相关 meta | 30 min |
+
+（备选：给 Modal / Drawer / Toast 加 150ms 淡入 — 40 min）
+
+### 5.4 已经做得好、不要动的部分
+
+颜色纪律极高（0 硬编码色值、0 调色板类、0 内联 `style={{}}`）；`data-theme × data-mode` 四象限主题结构正确；组件封装齐全（Button / Card / Badge / Banner / EmptyState / SegmentedControl / Modal / Drawer / Toast / ConfirmDialog / CopyBox）；`router.ts:42-122` 的旧 hash 兼容层完善；`lib/diff.ts` 已存在可直接复用；`.font-editorial` 衬线标题是有效的品牌抓手。
+
+---
+
+## 6. 能力对等性缺口
+
+### 6.1 后端 API / MCP / CLI
+
+| 能力 | HTTP | MCP | CLI | 缺口（本轮更新） |
+|---|---|---|---|---|
+| 检索 | ✅（limit / offset / has_more） | ⚠️ 仅 limit | ❌ | MCP 无分页（B-9）；CLI 无直接检索 |
+| 记忆修改 / 回滚 | ✅ update / correct / revert / history | ⚠️ update / history | ❌ | MCP 无 revert；CLI 全缺 |
+| 回收站 | ✅ list / restore / purge | ❌ | ❌ | MCP / CLI 均缺 |
+| 保存录音 | ✅ keep | ❌（内部 Agent 有） | ✅ | MCP 缺 |
+| 备份恢复 | ✅ | ❌ | ✅ | **已补**：`locket backup --restore`（B-13 完成） |
+| 档案导入导出 | ✅ | ❌ | ❌ | CLI / MCP 缺；不含项目数据（B-14） |
+| 在线更新 | ✅ | ❌ | ❌ | Docker / 无浏览器用户无法更新（B-22） |
+| 立即整理 | ✅ | ⚠️ 仅记忆 | ⚠️ 仅画像 | CLI 不能触发摘要整理 |
+| 转写失败重试 | ✅ | ❌ | ❌ | **已补**：`POST /transcription/retry` + 控制台（B-18 完成）；CLI / MCP 未暴露 |
+| 声纹 | ✅ 全量 | ⚠️ 仅 forget | ⚠️ 无阈值 | MCP 不能录入 / 查看样本 |
+| 语义检索开关 / 下载 | ✅ | ❌ | ❌ | MCP / CLI 缺 |
+| 局域网 / Tailscale / 公网 | ✅ | ⚠️ 仅 set_network | ❌ | CLI 缺 |
+
+### 6.2 三端输入能力
+
+| 能力 | 桌面客户端 | 手机浏览器 | ESP32 / Xiaozhi | 缺口（本轮更新） |
+|---|---|---|---|---|
+| 配对方式 | 一次性链接（10 分钟） | 扫码链接（长期有效） | 一次性配网地址 / 6 位码；C3 无自助配网 | 三套机制三种叫法；手机链接无过期 |
+| 令牌作用域 | `transcript:write` + 可选 owner | `write` | `write` / `read,write` | **已统一鉴权判断**（X2）；词汇仍三套；桌面 console_token 权限过大（C-17） |
+| 来源身份 | `principal.name` | `principal.name` | 设备令牌 | **已堵住伪造**（X3） |
+| 令牌持久化 | safeStorage 加密 | 仅 sessionStorage | S3 存设备；C3 仅 RAM | 手机关标签即失效；C3 重启丢失 |
+| 暂停 / 继续 | ❌（无主录音暂停） | ✅（本地 + 服务端推送） | S3 BOOT 静音；C3 无 | 桌面缺失（C-10）；**服务端暂停语义已统一**（X4） |
+| 离线缓存与补传 | ✅ 落盘队列 + 死信 | ✅ IndexedDB 约 5 分钟 | S3 microSD；C3 无 | **手机已补**（C-4）；C3 仍缺（C-26） |
+| 时钟同步 | 每段 `Recorded-At-Ms` 头 | ✅ 补传带原始时间 | `GET /xiaozhi/recording/time/` | 桌面仍用墙钟推算（C-12） |
+| 声纹录入 | ✅（25 秒上限） | ❌ | S3（120 秒、离线排队）；C3（5 秒） | 手机缺口；时长 25 / 120 / 5 三套 |
+| 声纹结果反馈 | 固定文案，忽略 `has_vector` | — | S3 有文案；C3 无 | 桌面未利用字段（C-13） |
+| 客户端自更新 | 手动检查 + 增量 / 全量回退 | 随服务端 | 手动刷机 | 桌面无自动检查 / 进度 / 取消；固件无版本与通道 |
+| 解除配对 / 吊销 | ❌（仅「重新授权」） | ❌ | ❌ | 桌面无解除配对入口（C-21） |
+| 日志 / 自检 | 仅错误文案给路径 | ❌ | 串口日志 | 客户端无诊断入口（C-8） |
+| 平台覆盖 | macOS / Windows / Linux 打包与更新 | 任意现代浏览器（需 HTTPS） | S3 / C3 | 配对仍仅 macOS / Windows（X13） |
+
+### 6.3 后端能力 vs 前端暴露
+
+**未接入**：`POST /api/admin/voice/capture/start`、`POST /api/admin/desktop/config`、`POST /api/admin/tokens`（创建）、`GET /api/admin/doctor?probe=1`、`POST /api/admin/keep {keep:false}`、`settings.asr.recommended_for_language`、`settings.asr.language_catalog`、`settings.modules`、`settings.search.min_score`、`403 {owner_only}`。
+
+**部分接入**：`/api/admin/session`（scope 暴露待确认）、`/trash` 批量 `ids`、`/log?limit=`、`/items` 批量、`/profile/facts?status=`。
+
+**本轮新增已接入**：`POST /transcription/retry`（转写失败重试）、`organize_status` 的失败与时间字段、备份恢复入口。
+
+---
+
+## 7. 实施路线图（按当前代码重排）
+
+> 原则不变：**先止损（数据不丢、线程不死、鉴权一致），再统一契约与术语，最后做体验与美化。** 每批结束应能独立发布。
+
+### 第 1 批 · 止损 —— ✅ 已完成（2026-12-09）
+
+- 后端 B-1 ~ B-6、客户端 C-1 ~ C-5、前端 F-1 / F-6 / F-7 全部落地（证据见 §2 ~ §4）。
+- **验收结果**：后端 `uv run pytest` 705 通过 / 1 跳过；`web-ui` `tsc --noEmit` 0 错误；`desktop` `node --test` 28/28 通过。
+- **遗留**：第 8 条「三端语义与文案」中的术语表与个别措辞（X5、X7）并入第 2 批。
+
+### 第 2 批 · 契约与术语统一（5–7 天）—— 下一步
+
+- X1 错误契约 + 错误码（含 B-7）；B-8 服务端 4xx 重试标记；X6 状态接口补字段；X8 i18n（错误码化、MCP `lang`、客户端 `Accept-Language`）；X9 时间 / 时区；X10 分页（含 B-9）；X5 「删除」术语收尾；X7 `docs/GLOSSARY.md` + 导航单一数据源；X11 剩余（前端改用后端 ASR 推荐字段、朗读文本收敛到后端）；F-22。
+- 配套：F-10 / F-16 / F-17 / F-18 / F-19 / F-20 文案与样式统一；C-14 / C-20 提示对齐。
+- **验收**：同一错误在三端显示一致且可操作；同一动作三端同名同义；`docs/GLOSSARY.md` 与接口契约表落地；MCP 检索可翻页且返回 `has_more`。
+
+### 第 3 批 · 可观测性与可恢复性（4–6 天）
+
+- B-12 长任务进度 / 取消 / 重试；B-15 写锁重试；B-16 回执清理与丢帧计数；B-17 小智重连竞态；B-23 `doctor` 补 backlog / updates / voice_pending；B-24 事件推送降载；B-25 `/api/admin/ask` 失败语义；B-27 更新器取消与回滚保留。
+- 前端：F-3 分页 offset 修正；F-9 按 scope 禁用；F-11 ~ F-14 竞态 / dirty / busy / 校验。
+- 客户端：C-8 诊断入口与开机自启；C-11 队列预警；C-12 时间戳；C-21 配对信息与解除配对。
+- **验收**：`locket doctor` 能发现「转写线程已死 / 积压 / 有更新 / 待确认声纹」；控制台可一键恢复备份（已具备）；范围删除不动画像且可恢复（已具备）。
+
+### 第 4 批 · 便利性补齐（5–8 天）
+
+- 后端：B-10 MCP revert / keep / trash；B-14 档案含项目数据；B-19 MCP `lang`；B-20 配置写入安全；B-22 CLI 补齐；B-26 `desktop-console` 令牌不再静默升级。
+- 前端：F-24 设备端声纹录制；F-25 通用令牌；F-26 `keep:false`；F-27 回收站批量；F-28 ~ F-32 缺口；F-33 分页与长列表；F-35 深链定位；F-36 对话框无障碍；F-37 搜索分页；F-38 引导卡可恢复。
+- 客户端：C-6 Linux 配对；C-7 端口探测；C-10 暂停 / 时长 / 电平；C-13 / C-15 声纹；C-16 麦克风错误分支；C-17 最小权限 console 令牌；C-18 安全存储校验；C-19 局域网警告；C-22 更新体验；C-23 关闭到托盘；C-25 文档与死词条。
+- **验收**：三端能力对等性表中的缺口清零或明确标注为「设计如此」。
+
+### 第 5 批 · 网页端美化（6–10 天，可与第 4 批并行）
+
+- 先做 5.3 的 10 条快速见效项（约 5 小时，其中 4 条已部分完成），即可获得大部分感知提升。
+- 再按 Phase 1（1 天）→ Phase 2（2–3 天）→ Phase 3（2–3 天）→ Phase 4（1.5–2.5 天）推进。**Phase 1 建议先行**（会改动大量类名），且与功能批次分开提交。
+
+### 第 6 批 · 固件与工程化（按硬件排期）
+
+- C-26 C3 固件持久化与结果反馈；C-27 S3 源码与构建；C-28 文档拆分；C-29 手势统一。
+- X12 剩余：固件 manifest 加 `version` 并在控制台展示。
+- C-1 中期：引入 minisign / TUF。
+
+---
+
+## 8. 附录：核对覆盖与局限
+
+- **本轮覆盖**：首版全部 P0（后端 6、前端 7、客户端 5）与跨端一致性 X1–X13 逐条核对；P1 中约 60 条逐条核对，其余标 ❓；P2 摘要未逐条复核。
+- **本轮新增证据来源**：`git diff --name-only e6e8b80`（确定行号漂移范围）、后端 `uv run pytest`（705 通过 / 1 跳过）、`web-ui` `tsc --noEmit`（0 错误）、`desktop` `node --test`（28/28）。
+- **未覆盖**（与首版一致）：真实设备上的固件运行验证、Electron 运行时行为（未启动应用）、真实 ASR / LLM 模型路径（`-m slow`）、性能压测、Docker 部署实测。
+- **已知局限**：标 ❓ 的条目沿用首版结论，实施前需按行号再确认一次；工作量（S / M / L）沿用首版估算，未按已完成部分折算。
+- **版本关系**：首版原文保留为 `docs/IMPROVEMENT_PLAN.v1.md`（未纳入 git）；本文件为当前有效版本。
