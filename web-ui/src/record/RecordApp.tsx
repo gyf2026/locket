@@ -110,7 +110,7 @@ function RecordScreen() {
             </span>
             <div>
               <div className="text-sm font-semibold leading-tight">Locket</div>
-              <div className="text-[11px] text-[var(--text-muted)]">{t("手机录音")}</div>
+              <div className="text-xs text-[var(--text-muted)]">{t("手机录音")}</div>
             </div>
           </div>
 
@@ -168,7 +168,7 @@ function RecordScreen() {
                 />
               </div>
               {phase === "recording" && (
-                <div className="mt-2.5 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                <div className="mt-2.5 inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
                   <Lock className="h-3 w-3" aria-hidden="true" />
                   <span>
                     {wakeLockActive ? t("屏幕常亮已开启") : t("屏幕常亮不可用")}

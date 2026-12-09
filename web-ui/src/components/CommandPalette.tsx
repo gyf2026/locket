@@ -183,7 +183,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
               className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--bg-secondary)] cursor-pointer"
             >
               <span className="flex items-center gap-2.5">
-                <PenLine className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <PenLine className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                 <span className="font-medium text-[var(--text-primary)]">{t("记一条新记忆")}</span>
               </span>
               <span className="text-xs text-[var(--text-muted)]">{t("网页手记")}</span>
@@ -196,7 +196,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
               className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--bg-secondary)] cursor-pointer"
             >
               <span className="flex items-center gap-2.5">
-                <Search className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <Search className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                 <span>{t("按回车搜索「{0}」", query.trim())}</span>
               </span>
               <ArrowRight className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
@@ -205,7 +205,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
 
           {(hits.length > 0 || searching) && (
             <div>
-              <div className="px-3 py-1 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <div className="px-3 py-1 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
                 {t("搜索记忆")} {searching ? `· ${t("读取中…")}` : ""}
               </div>
               <div className="space-y-0.5">
@@ -239,7 +239,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
           )}
 
           <div>
-            <div className="px-3 py-1 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <div className="px-3 py-1 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
               {t("页面跳转")}
             </div>
             {filteredCommands.length > 0 ? (
@@ -267,7 +267,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
           </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-secondary)]/50 px-4 py-2 text-[11px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-secondary)]/50 px-4 py-2 text-xs text-[var(--text-muted)]">
           <span>⌘K / Ctrl+K</span>
           <span>{t("按 Esc 关闭")}</span>
         </div>

@@ -56,7 +56,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           <div
             key={item.id}
             role="status"
-            className={`pointer-events-auto flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm shadow-lg ${
+            className={`lk-anim-rise pointer-events-auto flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm shadow-lg ${
               item.bad
                 ? "border-[var(--bad-border)] bg-[var(--bad-bg)] text-[var(--bad-fg)]"
                 : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"

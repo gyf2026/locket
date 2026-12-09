@@ -37,7 +37,7 @@ export function Drawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs"
+      className="lk-anim-fade fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       onClick={(e) => {
@@ -45,7 +45,7 @@ export function Drawer({
       }}
     >
       <aside
-        className={`flex h-full w-full ${widthClass} flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-2xl`}
+        className={`lk-anim-drawer flex h-full w-full ${widthClass} flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-2xl`}
       >
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-4">
           <h2 className="m-0 text-base font-semibold">{title}</h2>

@@ -247,7 +247,7 @@ export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewPro
                             onClick={() =>
                               navigateTo(`#/journal/search?${new URLSearchParams({ person })}`)
                             }
-                            className="rounded-full bg-[var(--accent-soft)]/60 px-2 py-0.5 text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                            className="rounded-full bg-[var(--accent-soft)]/60 px-2 py-0.5 text-xs text-[var(--accent)] hover:underline cursor-pointer"
                           >
                             @{person}
                           </button>

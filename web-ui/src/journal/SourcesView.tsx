@@ -410,7 +410,7 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
                 {displayName}
               </div>
               {displayName !== src.name && (
-                <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                <div className="truncate font-mono text-xs text-[var(--text-muted)]">
                   {src.name}
                 </div>
               )}

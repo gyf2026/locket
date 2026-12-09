@@ -350,7 +350,7 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
               }
             >
               <div className="space-y-4">
-                <div className="whitespace-pre-wrap text-[15px] leading-relaxed text-[var(--text-primary)]">
+                <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
                   {primary.body || primary.text}
                 </div>
 
@@ -498,7 +498,7 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
                       <span>{t("检测到画像冲突（新观察与已锁定或同键事实不一致）")}</span>
                       <Badge>{factCategoryLabel(conflict.category, t)}</Badge>
                       {conflict.fact_key && (
-                        <span className="font-mono text-[11px]">{conflict.fact_key}</span>
+                        <span className="font-mono text-xs">{conflict.fact_key}</span>
                       )}
                     </div>
                     <div>
@@ -564,7 +564,7 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge tone="accent">{factCategoryLabel(fact.category, t)}</Badge>
                           {fact.fact_key && (
-                            <span className="rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                            <span className="rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 font-mono text-xs text-[var(--text-muted)]">
                               {fact.fact_key}
                             </span>
                           )}

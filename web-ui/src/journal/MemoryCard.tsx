@@ -193,7 +193,7 @@ export function MemoryCard({
           {startClock}
         </time>
         {endClock && endClock !== startClock && (
-          <span className="font-mono text-[11px] text-[var(--text-muted)]">– {endClock}</span>
+          <span className="font-mono text-xs text-[var(--text-muted)]">– {endClock}</span>
         )}
         <div className="ml-auto md:ml-0 md:pt-1">
           <Badge tone={KIND_TONE[item.kind] ?? "neutral"}>{kindLabel(item.kind, t)}</Badge>
@@ -235,7 +235,7 @@ export function MemoryCard({
           {bodyText && (
             <div className="space-y-1">
               <p
-                className={`m-0 max-w-[68ch] whitespace-pre-wrap text-[15px] leading-relaxed text-[var(--text-primary)]/95 ${
+                className={`m-0 max-w-[68ch] whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]/95 ${
                   bodyLong && !expanded ? "line-clamp-6" : ""
                 }`.trim()}
               >

@@ -690,7 +690,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
         <h1 className="m-0 text-xl font-semibold tracking-tight">{t("系统与数据")}</h1>
         <SegmentedControl<SystemTab>
           value={activeTab}
@@ -717,7 +717,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             <Card
               title={
                 <span className="flex items-center gap-1.5">
-                  <ArrowUpCircle className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  <ArrowUpCircle className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                   <span>{t("版本与在线更新")}</span>
                 </span>
               }
@@ -1106,7 +1106,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           <Card
             title={
               <span className="flex items-center gap-1.5">
-                <Stethoscope className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <Stethoscope className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                 <span>{t("运行环境体检")}</span>
               </span>
             }
@@ -1171,7 +1171,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                           <p className="m-0 text-xs text-[var(--text-muted)]">{tb(detailText)}</p>
                         )}
                         {item.hint && (
-                          <p className="m-0 text-xs text-[var(--accent)]">{tb(item.hint)}</p>
+                          <p className="m-0 text-xs text-[var(--accent-fg)]">{tb(item.hint)}</p>
                         )}
                       </div>
                       {hash && (

@@ -34,7 +34,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+      className="lk-anim-fade fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       onClick={(e) => {
@@ -42,7 +42,7 @@ export function Modal({
       }}
     >
       <div
-        className={`lk-card w-full ${maxWidthClass} max-h-[90vh] flex flex-col overflow-hidden shadow-2xl`}
+        className={`lk-card lk-anim-rise w-full ${maxWidthClass} max-h-[90vh] flex flex-col overflow-hidden shadow-2xl`}
       >
         {(title !== undefined) && (
           <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">

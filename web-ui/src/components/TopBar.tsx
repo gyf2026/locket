@@ -206,7 +206,7 @@ export function TopBar({
             <button
               type="button"
               onClick={() => navigateTo("#/console/system?tab=general")}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] transition-opacity hover:opacity-85"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-85"
               title={t("发现正式新版本 v{0}，点击前往更新", status.update.latest_version)}
             >
               <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />

@@ -325,6 +325,15 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 
 验收：深浅色下强调色文字清晰；同一页面内字号不超过四档；弹窗 / 抽屉 / 提示条有统一过渡；`typecheck` / `build` / `test_web.py` 通过。
 
+进度（2026-12-09）：第 3 批已完成，`typecheck` / `build` / `test_web.py`（8 passed）通过；同样未在浏览器实跑。落地情况：
+
+- 强调色文字：三套主题补齐 `--accent-fg`（Journal Light `#2D5A47`、Journal Dark `#5FB38E`、Console Light `#1D4ED8`，Console Dark 原有 `#60A5FA`），控制台与共享组件共 29 处强调色文字改用该变量。
+- 字号：`src` 下 45 处 11px 归入 12px（`text-xs`），2 处 15px 归入 14px（`text-sm`）。
+- 表格：表头加底色、行悬停加底色与过渡、末行去掉下边框；外部 Agent 审计日志「内容」列截断并保留 `title` 提示。现有 6 张表没有数字列，操作列原本已右对齐，未做改动。
+- 动效：弹窗、抽屉、提示条、Toast 统一 150 毫秒淡入 / 上浮 / 侧滑（`lk-anim-fade` / `lk-anim-rise` / `lk-anim-drawer`）。
+- 层级：设备、模型、系统三个页头加下分隔；权限预设卡、服务商卡加悬停边框。
+- 标签页：新增 `public/favicon.svg`，控制台与手机录音页补 `theme-color`、页面描述和图标引用。
+
 ### 5.5 风险
 
 - 保活后隐藏的视图仍会响应状态推送，要保证隐藏时只渲染、不发请求。

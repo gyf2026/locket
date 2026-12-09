@@ -28,7 +28,7 @@ export function Banner({ tone = "info", children, actions, className = "" }: Ban
   return (
     <div
       role={tone === "bad" ? "alert" : "status"}
-      className={`${TONE_CLASS[tone]} flex flex-wrap items-start justify-between gap-3 ${className}`.trim()}
+      className={`lk-anim-rise ${TONE_CLASS[tone]} flex flex-wrap items-start justify-between gap-3 ${className}`.trim()}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         {TONE_ICON[tone]}

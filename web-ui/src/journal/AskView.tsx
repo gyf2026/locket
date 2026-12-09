@@ -368,7 +368,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                         : "border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                       <span>{turn.role === "user" ? t("我") : t("记忆仓库")}</span>
                       {isLatestStreaming && (
                         <span className="inline-flex items-center gap-1.5 font-normal normal-case text-[var(--accent)]">
@@ -399,7 +399,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                     {/* Clickable citations */}
                     {turn.citations && turn.citations.length > 0 && (
                       <div className="space-y-1.5 border-t border-[var(--border-hairline)]/60 pt-2.5">
-                        <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                        <div className="text-xs font-medium text-[var(--text-muted)]">
                           {t("参考记忆")}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
@@ -412,7 +412,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
                             >
                               <BookOpen className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
-                              <span className="font-mono text-[11px] text-[var(--text-muted)]">{cit.id}</span>
+                              <span className="font-mono text-xs text-[var(--text-muted)]">{cit.id}</span>
                               {cit.title && <span className="max-w-44 truncate">{cit.title}</span>}
                             </button>
                           ))}
@@ -447,7 +447,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                                     key={item.id}
                                     className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2"
                                   >
-                                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                                    <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
                                       {item.kind && <Badge>{kindLabel(item.kind, t)}</Badge>}
                                       {item.time && <span>{fmtTime(item.time, lang)}</span>}
                                     </div>

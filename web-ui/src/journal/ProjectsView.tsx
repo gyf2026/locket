@@ -219,7 +219,7 @@ function DecisionRow({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             {decision.key && (
-              <span className="rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+              <span className="rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 font-mono text-xs text-[var(--text-muted)]">
                 {decision.key}
               </span>
             )}
@@ -265,7 +265,7 @@ function DecisionRow({
               className="rounded border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 px-2.5 py-2 text-xs text-[var(--text-muted)]"
             >
               <div className="line-through">{h.text}</div>
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
                 {h.source && <Badge>{h.source}</Badge>}
                 <span>
                   {fmtTime(h.valid_from, lang)} → {h.valid_until ? fmtTime(h.valid_until, lang) : "—"}
@@ -665,7 +665,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
                   <span>{t("关联目录：")}</span>
                   {detailProject.workspace_paths.map((p) => (
-                    <span key={p} className="rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 font-mono text-[11px]">
+                    <span key={p} className="rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 font-mono text-xs">
                       {p}
                     </span>
                   ))}
@@ -791,7 +791,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge>{fact.category}</Badge>
                         {fact.fact_key && (
-                          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          <span className="font-mono text-xs text-[var(--text-muted)]">
                             {fact.fact_key}
                           </span>
                         )}
@@ -903,7 +903,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
                         )}
 
                         {upd.merged_sources && upd.merged_sources.length > 1 && (
-                          <div className="rounded bg-[var(--bg-secondary)]/45 px-2.5 py-1.5 text-[11px] text-[var(--text-muted)]">
+                          <div className="rounded bg-[var(--bg-secondary)]/45 px-2.5 py-1.5 text-xs text-[var(--text-muted)]">
                             {t("已折叠同源/去重上报 ({0})：", upd.merged_sources.length)}
                             {upd.merged_sources
                               .map(
@@ -1304,7 +1304,7 @@ function ProjectCard({
             {name}
           </h2>
           {project.repo_fingerprint && (
-            <span title={project.repo_fingerprint} className="mt-1 flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+            <span title={project.repo_fingerprint} className="mt-1 flex items-center gap-1 text-xs text-[var(--text-muted)]">
               <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate font-mono">{project.repo_fingerprint}</span>
             </span>
@@ -1320,7 +1320,7 @@ function ProjectCard({
             </p>
           )}
           {project.last_occurred_at && (
-            <time dateTime={project.last_occurred_at} className="mt-2 block text-[11px] tabular-nums text-[var(--text-muted)]">
+            <time dateTime={project.last_occurred_at} className="mt-2 block text-xs tabular-nums text-[var(--text-muted)]">
               {fmtTime(project.last_occurred_at, lang)}
             </time>
           )}

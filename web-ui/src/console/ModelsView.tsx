@@ -227,7 +227,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
         <h1 className="m-0 text-xl font-semibold tracking-tight">{t("模型与处理")}</h1>
         <SegmentedControl
           value={activeTab}

@@ -25,7 +25,7 @@ export function TokenPrompt({ onSubmitted }: TokenPromptProps) {
       <Card
         title={
           <span className="inline-flex items-center gap-2">
-            <KeyRound className="h-5 w-5 text-[var(--accent)]" aria-hidden="true" />
+            <KeyRound className="h-5 w-5 text-[var(--accent-fg)]" aria-hidden="true" />
             <span>{t("需要令牌")}</span>
           </span>
         }

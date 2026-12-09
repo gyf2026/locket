@@ -292,7 +292,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
           </summary>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
           <div className="space-y-1">
-            <label htmlFor="search-kind" className="block text-[11px] font-medium text-[var(--text-muted)]">
+            <label htmlFor="search-kind" className="block text-xs font-medium text-[var(--text-muted)]">
               {t("类型")}
             </label>
             <select
@@ -312,7 +312,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="search-source" className="block text-[11px] font-medium text-[var(--text-muted)]">
+            <label htmlFor="search-source" className="block text-xs font-medium text-[var(--text-muted)]">
               {t("来源筛选")}
             </label>
             <select
@@ -334,7 +334,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="search-topic" className="block text-[11px] font-medium text-[var(--text-muted)]">
+            <label htmlFor="search-topic" className="block text-xs font-medium text-[var(--text-muted)]">
               {t("主题筛选")}
             </label>
             <input
@@ -348,7 +348,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="search-person" className="block text-[11px] font-medium text-[var(--text-muted)]">
+            <label htmlFor="search-person" className="block text-xs font-medium text-[var(--text-muted)]">
               {t("人物筛选")}
             </label>
             <input
@@ -362,7 +362,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="search-since" className="block text-[11px] font-medium text-[var(--text-muted)]">
+            <label htmlFor="search-since" className="block text-xs font-medium text-[var(--text-muted)]">
               {t("开始日期")}
             </label>
             <input
@@ -376,7 +376,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="search-until" className="block text-[11px] font-medium text-[var(--text-muted)]">
+            <label htmlFor="search-until" className="block text-xs font-medium text-[var(--text-muted)]">
               {t("结束日期（含当天）")}
             </label>
             <input

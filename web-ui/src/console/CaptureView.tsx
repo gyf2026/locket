@@ -1025,7 +1025,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                         </p>
                       )}
                       {m.languages && (
-                        <div className="text-[11px] text-[var(--text-muted)]">
+                        <div className="text-xs text-[var(--text-muted)]">
                           {t("支持语言")}: {tb(m.languages)}
                         </div>
                       )}
@@ -1038,7 +1038,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                             href={m.official_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent-fg)]"
                           >
                             <span>{t("开源地址")}</span>
                             <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -1049,7 +1049,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                             href={m.mirror_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent-fg)]"
                           >
                             <span>{t("镜像地址")}</span>
                             <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -1100,7 +1100,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       <span className="text-xs font-medium text-[var(--text-muted)]">
                         {t("识别语言设置")}
                       </span>
-                      <span className="text-[11px] text-[var(--text-muted)]">
+                      <span className="text-xs text-[var(--text-muted)]">
                         {t("切换语言将即时更新下方推荐模型")}
                       </span>
                     </div>
@@ -1418,7 +1418,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                            <Laptop className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                            <Laptop className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                             <span>{t("Mac / Windows 客户端")}</span>
                           </span>
                           <Badge tone="accent">{t("设备端录制")}</Badge>
@@ -1443,7 +1443,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                            <Radio className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                            <Radio className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                             <span>{t("小智 / ESP32 设备")}</span>
                           </span>
                           <Badge>{t("长按录制")}</Badge>
@@ -1468,7 +1468,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                            <FileText className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                            <FileText className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                             <span>{t("语音转文字界面")}</span>
                           </span>
                           <Badge>{t("已有对话补录")}</Badge>
@@ -1493,7 +1493,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                            <Mic className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                            <Mic className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                             <span>{t("本机浏览器 / 历史录音")}</span>
                           </span>
                           <Badge>{t("通用样本 / 补录")}</Badge>

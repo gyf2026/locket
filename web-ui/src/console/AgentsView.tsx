@@ -246,11 +246,11 @@ function PermissionPresetSelector({
               className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
                 active
                   ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-secondary)]"
+                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--text-muted)]/40 hover:bg-[var(--bg-secondary)]"
               }`}
             >
               <div className="text-xs font-semibold text-[var(--text-primary)]">{t(preset.label)}</div>
-              <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+              <div className="mt-0.5 text-xs leading-snug text-[var(--text-muted)]">
                 {t(preset.description)}
               </div>
             </button>
@@ -296,7 +296,7 @@ function PermissionGranularEditor({
                   >
                     <td className="px-3 py-2">
                       <div className="text-xs font-medium text-[var(--text-primary)]">{title}</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">{hint}</div>
+                      <div className="text-xs text-[var(--text-muted)]">{hint}</div>
                     </td>
                     <td className="px-3 py-2 text-center">
                       <input
@@ -334,7 +334,7 @@ function PermissionGranularEditor({
             />
             <div>
               <div className="font-medium text-[var(--text-primary)]">{t("仅删自己创建的记录")}</div>
-              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">delete:own</div>
+              <div className="mt-0.5 text-xs text-[var(--text-muted)]">delete:own</div>
             </div>
           </label>
 
@@ -347,7 +347,7 @@ function PermissionGranularEditor({
             />
             <div>
               <div className="font-medium text-[var(--text-primary)]">{t("管理 Locket")}</div>
-              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              <div className="mt-0.5 text-xs text-[var(--text-muted)]">
                 {t("允许修改设置与接入")}
               </div>
             </div>
@@ -374,7 +374,7 @@ function PermissionGranularEditor({
                 </span>
                 <Badge tone="bad">{t("高敏感")}</Badge>
               </div>
-              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              <div className="mt-0.5 text-xs text-[var(--text-muted)]">
                 {hasAdmin ? t("可删除其他 Agent 或录音记忆") : t("需先勾选「管理 Locket」")}
               </div>
             </div>
@@ -427,7 +427,7 @@ function SyncPolicyEditor({
     <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs font-semibold text-[var(--text-primary)]">{t("记忆同步")}</div>
-        <span className="text-[11px] text-[var(--text-muted)]">
+        <span className="text-xs text-[var(--text-muted)]">
           {t("Agent 可调用 MCP get_my_permissions 实时读取规则，无需轮换令牌")}
         </span>
       </div>
@@ -627,7 +627,7 @@ function SyncStatusCell({
       </div>
 
       {syncConfig.last_sync_note && (
-        <div className="max-w-xs truncate text-[11px] text-[var(--text-muted)]" title={syncConfig.last_sync_note}>
+        <div className="max-w-xs truncate text-xs text-[var(--text-muted)]" title={syncConfig.last_sync_note}>
           {syncConfig.last_sync_note}
         </div>
       )}
@@ -693,7 +693,7 @@ function SetupInstructions({
           </div>
         </details>
       ) : (
-        <p className="m-0 text-[11px] text-[var(--text-muted)]">
+        <p className="m-0 text-xs text-[var(--text-muted)]">
           {t("当前为远程或容器接入，请使用上方的 HTTP/HTTPS 方式（stdio 仅适用于与 Locket 同机的本机客户端）。")}
         </p>
       )}
@@ -1568,7 +1568,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         closeOnEscape={!createOpen && editingToken === null}
         title={
           <span className="inline-flex items-center gap-2">
-            <Wand2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+            <Wand2 className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
             <span>{t("添加接入")}</span>
           </span>
         }
@@ -1593,7 +1593,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             {/* Column 1: Local AI Platforms */}
             <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Laptop className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <Laptop className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                 <span>{t("本机 AI 平台接入")}</span>
               </div>
 
@@ -1637,12 +1637,12 @@ export function AgentsView({ live }: AgentsViewProps) {
                               )}
                             </div>
                             {item.config_path && (
-                              <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                              <div className="truncate font-mono text-xs text-[var(--text-muted)]">
                                 {item.config_path}
                               </div>
                             )}
                             {item.reason && (
-                              <div className="text-[11px] text-[var(--text-muted)]">
+                              <div className="text-xs text-[var(--text-muted)]">
                                 {tb(item.reason)}
                               </div>
                             )}
@@ -1692,7 +1692,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             {/* Column 2: Other Terminal / Remote AI Platforms */}
             <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <ExternalLink className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <ExternalLink className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                 <span>{t("其他终端 AI 接入")}</span>
               </div>
               <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -1706,7 +1706,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                     className="justify-start"
                     onClick={() => openCreateModal(cid, "remote")}
                   >
-                    <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                    <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
                     <span className="truncate">{clientLabel(cid, t)}</span>
                   </Button>
                 ))}
@@ -1716,7 +1716,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             {/* Column 3: Online Personal Agents */}
             <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Globe className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <Globe className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                 <span>{t("个人 Agent 接入")}</span>
               </div>
               <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -1730,7 +1730,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                     className="justify-start"
                     onClick={() => openCreateModal(item.client, "online")}
                   >
-                    <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                    <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
                     <span className="truncate">{t(item.labelKey)}</span>
                   </Button>
                 ))}
@@ -1977,7 +1977,7 @@ export function AgentsView({ live }: AgentsViewProps) {
           <Card
             title={
               <span className="flex items-center gap-1.5">
-                <KeyRound className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <KeyRound className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
                 <span>{createdResult.name}</span>
               </span>
             }
@@ -2251,7 +2251,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                         {opt.page && (
                           <button
                             type="button"
-                            className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent)] hover:underline"
+                            className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent-fg)] hover:underline"
                             onClick={() => {
                               setCreateOpen(false);
                               navigateTo(targetHash);
@@ -2300,7 +2300,7 @@ export function AgentsView({ live }: AgentsViewProps) {
               <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/30 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
-                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent-fg)]" aria-hidden="true" />
                     <span>{t("根据当前权限与同步规则实时生成")}</span>
                     {loadingCreatePreview && (
                       <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -2356,7 +2356,9 @@ export function AgentsView({ live }: AgentsViewProps) {
                       </td>
                       <td className="font-mono text-xs">{entry.actor}</td>
                       <td className="font-mono text-xs">{entry.action}</td>
-                      <td className="text-xs text-[var(--text-muted)] break-all">{entry.detail}</td>
+                      <td className="max-w-md truncate text-xs text-[var(--text-muted)]" title={entry.detail}>
+                        {entry.detail}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -2472,7 +2474,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                   }));
                 }}
               />
-              <p className="m-0 text-[11px] text-[var(--text-muted)]">
+              <p className="m-0 text-xs text-[var(--text-muted)]">
                 {t("可直接编辑当前语言提示词；点击「恢复默认模板」将随上方权限与同步设置自动生成。")}
               </p>
             </div>

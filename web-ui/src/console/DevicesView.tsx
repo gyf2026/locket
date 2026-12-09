@@ -455,7 +455,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
         <div className="flex flex-wrap items-center gap-3">
           {isChildPage && (
             <Button onClick={() => setTab("devices")}>
@@ -509,7 +509,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 <button key={platform ?? tab} type="button" onClick={() => platform
                   ? navigateTo("#/console/devices?tab=desktop&platform=" + platform) : setTab(tab)}
                   className="flex min-w-0 items-start gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 text-left transition-colors hover:border-[var(--accent)]">
-                  <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                  <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold">{t(title)}</span>
                     <span className="mt-1 block text-xs leading-relaxed text-[var(--text-muted)]">{t(note)}</span>
@@ -560,7 +560,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         {row.remove ? (
-                          <button type="button" className="cursor-pointer break-all text-left font-medium text-[var(--accent)] hover:underline"
+                          <button type="button" className="cursor-pointer break-all text-left font-medium text-[var(--accent-fg)] hover:underline"
                             onClick={() => openDevice(row.name)}>{inputDisplayName(row.name, t)}</button>
                         ) : <span className="break-all font-medium">{inputDisplayName(row.name, t)}</span>}
                         {row.name === "mic" ? (
@@ -903,7 +903,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                               href="https://tailscale.com/download"
                               target="_blank"
                               rel="noopener"
-                              className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                              className="inline-flex items-center gap-1 text-[var(--accent-fg)] hover:underline"
                             >
                               <span>{t("下载 Tailscale")}</span>
                               <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -945,7 +945,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                                     href={ts.url}
                                     target="_blank"
                                     rel="noopener"
-                                    className="text-[var(--accent)] hover:underline"
+                                    className="text-[var(--accent-fg)] hover:underline"
                                   >
                                     {ts.url}
                                   </a>

@@ -152,7 +152,7 @@ export function MiniCalendarPopover({ selectedDate, onSelectDate }: MiniCalendar
             </button>
           </div>
 
-          <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-medium text-[var(--text-muted)]">
+          <div className="grid grid-cols-7 gap-1 text-center text-xs font-medium text-[var(--text-muted)]">
             {weekdays.map((wd) => (
               <div key={wd} className="py-1">
                 {wd}

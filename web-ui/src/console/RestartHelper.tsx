@@ -105,7 +105,7 @@ export function RestartProgressModal({
     <Modal open={open} onClose={() => {}} title={mode === "process" ? t("正在重启进程…") : t("正在重启…")} maxWidthClass="max-w-sm">
       <div className="space-y-4 py-1">
         <div className="flex items-center gap-3">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-fg)]">
             <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
           </span>
           <div className="min-w-0 flex-1 space-y-1">

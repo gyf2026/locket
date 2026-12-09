@@ -778,7 +778,7 @@ export function MemoryInspectorDrawer({
                           {entry.before.text}
                         </div>
                         {(entry.before.tags?.topic?.length || entry.before.tags?.person?.length) && (
-                          <div className="flex flex-wrap gap-1 pt-1 text-[11px] text-[var(--text-muted)]">
+                          <div className="flex flex-wrap gap-1 pt-1 text-xs text-[var(--text-muted)]">
                             {entry.before.tags?.topic?.map((tag) => (
                               <span key={`ht:${tag}`}>#{tag}</span>
                             ))}

@@ -219,7 +219,7 @@ export function LlmConfigForm({
               className={`flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
                 active
                   ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-secondary)]"
+                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--text-muted)]/40 hover:bg-[var(--bg-secondary)]"
               }`}
             >
               <div className="flex w-full items-center justify-between gap-1">
@@ -230,7 +230,7 @@ export function LlmConfigForm({
                   <Badge tone="accent">{t("当前")}</Badge>
                 )}
               </div>
-              <div className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]">
+              <div className="mt-1 text-xs leading-snug text-[var(--text-muted)]">
                 {preset.local
                   ? t("本地")
                   : preset.id === "custom"
@@ -271,7 +271,7 @@ export function LlmConfigForm({
                 href={currentPreset.key_url}
                 target="_blank"
                 rel="noopener"
-                className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                className="inline-flex items-center gap-1 text-[var(--accent-fg)] hover:underline"
               >
                 <span>{t("下载 Ollama")}</span>
                 <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -313,7 +313,7 @@ export function LlmConfigForm({
                   href={currentPreset.key_url}
                   target="_blank"
                   rel="noopener"
-                  className="inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:underline"
+                  className="inline-flex items-center gap-1 text-xs text-[var(--accent-fg)] hover:underline"
                 >
                   <span>{t("去获取密钥")}</span>
                   <ExternalLink className="h-3 w-3" aria-hidden="true" />
