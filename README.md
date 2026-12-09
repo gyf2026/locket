@@ -182,6 +182,16 @@ uv run locket backup                              # consistent online SQLite bac
 uv run locket status                              # inspect service and module health
 ```
 
+### Restore a database snapshot
+Download a SQLite snapshot from **System → Backups and Trash**. Restore validates the snapshot and requires a new data directory.
+
+```sh
+uv run locket backup --restore "./backup.sqlite3" --into "./locket-restored"
+LOCKET_DATA_DIR="./locket-restored" uv run locket serve --no-browser
+```
+
+On Windows PowerShell, set `$env:LOCKET_DATA_DIR = "./locket-restored"` before starting. Stop any old instance using the same port. The snapshot includes transcripts, memories and projects. Move original audio, service configuration and model files separately.
+
 ## Docker
 
 Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (macOS, Windows) or Docker Engine (Linux), then run from the repository root:

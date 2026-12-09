@@ -74,6 +74,7 @@ export interface StatusResponse {
   sources: SourceStatus[];
   pipeline: {
     alive?: boolean;
+    retryable?: number;
     queued?: number;
     processed?: number;
     failed?: number;
@@ -664,6 +665,9 @@ export interface VoiceStatus {
 export interface OrganizeStatus {
   pending: number;
   refresh_pending: number;
+  last_attempt_at?: string | null;
+  last_success_at?: string | null;
+  error?: "model" | "processing" | null;
   busy: boolean;
   enabled: boolean;
 }

@@ -31,7 +31,7 @@ import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtClock, shiftDate, speakerName, todayStr } from "../lib/format";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import type { DayResponse, MemoryItem, SegmentsResponse, SettingsResponse } from "../lib/types";
+import type { DayResponse, MemoryItem, SegmentsResponse } from "../lib/types";
 import { navigateTo } from "../router";
 import { AudioUploadModal } from "./AudioUploadModal";
 import { BatchTagModal } from "./BatchTagModal";
@@ -96,7 +96,6 @@ export function TimelineView({
   const [organizing, setOrganizing] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [profilePreview, setProfilePreview] = useState<MemoryItem | null>(null);
-  const [onboardingSettings, setOnboardingSettings] = useState<SettingsResponse | null>(null);
 
   // Raw transcript collapsible section state
   const [transcriptOpen, setTranscriptOpen] = useState(openTranscript);
@@ -224,24 +223,7 @@ export function TimelineView({
     };
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (
-      live.status &&
-      live.status.counts.segments === 0 &&
-      live.status.counts.summaries === 0 &&
-      !onboardingSettings
-    ) {
-      apiGet<SettingsResponse>("/api/admin/settings")
-        .then((res) => {
-          if (!cancelled) setOnboardingSettings(res);
-        })
-        .catch(() => {});
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [live.status, onboardingSettings]);
+
 
   useEffect(() => {
     if (transcriptOpen) {
@@ -508,18 +490,9 @@ export function TimelineView({
       }
     : null;
 
-  const showOnboarding = Boolean(
-    live.status &&
-      onboardingSettings &&
-      live.status.counts.segments === 0 &&
-      live.status.counts.summaries === 0 &&
-      !onboardingSettings.llm.enabled &&
-      !onboardingSettings.asr.model,
-  );
-
   return (
     <div className="space-y-6">
-      <OnboardingCard visible={showOnboarding} />
+      <OnboardingCard live={live} />
       {/* Editorial Day Header */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
         <div className="flex flex-wrap items-center gap-2">

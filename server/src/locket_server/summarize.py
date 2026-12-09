@@ -16,7 +16,7 @@ from .corrections import contains_term, normalized, unique_aliases
 from .llm import ChatClient, LLMError
 from .phonetics import suggestions
 from .store import MemoryItem, Segment, Store
-from .timeutil import from_iso
+from .timeutil import from_iso, to_iso
 
 log = logging.getLogger(__name__)
 
@@ -164,35 +164,59 @@ class Summarizer:
         job = self.store.get_job(SUMMARY_JOB)
         cursor = int(job.cursor) if job and job.cursor else 0
         segments = self.store.segments_after(cursor, limit=SUMMARY_SEGMENT_LIMIT, for_summary=True)
-        written = 0
-        refresh_failed = False
-        for mid, revision in self.store.summary_refreshes():
-            window = [
-                Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
-                        item.language, item.text, item.speaker, item.speaker_label)
-                for item in self.store.summary_transcript(f"m:{mid}", limit=SUMMARY_SEGMENT_LIMIT)
-            ]
-            refreshed = self._organize_window(window, now, cursor, refresh=(mid, revision))
-            if refreshed is None or refreshed < 0:
-                refresh_failed = refreshed is None
-                break
-            written += refreshed
-        for window in self._windows(self.store.unorganized_corrections(), now, timedelta(0)):
-            result = self._organize_window(window, now, cursor, retry_skipped=True)
-            if result is None or result < 0:
-                refresh_failed = refresh_failed or result is None
-                break
-            written += result
-        for window in self._windows(segments, now, self.settle if settle is None else settle):
-            saved = self._organize_window(window, now, cursor)
-            if saved is None:
-                return None if written == 0 else written
-            if saved < 0:
-                break
-            job = self.store.get_job(SUMMARY_JOB)
-            cursor = int(job.cursor) if job and job.cursor else 0
-            written += saved
-        return None if refresh_failed and written == 0 else written
+        attempted = False
+        error: str | None = None
+
+        def organize(window: list[Segment], at: datetime, after: int, **kwargs: Any) -> int | None:
+            nonlocal attempted, error
+            attempted = True
+            try:
+                result = self._organize_window(window, at, after, **kwargs)
+            except Exception:
+                error = "processing"
+                raise
+            if result is None:
+                error = "model"
+            return result
+
+        try:
+            written = 0
+            refresh_failed = False
+            for mid, revision in self.store.summary_refreshes():
+                window = [
+                    Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
+                            item.language, item.text, item.speaker, item.speaker_label)
+                    for item in self.store.summary_transcript(f"m:{mid}", limit=SUMMARY_SEGMENT_LIMIT)
+                ]
+                refreshed = organize(window, now, cursor, refresh=(mid, revision))
+                if refreshed is None or refreshed < 0:
+                    refresh_failed = refreshed is None
+                    break
+                written += refreshed
+            for window in self._windows(self.store.unorganized_corrections(), now, timedelta(0)):
+                result = organize(window, now, cursor, retry_skipped=True)
+                if result is None or result < 0:
+                    refresh_failed = refresh_failed or result is None
+                    break
+                written += result
+            for window in self._windows(segments, now, self.settle if settle is None else settle):
+                saved = organize(window, now, cursor)
+                if saved is None:
+                    return None if written == 0 else written
+                if saved < 0:
+                    break
+                job = self.store.get_job(SUMMARY_JOB)
+                cursor = int(job.cursor) if job and job.cursor else 0
+                written += saved
+            return None if refresh_failed and written == 0 else written
+        finally:
+            if attempted:
+                previous = self.store.get_status().get("organize_health", {}).get("value", {})
+                self.store.set_status("organize_health", {
+                    "last_attempt_at": to_iso(now),
+                    "last_success_at": to_iso(now) if error is None else previous.get("last_success_at"),
+                    "error": error,
+                })
 
     def _previous_context(self, window: list[Segment]) -> tuple[MemoryItem, list[Segment]] | None:
         sources = sorted({s.source for s in window if s.source})
@@ -662,7 +686,7 @@ class Summarizer:
         try:
             reply = self.chat.chat([{"role": "system", "content": system}, {"role": "user", "content": content}])
         except LLMError as err:
-            log.warning("LLM 调用失败,下一轮重试: %s", err)
+            log.warning("LLM 调用失败,下一轮重试 错误类型=%s", type(err).__name__)
             return None
         text = (reply.content or "").strip()
         return "" if text.lower() in EMPTY_REPLIES else text

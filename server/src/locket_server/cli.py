@@ -713,6 +713,22 @@ def cmd_backup(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def cmd_restore_backup(args: argparse.Namespace) -> int:
+    from .recovery import restore_snapshot
+
+    if not args.restore or not args.into or args.path:
+        print("用法: locket backup --restore <备份文件> --into <新数据目录>", file=sys.stderr)
+        return 2
+    try:
+        path = restore_snapshot(Path(args.restore), Path(args.into))
+    except (ValueError, OSError) as err:
+        print(f"恢复失败: {err}", file=sys.stderr)
+        return 2
+    print(f"已恢复数据库到 {path}")
+    print("启动服务时把 LOCKET_DATA_DIR 设为恢复目录。SQLite 快照包含转写、记忆和项目数据，原始录音和服务配置需另行迁移。")
+    return 0
+
+
 def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
     from .status import build_status
     from .store import Store
@@ -736,6 +752,10 @@ def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
     c = s["counts"]
     print(f"记忆: 转写 {c['segments']},摘要 {c['summaries']},观察 {c['observations']},画像 {c['profiles']}")
     print(f"录音: {s['audio']['files']} 个,保留 {s['audio']['retention_hours']} 小时")
+    if retryable := s["pipeline"]["retryable"]:
+        print(f"转写失败: {retryable} 段，可在控制台概览查看并重试")
+    if s["organize_health"].get("error"):
+        print("上次记忆整理失败，可在控制台检查整理状态并重试")
     if s["storage"]["warning"]:
         print("警告: " + s["storage"]["warning"])
     return 0
@@ -886,8 +906,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("profile", help="立即提炼今天的画像").set_defaults(func=cmd_profile)
 
-    backup = sub.add_parser("backup", help="在线备份数据库")
+    backup = sub.add_parser("backup", help="在线备份数据库或恢复到新目录")
     backup.add_argument("path", nargs="?")
+    backup.add_argument("--restore", metavar="文件", help="恢复 SQLite 快照")
+    backup.add_argument("--into", metavar="新目录", help="恢复目标数据目录")
     backup.set_defaults(func=cmd_backup)
 
     status = sub.add_parser("status", help="查看服务状态")
@@ -921,8 +943,11 @@ def main(argv: list[str] | None = None) -> None:
     if getattr(args, "log_file", None):
         _log_to_file(Path(args.log_file))
     try:
-        cfg = load_config()
-        code = args.func(args, cfg)
+        if args.command == "backup" and (args.restore is not None or args.into is not None):
+            code = cmd_restore_backup(args)
+        else:
+            cfg = load_config()
+            code = args.func(args, cfg)
     except ConsentRequired as err:
         print(f"未启动:{err}", file=sys.stderr)
         code = 3

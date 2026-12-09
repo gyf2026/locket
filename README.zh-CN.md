@@ -180,6 +180,16 @@ uv run locket backup                               # 在线热备份数据库
 uv run locket status                               # 查看运行与模块状态
 ```
 
+### 恢复数据库快照
+从「系统 → 备份与回收站」下载 SQLite 快照。恢复命令会先校验快照，目标目录必须尚不存在。
+
+```sh
+uv run locket backup --restore "./backup.sqlite3" --into "./locket-restored"
+LOCKET_DATA_DIR="./locket-restored" uv run locket serve --no-browser
+```
+
+Windows PowerShell 启动前运行 `$env:LOCKET_DATA_DIR = "./locket-restored"`。旧服务使用同一端口时，先停止旧服务再启动。数据库快照包含转写、记忆和项目数据。原始音频、服务配置和模型文件需单独迁移。
+
 ## Docker
 
 安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（macOS、Windows）或 Docker Engine（Linux），在仓库根目录运行：

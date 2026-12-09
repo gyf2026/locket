@@ -310,19 +310,43 @@ def test_recording_retains_original_time_and_acknowledges_retries(env: Env) -> N
     }
     pcm = bytes(16000 * 2)
     env.rt.ingest.pipeline.asr = FakeASR(fail=True)
-    assert env.client.post(path, content=pcm, headers=headers).status_code == 503
+    # 204 confirms durable receipt, not successful transcription.
+    assert env.client.post(path, content=pcm, headers=headers).status_code == 204
     assert env.rt.store.stats()["segments"] == 0
+    failed, = env.rt.ingest.pipeline.failed_transcriptions()
+    assert failed["stage"] == "recognition" and failed["available"]
+    assert env.rt.store.purge_audio(datetime.fromisoformat(failed["failed_at"]) + timedelta(hours=1)) == 0
 
     env.rt.ingest.pipeline.asr = FakeASR(["离线测试录音"])
     assert env.client.post(path, content=pcm, headers=headers).status_code == 204
-    assert env.client.post(path, content=pcm, headers=headers).status_code == 204
+    assert env.rt.store.stats()["segments"] == 0
     assert env.client.post(path, content=bytes([1, 0]) * 16000, headers=headers).status_code == 409
+
+    assert env.rt.ingest.pipeline.retry_transcription(failed["id"])
+    assert env.rt.ingest.pipeline.drain(3)
+    assert not env.rt.ingest.pipeline.failed_transcriptions()
     rows = env.rt.store.search("离线测试录音")
     assert len(rows) == 1
     assert datetime.fromisoformat(rows[0].at) == original
     assert rows[0].source == env.rt.store.device(MAC).name
     assert env.rt.store.recording_upload_sources() == {rows[0].source}
     assert len(list(env.rt.store.audio_dir.glob("*.wav"))) == 1
+
+
+def test_old_failed_device_recording_expires_after_retry_window(env: Env) -> None:
+    token = env.pair()
+    env.rt.ingest.pipeline.asr = FakeASR(fail=True)
+    recorded = datetime(2026, 1, 1, tzinfo=UTC)
+    response = env.client.post("/xiaozhi/recording/", content=bytes(32_000), headers={
+        **HEADERS, "Authorization": f"Bearer {token}", "Recording-Id": "0123456789abcdef01234566",
+        "Recorded-At-Ms": str(int(recorded.timestamp() * 1000)),
+    })
+    assert response.status_code == 204
+    failed, = env.rt.ingest.pipeline.failed_transcriptions()
+    expired = datetime.fromisoformat(failed["failed_at"]) + timedelta(hours=25)
+    assert env.rt.store.purge_audio(expired) == 1
+    assert env.rt.ingest.pipeline.failed_transcriptions() == []
+    assert list(env.rt.store.audio_dir.glob("*.wav")) == []
 
 
 def test_recording_keeps_word_times_without_speaker_labeling(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:

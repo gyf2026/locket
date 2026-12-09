@@ -94,7 +94,7 @@ def test_pipeline_keeps_audio_on_asr_failure_without_logging_text(
 def test_pipeline_continues_after_save_error(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     ingest = make_ingest(store, FakeASR(["first", "second"]))
     source = store.ensure_source("mic", "mic")
-    add_segment = store.add_segment
+    save_transcription = store.save_transcription
     attempts = 0
 
     def fail_once(*args, **kwargs):
@@ -102,9 +102,9 @@ def test_pipeline_continues_after_save_error(store: Store, monkeypatch: pytest.M
         attempts += 1
         if attempts == 1:
             raise OSError("simulated write failure")
-        return add_segment(*args, **kwargs)
+        return save_transcription(*args, **kwargs)
 
-    monkeypatch.setattr(store, "add_segment", fail_once)
+    monkeypatch.setattr(store, "save_transcription", fail_once)
     try:
         for at in (T0, T0 + timedelta(minutes=1)):
             ingest.pipeline.submit(source, "mic", AudioSegment(speech(1), at, at + timedelta(seconds=1)))

@@ -1731,10 +1731,30 @@ class AdminService:
 
     # ---- 立即整理(需求 3.8) ----
 
+    def failed_transcriptions(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        return {"items": self.rt.ingest.pipeline.failed_transcriptions()}
+
+    def retry_transcription(self, p: Principal, audio_id: int) -> dict[str, Any]:
+        from .ingest import SourceUnavailable
+
+        self._admin(p)
+        if not 0 < audio_id < 2**63:
+            raise InvalidInput("录音编号无效")
+        try:
+            queued = self.rt.ingest.pipeline.retry_transcription(audio_id)
+        except (ValueError, SourceUnavailable) as err:
+            raise InvalidInput(str(err)) from None
+        return {"queued": queued}
+
     def organize_status(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         summarizer = getattr(self.rt, "summarizer", None)
+        health = self.store.get_status().get("organize_health", {}).get("value", {})
         return {"pending": summarizer.pending() if summarizer else 0,
+                "last_attempt_at": health.get("last_attempt_at"),
+                "last_success_at": health.get("last_success_at"),
+                "error": health.get("error"),
                 "refresh_pending": self.store.summary_refresh_count(),
                 "busy": bool(summarizer and summarizer.lock.locked()),
                 "enabled": self.rt.cfg.llm.enabled}  # fmt: skip

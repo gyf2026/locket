@@ -12,6 +12,7 @@ import type { InputSourceStatus, SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
 import { OrganizeControl } from "./OrganizeControl";
+import { TranscriptionFailures } from "./TranscriptionFailures";
 import {
   inputDisplayName,
   inputStatusBadge,
@@ -153,14 +154,6 @@ export function OverviewView({ live }: OverviewViewProps) {
   const mic = status?.mic;
   const p = status?.pipeline ?? {};
   const inContainer = Boolean(status?.storage?.in_container ?? settings?.in_container);
-  const showOnboarding = Boolean(
-    status &&
-      settings &&
-      status.counts.segments === 0 &&
-      status.counts.summaries === 0 &&
-      !settings.llm.enabled &&
-      !settings.asr.model,
-  );
   const canEnableMic = Boolean(
     mic && !mic.enabled && mic.state !== "local_client" && !inContainer,
   );
@@ -186,9 +179,9 @@ export function OverviewView({ live }: OverviewViewProps) {
         )}
       </div>
 
-      <OnboardingCard visible={showOnboarding} />
+      <OnboardingCard live={live} />
 
-      {settings && !settings.llm.enabled && !showOnboarding && (
+      {settings && !settings.llm.enabled && (status?.counts.summaries ?? 0) + (status?.counts.conversations ?? 0) > 1 && (
         <Card
           title={t("启用记忆整理与语音问答")}
           subtitle={t(
@@ -411,6 +404,7 @@ export function OverviewView({ live }: OverviewViewProps) {
               {t("识别队列 {0},已处理 {1},失败 {2},无语音 {3}", p.queued ?? 0, p.processed ?? 0, p.failed ?? 0, p.empty ?? 0)}
             </span>
           </div>
+          <TranscriptionFailures live={live} />
         </div>
       </Card>
 

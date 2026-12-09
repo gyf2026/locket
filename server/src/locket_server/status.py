@@ -71,7 +71,8 @@ def mark_stopped(store: Store) -> None:
 def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict[str, Any]:
     now = now or utcnow()
     tz = cfg.tzinfo()
-    runtime = store.get_status().get(SERVE_KEY)
+    saved_status = store.get_status()
+    runtime = saved_status.get(SERVE_KEY)
     rt: dict[str, Any] = runtime["value"] if runtime else {}
     beat = from_iso(runtime["updated_at"]) if runtime else None
     running = bool(beat and not rt.get("stopped") and (now - beat).total_seconds() < STALE_S)
@@ -101,7 +102,8 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
             {**s, "online": bool(s.get("online") and running), "last_audio": _local(s.get("last_audio_at"), tz)}
             for s in rt.get("sources", [])
         ],
-        "pipeline": rt.get("pipeline", {}),
+        "pipeline": {**rt.get("pipeline", {}), "retryable": store.transcription_failure_count()},
+        "organize_health": saved_status.get("organize_health", {}).get("value", {}),
         "mic": _mic_status(rt.get("mic"), running, cfg),
         "network_enabled": rt.get("network_enabled", cfg.network_enabled),
         "restart_needed": rt.get("restart_needed", []) if running else [],

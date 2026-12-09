@@ -380,6 +380,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
         ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
             p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"))),  # fmt: skip
+        ("GET", "/transcription/failures", lambda p, b: a.failed_transcriptions(p)),
+        ("POST", "/transcription/retry", lambda p, b: a.retry_transcription(p, _int(b, "audio_id"))),
         ("GET", "/organize", lambda p, b: a.organize_status(p)),
         ("GET", "/search_settings", lambda p, b: a.search_status(p)),
         ("GET", "/autostart", lambda p, b: a.autostart_status(p)),

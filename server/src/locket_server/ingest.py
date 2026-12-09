@@ -33,7 +33,7 @@ from .overlap import BETTER_FACTOR, MERGE_SLACK_S, MergeConfig, is_duplicate, no
 from .permissions import has_scope
 from .speaker import SpeakerClusters
 from .store import Store, StoredSegment
-from .timeutil import file_stamp, to_iso, utcnow
+from .timeutil import file_stamp, from_iso, to_iso, utcnow
 
 if TYPE_CHECKING:
     from .speaker import SpeakerLabeler
@@ -135,6 +135,8 @@ class Pipeline:
         self.merge = merge  # 为空或 enabled=False 时不合并;可以在运行时替换
         self._asr_lock = threading.Lock()
         self._recording_lock = threading.Lock()
+        self._retry_lock = threading.Lock()
+        self._retrying: set[int] = set()
         self._q: queue.Queue[_Job | None] = queue.Queue()
         self._counts = {"processed": 0, "failed": 0, "empty": 0, "merged": 0}
         self._last_transcribed_at: str | None = None
@@ -165,10 +167,18 @@ class Pipeline:
             segment = AudioSegment(pcm, at, at + timedelta(seconds=seconds))
             voice_only = self.store.is_voice_capture(name, segment.started_at, segment.ended_at)
             result = Transcript("", None)
+            utterances: list[TimedUtterance] = []
+            failure = None
             if not voice_only:
-                with self._asr_lock:
-                    result = self.asr.transcribe(pcm, SAMPLE_RATE)
-            utterances = self._utterances(segment, result, name) if result.text.strip() else []
+                try:
+                    with self._asr_lock:
+                        result = self.asr.transcribe(pcm, SAMPLE_RATE)
+                except Exception as err:
+                    failure = "recognition"
+                    log.warning("设备转写失败,正在保存录音 错误类型=%s", type(err).__name__)
+                else:
+                    if result.text.strip():
+                        utterances = self._utterances(segment, result, name)
             filename = audio_filename(at, name)
             path = self.store.audio_dir / filename
             try:
@@ -183,12 +193,63 @@ class Pipeline:
                         os.close(fd)
                 self.store.save_recording(
                     source_id, recording_id, digest, filename, at, seconds, result.language, utterances,
-                    voice_source=name, voice_only=voice_only,
+                    voice_source=name, voice_only=voice_only, transcription_error=failure,
                 )
             except BaseException:
                 path.unlink(missing_ok=True)
                 raise
+            if failure:
+                self._counts["failed"] += 1
+            elif utterances:
+                self._counts["processed"] += 1
+                self._last_transcribed_at = to_iso(utcnow())
+            elif not voice_only:
+                self._counts["empty"] += 1
             return True
+
+    def failed_transcriptions(self) -> list[dict[str, Any]]:
+        with self._retry_lock:
+            return [
+                {key: row[key] for key in ("id", "source", "started_at", "duration_s", "failed_at", "stage")}
+                | {"retrying": row["id"] in self._retrying}
+                | {"available": self._retry_path(row["path"]) is not None}
+                for row in self.store.failed_transcriptions()
+            ]
+
+    def _retry_path(self, filename: str) -> Path | None:
+        directory = self.store.audio_dir.resolve()
+        path = (directory / filename).resolve()
+        return path if path.is_relative_to(directory) and path.is_file() else None
+
+    def retry_transcription(self, audio_id: int) -> bool:
+        with self._retry_lock:
+            if audio_id in self._retrying:
+                return False
+            if not self._thread.is_alive():
+                raise ValueError("转写工作线程未运行，请重启服务")
+            rows = self.store.failed_transcriptions(audio_id)
+            if not rows:
+                raise ValueError("这段录音已处理或已被清理")
+            row = rows[0]
+            path = self._retry_path(row["path"])
+            if path is None:
+                raise ValueError("录音文件已找不到，无法重新转写")
+            max_bytes = max(1, math.ceil(row["duration_s"])) * SAMPLE_RATE * SAMPLE_WIDTH
+            pcm = load_pcm(path, max_pcm_bytes=max_bytes)
+            started = from_iso(row["started_at"])
+            segment = AudioSegment(pcm, started, started + timedelta(seconds=duration_s(pcm)))
+            self._retrying.add(audio_id)
+            self._q.put(_Job(row["source_id"], audio_id, segment, source_name=row["source"],
+                             voice_source=row["voice_source"]))
+            return True
+
+    def _record_failure(self, audio_id: int, stage: str, error: Exception) -> None:
+        self._counts["failed"] += 1
+        log.warning("转写失败 stage=%s audio_id=%s 错误类型=%s", stage, audio_id, type(error).__name__)
+        try:
+            self.store.mark_transcription_failure(audio_id, stage)
+        except Exception as err:
+            log.error("无法保存转写失败状态 audio_id=%s 错误类型=%s", audio_id, type(err).__name__)
 
     def _run(self) -> None:
         while True:
@@ -198,9 +259,11 @@ class Pipeline:
                     return
                 self._process(job)
             except Exception as err:
-                self._counts["failed"] += 1
-                log.error("转写处理失败,保留录音 audio_id=%s 错误类型=%s", job.audio_id, type(err).__name__)
+                self._record_failure(job.audio_id, "processing", err)
             finally:
+                if job is not None:
+                    with self._retry_lock:
+                        self._retrying.discard(job.audio_id)
                 self._q.task_done()
 
     def _process(self, job: _Job) -> None:
@@ -209,8 +272,7 @@ class Pipeline:
             with self._asr_lock:
                 result = self.asr.transcribe(seg.pcm, SAMPLE_RATE)
         except Exception as err:  # noqa: BLE001 - 任何识别错误都不能让工作线程退出
-            self._counts["failed"] += 1
-            log.warning("转写失败,保留录音 audio_id=%s 错误类型=%s", job.audio_id, type(err).__name__)
+            self._record_failure(job.audio_id, "recognition", err)
             return
         if not result.text:
             self._counts["empty"] += 1
@@ -240,13 +302,9 @@ class Pipeline:
         self, job: _Job, language: str | None, utterances: list[TimedUtterance],
         heard_by: list[str],
     ) -> list[Utterance]:  # fmt: skip
-        saved: list[Utterance] = []
-        for start, end, text, speaker, speaker_label in utterances:
-            sid = self.store.add_segment(job.source_id, job.audio_id, start, end, language, text, speaker, speaker_label)
-            saved.append(Utterance(sid, text, speaker, start))
-        if heard_by:
-            self.store.merge_heard_by([u.segment_id for u in saved], heard_by)
-        return saved
+        ids = self.store.save_transcription(job.source_id, job.audio_id, language, utterances, heard_by)
+        return [Utterance(sid, text, speaker, start)
+                for sid, (start, _, text, speaker, _) in zip(ids, utterances)]
 
     def _find_duplicates(self, job: _Job, seg: AudioSegment, text: str) -> list[_DupGroup]:
         cfg = self.merge
@@ -335,6 +393,7 @@ class Pipeline:
             "speaker": self.labeler.describe() if self.labeler else "off",
             "queued": self._q.qsize(),
             "alive": self._thread.is_alive(),
+            "retryable": self.store.transcription_failure_count(),
             **self._counts,
             "last_transcribed_at": self._last_transcribed_at,
         }

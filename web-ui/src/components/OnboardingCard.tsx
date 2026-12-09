@@ -1,13 +1,16 @@
 import { useState } from "react";
-import { ArrowRight, Bot, Cpu, Mic, Sparkles, X } from "lucide-react";
+import { ArrowRight, X } from "lucide-react";
+import { OrganizeControl } from "../console/OrganizeControl";
 import { useI18n } from "../i18n";
+import type { StatusResponse } from "../lib/types";
+import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
 import { Button } from "./Button";
 import { Card } from "./Card";
 
 const DISMISS_KEY = "locket-onboarding-dismissed";
 
-function isOnboardingDismissed(): boolean {
+function isDismissed(): boolean {
   try {
     return localStorage.getItem(DISMISS_KEY) === "1";
   } catch {
@@ -15,100 +18,64 @@ function isOnboardingDismissed(): boolean {
   }
 }
 
-export interface OnboardingCardProps {
-  visible: boolean;
+function nextStep(status: StatusResponse): { title: string; detail: string; route?: string; organize?: boolean } {
+  if (status.counts.summaries + status.counts.conversations > 0) {
+    return { title: "找回第一条记忆", detail: "在搜索页输入刚才录音里说过的关键词。", route: "#/journal/search" };
+  }
+  if (status.counts.segments > 0) {
+    return status.privacy.llm.mode === "off"
+      ? { title: "配置记忆整理模型", detail: "转写已入库。配置模型后，就能把转写整理成可检索的记忆。", route: "#/console/models?tab=llm" }
+      : { title: "整理第一条记忆", detail: "转写已入库，可以立即整理成可检索的记忆。", organize: true };
+  }
+  if (status.pipeline?.retryable) {
+    return { title: "检查录音转写", detail: "录音已保存，转写失败。可以从概览重新转写。", route: "#/console/overview" };
+  }
+  if (status.privacy.asr.mode === "off") {
+    return { title: "配置语音识别", detail: "选择语音识别模型，就能开始转写录音。", route: "#/console/models?tab=asr" };
+  }
+  if (status.pipeline?.queued) {
+    return { title: "等待第一次转写", detail: "录音已进入转写队列。" };
+  }
+  return { title: "录一段可以找回的内容", detail: "开启麦克风或上传一段录音。说一句带有好记关键词的话。",
+    route: "#/console/devices?tab=capture" };
 }
 
-export function OnboardingCard({ visible }: OnboardingCardProps) {
+export function OnboardingCard({ live }: { live: LiveStatusState }) {
   const { t } = useI18n();
-  const [dismissed, setDismissed] = useState(isOnboardingDismissed);
+  const [dismissed, setDismissed] = useState(isDismissed);
+  const status = live.status;
+  if (!status || dismissed || status.counts.summaries + status.counts.conversations > 1) return null;
 
-  if (!visible || dismissed) return null;
-
-  const handleDismiss = () => {
+  function dismiss() {
     setDismissed(true);
     try {
       localStorage.setItem(DISMISS_KEY, "1");
     } catch {
-      // Ignore storage errors
+      // The guide still closes for this visit.
     }
-  };
+  }
 
-  const scenarios = [
-    {
-      key: "models",
-      icon: Cpu,
-      title: t("1. 配置语音识别与整理模型"),
-      description: t("选择本机语音识别模型并配置记忆整理大模型，让录音自动转写并生成摘要。"),
-      actionLabel: t("去配置模型"),
-      hash: "#/console/models?tab=asr",
-    },
-    {
-      key: "devices",
-      icon: Mic,
-      title: t("2. 开启录音或接入设备"),
-      description: t("直接开启电脑麦克风，或接入桌面客户端、手机、小智与 ESP32 设备。"),
-      actionLabel: t("前往录音与设备"),
-      hash: "#/console/devices",
-    },
-    {
-      key: "agents",
-      icon: Bot,
-      title: t("3. 连接你的 AI Agent"),
-      description: t("一键配置本机 Claude Code、Codex、Kiro 等平台，或接入线上个人 Agent。"),
-      actionLabel: t("连接外部 Agent"),
-      hash: "#/console/agents",
-    },
-  ];
+  const next = nextStep(status);
+  const route = next.route;
 
   return (
     <Card
-      title={
-        <span className="inline-flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-          <span>{t("快速开始：3 步用好 Locket")}</span>
-        </span>
-      }
-      subtitle={t("你还没有录音转写和模型配置，可以从以下任意场景开始：")}
-      actions={
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={handleDismiss}
-          aria-label={t("不再提示")}
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t("收起引导")}</span>
-        </Button>
-      }
+      title={t("第一条记忆")}
+      subtitle={t(next.detail)}
+      actions={<Button size="sm" variant="ghost" onClick={dismiss} aria-label={t("收起引导")}><X className="h-4 w-4" /></Button>}
     >
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        {scenarios.map((item) => {
-          const Icon = item.icon;
-          return (
-            <div
-              key={item.key}
-              className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
-            >
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                  <Icon className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-                  <span>{item.title}</span>
-                </div>
-                <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                  {item.description}
-                </p>
-              </div>
-              <div>
-                <Button size="sm" variant="primary" onClick={() => navigateTo(item.hash)}>
-                  <span>{item.actionLabel}</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      {route ? (
+        <Button size="sm" variant="primary" onClick={() => {
+          if (route === "#/journal/search") dismiss();
+          navigateTo(route);
+        }}>
+          {t(next.title)}<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      ) : next.organize ? (
+        <OrganizeControl live={live} enabled />
+      ) : (
+        <p className="m-0 text-sm">{t(next.title)}</p>
+      )}
     </Card>
   );
 }

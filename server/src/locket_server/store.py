@@ -103,6 +103,11 @@ CREATE TABLE IF NOT EXISTS audio (
     keep INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS audio_started ON audio(started_at);
+CREATE TABLE IF NOT EXISTS transcription_failures (
+    audio_id INTEGER PRIMARY KEY REFERENCES audio(id) ON DELETE CASCADE,
+    failed_at TEXT NOT NULL,
+    stage TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS recording_receipts (
     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     recording_id TEXT NOT NULL,
@@ -699,7 +704,7 @@ class Store:
     def save_recording(
         self, source_id: int, recording_id: str, digest: str, filename: str, started_at: datetime,
         seconds: float, language: str | None, utterances: Iterable[SegmentInput], voice_source: str = "",
-        *, voice_only: bool = False,
+        *, voice_only: bool = False, transcription_error: str | None = None,
     ) -> None:
         with self._lock:
             self._conn.execute("PRAGMA synchronous = FULL")
@@ -712,6 +717,8 @@ class Store:
                     )
                     if voice_only:
                         c.execute("INSERT INTO voice_capture_audio VALUES (?)", (audio.lastrowid,))
+                    if transcription_error:
+                        self._mark_transcription_failure(c, int(audio.lastrowid), transcription_error)
                     c.executemany(
                         "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, speaker_label)"
                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -719,6 +726,49 @@ class Store:
                     )
             finally:
                 self._conn.execute("PRAGMA synchronous = NORMAL")
+
+    @staticmethod
+    def _mark_transcription_failure(c: sqlite3.Connection, audio_id: int, stage: str) -> None:
+        c.execute(
+            "INSERT INTO transcription_failures(audio_id, failed_at, stage)"
+            " SELECT id, ?, ? FROM audio WHERE id = ?"
+            " AND NOT EXISTS (SELECT 1 FROM segments WHERE audio_id = audio.id)"
+            " ON CONFLICT(audio_id) DO UPDATE SET failed_at = excluded.failed_at, stage = excluded.stage",
+            (to_iso(utcnow()), stage, audio_id),
+        )
+
+    def mark_transcription_failure(self, audio_id: int, stage: str) -> None:
+        with self._tx() as c:
+            self._mark_transcription_failure(c, audio_id, stage)
+
+    def transcription_failure_count(self) -> int:
+        return int(self._query("SELECT COUNT(*) FROM transcription_failures")[0][0])
+
+    def failed_transcriptions(self, audio_id: int | None = None) -> list[sqlite3.Row]:
+        condition, params = ("WHERE a.id = ?", (audio_id,)) if audio_id is not None else ("", ())
+        return self._query(
+            "SELECT a.id, a.source_id, a.path, a.started_at, a.duration_s, a.voice_source,"
+            " s.name AS source, f.failed_at, f.stage FROM transcription_failures f"
+            " JOIN audio a ON a.id = f.audio_id JOIN sources s ON s.id = a.source_id "
+            f"{condition} ORDER BY f.failed_at DESC, a.id DESC LIMIT 30", params,
+        )
+
+    def save_transcription(
+        self, source_id: int, audio_id: int, language: str | None, rows: Iterable[SegmentInput],
+        heard_by: list[str],
+    ) -> list[int]:
+        heard = ",".join(n.replace(",", "_") for n in dict.fromkeys(heard_by)) or None
+        ids = []
+        with self._tx() as c:
+            for row in rows:
+                cur = c.execute(
+                    "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker,"
+                    " speaker_label, heard_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (source_id, audio_id, *_segment_values(row, language), heard),
+                )
+                ids.append(int(cur.lastrowid))
+            c.execute("DELETE FROM transcription_failures WHERE audio_id = ?", (audio_id,))
+        return ids
 
     def save_pending_voice_capture(
         self, source_id: int, filename: str, started_at: datetime, seconds: float, voice_source: str,
@@ -1492,6 +1542,7 @@ class Store:
                     (source_id, audio_id, *_segment_values(row, language), heard),
                 )
                 ids.append(int(cur.lastrowid or 0))
+            c.execute("DELETE FROM transcription_failures WHERE audio_id = ?", (audio_id,))
         for _, path in audio:
             self._unlink(path)
         return ids
@@ -1734,7 +1785,9 @@ class Store:
             rows = c.execute(
                 "SELECT id, path FROM audio WHERE keep = 0 AND started_at < ?"
                 " AND NOT EXISTS (SELECT 1 FROM pending_voiceprints p WHERE p.audio_id = audio.id"
-                " AND p.status = 'pending')", (to_iso(cutoff),)
+                " AND p.status = 'pending')"
+                " AND NOT EXISTS (SELECT 1 FROM transcription_failures f WHERE f.audio_id = audio.id"
+                " AND f.failed_at >= ?)", (to_iso(cutoff), to_iso(cutoff))
             ).fetchall()
             self._delete_audio_rows(c, [r["id"] for r in rows])
             known = {r[0] for r in c.execute("SELECT path FROM audio").fetchall()}

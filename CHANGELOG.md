@@ -4,6 +4,9 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+- Surface saved recordings with failed transcriptions and let the owner retry them. Show recent organization failures in the console.
+- Restore and validate a SQLite backup in a fresh data directory, and guide new users through recording, organizing and finding their first memory.
+
 - Mobile recording keeps a bounded local queue and retries short-outage recordings with the original ID and capture time.
 - Phone and desktop distinguish microphone pause, server reception pause and offline recording. Recording and pairing errors carry stable codes across clients.
 

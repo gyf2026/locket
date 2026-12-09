@@ -4,6 +4,7 @@ import { Button } from "../components/Button";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
+import { fmtTime } from "../lib/format";
 import type { OrganizeStatus } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 
@@ -14,7 +15,7 @@ export interface OrganizeControlProps {
 }
 
 export function OrganizeControl({ enabled, live, onOrganized }: OrganizeControlProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { toast, showError } = useToast();
   const [fallbackOrg, setFallbackOrg] = useState<OrganizeStatus | null>(null);
   const [running, setRunning] = useState(false);
@@ -57,11 +58,11 @@ export function OrganizeControl({ enabled, live, onOrganized }: OrganizeControlP
       toast(
         t("已整理 {0} 条记忆", res.summaries ?? 0) + (res.profile ? t(",画像已更新") : ""),
       );
-      await live.refreshNow();
       onOrganized?.();
     } catch (err) {
       showError(err);
     } finally {
+      await live.refreshNow();
       setRunning(false);
     }
   };
@@ -71,13 +72,19 @@ export function OrganizeControl({ enabled, live, onOrganized }: OrganizeControlP
       <Button
         size="sm"
         variant={countParts.length > 0 && enabled ? "primary" : "default"}
-        disabled={!enabled || isBusy || (org ? countParts.length === 0 : false)}
+        disabled={!enabled || isBusy || (Boolean(org) && countParts.length === 0 && !org?.error)}
         onClick={handleOrganize}
       >
         <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{isBusy ? t("整理中…") : t("立即整理")}</span>
+        <span>{isBusy ? t("整理中…") : t(org?.error ? "重试整理" : "立即整理")}</span>
       </Button>
       <span className="text-xs tabular-nums text-[var(--text-muted)]">{statusText}</span>
+      {enabled && org?.error && (
+        <p role="status" className="m-0 w-full text-xs text-[var(--bad-fg)]">
+          {t(org.error === "model" ? "上次整理失败，请检查整理模型连接后重试。" : "上次整理结果未能保存，请重试。")}
+          {org.last_attempt_at && ` · ${fmtTime(org.last_attempt_at, lang)}`}
+        </p>
+      )}
     </div>
   );
 }

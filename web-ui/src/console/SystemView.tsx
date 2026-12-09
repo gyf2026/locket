@@ -1433,6 +1433,14 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             )}
           </Card>
 
+          <Card title={t("恢复到新目录")}>
+            <div className="space-y-2 text-sm text-[var(--text-muted)]">
+              <p className="m-0">{t("下载 SQLite 快照，在新电脑或本机的新目录执行下面的命令。快照包括转写、记忆和项目数据。原始录音和服务配置需另行迁移。")}</p>
+              <CopyBox text={'locket backup --restore "backup.sqlite3" --into "locket-restored"'} />
+              <p className="m-0">{t("恢复成功后，将 LOCKET_DATA_DIR 指向新目录，再启动 Locket。")}</p>
+            </div>
+          </Card>
+
           <Card
             title={
               <span className="flex items-center gap-1.5">
