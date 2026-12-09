@@ -276,6 +276,18 @@ test("probe reports backend readiness and status codes cleanly", async () => {
   assert.equal(await probe(async () => ({ ok: false, status: 503 }), remote.server), "paused");
   assert.equal(await probe(async () => ({ ok: false, status: 404 }), remote.server), "unsupported");
   assert.equal(await probe(async () => { throw new Error("ECONNREFUSED"); }, remote.server), "offline");
+
+  // 根路径能响应才说明端口上有服务;响应慢不等于版本不支持
+  const servesRoot = async url => {
+    if (url.endsWith("/")) return { ok: true, status: 200 };
+    throw new TypeError("fetch failed");
+  };
+  assert.equal(await probe(servesRoot, remote.server), "unsupported");
+  const slow = async url => {
+    if (url.endsWith("/")) return { ok: true, status: 200 };
+    throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+  };
+  assert.equal(await probe(slow, remote.server), "offline");
 });
 
 test("the voiceprint passage comes from the server, with a fallback for older backends", async () => {

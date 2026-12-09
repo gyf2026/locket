@@ -2,12 +2,37 @@
 
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { acceptLanguage, translateRecorder } = require("../src/i18n.js");
+const { acceptLanguage, micErrorText, translateRecorder } = require("../src/i18n.js");
 
 test("requests carry the interface language so server messages match the UI", () => {
   assert.equal(acceptLanguage("zh"), "zh-CN,zh;q=0.9");
   assert.equal(acceptLanguage("en"), "en-US,en;q=0.9");
   assert.equal(acceptLanguage(undefined), "zh-CN,zh;q=0.9");
+});
+
+test("microphone failures say what to do instead of always blaming permissions", () => {
+  const cases = {
+    NotAllowedError: ["无法开始录音：麦克风权限被拒绝，请在系统设置里允许后重试。",
+      "Could not start recording: microphone access was denied. Allow it in your system settings and try again."],
+    NotFoundError: ["无法开始录音：没有找到可用的麦克风，请接入设备后重试。",
+      "Could not start recording: no microphone was found. Connect one and try again."],
+    OverconstrainedError: ["无法开始录音：没有找到可用的麦克风，请接入设备后重试。",
+      "Could not start recording: no microphone was found. Connect one and try again."],
+    NotReadableError: ["无法开始录音：麦克风可能正被其他程序占用，请关闭后重试。",
+      "Could not start recording: the microphone may be in use by another app. Close it and try again."],
+    AbortError: ["无法开始录音：麦克风启动被中断，请重试。",
+      "Could not start recording: the microphone was interrupted while starting. Try again."],
+  };
+  for (const [name, [text, englishText]] of Object.entries(cases)) {
+    assert.equal(micErrorText(Object.assign(new Error("raw " + name), { name })), text);
+    assert.equal(translateRecorder(text, "en"), englishText);
+  }
+  // 认不出的错误保留原始信息,方便排查
+  const unknown = Object.assign(new Error("sample rate not supported"), { name: "NotSupportedError" });
+  assert.equal(micErrorText(unknown), "无法开始录音，请检查麦克风权限。 sample rate not supported");
+  assert.equal(translateRecorder(micErrorText(unknown), "en"),
+    "Could not start recording. Check microphone permissions. sample rate not supported");
+  assert.equal(micErrorText(undefined), "无法开始录音，请检查麦克风权限。");
 });
 
 test("the log folder entry is translated", () => {

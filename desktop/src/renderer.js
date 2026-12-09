@@ -280,7 +280,7 @@ async function startCapture() {
     } finally {
       await api.setRecording(false);
     }
-    throw new Error(`无法开始录音，请检查麦克风权限。${error.message ? " " + error.message : ""}`);
+    throw new Error(micErrorText(error));
   }
 }
 
@@ -488,7 +488,7 @@ async function startVoiceSample() {
     stream?.getTracks().forEach(track => track.stop());
     await context?.close().catch(() => {});
     const r = await api.setVoiceSampleActive(false).catch(() => null);
-    message(`无法开始录音，请检查麦克风权限。${error?.message ? " " + error.message : ""}`);
+    message(micErrorText(error));
     if (r?.resume && !capture) {
       await start().catch(() => {});
     }

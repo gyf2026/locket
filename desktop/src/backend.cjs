@@ -84,7 +84,9 @@ async function probe(send, server, token, capturing) {
       return code === "recording_unavailable" ? "offline" : "paused";
     }
     return reply.status >= 500 ? "offline" : "unsupported";
-  } catch {
+  } catch (error) {
+    // 刚启动的后端可能还没响应:超时按没连上处理,继续等,别误判成版本不支持而杀掉它。
+    if (error && error.name === "TimeoutError") return "offline";
     // Distinguish an unavailable port from an older or non-Locket service when possible.
     try {
       await send(server + "/", { redirect: "manual", signal: AbortSignal.timeout(2_000) });

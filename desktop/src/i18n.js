@@ -184,6 +184,10 @@ const english = new Map(Object.entries({
   "正在下载增量更新代码包…": "Downloading incremental code update…",
   "无法下载客户端更新包。": "Could not download the client update package.",
   "未找到现有 app.asar，请下载完整安装包更新。": "Existing app.asar was not found. Download the full installer to update.",
+  "无法开始录音：麦克风权限被拒绝，请在系统设置里允许后重试。": "Could not start recording: microphone access was denied. Allow it in your system settings and try again.",
+  "无法开始录音：没有找到可用的麦克风，请接入设备后重试。": "Could not start recording: no microphone was found. Connect one and try again.",
+  "无法开始录音：麦克风可能正被其他程序占用，请关闭后重试。": "Could not start recording: the microphone may be in use by another app. Close it and try again.",
+  "无法开始录音：麦克风启动被中断，请重试。": "Could not start recording: the microphone was interrupted while starting. Try again.",
 }));
 
 const dynamicEnglish = [
@@ -228,4 +232,15 @@ function acceptLanguage(language) {
   return language === "en" ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9";
 }
 
-if (typeof module !== "undefined") module.exports = { acceptLanguage, translateRecorder };
+function micErrorText(error) {
+  // getUserMedia 的失败原因差别很大:权限被拒、没有设备、被占用、被中断,照做的方式各不相同。
+  const name = error && error.name;
+  if (name === "NotAllowedError") return "无法开始录音：麦克风权限被拒绝，请在系统设置里允许后重试。";
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "无法开始录音：没有找到可用的麦克风，请接入设备后重试。";
+  if (name === "NotReadableError") return "无法开始录音：麦克风可能正被其他程序占用，请关闭后重试。";
+  if (name === "AbortError") return "无法开始录音：麦克风启动被中断，请重试。";
+  const detail = error && error.message ? " " + error.message : "";
+  return `无法开始录音，请检查麦克风权限。${detail}`;  // 认不出的保留原始信息,方便排查
+}
+
+if (typeof module !== "undefined") module.exports = { acceptLanguage, micErrorText, translateRecorder };
