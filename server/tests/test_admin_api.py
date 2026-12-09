@@ -461,6 +461,18 @@ def test_admin_ask_endpoint(rt: Runtime) -> None:
     assert rt.store.get_items([mid])  # Not deleted yet
 
 
+def test_admin_ask_model_failure_is_an_error(rt: Runtime) -> None:
+    """模型失败时 /ask 返回 502 upstream_error,而不是 200 加一句「模型调用失败」。"""
+    c = local(rt)
+    rt.chat = FakeChatClient(fail=True)
+    r = c.post("/api/admin/ask", json={"question": "今天聊了什么？"}, headers=W)
+    assert r.status_code == 502
+    body = r.json()
+    assert body["code"] == "upstream_error"
+    assert body["retry"] is True
+    assert "模型调用失败" in body["error"]
+
+
 def test_admin_ingest_endpoint(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
     import io
     import wave

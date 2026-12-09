@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .admin import OWNER, AdminService, OwnerOnly
+from .admin import OWNER, AdminService, OwnerOnly, UpstreamError
 from .config import ConsentRequired, UpdateConfig
 from .errors import Utf8JSONResponse, code_for_status, json_error
 from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
@@ -127,6 +127,8 @@ def _failure(err: Exception) -> JSONResponse:
         return _error(403, str(err), getattr(err, "code", "permission_denied"))
     if isinstance(err, ConsentRequired):
         return _error(400, str(err), "consent_required", consent_required=True)
+    if isinstance(err, UpstreamError):
+        return _error(502, str(err), "upstream_error")
     return _error(400, str(err), "invalid_input")
 
 
@@ -153,7 +155,7 @@ async def _call_async(
         else:
             body = dict(request.query_params)
         result = await fn(p, body)
-    except (ApiError, OwnerOnly, PermissionDenied, ConsentRequired, InvalidInput, ValueError, TypeError) as err:
+    except (ApiError, OwnerOnly, UpstreamError, PermissionDenied, ConsentRequired, InvalidInput, ValueError, TypeError) as err:
         return _failure(err)
     if isinstance(result, Response):
         return result
@@ -630,7 +632,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             if question is not None and not isinstance(question, str):
                 raise InvalidInput("question 应为字符串")
             iterator = await run_in_threadpool(admin.ask_stream, p, service, q_str, body.get("history"))
-        except (ApiError, OwnerOnly, PermissionDenied, ConsentRequired, InvalidInput, ValueError, TypeError) as err:
+        except (ApiError, OwnerOnly, UpstreamError, PermissionDenied, ConsentRequired, InvalidInput, ValueError, TypeError) as err:
             return _failure(err)
 
         loop = asyncio.get_running_loop()

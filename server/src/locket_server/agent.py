@@ -186,6 +186,8 @@ class AgentResult:
     pending_delete: list[dict[str, Any]] = field(default_factory=list)
     pending_range: dict[str, Any] | None = None
     citations: list[dict[str, Any]] = field(default_factory=list)
+    # 模型调用失败时的原因;有值时 HTTP 接口按上游错误返回,CLI 和设备端仍读 answer。
+    error: str | None = None
 
 
 TOOL_LABELS: dict[str, str] = {
@@ -236,7 +238,7 @@ class MemoryAgent:
             try:
                 reply = self.chat.chat([self._system(), *self.history, *turn], tools=TOOLS)
             except LLMError as err:
-                return AgentResult(f"模型调用失败:{err}")
+                return AgentResult(f"模型调用失败:{err}", error=str(err))
             if not reply.tool_calls:
                 answer = (reply.content or "").strip()
                 self.history += [turn[0], {"role": "assistant", "content": answer}]

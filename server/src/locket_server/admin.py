@@ -105,6 +105,10 @@ class OwnerOnly(PermissionDenied):
     """只有用户本人能在管理后台完成的操作。"""
 
 
+class UpstreamError(Exception):
+    """依赖的上游服务(模型、云端识别)失败。接口按 503 upstream_error 返回。"""
+
+
 class RuntimeControl(Protocol):
     cfg: Config
     sources: SourceManager | None
@@ -1668,6 +1672,8 @@ class AdminService:
         """用自然语言向记忆助手提问(只生成待确认删除清单,不会直接删除)。"""
         agent, q = self._prepare_ask(p, service, question, history)
         res = agent.ask(q)
+        if res.error:
+            raise UpstreamError(f"模型调用失败:{res.error}")
         return {
             "answer": res.answer,
             "citations": res.citations,
