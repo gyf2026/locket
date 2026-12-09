@@ -86,12 +86,12 @@
 | B-7 | 统一错误契约与错误码（X1） | ✅ | 见 X1 | M |
 | B-8 | 设备上传「非 204 即重试」会把 400/413 也无限重试 | ✅ | 4xx 不可重试带 `X-Locket-Retry: no` 与 `retry: false`（`errors.py::json_error`）；协议文档 `docs/API_CONTRACT.md` §1、§2 | S |
 | B-9 | MCP `search_memory` / `list_commitments` 无分页与 `has_more`（X10） | ✅ | `search_memory`、`list_commitments`、`list_topics`、`list_people`、`list_memory_sources`、`list_projects`、`find_activity` 支持 `offset` 并返回 `has_more`/`next_offset` | S |
-| B-10 | MCP 缺 `revert_memory` / `keep_audio` / 回收站 | ⬜ | `mcp_server.py:233-501` 工具清单里没有这三类；`admin_api.py:393-395,441-442` 已有 HTTP 能力 | M |
+| B-10 | MCP 缺 `revert_memory` / `keep_audio` / 回收站 | 🟡 | 已补 `revert_memory`：按 `get_memory_history` 的历史 id 恢复，权限与 `update_memory` 一致并进入 `allowed_mcp_tools`（2026-12-09）。**剩余**：`keep_audio` 与回收站仍只在网页控制台 | M |
 | B-11 | 定时整理失败对用户完全不可见 | ✅ | `admin.py:1750-1756` `organize_status` 暴露 `last_attempt_at` / `last_success_at`（及错误字段）；前端 `web-ui/src/console/OrganizeControl.tsx` 展示 | S/M |
 | B-12 | 长任务缺进度 / 取消 / 重试（整理、上传、模型下载、更新） | ⬜ | `admin_api.py` 无 `/jobs`；`asr_models.py` 无 `cancel()` | L |
 | B-13 | 备份只能创建，没有任何恢复入口 | ✅ | 新增 `server/src/locket_server/recovery.py`；`cli.py:909` `locket backup --restore <快照> --into <目录>`；`server/tests/test_recovery_flow.py` | M |
 | B-14 | 迁移档案不含跨客户端项目、画像事实与同步策略 | ⬜ | `portable.py:163-177` sections 仍只有 `settings` / `memories` / `voiceprints`，`version: 1`（无 `schema_version`） | M/L |
-| B-15 | SQLite 写锁无重试，跨进程并发直接 500 | ⬜ | `store.py:539` `busy_timeout = 5000`；`store.py:543-552` `_tx` 无退避重试 | S/M |
+| B-15 | SQLite 写锁无重试，跨进程并发直接 500 | ✅ | `store.py` `_begin_immediate`：`BEGIN IMMEDIATE` 遇 `database is locked` 按 0.3 / 0.6 / 1.2 秒退避重试 3 次，其它错误照旧抛出（2026-12-09） | S/M |
 | B-16 | `recording_receipts` 永不清理；麦克风缓冲满时静默丢音频 | 🟡 | 丢帧已不静默：`ingest.py` `MicSource` 计数丢弃块与秒数，`sources.py` 状态里按秒累计（重开不归零），体检与控制台「收音设置」显示提示（2026-12-09）。**剩余**：`recording_receipts` 仍不清理（`app.py:281-288` `purge` 只清音频与回收站；`store.py:111` 表无 DELETE） | S |
 | B-17 | 小智设备重连竞态会误删新连接的注册 | ✅ | `xiaozhi.py` `_run` 收尾只在注册表里还是自己这条连接时才移除（按对象判断，不靠 `session_id` 字符串）；来源状态 `mode` 只在最后一个会话关闭后清空；`server/tests/test_xiaozhi.py::test_reconnect_keeps_the_new_connection_registered`（2026-12-09）。只改服务端，不动固件；新旧连接重叠期间不主动踢旧连接 | S |
 | B-18 | 转写失败无重试入口，24h 后录音被清理 | ✅ | `store.py:106` 新增 `transcription_failures`；`ingest.py:224` `retry_transcription`；`admin.py:1738`；`admin_api.py:384` `POST /transcription/retry`；`store.py:1789` 清理时排除失败录音；前端 `web-ui/src/console/TranscriptionFailures.tsx` | M |
@@ -100,7 +100,7 @@
 | B-21 | 生成的 stdio 配置用 `LOCKET_TOKEN`，与「专属环境变量」自相矛盾 | ✅ | `connect.py:71-72` `token_env_name()`；`:223,294` 接受 `token_env`；`:309-318,342,365` 按接入生成独立变量名 | S |
 | B-22 | CLI 能力明显弱于 Web；两个令牌命令默认值不一致 | 🟡 | `cli.py:909` `backup` 已含恢复；仍无 `update` / `search` / `day` / `trash` / `archive` / `organize` 子命令 | M |
 | B-23 | `doctor` 缺运行时健康检查 | ✅ | 已加「转写线程已死」（`doctor.py`）与 `backlog` / `updates` / `voice_pending` 三项（2026-12-09）；更新摘要随心跳落库,体检不发网络请求 | S |
-| B-24 | `/api/admin/events` 每 2 秒为每个客户端重算全套状态并 `os.walk` 模型目录 | ⬜ | `admin_api.py:545-586` 仍是 `asyncio.sleep(2.0)` 循环；`asr_models.py:227` 仍 `os.walk` | S/M |
+| B-24 | `/api/admin/events` 每 2 秒为每个客户端重算全套状态并 `os.walk` 模型目录 | ✅ | 没在下载模型时 `states()` 不再遍历目录；多条连接共用 1.5 秒内的同一份快照，每条连接仍各自验令牌、吊销后立即断开（2026-12-09） | S/M |
 | B-25 | `/api/admin/ask` 把模型失败当 200 正常回答；`int()` 异常原文返回 | ✅ | 复核后只有前半句成立：非流式 `/ask` 模型失败改为 502 `upstream_error`（`agent.py` 的 `AgentResult.error`、`admin.py` 的 `UpstreamError`）；流式 `/ask/stream` 原本已发 `error` 事件；`int()` 原文返回未发现 | S |
 | B-26 | `desktop-console` 令牌每次打开数据库被静默升级为 owner | 不做 | owner 只挡「配置云端服务与密钥、创建高权限接入」等操作,本机用户打开网页后台即可完成,权限收紧对本人无意义(2026-12-09 用户判断) | S |
 | B-27 | 更新器无取消 / 断点续传；备份失败仍继续；成功后丢弃回滚目录 | 🟡 | `updater.py:696-697` 已有 `rollback_dir`；无 `cancel()`；回滚目录保留策略未复核 | M |
@@ -130,7 +130,7 @@
 **反馈与错误处理**
 - ⬜ F-8 令牌输入错误无反馈，且错误令牌被回填（`TokenPrompt.tsx:14,17-21`；`App.tsx:28-32,63-67`）→ error 态、标红并清空（S）
 - ❓ F-9 非 owner 用户看到全部 owner-only 操作（`consoleHelpers.tsx:41-47`；`/api/admin/session` 只暴露 `can_delete_day`）→ session 返回 `scopes`，按 scope 禁用；`ApiError` 识别 `owner_only`（M）
-- 🟡 F-10 错误态覆盖不一致 → toast 类已统一走 `showError(err)` → `te(err)`（按 `code` 翻译），加载失败统一 `ConsoleLoadError`。**剩余**：实时状态轮询 / SSE 断线提示仍是技术原文（`useLiveStatus.ts:70,194`），归第 3 批（M）
+- ✅ F-10 错误态覆盖不一致 → toast 类已统一走 `showError(err)` → `te(err)`（按 `code` 翻译），加载失败统一 `ConsoleLoadError`。实时状态：复核后技术原文并不显示，真实问题是推送断开后顶栏告警一直不消——现在轮询拿到状态就清掉推送错误，只有推送和轮询都拿不到状态才告警（2026-12-09）（M）
 - ✅ F-11 3 处请求竞态无取消 / 序号保护 → 复核成立。`CommitmentsView`、`ProjectsView`（列表与详情）、`MemoryInspectorDrawer`（转写与修改历史）的加载函数加序号保护，只让最后一次请求写回
 - ✅ F-12 未保存的编辑被静默丢弃 → 复核成立。记忆抽屉、编辑项目弹窗、接入「权限与提示词」弹窗关闭前对未保存修改弹确认
 - ✅ F-13 开关 / 生成类按钮可重复提交 → 复核成立。语义检索开关与下载、手机二维码、保存通用设置加忙碌状态并禁用按钮
@@ -201,7 +201,7 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 - ⬜ C-15 声纹 25 秒自动停止无提示且与后端 120 秒上限不一致（`renderer.js:49 VOICE_MAX_S = 25`）（S）
 
 **错误提示与安全**
-- ⬜ C-16 麦克风错误一律「请检查权限」；代理 5xx 被误报为「后端版本不支持」（`renderer.js:253,431`；`backend.cjs:71-90`）→ 按 `error.name` 分支 + 「打开系统麦克风设置」；`probe` 区分 5xx / 404 / 超时（S/M）
+- ✅ C-16 麦克风错误一律「请检查权限」；后端响应慢被误报为「后端版本不支持」（`renderer.js:253,431`；`backend.cjs:71-90`）→ 按 `error.name` 分支：权限被拒 / 没有设备 / 被占用 / 被中断 / 其它带原文，中英文都有；`probe` 遇超时按「没连上」处理，不再把刚启动的后端当版本不支持杀掉（2026-12-09）。没做「打开系统麦克风设置」按钮（要新增 IPC 与平台分支）（S/M）
 - 🟡 C-17 桌面端把 owner 级控制台令牌写进浏览器 URL 与剪贴板 → `connection.cjs:144-151` 仍把 `console_token` 拼进 URL；`main.cjs:466-468` 复制到剪贴板无自动清空；`store.py:2687` 仍签发 `["owner"]`。**剩余**：签发最小权限 console 令牌、剪贴板 60 秒清空（M）
 - ⬜ C-18 令牌落盘未校验安全存储后端（无 `getSelectedStorageBackend()` 检查）→ 不安全则拒绝保存 `console_token`（S）
 - 🟡 C-19 局域网 HTTP 明文传输令牌与音频 → `connection.cjs:30-32,100-102` 已校验协议与网段；一次性警告与确认未复核（S）
@@ -314,8 +314,8 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 
 | 能力 | HTTP | MCP | CLI | 缺口（本轮更新） |
 |---|---|---|---|---|
-| 检索 | ✅（limit / offset / has_more） | ⚠️ 仅 limit | ❌ | MCP 无分页（B-9）；CLI 无直接检索 |
-| 记忆修改 / 回滚 | ✅ update / correct / revert / history | ⚠️ update / history | ❌ | MCP 无 revert；CLI 全缺 |
+| 检索 | ✅（limit / offset / has_more） | ✅（limit / offset / has_more） | ❌ | MCP 分页已补（B-9）；CLI 无直接检索 |
+| 记忆修改 / 回滚 | ✅ update / correct / revert / history | ✅ update / revert / history | ❌ | MCP `revert_memory` 已补（B-10）；CLI 全缺 |
 | 回收站 | ✅ list / restore / purge | ❌ | ❌ | MCP / CLI 均缺 |
 | 保存录音 | ✅ keep | ❌（内部 Agent 有） | ✅ | MCP 缺 |
 | 备份恢复 | ✅ | ❌ | ✅ | **已补**：`locket backup --restore`（B-13 完成） |
@@ -370,21 +370,22 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 - 已落地：X1 错误契约 + 错误码（含 B-7）；B-8 服务端 4xx 重试标记；X6 状态接口补字段；X8 i18n（错误码化、MCP `lang`、客户端 `Accept-Language`）；X9 时间 / 时区；X10 分页（含 B-9）；X5 「删除」术语收尾；X7 `docs/GLOSSARY.md` + `docs/API_CONTRACT.md` + 导航单一数据源；X11 剩余（前端改用后端 ASR 推荐、朗读文本收敛到后端）；F-22。
 - 配套：F-10 / F-16 / F-17 / F-18 / F-19 / F-20 文案与样式统一；C-14 / C-20 提示对齐。
 - **验收结果**：同一错误在三端按 `code` 显示一致且可操作；同一动作三端同名同义（`docs/GLOSSARY.md`）；`docs/API_CONTRACT.md` 落地；MCP 检索可翻页且返回 `has_more`。后端 `uv run pytest` 717 通过 / 1 跳过；`web-ui` `tsc --noEmit` 0 错误、`vite build` 成功；`desktop` `node --test` 30/30 通过。
-- **遗留**：F-10 的实时状态断线提示（`useLiveStatus.ts:70,194`）并入第 3 批。
+- **遗留**：F-10 的实时状态断线提示（`useLiveStatus.ts:70,194`）并入第 3 批（已完成，见下）。
 
 ### 第 3 批 · 可观测性与可恢复性（4–6 天）
 
-- **已完成（2026-12-09）**：B-25 `/api/admin/ask` 失败语义；F-3 分页 offset 修正；F-11 ~ F-14 竞态 / dirty / busy / 校验；B-16 丢帧计数与提示；B-23 `doctor` 补 backlog / updates / voice_pending；C-8 桌面端「打开日志目录」；B-17 小智重连竞态。回归：后端 `uv run pytest` 722 通过 / 1 跳过；前端 `tsc --noEmit` 0 错误、构建成功；桌面 31/31。
-- B-12 长任务进度 / 取消 / 重试；B-15 写锁重试；B-16 回执清理；B-24 事件推送降载；B-27 更新器取消与回滚保留。
-- 前端：F-9 按 scope 禁用；F-10 实时状态断线提示。
+- **已完成（2026-12-09）**：B-25 `/api/admin/ask` 失败语义；F-3 分页 offset 修正；F-11 ~ F-14 竞态 / dirty / busy / 校验；B-16 丢帧计数与提示；B-23 `doctor` 补 backlog / updates / voice_pending；C-8 桌面端「打开日志目录」；B-17 小智重连竞态。
+- **已完成（2026-12-09，第二组）**：B-15 写锁退避重试；B-10 MCP `revert_memory`；B-24 状态推送降载；C-16 麦克风错误分支与 `probe` 超时；F-10 实时状态告警只在拿不到状态时出现。回归：后端 `uv run pytest` 727 通过 / 1 跳过；前端 `tsc --noEmit` 0 错误、构建成功；桌面 32/32。
+- B-12 长任务进度 / 取消 / 重试；B-16 回执清理；B-27 更新器取消与回滚保留。
+- 前端：F-9 按 scope 禁用。
 - 客户端：C-11 队列预警；C-12 时间戳；C-21 配对信息与解除配对。
 - **验收**：`locket doctor` 能发现「转写线程已死 / 积压 / 有更新 / 待确认声纹」；控制台可一键恢复备份（已具备）；范围删除不动画像且可恢复（已具备）。
 
 ### 第 4 批 · 便利性补齐（5–8 天）
 
-- 后端：B-10 MCP revert / keep / trash；B-14 档案含项目数据；B-19 MCP `lang`；B-20 配置写入安全；B-22 CLI 补齐；B-26 `desktop-console` 令牌不再静默升级。
+- 后端：B-10 剩余（MCP `keep_audio` / 回收站）；B-14 档案含项目数据；B-19 MCP `lang`；B-20 配置写入安全；B-22 CLI 补齐。
 - 前端：F-24 设备端声纹录制；F-25 通用令牌；F-26 `keep:false`；F-27 回收站批量；F-28 ~ F-32 缺口；F-33 分页与长列表；F-35 深链定位；F-36 对话框无障碍；F-37 搜索分页；F-38 引导卡可恢复。
-- 客户端：C-6 Linux 配对；C-7 端口探测；C-10 暂停 / 时长 / 电平；C-13 / C-15 声纹；C-16 麦克风错误分支；C-17 最小权限 console 令牌；C-18 安全存储校验；C-19 局域网警告；C-22 更新体验；C-23 关闭到托盘；C-25 文档与死词条。
+- 客户端：C-6 Linux 配对；C-7 端口探测；C-10 暂停 / 时长 / 电平；C-13 / C-15 声纹；C-17 最小权限 console 令牌；C-18 安全存储校验；C-19 局域网警告；C-22 更新体验；C-23 关闭到托盘；C-25 文档与死词条。
 - **验收**：三端能力对等性表中的缺口清零或明确标注为「设计如此」。
 
 ### 第 5 批 · 网页端美化（6–10 天，可与第 4 批并行）

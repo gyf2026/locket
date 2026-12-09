@@ -15,6 +15,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - Count audio dropped by the built-in microphone when transcription cannot keep up, and show the dropped seconds in `locket doctor` and the console capture settings.
 - Add transcription backlog, version update and pending voiceprint checks to `locket doctor`, and an "Open log folder" entry to the desktop client.
 - Keep a reconnected device registered when its previous connection is closed afterwards, so model and wake-word changes still reach the live connection.
+- Retry SQLite writes with backoff when another process holds the write lock instead of failing immediately.
+- Add the `revert_memory` MCP tool so an agent can undo its own edit using an entry from `get_memory_history` (same permission as `update_memory`).
+- Reduce console status push overhead: the models folder is no longer scanned unless a model is downloading, and concurrent status streams share one snapshot.
+- Desktop recorder explains microphone failures by cause (permission denied, no device, device in use, interrupted) and no longer reports a slow-starting local server as unsupported.
+- Stop showing the "Live status disconnected" badge while fallback polling still delivers status.
 
 - Surface saved recordings with failed transcriptions and let the owner retry them. Show recent organization failures in the console.
 - Restore and validate a SQLite backup in a fresh data directory, and guide new users through recording, organizing and finding their first memory.
