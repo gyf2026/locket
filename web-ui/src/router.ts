@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export type AppMode = "journal" | "console";
 
@@ -148,6 +148,11 @@ export function navigateTo(hash: string): void {
   }
 }
 
+/** 换视图、页签或日期时回到顶部；只改选中项之类的参数不算换页。 */
+function scrollKey(route: ParsedRoute): string {
+  return `${route.mode}/${route.view}?tab=${route.params.get("tab") ?? ""}&date=${route.params.get("date") ?? ""}`;
+}
+
 export function useHashRoute(): ParsedRoute {
   const [route, setRoute] = useState<ParsedRoute>(() => {
     const redirect = resolveLegacyHash(window.location.hash);
@@ -156,6 +161,7 @@ export function useHashRoute(): ParsedRoute {
     }
     return parseHash(window.location.hash);
   });
+  const scrollKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -163,7 +169,13 @@ export function useHashRoute(): ParsedRoute {
       if (redirect && window.location.hash !== redirect) {
         window.history.replaceState(null, "", redirect);
       }
-      setRoute(parseHash(window.location.hash));
+      const next = parseHash(window.location.hash);
+      const key = scrollKey(next);
+      if (scrollKeyRef.current !== null && scrollKeyRef.current !== key) {
+        window.scrollTo(0, 0);
+      }
+      scrollKeyRef.current = key;
+      setRoute(next);
     };
     sync();
     window.addEventListener("hashchange", sync);

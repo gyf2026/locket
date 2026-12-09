@@ -495,4 +495,29 @@ meter.lk-meter::-webkit-meter-even-less-good-value {
     background-color: var(--accent);
     border-radius: 9999px;
   }
+
+  /* 加载占位：替换整块「加载中…」，数据到位后版式不跳 */
+  .lk-skeleton {
+    display: block;
+    border-radius: 0.375rem;
+    background-color: var(--bg-secondary);
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--bg-elevated) 75%, transparent) 50%,
+      transparent 100%
+    );
+    background-size: 200% 100%;
+    background-repeat: no-repeat;
+    animation: lk-shimmer 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes lk-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
 }

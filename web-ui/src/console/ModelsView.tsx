@@ -1,12 +1,14 @@
 import { ConsoleLoadError } from "./ConsoleLoadError";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, Download, PowerOff, Search, Sparkles } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { KeepAlive } from "../components/KeepAlive";
 import { useConfirm } from "../components/ConfirmDialog";
 import { SegmentedControl } from "../components/SegmentedControl";
+import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { CaptureView } from "./CaptureView";
 import { useI18n } from "../i18n";
@@ -44,6 +46,9 @@ export function ModelsView({ route, live }: ModelsViewProps) {
   const [ignoreText, setIgnoreText] = useState("");
   const [gapMinutes, setGapMinutes] = useState("15");
   const [savingRules, setSavingRules] = useState(false);
+  // 乐观更新：切换服务商和语义检索开关先改界面，请求失败再回滚。
+  const [providerOverride, setProviderOverride] = useState<string | null>(null);
+  const [searchEnabledOverride, setSearchEnabledOverride] = useState<boolean | null>(null);
 
   const openrouterOk = route.params.get("openrouter") === "ok";
 
@@ -99,14 +104,18 @@ export function ModelsView({ route, live }: ModelsViewProps) {
     await loadData();
   };
 
-  const handleQuickSwitch = async (providerId: string, providerName: string) => {
+  const handleQuickSwitch = async (providerId: string) => {
+    setProviderOverride(providerId);
     setBusySwitch(providerId);
     try {
-      await act(
-        () => apiPost("/api/admin/llm/use", { provider: providerId }),
-        t("已切换到 ") + tb(providerName),
-      );
+      // 高亮位置本身就是反馈，不再弹提示。
+      const res = await act(() => apiPost("/api/admin/llm/use", { provider: providerId }));
+      if (res === null) {
+        setProviderOverride(null);
+        return;
+      }
       await loadData();
+      setProviderOverride(null);
     } finally {
       setBusySwitch(null);
     }
@@ -114,18 +123,41 @@ export function ModelsView({ route, live }: ModelsViewProps) {
 
   const handleSearchToggle = async (enabled: boolean) => {
     if (busySearch) return;
+    setSearchEnabledOverride(enabled);
     setBusySearch(true);
     try {
-      await act(
-        () => apiPost("/api/admin/search_settings", { enabled }),
-        enabled ? t("已开启语义检索") : t("已关闭语义检索"),
-      );
+      // 开关本身就是反馈，不再弹提示。
+      const res = await act(() => apiPost("/api/admin/search_settings", { enabled }));
+      if (res === null) {
+        setSearchEnabledOverride(null);
+        return;
+      }
       const next = await apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null);
       if (next) setFetchedSearch(next);
     } finally {
       setBusySearch(false);
     }
   };
+
+  // 服务端推来的状态追上乐观值后清掉覆盖，避免两套状态并存。
+  useEffect(() => {
+    setSearchEnabledOverride((prev) => (prev !== null && search?.enabled === prev ? null : prev));
+  }, [search?.enabled]);
+
+  // 整理规则表单：有改动才亮保存按钮，并在旁边提示。
+  const rulesDirty = useMemo(() => {
+    const saved = settings?.summarize;
+    if (!saved) return false;
+    const vocab = splitTags(vocabText.replace(/\r?\n/g, ","));
+    const savedVocab = saved.vocabulary || [];
+    return (
+      vocab.length !== savedVocab.length ||
+      vocab.some((word, i) => word !== savedVocab[i]) ||
+      focusText.trim() !== (saved.focus || "") ||
+      ignoreText.trim() !== (saved.ignore || "") ||
+      gapMinutes !== String(saved.window_gap_minutes ?? 15)
+    );
+  }, [settings, vocabText, focusText, ignoreText, gapMinutes]);
 
   const handleSearchDownload = async () => {
     if (busySearch) return;
@@ -168,17 +200,20 @@ export function ModelsView({ route, live }: ModelsViewProps) {
 
   if (loading && !settings) {
     return (
-      <Card title={t("模型与处理")}>
-        <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-      </Card>
+      <div className="space-y-4">
+        <Skeleton className="h-6 w-40" />
+        <SkeletonCard lines={3} />
+        <SkeletonCard lines={4} />
+      </div>
     );
   }
 
   if (!settings) return null;
 
   const llm = settings.llm;
+  const currentProvider = providerOverride ?? llm.provider;
   const currentPresetName =
-    llm.presets.find((p) => p.id === llm.provider)?.name || llm.provider || t("自定义");
+    llm.presets.find((p) => p.id === currentProvider)?.name || currentProvider || t("自定义");
   const consented = llm.presets.filter((p) => (p.consented && p.key.set) || p.local);
   const quickSwitchTargets = consented.filter((p) => !p.local);
 
@@ -201,7 +236,9 @@ export function ModelsView({ route, live }: ModelsViewProps) {
         />
       </div>
 
-      {(activeTab === "asr" || activeTab === "voice") && <CaptureView section={activeTab} live={live} />}
+      <KeepAlive active={activeTab === "asr" || activeTab === "voice"}>
+        <CaptureView section={activeTab === "voice" ? "voice" : "asr"} live={live} />
+      </KeepAlive>
 
       {activeTab === "llm" && <>
       {openrouterOk && (
@@ -254,9 +291,9 @@ export function ModelsView({ route, live }: ModelsViewProps) {
             {quickSwitchTargets.map((preset) => (
               <Button
                 key={preset.id}
-                disabled={preset.id === llm.provider || busySwitch !== null}
-                variant={preset.id === llm.provider ? "primary" : "default"}
-                onClick={() => handleQuickSwitch(preset.id, preset.name)}
+                disabled={preset.id === currentProvider || busySwitch !== null}
+                variant={preset.id === currentProvider ? "primary" : "default"}
+                onClick={() => handleQuickSwitch(preset.id)}
               >
                 {tb(preset.name)}
               </Button>
@@ -338,10 +375,17 @@ export function ModelsView({ route, live }: ModelsViewProps) {
             />
           </label>
 
-          <div>
-            <Button variant="primary" disabled={savingRules} onClick={() => void handleSaveRules()}>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              variant="primary"
+              disabled={savingRules || !rulesDirty}
+              onClick={() => void handleSaveRules()}
+            >
               {t("保存整理规则")}
             </Button>
+            {rulesDirty && (
+              <span className="text-xs text-[var(--text-muted)]">{t("有未保存的修改")}</span>
+            )}
           </div>
         </div>
       </Card>
@@ -401,7 +445,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
             <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
               <input
                 type="checkbox"
-                checked={search.enabled}
+                checked={searchEnabledOverride ?? search.enabled}
                 disabled={busySearch}
                 onChange={(e) => handleSearchToggle(e.target.checked)}
               />

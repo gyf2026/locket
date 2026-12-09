@@ -36,7 +36,8 @@ export function useConsoleAction(live: LiveStatusState) {
         } else if (okText) {
           toast(okText);
         }
-        await live.refreshNow();
+        // 推送已连接时服务端会在 2 秒内推来新状态，不必每个动作都全量重拉。
+        if (!live.connected) await live.refreshNow();
         return result;
       } catch (err) {
         if (err instanceof Error && "status" in err && (err as { status?: number }).status === 401) {

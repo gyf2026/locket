@@ -26,6 +26,7 @@ import { EmptyState } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
+import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { clientLabel, fmtTime, splitLines, type TranslateFn } from "../lib/format";
@@ -613,10 +614,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
         </div>
 
         {detailLoading && !detailProject ? (
-          <div className="flex items-center gap-2 py-12 text-sm text-[var(--text-muted)]">
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            <span>{t("加载中…")}</span>
-          </div>
+          <SkeletonList />
         ) : !detailProject ? (
           <EmptyState
             icon={<FolderKanban className="h-5 w-5" aria-hidden="true" />}
@@ -1243,10 +1241,7 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
 
       {/* Project Cards Grid */}
       {loading ? (
-        <div className="flex items-center gap-2 py-12 text-sm text-[var(--text-muted)]">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          <span>{t("加载中…")}</span>
-        </div>
+        <SkeletonList />
       ) : projects.length === 0 ? (
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" aria-hidden="true" />}

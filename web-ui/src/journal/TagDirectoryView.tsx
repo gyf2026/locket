@@ -5,6 +5,7 @@ import { Button } from "../components/Button";
 import { Modal } from "../components/Modal";
 import { EmptyState } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
+import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
@@ -177,10 +178,7 @@ export function TagDirectoryView({
       </header>
 
       {loadingTags ? (
-        <div className="flex items-center gap-2 py-8 text-sm text-[var(--text-muted)]">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          <span>{t("加载中…")}</span>
-        </div>
+        <SkeletonList />
       ) : tags.length === 0 ? (
         <EmptyState
           icon={
@@ -276,10 +274,7 @@ export function TagDirectoryView({
           </div>
 
           {loadingItems ? (
-            <div className="flex items-center gap-2 py-8 text-sm text-[var(--text-muted)]">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>{t("加载中…")}</span>
-            </div>
+            <SkeletonList />
           ) : items.length === 0 ? (
             <EmptyState title={t("没有找到。")} />
           ) : (

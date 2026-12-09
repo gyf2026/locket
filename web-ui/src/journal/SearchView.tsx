@@ -8,6 +8,7 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { shiftDate, sourceDisplayName } from "../lib/format";
 import { Banner } from "../components/Banner";
+import { SkeletonList } from "../components/Skeleton";
 import { apiGet, apiPost } from "../lib/api";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import type { MemoryItem, SourceCountItem, SourcesResponse } from "../lib/types";
@@ -384,10 +385,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
           {t("搜索失败，请重试。")}
         </Banner>
       ) : loading ? (
-        <div className="flex items-center gap-2 py-12 text-sm text-[var(--text-muted)]">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          <span>{t("加载中…")}</span>
-        </div>
+        <SkeletonList />
       ) : items.length === 0 ? (
         <EmptyState title={t("没有找到。")} />
       ) : (

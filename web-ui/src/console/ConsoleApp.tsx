@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -23,23 +24,44 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
 
   const navItems = CONSOLE_NAV.map((item) => ({ ...item, label: t(item.label) }));
 
+  // 视图保活：首次进入才挂载，之后隐藏不卸载。切回时不再重拉数据，滚动位置和填了一半的表单都保留。
+  const [visited, setVisited] = useState<string[]>([route.view]);
+  // 每个视图记住自己最后一次的路由，隐藏时不跟着别的视图的路由变化。
+  const [viewRoutes, setViewRoutes] = useState<Record<string, ParsedRoute>>({});
+
+  useEffect(() => {
+    setVisited((prev) => (prev.includes(route.view) ? prev : [...prev, route.view]));
+    setViewRoutes((prev) => ({ ...prev, [route.view]: route }));
+  }, [route]);
+
+  const routeFor = (view: string): ParsedRoute =>
+    view === route.view ? route : (viewRoutes[view] ?? route);
+
   const status = live.status;
 
-  const renderView = () => {
-    switch (route.view) {
+  const renderView = (view: string) => {
+    const r = routeFor(view);
+    switch (view) {
       case "models":
-        return <ModelsView route={route} live={live} />;
+        return <ModelsView route={r} live={live} />;
       case "agents":
         return <AgentsView live={live} />;
       case "devices":
-        return <DevicesView route={route} live={live} onRestart={restart.triggerRestart} />;
+        return <DevicesView route={r} live={live} onRestart={restart.triggerRestart} />;
       case "system":
-        return <SystemView route={route} live={live} onRestart={restart.triggerRestart} />;
+        return <SystemView route={r} live={live} onRestart={restart.triggerRestart} />;
       case "overview":
       default:
         return <OverviewView live={live} />;
     }
   };
+
+  // 未知视图（手输的 hash）排到最后，由 renderView 的默认分支兜底。
+  const knownViews: string[] = CONSOLE_NAV.map((item) => item.view);
+  const visitedViews = [
+    ...knownViews.filter((view) => visited.includes(view)),
+    ...visited.filter((view) => !knownViews.includes(view)),
+  ];
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
@@ -95,7 +117,13 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
             </Banner>
           )}
 
-          {renderView()}
+          <div>
+            {visitedViews.map((view) => (
+              <div key={view} hidden={view !== route.view}>
+                {renderView(view)}
+              </div>
+            ))}
+          </div>
         </main>
       </div>
 

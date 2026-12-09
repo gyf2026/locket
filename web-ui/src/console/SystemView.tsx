@@ -23,6 +23,7 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { SegmentedControl } from "../components/SegmentedControl";
+import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiDownloadBlob, apiGet, apiPost, archiveRequest } from "../lib/api";
@@ -659,9 +660,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   if (loading && !settings) {
     return (
-      <Card title={t("系统与数据")}>
-        <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-      </Card>
+      <div className="space-y-4">
+        <Skeleton className="h-6 w-40" />
+        <SkeletonCard lines={3} />
+        <SkeletonCard lines={4} />
+      </div>
     );
   }
 

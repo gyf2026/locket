@@ -1,5 +1,5 @@
 import { ConsoleLoadError } from "./ConsoleLoadError";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, Cpu, ExternalLink, Globe, Laptop, Monitor, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
@@ -7,7 +7,9 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
+import { KeepAlive } from "../components/KeepAlive";
 import { SegmentedControl } from "../components/SegmentedControl";
+import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost, setAdminToken } from "../lib/api";
@@ -52,6 +54,23 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [desktops, setDesktops] = useState<TokenInfo[]>([]);
   const [voice, setVoice] = useState(false);
   const [busyInput, setBusyInput] = useState<string | null>(null);
+  // 乐观值：点下去立刻换按钮文案，真实状态追上后自动清掉；请求失败时回滚。
+  const [pausedOverride, setPausedOverride] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setPausedOverride((prev) => {
+      const names = Object.keys(prev);
+      if (names.length === 0) return prev;
+      const next = { ...prev };
+      let changed = false;
+      for (const name of names) {
+        if (inputs.find((item) => item.name === name)?.paused === prev[name]) {
+          delete next[name];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [inputs]);
   const { showError } = useToast();
   const [access, setAccess] = useState<AccessStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -120,6 +139,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     void loadData();
   }, [activeTab, loadData]);
 
+  // 只在输入源连接状态变化时重拉；状态对象每 2 秒可能变一次（最近音频时间），不能整对象当依赖，
+  // 否则隐藏的视图也会跟着反复发请求。
+  const sourcesKey = useMemo(() => {
+    const s = live.status;
+    if (!s) return "init";
+    return (s.sources ?? []).map((x) => [x.name, x.online, x.paused, x.muted, x.mode].join(":")).join("|");
+  }, [live.status]);
+
   useEffect(() => {
     let current = true;
     apiGet<{ items: InputSourceStatus[] }>("/api/admin/inputs")
@@ -132,7 +159,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       })
       .catch(() => {});
     return () => { current = false; };
-  }, [live.status, loadData]);
+  }, [sourcesKey, loadData]);
 
   useEffect(() => {
     setupRequest.current += 1;
@@ -193,9 +220,18 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   };
 
   const handleToggleInput = async (input: InputSourceStatus) => {
+    const next = !input.paused;
     setBusyInput(input.name);
+    setPausedOverride((prev) => ({ ...prev, [input.name]: next }));
     try {
-      await act(() => apiPost("/api/admin/listening", { source: input.name, paused: !input.paused }));
+      const res = await act(() => apiPost("/api/admin/listening", { source: input.name, paused: next }));
+      if (res === null) {
+        setPausedOverride((prev) => {
+          const rest = { ...prev };
+          delete rest[input.name];
+          return rest;
+        });
+      }
     } finally {
       setBusyInput(null);
     }
@@ -308,9 +344,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   if (loading && !access) {
     return (
-      <Card title={t("录音与设备")}>
-        <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-      </Card>
+      <div className="space-y-4">
+        <Skeleton className="h-6 w-40" />
+        <SkeletonCard lines={3} />
+        <SkeletonCard lines={4} />
+      </div>
     );
   }
 
@@ -438,7 +476,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             />}
       </div>
 
-      {activeTab === "desktop" && (
+      <KeepAlive active={activeTab === "desktop"}>
         <DesktopSetup
           key={route.params.get("platform")}
           platform={route.params.get("platform") === "windows" ? "windows" : "macos"}
@@ -448,9 +486,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           onOpenNetwork={() => setTab("network")}
           onRestart={onRestart}
         />
-      )}
+      </KeepAlive>
 
-      {activeTab === "capture" && <CaptureView section="sources" live={live} />}
+      <KeepAlive active={activeTab === "capture"}>
+        <CaptureView section="sources" live={live} />
+      </KeepAlive>
 
       {activeTab === "devices" && (
         <>
@@ -547,8 +587,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {input && input.enabled && !localMicClient && (
-                        <Button size="sm" disabled={busyInput !== null} onClick={() => void handleToggleInput(input)}>
-                          {input.paused ? t("恢复接收") : t("暂停接收")}
+                        <Button size="sm" disabled={busyInput === input.name} onClick={() => void handleToggleInput(input)}>
+                          {(pausedOverride[input.name] ?? input.paused) ? t("恢复接收") : t("暂停接收")}
                         </Button>
                       )}
                       {input?.last_audio_at && <Button size="sm" variant="ghost" onClick={() => openRecordings(row.name)}>
@@ -589,8 +629,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 {managedInput?.last_audio_at && <p className="m-0 text-sm">{t("最近音频 {0}", fmtTime(managedInput.last_audio_at, lang))}</p>}
                 <div className="flex flex-wrap gap-2">
                   {managedInput?.enabled && (
-                    <Button disabled={busyInput !== null} onClick={() => void handleToggleInput(managedInput)}>
-                      {managedInput.paused ? t("恢复接收") : t("暂停接收")}
+                    <Button disabled={busyInput === managedInput.name} onClick={() => void handleToggleInput(managedInput)}>
+                      {(pausedOverride[managedInput.name] ?? managedInput.paused) ? t("恢复接收") : t("暂停接收")}
                     </Button>
                   )}
                   <Button onClick={() => openRecordings(managedName)}>{t("查看记录")}</Button>

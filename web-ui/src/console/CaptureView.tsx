@@ -18,6 +18,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { UploadResult } from "../components/UploadResult";
+import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -29,6 +30,7 @@ import { useI18n } from "../i18n";
 import { apiBinary, apiGet, apiIngestFile, apiPost, apiVoiceRecordingBlobUrl } from "../lib/api";
 import { recordPcm } from "../lib/audioRecorder";
 import { fmtTime, micStateLabel, parseNumber } from "../lib/format";
+import { useOptimistic } from "../lib/useOptimistic";
 import type {
   AsrDownloadStatus,
   AudioDevice,
@@ -387,13 +389,21 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
     };
   }, [clearAudioPreview]);
 
+  // 乐观值：开关点下去立刻生效，真实状态追上后自动清掉；请求失败时传 null 回滚。
+  const [micState, setMicState] = useOptimistic(live.status?.mic?.state ?? settings?.sources.mic.status?.state);
+  const [micEnabled, setMicEnabled] = useOptimistic(Boolean(settings?.sources.mic.enabled));
+  const [micAutoStart, setMicAutoStart] = useOptimistic(Boolean(settings?.sources.mic.auto_start));
+  const [speakerEnabled, setSpeakerEnabled] = useOptimistic(Boolean(voice?.enabled));
+
   if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
   if (loading && !settings) {
     return (
-      <Card title={t("采集与声纹")}>
-        <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-      </Card>
+      <div className="space-y-4">
+        <Skeleton className="h-6 w-40" />
+        <SkeletonCard lines={3} />
+        <SkeletonCard lines={4} />
+      </div>
     );
   }
 
@@ -449,19 +459,17 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
   // Handlers: Sources
   const handleToggleMic = async (enabled: boolean) => {
-    await act(
-      () => apiPost("/api/admin/mic", { enabled }),
-      enabled ? t("已打开麦克风") : t("已关闭麦克风"),
-    );
-    await loadData();
+    setMicEnabled(enabled);
+    const res = await act(() => apiPost("/api/admin/mic", { enabled }));
+    if (res === null) setMicEnabled(null);
+    else await loadData();
   };
 
   const handleToggleMicAutoStart = async (autoStart: boolean) => {
-    await act(
-      () => apiPost("/api/admin/mic", { auto_start: autoStart }),
-      autoStart ? t("已开启启动时自动监听") : t("已关闭启动时自动监听"),
-    );
-    await loadData();
+    setMicAutoStart(autoStart);
+    const res = await act(() => apiPost("/api/admin/mic", { auto_start: autoStart }));
+    if (res === null) setMicAutoStart(null);
+    else await loadData();
   };
 
   const handleApplyDevice = async () => {
@@ -470,11 +478,10 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   };
 
   const handleToggleMicPause = async (paused: boolean) => {
-    await act(
-      () => apiPost("/api/admin/listening", { paused, source: "mic" }),
-      paused ? t("已暂停") : t("已恢复"),
-    );
-    await loadData();
+    setMicState(paused ? "paused" : "listening");
+    const res = await act(() => apiPost("/api/admin/listening", { paused, source: "mic" }));
+    if (res === null) setMicState(null);
+    else await loadData();
   };
 
   const handleSaveMerge = async (nextEnabled = mergeEnabled) => {
@@ -580,8 +587,10 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   };
 
   const handleToggleSpeakerLabeling = async (enabled: boolean) => {
-    await act(() => apiPost("/api/admin/speaker", { enabled }), t("已保存"));
-    await loadData();
+    setSpeakerEnabled(enabled);
+    const res = await act(() => apiPost("/api/admin/speaker", { enabled }));
+    if (res === null) setSpeakerEnabled(null);
+    else await loadData();
   };
 
   const handleEnrollFromRecording = async () => {
@@ -740,12 +749,12 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
           <Card
             title={t("电脑麦克风(主要输入)")}
             actions={
-              micStatus?.state === "listening" ? (
+              micState === "listening" ? (
                 <Button size="sm" onClick={() => handleToggleMicPause(true)}>
                   <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("暂停麦克风")}</span>
                 </Button>
-              ) : micStatus?.state === "paused" ? (
+              ) : micState === "paused" ? (
                 <Button size="sm" variant="primary" onClick={() => handleToggleMicPause(false)}>
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("恢复麦克风")}</span>
@@ -770,8 +779,8 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 <dt className="text-[var(--text-muted)]">{t("状态")}</dt>
                 <dd className="m-0">
                   {micStatus?.state ? (
-                    <Badge tone={micStateTone(micStatus.state)}>
-                      {micStateLabel(micStatus.state, t)}
+                    <Badge tone={micStateTone(micState ?? micStatus.state)}>
+                      {micStateLabel(micState ?? micStatus.state, t)}
                     </Badge>
                   ) : (
                     "—"
@@ -794,13 +803,13 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
               <label
                 className={`inline-flex items-center gap-2 text-sm ${
-                  micStatus?.state === "local_client" ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                  micState === "local_client" ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
                 }`}
               >
                 <input
                   type="checkbox"
-                  disabled={micStatus?.state === "local_client"}
-                  checked={micStatus?.state === "local_client" ? false : mic.enabled}
+                  disabled={micState === "local_client"}
+                  checked={micState === "local_client" ? false : micEnabled}
                   onChange={(e) => handleToggleMic(e.target.checked)}
                 />
                 <span>{t("启用电脑麦克风(写入配置,下次启动仍然有效)")}</span>
@@ -808,13 +817,13 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
               <label
                 className={`flex items-center gap-2 text-sm ${
-                  mic.enabled && micStatus?.state !== "local_client" ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
+                  micEnabled && micState !== "local_client" ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
                 }`}
               >
                 <input
                   type="checkbox"
-                  disabled={!mic.enabled || micStatus?.state === "local_client"}
-                  checked={Boolean(mic.auto_start)}
+                  disabled={!micEnabled || micState === "local_client"}
+                  checked={micAutoStart}
                   onChange={(e) => handleToggleMicAutoStart(e.target.checked)}
                 />
                 <span>{t("启动服务时自动开始监听（默认关闭，避免启动即占用麦克风或蓝牙听筒）")}</span>
@@ -1387,7 +1396,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
               <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={voice.enabled}
+                  checked={speakerEnabled}
                   onChange={(e) => handleToggleSpeakerLabeling(e.target.checked)}
                 />
                 <span>{t("标注说话人")}</span>

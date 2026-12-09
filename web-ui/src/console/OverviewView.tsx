@@ -5,6 +5,7 @@ import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { OnboardingCard } from "../components/OnboardingCard";
+import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtBytes, fmtTime, inputKindLabel, micStateLabel } from "../lib/format";
@@ -34,6 +35,8 @@ export function OverviewView({ live }: OverviewViewProps) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busySource, setBusySource] = useState<string | null>(null);
+  // 乐观更新：点下去立刻改界面，请求失败再回滚。
+  const [pausedOverride, setPausedOverride] = useState<Record<string, boolean>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -56,13 +59,24 @@ export function OverviewView({ live }: OverviewViewProps) {
     void loadData();
   }, [loadData]);
 
-  // Refresh inputs when live status updates sources/mic state
+  // 只在输入源的连接状态变化时重拉；整个状态对象每 2 秒可能变一次（最近音频时间），
+  // 拿它当依赖会让录音期间表格反复刷新。
+  const sourcesKey = useMemo(() => {
+    const s = live.status;
+    if (!s) return "";
+    const src = (s.sources ?? [])
+      .map((x) => [x.name, x.online, x.paused, x.muted, x.mode].join(":"))
+      .join("|");
+    const mic = s.mic ? [s.mic.running, s.mic.paused, s.mic.state, s.mic.enabled].join(":") : "";
+    return `${src}#${mic}`;
+  }, [live.status]);
+
   useEffect(() => {
-    if (!live.status) return;
+    if (!sourcesKey) return;
     apiGet<{ items: InputSourceStatus[] }>("/api/admin/inputs")
       .then((res) => setInputs(res.items ?? []))
       .catch(() => {});
-  }, [live.status]);
+  }, [sourcesKey]);
 
   const status = live.status;
 
@@ -70,8 +84,9 @@ export function OverviewView({ live }: OverviewViewProps) {
     const liveSources = new Map(
       (status?.sources ?? []).map((src) => [src.name, src]),
     );
+    let base: InputSourceStatus[];
     if (inputs.length > 0) {
-      return inputs.map((item) => {
+      base = inputs.map((item) => {
         const fromStatus = liveSources.get(item.name);
         return {
           ...item,
@@ -83,35 +98,39 @@ export function OverviewView({ live }: OverviewViewProps) {
             item.last_audio_at || fromStatus?.last_audio_at || fromStatus?.last_audio || null,
         };
       });
+    } else {
+      base = [];
+      if (status?.mic) {
+        base.push({
+          name: "mic",
+          kind: "mic",
+          online: status.mic.running,
+          paused: status.mic.paused,
+          muted: false,
+          mode: status.mic.state,
+          last_audio_at: null,
+          enabled: status.mic.enabled,
+        });
+      }
+      for (const s of status?.sources ?? []) {
+        if (s.name === "mic") continue;
+        base.push({
+          name: s.name,
+          kind: s.kind,
+          online: s.online,
+          paused: Boolean(s.paused),
+          muted: Boolean(s.muted),
+          mode: s.mode ?? null,
+          last_audio_at: s.last_audio_at ?? s.last_audio ?? null,
+          enabled: true,
+        });
+      }
     }
-    const fallback: InputSourceStatus[] = [];
-    if (status?.mic) {
-      fallback.push({
-        name: "mic",
-        kind: "mic",
-        online: status.mic.running,
-        paused: status.mic.paused,
-        muted: false,
-        mode: status.mic.state,
-        last_audio_at: null,
-        enabled: status.mic.enabled,
-      });
-    }
-    for (const s of status?.sources ?? []) {
-      if (s.name === "mic") continue;
-      fallback.push({
-        name: s.name,
-        kind: s.kind,
-        online: s.online,
-        paused: Boolean(s.paused),
-        muted: Boolean(s.muted),
-        mode: s.mode ?? null,
-        last_audio_at: s.last_audio_at ?? s.last_audio ?? null,
-        enabled: true,
-      });
-    }
-    return fallback;
-  }, [inputs, status]);
+    if (Object.keys(pausedOverride).length === 0) return base;
+    return base.map((item) =>
+      item.name in pausedOverride ? { ...item, paused: pausedOverride[item.name] } : item,
+    );
+  }, [inputs, status, pausedOverride]);
 
   const usableInputs = mergedInputs.filter((i) => i.kind !== "mic" || i.enabled);
   const canPauseAll = usableInputs.some((i) => !i.paused);
@@ -119,13 +138,24 @@ export function OverviewView({ live }: OverviewViewProps) {
 
   const togglePause = async (paused: boolean, source?: string) => {
     const key = source ?? "__all__";
+    const names = source ? [source] : usableInputs.map((i) => i.name);
+    setPausedOverride((prev) => {
+      const next = { ...prev };
+      for (const name of names) next[name] = paused;
+      return next;
+    });
     setBusySource(key);
     try {
-      await act(
-        () => apiPost("/api/admin/listening", source ? { paused, source } : { paused }),
-        paused ? t("已暂停接收") : t("已恢复接收"),
+      // 状态徽标本身就是反馈，不再弹提示。
+      const res = await act(() =>
+        apiPost("/api/admin/listening", source ? { paused, source } : { paused }),
       );
+      if (res === null) {
+        setPausedOverride({});
+        return;
+      }
       await loadData();
+      setPausedOverride({});
     } finally {
       setBusySource(null);
     }
@@ -134,8 +164,8 @@ export function OverviewView({ live }: OverviewViewProps) {
   const handleEnableMic = async () => {
     setBusySource("mic");
     try {
-      await act(() => apiPost("/api/admin/mic", { enabled: true }), t("已打开麦克风"));
-      await loadData();
+      const res = await act(() => apiPost("/api/admin/mic", { enabled: true }));
+      if (res !== null) await loadData();
     } finally {
       setBusySource(null);
     }
@@ -145,9 +175,15 @@ export function OverviewView({ live }: OverviewViewProps) {
 
   if (loading && !status) {
     return (
-      <Card title={t("概览")}>
-        <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-      </Card>
+      <div className="space-y-4">
+        <Skeleton className="h-6 w-32" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 4 }, (_, i) => (
+            <SkeletonCard key={i} lines={2} />
+          ))}
+        </div>
+        <SkeletonCard lines={4} />
+      </div>
     );
   }
 
@@ -213,7 +249,7 @@ export function OverviewView({ live }: OverviewViewProps) {
             mic?.state === "listening" ? (
               <Button
                 size="sm"
-                disabled={busySource !== null}
+                disabled={busySource === "mic" || busySource === "__all__"}
                 onClick={() => togglePause(true, "mic")}
               >
                 <Pause className="h-3 w-3" aria-hidden="true" />
@@ -223,7 +259,7 @@ export function OverviewView({ live }: OverviewViewProps) {
               <Button
                 size="sm"
                 variant="primary"
-                disabled={busySource !== null}
+                disabled={busySource === "mic" || busySource === "__all__"}
                 onClick={() => togglePause(false, "mic")}
               >
                 <Play className="h-3 w-3" aria-hidden="true" />
@@ -233,7 +269,7 @@ export function OverviewView({ live }: OverviewViewProps) {
               <Button
                 size="sm"
                 variant="primary"
-                disabled={busySource !== null}
+                disabled={busySource === "mic" || busySource === "__all__"}
                 onClick={() => void handleEnableMic()}
               >
                 <Mic className="h-3 w-3" aria-hidden="true" />
@@ -336,7 +372,7 @@ export function OverviewView({ live }: OverviewViewProps) {
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
-                disabled={!canPauseAll || busySource !== null}
+                disabled={!canPauseAll || busySource === "__all__"}
                 onClick={() => togglePause(true)}
               >
                 {t("全部暂停")}
@@ -344,7 +380,7 @@ export function OverviewView({ live }: OverviewViewProps) {
               <Button
                 size="sm"
                 variant="primary"
-                disabled={!canResumeAll || busySource !== null}
+                disabled={!canResumeAll || busySource === "__all__"}
                 onClick={() => togglePause(false)}
               >
                 {t("全部恢复")}
@@ -382,7 +418,7 @@ export function OverviewView({ live }: OverviewViewProps) {
                             <Button
                               size="sm"
                               variant={item.paused ? "primary" : "default"}
-                              disabled={busySource !== null}
+                              disabled={busySource === item.name || busySource === "__all__"}
                               onClick={() => togglePause(!item.paused, item.name)}
                             >
                               {item.paused ? t("恢复接收") : t("暂停接收")}

@@ -27,6 +27,7 @@ import { EmptyState } from "../components/EmptyState";
 import { OnboardingCard } from "../components/OnboardingCard";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
+import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtClock, shiftDate, speakerName, todayStr } from "../lib/format";
@@ -692,10 +693,7 @@ export function TimelineView({
 
       {/* Main chronological stream */}
       {loading ? (
-        <div className="flex items-center gap-2 py-12 text-sm text-[var(--text-muted)]">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          <span>{t("加载中…")}</span>
-        </div>
+        <SkeletonList />
       ) : dayError ? (
         <Banner tone="bad" actions={<Button size="sm" onClick={() => void loadDay()}>{t("重新加载")}</Button>}>
           {t("{0} 的记录加载失败。", date)}
@@ -821,10 +819,7 @@ export function TimelineView({
             )}
 
             {segmentsLoading ? (
-              <div className="flex items-center gap-2 py-6 text-sm text-[var(--text-muted)]">
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                <span>{t("加载中…")}</span>
-              </div>
+              <SkeletonList />
             ) : segmentsError ? (
               <Banner tone="bad" actions={<Button size="sm" onClick={() => void loadSegments(segmentsOffset)}>{t("重新加载")}</Button>}>
                 {t("{0} 的转写加载失败。", date)}

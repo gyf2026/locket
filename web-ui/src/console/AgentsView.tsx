@@ -27,6 +27,7 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { Modal } from "../components/Modal";
+import { SkeletonRows } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
@@ -1806,7 +1807,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       {/* Active Connections Table (First!) */}
       <Card title={t("已有接入")}>
         {loading ? (
-          <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
+          <SkeletonRows rows={3} cols={5} />
         ) : liveTokens.length > 0 ? (
           <div className="space-y-3">
             <div className="table-wrap">

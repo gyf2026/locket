@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "../components/Button";
 import { useToast } from "../components/Toast";
@@ -26,6 +26,12 @@ export interface ModeAppProps {
   onOpenQuickNote?: () => void;
 }
 
+/** 时间线只在日期或深链参数变化时重挂载；其它参数变化不该丢掉滚动位置和筛选。 */
+function timelineKey(route: ParsedRoute): string {
+  const p = route.params;
+  return `${p.get("date") ?? ""}|${p.get("section") ?? ""}|${p.get("enroll") ?? ""}`;
+}
+
 export function JournalApp({
   route,
   live,
@@ -40,6 +46,19 @@ export function JournalApp({
   const [updatedMemory, setUpdatedMemory] = useState<MemoryItem | null>(null);
   const [organizing, setOrganizing] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
+
+  // 视图保活：首次进入才挂载，之后隐藏不卸载。切回时不再重拉数据，滚动位置和填了一半的表单都保留。
+  const [visited, setVisited] = useState<string[]>([route.view]);
+  // 每个视图记住自己最后一次的路由，隐藏时不跟着别的视图的路由变化。
+  const [viewRoutes, setViewRoutes] = useState<Record<string, ParsedRoute>>({});
+
+  useEffect(() => {
+    setVisited((prev) => (prev.includes(route.view) ? prev : [...prev, route.view]));
+    setViewRoutes((prev) => ({ ...prev, [route.view]: route }));
+  }, [route]);
+
+  const routeFor = (view: string): ParsedRoute =>
+    view === route.view ? route : (viewRoutes[view] ?? route);
 
   const navGroups = useMemo(() => {
     const groups: Array<{
@@ -97,19 +116,20 @@ export function JournalApp({
     }
   };
 
-  const renderView = () => {
-    switch (route.view) {
+  const renderView = (view: string) => {
+    const r = routeFor(view);
+    switch (view) {
       case "projects":
         return (
           <ProjectsView
-            selectedParam={route.params.get("selected")}
+            selectedParam={r.params.get("selected")}
             refreshSignal={refreshSignal + externalRefreshSignal}
           />
         );
       case "topics":
         return (
           <TopicsView
-            selectedParam={route.params.get("selected")}
+            selectedParam={r.params.get("selected")}
             updatedMemory={updatedMemory}
             onInspect={handleInspect}
           />
@@ -117,7 +137,7 @@ export function JournalApp({
       case "people":
         return (
           <PeopleView
-            selectedParam={route.params.get("selected")}
+            selectedParam={r.params.get("selected")}
             updatedMemory={updatedMemory}
             onInspect={handleInspect}
           />
@@ -125,7 +145,7 @@ export function JournalApp({
       case "sources":
         return (
           <SourcesView
-            selectedParam={route.params.get("selected")}
+            selectedParam={r.params.get("selected")}
             updatedMemory={updatedMemory}
             onInspect={handleInspect}
           />
@@ -135,7 +155,7 @@ export function JournalApp({
       case "search":
         return (
           <SearchView
-            params={route.params}
+            params={r.params}
             live={live}
             updatedMemory={updatedMemory}
             onInspect={handleInspect}
@@ -149,10 +169,10 @@ export function JournalApp({
       default:
         return (
           <TimelineView
-            key={route.params.toString()}
-            openTranscript={route.params.get("section") === "transcript"}
-            openEnroll={route.params.get("enroll") === "1"}
-            dateParam={route.params.get("date")}
+            key={timelineKey(r)}
+            openTranscript={r.params.get("section") === "transcript"}
+            openEnroll={r.params.get("enroll") === "1"}
+            dateParam={r.params.get("date")}
             live={live}
             updatedMemory={updatedMemory}
             refreshSignal={refreshSignal + externalRefreshSignal}
@@ -162,6 +182,13 @@ export function JournalApp({
         );
     }
   };
+
+  // 未知视图（手输的 hash）排到最后，由 renderView 的默认分支兜底。
+  const knownViews: string[] = JOURNAL_NAV.map((item) => item.view);
+  const visitedViews = [
+    ...knownViews.filter((view) => visited.includes(view)),
+    ...visited.filter((view) => !knownViews.includes(view)),
+  ];
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
@@ -238,7 +265,13 @@ export function JournalApp({
         </aside>
 
         {/* Main editorial workspace */}
-        <main className="min-w-0 flex-1 pb-12">{renderView()}</main>
+        <main className="min-w-0 flex-1 pb-12">
+          {visitedViews.map((view) => (
+            <div key={view} hidden={view !== route.view}>
+              {renderView(view)}
+            </div>
+          ))}
+        </main>
       </div>
 
       <MemoryInspectorDrawer
