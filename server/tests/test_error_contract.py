@@ -162,6 +162,16 @@ def test_recording_channel_keeps_legacy_header_and_adds_code(rt: Runtime) -> Non
     assert paused.json()["retry"] is False  # 服务端明确暂停,重试没有意义
     assert "X-Locket-Retry" not in paused.headers
 
+def test_recording_messages_follow_accept_language(rt: Runtime) -> None:
+    c = local(rt)
+    token = rt.store.add_token("phone", ["transcript:write"], client="phone")
+    headers = {"Authorization": f"Bearer {token}", "Recording-Id": "bad"}
+    upload = "/api/recordings?client=phone"
+    zh = c.post(upload, headers=headers, content=bytes(3200)).json()
+    en = c.post(upload, headers=headers | {"Accept-Language": "en-US,en;q=0.9"}, content=bytes(3200)).json()
+    assert zh["code"] == en["code"] == "invalid_recording"
+    assert zh["error"] == "录音数据无效" and en["error"] == "Invalid recording data"
+
 
 def test_recording_status_reports_version_time_and_pause_reason(rt: Runtime) -> None:
     c = local(rt)

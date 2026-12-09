@@ -36,8 +36,37 @@ STATUS_CODES: dict[int, str] = {
 # 明确不可重试的 5xx:服务端已经暂停或关闭了这个通道,重试没有意义。
 NO_RETRY_CODES = frozenset({"recording_paused", "recording_disabled"})
 
+RECORDING_MESSAGES_EN: dict[str, str] = {
+    "recording_unauthorized": "A recording upload token is required",
+    "recording_forbidden": "This token has no recording upload permission",
+    "recording_paused": "Recording is paused",
+    "recording_disabled": "Recording is paused",
+    "recording_unavailable": "Recording service is temporarily unavailable",
+    "invalid_recording": "Invalid recording data",
+    "recording_too_large": "Recording is too long",
+    "recording_conflict": "This recording was already saved",
+    "pairing_expired": "The pairing link has expired",
+    "pairing_conflict": "The pairing link was already used",
+}
+
 # 状态接口里 paused_reason 的取值:比错误码短,客户端直接拿来显示原因。
 PAUSE_REASONS: dict[str, str] = {"recording_paused": "paused", "recording_disabled": "disabled"}
+
+
+def wants_english(headers: Any) -> bool:
+    """请求头 Accept-Language 以 en 开头时,说明文字用英文(需求 28.6)。"""
+    try:
+        value = str(headers.get("accept-language") or "")
+    except AttributeError:
+        return False
+    return value.strip().lower().startswith("en")
+
+
+def recording_message(code: str, headers: Any = None) -> str:
+    """录音通道的说明文字:按请求语言选中文或英文,没有对应文案时回退到中文。"""
+    if headers is not None and wants_english(headers):
+        return RECORDING_MESSAGES_EN.get(code, RECORDING_MESSAGES.get(code, "Recording request failed"))
+    return RECORDING_MESSAGES.get(code, "录音请求失败")
 
 # 录音通道的错误说明。旧客户端只读状态码和 X-Locket-Error 头,这里只是给人和新客户端看的。
 RECORDING_MESSAGES: dict[str, str] = {

@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 
 from . import __version__
 from .audio import BYTES_PER_SECOND, duration_s, write_wav
-from .errors import ERROR_HEADER, PAUSE_REASONS, RECORDING_MESSAGES, json_error
+from .errors import ERROR_HEADER, PAUSE_REASONS, RECORDING_MESSAGES, json_error, recording_message
 from .ingest import Ingest, RecordingConflict, audio_filename, bearer_token
 from .network import LOOPBACK, is_local_request
 from .permissions import has_scope
@@ -30,10 +30,10 @@ MAX_RECORDING_BYTES = BYTES_PER_SECOND * 15
 MAX_VOICE_CAPTURE_BYTES = 4 * 1024 * 1024
 
 
-def _recording_error(status: int, code: str, **extra: Any) -> Response:
+def _recording_error(status: int, code: str, headers: Any = None, **extra: Any) -> Response:
     """设备通道的错误。旧客户端和固件只看状态码与 X-Locket-Error 头;body 带统一错误码。"""
     return json_error(
-        status, code, RECORDING_MESSAGES.get(code, "录音请求失败"), headers={ERROR_HEADER: code}, extra=extra or None,
+        status, code, recording_message(code, headers), headers={ERROR_HEADER: code}, extra=extra or None,
     )
 
 
@@ -100,27 +100,27 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
     headers = request.headers
     recording_id = headers.get("recording-id", "")
     if not re.fullmatch(r"[a-f0-9]{24}", recording_id):
-        return _recording_error(400, "invalid_recording")
+        return _recording_error(400, "invalid_recording", headers)
     try:
         at = datetime.fromtimestamp(int(headers.get("recorded-at-ms", "")) / 1000, UTC)
     except (ValueError, OverflowError, OSError):
-        return _recording_error(400, "invalid_recording")
+        return _recording_error(400, "invalid_recording", headers)
     if not datetime(2020, 1, 1, tzinfo=UTC) <= at <= utcnow() + timedelta(minutes=2):
-        return _recording_error(400, "invalid_recording")
+        return _recording_error(400, "invalid_recording", headers)
     pcm = bytearray()
     async for chunk in request.stream():
         if len(pcm) + len(chunk) > MAX_RECORDING_BYTES:
-            return _recording_error(413, "recording_too_large")
+            return _recording_error(413, "recording_too_large", headers)
         pcm.extend(chunk)
     if not pcm or len(pcm) % 2:
-        return _recording_error(400, "invalid_recording")
+        return _recording_error(400, "invalid_recording", headers)
     try:
         saved = await asyncio.to_thread(ingest.pipeline.store_recording, name, recording_id, bytes(pcm), at)
     except RecordingConflict:
-        return _recording_error(409, "recording_conflict")
+        return _recording_error(409, "recording_conflict", headers)
     except Exception as err:  # The device retains the clip and retries on a non-204 response.
         log.error("录音保存失败: %s", type(err).__name__)
-        return _recording_error(503, "recording_unavailable")
+        return _recording_error(503, "recording_unavailable", headers)
     if saved:
         ingest.note_recording_received(name, len(pcm))
     return Response(status_code=204)
@@ -205,7 +205,8 @@ def desktop_recording_router(
         headers = {"Cache-Control": "no-store"}
         if reason is not None:
             return json_error(
-                503, reason, RECORDING_MESSAGES[reason], headers={**headers, ERROR_HEADER: reason}, extra=data,
+                503, reason, recording_message(reason, request.headers),
+                headers={**headers, ERROR_HEADER: reason}, extra=data,
             )
         return JSONResponse(data, headers=headers)
 

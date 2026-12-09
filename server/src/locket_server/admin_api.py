@@ -29,6 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from .admin import OWNER, AdminService, OwnerOnly
 from .config import ConsentRequired, UpdateConfig
 from .errors import Utf8JSONResponse, code_for_status, json_error
+from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
 from .updater import apply_mirror
 from .ingest import bearer_token
 from .permissions import has_any_read, has_scope
@@ -159,6 +160,11 @@ async def _call_async(
     return Utf8JSONResponse(result if isinstance(result, dict) else {"items": result})
 
 
+def _limit_offset(body: dict[str, Any]) -> tuple[int, int]:
+    """列表接口统一的 limit / offset(需求 28.4):默认 20,上限 100。"""
+    return clamp_limit(body.get("limit", DEFAULT_LIMIT)), clamp_offset(body.get("offset", 0))
+
+
 def _ids(body: dict[str, Any]) -> list[str]:
     ids = body.get("ids")
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
@@ -268,11 +274,34 @@ def _require_owner(p: Principal, what: str) -> None:
 def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str, str, Handler]]:
     """(方法, 路径, 处理函数)。GET 的参数来自查询字符串,POST 来自 JSON。"""
     a, s = admin, service
+
+    def log(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        limit, offset = _limit_offset(b)
+        return {**page(a.admin_log(p, limit + 1, offset), limit, offset), "timezone": s.tz_name()}
+
+    def trash(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        limit, offset = _limit_offset(b)
+        return {**s.list_trash(p, limit, offset), "timezone": s.tz_name()}
+
+    def search(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        limit, offset = _limit_offset(b)
+        res = s.search_memory_page(
+            p, b.get("q", ""), b.get("since"), b.get("until"), limit, b.get("kind") or None,
+            b.get("topic") or None, b.get("person") or None, source=b.get("source") or None, offset=offset,
+        )
+        return {**res, "timezone": s.tz_name()}
+
+    def segments(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        res = s.transcript_page(
+            p, str(b.get("since", "")), str(b.get("until", "")), clamp_offset(b.get("offset", 0)),
+        )
+        return {**res, "timezone": s.tz_name()}
+
     return [
         ("GET", "/session", lambda p, b: {"can_delete_day": {"owner", "delete"} <= p.scopes}),
         ("GET", "/settings", lambda p, b: a.get_settings(p)),
         ("GET", "/doctor", lambda p, b: a.doctor(p, probe=str(b.get("probe", "")).lower() in {"1", "true", "yes"})),
-        ("GET", "/log", lambda p, b: a.admin_log(p, int(b.get("limit", 50)))),
+        ("GET", "/log", log),
         # 输入源
         ("GET", "/audio/devices", lambda p, b: a.list_audio_devices(p)),
         ("POST", "/mic", lambda p, b: a.set_mic(p, _bool(b, "enabled"), _str(b, "device"), _bool(b, "auto_start"))),
@@ -396,7 +425,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         # 备份与回收站
         ("GET", "/backups", lambda p, b: a.list_backups(p)),
         ("POST", "/backups/create", lambda p, b: a.create_backup(p)),
-        ("GET", "/trash", lambda p, b: s.list_trash(p, int(b.get("limit", 50)), int(b.get("offset", 0)))),
+        ("GET", "/trash", trash),
         ("POST", "/trash/restore", lambda p, b: s.restore_trash(p, _int_list(b, "ids") or [])),
         ("POST", "/trash/purge", lambda p, b: s.purge_trash(p, _int_list(b, "ids"))),
         # 网络接入
@@ -415,14 +444,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/update/apply", lambda p, b: a.apply_update(p, scope=_str(b, "scope") or "all")),
         ("POST", "/update/settings", lambda p, b: a.set_update_settings(p, _bool(b, "check_enabled"), _str(b, "mirror"))),
         # 记忆(本人查看原始转写、删除、保存录音)
-        ("GET", "/search", lambda p, b: s.search_memory_page(
-            p, b.get("q", ""), b.get("since"), b.get("until"), int(b.get("limit", 30)), b.get("kind") or None,
-            b.get("topic") or None, b.get("person") or None, source=b.get("source") or None,
-            offset=int(b.get("offset", 0)))),  # fmt: skip
+        ("GET", "/search", search),
         ("GET", "/items", lambda p, b: {"items": s.get_items(
             p, [x.strip() for x in str(b.get("ids", "")).split(",") if x.strip()][:50])}),  # fmt: skip
-        ("GET", "/segments", lambda p, b: s.transcript_page(
-            p, str(b.get("since", "")), str(b.get("until", "")), int(b.get("offset", 0)))),
+        ("GET", "/segments", segments),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
         ("POST", "/topics/delete", lambda p, b: s.delete_topic(
             p, _str(b, "name") or "", _str(b, "action") or "")),

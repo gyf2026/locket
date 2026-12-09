@@ -526,6 +526,19 @@ _CAT_LABELS_ZH: dict[str, str] = {
     "transcript": "原始语音转写",
 }
 
+_CAT_LABELS_EN: dict[str, str] = {
+    "profile": "user profile and preferences",
+    "work": "project progress and cross-client context",
+    "commitments": "to-dos, commitments and decisions",
+    "memory": "daily memories and conversation summaries",
+    "transcript": "raw speech transcripts",
+}
+
+
+def is_english(lang: str) -> bool:
+    """运行时消息的语言:只有明确以 en 开头才算英文,其余一律中文。"""
+    return str(lang).strip().lower().startswith("en")
+
 
 def build_initial_sync_plan(scopes: Iterable[str]) -> dict[str, Any]:
     """根据令牌授权范围生成首次全量同步计划与授权数据边界。"""
@@ -560,8 +573,12 @@ def compute_pending_actions(
     timezone: str,
     *,
     scopes: Iterable[str] | None = None,
+    lang: str = "zh",
 ) -> list[dict[str, Any]]:
-    """计算 Locket 后台同步策略与客户端上次 ack 状态之间的差集待办动作。"""
+    """计算 Locket 后台同步策略与客户端上次 ack 状态之间的差集待办动作。message 按 lang 返回中英文。"""
+    en = is_english(lang)
+    labels = _CAT_LABELS_EN if en else _CAT_LABELS_ZH
+    joiner = ", " if en else "、"
     actions: list[dict[str, Any]] = []
     if not sync_cfg.get("initial_sync_completed_at"):
         plan = build_initial_sync_plan(scopes) if scopes is not None else None
@@ -570,12 +587,31 @@ def compute_pending_actions(
             write_scopes = plan["write_scopes"] if plan else []
             parts: list[str] = []
             if read_scopes:
-                read_desc = "、".join(_CAT_LABELS_ZH.get(c, c) for c in read_scopes)
-                parts.append(f"拉取授权读取范围内的全量基线数据（{read_desc}）")
+                read_desc = joiner.join(labels.get(c, c) for c in read_scopes)
+                parts.append(
+                    f"pull the full baseline within the authorized read scopes ({read_desc})"
+                    if en else f"拉取授权读取范围内的全量基线数据（{read_desc}）"
+                )
             if write_scopes:
-                write_desc = "、".join(_CAT_LABELS_ZH.get(c, c) for c in write_scopes)
-                parts.append(f"梳理并补录本地对应范围的非涉密历史进展/偏好（{write_desc}）")
-            scope_detail = "；".join(parts) if parts else "按授权范围执行一次基线同步"
+                write_desc = joiner.join(labels.get(c, c) for c in write_scopes)
+                parts.append(
+                    f"review and backfill non-sensitive history and preferences for the authorized write scopes ({write_desc})"
+                    if en else f"梳理并补录本地对应范围的非涉密历史进展/偏好（{write_desc}）"
+                )
+            if en:
+                scope_detail = "; ".join(parts) if parts else "run one baseline sync within the authorized scopes"
+                message = (
+                    f"First time using Locket MCP: {scope_detail}. "
+                    "When done, call ack_sync_status(mode='initial_full', initial_sync_completed=True) to confirm; "
+                    "afterwards switch to incremental sync per the current sync_policy."
+                )
+            else:
+                scope_detail = "；".join(parts) if parts else "按授权范围执行一次基线同步"
+                message = (
+                    f"首次接入 Locket MCP：{scope_detail}。"
+                    "完成后请调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 确认，"
+                    "后续按当前 sync_policy 配置切换为增量同步。"
+                )
             actions.append(
                 {
                     "type": "initial_full_sync",
@@ -585,11 +621,7 @@ def compute_pending_actions(
                     "write_scopes": write_scopes,
                     "read_tools": plan["read_tools"] if plan else [],
                     "write_tools": plan["write_tools"] if plan else [],
-                    "message": (
-                        f"首次接入 Locket MCP：{scope_detail}。"
-                        "完成后请调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 确认，"
-                        "后续按当前 sync_policy 配置切换为增量同步。"
-                    ),
+                    "message": message,
                 }
             )
 
@@ -606,6 +638,10 @@ def compute_pending_actions(
                 "schedule_times": times,
                 "timezone": timezone,
                 "message": (
+                    f"Locket has enabled scheduled summary sync ({', '.join(times)}, timezone {timezone}). "
+                    "Ask the user whether a scheduled task may be configured in this client, then call "
+                    "ack_sync_status(mode='scheduled', schedule_confirmed=True)."
+                    if en else
                     f"Locket 已开启定时汇总同步（{', '.join(times)}，时区 {timezone}），"
                     "请询问用户是否允许在当前客户端配置定时任务，并在完成后调用 ack_sync_status(mode='scheduled', schedule_confirmed=True)。"
                 ),
@@ -619,6 +655,10 @@ def compute_pending_actions(
                 "to": times,
                 "timezone": timezone,
                 "message": (
+                    f"Locket scheduled summary times changed from {', '.join(applied_times)} to {', '.join(times)} "
+                    f"(timezone {timezone}). Ask the user whether to update the client's local scheduled task, then call "
+                    "ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) to confirm."
+                    if en else
                     f"Locket 定时汇总时间已从 {', '.join(applied_times)} 改为 {', '.join(times)}（时区 {timezone}），"
                     "请提示用户是否更新客户端本地定时任务，并调用 ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) 确认。"
                 ),
@@ -629,6 +669,9 @@ def compute_pending_actions(
             {
                 "type": "disable_schedule",
                 "message": (
+                    "Locket has turned off scheduled summary sync. Ask the user whether to disable the client's local "
+                    "scheduled task, then call ack_sync_status(mode='scheduled', schedule_confirmed=False) to confirm."
+                    if en else
                     "Locket 后台已关闭定时汇总同步，请提示用户是否停用客户端本地对应的定时任务，"
                     "并调用 ack_sync_status(mode='scheduled', schedule_confirmed=False) 确认。"
                 ),

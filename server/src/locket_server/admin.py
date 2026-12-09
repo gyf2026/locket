@@ -308,9 +308,9 @@ class AdminService:
             "cloud_presets": [{**p.to_dict(), "key": secret_status(p.key_env)} for p in ASR_PROVIDERS.values()],
         }
 
-    def admin_log(self, p: Principal, limit: int = 50) -> list[dict[str, str]]:
+    def admin_log(self, p: Principal, limit: int = 50, offset: int = 0) -> list[dict[str, str]]:
         self._admin(p)
-        return self.store.admin_log(max(1, min(limit, 200)))
+        return self.store.admin_log(max(1, min(limit, 200)), max(0, offset))
 
     # ---- 修改的公共流程 ----
 

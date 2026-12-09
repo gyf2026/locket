@@ -244,7 +244,7 @@
 - 28.3 `/api/recordings/status` 返回 `ready`、`version`、`paused_reason`、`source_name`、`server_time` 和 `timezone`,客户端不再靠状态码猜原因。暂停或关闭时仍返回 503(旧客户端靠状态码),响应体里 `ready` 为 false 并写明原因。
 - 28.4 列表接口统一用 `limit`(默认 20,上限 100)和 `offset`(默认 0),响应带 `has_more` 和 `next_offset`;MCP 的检索与清单类工具同样支持 `offset` 并返回 `has_more`。
 - 28.5 响应里的时间一律是带时区偏移的 ISO 8601,按用户时区表示;状态、设置和列表响应在顶层带 `timezone`。前端格式化时间统一走 `format.ts`,优先用服务端时区。
-- 28.6 运行时消息按语言返回:MCP 工具的待办动作、说明和错误按 `lang` 参数返回中英文;桌面和手机客户端请求带 `Accept-Language`。
+- 28.6 运行时消息按语言返回:MCP 的待办动作与说明按 `lang` 参数或请求的 `Accept-Language` 返回中英文;录音通道的错误说明按 `Accept-Language` 返回中英文;其他错误带稳定错误码,由客户端按 `code` 翻译。桌面和手机客户端请求带 `Accept-Language`。
 - 28.7 术语统一:仓库里有 `docs/GLOSSARY.md`(中英对照);导航和命令面板从同一份定义生成。「删除」区分「移入回收站」(可恢复)和「永久删除」(不可恢复)。
 - 28.8 前端不再硬编码语音识别推荐规则和语言列表,改用后端字段;声纹朗读文本只在后端定义一处,桌面客户端从后端读取。
 

@@ -184,7 +184,7 @@ async def test_cross_client_handoff_and_out_of_order_replay_over_mcp(service: Me
             await c_codex.call_tool("get_project_state", {"project": "locket", "include_superseded": True})
         )
         assert state["project"]["decisions"][0]["history"][0]["text"] == "ESP32 缓存 1 小时"
-        assert len(payload(await c_codex.call_tool("list_projects", {}))["projects"]) == 1
+        assert len(payload(await c_codex.call_tool("list_projects", {}))["items"]) == 1
         assert len(payload(await c_codex.call_tool("find_activity", {"project": "locket"}))["items"]) == 2
 
     # claude-code 拉取交接（含 profile，不含无权的 recent_memory），确认同步并测试删除隔离

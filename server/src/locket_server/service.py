@@ -30,7 +30,8 @@ from .sanitize import sanitize_decisions, sanitize_list, sanitize_text
 from .store import MEMORY_KINDS, PROFILE_FACT_CATEGORIES, TAG_TYPES, MemoryItem, Principal, Store
 from .summarize import ACTIVITY_FIELDS, DETAIL_FIELDS, parse_json_object, render_text, split_body
 from .timeutil import from_iso, utcnow
-from .work_store import build_initial_sync_plan, compute_pending_actions, compute_policy_version
+from .pagination import page, with_next_offset
+from .work_store import build_initial_sync_plan, compute_pending_actions, compute_policy_version, is_english
 
 MAX_MINUTES = 60 * 24 * 7
 MAX_LIMIT = 100
@@ -353,7 +354,12 @@ class MemoryService:
             page_items, has_more = self._search_page(
                 queries[0] if queries else "", start, end, limit, kinds, topic, person, source, offset=offset,
             )
-            return {"items": [self._item(item) for item in page_items], "has_more": has_more, "offset": offset}
+            return {
+                "items": [self._item(item) for item in page_items],
+                "has_more": has_more,
+                "next_offset": offset + len(page_items) if has_more else None,
+                "offset": offset,
+            }
         fetch = min(MAX_LIMIT * 2, limit + offset + 1)
         matches = [self._search(value, start, end, fetch, kinds, topic, person, source) for value in queries]
         items, scores = {}, {}
@@ -366,6 +372,7 @@ class MemoryService:
         return {
             "items": [self._item(items[key]) for key in sliced[:limit]],
             "has_more": len(sliced) > limit,
+            "next_offset": offset + len(sliced[:limit]) if len(sliced) > limit else None,
             "offset": offset,
         }
 
@@ -416,15 +423,17 @@ class MemoryService:
         sliced = order[offset:]
         return [items[k] for k in sliced[:limit]], len(sliced) > limit
 
-    def list_tags(self, p: Principal, tag_type: str, since: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    def list_tags(
+        self, p: Principal, tag_type: str, since: str | None = None, limit: int = 50, offset: int = 0,
+    ) -> list[dict[str, Any]]:
         self._require(p, "memory:read")
         if tag_type not in TAG_TYPES:
             raise InvalidInput(f"标签类型只能是 {'、'.join(TAG_TYPES)}")
-        rows = self.store.tag_counts(tag_type, self._time(since), max(1, min(limit, 200)))
+        rows = self.store.tag_counts(tag_type, self._time(since), max(1, min(limit, 200)), max(0, offset))
         return [{"name": r["value"], "count": r["count"], "last": self._local_iso(r["last"])} for r in rows]
 
-    def list_topic_directory(self, p: Principal, limit: int) -> list[dict[str, Any]]:
-        topics = self.list_tags(p, "topic", limit=limit)
+    def list_topic_directory(self, p: Principal, limit: int, offset: int = 0) -> list[dict[str, Any]]:
+        topics = self.list_tags(p, "topic", limit=limit, offset=offset)
         kinds = [kind for kind, scope in KIND_READ_SCOPE.items() if has_scope(p, scope) and kind != "segment"]
         previews = self.store.topic_previews([topic["name"] for topic in topics], kinds)
         return [{**topic, "summary": previews.get(topic["name"], "")} for topic in topics]
@@ -538,7 +547,13 @@ class MemoryService:
         if not 0 <= offset <= 1_000_000:
             raise InvalidInput("offset 超出范围")
         lines = self.store.transcript_between(start, end, 201, offset)
-        return {"items": [self._item(item) for item in lines[:200]], "has_more": len(lines) > 200}
+        has_more = len(lines) > 200
+        return {
+            "items": [self._item(item) for item in lines[:200]],
+            "has_more": has_more,
+            "next_offset": offset + 200 if has_more else None,
+            "offset": offset,
+        }
 
     def list_between(self, p: Principal, since: str, until: str, limit: int = 100) -> list[dict[str, Any]]:
         self._require(p, "memory:read")
@@ -602,10 +617,12 @@ class MemoryService:
             if s.kind != "system" or s.items
         ]
 
-    def list_memory_sources(self, p: Principal, since: str | None = None) -> list[dict[str, Any]]:
+    def list_memory_sources(
+        self, p: Principal, since: str | None = None, limit: int | None = None, offset: int = 0,
+    ) -> list[dict[str, Any]]:
         if not (has_any_read(p) or has_scope(p, "admin")):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
-        rows = self.store.source_counts(self._time(since))
+        rows = self.store.source_counts(self._time(since), limit=limit, offset=max(0, offset))
         return [{**r, "last": self._local_iso(r["last"])} for r in rows]
 
     def set_source_meta(self, p: Principal, name: str, alias: str = "", note: str = "") -> dict[str, Any]:
@@ -657,7 +674,7 @@ class MemoryService:
             }
             for entry in res["items"]
         ]
-        return {**res, "items": items}
+        return with_next_offset({**res, "items": items}, max(0, offset))
 
     def set_commitment_done(
         self, p: Principal, memory_id: str, category: str, item_key: str, done: bool,
@@ -752,7 +769,7 @@ class MemoryService:
     def list_trash(self, p: Principal, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         if not (can_delete_own(p) or can_delete_any(p)):
             raise PermissionDenied(f"令牌 {p.name} 没有 delete 权限")
-        res = self.store.list_trash(max(1, min(limit, MAX_LIMIT)), max(0, offset))
+        res = with_next_offset(self.store.list_trash(max(1, min(limit, MAX_LIMIT)), max(0, offset)), max(0, offset))
         res["items"] = [
             {
                 **item,
@@ -1054,16 +1071,43 @@ class MemoryService:
         limit: int = 10,
         project: str | None = None,
     ) -> list[dict[str, Any]]:
-        """只查活动。client 是写入活动的令牌名称,例如 kiro、claude-code。"""
+        """只查活动,返回当前页。client 是写入活动的令牌名称,例如 kiro、claude-code。"""
+        return self.find_activity_page(
+            p, query=query, since=since, until=until, client=client, limit=limit, project=project,
+        )["items"]
+
+    def find_activity_page(
+        self,
+        p: Principal,
+        query: str = "",
+        since: str | None = None,
+        until: str | None = None,
+        client: str | None = None,
+        limit: int = 10,
+        project: str | None = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """只查活动,分页返回 items、has_more 与 next_offset。"""
         self._require(p, "work:read")
         limit = max(1, min(limit, MAX_LIMIT))
+        offset = max(0, offset)
+        start, end = self._time(since), self._time(until)
         clean_proj = (project or "").strip()
         if not clean_proj:
-            found = self._search(query, self._time(since), self._time(until), limit, ["activity"], source=client or None)
-            return [self._item(i) for i in found]
+            page_items, has_more = self._search_page(
+                query, start, end, limit, ["activity"], source=client or None, offset=offset,
+            )
+            return {
+                "items": [self._item(i) for i in page_items],
+                "has_more": has_more,
+                "next_offset": offset + len(page_items) if has_more else None,
+                "offset": offset,
+            }
         matched = self.store.find_project(project=clean_proj)
+        # 按项目过滤只能在内存里做:多取一些候选,过滤够 offset + limit + 1 条就停。
+        wanted = offset + limit + 1
         candidates = self._search(
-            query, self._time(since), self._time(until), max(limit * 5, 100), ["activity"], source=client or None,
+            query, start, end, min(MAX_LIMIT, max(wanted * 5, 100)), ["activity"], source=client or None,
         )
         slug_cf = matched["slug"].casefold() if matched else clean_proj.casefold()
         name_cf = matched["name"].casefold() if matched else clean_proj.casefold()
@@ -1081,9 +1125,9 @@ class MemoryService:
                 or name_cf in item.text.casefold()
             ):
                 filtered.append(item)
-                if len(filtered) >= limit:
+                if len(filtered) >= wanted:
                     break
-        return [self._item(i) for i in filtered]
+        return page([self._item(i) for i in filtered[offset:]], limit, offset)
 
     def get_timeline(self, p: Principal, day: str | None = None) -> dict[str, Any]:
         """某一天按时间顺序的活动、交谈、摘要和观察(不含转写原文)。"""
@@ -1102,7 +1146,7 @@ class MemoryService:
 
     # ---- v11: 权限自省、跨客户端项目交接、结构化画像与同步确认 ----
 
-    def _policy_bundle(self, p: Principal) -> dict[str, Any]:
+    def _policy_bundle(self, p: Principal, lang: str = "zh") -> dict[str, Any]:
         sync_raw = self.store.get_sync_config(p.name)
         global_inst = self.store.get_global_instructions()
         perms = describe_permissions(p, self._sync_config(sync_raw, principal=p))
@@ -1129,17 +1173,20 @@ class MemoryService:
             "perms": perms,
             "policy_version": policy_version,
             "instructions": instructions,
-            "pending_actions": compute_pending_actions(sync_raw, self.tz_name(), scopes=p.scopes),
+            "pending_actions": compute_pending_actions(sync_raw, self.tz_name(), scopes=p.scopes, lang=lang),
         }
 
-    def check_policy_update(self, p: Principal) -> dict[str, Any] | None:
+    def check_policy_update(self, p: Principal, lang: str = "zh") -> dict[str, Any] | None:
+        """策略有变化时返回一条通知。运行时消息按 lang 返回中英文(需求 28.6)。"""
         sync_raw = self.store.get_sync_config(p.name)
         seen = sync_raw.get("last_seen_policy_version") or ""
         plan = build_initial_sync_plan(p.scopes)
         initial_required = (not sync_raw.get("initial_sync_completed_at")) and plan["has_syncable_scopes"]
-        bundle = self._policy_bundle(p)
+        bundle = self._policy_bundle(p, lang)
         current = bundle["policy_version"]
         perms = bundle["perms"]
+        en = is_english(lang)
+        key = "en" if en else "zh"
         if not seen:
             if not initial_required:
                 return None
@@ -1154,12 +1201,16 @@ class MemoryService:
                 "allowed_tools": perms["allowed_tools"],
                 "sync_policy": bundle["sync_policy"],
                 "pending_actions": bundle["pending_actions"],
-                "instructions": bundle["instructions"]["zh"],
+                "instructions": bundle["instructions"][key],
                 "authorized_sync_scopes": {
                     "read": plan["read_scopes"],
                     "write": plan["write_scopes"],
                 },
                 "action": (
+                    "First time using Locket MCP: complete the full baseline sync within the authorized scopes following the "
+                    "attached allowed_tools, sync_policy and instructions, then call "
+                    "ack_sync_status(mode='initial_full', initial_sync_completed=True) to switch to incremental sync."
+                    if en else
                     "首次使用 Locket MCP：请先按本次附带的 allowed_tools、sync_policy 与 instructions 完成授权范围内的全量基线同步，"
                     "再调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 切换为增量同步。"
                 ),
@@ -1179,21 +1230,23 @@ class MemoryService:
             "allowed_tools": perms["allowed_tools"],
             "sync_policy": bundle["sync_policy"],
             "pending_actions": pending,
-            "instructions": bundle["instructions"]["zh"],
+            "instructions": bundle["instructions"][key],
             "action": (
+                "Locket permissions, rules or MCP capabilities were synced automatically: follow the latest allowed_tools, "
+                "sync_policy and instructions in this payload; there is no need to ask the user to re-teach them."
+                if en else
                 "Locket 权限、规则或 MCP 能力已自动同步：请直接按本字段中的最新 allowed_tools、"
                 "sync_policy 与 instructions 执行，无需让用户重新调教。"
             ),
         }
 
     def get_runtime_instructions(self, p: Principal, lang: str = "zh") -> str:
-        bundle = self._policy_bundle(p)
+        bundle = self._policy_bundle(p, lang)
         self.store.mark_policy_seen(p.name, bundle["policy_version"], at=self._now())
-        key = "en" if str(lang).strip().lower().startswith("en") else "zh"
-        return bundle["instructions"][key]
+        return bundle["instructions"]["en" if is_english(lang) else "zh"]
 
     def get_runtime_policy(self, p: Principal, lang: str = "zh") -> dict[str, Any]:
-        bundle = self._policy_bundle(p)
+        bundle = self._policy_bundle(p, lang)
         self.store.mark_policy_seen(p.name, bundle["policy_version"], at=self._now())
         perms = describe_permissions(p, bundle["sync_policy"])
         key = "en" if str(lang).strip().lower().startswith("en") else "zh"
@@ -1208,7 +1261,7 @@ class MemoryService:
     def get_my_permissions(
         self, p: Principal, lang: str = "zh", known_policy_version: str = "",
     ) -> dict[str, Any]:
-        bundle = self._policy_bundle(p)
+        bundle = self._policy_bundle(p, lang)
         ver = bundle["policy_version"]
         self.store.mark_policy_seen(p.name, ver, at=self._now())
         out = describe_permissions(p, bundle["sync_policy"])
@@ -1239,7 +1292,7 @@ class MemoryService:
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         lim = max(1, min(int(limit), MAX_LIMIT))
         now = self._now()
-        bundle = self._policy_bundle(p)
+        bundle = self._policy_bundle(p, lang)
         ver = bundle["policy_version"]
         self.store.mark_policy_seen(p.name, ver, at=now)
         sync_policy = bundle["sync_policy"]
@@ -1298,12 +1351,12 @@ class MemoryService:
         return out
 
     def list_projects(
-        self, p: Principal, status: str = "active", query: str = "", limit: int = 20,
+        self, p: Principal, status: str = "active", query: str = "", limit: int = 20, offset: int = 0,
     ) -> list[dict[str, Any]]:
         self._require(p, "work:read")
         try:
             projects = self.store.list_projects(
-                status=status or None, query=query, limit=max(1, min(int(limit), MAX_LIMIT)),
+                status=status or None, query=query, limit=max(1, min(int(limit), MAX_LIMIT)), offset=max(0, offset),
             )
         except ValueError as err:
             raise InvalidInput(str(err)) from None

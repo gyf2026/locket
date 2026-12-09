@@ -1215,15 +1215,17 @@ class Store:
         )
         return [row[0] for row in rows]
 
-    def tag_counts(self, tag_type: str, since: datetime | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    def tag_counts(
+        self, tag_type: str, since: datetime | None = None, limit: int = 100, offset: int = 0,
+    ) -> list[dict[str, Any]]:
         """某类标签的取值、条目数和最近出现时间,按条目数从多到少。"""
         where, params = _time_filter(MEMORY_AT, since, None)
         rows = self._query(
             f"SELECT t.value, COUNT(*) AS n, MAX({MEMORY_AT}) AS last_at"
             " FROM memory_tags t JOIN memories m ON m.id = t.memory_id"
             f" WHERE t.type = ? {''.join(' AND ' + w for w in where)}"
-            " GROUP BY t.value COLLATE NOCASE ORDER BY n DESC, last_at DESC LIMIT ?",
-            [tag_type, *params, limit],
+            " GROUP BY t.value COLLATE NOCASE ORDER BY n DESC, last_at DESC LIMIT ? OFFSET ?",
+            [tag_type, *params, max(1, limit), max(0, offset)],
         )
         return [{"value": r[0], "count": r[1], "last": r[2]} for r in rows]
 
@@ -1259,7 +1261,9 @@ class Store:
                 _delete_ids(c, "memories", batch)
             return {"tags": len(ids), "memories": len(ids)}
 
-    def source_counts(self, since: datetime | None = None) -> list[dict[str, Any]]:
+    def source_counts(
+        self, since: datetime | None = None, limit: int | None = None, offset: int = 0,
+    ) -> list[dict[str, Any]]:
         """每个记忆来源的记忆数、转写数、别名备注和最近时间,按总条目数从多到少。"""
         since_iso = to_iso(since) if since else ""
         sources = self._query(
@@ -1323,7 +1327,7 @@ class Store:
         out.sort(key=lambda r: r["name"])
         out.sort(key=lambda r: r["last"] or "", reverse=True)
         out.sort(key=lambda r: r["memories"] + r["segments"], reverse=True)
-        return out
+        return out[max(0, offset) : max(0, offset) + limit] if limit is not None else out[max(0, offset) :]
 
     def set_source_meta(self, name: str, alias: str = "", note: str = "", at: datetime | None = None) -> dict[str, Any]:
         clean_name = name.strip()
@@ -2498,8 +2502,11 @@ class Store:
                 (ADMIN_LOG_KEEP,),
             )
 
-    def admin_log(self, limit: int = 50) -> list[dict[str, str]]:
-        rows = self._query("SELECT at, actor, action, detail FROM admin_log ORDER BY id DESC LIMIT ?", (limit,))
+    def admin_log(self, limit: int = 50, offset: int = 0) -> list[dict[str, str]]:
+        rows = self._query(
+            "SELECT at, actor, action, detail FROM admin_log ORDER BY id DESC LIMIT ? OFFSET ?",
+            (max(1, limit), max(0, offset)),
+        )
         return [{"at": r[0], "actor": r[1], "action": r[2], "detail": r[3]} for r in rows]
 
     def list_tokens(self) -> list[TokenInfo]:
@@ -3268,7 +3275,8 @@ class Store:
             return self._project_dict(self._canonical_project_tx(self._conn, row)) if row else None
 
     def list_projects(
-        self, *, status: str | None = None, query: str = "", limit: int = 50, include_latest_summary: bool = False,
+        self, *, status: str | None = None, query: str = "", limit: int = 50, offset: int = 0,
+        include_latest_summary: bool = False,
     ) -> list[dict[str, Any]]:
         latest_summary = (
             "(SELECT summary FROM work_updates WHERE project_id = work_projects.id"
@@ -3297,9 +3305,9 @@ class Store:
         sql = (
             f"SELECT {columns} FROM work_projects"
             + (" WHERE " + " AND ".join(where) if where else "")
-            + " ORDER BY COALESCE(last_occurred_at, created_at) DESC, id DESC LIMIT ?"
+            + " ORDER BY COALESCE(last_occurred_at, created_at) DESC, id DESC LIMIT ? OFFSET ?"
         )
-        rows = self._query(sql, [*params, max(1, min(limit, 200))])
+        rows = self._query(sql, [*params, max(1, min(limit, 200)), max(0, offset)])
         if include_latest_summary:
             return [{**self._project_dict(row), "latest_summary": row["latest_summary"] or ""} for row in rows]
         return [self._project_dict(r) for r in rows]

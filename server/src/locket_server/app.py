@@ -25,7 +25,7 @@ from .asr import ASR, build_asr
 from .config import Config, check_consent, in_container
 from .dashboard import dashboard_router
 from .embed import SemanticSearch
-from .errors import ERROR_HEADER, code_for_status, json_error
+from .errors import ERROR_HEADER, RECORDING_MESSAGES, code_for_status, json_error, recording_message
 from .ingest import AudioSource, Ingest, SourceUnavailable, audio_router
 from .llm import ChatClient, build_chat_client
 from .mcp_server import build_mcp, http_routes
@@ -341,6 +341,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             exc.status_code
         )
         message = exc.detail if isinstance(exc.detail, str) else "请求失败"
+        if code in RECORDING_MESSAGES:  # 录音通道的说明有中英文两版
+            message = recording_message(code, request.headers)
         return json_error(exc.status_code, code, message, headers=headers)
 
     @app.exception_handler(RequestValidationError)

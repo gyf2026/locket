@@ -21,6 +21,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import __version__
 from .config import ConsentRequired
 from .ingest import bearer_token
+from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .store import Principal
 
@@ -67,6 +68,20 @@ def resolve_principal(headers: Any, verify: Verify, default: Principal | None) -
     if default is not None:
         return default
     raise PermissionDenied("需要令牌", code="token_required")
+
+
+def request_lang(headers: Any) -> str:
+    """运行时消息的语言:HTTP 传输看 Accept-Language,stdio 没有请求头,默认中文。"""
+    if not headers:
+        return "zh"
+    try:
+        items = headers.items()
+    except AttributeError:
+        return "zh"
+    for key, value in items:
+        if str(key).lower() == "accept-language":
+            return "en" if str(value).strip().lower().startswith("en") else "zh"
+    return "zh"
 
 
 def error_code(err: Exception) -> str:
@@ -158,7 +173,7 @@ def build_mcp(
     notifier = McpNotifier()
     mcp.locket_notifier = notifier  # type: ignore[attr-defined]
 
-    def run(ctx: Context, fn: Callable[[Principal], Any], *, piggyback: bool = True) -> Any:
+    def run(ctx: Context, fn: Callable[[Principal], Any], *, piggyback: bool = True, lang: str = "") -> Any:
         try:
             principal = resolve_principal(ctx.headers, verify, default)
             notifier.register(ctx, principal.name)
@@ -166,7 +181,7 @@ def build_mcp(
         except (PermissionDenied, InvalidInput, ConsentRequired) as err:
             raise ToolError(f"[{error_code(err)}] {err}") from None
         if piggyback and isinstance(res, dict):
-            notice = service.check_policy_update(principal)
+            notice = service.check_policy_update(principal, lang or request_lang(ctx.headers))
             if notice is not None:
                 res = {**res, "_locket_update": notice}
         return res
@@ -235,7 +250,8 @@ def build_mcp(
     @mcp.tool(
         description="检索记忆正文、标题、标签和可用的语义索引。query 的关键词以空格分开,alternatives 可放最多四种别名或同义改写。"
         "也可只按类型 kind、主题 topic、人物 person、来源 source 或 ISO 8601 时间筛选。until 不含边界。"
-        "kind=segment 加 person 会按实际标注的说话人筛选原文。结果含 id、time、source、sources、可用的 details 和 tags。用 get_conversation 核对原文。需要 read。"
+        "kind=segment 加 person 会按实际标注的说话人筛选原文。结果含 id、time、source、sources、可用的 details 和 tags,"
+        "以及 has_more 和 next_offset:还有下一页时把 next_offset 原样传给 offset 继续取。用 get_conversation 核对原文。需要 read。"
     )
     def search_memory(
         ctx: Context,
@@ -243,25 +259,29 @@ def build_mcp(
         since: str | None = None,
         until: str | None = None,
         limit: int = 10,
+        offset: int = 0,
         kind: str | None = None,
         topic: str | None = None,
         person: str | None = None,
         alternatives: list[str] | None = None,
         source: str | None = None,
     ) -> dict[str, Any]:
-        return run_wrapped(
+        return run(
             ctx,
-            "items",
-            lambda p: service.search_memory(p, query, since, until, limit, kind, topic, person, alternatives, source),
+            lambda p: service.search_memory_page(
+                p, query, since, until, limit, kind, topic, person, alternatives, source, offset=clamp_offset(offset),
+            ),
         )
 
-    @mcp.tool(description="列出记忆中的主题及条目数、最近出现时间,按条目数排序。需要 read。")
-    def list_topics(ctx: Context, since: str | None = None, limit: int = 50) -> dict[str, Any]:
-        return run_wrapped(ctx, "topics", lambda p: service.list_tags(p, "topic", since, limit))
+    @mcp.tool(description="列出记忆中的主题及条目数、最近出现时间,按条目数排序。返回 has_more 和 next_offset,翻页时把 next_offset 传给 offset。需要 read。")
+    def list_topics(ctx: Context, since: str | None = None, limit: int = DEFAULT_LIMIT, offset: int = 0) -> dict[str, Any]:
+        lim, off = clamp_limit(limit), clamp_offset(offset)
+        return run(ctx, lambda p: page(service.list_tags(p, "topic", since, lim + 1, off), lim, off))
 
-    @mcp.tool(description="列出记忆中提到的人物及条目数、最近出现时间。需要 read。")
-    def list_people(ctx: Context, since: str | None = None, limit: int = 50) -> dict[str, Any]:
-        return run_wrapped(ctx, "people", lambda p: service.list_tags(p, "person", since, limit))
+    @mcp.tool(description="列出记忆中提到的人物及条目数、最近出现时间。返回 has_more 和 next_offset,翻页时把 next_offset 传给 offset。需要 read。")
+    def list_people(ctx: Context, since: str | None = None, limit: int = DEFAULT_LIMIT, offset: int = 0) -> dict[str, Any]:
+        lim, off = clamp_limit(limit), clamp_offset(offset)
+        return run(ctx, lambda p: page(service.list_tags(p, "person", since, lim + 1, off), lim, off))
 
     @mcp.tool(description="查看某一天(YYYY-MM-DD,默认今天)的记录:交谈、摘要、观察、主题、人物。需要 read。")
     def get_day(ctx: Context, date: str | None = None) -> dict[str, Any]:
@@ -295,12 +315,16 @@ def build_mcp(
     def get_status(ctx: Context) -> dict[str, Any]:
         return run(ctx, service.get_status, piggyback=False)
 
-    @mcp.tool(description="列出所有记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。需要 read。")
-    def list_sources(ctx: Context, since: str | None = None) -> dict[str, Any]:
-        return run_wrapped(ctx, "sources", lambda p: service.list_memory_sources(p, since))
+    @mcp.tool(description="列出所有记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。返回 has_more 和 next_offset,翻页时把 next_offset 传给 offset。需要 read。")
+    def list_sources(
+        ctx: Context, since: str | None = None, limit: int = DEFAULT_LIMIT, offset: int = 0,
+    ) -> dict[str, Any]:
+        lim, off = clamp_limit(limit), clamp_offset(offset)
+        return run(ctx, lambda p: page(service.list_memory_sources(p, since, limit=lim + 1, offset=off), lim, off))
 
     @mcp.tool(
-        description="列出从记忆中提取的待办(my_todos)、对方承诺(their_commitments)、决定(decisions)和后续计划(next)及完成状态。需要 read。"
+        description="列出从记忆中提取的待办(my_todos)、对方承诺(their_commitments)、决定(decisions)和后续计划(next)及完成状态。"
+        "返回 has_more 和 next_offset,翻页时把 next_offset 传给 offset。需要 read。"
     )
     def list_commitments(
         ctx: Context,
@@ -308,9 +332,13 @@ def build_mcp(
         category: str | None = None,
         source: str | None = None,
         person: str | None = None,
-        limit: int = 50,
+        limit: int = DEFAULT_LIMIT,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: service.list_commitments(p, category=category, status=status, source=source, person=person, limit=limit))
+        return run(ctx, lambda p: service.list_commitments(
+            p, category=category, status=status, source=source, person=person,
+            limit=clamp_limit(limit), offset=clamp_offset(offset),
+        ))
 
     @mcp.tool(description="标记或取消标记一条待办/承诺/决定为已完成。参数来自 list_commitments 返回的 memory_id、category、item_key。需要 write。")
     def set_commitment_done(
@@ -372,11 +400,12 @@ def build_mcp(
     ) -> dict[str, Any]:
         return run(ctx, lambda p: service.log_activity(p, what, title, where, next_steps, started, ended, topics))
 
-    @mcp.tool(description="列出共享工作项目(按最近发生时间排序)。status 可选 active/paused/done/archived/all。需要 work:read。")
+    @mcp.tool(description="列出共享工作项目(按最近发生时间排序)。status 可选 active/paused/done/archived/all。返回 has_more 和 next_offset,翻页时把 next_offset 传给 offset。需要 work:read。")
     def list_projects(
-        ctx: Context, status: str = "active", query: str = "", limit: int = 20,
+        ctx: Context, status: str = "active", query: str = "", limit: int = DEFAULT_LIMIT, offset: int = 0,
     ) -> dict[str, Any]:
-        return run_wrapped(ctx, "projects", lambda p: service.list_projects(p, status=status, query=query, limit=limit))
+        lim, off = clamp_limit(limit), clamp_offset(offset)
+        return run(ctx, lambda p: page(service.list_projects(p, status=status, query=query, limit=lim + 1, offset=off), lim, off))
 
     @mcp.tool(description="读取单个共享项目的当前状态(目标、阶段、有效决定、阻塞、下一步、恢复位置)及严格按发生时间排序的工作进展时间线。需要 work:read。")
     def get_project_state(
@@ -460,9 +489,13 @@ def build_mcp(
         client: str | None = None,
         limit: int = 10,
         project: str | None = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        return run_wrapped(
-            ctx, "items", lambda p: service.find_activity(p, query, since, until, client, limit, project=project),
+        return run(
+            ctx,
+            lambda p: service.find_activity_page(
+                p, query, since, until, client, limit, project=project, offset=clamp_offset(offset),
+            ),
         )
 
     @mcp.tool(description="某一天(YYYY-MM-DD,默认今天)按时间顺序的活动、交谈、摘要和观察,不含转写原文。需要 read。")

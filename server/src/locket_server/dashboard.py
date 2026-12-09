@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from .ingest import bearer_token
+from .pagination import with_next_offset
 from .permissions import has_any_read
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .xiaozhi import is_local_request
@@ -54,12 +55,14 @@ def dashboard_router(
         """摘要、交谈、观察、画像;不返回原始转写。"""
         p = principal(request, token)
         if topic or person or source:
-            return service.search_memory_page(p, limit=limit, topic=topic, person=person, source=source, offset=offset)
-        raw = store.memories(kinds=list(DASHBOARD_KINDS), limit=limit + 1, offset=offset)
-        has_more = len(raw) > limit
-        items = raw[:limit]
-        by_id = {d["id"]: d for d in service.get_items(p, [i.id for i in items])}
-        return {"items": [by_id[i.id] for i in items if i.id in by_id], "has_more": has_more}  # 保持从新到旧
+            res = service.search_memory_page(p, limit=limit, topic=topic, person=person, source=source, offset=offset)
+        else:
+            raw = store.memories(kinds=list(DASHBOARD_KINDS), limit=limit + 1, offset=offset)
+            has_more = len(raw) > limit
+            items = raw[:limit]
+            by_id = {d["id"]: d for d in service.get_items(p, [i.id for i in items])}
+            res = {"items": [by_id[i.id] for i in items if i.id in by_id], "has_more": has_more}  # 保持从新到旧
+        return {**with_next_offset(res, offset), "timezone": service.tz_name()}
 
     @router.get("/api/commitments")
     def api_commitments(
@@ -69,18 +72,19 @@ def dashboard_router(
         status: str = Query(default="all"),
         source: str | None = Query(default=None),
         person: str | None = Query(default=None),
-        limit: int = Query(default=100, ge=1, le=100),
+        limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         p = principal(request, token)
         try:
-            return service.list_commitments(
+            res = service.list_commitments(
                 p, category=category, status=status, source=source, person=person, limit=limit, offset=offset,
             )
         except InvalidInput as err:
             raise HTTPException(400, str(err)) from None
         except PermissionDenied as err:
             raise HTTPException(403, str(err)) from None
+        return {**res, "timezone": service.tz_name()}
 
     @router.get("/api/sources")
     def api_sources(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:

@@ -88,7 +88,7 @@ async def test_index_tools_over_mcp(svc: MemoryService, store: Store) -> None:
     mcp = build_mcp(svc, store.verify_token, READER)
     async with Client(mcp) as client:
         topics = (await client.call_tool("list_topics", {})).structured_content
-        assert topics["topics"][0]["name"] == "预算"
+        assert topics["items"][0]["name"] == "预算" and topics["has_more"] is False
         hits = (await client.call_tool("search_memory", {"person": "老王"})).structured_content
         assert hits["items"][0]["kind"] == "conversation"
         day = (await client.call_tool("get_day", {"date": "2026-11-24"})).structured_content

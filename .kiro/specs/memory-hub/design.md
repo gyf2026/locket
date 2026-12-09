@@ -604,15 +604,18 @@ provider = ""                 # openai | custom
 
 ### 分页
 - 统一参数:`limit`(默认 20,上限 100)、`offset`(默认 0);统一响应:`{"items": [...], "has_more": bool, "next_offset": int | null}`。
-- 覆盖 HTTP 接口 `/api/admin/search`、`/api/admin/trash`、`/api/admin/log`、`/api/memories`、`/api/commitments`,以及 MCP 的 `search_memory`、`list_commitments`、`list_topics`、`list_people`、`list_sources`、`find_activity`、`list_projects`。已有的 `items` 包装保持字段名不变,只补 `has_more` 与 `next_offset`;原先用 `limit+1` 探测的接口改成显式返回 `has_more`。
+- 覆盖 HTTP 接口 `/api/admin/search`、`/api/admin/trash`、`/api/admin/log`、`/api/admin/segments`、`/api/memories`、`/api/commitments`,以及 MCP 的 `search_memory`、`list_commitments`、`list_topics`、`list_people`、`list_sources`、`find_activity`、`list_projects`。已有的 `items` 包装保持字段名不变,只补 `has_more` 与 `next_offset`;MCP 的 `list_projects` 返回键从 `projects` 统一为 `items`。
+- 默认值:MCP 检索工具(`search_memory`、`find_activity`)保留 `limit=10`,清单类工具默认 20,上限都是 100。`/api/admin/projects` 是目录型接口(最多 100 条并附带合并建议数),不做分页。
+- 存储层对应补 `offset`:`tag_counts`、`source_counts`、`list_projects`、`admin_log`。
 
 ### 时间与时区
 - 数据库仍存 UTC(不变)。响应里的时间统一为用户时区的 ISO 8601(带偏移),时区取 `cfg.tzinfo()` / `service.tz`;状态、设置、列表响应在顶层带 `timezone`(IANA 名称)。
 - 前端 `format.ts` 接受可选时区,优先用服务端 `timezone`,没有时用浏览器时区。
 
 ### 语言
-- MCP:返回运行时消息的工具(待办动作、说明、错误)接受 `lang` 参数(默认 `zh`),`compute_pending_actions` 按语言生成中英文消息,`_locket_update` 附带的消息同样按 `lang`。
-- 客户端:桌面端和手机录音页请求带 `Accept-Language`;错误按 `code` 显示本地化文案,未知 code 回退到服务端 `error` 文本。
+- MCP:`compute_pending_actions` 和 `check_policy_update` 按语言生成中英文消息;工具显式传 `lang` 时用它,否则 HTTP 传输看 `Accept-Language`,stdio 默认 `zh`。`_locket_update` 附带的消息同样按语言。
+- 错误:统一带 `code`,文案保持服务端语言;录音通道的说明有中英文两版(`RECORDING_MESSAGES` / `RECORDING_MESSAGES_EN`),按 `Accept-Language` 选择。客户端按 `code` 显示本地化文案,未知 code 回退到服务端 `error` 文本。
+- 客户端:桌面端和手机录音页请求带 `Accept-Language`。
 
 ### 术语
 - `docs/GLOSSARY.md`:中英术语表,覆盖导航、动作、状态和错误。
