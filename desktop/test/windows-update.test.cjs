@@ -19,12 +19,13 @@ test("Windows packaged Electron stages and applies an ASAR in a Unicode path", {
   const resourcesPath = join(root, "resources");
   await mkdir(resourcesPath);
   const installed = join(resourcesPath, "app.asar");
-  await writeFile(installed, "old");
+  const bytes = await readFile(join(process.resourcesPath, "app.asar"));
+  // Keep a readable ASAR header while making the installed bytes distinct.
+  await writeFile(installed, Buffer.concat([bytes, Buffer.from([0])]));
 
   const name = "recorder-locket-app.asar";
   const downloadUrl = "https://example.invalid/" + name;
   const checksumsUrl = "https://example.invalid/SHA256SUMS.txt";
-  const bytes = await readFile(join(process.resourcesPath, "app.asar"));
   const hash = createHash("sha256").update(bytes).digest("hex");
   const send = async url => url === checksumsUrl
     ? { ok: true, text: async () => `${hash}  ${name}\n` }
