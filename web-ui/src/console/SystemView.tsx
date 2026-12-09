@@ -53,6 +53,7 @@ const UPDATE_LONG_WAIT_MS = 60_000;
 
 interface UpdateAttempt {
   previousVersion: string;
+  scope: "all" | "core" | "rules";
 }
 
 interface UpdateWait {
@@ -162,7 +163,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   useEffect(() => {
     if (!applyingUpdate && currentVersion && (updateState === "running" || updateState === "restarting")) {
       setApplyingUpdate(true);
-      setUpdateAttempt({ previousVersion: currentVersion });
+      setUpdateAttempt({ previousVersion: currentVersion, scope: "all" });
     }
   }, [applyingUpdate, currentVersion, updateState]);
 
@@ -216,6 +217,13 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           schedule(next.apply.state === "restarting");
         } else if (next.apply.state === "error") {
           finish();
+        } else if (next.apply.state === "idle" && next.last_diff && !next.last_diff.restart_required) {
+          finish();
+          toast(next.apply.message || t("已完成增量热更新（无需重启）"));
+          void live.refreshNow();
+          if (next.last_diff.categories?.includes("web")) {
+            window.location.reload();
+          }
         } else if (next.apply.state === "idle" && next.current_version !== updateAttempt.previousVersion) {
           // This reply is from the new server. A hard reload can now fetch the new frontend.
           window.location.reload();
@@ -259,30 +267,39 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     }
   };
 
-  const handleApplyUpdate = async () => {
+  const handleApplyUpdate = async (scope: "all" | "core" | "rules" = "all") => {
     if (!updateInfo?.latest_version) return;
     const previousVersion = updateInfo.current_version;
+    const title =
+      scope === "rules"
+        ? t("仅热更新规则与 Skill 到 v{0}", updateInfo.latest_version)
+        : scope === "core"
+          ? t("仅更新核心代码到 v{0}", updateInfo.latest_version)
+          : t("一键增量更新到 v{0}", updateInfo.latest_version);
+    const message =
+      scope === "rules"
+        ? t("仅比对并更新规则、Skill 文件（自动刷新本机已接入平台的 Skill 并通知活跃 Agent），无需重启服务。确认继续？")
+        : scope === "core"
+          ? t("仅比对并更新发生变更的核心代码与前端界面（跳过依赖同步），需要重启服务时将在约 {0} 秒/次检查后自动刷新。确认继续？", UPDATE_RESTART_POLL_MS / 1_000)
+          : t("即将增量更新 Locket（跳过未变更文件；仅规则/界面变动时免重启）。如需重启，页面每 {0} 秒检查一次并自动刷新。", UPDATE_RESTART_POLL_MS / 1_000);
     const ok = await confirm({
-      title: t("一键更新到 v{0}", updateInfo.latest_version),
-      message: t(
-        "即将更新 Locket。服务重启时会短暂断开，请保留此页面。重启期间每 {0} 秒检查一次，确认新版本启动后自动刷新。",
-        UPDATE_RESTART_POLL_MS / 1_000,
-      ),
-      confirmLabel: t("确认更新并重启"),
+      title,
+      message,
+      confirmLabel: scope === "rules" ? t("确认热更新") : t("确认增量更新"),
     });
     if (!ok) return;
     setApplyingUpdate(true);
     try {
-      const res = await apiPost<UpdateStatusResponse>("/api/admin/update/apply", {});
+      const res = await apiPost<UpdateStatusResponse>("/api/admin/update/apply", { scope });
       setUpdateInfo(res);
-      setUpdateAttempt({ previousVersion });
+      setUpdateAttempt({ previousVersion, scope });
     } catch (err) {
       if (err instanceof TypeError) {
         // The server may have accepted the update before the response was interrupted.
         const now = Date.now();
         setClock(now);
         setUpdateWait({ startedAt: now, nextCheckAt: now + UPDATE_RESTART_POLL_MS });
-        setUpdateAttempt({ previousVersion });
+        setUpdateAttempt({ previousVersion, scope });
       } else {
         setApplyingUpdate(false);
         showError(err);
@@ -715,24 +732,61 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                       </details>
                     )}
 
+                    {updateInfo.change_summary && updateInfo.change_summary.total_changed > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                        <Badge tone={updateInfo.change_summary.rules_only ? "ok" : "accent"}>
+                          {updateInfo.change_summary.rules_only
+                            ? t("仅规则/界面变更（免重启）")
+                            : t("增量预览：仅 {0} 个文件变更", updateInfo.change_summary.total_changed)}
+                        </Badge>
+                        {!updateInfo.change_summary.deps_changed && (
+                          <span>{t("无需重装依赖")}</span>
+                        )}
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-2">
                       {updateInfo.can_auto_update ? (
-                        <Button
-                          variant="primary"
-                          disabled={
-                            applyingUpdate ||
-                            updateInfo.apply.state === "running" ||
-                            updateInfo.apply.state === "restarting"
-                          }
-                          onClick={handleApplyUpdate}
-                        >
-                          {applyingUpdate || updateInfo.apply.state === "running" ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                          <span>{t("一键更新到 v{0}", updateInfo.latest_version)}</span>
-                        </Button>
+                        <>
+                          <Button
+                            variant="primary"
+                            disabled={
+                              applyingUpdate ||
+                              updateInfo.apply.state === "running" ||
+                              updateInfo.apply.state === "restarting"
+                            }
+                            onClick={() => void handleApplyUpdate("all")}
+                          >
+                            {applyingUpdate || updateInfo.apply.state === "running" ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>{t("一键增量更新到 v{0}", updateInfo.latest_version)}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={
+                              applyingUpdate ||
+                              updateInfo.apply.state === "running" ||
+                              updateInfo.apply.state === "restarting"
+                            }
+                            onClick={() => void handleApplyUpdate("core")}
+                          >
+                            <span>{t("仅更新核心代码")}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={
+                              applyingUpdate ||
+                              updateInfo.apply.state === "running" ||
+                              updateInfo.apply.state === "restarting"
+                            }
+                            onClick={() => void handleApplyUpdate("rules")}
+                          >
+                            <span>{t("仅热更新规则与 Skill（免重启）")}</span>
+                          </Button>
+                        </>
                       ) : updateInfo.in_container ? (
                         <div className="w-full space-y-2">
                           <CopyBox

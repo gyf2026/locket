@@ -8,7 +8,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { LocalMicHandoff } = require("../src/local-mic.cjs");
 const { downloadReleaseArchive, findLocalBackend, probe, resolveMirrorPrefix, selectRelease, verifyArchive } = require("../src/backend.cjs");
-const { claimPairing, connectionStatus, consoleUrl, readConnection, readPairingUrl } = require("../src/connection.cjs");
+const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection, readPairingUrl } = require("../src/connection.cjs");
 const { UploadQueue } = require("../src/queue.cjs");
 
 const local = { format: 1, mode: "local", server: "http://127.0.0.1:8765", name: "local" };
@@ -330,16 +330,20 @@ test("desktop client removes JSON config import and exposes dual-mode + install-
   assert.ok(!preload.includes('call("import")'));
   assert.ok(preload.includes('checkLocal: call("check-local")'));
   assert.ok(preload.includes('installLocal: call("install-local")'));
+  assert.ok(preload.includes('openLocalConsole: call("open-local-console")'));
 
   assert.ok(!main.includes('handle("import"'));
   assert.ok(main.includes('handle("check-local"'));
   assert.ok(main.includes('handle("install-local"'));
+  assert.ok(main.includes('handle("open-local-console"'));
+  assert.ok(main.includes("isLoopbackUrl(url) ? globalThis.fetch"));
   assert.ok(main.includes("new Tray("));
   assert.ok(main.includes("nativeImage.createFromDataURL"));
   assert.ok(main.includes("lastProbe"));
 
   assert.ok(!html.includes('id="import"'));
   assert.ok(html.includes('id="use-local"'));
+  assert.ok(html.includes('id="open-local-console"'));
   assert.ok(html.includes('id="install-confirm"'));
   assert.ok(html.includes('id="install-confirm-yes"'));
   assert.ok(html.includes('id="install-confirm-no"'));
@@ -349,6 +353,14 @@ test("desktop client removes JSON config import and exposes dual-mode + install-
   assert.ok(!renderer.includes("importConfig"));
   assert.ok(renderer.includes("api.checkLocal()"));
   assert.ok(renderer.includes("api.installLocal()"));
+  assert.ok(renderer.includes("api.openLocalConsole"));
   assert.ok(renderer.includes('result?.state === "not_installed"'));
   assert.ok(renderer.includes('result?.state === "protected"'));
+
+  assert.equal(isLoopbackUrl("http://127.0.0.1:8765/api/recordings/status"), true);
+  assert.equal(isLoopbackUrl("http://localhost:8765/api/admin/tokens"), true);
+  assert.equal(isLoopbackUrl("http://[::1]:8765/"), true);
+  assert.equal(isLoopbackUrl("http://192.168.1.10:8765/"), false);
+  assert.equal(isLoopbackUrl("https://locket.example/"), false);
+  assert.equal(isLoopbackUrl("not-a-url"), false);
 });

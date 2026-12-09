@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+import weakref
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any
 
+import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import AnyUrl
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -64,15 +69,92 @@ def resolve_principal(headers: Any, verify: Verify, default: Principal | None) -
     raise PermissionDenied("需要令牌")
 
 
+class McpNotifier:
+    """记录活跃的 MCP 会话并在后台配置/权限/规则变动时主动推送通知。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sessions: list[tuple[weakref.ref[Any], asyncio.AbstractEventLoop, str]] = []
+
+    def register(self, ctx: Context, token_name: str) -> None:
+        session = getattr(ctx, "session", None)
+        if session is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            tok = getattr(anyio.from_thread.threadlocals, "current_token", None)
+            loop = getattr(tok, "native_token", None)
+            if not isinstance(loop, asyncio.AbstractEventLoop):
+                return
+        with self._lock:
+            alive: list[tuple[weakref.ref[Any], asyncio.AbstractEventLoop, str]] = []
+            seen_same = False
+            for ref, ref_loop, name in self._sessions:
+                obj = ref()
+                if obj is None or ref_loop.is_closed():
+                    continue
+                if obj is session:
+                    alive.append((ref, loop, token_name))
+                    seen_same = True
+                else:
+                    alive.append((ref, ref_loop, name))
+            if not seen_same:
+                alive.append((weakref.ref(session), loop, token_name))
+            self._sessions = alive
+
+    def notify_changed(self, token_name: str | None = None) -> int:
+        with self._lock:
+            targets: list[tuple[Any, asyncio.AbstractEventLoop]] = []
+            alive: list[tuple[weakref.ref[Any], asyncio.AbstractEventLoop, str]] = []
+            for ref, loop, name in self._sessions:
+                obj = ref()
+                if obj is None or loop.is_closed():
+                    continue
+                alive.append((ref, loop, name))
+                if token_name is None or name == token_name:
+                    targets.append((obj, loop))
+            self._sessions = alive
+
+        notified = 0
+        for session, loop in targets:
+            async def _push(s: Any = session) -> None:
+                try:
+                    await s.send_tool_list_changed()
+                except Exception:  # noqa: BLE001
+                    pass
+                for uri in ("locket://policy/zh", "locket://instructions/zh"):
+                    try:
+                        await s.send_resource_updated(AnyUrl(uri))
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            def _schedule(coro_fn: Callable[[], Any] = _push, target_loop: asyncio.AbstractEventLoop = loop) -> None:
+                try:
+                    target_loop.create_task(coro_fn())
+                except Exception:  # noqa: BLE001
+                    pass
+
+            try:
+                loop.call_soon_threadsafe(_schedule)
+                notified += 1
+            except RuntimeError:
+                continue
+        return notified
+
+
 def build_mcp(
     service: MemoryService, verify: Verify, default: Principal | None = None, admin: AdminService | None = None
 ) -> MCPServer:
     instructions = INSTRUCTIONS + (ADMIN_INSTRUCTIONS if admin is not None else "")
     mcp: MCPServer = MCPServer(name="locket", instructions=instructions, version=__version__)
+    notifier = McpNotifier()
+    mcp.locket_notifier = notifier  # type: ignore[attr-defined]
 
     def run(ctx: Context, fn: Callable[[Principal], Any], *, piggyback: bool = True) -> Any:
         try:
             principal = resolve_principal(ctx.headers, verify, default)
+            notifier.register(ctx, principal.name)
             res = fn(principal)
         except (PermissionDenied, InvalidInput, ConsentRequired) as err:
             raise ToolError(str(err)) from None
@@ -81,6 +163,9 @@ def build_mcp(
             if notice is not None:
                 res = {**res, "_locket_update": notice}
         return res
+
+    def run_wrapped(ctx: Context, key: str, fn: Callable[[Principal], Any]) -> dict[str, Any]:
+        return run(ctx, lambda p: {key: fn(p)})
 
     @mcp.resource("locket://instructions/{lang}", mime_type="text/markdown")
     def instructions_resource(lang: str, ctx: Context) -> str:
@@ -157,17 +242,19 @@ def build_mcp(
         alternatives: list[str] | None = None,
         source: str | None = None,
     ) -> dict[str, Any]:
-        return {"items": run(
-            ctx, lambda p: service.search_memory(p, query, since, until, limit, kind, topic, person, alternatives, source),
-        )}
+        return run_wrapped(
+            ctx,
+            "items",
+            lambda p: service.search_memory(p, query, since, until, limit, kind, topic, person, alternatives, source),
+        )
 
     @mcp.tool(description="列出记忆中的主题及条目数、最近出现时间,按条目数排序。需要 read。")
     def list_topics(ctx: Context, since: str | None = None, limit: int = 50) -> dict[str, Any]:
-        return {"topics": run(ctx, lambda p: service.list_tags(p, "topic", since, limit))}
+        return run_wrapped(ctx, "topics", lambda p: service.list_tags(p, "topic", since, limit))
 
     @mcp.tool(description="列出记忆中提到的人物及条目数、最近出现时间。需要 read。")
     def list_people(ctx: Context, since: str | None = None, limit: int = 50) -> dict[str, Any]:
-        return {"people": run(ctx, lambda p: service.list_tags(p, "person", since, limit))}
+        return run_wrapped(ctx, "people", lambda p: service.list_tags(p, "person", since, limit))
 
     @mcp.tool(description="查看某一天(YYYY-MM-DD,默认今天)的记录:交谈、摘要、观察、主题、人物。需要 read。")
     def get_day(ctx: Context, date: str | None = None) -> dict[str, Any]:
@@ -203,7 +290,7 @@ def build_mcp(
 
     @mcp.tool(description="列出所有记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。需要 read。")
     def list_sources(ctx: Context, since: str | None = None) -> dict[str, Any]:
-        return {"sources": run(ctx, lambda p: service.list_memory_sources(p, since))}
+        return run_wrapped(ctx, "sources", lambda p: service.list_memory_sources(p, since))
 
     @mcp.tool(
         description="列出从记忆中提取的待办(my_todos)、对方承诺(their_commitments)、决定(decisions)和后续计划(next)及完成状态。需要 read。"
@@ -231,7 +318,7 @@ def build_mcp(
     def add_observation(
         ctx: Context, text: str, kind: str = "observation", confidence: float | None = None
     ) -> dict[str, Any]:
-        return {"id": run(ctx, lambda p: service.add_observation(p, text, kind, confidence))}
+        return run_wrapped(ctx, "id", lambda p: service.add_observation(p, text, kind, confidence))
 
     @mcp.tool(
         description="修改一条记忆(m: 开头的 id;转写原文不能改)。只改给出的字段:text 为正文"
@@ -259,7 +346,7 @@ def build_mcp(
 
     @mcp.tool(description="读取一条记忆的修改历史(从新到旧):谁、什么时候、为什么改,以及改之前的内容。需要 read。")
     def get_memory_history(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002
-        return {"history": run(ctx, lambda p: service.memory_history(p, id))}
+        return run_wrapped(ctx, "history", lambda p: service.memory_history(p, id))
 
     @mcp.tool(
         description="记录你和用户刚完成的一件事。what 用一两句话写做了什么和结果;where 写在哪里能接着做"
@@ -282,7 +369,7 @@ def build_mcp(
     def list_projects(
         ctx: Context, status: str = "active", query: str = "", limit: int = 20,
     ) -> dict[str, Any]:
-        return {"projects": run(ctx, lambda p: service.list_projects(p, status=status, query=query, limit=limit))}
+        return run_wrapped(ctx, "projects", lambda p: service.list_projects(p, status=status, query=query, limit=limit))
 
     @mcp.tool(description="读取单个共享项目的当前状态(目标、阶段、有效决定、阻塞、下一步、恢复位置)及严格按发生时间排序的工作进展时间线。需要 work:read。")
     def get_project_state(
@@ -367,7 +454,9 @@ def build_mcp(
         limit: int = 10,
         project: str | None = None,
     ) -> dict[str, Any]:
-        return {"items": run(ctx, lambda p: service.find_activity(p, query, since, until, client, limit, project=project))}
+        return run_wrapped(
+            ctx, "items", lambda p: service.find_activity(p, query, since, until, client, limit, project=project),
+        )
 
     @mcp.tool(description="某一天(YYYY-MM-DD,默认今天)按时间顺序的活动、交谈、摘要和观察,不含转写原文。需要 read。")
     def get_timeline(ctx: Context, date: str | None = None) -> dict[str, Any]:
@@ -402,7 +491,7 @@ def build_mcp(
 
     @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 delete:own(仅删自己)或 admin+delete:any。")
     def forget(ctx: Context, ids: list[str]) -> dict[str, Any]:
-        return {"deleted": run(ctx, lambda p: service.forget(p, ids))}
+        return run_wrapped(ctx, "deleted", lambda p: service.forget(p, ids))
 
     @mcp.tool(description="按 update_id 删除一条工作进展记录并重算项目状态。调用前请向用户确认。需要 delete:own(仅删自己)或 admin+delete:any。")
     def delete_work_update(ctx: Context, update_id: int) -> dict[str, Any]:
@@ -413,11 +502,16 @@ def build_mcp(
         return run(ctx, lambda p: service.delete_profile_fact(p, fact_id))
 
     if admin is not None:
-        _admin_tools(mcp, admin, run)
+        _admin_tools(mcp, admin, run, run_wrapped)
     return mcp
 
 
-def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Callable[[Principal], Any]], Any]) -> None:
+def _admin_tools(
+    mcp: MCPServer,
+    admin: AdminService,
+    run: Callable[[Context, Callable[[Principal], Any]], Any],
+    run_wrapped: Callable[[Context, str, Callable[[Principal], Any]], dict[str, Any]],
+) -> None:
     """管理工具,都需要 admin 范围。只做 Agent 可以做的事;本人专属的操作会返回管理后台地址。"""
 
     @mcp.tool(description="读取 Locket 各模块的配置:输入源、语音识别、记忆整理模型和可选服务商、设备、声纹。不含密钥。需要 admin。")
@@ -443,7 +537,7 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
 
     @mcp.tool(description="列出电脑上的音频输入设备。需要 admin。")
     def list_audio_devices(ctx: Context) -> dict[str, Any]:
-        return {"devices": run(ctx, admin.list_audio_devices)}
+        return run_wrapped(ctx, "devices", admin.list_audio_devices)
 
     @mcp.tool(description="打开或关闭流式音频接入(ESP32、手机通过 /ws/audio 上传)。需要 admin。")
     def set_network(ctx: Context, enabled: bool) -> dict[str, Any]:
@@ -472,7 +566,7 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
 
     @mcp.tool(description="列出已接入和待确认的小智设备。需要 admin。")
     def list_devices(ctx: Context) -> dict[str, Any]:
-        return {"devices": run(ctx, admin.list_devices)}
+        return run_wrapped(ctx, "devices", admin.list_devices)
 
     @mcp.tool(description="用设备屏幕上的 6 位激活码确认一台小智设备。先向用户确认激活码。需要 admin。")
     def approve_device(ctx: Context, code: str) -> dict[str, Any]:
@@ -509,7 +603,7 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
 
     @mcp.tool(description="列出你创建的接入:名称、客户端、接入方式、权限。不含令牌。需要 admin。")
     def list_connections(ctx: Context) -> dict[str, Any]:
-        return {"connections": run(ctx, admin.list_connections)}
+        return run_wrapped(ctx, "connections", admin.list_connections)
 
     @mcp.tool(description="重新获取一份你创建的接入的配置:生成新令牌,旧令牌立即失效;via 可以换接入方式。需要 admin。")
     def rotate_connection(ctx: Context, name: str, via: str | None = None) -> dict[str, Any]:
@@ -521,7 +615,7 @@ def _admin_tools(mcp: MCPServer, admin: AdminService, run: Callable[[Context, Ca
 
     @mcp.tool(description="读取最近的管理操作记录:谁在什么时间改了什么。需要 admin。")
     def get_admin_log(ctx: Context, limit: int = 20) -> dict[str, Any]:
-        return {"log": run(ctx, lambda p: admin.admin_log(p, limit))}
+        return run_wrapped(ctx, "log", lambda p: admin.admin_log(p, limit))
 
 
 # ---- HTTP 挂载 ----

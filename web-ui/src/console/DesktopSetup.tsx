@@ -68,7 +68,7 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
   const [selectedLanUrl, setSelectedLanUrl] = useState(lanBases[0]?.url ?? previewLanUrls[0] ?? "");
   const [selectedPublicUrl, setSelectedPublicUrl] = useState(publicBases[0]?.url ?? "");
   const [name, setName] = useState("");
-  const [consoleAccess, setConsoleAccess] = useState(false);
+  const [consoleAccess, setConsoleAccess] = useState(() => pickInitialMode(access) === "local");
   const [creating, setCreating] = useState(false);
   const [pairingUrl, setPairingUrl] = useState("");
 
@@ -321,8 +321,8 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
             <h3 className="m-0 text-sm font-semibold">{t("推荐：命令行一键安装（免系统安全拦截）")}</h3>
             <p className="m-0 text-xs text-[var(--text-muted)]">
               {t(platform === "macos"
-                ? "在目标 Mac 的终端粘贴执行，自动安装到「应用程序」（启动台和聚焦搜索可见），升级时直接重跑即可。"
-                : "在目标 Windows 的 PowerShell 粘贴执行，自动静默安装（生成桌面与开始菜单快捷方式，支持系统卸载），升级时直接重跑即可。")}
+                ? "在目标 Mac 的终端粘贴执行（支持多线程加速与增量秒级升级），自动安装到「应用程序」并保留已有配置与录音队列。"
+                : "在目标 Windows 的 PowerShell 粘贴执行（支持多线程加速与增量秒级升级），自动静默安装并保留已有配置与录音队列。")}
             </p>
           </div>
           <CopyBox text={CLI_INSTALL_COMMANDS[platform]} />
@@ -359,8 +359,9 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
               className="lk-input block w-full text-sm"
               value={mode}
               onChange={event => {
-                setMode(event.target.value as DesktopMode);
-                setConsoleAccess(false);
+                const nextMode = event.target.value as DesktopMode;
+                setMode(nextMode);
+                setConsoleAccess(nextMode === "local");
               }}
             >
               {!access.in_container && localBase && (

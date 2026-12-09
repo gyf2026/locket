@@ -11,10 +11,12 @@ const { test } = require("node:test");
 const { readConnection } = require("../src/connection.cjs");
 const {
   applyBackendUpdate,
+  applyClientUpdate,
   backendAdminHeaders,
   canManageBackend,
   checkBackendUpdate,
   checkClientUpdate,
+  downloadBytesWithRanges,
   downloadRecorderAsset,
   isNewerVersion,
   isWindowsPortableInstall,
@@ -226,4 +228,167 @@ test("desktop main and health check keep zero background update probes", () => {
   const initBody = mainSrc.slice(mainSrc.indexOf("async function initialize()"));
   assert.equal(initBody.includes("checkClientUpdate"), false);
   assert.equal(initBody.includes("checkBackendUpdate"), false);
+});
+
+test("checkClientUpdate chooses incremental asar update when electronVersion matches and falls back on mismatch", async t => {
+  const resDir = await mkdtemp(join(tmpdir(), "locket-asar-check-"));
+  t.after(() => rm(resDir, { recursive: true, force: true }));
+  await writeFile(join(resDir, "app.asar"), "old-asar");
+
+  const asarName = "recorder-locket-app.asar";
+  const manifestName = "recorder-locket-manifest.json";
+  const release = makeRelease("v1.0.21", [
+    "recorder-locket-macos-arm64.zip",
+    asarName,
+    manifestName,
+    "SHA256SUMS.txt",
+  ]);
+  const asarBytes = Buffer.from("incremental-asar-payload");
+  const digest = createHash("sha256").update(asarBytes).digest("hex");
+  const sumsText = `${digest}  ${asarName}\n`;
+  const manifest = {
+    format: 1,
+    version: "1.0.21",
+    electronVersion: "45.6.1",
+    asarAsset: asarName,
+    asarSha256: digest,
+    asarSize: asarBytes.length,
+  };
+
+  const mockSend = async url => {
+    if (url.endsWith("/releases/latest")) return { ok: true, json: async () => release };
+    if (url.endsWith(`/${manifestName}`)) return { ok: true, json: async () => manifest };
+    if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, text: async () => sumsText };
+    if (url.endsWith(`/${asarName}`)) return { ok: true, arrayBuffer: async () => asarBytes };
+    return { ok: false, status: 404 };
+  };
+
+  const asarCheck = await checkClientUpdate(mockSend, "1.0.20", "darwin", "arm64", {
+    isPackaged: true,
+    electronVersion: "45.6.1",
+    resourcesPath: resDir,
+    mirrorEnv: "none",
+  });
+  assert.equal(asarCheck.available, true);
+  assert.equal(asarCheck.canAutoUpdate, true);
+  assert.equal(asarCheck.updateMode, "asar");
+  assert.equal(asarCheck.kernelUpdateRequired, false);
+  assert.equal(asarCheck.assetName, asarName);
+
+  const downloaded = await downloadRecorderAsset(mockSend, asarCheck, "none");
+  t.after(() => rm(downloaded.tempDir, { recursive: true, force: true }));
+  assert.equal(downloaded.updateMode, "asar");
+  assert.equal(downloaded.assetName, asarName);
+  assert.deepEqual(readFileSync(downloaded.assetPath), asarBytes);
+
+  const kernelUpgrade = await checkClientUpdate(mockSend, "1.0.20", "darwin", "arm64", {
+    isPackaged: true,
+    electronVersion: "44.0.0",
+    resourcesPath: resDir,
+    mirrorEnv: "none",
+  });
+  assert.equal(kernelUpgrade.updateMode, "full");
+  assert.equal(kernelUpgrade.kernelUpdateRequired, true);
+  assert.equal(kernelUpgrade.assetName, "recorder-locket-macos-arm64.zip");
+});
+
+test("downloadBytesWithRanges reassembles parallel byte-range chunks and falls back cleanly", async () => {
+  const fullPayload = Buffer.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz");
+  const rangeRequests = [];
+  const progressEvents = [];
+
+  const mockRangeSend = async (url, opts = {}) => {
+    if (opts.method === "HEAD") {
+      return {
+        ok: true,
+        status: 200,
+        url: "https://cdn.example/payload.bin",
+        headers: new Headers({
+          "accept-ranges": "bytes",
+          "content-length": String(fullPayload.length),
+        }),
+      };
+    }
+    const rangeHeader = opts.headers?.Range || opts.headers?.range || "";
+    rangeRequests.push({ url, rangeHeader });
+    if (!rangeHeader) {
+      return { ok: true, status: 200, arrayBuffer: async () => fullPayload };
+    }
+    const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    return {
+      ok: true,
+      status: 206,
+      arrayBuffer: async () => fullPayload.subarray(start, end + 1),
+    };
+  };
+
+  const reassembled = await downloadBytesWithRanges(mockRangeSend, "https://github.com/test/file.bin", {
+    concurrency: 3,
+    chunkBytes: 1024,
+    onProgress: text => progressEvents.push(text),
+  });
+  assert.deepEqual(reassembled, fullPayload);
+  assert.equal(rangeRequests.length, 1);
+  assert.equal(rangeRequests[0].rangeHeader, "");
+
+  const bigPayload = Buffer.alloc(4096, 0x41).map((_, idx) => (idx * 17) & 0xff);
+  rangeRequests.length = 0;
+  progressEvents.length = 0;
+  const mockBigSend = async (url, opts = {}) => {
+    if (opts.method === "HEAD") {
+      return {
+        ok: true,
+        status: 200,
+        url: "https://cdn.example/big.bin",
+        headers: new Headers({
+          "accept-ranges": "bytes",
+          "content-length": String(bigPayload.length),
+        }),
+      };
+    }
+    if (opts.method === "GET" && (opts.headers?.Range || opts.headers?.range)) {
+      const m = /^bytes=(\d+)-(\d+)$/.exec(opts.headers.Range || opts.headers.range);
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      rangeRequests.push([start, end]);
+      return {
+        ok: true,
+        status: 206,
+        arrayBuffer: async () => bigPayload.subarray(start, end + 1),
+      };
+    }
+    return { ok: true, status: 200, arrayBuffer: async () => bigPayload };
+  };
+
+  const bigResult = await downloadBytesWithRanges(mockBigSend, "https://github.com/test/big.bin", {
+    concurrency: 3,
+    chunkBytes: 1024,
+    onProgress: text => progressEvents.push(text),
+  });
+  assert.equal(rangeRequests.length, 4);
+  assert.deepEqual(bigResult, bigPayload);
+  assert.ok(progressEvents.some(msg => msg.includes("100%")));
+});
+
+test("applyClientUpdate asar mode validates target app.asar presence", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "locket-asar-apply-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const assetPath = join(dir, "new.asar");
+  await writeFile(assetPath, "data");
+  await assert.rejects(
+    () => applyClientUpdate({
+      tempDir: dir,
+      assetPath,
+      assetName: "recorder-locket-app.asar",
+      updateMode: "asar",
+      platform: "darwin",
+      execPath: "/Applications/Locket Recorder.app/Contents/MacOS/Locket Recorder",
+      resourcesPath: join(dir, "missing-res"),
+      isPackaged: true,
+      pid: 99999,
+    }),
+    /未找到现有 app\.asar/,
+  );
 });

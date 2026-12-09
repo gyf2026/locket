@@ -76,6 +76,15 @@ jobs:
             desktop/dist/*-setup.exe
           if-no-files-found: error
           compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'darwin' && matrix.arch == 'arm64'
+        with:
+          name: desktop-asar
+          path: |
+            desktop/dist/recorder-locket-app.asar
+            desktop/dist/recorder-locket-manifest.json
+          if-no-files-found: error
+          compression-level: 0
 
   build-and-release:
     needs: desktop
@@ -128,15 +137,21 @@ jobs:
 
           tar -czf "dist-assets/locket-${TAG}.tar.gz" -C dist "locket-${TAG}"
           python3 -c '
-          import pathlib, sys, zipfile
+          import hashlib, json, pathlib, sys, zipfile
           tag = sys.argv[1]
           root = pathlib.Path("dist") / f"locket-{tag}"
           out = pathlib.Path("dist-assets") / f"locket-{tag}.zip"
+          files_manifest = {}
           with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
               for p in sorted(root.rglob("*")):
                   if p.is_file():
+                      rel = p.relative_to(root).as_posix()
                       zf.write(p, p.relative_to("dist").as_posix())
+                      if rel.startswith("server/src/locket_server/") or rel.startswith("skills/") or rel in {"server/pyproject.toml", "server/uv.lock", "server/locket.example.toml"}:
+                          files_manifest[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
           assert out.stat().st_size > 0, "empty zip archive"
+          manifest_out = pathlib.Path("dist-assets") / f"locket-{tag}-manifest.json"
+          manifest_out.write_text(json.dumps({"format": 1, "version": tag.lstrip("vV"), "files": files_manifest}, indent=2) + "\n", encoding="utf-8")
           ' "${TAG}"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
@@ -148,7 +163,7 @@ jobs:
 
       - name: Generate release checksums
         working-directory: dist-assets
-        run: sha256sum *.tar.gz *.zip *.exe > SHA256SUMS.txt
+        run: sha256sum *.tar.gz *.zip *.exe *.asar *.json > SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -160,6 +175,9 @@ jobs:
           files: |
             dist-assets/locket-${{ steps.pkg.outputs.tag }}.tar.gz
             dist-assets/locket-${{ steps.pkg.outputs.tag }}.zip
+            dist-assets/locket-${{ steps.pkg.outputs.tag }}-manifest.json
             dist-assets/recorder-locket-*.zip
             dist-assets/recorder-locket-windows-x64-setup.exe
+            dist-assets/recorder-locket-app.asar
+            dist-assets/recorder-locket-manifest.json
             dist-assets/SHA256SUMS.txt

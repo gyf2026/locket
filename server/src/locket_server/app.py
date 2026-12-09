@@ -69,6 +69,7 @@ class Runtime:
     semantic: SemanticSearch | None = None
     work_organizer: WorkOrganizer | None = None
     updater: UpdateManager | None = None
+    mcp_notifier: Any = None
 
     def status(self) -> dict[str, Any]:
         """在 serve 进程里,麦克风、输入源开关和待重启项用当前的值,不等 5 秒一次的心跳。
@@ -193,6 +194,7 @@ def build_runtime(
         in_container_fn=in_container,
         backup_fn=lambda: store.create_backup(rt.cfg.backups_dir),
         restart_fn=lambda mode="process": rt.request_restart(mode),
+        on_rules_updated=lambda: rt.mcp_notifier.notify_changed() if rt.mcp_notifier else None,
     )
     service.semantic = rt.semantic
     rt_holder["rt"] = rt
@@ -234,6 +236,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     started_at = to_iso(utcnow())
     rt.admin = rt.admin or AdminService(rt.store, rt)
     mcp = build_mcp(rt.service, rt.store.verify_token, default=None, admin=rt.admin)
+    rt.mcp_notifier = getattr(mcp, "locket_notifier", None)
     mcp_routes, mcp_session = http_routes(mcp, rt.store.verify_token, host=cfg.server.host)
 
     async def beat() -> None:
@@ -347,7 +350,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         ))
         app.include_router(hub.router())
     app.include_router(admin_router(rt.admin, rt.store, rt.service))
-    app.include_router(web_router())
+    app.include_router(web_router(lambda: rt.cfg.updates))
     app.mount("/web", web_static(), name="web")
     app.include_router(dashboard_router(rt.store, rt.service, rt.status))
     app.router.routes.extend(mcp_routes)

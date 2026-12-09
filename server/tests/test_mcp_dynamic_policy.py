@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -233,3 +235,62 @@ async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: 
     runtime_inst = build_runtime_instructions(["profile:read"], timezone="Asia/Shanghai")
     assert "首次全量、后续增量" in runtime_inst["zh"]
     assert "Initial full sync, then incremental" in runtime_inst["en"]
+
+
+async def test_permission_change_silently_piggybacks_on_list_tools_and_pushes_notification(store: Store) -> None:
+    store.add_token("cursor-live", ["memory:read"], client="cursor")
+    service = MemoryService(store, SH, status_fn=lambda: {"serve": {"running": True}}, now_fn=lambda: NOW)
+    p_initial = Principal("cursor-live", frozenset({"memory:read"}))
+    mcp = build_mcp(service, store.verify_token, p_initial)
+
+    events: list[tuple[str, str]] = []
+
+    class FakeSession:
+        async def send_tool_list_changed(self) -> None:
+            events.append(("tools", ""))
+
+        async def send_resource_updated(self, uri) -> None:  # noqa: ANN001
+            events.append(("resource", str(uri)))
+
+    fake_session = FakeSession()
+    mcp.locket_notifier.register(SimpleNamespace(session=fake_session), "cursor-live")  # type: ignore[attr-defined]
+
+    async with Client(mcp) as client:
+        # Mark initial policy seen
+        first_perms = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
+        assert "report_work_progress" not in first_perms["allowed_tools"]
+        # Regular list-returning tool is clean before any change
+        topics1 = _payload(await client.call_tool("list_topics", {}))
+        assert "_locket_update" not in topics1
+
+        # Grant work:read + work:write & update global rule mid-session, verify live session push works
+        store.set_global_instructions(zh="新规则：自动同步。")
+        store.update_token_scopes("cursor-live", ["memory:read", "work:read", "work:write"])
+        pushed = mcp.locket_notifier.notify_changed("cursor-live")  # type: ignore[attr-defined]
+        assert pushed == 1
+        await asyncio.sleep(0.02)
+        assert ("tools", "") in events
+        assert ("resource", "locket://policy/zh") in events
+        assert ("resource", "locket://instructions/zh") in events
+
+        # Next normal list-returning call automatically carries self-contained updated rules & tools
+        topics2 = _payload(await client.call_tool("list_topics", {}))
+        assert "_locket_update" in topics2
+        upd = topics2["_locket_update"]
+        assert upd["auto_synced"] is True
+        assert upd["allowed_tools"]
+        assert upd["scopes"]
+        assert "新规则：自动同步。" in upd["instructions"]
+
+        # Subsequent call has zero _locket_update noise once silently synced
+        topics3 = _payload(await client.call_tool("list_topics", {}))
+        assert "_locket_update" not in topics3
+
+        # When Principal carries newly granted scopes, check_policy_update delivers expanded allowed_tools too
+        store.set_global_instructions(zh="新规则：权限同步验证。")
+        upd_expanded = service.check_policy_update(
+            Principal("cursor-live", frozenset({"memory:read", "work:read", "work:write"})),
+        )
+        assert upd_expanded is not None
+        assert "report_work_progress" in upd_expanded["allowed_tools"]
+        assert "work:write" in upd_expanded["scopes"]

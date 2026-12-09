@@ -10,33 +10,39 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SH = ROOT / "install.sh"
 PS1 = ROOT / "install.ps1"
+REC_SH = ROOT / "install-recorder.sh"
+REC_PS1 = ROOT / "install-recorder.ps1"
 RAW = "https://raw.githubusercontent.com/gyf2026/locket/main/"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows 上没有 sh")
 def test_install_sh_syntax() -> None:
     subprocess.run(["sh", "-n", str(SH)], check=True)
+    subprocess.run(["sh", "-n", str(REC_SH)], check=True)
 
 
 def test_install_sh_is_posix_text() -> None:
-    data = SH.read_bytes()
-    assert data.startswith(b"#!/bin/sh\n") and b"\r\n" not in data
-    assert "[[" not in data.decode("utf-8")  # 只用 POSIX sh,不用 bash 语法
+    for script in (SH, REC_SH):
+        data = script.read_bytes()
+        assert data.startswith(b"#!/bin/sh\n") and b"\r\n" not in data, script.name
+        assert "[[" not in data.decode("utf-8"), script.name  # 只用 POSIX sh,不用 bash 语法
 
 
 def test_install_ps1_is_ascii() -> None:
     """ASCII:irm | iex 和直接运行文件都不会因为编码出错(Windows PowerShell 5.1 默认按系统代码页读文件)。"""
     PS1.read_bytes().decode("ascii")
+    REC_PS1.read_bytes().decode("ascii")
 
 
 @pytest.mark.skipif(shutil.which("powershell") is None and shutil.which("pwsh") is None, reason="没有 PowerShell")
 def test_install_ps1_parses() -> None:
     shell = shutil.which("powershell") or shutil.which("pwsh")
-    check = (
-        "$e=$null; [System.Management.Automation.Language.Parser]::ParseFile("
-        f"'{PS1}', [ref]$null, [ref]$e) | Out-Null; if ($e) {{ $e; exit 1 }}"
-    )
-    subprocess.run([str(shell), "-NoProfile", "-Command", check], check=True)
+    for ps_path in (PS1, REC_PS1):
+        check = (
+            "$e=$null; [System.Management.Automation.Language.Parser]::ParseFile("
+            f"'{ps_path}', [ref]$null, [ref]$e) | Out-Null; if ($e) {{ $e; exit 1 }}"
+        )
+        subprocess.run([str(shell), "-NoProfile", "-Command", check], check=True)
 
 
 def test_scripts_keep_user_data() -> None:

@@ -4,6 +4,15 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.21] - 2026-12-09
+
+- Add incremental `app.asar` delta self-updates (~150 KB, with automatic full-package fallback when the Electron runtime version changes) plus 6-connection parallel `HTTP Range` downloads with real-time progress display across Desktop Recorder (`desktop/src/updater.cjs`) and `install-recorder.sh` / `install-recorder.ps1`.
+- Publish `recorder-locket-app.asar`, `recorder-locket-manifest.json`, and `locket-{tag}-manifest.json` in GitHub Releases and expand `/downloads/{filename}` to serve incremental assets and respect configured download mirrors.
+- Add file-level SHA-256 diffing (`all` / `core` / `rules`) in `UpdateManager`, enabling restart-free hot updates for rules and installed local Skills (`refresh_installed_skills`) alongside core-code-only updates.
+- Make local Desktop Recorder setup bypass system proxies on loopback requests, auto-clear stale browser tokens on loopback 401s, provide a one-click local console button when token auth is enabled, and default console access ON for local pairing links.
+- Revamp Web Console Agents Quick Connect into 3 columns (Local AI Platforms, Remote Terminal AI, Personal Agents), replace configured local actions with a single 「撤销」 button (`POST /api/admin/connections/remove_local` removing the `locket` MCP entry safely with backup, revoking tokens, and cleaning unshared Skills), and show in-modal configs + agent auto-setup prompts.
+- Include `allowed_tools` in `compute_policy_version`, piggyback self-contained `_locket_update` payloads across tool responses (including list-returning tools), and push `notifications/tools/list_changed` + `resources/updated` to active MCP sessions (`McpNotifier`).
+
 ## [1.0.20] - 2026-12-09
 
 - Add on-demand self-update support to Desktop Recorder (`desktop/src/updater.cjs`) with SHA-256 verification and mirror fallback across macOS (`.app` atomic swap with rollback), Windows (silent installer & portable `.zip` rollback swap), and Linux (`.tar.gz`), keeping zero background update probes.

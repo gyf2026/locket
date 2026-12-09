@@ -17,7 +17,13 @@ from fastapi.testclient import TestClient
 from locket_server.admin import OWNER, AdminService, OwnerOnly
 from locket_server.app import Runtime, build_runtime, create_app
 from locket_server.asr import FakeASR
-from locket_server.client_detect import apply_mcp_config, detect_local_clients, install_skill_for_client
+from locket_server.client_detect import (
+    apply_mcp_config,
+    detect_local_clients,
+    install_skill_for_client,
+    remove_mcp_config,
+    remove_skill_for_client,
+)
 from locket_server.config import load_config
 from locket_server.connect import LOCAL_CLIENTS, ONLINE_CLIENTS, READ_TOOLS
 from locket_server.service import InvalidInput, PermissionDenied
@@ -391,3 +397,109 @@ def test_container_disables_local_detect_and_apply(rt: Runtime, monkeypatch: pyt
 
     resp = c.post("/api/admin/connections/apply_local", json={"client": "cursor"}, headers=W)
     assert resp.status_code == 400
+
+
+def test_remove_mcp_config_preserves_siblings_across_formats(tmp_path: Path) -> None:
+    # JSON (Cursor)
+    apply_mcp_config("cursor", TOKEN, URL, home=tmp_path, platform="darwin", env={})
+    cursor_cfg = tmp_path / ".cursor" / "mcp.json"
+    doc = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+    doc["mcpServers"]["keep_other"] = {"url": "https://keep.example/mcp"}
+    cursor_cfg.write_text(json.dumps(doc), encoding="utf-8")
+
+    res_json = remove_mcp_config("cursor", home=tmp_path, platform="darwin", env={})
+    assert res_json["removed"] is True
+    assert res_json["backup_path"] and Path(res_json["backup_path"]).is_file()
+    after_json = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+    assert "locket" not in after_json["mcpServers"]
+    assert after_json["mcpServers"]["keep_other"] == {"url": "https://keep.example/mcp"}
+    assert remove_mcp_config("cursor", home=tmp_path, platform="darwin", env={})["removed"] is False
+
+    # TOML (Codex) - preserve comments & sibling tables
+    codex_cfg = tmp_path / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True)
+    codex_cfg.write_text("# header comment\n[mcp_servers.existing]\ncommand = 'foo'\n", encoding="utf-8")
+    apply_mcp_config("codex", TOKEN, URL, home=tmp_path, platform="darwin", env={})
+    res_toml = remove_mcp_config("codex", home=tmp_path, platform="darwin", env={})
+    assert res_toml["removed"] is True
+    after_toml_text = codex_cfg.read_text(encoding="utf-8")
+    assert "# header comment" in after_toml_text
+    after_toml = tomllib.loads(after_toml_text)
+    assert "locket" not in after_toml["mcp_servers"]
+    assert after_toml["mcp_servers"]["existing"]["command"] == "foo"
+
+    # YAML (Hermes)
+    hermes_cfg = tmp_path / ".hermes" / "config.yaml"
+    hermes_cfg.parent.mkdir(parents=True)
+    hermes_cfg.write_text("mcp_servers:\n  other_srv:\n    url: https://other.example\n", encoding="utf-8")
+    apply_mcp_config("hermes", TOKEN, URL, home=tmp_path, platform="darwin", env={})
+    res_yaml = remove_mcp_config("hermes", home=tmp_path, platform="darwin", env={})
+    assert res_yaml["removed"] is True
+    after_yaml = yaml.safe_load(hermes_cfg.read_text(encoding="utf-8"))
+    assert "locket" not in after_yaml["mcp_servers"]
+    assert after_yaml["mcp_servers"]["other_srv"]["url"] == "https://other.example"
+
+
+def test_remove_skill_respects_shared_agents_group(tmp_path: Path) -> None:
+    src = _make_skill_src(tmp_path)
+    apply_mcp_config("cursor", TOKEN, URL, home=tmp_path, platform="darwin", env={})
+    apply_mcp_config("codex", TOKEN, URL, home=tmp_path, platform="darwin", env={})
+    skill_dir = install_skill_for_client("cursor", home=tmp_path, skill_src=src)
+    assert skill_dir is not None and (skill_dir / "SKILL.md").is_file()
+
+    # Cursor disconnected while Codex still configured -> shared ~/.agents/skills/locket must remain
+    remove_mcp_config("cursor", home=tmp_path, platform="darwin", env={})
+    kept = remove_skill_for_client("cursor", home=tmp_path, platform="darwin", env={})
+    assert kept["skill_removed"] is False
+    assert kept["skill_kept_reason"]
+    assert (skill_dir / "SKILL.md").is_file()
+
+    # Once Codex is also removed -> skill directory is cleaned up
+    remove_mcp_config("codex", home=tmp_path, platform="darwin", env={})
+    cleaned = remove_skill_for_client("codex", home=tmp_path, platform="darwin", env={})
+    assert cleaned["skill_removed"] is True
+    assert not skill_dir.exists()
+
+
+def test_rest_remove_local_connection(rt: Runtime, isolated_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = isolated_env
+    (fake_home / ".cursor").mkdir()
+    cursor_cfg = fake_home / ".cursor" / "mcp.json"
+    cursor_cfg.write_text(json.dumps({"mcpServers": {"other": {"url": "https://keep"}}}), encoding="utf-8")
+    monkeypatch.setattr("locket_server.client_detect.shutil.which", lambda _: None)
+
+    c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 5000))
+    c.post("/api/admin/connections/apply_local", json={"client": "cursor", "install_skill": True}, headers=W)
+    other_tok = rt.store.add_token("other-agent", ["read"], client="kiro")
+    assert any(not t.revoked_at and t.client == "cursor" for t in rt.store.list_tokens())
+
+    # Non-owner admin is rejected
+    admin_tok = rt.store.add_token("ops", ["read", "write", "admin"])
+    remote = TestClient(create_app(rt), base_url="http://192.168.1.5:8765", client=("192.168.1.9", 1))
+    deny = remote.post(
+        "/api/admin/connections/remove_local",
+        json={"client": "cursor"},
+        headers={**W, "Authorization": f"Bearer {admin_tok}"},
+    )
+    assert deny.status_code == 403 and deny.json()["owner_only"] is True
+
+    # Owner removes local connection: strips MCP config, revokes cursor token(s), keeps other_tok & other MCP server
+    res = c.post(
+        "/api/admin/connections/remove_local",
+        json={"client": "cursor", "revoke_tokens": True, "remove_skill": True},
+        headers=W,
+    )
+    assert res.status_code == 200, res.text
+    payload = res.json()
+    assert payload["ok"] is True
+    assert payload["removed"]["config_removed"] is True
+    assert payload["removed"]["revoked_tokens"] == ["cursor"]
+    assert payload["removed"]["skill_removed"] is True
+    written = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+    assert written["mcpServers"] == {"other": {"url": "https://keep"}}
+    assert rt.store.verify_token(other_tok) is not None
+    tokens_after = {t.name: t for t in rt.store.list_tokens()}
+    assert tokens_after["cursor"].revoked_at is not None
+
+    det_after = c.get("/api/admin/connections/detect_local").json()
+    assert _by_client(det_after["local_clients"])["cursor"]["already_configured"] is False

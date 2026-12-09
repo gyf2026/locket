@@ -698,3 +698,205 @@ def install_skill_for_client(
         shutil.rmtree(tmp_dest, ignore_errors=True)
         raise
     return dest
+
+
+def _build_removed_content(client: str, spec: _TargetSpec) -> tuple[str | None, bool]:
+    """Return (new_text, removed) after stripping Locket's entry from the client's MCP config."""
+    path = spec.config_path
+    assert path is not None
+    if not path.exists():
+        return None, False
+
+    if spec.config_format == "json":
+        data = _parse_json_doc(path)
+        key = _json_container_key(client)
+        servers = data.get(key)
+        removed = False
+        if servers is not None and not isinstance(servers, dict):
+            raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
+        if isinstance(servers, dict) and SERVER_NAME in servers:
+            servers.pop(SERVER_NAME, None)
+            removed = True
+        if client == "openclaw":
+            mcp_block = data.get("mcp")
+            if isinstance(mcp_block, dict) and isinstance(mcp_block.get("servers"), dict):
+                if SERVER_NAME in mcp_block["servers"]:
+                    mcp_block["servers"].pop(SERVER_NAME, None)
+                    removed = True
+        if not removed:
+            return None, False
+        return json.dumps(data, ensure_ascii=False, indent=2) + "\n", True
+
+    if spec.config_format == "toml":
+        doc = _parse_toml_doc(path)
+        servers = doc.get("mcp_servers")
+        if servers is not None and not isinstance(servers, dict | Table):
+            raise InvalidInput(f"配置文件 {path} 的 mcp_servers 字段不是 TOML 表，已中止写入")
+        if isinstance(servers, dict | Table) and SERVER_NAME in servers:
+            del servers[SERVER_NAME]
+            return tomlkit.dumps(doc), True
+        return None, False
+
+    if spec.config_format == "yaml":
+        data = _parse_yaml_doc(path)
+        removed = False
+        keys = ("mcpServers", "mcp_servers") if client == "deepseek-harness" else ("mcp_servers",)
+        for k in keys:
+            servers = data.get(k)
+            if servers is not None and not isinstance(servers, dict):
+                raise InvalidInput(f"配置文件 {path} 的 {k} 字段不是 YAML 映射，已中止写入")
+            if isinstance(servers, dict) and SERVER_NAME in servers:
+                servers.pop(SERVER_NAME, None)
+                removed = True
+        if not removed:
+            return None, False
+        return yaml.safe_dump(data, sort_keys=False, allow_unicode=True), True
+
+    raise InvalidInput(f"不支持自动修改配置格式: {spec.config_format}")
+
+
+def remove_mcp_config(
+    client: str,
+    *,
+    home: Path | None = None,
+    platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Safely remove Locket's MCP entry from the client's config file with backup and atomic write."""
+    resolved_home = home if home is not None else Path.home()
+    resolved_platform = platform if platform is not None else sys.platform
+    resolved_env = env if env is not None else os.environ
+    spec = _resolve_target(
+        client,
+        home=resolved_home,
+        platform=resolved_platform,
+        which_fn=lambda _: None,
+        env=resolved_env,
+        applications_dir=None,
+    )
+    if spec.config_format == "manual" or spec.config_path is None:
+        return {
+            "config_path": None,
+            "backup_path": None,
+            "removed": False,
+            "note": "该客户端不支持自动修改配置文件，请在客户端界面手动移除 Locket MCP 配置",
+        }
+
+    path = spec.config_path
+    new_text, removed = _build_removed_content(client, spec)
+    if not removed or new_text is None:
+        return {
+            "config_path": str(path),
+            "backup_path": None,
+            "removed": False,
+            "note": None,
+        }
+
+    mode = (path.stat().st_mode & 0o777) or 0o600
+    backup_path = _backup_file(path, now=now)
+    _atomic_write_text(path, new_text, mode=mode)
+    return {
+        "config_path": str(path),
+        "backup_path": str(backup_path),
+        "removed": True,
+        "note": None,
+    }
+
+
+def remove_skill_for_client(
+    client: str,
+    *,
+    home: Path | None = None,
+    platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Remove Locket Skill directory only if no other configured client in the same group uses it."""
+    resolved_home = home if home is not None else Path.home()
+    resolved_platform = platform if platform is not None else sys.platform
+    resolved_env = env if env is not None else os.environ
+    dest = _skill_dest(client, resolved_home)
+    group = SKILL_TARGET_GROUP.get(client)
+    if dest is None or (not dest.exists() and not dest.is_symlink()):
+        return {
+            "skill_removed": False,
+            "skill_path": str(dest) if dest is not None else None,
+            "skill_kept_reason": None,
+        }
+
+    if group is not None:
+        for other_client, other_group in SKILL_TARGET_GROUP.items():
+            if other_client == client or other_group != group:
+                continue
+            other_spec = _resolve_target(
+                other_client,
+                home=resolved_home,
+                platform=resolved_platform,
+                which_fn=lambda _: None,
+                env=resolved_env,
+                applications_dir=None,
+            )
+            already, _, _ = _inspect_config(other_client, other_spec)
+            if already:
+                return {
+                    "skill_removed": False,
+                    "skill_path": str(dest),
+                    "skill_kept_reason": "其他已接入的本机平台正在共用该 Skill 目录，已保留",
+                }
+
+    if dest.is_symlink():
+        dest.unlink()
+    else:
+        shutil.rmtree(dest)
+    return {
+        "skill_removed": True,
+        "skill_path": str(dest),
+        "skill_kept_reason": None,
+    }
+
+
+def refresh_installed_skills(
+    *,
+    home: Path | None = None,
+    skill_src: Path | None = None,
+) -> list[str]:
+    """Refresh Locket Skill files in any already-installed client skill directory without creating new ones."""
+    resolved_home = home if home is not None else Path.home()
+    src = skill_src if skill_src is not None else DEFAULT_SKILL_SRC
+    if not src.is_dir():
+        return []
+
+    candidates = [
+        resolved_home / ".kiro" / "skills" / "locket",
+        resolved_home / ".claude" / "skills" / "locket",
+        resolved_home / ".agents" / "skills" / "locket",
+    ]
+    refreshed: list[str] = []
+    for dest in candidates:
+        if not (dest / "SKILL.md").is_file():
+            continue
+        tmp_dest = dest.with_name(f".{dest.name}.locket.tmp.{os.getpid()}")
+        old_dest = dest.with_name(f".{dest.name}.locket.old.{os.getpid()}")
+        shutil.rmtree(tmp_dest, ignore_errors=True)
+        shutil.rmtree(old_dest, ignore_errors=True)
+        try:
+            shutil.copytree(src, tmp_dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+            moved_old = False
+            if dest.is_symlink():
+                dest.unlink()
+            elif dest.exists():
+                os.replace(dest, old_dest)
+                moved_old = True
+            try:
+                os.replace(tmp_dest, dest)
+            except Exception:
+                if moved_old and old_dest.exists() and not dest.exists():
+                    os.replace(old_dest, dest)
+                raise
+            if moved_old:
+                shutil.rmtree(old_dest, ignore_errors=True)
+            refreshed.append(str(dest))
+        except Exception:
+            shutil.rmtree(tmp_dest, ignore_errors=True)
+            raise
+    return refreshed

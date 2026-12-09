@@ -4,7 +4,7 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, 
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { claimPairing, connectionStatus, consoleUrl, readConnection } = require("./connection.cjs");
+const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection } = require("./connection.cjs");
 const { ensureLocalBackend, findLocalBackend, installLatest, probe, startLocalBackend } = require("./backend.cjs");
 const { UploadQueue } = require("./queue.cjs");
 const { translateRecorder } = require("./i18n.js");
@@ -53,7 +53,7 @@ const HEALTH_CHECK_MS = 10_000;
 const storage = () => app.getPath("userData");
 const configPath = () => path.join(storage(), "connection.bin");
 const resources = () => app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "../..");
-const send = (url, options) => net.fetch(url, options);
+const send = (url, options) => (isLoopbackUrl(url) ? globalThis.fetch(url, options) : net.fetch(url, options));
 
 function progress(message) {
   if (window && !window.isDestroyed()) window.webContents.send("recorder:progress", message);
@@ -419,6 +419,9 @@ function registerIpc() {
     const safePath = typeof targetPath === "string" && targetPath.startsWith("/") ? targetPath : "/console/overview";
     await shell.openExternal(consoleUrl(config, safePath));
   });
+  handle("open-local-console", async () => {
+    await shell.openExternal(`${LOCAL_SERVER}/#/console/devices`);
+  });
   handle("copy-console-token", () => {
     if (!config?.console_token) throw new Error("此配置不包含控制台令牌。");
     clipboard.writeText(config.console_token);
@@ -428,6 +431,8 @@ function registerIpc() {
     const result = await checkClientUpdate(send, APP_VERSION, process.platform, process.arch, {
       portable,
       isPackaged: app.isPackaged,
+      electronVersion: process.versions.electron,
+      resourcesPath: process.resourcesPath,
     });
     lastClientUpdate = result;
     return result;
@@ -444,6 +449,8 @@ function registerIpc() {
         : await checkClientUpdate(send, APP_VERSION, process.platform, process.arch, {
             portable,
             isPackaged: app.isPackaged,
+            electronVersion: process.versions.electron,
+            resourcesPath: process.resourcesPath,
           });
       if (!info.available) {
         return { relaunching: false, upToDate: true, latestVersion: info.latestVersion };
@@ -459,13 +466,14 @@ function registerIpc() {
         ...downloaded,
         platform: process.platform,
         execPath: process.execPath,
+        resourcesPath: process.resourcesPath,
         isPackaged: app.isPackaged,
         pid: process.pid,
         onProgress: progress,
       });
       quitting = true;
       setTimeout(() => app.quit(), 150);
-      return { relaunching: true, targetVersion: info.latestVersion };
+      return { relaunching: true, targetVersion: info.latestVersion, updateMode: downloaded.updateMode };
     } finally {
       clientUpdateInFlight = false;
     }

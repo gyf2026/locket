@@ -1097,12 +1097,14 @@ class MemoryService:
     def _policy_bundle(self, p: Principal) -> dict[str, Any]:
         sync_raw = self.store.get_sync_config(p.name)
         global_inst = self.store.get_global_instructions()
+        perms = describe_permissions(p, self._sync_config(sync_raw, principal=p))
         policy_version = compute_policy_version(
             server_version=__version__,
             scopes=expand_scopes(p.scopes),
             sync_cfg=sync_raw,
             global_zh=global_inst["zh"],
             global_en=global_inst["en"],
+            allowed_tools=perms["allowed_tools"],
         )
         instructions = build_runtime_instructions(
             p.scopes,
@@ -1116,6 +1118,7 @@ class MemoryService:
         return {
             "sync_raw": sync_raw,
             "sync_policy": self._sync_config(sync_raw, principal=p),
+            "perms": perms,
             "policy_version": policy_version,
             "instructions": instructions,
             "pending_actions": compute_pending_actions(sync_raw, self.tz_name(), scopes=p.scopes),
@@ -1126,43 +1129,53 @@ class MemoryService:
         seen = sync_raw.get("last_seen_policy_version") or ""
         plan = build_initial_sync_plan(p.scopes)
         initial_required = (not sync_raw.get("initial_sync_completed_at")) and plan["has_syncable_scopes"]
-        global_inst = self.store.get_global_instructions()
-        current = compute_policy_version(
-            server_version=__version__,
-            scopes=expand_scopes(p.scopes),
-            sync_cfg=sync_raw,
-            global_zh=global_inst["zh"],
-            global_en=global_inst["en"],
-        )
+        bundle = self._policy_bundle(p)
+        current = bundle["policy_version"]
+        perms = bundle["perms"]
         if not seen:
             if not initial_required:
                 return None
             return {
                 "policy_version": current,
                 "server_version": __version__,
+                "auto_synced": True,
                 "has_pending_actions": True,
                 "initial_sync_required": True,
                 "sync_mode": "initial_full",
+                "scopes": perms["effective_scopes"],
+                "allowed_tools": perms["allowed_tools"],
+                "sync_policy": bundle["sync_policy"],
+                "pending_actions": bundle["pending_actions"],
+                "instructions": bundle["instructions"]["zh"],
                 "authorized_sync_scopes": {
                     "read": plan["read_scopes"],
                     "write": plan["write_scopes"],
                 },
                 "action": (
-                    "首次使用 Locket MCP：请先调用 get_my_permissions 或 get_handoff_context 获取授权数据范围、"
-                    "instructions 与 pending_actions，完成一次授权范围内的全量基线同步后，"
-                    "调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 切换为增量同步。"
+                    "首次使用 Locket MCP：请先按本次附带的 allowed_tools、sync_policy 与 instructions 完成授权范围内的全量基线同步，"
+                    "再调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 切换为增量同步。"
                 ),
             }
         if current == seen:
             return None
-        pending = compute_pending_actions(sync_raw, self.tz_name(), scopes=p.scopes)
+        pending = bundle["pending_actions"]
+        self.store.mark_policy_seen(p.name, current, at=self._now())
         return {
             "policy_version": current,
             "server_version": __version__,
+            "auto_synced": True,
             "has_pending_actions": bool(pending),
             "initial_sync_required": initial_required,
             "sync_mode": "initial_full" if initial_required else "incremental",
-            "action": "Locket 后台配置、全局规则或功能已更新，请调用 get_my_permissions 获取最新 instructions、sync_policy 与 pending_actions。",
+            "scopes": perms["effective_scopes"],
+            "allowed_tools": perms["allowed_tools"],
+            "sync_policy": bundle["sync_policy"],
+            "pending_actions": pending,
+            "instructions": bundle["instructions"]["zh"],
+            "action": (
+                "Locket 权限、规则或 MCP 能力已自动同步：请直接按本字段中的最新 allowed_tools、"
+                "sync_policy 与 instructions 执行，无需让用户重新调教。"
+            ),
         }
 
     def get_runtime_instructions(self, p: Principal, lang: str = "zh") -> str:

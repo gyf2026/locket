@@ -94,6 +94,7 @@ function render(status = current) {
 
   const setupDisabled = busy || Boolean(capture) || isVoiceActive;
   ui["use-local"].disabled = setupDisabled;
+  ui["open-local-console"].disabled = setupDisabled;
   ui["install-confirm-yes"].disabled = setupDisabled;
   ui["install-confirm-no"].disabled = setupDisabled;
   ui["pair-url"].disabled = ui["pair-submit"].disabled = setupDisabled;
@@ -619,6 +620,7 @@ ui["pair-form"].onsubmit = event => {
 ui.record.onclick = () => task(() => capture ? stop() : start());
 ui.retry.onclick = () => task(api.retry);
 ui.admin.onclick = () => task(() => api.openConsole("/console/overview"));
+ui["open-local-console"].onclick = () => task(api.openLocalConsole);
 ui["copy-token"].onclick = () => task(async () => {
   await api.copyConsoleToken();
   tokenCopied = true;
@@ -652,7 +654,14 @@ ui["check-client-update"].onclick = () => {
     if (!info.available) {
       clientUpdateStatusText = `客户端已是最新版本（v${info.currentVersion}）`;
     } else if (info.canAutoUpdate) {
-      clientUpdateStatusText = `发现客户端新版本 v${info.latestVersion}（当前 v${info.currentVersion}）`;
+      if (info.updateMode === "asar") {
+        const kb = Math.max(1, Math.round((info.assetSize || 150 * 1024) / 1024));
+        clientUpdateStatusText = `发现客户端新版本 v${info.latestVersion}（增量代码更新，仅约 ${kb} KB）`;
+      } else if (info.kernelUpdateRequired) {
+        clientUpdateStatusText = `发现客户端新版本 v${info.latestVersion}（包含内核更新，需下载完整包）`;
+      } else {
+        clientUpdateStatusText = `发现客户端新版本 v${info.latestVersion}（当前 v${info.currentVersion}）`;
+      }
     } else {
       clientUpdateStatusText = info.reason || `发现新版本 v${info.latestVersion}，请前往 GitHub 下载更新。`;
     }
@@ -736,6 +745,9 @@ ui["open-backend-release"].onclick = () => {
 };
 api.onProgress(text => {
   progressMessage = text === "已连接" ? "" : (text || "");
+  if (clientUpdateBusy && text) {
+    clientUpdateStatusText = text;
+  }
   if (current && text === "已连接" && !current.connected) {
     render({ ...current, connected: true, paused: false, connectionDetail: "" });
   } else {

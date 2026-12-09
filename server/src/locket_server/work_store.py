@@ -483,8 +483,9 @@ def compute_policy_version(
     sync_cfg: dict[str, Any],
     global_zh: str = "",
     global_en: str = "",
+    allowed_tools: Iterable[str] | None = None,
 ) -> str:
-    """对服务端版本、有效权限、同步策略与全局/自定义提示词计算稳定的短版本号。"""
+    """对服务端版本、有效权限、可用工具集、同步策略与全局/自定义提示词计算稳定的短版本号。"""
     payload = {
         "server_version": server_version,
         "scopes": sorted(scopes),
@@ -497,6 +498,8 @@ def compute_policy_version(
         "global_zh": (global_zh or "").strip(),
         "global_en": (global_en or "").strip(),
     }
+    if allowed_tools is not None:
+        payload["allowed_tools"] = sorted(allowed_tools)
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
 

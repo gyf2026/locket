@@ -40,6 +40,7 @@ import type {
   ConnectionSetupBlock,
   DetectedLocalClient,
   DetectLocalResponse,
+  RemoveLocalResponse,
   SyncPolicy,
   TokenInfo,
 } from "../lib/types";
@@ -107,6 +108,66 @@ const ONLINE_QUICK_CLIENTS: Array<{ client: string; labelKey: string }> = [
   { client: "doubao-work", labelKey: "豆包工作台" },
   { client: "other", labelKey: "通用 HTTP/stdio" },
 ];
+
+const REMOTE_QUICK_CLIENTS = [
+  "workbuddy",
+  "codex",
+  "claude-code",
+  "claude-desktop",
+  "kiro",
+  "antigravity",
+  "gemini-cli",
+  "deepseek-harness",
+  "hermes",
+  "openclaw",
+  "cursor",
+  "vscode",
+  "windsurf",
+  "trae",
+  "cherry-studio",
+] as const;
+
+type ModalPresetMode = "local" | "remote" | "online";
+
+function buildAgentBootstrapPrompt(res: ConnectionResult, lang: "zh" | "en", clientName: string): string {
+  const setup = res.setup || {};
+  const configBlock = setup.json || setup.toml || setup.yaml || setup.snippet || "";
+  const lines: string[] = [];
+  if (lang === "en") {
+    lines.push(`Please help me connect Locket MCP to ${clientName} (${res.via} mode):`);
+    lines.push(`- MCP Server URL (Streamable HTTP): ${res.url}`);
+    lines.push(`- Authorization Header: ${setup.auth_header || `Bearer ${res.token}`}`);
+    if (setup.path) {
+      lines.push(`- Target config file path: ${setup.path} (merge the "locket" entry without overwriting existing servers)`);
+    }
+    if (setup.command) {
+      lines.push(`- CLI command (if CLI is installed):\n${setup.command}`);
+    }
+    if (configBlock) {
+      lines.push(`- Direct MCP config:\n\`\`\`\n${configBlock}\n\`\`\``);
+    }
+    if (res.prompt?.en) {
+      lines.push(`- Follow these Locket rules:\n${res.prompt.en}`);
+    }
+  } else {
+    lines.push(`请帮我将 Locket MCP 接入到 ${clientName}（${res.via} 接入方式）：`);
+    lines.push(`- MCP 服务地址（Streamable HTTP）：${res.url}`);
+    lines.push(`- Authorization 请求头：${setup.auth_header || `Bearer ${res.token}`}`);
+    if (setup.path) {
+      lines.push(`- 配置文件路径：${setup.path}（若文件已存在，请仅合并加入 locket 这一项，不要覆盖其他配置）`);
+    }
+    if (setup.command) {
+      lines.push(`- 或在终端执行命令行安装：\n${setup.command}`);
+    }
+    if (configBlock) {
+      lines.push(`- 可直接写入的配置内容：\n\`\`\`\n${configBlock}\n\`\`\``);
+    }
+    if (res.prompt?.zh) {
+      lines.push(`- 请同时遵守以下 Locket 使用规则：\n${res.prompt.zh}`);
+    }
+  }
+  return lines.join("\n\n");
+}
 
 const DEFAULT_SYNC_POLICY: SyncPolicy = {
   sync_on_turn: false,
@@ -981,8 +1042,10 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [createPreviewPrompt, setCreatePreviewPrompt] = useState<{ zh: string; en: string } | null>(null);
   const [loadingCreatePreview, setLoadingCreatePreview] = useState(false);
 
-  // Result card
+  // Result card & in-modal setup guide
   const [createdResult, setCreatedResult] = useState<ConnectionResult | null>(null);
+  const [modalResult, setModalResult] = useState<ConnectionResult | null>(null);
+  const [preferredViaMode, setPreferredViaMode] = useState<ModalPresetMode>("local");
   const [promptLang, setPromptLang] = useState<"zh" | "en">(lang);
   const resultRef = useRef<HTMLDivElement | null>(null);
 
@@ -1017,6 +1080,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [detectLocal, setDetectLocal] = useState<DetectLocalResponse | null>(null);
   const [detectingLocal, setDetectingLocal] = useState(true);
   const [applyingClient, setApplyingClient] = useState<string | null>(null);
+  const [removingClient, setRemovingClient] = useState<string | null>(null);
   const [appliedResult, setAppliedResult] = useState<ApplyLocalResponse | null>(null);
   const [appliedPromptLang, setAppliedPromptLang] = useState<"zh" | "en">(lang);
 
@@ -1070,6 +1134,17 @@ export function AgentsView({ live }: AgentsViewProps) {
       const opts = res.options ?? [];
       setViaOptions(opts);
       setVia((prev) => {
+        if (preferredViaMode === "remote") {
+          const remoteOrder = ["lan", "tailscale", "public", "custom", "local"];
+          for (const candidate of remoteOrder) {
+            if (opts.some((o) => o.via === candidate && o.available)) return candidate;
+          }
+        } else if (preferredViaMode === "online") {
+          const onlineOrder = ["public", "custom", "tailscale", "lan", "local"];
+          for (const candidate of onlineOrder) {
+            if (opts.some((o) => o.via === candidate && o.available)) return candidate;
+          }
+        }
         if (opts.some((o) => o.via === prev && o.available)) return prev;
         if (res.default && opts.some((o) => o.via === res.default && o.available)) return res.default;
         return opts.find((o) => o.available)?.via ?? "local";
@@ -1077,7 +1152,7 @@ export function AgentsView({ live }: AgentsViewProps) {
     } catch {
       setViaOptions([]);
     }
-  }, []);
+  }, [preferredViaMode]);
 
   useEffect(() => {
     void loadTokensAndLog();
@@ -1176,13 +1251,20 @@ export function AgentsView({ live }: AgentsViewProps) {
   const needsPublicAdminConfirm =
     (via === "public" || via === "custom") && (scopes.includes("admin") || scopes.includes("delete:any"));
 
-  const openCreateModal = (initialClient = "kiro") => {
+  const openCreateModal = (initialClient = "kiro", presetMode: ModalPresetMode = "local") => {
+    setPreferredViaMode(presetMode);
+    setModalResult(null);
     setClient(initialClient);
     setName(DEFAULT_NAMES[initialClient] || initialClient || "agent");
     setScopes([...PERMISSION_PRESETS[1].scopes]);
     setSyncPolicy({ ...DEFAULT_SYNC_POLICY, sync_on_turn: true });
     setPublicAdminConfirmed(false);
     setShowCreatePreview(false);
+    if (presetMode === "remote") {
+      setVia("lan");
+    } else if (presetMode === "online") {
+      setVia("public");
+    }
     setCreateOpen(true);
   };
 
@@ -1211,6 +1293,44 @@ export function AgentsView({ live }: AgentsViewProps) {
     }
   };
 
+  const handleRemoveLocal = async (item: DetectedLocalClient) => {
+    if (applyingClient || removingClient) return;
+    const label = clientLabel(item.client, t);
+    const ok = await confirm({
+      title: t("撤销 {0} 接入", label),
+      message: t(
+        item.config_path
+          ? "将从 {0} 中安全移除 Locket 的 MCP 配置条目（自动备份原文件，保留其他 MCP 服务），同时吊销对应令牌，并在无其他平台共用时清理 Locket Skill。确认继续？"
+          : "将移除 {0} 的 Locket 接入配置并吊销对应令牌，确认继续？",
+        item.config_path || label,
+      ),
+      confirmLabel: t("撤销接入"),
+      danger: true,
+    });
+    if (!ok) return;
+
+    setRemovingClient(item.client);
+    try {
+      const res = await act(
+        () =>
+          apiPost<RemoveLocalResponse>("/api/admin/connections/remove_local", {
+            client: item.client,
+            revoke_tokens: true,
+            remove_skill: true,
+          }),
+        t("已撤销 {0} 接入并移除其 MCP 配置", label),
+      );
+      if (res) {
+        if (appliedResult?.connection.client === item.client) {
+          setAppliedResult(null);
+        }
+        await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
+      }
+    } finally {
+      setRemovingClient(null);
+    }
+  };
+
   const handleCreate = async () => {
     setCreating(true);
     try {
@@ -1226,12 +1346,9 @@ export function AgentsView({ live }: AgentsViewProps) {
       );
       if (res) {
         setCreatedResult(res);
-        setCreateOpen(false);
+        setModalResult(res);
         setPublicAdminConfirmed(false);
         await loadTokensAndLog();
-        window.setTimeout(() => {
-          resultRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        }, 50);
       }
     } finally {
       setCreating(false);
@@ -1421,7 +1538,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             <span>{t("快速接入")}</span>
           </span>
         }
-        subtitle={t("自动探测本机已安装的 AI 客户端并一键写入配置与 Skill，或快速配置线上个人 Agent。")}
+        subtitle={t("自动探测本机 AI 客户端一键写入配置；其他终端与线上个人 Agent 均提供弹窗向导、配置文件与自配置提示词。")}
         actions={
           <Button
             size="sm"
@@ -1434,19 +1551,19 @@ export function AgentsView({ live }: AgentsViewProps) {
           </Button>
         }
       >
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* Left: Local AI Platforms */}
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+          {/* Column 1: Local AI Platforms */}
           <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
             <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
               <Laptop className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-              <span>{t("本机 AI 平台（自动探测 · 一键配置）")}</span>
+              <span>{t("本机 AI 平台接入")}</span>
             </div>
 
             {detectingLocal && !detectLocal ? (
               <p className="m-0 text-xs text-[var(--text-muted)]">{t("正在探测本机客户端…")}</p>
             ) : !detectLocal || !detectLocal.supported ? (
               <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                {t("当前运行环境（如容器或远程服务）不支持自动修改本机配置文件，请点击下方「新增接入」生成配置或命令。")}
+                {t("当前运行环境（如容器或远程服务）不支持自动修改本机配置文件，请使用右侧「其他终端 AI 接入」生成配置。")}
               </p>
             ) : (() => {
               const allLocal = detectLocal.local_clients ?? [];
@@ -1454,14 +1571,16 @@ export function AgentsView({ live }: AgentsViewProps) {
               if (detected.length === 0) {
                 return (
                   <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                    {t("暂未检测到已安装的本机 AI 平台，可点击下方「新增接入」手动创建配置。")}
+                    {t("暂未检测到已安装的本机 AI 平台，可在右侧或下方手动生成配置。")}
                   </p>
                 );
               }
               return (
                 <div className="space-y-2">
                   {detected.map((item) => {
-                    const isBusy = applyingClient === item.client;
+                    const isApplying = applyingClient === item.client;
+                    const isRemoving = removingClient === item.client;
+                    const busyAny = applyingClient !== null || removingClient !== null;
                     const canWrite = item.can_auto_write !== false;
                     return (
                       <div
@@ -1474,7 +1593,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                               {clientLabel(item.client, t)}
                             </span>
                             {item.already_configured ? (
-                              <Badge tone="ok">{t("已配置")}</Badge>
+                              <Badge tone="ok">{t("已接入")}</Badge>
                             ) : (
                               <Badge tone="accent">{t("已检测到")}</Badge>
                             )}
@@ -1491,21 +1610,37 @@ export function AgentsView({ live }: AgentsViewProps) {
                           )}
                         </div>
                         {canWrite ? (
-                          <Button
-                            size="sm"
-                            variant={item.already_configured ? "default" : "primary"}
-                            disabled={applyingClient !== null}
-                            onClick={() => void handleApplyLocal(item)}
-                          >
-                            {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                            <span>{t("一键接入并安装 Skill")}</span>
-                          </Button>
+                          item.already_configured ? (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={busyAny}
+                              onClick={() => void handleRemoveLocal(item)}
+                            >
+                              {isRemoving ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              <span>{t("撤销")}</span>
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={busyAny}
+                              onClick={() => void handleApplyLocal(item)}
+                            >
+                              {isApplying && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                              <span>{t("一键接入并安装 Skill")}</span>
+                            </Button>
+                          )
                         ) : (
                           <Button
                             size="sm"
-                            onClick={() => openCreateModal(item.client)}
+                            onClick={() => openCreateModal(item.client, "local")}
                           >
-                            {t("查看配置步骤")}
+                            {t("接入指引")}
                           </Button>
                         )}
                       </div>
@@ -1516,22 +1651,46 @@ export function AgentsView({ live }: AgentsViewProps) {
             })()}
           </div>
 
-          {/* Right: Online Personal Agents */}
+          {/* Column 2: Other Terminal / Remote AI Platforms */}
+          <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+              <ExternalLink className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+              <span>{t("其他终端 AI 接入")}</span>
+            </div>
+            <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+              {t("在其他电脑或容器运行以下主流 AI 平台：点击生成配置文件、命令与可发给 Agent 自配的引导提示词。")}
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {REMOTE_QUICK_CLIENTS.map((cid) => (
+                <Button
+                  key={cid}
+                  size="sm"
+                  className="justify-start"
+                  onClick={() => openCreateModal(cid, "remote")}
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                  <span className="truncate">{clientLabel(cid, t)}</span>
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          {/* Column 3: Online Personal Agents */}
           <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
             <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
               <Globe className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-              <span>{t("线上个人 Agent（通用 MCP 一键配置）")}</span>
+              <span>{t("个人 Agent 接入")}</span>
             </div>
             <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-              {t("适用于云端或桌面网页版个人 Agent：一键生成 Streamable HTTP 参数、Bearer 令牌与提示词。")}
+              {t("适用于云端或桌面网页版个人 Agent：弹窗提供 Streamable HTTP 参数、配置文件与引导提示词。")}
             </p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               {ONLINE_QUICK_CLIENTS.map((item) => (
                 <Button
                   key={item.client}
                   size="sm"
                   className="justify-start"
-                  onClick={() => openCreateModal(item.client)}
+                  onClick={() => openCreateModal(item.client, "online")}
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
                   <span className="truncate">{t(item.labelKey)}</span>
@@ -1859,28 +2018,109 @@ export function AgentsView({ live }: AgentsViewProps) {
         </div>
       )}
 
-      {/* Create Connection Modal */}
+      {/* Create Connection & Guided Setup Modal */}
       <Modal
         open={createOpen}
-        onClose={() => !creating && setCreateOpen(false)}
-        title={t("新增接入")}
+        onClose={() => {
+          if (creating) return;
+          setCreateOpen(false);
+          setModalResult(null);
+        }}
+        title={
+          modalResult
+            ? t("{0} 接入指引与配置", clientLabel(modalResult.client, t))
+            : t("新增接入")
+        }
         maxWidthClass="max-w-3xl"
         footer={
-          <>
-            <Button onClick={() => setCreateOpen(false)} disabled={creating}>
-              {t("取消")}
+          modalResult ? (
+            <Button
+              variant="primary"
+              onClick={() => {
+                setCreateOpen(false);
+                setModalResult(null);
+              }}
+            >
+              <Check className="h-4 w-4" aria-hidden="true" />
+              <span>{t("完成")}</span>
             </Button>
-            <Button variant="primary" disabled={creating} onClick={handleCreate}>
-              {creating ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Plus className="h-4 w-4" aria-hidden="true" />
-              )}
-              <span>{t("创建并接入")}</span>
-            </Button>
-          </>
+          ) : (
+            <>
+              <Button onClick={() => setCreateOpen(false)} disabled={creating}>
+                {t("取消")}
+              </Button>
+              <Button variant="primary" disabled={creating} onClick={handleCreate}>
+                {creating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>{t("创建并生成配置")}</span>
+              </Button>
+            </>
+          )
         }
       >
+        {modalResult ? (
+          <div className="space-y-4">
+            <Banner tone="info">
+              {t(
+                "接入 {0} 已创建，令牌仅显示这一次。将下方配置写入客户端，或直接复制引导提示词发给 Agent 自动完成设置。",
+                modalResult.name,
+              )}
+            </Banner>
+
+            <div className="space-y-2 rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-secondary)]/35 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="m-0 text-sm font-semibold">{t("发给 Agent 自动配置（最省事）")}</h3>
+                  <p className="mt-0.5 mb-0 text-xs text-[var(--text-muted)]">
+                    {t("复制后直接发送给对应 Agent，Agent 会自行读取接入参数、配置文件与使用规则完成配置。")}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant={promptLang === "zh" ? "primary" : "default"}
+                    onClick={() => setPromptLang("zh")}
+                  >
+                    ZH
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={promptLang === "en" ? "primary" : "default"}
+                    onClick={() => setPromptLang("en")}
+                  >
+                    EN
+                  </Button>
+                </div>
+              </div>
+              <CopyBox
+                text={buildAgentBootstrapPrompt(
+                  modalResult,
+                  promptLang,
+                  clientLabel(modalResult.client, t),
+                )}
+              />
+            </div>
+
+            <SetupInstructions
+              clientId={modalResult.client}
+              setup={modalResult.setup}
+              token={modalResult.token}
+              url={modalResult.url}
+            />
+
+            <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+              <summary className="cursor-pointer text-xs font-medium text-[var(--text-muted)] select-none">
+                {t("单独复制系统规则提示词（ZH / EN）")}
+              </summary>
+              <div className="mt-2.5">
+                <CopyBox text={modalResult.prompt?.[promptLang] || ""} />
+              </div>
+            </details>
+          </div>
+        ) : (
         <div className="space-y-4">
           <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
             {t(
@@ -2047,6 +2287,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             )}
           </div>
         </div>
+        )}
       </Modal>
 
       {/* Collapsible Admin Audit Log */}

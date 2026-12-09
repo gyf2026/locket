@@ -31,6 +31,8 @@ from .client_detect import (
     detect_local_clients as scan_local_clients,
     install_skill_for_client,
     preflight_client_config,
+    remove_mcp_config,
+    remove_skill_for_client,
 )
 from .connect import (
     CLIENTS,
@@ -814,6 +816,8 @@ class AdminService:
                 raise InvalidInput(f"{label} 最多 4000 个字符")
         res = self.store.set_global_instructions(zh=zh, en=en)
         self.store.add_admin_log(p.name, "set_global_instructions", f"zh={len(res['zh'])} en={len(res['en'])}")
+        if getattr(self.rt, "mcp_notifier", None) is not None:
+            self.rt.mcp_notifier.notify_changed(None)
         return res
 
     def _build_prompts(
@@ -968,6 +972,8 @@ class AdminService:
         url, stdio = self._resolve_mcp_target(p, info.client, info.via)
         generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio, name=name)
         self.store.add_admin_log(p.name, "update_connection", f"name={name} scopes={','.join(sorted(effective_scopes))}")
+        if getattr(self.rt, "mcp_notifier", None) is not None:
+            self.rt.mcp_notifier.notify_changed(name)
         return {
             "ok": True,
             "name": name,
@@ -1094,6 +1100,59 @@ class AdminService:
                 "skill_installed": skill_path is not None,
                 "skill_path": str(skill_path) if skill_path is not None else None,
                 "note": written.get("note"),
+            },
+        }
+
+    def remove_local_connection(
+        self,
+        p: Principal,
+        client: str,
+        *,
+        revoke_tokens: bool = True,
+        remove_skill: bool = False,
+    ) -> dict[str, Any]:
+        """撤销本机 AI 客户端接入：从配置文件安全移除 Locket MCP 条目，并可选吊销令牌及清理 Skill。"""
+        self._owner(p, "撤销本机 AI 客户端接入")
+        if in_container():
+            raise InvalidInput("容器中无法直接修改本机客户端配置文件，请在对应平台手动移除")
+        if client not in CLIENTS:
+            raise InvalidInput(f"客户端只能是 {'、'.join(CLIENTS)}")
+        if client not in LOCAL_CLIENTS:
+            raise InvalidInput(f"{client} 为线上客户端，请在下方接入列表中直接吊销令牌")
+
+        removed = remove_mcp_config(client)
+        revoked_tokens: list[str] = []
+        if revoke_tokens:
+            for tok in self.store.list_tokens():
+                if not tok.revoked_at and tok.name != "owner" and tok.client == client:
+                    self.store.revoke_token(tok.name)
+                    revoked_tokens.append(tok.name)
+
+        skill_res: dict[str, Any] = {
+            "skill_removed": False,
+            "skill_path": None,
+            "skill_kept_reason": None,
+        }
+        if remove_skill:
+            skill_res = remove_skill_for_client(client)
+
+        self.store.add_admin_log(
+            p.name,
+            "remove_local_connection",
+            f"client={client} removed={removed.get('removed')} revoked={len(revoked_tokens)} skill_removed={skill_res.get('skill_removed')}",
+        )
+        return {
+            "ok": True,
+            "client": client,
+            "removed": {
+                "config_path": removed.get("config_path"),
+                "backup_path": removed.get("backup_path"),
+                "config_removed": bool(removed.get("removed")),
+                "revoked_tokens": revoked_tokens,
+                "skill_removed": bool(skill_res.get("skill_removed")),
+                "skill_path": skill_res.get("skill_path"),
+                "skill_kept_reason": skill_res.get("skill_kept_reason"),
+                "note": removed.get("note"),
             },
         }
 
@@ -2019,14 +2078,14 @@ class AdminService:
         self._admin(p)
         return self._require_updater().check_now(force=True)
 
-    def apply_update(self, p: Principal) -> dict[str, Any]:
+    def apply_update(self, p: Principal, *, scope: str = "all") -> dict[str, Any]:
         self._owner(p, "在线更新 Locket")
         updater = self._require_updater()
         try:
-            detail = updater.start_update()
+            detail = updater.start_update(scope=scope or "all")
         except ValueError as err:
             raise InvalidInput(str(err)) from None
-        self.store.add_admin_log(p.name, "apply_update", f"target={detail.get('latest_version') or ''}")
+        self.store.add_admin_log(p.name, "apply_update", f"target={detail.get('latest_version') or ''} scope={scope}")
         return detail
 
     def set_update_settings(

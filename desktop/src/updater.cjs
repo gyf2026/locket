@@ -15,6 +15,10 @@ const {
 
 const execFileAsync = promisify(execFile);
 const SEMVER_RE = /^[vV]?(\d+)\.(\d+)\.(\d+)$/;
+const ASAR_ASSET_NAME = "recorder-locket-app.asar";
+const MANIFEST_ASSET_NAME = "recorder-locket-manifest.json";
+const DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024;
+const DEFAULT_RANGE_CONCURRENCY = 6;
 
 function parseSemver(raw) {
   const m = SEMVER_RE.exec(typeof raw === "string" ? raw.trim() : "");
@@ -78,24 +82,32 @@ function selectRecorderRelease(release, platform, arch, { portable = false } = {
   const tag = String(release.tag_name).trim();
   const releaseUrl = `https://github.com/${REPO}/releases/tag/${tag}`;
   const assets = Array.isArray(release.assets) ? release.assets : [];
-  const findStrict = name => {
+  const findStrictAsset = name => {
     const found = assets.find(item => item?.name === name);
     const expected = `https://github.com/${REPO}/releases/download/${tag}/${name}`;
-    return found?.browser_download_url === expected ? expected : null;
+    if (found?.browser_download_url !== expected) return null;
+    return {
+      url: expected,
+      size: Number.isFinite(Number(found?.size)) ? Number(found.size) : 0,
+    };
   };
 
   const candidates = expectedAssetCandidates(platform, arch, portable);
   let assetName = null;
   let downloadUrl = null;
+  let assetSize = 0;
   for (const name of candidates) {
-    const url = findStrict(name);
-    if (url) {
+    const found = findStrictAsset(name);
+    if (found) {
       assetName = name;
-      downloadUrl = url;
+      downloadUrl = found.url;
+      assetSize = found.size;
       break;
     }
   }
-  const checksumsUrl = findStrict("SHA256SUMS.txt");
+  const checksumsUrl = findStrictAsset("SHA256SUMS.txt")?.url || null;
+  const asarAsset = findStrictAsset(ASAR_ASSET_NAME);
+  const manifestUrl = findStrictAsset(MANIFEST_ASSET_NAME)?.url || null;
   if (!assetName || !downloadUrl || !checksumsUrl) {
     return {
       tag,
@@ -103,7 +115,12 @@ function selectRecorderRelease(release, platform, arch, { portable = false } = {
       releaseUrl,
       assetName,
       downloadUrl,
+      assetSize,
       checksumsUrl,
+      asarAssetName: asarAsset ? ASAR_ASSET_NAME : null,
+      asarDownloadUrl: asarAsset?.url || null,
+      asarSize: asarAsset?.size || 0,
+      manifestUrl,
       canAutoUpdate: false,
       reason: "当前系统暂未提供自动更新包，请前往 GitHub Releases 手动下载。",
     };
@@ -114,14 +131,32 @@ function selectRecorderRelease(release, platform, arch, { portable = false } = {
     releaseUrl,
     assetName,
     downloadUrl,
+    assetSize,
     checksumsUrl,
+    asarAssetName: asarAsset ? ASAR_ASSET_NAME : null,
+    asarDownloadUrl: asarAsset?.url || null,
+    asarSize: asarAsset?.size || 0,
+    manifestUrl,
     canAutoUpdate: true,
     reason: "",
   };
 }
 
+function semverEqual(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  return Boolean(pa && pb && pa[0] === pb[0] && pa[1] === pb[1] && pa[2] === pb[2]);
+}
+
 async function checkClientUpdate(send, currentVersion, platform, arch, options = {}) {
-  const { portable = false, isPackaged = true, mirrorEnv } = options;
+  const {
+    portable = false,
+    isPackaged = true,
+    mirrorEnv,
+    electronVersion = process.versions.electron,
+    resourcesPath = process.resourcesPath,
+    exists = existsSync,
+  } = options;
   const mirrorPrefix = resolveMirrorPrefix(mirrorEnv);
   const response = await fetchWithMirrorFallback(
     send,
@@ -141,6 +176,45 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
     canAutoUpdate = false;
     reason = "当前为源码开发模式，请通过 git pull 更新或下载正式安装包。";
   }
+
+  let updateMode = "full";
+  let kernelUpdateRequired = false;
+  let assetName = info.assetName;
+  let downloadUrl = info.downloadUrl;
+  let assetSize = info.assetSize || 0;
+  let targetElectronVersion = "";
+
+  const currentElectron = typeof electronVersion === "string" ? electronVersion.trim() : "";
+  const hasAsarFile = Boolean(resourcesPath && exists(path.join(resourcesPath, "app.asar")));
+  if (
+    canAutoUpdate
+    && hasAsarFile
+    && currentElectron
+    && info.asarDownloadUrl
+    && info.manifestUrl
+  ) {
+    try {
+      const manifestRes = await fetchWithMirrorFallback(send, info.manifestUrl, 15_000, mirrorPrefix);
+      if (manifestRes?.ok) {
+        const manifest = await manifestRes.json();
+        const manifestElectron = typeof manifest?.electronVersion === "string" ? manifest.electronVersion.trim() : "";
+        if (manifestElectron && semverEqual(manifest?.version, info.version)) {
+          targetElectronVersion = manifestElectron;
+          if (manifestElectron === currentElectron) {
+            updateMode = "asar";
+            assetName = info.asarAssetName;
+            downloadUrl = info.asarDownloadUrl;
+            assetSize = Number(info.asarSize || manifest?.asarSize || 0);
+          } else {
+            kernelUpdateRequired = true;
+          }
+        }
+      }
+    } catch {
+      // Fallback safely to full installer/archive if manifest cannot be read.
+    }
+  }
+
   return {
     currentVersion,
     latestVersion: info.version,
@@ -149,32 +223,215 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
     canAutoUpdate,
     reason,
     releaseUrl: info.releaseUrl,
-    assetName: info.assetName,
-    downloadUrl: info.downloadUrl,
+    updateMode,
+    kernelUpdateRequired,
+    currentElectronVersion: currentElectron,
+    electronVersion: targetElectronVersion,
+    assetName,
+    downloadUrl,
+    assetSize,
+    fullAssetName: info.assetName,
+    fullDownloadUrl: info.downloadUrl,
     checksumsUrl: info.checksumsUrl,
   };
+}
+
+function formatDownloadProgress(done, total, startedAtMs) {
+  if (!total || total <= 0) {
+    const doneKb = Math.max(1, Math.round(done / 1024));
+    return `正在下载客户端更新包… ${doneKb} KB`;
+  }
+  const pct = Math.min(100, Math.round((done * 100) / total));
+  const sizeText = total >= 1024 * 1024
+    ? `${(done / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`
+    : `${Math.round(done / 1024)} / ${Math.max(1, Math.round(total / 1024))} KB`;
+  const elapsedS = Math.max(0.2, (Date.now() - startedAtMs) / 1000);
+  const kbps = Math.round(done / 1024 / elapsedS);
+  const speedText = kbps >= 1024 ? `${(kbps / 1024).toFixed(1)} MB/s` : `${kbps} KB/s`;
+  return `正在下载客户端更新包… ${sizeText} (${pct}% · ${speedText})`;
+}
+
+async function readSingleResponseBytes(response, totalHint, startedAtMs, reportProgress) {
+  const headerTotal = Number(response?.headers?.get?.("content-length") || 0);
+  const total = headerTotal > 0 ? headerTotal : (Number(totalHint) || 0);
+  if (typeof response?.body?.getReader === "function") {
+    const reader = response.body.getReader();
+    const parts = [];
+    let done = 0;
+    while (true) {
+      const { done: finished, value } = await reader.read();
+      if (finished) break;
+      const chunk = Buffer.from(value);
+      parts.push(chunk);
+      done += chunk.length;
+      reportProgress(done, total, startedAtMs, false);
+    }
+    reportProgress(done, total || done, startedAtMs, true);
+    return Buffer.concat(parts, done);
+  }
+  const bytes = Buffer.from(await response.arrayBuffer());
+  reportProgress(bytes.length, total || bytes.length, startedAtMs, true);
+  return bytes;
+}
+
+async function downloadCandidateBytes(send, candidateUrl, options) {
+  const { concurrency, chunkBytes, timeoutMs, expectedTotal, reportProgress } = options;
+  const startedAtMs = Date.now();
+  let total = Number(expectedTotal) || 0;
+  let acceptRanges = "";
+  let targetUrl = candidateUrl;
+
+  try {
+    const headRes = await send(candidateUrl, {
+      method: "HEAD",
+      redirect: "follow",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (headRes?.ok) {
+      acceptRanges = String(headRes.headers?.get?.("accept-ranges") || "");
+      const headLen = Number(headRes.headers?.get?.("content-length") || 0);
+      if (Number.isFinite(headLen) && headLen > 0) total = headLen;
+      if (typeof headRes.url === "string" && headRes.url) targetUrl = headRes.url;
+    }
+  } catch {
+    // HEAD may be unsupported or blocked; continue to GET fallback below.
+  }
+
+  if (acceptRanges.toLowerCase().includes("bytes") && Number.isFinite(total) && total > chunkBytes) {
+    const slices = [];
+    for (let start = 0; start < total; start += chunkBytes) {
+      const end = Math.min(total - 1, start + chunkBytes - 1);
+      slices.push({ index: slices.length, start, end });
+    }
+    const buffers = new Array(slices.length);
+    let nextSlice = 0;
+    let downloaded = 0;
+    let fallbackBytes = null;
+
+    const worker = async () => {
+      while (!fallbackBytes) {
+        const slice = slices[nextSlice++];
+        if (!slice) break;
+        const expectedLen = slice.end - slice.start + 1;
+        let lastErr = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const sliceUrl = attempt === 0 ? targetUrl : candidateUrl;
+          try {
+            const res = await send(sliceUrl, {
+              method: "GET",
+              headers: { Range: `bytes=${slice.start}-${slice.end}` },
+              redirect: "follow",
+              signal: AbortSignal.timeout(45_000),
+            });
+            if (res?.status === 200) {
+              const full = Buffer.from(await res.arrayBuffer());
+              if (full.length === total) {
+                fallbackBytes = full;
+                reportProgress(total, total, startedAtMs, true);
+                return;
+              }
+              throw new Error(`Unexpected full response length (${full.length}/${total})`);
+            }
+            if (res?.status !== 206 && !res?.ok) {
+              throw new Error(`HTTP ${res?.status || "error"}`);
+            }
+            const chunk = Buffer.from(await res.arrayBuffer());
+            if (chunk.length !== expectedLen) {
+              throw new Error(`Incomplete range chunk (${chunk.length}/${expectedLen})`);
+            }
+            buffers[slice.index] = chunk;
+            downloaded += chunk.length;
+            reportProgress(Math.min(downloaded, total), total, startedAtMs, false);
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (lastErr) throw lastErr;
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, slices.length) }, () => worker()),
+    );
+    if (fallbackBytes) return fallbackBytes;
+    reportProgress(total, total, startedAtMs, true);
+    return Buffer.concat(buffers, total);
+  }
+
+  const res = await send(candidateUrl, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res?.ok) {
+    throw new Error(`HTTP ${res?.status || "error"}`);
+  }
+  return readSingleResponseBytes(res, total, startedAtMs, reportProgress);
+}
+
+async function downloadBytesWithRanges(send, url, options = {}) {
+  const {
+    mirrorPrefix = "",
+    concurrency = DEFAULT_RANGE_CONCURRENCY,
+    chunkBytes = DEFAULT_CHUNK_BYTES,
+    timeoutMs = 120_000,
+    expectedTotal = 0,
+    onProgress,
+  } = options;
+
+  let lastProgressAt = 0;
+  const reportProgress = (done, total, startedAtMs, force) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 200) return;
+    lastProgressAt = now;
+    onProgress(formatDownloadProgress(done, total, startedAtMs));
+  };
+
+  const candidates = mirrorPrefix ? [url, `${mirrorPrefix}/${url}`] : [url];
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      return await downloadCandidateBytes(send, candidate, {
+        concurrency: Math.max(1, concurrency),
+        chunkBytes: Math.max(1024, chunkBytes),
+        timeoutMs,
+        expectedTotal,
+        reportProgress,
+      });
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error("无法下载客户端更新包。");
 }
 
 async function downloadRecorderAsset(send, info, mirrorEnv, onProgress) {
   if (!info?.downloadUrl || !info?.checksumsUrl || !info?.assetName) {
     throw new Error(info?.reason || "当前发行版缺少可用的客户端更新包。");
   }
-  onProgress?.("正在下载客户端更新包…");
+  onProgress?.(info.updateMode === "asar" ? "正在下载增量更新代码包…" : "正在下载客户端更新包…");
   const mirrorPrefix = resolveMirrorPrefix(mirrorEnv);
-  const [payload, checksums] = await Promise.all([
-    fetchWithMirrorFallback(send, info.downloadUrl, 120_000, mirrorPrefix),
+  const [checksums, bytes] = await Promise.all([
     fetchWithMirrorFallback(send, info.checksumsUrl, 20_000, mirrorPrefix),
+    downloadBytesWithRanges(send, info.downloadUrl, {
+      mirrorPrefix,
+      expectedTotal: info.assetSize || 0,
+      onProgress,
+    }),
   ]);
-  if (!payload?.ok || !checksums?.ok) {
+  if (!checksums?.ok) {
     throw new Error("无法下载客户端更新包或校验文件。");
   }
-  const bytes = Buffer.from(await payload.arrayBuffer());
   verifyArchive(info.assetName, bytes, await checksums.text());
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "locket-client-update-"));
   const assetPath = path.join(tempDir, info.assetName);
   await fs.writeFile(assetPath, bytes, { mode: 0o600 });
-  return { tempDir, assetPath, assetName: info.assetName };
+  return {
+    tempDir,
+    assetPath,
+    assetName: info.assetName,
+    updateMode: info.updateMode || "full",
+  };
 }
 
 function psSingleQuote(value) {
@@ -190,12 +447,129 @@ function spawnDetached(command, args) {
   child.unref();
 }
 
+async function applyAsarUpdate({
+  tempDir,
+  assetPath,
+  platform = process.platform,
+  execPath = process.execPath,
+  resourcesPath = process.resourcesPath,
+  pid = process.pid,
+}) {
+  const targetAsar = resourcesPath ? path.join(resourcesPath, "app.asar") : "";
+  if (!resourcesPath || !existsSync(targetAsar)) {
+    throw new Error("未找到现有 app.asar，请下载完整安装包更新。");
+  }
+  await fs.access(resourcesPath, constants.W_OK).catch(() => {
+    throw new Error(`没有写入 ${resourcesPath} 的权限，请手动下载更新或将应用移至可写目录。`);
+  });
+
+  if (platform === "darwin") {
+    const targetApp = resolveMacAppBundle(execPath);
+    if (!targetApp) {
+      throw new Error("无法定位 Locket Recorder.app 安装目录，请前往 GitHub Releases 手动更新。");
+    }
+    const stageAsar = path.join(resourcesPath, `.app.asar.new-${pid}`);
+    const oldAsar = path.join(resourcesPath, `.app.asar.old-${pid}`);
+    const scriptPath = path.join(tempDir, "apply-asar-update.sh");
+    const script = [
+      "#!/bin/sh",
+      "set -eu",
+      `PID=${Number(pid)}`,
+      "i=0",
+      'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.5; i=$((i+1)); done',
+      `NEW_ASAR=${JSON.stringify(assetPath)}`,
+      `STAGE_ASAR=${JSON.stringify(stageAsar)}`,
+      `TARGET_ASAR=${JSON.stringify(targetAsar)}`,
+      `OLD_ASAR=${JSON.stringify(oldAsar)}`,
+      `TARGET_APP=${JSON.stringify(targetApp)}`,
+      'rm -f "$STAGE_ASAR" "$OLD_ASAR"',
+      'cp "$NEW_ASAR" "$STAGE_ASAR"',
+      'chmod 644 "$STAGE_ASAR" 2>/dev/null || true',
+      'if [ -e "$TARGET_ASAR" ]; then mv "$TARGET_ASAR" "$OLD_ASAR"; fi',
+      'if mv "$STAGE_ASAR" "$TARGET_ASAR"; then rm -f "$OLD_ASAR"; else [ -e "$OLD_ASAR" ] && mv "$OLD_ASAR" "$TARGET_ASAR" || true; rm -f "$STAGE_ASAR"; exit 1; fi',
+      'codesign --force --sign - --deep "$TARGET_APP" 2>/dev/null || true',
+      'xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true',
+      `rm -rf ${JSON.stringify(tempDir)}`,
+      'open -a "$TARGET_APP" >/dev/null 2>&1 || open "$TARGET_APP" >/dev/null 2>&1 || true',
+      "",
+    ].join("\n");
+    await fs.writeFile(scriptPath, script, { mode: 0o700 });
+    spawnDetached("/bin/sh", [scriptPath]);
+    return { relaunching: true, updateMode: "asar" };
+  }
+
+  if (platform === "win32") {
+    const stageAsar = path.join(resourcesPath, `.app.asar.new-${pid}`);
+    const oldAsar = path.join(resourcesPath, `.app.asar.old-${pid}`);
+    const scriptPath = path.join(tempDir, "apply-asar-update.ps1");
+    const ps = [
+      "$ErrorActionPreference = 'Stop'",
+      `$targetPid = ${Number(pid)}`,
+      "for ($i = 0; $i -lt 60; $i++) { if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }",
+      `$newAsar = ${psSingleQuote(assetPath)}`,
+      `$stageAsar = ${psSingleQuote(stageAsar)}`,
+      `$targetAsar = ${psSingleQuote(targetAsar)}`,
+      `$oldAsar = ${psSingleQuote(oldAsar)}`,
+      "Remove-Item -LiteralPath $stageAsar -Force -ErrorAction SilentlyContinue",
+      "Remove-Item -LiteralPath $oldAsar -Force -ErrorAction SilentlyContinue",
+      "Copy-Item -LiteralPath $newAsar -Destination $stageAsar -Force",
+      "try {",
+      "  if (Test-Path -LiteralPath $targetAsar -PathType Leaf) { Move-Item -LiteralPath $targetAsar -Destination $oldAsar -Force }",
+      "  Move-Item -LiteralPath $stageAsar -Destination $targetAsar -Force",
+      "  Remove-Item -LiteralPath $oldAsar -Force -ErrorAction SilentlyContinue",
+      "} catch {",
+      "  if ((Test-Path -LiteralPath $oldAsar -PathType Leaf) -and -not (Test-Path -LiteralPath $targetAsar -PathType Leaf)) { Move-Item -LiteralPath $oldAsar -Destination $targetAsar -Force -ErrorAction SilentlyContinue }",
+      "  Remove-Item -LiteralPath $stageAsar -Force -ErrorAction SilentlyContinue",
+      "  throw",
+      "}",
+      `Start-Process -FilePath ${psSingleQuote(execPath)} | Out-Null`,
+      `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
+      "",
+    ].join("\r\n");
+    await fs.writeFile(scriptPath, ps, "utf8");
+    spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
+    return { relaunching: true, updateMode: "asar" };
+  }
+
+  if (platform === "linux") {
+    const stageAsar = path.join(resourcesPath, `.app.asar.new-${pid}`);
+    const oldAsar = path.join(resourcesPath, `.app.asar.old-${pid}`);
+    const scriptPath = path.join(tempDir, "apply-asar-update.sh");
+    const script = [
+      "#!/bin/sh",
+      "set -eu",
+      `PID=${Number(pid)}`,
+      "i=0",
+      'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.5; i=$((i+1)); done',
+      `NEW_ASAR=${JSON.stringify(assetPath)}`,
+      `STAGE_ASAR=${JSON.stringify(stageAsar)}`,
+      `TARGET_ASAR=${JSON.stringify(targetAsar)}`,
+      `OLD_ASAR=${JSON.stringify(oldAsar)}`,
+      'rm -f "$STAGE_ASAR" "$OLD_ASAR"',
+      'cp "$NEW_ASAR" "$STAGE_ASAR"',
+      'chmod 644 "$STAGE_ASAR" 2>/dev/null || true',
+      'if [ -e "$TARGET_ASAR" ]; then mv "$TARGET_ASAR" "$OLD_ASAR"; fi',
+      'if mv "$STAGE_ASAR" "$TARGET_ASAR"; then rm -f "$OLD_ASAR"; else [ -e "$OLD_ASAR" ] && mv "$OLD_ASAR" "$TARGET_ASAR" || true; rm -f "$STAGE_ASAR"; exit 1; fi',
+      `rm -rf ${JSON.stringify(tempDir)}`,
+      `${JSON.stringify(execPath)} >/dev/null 2>&1 &`,
+      "",
+    ].join("\n");
+    await fs.writeFile(scriptPath, script, { mode: 0o700 });
+    spawnDetached("/bin/sh", [scriptPath]);
+    return { relaunching: true, updateMode: "asar" };
+  }
+
+  throw new Error("当前平台暂不支持自动更新客户端，请前往 GitHub Releases 手动下载。");
+}
+
 async function applyClientUpdate({
   tempDir,
   assetPath,
   assetName,
+  updateMode = "full",
   platform = process.platform,
   execPath = process.execPath,
+  resourcesPath = process.resourcesPath,
   isPackaged = true,
   pid = process.pid,
   onProgress,
@@ -205,6 +579,10 @@ async function applyClientUpdate({
     throw new Error("当前为源码开发模式，无法自动替换客户端程序。");
   }
   onProgress?.("正在准备安装客户端更新…");
+
+  if (updateMode === "asar") {
+    return applyAsarUpdate({ tempDir, assetPath, platform, execPath, resourcesPath, pid });
+  }
 
   if (platform === "darwin") {
     const targetApp = resolveMacAppBundle(execPath);
@@ -471,7 +849,9 @@ module.exports = {
   canManageBackend,
   checkBackendUpdate,
   checkClientUpdate,
+  downloadBytesWithRanges,
   downloadRecorderAsset,
+  formatDownloadProgress,
   isNewerVersion,
   isWindowsPortableInstall,
   parseSemver,

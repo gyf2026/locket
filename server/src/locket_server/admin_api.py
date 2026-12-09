@@ -27,7 +27,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .admin import OWNER, AdminService, OwnerOnly
-from .config import ConsentRequired
+from .config import ConsentRequired, UpdateConfig
+from .updater import apply_mirror
 from .ingest import bearer_token
 from .permissions import has_any_read, has_scope
 from .service import InvalidInput, MemoryService, PermissionDenied
@@ -309,6 +310,12 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             via=_str(b, "via") or "local",
             confirm=bool(_bool(b, "confirm")),
         )),  # fmt: skip
+        ("POST", "/connections/remove_local", lambda p, b: a.remove_local_connection(
+            p,
+            str(b.get("client", "")),
+            revoke_tokens=_bool(b, "revoke_tokens") is not False,
+            remove_skill=bool(_bool(b, "remove_skill")),
+        )),  # fmt: skip
         ("GET", "/agents/global_instructions", lambda p, b: a.get_global_instructions(p)),
         ("POST", "/agents/global_instructions", lambda p, b: a.set_global_instructions(p, _str(b, "zh"), _str(b, "en"))),
         ("GET", "/connections/detail", lambda p, b: a.get_connection_detail(p, _str(b, "name") or "")),
@@ -399,7 +406,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         # 版本与在线更新
         ("GET", "/update", lambda p, b: a.update_status(p)),
         ("POST", "/update/check", lambda p, b: a.check_update(p)),
-        ("POST", "/update/apply", lambda p, b: a.apply_update(p)),
+        ("POST", "/update/apply", lambda p, b: a.apply_update(p, scope=_str(b, "scope") or "all")),
         ("POST", "/update/settings", lambda p, b: a.set_update_settings(p, _bool(b, "check_enabled"), _str(b, "mirror"))),
         # 记忆(本人查看原始转写、删除、保存录音)
         ("GET", "/search", lambda p, b: s.search_memory_page(
@@ -813,23 +820,58 @@ def _callback_error(message: str) -> str:
     )
 
 
-def web_router() -> APIRouter:
+def web_router(get_update_config: Callable[[], UpdateConfig] | None = None) -> APIRouter:
     """管理后台和手机录音页。页面本身不含数据,数据接口另有鉴权,所以页面对所有来源返回。"""
     router = APIRouter()
+    allowed_release_assets = {
+        "recorder-locket-macos-arm64.zip",
+        "recorder-locket-macos-x64.zip",
+        "recorder-locket-windows-x64.zip",
+        "recorder-locket-windows-x64-setup.exe",
+        "recorder-locket-linux-arm64.tar.gz",
+        "recorder-locket-linux-x64.tar.gz",
+        "recorder-locket-app.asar",
+        "recorder-locket-manifest.json",
+        "SHA256SUMS.txt",
+    }
+    allowed_scripts = {"install-recorder.sh", "install-recorder.ps1"}
 
     @router.get("/downloads/{filename}", include_in_schema=False)
     async def recorder_download(filename: str) -> Response:
-        if filename not in {
-            "recorder-locket-macos-arm64.zip", "recorder-locket-macos-x64.zip", "recorder-locket-windows-x64.zip",
-            "recorder-locket-windows-x64-setup.exe",
-        }:
+        repo = "gyf2026/locket"
+        mirror = ""
+        if get_update_config is not None:
+            cfg = get_update_config()
+            repo = (getattr(cfg, "repo", "") or repo).strip()
+            mirror = (getattr(cfg, "mirror", "") or "").strip()
+
+        repo_root = Path(__file__).resolve().parents[3]
+        if filename in allowed_scripts:
+            local_script = repo_root / filename
+            if local_script.is_file():
+                return FileResponse(local_script, filename=filename, media_type="text/plain; charset=utf-8")
+            raw_url = f"https://raw.githubusercontent.com/{repo}/main/{filename}"
+            return RedirectResponse(apply_mirror(raw_url, mirror))
+
+        if filename not in allowed_release_assets:
             return Response(status_code=404)
-        directory = Path(__file__).resolve().parents[3] / "desktop" / "dist"
-        local = directory / filename
+
+        local = repo_root / "desktop" / "dist" / filename
         if local.is_file():
-            media_type = "application/zip" if filename.endswith(".zip") else "application/octet-stream"
+            if filename.endswith(".zip"):
+                media_type = "application/zip"
+            elif filename.endswith(".tar.gz"):
+                media_type = "application/gzip"
+            elif filename.endswith(".json"):
+                media_type = "application/json"
+            elif filename.endswith(".txt"):
+                media_type = "text/plain; charset=utf-8"
+            else:
+                media_type = "application/octet-stream"
             return FileResponse(local, filename=filename, media_type=media_type)
-        return RedirectResponse(f"https://github.com/gyf2026/locket/releases/latest/download/{filename}")
+
+        release_url = f"https://github.com/{repo}/releases/latest/download/{filename}"
+        return RedirectResponse(apply_mirror(release_url, mirror))
 
     @router.get("/", include_in_schema=False)
     def index() -> FileResponse:

@@ -23,6 +23,12 @@ const pendingArchive = path.join(out, `.${process.pid}-${baseName}`);
 const installerBase = "recorder-locket-windows-x64-setup";
 const pendingInstallerBase = `.${process.pid}-${installerBase}`;
 const pendingInstaller = path.join(out, `${pendingInstallerBase}.exe`);
+const asarName = "recorder-locket-app.asar";
+const asarOut = path.join(out, asarName);
+const pendingAsar = path.join(out, `.${process.pid}-${asarName}`);
+const manifestName = "recorder-locket-manifest.json";
+const manifestOut = path.join(out, manifestName);
+const pendingManifest = path.join(out, `.${process.pid}-${manifestName}`);
 
 try {
   const src = path.join(staging, "app");
@@ -30,15 +36,40 @@ try {
   await mkdir(out, { recursive: true });
   await cp(path.join(directory, "src"), path.join(src, "src"), { recursive: true });
   await cp(path.join(directory, "package.json"), path.join(src, "package.json"));
+  const electronVersionFile = path.join(staging, "electron-version.txt");
+  const electronVersion = String(pkg.devDependencies.electron).trim();
+  await writeFile(electronVersionFile, `${electronVersion}\n`, "utf8");
   const [result] = await packager({
     dir: src, platform, arch, out: path.join(staging, "packed"),
     name: "Locket Recorder", executableName: platform === "linux" ? "locket-recorder" : "Locket Recorder",
     appBundleId: "com.locket.recorder", appVersion: pkg.version,
-    electronVersion: pkg.devDependencies.electron, asar: true,
-    extraResource: ["LICENSE", "NOTICE", platform === "win32" ? "install.ps1" : "install.sh"]
-      .map(file => path.join(root, file)),
+    electronVersion, asar: true,
+    extraResource: [
+      ...["LICENSE", "NOTICE", platform === "win32" ? "install.ps1" : "install.sh"].map(file => path.join(root, file)),
+      electronVersionFile,
+    ],
     usageDescription: { Microphone: "Locket records only while you have explicitly enabled recording." },
   });
+  const packedAsar = platform === "darwin"
+    ? path.join(result, "Locket Recorder.app", "Contents", "Resources", "app.asar")
+    : path.join(result, "resources", "app.asar");
+  const asarBytes = await readFile(packedAsar);
+  const asarSha256 = createHash("sha256").update(asarBytes).digest("hex");
+  await writeFile(pendingAsar, asarBytes);
+  await writeFile(
+    pendingManifest,
+    JSON.stringify({
+      format: 1,
+      version: pkg.version,
+      electronVersion,
+      asarAsset: asarName,
+      asarSha256,
+      asarSize: asarBytes.length,
+    }, null, 2) + "\n",
+    "utf8",
+  );
+  await rename(pendingAsar, asarOut);
+  await rename(pendingManifest, manifestOut);
   if (platform === "darwin") {
     const app = path.join(result, "Locket Recorder.app");
     execFileSync("codesign", ["--force", "--sign", "-", "--deep", app], { stdio: "inherit" });
@@ -72,5 +103,7 @@ try {
 } finally {
   await rm(pendingArchive, { force: true });
   await rm(pendingInstaller, { force: true });
+  await rm(pendingAsar, { force: true });
+  await rm(pendingManifest, { force: true });
   await rm(staging, { recursive: true, force: true });
 }

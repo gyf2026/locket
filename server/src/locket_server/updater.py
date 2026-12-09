@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 
+from .client_detect import refresh_installed_skills
 from .config import UpdateConfig
 from .mirrors import resolve_github_urls
 from .timeutil import to_iso, utcnow
@@ -39,6 +40,88 @@ _MANAGED_PATHS = (
     ("server/locket.example.toml", False),
     ("skills", True),
 )
+UPDATE_SCOPES = ("all", "core", "rules")
+_SCOPE_MANAGED_PATHS: dict[str, tuple[tuple[str, bool], ...]] = {
+    "all": _MANAGED_PATHS,
+    "core": (
+        ("server/src/locket_server", True),
+        ("skills", True),
+    ),
+    "rules": (
+        ("skills", True),
+    ),
+}
+_IGNORED_PARTS = {"__pycache__"}
+_IGNORED_NAMES = {".DS_Store"}
+
+
+def _is_ignored_rel(rel_posix: str) -> bool:
+    parts = rel_posix.split("/")
+    if any(p in _IGNORED_PARTS for p in parts):
+        return True
+    name = parts[-1]
+    return name in _IGNORED_NAMES or name.endswith(".pyc")
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(_CHUNK_SIZE):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _collect_managed_files(root: Path, scope: str = "all") -> dict[str, Path]:
+    paths = _SCOPE_MANAGED_PATHS.get(scope, _MANAGED_PATHS)
+    files: dict[str, Path] = {}
+    for rel, is_dir in paths:
+        target = root / rel
+        if not target.exists():
+            continue
+        if is_dir and target.is_dir():
+            for child in sorted(target.rglob("*")):
+                if not child.is_file() or child.is_symlink():
+                    continue
+                rel_posix = child.relative_to(root).as_posix()
+                if not _is_ignored_rel(rel_posix):
+                    files[rel_posix] = child
+        elif not is_dir and target.is_file():
+            files[rel] = target
+    return files
+
+
+def _classify_rel(rel_posix: str) -> str:
+    if rel_posix.startswith("skills/"):
+        return "skills"
+    if rel_posix.startswith("server/src/locket_server/web/"):
+        return "web"
+    if rel_posix in {"server/pyproject.toml", "server/uv.lock"}:
+        return "deps"
+    return "code"
+
+
+def _compute_change_summary(manifest_files: dict[str, str], repo_root: Path) -> dict[str, Any]:
+    changed = 0
+    categories: set[str] = set()
+    for rel_posix, remote_hash in manifest_files.items():
+        if not isinstance(remote_hash, str) or _is_ignored_rel(rel_posix):
+            continue
+        local_file = repo_root / rel_posix
+        if not local_file.is_file() or _file_sha256(local_file) != remote_hash.strip().lower():
+            changed += 1
+            categories.add(_classify_rel(rel_posix))
+    local_files = _collect_managed_files(repo_root, "all")
+    for rel_posix in local_files:
+        if rel_posix not in manifest_files:
+            changed += 1
+            categories.add(_classify_rel(rel_posix))
+    cat_list = sorted(categories)
+    return {
+        "total_changed": changed,
+        "categories": cat_list,
+        "rules_only": changed > 0 and categories.issubset({"skills", "web"}),
+        "deps_changed": "deps" in categories,
+    }
 
 
 def parse_semver(raw: str) -> tuple[int, int, int] | None:
@@ -175,6 +258,16 @@ def _select_release_assets(release: dict[str, Any], prefer_zip: bool) -> tuple[s
     return "", "", ""
 
 
+def _select_manifest_url(release: dict[str, Any]) -> str:
+    tag = str(release.get("tag_name") or "").strip()
+    expected_name = f"locket-{tag}-manifest.json"
+    assets = release.get("assets") or []
+    for asset in assets:
+        if isinstance(asset, dict) and asset.get("name") == expected_name and asset.get("browser_download_url"):
+            return str(asset["browser_download_url"])
+    return ""
+
+
 def _deps_fingerprint(root: Path) -> str:
     """对第三方依赖清单计算稳定指纹，忽略 CRLF 换行及 locket-server 自身版本号变化。"""
     server_dir = root / "server"
@@ -260,6 +353,7 @@ class UpdateManager:
         restart_fn: Callable[[str], bool] | None = None,
         http_client_factory: Callable[[], httpx.Client] | None = None,
         windows_helper_fn: Callable[[int, Path, bool, list[str]], None] | None = None,
+        on_rules_updated: Callable[[], Any] | None = None,
     ) -> None:
         self.repo_root = repo_root
         self.current_version = current_version
@@ -271,6 +365,7 @@ class UpdateManager:
             lambda: httpx.Client(timeout=20.0, follow_redirects=True, headers={"User-Agent": f"locket/{current_version}"})
         )
         self._windows_helper_fn = windows_helper_fn or _spawn_windows_update_helper
+        self._on_rules_updated = on_rules_updated
         self._lock = threading.Lock()
         self._last_checked_at: datetime | None = None
         self._available = False
@@ -281,12 +376,18 @@ class UpdateManager:
         self._asset_name: str = ""
         self._asset_url: str = ""
         self._sha256sums_url: str = ""
+        self._manifest_url: str = ""
+        self._change_summary: dict[str, Any] | None = None
+        self._last_diff: dict[str, Any] | None = None
         self._check_error: str | None = None
 
         self._apply_state: str = "idle"  # idle | running | restarting | error
         self._apply_message: str = ""
         self._downloaded_bytes: int = 0
         self._total_bytes: int = 0
+
+    def set_on_rules_updated(self, fn: Callable[[], Any] | None) -> None:
+        self._on_rules_updated = fn
 
     def _can_auto_update(self) -> tuple[bool, str | None]:
         if self._in_container_fn():
@@ -335,6 +436,8 @@ class UpdateManager:
                 "auto_update_reason": reason,
                 "in_container": self._in_container_fn(),
                 "platform": platform.system().lower(),
+                "change_summary": self._change_summary,
+                "last_diff": self._last_diff,
                 "settings": {
                     "check_enabled": cfg.check_enabled,
                     "repo": cfg.repo,
@@ -410,6 +513,25 @@ class UpdateManager:
         latest_norm = f"{parsed_latest[0]}.{parsed_latest[1]}.{parsed_latest[2]}"
         available = is_newer_version(latest_norm, self.current_version)
         asset_name, asset_url, sums_url = _select_release_assets(release, prefer_zip=(os.name == "nt"))
+        manifest_url = _select_manifest_url(release)
+        change_summary: dict[str, Any] | None = None
+        if available and manifest_url:
+            try:
+                manifest_urls = resolve_github_urls(manifest_url, cfg.mirror)
+                with self._client_factory() as client:
+                    for candidate in manifest_urls:
+                        try:
+                            m_resp = client.get(candidate)
+                            m_resp.raise_for_status()
+                            parsed_manifest = m_resp.json()
+                            files_map = parsed_manifest.get("files") if isinstance(parsed_manifest, dict) else None
+                            if isinstance(files_map, dict):
+                                change_summary = _compute_change_summary(files_map, self.repo_root)
+                            break
+                        except Exception:  # noqa: BLE001
+                            continue
+            except Exception:  # noqa: BLE001
+                change_summary = None
 
         with self._lock:
             self._last_checked_at = now
@@ -421,10 +543,14 @@ class UpdateManager:
             self._asset_name = asset_name
             self._asset_url = asset_url
             self._sha256sums_url = sums_url
+            self._manifest_url = manifest_url
+            self._change_summary = change_summary
             self._check_error = None
         return self.detail()
 
-    def start_update(self) -> dict[str, Any]:
+    def start_update(self, *, scope: str = "all") -> dict[str, Any]:
+        if scope not in UPDATE_SCOPES:
+            raise ValueError(f"无效的更新范围: {scope}")
         can_auto, reason = self._can_auto_update()
         if not can_auto:
             raise ValueError(reason or "当前环境不支持自动在线更新")
@@ -434,7 +560,8 @@ class UpdateManager:
             if not self._available or not self._asset_url:
                 raise ValueError("当前已是最新版本，或未发现可用的发行包")
             self._apply_state = "running"
-            self._apply_message = f"正在准备更新到 v{self._latest_version}…"
+            label = {"core": "核心代码增量", "rules": "规则与 Skill 热"}.get(scope, "增量")
+            self._apply_message = f"正在准备{label}更新到 v{self._latest_version}…"
             self._downloaded_bytes = 0
             self._total_bytes = 0
             target_version = self._latest_version or ""
@@ -444,7 +571,7 @@ class UpdateManager:
         cfg = self._config_fn()
         thread = threading.Thread(
             target=self._run_update_worker,
-            args=(target_version, asset_name, asset_url, sums_url, cfg.mirror),
+            args=(target_version, asset_name, asset_url, sums_url, cfg.mirror, scope),
             daemon=True,
             name="locket-updater",
         )
@@ -467,6 +594,7 @@ class UpdateManager:
         asset_url: str,
         sums_url: str,
         mirror: str,
+        scope: str = "all",
     ) -> None:
         try:
             self.apply_update_sync(
@@ -475,6 +603,7 @@ class UpdateManager:
                 asset_url=asset_url,
                 sums_url=sums_url,
                 mirror=mirror,
+                scope=scope,
             )
         except Exception as err:  # noqa: BLE001
             log.exception("自动更新失败")
@@ -527,8 +656,11 @@ class UpdateManager:
         asset_url: str,
         sums_url: str,
         mirror: str = "",
+        scope: str = "all",
     ) -> bool:
-        """同步执行下载、SHA-256 校验、备份、文件替换（失败自动回滚）与依赖同步/重启。"""
+        """同步执行下载、SHA-256 校验、备份、增量文件替换（失败自动回滚）与依赖同步/重启。"""
+        if scope not in UPDATE_SCOPES:
+            raise ValueError(f"无效的更新范围: {scope}")
         download_urls = resolve_github_urls(asset_url, mirror)
         sums_urls = resolve_github_urls(sums_url, mirror) if sums_url else []
 
@@ -551,18 +683,44 @@ class UpdateManager:
             self._set_progress("running", "正在安全解压发行包…")
             extract_root = safe_extract_archive(archive_path, tmp_dir / "extracted")
 
-            if self._backup_fn is not None:
+            if self._backup_fn is not None and scope != "rules":
                 self._set_progress("running", "正在创建更新前数据备份…")
                 try:
                     self._backup_fn()
                 except Exception as err:  # noqa: BLE001
                     log.warning("更新前备份失败，继续尝试更新: %s", err)
 
-            deps_changed = _deps_fingerprint(self.repo_root) != _deps_fingerprint(extract_root)
+            deps_changed = scope == "all" and _deps_fingerprint(self.repo_root) != _deps_fingerprint(extract_root)
 
-            self._set_progress("running", "正在替换程序文件（保留数据与配置）…")
+            self._set_progress("running", "正在比对并增量替换变更文件（保留数据与配置）…")
             rollback_dir = tmp_dir / "rollback"
-            self._swap_managed_files(extract_root, rollback_dir)
+            diff = self._swap_managed_files(extract_root, rollback_dir, scope=scope)
+
+            if "skills" in diff["categories"] or scope == "rules":
+                try:
+                    refresh_installed_skills(skill_src=self.repo_root / "skills" / "locket")
+                except Exception as err:  # noqa: BLE001
+                    log.warning("自动刷新本机已安装 Skill 失败: %s", err)
+                if self._on_rules_updated is not None:
+                    try:
+                        self._on_rules_updated()
+                    except Exception as err:  # noqa: BLE001
+                        log.warning("通知活跃 MCP 会话刷新规则失败: %s", err)
+
+            with self._lock:
+                self._last_diff = diff
+
+            if not diff["restart_required"]:
+                changed_total = diff["updated_count"] + diff["removed_count"]
+                if scope == "all":
+                    with self._lock:
+                        self.current_version = target_version
+                        self._available = False
+                self._set_progress(
+                    "idle",
+                    f"已完成增量热更新（更新 {changed_total} 个文件，跳过 {diff['unchanged_count']} 个未变更文件，无需重启）",
+                )
+                return True
 
             server_dir = self.repo_root / "server"
             uv_bin = shutil.which("uv")
@@ -577,36 +735,55 @@ class UpdateManager:
                 self._set_progress("running", "检测到依赖变更，正在同步环境…")
                 subprocess.run([uv_bin, "sync", "--locked", "--directory", str(server_dir)], check=False)
 
-        self._set_progress("restarting", f"已更新到 v{target_version}，正在重启 Locket 服务…")
+        changed_total = diff["updated_count"] + diff["removed_count"]
+        self._set_progress(
+            "restarting",
+            f"已增量更新到 v{target_version}（变更 {changed_total} 个文件，跳过 {diff['unchanged_count']} 个），正在重启 Locket 服务…",
+        )
         if self._restart_fn is not None:
             self._restart_fn("process")
         return True
 
-    def _swap_managed_files(self, src_root: Path, rollback_dir: Path) -> None:
+    def _swap_managed_files(
+        self, src_root: Path, rollback_dir: Path, *, scope: str = "all",
+    ) -> dict[str, Any]:
+        src_files = _collect_managed_files(src_root, scope)
+        dst_files = _collect_managed_files(self.repo_root, scope)
+
         backups: list[tuple[Path, Path, bool]] = []  # (target, backup_copy, existed)
-        try:
-            for rel, is_dir in _MANAGED_PATHS:
-                src = src_root / rel
-                dst = self.repo_root / rel
-                if not src.exists():
-                    continue
-                bak = rollback_dir / rel
+        updated_count = 0
+        removed_count = 0
+        unchanged_count = 0
+        categories: set[str] = set()
+
+        def backup_target(rel_posix: str, dst: Path) -> bool:
+            bak = rollback_dir / rel_posix
+            existed = dst.exists()
+            if existed:
                 bak.parent.mkdir(parents=True, exist_ok=True)
-                existed = dst.exists()
-                if existed:
-                    if dst.is_dir():
-                        shutil.copytree(dst, bak, dirs_exist_ok=True)
-                    else:
-                        shutil.copy2(dst, bak)
-                backups.append((dst, bak, existed))
-                if is_dir:
-                    if dst.exists():
-                        shutil.rmtree(dst)
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(src, dst)
-                else:
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, dst)
+                shutil.copy2(dst, bak)
+            backups.append((dst, bak, existed))
+            return existed
+
+        try:
+            for rel_posix, src in src_files.items():
+                dst = self.repo_root / rel_posix
+                if dst.is_file() and _file_sha256(src) == _file_sha256(dst):
+                    unchanged_count += 1
+                    continue
+                backup_target(rel_posix, dst)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                updated_count += 1
+                categories.add(_classify_rel(rel_posix))
+
+            for rel_posix, dst in dst_files.items():
+                if rel_posix in src_files:
+                    continue
+                backup_target(rel_posix, dst)
+                dst.unlink(missing_ok=True)
+                removed_count += 1
+                categories.add(_classify_rel(rel_posix))
         except Exception:
             for dst, bak, existed in reversed(backups):
                 if dst.exists():
@@ -615,9 +792,16 @@ class UpdateManager:
                     else:
                         dst.unlink(missing_ok=True)
                 if existed and bak.exists():
-                    if bak.is_dir():
-                        shutil.copytree(bak, dst, dirs_exist_ok=True)
-                    else:
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(bak, dst)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(bak, dst)
             raise
+
+        restart_required = bool({"code", "deps"} & categories)
+        return {
+            "scope": scope,
+            "updated_count": updated_count,
+            "removed_count": removed_count,
+            "unchanged_count": unchanged_count,
+            "categories": sorted(categories),
+            "restart_required": restart_required,
+        }

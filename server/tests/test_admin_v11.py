@@ -495,6 +495,20 @@ def test_windows_installer_redirects_to_official_release(rt: Runtime) -> None:
         assert response.headers["Location"] == f"https://github.com/gyf2026/locket/releases/latest/download/{filename}"
     assert local(rt).get("/downloads/arbitrary.exe").status_code == 404
 
+    for asset in ("recorder-locket-app.asar", "recorder-locket-manifest.json", "install-recorder.sh", "install-recorder.ps1"):
+        r_asset = local(rt).get(f"/downloads/{asset}", follow_redirects=False)
+        assert r_asset.status_code in {200, 307}
+
+    # When mirror is configured and local file is missing, redirect uses the configured mirror
+    from dataclasses import replace
+
+    rt.cfg = replace(rt.cfg, updates=replace(rt.cfg.updates, mirror="https://ghfast.top"))
+    mirror_resp = local(rt).get("/downloads/recorder-locket-linux-x64.tar.gz", follow_redirects=False)
+    if mirror_resp.status_code == 307:
+        assert mirror_resp.headers["Location"] == (
+            "https://ghfast.top/https://github.com/gyf2026/locket/releases/latest/download/recorder-locket-linux-x64.tar.gz"
+        )
+
 
 def test_mic_handoff_requires_direct_local_requests(rt: Runtime) -> None:
     path = "/api/recordings/local-mic/" + "a" * 32

@@ -286,3 +286,118 @@ def test_windows_helper_waits_without_signalling_service(
         assert [call[0] for call in calls] == ["open", "wait", "close"]
     assert calls[0][1] == (0x00100000, False, 1234)
     assert calls[1][1] == ("process-handle", 90_000)
+
+
+def test_incremental_diff_rules_hot_update_and_manifest_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _fake_repo(tmp_path)
+    (repo / "server" / "src" / "locket_server" / "unchanged.py").write_text("KEEP = 1\n", encoding="utf-8")
+    (repo / "server" / "src" / "locket_server" / "stale_removed.py").write_text("OLD = 1\n", encoding="utf-8")
+    fake_home = tmp_path / "home"
+    installed_skill = fake_home / ".agents" / "skills" / "locket"
+    installed_skill.mkdir(parents=True)
+    (installed_skill / "SKILL.md").write_text("old-skill\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
+
+    # Release where ONLY skills changed compared to repo? First test manifest preview + rules-only hot-update
+    rules_only_tar = _build_tar_gz({
+        "server/src/locket_server/__init__.py": '__version__ = "1.0.0"\n',
+        "server/src/locket_server/unchanged.py": "KEEP = 1\n",
+        "server/pyproject.toml": '[project]\nversion = "1.0.0"\n',
+        "server/uv.lock": "lock = 1\n",
+        "skills/locket/SKILL.md": "hot-updated-skill\n",
+    })
+    rules_sha = hashlib.sha256(rules_only_tar).hexdigest()
+    manifest_payload = {
+        "format": 1,
+        "version": "1.0.1",
+        "files": {
+            "server/src/locket_server/__init__.py": hashlib.sha256(b'__version__ = "1.0.0"\n').hexdigest(),
+            "server/src/locket_server/unchanged.py": hashlib.sha256(b"KEEP = 1\n").hexdigest(),
+            "server/pyproject.toml": hashlib.sha256(b'[project]\nversion = "1.0.0"\n').hexdigest(),
+            "server/uv.lock": hashlib.sha256(b"lock = 1\n").hexdigest(),
+            "skills/locket/SKILL.md": hashlib.sha256(b"hot-updated-skill\n").hexdigest(),
+        },
+    }
+    release_payload = {
+        "tag_name": "v1.0.1",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "locket-v1.0.1.tar.gz",
+                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.0.1/locket-v1.0.1.tar.gz",
+            },
+            {
+                "name": "locket-v1.0.1-manifest.json",
+                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.0.1/locket-v1.0.1-manifest.json",
+            },
+            {
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.0.1/SHA256SUMS.txt",
+            },
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u.endswith("/releases/latest"):
+            return httpx.Response(200, json=release_payload)
+        if u.endswith("locket-v1.0.1-manifest.json"):
+            return httpx.Response(200, json=manifest_payload)
+        if u.endswith("SHA256SUMS.txt"):
+            return httpx.Response(200, text=f"{rules_sha}  locket-v1.0.1.tar.gz\n")
+        if u.endswith("locket-v1.0.1.tar.gz"):
+            return httpx.Response(200, content=rules_only_tar, headers={"content-length": str(len(rules_only_tar))})
+        return httpx.Response(404)
+
+    restarted: list[str] = []
+    notified: list[bool] = []
+    mgr = UpdateManager(
+        repo_root=repo,
+        current_version="1.0.0",
+        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket", mirror=""),
+        in_container_fn=lambda: False,
+        restart_fn=lambda mode="process": restarted.append(mode) or True,
+        http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+        on_rules_updated=lambda: notified.append(True),
+    )
+
+    detail = mgr.check_now(force=True)
+    assert detail["change_summary"] is not None
+    assert "skills" in detail["change_summary"]["categories"]
+    assert detail["change_summary"]["deps_changed"] is False
+
+    # scope="rules" hot-updates skills/, refreshes ~/.agents/skills/locket, fires callback, and skips restart
+    ok_rules = mgr.apply_update_sync(
+        target_version="1.0.1",
+        asset_name="locket-v1.0.1.tar.gz",
+        asset_url=release_payload["assets"][0]["browser_download_url"],
+        sums_url=release_payload["assets"][2]["browser_download_url"],
+        scope="rules",
+    )
+    assert ok_rules is True
+    assert restarted == []
+    assert notified == [True]
+    assert (installed_skill / "SKILL.md").read_text(encoding="utf-8") == "hot-updated-skill\n"
+    # Python files untouched in rules scope
+    assert (repo / "server" / "src" / "locket_server" / "stale_removed.py").is_file()
+
+    # Now apply scope="core": removes stale_removed.py, skips unchanged.py, skips pyproject.toml/uv.lock, triggers restart
+    unchanged_path = repo / "server" / "src" / "locket_server" / "unchanged.py"
+    unchanged_mtime = unchanged_path.stat().st_mtime_ns
+    ok_core = mgr.apply_update_sync(
+        target_version="1.0.1",
+        asset_name="locket-v1.0.1.tar.gz",
+        asset_url=release_payload["assets"][0]["browser_download_url"],
+        sums_url=release_payload["assets"][2]["browser_download_url"],
+        scope="core",
+    )
+    assert ok_core is True
+    assert restarted == ["process"]
+    assert not (repo / "server" / "src" / "locket_server" / "stale_removed.py").exists()
+    assert unchanged_path.stat().st_mtime_ns == unchanged_mtime
+    assert mgr.detail()["last_diff"]["unchanged_count"] >= 2

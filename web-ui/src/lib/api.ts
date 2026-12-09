@@ -109,6 +109,31 @@ export function authHeaders(extra?: Record<string, string>): Record<string, stri
   return headers;
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+export function isLoopbackOrigin(): boolean {
+  if (typeof window === "undefined") return false;
+  return LOOPBACK_HOSTS.has(window.location.hostname.toLowerCase());
+}
+
+export function tryClearStaleLoopbackToken(): boolean {
+  if (!isLoopbackOrigin() || !getAdminToken()) return false;
+  clearAdminToken();
+  return true;
+}
+
+async function fetchWithLoopbackRecovery(
+  input: string,
+  buildInit: () => RequestInit,
+  allowTokenRecovery = true,
+): Promise<Response> {
+  const resp = await fetch(input, buildInit());
+  if (resp.status === 401 && allowTokenRecovery && tryClearStaleLoopbackToken()) {
+    return fetch(input, buildInit());
+  }
+  return resp;
+}
+
 async function parseJsonSafe(resp: Response): Promise<Record<string, unknown> | null> {
   try {
     const data: unknown = await resp.json();
@@ -122,12 +147,12 @@ async function parseJsonSafe(resp: Response): Promise<Record<string, unknown> | 
 }
 
 export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const resp = await fetch(path, {
+  const resp = await fetchWithLoopbackRecovery(path, () => ({
     method: "GET",
     signal,
     headers: authHeaders({ Accept: "application/json" }),
     credentials: "same-origin",
-  });
+  }));
   const data = await parseJsonSafe(resp);
   if (resp.status === 401) {
     notifyUnauthorized();
@@ -140,18 +165,25 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
 }
 
 export async function apiPost<T>(path: string, body: unknown = {}, tokenOverride?: string): Promise<T> {
-  const headers = authHeaders({
-    Accept: "application/json",
-    "Content-Type": "application/json",
-    "X-Locket-Admin": "1",
-  });
-  if (tokenOverride) headers.Authorization = `Bearer ${tokenOverride}`;
-  const resp = await fetch(path, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    credentials: "same-origin",
-  });
+  const payload = JSON.stringify(body);
+  const resp = await fetchWithLoopbackRecovery(
+    path,
+    () => {
+      const headers = authHeaders({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-Locket-Admin": "1",
+      });
+      if (tokenOverride) headers.Authorization = `Bearer ${tokenOverride}`;
+      return {
+        method: "POST",
+        headers,
+        body: payload,
+        credentials: "same-origin",
+      };
+    },
+    !tokenOverride,
+  );
   const data = await parseJsonSafe(resp);
   if (resp.status === 401) {
     if (!tokenOverride) notifyUnauthorized();
@@ -164,7 +196,7 @@ export async function apiPost<T>(path: string, body: unknown = {}, tokenOverride
 }
 
 export async function apiBinary<T>(path: string, buffer: ArrayBuffer | Blob): Promise<T> {
-  const resp = await fetch(path, {
+  const resp = await fetchWithLoopbackRecovery(path, () => ({
     method: "POST",
     headers: authHeaders({
       Accept: "application/json",
@@ -173,7 +205,7 @@ export async function apiBinary<T>(path: string, buffer: ArrayBuffer | Blob): Pr
     }),
     body: buffer,
     credentials: "same-origin",
-  });
+  }));
   const data = await parseJsonSafe(resp);
   if (resp.status === 401) {
     notifyUnauthorized();
@@ -186,12 +218,12 @@ export async function apiBinary<T>(path: string, buffer: ArrayBuffer | Blob): Pr
 }
 
 async function fetchAudioBlobUrl(path: string, signal?: AbortSignal): Promise<string> {
-  const resp = await fetch(path, {
+  const resp = await fetchWithLoopbackRecovery(path, () => ({
     method: "GET",
     headers: authHeaders(),
     credentials: "same-origin",
     signal,
-  });
+  }));
   if (resp.status === 401) {
     notifyUnauthorized();
     throw new ApiError(401, await parseJsonSafe(resp));
@@ -216,20 +248,22 @@ export async function archiveRequest<T>(
   params: Record<string, string>,
   file?: File | Blob,
 ): Promise<T> {
-  const headers = authHeaders({ "X-Locket-Admin": "1" });
-  const init: RequestInit = {
-    headers,
-    credentials: "same-origin",
-  };
-  if (file) {
-    headers["Content-Type"] = "application/octet-stream";
-    init.method = "POST";
-    init.body = file;
-  } else {
-    init.method = "GET";
-  }
   const qs = new URLSearchParams(params).toString();
-  const resp = await fetch(`/api/admin/archive/${action}?${qs}`, init);
+  const resp = await fetchWithLoopbackRecovery(`/api/admin/archive/${action}?${qs}`, () => {
+    const headers = authHeaders({ "X-Locket-Admin": "1" });
+    const init: RequestInit = {
+      headers,
+      credentials: "same-origin",
+    };
+    if (file) {
+      headers["Content-Type"] = "application/octet-stream";
+      init.method = "POST";
+      init.body = file;
+    } else {
+      init.method = "GET";
+    }
+    return init;
+  });
   if (resp.status === 401) {
     notifyUnauthorized();
     throw new ApiError(401, await parseJsonSafe(resp));
@@ -250,12 +284,12 @@ export async function apiIngestFile(file: File): Promise<IngestResult> {
 }
 
 export async function apiDownloadBlob(path: string, signal?: AbortSignal): Promise<Blob> {
-  const resp = await fetch(path, {
+  const resp = await fetchWithLoopbackRecovery(path, () => ({
     method: "GET",
     signal,
     headers: authHeaders(),
     credentials: "same-origin",
-  });
+  }));
   if (resp.status === 401) {
     notifyUnauthorized();
     throw new ApiError(401, await parseJsonSafe(resp));
@@ -272,7 +306,8 @@ export async function apiPostStream<T = Record<string, unknown>>(
   onEvent: (event: T) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const resp = await fetch(path, {
+  const payload = JSON.stringify(body);
+  const resp = await fetchWithLoopbackRecovery(path, () => ({
     method: "POST",
     signal,
     headers: authHeaders({
@@ -280,9 +315,9 @@ export async function apiPostStream<T = Record<string, unknown>>(
       "Content-Type": "application/json",
       "X-Locket-Admin": "1",
     }),
-    body: JSON.stringify(body),
+    body: payload,
     credentials: "same-origin",
-  });
+  }));
   if (resp.status === 401) {
     notifyUnauthorized();
     throw new ApiError(401, await parseJsonSafe(resp));

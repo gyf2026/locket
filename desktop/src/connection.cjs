@@ -2,7 +2,7 @@
 
 const { isIP } = require("node:net");
 
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const TOKEN = /^lk_[A-Za-z0-9_-]{43}$/;
 const VIA_MODES = new Set(["local", "lan", "tailscale", "public", "custom"]);
 
@@ -142,4 +142,14 @@ function consoleUrl(config, targetPath = "/console/overview") {
   return `${base}${sep}token=${encodeURIComponent(config.console_token)}`;
 }
 
-module.exports = { readConnection, connectionStatus, readPairingUrl, claimPairing, consoleUrl };
+function isLoopbackUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return ["http:", "https:"].includes(parsed.protocol) && LOOPBACK.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { readConnection, connectionStatus, readPairingUrl, claimPairing, consoleUrl, isLoopbackUrl };

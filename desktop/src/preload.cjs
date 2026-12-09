@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("locket", {
   enqueue: call("enqueue"),
   retry: call("retry"),
   openConsole: call("open-console"),
+  openLocalConsole: call("open-local-console"),
   copyConsoleToken: call("copy-console-token"),
   checkClientUpdate: call("check-client-update"),
   applyClientUpdate: call("apply-client-update"),

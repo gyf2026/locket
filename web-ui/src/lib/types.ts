@@ -135,6 +135,20 @@ export interface UpdateStatusResponse {
   auto_update_reason: string | null;
   in_container: boolean;
   platform: string;
+  change_summary?: {
+    total_changed: number;
+    categories: string[];
+    rules_only: boolean;
+    deps_changed: boolean;
+  } | null;
+  last_diff?: {
+    scope: string;
+    updated_count: number;
+    removed_count: number;
+    unchanged_count: number;
+    categories: string[];
+    restart_required: boolean;
+  } | null;
   settings: {
     check_enabled: boolean;
     repo: string;
@@ -468,6 +482,21 @@ export interface ApplyLocalResponse {
     skill_installed?: boolean;
     skill_path?: string | null;
     warning?: string | null;
+  };
+}
+
+export interface RemoveLocalResponse {
+  ok: boolean;
+  client: string;
+  removed: {
+    config_path?: string | null;
+    backup_path?: string | null;
+    config_removed?: boolean;
+    revoked_tokens?: string[];
+    skill_removed?: boolean;
+    skill_path?: string | null;
+    skill_kept_reason?: string | null;
+    note?: string | null;
   };
 }
 

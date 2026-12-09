@@ -49,6 +49,7 @@ const english = new Map(Object.entries({
   "正在录音。最小化后继续录音和上传。": "Recording. You can minimize this window and keep recording and uploading.",
   "管理后台": "Admin console",
   "打开管理后台": "Open admin console",
+  "打开本机控制台": "Open local console",
   "复制控制台令牌": "Copy console token",
   "首次打开网页时，将复制的控制台令牌粘贴到登录框。": "When you first open the console, paste the copied token into the sign-in field.",
   "点击「打开管理后台」会自动携带令牌登录；如要在其他浏览器打开，可复制令牌。": "Clicking Open admin console signs you in automatically; copy the token if you want to open it in another browser.",
@@ -152,6 +153,9 @@ const english = new Map(Object.entries({
   "启动后端更新失败": "Failed to start backend update",
   "查询后端更新进度失败": "Failed to query backend update status",
   "当前平台暂不支持自动更新客户端，请前往 GitHub Releases 手动下载。": "Automatic client updates are not supported on this platform. Download from GitHub Releases.",
+  "正在下载增量更新代码包…": "Downloading incremental code update…",
+  "无法下载客户端更新包。": "Could not download the client update package.",
+  "未找到现有 app.asar，请下载完整安装包更新。": "Existing app.asar was not found. Download the full installer to update.",
 }));
 
 const dynamicEnglish = [
@@ -172,6 +176,9 @@ const dynamicEnglish = [
   [/^一键更新后端到 v(.+)$/, "Update backend to v$1"],
   [/^客户端已是最新版本（v(.+)）$/, "Client is up to date (v$1)"],
   [/^发现客户端新版本 v([^（]+)（当前 v([^）]+)）$/, "Client update v$1 available (current v$2)"],
+  [/^发现客户端新版本 v([^（]+)（增量代码更新，仅约 (\d+) KB）$/, "Client update v$1 available (incremental code update, ~$2 KB)"],
+  [/^发现客户端新版本 v([^（]+)（包含内核更新，需下载完整包）$/, "Client update v$1 available (includes runtime kernel update; full download required)"],
+  [/^正在下载客户端更新包… (.+)$/, "Downloading client update… $1"],
   [/^发现新版本 v([^，]+)，请前往 GitHub 下载更新。$/, "New version v$1 available; download from GitHub."],
   [/^后端已是最新版本（v(.+)）$/, "Backend is up to date (v$1)"],
   [/^发现后端新版本 v([^（]+)（当前 v([^）]+)）$/, "Backend update v$1 available (current v$2)"],

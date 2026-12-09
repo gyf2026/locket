@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGet, authHeaders, notifyUnauthorized } from "./api";
+import { apiGet, authHeaders, notifyUnauthorized, tryClearStaleLoopbackToken } from "./api";
 import type {
   AsrDownloadStatus,
   LiveEventsSnapshot,
@@ -95,7 +95,7 @@ export function useLiveStatus(enabled = true): LiveStatusState {
       }
     };
 
-    const connectSse = async () => {
+    const connectSse = async (recoveredStaleToken = false) => {
       if (cancelled) return;
       abortCtrl = new AbortController();
       try {
@@ -107,6 +107,10 @@ export function useLiveStatus(enabled = true): LiveStatusState {
         });
 
         if (resp.status === 401) {
+          if (!recoveredStaleToken && tryClearStaleLoopbackToken()) {
+            await connectSse(true);
+            return;
+          }
           setConnected(false);
           notifyUnauthorized();
           return;
