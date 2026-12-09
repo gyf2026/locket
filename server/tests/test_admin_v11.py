@@ -449,7 +449,7 @@ def test_recorder_local_and_remote_config_and_upload(rt: Runtime) -> None:
     assert local_config["mode"] == "local" and local_config["via"] == "local"
     assert local_config["recording_token"].startswith("lk_")
     assert rt.store.verify_token(local_config["recording_token"]).scopes == frozenset({"transcript:write"})  # type: ignore[union-attr]
-    assert c.get(recording_path + "/status", headers={"Authorization": f"Bearer {local_config['recording_token']}"}).json() == {"ready": True}
+    assert c.get(recording_path + "/status", headers={"Authorization": f"Bearer {local_config['recording_token']}"}).json()["ready"] is True
     assert c.post("/api/admin/desktop/revoke", json={"name": local_config["name"]}, headers=W).status_code == 200
     assert r.get(recording_path + "/status").status_code == 401
     assert c.get(recording_path + "/status", headers={"X-Forwarded-For": "203.0.113.4"}).status_code == 401
@@ -580,7 +580,7 @@ def test_phone_recordings_report_pause_and_retry_the_same_clip(rt: Runtime) -> N
     at = utcnow() - timedelta(seconds=30)
     headers["Recorded-At-Ms"] = str(int(at.timestamp() * 1000))
     status = c.get(status_path + "on", headers=headers)
-    assert status.json() == {"ready": True, "source_name": "phone-offline"}
+    assert status.json()["ready"] is True and status.json()["source_name"] == "phone-offline"
     assert any(row["mode"] == "listening" for row in rt.ingest.sources_status() if row["name"] == "phone-offline")
 
     rt.ingest.set_paused("phone-offline", True)
@@ -692,7 +692,7 @@ def test_local_desktop_pairing_registers_token_heartbeat_and_yields_mic(rt: Runt
     assert inputs_before["windows-my-pc"]["verified"] is False
     assert inputs_before["mic"]["state"] == "local_client"
 
-    assert c.get("/api/recordings/status", headers={"Authorization": f"Bearer {claimed['recording_token']}"}).json() == {"ready": True}
+    assert c.get("/api/recordings/status", headers={"Authorization": f"Bearer {claimed['recording_token']}"}).json()["ready"] is True
     inputs_after = {item["name"]: item for item in c.get("/api/admin/inputs").json()["items"]}
     assert inputs_after["windows-my-pc"]["online"] is True
     assert inputs_after["windows-my-pc"]["verified"] is True

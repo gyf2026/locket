@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .admin import OWNER, AdminService, OwnerOnly
 from .config import ConsentRequired, UpdateConfig
+from .errors import Utf8JSONResponse, code_for_status, json_error
 from .updater import apply_mirror
 from .ingest import bearer_token
 from .permissions import has_any_read, has_scope
@@ -51,16 +52,13 @@ OAUTH_COOKIE = "locket-openrouter-state"
 Handler = Callable[[Principal, dict[str, Any]], Any]
 
 
-class Utf8JSONResponse(JSONResponse):
-    """显式声明 charset。没有 charset 时 Windows PowerShell 5 等客户端会按 Latin-1 解码中文。"""
-
-    media_type = "application/json; charset=utf-8"
-
-
 class ApiError(Exception):
-    def __init__(self, status: int, message: str, **extra: Any) -> None:
+    """管理后台接口的错误。`code` 是稳定错误码;`extra` 里的旧字段(need_token 等)保留一个版本。"""
+
+    def __init__(self, status: int, message: str, code: str | None = None, **extra: Any) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code or code_for_status(status)
         self.extra = extra
 
 
@@ -78,43 +76,57 @@ def resolve_admin(request: Request, store: Store) -> Principal:
     require_token = getattr(request.app.state, "require_access_token", lambda: False)()
     if not require_token and not token and is_local_request(client, request.headers):
         if host_name(request.headers.get("host", "")) not in LOOPBACK_NAMES:
-            raise ApiError(403, "请用 http://localhost:<端口>/ 打开管理后台")
+            raise ApiError(403, "请用 http://localhost:<端口>/ 打开管理后台", "host_not_allowed")
         return OWNER
     found = store.verify_token(token) if token else None
     if found is None:
-        raise ApiError(401, "从其他设备访问管理后台需要带 admin 范围的令牌", need_token=True)
+        raise ApiError(401, "从其他设备访问管理后台需要带 admin 范围的令牌", "token_required", need_token=True)
     if "admin" not in found.scopes:
-        raise ApiError(403, f"令牌 {found.name} 没有 admin 权限")
+        raise ApiError(403, f"令牌 {found.name} 没有 admin 权限", "permission_denied", params={"scope": "admin"})
     return found
 
 
 def check_write(request: Request) -> None:
     if request.headers.get(WRITE_HEADER) != "1":
-        raise ApiError(403, "缺少 X-Locket-Admin 请求头")
+        raise ApiError(403, "缺少 X-Locket-Admin 请求头", "csrf_header_missing")
     origin = request.headers.get("origin")
     if origin and urlparse(origin).netloc.lower() != request.headers.get("host", "").lower():
-        raise ApiError(403, "跨站请求被拒绝")
+        raise ApiError(403, "跨站请求被拒绝", "cross_origin_denied")
 
 
 async def _body(request: Request, max_bytes: int = MAX_BODY) -> dict[str, Any]:
     raw = bytearray()
     async for chunk in request.stream():
         if len(raw) + len(chunk) > max_bytes:
-            raise ApiError(413, "请求太大")
+            raise ApiError(413, "请求太大", "payload_too_large")
         raw.extend(chunk)
     if not raw:
         return {}
     try:
         data = json.loads(raw)
     except ValueError:
-        raise ApiError(400, "请求体应为 JSON") from None
+        raise ApiError(400, "请求体应为 JSON", "invalid_json") from None
     if not isinstance(data, dict):
-        raise ApiError(400, "请求体应为 JSON 对象")
+        raise ApiError(400, "请求体应为 JSON 对象", "invalid_json")
     return data
 
 
-def _error(status: int, message: str, **extra: Any) -> JSONResponse:
-    return Utf8JSONResponse({"error": message, **extra}, status_code=status)
+def _error(status: int, message: str, code: str | None = None, **extra: Any) -> JSONResponse:
+    """统一错误响应:`code` 稳定,`error` 字符串和旧字段保留一个版本(需求 28.1、28.2)。"""
+    return json_error(status, code or code_for_status(status), message, extra=extra)
+
+
+def _failure(err: Exception) -> JSONResponse:
+    """把业务异常转成统一错误响应。"""
+    if isinstance(err, ApiError):
+        return _error(err.status, str(err), err.code, **err.extra)
+    if isinstance(err, OwnerOnly):
+        return _error(403, str(err), "owner_only", owner_only=True)
+    if isinstance(err, PermissionDenied):
+        return _error(403, str(err), getattr(err, "code", "permission_denied"))
+    if isinstance(err, ConsentRequired):
+        return _error(400, str(err), "consent_required", consent_required=True)
+    return _error(400, str(err), "invalid_input")
 
 
 async def _call(request: Request, store: Store, fn: Handler, write: bool, max_body: int = MAX_BODY) -> Response:
@@ -140,16 +152,8 @@ async def _call_async(
         else:
             body = dict(request.query_params)
         result = await fn(p, body)
-    except ApiError as err:
-        return _error(err.status, str(err), **err.extra)
-    except OwnerOnly as err:
-        return _error(403, str(err), owner_only=True)
-    except PermissionDenied as err:
-        return _error(403, str(err))
-    except ConsentRequired as err:
-        return _error(400, str(err), consent_required=True)
-    except (InvalidInput, ValueError, TypeError) as err:
-        return _error(400, str(err))
+    except (ApiError, OwnerOnly, PermissionDenied, ConsentRequired, InvalidInput, ValueError, TypeError) as err:
+        return _failure(err)
     if isinstance(result, Response):
         return result
     return Utf8JSONResponse(result if isinstance(result, dict) else {"items": result})
@@ -494,7 +498,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             if not has_scope(p, "transcript:write"):
                 raise PermissionDenied(f"{p.name} 没有 write 权限")
             if not request.headers.get("content-type", "").startswith("application/octet-stream"):
-                raise ApiError(415, "请使用 application/octet-stream 上传音频文件")
+                raise ApiError(415, "请使用 application/octet-stream 上传音频文件", "unsupported_media_type")
             raw_name = request.query_params.get("filename", "")
             base = Path(raw_name.replace("\\", "/")).name.strip()
             ext = Path(base).suffix.lower()
@@ -512,7 +516,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
                             continue
                         total += len(chunk)
                         if total > MAX_INGEST_BYTES:
-                            raise ApiError(413, "音频文件超过 50 MB 上限")
+                            raise ApiError(413, "音频文件超过 50 MB 上限", "payload_too_large")
                         tmp.write(chunk)
                 if total == 0:
                     raise InvalidInput("音频内容不能为空")
@@ -520,7 +524,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
 
                 ingest = getattr(admin.rt, "ingest", None)
                 if ingest is None:
-                    raise ApiError(503, "转写服务尚未就绪，请稍后重试")
+                    raise ApiError(503, "转写服务尚未就绪，请稍后重试", "service_unavailable")
                 try:
                     session = await ingest.run_source(FileSource(
                         tmp_path, display_name=safe_name, max_pcm_bytes=MAX_INGEST_PCM_BYTES,
@@ -548,10 +552,8 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             p = resolve_admin(request, store)
             if not has_any_read(p):
                 raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
-        except ApiError as err:
-            return _error(err.status, str(err), **err.extra)
-        except PermissionDenied as err:
-            return _error(403, str(err))
+        except (ApiError, PermissionDenied) as err:
+            return _failure(err)
 
         def snapshot() -> str:
             p = resolve_admin(request, store)
@@ -602,14 +604,8 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             if question is not None and not isinstance(question, str):
                 raise InvalidInput("question 应为字符串")
             iterator = await run_in_threadpool(admin.ask_stream, p, service, q_str, body.get("history"))
-        except ApiError as err:
-            return _error(err.status, str(err), **err.extra)
-        except OwnerOnly as err:
-            return _error(403, str(err), owner_only=True)
-        except PermissionDenied as err:
-            return _error(403, str(err))
-        except (InvalidInput, ValueError, TypeError) as err:
-            return _error(400, str(err))
+        except (ApiError, OwnerOnly, PermissionDenied, ConsentRequired, InvalidInput, ValueError, TypeError) as err:
+            return _failure(err)
 
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -669,7 +665,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             )
             encoded = await run_in_threadpool(lambda: json.dumps(archive, ensure_ascii=False).encode("utf-8"))
             if len(encoded) > MAX_ARCHIVE:
-                raise ApiError(413, "档案超过 64 MB，请缩小记忆导出的日期范围")
+                raise ApiError(413, "档案超过 64 MB，请缩小记忆导出的日期范围", "payload_too_large")
             return Response(encoded, media_type="application/json; charset=utf-8", headers={
                 "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="locket-archive.json"',
                 "X-Content-Type-Options": "nosniff",
@@ -684,11 +680,11 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
         async def restore(p: Principal, _: dict[str, Any]) -> dict:
             admin._owner(p, "导入迁移档案")
             if request.headers.get("content-type") != "application/octet-stream":
-                raise ApiError(415, "请上传 Locket 导出的档案")
+                raise ApiError(415, "请上传 Locket 导出的档案", "unsupported_media_type")
             body = bytearray()
             async for chunk in request.stream():
                 if len(body) + len(chunk) > MAX_ARCHIVE:
-                    raise ApiError(413, "档案超过 64 MB")
+                    raise ApiError(413, "档案超过 64 MB", "payload_too_large")
                 body.extend(chunk)
             params = request.query_params
             scopes = None if params.get("preview") == "1" else selected_scopes(params.get("scopes", ""))
@@ -739,7 +735,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     async def enable_access_protection(request: Request) -> Response:
         client = request.client.host if request.client else None
         if not is_local_request(client, request.headers) or host_name(request.headers.get("host", "")) not in LOOPBACK_NAMES:
-            return _error(403, "一键开启访问令牌鉴权仅支持在本机浏览器操作")
+            return _error(403, "一键开启访问令牌鉴权仅支持在本机浏览器操作", "local_only")
         response = await _call(request, store, lambda p, _: admin.enable_access_protection(p), True)
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -747,7 +743,7 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     @router.post("/api/admin/access/require_token", include_in_schema=False)
     async def require_access_token(request: Request) -> Response:
         if not bearer_token(request.headers.get("authorization")):
-            return _error(401, "请提供 owner 令牌，以便启用鉴权后继续使用控制台")
+            return _error(401, "请提供 owner 令牌，以便启用鉴权后继续使用控制台", "token_required")
         return await _call(request, store, lambda p, _: admin.require_access_authentication(p), True)
 
     @router.post("/api/admin/llm/openrouter/start")
@@ -795,7 +791,7 @@ def _add_binary(
         async def read(p: Principal, _: dict[str, Any]) -> Any:
             raw = await request.body()
             if len(raw) > MAX_AUDIO_BODY:
-                raise ApiError(413, "录音太长,请控制在 2 分钟以内")
+                raise ApiError(413, "录音太长,请控制在 2 分钟以内", "payload_too_large")
             return await run_in_threadpool(fn, p, raw, dict(request.query_params))
 
         return await _call_async(request, store, read)

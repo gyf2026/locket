@@ -109,7 +109,7 @@ def test_voice_status_lists_desktop_and_xiaozhi_devices(rt: Runtime) -> None:
 
     # Desktop heartbeat marks it online.
     st = c.get("/api/recordings/status", headers={"Authorization": f"Bearer {cfg['recording_token']}"})
-    assert st.status_code == 200 and st.json() == {"ready": True}
+    assert st.status_code == 200 and st.json()["ready"] is True
 
     voice = c.get("/api/admin/voice").json()
     assert voice["sample_text"] == VOICE_SAMPLE_TEXT

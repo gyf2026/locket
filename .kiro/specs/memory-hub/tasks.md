@@ -93,6 +93,17 @@
   - [x] 7.6a 外网接入:按转发头推出 wss 地址;经代理的请求视为外部访问(需求 13.9)
   - [ ] 7.7 真机联调:配网填 OTA 地址、配对、录音入库、语音问答(需要用户配合)
   - [ ] 7.8 演示前备份闪存并刷官方 v2.0.5 固件
+- [ ] 16. 接口契约与术语统一(2026-12-09,需求 28;升级计划第 2 批)
+  - [ ] 16.1 errors.py:错误码表、error_body、json_error;app.py 统一 HTTPException 与校验错误(需求 28.1、28.2)
+  - [ ] 16.2 admin_api、dashboard、recording_api 接入错误码与重试标记;MCP ToolError 带 code(需求 28.1、28.2)
+  - [ ] 16.3 /api/recordings/status 补 version、paused_reason、source_name、server_time、timezone(需求 28.3)
+  - [ ] 16.4 分页统一:limit/offset/has_more/next_offset,默认 20;MCP 工具补 offset(需求 28.4)
+  - [ ] 16.5 时区统一:响应按用户时区 ISO 8601,顶层带 timezone;前端 format.ts 用服务端时区(需求 28.5)
+  - [ ] 16.6 MCP 运行时消息按 lang 返回;客户端带 Accept-Language(需求 28.6)
+  - [ ] 16.7 前端按 code 翻译错误、错误态统一、文案与样式统一(需求 28.1、28.7)
+  - [ ] 16.8 前端改用后端 ASR 推荐与语言表;朗读文本收敛到后端(需求 28.8)
+  - [ ] 16.9 docs/GLOSSARY.md 与接口契约表;导航与命令面板单一数据源(需求 28.7)
+  - [ ] 16.10 回归:pytest、tsc、build、桌面端测试;更新 CHANGELOG 与升级计划状态
 - [ ] 8. 提交材料
   - [x] 8.1 README、隐私说明(暂停收音方式、记忆整理默认云端与隐私确认、小智设备、手机接入、TTS、容器内 .env 位置)、架构图、跨平台部署说明、管理后台截图
   - [x] 8.2 Kiro 使用说明、演示视频脚本

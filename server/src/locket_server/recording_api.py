@@ -8,32 +8,33 @@ import os
 import re
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
+from . import __version__
 from .audio import BYTES_PER_SECOND, duration_s, write_wav
+from .errors import ERROR_HEADER, PAUSE_REASONS, RECORDING_MESSAGES, json_error
 from .ingest import Ingest, RecordingConflict, audio_filename, bearer_token
 from .network import LOOPBACK, is_local_request
 from .permissions import has_scope
 from .sources import SourceManager
 from .speaker import EnrollError, enroll
 from .store import Store
-from .timeutil import utcnow
+from .timeutil import to_user_iso, tz_name, utcnow
 
 log = logging.getLogger(__name__)
 MAX_RECORDING_BYTES = BYTES_PER_SECOND * 15
 MAX_VOICE_CAPTURE_BYTES = 4 * 1024 * 1024
 
 
-ERROR_HEADER = "X-Locket-Error"
-
-
-def _recording_error(status: int, code: str) -> Response:
-    """Keep the status codes used by older desktop clients and firmware."""
-    return Response(status_code=status, headers={ERROR_HEADER: code})
+def _recording_error(status: int, code: str, **extra: Any) -> Response:
+    """设备通道的错误。旧客户端和固件只看状态码与 X-Locket-Error 头;body 带统一错误码。"""
+    return json_error(
+        status, code, RECORDING_MESSAGES.get(code, "录音请求失败"), headers={ERROR_HEADER: code}, extra=extra or None,
+    )
 
 
 def save_pending_voice_sample(
@@ -128,10 +129,13 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
 def desktop_recording_router(
     store: Store, ingest: Ingest, enabled: Callable[[], bool], require_token: Callable[[], bool],
     sources: SourceManager | None, embedder_fn: Callable[[], Any] | None = None,
+    tz_fn: Callable[[], tzinfo] | None = None,
 ) -> APIRouter:
     router = APIRouter()
+    tz = tz_fn or (lambda: datetime.now().astimezone().tzinfo or UTC)
 
-    async def recording_source(request: Request) -> str:
+    async def resolve_source(request: Request) -> str:
+        """只做鉴权,不检查开关和暂停:状态接口要能报告暂停原因,而不是只给一个 503。"""
         auth = request.headers.get("authorization")
         peer = request.client.host if request.client else None
         if (
@@ -139,39 +143,71 @@ def desktop_recording_router(
             and is_local_request(peer, request.headers)
         ):
             platform = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "desktop")
-            name = f"recorder-local-{platform}"
-        else:
-            token = bearer_token(auth)
-            principal = await asyncio.to_thread(store.verify_token, token) if token else None
-            if principal is None:
-                raise HTTPException(401, "需要录音上传令牌", headers={ERROR_HEADER: "recording_unauthorized"})
-            if (
-                await asyncio.to_thread(store.token_client_type, principal.name) == "desktop-console"
-                or not has_scope(principal, "transcript:write")
-            ):
-                raise HTTPException(403, "令牌没有录音上传权限", headers={ERROR_HEADER: "recording_forbidden"})
-            name = principal.name
+            return f"recorder-local-{platform}"
+        token = bearer_token(auth)
+        principal = await asyncio.to_thread(store.verify_token, token) if token else None
+        if principal is None:
+            raise HTTPException(
+                401, RECORDING_MESSAGES["recording_unauthorized"], headers={ERROR_HEADER: "recording_unauthorized"},
+            )
+        if (
+            await asyncio.to_thread(store.token_client_type, principal.name) == "desktop-console"
+            or not has_scope(principal, "transcript:write")
+        ):
+            raise HTTPException(
+                403, RECORDING_MESSAGES["recording_forbidden"], headers={ERROR_HEADER: "recording_forbidden"},
+            )
+        return principal.name
+
+    def pause_reason(name: str) -> str | None:
         if not enabled():
-            raise HTTPException(503, "录音接入已暂停", headers={ERROR_HEADER: "recording_disabled"})
-        if ingest.is_paused(name):
-            ingest.note_recording_contact(name)
-            raise HTTPException(503, "录音接入已暂停", headers={ERROR_HEADER: "recording_paused"})
+            return "recording_disabled"
+        return "recording_paused" if ingest.is_paused(name) else None
+
+    async def recording_source(request: Request) -> str:
+        """上传通道:鉴权后检查开关和暂停,不可用时抛 503。"""
+        name = await resolve_source(request)
+        reason = pause_reason(name)
+        if reason:
+            if reason == "recording_paused":
+                ingest.note_recording_contact(name)
+            raise HTTPException(503, RECORDING_MESSAGES[reason], headers={ERROR_HEADER: reason})
         return name
 
     @router.get("/api/recordings/status", include_in_schema=False)
-    async def recording_status(request: Request) -> JSONResponse:
-        name = await recording_source(request)
-        capture = request.query_params.get("capture")
-        capturing = {"on": True, "off": False}.get(capture or "")
-        first_verified = ingest.note_recording_heartbeat(name, capturing=capturing)
-        if first_verified:
-            await asyncio.to_thread(store.note_recorder_verified, name)
-        if sources is not None and await asyncio.to_thread(store.is_local_desktop_token, name):
-            sources.set_local_client(name)
-        data: dict[str, bool | str] = {"ready": True}
-        if request.query_params.get("client") == "phone":
-            data["source_name"] = name
-        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+    async def recording_status(request: Request) -> Response:
+        """返回 ready、version、paused_reason、source_name、server_time 和 timezone(需求 28.3)。
+
+        暂停或关闭时仍返回 503:旧客户端靠状态码和 X-Locket-Error 头判断,body 里 ready 为 false 并写明原因。
+        """
+        name = await resolve_source(request)
+        reason = pause_reason(name)
+        if reason is None:
+            capturing = {"on": True, "off": False}.get(request.query_params.get("capture") or "")
+            first_verified = ingest.note_recording_heartbeat(name, capturing=capturing)
+            if first_verified:
+                await asyncio.to_thread(store.note_recorder_verified, name)
+            if sources is not None and await asyncio.to_thread(store.is_local_desktop_token, name):
+                sources.set_local_client(name)
+        elif reason == "recording_paused":
+            ingest.note_recording_contact(name)
+        now = utcnow()
+        user_tz = tz()
+        data: dict[str, Any] = {
+            "ready": reason is None,
+            "version": __version__,
+            "paused_reason": PAUSE_REASONS.get(reason or "", None),
+            "source_name": name,
+            "server_time": to_user_iso(now, user_tz),
+            "server_time_ms": int(now.timestamp() * 1000),
+            "timezone": tz_name(user_tz),
+        }
+        headers = {"Cache-Control": "no-store"}
+        if reason is not None:
+            return json_error(
+                503, reason, RECORDING_MESSAGES[reason], headers={**headers, ERROR_HEADER: reason}, extra=data,
+            )
+        return JSONResponse(data, headers=headers)
 
     @router.post("/api/recordings", include_in_schema=False)
     async def desktop_recording(request: Request) -> Response:
@@ -194,17 +230,17 @@ def desktop_recording_router(
         pcm = bytearray()
         async for chunk in request.stream():
             if len(pcm) + len(chunk) > MAX_VOICE_CAPTURE_BYTES:
-                return JSONResponse({"error": "录音太长，请控制在 2 分钟以内"}, status_code=413)
+                return json_error(413, "payload_too_large", "录音太长，请控制在 2 分钟以内")
             pcm.extend(chunk)
         if not pcm or len(pcm) % 2:
-            return JSONResponse({"error": "音频应为 16kHz、16bit 单声道 PCM"}, status_code=400)
+            return json_error(400, "invalid_input", "音频应为 16kHz、16bit 单声道 PCM")
         device_kind = (await asyncio.to_thread(store.token_client_type, name)) or "desktop"
         try:
             result = await asyncio.to_thread(
                 save_pending_voice_sample, store, name, device_kind, bytes(pcm), embedder_fn,
             )
         except ValueError as err:
-            return JSONResponse({"error": str(err)}, status_code=400)
+            return json_error(400, "invalid_input", str(err))
         ingest.note_recording_heartbeat(name)
         return JSONResponse(result)
 

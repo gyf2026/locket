@@ -78,11 +78,19 @@ class Semantic(Protocol):
 
 
 class PermissionDenied(Exception):
-    """令牌没有所需的权限范围。"""
+    """令牌没有所需的权限范围。`code` 是稳定错误码,三端按它分支(需求 28.1)。"""
+
+    def __init__(self, message: str, code: str = "permission_denied") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class InvalidInput(ValueError):
     """参数不合法。消息直接返回给调用方。"""
+
+    def __init__(self, message: str, code: str = "invalid_input") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def parse_user_time(text: str | None, tz: tzinfo) -> datetime | None:

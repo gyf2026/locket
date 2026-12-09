@@ -589,6 +589,40 @@ provider = ""                 # openai | custom
 - LLM 不可用时总结任务跳过本轮,下一轮重试。
 - WebSocket 断开不影响已入库的数据。
 
+## 接口契约与术语统一(需求 28)
+
+### 错误契约
+- 新增 `errors.py`:`STATUS_CODES`(状态码 → 默认错误码)、`RECORDING_MESSAGES`、`error_body(code, message, params, retry)`、`json_error(status, code, message, *, params, retry, headers)`。所有 JSON 错误响应的形状统一为:
+  `{"error": "人类可读说明", "code": "permission_denied", "params": {...}, "retry": false}`
+  `error` 字符串保留一个版本(旧客户端读它),新客户端读 `code`;`params` 只放可翻译的插值参数,不放转写内容、令牌或密钥。
+- **稳定错误码**(三端共用):`invalid_input`、`invalid_json`、`unauthorized`、`token_required`、`permission_denied`、`owner_only`、`consent_required`、`host_not_allowed`、`csrf_header_missing`、`cross_origin_denied`、`not_found`、`conflict`、`payload_too_large`、`unsupported_media_type`、`service_unavailable`、`upstream_error`、`server_error`;录音通道:`recording_unauthorized`、`recording_forbidden`、`recording_paused`、`recording_disabled`、`recording_unavailable`、`invalid_recording`、`recording_too_large`、`recording_conflict`、`pairing_expired`、`pairing_conflict`。
+- **重试语义**:`retry` 默认按状态码(4xx 为 false、5xx 为 true),`recording_paused` 和 `recording_disabled` 显式为 false。4xx 同时带 `X-Locket-Retry: no` 头;设备通道保留 `X-Locket-Error: <code>` 头。旧桌面客户端和固件只读状态码与 `X-Locket-Error`,行为不变。
+- **落地位置**:`admin_api.py` 的 `ApiError` 增加 `code`,`_error()` 改走 `json_error()`,保留 `need_token`、`owner_only`、`consent_required` 旧字段一个版本;`app.py` 增加 `HTTPException` 与 `RequestValidationError` 处理器,把看板、录音通道和其他模块抛出的异常统一成上面的 body;`mcp_server.py` 的 `ToolError` 文案带错误码(形如 `[permission_denied] 说明`)。
+
+### 状态接口
+- `GET /api/recordings/status` 返回 `{ready, version, paused_reason, source_name, server_time, server_time_ms, timezone}`。`paused_reason` 为 `null`、`"paused"` 或 `"disabled"`;`source_name` 对所有客户端返回(不再只给手机);`server_time` 是用户时区的 ISO 8601,`server_time_ms` 是毫秒时间戳。暂停或关闭时仍返回 503,body 里 `ready` 为 false。
+
+### 分页
+- 统一参数:`limit`(默认 20,上限 100)、`offset`(默认 0);统一响应:`{"items": [...], "has_more": bool, "next_offset": int | null}`。
+- 覆盖 HTTP 接口 `/api/admin/search`、`/api/admin/trash`、`/api/admin/log`、`/api/memories`、`/api/commitments`,以及 MCP 的 `search_memory`、`list_commitments`、`list_topics`、`list_people`、`list_sources`、`find_activity`、`list_projects`。已有的 `items` 包装保持字段名不变,只补 `has_more` 与 `next_offset`;原先用 `limit+1` 探测的接口改成显式返回 `has_more`。
+
+### 时间与时区
+- 数据库仍存 UTC(不变)。响应里的时间统一为用户时区的 ISO 8601(带偏移),时区取 `cfg.tzinfo()` / `service.tz`;状态、设置、列表响应在顶层带 `timezone`(IANA 名称)。
+- 前端 `format.ts` 接受可选时区,优先用服务端 `timezone`,没有时用浏览器时区。
+
+### 语言
+- MCP:返回运行时消息的工具(待办动作、说明、错误)接受 `lang` 参数(默认 `zh`),`compute_pending_actions` 按语言生成中英文消息,`_locket_update` 附带的消息同样按 `lang`。
+- 客户端:桌面端和手机录音页请求带 `Accept-Language`;错误按 `code` 显示本地化文案,未知 code 回退到服务端 `error` 文本。
+
+### 术语
+- `docs/GLOSSARY.md`:中英术语表,覆盖导航、动作、状态和错误。
+- 导航与命令面板从同一份定义生成,名称和顺序一致。
+- 「删除」:可恢复的写「移入回收站」,不可恢复的写「永久删除」并在确认框标注「不可恢复」;MCP 工具描述区分两类。
+
+### 前端不再硬编码
+- 语音识别推荐与语言列表改用 `settings.asr.recommended_for_language` 和 `settings.asr.language_catalog`。
+- 声纹朗读文本只在后端定义一处,桌面客户端从 `/api/admin/voice` 的 `sample_text` 读取。
+
 ## 测试策略
 
 - store、config、令牌范围、切段逻辑用纯单元测试。

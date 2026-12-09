@@ -12,7 +12,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
 
@@ -22,6 +25,7 @@ from .asr import ASR, build_asr
 from .config import Config, check_consent, in_container
 from .dashboard import dashboard_router
 from .embed import SemanticSearch
+from .errors import ERROR_HEADER, code_for_status, json_error
 from .ingest import AudioSource, Ingest, SourceUnavailable, audio_router
 from .llm import ChatClient, build_chat_client
 from .mcp_server import build_mcp, http_routes
@@ -328,6 +332,28 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   default_response_class=Utf8JSONResponse)  # fmt: skip
     app.state.require_access_token = lambda: rt.cfg.require_access_token
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        """把各模块抛出的 HTTPException 统一成错误码契约;原响应头(如 X-Locket-Error)保留。"""
+        headers = {str(k): str(v) for k, v in (exc.headers or {}).items()}
+        code = next((v for k, v in headers.items() if k.lower() == ERROR_HEADER.lower()), "") or code_for_status(
+            exc.status_code
+        )
+        message = exc.detail if isinstance(exc.detail, str) else "请求失败"
+        return json_error(exc.status_code, code, message, headers=headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError) -> Response:
+        """参数校验失败也带稳定错误码,前端按 invalid_input 提示。"""
+        errors = exc.errors()
+        loc = errors[0].get("loc", ()) if errors else ()
+        field = ".".join(str(part) for part in loc if part != "body")
+        return json_error(
+            422, "invalid_input", f"参数 {field} 不合法" if field else "参数不合法",
+            params={"field": field} if field else None,
+        )
+
     app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled))
     def _embedder() -> Any:
         if rt.admin is None:
@@ -338,7 +364,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
 
     app.include_router(desktop_recording_router(
         rt.store, rt.ingest, lambda: rt.cfg.network_enabled, app.state.require_access_token, rt.sources,
-        embedder_fn=_embedder,
+        embedder_fn=_embedder, tz_fn=lambda: rt.cfg.tzinfo(),
     ))
     if cfg.xiaozhi.enabled:
         hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(rt.cfg)),

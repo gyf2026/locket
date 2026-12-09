@@ -62,11 +62,18 @@ def resolve_principal(headers: Any, verify: Verify, default: Principal | None) -
     if token:
         principal = verify(token)
         if principal is None:
-            raise PermissionDenied("令牌无效或已吊销")
+            raise PermissionDenied("令牌无效或已吊销", code="token_invalid")
         return principal
     if default is not None:
         return default
-    raise PermissionDenied("需要令牌")
+    raise PermissionDenied("需要令牌", code="token_required")
+
+
+def error_code(err: Exception) -> str:
+    """业务异常对应的稳定错误码。"""
+    if isinstance(err, ConsentRequired):
+        return "consent_required"
+    return str(getattr(err, "code", "") or "invalid_input")
 
 
 class McpNotifier:
@@ -157,7 +164,7 @@ def build_mcp(
             notifier.register(ctx, principal.name)
             res = fn(principal)
         except (PermissionDenied, InvalidInput, ConsentRequired) as err:
-            raise ToolError(str(err)) from None
+            raise ToolError(f"[{error_code(err)}] {err}") from None
         if piggyback and isinstance(res, dict):
             notice = service.check_policy_update(principal)
             if notice is not None:

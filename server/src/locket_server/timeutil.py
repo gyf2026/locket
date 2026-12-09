@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def tz_name(tz: tzinfo) -> str:
+    """时区名:优先 IANA 名称,只有偏移时用偏移表示。"""
+    return getattr(tz, "key", None) or str(tz)
+
+
+def to_user_iso(dt: datetime, tz: tzinfo) -> str:
+    """按用户时区输出带偏移的 ISO 8601(秒精度)。响应里的时间统一走这里(需求 28.5)。"""
+    return dt.astimezone(tz).isoformat(timespec="seconds")
 
 
 def to_iso(dt: datetime) -> str:
