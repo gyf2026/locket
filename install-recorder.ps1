@@ -6,6 +6,7 @@
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://gh-proxy.org)
 #   LOCKET_VERSION   release tag to install (default latest)
 #   LOCKET_NO_START  set to 1 to skip launching Locket Recorder at the end
+#   LOCKET_FULL_INSTALL  set to 1 to skip the incremental update and run the full installer
 #
 # This file is ASCII only so that it works both through "irm | iex" and when saved and run directly.
 
@@ -208,7 +209,7 @@ try {
     $InstalledElectronFile = Join-Path $InstalledDir "resources\electron-version.txt"
 
     # Incremental app.asar update path when existing Electron runtime matches
-    if ((Test-Path -LiteralPath $Binary -PathType Leaf) -and (Test-Path -LiteralPath $InstalledAsar -PathType Leaf) -and (Test-Path -LiteralPath $InstalledElectronFile -PathType Leaf)) {
+    if ($env:LOCKET_FULL_INSTALL -ne "1" -and (Test-Path -LiteralPath $Binary -PathType Leaf) -and (Test-Path -LiteralPath $InstalledAsar -PathType Leaf) -and (Test-Path -LiteralPath $InstalledElectronFile -PathType Leaf)) {
         $LocalElectron = (Get-Content -LiteralPath $InstalledElectronFile -Raw).Trim()
         if ($LocalElectron) {
             Write-Host "Existing installation found; checking incremental update..."

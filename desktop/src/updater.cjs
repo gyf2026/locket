@@ -35,6 +35,17 @@ function isNewerVersion(candidate, current) {
   return false;
 }
 
+function clientUpdateScript(platform = process.platform) {
+  const base = `https://raw.githubusercontent.com/${REPO}/main/install-recorder`;
+  if (platform === "darwin") {
+    return { url: base + ".sh", command: `curl -fsSL ${base}.sh | LOCKET_FULL_INSTALL=1 sh` };
+  }
+  if (platform === "win32") {
+    return { url: base + ".ps1", command: `$env:LOCKET_FULL_INSTALL = '1'; irm ${base}.ps1 | iex` };
+  }
+  return null;
+}
+
 function isWindowsPortableInstall(execPath, exists = existsSync) {
   if (!execPath) return true;
   const dir = path.dirname(execPath);
@@ -439,9 +450,10 @@ function psSingleQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
 }
 
-function writePowerShellScript(scriptPath, script) {
+function writePowerShellScript(scriptPath, script, execPath) {
   // Windows PowerShell 5.1 uses the system code page for UTF-8 files without a BOM.
-  return fs.writeFile(scriptPath, "\uFEFF" + script, "utf8");
+  const restartAfterError = `trap { Start-Process -FilePath ${psSingleQuote(execPath)} -ErrorAction SilentlyContinue; exit 1 }`;
+  return fs.writeFile(scriptPath, "\uFEFF" + restartAfterError + "\r\n" + script, "utf8");
 }
 
 function spawnDetached(command, args) {
@@ -488,6 +500,7 @@ async function applyAsarUpdate({
       `TARGET_ASAR=${JSON.stringify(targetAsar)}`,
       `OLD_ASAR=${JSON.stringify(oldAsar)}`,
       `TARGET_APP=${JSON.stringify(targetApp)}`,
+      'trap \'if [ "$?" -ne 0 ] && [ -d "$TARGET_APP" ]; then open "$TARGET_APP" >/dev/null 2>&1 || true; fi\' EXIT',
       'rm -f "$STAGE_ASAR" "$OLD_ASAR"',
       'cp "$NEW_ASAR" "$STAGE_ASAR"',
       'chmod 644 "$STAGE_ASAR" 2>/dev/null || true',
@@ -532,7 +545,7 @@ async function applyAsarUpdate({
       `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
       "",
     ].join("\r\n");
-    await writePowerShellScript(scriptPath, ps);
+    await writePowerShellScript(scriptPath, ps, execPath);
     spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
     return { relaunching: true, updateMode: "asar" };
   }
@@ -619,6 +632,7 @@ async function applyClientUpdate({
       `NEW_APP=${JSON.stringify(extractedApp)}`,
       `OLD_APP=${JSON.stringify(path.join(appDir, `.${appName}.old-${pid}`))}`,
       `STAGE_APP=${JSON.stringify(path.join(appDir, `.${appName}.new-${pid}`))}`,
+      'trap \'if [ "$?" -ne 0 ] && [ -d "$TARGET" ]; then open "$TARGET" >/dev/null 2>&1 || true; fi\' EXIT',
       'rm -rf "$STAGE_APP" "$OLD_APP"',
       'ditto "$NEW_APP" "$STAGE_APP"',
       'if [ -e "$TARGET" ]; then mv "$TARGET" "$OLD_APP"; fi',
@@ -644,12 +658,12 @@ async function applyClientUpdate({
         `$targetPid = ${Number(pid)}`,
         "for ($i = 0; $i -lt 60; $i++) { if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }",
         `$proc = Start-Process -FilePath ${psSingleQuote(assetPath)} -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -Wait -PassThru`,
-        "if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }",
+        'if ($proc.ExitCode -ne 0) { throw "Installer exited with code $($proc.ExitCode)" }',
         `if (Test-Path -LiteralPath ${psSingleQuote(installedExe)}) { Start-Process -FilePath ${psSingleQuote(installedExe)} | Out-Null }`,
         `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
         "",
       ].join("\r\n");
-      await writePowerShellScript(scriptPath, ps);
+      await writePowerShellScript(scriptPath, ps, installedExe);
       spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
       return { relaunching: true };
     }
@@ -689,7 +703,7 @@ async function applyClientUpdate({
       `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
       "",
     ].join("\r\n");
-    await writePowerShellScript(scriptPath, ps);
+    await writePowerShellScript(scriptPath, ps, execPath);
     spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
     return { relaunching: true };
   }
@@ -855,6 +869,7 @@ module.exports = {
   canManageBackend,
   checkBackendUpdate,
   checkClientUpdate,
+  clientUpdateScript,
   downloadBytesWithRanges,
   downloadRecorderAsset,
   formatDownloadProgress,

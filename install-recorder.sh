@@ -7,6 +7,7 @@
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://gh-proxy.org)
 #   LOCKET_VERSION   release tag to install (default latest)
 #   LOCKET_NO_START  set to 1 to skip launching Locket Recorder at the end
+#   LOCKET_FULL_INSTALL  set to 1 to skip the incremental update and install the full app
 set -eu
 
 REPO="gyf2026/locket"
@@ -241,7 +242,7 @@ elif [ -d "${HOME}/Applications/${APP_NAME}" ] && [ -w "${HOME}/Applications/${A
 fi
 
 # Incremental upgrade path when Electron runtime matches
-if [ -n "$EXISTING_APP" ] && [ -f "${EXISTING_APP}/Contents/Resources/app.asar" ] && [ -f "${EXISTING_APP}/Contents/Resources/electron-version.txt" ]; then
+if [ "${LOCKET_FULL_INSTALL:-}" != "1" ] && [ -n "$EXISTING_APP" ] && [ -f "${EXISTING_APP}/Contents/Resources/app.asar" ] && [ -f "${EXISTING_APP}/Contents/Resources/electron-version.txt" ]; then
   LOCAL_ELECTRON="$(tr -d '[:space:]' < "${EXISTING_APP}/Contents/Resources/electron-version.txt")"
   if [ -n "$LOCAL_ELECTRON" ] && command -v python3 >/dev/null 2>&1; then
     say "检测到已安装客户端，正在检查增量更新…" "Existing installation found, checking incremental update..."

@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("locket", {
   copyConsoleToken: call("copy-console-token"),
   checkClientUpdate: call("check-client-update"),
   applyClientUpdate: call("apply-client-update"),
+  clientUpdateScript: call("client-update-script"),
   checkBackendUpdate: call("check-backend-update"),
   applyBackendUpdate: call("apply-backend-update"),
   pollBackendUpdate: call("poll-backend-update"),

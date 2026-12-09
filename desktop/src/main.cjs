@@ -17,7 +17,9 @@ const {
   canManageBackend,
   checkBackendUpdate,
   checkClientUpdate,
+  clientUpdateScript,
   downloadRecorderAsset,
+  isNewerVersion,
   isWindowsPortableInstall,
   pollBackendUpdateStatus,
 } = require("./updater.cjs");
@@ -58,9 +60,11 @@ let voiceSampleActive = false;
 let resumeAfterVoiceSample = false;
 let lastClientUpdate = null;
 let clientUpdateInFlight = false;
+let clientUpdateInterrupted = false;
 const HEALTH_CHECK_MS = 3000;
 const storage = () => app.getPath("userData");
 const configPath = () => path.join(storage(), "connection.bin");
+const pendingUpdatePath = () => path.join(storage(), "pending-client-update");
 const resources = () => app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "../..");
 function withLanguage(options = {}) {
   // 告诉服务端当前界面语言:录音通道的说明文字按此返回中英文(需求 28.6)。
@@ -92,6 +96,8 @@ function status() {
     upload,
     appVersion: APP_VERSION,
     isPackaged: app.isPackaged,
+    clientUpdateScript: app.isPackaged ? clientUpdateScript() : null,
+    clientUpdateInterrupted,
   };
 }
 
@@ -501,6 +507,12 @@ function registerIpc() {
     lastClientUpdate = result;
     return result;
   });
+  handle("client-update-script", async action => {
+    const script = clientUpdateScript();
+    if (!script) return;
+    if (action === "copy") clipboard.writeText(script.command);
+    if (action === "open") await shell.openExternal(script.url);
+  });
   handle("apply-client-update", async () => {
     if (clientUpdateInFlight || voiceSampleActive || localSetupInFlight) {
       throw new Error("当前正在执行其他任务，请稍后再试。");
@@ -524,15 +536,22 @@ function registerIpc() {
       }
       await flushRecording();
       const downloaded = await downloadRecorderAsset(send, info, undefined, progress);
-      await applyClientUpdate({
-        ...downloaded,
-        platform: process.platform,
-        execPath: process.execPath,
-        resourcesPath: process.resourcesPath,
-        isPackaged: app.isPackaged,
-        pid: process.pid,
-        onProgress: progress,
-      });
+      try {
+        await fs.writeFile(pendingUpdatePath(), info.latestVersion, { mode: 0o600 });
+        await applyClientUpdate({
+          ...downloaded,
+          platform: process.platform,
+          execPath: process.execPath,
+          resourcesPath: process.resourcesPath,
+          isPackaged: app.isPackaged,
+          pid: process.pid,
+          onProgress: progress,
+        });
+      } catch (error) {
+        await fs.rm(pendingUpdatePath(), { force: true }).catch(() => {});
+        await fs.rm(downloaded.tempDir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
       quitting = true;
       setTimeout(() => app.quit(), 150);
       return { relaunching: true, targetVersion: info.latestVersion, updateMode: downloaded.updateMode };
@@ -619,6 +638,9 @@ function registerIpc() {
 
 async function initialize() {
   await fs.mkdir(storage(), { recursive: true, mode: 0o700 });
+  const pendingVersion = await fs.readFile(pendingUpdatePath(), "utf8").catch(() => "");
+  clientUpdateInterrupted = isNewerVersion(pendingVersion, APP_VERSION);
+  if (pendingVersion) await fs.rm(pendingUpdatePath(), { force: true }).catch(() => {});
   protocol.handle(SCHEME, request => {
     const url = new URL(request.url);
     if (url.hostname !== "app" || !FILES.has(url.pathname) || url.search || url.hash) return new Response("", { status: 404 });

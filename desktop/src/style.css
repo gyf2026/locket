@@ -59,6 +59,7 @@ button:disabled { opacity: .55; }
 }
 .server-summary { color: light-dark(#4e5850, #b8c2ba); overflow-wrap: anywhere; }
 .muted { font-size: 13px; color: light-dark(#586259, #aeb8b0); }
+#client-update-script-command { display: block; overflow-wrap: anywhere; margin-bottom: .5rem; }
 .pair-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
 .pair-row input {
   flex: 1 1 220px;

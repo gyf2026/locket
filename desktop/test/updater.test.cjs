@@ -16,6 +16,7 @@ const {
   canManageBackend,
   checkBackendUpdate,
   checkClientUpdate,
+  clientUpdateScript,
   downloadBytesWithRanges,
   downloadRecorderAsset,
   isNewerVersion,
@@ -37,6 +38,18 @@ function makeRelease(tag, assetNames) {
     })),
   };
 }
+
+test("update failure offers the official full-install script for each desktop platform", () => {
+  const mac = clientUpdateScript("darwin");
+  assert.match(mac.url, /\/main\/install-recorder\.sh$/);
+  assert.ok(mac.command.includes(mac.url));
+  assert.match(mac.command, /LOCKET_FULL_INSTALL=1 sh$/);
+  const windows = clientUpdateScript("win32");
+  assert.match(windows.url, /\/main\/install-recorder\.ps1$/);
+  assert.ok(windows.command.includes(windows.url));
+  assert.match(windows.command, /^\$env:LOCKET_FULL_INSTALL = '1'; irm /);
+  assert.equal(clientUpdateScript("linux"), null);
+});
 
 test("parseSemver and isNewerVersion compare release tags accurately", () => {
   assert.deepEqual(parseSemver("v1.0.19"), [1, 0, 19]);

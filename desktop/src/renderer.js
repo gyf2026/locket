@@ -38,6 +38,8 @@ let voiceSampleText = "";
 let clientUpdateInfo = null;
 let clientUpdateStatusText = "";
 let clientUpdateBusy = false;
+let clientUpdateFailed = false;
+let clientUpdateScriptCopied = false;
 let backendUpdateInfo = null;
 let backendUpdateStatusText = "";
 let backendUpdateBusy = false;
@@ -188,6 +190,15 @@ function render(status = current) {
   ui["open-client-release"].disabled = busy || clientUpdateBusy;
   ui["client-update-status"].hidden = !clientUpdateStatusText;
   ui["client-update-status"].textContent = clientUpdateStatusText ? t(clientUpdateStatusText) : "";
+  const updateScript = current?.clientUpdateScript;
+  ui["client-update-fallback"].hidden = !clientUpdateFailed || !updateScript;
+  if (updateScript) {
+    ui["client-update-script-hint"].textContent = t(updateScript.url.endsWith(".ps1")
+      ? "客户端更新失败。请在 PowerShell 运行官方更新脚本。"
+      : "客户端更新失败。请在终端运行官方更新脚本。");
+    ui["client-update-script-command"].textContent = updateScript.command;
+    ui["copy-client-update-script"].textContent = t(clientUpdateScriptCopied ? "已复制更新命令" : "复制更新命令");
+  }
 
   const canBackendRow = Boolean(config && canOpenConsole);
   ui["backend-update-row"].hidden = !canBackendRow;
@@ -744,6 +755,8 @@ ui["voice-open-console"].onclick = () => task(() => api.openConsole("/console/mo
 ui["check-client-update"].onclick = () => {
   if (busy || clientUpdateBusy || backendUpdateBusy) return;
   clientUpdateBusy = true;
+  clientUpdateFailed = false;
+  clientUpdateScriptCopied = false;
   clientUpdateStatusText = "正在检查客户端更新…";
   message("");
   render();
@@ -764,6 +777,7 @@ ui["check-client-update"].onclick = () => {
       clientUpdateStatusText = info.reason || `发现新版本 v${info.latestVersion}，请前往 GitHub 下载更新。`;
     }
   }).catch(err => {
+    clientUpdateFailed = true;
     clientUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
   }).finally(() => {
     clientUpdateBusy = false;
@@ -773,6 +787,8 @@ ui["check-client-update"].onclick = () => {
 ui["apply-client-update"].onclick = () => {
   if (busy || clientUpdateBusy || backendUpdateBusy || capture || voiceRecording || voiceBusy) return;
   clientUpdateBusy = true;
+  clientUpdateFailed = false;
+  clientUpdateScriptCopied = false;
   clientUpdateStatusText = "正在下载并校验客户端更新包…";
   message("");
   render();
@@ -780,14 +796,26 @@ ui["apply-client-update"].onclick = () => {
     if (res?.upToDate) {
       clientUpdateInfo = { ...(clientUpdateInfo || {}), available: false };
       clientUpdateStatusText = `客户端已是最新版本（v${res.latestVersion}）`;
+      clientUpdateBusy = false;
+      render();
     } else if (res?.relaunching) {
       clientUpdateStatusText = "更新已就绪，客户端即将自动重启安装…";
     }
   }).catch(err => {
+    clientUpdateFailed = true;
     clientUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
     clientUpdateBusy = false;
     render();
   });
+};
+ui["copy-client-update-script"].onclick = () => {
+  void api.clientUpdateScript("copy").then(() => {
+    clientUpdateScriptCopied = true;
+    render();
+  }).catch(err => message(err.message));
+};
+ui["open-client-update-script"].onclick = () => {
+  void api.clientUpdateScript("open").catch(err => message(err.message));
 };
 ui["open-client-release"].onclick = () => {
   if (clientUpdateInfo?.releaseUrl) void api.openReleaseUrl(clientUpdateInfo.releaseUrl);
@@ -886,7 +914,9 @@ api.onToggleRecording?.(shouldRecord => {
 });
 applyLanguage();
 void task(async () => {
-  render(await api.status());
+  const initialStatus = await api.status();
+  clientUpdateFailed = initialStatus.clientUpdateInterrupted;
+  render(initialStatus);
   await api.setOfflineMinutes(Number(offlineMinutes)).catch(() => {});
   if (current?.config) {
     try {

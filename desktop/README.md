@@ -16,6 +16,8 @@ Windows 便携版仍使用 ZIP。使用时先解压整个压缩包，再打开 *
 
 若设备丢失，可在「录音与设备」移除该客户端，同时撤销它的录音和控制台令牌。
 
+如果客户端内更新失败，在「版本与更新」复制对应平台的更新命令。macOS 请粘贴到「终端」，Windows 请粘贴到 PowerShell。命令调用官方脚本下载完整安装包，连接配置和待上传录音会保留。也可以先查看 [macOS 更新脚本](../install-recorder.sh)或 [Windows 更新脚本](../install-recorder.ps1)。
+
 ## 构建
 
 在仓库根目录使用 Node.js 24 或更新版本。构建 Windows ZIP 还需要 Python 3。在 Windows 上构建 x64 客户端时同时生成安装程序，需要 Inno Setup 6.5 或更新版本。如果编译器装在自定义位置，将 `ISCC_PATH` 指向 `ISCC.exe`。
