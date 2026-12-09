@@ -95,9 +95,10 @@ def test_safe_extract_rejects_traversal(tmp_path: Path) -> None:
 def _fake_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     (repo / "server" / "src" / "locket_server").mkdir(parents=True)
-    (repo / "server" / "src" / "locket_server" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
-    (repo / "server" / "pyproject.toml").write_text('[project]\nversion = "1.0.0"\n', encoding="utf-8")
-    (repo / "server" / "uv.lock").write_text("lock = 1\n", encoding="utf-8")
+    # These fixtures are compared by SHA-256 against release assets with LF line endings.
+    (repo / "server" / "src" / "locket_server" / "__init__.py").write_bytes(b'__version__ = "1.0.0"\n')
+    (repo / "server" / "pyproject.toml").write_bytes(b'[project]\nversion = "1.0.0"\n')
+    (repo / "server" / "uv.lock").write_bytes(b"lock = 1\n")
     (repo / "server" / "data").mkdir(parents=True)
     (repo / "server" / "data" / "user.txt").write_text("keep-me", encoding="utf-8")
     (repo / "server" / "data" / "locket.toml").write_text("timezone = 'Asia/Shanghai'\n", encoding="utf-8")
@@ -295,7 +296,7 @@ def test_incremental_diff_rules_hot_update_and_manifest_preview(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _fake_repo(tmp_path)
-    (repo / "server" / "src" / "locket_server" / "unchanged.py").write_text("KEEP = 1\n", encoding="utf-8")
+    (repo / "server" / "src" / "locket_server" / "unchanged.py").write_bytes(b"KEEP = 1\n")
     (repo / "server" / "src" / "locket_server" / "stale_removed.py").write_text("OLD = 1\n", encoding="utf-8")
     fake_home = tmp_path / "home"
     installed_skill = fake_home / ".agents" / "skills" / "locket"
