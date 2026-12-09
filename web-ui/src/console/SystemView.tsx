@@ -97,6 +97,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   // Online update state
   const [updateInfo, setUpdateInfo] = useState<UpdateStatusResponse | null>(null);
+  const [loadingUpdateInfo, setLoadingUpdateInfo] = useState(true);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [updateAttempt, setUpdateAttempt] = useState<UpdateAttempt | null>(null);
@@ -141,19 +142,21 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    try {
-      const [s, auto, upd] = await Promise.all([
-        apiGet<SettingsResponse>("/api/admin/settings"),
-        apiGet<AutostartStatus>("/api/admin/autostart").catch(() => null),
-        apiGet<UpdateStatusResponse>("/api/admin/update").catch(() => null),
-      ]);
-      setSettings(s);
-      setAutostart(auto);
-      setUpdateInfo(upd);
-      if (upd) {
+    setLoadingUpdateInfo(true);
+    const autostartRequest = apiGet<AutostartStatus>("/api/admin/autostart", AbortSignal.timeout(8_000))
+      .then(setAutostart)
+      .catch(() => {});
+    const updateRequest = apiGet<UpdateStatusResponse>("/api/admin/update", AbortSignal.timeout(8_000))
+      .then((upd) => {
+        setUpdateInfo(upd);
         setUpdateCheckEnabled(upd.settings.check_enabled);
         setUpdateMirror(upd.settings.mirror || "");
-      }
+      })
+      .catch(() => {})
+      .finally(() => setLoadingUpdateInfo(false));
+    try {
+      const s = await apiGet<SettingsResponse>("/api/admin/settings", AbortSignal.timeout(8_000));
+      setSettings(s);
       setIntervalMin(String(s.general.summarize_interval_minutes));
       setAudioHours(String(s.general.audio_hours));
       setTimezone(s.general.timezone || "");
@@ -163,6 +166,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     } finally {
       setLoading(false);
     }
+    await Promise.all([autostartRequest, updateRequest]);
   }, []);
 
   useEffect(() => {
@@ -267,6 +271,10 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     try {
       const res = await apiPost<UpdateStatusResponse>("/api/admin/update/check", {});
       setUpdateInfo(res);
+      if (!updateInfo) {
+        setUpdateCheckEnabled(res.settings.check_enabled);
+        setUpdateMirror(res.settings.mirror || "");
+      }
       if (res.check_error) {
         toast(tb(res.check_error), true);
       } else if (res.available && res.latest_version) {
@@ -709,6 +717,17 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             </Banner>
           )}
 
+          {!updateInfo && (
+            <Card title={t("版本与在线更新")} actions={
+              <Button size="sm" disabled={checkingUpdate || loadingUpdateInfo} onClick={handleCheckUpdate}>
+                {t("检查更新")}
+              </Button>
+            }>
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {t(loadingUpdateInfo ? "正在读取更新状态…" : "暂时无法读取更新状态。请点击检查更新重试。")}
+              </p>
+            </Card>
+          )}
           {updateInfo && (
             <Card
               title={
@@ -721,7 +740,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 "仅从 GitHub 官方正式发行版检测（跳过预发布），自动更新会保留 data/、locket.toml、.env 与本地模型。",
               )}
               actions={
-                <Button size="sm" disabled={checkingUpdate || applyingUpdate} onClick={handleCheckUpdate}>
+                <Button size="sm" disabled={checkingUpdate || applyingUpdate || loadingUpdateInfo} onClick={handleCheckUpdate}>
                   {checkingUpdate ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (

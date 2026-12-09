@@ -47,6 +47,13 @@ jobs:
       - run: npm --prefix desktop ci
       - run: npm --prefix desktop test
       - run: npm --prefix desktop run package -- ${{ matrix.platform }} ${{ matrix.arch }}
+      - name: Verify macOS updater with packaged Electron
+        if: runner.os == 'macOS'
+        run: |
+          ditto -x -k "desktop/dist/recorder-locket-macos-${{ matrix.arch }}.zip" "$RUNNER_TEMP/locket-check"
+          app="$RUNNER_TEMP/locket-check/Locket Recorder.app"
+          codesign --verify --deep --strict "$app"
+          ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/Locket Recorder" desktop/test/packaged-update.test.cjs
       - name: Verify Windows ZIP with Explorer and Expand-Archive
         if: runner.os == 'Windows'
         shell: pwsh

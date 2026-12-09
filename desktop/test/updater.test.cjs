@@ -51,6 +51,15 @@ test("update failure offers the official full-install script for each desktop pl
   assert.equal(clientUpdateScript("linux"), null);
 });
 
+test("a remote backend update check explains a timeout without exposing the IPC error", async () => {
+  await assert.rejects(
+    () => checkBackendUpdate(async () => {
+      throw new DOMException("The operation timed out", "TimeoutError");
+    }, { server: "https://example.invalid", console_token: "fixture" }),
+    /检查后端更新超时/,
+  );
+});
+
 test("parseSemver and isNewerVersion compare release tags accurately", () => {
   assert.deepEqual(parseSemver("v1.0.19"), [1, 0, 19]);
   assert.deepEqual(parseSemver("1.2.3"), [1, 2, 3]);

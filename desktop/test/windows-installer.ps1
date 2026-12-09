@@ -29,7 +29,7 @@ Write-Output 'Verified desktop and Start menu shortcuts.'
 
 $env:ELECTRON_RUN_AS_NODE = '1'
 try {
-    $updateProbe = Start-Process -FilePath $binary -ArgumentList ('"' + (Join-Path $PSScriptRoot 'windows-update.test.cjs') + '"') -NoNewWindow -Wait -PassThru
+    $updateProbe = Start-Process -FilePath $binary -ArgumentList ('"' + (Join-Path $PSScriptRoot 'packaged-update.test.cjs') + '"') -NoNewWindow -Wait -PassThru
     if ($updateProbe.ExitCode -ne 0) { throw "Packaged Electron update test exited with $($updateProbe.ExitCode)" }
 } finally {
     Remove-Item Env:ELECTRON_RUN_AS_NODE

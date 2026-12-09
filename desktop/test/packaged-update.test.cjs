@@ -11,14 +11,17 @@ const { test } = require("node:test");
 const { promisify } = require("node:util");
 const { downloadRecorderAsset, applyClientUpdate } = require("../src/updater.cjs");
 
-test("Windows packaged Electron stages and applies an ASAR in a Unicode path", {
-  skip: process.platform !== "win32" || !process.versions.electron,
+test("Packaged Electron stages and applies an ASAR in a Unicode path", {
+  skip: !["darwin", "win32"].includes(process.platform) || !process.versions.electron,
 }, async t => {
   const { readFile, rm, writeFile } = require("original-fs").promises;
-  const root = await mkdtemp(join(tmpdir(), "Locket 更新 '测试'-"));
+  const root = await mkdtemp(join(tmpdir(), "Locket 更新 '$test'-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const resourcesPath = join(root, "resources");
-  await mkdir(resourcesPath);
+  const onMac = process.platform === "darwin";
+  const contents = join(root, "Locket Test.app", "Contents");
+  const resourcesPath = onMac ? join(contents, "Resources") : join(root, "resources");
+  const execPath = onMac ? join(contents, "MacOS", "Locket Test") : join(process.env.SystemRoot, "System32", "where.exe");
+  await mkdir(resourcesPath, { recursive: true });
   const installed = join(resourcesPath, "app.asar");
   const installedBundle = join(process.resourcesPath, "app.asar");
   const bytes = await readFile(existsSync(installedBundle) ? installedBundle : join(process.resourcesPath, "default_app.asar"));
@@ -39,11 +42,10 @@ test("Windows packaged Electron stages and applies an ASAR in a Unicode path", {
   assert.equal(extname(downloaded.assetPath), ".download");
 
   const result = await applyClientUpdate({
-    ...downloaded, resourcesPath, pid: 2147483647,
-    execPath: join(process.env.SystemRoot, "System32", "where.exe"),
+    ...downloaded, resourcesPath, execPath, pid: 2147483647,
     launchHelper: (command, args) => promisify(execFile)(command, args, { timeout: 40_000 }),
   });
   assert.equal(result.relaunching, true);
-  assert.equal(existsSync(downloaded.tempDir), false, "PowerShell should finish the update and clean up");
+  assert.equal(existsSync(downloaded.tempDir), false, "The update helper should finish and clean up");
   assert.deepEqual(await readFile(installed), bytes);
 });

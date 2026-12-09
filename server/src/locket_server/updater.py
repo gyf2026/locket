@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 
 _SEMVER_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)$")
 _CHECK_TTL_SECONDS = 6 * 3600
+_CHECK_REQUEST_TIMEOUT = 5.0
 _CHUNK_SIZE = 65536
 _MANAGED_PATHS = (
     ("server/src/locket_server", True),
@@ -461,14 +462,12 @@ class UpdateManager:
         now = utcnow()
         cfg = self._config_fn()
         with self._lock:
-            if not force and not cfg.check_enabled:
-                return self.detail()
-            if (
-                not force
-                and self._last_checked_at is not None
+            recently_checked = (
+                self._last_checked_at is not None
                 and (now - self._last_checked_at).total_seconds() < _CHECK_TTL_SECONDS
-            ):
-                return self.detail()
+            )
+        if not force and (not cfg.check_enabled or recently_checked):
+            return self.detail()
 
         url = f"https://api.github.com/repos/{cfg.repo}/releases/latest"
         urls = resolve_github_urls(url, cfg.mirror)
@@ -478,7 +477,10 @@ class UpdateManager:
             with self._client_factory() as client:
                 for idx, candidate in enumerate(urls):
                     try:
-                        resp = client.get(candidate, headers={"Accept": "application/vnd.github+json"})
+                        resp = client.get(
+                            candidate, headers={"Accept": "application/vnd.github+json"},
+                            timeout=_CHECK_REQUEST_TIMEOUT,
+                        )
                         if resp.status_code == 404:
                             if idx + 1 < len(urls):
                                 continue
@@ -533,7 +535,7 @@ class UpdateManager:
                 with self._client_factory() as client:
                     for candidate in manifest_urls:
                         try:
-                            m_resp = client.get(candidate)
+                            m_resp = client.get(candidate, timeout=_CHECK_REQUEST_TIMEOUT)
                             m_resp.raise_for_status()
                             parsed_manifest = m_resp.json()
                             files_map = parsed_manifest.get("files") if isinstance(parsed_manifest, dict) else None

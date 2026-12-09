@@ -9,6 +9,7 @@ import time
 import subprocess
 import sys
 import tarfile
+import threading
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -412,6 +413,49 @@ def test_incremental_diff_rules_hot_update_and_manifest_preview(
 _ASSET = "locket-v1.1.0.tar.gz"
 _ASSET_URL = f"https://github.com/gyf2026/locket/releases/download/v1.1.0/{_ASSET}"
 _SUMS_URL = "https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt"
+
+
+@pytest.mark.parametrize("check_enabled", [True, False])
+def test_skipped_background_check_does_not_block_update_status(tmp_path: Path, check_enabled: bool) -> None:
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        if request.url.path.endswith("/releases/latest"):
+            return httpx.Response(200, json={
+                "tag_name": "v1.1.0",
+                "assets": [
+                    {"name": _ASSET, "browser_download_url": _ASSET_URL},
+                    {
+                        "name": "locket-v1.1.0-manifest.json",
+                        "browser_download_url": _ASSET_URL.replace(".tar.gz", "-manifest.json"),
+                    },
+                ],
+            })
+        raise httpx.ReadTimeout("release manifest unavailable", request=request)
+
+    mgr = UpdateManager(
+        repo_root=_fake_repo(tmp_path),
+        current_version="1.0.0",
+        config_fn=lambda: UpdateConfig(check_enabled=check_enabled),
+        in_container_fn=lambda: False,
+        http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    checked = mgr.check_now(force=True)
+    assert checked["available"] is True and checked["latest_version"] == "1.1.0"
+    assert checked["check_error"] is None and checked["change_summary"] is None
+    done = threading.Event()
+    result = []
+
+    def run() -> None:
+        result.append(mgr.check_now())
+        result.append(mgr.summary())
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(2), "The skipped update check must release the status lock"
+    assert result[0]["checked_at"] == checked["checked_at"] == result[1]["checked_at"]
+    assert len(requests) == 2
 
 
 def _release_transport(archive_bytes: bytes) -> httpx.MockTransport:

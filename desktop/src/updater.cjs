@@ -497,11 +497,12 @@ async function applyAsarUpdate({
       `PID=${Number(pid)}`,
       "i=0",
       'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.5; i=$((i+1)); done',
-      `NEW_ASAR=${JSON.stringify(assetPath)}`,
-      `STAGE_ASAR=${JSON.stringify(stageAsar)}`,
-      `TARGET_ASAR=${JSON.stringify(targetAsar)}`,
-      `OLD_ASAR=${JSON.stringify(oldAsar)}`,
-      `TARGET_APP=${JSON.stringify(targetApp)}`,
+      'NEW_ASAR=$1',
+      'STAGE_ASAR=$2',
+      'TARGET_ASAR=$3',
+      'OLD_ASAR=$4',
+      'TARGET_APP=$5',
+      'TEMP_DIR=$6',
       'trap \'if [ "$?" -ne 0 ] && [ -d "$TARGET_APP" ]; then open "$TARGET_APP" >/dev/null 2>&1 || true; fi\' EXIT',
       'rm -f "$STAGE_ASAR" "$OLD_ASAR"',
       'cp "$NEW_ASAR" "$STAGE_ASAR"',
@@ -510,12 +511,12 @@ async function applyAsarUpdate({
       'if mv "$STAGE_ASAR" "$TARGET_ASAR"; then rm -f "$OLD_ASAR"; else [ -e "$OLD_ASAR" ] && mv "$OLD_ASAR" "$TARGET_ASAR" || true; rm -f "$STAGE_ASAR"; exit 1; fi',
       'codesign --force --sign - --deep "$TARGET_APP" 2>/dev/null || true',
       'xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true',
-      `rm -rf ${JSON.stringify(tempDir)}`,
+      'rm -rf "$TEMP_DIR"',
       'open -a "$TARGET_APP" >/dev/null 2>&1 || open "$TARGET_APP" >/dev/null 2>&1 || true',
       "",
     ].join("\n");
     await fs.writeFile(scriptPath, script, { mode: 0o700 });
-    spawnDetached("/bin/sh", [scriptPath]);
+    await launchHelper("/bin/sh", [scriptPath, assetPath, stageAsar, targetAsar, oldAsar, targetApp, tempDir]);
     return { relaunching: true, updateMode: "asar" };
   }
 
@@ -816,6 +817,11 @@ async function checkBackendUpdate(send, config, { force = true } = {}) {
     redirect: "error",
     credentials: "omit",
     signal: AbortSignal.timeout(25_000),
+  }).catch(error => {
+    if (error?.name === "TimeoutError") {
+      throw new Error("检查后端更新超时。请确认运行后端的电脑能访问 GitHub，再试一次。");
+    }
+    throw error;
   });
   if (!res.ok) {
     throw new Error(await readBackendError(res, "检查后端更新失败"));

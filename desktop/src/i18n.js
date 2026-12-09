@@ -178,6 +178,7 @@ const english = new Map(Object.entries({
   "当前为源码开发模式，请通过 git pull 更新或下载正式安装包。": "Running from source. Update with git pull or download an official installer.",
   "当前为源码开发模式，无法自动替换客户端程序。": "Running from source; cannot self-replace the app automatically.",
   "无法检查客户端更新，请检查网络连接。": "Could not check for client updates. Check your connection.",
+  "检查后端更新超时。请确认运行后端的电脑能访问 GitHub，再试一次。": "The backend update check timed out. Check that the computer running the backend can reach GitHub, then try again.",
   "无法下载客户端更新包或校验文件。": "Could not download the client update package or checksums.",
   "当前发行版缺少可用的客户端更新包。": "No client update package is available in this release.",
   "当前正在执行其他任务，请稍后再试。": "Another operation is in progress. Try again shortly.",

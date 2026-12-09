@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.26] - 2026-12-10
+
+- Release the updater lock before returning cached status. A skipped background version check no longer blocks the console status and remote update checks.
+- Load System & Data settings independently of update and autostart status, and allow retrying an unavailable update status.
+- Bound GitHub update metadata requests and explain backend check timeouts in the desktop recorder.
+- Preserve macOS installation paths containing shell metacharacters during recorder updates and test the update helper with packaged Electron on macOS and Windows.
+
 ## [1.0.25] - 2026-12-10
 
 - Fix desktop incremental updates that failed with `Invalid package` on macOS and Windows when Electron treated the temporary download path as an ASAR archive before it was written.
@@ -193,7 +200,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.25...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.26...HEAD
+[1.0.26]: https://github.com/gyf2026/locket/compare/v1.0.25...v1.0.26
 [1.0.25]: https://github.com/gyf2026/locket/compare/v1.0.22...v1.0.25
 [1.0.22]: https://github.com/gyf2026/locket/compare/v1.0.21...v1.0.22
 [1.0.21]: https://github.com/gyf2026/locket/compare/v1.0.20...v1.0.21

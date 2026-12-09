@@ -72,5 +72,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:ELECTRON_RUN_AS_NODE = '1'
           $electron = (Resolve-Path 'node_modules\electron\dist\electron.exe').Path
-          $probe = Start-Process -FilePath $electron -ArgumentList 'test\windows-update.test.cjs' -NoNewWindow -Wait -PassThru
+          $probe = Start-Process -FilePath $electron -ArgumentList 'test\packaged-update.test.cjs' -NoNewWindow -Wait -PassThru
           exit $probe.ExitCode

@@ -432,6 +432,8 @@ export const CONSOLE_UI: Record<string, string> = {
   "确认更新并重启": "Update & Restart",
   "已保存更新设置": "Update settings saved",
   "版本与在线更新": "Version & Updates",
+  "正在读取更新状态…": "Reading update status…",
+  "暂时无法读取更新状态。请点击检查更新重试。": "Update status is unavailable. Select Check Updates to try again.",
   "仅从 GitHub 官方正式发行版检测（跳过预发布），自动更新会保留 data/、locket.toml、.env 与本地模型。": "Checks official GitHub Releases (skipping pre-releases). Auto-update preserves data/, locket.toml, .env, and local models.",
   "检查更新": "Check Updates",
   "当前版本：": "Current version:",
