@@ -165,6 +165,7 @@ export function JournalApp({
           <TimelineView
             key={route.params.toString()}
             openTranscript={route.params.get("section") === "transcript"}
+            openEnroll={route.params.get("enroll") === "1"}
             dateParam={route.params.get("date")}
             live={live}
             updatedMemory={updatedMemory}

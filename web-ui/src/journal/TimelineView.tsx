@@ -40,6 +40,7 @@ import { MiniCalendarPopover } from "./MiniCalendarPopover";
 
 export interface TimelineViewProps {
   openTranscript: boolean;
+  openEnroll?: boolean;
   dateParam: string | null;
   live: LiveStatusState;
   updatedMemory: MemoryItem | null;
@@ -54,6 +55,7 @@ const PAGE_SIZE = 200;
 
 export function TimelineView({
   openTranscript,
+  openEnroll = false,
   dateParam,
   live,
   updatedMemory,
@@ -80,7 +82,10 @@ export function TimelineView({
     apiGet<{ can_delete_day: boolean }>("/api/admin/session")
       .then((session) => setCanDelete(session.can_delete_day))
       .catch(showError);
-    if (openTranscript) transcriptSection.current?.focus();
+    if (openTranscript) {
+      transcriptSection.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      transcriptSection.current?.focus({ preventScroll: true });
+    }
     return () => { mounted.current = false; };
   }, [openTranscript, showError]);
 
@@ -103,10 +108,10 @@ export function TimelineView({
   const [keepingId, setKeepingId] = useState<string | null>(null);
 
   // Batch speaker labeling in raw transcript
-  const [labelingOpen, setLabelingOpen] = useState(false);
+  const [labelingOpen, setLabelingOpen] = useState(Boolean(openTranscript && openEnroll));
   const [selectedSegIds, setSelectedSegIds] = useState<Record<string, boolean>>({});
   const [speakerPerson, setSpeakerPerson] = useState("");
-  const [alsoEnroll, setAlsoEnroll] = useState(false);
+  const [alsoEnroll, setAlsoEnroll] = useState(Boolean(openTranscript && openEnroll));
   const [savingSpeaker, setSavingSpeaker] = useState(false);
   const [speakerSavedBanner, setSpeakerSavedBanner] = useState(false);
   const [previewText, setPreviewText] = useState("");
@@ -817,8 +822,13 @@ export function TimelineView({
                 {t("{0} 的转写加载失败。", date)}
               </Banner>
             ) : segments.length === 0 ? (
-              <div className="py-6 text-center text-sm text-[var(--text-muted)]">
-                <p>{t("当天没有原始转写。")}</p>
+              <div className="space-y-2 py-6 text-center text-sm text-[var(--text-muted)]">
+                <p className="m-0">{t("当天没有原始转写。")}</p>
+                {openEnroll && (
+                  <p className="m-0 text-xs">
+                    {t("可切换上方日期，选择有超过 15 字单人清晰发言的转写片段登记声纹。")}
+                  </p>
+                )}
                 <Button size="sm" onClick={() => void loadSegments(0)}>{t("刷新转写")}</Button>
               </div>
             ) : (

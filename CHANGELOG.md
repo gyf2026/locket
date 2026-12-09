@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.18] - 2026-12-09
+
+- Restructure the Console Voice tab into four distinct voiceprint enrollment method cards (Mac/Windows desktop client, Xiaozhi/ESP32 hold-to-record, Transcript >15-character sentence enrollment with a direct jump button, and Browser Mic / historical recording backfill) with live connected-device badges.
+- Support direct deep-linking (`#/journal/timeline?section=transcript&enroll=1`) from the Voice tab so the Raw Transcripts section automatically expands, scrolls into view, and pre-enables speaker labeling with voiceprint enrollment checked.
+- Clarify each saved voiceprint sample in the samples table with explicit enrollment method (`录入方式`) and applicable source/device type (`适用来源`) badges.
+- Update ESP32-S3 Xingzhi Cube firmware (`firmware/esp32s3-xingzhi-cube-1.54tft-wifi/locket-recorder.bin`, verified via `SHA256SUMS`) to support holding the `+` button for 1.5s to record and submit voiceprint samples to `POST /xiaozhi/recording/voice-sample` with offline queuing.
+
 ## [1.0.17] - 2026-12-08
 
 - Reduce conversation fragmentation during periodic summarization: raise `settle` wait buffer to 5 minutes and window `max_chars` to 50,000, compare new windows against recent same-source unedited summaries, and let the LLM merge continuations or split scene boundaries.
