@@ -72,6 +72,7 @@ from .providers import (
     provider_base_url,
 )
 from .permissions import expand_scopes, has_any_read, validate_scopes
+from .recording_api import VOICE_SAMPLE_TEXT
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .settings import (
     SettingsError,
@@ -2405,10 +2406,6 @@ def _detail(changes: dict[str, Any]) -> str:
 
 MAX_VOICE_SAMPLES = 10
 MAX_PCM_BYTES = 4 * 1024 * 1024  # 约 2 分钟的 16kHz 单声道
-VOICE_SAMPLE_TEXT = (
-    "以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。"
-    "我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。"
-)
 
 
 def _check_pcm(pcm: bytes) -> None:

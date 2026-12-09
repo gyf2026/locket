@@ -34,6 +34,7 @@ let voiceBusy = false;
 let voiceElapsedS = 0;
 let voiceDoneResult = null;
 let voiceSession = null;
+let voiceSampleText = "";
 let clientUpdateInfo = null;
 let clientUpdateStatusText = "";
 let clientUpdateBusy = false;
@@ -133,8 +134,12 @@ function render(status = current) {
       ? t(`已录制 ${voiceElapsedS} 秒`)
       : "";
   ui["voice-peak"].value = voiceSession ? voiceSession.peak : 0;
+  ui["voice-sample-text"].textContent = voiceSampleText || t("正在获取朗读文本…");
+  const sampleTranslation = voiceSampleText ? t(voiceSampleText) : "";
+  ui["voice-sample-translation"].hidden = language !== "en" || !sampleTranslation || sampleTranslation === voiceSampleText;
+  ui["voice-sample-translation"].textContent = sampleTranslation;
   ui["voice-start"].hidden = voiceRecording;
-  ui["voice-start"].disabled = busy || voiceBusy || !isConnected;
+  ui["voice-start"].disabled = busy || voiceBusy || !isConnected || !voiceSampleText;
   ui["voice-stop"].hidden = !voiceRecording;
   ui["voice-stop"].disabled = voiceBusy;
   ui["voice-cancel"].hidden = !voiceRecording;
@@ -686,12 +691,23 @@ ui["copy-token"].onclick = () => task(async () => {
   tokenCopied = true;
 });
 ui.minimize.onclick = () => task(api.minimize);
+async function loadVoiceSampleText() {
+  try {
+    const res = await api.voiceSampleText();
+    voiceSampleText = res?.text || "";
+  } catch (error) {
+    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+  }
+  render();
+}
+
 ui["voice-open"].onclick = () => {
   if (!current?.connected || busy || voiceBusy || voiceRecording) return;
   voicePanelOpen = true;
   voiceDoneResult = null;
   message("");
   render();
+  void loadVoiceSampleText();
 };
 ui["voice-close"].onclick = () => {
   if (voiceRecording || voiceBusy) return;

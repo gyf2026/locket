@@ -2,7 +2,13 @@
 
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { translateRecorder } = require("../src/i18n.js");
+const { acceptLanguage, translateRecorder } = require("../src/i18n.js");
+
+test("requests carry the interface language so server messages match the UI", () => {
+  assert.equal(acceptLanguage("zh"), "zh-CN,zh;q=0.9");
+  assert.equal(acceptLanguage("en"), "en-US,en;q=0.9");
+  assert.equal(acceptLanguage(undefined), "zh-CN,zh;q=0.9");
+});
 
 test("the recorder can switch languages without losing live connection and upload details", () => {
   assert.equal(translateRecorder("已连接", "zh"), "已连接");

@@ -8,8 +8,9 @@ const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnectio
 const { ensureLocalBackend, findLocalBackend, installLatest, probe, startLocalBackend } = require("./backend.cjs");
 const { UploadQueue } = require("./queue.cjs");
 const { errorCode: recordingErrorCode, messages: recordingMessages } = require("./recording-errors.cjs");
-const { translateRecorder } = require("./i18n.js");
+const { acceptLanguage, translateRecorder } = require("./i18n.js");
 const { LocalMicHandoff } = require("./local-mic.cjs");
+const { fetchSampleText } = require("./voice-sample.cjs");
 const {
   applyBackendUpdate,
   applyClientUpdate,
@@ -57,7 +58,16 @@ const HEALTH_CHECK_MS = 3000;
 const storage = () => app.getPath("userData");
 const configPath = () => path.join(storage(), "connection.bin");
 const resources = () => app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "../..");
-const send = (url, options) => (isLoopbackUrl(url) ? globalThis.fetch(url, options) : net.fetch(url, options));
+function withLanguage(options = {}) {
+  // 告诉服务端当前界面语言:录音通道的说明文字按此返回中英文(需求 28.6)。
+  const headers = new Headers(options.headers || {});
+  if (!headers.has("Accept-Language")) headers.set("Accept-Language", acceptLanguage(trayLanguage));
+  return { ...options, headers };
+}
+
+const send = (url, options) => (isLoopbackUrl(url)
+  ? globalThis.fetch(url, withLanguage(options))
+  : net.fetch(url, withLanguage(options)));
 
 function progress(message) {
   if (window && !window.isDestroyed()) window.webContents.send("recorder:progress", message);
@@ -554,6 +564,10 @@ function registerIpc() {
     resumeAfterVoiceSample = false;
     updateTrayMenu();
     return { resume };
+  });
+  handle("voice-sample-text", async () => {
+    if (!config) throw new Error("请先连接 Locket 服务。");
+    return fetchSampleText(send, config.server, config.recording_token);
   });
   handle("voice-sample-upload", async pcmArrayBuffer => {
     if (!config) throw new Error("请先连接 Locket 服务。");

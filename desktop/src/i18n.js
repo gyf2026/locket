@@ -83,6 +83,7 @@ const english = new Map(Object.entries({
   "录制声纹样本": "Record voiceprint sample",
   "以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。": "This is a voiceprint recording and does not need to be saved to memory. A morning breeze blows around the street corner, and the small shop by the road has just opened. I walk slowly along the river and watch the shadows of trees fall on the water. After crossing that little bridge, I pause to listen to the birds for a while.",
   "录制声纹中": "Recording voiceprint",
+  "正在获取朗读文本…": "Loading the reading passage…",
   "点击「开始录制」后，请在安静环境下清晰朗读上方文字。": "After clicking Start recording, read the text above clearly in a quiet environment.",
   "开始录制": "Start recording",
   "结束并上传": "Finish & upload",
@@ -221,4 +222,8 @@ function translateRecorder(text, language) {
   return match ? text.replace(...match) : text;
 }
 
-if (typeof module !== "undefined") module.exports = { translateRecorder };
+function acceptLanguage(language) {
+  return language === "en" ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9";
+}
+
+if (typeof module !== "undefined") module.exports = { acceptLanguage, translateRecorder };

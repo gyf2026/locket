@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from locket_server.admin import VOICE_SAMPLE_TEXT, AdminService
+from locket_server.admin import AdminService
+from locket_server.recording_api import VOICE_SAMPLE_TEXT
 from locket_server.app import Runtime, build_runtime, create_app
 from locket_server.asr import FakeASR
 from locket_server.audio import SAMPLE_RATE, from_float32, write_wav
@@ -135,6 +136,12 @@ def test_desktop_voice_sample_pending_confirm_and_dismiss_flow(rt: Runtime) -> N
     ).json()
     rec_h = {"Authorization": f"Bearer {cfg['recording_token']}"}
     console_h = {"Authorization": f"Bearer {cfg['console_token']}"}
+
+    # The read-aloud text comes from the server, not from a hardcoded copy in each client.
+    assert c.get("/api/recordings/voice-sample").status_code == 401
+    assert c.get("/api/recordings/voice-sample", headers=console_h).status_code == 403
+    text = c.get("/api/recordings/voice-sample", headers=rec_h)
+    assert text.status_code == 200 and text.json() == {"sample_text": VOICE_SAMPLE_TEXT}
 
     # Console token cannot upload voice samples; invalid inputs are rejected.
     assert c.post("/api/recordings/voice-sample", content=tone(4), headers=console_h).status_code == 403

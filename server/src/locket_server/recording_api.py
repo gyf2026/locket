@@ -28,6 +28,11 @@ from .timeutil import to_user_iso, tz_name, utcnow
 log = logging.getLogger(__name__)
 MAX_RECORDING_BYTES = BYTES_PER_SECOND * 15
 MAX_VOICE_CAPTURE_BYTES = 4 * 1024 * 1024
+# 声纹录入的朗读文本,由服务端统一维护:桌面端、固件和网页都从这里取,不再各自硬编码(需求 28.7)。
+VOICE_SAMPLE_TEXT = (
+    "以下是录制声纹，不需要保存到记忆。清晨的风吹过街角，路边的小店刚刚开门。"
+    "我沿着河边慢慢走，看见树影落在水面上。走过那座小桥之后，我停下来听了一会儿鸟叫。"
+)
 
 
 def _recording_error(status: int, code: str, headers: Any = None, **extra: Any) -> Response:
@@ -219,6 +224,12 @@ def desktop_recording_router(
         if sources is not None and await asyncio.to_thread(store.is_local_desktop_token, name):
             sources.set_local_client(name)
         return await save_recording_request(request, ingest, name)
+
+    @router.get("/api/recordings/voice-sample", include_in_schema=False)
+    async def voice_sample_text(request: Request) -> Response:
+        """返回声纹录入的朗读文本。鉴权同上传通道,暂停时也可用。"""
+        await resolve_source(request)
+        return JSONResponse({"sample_text": VOICE_SAMPLE_TEXT}, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/recordings/voice-sample", include_in_schema=False)
     async def upload_voice_sample(request: Request) -> Response:

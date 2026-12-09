@@ -11,6 +11,7 @@ const { LocalMicHandoff } = require("../src/local-mic.cjs");
 const { downloadReleaseArchive, findLocalBackend, probe, resolveMirrorPrefix, selectRelease, verifyArchive } = require("../src/backend.cjs");
 const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection, readPairingUrl } = require("../src/connection.cjs");
 const { UploadQueue } = require("../src/queue.cjs");
+const { FALLBACK_TEXT, fetchSampleText } = require("../src/voice-sample.cjs");
 
 const local = { format: 1, mode: "local", server: "http://127.0.0.1:8765", name: "local" };
 const localPaired = {
@@ -277,6 +278,23 @@ test("probe reports backend readiness and status codes cleanly", async () => {
   assert.equal(await probe(async () => { throw new Error("ECONNREFUSED"); }, remote.server), "offline");
 });
 
+test("the voiceprint passage comes from the server, with a fallback for older backends", async () => {
+  const serverText = "服务端维护的朗读文本";
+  const requests = [];
+  const send = async (url, options) => {
+    requests.push({ url, ...options });
+    return { ok: true, status: 200, json: async () => ({ sample_text: serverText }) };
+  };
+  assert.deepEqual(await fetchSampleText(send, remote.server, remote.recording_token), { text: serverText, fromServer: true });
+  assert.equal(requests[0].url, "https://locket.example/api/recordings/voice-sample");
+  assert.equal(requests[0].headers.Authorization, "Bearer " + remote.recording_token);
+
+  const missing = await fetchSampleText(async () => ({ ok: false, status: 404 }), remote.server);
+  assert.deepEqual(missing, { text: FALLBACK_TEXT, fromServer: false });
+  const offline = await fetchSampleText(async () => { throw new Error("ECONNREFUSED"); }, remote.server);
+  assert.deepEqual(offline, { text: FALLBACK_TEXT, fromServer: false });
+});
+
 test("consoleUrl embeds console_token in the hash and joins existing query params cleanly", () => {
   assert.equal(consoleUrl(readConnection(local)), "http://127.0.0.1:8765/#/console/overview");
   assert.equal(consoleUrl(readConnection(local), "/console/models?tab=voice"), "http://127.0.0.1:8765/#/console/models?tab=voice");
@@ -439,15 +457,27 @@ test("desktop client removes JSON config import and exposes dual-mode + install-
   assert.ok(preload.includes('checkLocal: call("check-local")'));
   assert.ok(preload.includes('installLocal: call("install-local")'));
   assert.ok(preload.includes('openLocalConsole: call("open-local-console")'));
+  assert.ok(preload.includes('voiceSampleText: call("voice-sample-text")'));
 
   assert.ok(!main.includes('handle("import"'));
   assert.ok(main.includes('handle("check-local"'));
   assert.ok(main.includes('handle("install-local"'));
   assert.ok(main.includes('handle("open-local-console"'));
-  assert.ok(main.includes("isLoopbackUrl(url) ? globalThis.fetch"));
+  assert.ok(main.includes("isLoopbackUrl(url)"));
+  assert.ok(main.includes("globalThis.fetch(url, withLanguage(options))"));
+  assert.ok(main.includes("net.fetch(url, withLanguage(options))"));
   assert.ok(main.includes("new Tray("));
   assert.ok(main.includes("nativeImage.createFromDataURL"));
   assert.ok(main.includes("lastProbe"));
+  assert.ok(main.includes('handle("voice-sample-text"'));
+  assert.ok(main.includes('headers.set("Accept-Language", acceptLanguage(trayLanguage))'));
+
+  // The passage is no longer hardcoded in the page; it is fetched when the panel opens.
+  assert.ok(!html.includes("清晨的风吹过街角"));
+  assert.ok(html.includes('id="voice-sample-text"'));
+  assert.ok(html.includes('id="voice-sample-translation"'));
+  assert.ok(renderer.includes("api.voiceSampleText()"));
+  assert.ok(!renderer.includes("清晨的风吹过街角"));
 
   assert.ok(!html.includes('id="import"'));
   assert.ok(html.includes('id="use-local"'));

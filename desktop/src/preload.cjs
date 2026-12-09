@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("locket", {
   setLanguage: call("language"),
   minimize: call("minimize"),
   setVoiceSampleActive: call("voice-sample-active"),
+  voiceSampleText: call("voice-sample-text"),
   uploadVoiceSample: call("voice-sample-upload"),
   onProgress: on("progress"),
   onQueue: on("queue"),
