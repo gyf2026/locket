@@ -49,7 +49,7 @@ Locket captures spoken real-world context (laptop mic, phone browser, ESP32 / xi
 - **MCP Tools, Resources & Prompts**:
   - **Discovery & Sync**: `get_my_permissions`, `get_handoff_context`, `get_current_context`, `ack_sync_status`; MCP Resources `locket://instructions/{lang}`, `locket://policy/{lang}`; MCP Prompt `locket_rules`.
   - **Cross-Client Work & Profile**: `list_projects`, `get_project_state`, `report_work_progress`, `log_activity`, `find_activity`, `get_timeline`, `get_profile`, `report_user_profile`.
-  - **Memory Search & Curation**: `search_memory`, `get_day`, `get_conversation`, `list_topics`, `list_people`, `get_status`, `list_sources`, `list_commitments`, `set_commitment_done`, `add_observation`, `update_memory`, `get_memory_history`, `forget`, `delete_work_update`, `delete_profile_fact`.
+  - **Memory Search & Curation**: `search_memory`, `get_day`, `get_conversation`, `list_topics`, `list_people`, `get_status`, `list_sources`, `list_commitments`, `set_commitment_done`, `add_observation`, `update_memory`, `get_memory_history`, `revert_memory`, `forget`, `delete_work_update`, `delete_profile_fact`.
   - **Admin Tools (`admin` scope)**: `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `organize_now`, `get_connection_options`, `create_connection`, `list_connections`, `rotate_connection`, `revoke_connection`, `get_admin_log`.
 - **Cross-Platform Export & Import**: Migrate memories, transcripts, voiceprint samples, and system settings as UTF-8 JSON archives between macOS, Windows, and Linux via **System → Import & Export**.
 

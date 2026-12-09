@@ -384,6 +384,13 @@ def build_mcp(
         return run_wrapped(ctx, "history", lambda p: service.memory_history(p, id))
 
     @mcp.tool(
+        description="把一条记忆恢复到某次修改之前。id 为 m: 开头的记忆 id;edit_id 是 get_memory_history 里某条历史的 id,"
+        "那条历史记录的就是那次修改之前的内容。恢复本身也会记入历史,可以再恢复回来。调用前请先向用户确认。需要 write。"
+    )
+    def revert_memory(ctx: Context, id: str, edit_id: int) -> dict[str, Any]:  # noqa: A002
+        return run(ctx, lambda p: service.revert_memory(p, id, edit_id))
+
+    @mcp.tool(
         description="记录你和用户刚完成的一件事。what 用一两句话写做了什么和结果;where 写在哪里能接着做"
         "(项目路径、仓库和分支、文档链接或会话名称);next_steps 是下一步;started/ended 为 ISO 8601,"
         "不给时为现在。来源自动记为你的令牌名称。不要写密钥、代码或文档原文、对话原文。需要 write。"

@@ -70,6 +70,7 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         "get_conversation",
         "update_memory",
         "get_memory_history",
+        "revert_memory",
         "list_projects",
         "get_project_state",
         "report_work_progress",
@@ -126,6 +127,21 @@ async def test_invalid_input_reported(service: MemoryService, store: Store) -> N
     async with Client(mcp) as client:
         assert "ISO 8601" in error_text(await client.call_tool("search_memory", {"query": "x", "since": "昨天"}))
         assert "无效" in error_text(await client.call_tool("forget", {"ids": ["42"]}))
+
+
+async def test_revert_memory_undoes_an_edit(service: MemoryService, store: Store) -> None:
+    mcp = build_mcp(service, store.verify_token, Principal("kiro", frozenset({"read", "write"})))
+    async with Client(mcp) as client:
+        mid = payload(await client.call_tool("add_observation", {"text": "用户在赶工"}))["id"]
+        payload(await client.call_tool("update_memory", {"id": mid, "text": "用户在赶工,周五交原型", "reason": "补充"}))
+        history = payload(await client.call_tool("get_memory_history", {"id": mid}))["history"]
+        assert history[0]["editor"] == "kiro"
+        restored = payload(await client.call_tool("revert_memory", {"id": mid, "edit_id": history[0]["id"]}))
+        assert restored["text"] == "用户在赶工"
+        assert "没有修改记录" in error_text(await client.call_tool("revert_memory", {"id": mid, "edit_id": 999}))
+    reader = build_mcp(service, store.verify_token, Principal("viewer", frozenset({"read"})))
+    async with Client(reader) as client:
+        assert "write" in error_text(await client.call_tool("revert_memory", {"id": mid, "edit_id": history[0]["id"]}))
 
 
 def test_resolve_principal_prefers_header(store: Store) -> None:

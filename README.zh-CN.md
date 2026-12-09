@@ -47,7 +47,7 @@ Locket 既能听取你的日常语音（电脑麦克风、手机浏览器、ESP3
 - **MCP 工具、资源与提示词清单**：
   - **上下文与政策发现**：`get_my_permissions`、`get_handoff_context`、`get_current_context`、`ack_sync_status`；MCP Resources `locket://instructions/{lang}`、`locket://policy/{lang}`；MCP Prompt `locket_rules`。
   - **跨客户端工作与画像**：`list_projects`、`get_project_state`、`report_work_progress`、`log_activity`、`find_activity`、`get_timeline`、`get_profile`、`report_user_profile`。
-  - **记忆检索与治理**：`search_memory`、`get_day`、`get_conversation`、`list_topics`、`list_people`、`get_status`、`list_sources`、`list_commitments`、`set_commitment_done`、`add_observation`、`update_memory`、`get_memory_history`、`forget`、`delete_work_update`、`delete_profile_fact`。
+  - **记忆检索与治理**：`search_memory`、`get_day`、`get_conversation`、`list_topics`、`list_people`、`get_status`、`list_sources`、`list_commitments`、`set_commitment_done`、`add_observation`、`update_memory`、`get_memory_history`、`revert_memory`、`forget`、`delete_work_update`、`delete_profile_fact`。
   - **管理能力（需 `admin`）**：`get_settings`、`pause_listening`、`set_mic`、`list_audio_devices`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`organize_now`、`get_connection_options`、`create_connection`、`list_connections`、`rotate_connection`、`revoke_connection`、`get_admin_log`。
 - **档案跨平台导入与导出**：在「系统 → 导入与导出」可按模块或日期导出 UTF-8 JSON 档案，在 macOS、Windows 与 Linux 之间无损迁移记忆、声纹样本和系统配置（密钥、令牌与原始录音需单独保管）。
 
