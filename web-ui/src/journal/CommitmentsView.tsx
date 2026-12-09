@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CheckCircle2, ClipboardCheck, Handshake, Loader2, RefreshCw } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
@@ -58,8 +58,12 @@ export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewPro
     return () => controller.abort();
   }, []);
 
+  // 筛选条件变化时会连续发起多次加载;只让最后一次请求写回,避免旧结果盖掉新结果。
+  const loadSeq = useRef(0);
+
   const loadCommitments = useCallback(
     async (offset = 0, append = false) => {
+      const seq = ++loadSeq.current;
       if (append) {
         setLoadingMore(true);
       } else {
@@ -74,14 +78,18 @@ export function CommitmentsView({ updatedMemory, onInspect }: CommitmentsViewPro
         if (sourceFilter) qs.set("source", sourceFilter);
         if (personFilter.trim()) qs.set("person", personFilter.trim());
         const res = await apiGet<CommitmentsResponse>(`/api/commitments?${qs.toString()}`);
+        if (seq !== loadSeq.current) return;
         setItems((prev) => (append ? [...prev, ...(res.items || [])] : res.items || []));
         setCounts(res.counts || { open: 0, done: 0 });
         setHasMore(Boolean(res.has_more));
       } catch (err) {
+        if (seq !== loadSeq.current) return;
         showError(err);
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (seq === loadSeq.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [statusFilter, sourceFilter, personFilter, showError],

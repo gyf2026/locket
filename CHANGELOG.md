@@ -8,6 +8,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - Return runtime messages in the requested language: MCP `lang` and `Accept-Language`, recording-channel errors in Chinese or English, error-code based translations in the web console, and `Accept-Language` on every desktop and phone request.
 - Unify wording and navigation: `docs/GLOSSARY.md` and `docs/API_CONTRACT.md`, one navigation source for sidebar, command palette and tabs, "Remove / Move to Trash / Delete permanently" for deletions, consistent microphone status and organize button wording, and a shared `danger-ghost` button style.
 - Serve voiceprint reading text and ASR language recommendations from the backend (`GET /api/recordings/voice-sample`, `GET /api/admin/asr/recommend`) so the web console and desktop client no longer hardcode them.
+- Return `502 upstream_error` from `POST /api/admin/ask` when the model call fails instead of a 200 answer containing the failure text. The streaming endpoint already emitted an error event.
+- Page source details by the raw fetched count so "Load more" no longer re-fetches records it already has.
+- Prevent repeated submissions on the semantic search switch and download, phone QR code and general settings save, and confirm before closing unsaved edits in the memory inspector, project editor and connection permissions dialog.
+- Ignore stale responses when filters or selection change in commitments, projects and the memory inspector, and validate numeric inputs before submitting.
 
 - Surface saved recordings with failed transcriptions and let the owner retry them. Show recent organization failures in the console.
 - Restore and validate a SQLite backup in a fresh data directory, and guide new users through recording, organizing and finding their first memory.

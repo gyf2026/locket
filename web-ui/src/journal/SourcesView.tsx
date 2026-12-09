@@ -69,6 +69,8 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
   const [sourcesAttempt, setSourcesAttempt] = useState(0);
   const [filterText, setFilterText] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
+  // 已从服务端拉取的原始条数。「记忆」范围会在客户端过滤掉对话片段,翻页要按原始条数算,否则会重复拉取。
+  const [rawCount, setRawCount] = useState(0);
 
   const [detailScope, setDetailScope] = useState<DetailScope>("memories");
   const [items, setItems] = useState<MemoryItem[]>([]);
@@ -112,6 +114,7 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
   useEffect(() => {
     if (!selected) {
       setItems([]);
+      setRawCount(0);
       setHasMore(false);
       setItemsFailed(false);
       setLoadingItems(false);
@@ -127,6 +130,7 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
         if (controller.signal.aborted) return;
         const raw = res.items || [];
         setItems(detailScope === "memories" ? raw.filter((m) => m.kind !== "segment") : raw);
+        setRawCount(raw.length);
         setHasMore(Boolean(res.has_more));
       })
       .catch((err) => {
@@ -144,11 +148,12 @@ export function SourcesView({ selectedParam, updatedMemory, onInspect }: Sources
     if (!selected || loadingMore || !hasMore) return;
     setLoadingMore(true);
     try {
-      const qs = new URLSearchParams({ source: selected, limit: "40", offset: String(items.length) });
+      const qs = new URLSearchParams({ source: selected, limit: "40", offset: String(rawCount) });
       if (detailScope === "segments") qs.set("kind", "segment");
       const res = await apiGet<{ items: MemoryItem[]; has_more?: boolean }>(`/api/admin/search?${qs.toString()}`);
       const raw = res.items || [];
       const next = detailScope === "memories" ? raw.filter((m) => m.kind !== "segment") : raw;
+      setRawCount((prev) => prev + raw.length);
       setItems((prev) => {
         const seen = new Set(prev.map((m) => m.id));
         return [...prev, ...next.filter((m) => !seen.has(m.id))];

@@ -71,6 +71,40 @@ export function MemoryInspectorDrawer({
   const [historyEntries, setHistoryEntries] = useState<MemoryEditEntry[]>([]);
   const [revertingId, setRevertingId] = useState<number | null>(null);
 
+  // 关闭前确认未保存的修改
+  const editDirty = useMemo(() => {
+    if (!item) return false;
+    return (
+      title !== (item.title ?? "") ||
+      body !== (item.body ?? item.text ?? "") ||
+      decisions !== (item.details?.decisions ?? []).join("\n") ||
+      myTodos !== (item.details?.my_todos ?? []).join("\n") ||
+      theirCommitments !== (item.details?.their_commitments ?? []).join("\n") ||
+      whereField !== (item.details?.where ?? "") ||
+      nextSteps !== (item.details?.next ?? []).join("\n") ||
+      topics !== (item.tags?.topic ?? []).join(", ") ||
+      people !== (item.tags?.person ?? []).join(", ") ||
+      reason.trim() !== "" ||
+      correctNote.trim() !== ""
+    );
+  }, [item, title, body, decisions, myTodos, theirCommitments, whereField, nextSteps, topics, people, reason, correctNote]);
+
+  const requestClose = async () => {
+    if (editDirty) {
+      const ok = await confirm({
+        title: t("放弃未保存的修改？"),
+        message: t("关闭后这些修改不会保存。"),
+        confirmLabel: t("放弃修改"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    onClose();
+  };
+
+  // 切换记忆或切换页签时会连续发起请求;只让最后一次请求写回。
+  const loadSeq = useRef(0);
+
   // Sync structured edit form whenever item changes
   useEffect(() => {
     if (!item) return;
@@ -93,34 +127,40 @@ export function MemoryInspectorDrawer({
   }, [item]);
 
   const loadTranscript = useCallback(async (memoryId: string) => {
+    const seq = ++loadSeq.current;
     setTranscriptLoading(true);
     try {
       const res = await apiGet<ConversationResponse>(
         `/api/admin/conversation?${new URLSearchParams({ id: memoryId })}`,
       );
+      if (seq !== loadSeq.current) return res.memory;
       setTranscript(res.transcript || []);
       setTranscriptTruncated(Boolean(res.transcript_truncated));
       return res.memory;
     } catch (err) {
+      if (seq !== loadSeq.current) return undefined;
       showError(err);
       setTranscript([]);
     } finally {
-      setTranscriptLoading(false);
+      if (seq === loadSeq.current) setTranscriptLoading(false);
     }
   }, [showError]);
 
   const loadHistory = useCallback(async (memoryId: string) => {
+    const seq = ++loadSeq.current;
     setHistoryLoading(true);
     try {
       const res = await apiGet<{ history: MemoryEditEntry[] }>(
         `/api/admin/memories/history?${new URLSearchParams({ id: memoryId })}`,
       );
+      if (seq !== loadSeq.current) return;
       setHistoryEntries(res.history || []);
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       showError(err);
       setHistoryEntries([]);
     } finally {
-      setHistoryLoading(false);
+      if (seq === loadSeq.current) setHistoryLoading(false);
     }
   }, [showError]);
 
@@ -316,7 +356,7 @@ export function MemoryInspectorDrawer({
   return (
     <Drawer
       open={item !== null}
-      onClose={onClose}
+      onClose={requestClose}
       widthClass="max-w-2xl"
       title={
         item ? (

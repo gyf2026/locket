@@ -79,6 +79,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   // Phone tab state
   const [phoneName, setPhoneName] = useState("");
   const [phoneBase, setPhoneBase] = useState("");
+  const [busyPhone, setBusyPhone] = useState(false);
   const [phoneResult, setPhoneResult] = useState<PhoneAddResult | null>(null);
 
   const loadData = useCallback(async () => {
@@ -288,12 +289,18 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   // Handlers: Phone
   const handleGeneratePhoneQr = async () => {
-    const res = await act(() =>
-      apiPost<PhoneAddResult>("/api/admin/phone", { name: phoneName.trim() || "phone", base: phoneBase }),
-    );
-    if (res) {
-      setPhoneResult(res);
-      await loadData();
+    if (busyPhone) return;
+    setBusyPhone(true);
+    try {
+      const res = await act(() =>
+        apiPost<PhoneAddResult>("/api/admin/phone", { name: phoneName.trim() || "phone", base: phoneBase }),
+      );
+      if (res) {
+        setPhoneResult(res);
+        await loadData();
+      }
+    } finally {
+      setBusyPhone(false);
     }
   };
 
@@ -1135,7 +1142,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   value={phoneName}
                   onChange={(e) => setPhoneName(e.target.value)}
                 />
-                <Button variant="primary" onClick={handleGeneratePhoneQr}>
+                <Button variant="primary" disabled={busyPhone} onClick={handleGeneratePhoneQr}>
                   <QrCode className="h-4 w-4" aria-hidden="true" />
                   <span>{t("生成二维码")}</span>
                 </Button>

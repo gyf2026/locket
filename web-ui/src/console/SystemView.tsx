@@ -26,7 +26,7 @@ import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiDownloadBlob, apiGet, apiPost, archiveRequest } from "../lib/api";
-import { fmtBytes, fmtTime, kindLabel, todayStr } from "../lib/format";
+import { fmtBytes, fmtTime, kindLabel, parseNumber, todayStr } from "../lib/format";
 import type {
   ArchiveImportResult,
   ArchivePreview,
@@ -90,6 +90,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   // General form
   const [intervalMin, setIntervalMin] = useState("10");
   const [audioHours, setAudioHours] = useState("24");
+  const [busyGeneral, setBusyGeneral] = useState(false);
   const [timezone, setTimezone] = useState("");
 
   // Online update state
@@ -454,16 +455,28 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   };
 
   const handleSaveGeneral = async () => {
-    await act(
-      () =>
-        apiPost("/api/admin/general", {
-          summarize_interval_minutes: Number(intervalMin),
-          audio_hours: Number(audioHours),
-          timezone: timezone.trim(),
-        }),
-      t("已保存"),
-    );
-    await loadData();
+    if (busyGeneral) return;
+    const interval = parseNumber(intervalMin);
+    const hours = parseNumber(audioHours);
+    if (interval === null || hours === null) {
+      toast(t("请输入有效的数字"), true);
+      return;
+    }
+    setBusyGeneral(true);
+    try {
+      await act(
+        () =>
+          apiPost("/api/admin/general", {
+            summarize_interval_minutes: interval,
+            audio_hours: hours,
+            timezone: timezone.trim(),
+          }),
+        t("已保存"),
+      );
+      await loadData();
+    } finally {
+      setBusyGeneral(false);
+    }
   };
 
   const handleToggleAutostart = async (enabled: boolean) => {
@@ -900,7 +913,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               </div>
 
               <div>
-                <Button variant="primary" onClick={handleSaveGeneral}>
+                <Button variant="primary" disabled={busyGeneral} onClick={handleSaveGeneral}>
                   {t("保存")}
                 </Button>
               </div>

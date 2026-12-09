@@ -179,3 +179,13 @@ export function clientLabel(id: string, t: TranslateFn): string {
   };
   return localized[key] ?? trimmed;
 }
+
+/**
+ * 把输入框文本转成有限数字;空串或不是数字时返回 null,由调用方提示后不再提交。
+ */
+export function parseNumber(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}

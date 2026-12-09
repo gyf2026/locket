@@ -1068,6 +1068,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   });
   const [editPromptLang, setEditPromptLang] = useState<"zh" | "en">(lang);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editDirty, setEditDirty] = useState(false);
   const [copiedEditPrompt, setCopiedEditPrompt] = useState(false);
 
   // Global instructions state
@@ -1247,6 +1248,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const handleEditScopesChange = (nextScopes: string[]) => {
+    setEditDirty(true);
     setEditingScopes(nextScopes);
     setEditingSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
   };
@@ -1364,6 +1366,7 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   const openEditModal = async (tok: TokenInfo) => {
     setEditingToken(tok);
+    setEditDirty(false);
     setLoadingDetail(true);
     setEditingDetail(null);
     const fallbackScopes = expandScopesForEditor(tok.scopes);
@@ -1420,6 +1423,19 @@ export function AgentsView({ live }: AgentsViewProps) {
     }
   };
 
+  const closeEdit = async () => {
+    if (editDirty) {
+      const ok = await confirm({
+        title: t("放弃未保存的修改？"),
+        message: t("关闭后这些修改不会保存。"),
+        confirmLabel: t("放弃修改"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setEditingToken(null);
+  };
+
   const handleSaveEdit = async () => {
     if (!editingToken) return;
     setSavingEdit(true);
@@ -1438,6 +1454,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         t("权限与提示词已更新，立即生效（令牌不变）"),
       );
       if (res) {
+        setEditDirty(false);
         setEditingToken(null);
         await loadTokensAndLog();
       }
@@ -2340,14 +2357,14 @@ export function AgentsView({ live }: AgentsViewProps) {
       {/* Edit Permissions, Sync Policy & Prompt Modal */}
       <Modal
         open={editingToken !== null}
-        onClose={() => setEditingToken(null)}
+        onClose={closeEdit}
         title={
           editingToken ? `${t("权限与提示词")} · ${editingToken.name}` : t("权限与提示词")
         }
         maxWidthClass="max-w-3xl"
         footer={
           <>
-            <Button onClick={() => setEditingToken(null)}>{t("取消")}</Button>
+            <Button onClick={closeEdit}>{t("取消")}</Button>
             <Button
               variant="primary"
               disabled={savingEdit || loadingDetail}
@@ -2377,9 +2394,10 @@ export function AgentsView({ live }: AgentsViewProps) {
               scopes={editingScopes}
               policy={editingSyncPolicy}
               isCloudLlm={Boolean(editingDetail?.llm_is_cloud ?? isCloudLlm)}
-              onChange={(next) =>
-                setEditingSyncPolicy(clampSyncPolicyWithScopes(next, editingScopes))
-              }
+              onChange={(next) => {
+                setEditDirty(true);
+                setEditingSyncPolicy(clampSyncPolicyWithScopes(next, editingScopes));
+              }}
             />
 
             <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
@@ -2409,9 +2427,10 @@ export function AgentsView({ live }: AgentsViewProps) {
                   <Button
                     size="sm"
                     disabled={!isCustomEditPrompt}
-                    onClick={() =>
-                      setEditingCustomPrompt((prev) => ({ ...prev, [editPromptLang]: null }))
-                    }
+                    onClick={() => {
+                      setEditDirty(true);
+                      setEditingCustomPrompt((prev) => ({ ...prev, [editPromptLang]: null }));
+                    }}
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t("恢复默认模板")}</span>
@@ -2431,12 +2450,13 @@ export function AgentsView({ live }: AgentsViewProps) {
                 rows={10}
                 className="lk-input w-full font-mono text-xs leading-relaxed"
                 value={activeEditPromptText}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setEditDirty(true);
                   setEditingCustomPrompt((prev) => ({
                     ...prev,
                     [editPromptLang]: e.target.value,
-                  }))
-                }
+                  }));
+                }}
               />
               <p className="m-0 text-[11px] text-[var(--text-muted)]">
                 {t("可直接编辑当前语言提示词；点击「恢复默认模板」将随上方权限与同步设置自动生成。")}

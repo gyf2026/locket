@@ -28,7 +28,7 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiBinary, apiGet, apiIngestFile, apiPost, apiVoiceRecordingBlobUrl } from "../lib/api";
 import { recordPcm } from "../lib/audioRecorder";
-import { fmtTime, micStateLabel } from "../lib/format";
+import { fmtTime, micStateLabel, parseNumber } from "../lib/format";
 import type {
   AsrDownloadStatus,
   AudioDevice,
@@ -478,11 +478,16 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   };
 
   const handleSaveMerge = async (nextEnabled = mergeEnabled) => {
+    const similarity = parseNumber(mergeThreshold);
+    if (similarity === null) {
+      toast(t("请输入有效的数字"), true);
+      return;
+    }
     await act(
       () =>
         apiPost("/api/admin/merge", {
           enabled: nextEnabled,
-          min_similarity: Number(mergeThreshold),
+          min_similarity: similarity,
         }),
       t("已保存"),
     );
@@ -559,7 +564,11 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
   // Handlers: Voice
   const saveThreshold = async (): Promise<boolean> => {
-    const value = Number(thresholdInput);
+    const value = parseNumber(thresholdInput);
+    if (value === null) {
+      toast(t("请输入有效的数字"), true);
+      return false;
+    }
     if (value === savedThreshold) return true;
     const res = await act(() => apiPost("/api/admin/speaker", { threshold: value }), t("已保存"));
     if (!res) {

@@ -7,10 +7,11 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { SegmentedControl } from "../components/SegmentedControl";
+import { useToast } from "../components/Toast";
 import { CaptureView } from "./CaptureView";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
-import { splitTags } from "../lib/format";
+import { parseNumber, splitTags } from "../lib/format";
 import type { SearchSettings, SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { CONSOLE_TABS } from "../lib/nav";
@@ -27,6 +28,7 @@ export interface ModelsViewProps {
 export function ModelsView({ route, live }: ModelsViewProps) {
   const { t, tb } = useI18n();
   const confirm = useConfirm();
+  const { toast } = useToast();
   const act = useConsoleAction(live);
   const queryTab = route.params.get("tab");
   const activeTab = queryTab === "asr" || queryTab === "voice" || queryTab === "media" ? queryTab : "llm";
@@ -36,6 +38,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busySwitch, setBusySwitch] = useState<string | null>(null);
+  const [busySearch, setBusySearch] = useState(false);
   const [vocabText, setVocabText] = useState("");
   const [focusText, setFocusText] = useState("");
   const [ignoreText, setIgnoreText] = useState("");
@@ -110,21 +113,38 @@ export function ModelsView({ route, live }: ModelsViewProps) {
   };
 
   const handleSearchToggle = async (enabled: boolean) => {
-    await act(
-      () => apiPost("/api/admin/search_settings", { enabled }),
-      enabled ? t("已开启语义检索") : t("已关闭语义检索"),
-    );
-    const next = await apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null);
-    if (next) setFetchedSearch(next);
+    if (busySearch) return;
+    setBusySearch(true);
+    try {
+      await act(
+        () => apiPost("/api/admin/search_settings", { enabled }),
+        enabled ? t("已开启语义检索") : t("已关闭语义检索"),
+      );
+      const next = await apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null);
+      if (next) setFetchedSearch(next);
+    } finally {
+      setBusySearch(false);
+    }
   };
 
   const handleSearchDownload = async () => {
-    await act(() => apiPost("/api/admin/search_settings/download", {}), t("开始下载"));
-    const next = await apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null);
-    if (next) setFetchedSearch(next);
+    if (busySearch) return;
+    setBusySearch(true);
+    try {
+      await act(() => apiPost("/api/admin/search_settings/download", {}), t("开始下载"));
+      const next = await apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null);
+      if (next) setFetchedSearch(next);
+    } finally {
+      setBusySearch(false);
+    }
   };
 
   const handleSaveRules = async () => {
+    const gap = parseNumber(gapMinutes);
+    if (gap === null) {
+      toast(t("请输入有效的数字"), true);
+      return;
+    }
     setSavingRules(true);
     try {
       const vocab = splitTags(vocabText.replace(/\r?\n/g, ","));
@@ -134,7 +154,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
             vocabulary: vocab,
             focus: focusText.trim(),
             ignore: ignoreText.trim(),
-            window_gap_minutes: Number(gapMinutes),
+            window_gap_minutes: gap,
           }),
         t("整理规则已保存并立即生效"),
       );
@@ -382,6 +402,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
               <input
                 type="checkbox"
                 checked={search.enabled}
+                disabled={busySearch}
                 onChange={(e) => handleSearchToggle(e.target.checked)}
               />
               <span>{t("开启语义检索")}</span>
@@ -437,7 +458,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
 
             {(search.state === "missing" || search.state === "error") && (
               <div>
-                <Button onClick={handleSearchDownload}>
+                <Button disabled={busySearch} onClick={handleSearchDownload}>
                   <Download className="h-4 w-4" aria-hidden="true" />
                   <span>{search.state === "error" ? t("重试下载") : t("下载模型")}</span>
                 </Button>

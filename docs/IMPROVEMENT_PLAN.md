@@ -21,7 +21,7 @@
 | 维度 | 首版 P0 | 当前状态 |
 |---|---|---|
 | 后端 | 6 | ✅ 6/6 已完成（B-1 ~ B-6） |
-| 前端（功能与一致性） | 7 | ✅ 5/7 已完成（F-1、F-2、F-4、F-6、F-7）；🟡 F-5 基本完成；⬜ F-3 仍有效 |
+| 前端（功能与一致性） | 7 | ✅ 6/7 已完成（F-1、F-2、F-3、F-4、F-6、F-7）；🟡 F-5 基本完成 |
 | 客户端（桌面 / 手机 / 固件） | 5 | ✅ 5/5 已完成（C-1 ~ C-5） |
 | 网页端美化 | 4 阶段 + 10 条快速项 | ⬜ 未开始（Phase 1 前提 `@theme` 仍为 0 处） |
 
@@ -101,7 +101,7 @@
 | B-22 | CLI 能力明显弱于 Web；两个令牌命令默认值不一致 | 🟡 | `cli.py:909` `backup` 已含恢复；仍无 `update` / `search` / `day` / `trash` / `archive` / `organize` 子命令 | M |
 | B-23 | `doctor` 缺运行时健康检查 | 🟡 | `doctor.py:70-73` 已加「转写线程已死」；**剩余** `backlog` / `updates` / `voice_pending` | S |
 | B-24 | `/api/admin/events` 每 2 秒为每个客户端重算全套状态并 `os.walk` 模型目录 | ⬜ | `admin_api.py:545-586` 仍是 `asyncio.sleep(2.0)` 循环；`asr_models.py:227` 仍 `os.walk` | S/M |
-| B-25 | `/api/admin/ask` 把模型失败当 200 正常回答；`int()` 异常原文返回 | ❓ | `admin.py:1655` `ask` / `:1672` `ask_stream` 未逐行复核 | S |
+| B-25 | `/api/admin/ask` 把模型失败当 200 正常回答；`int()` 异常原文返回 | ✅ | 复核后只有前半句成立：非流式 `/ask` 模型失败改为 502 `upstream_error`（`agent.py` 的 `AgentResult.error`、`admin.py` 的 `UpstreamError`）；流式 `/ask/stream` 原本已发 `error` 事件；`int()` 原文返回未发现 | S |
 | B-26 | `desktop-console` 令牌每次打开数据库被静默升级为 owner | ⬜ | `store.py:529-533` 仍执行 `UPDATE tokens SET scopes = 'admin,delete,owner,read,write' WHERE client = 'desktop-console'` | S |
 | B-27 | 更新器无取消 / 断点续传；备份失败仍继续；成功后丢弃回滚目录 | 🟡 | `updater.py:696-697` 已有 `rollback_dir`；无 `cancel()`；回滚目录保留策略未复核 | M |
 
@@ -119,7 +119,7 @@
 |---|---|---|---|---|
 | F-1 | 手机录音页令牌被吊销后无限重连 | ✅ | 页面重构为 `record/usePhoneRecorder.ts` + `record/recordingApi.ts`（稳定错误码，如 `recording_unauthorized`）+ `record/recordingQueue.ts`；`usePhoneRecorder.ts:179` 对 `recording_paused` / `recording_disabled` 停麦 | M |
 | F-2 | 「问记忆」历史明文常驻 localStorage，退出登录不清除 | ✅ | `journal/AskView.tsx:91,126` 改用 `sessionStorage`；新增 `lib/askHistory.ts` | S |
-| F-3 | 来源详情「记忆」范围分页 offset 用过滤后长度，会漏记录 | ⬜ | `journal/SourcesView.tsx:147` 仍 `offset: String(items.length)`，`:129,151` 仍客户端过滤（`:154` 已加去重） | S |
+| F-3 | 来源详情「记忆」范围分页 offset 用过滤后长度，会漏记录 | ✅ | 复核后实际表现是重复拉取与「加载更多」空转（按 id 去重，并不漏记录）；`journal/SourcesView.tsx` 改用已拉取的原始条数 `rawCount` 做 offset | S |
 | F-4 | 控制台 6 个视图加载失败后整页空白 | ✅ | 新增 `console/ConsoleLoadError.tsx`（Banner + 「重新加载」），6 个视图全部接入：`ModelsView.tsx:146`、`AgentsView.tsx:1534`、`OverviewView.tsx:144`、`CaptureView.tsx:380`、`DevicesView.tsx`、`SystemView.tsx` | M |
 | F-5 | 体检「前往检查」忽略后端 `action`；深链落到错误页签 | 🟡 | 已补 `types.ts:513 action_hash`、`SystemView.tsx:492` 优先用 `action_hash`、`router.ts:42-47,78-110` 补齐 capture / devices / models 映射。**剩余**：深度体检 `probe=1`、CLI 命令用 CopyBox 展示、快速 / 深度体检拆分 | M |
 | F-6 | 局域网 HTTP 下所有「复制」按钮必然失败 | ✅ | 新增 `lib/copyText.ts`，`components/CopyBox.tsx:1,21` 统一调用 | S |
@@ -131,10 +131,10 @@
 - ⬜ F-8 令牌输入错误无反馈，且错误令牌被回填（`TokenPrompt.tsx:14,17-21`；`App.tsx:28-32,63-67`）→ error 态、标红并清空（S）
 - ❓ F-9 非 owner 用户看到全部 owner-only 操作（`consoleHelpers.tsx:41-47`；`/api/admin/session` 只暴露 `can_delete_day`）→ session 返回 `scopes`，按 scope 禁用；`ApiError` 识别 `owner_only`（M）
 - 🟡 F-10 错误态覆盖不一致 → toast 类已统一走 `showError(err)` → `te(err)`（按 `code` 翻译），加载失败统一 `ConsoleLoadError`。**剩余**：实时状态轮询 / SSE 断线提示仍是技术原文（`useLiveStatus.ts:70,194`），归第 3 批（M）
-- ❓ F-11 3 处请求竞态无取消 / 序号保护（`CommitmentsView.tsx:61-88`、`ProjectsView.tsx:325-369`、`MemoryInspectorDrawer.tsx:95-134`）（M）
-- ❓ F-12 未保存的编辑被静默丢弃（`MemoryInspectorDrawer.tsx:75-93`、`AgentsView.tsx:2332`、`ProjectsView.tsx:889`）（S）
-- ❓ F-13 开关 / 生成类按钮可重复提交（`ModelsView.tsx:105-118`、`DevicesView.tsx:285-293`、`SystemView.tsx:462-468`）（S）
-- ❓ F-14 数字 / 必填项无前端校验，发出 `NaN` / `null`（`ModelsView.tsx:120-138`、`CaptureView.tsx:462-472,543-553`、`SystemView.tsx:449-460`、`LlmConfigForm.tsx:173-191`、`AgentsView.tsx:1334-1356`）（M）
+- ✅ F-11 3 处请求竞态无取消 / 序号保护 → 复核成立。`CommitmentsView`、`ProjectsView`（列表与详情）、`MemoryInspectorDrawer`（转写与修改历史）的加载函数加序号保护，只让最后一次请求写回
+- ✅ F-12 未保存的编辑被静默丢弃 → 复核成立。记忆抽屉、编辑项目弹窗、接入「权限与提示词」弹窗关闭前对未保存修改弹确认
+- ✅ F-13 开关 / 生成类按钮可重复提交 → 复核成立。语义检索开关与下载、手机二维码、保存通用设置加忙碌状态并禁用按钮
+- ✅ F-14 数字 / 必填项无前端校验，发出 `NaN` / `null` → 复核后真实缺口只有数字输入（整理间隔、音频保留时长、合并阈值、声纹阈值）；`LlmConfigForm`、`AgentsView` 所列行号处没有该问题。新增 `parseNumber` 在提交前拦截并提示
 
 **一致性（文案、术语、样式）**
 - ✅ F-15 「暂停 / 恢复收音」3 套文案 → 已统一为「暂停接收 / 恢复接收」（服务端）与「暂停麦克风 / 恢复麦克风」（本机），证据见 X4
@@ -374,8 +374,9 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 
 ### 第 3 批 · 可观测性与可恢复性（4–6 天）
 
-- B-12 长任务进度 / 取消 / 重试；B-15 写锁重试；B-16 回执清理与丢帧计数；B-17 小智重连竞态；B-23 `doctor` 补 backlog / updates / voice_pending；B-24 事件推送降载；B-25 `/api/admin/ask` 失败语义；B-27 更新器取消与回滚保留。
-- 前端：F-3 分页 offset 修正；F-9 按 scope 禁用；F-11 ~ F-14 竞态 / dirty / busy / 校验。
+- **已完成（2026-12-09）**：B-25 `/api/admin/ask` 失败语义；F-3 分页 offset 修正；F-11 ~ F-14 竞态 / dirty / busy / 校验。回归：后端 `uv run pytest` 718 通过 / 1 跳过；前端 `tsc --noEmit` 0 错误、构建成功；桌面 30/30。
+- B-12 长任务进度 / 取消 / 重试；B-15 写锁重试；B-16 回执清理与丢帧计数；B-17 小智重连竞态；B-23 `doctor` 补 backlog / updates / voice_pending；B-24 事件推送降载；B-27 更新器取消与回滚保留。
+- 前端：F-9 按 scope 禁用；F-10 实时状态断线提示。
 - 客户端：C-8 诊断入口与开机自启；C-11 队列预警；C-12 时间戳；C-21 配对信息与解除配对。
 - **验收**：`locket doctor` 能发现「转写线程已死 / 积压 / 有更新 / 待确认声纹」；控制台可一键恢复备份（已具备）；范围删除不动画像且可恢复（已具备）。
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -21,6 +21,7 @@ import { Badge, type BadgeTone } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
 import { SegmentedControl } from "../components/SegmentedControl";
@@ -280,6 +281,7 @@ function DecisionRow({
 export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewProps) {
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
+  const confirm = useConfirm();
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
   const [queryInput, setQueryInput] = useState("");
@@ -311,6 +313,22 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
   const [editBlockers, setEditBlockers] = useState("");
   const [editNextSteps, setEditNextSteps] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editBaseline, setEditBaseline] = useState("");
+  const editDirty =
+    editBaseline !== "" &&
+    editBaseline !== JSON.stringify([editName, editStatus, editStage, editGoal, editWhere, editBlockers, editNextSteps]);
+  const closeEdit = async () => {
+    if (editDirty) {
+      const ok = await confirm({
+        title: t("放弃未保存的修改？"),
+        message: t("关闭后这些修改不会保存。"),
+        confirmLabel: t("放弃修改"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setEditOpen(false);
+  };
 
   // Manual Merge modal
   const [mergeOpen, setMergeOpen] = useState(false);
@@ -322,7 +340,12 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
     setSelectedId(selectedParam ?? null);
   }, [selectedParam]);
 
+  // 筛选或选中项变化时会连续发起请求;只让最后一次请求写回,避免显示旧项目的数据。
+  const listSeq = useRef(0);
+  const detailSeq = useRef(0);
+
   const loadListAndSuggestions = useCallback(async () => {
+    const seq = ++listSeq.current;
     setLoading(true);
     try {
       const qs = new URLSearchParams({ status: statusFilter });
@@ -336,18 +359,21 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
         ),
         apiGet<{ items: ProjectMergeRecord[] }>("/api/admin/projects/merges"),
       ]);
+      if (seq !== listSeq.current) return;
       setMergeHistory(historyRes.items ?? []);
       setProjects(projRes.items ?? []);
       setSuggestions(sugRes.items ?? []);
     } catch (err) {
+      if (seq !== listSeq.current) return;
       showError(err);
     } finally {
-      setLoading(false);
+      if (seq === listSeq.current) setLoading(false);
     }
   }, [statusFilter, query, showError]);
 
   const loadDetail = useCallback(
     async (idOrSlug: string) => {
+      const seq = ++detailSeq.current;
       setDetailLoading(true);
       try {
         const res = await apiGet<{
@@ -355,14 +381,16 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
           updates: WorkUpdate[];
           facts: ProfileFact[];
         }>(`/api/admin/projects/detail?${new URLSearchParams({ id: idOrSlug })}`);
+        if (seq !== detailSeq.current) return;
         setDetailProject(res.project);
         setDetailUpdates(res.updates ?? []);
         setDetailFacts(res.facts ?? []);
       } catch (err) {
+        if (seq !== detailSeq.current) return;
         showError(err);
         setDetailProject(null);
       } finally {
-        setDetailLoading(false);
+        if (seq === detailSeq.current) setDetailLoading(false);
       }
     },
     [showError],
@@ -462,6 +490,17 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
     setEditWhere(detailProject.where_to_resume || "");
     setEditBlockers((detailProject.blockers || []).join("\n"));
     setEditNextSteps((detailProject.next_steps || []).join("\n"));
+    setEditBaseline(
+      JSON.stringify([
+        detailProject.display_name || "",
+        (detailProject.status as ProjectStatus) || "active",
+        detailProject.stage || "",
+        detailProject.goal || "",
+        detailProject.where_to_resume || "",
+        (detailProject.blockers || []).join("\n"),
+        (detailProject.next_steps || []).join("\n"),
+      ]),
+    );
     setEditOpen(true);
   };
 
@@ -888,11 +927,11 @@ export function ProjectsView({ selectedParam, refreshSignal = 0 }: ProjectsViewP
         {/* Owner Edit Project Modal */}
         <Modal
           open={editOpen}
-          onClose={() => setEditOpen(false)}
+          onClose={closeEdit}
           title={t("编辑项目状态")}
           footer={
             <>
-              <Button onClick={() => setEditOpen(false)}>{t("取消")}</Button>
+              <Button onClick={closeEdit}>{t("取消")}</Button>
               <Button variant="primary" disabled={savingEdit} onClick={handleSaveEdit}>
                 {savingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                 <span>{t("保存")}</span>

@@ -3,6 +3,10 @@ import { JOURNAL_UI } from "./journal_dict";
 
 export const SHARED_UI: Record<string, string> = {
   "Agent": "Agent",
+  "放弃未保存的修改？": "Discard unsaved changes?",
+  "关闭后这些修改不会保存。": "These changes will not be saved if you close now.",
+  "放弃修改": "Discard changes",
+  "请输入有效的数字": "Please enter a valid number",
   "{0} 段录音转写失败": "{0} recording(s) failed transcription",
   "语音识别失败": "Speech recognition failed",
   "转写结果保存失败": "Could not save the transcript",

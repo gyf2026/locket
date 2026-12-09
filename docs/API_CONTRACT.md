@@ -65,6 +65,8 @@
 
 网页另有客户端伪码 `unsupported`，表示浏览器不支持某项能力，由客户端自己生成。
 
+模型调用失败：非流式 `POST /api/admin/ask` 返回 502 `upstream_error`；流式 `POST /api/admin/ask/stream` 发送 `{"type": "error", "message": …}` 事件后结束。
+
 ### 客户端处理规则
 
 - 按 `code` 分支和翻译；`retry` 为 `false` 时停止重试并把片段标为失败。
