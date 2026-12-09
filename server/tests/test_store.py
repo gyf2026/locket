@@ -1,4 +1,6 @@
 import sqlite3
+import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -352,3 +354,44 @@ def test_migrate_v7_to_v8_backfills_memory_sources(tmp_path: Path) -> None:
         assert [s["name"] for s in by_id["m:12"].sources or []] == ["kiro"]
     finally:
         reopened.close()
+
+
+# --- 写锁:别的进程占着锁时退避重试 ---
+
+
+def test_write_waits_for_a_lock_held_by_another_process(store: Store) -> None:
+    """另一个进程(例如 stdio 模式的 MCP)占着写锁时,写事务退避重试,而不是直接抛 locked。"""
+    store._conn.execute("PRAGMA busy_timeout = 50")  # 缩短单次等待,免得测试等满 5 秒
+    holding = threading.Event()
+    released = threading.Event()
+
+    def hold_then_release() -> None:  # sqlite 连接只能在创建它的线程里用,所以在子线程里开
+        holder = sqlite3.connect(store.db_path, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        holding.set()
+        time.sleep(0.5)
+        holder.execute("COMMIT")
+        holder.close()
+        released.set()
+
+    threading.Thread(target=hold_then_release, daemon=True).start()
+    assert holding.wait(5)
+    store.set_status("probe", {"ok": True})  # 锁在 0.5 秒后放开,前两次尝试都会失败
+    assert released.wait(5)
+    assert store.get_status()["probe"]["value"] == {"ok": True}
+
+
+def test_write_gives_up_after_the_retries(store: Store) -> None:
+    store._conn.execute("PRAGMA busy_timeout = 50")
+    holder = sqlite3.connect(store.db_path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        started = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            store.set_status("probe", {"ok": True})
+        assert time.monotonic() - started >= 0.3 + 0.6 + 1.2  # 三次退避都等过
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    store.set_status("probe", {"ok": True})  # 锁放开后照常能写
+    assert store.get_status()["probe"]["value"] == {"ok": True}

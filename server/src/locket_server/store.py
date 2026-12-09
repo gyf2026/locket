@@ -12,6 +12,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -47,6 +48,8 @@ GENERIC_DIR_BASENAMES = frozenset({
 })
 
 SCHEMA_VERSION = 17
+WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
+WRITE_LOCK_BACKOFF_S = 0.3
 MAX_PENDING_DEVICES = 32
 SCOPES = ALL_SCOPES  # 细粒度权限与旧版聚合权限
 OWNER_SCOPE = "owner"  # 用户本人。只能用命令行创建(add_token 的 allow_owner),网页和 MCP 不能创建
@@ -540,10 +543,21 @@ class Store:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA synchronous = NORMAL")
 
+    def _begin_immediate(self) -> None:
+        """拿到写锁。别的进程(MCP、CLI)正在写时,sqlite 等满 busy_timeout 会抛 locked,这里退避重试。"""
+        for attempt in range(WRITE_LOCK_RETRIES + 1):
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as err:
+                if attempt == WRITE_LOCK_RETRIES or "locked" not in str(err):
+                    raise
+                time.sleep(WRITE_LOCK_BACKOFF_S * (2**attempt))
+
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._begin_immediate()
             try:
                 yield self._conn
             except BaseException:
