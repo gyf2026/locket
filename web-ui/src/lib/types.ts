@@ -73,6 +73,7 @@ export interface StatusResponse {
   };
   sources: SourceStatus[];
   pipeline: {
+    alive?: boolean;
     queued?: number;
     processed?: number;
     failed?: number;
@@ -635,6 +636,7 @@ export interface VoiceDeviceItem {
 export interface PendingVoiceprint {
   id: number;
   audio_id: number;
+  audio_available?: boolean;
   source: string;
   device_kind: string;
   duration_s: number;

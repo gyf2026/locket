@@ -22,7 +22,11 @@ let progressMessage = "";
 let capture;
 let packets = [];
 let startedAt = 0;
+let recordingId;
 let pendingWrite = Promise.resolve();
+let writeError;
+let stopping;
+let starting;
 let voicePanelOpen = false;
 let voiceRecording = false;
 let voiceBusy = false;
@@ -40,6 +44,7 @@ let backendRestartPreviousVersion = "";
 let backendPollStartedAt = 0;
 const BACKEND_POLL_TIMEOUT_MS = 180_000;
 const CLIP_PACKETS = 100;
+const CHECKPOINT_PACKETS = 20;
 const VOICE_MAX_S = 25;
 
 function viaLabel(config) {
@@ -140,9 +145,10 @@ function render(status = current) {
   ui.admin.disabled = busy || !canOpenConsole;
   ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken;
   ui["console-tip"].textContent = t(tokenCopied ? "令牌已复制，请粘贴到网页控制台的登录框。" : consoleTip);
-  const { pending, uploading, error } = current?.upload || {};
+  const { pending, failed, uploading, error } = current?.upload || {};
+  ui["open-failed-recordings"].hidden = !failed;
   ui.retry.disabled = busy || !isConnected || !pending || uploading || isVoiceActive;
-  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).map(t).join(" · ");
+  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", failed ? `上传失败 ${failed} 段（原件已保留）` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).map(t).join(" · ");
 
   const appVer = current?.appVersion || "—";
   ui["client-version-label"].textContent = t(`客户端 v${appVer}`);
@@ -202,7 +208,7 @@ async function task(action) {
   }
 }
 
-function submitClip() {
+function submitClip(final = true) {
   if (!packets.length) return;
   const all = new Uint8Array(packets.reduce((size, data) => size + data.byteLength, 0));
   let offset = 0;
@@ -211,15 +217,29 @@ function submitClip() {
     offset += data.byteLength;
   }
   const at = startedAt;
-  startedAt += Math.round(all.byteLength / 32);
-  packets = [];
-  pendingWrite = pendingWrite.then(() => api.enqueue(all.buffer, at)).catch(error => {
+  const id = recordingId ??= Array.from(crypto.getRandomValues(new Uint8Array(12)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+  if (final) {
+    startedAt += Math.round(all.byteLength / 32);
+    packets = [];
+    recordingId = undefined;
+  }
+  pendingWrite = pendingWrite.then(() => api.enqueue(all.buffer, at, id, final)).catch(error => {
+    writeError = error;
     message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
-    if (capture) void stop();
+    if (capture && !stopping) void stop().catch(() => {});
   });
 }
 
-async function start() {
+function start() {
+  if (starting) return starting;
+  starting = startCapture().finally(() => { starting = undefined; });
+  return starting;
+}
+
+async function startCapture() {
+  if (stopping) await stopping;
+  writeError = undefined;
   await api.setRecording(true);
   let stream;
   let context;
@@ -232,9 +252,10 @@ async function start() {
     });
     startedAt = Date.now();
     node.port.onmessage = ({ data }) => {
-      if (!capture) return;
+      if (!capture || !(data instanceof ArrayBuffer)) return;
       packets.push(data);
       if (packets.length >= CLIP_PACKETS) submitClip();
+      else if (packets.length % CHECKPOINT_PACKETS === 0) submitClip(false);
     };
     const source = context.createMediaStreamSource(stream);
     const mutedOutput = context.createGain();
@@ -242,7 +263,7 @@ async function start() {
     source.connect(node).connect(mutedOutput).connect(context.destination);
     await context.resume();
     capture = { stream, context, source, node };
-    stream.getAudioTracks()[0]?.addEventListener("ended", () => { if (capture) void stop(); }, { once: true });
+    stream.getAudioTracks()[0]?.addEventListener("ended", () => { if (capture) void stop().catch(() => {}); }, { once: true });
   } catch (error) {
     try {
       stream?.getTracks().forEach(track => track.stop());
@@ -254,22 +275,52 @@ async function start() {
   }
 }
 
-async function stop() {
-  if (!capture) return;
+function stop() {
+  if (stopping) return stopping;
+  if (!capture) return Promise.resolve();
   const { stream, context, source, node } = capture;
-  capture = undefined;
-  try {
-    node.port.onmessage = null;
-    stream.getTracks().forEach(track => track.stop());
-    source.disconnect();
-    submitClip();
-    await pendingWrite;
-    await context.close();
-  } finally {
-    await api.setRecording(false);
-    render();
-  }
+  stopping = (async () => {
+    try {
+      // The worklet sends its partial packet before acknowledging this request.
+      const workletFlushed = await new Promise(resolve => {
+        const timeout = window.setTimeout(() => resolve(false), 500);
+        const receive = ({ data }) => {
+          if (data?.type !== "flushed") return;
+          window.clearTimeout(timeout);
+          resolve(true);
+        };
+        node.port.addEventListener("message", receive);
+        node.port.postMessage("flush");
+      });
+      submitClip();
+      await pendingWrite;
+      if (writeError) throw writeError;
+      if (!workletFlushed) throw new Error("等待麦克风尾段超时，已保存收到的录音。");
+    } finally {
+      capture = undefined;
+      node.port.close();
+      stream.getTracks().forEach(track => track.stop());
+      source.disconnect();
+      try {
+        await context.close();
+      } finally {
+        await api.setRecording(false);
+        render();
+      }
+    }
+  })().finally(() => { stopping = undefined; });
+  return stopping;
 }
+
+api.onFlush(async id => {
+  try {
+    if (starting) await starting;
+    await stop();
+    await api.flushResult(id, null);
+  } catch (error) {
+    await api.flushResult(id, error.message);
+  }
+});
 
 async function connect() {
   connecting = true;
@@ -619,6 +670,7 @@ ui["pair-form"].onsubmit = event => {
 };
 ui.record.onclick = () => task(() => capture ? stop() : start());
 ui.retry.onclick = () => task(api.retry);
+ui["open-failed-recordings"].onclick = () => task(api.openFailedRecordings);
 ui.admin.onclick = () => task(() => api.openConsole("/console/overview"));
 ui["open-local-console"].onclick = () => task(api.openLocalConsole);
 ui["copy-token"].onclick = () => task(async () => {

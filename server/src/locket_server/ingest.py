@@ -23,15 +23,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from .asr import ASR, Transcript
 from .audio import SAMPLE_RATE, SAMPLE_WIDTH, duration_s, write_wav
 from .config import in_container
 from .segmenter import AudioSegment, Segmenter, SegmenterConfig
 from .overlap import BETTER_FACTOR, MERGE_SLACK_S, MergeConfig, is_duplicate, normalize
+from .permissions import has_scope
 from .speaker import SpeakerClusters
-from .store import Principal, Store, StoredSegment
+from .store import Store, StoredSegment
 from .timeutil import file_stamp, to_iso, utcnow
 
 if TYPE_CHECKING:
@@ -196,6 +197,9 @@ class Pipeline:
                 if job is None:
                     return
                 self._process(job)
+            except Exception as err:
+                self._counts["failed"] += 1
+                log.error("转写处理失败,保留录音 audio_id=%s 错误类型=%s", job.audio_id, type(err).__name__)
             finally:
                 self._q.task_done()
 
@@ -330,6 +334,7 @@ class Pipeline:
             "asr": self.asr.describe(),
             "speaker": self.labeler.describe() if self.labeler else "off",
             "queued": self._q.qsize(),
+            "alive": self._thread.is_alive(),
             **self._counts,
             "last_transcribed_at": self._last_transcribed_at,
         }
@@ -713,7 +718,7 @@ def bearer_token(header: str | None) -> str | None:
 
 
 def audio_router(ingest: Ingest, store: Store, enabled: Callable[[], bool] = lambda: True) -> APIRouter:
-    """enabled 每次连接时检查,在管理后台关闭流式接入后新连接被拒绝(4404)。"""
+    """流式接入开关和上传权限同样适用于已经连接的客户端。"""
     router = APIRouter()
 
     @router.websocket("/ws/audio")
@@ -722,26 +727,30 @@ def audio_router(ingest: Ingest, store: Store, enabled: Callable[[], bool] = lam
         if not enabled():
             await ws.close(code=4404, reason="流式音频接入已关闭,请在管理后台打开")
             return
-        principal, name = await _authenticate(ws, store)
+        token = await _recording_token(ws)
+        principal = await asyncio.to_thread(store.verify_token, token) if token else None
         if principal is None:
-            log.info("拒绝流式音频连接:令牌无效、已吊销或缺失(来自 %s)", ws.client.host if ws.client else "?")
-            await ws.close(code=4401, reason="需要令牌")
+            await ws.close(code=4401, reason="需要有效录音令牌")
             return
-        if "write" not in principal.scopes:
-            log.info("拒绝流式音频连接:令牌 %s 没有 write 权限", principal.name)
-            await ws.close(code=4403, reason="令牌没有 write 权限")
+        if (
+            not has_scope(principal, "transcript:write")
+            or await asyncio.to_thread(store.token_client_type, principal.name) == "desktop-console"
+        ):
+            await ws.close(code=4403, reason="令牌没有录音上传权限")
             return
-        source = name or ws.query_params.get("source") or principal.name
-        session = ingest.open(source, "device", voice_source=principal.name)
+        source = principal.name
+        session = ingest.open(source, "device", voice_source=source)
         loop = asyncio.get_running_loop()
         outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         session.notify = lambda msg: loop.call_soon_threadsafe(outbox.put_nowait, msg)
         sender = asyncio.create_task(_send_loop(ws, outbox))
         try:
-            await ws.send_json({"type": "ready", "source": source})
+            ready = {"type": "ready", "source": source}
+            await ws.send_json({**ready, "paused": True} if session.state.paused else ready)
             if session.state.paused:
                 await ws.send_json({"type": "pause", "on": True})
-            await _receive_loop(ws, session)
+            assert token is not None
+            await _receive_loop(ws, session, store, token, enabled)
         finally:
             sender.cancel()
             session.notify = None
@@ -758,25 +767,45 @@ async def _send_loop(ws: WebSocket, outbox: "asyncio.Queue[dict[str, Any]]") -> 
         return
 
 
-async def _authenticate(ws: WebSocket, store: Store) -> tuple[Principal | None, str | None]:
-    """优先用 Authorization 头;没有时等待第一条 hello 消息里的 token(方便固件实现)。"""
+async def _recording_token(ws: WebSocket) -> str | None:
+    """优先使用 Authorization，否则从第一条 hello 读取令牌。"""
     token = bearer_token(ws.headers.get("authorization"))
     if token:
-        return store.verify_token(token), None
+        return token
     try:
-        first = await asyncio.wait_for(ws.receive_text(), HELLO_TIMEOUT_S)
-        hello = json.loads(first)
-    except (TimeoutError, ValueError, KeyError, RuntimeError):
-        return None, None
-    if not isinstance(hello, dict) or hello.get("type") != "hello" or not hello.get("token"):
-        return None, None
-    device = hello.get("device")
-    return store.verify_token(str(hello["token"])), str(device) if device else None
+        hello = json.loads(await asyncio.wait_for(ws.receive_text(), HELLO_TIMEOUT_S))
+    except (TimeoutError, ValueError, KeyError, RuntimeError, WebSocketDisconnect):
+        return None
+    if not isinstance(hello, dict) or hello.get("type") != "hello":
+        return None
+    token = hello.get("token")
+    return token if isinstance(token, str) and token else None
 
 
-async def _receive_loop(ws: WebSocket, session: SourceSession) -> None:
+async def _receive_loop(
+    ws: WebSocket, session: SourceSession, store: Store, token: str, enabled: Callable[[], bool],
+) -> None:
+    loop = asyncio.get_running_loop()
+    next_check = loop.time() + 1
     while True:
-        msg = await ws.receive()
+        remaining = next_check - loop.time()
+        if remaining <= 0:
+            if not enabled():
+                await ws.close(code=4404, reason="流式音频接入已关闭")
+                return
+            principal = await asyncio.to_thread(store.verify_token, token)
+            if principal is None:
+                await ws.close(code=4401, reason="录音令牌已失效")
+                return
+            if not has_scope(principal, "transcript:write"):
+                await ws.close(code=4403, reason="令牌没有录音上传权限")
+                return
+            next_check = loop.time() + 1
+            remaining = 1
+        try:
+            msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
+        except TimeoutError:
+            continue
         if msg["type"] == "websocket.disconnect":
             return
         if msg.get("bytes") is not None:

@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from .ingest import bearer_token
 from .permissions import has_any_read
-from .service import InvalidInput, MemoryService
+from .service import InvalidInput, MemoryService, PermissionDenied
 from .xiaozhi import is_local_request
 from .store import Principal, Store
 
@@ -79,6 +79,8 @@ def dashboard_router(
             )
         except InvalidInput as err:
             raise HTTPException(400, str(err)) from None
+        except PermissionDenied as err:
+            raise HTTPException(403, str(err)) from None
 
     @router.get("/api/sources")
     def api_sources(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:
@@ -92,7 +94,10 @@ def dashboard_router(
         limit: int = Query(default=100, ge=1, le=200),
     ) -> dict[str, Any]:
         p = principal(request, token)
-        return {"topics": service.list_topic_directory(p, limit), "people": service.list_tags(p, "person", limit=limit)}
+        try:
+            return {"topics": service.list_topic_directory(p, limit), "people": service.list_tags(p, "person", limit=limit)}
+        except PermissionDenied as err:
+            raise HTTPException(403, str(err)) from None
 
     @router.get("/api/day")
     def api_day(request: Request, token: str | None = Query(default=None), date: str | None = None) -> dict[str, Any]:
@@ -101,6 +106,8 @@ def dashboard_router(
             return service.get_day(p, date)
         except InvalidInput as err:
             raise HTTPException(400, str(err)) from None
+        except PermissionDenied as err:
+            raise HTTPException(403, str(err)) from None
 
     @router.get("/api/days")
     def api_days(request: Request, token: str | None = Query(default=None), month: str | None = None) -> dict[str, Any]:
@@ -109,5 +116,7 @@ def dashboard_router(
             return service.get_days(p, month)
         except InvalidInput as err:
             raise HTTPException(400, str(err)) from None
+        except PermissionDenied as err:
+            raise HTTPException(403, str(err)) from None
 
     return router

@@ -13,8 +13,6 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $Repo = "gyf2026/locket"
-$DefaultMirror = "https://ghfast.top"
-$FallbackMirror = "https://gh-proxy.org"
 $Asset = "recorder-locket-windows-x64-setup.exe"
 $AsarAsset = "recorder-locket-app.asar"
 $ManifestAsset = "recorder-locket-manifest.json"
@@ -26,7 +24,8 @@ $BaseUrl = if ($env:LOCKET_VERSION) {
 }
 
 $Mirror = if ($env:LOCKET_MIRROR) { $env:LOCKET_MIRROR.Trim().TrimEnd("/") } else { "" }
-$DisableFallback = $Mirror -match "^(none|off|false|0)$"
+if ($Mirror -match "^(none|off|false|0)$") { $Mirror = "" }
+if ($Mirror -and $Mirror -notmatch "^https://[^/]+") { throw "The download mirror must use HTTPS." }
 
 function Invoke-FastDownload {
     param(
@@ -165,19 +164,11 @@ function Invoke-AssetDownload {
     param(
         [string]$FileName,
         [string]$DestPath,
-        [bool]$ShowProgress = $true
+        [bool]$ShowProgress = $true,
+        [switch]$Direct
     )
-    $urls = New-Object System.Collections.Generic.List[string]
-    if ($Mirror -and -not $DisableFallback) {
-        $urls.Add("$Mirror/$BaseUrl/$FileName")
-        $urls.Add("$BaseUrl/$FileName")
-    } elseif ($DisableFallback) {
-        $urls.Add("$BaseUrl/$FileName")
-    } else {
-        $urls.Add("$BaseUrl/$FileName")
-        $urls.Add("$DefaultMirror/$BaseUrl/$FileName")
-        $urls.Add("$FallbackMirror/$BaseUrl/$FileName")
-    }
+    $urls = @("$BaseUrl/$FileName")
+    if ($Mirror -and -not $Direct) { $urls += "$Mirror/$BaseUrl/$FileName" }
     $lastErr = $null
     foreach ($u in $urls) {
         try {
@@ -222,8 +213,8 @@ try {
         if ($LocalElectron) {
             Write-Host "Existing installation found; checking incremental update..."
             try {
-                Invoke-AssetDownload -FileName $ManifestAsset -DestPath $ManifestPath -ShowProgress $false
-                Invoke-AssetDownload -FileName "SHA256SUMS.txt" -DestPath $SumsPath -ShowProgress $false
+                Invoke-AssetDownload -FileName $ManifestAsset -DestPath $ManifestPath -ShowProgress $false -Direct
+                Invoke-AssetDownload -FileName "SHA256SUMS.txt" -DestPath $SumsPath -ShowProgress $false -Direct
                 $Manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
                 if ($Manifest.electronVersion -and ($Manifest.electronVersion.Trim() -eq $LocalElectron)) {
                     Write-Host "Runtime matches ($LocalElectron); downloading incremental code update (~150 KB)..."
@@ -276,8 +267,8 @@ try {
 
     $SetupPath = Join-Path $TempDir $Asset
     Write-Host "Downloading $Asset (multi-connection) and SHA256SUMS.txt..."
+    Invoke-AssetDownload -FileName "SHA256SUMS.txt" -DestPath $SumsPath -ShowProgress $false -Direct
     Invoke-AssetDownload -FileName $Asset -DestPath $SetupPath -ShowProgress $true
-    Invoke-AssetDownload -FileName "SHA256SUMS.txt" -DestPath $SumsPath -ShowProgress $false
 
     $Expected = Get-ExpectedSha256 -SumsPath $SumsPath -TargetName $Asset
     if (-not $Expected) {

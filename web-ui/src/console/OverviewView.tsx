@@ -1,3 +1,4 @@
+import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowRight, Cpu, Mic, Pause, Play, Radio, ShieldCheck, Users } from "lucide-react";
 import { Badge } from "../components/Badge";
@@ -30,9 +31,11 @@ export function OverviewView({ live }: OverviewViewProps) {
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [inputs, setInputs] = useState<InputSourceStatus[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busySource, setBusySource] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
+    setLoading(true);
     try {
       const [s, inp] = await Promise.all([
         apiGet<SettingsResponse>("/api/admin/settings"),
@@ -40,6 +43,9 @@ export function OverviewView({ live }: OverviewViewProps) {
       ]);
       setSettings(s);
       setInputs(inp.items ?? []);
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -133,6 +139,8 @@ export function OverviewView({ live }: OverviewViewProps) {
       setBusySource(null);
     }
   };
+
+  if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
   if (loading && !status) {
     return (

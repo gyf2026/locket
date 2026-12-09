@@ -720,7 +720,7 @@ class MemoryService:
         if "owner" not in p.scopes and not can_delete_any(p):
             raise PermissionDenied(f"令牌 {p.name} 没有 delete:any 权限，不能按时间范围删除")
         start, end = self._range(since, until)
-        return self.store.delete_range(start, end)
+        return self.store.delete_range(start, end, trash_actor=p.name)
 
     def forget(self, p: Principal, ids: list[str]) -> dict[str, int]:
         if not (can_delete_own(p) or can_delete_any(p)):

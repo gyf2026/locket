@@ -91,6 +91,32 @@ def test_pipeline_keeps_audio_on_asr_failure_without_logging_text(
     assert store.stats()["segments"] == 0
 
 
+def test_pipeline_continues_after_save_error(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    ingest = make_ingest(store, FakeASR(["first", "second"]))
+    source = store.ensure_source("mic", "mic")
+    add_segment = store.add_segment
+    attempts = 0
+
+    def fail_once(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("simulated write failure")
+        return add_segment(*args, **kwargs)
+
+    monkeypatch.setattr(store, "add_segment", fail_once)
+    try:
+        for at in (T0, T0 + timedelta(minutes=1)):
+            ingest.pipeline.submit(source, "mic", AudioSegment(speech(1), at, at + timedelta(seconds=1)))
+        assert ingest.pipeline.drain(3)
+        snapshot = ingest.pipeline.stats()
+        assert (snapshot["alive"], snapshot["processed"], snapshot["failed"]) == (True, 1, 1)
+        assert [m.text for m in store.search("second")] == ["second"]
+        assert len(list(store.audio_dir.iterdir())) == 2
+    finally:
+        ingest.shutdown()
+
+
 def test_pipeline_never_logs_transcript(store: Store, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     ingest = make_ingest(store, FakeASR(["绝密的会议内容"]))
@@ -276,7 +302,7 @@ def test_ws_streams_audio_with_header_token(ws_env: tuple[TestClient, Ingest, Fa
     ingest.pipeline.drain()
     items = store.search("设备说的话")
     assert len(items) == 1
-    assert items[0].source == "desk" and items[0].source_kind == "device"
+    assert items[0].source == "locket-desk" and items[0].source_kind == "device"
 
 
 def test_ws_hello_token_and_mute(ws_env: tuple[TestClient, Ingest, FakeASR], store: Store) -> None:
@@ -284,17 +310,29 @@ def test_ws_hello_token_and_mute(ws_env: tuple[TestClient, Ingest, FakeASR], sto
     token = store.add_token("locket-desk", ["write"])
     with client.websocket_connect("/ws/audio") as ws:
         ws.send_json({"type": "hello", "device": "pendant", "token": token})
-        assert ws.receive_json() == {"type": "ready", "source": "pendant"}
+        assert ws.receive_json() == {"type": "ready", "source": "locket-desk"}
         ws.send_json({"type": "mute", "on": True})
         assert ws.receive_json() == {"type": "mute", "on": True}
         status = {s["name"]: s for s in ingest.sources_status()}
-        assert status["pendant"]["muted"] is True
+        assert status["locket-desk"]["muted"] is True
         ws.send_bytes(speech(1.5) + silence(1.5))
         ws.send_json({"type": "mute", "on": False})
         ws.receive_json()
     ingest.pipeline.drain()
     assert fake.calls == []
     assert store.stats()["segments"] == 0
+
+
+def test_ws_fine_grained_token_and_live_revocation(ws_env, store: Store) -> None:
+    client, _, _ = ws_env
+    token = store.add_token("phone", ["transcript:write"])
+    with client.websocket_connect("/ws/audio?source=old-name") as ws:
+        ws.send_json({"type": "hello", "device": "other-name", "token": token})
+        assert ws.receive_json() == {"type": "ready", "source": "phone"}
+        store.revoke_token("phone")
+        with pytest.raises(WebSocketDisconnect) as err:
+            ws.receive_json()
+        assert err.value.code == 4401
 
 
 def test_ws_explicit_timestamp(ws_env: tuple[TestClient, Ingest, FakeASR], store: Store) -> None:
@@ -389,12 +427,12 @@ def test_ws_receives_pause_and_drops_audio(ws_env: tuple[TestClient, Ingest, Fak
     token = store.add_token("locket-desk", ["write"])
     with client.websocket_connect("/ws/audio?source=desk", headers={"Authorization": f"Bearer {token}"}) as ws:
         assert ws.receive_json()["type"] == "ready"
-        ingest.set_paused("desk", True)
+        ingest.set_paused("locket-desk", True)
         assert ws.receive_json() == {"type": "pause", "on": True}
         ws.send_bytes(speech(1.5) + silence(1.5))
         ws.send_json({"type": "ping"})
         assert ws.receive_json() == {"type": "pong"}  # 服务端按顺序处理消息:音频已处理(被丢弃)
-        ingest.set_paused("desk", False)
+        ingest.set_paused("locket-desk", False)
         assert ws.receive_json() == {"type": "pause", "on": False}
     ingest.pipeline.drain()
     assert fake.calls == []
@@ -402,7 +440,7 @@ def test_ws_receives_pause_and_drops_audio(ws_env: tuple[TestClient, Ingest, Fak
 
 def test_ws_paused_source_is_told_on_connect(ws_env: tuple[TestClient, Ingest, FakeASR], store: Store) -> None:
     client, ingest, _ = ws_env
-    ingest.set_paused("desk", True)
+    ingest.set_paused("locket-desk", True)
     token = store.add_token("locket-desk", ["write"])
     with client.websocket_connect("/ws/audio?source=desk", headers={"Authorization": f"Bearer {token}"}) as ws:
         assert ws.receive_json()["type"] == "ready"

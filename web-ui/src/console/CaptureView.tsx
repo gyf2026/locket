@@ -1,3 +1,4 @@
+import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
@@ -205,6 +206,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // Sources form state
   const [selectedDevice, setSelectedDevice] = useState("");
@@ -255,6 +257,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   const browserEnrollRef = useRef<HTMLElement>(null);
 
   const loadData = useCallback(async () => {
+    setLoading(true);
     try {
       const [s, devRes, v] = await Promise.all([
         apiGet<SettingsResponse>("/api/admin/settings"),
@@ -285,6 +288,9 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
         setThresholdInput(String(v.threshold));
         setSavedThreshold(v.threshold);
       }
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -370,6 +376,8 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
       clearAudioPreview();
     };
   }, [clearAudioPreview]);
+
+  if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
   if (loading && !settings) {
     return (
@@ -1542,6 +1550,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
             ) : (
               <div className="space-y-3">
                 {pendingVoiceprints.map((pv) => {
+                  const audioMissing = pv.audio_available === false;
                   const form = getPendingForm(pv.id);
                   const isBusy = pendingBusyId === pv.id;
                   const isPreviewActive =
@@ -1565,11 +1574,12 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                           <span className="tabular-nums text-[var(--text-muted)]">
                             {fmtTime(pv.created_at, lang)}
                           </span>
+                          {audioMissing && <Badge tone="warn">{t("录音原件已缺失")}</Badge>}
                           {pv.has_vector && <Badge tone="ok">{t("声纹已提取")}</Badge>}
                         </div>
                         <Button
                           size="sm"
-                          disabled={isPreviewLoading}
+                          disabled={isPreviewLoading || audioMissing}
                           onClick={() =>
                             void handleToggleAudioPreview({
                               scope: "pending",
@@ -1651,7 +1661,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                         <Button
                           size="sm"
                           variant="primary"
-                          disabled={isBusy || (form.ownerType === "other" && !form.person.trim())}
+                          disabled={isBusy || (audioMissing && !pv.has_vector) || (form.ownerType === "other" && !form.person.trim())}
                           onClick={() => void handleConfirmPending(pv)}
                         >
                           {t("确认保存声纹")}

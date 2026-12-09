@@ -1,3 +1,4 @@
+import { ASK_HISTORY_KEY, clearAskHistory } from "../lib/askHistory";
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, BookOpen, Cpu, Loader2, MessageSquare, Send, Sparkles, Square, Trash2 } from "lucide-react";
 import { Badge } from "../components/Badge";
@@ -59,7 +60,6 @@ interface StreamEvent {
   message?: string;
 }
 
-const ASK_HISTORY_KEY = "locket.ask.history.v1";
 const MAX_PERSISTED_TURNS = 40;
 
 function normalizePendingDelete(raw: unknown): NormalizedPendingDelete | null {
@@ -88,7 +88,7 @@ function normalizePendingDelete(raw: unknown): NormalizedPendingDelete | null {
 
 function loadStoredTurns(): ChatTurn[] {
   try {
-    const raw = localStorage.getItem(ASK_HISTORY_KEY);
+    const raw = sessionStorage.getItem(ASK_HISTORY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -123,7 +123,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
       const compact = turns
         .filter((item) => item.content.trim() || item.pendingDelete || item.pendingRange)
         .slice(-MAX_PERSISTED_TURNS);
-      localStorage.setItem(ASK_HISTORY_KEY, JSON.stringify(compact));
+      sessionStorage.setItem(ASK_HISTORY_KEY, JSON.stringify(compact));
     } catch {
       // Ignore quota errors
     }
@@ -147,11 +147,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
 
   const clearHistory = () => {
     setTurns([]);
-    try {
-      localStorage.removeItem(ASK_HISTORY_KEY);
-    } catch {
-      // Ignore storage errors
-    }
+    clearAskHistory();
   };
 
   const openCitation = async (cit: CitationItem) => {
@@ -473,7 +469,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                             {turn.pendingRange.counts && (
                               <div className="text-[var(--text-muted)]">
                                 {t(
-                                  "将删除 {0} 条转写、{1} 条记忆、{2} 段录音,不可恢复。确定?",
+                                  "将把 {0} 条转写和 {1} 条记忆移入回收站，并永久删除 {2} 段录音。确定？",
                                   turn.pendingRange.counts.segments ?? 0,
                                   turn.pendingRange.counts.memories ?? 0,
                                   turn.pendingRange.counts.audio ?? 0,

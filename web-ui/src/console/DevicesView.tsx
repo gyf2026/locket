@@ -1,3 +1,4 @@
+import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, Cpu, ExternalLink, Globe, Laptop, Monitor, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
 import { Badge } from "../components/Badge";
@@ -53,6 +54,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const { showError } = useToast();
   const [access, setAccess] = useState<AccessStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const knownTokenNamesRef = useRef<Set<string>>(new Set());
 
   // Devices tab state
@@ -79,6 +81,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [phoneResult, setPhoneResult] = useState<PhoneAddResult | null>(null);
 
   const loadData = useCallback(async () => {
+    setLoading(true);
     try {
       const [devRes, accRes, tokenRes] = await Promise.all([
         apiGet<{ items: DeviceInfo[] }>("/api/admin/devices"),
@@ -103,12 +106,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       setCacheMinutes(accRes.esp32_cache_minutes?.toString() ?? "");
       const bases = accRes.xiaozhi_setup_bases ?? [];
       setSetupBase((prev) => (prev && bases.includes(prev) ? prev : bases[0] || ""));
-    } catch (error) {
-      showError(error);
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
-  }, [showError]);
+  }, []);
 
   useEffect(() => {
     void loadData();
@@ -291,6 +295,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       await loadData();
     }
   };
+
+  if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
   if (loading && !access) {
     return (

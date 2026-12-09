@@ -2,10 +2,11 @@
 
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { chmod, mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
+const { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
 const { LocalMicHandoff } = require("../src/local-mic.cjs");
 const { downloadReleaseArchive, findLocalBackend, probe, resolveMirrorPrefix, selectRelease, verifyArchive } = require("../src/backend.cjs");
 const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection, readPairingUrl } = require("../src/connection.cjs");
@@ -152,6 +153,91 @@ test("recordings wait for consent and retry with the original id and recording t
   assert.equal(requests[1].redirect, "error");
 });
 
+test("queue retains rejected recordings and uploads the next clip", async t => {
+  const root = await mkdtemp(join(tmpdir(), "locket-failed-recordings-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let requests = 0;
+  const queue = new UploadQueue(root, remote, async () => ({ status: ++requests === 1 ? 400 : 204 }), () => {});
+  await queue.initialize();
+  const at = Date.now();
+  await queue.enqueue(new ArrayBuffer(3200), at);
+  await queue.enqueue(new ArrayBuffer(3200), at + 100);
+  queue.start();
+  await queue.pump();
+  assert.equal(requests, 2);
+  assert.deepEqual(await queue.files(), []);
+  assert.equal((await readdir(queue.failedDir)).length, 1);
+});
+
+test("a checkpoint recovers after restart and stays with its paired device", async t => {
+  const root = await mkdtemp(join(tmpdir(), "locket-recording-checkpoint-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const paired = { ...remote, name: "desk" };
+  const original = new UploadQueue(root, paired, async () => assert.fail("not started"), () => {});
+  await original.initialize();
+  const at = Date.now();
+  const id = "a".repeat(24);
+  await original.enqueue(new ArrayBuffer(3200), at, id, false);
+  await original.enqueue(new ArrayBuffer(6400), at, id, false);
+  assert.deepEqual(await original.files(), []);
+
+  const other = new UploadQueue(root, { ...paired, name: "laptop" }, async () => assert.fail("empty"), () => {});
+  await other.initialize();
+  assert.deepEqual(await other.files(), []);
+
+  const renewed = { ...paired, recording_token: "lk_" + "B".repeat(43) };
+  const uploads = [];
+  const recovered = new UploadQueue(root, renewed, async (_, request) => {
+    uploads.push(request);
+    return { status: 204 };
+  }, () => {});
+  await recovered.initialize();
+  await recovered.recoverPartial();
+  recovered.start();
+  await recovered.pump();
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].headers["Recording-Id"], id);
+  assert.equal(uploads[0].headers.Authorization, "Bearer " + renewed.recording_token);
+  assert.equal(uploads[0].body.byteLength, 6400);
+});
+
+test("existing token-partitioned recordings migrate with the original upload ID", async t => {
+  const root = await mkdtemp(join(tmpdir(), "locket-legacy-recordings-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const legacyHash = createHash("sha256").update(remote.server).update("\n").update(remote.recording_token).digest("hex");
+  const legacy = join(root, legacyHash);
+  await mkdir(legacy);
+  const at = Date.now();
+  const id = "b".repeat(24);
+  const file = `${at}-${id}.pcm`;
+  await writeFile(join(legacy, file), Buffer.alloc(3200));
+  const queue = new UploadQueue(root, { ...remote, name: "desk" }, async () => assert.fail("not started"), () => {});
+  await queue.initialize();
+  await queue.initialize();
+  assert.deepEqual(await readdir(legacy), []);
+  assert.deepEqual(await queue.files(), [file]);
+  assert.equal((await readFile(join(queue.dir, file))).length, 3200);
+});
+
+test("the audio worklet sends partial PCM before acknowledging a flush", async () => {
+  const code = await readFile(join(__dirname, "../src/pcm.js"), "utf8");
+  let Processor;
+  const sent = [];
+  runInNewContext(code, {
+    AudioWorkletProcessor: class {
+      constructor() { this.port = { postMessage: data => sent.push(data) }; }
+    },
+    registerProcessor: (_, impl) => { Processor = impl; },
+  });
+  const recorder = new Processor();
+  recorder.process([[new Float32Array(128)]]);
+  recorder.port.onmessage({ data: "flush" });
+  assert.equal(sent[0].byteLength, 256);
+  assert.equal(sent[1].type, "flushed");
+  recorder.process([[new Float32Array(1600)]]);
+  assert.equal(sent.length, 2);
+});
+
 test("probe reports backend readiness and status codes cleanly", async () => {
   assert.equal(
     await probe(async (url, options) => {
@@ -259,7 +345,8 @@ test("findLocalBackend detects managed, user-home, and PATH backends without dow
 });
 
 test("install-time mirror fallback applies only during downloadReleaseArchive and enforces SHA-256", async () => {
-  assert.equal(resolveMirrorPrefix(""), "https://ghfast.top");
+  assert.equal(resolveMirrorPrefix(""), "");
+  assert.equal(resolveMirrorPrefix("http://mirror.example"), "");
   assert.equal(resolveMirrorPrefix("https://mirror.example/"), "https://mirror.example");
   assert.equal(resolveMirrorPrefix("none"), "");
 
@@ -278,17 +365,14 @@ test("install-time mirror fallback applies only during downloadReleaseArchive an
   const calls = [];
   const downloaded = await downloadReleaseArchive(async url => {
     calls.push(url);
-    if (url.startsWith("https://api.github.com/") || url.startsWith("https://github.com/")) {
-      throw new Error("ETIMEDOUT");
-    }
-    if (url === `https://custom-mirror.example/https://api.github.com/repos/gyf2026/locket/releases/latest`) {
+    if (url === "https://api.github.com/repos/gyf2026/locket/releases/latest") {
       return { ok: true, status: 200, json: async () => releaseJson };
+    }
+    if (url === `https://github.com/gyf2026/locket/releases/download/${tag}/SHA256SUMS.txt`) {
+      return { ok: true, status: 200, text: async () => sums };
     }
     if (url === `https://custom-mirror.example/https://github.com/gyf2026/locket/releases/download/${tag}/${archive}`) {
       return { ok: true, status: 200, arrayBuffer: async () => bytes };
-    }
-    if (url === `https://custom-mirror.example/https://github.com/gyf2026/locket/releases/download/${tag}/SHA256SUMS.txt`) {
-      return { ok: true, status: 200, text: async () => sums };
     }
     return { ok: false, status: 404 };
   }, "linux", () => {}, "https://custom-mirror.example");
@@ -296,7 +380,7 @@ test("install-time mirror fallback applies only during downloadReleaseArchive an
   assert.equal(downloaded.archive, archive);
   assert.deepEqual(downloaded.bytes, bytes);
   assert.ok(calls.some(u => u === "https://api.github.com/repos/gyf2026/locket/releases/latest"));
-  assert.ok(calls.some(u => u.startsWith("https://custom-mirror.example/")));
+  assert.equal(calls.filter(u => u.startsWith("https://custom-mirror.example/")).length, 1);
 
   await assert.rejects(
     () => downloadReleaseArchive(async url => {

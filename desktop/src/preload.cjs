@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("locket", {
   setRecording: call("recording"),
   enqueue: call("enqueue"),
   retry: call("retry"),
+  openFailedRecordings: call("open-failed-recordings"),
   openConsole: call("open-console"),
   openLocalConsole: call("open-local-console"),
   copyConsoleToken: call("copy-console-token"),
@@ -30,6 +31,8 @@ contextBridge.exposeInMainWorld("locket", {
   uploadVoiceSample: call("voice-sample-upload"),
   onProgress: on("progress"),
   onQueue: on("queue"),
+  onFlush: on("flush"),
+  flushResult: call("flush-result"),
   onStatus: on("status"),
   onToggleRecording: on("toggle-recording"),
 });

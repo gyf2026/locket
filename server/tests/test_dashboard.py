@@ -231,3 +231,10 @@ def test_sources_endpoint_and_memories_source_filter(store: Store, cfg: Config) 
     assert remote_client.get("/api/sources").status_code == 401
     reader = store.add_token("reader", ["read"])
     assert remote_client.get("/api/sources", headers={"Authorization": f"Bearer {reader}"}).status_code == 200
+
+
+def test_dashboard_reports_forbidden_for_unrelated_read_scope(store: Store, cfg: Config) -> None:
+    client = TestClient(app_for(store, cfg))
+    token = store.add_token("profile-agent", ["profile:read"])
+    for route in ("/api/day", "/api/tags", "/api/commitments"):
+        assert client.get(route, headers={"Authorization": f"Bearer {token}"}).status_code == 403

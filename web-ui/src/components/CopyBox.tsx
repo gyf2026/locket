@@ -1,3 +1,4 @@
+import { copyText } from "../lib/copyText";
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -17,7 +18,7 @@ export function CopyBox({ text, label, className = "" }: CopyBoxProps) {
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopied(true);
       toast(t("已复制"));
       window.setTimeout(() => setCopied(false), 1800);

@@ -8,7 +8,6 @@ const path = require("node:path");
 const { promisify } = require("node:util");
 const {
   REPO,
-  fetchWithMirrorFallback,
   resolveMirrorPrefix,
   verifyArchive,
 } = require("./backend.cjs");
@@ -152,18 +151,13 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
   const {
     portable = false,
     isPackaged = true,
-    mirrorEnv,
     electronVersion = process.versions.electron,
     resourcesPath = process.resourcesPath,
     exists = existsSync,
   } = options;
-  const mirrorPrefix = resolveMirrorPrefix(mirrorEnv);
-  const response = await fetchWithMirrorFallback(
-    send,
-    `https://api.github.com/repos/${REPO}/releases/latest`,
-    15_000,
-    mirrorPrefix,
-  );
+  const response = await send(`https://api.github.com/repos/${REPO}/releases/latest`, {
+    signal: AbortSignal.timeout(15_000),
+  });
   if (!response?.ok) {
     throw new Error("无法检查客户端更新，请检查网络连接。");
   }
@@ -194,7 +188,7 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
     && info.manifestUrl
   ) {
     try {
-      const manifestRes = await fetchWithMirrorFallback(send, info.manifestUrl, 15_000, mirrorPrefix);
+      const manifestRes = await send(info.manifestUrl, { signal: AbortSignal.timeout(15_000) });
       if (manifestRes?.ok) {
         const manifest = await manifestRes.json();
         const manifestElectron = typeof manifest?.electronVersion === "string" ? manifest.electronVersion.trim() : "";
@@ -410,17 +404,15 @@ async function downloadRecorderAsset(send, info, mirrorEnv, onProgress) {
   }
   onProgress?.(info.updateMode === "asar" ? "正在下载增量更新代码包…" : "正在下载客户端更新包…");
   const mirrorPrefix = resolveMirrorPrefix(mirrorEnv);
-  const [checksums, bytes] = await Promise.all([
-    fetchWithMirrorFallback(send, info.checksumsUrl, 20_000, mirrorPrefix),
-    downloadBytesWithRanges(send, info.downloadUrl, {
-      mirrorPrefix,
-      expectedTotal: info.assetSize || 0,
-      onProgress,
-    }),
-  ]);
+  const checksums = await send(info.checksumsUrl, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
   if (!checksums?.ok) {
-    throw new Error("无法下载客户端更新包或校验文件。");
+    throw new Error("无法从 GitHub 获取校验文件，请检查网络或手动下载安装。");
   }
+  const bytes = await downloadBytesWithRanges(send, info.downloadUrl, {
+    mirrorPrefix,
+    expectedTotal: info.assetSize || 0,
+    onProgress,
+  });
   verifyArchive(info.assetName, bytes, await checksums.text());
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "locket-client-update-"));

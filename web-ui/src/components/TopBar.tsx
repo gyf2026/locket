@@ -28,6 +28,8 @@ export interface TopBarProps {
   mode: AppMode;
   status: StatusResponse | null;
   liveConnected: boolean;
+  liveError: boolean;
+  statusUpdatedAt: number | null;
   themePreference: ThemePreference;
   onCycleTheme: () => void;
   onOpenCommandPalette: () => void;
@@ -39,6 +41,8 @@ export function TopBar({
   mode,
   status,
   liveConnected,
+  liveError,
+  statusUpdatedAt,
   themePreference,
   onCycleTheme,
   onOpenCommandPalette,
@@ -86,11 +90,15 @@ export function TopBar({
   }, [popoverOpen, loadInputs]);
 
   const statusBadge = useMemo<{ label: string; tone: BadgeTone; recording: boolean }>(() => {
+    if (liveError) return { label: t("实时状态连接中断"), tone: "warn", recording: false };
     if (!status) {
       return { label: t("连接中…"), tone: "neutral", recording: false };
     }
     if (!status.serve.running) {
       return { label: t("服务未运行"), tone: "bad", recording: false };
+    }
+    if (status.pipeline?.alive === false) {
+      return { label: t("转写已停止"), tone: "bad", recording: false };
     }
     const mic = status.mic;
     const activeInputs = [
@@ -110,7 +118,7 @@ export function TopBar({
     if (paused) return { label: t("部分暂停"), tone: "warn", recording: receiving };
     if (receiving) return { label: t("● 正在收音"), tone: "ok", recording: true };
     return { label: t("等待收音"), tone: "neutral", recording: false };
-  }, [status, t]);
+  }, [liveError, status, t]);
 
   const toggleSourcePause = async (paused: boolean, source?: string) => {
     const key = source ?? "__all__";
@@ -235,6 +243,12 @@ export function TopBar({
                     {liveConnected ? t("实时连接") : t("轮询中")}
                   </Badge>
                 </div>
+
+                {statusUpdatedAt !== null && (
+                  <p className="mb-2 text-xs text-[var(--text-muted)]">
+                    {t("状态更新于 {0}", new Date(statusUpdatedAt).toLocaleTimeString(lang))}
+                  </p>
+                )}
 
                 {loadingInputs && inputs.length === 0 ? (
                   <p className="my-2 text-xs text-[var(--text-muted)]">{t("加载中…")}</p>

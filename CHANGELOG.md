@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+- Preserve the transcription worker after per-clip failures and expose its health.
+- Move range-deleted transcripts and daily memories into trash, protect long-term profiles and agent activity, and retain pending voice samples until review.
+- Use authenticated recording identities and scopes, stop invalid phone sessions, and report offline audio gaps and console connection failures.
+- Flush pending desktop audio before a normal exit or client update, isolate failed uploads, and fetch release checksums directly from GitHub.
+
 ## [1.0.21] - 2026-12-09
 
 - Add incremental `app.asar` delta self-updates (~150 KB, with automatic full-package fallback when the Electron runtime version changes) plus 6-connection parallel `HTTP Range` downloads with real-time progress display across Desktop Recorder (`desktop/src/updater.cjs`) and `install-recorder.sh` / `install-recorder.ps1`.

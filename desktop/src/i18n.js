@@ -44,6 +44,14 @@ const english = new Map(Object.entries({
   "等待连接": "Waiting to connect",
   "录音与上传": "Recording and uploads",
   "开始录音并上传": "Start recording and uploading",
+  "查看上传失败的录音": "Open failed recordings",
+  "录音上传权限已失效，请重新授权。": "Recording authorization expired. Reauthorize to upload.",
+  "无法打开上传失败的录音目录。": "Could not open the failed recordings folder.",
+  "无法从 GitHub 获取校验文件，请检查网络或手动下载安装。": "Could not fetch checksums from GitHub. Check your connection or install manually.",
+  "录音进程意外退出，最后一段可能未写盘。": "The recording window crashed. Some recent audio may not have been saved.",
+  "无法恢复上次录音尾段。": "Could not recover the end of the previous recording.",
+  "等待录音写盘超时，请重试。": "Saving the last recording took too long. Try again.",
+  "等待麦克风尾段超时，已保存收到的录音。": "The microphone did not send its last samples in time. Received audio was saved.",
   "重试上传": "Retry uploads",
   "录音已关闭。开始后可以最小化。": "Recording is off. You can minimize the window after starting.",
   "正在录音。最小化后继续录音和上传。": "Recording. You can minimize this window and keep recording and uploading.",
@@ -159,6 +167,8 @@ const english = new Map(Object.entries({
 }));
 
 const dynamicEnglish = [
+  [/^上传失败 (\d+) 段（原件已保留）$/, "$1 failed recording(s) kept on disk"],
+  [/^有录音无法上传（HTTP (\d+)），原件已保留。$/, "The server refused a recording (HTTP $1). The original was kept."],
   [/^待上传 (\d+) 段$/, (_, count) => `${count} recording${count === "1" ? "" : "s"} pending`],
   [/^正式版缺少附件 (.+)。$/, "The release is missing its $1 asset."],
   [/^安装后端失败（退出码 (.+)），请查看 (.+)$/s, "Server installation failed (exit code $1). See $2"],

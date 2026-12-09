@@ -68,13 +68,12 @@ def save_pending_voice_sample(
                 os.fsync(fd)
             finally:
                 os.close(fd)
-        audio_id = store.save_voice_capture_audio(source_id, filename, started_at, seconds, voice_source=name)
+        audio_id, pending_id = store.save_pending_voice_capture(
+            source_id, filename, started_at, seconds, name, device_kind, vector_bytes, dim, model,
+        )
     except BaseException:
         path.unlink(missing_ok=True)
         raise
-    pending_id = store.add_pending_voiceprint(
-        audio_id, name, device_kind, vector_bytes, dim, model, seconds,
-    )
     return {
         "ok": True,
         "pending_id": pending_id,

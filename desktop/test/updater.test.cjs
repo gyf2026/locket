@@ -102,10 +102,13 @@ test("checkClientUpdate and downloadRecorderAsset verify SHA-256 and support mir
   const seenUrls = [];
   const mockSend = async url => {
     seenUrls.push(url);
-    if (url.startsWith("https://api.github.com/")) throw new Error("network timeout");
-    if (url.includes("/api.github.com/")) return { ok: true, json: async () => release };
-    if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, text: async () => sumsText };
-    if (url.endsWith(`/${assetName}`)) return { ok: true, arrayBuffer: async () => payloadBytes };
+    if (url.startsWith("https://api.github.com/")) return { ok: true, json: async () => release };
+    if (url.startsWith("https://github.com/") && url.endsWith("/SHA256SUMS.txt")) {
+      return { ok: true, text: async () => sumsText };
+    }
+    if (url.startsWith("https://mirror.example/") && url.endsWith(`/${assetName}`)) {
+      return { ok: true, arrayBuffer: async () => payloadBytes };
+    }
     return { ok: false, status: 404 };
   };
 
@@ -116,13 +119,7 @@ test("checkClientUpdate and downloadRecorderAsset verify SHA-256 and support mir
   assert.equal(devCheck.available, true);
   assert.equal(devCheck.canAutoUpdate, false);
   assert.match(devCheck.reason, /源码开发模式/);
-  assert.ok(seenUrls.some(u => u.startsWith("https://mirror.example/https://api.github.com/")));
-
-  const prodCheck = await checkClientUpdate(mockSend, "1.0.19", "darwin", "arm64", {
-    isPackaged: true,
-    mirrorEnv: "none",
-  }).catch(() => null);
-  assert.equal(prodCheck, null);
+  assert.ok(seenUrls.every(url => !url.startsWith("https://mirror.example/")));
 
   const packagedCheck = await checkClientUpdate(mockSend, "1.0.19", "darwin", "arm64", {
     isPackaged: true,
@@ -135,7 +132,15 @@ test("checkClientUpdate and downloadRecorderAsset verify SHA-256 and support mir
   assert.equal(downloaded.assetName, assetName);
   assert.deepEqual(readFileSync(downloaded.assetPath), payloadBytes);
 
-  const badCheck = { ...packagedCheck, checksumsUrl: packagedCheck.checksumsUrl };
+  assert.ok(seenUrls.some(url => url.startsWith("https://mirror.example/") && url.endsWith(assetName)));
+  const onlyDirect = [];
+  await assert.rejects(() => downloadRecorderAsset(async url => {
+    onlyDirect.push(url);
+    return { ok: false, status: 503 };
+  }, packagedCheck, "https://mirror.example"), /GitHub/);
+  assert.deepEqual(onlyDirect, [packagedCheck.checksumsUrl]);
+
+  const badCheck = packagedCheck;
   await assert.rejects(
     () => downloadRecorderAsset(async url => {
       if (url.endsWith("SHA256SUMS.txt")) return { ok: true, text: async () => `${"0".repeat(64)}  ${assetName}\n` };

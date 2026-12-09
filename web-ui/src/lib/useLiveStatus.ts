@@ -15,53 +15,74 @@ export interface LiveStatusState {
   searchSettings: SearchSettings | null;
   connected: boolean;
   error: string | null;
+  lastUpdatedAt: number | null;
   refreshNow: () => Promise<void>;
 }
 
 const MIN_BACKOFF_MS = 2000;
 const MAX_BACKOFF_MS = 30000;
 const FALLBACK_POLL_MS = 5000;
+const STREAM_IDLE_MS = 25000;
 
-export function useLiveStatus(enabled = true): LiveStatusState {
+export function useLiveStatus(enabled = true, sessionRevision = 0): LiveStatusState {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [organize, setOrganize] = useState<OrganizeStatus | null>(null);
   const [asrDownloads, setAsrDownloads] = useState<Record<string, AsrDownloadStatus>>({});
   const [searchSettings, setSearchSettings] = useState<SearchSettings | null>(null);
   const [connected, setConnected] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
 
   const retryRef = useRef(0);
   const mountedRef = useRef(true);
+  const generationRef = useRef(0);
 
   const applySnapshot = useCallback((snap: LiveEventsSnapshot) => {
     if (!mountedRef.current) return;
-    if (snap.status) setStatus(snap.status);
+    if (snap.status) {
+      setStatus(snap.status);
+      setLastUpdatedAt(Date.now());
+    }
     if (snap.organize) setOrganize(snap.organize);
     if (snap.asr_downloads) setAsrDownloads(snap.asr_downloads);
     if (snap.search) setSearchSettings(snap.search);
-    setError(null);
+    setStreamError(null);
+    setPollError(null);
   }, []);
 
   const refreshNow = useCallback(async () => {
+    const generation = generationRef.current;
     try {
       const [st, org, search] = await Promise.all([
         apiGet<StatusResponse>("/api/status"),
         apiGet<OrganizeStatus>("/api/admin/organize").catch(() => null),
         apiGet<SearchSettings>("/api/admin/search_settings").catch(() => null),
       ]);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || generationRef.current !== generation) return;
       setStatus(st);
+      setLastUpdatedAt(Date.now());
       if (org) setOrganize(org);
       if (search) setSearchSettings(search);
-      setError(null);
+      setPollError(null);
     } catch (err) {
-      if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      if (!mountedRef.current || generationRef.current !== generation) return;
+      setPollError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
   useEffect(() => {
     mountedRef.current = true;
+    generationRef.current += 1;
+    setStatus(null);
+    setOrganize(null);
+    setAsrDownloads({});
+    setSearchSettings(null);
+    setLastUpdatedAt(null);
+    setConnected(false);
+    setStreamError(null);
+    setPollError(null);
+    retryRef.current = 0;
     if (!enabled) return;
 
     let cancelled = false;
@@ -97,15 +118,18 @@ export function useLiveStatus(enabled = true): LiveStatusState {
 
     const connectSse = async (recoveredStaleToken = false) => {
       if (cancelled) return;
-      abortCtrl = new AbortController();
+      const controller = new AbortController();
+      abortCtrl = controller;
+      let watchdog = window.setTimeout(() => controller.abort(), STREAM_IDLE_MS);
       try {
         const resp = await fetch("/api/admin/events", {
           method: "GET",
           headers: authHeaders({ Accept: "text/event-stream" }),
           credentials: "same-origin",
-          signal: abortCtrl.signal,
+          signal: controller.signal,
         });
 
+        if (cancelled) return;
         if (resp.status === 401) {
           if (!recoveredStaleToken && tryClearStaleLoopbackToken()) {
             await connectSse(true);
@@ -130,7 +154,9 @@ export function useLiveStatus(enabled = true): LiveStatusState {
 
         while (!cancelled) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done || cancelled) break;
+          window.clearTimeout(watchdog);
+          watchdog = window.setTimeout(() => controller.abort(), STREAM_IDLE_MS);
           buffer += decoder.decode(value, { stream: true });
 
           let nlIdx = buffer.indexOf("\n");
@@ -165,13 +191,15 @@ export function useLiveStatus(enabled = true): LiveStatusState {
       } catch (err) {
         if (cancelled) return;
         setConnected(false);
-        setError(err instanceof Error ? err.message : String(err));
+        setStreamError(err instanceof Error ? err.message : String(err));
         startFallbackPoll();
         const delay = Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS * 2 ** retryRef.current);
         retryRef.current += 1;
         reconnectTimer = window.setTimeout(() => {
           void connectSse();
         }, delay);
+      } finally {
+        window.clearTimeout(watchdog);
       }
     };
 
@@ -183,7 +211,7 @@ export function useLiveStatus(enabled = true): LiveStatusState {
       clearTimers();
       abortCtrl?.abort();
     };
-  }, [enabled, applySnapshot, refreshNow]);
+  }, [enabled, sessionRevision, applySnapshot, refreshNow]);
 
   return {
     status,
@@ -191,7 +219,8 @@ export function useLiveStatus(enabled = true): LiveStatusState {
     asrDownloads,
     searchSettings,
     connected,
-    error,
+    error: pollError || streamError,
+    lastUpdatedAt,
     refreshNow,
   };
 }

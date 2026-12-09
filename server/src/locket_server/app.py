@@ -75,6 +75,7 @@ class Runtime:
         """在 serve 进程里,麦克风、输入源开关和待重启项用当前的值,不等 5 秒一次的心跳。
         其他进程(stdio MCP、命令行)仍然从数据库里的心跳读取。"""
         status = build_status(self.store, self.cfg)
+        status["pipeline"] = self.ingest.pipeline.stats()
         if self.sources is not None and self.sources.active:
             status["mic"] = self.sources.status()
             known = {s["name"]: s for s in status.get("sources", [])}

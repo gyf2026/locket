@@ -28,14 +28,15 @@ interface RecorderStatus {
   tone: BadgeTone;
 }
 
-function normalizeDeviceName(rawInput: string): string {
-  const cleaned = rawInput.trim().replace(/[^\w-]/g, "") || "phone";
-  return cleaned.startsWith("phone") ? cleaned : `phone-${cleaned}`;
+function recordingSocketUrl(): string {
+  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${scheme}://${window.location.host}/ws/audio`;
 }
 
-function wsUrlForSource(name: string): string {
-  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-  return `${scheme}://${window.location.host}/ws/audio?source=${encodeURIComponent(name)}`;
+class RecorderConnectionError extends Error {
+  constructor(readonly code: number, message: string) {
+    super(message);
+  }
 }
 
 function RecordScreen() {
@@ -50,12 +51,13 @@ function RecordScreen() {
     }
   });
   const [showToken, setShowToken] = useState(false);
-  const [deviceName, setDeviceName] = useState("phone");
+  const [deviceName, setDeviceName] = useState("");
   const [running, setRunning] = useState(false);
   const [paused, setPaused] = useState(false);
   const [serverPaused, setServerPaused] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [level, setLevel] = useState(0);
+  const [lostSeconds, setLostSeconds] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [status, setStatus] = useState<RecorderStatus>(() => ({
@@ -80,7 +82,9 @@ function RecordScreen() {
   const runningRef = useRef(false);
   const pausedRef = useRef(false);
   const serverPausedRef = useRef(false);
-  const activeNameRef = useRef("phone");
+  const activeNameRef = useRef("");
+  const lostBytesRef = useRef(0);
+  const connectionAttemptRef = useRef(0);
 
   useEffect(() => {
     document.title = t("Locket 手机录音");
@@ -120,7 +124,7 @@ function RecordScreen() {
   useEffect(() => {
     if (!running || paused) return;
     const id = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
+      if (wsRef.current?.readyState === WebSocket.OPEN) setElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(id);
   }, [running, paused]);
@@ -142,6 +146,10 @@ function RecordScreen() {
     }
     try {
       const sentinel = await navigator.wakeLock.request("screen");
+      if (!runningRef.current || pausedRef.current) {
+        await sentinel.release().catch(() => {});
+        return;
+      }
       wakeLockRef.current = sentinel;
       setWakeLockActive(true);
       sentinel.addEventListener("release", () => {
@@ -189,6 +197,7 @@ function RecordScreen() {
   useEffect(() => {
     return () => {
       runningRef.current = false;
+      connectionAttemptRef.current += 1;
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
       }
@@ -240,112 +249,86 @@ function RecordScreen() {
         autoGainControl: true,
       },
     });
+    if (ctxRef.current !== ctx) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new DOMException("Recording stopped", "AbortError");
+    }
     streamRef.current = stream;
     await ctx.audioWorklet.addModule("/web/pcm-worklet.js");
+    if (ctxRef.current !== ctx) throw new DOMException("Recording stopped", "AbortError");
     const src = ctx.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(ctx, "pcm-downsampler");
     node.port.onmessage = (e: MessageEvent<{ pcm: ArrayBuffer; peak: number }>) => {
       setLevel(e.data.peak);
       const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN && !pausedRef.current) {
+      if (pausedRef.current || !runningRef.current) return;
+      if (ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < 320_000) {
         ws.send(e.data.pcm);
+      } else {
+        lostBytesRef.current += e.data.pcm.byteLength;
+        setLostSeconds(Math.ceil(lostBytesRef.current / 32_000));
       }
     };
     src.connect(node);
     nodeRef.current = node;
   }, []);
 
-  const connectSocket = useCallback(
-    (
-      authToken: string,
-      name: string,
-      onUnexpectedDisconnect: (code: number) => void,
-    ): Promise<WebSocket> => {
-      return new Promise((resolve, reject) => {
-        const ws = new WebSocket(wsUrlForSource(name));
-        ws.binaryType = "arraybuffer";
-        let ready = false;
+  const connectionError = useCallback((code: number) => {
+    const reasons: Record<number, string> = {
+      4401: t("令牌无效或已吊销。请在电脑上重新「添加手机」并扫码。"),
+      4403: t("令牌没有录音上传权限"),
+      4404: t("电脑上关闭了流式接入"),
+    };
+    return new RecorderConnectionError(code, reasons[code] || t("连接失败({0})", code));
+  }, [t]);
 
-        ws.onopen = () => {
-          ws.send(JSON.stringify({ type: "hello", token: authToken, device: name }));
-        };
-        ws.onerror = () => {
-          if (!ready) {
-            reject(
-              new Error(
-                t(
-                  "连不上电脑上的 Locket。请确认电脑上的服务在运行、手机已连上 Tailscale(或你的隧道)。",
-                ),
-              ),
-            );
-          }
-        };
-        ws.onmessage = (e) => {
-          if (typeof e.data !== "string") return;
-          let msg: { type?: string; on?: boolean } = {};
-          try {
-            msg = JSON.parse(e.data) as { type?: string; on?: boolean };
-          } catch {
-            return;
-          }
+  const connectSocket = useCallback((
+    authToken: string,
+    onDisconnect: (ws: WebSocket, code: number) => void,
+  ): Promise<{ ws: WebSocket; source: string; paused: boolean }> => {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(recordingSocketUrl());
+      let ready = false;
+      const timeout = window.setTimeout(() => {
+        ws.close();
+        reject(connectionError(1006));
+      }, 8000);
+      ws.onopen = () => ws.send(JSON.stringify({ type: "hello", token: authToken }));
+      ws.onmessage = (e) => {
+        if (typeof e.data !== "string") return;
+        try {
+          const msg = JSON.parse(e.data);
           if (msg.type === "ready" && !ready) {
             ready = true;
-            resolve(ws);
-          }
-          if (msg.type === "pause") {
+            window.clearTimeout(timeout);
+            resolve({ ws, source: String(msg.source || ""), paused: msg.paused === true });
+          } else if (msg.type === "pause" && wsRef.current === ws) {
             handleServerPause(Boolean(msg.on));
           }
-        };
-        ws.onclose = (e) => {
-          if (!ready) {
-            const reasons: Record<number, string> = {
-              4401: t("令牌无效或已吊销。请在电脑上重新「添加手机」并扫码。"),
-              4403: t("令牌没有 write 权限"),
-              4404: t("电脑上关闭了流式接入"),
-            };
-            reject(new Error(reasons[e.code] || t("连接失败({0})", e.code)));
-          } else {
-            onUnexpectedDisconnect(e.code);
-          }
-        };
-      });
-    },
-    [handleServerPause, t],
-  );
+        } catch {
+          // Ignore unknown control messages.
+        }
+      };
+      ws.onclose = (e) => {
+        window.clearTimeout(timeout);
+        if (ready) onDisconnect(ws, e.code);
+        else reject(connectionError(e.code));
+      };
+    });
+  }, [connectionError, handleServerPause]);
 
-  const scheduleReconnect = useCallback(
-    function onDisconnect(code: number) {
-      if (!runningRef.current) return;
-      void code;
-      setStatus({ text: "连接断开,重连中…", tone: "warn" });
-      const delay = Math.min(30000, 1000 * 2 ** retryRef.current++);
-      reconnectTimerRef.current = window.setTimeout(async () => {
-        if (!runningRef.current) return;
-        let storedToken = "";
-        try {
-          storedToken = sessionStorage.getItem(RECORD_TOKEN_KEY) || "";
-        } catch {
-          storedToken = "";
-        }
-        try {
-          const ws = await connectSocket(storedToken, activeNameRef.current, onDisconnect);
-          wsRef.current = ws;
-          if (pausedRef.current) {
-            ws.send(JSON.stringify({ type: "mute", on: true }));
-          }
-          retryRef.current = 0;
-          setStatus(
-            pausedRef.current
-              ? { text: "已暂停", tone: "warn" }
-              : { text: "● 正在录音", tone: "ok" },
-          );
-        } catch {
-          onDisconnect(code);
-        }
-      }, delay);
-    },
-    [connectSocket],
-  );
+  const stopOnConnectionError = (error: RecorderConnectionError) => {
+    runningRef.current = false;
+    pausedRef.current = false;
+    serverPausedRef.current = false;
+    closeMic();
+    void releaseWakeLock();
+    setRunning(false);
+    setPaused(false);
+    setServerPaused(false);
+    setStatus({ text: "连接中断", tone: "bad" });
+    setCustomInfo(error.message);
+  };
 
   const handleStart = async () => {
     const trimmedToken = token.trim();
@@ -356,8 +339,46 @@ function RecordScreen() {
       return;
     }
 
-    const name = normalizeDeviceName(deviceName);
-    activeNameRef.current = name;
+    const attempt = ++connectionAttemptRef.current;
+    const isCurrent = () => attempt === connectionAttemptRef.current;
+    const isPermanent = (code: number) => [4401, 4403, 4404].includes(code);
+    const scheduleReconnect = (code: number) => {
+      if (!isCurrent() || !runningRef.current) return;
+      if (isPermanent(code)) {
+        stopOnConnectionError(connectionError(code));
+        return;
+      }
+      setStatus({ text: "连接断开,重连中…", tone: "warn" });
+      const delay = Math.min(30_000, 1000 * 2 ** retryRef.current++);
+      reconnectTimerRef.current = window.setTimeout(async () => {
+        reconnectTimerRef.current = null;
+        if (!isCurrent() || !runningRef.current) return;
+        try {
+          const { ws, source, paused } = await connectSocket(trimmedToken, onDisconnect);
+          if (!isCurrent() || !runningRef.current) {
+            ws.close(1000);
+            return;
+          }
+          wsRef.current = ws;
+          activeNameRef.current = source;
+          setDeviceName(source);
+          if (paused) handleServerPause(true);
+          else if (serverPausedRef.current) handleServerPause(false);
+          if (pausedRef.current) ws.send(JSON.stringify({ type: "mute", on: true }));
+          retryRef.current = 0;
+          setStatus(pausedRef.current
+            ? { text: "已暂停", tone: "warn" }
+            : { text: "● 正在录音", tone: "ok" });
+        } catch (error) {
+          scheduleReconnect(error instanceof RecorderConnectionError ? error.code : 1006);
+        }
+      }, delay);
+    };
+    const onDisconnect = (ws: WebSocket, code: number) => {
+      if (wsRef.current !== ws) return;
+      wsRef.current = null;
+      scheduleReconnect(code);
+    };
     try {
       sessionStorage.setItem(RECORD_TOKEN_KEY, trimmedToken);
     } catch {
@@ -368,12 +389,24 @@ function RecordScreen() {
     setStatus({ text: "连接中…", tone: "neutral" });
     setCustomInfo(null);
 
+    let source: string;
+    let startsPaused: boolean;
     try {
       // Must open mic first inside click handler before any non-mic await
       await openMic();
-      const ws = await connectSocket(trimmedToken, name, scheduleReconnect);
-      wsRef.current = ws;
+      const connected = await connectSocket(trimmedToken, onDisconnect);
+      if (!isCurrent()) {
+        connected.ws.close(1000);
+        closeMic();
+        return;
+      }
+      wsRef.current = connected.ws;
+      source = connected.source;
+      startsPaused = connected.paused;
+      activeNameRef.current = source;
+      setDeviceName(source);
     } catch (err) {
+      if (!isCurrent()) return;
       closeMic();
       if (wsRef.current) {
         wsRef.current.close();
@@ -401,11 +434,14 @@ function RecordScreen() {
     setPaused(false);
     setServerPaused(false);
     setElapsedSec(0);
+    lostBytesRef.current = 0;
+    setLostSeconds(0);
     setStatus({ text: "● 正在录音", tone: "ok" });
     setInfoText("已连接,来源名称 {0}。");
-    setInfoArgs([name]);
+    setInfoArgs([source]);
     setCustomInfo(null);
-    void acquireWakeLock();
+    if (startsPaused) handleServerPause(true);
+    else void acquireWakeLock();
 
     window.setTimeout(() => {
       const ctx = ctxRef.current;
@@ -420,7 +456,7 @@ function RecordScreen() {
                 .resume()
                 .then(() => {
                   setInfoText("已连接,来源名称 {0}。");
-                  setInfoArgs([name]);
+                  setInfoArgs([source]);
                 })
                 .catch(() => {});
             }
@@ -466,6 +502,7 @@ function RecordScreen() {
   };
 
   const handleStop = () => {
+    connectionAttemptRef.current += 1;
     runningRef.current = false;
     pausedRef.current = false;
     serverPausedRef.current = false;
@@ -619,14 +656,16 @@ function RecordScreen() {
                 <input
                   type="text"
                   value={deviceName}
-                  onChange={(e) => setDeviceName(e.target.value)}
-                  disabled={running || connecting}
-                  maxLength={30}
+                  readOnly
+                  placeholder={t("连接后显示设备名称")}
                   className="lk-input w-full"
                 />
               </label>
             </div>
 
+            {lostSeconds > 0 && (
+              <Banner tone="warn">{t("约 {0} 秒音频未上传。", lostSeconds)}</Banner>
+            )}
             {displayedInfo && (
               <p
                 role="status"

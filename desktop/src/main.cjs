@@ -44,6 +44,9 @@ let lastProbe = "";
 let connectionDetail = "";
 let checkingHealth = false;
 let quitting = false;
+let quitInFlight = false;
+let flushRequest;
+let nextFlushId = 0;
 let upload = { pending: 0, uploading: false, error: "" };
 let voiceSampleActive = false;
 let resumeAfterVoiceSample = false;
@@ -118,10 +121,7 @@ function updateTrayMenu() {
       { type: "separator" },
       {
         label: translateRecorder("退出", trayLanguage),
-        click: () => {
-          quitting = true;
-          app.quit();
-        },
+        click: () => app.quit(),
       },
     ]);
     tray.setContextMenu(menu);
@@ -175,12 +175,18 @@ async function applyConfig(next) {
   if (!safeStorage.isEncryptionAvailable()) throw new Error("系统凭据加密不可用，无法保存配置。");
   const previous = queue;
   const replacement = new UploadQueue(path.join(storage(), "recordings"), next, send, updateQueue);
-  await replacement.initialize();
   const target = configPath();
   const temp = target + ".tmp";
   await fs.writeFile(temp, safeStorage.encryptString(JSON.stringify(next)), { mode: 0o600 });
-  await fs.rename(temp, target);
-  previous?.deactivate();
+  try {
+    await previous?.deactivate();
+    await replacement.initialize();
+    await fs.rename(temp, target);
+  } catch (error) {
+    if (connected) previous?.start();
+    await previous?.status();
+    throw error;
+  }
   config = next;
   connected = false;
   lastProbe = "";
@@ -251,6 +257,7 @@ async function connect() {
       lastProbe = "ready";
       connected = true;
       connectionDetail = "";
+      queue?.start();
       emitStatus();
       progress("已连接");
       return status();
@@ -274,7 +281,7 @@ async function checkHealth() {
       connected = nextConnected;
       connectionDetail = nextDetail;
       emitStatus();
-      if (nextConnected && recording && queue) queue.start();
+      if (nextConnected && queue) queue.start();
     }
   } finally {
     checkingHealth = false;
@@ -302,6 +309,24 @@ async function stopRecording() {
   } finally {
     updateTrayMenu();
   }
+}
+
+async function flushRecording() {
+  if (flushRequest) return flushRequest.promise;
+  if (!recording) return;
+  if (!window || window.isDestroyed() || window.webContents.isCrashed()) {
+    throw new Error("无法保存录音尾段，请先恢复录音窗口。");
+  }
+  const id = ++nextFlushId;
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const timeout = setTimeout(() => reject(new Error("等待录音写盘超时，请重试。")), 5000);
+  const pending = promise.finally(() => {
+    clearTimeout(timeout);
+    flushRequest = undefined;
+  });
+  flushRequest = { id, promise: pending, resolve, reject };
+  window.webContents.send("recorder:flush", id);
+  return pending;
 }
 
 function createLocalConfig() {
@@ -384,8 +409,14 @@ function registerIpc() {
   });
   handle("pair", async url => selectConfig(await claimPairing(send, url)));
   handle("connect", connect);
+  handle("flush-result", (id, error) => {
+    if (flushRequest?.id !== id) return;
+    if (error) flushRequest.reject(new Error(String(error)));
+    else flushRequest.resolve();
+  });
   handle("recording", async value => {
     if (value === true) {
+      if (quitting || quitInFlight || clientUpdateInFlight) throw new Error("正在退出或更新，请稍后再试。");
       if (voiceSampleActive) throw new Error("正在录制声纹，请先完成或取消。");
       if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
       if (recording) return;
@@ -403,10 +434,15 @@ function registerIpc() {
       await stopRecording();
     }
   });
-  handle("enqueue", async (pcm, at) => {
+  handle("enqueue", async (pcm, at, id, final) => {
     if ((!recording && !voiceSampleActive) || !queue) throw new Error("请先开始录音。");
-    await queue.enqueue(pcm, at);
-    void queue.pump();
+    await queue.enqueue(pcm, at, id, final);
+    if (final !== false) void queue.pump().catch(() => {});
+  });
+  handle("open-failed-recordings", async () => {
+    if (!queue) return;
+    const error = await shell.openPath(queue.failedDir);
+    if (error) throw new Error("无法打开上传失败的录音目录。");
   });
   handle("retry", async () => {
     if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
@@ -458,9 +494,7 @@ function registerIpc() {
       if (!info.canAutoUpdate) {
         throw new Error(info.reason || "当前系统暂不支持自动更新客户端，请前往 GitHub Releases 手动下载。");
       }
-      if (recording) {
-        await stopRecording();
-      }
+      await flushRecording();
       const downloaded = await downloadRecorderAsset(send, info, undefined, progress);
       await applyClientUpdate({
         ...downloaded,
@@ -597,11 +631,22 @@ async function initialize() {
   window.webContents.on("render-process-gone", () => {
     voiceSampleActive = false;
     resumeAfterVoiceSample = false;
-    void stopRecording();
+    flushRequest?.reject(new Error("录音进程意外退出，最后一段可能未写盘。"));
+    void stopRecording().then(async () => {
+      try {
+        await queue?.recoverPartial();
+      } catch {
+        progress("无法恢复上次录音尾段。");
+      }
+      if (window && !window.isDestroyed() && !quitting) {
+        window.webContents.once("did-finish-load", () => progress("录音进程意外退出，最后一段可能未写盘。"));
+        window.webContents.reload();
+      }
+    });
   });
   await window.loadURL(HOME);
   createTray();
-  setInterval(() => { if (queue) void queue.pump(); }, 2_000).unref();
+  setInterval(() => { if (queue) void queue.pump().catch(() => {}); }, 2_000).unref();
   setInterval(() => { void checkHealth(); }, HEALTH_CHECK_MS).unref();
 }
 
@@ -609,11 +654,22 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => { if (window && !window.isDestroyed()) { window.restore(); window.focus(); } });
-  app.on("before-quit", () => { quitting = true; });
-  app.on("will-quit", event => {
-    if (!handoff) return;
+  app.on("before-quit", event => {
+    if (!recording && !quitInFlight && !flushRequest) {
+      quitting = true;
+      return;
+    }
     event.preventDefault();
-    void stopRecording().finally(() => app.quit());
+    if (quitInFlight) return;
+    quitInFlight = true;
+    void flushRecording().then(() => {
+      quitInFlight = false;
+      quitting = true;
+      app.quit();
+    }).catch(error => {
+      quitInFlight = false;
+      dialog.showErrorBox("Locket", translateRecorder(error.message, trayLanguage));
+    });
   });
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(initialize).catch(error => {

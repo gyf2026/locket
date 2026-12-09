@@ -388,7 +388,7 @@ export function TimelineView({
       const confirmed = await confirm({
         title: t("删除 {0} 的全部记录", date),
         message: t(
-          "将删除 {0} 条转写、{1} 条记忆、{2} 段录音,不可恢复。确定?",
+          "将把 {0} 条转写和 {1} 条记忆移入回收站，并永久删除 {2} 段录音。确定？",
           counts.segments ?? 0,
           counts.memories ?? 0,
           counts.audio ?? 0,

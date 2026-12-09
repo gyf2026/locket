@@ -10,8 +10,6 @@
 set -eu
 
 REPO="gyf2026/locket"
-DEFAULT_MIRROR="https://ghfast.top"
-FALLBACK_MIRROR="https://gh-proxy.org"
 APP_NAME="Locket Recorder.app"
 ASAR_ASSET="recorder-locket-app.asar"
 MANIFEST_ASSET="recorder-locket-manifest.json"
@@ -50,8 +48,9 @@ fi
 MIRROR="${LOCKET_MIRROR:-}"
 MIRROR="${MIRROR%/}"
 case "$MIRROR" in
-  none | NONE | off | OFF | false | FALSE | 0) MIRROR="" ; DISABLE_FALLBACK=1 ;;
-  *) DISABLE_FALLBACK=0 ;;
+  "" | none | NONE | off | OFF | false | FALSE | 0) MIRROR="" ;;
+  https://?*) ;;
+  *) fail "下载镜像必须使用 HTTPS。" "The download mirror must use HTTPS." ;;
 esac
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/locket-recorder-XXXXXX")"
@@ -204,22 +203,8 @@ try_bases() {
   _rel_file="$1"
   _dest="$2"
   _show="${3:-1}"
-  if [ -n "$MIRROR" ]; then
-    download_fast "${MIRROR}/${BASE_URL}/${_rel_file}" "$_dest" "$_show" && return 0
-    download_fast "${BASE_URL}/${_rel_file}" "$_dest" "$_show" && return 0
-    return 1
-  elif [ "$DISABLE_FALLBACK" = "1" ]; then
-    download_fast "${BASE_URL}/${_rel_file}" "$_dest" "$_show" && return 0
-    return 1
-  else
-    if download_fast "${BASE_URL}/${_rel_file}" "$_dest" "$_show"; then
-      return 0
-    fi
-    say "GitHub 直连较慢或失败，切换加速镜像下载…" "Direct GitHub download failed, trying mirror..."
-    download_fast "${DEFAULT_MIRROR}/${BASE_URL}/${_rel_file}" "$_dest" "$_show" && return 0
-    download_fast "${FALLBACK_MIRROR}/${BASE_URL}/${_rel_file}" "$_dest" "$_show" && return 0
-    return 1
-  fi
+  download_fast "${BASE_URL}/${_rel_file}" "$_dest" "$_show" && return 0
+  [ -n "$MIRROR" ] && download_fast "${MIRROR}/${BASE_URL}/${_rel_file}" "$_dest" "$_show"
 }
 
 verify_sha() {
@@ -260,8 +245,8 @@ if [ -n "$EXISTING_APP" ] && [ -f "${EXISTING_APP}/Contents/Resources/app.asar" 
   LOCAL_ELECTRON="$(tr -d '[:space:]' < "${EXISTING_APP}/Contents/Resources/electron-version.txt")"
   if [ -n "$LOCAL_ELECTRON" ] && command -v python3 >/dev/null 2>&1; then
     say "检测到已安装客户端，正在检查增量更新…" "Existing installation found, checking incremental update..."
-    try_bases "$MANIFEST_ASSET" "$MANIFEST" 0 >/dev/null 2>&1 || true
-    if [ -f "$MANIFEST" ] && try_bases "SHA256SUMS.txt" "$SUMS" 0; then
+    if download_fast "${BASE_URL}/${MANIFEST_ASSET}" "$MANIFEST" 0 &&
+       download_fast "${BASE_URL}/SHA256SUMS.txt" "$SUMS" 0; then
       REMOTE_ELECTRON="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("electronVersion") or "").strip())' "$MANIFEST" 2>/dev/null || true)"
       MANIFEST_SHA="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("asarSha256") or "").strip().lower())' "$MANIFEST" 2>/dev/null || true)"
       if [ -n "$REMOTE_ELECTRON" ] && [ "$REMOTE_ELECTRON" = "$LOCAL_ELECTRON" ]; then
@@ -307,8 +292,8 @@ fi
 
 ARCHIVE="${TMP_DIR}/${ASSET}"
 say "正在使用多线程下载 ${ASSET} 与校验文件…" "Downloading ${ASSET} (multi-connection) and checksums..."
+download_fast "${BASE_URL}/SHA256SUMS.txt" "$SUMS" 0 || fail "无法从 GitHub 获取校验文件，请检查网络或手动下载安装。" "GitHub checksums are unavailable. Check your connection or install manually."
 try_bases "$ASSET" "$ARCHIVE" 1 || fail "下载 ${ASSET} 失败，请检查网络或镜像地址。" "Failed to download ${ASSET}."
-try_bases "SHA256SUMS.txt" "$SUMS" 0 || fail "下载 SHA256SUMS.txt 失败。" "Failed to download SHA256SUMS.txt."
 
 verify_sha "$ASSET" "$ARCHIVE" "$SUMS"
 

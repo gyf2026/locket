@@ -1232,8 +1232,8 @@ class AdminService:
         ] if "owner" in p.scopes else []
         pending_voiceprints = [
             {k: v for k, v in row.items() if k != "path"}
+            | {"audio_available": (self.store.audio_dir / row["path"]).is_file()}
             for row in self.store.list_pending_voiceprints()
-            if (self.store.audio_dir / row["path"]).is_file()
         ] if "owner" in p.scopes else []
         return {
             "enrolled": vp is not None,

@@ -26,6 +26,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.websockets import WebSocketDisconnect
 
+from .permissions import has_any_read, has_scope
 from .agent import AgentResult, MemoryAgent
 from .network import FORWARD_HEADERS, LOOPBACK, is_local_request
 from .recording_api import MAX_VOICE_CAPTURE_BYTES, save_pending_voice_sample, save_recording_request
@@ -353,7 +354,7 @@ class DeviceConnection:
 
     def _answer(self, command: str) -> str:
         """同步执行:处理待确认的删除,或交给 Agent。"""
-        if self.principal is not None and "read" not in self.principal.scopes:
+        if self.principal is not None and not has_any_read(self.principal):
             return "这台设备只允许上传录音。要使用语音问答，请重新配对并启用语音查询记忆。"
         if self.agent is None:
             return "还没有配置大模型,我只能记录,不能回答。请在电脑上运行 locket llm setup。"
@@ -450,7 +451,7 @@ class DeviceHub:
         """换模型:新连接和已连接的设备都用新模型,已连接设备的对话历史清空。"""
         self.chat = chat
         for conn in list(self.connections.values()):
-            if conn.principal is not None and "read" in conn.principal.scopes:
+            if conn.principal is not None and has_any_read(conn.principal):
                 conn.agent = MemoryAgent(self.service, conn.principal, chat) if chat else None
                 conn.pending = None
 
@@ -477,7 +478,7 @@ class DeviceHub:
             headers = {"Cache-Control": "no-store"}
             if principal is None:
                 return Response(status_code=401, headers=headers)
-            if "write" not in principal.scopes:
+            if not has_scope(principal, "transcript:write"):
                 return Response(status_code=403, headers=headers)
             self.ingest.note_recording_contact(principal.name)
             await asyncio.to_thread(self.store.touch_device, (request.headers.get("device-id") or "").strip().lower())
@@ -488,7 +489,7 @@ class DeviceHub:
             principal = await self._recording_principal(request)
             if principal is None:
                 return Response(status_code=401)
-            if "write" not in principal.scopes:
+            if not has_scope(principal, "transcript:write"):
                 return Response(status_code=403)
             pcm = bytearray()
             async for chunk in request.stream():
@@ -531,7 +532,7 @@ class DeviceHub:
         principal = await self._recording_principal(request)
         if principal is None:
             return Response(status_code=401)
-        if "write" not in principal.scopes:
+        if not has_scope(principal, "transcript:write"):
             return Response(status_code=403)
         response = await save_recording_request(request, self.ingest, principal.name)
         if response.status_code != 204:
@@ -546,7 +547,7 @@ class DeviceHub:
         device = await asyncio.to_thread(self.store.device, device_id) if device_id else None
         await ws.accept()
         # 有效令牌本身就是配对的证明;只看令牌,不看 state,避免伪造请求把真设备挡在外面
-        if principal is None or device is None or principal.name != device.name or "write" not in principal.scopes:
+        if principal is None or device is None or principal.name != device.name or not has_scope(principal, "transcript:write"):
             await ws.close(code=4401, reason="设备未配对或令牌无效")
             return
         if not device.approved:
@@ -566,7 +567,7 @@ class DeviceHub:
     async def _run(self, ws: WebSocket, name: str, principal: Principal) -> None:
         decoder = await asyncio.to_thread(OpusDecoder)
         session = self.ingest.open(name, "device")
-        can_read = "read" in principal.scopes
+        can_read = has_any_read(principal)
         agent = MemoryAgent(self.service, principal, self.chat) if self.chat and can_read else None
         conn = DeviceConnection(
             ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words, principal,

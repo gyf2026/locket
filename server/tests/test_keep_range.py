@@ -63,6 +63,41 @@ def test_count_range_matches_delete(store: Store) -> None:
     assert store.delete_range(NOW - timedelta(hours=1), NOW + timedelta(hours=1)) == counts
 
 
+def test_range_trashes_text_and_protects_profile_activity_and_voice_capture(store: Store) -> None:
+    from locket_server.recording_api import save_pending_voice_sample
+
+    sid, audio = seg_with_audio(store, "范围内", NOW)
+    src = store.ensure_source("locket", "system")
+    for kind in ("summary", "profile", "activity"):
+        store.add_memory(src, kind, kind, created_at=NOW)
+    sample = save_pending_voice_sample(store, "voice-device", "desktop", bytes(3 * 32000))
+    start, end = NOW - timedelta(days=365), max(NOW, datetime.now(UTC)) + timedelta(days=1)
+    counts = {"segments": 1, "memories": 1, "audio": 1}
+    assert store.count_range(start, end) == counts
+    assert store.delete_range(start, end, trash_actor="tester") == counts
+    assert {item.kind for item in store.memories()} == {"profile", "activity"}
+    assert store.get_pending_voiceprint(sample["pending_id"]) is not None
+    assert store.audio_path(audio) is None
+    items = store.list_trash()["items"]
+    assert len(items) == 2
+    assert {item["deleted_by"] for item in items} == {"tester"}
+    segment = next(item for item in items if item["original_id"] == f"s:{sid}")
+    store.restore_trash([segment["id"]])
+    assert [item.text for item in store.search("范围内")] == ["范围内"]
+
+
+def test_pending_voice_capture_survives_purge_until_reviewed(store: Store) -> None:
+    from locket_server.recording_api import save_pending_voice_sample
+
+    sample = save_pending_voice_sample(store, "voice-device", "desktop", bytes(3 * 32000))
+    future = datetime.now(UTC) + timedelta(hours=25)
+    assert store.purge_audio(now=future) == 0
+    assert store.get_pending_voiceprint(sample["pending_id"]) is not None
+    assert store.set_pending_voiceprint_status(sample["pending_id"], "dismissed")
+    assert store.purge_audio(now=future) == 1
+    assert store.audio_path(sample["audio_id"]) is None
+
+
 # --- service ---
 
 

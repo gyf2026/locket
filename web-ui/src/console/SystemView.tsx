@@ -1,3 +1,4 @@
+import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useState } from "react";
 import {
   Archive,
@@ -83,6 +84,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // General form
   const [intervalMin, setIntervalMin] = useState("10");
@@ -133,6 +135,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [doctorError, setDoctorError] = useState("");
 
   const loadData = useCallback(async () => {
+    setLoading(true);
     try {
       const [s, auto, upd] = await Promise.all([
         apiGet<SettingsResponse>("/api/admin/settings"),
@@ -149,6 +152,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       setIntervalMin(String(s.general.summarize_interval_minutes));
       setAudioHours(String(s.general.audio_hours));
       setTimezone(s.general.timezone || "");
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -586,6 +592,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       setImporting(false);
     }
   };
+
+  if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
   if (loading && !settings) {
     return (

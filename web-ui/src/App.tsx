@@ -9,6 +9,7 @@ import { I18nProvider, useI18n } from "./i18n";
 import { JournalApp } from "./journal/JournalApp";
 import { QuickNoteModal } from "./journal/QuickNoteModal";
 import { bootstrapTokenFromHash, clearAdminToken, onUnauthorized } from "./lib/api";
+import { clearAskHistory, clearLegacyAskHistory } from "./lib/askHistory";
 import { useTheme } from "./lib/theme";
 import { useLiveStatus } from "./lib/useLiveStatus";
 import { useHashRoute } from "./router";
@@ -21,12 +22,14 @@ function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [externalRefreshSignal, setExternalRefreshSignal] = useState(0);
-  const [, setTokenRevision] = useState(0);
+  const [tokenRevision, setTokenRevision] = useState(0);
 
-  const live = useLiveStatus(!needsToken);
+  const live = useLiveStatus(!needsToken, tokenRevision);
 
   useEffect(() => {
+    clearLegacyAskHistory();
     return onUnauthorized(() => {
+      clearAskHistory();
       setNeedsToken(true);
     });
   }, []);
@@ -34,13 +37,14 @@ function AppShell() {
   useEffect(() => {
     const onHashChange = () => {
       if (bootstrapTokenFromHash()) {
+        clearAskHistory();
         setNeedsToken(false);
-        void live.refreshNow();
+        setTokenRevision((n) => n + 1);
       }
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, [live.refreshNow]);
+  }, []);
 
   useEffect(() => {
     document.title =
@@ -63,13 +67,12 @@ function AppShell() {
   const handleTokenSubmitted = () => {
     setNeedsToken(false);
     setTokenRevision((n) => n + 1);
-    void live.refreshNow();
   };
 
   const handleSignOut = () => {
+    clearAskHistory();
     clearAdminToken();
     setTokenRevision((n) => n + 1);
-    void live.refreshNow();
   };
 
   return (
@@ -78,6 +81,8 @@ function AppShell() {
         mode={route.mode}
         status={live.status}
         liveConnected={live.connected}
+        liveError={!!live.error}
+        statusUpdatedAt={live.lastUpdatedAt}
         themePreference={themePreference}
         onCycleTheme={cycleTheme}
         onOpenCommandPalette={() => setPaletteOpen(true)}
@@ -92,6 +97,7 @@ function AppShell() {
           <ConsoleApp route={route} live={live} />
         ) : (
           <JournalApp
+            key={tokenRevision}
             route={route}
             live={live}
             externalRefreshSignal={externalRefreshSignal}

@@ -65,7 +65,13 @@ def _default_llm_probe(cfg: Config) -> list[str]:
 
 
 def _check_server(cfg: Config, store: Store, port_probe: PortProbe) -> dict[str, Any]:
-    serve = build_status(store, cfg)["serve"]
+    status = build_status(store, cfg)
+    serve = status["serve"]
+    if serve["running"] and status["pipeline"].get("alive") is False:
+        return _check(
+            "server", "服务与端口", "error", "服务仍在运行，但转写工作线程已停止。请重启服务。",
+            action="console:overview", meta={"running": True, "pipeline_alive": False},
+        )
     if serve["running"]:
         listen = serve.get("listen") or f"{cfg.server.host}:{cfg.server.port}"
         return _check(

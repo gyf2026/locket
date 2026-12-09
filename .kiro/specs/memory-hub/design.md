@@ -113,7 +113,7 @@ audio_hours = 24
 ### ingest.py
 
 - `AudioSource` 接口:异步迭代 `AudioEvent`,事件为 PCM 数据块或静音开关。实现:`NetworkSource`(WebSocket 连接)、`MicSource`、`FileSource`。
-- WebSocket `/ws/audio?source=<名称>`,使用带 `write` 范围的令牌认证(`Authorization: Bearer`,或首个文本帧 `{"type":"hello","token":"..."}`,方便固件实现)。
+- WebSocket `/ws/audio` 使用带 `transcript:write` 或兼容 `write` 范围的令牌认证（Bearer 或首个 hello 帧）。来源由令牌名称确定。已建立的连接也会检查令牌和流式接入开关。
 - 协议:二进制帧为 16kHz/16bit/mono PCM;文本帧为 JSON 控制消息:
   - `{"type":"hello","device":"...","token":"..."}`:没有 Authorization 头时,第一条消息必须是带 token 的 hello(5 秒内)。
   - `{"type":"mute","on":true}`:服务端回显当前静音状态。
@@ -124,7 +124,7 @@ audio_hours = 24
 - 静音期间收到的音频帧直接丢弃,正在积累的分段也丢弃。
 - `Segmenter`(独立模块 `segmenter.py`):能量 VAD,噪声底只在非语音帧上更新;连续 3 帧(90 毫秒)有声才算开始,保留 0.2 秒前置音频;静音超过 0.8 秒或片段超过 30 秒就切一段;有声部分短于 0.3 秒的丢弃。纯逻辑,单独测试。
 - 持续的大噪声会通过切段器,由 `LocalWhisperASR` 打开 faster-whisper 自带的 Silero VAD(随包附带,不联网)过滤,并丢弃 Whisper 判为无语音的片段和常见幻觉文本(如「感谢观看」)。
-- `Pipeline`:分段写成 WAV 存到 `<data>/audio/`,放入 ASR 队列,由单独的工作线程转写后入库。识别结果为空时删除这段录音。ASR 失败时保留音频,记错误计数,日志只记录 audio_id 和错误类型。
+- `Pipeline`:分段写成 WAV 存到 `<data>/audio/`,放入 ASR 队列,由单独的工作线程转写后入库。识别结果为空时删除这段录音。ASR 或后续写库失败时保留音频，累计错误计数后继续下一段。日志只记录 audio_id 和错误类型，运行状态报告线程是否存活。
 - `MicSource` 延迟导入 `sounddevice`,它是可选依赖(`uv sync --extra mic`)。导入失败或在容器中运行时给出明确报错。
 - `FileSource` 支持 16kHz 单声道 WAV 直接读取;其他格式和采样率用 PyAV(faster-whisper 的依赖)解码并重采样到 16kHz。默认把文件视为刚刚录完,起始时间为当前时间减去时长。
 

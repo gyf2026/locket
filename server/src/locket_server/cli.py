@@ -333,7 +333,7 @@ def _confirm_range(agent: object, pending: dict) -> None:
 
     assert isinstance(agent, MemoryAgent)
     span = f"{pending['since'][:16].replace('T', ' ')} 到 {pending['until'][:16].replace('T', ' ')}"
-    print(f"\n将删除 {span} 之间的全部内容:{_describe_counts(pending['counts'])}")
+    print(f"\n将处理 {span} 之间的{_describe_counts(pending['counts'])}。转写和记忆移入回收站，录音永久删除。")
     if input("确认删除? [y/N] ").strip().lower() in {"y", "yes"}:
         print("已删除:" + _describe_counts(agent.confirm_delete_range(pending)) + "。")
     else:
@@ -384,7 +384,10 @@ def cmd_forget(args: argparse.Namespace, cfg: Config) -> int:
             prompt = f"将删除以上 {len(items)} 条"
         else:
             preview = svc.preview_delete_range(owner, args.since, args.until)
-            prompt = f"将删除 {preview['since'][:16]} 到 {preview['until'][:16]} 之间的{_describe_counts(preview['counts'])}"
+            prompt = (
+                f"将处理 {preview['since'][:16]} 到 {preview['until'][:16]} 之间的"
+                f"{_describe_counts(preview['counts'])}。转写和记忆移入回收站，录音永久删除。"
+            )
         print(prompt)
         if not args.yes and input("确认删除? [y/N] ").strip().lower() not in {"y", "yes"}:
             print("已取消,没有删除。")

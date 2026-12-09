@@ -720,9 +720,10 @@ class Store:
             finally:
                 self._conn.execute("PRAGMA synchronous = NORMAL")
 
-    def save_voice_capture_audio(
+    def save_pending_voice_capture(
         self, source_id: int, filename: str, started_at: datetime, seconds: float, voice_source: str,
-    ) -> int:
+        device_kind: str, vector: bytes | None, dim: int, model: str,
+    ) -> tuple[int, int]:
         with self._lock:
             self._conn.execute("PRAGMA synchronous = FULL")
             try:
@@ -733,7 +734,13 @@ class Store:
                     )
                     audio_id = int(audio.lastrowid or 0)
                     c.execute("INSERT INTO voice_capture_audio VALUES (?)", (audio_id,))
-                    return audio_id
+                    pending = c.execute(
+                        "INSERT INTO pending_voiceprints"
+                        "(audio_id, source, device_kind, vector, dim, model, duration_s, status, created_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                        (audio_id, voice_source, device_kind, vector, dim, model, seconds, to_iso(utcnow())),
+                    )
+                    return audio_id, int(pending.lastrowid or 0)
             finally:
                 self._conn.execute("PRAGMA synchronous = NORMAL")
 
@@ -1725,7 +1732,9 @@ class Store:
         cutoff = (now or utcnow()) - timedelta(hours=max_age_hours)
         with self._tx() as c:
             rows = c.execute(
-                "SELECT id, path FROM audio WHERE keep = 0 AND started_at < ?", (to_iso(cutoff),)
+                "SELECT id, path FROM audio WHERE keep = 0 AND started_at < ?"
+                " AND NOT EXISTS (SELECT 1 FROM pending_voiceprints p WHERE p.audio_id = audio.id"
+                " AND p.status = 'pending')", (to_iso(cutoff),)
             ).fetchall()
             self._delete_audio_rows(c, [r["id"] for r in rows])
             known = {r[0] for r in c.execute("SELECT path FROM audio").fetchall()}
@@ -2158,34 +2167,44 @@ class Store:
                 return c.execute("DELETE FROM trash WHERE deleted_at < ?", (to_iso(older_than),)).rowcount
             return c.execute("DELETE FROM trash").rowcount
 
-    def count_range(self, since: datetime, until: datetime) -> dict[str, int]:
-        """delete_range 将删除的数量,用于确认前显示。"""
-        a, b = to_iso(since), to_iso(until)
-        q = "SELECT COUNT(*) FROM {} WHERE {} >= ? AND {} < ?"
-        mem_at = "COALESCE(covers_from, created_at)"
-        return {
-            "segments": self._query(q.format("segments", "started_at", "started_at"), (a, b))[0][0],
-            "memories": self._query(q.format("memories", mem_at, mem_at), (a, b))[0][0],
-            "audio": self._query(q.format("audio", "started_at", "started_at"), (a, b))[0][0],
-        }
+    @staticmethod
+    def _range_rows(
+        c: sqlite3.Connection, since: datetime, until: datetime,
+    ) -> tuple[list[sqlite3.Row], list[sqlite3.Row], list[sqlite3.Row]]:
+        bounds = (to_iso(since), to_iso(until))
+        segments = c.execute("SELECT id FROM segments WHERE started_at >= ? AND started_at < ?", bounds).fetchall()
+        memories = c.execute(
+            "SELECT id FROM memories WHERE COALESCE(covers_from, created_at) >= ?"
+            " AND COALESCE(covers_from, created_at) < ? AND kind NOT IN ('profile', 'activity')", bounds,
+        ).fetchall()
+        audio = c.execute(
+            "SELECT id, path FROM audio WHERE started_at >= ? AND started_at < ?"
+            " AND NOT EXISTS (SELECT 1 FROM voice_capture_audio v WHERE v.audio_id = audio.id)", bounds,
+        ).fetchall()
+        return segments, memories, audio
 
-    def delete_range(self, since: datetime, until: datetime) -> dict[str, int]:
-        """删除时间范围 [since, until) 内的转写、记忆和录音。"""
-        a, b = to_iso(since), to_iso(until)
+    def count_range(self, since: datetime, until: datetime) -> dict[str, int]:
+        """预览范围删除，不包含长期画像、Agent 活动及声纹采集。"""
+        with self._lock:
+            segments, memories, audio = self._range_rows(self._conn, since, until)
+        return {"segments": len(segments), "memories": len(memories), "audio": len(audio)}
+
+    def delete_range(self, since: datetime, until: datetime, *, trash_actor: str = "local") -> dict[str, int]:
+        """转写和记忆移入回收站，范围内的普通录音永久删除。"""
+        when = to_iso(utcnow())
         with self._tx() as c:
-            audio = c.execute(
-                "SELECT id, path FROM audio WHERE started_at >= ? AND started_at < ?", (a, b)
-            ).fetchall()
-            segs = c.execute("DELETE FROM segments WHERE started_at >= ? AND started_at < ?", (a, b)).rowcount
-            mems = c.execute(
-                "DELETE FROM memories WHERE COALESCE(covers_from, created_at) >= ?"
-                " AND COALESCE(covers_from, created_at) < ?",
-                (a, b),
-            ).rowcount
-            self._delete_audio_rows(c, [r["id"] for r in audio])
-        for r in audio:
-            self._unlink(r["path"])
-        return {"segments": segs, "memories": mems, "audio": len(audio)}
+            segments, memories, audio = self._range_rows(c, since, until)
+            for rows, table in ((segments, "segments"), (memories, "memories")):
+                for offset in range(0, len(rows), 500):
+                    ids = [r["id"] for r in rows[offset:offset + 500]]
+                    self._snapshot_to_trash(c, ids if table == "segments" else [], ids if table == "memories" else [],
+                                            trash_actor, when)
+                    _delete_ids(c, table, ids)
+            for offset in range(0, len(audio), 500):
+                self._delete_audio_rows(c, [r["id"] for r in audio[offset:offset + 500]])
+        for row in audio:
+            self._unlink(row["path"])
+        return {"segments": len(segments), "memories": len(memories), "audio": len(audio)}
 
     def get_items(self, ids: list[str]) -> list[MemoryItem]:
         seg_ids, mem_ids = _split_ids(ids)
@@ -2880,25 +2899,6 @@ class Store:
             + eligible + ") WHERE rank <= 50 ORDER BY source, rank",
             (maximum,),
         )
-
-    def add_pending_voiceprint(
-        self,
-        audio_id: int,
-        source: str,
-        device_kind: str,
-        vector: bytes | None,
-        dim: int,
-        model: str,
-        duration_s: float,
-    ) -> int:
-        with self._tx() as c:
-            cur = c.execute(
-                "INSERT INTO pending_voiceprints"
-                "(audio_id, source, device_kind, vector, dim, model, duration_s, status, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
-                (audio_id, source, device_kind, vector, dim, model, duration_s, to_iso(utcnow())),
-            )
-            return int(cur.lastrowid or 0)
 
     def list_pending_voiceprints(self) -> list[dict[str, Any]]:
         rows = self._query(

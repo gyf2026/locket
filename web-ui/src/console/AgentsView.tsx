@@ -1,3 +1,5 @@
+import { ConsoleLoadError } from "./ConsoleLoadError";
+import { copyText } from "../lib/copyText";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -1025,6 +1027,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [logItems, setLogItems] = useState<AdminLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // Create modal & builder state
   const [createOpen, setCreateOpen] = useState(false);
@@ -1104,6 +1107,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   }, []);
 
   const loadTokensAndLog = useCallback(async () => {
+    setLoading(true);
     try {
       const [tokRes, logRes, globalRes] = await Promise.all([
         apiGet<{ items: TokenInfo[] }>("/api/admin/tokens"),
@@ -1121,6 +1125,9 @@ export function AgentsView({ live }: AgentsViewProps) {
         en: globalRes.en ?? "",
         updated_at: globalRes.updated_at ?? null,
       });
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -1479,7 +1486,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   const handleCopyEditPrompt = async () => {
     const text = editingCustomPrompt[editPromptLang] ?? editingGeneratedPrompt[editPromptLang] ?? "";
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopiedEditPrompt(true);
       toast(t("已复制"));
       window.setTimeout(() => setCopiedEditPrompt(false), 1800);
@@ -1523,6 +1530,8 @@ export function AgentsView({ live }: AgentsViewProps) {
     if (!createdResult) return { zh: "", en: "" };
     return createdResult.prompt;
   }, [createdResult]);
+
+  if (loadFailed) return <ConsoleLoadError retry={loadTokensAndLog} loading={loading} />;
 
   return (
     <div className="space-y-4">

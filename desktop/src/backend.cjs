@@ -8,21 +8,21 @@ const os = require("node:os");
 const path = require("node:path");
 
 const REPO = "gyf2026/locket";
-const DEFAULT_MIRROR = "https://ghfast.top";
 const STARTUP_TIMEOUT_MS = 120_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function resolveMirrorPrefix(mirrorEnv = process.env.LOCKET_MIRROR) {
   const raw = typeof mirrorEnv === "string" ? mirrorEnv.trim().replace(/\/+$/, "") : "";
-  if (!raw) return DEFAULT_MIRROR;
-  if (["none", "off", "false", "0"].includes(raw.toLowerCase())) return "";
+  if (!raw || ["none", "off", "false", "0"].includes(raw.toLowerCase())) return "";
   try {
     const parsed = new URL(raw);
-    if (["https:", "http:"].includes(parsed.protocol)) return raw;
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password && !parsed.search && !parsed.hash) {
+      return raw;
+    }
   } catch {
-    return DEFAULT_MIRROR;
+    // Invalid prefixes cannot be used as download sources.
   }
-  return DEFAULT_MIRROR;
+  return "";
 }
 
 async function fetchWithMirrorFallback(send, url, timeoutMs, mirrorPrefix) {
@@ -195,11 +195,15 @@ async function downloadReleaseArchive(send, platform, onProgress, mirrorEnv) {
   onProgress?.("正在获取 GitHub 最新正式版…");
   const mirrorPrefix = resolveMirrorPrefix(mirrorEnv);
   const request = (url, timeoutMs) => fetchWithMirrorFallback(send, url, timeoutMs, mirrorPrefix);
-  const response = await request(`https://api.github.com/repos/${REPO}/releases/latest`, 20_000);
+  const response = await send(`https://api.github.com/repos/${REPO}/releases/latest`, {
+    signal: AbortSignal.timeout(20_000),
+  });
   if (!response?.ok) throw new Error("无法读取 GitHub 正式版，请检查网络连接。");
   const { archive, downloadUrl, checksumsUrl } = selectRelease(await response.json(), platform);
-  const [payload, checksums] = await Promise.all([request(downloadUrl, 120_000), request(checksumsUrl, 20_000)]);
-  if (!payload?.ok || !checksums?.ok) throw new Error("无法下载后端发布包及其校验文件。");
+  const checksums = await send(checksumsUrl, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
+  if (!checksums?.ok) throw new Error("无法从 GitHub 获取校验文件，请检查网络或手动下载安装。");
+  const payload = await request(downloadUrl, 120_000);
+  if (!payload?.ok) throw new Error("无法下载后端发布包。");
   const bytes = Buffer.from(await payload.arrayBuffer());
   verifyArchive(archive, bytes, await checksums.text());
   return { archive, bytes };

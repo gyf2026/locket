@@ -1,3 +1,4 @@
+import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, Download, PowerOff, Search, Sparkles } from "lucide-react";
 import { Badge } from "../components/Badge";
@@ -32,6 +33,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [fetchedSearch, setFetchedSearch] = useState<SearchSettings | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busySwitch, setBusySwitch] = useState<string | null>(null);
   const [vocabText, setVocabText] = useState("");
   const [focusText, setFocusText] = useState("");
@@ -42,6 +44,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
   const openrouterOk = route.params.get("openrouter") === "ok";
 
   const loadData = useCallback(async () => {
+    setLoading(true);
     try {
       const [s, searchRes] = await Promise.all([
         apiGet<SettingsResponse>("/api/admin/settings"),
@@ -55,6 +58,9 @@ export function ModelsView({ route, live }: ModelsViewProps) {
         setGapMinutes(String(s.summarize.window_gap_minutes ?? 15));
       }
       if (searchRes) setFetchedSearch(searchRes);
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -136,6 +142,8 @@ export function ModelsView({ route, live }: ModelsViewProps) {
       setSavingRules(false);
     }
   };
+
+  if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
   if (loading && !settings) {
     return (
