@@ -212,7 +212,7 @@ class AdminService:
                 },
                 "merge": {"enabled": cfg.merge.enabled, "min_similarity": cfg.merge.min_similarity},
                 "network": {"enabled": cfg.network_enabled, "path": "/ws/audio"},
-                "phone": {"path": "/record", "requires": "HTTPS 隧道和带 write 范围的令牌"},
+                "phone": {"path": "/record", "requires": "HTTPS 隧道和录音上传令牌"},
                 "xiaozhi": {"enabled": cfg.xiaozhi.enabled, "ota_path": "/xiaozhi/ota/",
                             "wake_words": list(cfg.xiaozhi.wake_words)},  # fmt: skip
             },

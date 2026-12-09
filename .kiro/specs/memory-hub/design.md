@@ -114,6 +114,7 @@ audio_hours = 24
 
 - `AudioSource` 接口:异步迭代 `AudioEvent`,事件为 PCM 数据块或静音开关。实现:`NetworkSource`(WebSocket 连接)、`MicSource`、`FileSource`。
 - WebSocket `/ws/audio` 使用带 `transcript:write` 或兼容 `write` 范围的令牌认证（Bearer 或首个 hello 帧）。来源由令牌名称确定。已建立的连接也会检查令牌和流式接入开关。
+- 手机录音页按约 5 秒存入 IndexedDB，再走现有 `/api/recordings` 上传。录音 ID 和采集时间在重试时保持原样。每个配对最多保留 60 段，打开队列时清理 24 小时前片段。服务端暂停或授权失效后关闭手机和桌面客户端的麦克风，恢复接收后可继续上传已有片段。录音及配对错误沿用原 HTTP 状态码，以 `X-Locket-Error` 附带稳定错误码。
 - 协议:二进制帧为 16kHz/16bit/mono PCM;文本帧为 JSON 控制消息:
   - `{"type":"hello","device":"...","token":"..."}`:没有 Authorization 头时,第一条消息必须是带 token 的 hello(5 秒内)。
   - `{"type":"mute","on":true}`:服务端回显当前静音状态。

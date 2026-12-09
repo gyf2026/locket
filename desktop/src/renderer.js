@@ -26,6 +26,7 @@ let recordingId;
 let pendingWrite = Promise.resolve();
 let writeError;
 let stopping;
+let locallyPaused = false;
 let starting;
 let voicePanelOpen = false;
 let voiceRecording = false;
@@ -116,10 +117,12 @@ function render(status = current) {
   ui["local-progress"].hidden = !(showSetup && progressMessage);
   ui["local-progress"].textContent = progressMessage ? t(progressMessage) : "";
 
-  ui.record.disabled = busy || !isConnected || isVoiceActive;
-  ui.record.textContent = t(capture ? "停止录音" : "开始录音并上传");
+  ui.record.disabled = busy || (!capture && !isConnected) || isVoiceActive;
+  ui.record.textContent = t(capture ? "暂停录音" : locallyPaused ? "继续录音" : "开始录音并上传");
   ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
-  ui["recording-status"].textContent = t(capture ? "正在录音。最小化后继续录音和上传。" : "录音已关闭。开始后可以最小化。");
+  ui["recording-status"].textContent = t(capture
+    ? isConnected ? "正在录音" : "正在本机录音并缓存"
+    : "麦克风已关闭");
 
   ui["voice-open"].disabled = !isConnected || busy || isVoiceActive;
   ui["voice-panel"].hidden = !voicePanelOpen;
@@ -148,7 +151,7 @@ function render(status = current) {
   const { pending, failed, uploading, error } = current?.upload || {};
   ui["open-failed-recordings"].hidden = !failed;
   ui.retry.disabled = busy || !isConnected || !pending || uploading || isVoiceActive;
-  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", failed ? `上传失败 ${failed} 段（原件已保留）` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).map(t).join(" · ");
+  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", failed ? `上传失败 ${failed} 段（原件已保留）` : "", uploading && pending ? "正在补传录音" : "", error].filter(Boolean).map(t).join(" · ");
 
   const appVer = current?.appVersion || "—";
   ui["client-version-label"].textContent = t(`客户端 v${appVer}`);
@@ -241,6 +244,7 @@ async function startCapture() {
   if (stopping) await stopping;
   writeError = undefined;
   await api.setRecording(true);
+  locallyPaused = false;
   let stream;
   let context;
   try {
@@ -668,7 +672,11 @@ ui["pair-form"].onsubmit = event => {
     await connect();
   });
 };
-ui.record.onclick = () => task(() => capture ? stop() : start());
+ui.record.onclick = () => task(async () => {
+  if (!capture) return start();
+  locallyPaused = true;
+  await stop();
+});
 ui.retry.onclick = () => task(api.retry);
 ui["open-failed-recordings"].onclick = () => task(api.openFailedRecordings);
 ui.admin.onclick = () => task(() => api.openConsole("/console/overview"));
@@ -806,8 +814,24 @@ api.onProgress(text => {
     render();
   }
 });
-api.onStatus(next => { render(next); });
-api.onQueue(upload => { if (current) render({ ...current, upload }); });
+function stopWhenBlocked() {
+  if (!capture && !starting) return;
+  void Promise.resolve(starting).then(() => {
+    locallyPaused = true;
+    return stop();
+  }).catch(error => message(error.message));
+}
+
+api.onStatus(next => {
+  render(next);
+  if (next.uploadBlocked) stopWhenBlocked();
+});
+api.onQueue(upload => {
+  if (current) render({ ...current, upload });
+  if (["recording_unauthorized", "recording_forbidden", "recording_paused", "recording_disabled"].includes(upload.errorCode)) {
+    stopWhenBlocked();
+  }
+});
 api.onToggleRecording?.(shouldRecord => {
   void task(() => shouldRecord ? start() : stop());
 });

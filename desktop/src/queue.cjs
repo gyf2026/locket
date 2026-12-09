@@ -2,6 +2,7 @@
 
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { errorCode, messages } = require("./recording-errors.cjs");
 const { createHash, randomBytes } = require("node:crypto");
 
 const MAX_CLIP_BYTES = 15 * 32_000;
@@ -27,6 +28,7 @@ class UploadQueue {
     this.abort = null;
     this.retryAt = 0;
     this.error = "";
+    this.errorCode = "";
   }
 
   async initialize() {
@@ -56,7 +58,7 @@ class UploadQueue {
     this.error = error;
     const failed = (await fs.readdir(this.failedDir)).filter(name => FILE.test(name)).length;
     const pending = (await this.files()).length;
-    this.onStatus({ pending, failed, uploading: this.abort !== null, error });
+    this.onStatus({ pending, failed, uploading: this.abort !== null, error, errorCode: this.errorCode });
   }
 
   enqueue(pcm, startedAt, id = randomBytes(12).toString("hex"), final = true) {
@@ -132,25 +134,35 @@ class UploadQueue {
           credentials: "omit", signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
         });
         if (signal.aborted) break;
+        const code = errorCode(res);
         if ([400, 409, 413].includes(res.status)) {
           await fs.rename(file, path.join(this.failedDir, name));
-          error = `有录音无法上传（HTTP ${res.status}），原件已保留。`;
+          error = messages[code] || `有录音无法上传（HTTP ${res.status}），原件已保留。`;
+          this.errorCode = "";
           continue;
         }
         if (res.status !== 204) {
           if ([401, 403].includes(res.status)) {
             this.active = false;
-            throw new Error("录音上传权限已失效，请重新授权。");
+            this.errorCode = code || (res.status === 401 ? "recording_unauthorized" : "recording_forbidden");
+            error = messages[this.errorCode];
+            break;
           }
-          throw new Error(`后端暂未接收录音（HTTP ${res.status}），已保留待上传录音。`);
+          this.errorCode = code || (res.status === 503 ? "recording_paused" : "recording_unavailable");
+          error = messages[this.errorCode];
+          if (["recording_paused", "recording_disabled"].includes(this.errorCode)) this.active = false;
+          this.retryAt = Date.now() + 5_000;
+          break;
         }
         await fs.unlink(file);
-        if (!error.includes("原件已保留")) error = "";
+        this.errorCode = "";
+        error = "";
       }
-    } catch (err) {
+    } catch {
       if (!signal.aborted) {
         this.retryAt = Date.now() + 5_000;
-        error = err instanceof Error && err.message.includes("录音") ? err.message : "连接中断，已保留待上传录音。";
+        this.errorCode = "recording_unavailable";
+        error = messages.recording_unavailable;
       }
     } finally {
       this.abort = null;
@@ -159,6 +171,10 @@ class UploadQueue {
   }
 
   start() {
+    if (!this.active) {
+      this.error = "";
+      this.errorCode = "";
+    }
     this.active = true;
     this.retryAt = 0;
   }

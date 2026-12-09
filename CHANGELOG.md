@@ -4,6 +4,9 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+- Mobile recording keeps a bounded local queue and retries short-outage recordings with the original ID and capture time.
+- Phone and desktop distinguish microphone pause, server reception pause and offline recording. Recording and pairing errors carry stable codes across clients.
+
 - Preserve the transcription worker after per-clip failures and expose its health.
 - Move range-deleted transcripts and daily memories into trash, protect long-term profiles and agent activity, and retain pending voice samples until review.
 - Use authenticated recording identities and scopes, stop invalid phone sessions, and report offline audio gaps and console connection failures.

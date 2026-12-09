@@ -28,6 +28,14 @@ MAX_RECORDING_BYTES = BYTES_PER_SECOND * 15
 MAX_VOICE_CAPTURE_BYTES = 4 * 1024 * 1024
 
 
+ERROR_HEADER = "X-Locket-Error"
+
+
+def _recording_error(status: int, code: str) -> Response:
+    """Keep the status codes used by older desktop clients and firmware."""
+    return Response(status_code=status, headers={ERROR_HEADER: code})
+
+
 def save_pending_voice_sample(
     store: Store,
     name: str,
@@ -86,32 +94,32 @@ def save_pending_voice_sample(
 
 async def save_recording_request(request: Request, ingest: Ingest, name: str) -> Response:
     if ingest.is_paused(name):
-        return Response(status_code=503)
+        return _recording_error(503, "recording_paused")
 
     headers = request.headers
     recording_id = headers.get("recording-id", "")
     if not re.fullmatch(r"[a-f0-9]{24}", recording_id):
-        return Response(status_code=400)
+        return _recording_error(400, "invalid_recording")
     try:
         at = datetime.fromtimestamp(int(headers.get("recorded-at-ms", "")) / 1000, UTC)
     except (ValueError, OverflowError, OSError):
-        return Response(status_code=400)
+        return _recording_error(400, "invalid_recording")
     if not datetime(2020, 1, 1, tzinfo=UTC) <= at <= utcnow() + timedelta(minutes=2):
-        return Response(status_code=400)
+        return _recording_error(400, "invalid_recording")
     pcm = bytearray()
     async for chunk in request.stream():
         if len(pcm) + len(chunk) > MAX_RECORDING_BYTES:
-            return Response(status_code=413)
+            return _recording_error(413, "recording_too_large")
         pcm.extend(chunk)
     if not pcm or len(pcm) % 2:
-        return Response(status_code=400)
+        return _recording_error(400, "invalid_recording")
     try:
         saved = await asyncio.to_thread(ingest.pipeline.store_recording, name, recording_id, bytes(pcm), at)
     except RecordingConflict:
-        return Response(status_code=409)
+        return _recording_error(409, "recording_conflict")
     except Exception as err:  # The device retains the clip and retries on a non-204 response.
         log.error("录音保存失败: %s", type(err).__name__)
-        return Response(status_code=503)
+        return _recording_error(503, "recording_unavailable")
     if saved:
         ingest.note_recording_received(name, len(pcm))
     return Response(status_code=204)
@@ -127,7 +135,7 @@ def desktop_recording_router(
         auth = request.headers.get("authorization")
         peer = request.client.host if request.client else None
         if (
-            not auth and not require_token() and request.url.hostname in LOOPBACK
+            request.query_params.get("client") != "phone" and not auth and not require_token() and request.url.hostname in LOOPBACK
             and is_local_request(peer, request.headers)
         ):
             platform = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "desktop")
@@ -136,26 +144,34 @@ def desktop_recording_router(
             token = bearer_token(auth)
             principal = await asyncio.to_thread(store.verify_token, token) if token else None
             if principal is None:
-                raise HTTPException(401, "需要录音上传令牌")
+                raise HTTPException(401, "需要录音上传令牌", headers={ERROR_HEADER: "recording_unauthorized"})
             if (
                 await asyncio.to_thread(store.token_client_type, principal.name) == "desktop-console"
                 or not has_scope(principal, "transcript:write")
             ):
-                raise HTTPException(403, "令牌没有录音上传权限")
+                raise HTTPException(403, "令牌没有录音上传权限", headers={ERROR_HEADER: "recording_forbidden"})
             name = principal.name
-        if not enabled() or ingest.is_paused(name):
-            raise HTTPException(503, "录音接入已暂停")
+        if not enabled():
+            raise HTTPException(503, "录音接入已暂停", headers={ERROR_HEADER: "recording_disabled"})
+        if ingest.is_paused(name):
+            ingest.note_recording_contact(name)
+            raise HTTPException(503, "录音接入已暂停", headers={ERROR_HEADER: "recording_paused"})
         return name
 
     @router.get("/api/recordings/status", include_in_schema=False)
-    async def recording_status(request: Request) -> dict[str, bool]:
+    async def recording_status(request: Request) -> JSONResponse:
         name = await recording_source(request)
-        first_verified = ingest.note_recording_heartbeat(name)
+        capture = request.query_params.get("capture")
+        capturing = {"on": True, "off": False}.get(capture or "")
+        first_verified = ingest.note_recording_heartbeat(name, capturing=capturing)
         if first_verified:
             await asyncio.to_thread(store.note_recorder_verified, name)
         if sources is not None and await asyncio.to_thread(store.is_local_desktop_token, name):
             sources.set_local_client(name)
-        return {"ready": True}
+        data: dict[str, bool | str] = {"ready": True}
+        if request.query_params.get("client") == "phone":
+            data["source_name"] = name
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/recordings", include_in_schema=False)
     async def desktop_recording(request: Request) -> Response:
@@ -212,10 +228,10 @@ def desktop_recording_router(
     @router.post("/api/recordings/pair/{secret}", include_in_schema=False)
     async def claim_desktop_pairing(secret: str) -> Response:
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,80}", secret):
-            return Response(status_code=404)
+            return _recording_error(404, "pairing_expired")
         claimed = await asyncio.to_thread(store.claim_desktop_pairing_link, secret)
         if claimed is None:
-            return Response(status_code=404)
+            return _recording_error(404, "pairing_expired")
         try:
             config = await asyncio.to_thread(
                 store.issue_desktop_recorder_config,
@@ -228,7 +244,7 @@ def desktop_recording_router(
                 created_by=claimed["created_by"] or "owner",
             )
         except ValueError:
-            return Response(status_code=409)
+            return _recording_error(409, "pairing_conflict")
         if claimed["via"] == "local" and sources is not None:
             sources.set_local_client(config["name"])
         await asyncio.to_thread(

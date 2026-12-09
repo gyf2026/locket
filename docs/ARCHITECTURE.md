@@ -29,7 +29,7 @@ flowchart LR
   LLM[(LLM provider<br/>GLM / DeepSeek / OpenAI /<br/>OpenRouter / Ollama)]
 
   MIC --> SEG
-  PHONE -->|wss /ws/audio| SEG
+  PHONE -->|HTTPS /api/recordings| ASR
   DEV -->|ws /ws/audio| SEG
   ESP -->|/xiaozhi/v1| SEG
   FILE --> SEG
@@ -50,7 +50,7 @@ flowchart LR
 
 ## Pipeline
 
-1. **Capture.** Each source yields 16 kHz 16-bit mono PCM. The laptop mic is managed by `SourceManager` (start, pause, switch device at runtime). Streaming sources connect over WebSocket with a `write` token. xiaozhi devices speak their own protocol (OTA config, activation code pairing, Opus frames), implemented server-side so the firmware stays unmodified.
+1. **Capture.** Each source yields 16 kHz 16-bit mono PCM. The laptop mic is managed by `SourceManager` (start, pause, switch device at runtime). The phone and desktop send bounded PCM clips using `/api/recordings` with an upload token, recording ID and capture time. Other streaming clients can connect over WebSocket with a recording upload token. xiaozhi devices speak their own protocol (OTA config, activation code pairing, Opus frames), implemented server-side so the firmware stays unmodified.
 2. **Segment.** An energy VAD cuts speech at pauses (≥0.8 s) or at 30 s. Each segment is saved as a WAV file (kept 24 h) and queued.
 3. **Transcribe.** A worker thread runs the ASR. The default SenseVoiceSmall-int8 backend uses sherpa-onnx and aligns its token timestamps to the original audio for speaker labeling. SenseVoice and the optional faster-whisper models use the bundled Silero VAD.
 4. **Label speakers.** CAM++ compares 1.5-second voiced windows with enrolled samples. A matching source takes priority over general samples for each person. Unmatched voices get temporary speaker numbers within the recording, and ASR timestamps align the labels with the text.

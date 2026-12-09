@@ -7,6 +7,7 @@ const { pathToFileURL } = require("node:url");
 const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection } = require("./connection.cjs");
 const { ensureLocalBackend, findLocalBackend, installLatest, probe, startLocalBackend } = require("./backend.cjs");
 const { UploadQueue } = require("./queue.cjs");
+const { errorCode: recordingErrorCode, messages: recordingMessages } = require("./recording-errors.cjs");
 const { translateRecorder } = require("./i18n.js");
 const { LocalMicHandoff } = require("./local-mic.cjs");
 const {
@@ -52,7 +53,7 @@ let voiceSampleActive = false;
 let resumeAfterVoiceSample = false;
 let lastClientUpdate = null;
 let clientUpdateInFlight = false;
-const HEALTH_CHECK_MS = 10_000;
+const HEALTH_CHECK_MS = 3000;
 const storage = () => app.getPath("userData");
 const configPath = () => path.join(storage(), "connection.bin");
 const resources = () => app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "../..");
@@ -71,7 +72,8 @@ function status() {
   return {
     config: connectionStatus(config),
     connected,
-    paused: lastProbe === "paused",
+    paused: lastProbe === "paused" || lastProbe === "disabled",
+    uploadBlocked: ["paused", "disabled", "protected"].includes(lastProbe),
     connectionDetail,
     upload,
     appVersion: APP_VERSION,
@@ -83,8 +85,8 @@ function updateTrayMenu() {
   if (!tray) return;
   try {
     const visible = Boolean(window && !window.isDestroyed() && window.isVisible() && !window.isMinimized());
-    const canConsole = Boolean((config?.console || config?.console_token) && (connected || lastProbe === "paused"));
-    const canRecord = Boolean(connected && !voiceSampleActive && queue);
+    const canConsole = Boolean((config?.console || config?.console_token) && (connected || lastProbe === "paused" || lastProbe === "disabled"));
+    const canRecord = Boolean((recording || connected) && !voiceSampleActive && queue);
     const menu = Menu.buildFromTemplate([
       {
         label: translateRecorder(visible ? "隐藏窗口" : "显示窗口", trayLanguage),
@@ -113,7 +115,7 @@ function updateTrayMenu() {
         label: translateRecorder("打开管理后台", trayLanguage),
         enabled: canConsole,
         click: () => {
-          if (config && (config.console || config.console_token) && (connected || lastProbe === "paused")) {
+          if (config && (config.console || config.console_token) && (connected || lastProbe === "paused" || lastProbe === "disabled")) {
             void shell.openExternal(consoleUrl(config, "/console/overview"));
           }
         },
@@ -163,10 +165,11 @@ function emitStatus() {
 function detailForProbe(result) {
   const details = {
     ready: "",
-    protected: "授权已失效，请点击右上角「重新授权」",
-    paused: "后端已暂停录音接入，请在控制台恢复",
+    protected: recordingMessages.recording_unauthorized,
+    paused: recordingMessages.recording_paused,
+    disabled: recordingMessages.recording_disabled,
     unsupported: "后端版本不支持桌面录音，请先更新服务",
-    offline: "无法连接后端，将自动重试",
+    offline: recordingMessages.recording_unavailable,
   };
   return details[result] ?? "无法连接后端，将自动重试";
 }
@@ -231,8 +234,9 @@ async function connect() {
           connectionDetail = detailForProbe(result);
           emitStatus();
           const messages = {
-            protected: "上传令牌无效或已撤销，请点击右上角「重新授权」。",
-            paused: "后端已暂停录音接入，请在控制台恢复。",
+            protected: recordingMessages.recording_unauthorized,
+            paused: recordingMessages.recording_paused,
+            disabled: recordingMessages.recording_disabled,
             unsupported: "后端版本不支持桌面录音，请先更新服务。",
             offline: "无法连接后端，请检查服务器地址和网络。",
           };
@@ -240,14 +244,15 @@ async function connect() {
         }
       } else {
         const pre = await probe(send, current.server, current.recording_token);
-        if (pre === "paused" || pre === "protected" || pre === "unsupported") {
+        if (pre === "paused" || pre === "disabled" || pre === "protected" || pre === "unsupported") {
           lastProbe = pre;
           connected = false;
           connectionDetail = detailForProbe(pre);
           emitStatus();
           const messages = {
             protected: "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。",
-            paused: "后端已暂停录音接入，请在控制台恢复。",
+            paused: recordingMessages.recording_paused,
+            disabled: recordingMessages.recording_disabled,
             unsupported: "后端版本不支持桌面录音，请先更新服务。",
           };
           throw new Error(messages[pre]);
@@ -271,7 +276,7 @@ async function checkHealth() {
   checkingHealth = true;
   const target = config;
   try {
-    const result = await probe(send, target.server, target.recording_token);
+    const result = await probe(send, target.server, target.recording_token, recording);
     if (target !== config) return;
     const prevPaused = lastProbe === "paused";
     lastProbe = result;
@@ -281,8 +286,8 @@ async function checkHealth() {
       connected = nextConnected;
       connectionDetail = nextDetail;
       emitStatus();
-      if (nextConnected && queue) queue.start();
     }
+    if (nextConnected && queue && !queue.active) queue.start();
   } finally {
     checkingHealth = false;
   }
@@ -348,11 +353,11 @@ async function finishLocalProbe(probeState) {
   if (probeState === "protected") {
     return { state: "protected", consoleUrl: LOCAL_SERVER };
   }
-  if (probeState === "paused") {
+  if (probeState === "paused" || probeState === "disabled") {
     await applyConfig(createLocalConfig());
-    lastProbe = "paused";
+    lastProbe = probeState;
     connected = false;
-    connectionDetail = detailForProbe("paused");
+    connectionDetail = detailForProbe(probeState);
     emitStatus();
     return { state: "paused", status: status() };
   }
@@ -451,7 +456,7 @@ function registerIpc() {
   });
   handle("open-console", async (targetPath = "/console/overview") => {
     if (!(config?.console || config?.console_token)) throw new Error("此配置没有控制台权限。");
-    if (!connected && lastProbe !== "paused") throw new Error("请先连接 Locket 服务。");
+    if (!connected && lastProbe !== "paused" && lastProbe !== "disabled") throw new Error("请先连接 Locket 服务。");
     const safePath = typeof targetPath === "string" && targetPath.startsWith("/") ? targetPath : "/console/overview";
     await shell.openExternal(consoleUrl(config, safePath));
   });
@@ -572,7 +577,7 @@ function registerIpc() {
         data = null;
       }
       if (!res.ok) {
-        throw new Error(data?.error || data?.detail || `声纹上传失败（HTTP ${res.status}）`);
+        throw new Error(recordingMessages[recordingErrorCode(res)] || data?.error || data?.detail || `声纹上传失败（HTTP ${res.status}）`);
       }
       const resume = resumeAfterVoiceSample;
       resumeAfterVoiceSample = false;

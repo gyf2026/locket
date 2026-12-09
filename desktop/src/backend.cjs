@@ -6,6 +6,7 @@ const { constants } = require("node:fs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const { errorCode, messages } = require("./recording-errors.cjs");
 
 const REPO = "gyf2026/locket";
 const STARTUP_TIMEOUT_MS = 120_000;
@@ -68,16 +69,21 @@ function verifyArchive(name, bytes, sums) {
   }
 }
 
-async function probe(send, server, token) {
+async function probe(send, server, token, capturing) {
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
   try {
-    const reply = await send(server + "/api/recordings/status", {
+    const capture = typeof capturing === "boolean" ? `?capture=${capturing ? "on" : "off"}` : "";
+    const reply = await send(server + "/api/recordings/status" + capture, {
       headers, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(3_000),
     });
     if (reply.ok && (await reply.json()).ready === true) return "ready";
     if ([401, 403].includes(reply.status)) return "protected";
-    if (reply.status === 503) return "paused";
-    return "unsupported";
+    if (reply.status === 503) {
+      const code = errorCode(reply);
+      if (code === "recording_disabled") return "disabled";
+      return code === "recording_unavailable" ? "offline" : "paused";
+    }
+    return reply.status >= 500 ? "offline" : "unsupported";
   } catch {
     // Distinguish an unavailable port from an older or non-Locket service when possible.
     try {
@@ -254,7 +260,7 @@ async function startLocalBackend(send, server, storage, backend, onProgress, tok
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     while (!failure && Date.now() < deadline) {
       const result = await probe(send, server, token);
-      if (result === "ready" || result === "protected" || result === "paused") return result;
+      if (result === "ready" || result === "protected" || result === "paused" || result === "disabled") return result;
       if (result === "unsupported") {
         child.kill();
         throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
@@ -278,7 +284,7 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
   if (status === "protected") {
     throw new Error(token ? "上传令牌无效或已撤销，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
   }
-  if (status === "paused") throw new Error("本机服务已暂停录音接入，请在控制台恢复。");
+  if (status === "paused" || status === "disabled") throw new Error(messages[status === "paused" ? "recording_paused" : "recording_disabled"]);
   if (status === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
   if (server !== "http://127.0.0.1:8765") throw new Error("此地址未运行后端，请确认已有服务的端口。");
 
@@ -293,8 +299,8 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
   if (started === "protected") {
     throw new Error(token ? "上传令牌无效或已撤销，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
   }
-  if (started === "paused") {
-    throw new Error("本机服务已暂停录音接入，请在控制台恢复。");
+  if (started === "paused" || started === "disabled") {
+    throw new Error(messages[started === "paused" ? "recording_paused" : "recording_disabled"]);
   }
 }
 

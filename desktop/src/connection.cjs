@@ -1,6 +1,7 @@
 "use strict";
 
 const { isIP } = require("node:net");
+const { errorCode, messages } = require("./recording-errors.cjs");
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const TOKEN = /^lk_[A-Za-z0-9_-]{43}$/;
@@ -108,17 +109,23 @@ function readPairingUrl(rawInput) {
 
 async function claimPairing(send, rawInput) {
   const { url, server } = readPairingUrl(rawInput);
-  const res = await send(url, {
-    method: "POST",
-    headers: { "X-Locket-Recorder": "1", Accept: "application/json" },
-    redirect: "error",
-    credentials: "omit",
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (res.status === 404 || res.status === 410) {
-    throw new Error("配对链接无效、已过期或已被使用，请在控制台重新生成。");
+  let res;
+  try {
+    res = await send(url, {
+      method: "POST",
+      headers: { "X-Locket-Recorder": "1", Accept: "application/json" },
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new Error("暂时无法连接录音服务，请检查网络后重试配对。");
   }
   if (!res.ok) {
+    const code = errorCode(res);
+    if (code && messages[code]) throw new Error(messages[code]);
+    if ([404, 410].includes(res.status)) throw new Error(messages.pairing_expired);
+    if (res.status === 409) throw new Error(messages.pairing_conflict);
     throw new Error(`配对失败（HTTP ${res.status}），请检查后端版本或重新生成链接。`);
   }
   let raw;

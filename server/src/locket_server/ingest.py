@@ -501,6 +501,8 @@ class Ingest:
         with self._lock:
             state = self._states.setdefault(name, SourceState(name, kind))
             state.paused = name in self._paused
+            if not state.connections:
+                state.mode = None
             state.connections += 1
             state.connected_at = to_iso(utcnow())
             scope = (voice_source or name) if kind != "file" else ""
@@ -525,7 +527,7 @@ class Ingest:
             state = self._states.setdefault(name, SourceState(name, "device"))
             state.last_contact_at = to_iso(utcnow())
 
-    def note_recording_heartbeat(self, name: str) -> bool:
+    def note_recording_heartbeat(self, name: str, *, capturing: bool | None = None) -> bool:
         """记录录音客户端心跳并返回是否首次通过连接测试。"""
         with self._lock:
             state = self._states.setdefault(name, SourceState(name, "device"))
@@ -535,6 +537,8 @@ class Ingest:
             state.last_contact_at = now_iso
             state.last_heartbeat_at = now
             state.verified_at = state.verified_at or now_iso
+            if capturing is not None and not state.connections:
+                state.mode = "listening" if capturing else "mic_off"
             return first_verified
 
     def note_recording_received(self, name: str, size: int) -> None:

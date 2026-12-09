@@ -153,6 +153,30 @@ test("recordings wait for consent and retry with the original id and recording t
   assert.equal(requests[1].redirect, "error");
 });
 
+test("a paused server keeps the queue and a renewed connection uploads it", async t => {
+  const root = await mkdtemp(join(tmpdir(), "locket-paused-recordings-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let uploads = 0;
+  let snapshot;
+  const queue = new UploadQueue(root, remote, async () => {
+    uploads += 1;
+    return uploads === 1 ? { status: 503, headers: new Headers({ "X-Locket-Error": "recording_paused" }) }
+      : { status: 204 };
+  }, value => { snapshot = value; });
+  await queue.initialize();
+  await queue.enqueue(new ArrayBuffer(3200), Date.now());
+  queue.start();
+  await queue.pump();
+  assert.equal(snapshot.errorCode, "recording_paused");
+  assert.equal(snapshot.pending, 1);
+  await queue.pump();
+  assert.equal(uploads, 1);
+  queue.start();
+  await queue.pump();
+  assert.equal(snapshot.pending, 0);
+  assert.equal(snapshot.errorCode, "");
+});
+
 test("queue retains rejected recordings and uploads the next clip", async t => {
   const root = await mkdtemp(join(tmpdir(), "locket-failed-recordings-"));
   t.after(() => rm(root, { recursive: true, force: true }));

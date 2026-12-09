@@ -1,6 +1,23 @@
 "use strict";
 
 const english = new Map(Object.entries({
+  "麦克风已关闭": "Microphone off",
+  "正在本机录音并缓存": "Recording and saving on this device",
+  "服务端已暂停接收": "Server reception paused",
+  "正在录音": "Recording",
+  "正在补传录音": "Uploading saved recordings",
+  "暂停录音": "Pause recording",
+  "继续录音": "Resume recording",
+  "录音授权已失效，请重新配对。": "Recording authorization expired. Pair the device again.",
+  "当前令牌没有录音权限，请重新配对。": "This token cannot upload recordings. Pair the device again.",
+  "服务端已暂停接收，请在控制台恢复。": "The server paused recording uploads. Resume reception in the console.",
+  "服务端已关闭录音接入，请在控制台开启。": "Recording uploads are disabled. Enable them in the console.",
+  "暂时无法连接录音服务，将自动重试。": "The recording service is temporarily unavailable. Retrying automatically.",
+  "录音片段格式或时间无效。": "The clip format or recording time is invalid.",
+  "录音片段超过大小限制。": "The recording clip exceeds the size limit.",
+  "录音片段编号冲突。": "The clip ID conflicts with another recording.",
+  "配对未完成，请在控制台生成新的配对链接。": "Pairing did not complete. Generate a new pairing link in the console.",
+  "暂时无法连接录音服务，请检查网络后重试配对。": "Cannot reach the recording service. Check your connection and try pairing again.",
   "Locket 录音客户端": "Locket Recorder",
   "切换语言": "Change language",
   "重新授权": "Reauthorize",

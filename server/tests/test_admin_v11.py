@@ -18,6 +18,7 @@ from locket_server.config import load_config
 from locket_server.llm import FakeChatClient
 from locket_server.service import InvalidInput, PermissionDenied
 from locket_server.store import Principal, Store
+from locket_server.timeutil import utcnow
 
 W = {"X-Locket-Admin": "1"}
 T0 = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)
@@ -564,6 +565,45 @@ def test_enable_access_protection_is_local_only_and_idempotent(rt: Runtime) -> N
     # Anonymous local requests are now rejected, and repeat enablement returns 400.
     assert c.get("/api/admin/session").status_code == 401
     assert c.post(path, headers=W | {"Authorization": f"Bearer {owner_token}"}).status_code == 400
+
+
+def test_phone_recordings_report_pause_and_retry_the_same_clip(rt: Runtime) -> None:
+    c = local(rt)
+    token = rt.store.add_token("phone-offline", ["transcript:write"], client="phone")
+    status_path = "/api/recordings/status?client=phone&capture="
+    assert c.get(status_path + "on").headers["X-Locket-Error"] == "recording_unauthorized"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Recording-Id": "a" * 24,
+    }
+    # Use a recent fixture time so the retry still carries the original capture time.
+    at = utcnow() - timedelta(seconds=30)
+    headers["Recorded-At-Ms"] = str(int(at.timestamp() * 1000))
+    status = c.get(status_path + "on", headers=headers)
+    assert status.json() == {"ready": True, "source_name": "phone-offline"}
+    assert any(row["mode"] == "listening" for row in rt.ingest.sources_status() if row["name"] == "phone-offline")
+
+    rt.ingest.set_paused("phone-offline", True)
+    content = bytes(3200)
+    upload = "/api/recordings?client=phone"
+    paused = c.post(upload, headers=headers, content=content)
+    assert (paused.status_code, paused.headers["X-Locket-Error"]) == (503, "recording_paused")
+    assert c.get(status_path + "on", headers=headers).headers["X-Locket-Error"] == "recording_paused"
+
+    rt.ingest.set_paused("phone-offline", False)
+    assert c.get(status_path + "off", headers=headers).status_code == 200
+    assert any(row["mode"] == "mic_off" for row in rt.ingest.sources_status() if row["name"] == "phone-offline")
+    for _ in range(2):
+        assert c.post(upload, headers=headers, content=content).status_code == 204
+    started, = rt.store._query("SELECT started_at FROM audio")
+    assert abs(datetime.fromisoformat(started[0]).timestamp() - at.timestamp()) < 0.01
+
+    invalid = c.post(upload, headers=headers | {"Recording-Id": "invalid"}, content=content)
+    assert (invalid.status_code, invalid.headers["X-Locket-Error"]) == (400, "invalid_recording")
+    rt.store.revoke_token("phone-offline")
+    assert c.post(upload, headers=headers, content=content).headers["X-Locket-Error"] == "recording_unauthorized"
+    expired = c.post("/api/recordings/pair/expired-pairing-secret")
+    assert (expired.status_code, expired.headers["X-Locket-Error"]) == (404, "pairing_expired")
 
 
 def test_desktop_one_time_pairing_link_lifecycle(rt: Runtime) -> None:

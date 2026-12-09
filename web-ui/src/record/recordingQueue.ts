@@ -1,0 +1,92 @@
+export interface RecordingClip {
+  id: string;
+  at: number;
+  pcm: ArrayBuffer;
+}
+
+interface StoredClip extends RecordingClip {
+  pairing: string;
+}
+
+export const PCM_BYTES_PER_SECOND = 32_000;
+const MAX_CLIPS = 60;
+const CLIP_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+function result<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function committed(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error || new Error("Recording storage was interrupted"));
+  });
+}
+
+export async function openRecordingQueue(token: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const pairing = hex(new Uint8Array(digest));
+  const opening = indexedDB.open("locket-phone-recordings", 1);
+  opening.onupgradeneeded = () => {
+    const store = opening.result.createObjectStore("clips", { keyPath: "id" });
+    store.createIndex("pairingTime", ["pairing", "at"]);
+    store.createIndex("time", "at");
+  };
+  const db = await result(opening);
+  db.onversionchange = () => db.close();
+  const range = IDBKeyRange.bound([pairing, 0], [pairing, Number.MAX_SAFE_INTEGER]);
+  const transaction = db.transaction("clips", "readwrite");
+  const expired = transaction.objectStore("clips").index("time")
+    .openKeyCursor(IDBKeyRange.upperBound(Date.now() - CLIP_LIFETIME_MS));
+  expired.onsuccess = () => {
+    const cursor = expired.result;
+    if (!cursor) return;
+    transaction.objectStore("clips").delete(cursor.primaryKey);
+    cursor.continue();
+  };
+  try {
+    await committed(transaction);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
+  return {
+    async add(clip: RecordingClip): Promise<boolean> {
+      const tx = db.transaction("clips", "readwrite");
+      const done = committed(tx);
+      const store = tx.objectStore("clips");
+      let added = false;
+      const count = store.index("pairingTime").count(range);
+      count.onsuccess = () => {
+        if (count.result >= MAX_CLIPS) return;
+        store.add({ ...clip, pairing } satisfies StoredClip);
+        added = true;
+      };
+      await done;
+      return added;
+    },
+    count() {
+      return result(db.transaction("clips").objectStore("clips").index("pairingTime").count(range));
+    },
+    async first(): Promise<RecordingClip | undefined> {
+      const clips = await result(db.transaction("clips").objectStore("clips").index("pairingTime")
+        .getAll(range, 1));
+      return clips[0];
+    },
+    async remove(id: string): Promise<void> {
+      const tx = db.transaction("clips", "readwrite");
+      const done = committed(tx);
+      tx.objectStore("clips").delete(id);
+      await done;
+    },
+    close: () => db.close(),
+  };
+}
+
+export function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}

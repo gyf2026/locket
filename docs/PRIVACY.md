@@ -27,7 +27,7 @@ Locket listens continuously, so privacy is part of the design, not an add-on. Th
 
 ## Your controls
 
-- **Pause listening**: on the Inputs page and the overview, each input (laptop mic, every phone and device) has its own pause button, plus pause all. Pausing the laptop mic closes the audio stream, so the system mic indicator turns off. A paused phone is told to turn its mic off. A xiaozhi device can't be told, so it keeps streaming and the server drops everything it sends (voice questions don't work either while it is paused); press its button to stop listening on the device itself. While an input is paused, the server records nothing from it. Pauses are cleared when the service restarts.
+- **Pause recording and pause reception**. Pausing on the phone or desktop closes that microphone. Pausing reception in the console rejects new uploads. When the phone or desktop detects this pause, it closes its microphone and waits for you to resume recording on that device. Already queued clips can upload after reception resumes. To stop a xiaozhi device's microphone, use its own controls. Server reception pauses clear when the service restarts.
 - **Overlapping inputs**: when several inputs hear the same speech, Locket keeps the more complete transcript and deletes the duplicate transcript and its audio file (the kept one notes who else heard it). Turn this off on the Inputs page to keep every copy.
 - **Who can access it & granular scopes**: opening the console from localhost needs no token, while requests from other devices, HTTPS tunnels, or Docker gateways always require a token (enable **Public Access Protection** before exposing Funnel). Each agent gets its own token with fine-grained category permissions: `read` / `write` independently across `profile`, `work`, `commitments`, `memory`, and `transcript`, plus `delete:own` (own records only) vs. `admin` + `delete:any` (records from any source). A first-time MCP Agent performs its initial full baseline sync strictly within its granted read/write scopes before switching to incremental sync.
 - **Server-side secret redaction**: before storing MCP observations, work progress, activities, or profile facts, the server automatically scrubs common API keys, tokens, passwords, credential-bearing URLs, private key blocks, and long code blocks; the bundled Agent Skill likewise forbids logging secrets, source code, or verbatim chat logs.
@@ -47,6 +47,7 @@ Locket listens continuously, so privacy is part of the design, not an add-on. Th
   - Other tunnels: you set them up yourself and enter the URL in the console.
 - Locket only adds and removes its own Tailscale Serve entry and never changes your other Serve or Funnel configuration.
 - The link created by "Add phone" contains an upload-only token after the `#`. Browsers never send that part to the server, so it doesn't show up in proxy logs. Treat the link like a password and revoke the token on the Agents & tokens page when you're done.
+- During an interruption, the phone recording page can retain up to about five minutes of audio for its current pairing in the browser’s IndexedDB. Acknowledged uploads are removed from the cache. When opening the recording queue, the page clears clips older than 24 hours. Clearing this site’s browser data also clears its recordings. Closing the tab stops capture.
 
 ## Docker
 

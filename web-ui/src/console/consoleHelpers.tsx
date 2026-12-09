@@ -80,11 +80,11 @@ export function micStateTone(state: MicState): BadgeTone {
 
 export function inputStatusBadge(item: InputSourceStatus, t: TranslateFn) {
   if (item.kind === "mic" && item.state === "local_client") return <Badge tone="local">{t("已启用本地客户端")}</Badge>;
-  if (item.paused) return <Badge tone="warn">{t("已暂停")}</Badge>;
+  if (item.paused) return <Badge tone="warn">{t("服务端已暂停接收")}</Badge>;
   if (item.kind === "mic" && !item.enabled) return <Badge>{t("已关闭")}</Badge>;
   if (!item.online && item.last_contact_at) return <Badge>{t("分段上传")}</Badge>;
   if (!item.online) return <Badge>{item.kind === "mic" ? t("未连接") : t("无实时连接")}</Badge>;
-  if (item.muted) return <Badge tone="warn">{t("设备端静音")}</Badge>;
+  if (item.muted || item.mode === "mic_off") return <Badge tone="warn">{t("麦克风已关闭")}</Badge>;
   if (item.mode === "paused") return <Badge>{t("待命")}</Badge>;
   if (item.mode === "speaking") return <Badge>{t("正在播报")}</Badge>;
   return <Badge tone="ok">{item.mode === "listening" || item.kind === "mic" ? t("正在收音") : t("已连接")}</Badge>;

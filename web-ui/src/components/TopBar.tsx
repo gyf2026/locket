@@ -113,7 +113,7 @@ export function TopBar({
     const receiving = activeInputs.some((input) => input.receiving && !input.paused);
     const paused = activeInputs.filter((input) => input.paused).length;
     if (paused && paused === activeInputs.length) {
-      return { label: t("已暂停接收"), tone: "warn", recording: false };
+      return { label: t("服务端已暂停接收"), tone: "warn", recording: false };
     }
     if (paused) return { label: t("部分暂停"), tone: "warn", recording: receiving };
     if (receiving) return { label: t("● 正在收音"), tone: "ok", recording: true };
@@ -125,7 +125,7 @@ export function TopBar({
     setBusyKey(key);
     try {
       await apiPost("/api/admin/listening", source ? { paused, source } : { paused });
-      toast(paused ? t("已暂停接收") : t("已恢复接收"));
+      toast(paused ? t("服务端已暂停接收") : t("已恢复接收"));
       await Promise.all([loadInputs(), onRefreshStatus()]);
     } catch (err) {
       showError(err);
@@ -325,7 +325,7 @@ export function TopBar({
 
                 {inputs.some((item) => item.kind === "device") && (
                   <p className="mb-0 mt-3 text-xs leading-relaxed text-[var(--text-muted)]">
-                    {t("暂停接收时，部分设备仍会录音并稍后补传。要停止设备端录音，请在设备上静音。")}
+                    {t("手机和桌面客户端收到暂停状态后会关闭麦克风。硬件设备请在设备端确认录音是否停止。")}
                   </p>
                 )}
                 {usableInputs.length > 0 && (
