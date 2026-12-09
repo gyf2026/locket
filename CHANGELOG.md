@@ -20,6 +20,8 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - Reduce console status push overhead: the models folder is no longer scanned unless a model is downloading, and concurrent status streams share one snapshot.
 - Desktop recorder explains microphone failures by cause (permission denied, no device, device in use, interrupted) and no longer reports a slow-starting local server as unsupported.
 - Stop showing the "Live status disconnected" badge while fallback polling still delivers status.
+- Delete recording upload receipts older than 30 days during the scheduled purge (schema v18) instead of keeping every receipt forever. Retention counts from the moment a receipt was written, so late uploads of offline recordings are still recognised.
+- Keep a snapshot of the previous files after an online update (`.locket-rollback/`, last two kept) and add a one-click rollback in the console; updates can be cancelled while downloading or before files are replaced, interrupted downloads resume from where they stopped, and an update now aborts if the pre-update data backup fails.
 
 - Surface saved recordings with failed transcriptions and let the owner retry them. Show recent organization failures in the console.
 - Restore and validate a SQLite backup in a fresh data directory, and guide new users through recording, organizing and finding their first memory.

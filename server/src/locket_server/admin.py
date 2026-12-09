@@ -2120,6 +2120,24 @@ class AdminService:
         self.store.add_admin_log(p.name, "apply_update", f"target={detail.get('latest_version') or ''} scope={scope}")
         return detail
 
+    def cancel_update(self, p: Principal) -> dict[str, Any]:
+        self._owner(p, "取消更新")
+        updater = self._require_updater()
+        try:
+            return updater.cancel_update()
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+
+    def rollback_update(self, p: Principal) -> dict[str, Any]:
+        self._owner(p, "回退 Locket 版本")
+        updater = self._require_updater()
+        try:
+            updater.rollback_last()
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        self.store.add_admin_log(p.name, "rollback_update", "")
+        return updater.detail()
+
     def set_update_settings(
         self, p: Principal, check_enabled: bool | None = None, mirror: str | None = None,
     ) -> dict[str, Any]:

@@ -135,6 +135,12 @@ export interface UpdateStatusResponse {
     downloaded_bytes: number;
     total_bytes: number;
   };
+  rollback?: {
+    available: boolean;
+    version: string | null;
+    target_version: string | null;
+    created_at: string | null;
+  };
   can_auto_update: boolean;
   auto_update_reason: string | null;
   in_container: boolean;

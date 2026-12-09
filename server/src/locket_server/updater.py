@@ -26,7 +26,7 @@ import httpx
 from .client_detect import refresh_installed_skills
 from .config import UpdateConfig
 from .mirrors import resolve_github_urls
-from .timeutil import to_iso, utcnow
+from .timeutil import file_stamp, to_iso, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +53,13 @@ _SCOPE_MANAGED_PATHS: dict[str, tuple[tuple[str, bool], ...]] = {
 }
 _IGNORED_PARTS = {"__pycache__"}
 _IGNORED_NAMES = {".DS_Store"}
+_ROLLBACK_DIR_NAME = ".locket-rollback"
+_DOWNLOAD_DIR_NAME = ".locket-update"
+_ROLLBACK_KEEP = 2
+
+
+class UpdateCancelled(Exception):
+    """用户在下载或替换文件前取消了更新。"""
 
 
 def _is_ignored_rel(rel_posix: str) -> bool:
@@ -385,6 +392,7 @@ class UpdateManager:
         self._apply_message: str = ""
         self._downloaded_bytes: int = 0
         self._total_bytes: int = 0
+        self._cancel = threading.Event()
 
     def set_on_rules_updated(self, fn: Callable[[], Any] | None) -> None:
         self._on_rules_updated = fn
@@ -414,6 +422,7 @@ class UpdateManager:
 
     def detail(self) -> dict[str, Any]:
         cfg = self._config_fn()
+        rollback = self._rollback_info()
         with self._lock:
             can_auto, reason = self._can_auto_update()
             return {
@@ -438,6 +447,7 @@ class UpdateManager:
                 "platform": platform.system().lower(),
                 "change_summary": self._change_summary,
                 "last_diff": self._last_diff,
+                "rollback": rollback,
                 "settings": {
                     "check_enabled": cfg.check_enabled,
                     "repo": cfg.repo,
@@ -559,6 +569,7 @@ class UpdateManager:
                 raise ValueError("更新正在进行中，请勿重复点击")
             if not self._available or not self._asset_url:
                 raise ValueError("当前已是最新版本，或未发现可用的发行包")
+            self._cancel.clear()
             self._apply_state = "running"
             label = {"core": "核心代码增量", "rules": "规则与 Skill 热"}.get(scope, "增量")
             self._apply_message = f"正在准备{label}更新到 v{self._latest_version}…"
@@ -577,6 +588,19 @@ class UpdateManager:
         )
         thread.start()
         return self.detail()
+
+    def cancel_update(self) -> dict[str, Any]:
+        """请求取消正在进行的更新。下载与替换文件前的阶段可取消，已下载的部分会留作下次续传。"""
+        with self._lock:
+            if self._apply_state != "running":
+                raise ValueError("当前没有正在进行的更新")
+            self._cancel.set()
+            self._apply_message = "正在取消更新…"
+        return self.detail()
+
+    def _raise_if_cancelled(self) -> None:
+        if self._cancel.is_set():
+            raise UpdateCancelled("已取消更新")
 
     def _set_progress(self, state: str, message: str, *, done: int | None = None, total: int | None = None) -> None:
         with self._lock:
@@ -605,6 +629,9 @@ class UpdateManager:
                 mirror=mirror,
                 scope=scope,
             )
+        except UpdateCancelled:
+            log.info("用户取消了更新")
+            self._set_progress("idle", "已取消更新，已保留原版本（已下载的部分会在下次继续）")
         except Exception as err:  # noqa: BLE001
             log.exception("自动更新失败")
             self._set_progress("error", f"自动更新失败（已保持原版本）: {err}")
@@ -612,27 +639,59 @@ class UpdateManager:
     def _download_with_fallback(
         self, client: httpx.Client, urls: list[str], dest: Path, target_version: str,
     ) -> None:
+        """下载发行包到 dest；中断或取消后保留 .part，下次用 Range/If-Range 续传。"""
+        part = self.repo_root / _DOWNLOAD_DIR_NAME / f"{dest.name}.part"
+        meta = Path(f"{part}.meta")
         last_err: Exception | None = None
         for idx, download_url in enumerate(urls):
             try:
-                with client.stream("GET", download_url) as resp:
-                    resp.raise_for_status()
-                    total = int(resp.headers.get("content-length") or 0)
-                    done = 0
-                    self._set_progress("running", f"正在下载发行包 v{target_version}…", done=0, total=total)
-                    with dest.open("wb") as fh:
-                        for chunk in resp.iter_bytes(_CHUNK_SIZE):
-                            fh.write(chunk)
-                            done += len(chunk)
-                            self._set_progress("running", f"正在下载发行包 v{target_version}…", done=done, total=total)
-                return
+                self._raise_if_cancelled()
+                part.parent.mkdir(parents=True, exist_ok=True)
+                for attempt in (1, 2):
+                    have = part.stat().st_size if part.exists() else 0
+                    validator = meta.read_text(encoding="utf-8").strip() if (have and meta.is_file()) else ""
+                    headers = {"Range": f"bytes={have}-", "If-Range": validator} if validator else {}
+                    with client.stream("GET", download_url, headers=headers) as resp:
+                        if resp.status_code == 416 and attempt == 1:
+                            # 断点文件已不适用（例如上次刚好下完），删掉从头再下一次
+                            part.unlink(missing_ok=True)
+                            meta.unlink(missing_ok=True)
+                            continue
+                        resp.raise_for_status()
+                        resumed = resp.status_code == 206 and have > 0
+                        if not resumed:
+                            have = 0
+                        fresh = resp.headers.get("etag") or resp.headers.get("last-modified") or ""
+                        if fresh:
+                            meta.write_text(fresh, encoding="utf-8")
+                        total = int(resp.headers.get("content-length") or 0) + have
+                        self._set_progress("running", f"正在下载发行包 v{target_version}…", done=have, total=total)
+                        with part.open("ab" if resumed else "wb") as fh:
+                            for chunk in resp.iter_bytes(_CHUNK_SIZE):
+                                self._raise_if_cancelled()
+                                fh.write(chunk)
+                                have += len(chunk)
+                                self._set_progress("running", f"正在下载发行包 v{target_version}…", done=have, total=total)
+                    shutil.move(str(part), str(dest))
+                    meta.unlink(missing_ok=True)
+                    self._cleanup_download_dir()
+                    return
+            except UpdateCancelled:
+                raise
             except Exception as err:  # noqa: BLE001
                 last_err = err
-                dest.unlink(missing_ok=True)
                 if idx + 1 < len(urls):
                     log.warning("从镜像下载发行包失败 (%s)，回退到 GitHub 直连", err)
         assert last_err is not None
         raise last_err
+
+    def _cleanup_download_dir(self) -> None:
+        base = self.repo_root / _DOWNLOAD_DIR_NAME
+        try:
+            if base.is_dir() and not any(base.iterdir()):
+                base.rmdir()
+        except OSError:
+            pass
 
     def _fetch_sums_with_fallback(self, client: httpx.Client, urls: list[str]) -> str:
         last_err: Exception | None = None
@@ -680,21 +739,29 @@ class UpdateManager:
                     if not verify_sha256(archive_path, expected):
                         raise ValueError(f"{archive_path.name} SHA-256 校验失败，已中止更新")
 
+            self._raise_if_cancelled()
             self._set_progress("running", "正在安全解压发行包…")
             extract_root = safe_extract_archive(archive_path, tmp_dir / "extracted")
+            self._raise_if_cancelled()
 
             if self._backup_fn is not None and scope != "rules":
                 self._set_progress("running", "正在创建更新前数据备份…")
                 try:
                     self._backup_fn()
                 except Exception as err:  # noqa: BLE001
-                    log.warning("更新前备份失败，继续尝试更新: %s", err)
+                    raise ValueError(f"更新前数据备份失败，已中止更新（未改动任何文件）: {err}") from err
 
             deps_changed = scope == "all" and _deps_fingerprint(self.repo_root) != _deps_fingerprint(extract_root)
 
+            self._raise_if_cancelled()
             self._set_progress("running", "正在比对并增量替换变更文件（保留数据与配置）…")
             rollback_dir = tmp_dir / "rollback"
+            previous_version = self.current_version
             diff = self._swap_managed_files(extract_root, rollback_dir, scope=scope)
+            self._save_rollback_snapshot(
+                rollback_dir, diff,
+                target_version=target_version, previous_version=previous_version, scope=scope,
+            )
 
             if "skills" in diff["categories"] or scope == "rules":
                 try:
@@ -804,4 +871,151 @@ class UpdateManager:
             "unchanged_count": unchanged_count,
             "categories": sorted(categories),
             "restart_required": restart_required,
+            "files": [
+                {"path": dst.relative_to(self.repo_root).as_posix(), "existed": existed}
+                for dst, _bak, existed in backups
+            ],
         }
+
+    # ---- 回滚快照 ----
+
+    def _rollback_base(self) -> Path:
+        return self.repo_root / _ROLLBACK_DIR_NAME
+
+    def _rollback_snapshots(self) -> list[tuple[str, Path, dict[str, Any]]]:
+        """按创建时间升序返回可用的回滚快照：(created_at, 快照目录, manifest)。"""
+        found: list[tuple[str, Path, dict[str, Any]]] = []
+        base = self._rollback_base()
+        if not base.is_dir():
+            return found
+        for child in base.iterdir():
+            manifest_path = child / "manifest.json"
+            if not (child.is_dir() and manifest_path.is_file()):
+                continue
+            try:
+                data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(data, dict) and isinstance(data.get("files"), list):
+                found.append((str(data.get("created_at") or ""), child, data))
+        return sorted(found, key=lambda item: item[0])
+
+    def _rollback_info(self) -> dict[str, Any]:
+        snapshots = self._rollback_snapshots()
+        if not snapshots:
+            return {"available": False, "version": None, "target_version": None, "created_at": None}
+        _created, _dir, data = snapshots[-1]
+        return {
+            "available": True,
+            "version": data.get("previous_version") or None,
+            "target_version": data.get("target_version") or None,
+            "created_at": data.get("created_at") or None,
+        }
+
+    def _prune_rollback_snapshots(self) -> None:
+        """只保留最近 _ROLLBACK_KEEP 份快照，避免无限占磁盘。"""
+        for _created, path, _data in self._rollback_snapshots()[:-_ROLLBACK_KEEP]:
+            shutil.rmtree(path, ignore_errors=True)
+        base = self._rollback_base()
+        try:
+            if base.is_dir() and not any(base.iterdir()):
+                base.rmdir()
+        except OSError:
+            pass
+
+    def _save_rollback_snapshot(
+        self,
+        rollback_dir: Path,
+        diff: dict[str, Any],
+        *,
+        target_version: str,
+        previous_version: str,
+        scope: str,
+    ) -> None:
+        """把本次替换前的旧文件留一份在 .locket-rollback/，更新完成后仍可一键回退。"""
+        entries = [e for e in (diff.get("files") or []) if isinstance(e, dict) and e.get("path")]
+        if not entries:
+            return
+        dest = self._rollback_base() / f"{file_stamp(utcnow())}-v{target_version}"
+        try:
+            dest.mkdir(parents=True, exist_ok=False)
+            for entry in entries:
+                if not entry.get("existed"):
+                    continue
+                bak = _ensure_within(rollback_dir, str(entry["path"]))
+                out = _ensure_within(dest / "files", str(entry["path"]))
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(bak, out)
+            manifest = {
+                "target_version": target_version,
+                "previous_version": previous_version,
+                "scope": scope,
+                "created_at": to_iso(utcnow()),
+                "files": [{"path": str(e["path"]), "existed": bool(e.get("existed"))} for e in entries],
+            }
+            (dest / "manifest.json").write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8",
+            )
+        except Exception as err:  # noqa: BLE001
+            log.warning("保存回滚快照失败（不影响本次更新）: %s", err)
+            shutil.rmtree(dest, ignore_errors=True)
+            return
+        self._prune_rollback_snapshots()
+
+    def rollback_last(self) -> bool:
+        """回退到上一次更新前的文件状态（保留数据与配置），随后按需重启服务。"""
+        can_auto, reason = self._can_auto_update()
+        if not can_auto:
+            raise ValueError(reason or "当前环境不支持在线回退")
+        with self._lock:
+            # 只在更新真正在跑时拒绝；更新后卡在"重启中"恰恰是最需要回退的时候
+            if self._apply_state == "running":
+                raise ValueError("更新正在进行中，请稍后再回退")
+        snapshots = self._rollback_snapshots()
+        if not snapshots:
+            raise ValueError("没有可回退的版本")
+        _created, snap_dir, manifest = snapshots[-1]
+        previous_version = str(manifest.get("previous_version") or "")
+        label = f"v{previous_version}" if previous_version else "上一版本"
+
+        # 先确认快照完整，再动任何文件
+        plan: list[tuple[Path, Path | None, bool]] = []
+        for entry in manifest["files"]:
+            rel = str(entry.get("path") or "")
+            if not rel:
+                continue
+            dst = _ensure_within(self.repo_root, rel)
+            if entry.get("existed"):
+                bak = _ensure_within(snap_dir / "files", rel)
+                if not bak.is_file():
+                    raise ValueError(f"回滚快照缺少 {rel}，已中止回退（未改动任何文件）")
+                plan.append((dst, bak, True))
+            else:
+                plan.append((dst, None, False))
+
+        self._set_progress("running", f"正在回退到 {label}…")
+        for dst, bak, existed in plan:
+            if existed and bak is not None:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(bak, dst)
+            elif dst.is_file():
+                dst.unlink(missing_ok=True)
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        self._prune_rollback_snapshots()
+
+        restored = [dst.relative_to(self.repo_root).as_posix() for dst, _bak, _existed in plan]
+        if any(_classify_rel(rel) == "deps" for rel in restored):
+            uv_bin = shutil.which("uv")
+            if uv_bin:
+                self._set_progress("running", "正在同步依赖…")
+                subprocess.run([uv_bin, "sync", "--locked", "--directory", str(self.repo_root / "server")], check=False)
+        with self._lock:
+            if previous_version:
+                self.current_version = previous_version
+        if any(_classify_rel(rel) in {"code", "deps"} for rel in restored):
+            self._set_progress("restarting", f"已回退到 {label}，正在重启 Locket 服务…")
+            if self._restart_fn is not None:
+                self._restart_fn("process")
+        else:
+            self._set_progress("idle", f"已回退到 {label}（无需重启）")
+        return True

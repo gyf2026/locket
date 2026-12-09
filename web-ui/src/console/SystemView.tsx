@@ -103,6 +103,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [updateCheckEnabled, setUpdateCheckEnabled] = useState(true);
   const [updateMirror, setUpdateMirror] = useState("");
   const [savingUpdateSettings, setSavingUpdateSettings] = useState(false);
+  const [cancelRequested, setCancelRequested] = useState(false);
 
   // Export state
   const [exportScopes, setExportScopes] = useState<ArchiveScope[]>(["memories"]);
@@ -169,11 +170,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const updateState = updateInfo?.apply.state;
   const currentVersion = updateInfo?.current_version;
   useEffect(() => {
-    if (!applyingUpdate && currentVersion && (updateState === "running" || updateState === "restarting")) {
+    if (!applyingUpdate && !cancelRequested && currentVersion && (updateState === "running" || updateState === "restarting")) {
       setApplyingUpdate(true);
       setUpdateAttempt({ previousVersion: currentVersion, scope: "all" });
     }
-  }, [applyingUpdate, currentVersion, updateState]);
+  }, [applyingUpdate, cancelRequested, currentVersion, updateState]);
 
   useEffect(() => {
     if (updateWait === null) return;
@@ -313,6 +314,52 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
         showError(err);
       }
     }
+  };
+
+  const handleCancelUpdate = async () => {
+    setCancelRequested(true);
+    setUpdateAttempt(null);
+    setUpdateWait(null);
+    setApplyingUpdate(false);
+    try {
+      const res = await apiPost<UpdateStatusResponse>("/api/admin/update/cancel", {});
+      setUpdateInfo(res);
+      toast(t("已请求取消更新"));
+      // 等后台线程响应取消后刷新一次，看到"已取消"的最终状态
+      window.setTimeout(() => {
+        void loadData();
+        setCancelRequested(false);
+      }, 1_200);
+    } catch (err) {
+      setCancelRequested(false);
+      showError(err);
+    }
+  };
+
+  const handleRollbackUpdate = async () => {
+    const target = updateInfo?.rollback?.version || "?";
+    const ok = await confirm({
+      title: t("回退到上一版本"),
+      message: t("将把 Locket 恢复为 v{0} 的文件（保留你的数据与配置），并按需重启服务。确认继续？", target),
+      confirmLabel: t("确认回退"),
+    });
+    if (!ok) return;
+    const previousVersion = updateInfo?.current_version ?? "";
+    try {
+      const res = await apiPost<UpdateStatusResponse>("/api/admin/update/rollback", {});
+      setUpdateInfo(res);
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        showError(err);
+        return;
+      }
+      // 服务可能已接受回退并在重启，响应被打断是正常现象
+    }
+    const now = Date.now();
+    setClock(now);
+    setUpdateWait({ startedAt: now, nextCheckAt: now + UPDATE_RESTART_POLL_MS });
+    setUpdateAttempt({ previousVersion, scope: "all" });
+    setApplyingUpdate(true);
   };
 
   const handleSaveUpdateSettings = async () => {
@@ -737,6 +784,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                           {Math.round((updateInfo.apply.downloaded_bytes / updateInfo.apply.total_bytes) * 100)}%
                         </span>
                       )}
+                      {updateInfo.apply.state === "running" && (
+                        <Button size="sm" disabled={cancelRequested} onClick={() => void handleCancelUpdate()}>
+                          <span>{t("取消更新")}</span>
+                        </Button>
+                      )}
                     </div>
                   </Banner>
                 )}
@@ -836,6 +888,17 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                         </a>
                       )}
                     </div>
+                  </div>
+                )}
+
+                {updateInfo.rollback?.available && updateInfo.apply.state !== "running" && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-3">
+                    <Button size="sm" disabled={applyingUpdate} onClick={() => void handleRollbackUpdate()}>
+                      <span>{t("回退到上一版本 v{0}", updateInfo.rollback.version || "?")}</span>
+                    </Button>
+                    <span className="text-xs text-[var(--text-muted)]">
+                      {t("把文件恢复到上次更新前，保留你的数据与配置。")}
+                    </span>
                   </div>
                 )}
 

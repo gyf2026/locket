@@ -447,6 +447,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/update", lambda p, b: a.update_status(p)),
         ("POST", "/update/check", lambda p, b: a.check_update(p)),
         ("POST", "/update/apply", lambda p, b: a.apply_update(p, scope=_str(b, "scope") or "all")),
+        ("POST", "/update/cancel", lambda p, b: a.cancel_update(p)),
+        ("POST", "/update/rollback", lambda p, b: a.rollback_update(p)),
         ("POST", "/update/settings", lambda p, b: a.set_update_settings(p, _bool(b, "check_enabled"), _str(b, "mirror"))),
         # 记忆(本人查看原始转写、删除、保存录音)
         ("GET", "/search", search),

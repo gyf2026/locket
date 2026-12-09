@@ -92,7 +92,7 @@
 | B-13 | 备份只能创建，没有任何恢复入口 | ✅ | 新增 `server/src/locket_server/recovery.py`；`cli.py:909` `locket backup --restore <快照> --into <目录>`；`server/tests/test_recovery_flow.py` | M |
 | B-14 | 迁移档案不含跨客户端项目、画像事实与同步策略 | ⬜ | `portable.py:163-177` sections 仍只有 `settings` / `memories` / `voiceprints`，`version: 1`（无 `schema_version`） | M/L |
 | B-15 | SQLite 写锁无重试，跨进程并发直接 500 | ✅ | `store.py` `_begin_immediate`：`BEGIN IMMEDIATE` 遇 `database is locked` 按 0.3 / 0.6 / 1.2 秒退避重试 3 次，其它错误照旧抛出（2026-12-09） | S/M |
-| B-16 | `recording_receipts` 永不清理；麦克风缓冲满时静默丢音频 | 🟡 | 丢帧已不静默：`ingest.py` `MicSource` 计数丢弃块与秒数，`sources.py` 状态里按秒累计（重开不归零），体检与控制台「收音设置」显示提示（2026-12-09）。**剩余**：`recording_receipts` 仍不清理（`app.py:281-288` `purge` 只清音频与回收站；`store.py:111` 表无 DELETE） | S |
+| B-16 | `recording_receipts` 永不清理；麦克风缓冲满时静默丢音频 | ✅ | 丢帧已不静默（`ingest.py` `MicSource` 计数、`sources.py` 按秒累计、体检与控制台提示）。回执已定时清理：`store.py` 表加 `created_at`、新增 `purge_receipts`（保留 30 天，按回执写入时间算，离线很久才补传的录音不会被误删），`app.py` `purge()` 调用；数据库版本 18（2026-12-09） | S |
 | B-17 | 小智设备重连竞态会误删新连接的注册 | ✅ | `xiaozhi.py` `_run` 收尾只在注册表里还是自己这条连接时才移除（按对象判断，不靠 `session_id` 字符串）；来源状态 `mode` 只在最后一个会话关闭后清空；`server/tests/test_xiaozhi.py::test_reconnect_keeps_the_new_connection_registered`（2026-12-09）。只改服务端，不动固件；新旧连接重叠期间不主动踢旧连接 | S |
 | B-18 | 转写失败无重试入口，24h 后录音被清理 | ✅ | `store.py:106` 新增 `transcription_failures`；`ingest.py:224` `retry_transcription`；`admin.py:1738`；`admin_api.py:384` `POST /transcription/retry`；`store.py:1789` 清理时排除失败录音；前端 `web-ui/src/console/TranscriptionFailures.tsx` | M |
 | B-19 | MCP 运行时消息不随 `lang` 切换（X8） | ⬜ | `work_store.py:558` `compute_pending_actions` 无 `lang`；`mcp_server.py:171-189` 仅资源 / 提示词带 `lang` | M |
@@ -103,7 +103,7 @@
 | B-24 | `/api/admin/events` 每 2 秒为每个客户端重算全套状态并 `os.walk` 模型目录 | ✅ | 没在下载模型时 `states()` 不再遍历目录；多条连接共用 1.5 秒内的同一份快照，每条连接仍各自验令牌、吊销后立即断开（2026-12-09） | S/M |
 | B-25 | `/api/admin/ask` 把模型失败当 200 正常回答；`int()` 异常原文返回 | ✅ | 复核后只有前半句成立：非流式 `/ask` 模型失败改为 502 `upstream_error`（`agent.py` 的 `AgentResult.error`、`admin.py` 的 `UpstreamError`）；流式 `/ask/stream` 原本已发 `error` 事件；`int()` 原文返回未发现 | S |
 | B-26 | `desktop-console` 令牌每次打开数据库被静默升级为 owner | 不做 | owner 只挡「配置云端服务与密钥、创建高权限接入」等操作,本机用户打开网页后台即可完成,权限收紧对本人无意义(2026-12-09 用户判断) | S |
-| B-27 | 更新器无取消 / 断点续传；备份失败仍继续；成功后丢弃回滚目录 | 🟡 | `updater.py:696-697` 已有 `rollback_dir`；无 `cancel()`；回滚目录保留策略未复核 | M |
+| B-27 | 更新器无取消 / 断点续传；备份失败仍继续；成功后丢弃回滚目录 | ✅ | `updater.py`：替换前的旧文件存到 `.locket-rollback/`（最多留 2 份），`rollback_last()` 一键回退并按需重启；`cancel_update()` 可在下载与替换文件前取消；下载中断后保留 `.locket-update/*.part`，下次用 Range / If-Range 续传；更新前数据备份失败改为中止，不再硬着头皮更新（2026-12-09） | M |
 
 ### P2（16 条摘要，❓ 未逐条复核）
 
@@ -129,7 +129,7 @@
 
 **反馈与错误处理**
 - ⬜ F-8 令牌输入错误无反馈，且错误令牌被回填（`TokenPrompt.tsx:14,17-21`；`App.tsx:28-32,63-67`）→ error 态、标红并清空（S）
-- ❓ F-9 非 owner 用户看到全部 owner-only 操作（`consoleHelpers.tsx:41-47`；`/api/admin/session` 只暴露 `can_delete_day`）→ session 返回 `scopes`，按 scope 禁用；`ApiError` 识别 `owner_only`（M）
+- ❌ F-9 非 owner 用户看到全部 owner-only 操作 → 复核后基本不用做：控制台里真正只允许 owner 的只有「按时间范围删除」，已由 `can_delete_day` 禁用（2026-12-09）
 - ✅ F-10 错误态覆盖不一致 → toast 类已统一走 `showError(err)` → `te(err)`（按 `code` 翻译），加载失败统一 `ConsoleLoadError`。实时状态：复核后技术原文并不显示，真实问题是推送断开后顶栏告警一直不消——现在轮询拿到状态就清掉推送错误，只有推送和轮询都拿不到状态才告警（2026-12-09）（M）
 - ✅ F-11 3 处请求竞态无取消 / 序号保护 → 复核成立。`CommitmentsView`、`ProjectsView`（列表与详情）、`MemoryInspectorDrawer`（转写与修改历史）的加载函数加序号保护，只让最后一次请求写回
 - ✅ F-12 未保存的编辑被静默丢弃 → 复核成立。记忆抽屉、编辑项目弹窗、接入「权限与提示词」弹窗关闭前对未保存修改弹确认
@@ -208,7 +208,7 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 - ✅ C-20 服务端中文错误在英文界面不翻译 → `errors.py` 的 `RECORDING_MESSAGES_EN`/`recording_message`；桌面端 `withLanguage` 给请求带 `Accept-Language`；网页 `lib/lang.ts`（M）
 
 **可见性与更新**
-- 🟡 C-21 配对状态与设备身份在桌面端不可见，也没有「解除配对」→ 已有「重新授权」（`renderer.js:89`）；**剩余** 显示设备名 / 配对状态 / 令牌时间 + 「解除配对并清除本地令牌」（S）
+- ⏸ C-21 配对状态与设备身份在桌面端不可见，也没有「解除配对」→ 已有「重新授权」（`renderer.js:89`）；**暂时不做**（2026-12-09 用户决定）
 - ⬜ C-22 客户端更新只能手动检查、只有文字进度、不可取消、失败无指引（`renderer.js:117-118` 文本进度，无 `<progress>`、无取消）（M）
 - 🟡 C-23 关闭窗口即退出应用 → `main.cjs:626-631` 录音中关闭改为最小化（不再丢录音）；**剩余** 默认关闭到托盘、托盘 tooltip 反映状态（`main.cjs:130,140` 仍是固定文案）（S/M）
 - ❓ C-24 未利用的后端能力（`/api/admin/desktop/config` 兜底、`force=false` 更新检查、自身输入源状态）（S/M）
@@ -376,9 +376,9 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 
 - **已完成（2026-12-09）**：B-25 `/api/admin/ask` 失败语义；F-3 分页 offset 修正；F-11 ~ F-14 竞态 / dirty / busy / 校验；B-16 丢帧计数与提示；B-23 `doctor` 补 backlog / updates / voice_pending；C-8 桌面端「打开日志目录」；B-17 小智重连竞态。
 - **已完成（2026-12-09，第二组）**：B-15 写锁退避重试；B-10 MCP `revert_memory`；B-24 状态推送降载；C-16 麦克风错误分支与 `probe` 超时；F-10 实时状态告警只在拿不到状态时出现。回归：后端 `uv run pytest` 727 通过 / 1 跳过；前端 `tsc --noEmit` 0 错误、构建成功；桌面 32/32。
-- B-12 长任务进度 / 取消 / 重试；B-16 回执清理；B-27 更新器取消与回滚保留。
-- 前端：F-9 按 scope 禁用。
-- 客户端：C-11 队列预警；C-12 时间戳；C-21 配对信息与解除配对。
+- **已完成（2026-12-09，第三组）**：B-16 回执定时清理（数据库 v18，保留 30 天）；B-27 更新器保留回滚快照并支持一键回退、取消更新、断点续传，备份失败改为中止。回归：后端 `uv run pytest` 全绿；前端 `tsc --noEmit` 0 错误、构建成功。
+- 前端：F-9 复核后基本不用做（已划掉）。
+- 客户端：C-11 离线缓存时长可选（最多 3 小时）且离线时不必 10 秒一段；C-12 录音时间戳改用更可靠的设计；C-21 暂时不做。
 - **验收**：`locket doctor` 能发现「转写线程已死 / 积压 / 有更新 / 待确认声纹」；控制台可一键恢复备份（已具备）；范围删除不动画像且可恢复（已具备）。
 
 ### 第 4 批 · 便利性补齐（5–8 天）

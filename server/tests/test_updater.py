@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import time
 import subprocess
 import sys
 import tarfile
 import zipfile
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,11 +18,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from locket_server.admin import AdminService, OwnerOnly
+from locket_server.admin import AdminService, InvalidInput, OwnerOnly
 from locket_server.app import build_runtime, create_app
 from locket_server.config import UpdateConfig, load_config
 from locket_server.store import Principal
 from locket_server.updater import (
+    UpdateCancelled,
     UpdateManager,
     _spawn_windows_update_helper,
     apply_mirror,
@@ -401,3 +404,244 @@ def test_incremental_diff_rules_hot_update_and_manifest_preview(
     assert not (repo / "server" / "src" / "locket_server" / "stale_removed.py").exists()
     assert unchanged_path.stat().st_mtime_ns == unchanged_mtime
     assert mgr.detail()["last_diff"]["unchanged_count"] >= 2
+
+
+# ---- B-27：回滚快照、取消更新、断点续传 ----
+
+_ASSET = "locket-v1.1.0.tar.gz"
+_ASSET_URL = f"https://github.com/gyf2026/locket/releases/download/v1.1.0/{_ASSET}"
+_SUMS_URL = "https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt"
+
+
+def _release_transport(archive_bytes: bytes) -> httpx.MockTransport:
+    """模拟 GitHub Release：只提供 tar.gz 与 SHA256SUMS.txt。"""
+    sha = hashlib.sha256(archive_bytes).hexdigest()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/releases/latest"):
+            return httpx.Response(
+                200,
+                json={
+                    "tag_name": "v1.1.0",
+                    "draft": False,
+                    "prerelease": False,
+                    "assets": [
+                        {"name": _ASSET, "browser_download_url": _ASSET_URL},
+                        {"name": "SHA256SUMS.txt", "browser_download_url": _SUMS_URL},
+                    ],
+                },
+            )
+        if url.endswith("SHA256SUMS.txt"):
+            return httpx.Response(200, text=f"{sha}  {_ASSET}\n")
+        if url.endswith(_ASSET):
+            return httpx.Response(
+                200,
+                content=archive_bytes,
+                headers={"content-length": str(len(archive_bytes)), "etag": '"rel-1"'},
+            )
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+def _b27_archive() -> bytes:
+    # 依赖文件与仓库完全一致 -> 不会触发 uv sync；只改代码与 Skill。
+    return _build_tar_gz({
+        "server/src/locket_server/__init__.py": '__version__ = "1.1.0"\n',
+        "server/pyproject.toml": '[project]\nversion = "1.0.0"\ndependencies = ["httpx>=0.28.1"]\n',
+        "server/uv.lock": "lock = 1\n",
+        "skills/locket/SKILL.md": "new-skill\n",
+        "skills/locket/NEW.md": "added\n",
+    })
+
+
+def _b27_repo(tmp_path: Path) -> Path:
+    repo = _fake_repo(tmp_path)
+    (repo / "server" / "pyproject.toml").write_text(
+        '[project]\nversion = "1.0.0"\ndependencies = ["httpx>=0.28.1"]\n', encoding="utf-8",
+    )
+    (repo / "server" / "uv.lock").write_text("lock = 1\n", encoding="utf-8")
+    return repo
+
+
+def _b27_manager(
+    repo: Path,
+    transport: httpx.MockTransport,
+    *,
+    backup_fn: Callable[[], Path] | None = None,
+    restart_fn: Callable[[str], bool] | None = None,
+) -> UpdateManager:
+    return UpdateManager(
+        repo_root=repo,
+        current_version="1.0.0",
+        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket", mirror=""),
+        in_container_fn=lambda: False,
+        backup_fn=backup_fn,
+        restart_fn=restart_fn,
+        http_client_factory=lambda: httpx.Client(transport=transport),
+    )
+
+
+def _apply(mgr: UpdateManager) -> bool:
+    return mgr.apply_update_sync(
+        target_version="1.1.0", asset_name=_ASSET, asset_url=_ASSET_URL, sums_url=_SUMS_URL,
+    )
+
+
+def test_rollback_snapshot_survives_the_update_and_can_be_restored(tmp_path: Path) -> None:
+    repo = _b27_repo(tmp_path)
+    restarted: list[str] = []
+    mgr = _b27_manager(
+        repo, _release_transport(_b27_archive()),
+        restart_fn=lambda mode="process": restarted.append(mode) or True,
+    )
+
+    assert _apply(mgr) is True
+    assert (repo / "skills" / "locket" / "NEW.md").is_file()
+
+    # 更新完成后回滚快照仍然留在磁盘上（不再随临时目录消失）
+    snaps = list((repo / ".locket-rollback").iterdir())
+    assert len(snaps) == 1 and (snaps[0] / "manifest.json").is_file()
+    info = mgr.detail()["rollback"]
+    assert info["available"] is True
+    assert info["version"] == "1.0.0" and info["target_version"] == "1.1.0"
+
+    assert mgr.rollback_last() is True
+    assert '__version__ = "1.0.0"' in (repo / "server" / "src" / "locket_server" / "__init__.py").read_text(encoding="utf-8")
+    assert (repo / "skills" / "locket" / "SKILL.md").read_text(encoding="utf-8") == "old-skill\n"
+    assert not (repo / "skills" / "locket" / "NEW.md").exists()  # 更新时新增的文件回退后要消失
+    assert (repo / "server" / "data" / "user.txt").read_text(encoding="utf-8") == "keep-me"
+    assert (repo / "server" / ".env").read_text(encoding="utf-8") == "SECRET=keep\n"
+    assert mgr.current_version == "1.0.0"
+    assert restarted == ["process", "process"]
+
+    # 快照用完即删，不会重复"回退到同一版"
+    assert mgr.detail()["rollback"]["available"] is False
+    with pytest.raises(ValueError, match="没有可回退"):
+        mgr.rollback_last()
+
+
+def test_download_resumes_from_a_partial_file(tmp_path: Path) -> None:
+    repo = _b27_repo(tmp_path)
+    payload = b"x" * 200_000
+    seen: list[httpx.Request] = []
+    cut = {"left": 1}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        rng = request.headers.get("range")
+        if rng:
+            start = int(rng.split("=", 1)[1].split("-", 1)[0])
+            body = payload[start:]
+            return httpx.Response(
+                206,
+                content=body,
+                headers={
+                    "content-length": str(len(body)),
+                    "content-range": f"bytes {start}-{len(payload) - 1}/{len(payload)}",
+                    "etag": '"rel-1"',
+                },
+            )
+        if cut["left"]:
+            cut["left"] -= 1
+
+            def broken() -> Iterator[bytes]:
+                yield payload[: len(payload) // 2]
+                raise httpx.ReadError("连接中断", request=request)
+
+            return httpx.Response(
+                200, content=broken(), headers={"content-length": str(len(payload)), "etag": '"rel-1"'},
+            )
+        return httpx.Response(200, content=payload, headers={"content-length": str(len(payload)), "etag": '"rel-1"'})
+
+    mgr = _b27_manager(repo, httpx.MockTransport(handler))
+    dest = tmp_path / "pkg.tar.gz"
+    part = repo / ".locket-update" / f"{dest.name}.part"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.ReadError):
+            mgr._download_with_fallback(client, [_ASSET_URL], dest, "1.1.0")
+        # 断了以后已下载的部分要留着，不能从头再来
+        have = part.stat().st_size
+        assert 0 < have < len(payload)
+        assert not dest.exists()
+
+        mgr._download_with_fallback(client, [_ASSET_URL], dest, "1.1.0")
+
+    assert dest.read_bytes() == payload
+    assert not part.exists()
+    ranged = [r for r in seen if r.headers.get("range")]
+    assert len(ranged) == 1
+    assert ranged[0].headers["range"] == f"bytes={have}-"
+    assert ranged[0].headers["if-range"] == '"rel-1"'
+
+
+def test_cancelling_an_update_keeps_the_original_version(tmp_path: Path) -> None:
+    repo = _b27_repo(tmp_path)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()))
+
+    with pytest.raises(ValueError, match="没有正在进行的更新"):
+        mgr.cancel_update()
+
+    mgr._cancel.set()  # 相当于用户在下载阶段点了"取消更新"
+    with pytest.raises(UpdateCancelled):
+        _apply(mgr)
+    assert '__version__ = "1.0.0"' in (repo / "server" / "src" / "locket_server" / "__init__.py").read_text(encoding="utf-8")
+    assert (repo / "skills" / "locket" / "SKILL.md").read_text(encoding="utf-8") == "old-skill\n"
+    assert mgr.detail()["rollback"]["available"] is False
+
+
+def test_cancelled_update_worker_returns_to_idle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _b27_repo(tmp_path)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()))
+
+    def cancelled(*_args: object, **_kwargs: object) -> None:
+        raise UpdateCancelled("已取消更新")
+
+    monkeypatch.setattr(mgr, "_download_with_fallback", cancelled)
+    assert mgr.check_now(force=True)["available"] is True
+    assert mgr.start_update()["apply"]["state"] == "running"
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and mgr.detail()["apply"]["state"] == "running":
+        time.sleep(0.02)
+    apply = mgr.detail()["apply"]
+    assert apply["state"] == "idle" and "取消" in apply["message"]
+
+
+def test_update_aborts_when_the_pre_update_backup_fails(tmp_path: Path) -> None:
+    repo = _b27_repo(tmp_path)
+
+    def broken_backup() -> Path:
+        raise RuntimeError("磁盘已满")
+
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()), backup_fn=broken_backup)
+    with pytest.raises(ValueError, match="备份失败"):
+        _apply(mgr)
+    assert '__version__ = "1.0.0"' in (repo / "server" / "src" / "locket_server" / "__init__.py").read_text(encoding="utf-8")
+    assert (repo / "skills" / "locket" / "SKILL.md").read_text(encoding="utf-8") == "old-skill\n"
+
+
+def test_update_cancel_and_rollback_admin_rest(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "locket.toml"
+    cfg = load_config(cfg_path)
+    cfg = cfg.__class__(**{**cfg.__dict__, "data_dir": tmp_path / "data", "config_path": cfg_path})
+    rt = build_runtime(cfg, chat=None)
+    admin = AdminService(rt.store, rt)
+    owner = Principal("owner", frozenset({"owner", "admin", "read", "write"}))
+    try:
+        with pytest.raises(OwnerOnly):
+            admin.cancel_update(AGENT_ADMIN)
+        with pytest.raises(OwnerOnly):
+            admin.rollback_update(AGENT_ADMIN)
+        with pytest.raises(InvalidInput):
+            admin.cancel_update(owner)
+        with pytest.raises(InvalidInput):
+            admin.rollback_update(owner)
+    finally:
+        rt.store.close()
+
+    rt2 = build_runtime(cfg, chat=None)
+    with TestClient(create_app(rt2), client=("127.0.0.1", 1), base_url="http://localhost:8765") as client:
+        assert client.post("/api/admin/update/cancel", json={}, headers={"X-Locket-Admin": "1"}).status_code == 400
+        assert client.post("/api/admin/update/rollback", json={}, headers={"X-Locket-Admin": "1"}).status_code == 400
