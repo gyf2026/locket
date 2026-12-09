@@ -45,7 +45,7 @@ INSTRUCTIONS = """Locket 是用户的个人记忆中心。设备持续听取用�
 上报工作进展与画像时,occurred_at / observed_at 必须填真实发生时间(补录请填历史发生时间,严禁填未来时间),服务端按事件时间重放状态。按 sync_policy 开启定时补漏或每轮同步后,可用 ack_sync_status 回传确认状态与 applied_schedule_times。
 用户问「上次在哪做的」「接着做」时,优先用 get_handoff_context、get_project_state,或 find_activity、get_timeline 查找。不要记录密钥、代码或文档原文、对话原文。
 发现记忆有错(人名听错、日期不对、待办已变)时,先向用户说明要改什么,再用 update_memory 修改并写明理由;修改会留下历史,用户可以恢复。
-删除(forget、delete_work_update、delete_profile_fact)前必须向用户确认;delete:own 只能删除当前令牌创建的记录,删除其他来源需 admin + delete:any。
+删除前必须向用户确认:forget 把记忆移入回收站(可在管理后台「备份与回收站」恢复),delete_work_update、delete_profile_fact、forget_voiceprint 是永久删除、不可恢复;delete:own 只能删除当前令牌创建的记录,删除其他来源需 admin + delete:any。
 时间参数用 ISO 8601;不带时区时按用户时区理解。记忆 id 以 s:(转写)或 m:(其他记忆)开头。"""
 
 ADMIN_INSTRUCTIONS = """
@@ -529,15 +529,15 @@ def build_mcp(
             piggyback=False,
         )
 
-    @mcp.tool(description="按 id 删除记忆,立即生效、不可恢复。调用前请先向用户确认要删除的内容。需要 delete:own(仅删自己)或 admin+delete:any。")
+    @mcp.tool(description="按 id 把记忆移入回收站,可在管理后台「备份与回收站」恢复;原始录音文件会在删除时立即清除。调用前请先向用户确认要删除的内容。需要 delete:own(仅删自己)或 admin+delete:any。")
     def forget(ctx: Context, ids: list[str]) -> dict[str, Any]:
         return run_wrapped(ctx, "deleted", lambda p: service.forget(p, ids))
 
-    @mcp.tool(description="按 update_id 删除一条工作进展记录并重算项目状态。调用前请向用户确认。需要 delete:own(仅删自己)或 admin+delete:any。")
+    @mcp.tool(description="按 update_id 永久删除一条工作进展记录并重算项目状态,不可恢复;它关联的记忆会移入回收站。调用前请向用户确认。需要 delete:own(仅删自己)或 admin+delete:any。")
     def delete_work_update(ctx: Context, update_id: int) -> dict[str, Any]:
         return run(ctx, lambda p: service.delete_work_update(p, update_id))
 
-    @mcp.tool(description="按 fact_id 删除一条结构化画像条目。调用前请向用户确认。需要 delete:own(仅删自己)或 admin+delete:any。")
+    @mcp.tool(description="按 fact_id 永久删除一条结构化画像条目,不可恢复。调用前请向用户确认。需要 delete:own(仅删自己)或 admin+delete:any。")
     def delete_profile_fact(ctx: Context, fact_id: int) -> dict[str, Any]:
         return run(ctx, lambda p: service.delete_profile_fact(p, fact_id))
 
@@ -616,7 +616,7 @@ def _admin_tools(
     def remove_device(ctx: Context, name: str) -> dict[str, Any]:
         return run(ctx, lambda p: admin.remove_device(p, name))
 
-    @mcp.tool(description="删除用户的声纹(之后不再区分「我」和「他人」)。先向用户确认。需要 admin。")
+    @mcp.tool(description="永久删除用户的声纹(之后不再区分「我」和「他人」),不可恢复。先向用户确认。需要 admin。")
     def forget_voiceprint(ctx: Context) -> dict[str, Any]:
         return run(ctx, admin.forget_voiceprint)
 

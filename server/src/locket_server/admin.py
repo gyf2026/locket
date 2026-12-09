@@ -197,6 +197,11 @@ class AdminService:
 
     # ---- 读取 ----
 
+    def asr_recommendation(self, p: Principal, language: str) -> dict[str, Any]:
+        """按识别语言给出本地模型推荐;前端切换语言时调用,不再自己维护推荐规则(需求 28.7)。"""
+        self._admin(p)
+        return recommend_models(language)
+
     def get_settings(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         cfg = self.rt.cfg

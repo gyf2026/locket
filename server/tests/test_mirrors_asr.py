@@ -307,3 +307,35 @@ def test_provider_suggested_defaults() -> None:
     assert LLM_PROVIDERS["openai"].suggested == "gpt-4o-mini"
     assert LLM_PROVIDERS["openrouter"].suggested == "openai/gpt-4o-mini"
     assert LLM_PROVIDERS["ollama"].suggested == ""
+
+
+def test_asr_recommend_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GET /api/admin/asr/recommend:前端切换语言时按语言取推荐,非本机访问需要 admin 令牌。"""
+    from fastapi.testclient import TestClient
+
+    from locket_server.app import create_app
+
+    monkeypatch.chdir(tmp_path)
+    rt = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    local = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+    remote = TestClient(create_app(rt), base_url="http://192.168.1.5:8765", client=("192.168.1.9", 1))
+    headers = {"X-Locket-Admin": "1"}
+    try:
+        resp = local.get("/api/admin/asr/recommend", params={"language": "en"}, headers=headers)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["language"] == "en"
+        assert body["primary"] == "small" and body["secondary"] == "base" and body["unsupported"] == []
+
+        resp = local.get("/api/admin/asr/recommend", params={"language": "fr"}, headers=headers)
+        assert resp.json()["unsupported"] == [SENSEVOICE]
+
+        resp = local.get("/api/admin/asr/recommend", headers=headers)
+        assert resp.json()["primary"] == SENSEVOICE
+
+        resp = remote.get("/api/admin/asr/recommend", params={"language": "en"}, headers=headers)
+        assert resp.status_code == 401
+        assert resp.json()["code"] == "token_required"
+    finally:
+        local.close()
+        remote.close()
