@@ -40,11 +40,11 @@ function isWindowsPortableInstall(execPath, exists = existsSync) {
 
 function resolveMacAppBundle(execPath) {
   if (!execPath) return null;
-  const normalized = path.resolve(execPath);
-  const parts = normalized.split(path.sep);
+  const normalized = path.posix.resolve(String(execPath).replace(/\\/g, "/"));
+  const parts = normalized.split("/");
   for (let i = parts.length - 1; i >= 0; i -= 1) {
     if (parts[i].endsWith(".app")) {
-      return parts.slice(0, i + 1).join(path.sep) || "/";
+      return parts.slice(0, i + 1).join("/") || "/";
     }
   }
   return null;
