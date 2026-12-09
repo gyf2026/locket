@@ -1,7 +1,8 @@
 # Locket 功能改进与一致性分析报告（v2）
 
-> 更新日期：2026-12-09 · 代码版本：`c9e6e89`（v1.0.21）+ 工作区未提交改动
-> 上一版：基于 `e6e8b80` 的首版评审（4 路并行评审 + 主审抽查）。本版由主审在当前代码上**逐条核对**首版结论，刷新状态与证据行号，并重排路线图。**全程只读，未修改任何项目文件。**
+> 更新日期：2026-12-09 · 代码版本：`b466f84` + 工作区未提交改动
+> 上一版：基于 `e6e8b80` 的首版评审（4 路并行评审 + 主审抽查）。本版由主审在当前代码上**逐条核对**首版结论，刷新状态与证据行号，并重排路线图。
+> 2026-12-09 追加：§5 由评审结论改写为可执行的三批开发计划（流畅 / 简洁 / 美观），原 Phase 1–4 移入 §9；§7 第 5 批同步。
 > 范围：`server/`（Python 后端）、`web-ui/`（React 控制台 / 记忆仓库 / 手机录音页）、`desktop/`（Electron 录音客户端）、`firmware/`（ESP32-S3 / ESP32-C3）
 > 工作量约定：**S** ≤ 0.5 天 · **M** 1–2 天 · **L** 3–5 天
 
@@ -23,7 +24,7 @@
 | 后端 | 6 | ✅ 6/6 已完成（B-1 ~ B-6） |
 | 前端（功能与一致性） | 7 | ✅ 6/7 已完成（F-1、F-2、F-3、F-4、F-6、F-7）；🟡 F-5 基本完成 |
 | 客户端（桌面 / 手机 / 固件） | 5 | ✅ 5/5 已完成（C-1 ~ C-5） |
-| 网页端美化 | 4 阶段 + 10 条快速项 | ⬜ 未开始（Phase 1 前提 `@theme` 仍为 0 处） |
+| 网页端交互与美观 | 4 阶段 + 10 条快速项 | ⬜ 2026-12-09 重写为三批（流畅 / 简洁 / 美观），见 §5，尚未开工；原 Phase 1–4 移入 §9 |
 
 首版「最值得优先处理的 8 件事」中，第 1、2、3、5、6 条已处理完，第 4、7 条部分处理，第 8 条（三端语义与文案）剩术语表与个别措辞。**第 1 批「止损」已清空，下一步是第 2 批「契约与术语统一」。**
 
@@ -227,85 +228,102 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 
 ---
 
-## 5. 网页端美化计划（`web-ui/` 视觉与交互）
+## 5. 网页端交互与美观升级（控制台 + 记忆仓库）
 
-### 5.1 现状评估：设计系统成熟度 **6.5 / 10**（本轮复核，数字未变）
+> 2026-12-09 重写，替换原「Phase 1–4」美化计划（原计划移入 §9 附录留档）。
+> 范围：网页控制台（`web-ui/src/console/*`）与记忆仓库（`web-ui/src/journal/*`）。不动桌面端、固件、手机录音页；不改路由与接口形状，纯前端。
+> 目标：**交互逻辑流畅、界面流畅、降低复杂度、交互自然、整体美观**。
+> 顺序：先改交互逻辑（第 1 批），再减结构（第 2 批），最后调视觉（第 3 批）。合计约 6 天。
+> 不做：无障碍（焦点陷阱、aria、reduced-motion、标签绑定）；Tailwind 令牌桥接与 800+ 处任意值批量替换；组件库 / 图表库 / 动画库。
 
-| 维度 | 分 | 依据（括号内为本轮复核值） |
-|---|---|---|
-| 颜色令牌化 | 9/10 | 全仓 0 个硬编码 `#rrggbb`、0 个 Tailwind 调色板类；4 套主题变量齐备（`styles/index.css:16-145`） |
-| 深色模式 | 6/10 | 机制完整，但 Console 深色 `--accent` 作文字仅 ≈3.7:1（AA 失败）；`--accent-fg` 在 css 定义 3 处、**tsx 使用 0 处** |
-| 间距 / 圆角 / 字号体系 | 4/10 | 无 spacing / radius / font-size 令牌；`text-[11px]` **46 处**；`.lk-card` / `.lk-btn` 用裸 rem |
-| 组件基类 | 6/10 | 有 `.lk-card/.lk-btn/.lk-input/.lk-pill/.lk-banner/.table-wrap`，内嵌面板配方在 tsx 内联重复约 45 次 |
-| 排版与信息密度 | 5/10 | 正文无阅读宽度约束（`max-w-[68ch]` **0 处**）；长摘要不截断（`line-clamp` 全仓 7 处，记忆卡正文是否折叠待确认）；时间线没有时间轴结构 |
-| 动效与反馈 | 3/10 | `animate-spin` **56 处**、0 个骨架屏；Modal / Drawer / Toast 硬切；`prefers-reduced-motion` **0 处** |
-| 响应式 | 5/10 | 断点止于 `xl`；手机导航横向滚动无提示；触控目标普遍 < 44px |
-| 无障碍视觉 | 5/10 | 全局 focus ring 被 `CommandPalette.tsx:245` 的 `outline-none` 覆盖（**仍存在**）；Modal / Drawer 无焦点陷阱；多数 `label` 无 `htmlFor` |
-| 品牌与数据可视化 | 3/10 | `public/` 只有 `pcm-worklet.js`，**无 favicon / theme-color / description**；Overview 零图表；日历密度只用 1px 圆点 |
+### 5.1 现状体检（2026-12-09）
 
-**三个全局性问题（决定阶段顺序，均未处理）**
+**不够流畅**
 
-1. **令牌没有桥接到 Tailwind v4 的 `@theme`**（`index.css` 中 `@theme` **0 处**），导致 800+ 处 `text-[var(--…)]` 任意值写法。
-   ⚠️ **技术陷阱**：`data-mode` 挂在内层 div（`App.tsx:76`），`data-theme` 挂在 `<html>`（`theme.ts:29`）。直接写 `@theme { --color-canvas: var(--bg-canvas) }` 会让 Console 模式覆盖失效，**必须用 `@theme inline`**，或把 `data-mode` 一并写到 `<html>`。
-2. **CSS 变量块 4 份、每份 2 套选择器**（`index.css:13-15,47-49,81-82,114-115`），新增一个语义色要改 4 处。
-3. **动效层完全缺失**：无 `@keyframes`、无 `--motion-*`、无 reduced-motion 兜底。
+| 现象 | 证据 |
+|---|---|
+| 每点一下按钮要等 5 个请求：动作走统一封装（POST → 提示 → 拉 3 个状态接口），视图自己再拉 2 个；按钮全程禁用，状态徽标最后才变 | `consoleHelpers.tsx` 的 `useConsoleAction`；全站 48 处 `act(` 调用 |
+| 切页签等于卸载重装：数据重拉、滚动位置丢失、填了一半的表单没了 | 控制台 5 个视图 / 10 个页签（`ConsoleApp.tsx` 的 switch；`ModelsView` / `DevicesView` / `SystemView` 按 `tab` 条件渲染） |
+| 首次加载整块显示「加载中…」，内容闪一下才出现 | 控制台 21 处 `animate-spin`，0 处骨架屏 |
+| 录音期间概览页反复刷新 | 服务端每 2 秒比对快照、有变化就推（`admin_api.py:608-626`）；`OverviewView.tsx:60-65` 依赖整个 `live.status`，收到推送就重拉 `/api/admin/inputs` |
+| 切换视图后滚动位置保留，落在页面中间 | `router.ts` 只换 hash，不滚动 |
 
-### 5.2 分阶段计划（全部未开始）
+**不够简洁**
 
-#### Phase 1 — 设计令牌与基类（不逐页手改，全局收益）· **M（约 1 天）**
+| 现象 | 证据 |
+|---|---|
+| 概览页关键数字埋在底部三张卡里，首屏看不到有没有问题 | `OverviewView.tsx:412-483`（服务 / 数据 / 最近） |
+| 网络接入设置有两套 | `DesktopSetup.tsx`（698 行）与 `DevicesView.tsx` 重复约 200 行 |
+| 外部 Agent 集成页四大块挤在一页 | `AgentsView.tsx` 2470 行：创建、权限、提示词、已有接入、进度表 |
+| 折叠块样式各不相同；控制台没有空状态 | 45 处 `<details>`；控制台 0 处 `EmptyState` |
+| 开关型设置用复选框 | 控制台 31 个 `type="checkbox"` |
+| 记忆卡正文不限行数与宽度，5 个操作按钮常驻 | `MemoryCard.tsx:214-218,326-361`；记忆仓库 `max-w-[` 0 处 |
+| 记忆抽屉的保存按钮在滚动区最底部 | `MemoryInspectorDrawer.tsx:706`；`Drawer` 有 `footer` 但未使用 |
+| 搜索页 4 个筛选框常驻占满首屏 | `SearchView.tsx:260-360` |
 
-- `styles/index.css` 重写：新增 `@theme inline`（颜色别名 `--color-canvas/-elevated/-secondary/-ink/-muted/-hairline/-accent/-accent-fg/-accent-soft/-ok-*/-warn-*/-bad-*/-cloud-*/-local-*`；`--radius-card/-control/-pill`；`--shadow-card/-overlay/-popover`；`--font-editorial/-mono`；`--text-micro`（取代 46 处 `text-[11px]`）、`--text-body`（取代 `text-[15px]`）；`--ease-out`、`--duration-fast/-base/-slow`）。
-- 4 套主题块收敛为 `[data-theme][data-mode]` 双属性挂 `<html>`（`theme.ts` 一起写），每块补齐 `--accent-fg`、`--overlay`、`--origin-*`。
-- `.lk-*` 全部改用令牌；新增 `.lk-panel`（替换 45 处内联面板配方）、`.lk-surface-interactive`、`.lk-table`（行 hover + sticky th + `th[scope]`）、`.lk-skeleton`、`.lk-ring`、`.lk-num`（`tabular-nums`）。
-- 末尾追加 `@media (prefers-reduced-motion: reduce)` 与 `@media (pointer: coarse)`（最小 44px 命中区）两段兜底。
-- 一次性 codemod（脚本，不入库）：8 类高频任意值替换、`text-[11px]`→`text-micro`、`break-all`→`break-words [overflow-wrap:anywhere]`、裸 `shadow-xs/xl/2xl`→语义阴影。
-- **验收**：`npm run typecheck` + `npm run build` 通过；4 套主题 × 3 入口（journal / console / record）截图与改动前像素级近似；`text-[var(` < 40 处、`text-[11px]` 与 `break-all` 归零；Console 深色 `text-accent-fg` 对 canvas ≥ 4.5:1。
-- **风险**：中。`@theme inline` 用错会静默丢 Console 主题 → 先写最小验证页确认 `bg-canvas` 在 Console 深色下是 `#0F1115`；保留 `data-mode` 双写一周。
+**不够自然**
 
-#### Phase 2 — 核心页面重做（Journal 时间线 + Console Overview）· **L（2–3 天）**
+| 现象 | 证据 |
+|---|---|
+| 导航是一堆按钮：激活项整块实心蓝，窄屏折成多行 | `ConsoleApp.tsx:47-65`、`JournalApp.tsx:171-198` |
+| 弹窗、抽屉、提示条硬切 | `styles/index.css` 0 个 `@keyframes` |
+| 表单没有「未保存」状态，没改也点保存 | `ModelsView.tsx:142-165,342` |
 
-- Timeline / MemoryCard：阅读列 `max-w-[68ch]`；时间轴（竖线 + 节点 + 按小时 sticky 分段）；正文 `line-clamp-6` + 「展开 / 收起」；操作栏桌面 hover 显隐、移动端收进「⋯」；5 类 callout 由「左边框颜色」改为「图标 + `--callout-*` 令牌」；骨架屏替换 spinner；抽屉历史补「修改后」并复用 `lib/diff.ts` 做行级 diff。
-- Overview：管线句子 → 4 个 KPI 卡（`tabular-nums` + 失败率语义色）；`dl` 计数（`OverviewView.tsx:422,441,471`）→ 统计卡；新增「近 14 天记忆量」纯 SVG 柱状图 + 「存储占用」条；加载态 → 骨架。
-  > 本轮复核：`OverviewView.tsx:204` 已有 4 列状态卡条，但仍是控制卡（麦克风等），不是 KPI 数字块。
-- 日历：1px 圆点 → 4 档密度；加载态 "·" → spinner / 骨架；触屏 44px；移动端底部 sheet。
-- 空状态统一走 `EmptyState`。
-- **验收**：1440×900 下一屏 ≥ 4 条记忆且摘要行宽 ≤ 75 中文字符；长记忆（>600 字）默认折叠；Overview 首屏 ≥ 3 个大数字 + 1 张趋势图；切换日期无布局跳变。
-- **风险**：中。`line-clamp` 与 `whitespace-pre-wrap` 组合需回归；趋势图数据若无按日统计接口，先用 `status.counts` 前端累加或加轻量接口。
+**不够美观**
 
-#### Phase 3 — 动效 / 响应式 / 无障碍 · **L（2–3 天）**
+| 现象 | 证据 |
+|---|---|
+| 深色模式强调色对比不足（约 3.7:1） | Console Dark `--accent: #2563EB`；`--accent-fg: #60A5FA` 定义了但 tsx 使用 0 处；控制台 25 处 `text-[var(--accent)]` |
+| 表格没有行悬停、表头无底色、数字列未统一右对齐 | `.table-wrap` 样式（`styles/index.css:409-434`） |
+| 字号档位混乱 | `text-[11px]` 控制台 14 处、记忆仓库 27 处 |
+| 卡片无悬停态，页头与页签层次弱 | 控制台 tsx 0 处 `shadow-*`（阴影只在 `.lk-card` 的 `--shadow-sm`） |
+| 浏览器标签页没有图标 | `public/` 只有 `pcm-worklet.js`；`index.html` 无 favicon / theme-color |
 
-- 动效层：`@keyframes lk-fade-in/-scale-in/-slide-in-right/-sheet-up/-toast-out/-shimmer/-pulse`，全部受 reduced-motion 兜底；Modal / Drawer / Toast / Popover 加 `data-state` 与退场延迟卸载；Toast 悬停暂停计时；按钮 active / disabled / focus-visible 补齐；列表删除过渡。
-- 对话框无障碍：新增 `lib/useDialogFocus.ts`（焦点陷阱 + 初始焦点 + `aria-labelledby` + 背景锁滚 + 焦点还原），三处共用；Esc 用栈只关最上层（与 F-36 合并做）。
-- 响应式：手机导航统一为横向滚动 + 渐隐遮罩 + 激活项自动居中；顶栏窄屏把「主题 / 语言 / 退出」收进「⋯」；Drawer `< 640px` 变底部 sheet；表格移动端卡片化；`2xl` 容器放宽到 1440px；录音页安全区留白、输入框与按钮 44px、电平改 rAF 节流 + `role="meter"`、「正在录音」脉冲指示。
-- 无障碍补齐：去掉 `CommandPalette.tsx:245` 的 `outline-none` 并补 ↑/↓ + `aria-activedescendant`；`SegmentedControl` 补 roving tabindex / `aria-controls`；Journal 导航补 `aria-current`；Toast 关闭按钮 aria-label 改「关闭提示」；全部 `label` 补 `htmlFor`（约 60 处）；Console 深色 59 处 `text-[var(--accent)]` 迁到 `--accent-fg`。
-- **验收**：开启「减少动态效果」后无旋转 / 位移；纯键盘可完成 ⌘K → ↑↓ → Enter → Esc 并还原焦点，Modal / Drawer 内 Tab 不逃逸；375×812 下顶栏单行、抽屉为底部 sheet、录音按钮不被 Home Indicator 遮挡、可点元素 ≥ 44px；axe 扫描 0 个 critical / serious。
+### 5.2 第 1 批 · 流畅（约 1.5–2 天）
 
-#### Phase 4 — 品牌与数据可视化 · **M–L（1.5–2.5 天）**
+1. **视图保活**：首次进入才挂载，之后用 `hidden` 隐藏不卸载；每个视图记住自己最后一次的路由快照，隐藏时不跟着别的视图的路由变化。切页签零等待，滚动位置和草稿保留。
+2. **骨架屏**：新增 `.lk-skeleton` 与 `Skeleton` / `SkeletonCard` / `SkeletonRows`；替换列表、卡片、表格的整块「加载中…」。
+3. **动作即时反馈**：暂停 / 恢复收音、开启麦克风、切换服务商、语义检索开关先改界面再发请求，失败回滚；推送已连接时动作不再主动全量刷新。
+4. **推送降载**：概览页只盯输入源相关字段，录音时表格不再反复刷新。
+5. **切换视图 / 页签 / 日期时回到顶部**。
+6. **提示降噪**：开关类动作不弹提示（徽标已经变了），只在出错或结果不明显时提示。
+7. **表单未保存状态**：有改动才亮主按钮，旁边显示「有未保存的修改」。
 
-- `public/favicon.svg` + `apple-touch-icon.png` + `og-image.png`；`index.html` / `record.html` 补 meta；顶栏换新 SVG 标 + 一句话副标题；4 张空状态插画；图标尺寸三档（16/14/12）+ 统一 `stroke-width`；修命令面板 3 个入口共用 `Mic` 的问题；重出 `docs/images/*.png`（截图已过期）。
-- 自绘音频播放器（播放键 + 可拖动进度 + 时间 + 波形 / 峰值条），替换被压到 `h-8` 的原生 `<audio controls>`；Overview 趋势图交互（tooltip、7/30 天切换）；日历密度图例；Profile / Projects 占比条。
-- **验收**：标签页 / 主屏图标正确、分享有卡片；播放器在三大浏览器深浅色下外观一致且可键盘操作；README 截图与当前 UI 一致。
+验收：连续点开关无等待感；切页签不闪、不重拉、不丢草稿；录音时概览表格不反复刷新；`npm run typecheck` + `npm run build` 通过；`uv run pytest tests/test_web.py` 通过。
 
-### 5.3 快速见效清单（单条 < 1 小时，合计约 5 小时；本轮逐条复核）
+### 5.3 第 2 批 · 简洁（约 3 天）
 
-| # | 项目 | 状态 | 现状证据 | 预估 |
-|---|---|---|---|---|
-| 1 | Console 深色补用 `--accent-fg #60A5FA`（唯一 WCAG AA 硬失败） | ⬜ | css 定义 3 处，tsx 使用 **0 处** | 10 min |
-| 2 | 追加 `prefers-reduced-motion` 与 `pointer: coarse` 两段全局兜底 | ⬜ | `index.css` 中 **0 处** | 10 min |
-| 3 | 删掉 `CommandPalette.tsx:245` 的 `outline-none` | ⬜ | 仍存在（1 处） | 2 min |
-| 4 | Journal 导航补 `aria-current`、Toast 关闭按钮 aria-label | 🟡 | `aria-current` 仅 `ConsoleApp.tsx` 有，Journal 导航未补 | 10 min |
-| 5 | `text-[11px]` → `text-xs`（46 处） | ⬜ | 仍 46 处 | 20 min |
-| 6 | `break-all` → `break-words [overflow-wrap:anywhere]`（12 处） | ⬜ | 仍 12 处 | 15 min |
-| 7 | 记忆卡正文 `line-clamp-6` + 「展开」 | 🟡 | 全仓 `line-clamp` 7 处，记忆卡正文是否已折叠待确认 | 40 min |
-| 8 | 记忆流阅读宽度 `max-w-[68ch]` | ⬜ | **0 处** | 15 min |
-| 9 | Overview 管线句子 → 4 个 KPI 数字块 | 🟡 | `OverviewView.tsx:204` 已有 4 卡条，但非 KPI 数字；`dl` 计数仍在 | 45 min |
-| 10 | 补 favicon + `theme-color` + description | ⬜ | `public/` 仅 `pcm-worklet.js`；`index.html` 无相关 meta | 30 min |
+1. **概览页重排**：顶部 4 个数字（转写分段 / 记忆 / 待整理 / 失败），失败和待整理非零时变色并可跳转；底部三张卡合成一张「服务与数据」。
+2. **列表式导航**：激活项浅底加左侧色条，窄屏横向滚动一行；控制台和记忆仓库共用一个 `NavList`。
+3. **拨动开关**：开关型设置统一换成 `Switch`，表格多选和权限矩阵保留复选框。
+4. **网络接入去重**：两套合并为一处，桌面端引导只保留跳转。
+5. **外部 Agent 集成页拆分**：页面只留「已有接入」，「添加接入」进抽屉，「Agent 进度」独立页签。
+6. **折叠块与空状态统一**：折叠块统一成一种「高级设置」外观；控制台空列表统一用 `EmptyState`。
+7. **记忆仓库**：记忆卡正文限 6 行可展开、阅读宽度 68 字符；操作栏收敛为「原文 / 编辑」常驻，其余进「更多」菜单；抽屉的保存 / 取消吸底常驻；搜索筛选折叠成一行并显示结果数。
 
-（备选：给 Modal / Drawer / Toast 加 150ms 淡入 — 40 min）
+验收：概览首屏能看到 4 个关键数字；控制台只剩一处网络接入设置；Agent 页首屏只有已有接入列表；记忆卡长文默认折叠；`typecheck` / `build` / `test_web.py` 通过。
 
-### 5.4 已经做得好、不要动的部分
+### 5.4 第 3 批 · 美观（约 1.5 天）
 
-颜色纪律极高（0 硬编码色值、0 调色板类、0 内联 `style={{}}`）；`data-theme × data-mode` 四象限主题结构正确；组件封装齐全（Button / Card / Badge / Banner / EmptyState / SegmentedControl / Modal / Drawer / Toast / ConfirmDialog / CopyBox）；`router.ts:42-122` 的旧 hash 兼容层完善；`lib/diff.ts` 已存在可直接复用；`.font-editorial` 衬线标题是有效的品牌抓手。
+1. **深色模式强调色**：控制台文字强调色改用 `--accent-fg`（Console Light 补齐同名变量）。
+2. **字号统一**：11px 归入 12px；正文、标题、辅助文字固定四档。
+3. **表格**：行悬停、表头底色与分隔、数字列右对齐、长文本截断加提示。
+4. **动效**：弹窗、抽屉、提示条 150 毫秒淡入 / 滑入。
+5. **层级**：可点击卡片加悬停态，页头与页签之间加分隔。
+6. **标签页图标与主题色**：`favicon.svg`、`theme-color`、页面描述。
+
+验收：深浅色下强调色文字清晰；同一页面内字号不超过四档；弹窗 / 抽屉 / 提示条有统一过渡；`typecheck` / `build` / `test_web.py` 通过。
+
+### 5.5 风险
+
+- 保活后隐藏的视图仍会响应状态推送，要保证隐藏时只渲染、不发请求。
+- 即时反馈只用于开关类；涉及权限、重启、删除的动作保持现状。
+- 网络接入去重动到两处代码，改完要实际走一遍桌面端配网。
+- 记忆卡折叠与 `whitespace-pre-wrap` 组合需要回归长文本。
+
+### 5.6 保留不动的部分
+
+颜色纪律（0 硬编码色值、0 调色板类、0 内联 `style`）；四象限主题结构；组件封装（Button / Card / Badge / Banner / EmptyState / SegmentedControl / Modal / Drawer / Toast / ConfirmDialog / CopyBox）；`router.ts` 旧 hash 兼容层；`lib/diff.ts`；`.font-editorial` 衬线标题。
 
 ---
 
@@ -390,10 +408,11 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 - 客户端：C-6 Linux 配对；C-7 端口探测；C-10 暂停 / 时长 / 电平；C-13 / C-15 声纹；C-17 最小权限 console 令牌；C-18 安全存储校验；C-19 局域网警告；C-22 更新体验；C-23 关闭到托盘；C-25 文档与死词条。
 - **验收**：三端能力对等性表中的缺口清零或明确标注为「设计如此」。
 
-### 第 5 批 · 网页端美化（6–10 天，可与第 4 批并行）
+### 第 5 批 · 网页端交互与美观升级（约 6 天，可与第 4 批并行）
 
-- 先做 5.3 的 10 条快速见效项（约 5 小时，其中 4 条已部分完成），即可获得大部分感知提升。
-- 再按 Phase 1（1 天）→ Phase 2（2–3 天）→ Phase 3（2–3 天）→ Phase 4（1.5–2.5 天）推进。**Phase 1 建议先行**（会改动大量类名），且与功能批次分开提交。
+- 2026-12-09 重写为三批，详见 §5：第 1 批「流畅」（1.5–2 天）→ 第 2 批「简洁」（约 3 天）→ 第 3 批「美观」（约 1.5 天）。
+- 范围是网页控制台与记忆仓库；不做无障碍、令牌桥接与任意值批量替换；原 Phase 1–4 计划作废，移入 §9 留档。
+- 每批一次本地提交，不推送。
 
 ### 第 6 批 · 固件与工程化（按硬件排期）
 
@@ -410,3 +429,87 @@ i18n 以中文原文作 key、缺词静默回退中文（`i18n/index.tsx:60-66`�
 - **未覆盖**（与首版一致）：真实设备上的固件运行验证、Electron 运行时行为（未启动应用）、真实 ASR / LLM 模型路径（`-m slow`）、性能压测、Docker 部署实测。
 - **已知局限**：标 ❓ 的条目沿用首版结论，实施前需按行号再确认一次；工作量（S / M / L）沿用首版估算，未按已完成部分折算。
 - **版本关系**：首版原文保留为 `docs/IMPROVEMENT_PLAN.v1.md`（未纳入 git）；本文件为当前有效版本。
+
+---
+
+## 9. 附录：旧版网页端美化计划（2026-12-09 作废）
+
+> 原 §5，2026-12-09 被三批新计划（§5）替换。保留其中的现状评估数字作参考；「Phase 1 令牌桥接」与无障碍相关项不再实施。
+
+### 9.1 现状评估：设计系统成熟度 **6.5 / 10**（本轮复核，数字未变）
+
+| 维度 | 分 | 依据（括号内为本轮复核值） |
+|---|---|---|
+| 颜色令牌化 | 9/10 | 全仓 0 个硬编码 `#rrggbb`、0 个 Tailwind 调色板类；4 套主题变量齐备（`styles/index.css:16-145`） |
+| 深色模式 | 6/10 | 机制完整，但 Console 深色 `--accent` 作文字仅 ≈3.7:1（AA 失败）；`--accent-fg` 在 css 定义 3 处、**tsx 使用 0 处** |
+| 间距 / 圆角 / 字号体系 | 4/10 | 无 spacing / radius / font-size 令牌；`text-[11px]` **46 处**；`.lk-card` / `.lk-btn` 用裸 rem |
+| 组件基类 | 6/10 | 有 `.lk-card/.lk-btn/.lk-input/.lk-pill/.lk-banner/.table-wrap`，内嵌面板配方在 tsx 内联重复约 45 次 |
+| 排版与信息密度 | 5/10 | 正文无阅读宽度约束（`max-w-[68ch]` **0 处**）；长摘要不截断（`line-clamp` 全仓 7 处，记忆卡正文是否折叠待确认）；时间线没有时间轴结构 |
+| 动效与反馈 | 3/10 | `animate-spin` **56 处**、0 个骨架屏；Modal / Drawer / Toast 硬切；`prefers-reduced-motion` **0 处** |
+| 响应式 | 5/10 | 断点止于 `xl`；手机导航横向滚动无提示；触控目标普遍 < 44px |
+| 无障碍视觉 | 5/10 | 全局 focus ring 被 `CommandPalette.tsx:245` 的 `outline-none` 覆盖（**仍存在**）；Modal / Drawer 无焦点陷阱；多数 `label` 无 `htmlFor` |
+| 品牌与数据可视化 | 3/10 | `public/` 只有 `pcm-worklet.js`，**无 favicon / theme-color / description**；Overview 零图表；日历密度只用 1px 圆点 |
+
+**三个全局性问题（决定阶段顺序，均未处理）**
+
+1. **令牌没有桥接到 Tailwind v4 的 `@theme`**（`index.css` 中 `@theme` **0 处**），导致 800+ 处 `text-[var(--…)]` 任意值写法。
+   ⚠️ **技术陷阱**：`data-mode` 挂在内层 div（`App.tsx:76`），`data-theme` 挂在 `<html>`（`theme.ts:29`）。直接写 `@theme { --color-canvas: var(--bg-canvas) }` 会让 Console 模式覆盖失效，**必须用 `@theme inline`**，或把 `data-mode` 一并写到 `<html>`。
+2. **CSS 变量块 4 份、每份 2 套选择器**（`index.css:13-15,47-49,81-82,114-115`），新增一个语义色要改 4 处。
+3. **动效层完全缺失**：无 `@keyframes`、无 `--motion-*`、无 reduced-motion 兜底。
+
+### 9.2 分阶段计划（全部未开始）
+
+#### Phase 1 — 设计令牌与基类（不逐页手改，全局收益）· **M（约 1 天）**
+
+- `styles/index.css` 重写：新增 `@theme inline`（颜色别名 `--color-canvas/-elevated/-secondary/-ink/-muted/-hairline/-accent/-accent-fg/-accent-soft/-ok-*/-warn-*/-bad-*/-cloud-*/-local-*`；`--radius-card/-control/-pill`；`--shadow-card/-overlay/-popover`；`--font-editorial/-mono`；`--text-micro`（取代 46 处 `text-[11px]`）、`--text-body`（取代 `text-[15px]`）；`--ease-out`、`--duration-fast/-base/-slow`）。
+- 4 套主题块收敛为 `[data-theme][data-mode]` 双属性挂 `<html>`（`theme.ts` 一起写），每块补齐 `--accent-fg`、`--overlay`、`--origin-*`。
+- `.lk-*` 全部改用令牌；新增 `.lk-panel`（替换 45 处内联面板配方）、`.lk-surface-interactive`、`.lk-table`（行 hover + sticky th + `th[scope]`）、`.lk-skeleton`、`.lk-ring`、`.lk-num`（`tabular-nums`）。
+- 末尾追加 `@media (prefers-reduced-motion: reduce)` 与 `@media (pointer: coarse)`（最小 44px 命中区）两段兜底。
+- 一次性 codemod（脚本，不入库）：8 类高频任意值替换、`text-[11px]`→`text-micro`、`break-all`→`break-words [overflow-wrap:anywhere]`、裸 `shadow-xs/xl/2xl`→语义阴影。
+- **验收**：`npm run typecheck` + `npm run build` 通过；4 套主题 × 3 入口（journal / console / record）截图与改动前像素级近似；`text-[var(` < 40 处、`text-[11px]` 与 `break-all` 归零；Console 深色 `text-accent-fg` 对 canvas ≥ 4.5:1。
+- **风险**：中。`@theme inline` 用错会静默丢 Console 主题 → 先写最小验证页确认 `bg-canvas` 在 Console 深色下是 `#0F1115`；保留 `data-mode` 双写一周。
+
+#### Phase 2 — 核心页面重做（Journal 时间线 + Console Overview）· **L（2–3 天）**
+
+- Timeline / MemoryCard：阅读列 `max-w-[68ch]`；时间轴（竖线 + 节点 + 按小时 sticky 分段）；正文 `line-clamp-6` + 「展开 / 收起」；操作栏桌面 hover 显隐、移动端收进「⋯」；5 类 callout 由「左边框颜色」改为「图标 + `--callout-*` 令牌」；骨架屏替换 spinner；抽屉历史补「修改后」并复用 `lib/diff.ts` 做行级 diff。
+- Overview：管线句子 → 4 个 KPI 卡（`tabular-nums` + 失败率语义色）；`dl` 计数（`OverviewView.tsx:422,441,471`）→ 统计卡；新增「近 14 天记忆量」纯 SVG 柱状图 + 「存储占用」条；加载态 → 骨架。
+  > 本轮复核：`OverviewView.tsx:204` 已有 4 列状态卡条，但仍是控制卡（麦克风等），不是 KPI 数字块。
+- 日历：1px 圆点 → 4 档密度；加载态 "·" → spinner / 骨架；触屏 44px；移动端底部 sheet。
+- 空状态统一走 `EmptyState`。
+- **验收**：1440×900 下一屏 ≥ 4 条记忆且摘要行宽 ≤ 75 中文字符；长记忆（>600 字）默认折叠；Overview 首屏 ≥ 3 个大数字 + 1 张趋势图；切换日期无布局跳变。
+- **风险**：中。`line-clamp` 与 `whitespace-pre-wrap` 组合需回归；趋势图数据若无按日统计接口，先用 `status.counts` 前端累加或加轻量接口。
+
+#### Phase 3 — 动效 / 响应式 / 无障碍 · **L（2–3 天）**
+
+- 动效层：`@keyframes lk-fade-in/-scale-in/-slide-in-right/-sheet-up/-toast-out/-shimmer/-pulse`，全部受 reduced-motion 兜底；Modal / Drawer / Toast / Popover 加 `data-state` 与退场延迟卸载；Toast 悬停暂停计时；按钮 active / disabled / focus-visible 补齐；列表删除过渡。
+- 对话框无障碍：新增 `lib/useDialogFocus.ts`（焦点陷阱 + 初始焦点 + `aria-labelledby` + 背景锁滚 + 焦点还原），三处共用；Esc 用栈只关最上层（与 F-36 合并做）。
+- 响应式：手机导航统一为横向滚动 + 渐隐遮罩 + 激活项自动居中；顶栏窄屏把「主题 / 语言 / 退出」收进「⋯」；Drawer `< 640px` 变底部 sheet；表格移动端卡片化；`2xl` 容器放宽到 1440px；录音页安全区留白、输入框与按钮 44px、电平改 rAF 节流 + `role="meter"`、「正在录音」脉冲指示。
+- 无障碍补齐：去掉 `CommandPalette.tsx:245` 的 `outline-none` 并补 ↑/↓ + `aria-activedescendant`；`SegmentedControl` 补 roving tabindex / `aria-controls`；Journal 导航补 `aria-current`；Toast 关闭按钮 aria-label 改「关闭提示」；全部 `label` 补 `htmlFor`（约 60 处）；Console 深色 59 处 `text-[var(--accent)]` 迁到 `--accent-fg`。
+- **验收**：开启「减少动态效果」后无旋转 / 位移；纯键盘可完成 ⌘K → ↑↓ → Enter → Esc 并还原焦点，Modal / Drawer 内 Tab 不逃逸；375×812 下顶栏单行、抽屉为底部 sheet、录音按钮不被 Home Indicator 遮挡、可点元素 ≥ 44px；axe 扫描 0 个 critical / serious。
+
+#### Phase 4 — 品牌与数据可视化 · **M–L（1.5–2.5 天）**
+
+- `public/favicon.svg` + `apple-touch-icon.png` + `og-image.png`；`index.html` / `record.html` 补 meta；顶栏换新 SVG 标 + 一句话副标题；4 张空状态插画；图标尺寸三档（16/14/12）+ 统一 `stroke-width`；修命令面板 3 个入口共用 `Mic` 的问题；重出 `docs/images/*.png`（截图已过期）。
+- 自绘音频播放器（播放键 + 可拖动进度 + 时间 + 波形 / 峰值条），替换被压到 `h-8` 的原生 `<audio controls>`；Overview 趋势图交互（tooltip、7/30 天切换）；日历密度图例；Profile / Projects 占比条。
+- **验收**：标签页 / 主屏图标正确、分享有卡片；播放器在三大浏览器深浅色下外观一致且可键盘操作；README 截图与当前 UI 一致。
+
+### 9.3 快速见效清单（单条 < 1 小时，合计约 5 小时；本轮逐条复核）
+
+| # | 项目 | 状态 | 现状证据 | 预估 |
+|---|---|---|---|---|
+| 1 | Console 深色补用 `--accent-fg #60A5FA`（唯一 WCAG AA 硬失败） | ⬜ | css 定义 3 处，tsx 使用 **0 处** | 10 min |
+| 2 | 追加 `prefers-reduced-motion` 与 `pointer: coarse` 两段全局兜底 | ⬜ | `index.css` 中 **0 处** | 10 min |
+| 3 | 删掉 `CommandPalette.tsx:245` 的 `outline-none` | ⬜ | 仍存在（1 处） | 2 min |
+| 4 | Journal 导航补 `aria-current`、Toast 关闭按钮 aria-label | 🟡 | `aria-current` 仅 `ConsoleApp.tsx` 有，Journal 导航未补 | 10 min |
+| 5 | `text-[11px]` → `text-xs`（46 处） | ⬜ | 仍 46 处 | 20 min |
+| 6 | `break-all` → `break-words [overflow-wrap:anywhere]`（12 处） | ⬜ | 仍 12 处 | 15 min |
+| 7 | 记忆卡正文 `line-clamp-6` + 「展开」 | 🟡 | 全仓 `line-clamp` 7 处，记忆卡正文是否已折叠待确认 | 40 min |
+| 8 | 记忆流阅读宽度 `max-w-[68ch]` | ⬜ | **0 处** | 15 min |
+| 9 | Overview 管线句子 → 4 个 KPI 数字块 | 🟡 | `OverviewView.tsx:204` 已有 4 卡条，但非 KPI 数字；`dl` 计数仍在 | 45 min |
+| 10 | 补 favicon + `theme-color` + description | ⬜ | `public/` 仅 `pcm-worklet.js`；`index.html` 无相关 meta | 30 min |
+
+（备选：给 Modal / Drawer / Toast 加 150ms 淡入 — 40 min）
+
+### 9.4 已经做得好、不要动的部分
+
+颜色纪律极高（0 硬编码色值、0 调色板类、0 内联 `style={{}}`）；`data-theme × data-mode` 四象限主题结构正确；组件封装齐全（Button / Card / Badge / Banner / EmptyState / SegmentedControl / Modal / Drawer / Toast / ConfirmDialog / CopyBox）；`router.ts:42-122` 的旧 hash 兼容层完善；`lib/diff.ts` 已存在可直接复用；`.font-editorial` 衬线标题是有效的品牌抓手。
