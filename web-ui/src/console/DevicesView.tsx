@@ -14,6 +14,7 @@ import { apiGet, apiPost, setAdminToken } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import type { AccessStatus, DeviceInfo, InputSourceStatus, PhoneAddResult, TokenInfo } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
+import { CONSOLE_TABS } from "../lib/nav";
 import { navigateTo, type ParsedRoute } from "../router";
 import { DesktopSetup } from "./DesktopSetup";
 import { CaptureView } from "./CaptureView";
@@ -423,11 +424,10 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               onChange={setTab}
               ariaLabel={t("录音与设备")}
               className="max-w-full flex-wrap"
-              options={[
-                { value: "devices", label: t("设备列表") },
-                { value: "network", label: t("网络接入") },
-                { value: "capture", label: t("收音设置") },
-              ]}
+              options={(CONSOLE_TABS.devices ?? []).map((tab) => ({
+                value: tab.tab as DevicesTab,
+                label: t(tab.label),
+              }))}
             />}
       </div>
 

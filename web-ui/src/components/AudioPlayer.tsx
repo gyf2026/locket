@@ -11,7 +11,7 @@ export interface AudioPlayerProps {
 }
 
 export function AudioPlayer({ segmentId, compact = false, className = "" }: AudioPlayerProps) {
-  const { t, tb } = useI18n();
+  const { t, te } = useI18n();
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +62,7 @@ export function AudioPlayer({ segmentId, compact = false, className = "" }: Audi
         if (urlRef.current === url) audioRef.current?.play().catch(() => {});
       }, 0);
     } catch (err) {
-      if (!ctrl.signal.aborted) setError(err instanceof Error ? tb(err.message) : t("音频加载失败"));
+      if (!ctrl.signal.aborted) setError(err instanceof Error ? te(err) : t("音频加载失败"));
     } finally {
       if (requestRef.current === ctrl) {
         requestRef.current = null;

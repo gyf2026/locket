@@ -111,6 +111,13 @@ export function micStateLabel(state: MicState, t: TranslateFn): string {
   return map[state] ?? state;
 }
 
+/** 输入源类型的中文名:表格里不再直接显示后端的 kind 值。 */
+export function inputKindLabel(kind: string, t: TranslateFn): string {
+  if (kind === "mic") return t("麦克风");
+  const category = sourceCategory(kind);
+  return category === "agent" ? t("Agent") : category === "system" ? t("系统") : t("设备");
+}
+
 export type SourceCategory = "device" | "agent" | "system";
 
 export function sourceCategory(kind: string): SourceCategory {

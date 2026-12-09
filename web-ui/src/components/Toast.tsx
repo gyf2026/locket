@@ -16,7 +16,7 @@ export interface ToastContextValue {
 const ToastContext = createContext<ToastContextValue | null>(null);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
-  const { tb, t } = useI18n();
+  const { tb, t, te } = useI18n();
   const [items, setItems] = useState<ToastItem[]>([]);
   const nextIdRef = useRef(1);
 
@@ -38,10 +38,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const showError = useCallback(
     (err: unknown) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      toast(msg, true);
+      toast(te(err), true);
     },
-    [toast],
+    [te, toast],
   );
 
   const value = useMemo<ToastContextValue>(() => ({ toast, showError }), [toast, showError]);

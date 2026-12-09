@@ -131,18 +131,19 @@ export function TagDirectoryView({
     navigateTo(`${routeBase}?${new URLSearchParams({ selected: name })}`);
   };
 
+  const kindLabel = kind === "topic" ? t("主题") : t("人物");
+
   const handleDelete = async (action: "topic" | "memories") => {
     if (!deletingTag) return;
+    const name = deletingTag.name;
     setDeleting(true);
     try {
-      const result = await apiPost<{ memories: number }>("/api/admin/topics/delete", {
-        name: deletingTag.name, action,
-      });
-      setTags((prev) => prev.filter((tag) => tag.name !== deletingTag.name));
-      if (selected === deletingTag.name) selectTag("");
+      const result = await apiPost<{ memories: number }>("/api/admin/topics/delete", { name, action });
+      setTags((prev) => prev.filter((tag) => tag.name !== name));
+      if (selected === name) selectTag("");
       setDeletingTag(null);
       setRevision((value) => value + 1);
-      toast(action === "topic" ? t("已删除主题") : t("已将 {0} 条记忆移入回收站", result.memories));
+      toast(action === "topic" ? t("已移除{0}「{1}」", kindLabel, name) : t("已将 {0} 条记忆移入回收站", result.memories));
     } catch (err) {
       showError(err);
     } finally {
@@ -237,8 +238,8 @@ export function TagDirectoryView({
                   <Button
                     size="sm"
                     variant="ghost"
-                    aria-label={t("删除主题「{0}」", tag.name)}
-                    title={t("删除主题「{0}」", tag.name)}
+                    aria-label={t("移除{0}「{1}」", kindLabel, tag.name)}
+                    title={t("移除{0}「{1}」", kindLabel, tag.name)}
                     onClick={() => setDeletingTag(tag)}
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -316,19 +317,19 @@ export function TagDirectoryView({
       )}
       <Modal
         open={Boolean(deletingTag)}
-        title={t("删除主题「{0}」", deletingTag?.name || "")}
+        title={t("移除{0}「{1}」", kindLabel, deletingTag?.name || "")}
         onClose={() => { if (!deleting) setDeletingTag(null); }}
         footer={<Button disabled={deleting} onClick={() => setDeletingTag(null)}>{t("取消")}</Button>}
       >
         <div className="space-y-4">
           <div className="space-y-1">
             <p className="m-0 text-sm">{t("移除「{0}」标签，保留所有记忆。", deletingTag?.name || "")}</p>
-            <Button size="sm" disabled={deleting} onClick={() => void handleDelete("topic")}>{t("只删除主题")}</Button>
+            <Button size="sm" disabled={deleting} onClick={() => void handleDelete("topic")}>{t("只移除{0}", kindLabel)}</Button>
           </div>
           <div className="space-y-1">
             <p className="m-0 text-sm">{t("将带有此标签的 {0} 条记忆移入回收站，也会从其他主题中移除这些记忆。", deletingTag?.count || 0)}</p>
             <Button size="sm" variant="danger" disabled={deleting} onClick={() => void handleDelete("memories")}>
-              {t("删除相关记忆")}
+              {t("将相关记忆移入回收站")}
             </Button>
           </div>
         </div>

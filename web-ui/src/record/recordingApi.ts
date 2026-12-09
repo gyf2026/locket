@@ -1,27 +1,21 @@
+import { ERROR_CODES } from "../i18n/backend";
+import { acceptLanguage, detectLang } from "../lib/lang";
 import type { RecordingClip } from "./recordingQueue";
 
 const RECORDINGS = "/api/recordings";
 
-const messages: Record<string, string> = {
-  recording_unauthorized: "录音授权已失效，请重新配对。",
-  recording_forbidden: "当前令牌没有录音权限，请重新配对。",
-  recording_paused: "服务端已暂停接收，请在控制台恢复。",
-  recording_disabled: "服务端已关闭录音接入，请在控制台开启。",
-  recording_unavailable: "暂时无法连接录音服务，将自动重试。",
-  invalid_recording: "录音片段格式或时间无效。",
-  recording_too_large: "录音片段超过大小限制。",
-  recording_conflict: "录音片段编号冲突。",
-  unsupported: "当前服务版本不支持手机录音补传，请更新后端。",
-};
-
 export class RecordingError extends Error {
   constructor(readonly code: string, readonly status = 0) {
-    super(messages[code] || messages.recording_unavailable);
+    // 说明文字与桌面端、管理后台共用同一份错误码文案(需求 28.5)。
+    super(ERROR_CODES[code]?.zh || ERROR_CODES.recording_unavailable.zh);
   }
 }
 
 async function request(path: string, token: string, signal: AbortSignal, clip?: RecordingClip) {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    "Accept-Language": acceptLanguage(detectLang()),
+  };
   if (clip) {
     headers["Content-Type"] = "application/octet-stream";
     headers["Recording-Id"] = clip.id;

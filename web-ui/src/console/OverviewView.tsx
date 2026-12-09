@@ -7,7 +7,7 @@ import { Card } from "../components/Card";
 import { OnboardingCard } from "../components/OnboardingCard";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
-import { fmtBytes, fmtTime, micStateLabel } from "../lib/format";
+import { fmtBytes, fmtTime, inputKindLabel, micStateLabel } from "../lib/format";
 import type { InputSourceStatus, SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
@@ -372,7 +372,7 @@ export function OverviewView({ live }: OverviewViewProps) {
                     return (
                       <tr key={item.name}>
                         <td className="font-medium text-sm">{inputDisplayName(item.name, t)}</td>
-                        <td className="text-xs font-mono text-[var(--text-muted)]">{item.kind}</td>
+                        <td className="text-xs text-[var(--text-muted)]">{inputKindLabel(item.kind, t)}</td>
                         <td>{inputStatusBadge(item, t)}</td>
                         <td className="text-xs tabular-nums text-[var(--text-muted)]">
                           {fmtTime(item.last_audio_at, lang)}

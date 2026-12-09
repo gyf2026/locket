@@ -285,6 +285,18 @@
   color: var(--text-muted);
 }
 
+/* 行内破坏性操作:与幽灵按钮同样无边框,文字和悬停底色用危险色。 */
+.lk-btn-danger-ghost {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--bad-fg);
+}
+
+.lk-btn-danger-ghost:hover:not(:disabled) {
+  background-color: var(--bad-bg);
+  color: var(--bad-fg);
+}
+
 .lk-btn-ghost:hover:not(:disabled) {
   background-color: var(--bg-secondary);
   color: var(--text-primary);

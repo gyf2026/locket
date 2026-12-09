@@ -1,9 +1,10 @@
-import { Bot, Cpu, HardDrive, Mic, RefreshCw, Terminal } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { useI18n } from "../i18n";
+import { CONSOLE_NAV } from "../lib/nav";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import { navigateTo, type ConsoleView, type ParsedRoute } from "../router";
+import { navigateTo, type ParsedRoute } from "../router";
 import { AgentsView } from "./AgentsView";
 import { DevicesView } from "./DevicesView";
 import { ModelsView } from "./ModelsView";
@@ -20,13 +21,7 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
   const { t, tb } = useI18n();
   const restart = useRestartServer(live);
 
-  const navItems: Array<{ view: ConsoleView; label: string; icon: React.ReactNode }> = [
-    { view: "overview", label: t("概览"), icon: <Terminal className="h-4 w-4" aria-hidden="true" /> },
-    { view: "devices", label: t("录音与设备"), icon: <Mic className="h-4 w-4" aria-hidden="true" /> },
-    { view: "models", label: t("模型与处理"), icon: <Cpu className="h-4 w-4" aria-hidden="true" /> },
-    { view: "agents", label: t("外部Agent集成"), icon: <Bot className="h-4 w-4" aria-hidden="true" /> },
-    { view: "system", label: t("系统与数据"), icon: <HardDrive className="h-4 w-4" aria-hidden="true" /> },
-  ];
+  const navItems = CONSOLE_NAV.map((item) => ({ ...item, label: t(item.label) }));
 
   const status = live.status;
 

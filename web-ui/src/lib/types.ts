@@ -230,7 +230,7 @@ export interface SettingsResponse {
       secondary: string;
       unsupported?: string[];
     };
-    language_catalog?: Array<{ code: string; label?: string }>;
+    language_catalog?: Array<{ code: string; label?: string; label_en?: string }>;
     cloud: {
       provider: string;
       base_url: string;

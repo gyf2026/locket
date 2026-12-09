@@ -48,36 +48,17 @@ type CaptureTab = "sources" | "asr" | "voice";
 const ENROLL_SECONDS = 20;
 const TEST_SECONDS = 6;
 
-const ASR_LANGUAGE_CHIPS: Array<{ code: string; labelKey: string }> = [
-  { code: "", labelKey: "自动识别 (auto)" },
-  { code: "zh", labelKey: "普通话 (zh)" },
-  { code: "yue", labelKey: "粤语 (yue)" },
-  { code: "en", labelKey: "英语 (en)" },
-  { code: "ja", labelKey: "日语 (ja)" },
-  { code: "ko", labelKey: "韩语 (ko)" },
-  { code: "fr", labelKey: "法语 (fr)" },
-  { code: "de", labelKey: "德语 (de)" },
-  { code: "es", labelKey: "西班牙语 (es)" },
-  { code: "other", labelKey: "其他语种" },
-];
+/** 后端语言目录里的已知代码(不含「其他」):不在其中的语言走自定义输入。 */
+function chipCodesOf(catalog: Array<{ code: string }> | undefined): Set<string> {
+  const codes = new Set((catalog ?? []).map((chip) => chip.code).filter((code) => code !== "other"));
+  codes.add("auto");
+  return codes;
+}
 
-const KNOWN_CHIP_CODES = new Set(["", "auto", "zh", "yue", "en", "ja", "ko", "fr", "de", "es"]);
-
-function recommendModelsForLanguage(
-  langCode: string,
-  otherMode: boolean,
-): { primary: string; secondary: string; unsupported: string[] } {
-  const norm = (langCode || "").trim().toLowerCase();
-  if (otherMode && !norm) {
-    return { primary: "small", secondary: "medium", unsupported: ["sensevoice-small-int8"] };
-  }
-  if (norm === "" || norm === "auto" || norm === "zh" || norm === "yue" || norm === "ja" || norm === "ko") {
-    return { primary: "sensevoice-small-int8", secondary: "small", unsupported: [] };
-  }
-  if (norm === "en") {
-    return { primary: "small", secondary: "base", unsupported: [] };
-  }
-  return { primary: "small", secondary: "medium", unsupported: ["sensevoice-small-int8"] };
+interface AsrRecommendation {
+  primary: string;
+  secondary: string;
+  unsupported: string[];
 }
 
 interface VoiceTestVerdict {
@@ -107,7 +88,7 @@ interface PcmRecorderBoxProps {
 
 function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProps) {
   const { t } = useI18n();
-  const { toast } = useToast();
+  const { toast, showError } = useToast();
   const [recording, setRecording] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [remaining, setRemaining] = useState(seconds);
@@ -153,7 +134,7 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
       } else if (err instanceof Error && err.name === "AbortError") {
         // Unmounted or cancelled before recording started
       } else {
-        toast(err instanceof Error ? err.message : String(err), true);
+        showError(err);
       }
     } finally {
       abortRef.current = null;
@@ -195,7 +176,7 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
 }
 
 export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
-  const { t, tb, lang } = useI18n();
+  const { t, tb, te, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const act = useConsoleAction(live);
@@ -222,13 +203,34 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   const [asrLang, setAsrLang] = useState("");
   const [otherLangMode, setOtherLangMode] = useState(false);
   const [asrMirror, setAsrMirror] = useState("auto");
-  const langInputRef = useRef<HTMLInputElement | null>(null);
+  const langInputRef = useRef<HTMLInputElement | null>(null);  // 推荐模型以后端为准:语言变化后取一次,前端不再维护推荐规则(需求 28.7)。
+  const [asrRecommendation, setAsrRecommendation] = useState<AsrRecommendation | null>(null);
   const [cloudProvider, setCloudProvider] = useState("openai");
   const [cloudUrl, setCloudUrl] = useState("");
   const [cloudModel, setCloudModel] = useState("whisper-1");
   const [cloudKey, setCloudKey] = useState("");
   const [cloudConsent, setCloudConsent] = useState(false);
   const asrInitializedRef = useRef(false);
+
+
+  useEffect(() => {
+    const trimmed = asrLang.trim().toLowerCase();
+    const language = otherLangMode && !trimmed ? "other" : trimmed;
+    let cancelled = false;
+    apiGet<{ primary: string; secondary: string; unsupported?: string[] }>(
+      `/api/admin/asr/recommend?${new URLSearchParams({ language })}`,
+    )
+      .then((rec) => {
+        if (cancelled) return;
+        setAsrRecommendation({ primary: rec.primary, secondary: rec.secondary, unsupported: rec.unsupported ?? [] });
+      })
+      .catch(() => {
+        /* 取不到时保留上一次的结果,模型列表仍可手动选择 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [asrLang, otherLangMode]);
 
   // Voice form state
   const [voicePerson, setVoicePerson] = useState("");
@@ -275,7 +277,15 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
         setAsrModel(s.asr.model);
         const initialLang = s.asr.language || "";
         setAsrLang(initialLang);
-        setOtherLangMode(Boolean(initialLang && !KNOWN_CHIP_CODES.has(initialLang.trim().toLowerCase())));
+        setOtherLangMode(
+          Boolean(initialLang && !chipCodesOf(s.asr.language_catalog).has(initialLang.trim().toLowerCase())),
+        );
+        const initialRec = s.asr.recommended_for_language;
+        setAsrRecommendation(
+          initialRec
+            ? { primary: initialRec.primary, secondary: initialRec.secondary, unsupported: initialRec.unsupported ?? [] }
+            : null,
+        );
         setAsrMirror(s.asr.mirror ?? (s.asr.mirrors.includes("auto") ? "auto" : ""));
         setCloudProvider(s.asr.cloud.provider || "openai");
         setCloudUrl(s.asr.cloud.base_url || "");
@@ -624,7 +634,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
       setPreviewUrl(url);
     } catch (err) {
       if (!ctrl.signal.aborted) {
-        setPreviewError(err instanceof Error ? tb(err.message) : t("音频加载失败"));
+        setPreviewError(err instanceof Error ? te(err) : t("音频加载失败"));
       }
     } finally {
       if (previewAbortRef.current === ctrl) {
@@ -690,25 +700,25 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
   const handleDeleteSample = async (id: number) => {
     const ok = await confirm({
-      title: t("删除"),
-      message: t("删除这份样本?"),
-      confirmLabel: t("删除"),
+      title: t("永久删除样本"),
+      message: t("永久删除这份样本？此操作不可恢复。"),
+      confirmLabel: t("永久删除"),
       danger: true,
     });
     if (!ok) return;
-    await act(() => apiPost("/api/admin/voice/samples/delete", { id }), t("已删除"));
+    await act(() => apiPost("/api/admin/voice/samples/delete", { id }), t("已永久删除"));
     await loadData();
   };
 
   const handleForgetAllVoice = async () => {
     const ok = await confirm({
-      title: t("删除我的全部样本"),
-      message: t("删除所有属于「我」的样本？"),
-      confirmLabel: t("删除"),
+      title: t("永久删除我的全部样本"),
+      message: t("永久删除所有属于「我」的样本？此操作不可恢复。"),
+      confirmLabel: t("永久删除"),
       danger: true,
     });
     if (!ok) return;
-    await act(() => apiPost("/api/admin/voice/forget", {}), t("已删除声纹"));
+    await act(() => apiPost("/api/admin/voice/forget", {}), t("已永久删除声纹"));
     setTestVerdict(null);
     await loadData();
   };
@@ -931,8 +941,14 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
           >
             {(() => {
               const trimmedLang = asrLang.trim().toLowerCase();
-              const isOtherSelected = otherLangMode || (trimmedLang !== "" && !KNOWN_CHIP_CODES.has(trimmedLang));
-              const recommendation = recommendModelsForLanguage(asrLang, otherLangMode);
+              const languageChips = settings.asr.language_catalog ?? [];
+              const chipCodes = chipCodesOf(languageChips);
+              const isOtherSelected = otherLangMode || (trimmedLang !== "" && !chipCodes.has(trimmedLang));
+              const recommendation = asrRecommendation ?? {
+                primary: settings.asr.recommended_for_language?.primary ?? "",
+                secondary: settings.asr.recommended_for_language?.secondary ?? "",
+                unsupported: settings.asr.recommended_for_language?.unsupported ?? [],
+              };
               const modelByName = new Map(settings.asr.models.map((m) => [m.name, m]));
               const recommendedModels = [recommendation.primary, recommendation.secondary]
                 .map((id) => modelByName.get(id))
@@ -1079,23 +1095,23 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {ASR_LANGUAGE_CHIPS.map((chip) => {
-                        const active =
-                          chip.code === "other"
-                            ? isOtherSelected
-                            : !isOtherSelected &&
-                              (chip.code === ""
-                                ? trimmedLang === "" || trimmedLang === "auto"
-                                : trimmedLang === chip.code);
+                      {languageChips.map((chip) => {
+                        const isOther = chip.code === "other";
+                        const active = isOther
+                          ? isOtherSelected
+                          : !isOtherSelected &&
+                            (chip.code === ""
+                              ? trimmedLang === "" || trimmedLang === "auto"
+                              : trimmedLang === chip.code);
                         return (
                           <Button
                             key={chip.code || "auto"}
                             size="sm"
                             variant={active ? "primary" : "default"}
                             onClick={() => {
-                              if (chip.code === "other") {
+                              if (isOther) {
                                 setOtherLangMode(true);
-                                if (KNOWN_CHIP_CODES.has(trimmedLang)) {
+                                if (chipCodes.has(trimmedLang)) {
                                   setAsrLang("");
                                 }
                                 window.setTimeout(() => langInputRef.current?.focus(), 0);
@@ -1105,7 +1121,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                               }
                             }}
                           >
-                            {t(chip.labelKey)}
+                            {lang === "en" ? chip.label_en || chip.label : chip.label}
                           </Button>
                         );
                       })}
@@ -1125,7 +1141,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                           const nextVal = e.target.value;
                           setAsrLang(nextVal);
                           const norm = nextVal.trim().toLowerCase();
-                          if (norm && !KNOWN_CHIP_CODES.has(norm)) {
+                          if (norm && !chipCodes.has(norm)) {
                             setOtherLangMode(true);
                           } else if (norm) {
                             setOtherLangMode(false);
@@ -1910,7 +1926,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                               onClick={() => handleDeleteSample(sample.id)}
                             >
                               <Trash2 className="h-3 w-3" aria-hidden="true" />
-                              <span>{t("删除")}</span>
+                              <span>{t("永久删除")}</span>
                             </Button>
                           </td>
                         </tr>
@@ -1996,7 +2012,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 <div>
                   <Button variant="danger" onClick={handleForgetAllVoice}>
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t("删除我的全部样本")}</span>
+                    <span>{t("永久删除我的全部样本")}</span>
                   </Button>
                 </div>
               )}

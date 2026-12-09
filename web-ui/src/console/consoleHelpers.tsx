@@ -3,7 +3,7 @@ import { Badge, type BadgeTone } from "../components/Badge";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
-import type { TranslateFn } from "../lib/format";
+import { micStateLabel, type TranslateFn } from "../lib/format";
 import type { InputSourceStatus, MicState, PrivacyMode, TokenInfo } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 
@@ -79,7 +79,10 @@ export function micStateTone(state: MicState): BadgeTone {
 }
 
 export function inputStatusBadge(item: InputSourceStatus, t: TranslateFn) {
-  if (item.kind === "mic" && item.state === "local_client") return <Badge tone="local">{t("已启用本地客户端")}</Badge>;
+  // 电脑麦克风与「电脑麦克风」卡片用同一套状态文案,避免同一条记录在两处显示不同文字。
+  if (item.kind === "mic" && item.state) {
+    return <Badge tone={micStateTone(item.state)}>{micStateLabel(item.state, t)}</Badge>;
+  }
   if (item.paused) return <Badge tone="warn">{t("服务端已暂停接收")}</Badge>;
   if (item.kind === "mic" && !item.enabled) return <Badge>{t("已关闭")}</Badge>;
   if (!item.online && item.last_contact_at) return <Badge>{t("分段上传")}</Badge>;

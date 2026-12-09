@@ -1,22 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowRight,
-  Bot,
-  Cpu,
-  HardDrive,
-  Layers,
-  MessageSquare,
-  Mic,
-  Network,
-  PenLine,
-  Search,
-  Sparkles,
-  Terminal,
-  X,
-} from "lucide-react";
+import { ArrowRight, PenLine, Search, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { fmtTime, kindLabel } from "../lib/format";
+import { CONSOLE_NAV, CONSOLE_TABS, JOURNAL_NAV } from "../lib/nav";
 import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import { Badge } from "./Badge";
@@ -43,104 +30,35 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  // 页面与页签的名称来自 lib/nav.tsx,与侧栏保持一致。
   const commands = useMemo<NavCommand[]>(
     () => [
-      {
-        id: "journal-timeline",
-        label: t("时间线"),
-        subtitle: t("记忆仓库"),
-        hash: "#/journal/timeline",
-        keywords: "timeline journal memories 记忆 时间线",
-        icon: <Sparkles className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "journal-ask",
-        label: t("问记忆"),
-        subtitle: t("记忆仓库"),
-        hash: "#/journal/ask",
-        keywords: "ask ai chat qa 问答 问记忆",
-        icon: <MessageSquare className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "journal-search",
-        label: t("检索"),
-        subtitle: t("记忆仓库"),
-        hash: "#/journal/search",
-        keywords: "search find filter 检索 搜索",
-        icon: <Search className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "journal-sources",
-        label: t("来源"),
-        subtitle: t("记忆仓库"),
-        hash: "#/journal/sources",
-        keywords: "sources devices agents origin 来源 设备",
-        icon: <Layers className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "console-overview",
-        label: t("概览"),
-        subtitle: t("控制台"),
-        hash: "#/console/overview",
-        keywords: "overview status console 概览 控制台",
-        icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "console-models",
-        label: t("模型与检索"),
-        subtitle: t("控制台"),
-        hash: "#/console/models",
-        keywords: "llm models semantic search openrouter 模型 语义检索",
-        icon: <Cpu className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "console-capture-sources",
-        label: t("输入源"),
-        subtitle: t("采集与声纹"),
-        hash: "#/console/capture?tab=sources",
-        keywords: "sources mic input merge 输入源 麦克风",
-        icon: <Mic className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "console-capture-asr",
-        label: t("语音识别"),
-        subtitle: t("采集与声纹"),
-        hash: "#/console/capture?tab=asr",
-        keywords: "asr speech recognition whisper sensevoice 语音识别",
-        icon: <Mic className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "console-capture-voice",
-        label: t("声纹"),
-        subtitle: t("采集与声纹"),
-        hash: "#/console/capture?tab=voice",
-        keywords: "voiceprint speaker enroll 声纹 说话人",
-        icon: <Mic className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "console-agents",
-        label: t("Agent 与令牌"),
-        subtitle: t("控制台"),
-        hash: "#/console/agents",
-        keywords: "agents tokens mcp cursor claude kiro codex 令牌",
-        icon: <Bot className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "console-devices",
-        label: t("设备与网络"),
-        subtitle: t("控制台"),
-        hash: "#/console/devices?tab=devices",
-        keywords: "devices xiaozhi network tailscale funnel lan phone 设备 网络 手机",
-        icon: <Network className="h-4 w-4" aria-hidden="true" />,
-      },
-      {
-        id: "console-system",
-        label: t("系统与迁移"),
-        subtitle: t("控制台"),
-        hash: "#/console/system?tab=general",
-        keywords: "system privacy general autostart transfer export import 系统 隐私 迁移",
-        icon: <HardDrive className="h-4 w-4" aria-hidden="true" />,
-      },
+      ...JOURNAL_NAV.map((item) => ({
+        id: `journal-${item.view}`,
+        label: t(item.label),
+        subtitle: t(item.group),
+        hash: item.hash,
+        keywords: item.keywords,
+        icon: item.icon,
+      })),
+      ...CONSOLE_NAV.flatMap((item) => [
+        {
+          id: `console-${item.view}`,
+          label: t(item.label),
+          subtitle: t(item.group),
+          hash: item.hash,
+          keywords: item.keywords,
+          icon: item.icon,
+        },
+        ...(CONSOLE_TABS[item.view] ?? []).map((tab) => ({
+          id: `console-${item.view}-${tab.tab}`,
+          label: t(tab.label),
+          subtitle: t(item.label),
+          hash: tab.hash,
+          keywords: `${tab.keywords} ${item.keywords}`,
+          icon: item.icon,
+        })),
+      ]),
     ],
     [t],
   );

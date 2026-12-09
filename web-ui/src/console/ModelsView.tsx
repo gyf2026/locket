@@ -13,6 +13,7 @@ import { apiGet, apiPost } from "../lib/api";
 import { splitTags } from "../lib/format";
 import type { SearchSettings, SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
+import { CONSOLE_TABS } from "../lib/nav";
 import { navigateTo, type ParsedRoute } from "../router";
 import { LlmConfigForm } from "./LlmConfigForm";
 import { OrganizeControl } from "./OrganizeControl";
@@ -176,12 +177,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
           ariaLabel={t("模型与处理")}
           className="max-w-full flex-wrap"
           onChange={(tab) => navigateTo(`#/console/models?tab=${tab}`)}
-          options={[
-            { value: "llm", label: t("记忆整理与问答") },
-            { value: "asr", label: t("语音转写") },
-            { value: "voice", label: t("声纹") },
-            { value: "media", label: t("检索与播报") },
-          ]}
+          options={(CONSOLE_TABS.models ?? []).map((tab) => ({ value: tab.tab, label: t(tab.label) }))}
         />
       </div>
 

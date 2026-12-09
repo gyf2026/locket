@@ -40,6 +40,7 @@ import type {
   UpdateStatusResponse,
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
+import { CONSOLE_TABS } from "../lib/nav";
 import { navigateTo, resolveLegacyHash, type ParsedRoute } from "../router";
 import { useConsoleAction } from "./consoleHelpers";
 
@@ -69,7 +70,7 @@ export interface SystemViewProps {
 }
 
 export function SystemView({ route, live, onRestart }: SystemViewProps) {
-  const { t, tb, lang } = useI18n();
+  const { t, tb, te, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const act = useConsoleAction(live);
@@ -425,19 +426,19 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   const handlePurgeTrash = async (id?: number) => {
     const ok = await confirm({
-      title: id === undefined ? t("清空回收站") : t("彻底删除"),
+      title: id === undefined ? t("清空回收站") : t("永久删除"),
       message:
         id === undefined
-          ? t("彻底清空回收站里的全部 {0} 条记录？不可恢复。", trashTotal)
-          : t("彻底删除这条回收站记录？不可恢复。"),
-      confirmLabel: t("彻底删除"),
+          ? t("永久删除回收站里的全部 {0} 条记录？不可恢复。", trashTotal)
+          : t("永久删除这条回收站记录？不可恢复。"),
+      confirmLabel: t("永久删除"),
       danger: true,
     });
     if (!ok) return;
     setBusyTrashId(id ?? -1);
     try {
       await apiPost("/api/admin/trash/purge", id === undefined ? {} : { ids: [id] });
-      toast(id === undefined ? t("回收站已清空") : t("已彻底删除"));
+      toast(id === undefined ? t("回收站已清空") : t("已永久删除"));
       await loadRecovery();
     } catch (err) {
       showError(err);
@@ -481,7 +482,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       const report = await apiGet<DoctorReport>("/api/admin/doctor");
       setDoctorReport(report);
     } catch (err) {
-      setDoctorError(err instanceof Error ? tb(err.message) : String(err));
+      setDoctorError(te(err));
       showError(err);
     } finally {
       setRunningDoctor(false);
@@ -555,7 +556,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       );
       setImportScopes(available.includes("memories") ? ["memories"] : []);
     } catch (err) {
-      setPreviewError(err instanceof Error ? err.message : String(err));
+      setPreviewError(te(err));
     }
   };
 
@@ -630,11 +631,10 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           value={activeTab}
           onChange={setTab}
           ariaLabel={t("系统与数据")}
-          options={[
-            { value: "general", label: t("隐私与通用") },
-            { value: "transfer", label: t("导入与导出") },
-            { value: "recovery", label: t("备份与回收站") },
-          ]}
+          options={(CONSOLE_TABS.system ?? []).map((tab) => ({
+            value: tab.tab as SystemTab,
+            label: t(tab.label),
+          }))}
         />
       </div>
 
@@ -1500,13 +1500,12 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                       </Button>
                       <Button
                         size="sm"
-                        variant="ghost"
+                        variant="danger-ghost"
                         disabled={busyTrashId === entry.id}
                         onClick={() => void handlePurgeTrash(entry.id)}
-                        className="text-[var(--bad-fg)]"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{t("彻底删除")}</span>
+                        <span>{t("永久删除")}</span>
                       </Button>
                     </div>
                   </div>

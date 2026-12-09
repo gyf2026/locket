@@ -1,3 +1,4 @@
+import { acceptLanguage, detectLang } from "./lang";
 import type { IngestResult } from "./types";
 
 export const ADMIN_TOKEN_KEY = "locket-admin-token";
@@ -5,6 +6,10 @@ export const ADMIN_TOKEN_KEY = "locket-admin-token";
 export class ApiError extends Error {
   status: number;
   body: Record<string, unknown>;
+  // 服务端契约:稳定错误码、参数和是否值得重试(需求 28.1、28.2)。
+  code: string;
+  params: Record<string, unknown>;
+  retry: boolean;
 
   constructor(status: number, body: Record<string, unknown> | null) {
     const msg =
@@ -15,6 +20,12 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = status;
     this.body = body ?? {};
+    this.code = typeof this.body.code === "string" ? this.body.code : "";
+    this.params =
+      this.body.params && typeof this.body.params === "object"
+        ? (this.body.params as Record<string, unknown>)
+        : {};
+    this.retry = typeof this.body.retry === "boolean" ? this.body.retry : status >= 500;
   }
 }
 
@@ -101,7 +112,7 @@ export function bootstrapTokenFromHash(): boolean {
 }
 
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const headers: Record<string, string> = { "Accept-Language": acceptLanguage(detectLang()), ...(extra ?? {}) };
   const token = getAdminToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;

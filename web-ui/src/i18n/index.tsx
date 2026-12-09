@@ -1,23 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { tb as translateBackend, type Lang } from "./backend";
+import { errorText, LANG_KEY, tb as translateBackend, type Lang } from "./backend";
+import { detectLang } from "../lib/lang";
 import { UI_DICT } from "./zh_en";
 
 export type { Lang } from "./backend";
-
-const LANG_KEY = "locket-lang";
-
-function detectInitialLang(): Lang {
-  try {
-    const saved = localStorage.getItem(LANG_KEY);
-    if (saved === "zh" || saved === "en") return saved;
-  } catch {
-    // Ignore storage errors
-  }
-  if (typeof navigator !== "undefined") {
-    return (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
-  }
-  return "zh";
-}
 
 function formatMessage(template: string, args: Array<string | number>): string {
   if (!args.length) return template;
@@ -33,12 +19,14 @@ export interface I18nContextValue {
   toggleLang: () => void;
   t: (key: string, ...args: Array<string | number>) => string;
   tb: (text: string) => string;
+  /** 把错误对象转成当前语言的说明(按稳定错误码兜底)。 */
+  te: (err: unknown) => string;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
-  const [lang, setLangState] = useState<Lang>(detectInitialLang);
+  const [lang, setLangState] = useState<Lang>(detectLang);
 
   const setLang = useCallback((next: Lang) => {
     setLangState(next);
@@ -67,9 +55,11 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   const tb = useCallback((text: string) => translateBackend(text, lang), [lang]);
 
+  const te = useCallback((err: unknown) => errorText(err, lang), [lang]);
+
   const value = useMemo<I18nContextValue>(
-    () => ({ lang, setLang, toggleLang, t, tb }),
-    [lang, setLang, toggleLang, t, tb],
+    () => ({ lang, setLang, toggleLang, t, tb, te }),
+    [lang, setLang, toggleLang, t, tb, te],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

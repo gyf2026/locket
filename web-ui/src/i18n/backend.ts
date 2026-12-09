@@ -1,4 +1,7 @@
-export type Lang = "zh" | "en";
+import { acceptLanguage, detectLang, LANG_KEY, type Lang } from "../lib/lang";
+
+export type { Lang };
+export { acceptLanguage, detectLang, LANG_KEY };
 
 export const BACKEND: Record<string, string> = {
   "ESP32 离线缓存由 LOCKET_XIAOZHI_CACHE_MINUTES 固定": "The ESP32 offline buffer is set by LOCKET_XIAOZHI_CACHE_MINUTES.",
@@ -124,4 +127,57 @@ export function tb(s: string, lang: Lang = "zh"): string {
     }
   }
   return out;
+}
+
+// 稳定错误码 → 说明。服务端文案保持中文;英文界面遇到没有译文的后端文案时改用这里的英文说明。
+// 录音与配对相关的文案与桌面端、手机页保持一致(需求 28.5)。
+export const ERROR_CODES: Record<string, { zh: string; en: string }> = {
+  unauthorized: { zh: "登录已失效，请重新输入令牌。", en: "Your session expired. Enter the token again." },
+  token_required: { zh: "需要令牌才能访问管理后台，请先登录。", en: "A token is required. Sign in to the console first." },
+  token_invalid: { zh: "令牌无效或已过期，请重新输入。", en: "The token is invalid or expired. Enter it again." },
+  permission_denied: { zh: "当前令牌没有这个操作的权限。", en: "This token does not have permission for this action." },
+  owner_only: { zh: "只有所有者本人可以执行这个操作。", en: "Only the owner can do this." },
+  consent_required: { zh: "需要先确认隐私风险后才能继续。", en: "Confirm the privacy risk before continuing." },
+  host_not_allowed: { zh: "请求的来源地址不在允许列表中。", en: "The request host is not allowed." },
+  csrf_header_missing: { zh: "缺少 X-Locket-Admin 请求头，请刷新页面后重试。", en: "Missing the X-Locket-Admin header. Refresh the page and try again." },
+  cross_origin_denied: { zh: "跨站请求被拒绝，请从管理后台页面操作。", en: "Cross-site request rejected. Use the console page." },
+  local_only: { zh: "这个操作只能在本机管理后台完成。", en: "This action is only available in the local console." },
+  not_found: { zh: "没有找到对应的内容。", en: "Not found." },
+  conflict: { zh: "操作冲突，请刷新后重试。", en: "Conflict. Refresh and try again." },
+  payload_too_large: { zh: "上传内容超过大小限制。", en: "The upload exceeds the size limit." },
+  unsupported_media_type: { zh: "不支持的请求格式。", en: "Unsupported request format." },
+  invalid_json: { zh: "请求体不是合法的 JSON。", en: "The request body is not valid JSON." },
+  invalid_input: { zh: "输入无效，请检查后重试。", en: "Invalid input. Check the values and try again." },
+  service_unavailable: { zh: "服务暂时不可用，请稍后重试。", en: "The service is temporarily unavailable. Try again shortly." },
+  upstream_error: { zh: "上游服务调用失败，请稍后重试。", en: "An upstream service call failed. Try again shortly." },
+  server_error: { zh: "服务器内部错误，请稍后重试。", en: "Internal server error. Try again shortly." },
+  recording_unauthorized: { zh: "录音授权已失效，请重新配对。", en: "Recording authorization expired. Pair the device again." },
+  recording_forbidden: { zh: "当前令牌没有录音权限，请重新配对。", en: "This token cannot upload recordings. Pair the device again." },
+  recording_paused: { zh: "服务端已暂停接收，请在控制台恢复。", en: "The server paused recording uploads. Resume reception in the console." },
+  recording_disabled: { zh: "服务端已关闭录音接入，请在控制台开启。", en: "Recording uploads are disabled. Enable them in the console." },
+  recording_unavailable: { zh: "暂时无法连接录音服务，将自动重试。", en: "The recording service is temporarily unavailable. Retrying automatically." },
+  invalid_recording: { zh: "录音片段格式或时间无效。", en: "The clip format or recording time is invalid." },
+  recording_too_large: { zh: "录音片段超过大小限制。", en: "The recording clip exceeds the size limit." },
+  recording_conflict: { zh: "录音片段编号冲突。", en: "The clip ID conflicts with another recording." },
+  pairing_expired: { zh: "配对链接无效、已过期或已被使用，请在控制台重新生成。", en: "The pairing link is invalid, expired, or already used. Generate a new one in the console." },
+  pairing_conflict: { zh: "配对未完成，请在控制台生成新的配对链接。", en: "Pairing did not complete. Generate a new pairing link in the console." },
+  unsupported: { zh: "当前服务版本不支持手机录音补传，请更新后端。", en: "This server version does not support mobile audio uploads. Update the backend." },
+};
+
+const hasChinese = (text: string): boolean => /[\u4e00-\u9fff]/.test(text);
+
+/**
+ * 把一个错误对象转成当前语言的说明。
+ * 优先用服务端文案(它带具体细节);英文界面下服务端文案没有译文时,改用稳定错误码的英文说明。
+ */
+export function errorText(err: unknown, lang: Lang = "zh"): string {
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
+  const code = err && typeof err === "object" && typeof (err as { code?: unknown }).code === "string"
+    ? (err as { code: string }).code
+    : "";
+  const entry = code ? ERROR_CODES[code] : undefined;
+  if (!message) return entry ? entry[lang] : "";
+  const detail = tb(message, lang);
+  if (lang === "en" && entry && hasChinese(detail)) return entry.en;
+  return detail;
 }

@@ -1,21 +1,10 @@
-import { useCallback, useState } from "react";
-import {
-  BookOpen,
-  ClipboardCheck,
-  FolderKanban,
-  Hash,
-  Layers,
-  Loader2,
-  MessageSquare,
-  Search,
-  Sparkles,
-  UserCircle2,
-  Users,
-} from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "../components/Button";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
+import { JOURNAL_NAV } from "../lib/nav";
 import type { MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type JournalView, type ParsedRoute } from "../router";
@@ -52,47 +41,22 @@ export function JournalApp({
   const [organizing, setOrganizing] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
-  const navGroups: Array<{
-    key: string;
-    label: string;
-    items: Array<{ view: JournalView; label: string; icon: React.ReactNode }>;
-  }> = [
-    {
-      key: "daily",
-      label: t("日常"),
-      items: [
-        { view: "timeline", label: t("时间线"), icon: <BookOpen className="h-4 w-4" aria-hidden="true" /> },
-        {
-          view: "commitments",
-          label: t("待办与决定"),
-          icon: <ClipboardCheck className="h-4 w-4" aria-hidden="true" />,
-        },
-        { view: "projects", label: t("项目进展"), icon: <FolderKanban className="h-4 w-4" aria-hidden="true" /> },
-      ],
-    },
-    {
-      key: "explore",
-      label: t("探索"),
-      items: [
-        { view: "search", label: t("检索"), icon: <Search className="h-4 w-4" aria-hidden="true" /> },
-        { view: "ask", label: t("问记忆"), icon: <MessageSquare className="h-4 w-4" aria-hidden="true" /> },
-        { view: "topics", label: t("主题"), icon: <Hash className="h-4 w-4" aria-hidden="true" /> },
-        { view: "people", label: t("人物"), icon: <Users className="h-4 w-4" aria-hidden="true" /> },
-        { view: "sources", label: t("来源"), icon: <Layers className="h-4 w-4" aria-hidden="true" /> },
-      ],
-    },
-    {
-      key: "mine",
-      label: t("我的"),
-      items: [
-        {
-          view: "profile",
-          label: t("长期画像"),
-          icon: <UserCircle2 className="h-4 w-4" aria-hidden="true" />,
-        },
-      ],
-    },
-  ];
+  const navGroups = useMemo(() => {
+    const groups: Array<{
+      key: string;
+      label: string;
+      items: Array<{ view: JournalView; label: string; icon: React.ReactNode }>;
+    }> = [];
+    for (const item of JOURNAL_NAV) {
+      let group = groups.find((g) => g.key === item.group);
+      if (!group) {
+        group = { key: item.group, label: t(item.group), items: [] };
+        groups.push(group);
+      }
+      group.items.push({ view: item.view, label: t(item.label), icon: item.icon });
+    }
+    return groups;
+  }, [t]);
 
   const handleInspect = useCallback((item: MemoryItem, tab: InspectorTab) => {
     setInspectedItem(item);
@@ -268,7 +232,7 @@ export function JournalApp({
               {(org?.busy || organizing) && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               )}
-              <span>{org?.busy || organizing ? t("正在整理…") : t("立即整理")}</span>
+              <span>{org?.busy || organizing ? t("整理中…") : t(org?.error ? "重试整理" : "立即整理")}</span>
             </Button>
           </div>
         </aside>

@@ -552,7 +552,11 @@ export function TimelineView({
             ) : (
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>{organizing || live.organize?.busy ? t("正在整理…") : t("立即整理")}</span>
+            <span>
+              {organizing || live.organize?.busy
+                ? t("整理中…")
+                : t(live.organize?.error ? "重试整理" : "立即整理")}
+            </span>
           </Button>
         </div>
       </header>
@@ -704,7 +708,7 @@ export function TimelineView({
           action={
             live.organize?.enabled && (live.organize.pending > 0 || live.organize.refresh_pending > 0) ? (
               <Button variant="primary" size="sm" onClick={handleOrganizeNow} disabled={organizing}>
-                {t("立即整理")}
+                {t(live.organize?.error ? "重试整理" : "立即整理")}
               </Button>
             ) : undefined
           }

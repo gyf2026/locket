@@ -30,7 +30,7 @@ interface RecorderStatus {
 }
 
 function RecordScreen() {
-  const { t, lang, toggleLang } = useI18n();
+  const { t, te, lang, toggleLang } = useI18n();
   const { themePreference, cycleTheme } = useTheme();
 
   const [token, setToken] = useState<string>(() => {
@@ -98,7 +98,7 @@ function RecordScreen() {
       <Moon className="h-4 w-4" aria-hidden="true" />
     );
 
-  const displayedInfo = notice || remoteError?.message;
+  const displayedInfo = notice || (remoteError ? te(remoteError) : "");
 
   return (
     <div data-mode="journal" className="lk-app flex min-h-screen flex-col">
@@ -234,7 +234,7 @@ function RecordScreen() {
                 role="status"
                 className="m-0 rounded-lg bg-[var(--bg-secondary)]/70 px-3 py-2 text-xs leading-relaxed text-[var(--text-primary)]"
               >
-                {t(displayedInfo)}
+                {notice ? t(notice) : displayedInfo}
               </p>
             )}
           </Card>

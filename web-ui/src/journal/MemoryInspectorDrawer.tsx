@@ -161,7 +161,7 @@ export function MemoryInspectorDrawer({
         label: (
           <span className="inline-flex items-center gap-1.5">
             <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("修改")}</span>
+            <span>{t("编辑")}</span>
           </span>
         ),
       },

@@ -1,6 +1,6 @@
 import React from "react";
 
-export type ButtonVariant = "default" | "primary" | "danger" | "ghost";
+export type ButtonVariant = "default" | "primary" | "danger" | "danger-ghost" | "ghost";
 export type ButtonSize = "sm" | "md" | "lg";
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -12,6 +12,7 @@ const VARIANT_CLASS: Record<ButtonVariant, string> = {
   default: "lk-btn",
   primary: "lk-btn lk-btn-primary",
   danger: "lk-btn lk-btn-danger",
+  "danger-ghost": "lk-btn lk-btn-ghost lk-btn-danger-ghost",
   ghost: "lk-btn lk-btn-ghost",
 };
 

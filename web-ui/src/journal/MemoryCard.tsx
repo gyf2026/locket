@@ -350,10 +350,10 @@ export function MemoryCard({
           )}
           <Button
             size="sm"
-            variant="ghost"
+            variant="danger-ghost"
             onClick={handleDelete}
             disabled={deleting}
-            className="ml-auto text-[var(--bad-fg)] hover:bg-[var(--bad-bg)] hover:text-[var(--bad-fg)]"
+            className="ml-auto"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("删除")}</span>

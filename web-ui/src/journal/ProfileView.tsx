@@ -283,15 +283,15 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
 
   const handleDeleteFact = async (fact: ProfileFact) => {
     const ok = await confirm({
-      title: t("删除画像条目"),
-      message: t("确定删除「{0}」吗？删除后 Agent 将不再读取该条目。", fact.statement),
-      confirmLabel: t("删除"),
+      title: t("永久删除画像条目"),
+      message: t("永久删除「{0}」？删除后 Agent 将不再读取该条目，且不可恢复。", fact.statement),
+      confirmLabel: t("永久删除"),
       danger: true,
     });
     if (!ok) return;
     try {
       await apiPost("/api/admin/profile/facts/delete", { id: fact.id });
-      toast(t("已删除"));
+      toast(t("已永久删除"));
       await loadFacts();
     } catch (err) {
       showError(err);
@@ -363,7 +363,7 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => onInspect(primary, "edit")}>
                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t("修改")}</span>
+                    <span>{t("编辑")}</span>
                   </Button>
                   {primary.edited_by && (
                     <Button size="sm" variant="ghost" onClick={() => onInspect(primary, "history")}>
@@ -618,9 +618,9 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
                           <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{t("编辑")}</span>
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => handleDeleteFact(fact)}>
-                          <Trash2 className="h-3.5 w-3.5 text-[var(--bad-fg)]" aria-hidden="true" />
-                          <span>{t("删除")}</span>
+                        <Button size="sm" variant="danger-ghost" onClick={() => handleDeleteFact(fact)}>
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t("永久删除")}</span>
                         </Button>
                       </div>
                     </div>
