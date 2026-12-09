@@ -393,6 +393,7 @@ class UpdateManager:
         self._downloaded_bytes: int = 0
         self._total_bytes: int = 0
         self._cancel = threading.Event()
+        self._cancellable = False
 
     def set_on_rules_updated(self, fn: Callable[[], Any] | None) -> None:
         self._on_rules_updated = fn
@@ -440,6 +441,7 @@ class UpdateManager:
                     "message": self._apply_message,
                     "downloaded_bytes": self._downloaded_bytes,
                     "total_bytes": self._total_bytes,
+                    "cancellable": self._apply_state == "running" and self._cancellable and not self._cancel.is_set(),
                 },
                 "can_auto_update": can_auto,
                 "auto_update_reason": reason,
@@ -570,6 +572,8 @@ class UpdateManager:
             if not self._available or not self._asset_url:
                 raise ValueError("当前已是最新版本，或未发现可用的发行包")
             self._cancel.clear()
+            self._cancellable = True
+            self._last_diff = None
             self._apply_state = "running"
             label = {"core": "核心代码增量", "rules": "规则与 Skill 热"}.get(scope, "增量")
             self._apply_message = f"正在准备{label}更新到 v{self._latest_version}…"
@@ -594,6 +598,8 @@ class UpdateManager:
         with self._lock:
             if self._apply_state != "running":
                 raise ValueError("当前没有正在进行的更新")
+            if not self._cancellable:
+                raise ValueError("文件替换或回退已开始，请等待完成")
             self._cancel.set()
             self._apply_message = "正在取消更新…"
         return self.detail()
@@ -753,7 +759,9 @@ class UpdateManager:
 
             deps_changed = scope == "all" and _deps_fingerprint(self.repo_root) != _deps_fingerprint(extract_root)
 
-            self._raise_if_cancelled()
+            with self._lock:
+                self._raise_if_cancelled()
+                self._cancellable = False
             self._set_progress("running", "正在比对并增量替换变更文件（保留数据与配置）…")
             rollback_dir = tmp_dir / "rollback"
             previous_version = self.current_version
@@ -764,15 +772,7 @@ class UpdateManager:
             )
 
             if "skills" in diff["categories"] or scope == "rules":
-                try:
-                    refresh_installed_skills(skill_src=self.repo_root / "skills" / "locket")
-                except Exception as err:  # noqa: BLE001
-                    log.warning("自动刷新本机已安装 Skill 失败: %s", err)
-                if self._on_rules_updated is not None:
-                    try:
-                        self._on_rules_updated()
-                    except Exception as err:  # noqa: BLE001
-                        log.warning("通知活跃 MCP 会话刷新规则失败: %s", err)
+                self._refresh_rules()
 
             with self._lock:
                 self._last_diff = diff
@@ -810,6 +810,17 @@ class UpdateManager:
         if self._restart_fn is not None:
             self._restart_fn("process")
         return True
+
+    def _refresh_rules(self) -> None:
+        try:
+            refresh_installed_skills(skill_src=self.repo_root / "skills" / "locket")
+        except Exception as err:  # noqa: BLE001
+            log.warning("自动刷新本机已安装 Skill 失败: %s", err)
+        if self._on_rules_updated is not None:
+            try:
+                self._on_rules_updated()
+            except Exception as err:  # noqa: BLE001
+                log.warning("通知活跃 MCP 会话刷新规则失败: %s", err)
 
     def _swap_managed_files(
         self, src_root: Path, rollback_dir: Path, *, scope: str = "all",
@@ -898,7 +909,7 @@ class UpdateManager:
                 continue
             if isinstance(data, dict) and isinstance(data.get("files"), list):
                 found.append((str(data.get("created_at") or ""), child, data))
-        return sorted(found, key=lambda item: item[0])
+        return sorted(found, key=lambda item: (item[0], item[1].name))
 
     def _rollback_info(self) -> dict[str, Any]:
         snapshots = self._rollback_snapshots()
@@ -936,7 +947,8 @@ class UpdateManager:
         entries = [e for e in (diff.get("files") or []) if isinstance(e, dict) and e.get("path")]
         if not entries:
             return
-        dest = self._rollback_base() / f"{file_stamp(utcnow())}-v{target_version}"
+        now = utcnow()
+        dest = self._rollback_base() / f"{file_stamp(now)}-{now.microsecond:06d}-v{target_version}"
         try:
             dest.mkdir(parents=True, exist_ok=False)
             for entry in entries:
@@ -950,7 +962,7 @@ class UpdateManager:
                 "target_version": target_version,
                 "previous_version": previous_version,
                 "scope": scope,
-                "created_at": to_iso(utcnow()),
+                "created_at": to_iso(now),
                 "files": [{"path": str(e["path"]), "existed": bool(e.get("existed"))} for e in entries],
             }
             (dest / "manifest.json").write_text(
@@ -971,6 +983,18 @@ class UpdateManager:
             # 只在更新真正在跑时拒绝；更新后卡在"重启中"恰恰是最需要回退的时候
             if self._apply_state == "running":
                 raise ValueError("更新正在进行中，请稍后再回退")
+            self._cancellable = False
+            self._apply_state = "running"
+            self._apply_message = "正在检查回退快照…"
+            self._downloaded_bytes = 0
+            self._total_bytes = 0
+        try:
+            return self._restore_rollback_snapshot()
+        except Exception as err:
+            self._set_progress("error", f"回退失败: {err}")
+            raise
+
+    def _restore_rollback_snapshot(self) -> bool:
         snapshots = self._rollback_snapshots()
         if not snapshots:
             raise ValueError("没有可回退的版本")
@@ -994,16 +1018,41 @@ class UpdateManager:
                 plan.append((dst, None, False))
 
         self._set_progress("running", f"正在回退到 {label}…")
-        for dst, bak, existed in plan:
-            if existed and bak is not None:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(bak, dst)
-            elif dst.is_file():
-                dst.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(prefix="locket-undo-rollback-") as undo_dir:
+            before: dict[Path, Path | None] = {}
+            for dst, _, _ in plan:
+                backup = None
+                if dst.exists():
+                    if not dst.is_file():
+                        raise ValueError(f"回退路径不是文件: {dst.relative_to(self.repo_root)}")
+                    backup = Path(undo_dir) / str(len(before))
+                    shutil.copy2(dst, backup)
+                before[dst] = backup
+
+            touched: list[Path] = []
+            try:
+                for dst, bak, _ in plan:
+                    touched.append(dst)
+                    if bak is None:
+                        dst.unlink(missing_ok=True)
+                    else:
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(bak, dst)
+            except OSError:
+                for dst in reversed(touched):
+                    backup = before[dst]
+                    if backup is None:
+                        dst.unlink(missing_ok=True)
+                    else:
+                        shutil.copy2(backup, dst)
+                raise
         shutil.rmtree(snap_dir, ignore_errors=True)
         self._prune_rollback_snapshots()
 
         restored = [dst.relative_to(self.repo_root).as_posix() for dst, _bak, _existed in plan]
+        categories = {_classify_rel(rel) for rel in restored}
+        if "skills" in categories:
+            self._refresh_rules()
         if any(_classify_rel(rel) == "deps" for rel in restored):
             uv_bin = shutil.which("uv")
             if uv_bin:
@@ -1012,7 +1061,17 @@ class UpdateManager:
         with self._lock:
             if previous_version:
                 self.current_version = previous_version
-        if any(_classify_rel(rel) in {"code", "deps"} for rel in restored):
+            self._last_checked_at = None
+            self._available = bool(self._latest_version and is_newer_version(self._latest_version, self.current_version))
+            self._last_diff = {
+                "scope": manifest.get("scope", "all"),
+                "updated_count": sum(existed for _, _, existed in plan),
+                "removed_count": sum(not existed for _, _, existed in plan),
+                "unchanged_count": 0,
+                "categories": sorted(categories),
+                "restart_required": bool({"code", "deps"} & categories),
+            }
+        if {"code", "deps"} & categories:
             self._set_progress("restarting", f"已回退到 {label}，正在重启 Locket 服务…")
             if self._restart_fn is not None:
                 self._restart_fn("process")

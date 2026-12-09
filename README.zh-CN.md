@@ -7,13 +7,20 @@
 
 Locket 既能听取你的日常语音（电脑麦克风、手机浏览器、ESP32 / 小智硬件或音频文件）并在**你自己的电脑上**完成本地转写与整理，也能汇聚你在多个 AI 编程助手（Kiro、Claude Code、Codex、Cursor、Antigravity 等）里的项目进展、决策与长期画像。所有能力通过标准 **MCP（stdio / Streamable HTTP）** 按细粒度权限提供，换一个助手也不用从头交代背景。
 
-[English](README.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [Kiro 使用说明](docs/KIRO.md) · [更新日志](CHANGELOG.md)
+[English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [Kiro 使用说明](docs/KIRO.md) · [更新日志](CHANGELOG.md)
 
-> **Kiroween 2026 评审入口。** 请结合已提交的演示视频查看[参赛快照 `kiroween-submission`](https://github.com/gyf2026/locket/tree/kiroween-submission)。`main` 分支包含提交后的持续演进与首个正式版 `v1.0.0`。如需运行当年参赛版本，请检出 `kiroween-submission` 标签并按该版本说明安装。
+> **Kiroween 2026 评审入口。** 请结合已提交的演示视频查看[参赛快照 `kiroween-submission`](https://github.com/gyf2026/locket/tree/kiroween-submission)。`main` 分支持续维护并发布[正式版本](https://github.com/gyf2026/locket/releases)。如需运行当年参赛版本，请检出 `kiroween-submission` 标签并按该版本说明安装。
 
 | 首次配置 | 一天的记忆 |
 |---|---|
 | ![管理后台:选择服务商](docs/images/console-overview.png) | ![记忆:摘要、待办、主题和人物](docs/images/console-memories.png) |
+
+## 可以用 Locket 做什么
+
+- **采集现实对话**。用电脑麦克风、桌面录音客户端、手机浏览器或小智设备录音，也可导入已有音频。桌面和手机在断网后可缓存并补传。
+- **把语音变成可查的记忆**。查看转写和原始录音，按日期、主题、人物或来源找回内容。配置大模型后可自动整理摘要、决定和待办，也可以直接提问。
+- **让多个 Agent 接续项目**。通过 MCP 共享目标、进展、决定、阻塞和下一步，也可共享经授权的偏好和记忆。仅使用 Agent 协同时无需开启录音。
+- **在自己的设备上维护数据**。支持原生服务和 Docker、SQLite 快照、JSON 档案迁移和回收站。客户端、配置前提与平台边界见[完整场景和功能清单](docs/CAPABILITIES.zh-CN.md)。
 
 ## 当前特性与支持总览
 
@@ -125,7 +132,7 @@ uv run locket serve
 ## 版本更新与在线升级
 
 - **更新检测范围**：每 6 小时自动检测 GitHub 官方正式发行版（仅跳过预发布/草稿），只发出公开只读请求，**不上传任何个人、设备或使用数据**。
-- **一键更新（原生 Windows / macOS / Linux）**：检测到新版本后，控制台右上角显示 `vX.Y.Z 可更新` 提示；在「系统 → 版本与在线更新」可查看更新日志并一键升级。系统会先**自动备份数据库**、下载发行包并校验 `SHA256SUMS.txt`、替换程序文件（严格保留 `data/`、`locket.toml`、`.env`、`.venv/`、`.git/` 与本地模型）后自动重启，失败时自动回滚。
+- **一键更新（原生 Windows / macOS / Linux）**：检测到新版本后，控制台右上角显示 `vX.Y.Z 可更新` 提示；在「系统与数据 → 隐私与通用」可查看更新日志并一键升级。更新器会校验发行包并在替换程序文件前备份数据库，保留用户数据、配置与本地模型。下载中断后可续传，替换文件前可取消，也可用保留的快照回退到最近版本。
 - **镜像与关闭开关**：支持在「系统」页（或 `[updates]` 配置段）填写 GitHub 下载镜像前缀，也可关闭自动检查。
 - **Docker 实例**：系统页会明确提示使用 `docker compose pull && docker compose up -d` 完成升级。
 
@@ -226,7 +233,7 @@ docker compose exec locket locket token add 我 --scope owner
 
 ## 桌面录音客户端
 
-在 **控制台 → 录音与设备** 下载 macOS 或 Windows 客户端。本机模式复用现有后端，也可校验并安装最新正式版。异机模式导入控制台生成的录音配置，可按需额外授权访问管理后台。录音需在客户端手动开始，最小化后可继续。详见 [桌面录音客户端文档](desktop/README.md)。
+在 **控制台 → 录音与设备** 下载 macOS 或 Windows 客户端。本机模式复用现有后端，也可校验并安装最新正式版。异机模式使用控制台生成的一次性配对链接，可按需额外授权访问管理后台。录音需在客户端手动开始，最小化后可继续。详见 [桌面录音客户端文档](desktop/README.md)。
 
 ## 许可证
 

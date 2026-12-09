@@ -622,6 +622,73 @@ def test_update_aborts_when_the_pre_update_backup_fails(tmp_path: Path) -> None:
     assert (repo / "skills" / "locket" / "SKILL.md").read_text(encoding="utf-8") == "old-skill\n"
 
 
+def test_cancel_is_rejected_after_the_update_starts_replacing_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _b27_repo(tmp_path)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()))
+    swap = mgr._swap_managed_files
+    refused = []
+    mgr._cancellable = True  # start_update opens the cancellation window before the worker runs.
+
+    def try_cancelling(*args, **kwargs):
+        with pytest.raises(ValueError):
+            mgr.cancel_update()
+        refused.append(True)
+        return swap(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "_swap_managed_files", try_cancelling)
+    assert _apply(mgr)
+    assert refused == [True]
+
+
+def test_rollback_refreshes_installed_skills(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _b27_repo(tmp_path)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()))
+    installed = []
+
+    def read_installed(*, skill_src: Path) -> None:
+        installed.append((skill_src / "SKILL.md").read_text(encoding="utf-8"))
+
+    monkeypatch.setattr("locket_server.updater.refresh_installed_skills", read_installed)
+    notifications = []
+    mgr.set_on_rules_updated(lambda: notifications.append(True))
+    assert mgr.apply_update_sync(
+        target_version="1.1.0", asset_name=_ASSET, asset_url=_ASSET_URL, sums_url=_SUMS_URL, scope="rules",
+    )
+    assert mgr.rollback_last()
+    assert installed == ["new-skill\n", "old-skill\n"]
+    assert notifications == [True, True]
+
+
+def test_failed_rollback_preserves_installed_files_and_can_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    repo = _b27_repo(tmp_path)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()))
+    monkeypatch.setattr("locket_server.updater.refresh_installed_skills", lambda **_: None)
+    assert _apply(mgr)
+    copy = shutil.copy2
+
+    def fail_restoring_skill(src, dst):
+        if ".locket-rollback" in src.parts and src.name == "SKILL.md":
+            raise OSError("copy failed")
+        return copy(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copy2", fail_restoring_skill)
+        with pytest.raises(OSError, match="copy failed"):
+            mgr.rollback_last()
+
+    assert (repo / "skills" / "locket" / "NEW.md").is_file()
+    assert (repo / "skills" / "locket" / "SKILL.md").read_text(encoding="utf-8") == "new-skill\n"
+    assert (repo / "server/src/locket_server/__init__.py").read_text(encoding="utf-8") == '__version__ = "1.1.0"\n'
+    assert mgr.detail()["rollback"]["available"]
+    assert mgr.rollback_last()
+
+
 def test_update_cancel_and_rollback_admin_rest(tmp_path: Path) -> None:
     cfg_path = tmp_path / "locket.toml"
     cfg = load_config(cfg_path)

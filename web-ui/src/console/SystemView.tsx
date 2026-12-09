@@ -197,6 +197,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       setUpdateAttempt(null);
       setUpdateWait(null);
       setApplyingUpdate(false);
+      setCancelRequested(false);
     };
 
     const schedule = (waiting = false) => {
@@ -228,6 +229,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           schedule(next.apply.state === "restarting");
         } else if (next.apply.state === "error") {
           finish();
+        } else if (next.apply.state === "idle" && cancelRequested && !next.last_diff) {
+          finish();
+          if (next.apply.message) toast(tb(next.apply.message));
         } else if (next.apply.state === "idle" && next.last_diff && !next.last_diff.restart_required) {
           finish();
           toast(next.apply.message || t("已完成增量热更新（无需重启）"));
@@ -256,7 +260,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       window.clearTimeout(timer);
       controller?.abort();
     };
-  }, [updateAttempt, t, toast]);
+  }, [updateAttempt, cancelRequested, t, tb, toast]);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -320,18 +324,10 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   const handleCancelUpdate = async () => {
     setCancelRequested(true);
-    setUpdateAttempt(null);
-    setUpdateWait(null);
-    setApplyingUpdate(false);
     try {
       const res = await apiPost<UpdateStatusResponse>("/api/admin/update/cancel", {});
       setUpdateInfo(res);
       toast(t("已请求取消更新"));
-      // 等后台线程响应取消后刷新一次，看到"已取消"的最终状态
-      window.setTimeout(() => {
-        void loadData();
-        setCancelRequested(false);
-      }, 1_200);
     } catch (err) {
       setCancelRequested(false);
       showError(err);
@@ -788,7 +784,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                           {Math.round((updateInfo.apply.downloaded_bytes / updateInfo.apply.total_bytes) * 100)}%
                         </span>
                       )}
-                      {updateInfo.apply.state === "running" && (
+                      {(updateInfo.apply.cancellable ?? updateInfo.apply.state === "running") && (
                         <Button size="sm" disabled={cancelRequested} onClick={() => void handleCancelUpdate()}>
                           <span>{t("取消更新")}</span>
                         </Button>

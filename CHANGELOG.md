@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.22] - 2026-12-09
+
+- Document current user workflows and platform boundaries in both repository READMEs and the new capabilities guide. Update the desktop guide to match one-time pairing links.
+- Keep recording retries idempotent when the server corrects a device clock. Use the original capture timestamp to identify retries and the corrected time for storage.
+- Stop browser voiceprint capture when leaving the voiceprint page while preserving the form draft. Restore playback of historical recordings used for enrollment.
+- Restrict update cancellation to the phase before file replacement. Restore the installed files if a rollback fails mid-copy, and refresh installed Skills and active MCP sessions after a successful rollback.
+
 - Make the web console and memory journal feel faster: skeleton placeholders while data loads, keep the current view alive when switching tabs, scroll back to the top on navigation, apply high-frequency toggles immediately, and stop refetching everything on every status push.
 - Simplify the web console and memory journal: four key numbers on the overview, one list-style navigation shared by both, toggle switches for on/off settings, network access configured in a single place, the agent integration page reduced to existing connections with "Add connection" in a drawer, and one look for collapsible sections and empty lists. Memory cards clamp long text with an expand toggle and keep "Original / Edit" visible with the rest in a "More" menu, the memory inspector keeps its save buttons pinned, and search filters collapse into one row.
 - Polish the web look: readable accent text in light and dark themes, one small-text size, table headers with a background and row hover, 150 ms transitions for dialogs, drawers, banners and toasts, hover states on clickable cards, and a favicon with page descriptions.
@@ -179,7 +186,12 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.17...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.22...HEAD
+[1.0.22]: https://github.com/gyf2026/locket/compare/v1.0.21...v1.0.22
+[1.0.21]: https://github.com/gyf2026/locket/compare/v1.0.20...v1.0.21
+[1.0.20]: https://github.com/gyf2026/locket/compare/v1.0.19...v1.0.20
+[1.0.19]: https://github.com/gyf2026/locket/compare/v1.0.18...v1.0.19
+[1.0.18]: https://github.com/gyf2026/locket/compare/v1.0.17...v1.0.18
 [1.0.17]: https://github.com/gyf2026/locket/compare/v1.0.16...v1.0.17
 [1.0.16]: https://github.com/gyf2026/locket/compare/v1.0.15...v1.0.16
 [1.0.15]: https://github.com/gyf2026/locket/compare/v1.0.14...v1.0.15

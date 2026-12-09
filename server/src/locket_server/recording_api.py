@@ -115,8 +115,12 @@ def _correct_device_clock(at: datetime, device_now_ms: str) -> datetime:
     skew = utcnow() - device_now
     if abs(skew) <= CLOCK_SKEW_TOLERANCE:
         return at
+    try:
+        corrected = at + skew
+    except OverflowError:
+        return at
     log.info("设备时钟偏差 %d 秒,已按偏差校正录音时间", round(skew.total_seconds()))
-    return at + skew
+    return corrected
 
 
 async def save_recording_request(request: Request, ingest: Ingest, name: str) -> Response:
@@ -128,10 +132,10 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
     if not re.fullmatch(r"[a-f0-9]{24}", recording_id):
         return _recording_error(400, "invalid_recording", headers)
     try:
-        at = datetime.fromtimestamp(int(headers.get("recorded-at-ms", "")) / 1000, UTC)
+        device_at = datetime.fromtimestamp(int(headers.get("recorded-at-ms", "")) / 1000, UTC)
     except (ValueError, OverflowError, OSError):
         return _recording_error(400, "invalid_recording", headers)
-    at = _correct_device_clock(at, headers.get("device-now-ms", ""))
+    at = _correct_device_clock(device_at, headers.get("device-now-ms", ""))
     if not datetime(2020, 1, 1, tzinfo=UTC) <= at <= utcnow() + timedelta(minutes=2):
         return _recording_error(400, "invalid_recording", headers)
     pcm = bytearray()
@@ -142,7 +146,9 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
     if not pcm or len(pcm) % 2:
         return _recording_error(400, "invalid_recording", headers)
     try:
-        saved = await asyncio.to_thread(ingest.pipeline.store_recording, name, recording_id, bytes(pcm), at)
+        saved = await asyncio.to_thread(
+            ingest.pipeline.store_recording, name, recording_id, bytes(pcm), at, device_at=device_at,
+        )
     except RecordingConflict:
         return _recording_error(409, "recording_conflict", headers)
     except Exception as err:  # The device retains the clip and retries on a non-204 response.

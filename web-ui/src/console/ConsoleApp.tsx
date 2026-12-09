@@ -44,7 +44,7 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
     const r = routeFor(view);
     switch (view) {
       case "models":
-        return <ModelsView route={r} live={live} />;
+        return <ModelsView route={r} live={live} active={view === route.view} />;
       case "agents":
         return <AgentsView live={live} />;
       case "devices":

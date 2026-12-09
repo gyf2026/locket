@@ -2,7 +2,7 @@
 
 Locket is one Python process (`locket serve`) on the user's computer. The core (segmenting, transcription, storage, memory organization, the memory service) knows nothing about where audio comes from or which ASR/LLM is used. Everything around it plugs in through three interfaces, `AudioSource`, `ASR` and `ChatClient`, chosen by configuration and switchable at runtime from the admin console or by an agent.
 
-The full design lives in [`.kiro/specs/memory-hub/design.md`](../.kiro/specs/memory-hub/design.md); requirements in [`requirements.md`](../.kiro/specs/memory-hub/requirements.md).
+See the [current capabilities guide (Chinese)](CAPABILITIES.zh-CN.md) for supported user workflows and platform boundaries. The full design lives in [`.kiro/specs/memory-hub/design.md`](../.kiro/specs/memory-hub/design.md); requirements in [`requirements.md`](../.kiro/specs/memory-hub/requirements.md).
 
 ```mermaid
 flowchart LR
@@ -52,7 +52,7 @@ flowchart LR
 
 1. **Capture.** Each source yields 16 kHz 16-bit mono PCM. The laptop mic is managed by `SourceManager` (start, pause, switch device at runtime). The phone and desktop send bounded PCM clips using `/api/recordings` with an upload token, recording ID and capture time. Other streaming clients can connect over WebSocket with a recording upload token. xiaozhi devices speak their own protocol (OTA config, activation code pairing, Opus frames), implemented server-side so the firmware stays unmodified.
 2. **Segment.** An energy VAD cuts speech at pauses (≥0.8 s) or at 30 s. Each segment is saved as a WAV file (kept 24 h) and queued.
-3. **Transcribe.** A worker thread runs the ASR. The default SenseVoiceSmall-int8 backend uses sherpa-onnx and aligns its token timestamps to the original audio for speaker labeling. SenseVoice and the optional faster-whisper models use the bundled Silero VAD.
+3. **Transcribe.** A worker thread runs the ASR. The local SenseVoiceSmall-int8 option uses sherpa-onnx and aligns its token timestamps to the original audio for speaker labeling. SenseVoice and the optional faster-whisper models use the bundled Silero VAD.
 4. **Label speakers.** CAM++ compares 1.5-second voiced windows with enrolled samples. A matching source takes priority over general samples for each person. Unmatched voices get temporary speaker numbers within the recording, and ASR timestamps align the labels with the text.
 5. **Organize.** Every few minutes, new sentences are grouped by gaps (15 min) and sent to the LLM, which returns JSON: a summary, or a conversation with decisions, my to-dos, and what the other side promised, plus topic/person/keyword tags (reusing existing topic names). Once a day the previous day's memories update a long-term profile.
 6. **Index.** A background job embeds new and edited memories with a local multilingual model (fastembed, ONNX, about 220 MB) and stores the vectors next to them. Profiles and raw transcripts are not embedded.
@@ -76,7 +76,7 @@ Owner-only actions: entering keys, first-time cloud consent, OpenRouter login, c
 
 ## Storage
 
-One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 trigram index for Chinese substring search), `memories` (summaries, conversations, observations, profiles, activities; +FTS5), `memory_tags`, `memory_edits` (previous versions), `memory_vectors`, `tokens` (SHA-256 hashes only), `devices`, `voice_samples`, `admin_log`, `runtime_status` (heartbeat read by the stdio MCP process and the CLI). Schema upgrades run automatically and keep existing data. Raw audio lives in `data/audio/` and is purged after 24 h unless kept.
+One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 trigram index for Chinese substring search), `memories` (summaries, conversations, observations, profiles, activities; +FTS5), `memory_tags`, `memory_edits` (previous versions), `memory_vectors`, `tokens` (SHA-256 hashes only), `devices`, `voice_samples`, `admin_log`, `runtime_status` (heartbeat read by the stdio MCP process and the CLI). Schema upgrades run automatically and keep existing data. Raw audio lives in `data/audio/`. The default retention is 24 hours. Clips kept by the owner and failed transcriptions are retained beyond that window.
 
 ## Platforms
 
@@ -90,4 +90,4 @@ One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 
 
 ## Tech
 
-Python 3.12, uv, FastAPI/uvicorn, faster-whisper (CTranslate2), PyAV (decode, Opus), sherpa-onnx (SenseVoice transcription, CAM++ speaker embedding, MeloTTS), fastembed (multilingual embeddings on ONNX Runtime), official `mcp` SDK, httpx, tomlkit, segno (QR codes). No PyTorch. Admin console: plain HTML/CSS/JS, no build step, no external resources.
+Python 3.12, uv, FastAPI/uvicorn, faster-whisper (CTranslate2), PyAV (decode, Opus), sherpa-onnx (SenseVoice transcription, CAM++ speaker embedding, MeloTTS), fastembed (multilingual embeddings on ONNX Runtime), official `mcp` SDK, httpx, tomlkit, segno (QR codes). No PyTorch. The admin console, journal and phone recorder use React and TypeScript. Vite builds the local assets served by the backend.

@@ -153,10 +153,12 @@ class Pipeline:
         self._q.put(_Job(source_id, audio_id, segment, listener, source_name, clusters, voice_source))
         return audio_id
 
-    def store_recording(self, name: str, recording_id: str, pcm: bytes, at: datetime) -> bool:
-        """同步保存设备的整段录音。重试返回已有凭据，录制时间随音频原样入库。"""
+    def store_recording(
+        self, name: str, recording_id: str, pcm: bytes, at: datetime, *, device_at: datetime | None = None,
+    ) -> bool:
+        """用设备报告的录制时间识别补传，用校正后的时间入库。"""
         source_id = self.store.ensure_source(name, "device")
-        digest = hashlib.sha256(to_iso(at).encode() + pcm).hexdigest()
+        digest = hashlib.sha256(to_iso(device_at or at).encode() + pcm).hexdigest()
         with self._recording_lock:
             receipt = self.store.recording_receipt(source_id, recording_id)
             if receipt is not None:

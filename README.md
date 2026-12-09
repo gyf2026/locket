@@ -7,15 +7,22 @@
 
 Locket captures spoken real-world context (laptop mic, phone browser, ESP32 / xiaozhi device, or audio files), transcribes and organizes it **on your own computer**, and also aggregates cross-client project progress, decisions, and structured user preferences across AI coding assistants (Kiro, Claude Code, Codex, Cursor, Antigravity, and more). Everything is served over standard **MCP (stdio & Streamable HTTP)** with granular permissions so switching assistants never means starting over.
 
-[中文说明](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [API contract](docs/API_CONTRACT.md) · [Glossary](docs/GLOSSARY.md) · [How we used Kiro](docs/KIRO.md) · [Changelog](CHANGELOG.md)
+[中文说明](README.zh-CN.md) · [Capabilities (Chinese)](docs/CAPABILITIES.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [API contract](docs/API_CONTRACT.md) · [Glossary](docs/GLOSSARY.md) · [How we used Kiro](docs/KIRO.md) · [Changelog](CHANGELOG.md)
 
 > Built for Kiroween 2026 (Frankenstein category): local speech + cloud or local LLMs + MCP + an ESP32 voice gadget, unified into one personal memory system.
 >
-> **For Kiroween reviewers:** The [submission snapshot (`kiroween-submission`)](https://github.com/gyf2026/locket/tree/kiroween-submission) preserves the original submitted version alongside the demo video. The `main` branch continues through formal release **`v1.0.0`**. To run the submission snapshot, check out that tag and follow its manual installation steps.
+> **For Kiroween reviewers:** The [submission snapshot (`kiroween-submission`)](https://github.com/gyf2026/locket/tree/kiroween-submission) preserves the original submitted version alongside the demo video. The `main` branch tracks ongoing development and [formal releases](https://github.com/gyf2026/locket/releases). To run the submission snapshot, check out that tag and follow its manual installation steps.
 
 | First-run setup | A day of memories |
 |---|---|
 | ![Admin console: pick a model provider](docs/images/console-overview-en.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories-en.png) |
+
+## Ways to use Locket
+
+- **Capture speech.** Use your computer microphone, the macOS or Windows recorder, a phone browser over HTTPS, a compatible xiaozhi or ESP32 device, an audio file, or a custom PCM stream. The desktop and phone recorders can buffer short outages and upload later.
+- **Build a searchable journal.** Turn transcripts into conversation summaries, decisions, commitments, and a profile. Browse by date, topic, person, or source. Keep notes, correct memories, and restore earlier revisions. Configure a local or cloud language model for automatic organization and Q&A.
+- **Hand work across AI clients.** Use MCP to share project progress, decisions, blockers, and next steps, or to read and write authorized memory categories. This works without enabling audio capture.
+- **Run it on your own system.** Use a native macOS, Windows, or Linux service or deploy with Docker. Back up SQLite for project history, use JSON archives for selected memories, transcripts, voiceprints, and settings, and move audio files separately. See the [complete capabilities guide (Chinese)](docs/CAPABILITIES.zh-CN.md).
 
 ## Feature & Support Matrix
 
@@ -127,7 +134,7 @@ Without `--extra mic`, everything else (phone, ESP32, audio files, multi-agent M
 ## Releases & Online Updates
 
 - **Official release channel**: Checks GitHub Releases every 6 hours (skipping drafts and pre-releases). Sends only read-only public requests with zero personal, device, or usage telemetry.
-- **One-click auto-update (Windows, macOS, Linux native)**: When a newer official release exists, a clickable update badge appears in the console header. On **System → Version & Updates**, you can view release notes and trigger a one-click update that backs up the database, downloads and verifies `SHA256SUMS.txt`, swaps program files (preserving `data/`, `locket.toml`, `.env`, `.venv/`, `.git/`, and local models), rolls back on failure, and restarts the service.
+- **One-click auto-update (Windows, macOS, Linux native)**: When a newer official release exists, a clickable update badge appears in the console header. Under **System & Data → Privacy & General**, you can view release notes and start an update. The updater verifies the release checksum, backs up the database before replacing program files, and preserves data, configuration, and local models. It can resume interrupted downloads, accept cancellation before file replacement, and restore a recent version from a saved snapshot.
 - **Mirror & opt-out**: Configure an optional GitHub download mirror prefix or disable automatic checks in **System** (or `[updates]` in `locket.toml`).
 - **Docker**: Displays the `docker compose pull && docker compose up -d` command instead of modifying files inside the container.
 
@@ -246,7 +253,7 @@ uv run pytest -m slow   # also runs real Whisper transcription tests
 
 ## Desktop recorder
 
-Download the macOS or Windows recorder from **Console → Capture & Devices**, or from a [GitHub release](https://github.com/gyf2026/locket/releases). Local mode reuses a running backend or installs the latest verified release for your system. A recorder on another computer imports a recording configuration with a scoped upload token and optional console credentials. See the [desktop recorder guide](desktop/README.md).
+Download the macOS or Windows recorder from **Console → Capture & Devices**, or from a [GitHub release](https://github.com/gyf2026/locket/releases). Local mode reuses a running backend or installs the latest verified release for your system. A recorder on another computer connects using a one-time pairing link with scoped upload access and optional console access. See the [desktop recorder guide](desktop/README.md).
 
 ## License
 

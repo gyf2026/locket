@@ -27,9 +27,10 @@ import { modeBadge, useConsoleAction } from "./consoleHelpers";
 export interface ModelsViewProps {
   route: ParsedRoute;
   live: LiveStatusState;
+  active: boolean;
 }
 
-export function ModelsView({ route, live }: ModelsViewProps) {
+export function ModelsView({ route, live, active }: ModelsViewProps) {
   const { t, tb } = useI18n();
   const confirm = useConfirm();
   const { toast } = useToast();
@@ -239,7 +240,7 @@ export function ModelsView({ route, live }: ModelsViewProps) {
       </div>
 
       <KeepAlive active={activeTab === "asr" || activeTab === "voice"}>
-        <CaptureView section={activeTab === "voice" ? "voice" : "asr"} live={live} />
+        <CaptureView section={activeTab === "voice" ? "voice" : "asr"} live={live} visible={active && activeTab === "voice"} />
       </KeepAlive>
 
       {activeTab === "llm" && <>

@@ -77,6 +77,7 @@ interface VoiceTestVerdict {
 export interface CaptureViewProps {
   section: CaptureTab;
   live: LiveStatusState;
+  visible?: boolean;
 }
 
 function sizeText(mb: number): string {
@@ -102,6 +103,7 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, []);
 
@@ -125,12 +127,14 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
         controller.signal,
         t("这个浏览器不能录音。请在电脑上用 http://localhost 打开管理后台,或通过 HTTPS 访问。"),
       );
+      if (abortRef.current !== controller) return;
       setRecording(false);
       setPeak(0);
       setProcessing(true);
       setStatusText(t("正在处理…(第一次会下载约 28MB 的声纹模型)"));
       await onRecorded(buffer, setStatusText);
     } catch (err) {
+      if (abortRef.current !== controller) return;
       setStatusText("");
       if (err instanceof Error && err.name === "NotAllowedError") {
         toast(t("没有麦克风权限,请在浏览器设置里允许。"), true);
@@ -140,10 +144,12 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
         showError(err);
       }
     } finally {
-      abortRef.current = null;
-      setRecording(false);
-      setProcessing(false);
-      setPeak(0);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setRecording(false);
+        setProcessing(false);
+        setPeak(0);
+      }
     }
   };
 
@@ -178,7 +184,7 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
   );
 }
 
-export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
+export function CaptureView({ section: activeTab, live, visible = true }: CaptureViewProps) {
   const { t, tb, te, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
@@ -376,13 +382,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
   useEffect(() => {
     clearAudioPreview();
-  }, [activeTab, clearAudioPreview]);
-
-  useEffect(() => {
-    if (previewTarget?.scope === "history") {
-      clearAudioPreview();
-    }
-  }, [voiceDevice, previewTarget?.scope, clearAudioPreview]);
+  }, [activeTab, visible, clearAudioPreview]);
 
   useEffect(() => {
     return () => {
@@ -1742,7 +1742,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 </label>
               </div>
 
-              <PcmRecorderBox
+              {visible && <PcmRecorderBox
                 seconds={ENROLL_SECONDS}
                 buttonLabel={t("用浏览器麦克风录入")}
                 onRecorded={async (buffer, setStatus) => {
@@ -1764,7 +1764,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                     throw err;
                   }
                 }}
-              />
+              />}
 
               <details className="lk-details">
                 <summary>
@@ -1778,6 +1778,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       disabled={enrollingDeviceVoice}
                       value={voiceDevice}
                       onChange={(e) => {
+                        if (previewTarget?.scope === "history") clearAudioPreview();
                         setVoiceDevice(e.target.value);
                         setSelectedRecordingIds([]);
                       }}
@@ -1980,7 +1981,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       TEST_SECONDS,
                     )}
                   </p>
-                  <PcmRecorderBox
+                  {visible && <PcmRecorderBox
                     seconds={TEST_SECONDS}
                     buttonLabel={t("录音测试")}
                     onRecorded={async (buffer, setStatus) => {
@@ -1993,7 +1994,7 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       setStatus("");
                       setTestVerdict(res);
                     }}
-                  />
+                  />}
                   {testVerdict && (
                     <Banner tone={testVerdict.verdict === "me" ? "info" : "warn"}>
                       {t(

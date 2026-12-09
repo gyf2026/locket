@@ -97,3 +97,22 @@ def test_a_small_skew_or_a_missing_header_keeps_the_device_time(rt: Runtime) -> 
     )
     assert res.status_code == 204
     assert abs((_last_started_at(rt) - recorded2).total_seconds()) < 0.01
+
+
+def test_retry_with_clock_correction_uses_original_timestamp_for_deduplication(
+    rt: Runtime, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = _client(rt)
+    now = utcnow()
+    server_time = now
+    monkeypatch.setattr("locket_server.recording_api.utcnow", lambda: server_time)
+    device_now = now - timedelta(hours=2)
+    recorded = device_now - timedelta(seconds=5)
+    clip = {"at": recorded, "recording_id": "1" * 24, "pcm": bytes(3200), "device_now": device_now}
+    assert _upload(c, **clip).status_code == 204
+    saved = _last_started_at(rt)
+    server_time = now + timedelta(seconds=10)
+    assert _upload(c, **clip).status_code == 204
+    assert _last_started_at(rt) == saved
+    assert len(rt.store._query("SELECT id FROM segments")) == 1
+    assert _upload(c, **(clip | {"at": recorded - timedelta(seconds=1)})).status_code == 409

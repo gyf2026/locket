@@ -100,7 +100,7 @@
 | 请求头 | 说明 |
 |---|---|
 | `recording-id` | 24 位小写十六进制，客户端生成的片段 ID，重试时保持不变 |
-| `recorded-at-ms` | 录音开始时间，毫秒时间戳；不能早于 2020-01-01，不能晚于服务端时间 2 分钟 |
+| `recorded-at-ms` | 录音开始时间，毫秒时间戳。校正后须不早于 2020-01-01，且不超过服务端当前时间 2 分钟 |
 | `device-now-ms` | 可选。设备上传时的当前时间，毫秒时间戳。设备时钟与服务端相差超过 1 分钟时，服务端按差值校正录音时间；不传或偏差很小则照旧用 `recorded-at-ms` |
 
 | 结果 | 状态码 | 客户端动作 |
@@ -108,10 +108,12 @@
 | 成功 | 204 | 从本地队列删除 |
 | `invalid_recording` | 400 | 标为失败，不重试 |
 | `recording_too_large` | 413 | 标为失败，不重试 |
-| `recording_conflict` | 409 | 已保存过；标为失败、不再重试，原件保留在本地 |
+| `recording_conflict` | 409 | 同一来源使用相同片段 ID 上传了不同内容或录制时间。标为失败，保留本地原件 |
 | `recording_unauthorized` / `recording_forbidden` | 401 / 403 | 停止上传并提示重新授权 |
 | `recording_paused` / `recording_disabled` | 503 | 停止上传并提示服务端已暂停 |
 | `recording_unavailable` | 503 | 保留片段，稍后重试 |
+
+同一来源重复上传相同片段 ID、原始录制时间和 PCM 时仍返回 204。时间校正只影响首次入库使用的时间。
 
 ### `GET /api/recordings/voice-sample`
 

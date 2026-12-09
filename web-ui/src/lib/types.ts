@@ -134,6 +134,7 @@ export interface UpdateStatusResponse {
     message: string;
     downloaded_bytes: number;
     total_bytes: number;
+    cancellable?: boolean;
   };
   rollback?: {
     available: boolean;

@@ -15,15 +15,7 @@ export async function recordPcm(
 
   const ctx = new AudioContext();
   ctx.resume().catch(() => {});
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      channelCount: 1,
-      echoCancellation: false,
-      noiseSuppression: false,
-      autoGainControl: true,
-    },
-  });
-
+  let stream: MediaStream | undefined;
   const chunks: Int16Array[] = [];
   let finished = false;
   let resolveDone!: () => void;
@@ -38,11 +30,24 @@ export async function recordPcm(
   };
 
   let timer: number | null = null;
-  const onAbort = () => finish();
+  const onAbort = () => {
+    stream?.getTracks().forEach((track) => track.stop());
+    finish();
+  };
   signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: true,
+      },
+    });
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     await ctx.audioWorklet.addModule("/web/pcm-worklet.js");
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const node = new AudioWorkletNode(ctx, "pcm-downsampler");
     node.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; peak: number }>) => {
       chunks.push(new Int16Array(event.data.pcm));
@@ -54,7 +59,7 @@ export async function recordPcm(
   } finally {
     if (timer !== null) window.clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
-    stream.getTracks().forEach((track) => track.stop());
+    stream?.getTracks().forEach((track) => track.stop());
     await ctx.close().catch(() => {});
   }
 
