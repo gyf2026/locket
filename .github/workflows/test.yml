@@ -68,6 +68,9 @@ jobs:
         shell: pwsh
         working-directory: desktop
         run: |
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:ELECTRON_RUN_AS_NODE = '1'
-          $probe = Start-Process -FilePath 'node_modules\electron\dist\electron.exe' -ArgumentList 'test\windows-update.test.cjs' -NoNewWindow -Wait -PassThru
+          $electron = (Resolve-Path 'node_modules\electron\dist\electron.exe').Path
+          $probe = Start-Process -FilePath $electron -ArgumentList 'test\windows-update.test.cjs' -NoNewWindow -Wait -PassThru
           exit $probe.ExitCode

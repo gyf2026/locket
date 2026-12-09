@@ -13,6 +13,7 @@ const {
 } = require("./backend.cjs");
 
 const execFileAsync = promisify(execFile);
+const existsOnDisk = process.versions.electron ? require("original-fs").existsSync : existsSync;
 const SEMVER_RE = /^[vV]?(\d+)\.(\d+)\.(\d+)$/;
 const ASAR_ASSET_NAME = "recorder-locket-app.asar";
 const MANIFEST_ASSET_NAME = "recorder-locket-manifest.json";
@@ -475,7 +476,7 @@ async function applyAsarUpdate({
   launchHelper = spawnDetached,
 }) {
   const targetAsar = resourcesPath ? path.join(resourcesPath, "app.asar") : "";
-  if (!resourcesPath || !existsSync(targetAsar)) {
+  if (!resourcesPath || !existsOnDisk(targetAsar)) {
     throw new Error("未找到现有 app.asar，请下载完整安装包更新。");
   }
   await fs.access(resourcesPath, constants.W_OK).catch(() => {
