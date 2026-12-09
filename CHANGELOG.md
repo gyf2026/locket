@@ -4,6 +4,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.19] - 2026-12-09
+
+- Upgrade Desktop Recorder to a lightweight dual-mode flow (Local Service auto-detection/auto-start/install-confirmation with default Web Console access vs. Remote one-time pairing link only), removing JSON config file import/download from both Desktop and Web Console, adding a lightweight cross-platform system tray, Linux packaging, and global `locket` CLI shims with install-time mirror fallback in `install.sh` / `install.ps1`.
+- Add cross-platform local AI client auto-detection and safe atomic MCP + Skill installation (`WorkBuddy`, `Codex`, `Claude Code`, `Claude Desktop`, `Kiro`, `Antigravity`, `Gemini CLI`, `DeepSeek Harness`, `Hermes`, `OpenClaw`, `Cursor`, `VS Code`, `Windsurf`, `Trae`, `Cherry Studio`), while keeping universal one-click MCP setup for online Agents (`Muse`, `Xiaodou`, `Doubao Work`, `Other`).
+- Add on-demand adaptive mirror resolution (strictly triggered during install, model download, or update checks with zero background probes) across ASR, semantic embeddings, speaker CAM++, MeloTTS, and GitHub updates.
+- Add language-first adaptive ASR recommendations (`SenseVoiceSmall-int8` vs `faster-whisper`) and paste-key-ready LLM configuration with automatic Ollama local model detection.
+- Add Web UI 3-scenario onboarding card, actionable TopBar/Overview mic controls, persistent login option, inline network quick-enable, Journal sidebar grouping, and `locket doctor` / Console diagnostics.
+
 ## [1.0.18] - 2026-12-09
 
 - Restructure the Console Voice tab into four distinct voiceprint enrollment method cards (Mac/Windows desktop client, Xiaozhi/ESP32 hold-to-record, Transcript >15-character sentence enrollment with a direct jump button, and Browser Mic / historical recording backfill) with live connected-device badges.
