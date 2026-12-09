@@ -37,7 +37,7 @@ DEFAULTS: dict[str, Any] = {
         "model": "",  # 默认不自动下载本地语音模型，由用户在控制台按需选择 SenseVoice 或 Whisper 后下载
         "language": "",
         "models_dir": "",
-        "mirror": "",  # 模型下载源:空 = Hugging Face 官方(或 HF_ENDPOINT),https://hf-mirror.com = 国内镜像
+        "mirror": "",  # 模型下载源:auto = 按需测速选择, 空 = 自动(或 HF_ENDPOINT), https://hf-mirror.com = 国内镜像
         "cloud": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False},
     },
     "llm": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False, "consented": []},

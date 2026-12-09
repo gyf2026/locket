@@ -8,8 +8,38 @@ const os = require("node:os");
 const path = require("node:path");
 
 const REPO = "gyf2026/locket";
+const DEFAULT_MIRROR = "https://ghfast.top";
 const STARTUP_TIMEOUT_MS = 120_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function resolveMirrorPrefix(mirrorEnv = process.env.LOCKET_MIRROR) {
+  const raw = typeof mirrorEnv === "string" ? mirrorEnv.trim().replace(/\/+$/, "") : "";
+  if (!raw) return DEFAULT_MIRROR;
+  if (["none", "off", "false", "0"].includes(raw.toLowerCase())) return "";
+  try {
+    const parsed = new URL(raw);
+    if (["https:", "http:"].includes(parsed.protocol)) return raw;
+  } catch {
+    return DEFAULT_MIRROR;
+  }
+  return DEFAULT_MIRROR;
+}
+
+async function fetchWithMirrorFallback(send, url, timeoutMs, mirrorPrefix) {
+  let directError;
+  try {
+    const direct = await send(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (direct?.ok || !mirrorPrefix) return direct;
+  } catch (error) {
+    if (!mirrorPrefix) throw error;
+    directError = error;
+  }
+  try {
+    return await send(`${mirrorPrefix}/${url}`, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (mirrorError) {
+    throw directError || mirrorError;
+  }
+}
 
 function selectRelease(release, platform) {
   if (release.draft || release.prerelease || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) {
@@ -82,22 +112,105 @@ async function runInstaller(command, args, environment, logFile) {
   }
 }
 
-async function installLatest(send, storage, destination, resources, onProgress) {
-  onProgress("正在获取 GitHub 最新正式版…");
-  const request = url => send(url, { signal: AbortSignal.timeout(120_000) });
-  const response = await request(`https://api.github.com/repos/${REPO}/releases/latest`);
-  if (!response.ok) throw new Error("无法读取 GitHub 正式版，请检查网络连接。");
-  const { archive, downloadUrl, checksumsUrl } = selectRelease(await response.json(), process.platform);
-  const [payload, checksums] = await Promise.all([request(downloadUrl), request(checksumsUrl)]);
-  if (!payload.ok || !checksums.ok) throw new Error("无法下载后端发布包及其校验文件。");
+function venvPythonPath(serverDir, platform = process.platform) {
+  return path.join(serverDir, ...(
+    platform === "win32" ? [".venv", "Scripts", "python.exe"] : [".venv", "bin", "python"]
+  ));
+}
+
+async function findLocalBackend(storage, options = {}) {
+  const platform = options.platform || process.platform;
+  const home = options.home ?? os.homedir();
+  const pathEnv = options.pathEnv ?? process.env.PATH ?? "";
+  const access = options.access || fs.access;
+  const canAccess = (target, mode = constants.F_OK) => access(target, mode).then(() => true, () => false);
+
+  if (storage) {
+    const managedRoot = path.join(storage, "backend");
+    const managedServer = path.join(managedRoot, "server");
+    const managedPython = venvPythonPath(managedServer, platform);
+    if (
+      await canAccess(path.join(managedRoot, ".locket-recorder-ready"), constants.R_OK)
+      && await canAccess(managedPython, constants.F_OK)
+    ) {
+      return {
+        kind: "managed",
+        destination: managedRoot,
+        cwd: managedServer,
+        command: managedPython,
+        args: ["-u", "-m", "locket_server", "serve", "--no-browser"],
+      };
+    }
+  }
+
+  if (home) {
+    const homeRoot = path.join(home, "Locket");
+    const homeServer = path.join(homeRoot, "server");
+    const homePython = venvPythonPath(homeServer, platform);
+    if (
+      await canAccess(homePython, constants.F_OK)
+      && await canAccess(path.join(homeServer, "pyproject.toml"), constants.F_OK)
+    ) {
+      return {
+        kind: "user-home",
+        destination: homeRoot,
+        cwd: homeServer,
+        command: homePython,
+        args: ["-u", "-m", "locket_server", "serve", "--no-browser"],
+      };
+    }
+  }
+
+  const sep = platform === "win32" ? ";" : ":";
+  const extraDirs = [
+    ...(home ? [path.join(home, ".local", "bin")] : []),
+    ...(platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : []),
+  ];
+  const searchDirs = [...new Set([
+    ...pathEnv.split(sep).filter(Boolean),
+    ...extraDirs,
+  ])];
+  const names = platform === "win32" ? ["locket.exe", "locket.cmd", "locket.bat"] : ["locket"];
+  const mode = platform === "win32" ? constants.F_OK : constants.X_OK;
+  for (const dir of searchDirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (await canAccess(candidate, mode)) {
+        return {
+          kind: "path",
+          cwd: storage || home || process.cwd(),
+          command: candidate,
+          args: ["serve", "--no-browser"],
+        };
+      }
+    }
+  }
+  return null;
+}
+
+async function downloadReleaseArchive(send, platform, onProgress, mirrorEnv) {
+  onProgress?.("正在获取 GitHub 最新正式版…");
+  const mirrorPrefix = resolveMirrorPrefix(mirrorEnv);
+  const request = (url, timeoutMs) => fetchWithMirrorFallback(send, url, timeoutMs, mirrorPrefix);
+  const response = await request(`https://api.github.com/repos/${REPO}/releases/latest`, 20_000);
+  if (!response?.ok) throw new Error("无法读取 GitHub 正式版，请检查网络连接。");
+  const { archive, downloadUrl, checksumsUrl } = selectRelease(await response.json(), platform);
+  const [payload, checksums] = await Promise.all([request(downloadUrl, 120_000), request(checksumsUrl, 20_000)]);
+  if (!payload?.ok || !checksums?.ok) throw new Error("无法下载后端发布包及其校验文件。");
   const bytes = Buffer.from(await payload.arrayBuffer());
   verifyArchive(archive, bytes, await checksums.text());
+  return { archive, bytes };
+}
+
+async function installLatest(send, storage, destination, resources, onProgress, options = {}) {
+  const platform = options.platform || process.platform;
+  const { archive, bytes } = await downloadReleaseArchive(send, platform, onProgress, options.mirror);
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "locket-recorder-"));
   try {
     const file = path.join(temp, archive);
     await fs.writeFile(file, bytes, { mode: 0o600 });
-    onProgress("正在安装 Python 和后端依赖，首次安装可能需要几分钟…");
-    const windows = process.platform === "win32";
+    onProgress?.("正在安装 Python 和后端依赖，首次安装可能需要几分钟…");
+    const windows = platform === "win32";
     const script = path.join(resources, windows ? "install.ps1" : "install.sh");
     const env = localEnvironment({
       LOCKET_HOME: destination, LOCKET_ARCHIVE: file, LOCKET_DEFAULTS: "1", LOCKET_NO_START: "1",
@@ -113,33 +226,19 @@ async function installLatest(send, storage, destination, resources, onProgress) 
   }
 }
 
-async function ensureLocalBackend(send, server, storage, resources, onProgress, token) {
-  const status = await probe(send, server, token);
-  if (status === "ready") return;
-  if (status === "protected") {
-    throw new Error(token ? "上传令牌无效或已撤销，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从该控制台导入带令牌的配置。");
-  }
-  if (status === "paused") throw new Error("本机服务已暂停录音接入，请在控制台恢复。");
-  if (status === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
-  if (server !== "http://127.0.0.1:8765") throw new Error("此地址未运行后端，请确认已有服务的端口。");
-
-  const destination = path.join(storage, "backend");
-  const cwd = path.join(destination, "server");
-  const binary = path.join(cwd, ...(
-    process.platform === "win32" ? [".venv", "Scripts", "python.exe"] : [".venv", "bin", "python"]
-  ));
-  const installed = await fs.access(path.join(destination, ".locket-recorder-ready"), constants.R_OK)
-    .then(() => fs.access(binary, constants.F_OK)).then(() => true, () => false);
-  if (!installed) {
-    await installLatest(send, storage, destination, resources, onProgress);
-    await fs.writeFile(path.join(destination, ".locket-recorder-ready"), "", { mode: 0o600 });
-  }
-  onProgress("正在启动本机 Locket 后端…");
+async function startLocalBackend(send, server, storage, backend, onProgress, token) {
+  const target = backend || await findLocalBackend(storage);
+  if (!target) throw new Error("未找到本机 Locket 后端。");
+  onProgress?.("正在启动本机 Locket 后端…");
+  await fs.mkdir(storage, { recursive: true, mode: 0o700 });
   const output = await fs.open(path.join(storage, "backend.log"), "a", 0o600);
   let failure = "";
+  const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(target.command);
+  const spawnCmd = isWinCmd ? (process.env.ComSpec || "cmd.exe") : target.command;
+  const spawnArgs = isWinCmd ? ["/d", "/c", target.command, ...target.args] : target.args;
   try {
-    const child = spawn(binary, ["-u", "-m", "locket_server", "serve", "--no-browser"], {
-      cwd, env: localEnvironment(), detached: true, windowsHide: true,
+    const child = spawn(spawnCmd, spawnArgs, {
+      cwd: target.cwd, env: localEnvironment(), detached: true, windowsHide: true,
       stdio: ["ignore", output.fd, output.fd],
     });
     child.once("error", error => { failure = error.code || error.name; });
@@ -147,7 +246,12 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
     child.unref();
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     while (!failure && Date.now() < deadline) {
-      if (await probe(send, server, token) === "ready") return;
+      const result = await probe(send, server, token);
+      if (result === "ready" || result === "protected" || result === "paused") return result;
+      if (result === "unsupported") {
+        child.kill();
+        throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
+      }
       await sleep(1_000);
     }
     if (!failure) {
@@ -161,4 +265,40 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
   throw new Error(`本机后端尚未就绪${detail}，请查看 ${path.join(storage, "backend.log")}。`);
 }
 
-module.exports = { ensureLocalBackend, probe, selectRelease, verifyArchive };
+async function ensureLocalBackend(send, server, storage, resources, onProgress, token) {
+  const status = await probe(send, server, token);
+  if (status === "ready") return;
+  if (status === "protected") {
+    throw new Error(token ? "上传令牌无效或已撤销，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
+  }
+  if (status === "paused") throw new Error("本机服务已暂停录音接入，请在控制台恢复。");
+  if (status === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
+  if (server !== "http://127.0.0.1:8765") throw new Error("此地址未运行后端，请确认已有服务的端口。");
+
+  let backend = await findLocalBackend(storage);
+  if (!backend) {
+    const destination = path.join(storage, "backend");
+    await installLatest(send, storage, destination, resources, onProgress);
+    await fs.writeFile(path.join(destination, ".locket-recorder-ready"), "", { mode: 0o600 });
+    backend = await findLocalBackend(storage);
+  }
+  const started = await startLocalBackend(send, server, storage, backend, onProgress, token);
+  if (started === "protected") {
+    throw new Error(token ? "上传令牌无效或已撤销，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
+  }
+  if (started === "paused") {
+    throw new Error("本机服务已暂停录音接入，请在控制台恢复。");
+  }
+}
+
+module.exports = {
+  downloadReleaseArchive,
+  ensureLocalBackend,
+  findLocalBackend,
+  installLatest,
+  probe,
+  resolveMirrorPrefix,
+  selectRelease,
+  startLocalBackend,
+  verifyArchive,
+};

@@ -14,16 +14,35 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .mirrors import HF_MIRROR, HF_OFFICIAL, resolve_hf_endpoints
+
 log = logging.getLogger(__name__)
 
 # faster-whisper 加载模型需要的文件(与 faster_whisper.utils.download_model 一致)
 ALLOW_PATTERNS = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
-MIRRORS = ("", "https://hf-mirror.com")
+MIRRORS = ("auto", "", "https://hf-mirror.com")
 SENSEVOICE = "sensevoice-small-int8"
 SENSEVOICE_LANGUAGES = frozenset({"", "auto", "zh", "en", "ja", "ko", "yue"})
 SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 SENSEVOICE_REVISION = "2365baeacb507f821a0c8120fcee3d484dba7a07"
 SENSEVOICE_FILES = ("model.int8.onnx", "tokens.txt")
+
+LANGUAGE_CATALOG: tuple[dict[str, str], ...] = (
+    {"code": "", "label": "自动识别", "label_en": "Auto-detect"},
+    {"code": "zh", "label": "普通话 (zh)", "label_en": "Mandarin (zh)"},
+    {"code": "yue", "label": "粤语 (yue)", "label_en": "Cantonese (yue)"},
+    {"code": "en", "label": "英语 (en)", "label_en": "English (en)"},
+    {"code": "ja", "label": "日语 (ja)", "label_en": "Japanese (ja)"},
+    {"code": "ko", "label": "韩语 (ko)", "label_en": "Korean (ko)"},
+    {"code": "fr", "label": "法语 (fr)", "label_en": "French (fr)"},
+    {"code": "de", "label": "德语 (de)", "label_en": "German (de)"},
+    {"code": "es", "label": "西班牙语 (es)", "label_en": "Spanish (es)"},
+    {"code": "ru", "label": "俄语 (ru)", "label_en": "Russian (ru)"},
+    {"code": "ar", "label": "阿拉伯语 (ar)", "label_en": "Arabic (ar)"},
+    {"code": "hi", "label": "印地语 (hi)", "label_en": "Hindi (hi)"},
+    {"code": "pt", "label": "葡萄牙语 (pt)", "label_en": "Portuguese (pt)"},
+    {"code": "other", "label": "其他语言", "label_en": "Other"},
+)
 
 
 @dataclass(frozen=True)
@@ -117,12 +136,30 @@ def repo_id(name: str) -> str:
     return _MODELS.get(name, name)
 
 
+def recommend_models(language: str) -> dict[str, Any]:
+    """按目标识别语言返回推荐主模型、备选模型和不支持该语言的模型列表。"""
+    lang = (language or "").strip().lower()
+    if lang in ("", "auto", "zh", "yue", "ja", "ko"):
+        primary, secondary, unsupported = SENSEVOICE, "small", []
+    elif lang == "en":
+        primary, secondary, unsupported = "small", "base", []
+    else:
+        primary, secondary, unsupported = "small", "medium", [SENSEVOICE]
+    return {
+        "language": lang,
+        "primary": primary,
+        "secondary": secondary,
+        "recommended": [primary, secondary],
+        "unsupported": unsupported,
+    }
+
+
 def official_url(name: str) -> str:
-    return f"https://huggingface.co/{repo_id(name)}"
+    return f"{HF_OFFICIAL}/{repo_id(name)}"
 
 
 def mirror_url(name: str) -> str:
-    return f"https://hf-mirror.com/{repo_id(name)}"
+    return f"{HF_MIRROR}/{repo_id(name)}"
 
 
 def _has_sensevoice_files(path: Path) -> bool:
@@ -154,21 +191,32 @@ def is_downloaded(name: str, root: Path) -> bool:
 
 
 def download(name: str, root: Path, endpoint: str = "") -> None:
-    """下载到本地缓存。endpoint 为空时用官方地址或环境变量 HF_ENDPOINT。"""
+    """下载到本地缓存。endpoint 为空或 auto 时按需选择最快端点并在失败时回退。"""
     import huggingface_hub
     import huggingface_hub.constants
 
     # 用普通 HTTP 下载,不用 xet 分块传输:实测 xet 在国内网络和镜像下大文件会卡住不动,普通 HTTP 能稳定下载。
     huggingface_hub.constants.HF_HUB_DISABLE_XET = True
     root.mkdir(parents=True, exist_ok=True)
-    kwargs: dict[str, Any] = {"cache_dir": str(root), "allow_patterns": ALLOW_PATTERNS}
-    if name == SENSEVOICE:
-        kwargs.update(revision=SENSEVOICE_REVISION, allow_patterns=list(SENSEVOICE_FILES))
-    if endpoint:
-        kwargs["endpoint"] = endpoint
-    path = huggingface_hub.snapshot_download(repo_id(name), **kwargs)
-    if name == SENSEVOICE and not _has_sensevoice_files(Path(path)):
-        raise FileNotFoundError("SenseVoice 权重或词表未下载完整")
+    endpoints = resolve_hf_endpoints(endpoint)
+    last_err: Exception | None = None
+    for idx, ep in enumerate(endpoints):
+        kwargs: dict[str, Any] = {"cache_dir": str(root), "allow_patterns": ALLOW_PATTERNS}
+        if name == SENSEVOICE:
+            kwargs.update(revision=SENSEVOICE_REVISION, allow_patterns=list(SENSEVOICE_FILES))
+        if ep:
+            kwargs["endpoint"] = ep
+        try:
+            path = huggingface_hub.snapshot_download(repo_id(name), **kwargs)
+            if name == SENSEVOICE and not _has_sensevoice_files(Path(path)):
+                raise FileNotFoundError("SenseVoice 权重或词表未下载完整")
+            return
+        except Exception as err:  # noqa: BLE001 - 网络、镜像异常时尝试一次备用端点
+            last_err = err
+            if idx + 1 < len(endpoints):
+                log.warning("从 %s 下载语音识别模型 %s 失败 (%s)，尝试备用地址", ep or HF_OFFICIAL, name, err)
+    assert last_err is not None
+    raise last_err
 
 
 def folder_bytes(root: Path) -> int:

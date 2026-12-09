@@ -154,6 +154,7 @@ export interface LlmPreset {
   local: boolean;
   auth: "required" | "optional" | "none" | string;
   key_env: string;
+  suggested?: string;
   key_url?: string;
   oauth?: boolean;
   key: KeyStatus;
@@ -208,6 +209,12 @@ export interface SettingsResponse {
     pending: string | null;
     mirror: string;
     mirrors: string[];
+    recommended_for_language?: {
+      primary: string;
+      secondary: string;
+      unsupported?: string[];
+    };
+    language_catalog?: Array<{ code: string; label?: string }>;
     cloud: {
       provider: string;
       base_url: string;
@@ -421,6 +428,8 @@ export interface ConnectionSetupBlock {
   path?: string;
   json?: string;
   toml?: string;
+  yaml?: string;
+  snippet?: string;
   command?: string;
   env_posix?: string;
   env_windows?: string;
@@ -429,6 +438,60 @@ export interface ConnectionSetupBlock {
   token_env?: string;
   stdio_command?: string;
   stdio_env?: string;
+}
+
+export interface DetectedLocalClient {
+  client: string;
+  name?: string;
+  label?: string;
+  detected?: boolean;
+  already_configured?: boolean;
+  can_auto_write?: boolean;
+  config_path?: string | null;
+  skill_dir?: string | null;
+  skill_installed?: boolean;
+  reason?: string;
+}
+
+export interface DetectLocalResponse {
+  supported: boolean;
+  local_clients: DetectedLocalClient[];
+  online_clients?: string[];
+}
+
+export interface ApplyLocalResponse {
+  ok: boolean;
+  connection: ConnectionResult;
+  applied: {
+    config_path?: string | null;
+    backup_path?: string | null;
+    skill_installed?: boolean;
+    skill_path?: string | null;
+    warning?: string | null;
+  };
+}
+
+export interface DoctorCheckItem {
+  id?: string;
+  name: string;
+  label?: string;
+  status: "ok" | "pass" | "warn" | "fail" | "error" | "skip" | string;
+  detail?: string;
+  message?: string;
+  hint?: string;
+  action_hash?: string;
+  page?: string;
+}
+
+export interface DoctorReport {
+  ok?: boolean;
+  summary?: {
+    ok?: number;
+    warn?: number;
+    fail?: number;
+    error?: number;
+  };
+  checks: DoctorCheckItem[];
 }
 
 export interface ConnectionResult {

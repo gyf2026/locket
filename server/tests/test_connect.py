@@ -9,7 +9,19 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 
-from locket_server.connect import CLIENTS, READ_TOOLS, agent_prompt, client_setups, client_supports, mcp_url, token_env_name
+import yaml
+
+from locket_server.connect import (
+    CLIENTS,
+    LOCAL_CLIENTS,
+    ONLINE_CLIENTS,
+    READ_TOOLS,
+    agent_prompt,
+    client_setups,
+    client_supports,
+    mcp_url,
+    token_env_name,
+)
 
 TOKEN = "lk_test-Token_123"
 URL = "http://127.0.0.1:8765/mcp"
@@ -29,6 +41,7 @@ def test_every_client_has_a_setup() -> None:
     expected = {
         "kiro",
         "claude-code",
+        "claude-desktop",
         "cursor",
         "vscode",
         "codex",
@@ -42,10 +55,15 @@ def test_every_client_has_a_setup() -> None:
         "trae",
         "gemini-cli",
         "cherry-studio",
+        "deepseek-harness",
+        "hermes",
         "other",
     }
     all_setups = setups()
     assert set(all_setups) == set(CLIENTS) == expected
+    assert ONLINE_CLIENTS == ("muse", "xiaodou", "doubao-work", "other")
+    assert set(LOCAL_CLIENTS).isdisjoint(set(ONLINE_CLIENTS))
+    assert set(LOCAL_CLIENTS) | set(ONLINE_CLIENTS) == set(CLIENTS)
     assert json.loads(all_setups["antigravity"]["json"]) == {
         "mcpServers": {"locket": {"serverUrl": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
     }
@@ -148,6 +166,24 @@ def test_dedicated_client_setups_match_schemas() -> None:
     assert "~/.trae/mcp.json" in s["trae"]["path"]
     assert json.loads(s["openclaw"]["json"]) == {"mcpServers": {"locket": {"type": "streamable-http", **http_entry(REMOTE)}}}
     assert json.loads(s["cherry-studio"]["json"]) == {"mcpServers": {"locket": {"type": "streamableHttp", **http_entry(REMOTE)}}}
+
+    assert json.loads(s["claude-desktop"]["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry(REMOTE)}}}
+    assert "claude_desktop_config.json" in s["claude-desktop"]["path"]
+    local_cd = setups(URL, stdio=True)["claude-desktop"]
+    assert json.loads(local_cd["json"])["mcpServers"]["locket"]["command"] == "uv"
+
+    dsh = yaml.safe_load(s["deepseek-harness"]["yaml"])
+    assert dsh["mcp_servers"]["locket"]["client"] == "dsh-mcp-client"
+    assert dsh["mcp_servers"]["locket"]["url"] == REMOTE
+    assert "cordis.patch.yml" in s["deepseek-harness"]["path"]
+
+    hermes = yaml.safe_load(s["hermes"]["yaml"])
+    assert hermes["mcp_servers"]["locket"] == {"url": REMOTE, "headers": {"Authorization": f"Bearer {TOKEN}"}}
+    assert shlex.split(s["hermes"]["command"]) == [
+        "hermes", "mcp", "add", "locket", "--url", REMOTE, "--header", f"Authorization: Bearer {TOKEN}",
+    ]
+    assert "~/.hermes/config.yaml" in s["hermes"]["path"]
+
     for cid in CLIENTS:
         assert s[cid]["auth_header"] == f"Bearer {TOKEN}"
 

@@ -8,8 +8,8 @@ const on = channel => listener => {
 
 contextBridge.exposeInMainWorld("locket", {
   status: call("status"),
-  useLocal: call("use-local"),
-  importConfig: call("import"),
+  checkLocal: call("check-local"),
+  installLocal: call("install-local"),
   pairWithUrl: call("pair"),
   connect: call("connect"),
   setRecording: call("recording"),
@@ -17,10 +17,12 @@ contextBridge.exposeInMainWorld("locket", {
   retry: call("retry"),
   openConsole: call("open-console"),
   copyConsoleToken: call("copy-console-token"),
+  setLanguage: call("language"),
   minimize: call("minimize"),
   setVoiceSampleActive: call("voice-sample-active"),
   uploadVoiceSample: call("voice-sample-upload"),
   onProgress: on("progress"),
   onQueue: on("queue"),
   onStatus: on("status"),
+  onToggleRecording: on("toggle-recording"),
 });

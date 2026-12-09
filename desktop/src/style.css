@@ -12,6 +12,23 @@ button:focus-visible { outline: 2px solid #47a878; outline-offset: 2px; }
 button:disabled { opacity: .55; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .setup-actions { margin-top: 9px; }
+.setup-option {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: light-dark(white, #202622);
+  border: 1px solid light-dark(#d8ddd8, #3c4841);
+}
+.setup-option h3 { font-size: 14px; margin: 0 0 4px; }
+.setup-option p:first-of-type { margin-top: 2px; }
+.install-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: light-dark(#f1f6f3, #1b2a22);
+  border: 1px solid light-dark(#b2d8c3, #315a43);
+}
+.install-confirm p:first-child { margin-top: 0; font-size: 13px; }
 .status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .status-pill {
   display: inline-flex;

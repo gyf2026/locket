@@ -62,11 +62,11 @@ LLM_PROVIDERS: dict[str, Provider] = {
         ),
         Provider(
             "openai", "OpenAI", "https://api.openai.com/v1", "api_key", "LOCKET_KEY_OPENAI",
-            key_url="https://platform.openai.com/api-keys", hosts=("api.openai.com",),
+            suggested="gpt-4o-mini", key_url="https://platform.openai.com/api-keys", hosts=("api.openai.com",),
         ),
         Provider(
             "openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "api_key", "LOCKET_KEY_OPENROUTER",
-            key_url="https://openrouter.ai/settings/keys", oauth=True, hosts=("openrouter.ai",),
+            suggested="openai/gpt-4o-mini", key_url="https://openrouter.ai/settings/keys", oauth=True, hosts=("openrouter.ai",),
         ),
         Provider(
             "ollama", "Ollama(本地)", "http://localhost:11434/v1", "none", "",

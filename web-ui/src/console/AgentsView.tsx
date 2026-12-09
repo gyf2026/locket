@@ -5,7 +5,9 @@ import {
   Copy,
   Eye,
   ExternalLink,
+  Globe,
   KeyRound,
+  Laptop,
   Loader2,
   Plus,
   RefreshCw,
@@ -13,6 +15,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
 import { Badge } from "../components/Badge";
@@ -29,11 +32,14 @@ import { fmtTime, type TranslateFn } from "../lib/format";
 import type {
   AdminLogEntry,
   AgentSyncConfig,
+  ApplyLocalResponse,
   ConnectionDetailResponse,
   ConnectionOption,
   ConnectionOptionsResponse,
   ConnectionResult,
   ConnectionSetupBlock,
+  DetectedLocalClient,
+  DetectLocalResponse,
   SyncPolicy,
   TokenInfo,
 } from "../lib/types";
@@ -55,11 +61,14 @@ import {
 const CLIENT_IDS = [
   "kiro",
   "claude-code",
+  "claude-desktop",
   "cursor",
   "vscode",
   "codex",
   "antigravity",
   "workbuddy",
+  "deepseek-harness",
+  "hermes",
   "doubao-work",
   "xiaodou",
   "muse",
@@ -73,11 +82,14 @@ const CLIENT_IDS = [
 const DEFAULT_NAMES: Record<string, string> = {
   kiro: "kiro",
   "claude-code": "claude-code",
+  "claude-desktop": "claude-desktop",
   cursor: "cursor",
   vscode: "vscode",
   codex: "codex",
   antigravity: "antigravity",
   workbuddy: "workbuddy",
+  "deepseek-harness": "deepseek-harness",
+  hermes: "hermes",
   "doubao-work": "doubao-work",
   xiaodou: "xiaodou",
   muse: "muse",
@@ -88,6 +100,13 @@ const DEFAULT_NAMES: Record<string, string> = {
   "cherry-studio": "cherry-studio",
   other: "agent",
 };
+
+const ONLINE_QUICK_CLIENTS: Array<{ client: string; labelKey: string }> = [
+  { client: "muse", labelKey: "Muse" },
+  { client: "xiaodou", labelKey: "小豆（Xiaodou）" },
+  { client: "doubao-work", labelKey: "豆包工作台" },
+  { client: "other", labelKey: "通用 HTTP/stdio" },
+];
 
 const DEFAULT_SYNC_POLICY: SyncPolicy = {
   sync_on_turn: false,
@@ -139,7 +158,44 @@ function clampSyncPolicyWithScopes(policy: SyncPolicy, scopes: string[]): SyncPo
   };
 }
 
-function PermissionMatrixEditor({
+function PermissionPresetSelector({
+  scopes,
+  onSelectPreset,
+}: {
+  scopes: string[];
+  onSelectPreset: (presetId: string, nextScopes: string[]) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="space-y-1.5">
+      <div className="text-xs font-medium text-[var(--text-muted)]">{t("快捷权限模板")}</div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {PERMISSION_PRESETS.map((preset) => {
+          const active = sameScopeSet(scopes, preset.scopes);
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => onSelectPreset(preset.id, [...preset.scopes])}
+              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                active
+                  ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-secondary)]"
+              }`}
+            >
+              <div className="text-xs font-semibold text-[var(--text-primary)]">{t(preset.label)}</div>
+              <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                {t(preset.description)}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PermissionGranularEditor({
   scopes,
   onChange,
 }: {
@@ -151,32 +207,6 @@ function PermissionMatrixEditor({
 
   return (
     <div className="space-y-3">
-      <div className="space-y-1.5">
-        <div className="text-xs font-medium text-[var(--text-muted)]">{t("快捷权限模板")}</div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          {PERMISSION_PRESETS.map((preset) => {
-            const active = sameScopeSet(scopes, preset.scopes);
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => onChange([...preset.scopes])}
-                className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
-                  active
-                    ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-secondary)]"
-                }`}
-              >
-                <div className="text-xs font-semibold text-[var(--text-primary)]">{t(preset.label)}</div>
-                <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
-                  {t(preset.description)}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       <div className="space-y-1.5">
         <div className="text-xs font-medium text-[var(--text-muted)]">{t("分信息类读写矩阵")}</div>
         <div className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
@@ -855,8 +885,68 @@ function SetupInstructions({
     );
   }
 
+  if (clientId === "claude-desktop") {
+    return (
+      <div className="space-y-3">
+        {setup.json && (
+          <CopyBox
+            text={setup.json}
+            label={t(
+              "将以下配置添加到 {0}（已有 mcpServers 时只加入 locket 一项），保存后重启 Claude Desktop：",
+              setup.path || "~/Library/Application Support/Claude/claude_desktop_config.json",
+            )}
+          />
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (clientId === "deepseek-harness") {
+    return (
+      <div className="space-y-3">
+        {(setup.yaml || setup.snippet || setup.json) && (
+          <CopyBox
+            text={setup.yaml || setup.snippet || setup.json || ""}
+            label={t(
+              "将以下 MCP 配置添加到 {0}：",
+              setup.path || "~/.dsh/profiles/default/cordis.patch.yml",
+            )}
+          />
+        )}
+        {setup.command && (
+          <CopyBox text={setup.command} label={t("或通过命令行添加：")} />
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
+  if (clientId === "hermes") {
+    return (
+      <div className="space-y-3">
+        {setup.command && (
+          <CopyBox text={setup.command} label={t("在终端运行这条命令,然后重新打开 {0}:", name)} />
+        )}
+        {(setup.yaml || setup.snippet || setup.json) && (
+          <CopyBox
+            text={setup.yaml || setup.snippet || setup.json || ""}
+            label={t(
+              "或将以下配置加入到 {0}：",
+              setup.path || "~/.hermes/config.yaml",
+            )}
+          />
+        )}
+        {universalGuideBlock}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3">
+      {setup.yaml && (
+        <CopyBox text={setup.yaml} label={t("YAML 配置（复制到客户端配置文件）:")} />
+      )}
       {setup.json && (
         <CopyBox text={setup.json} label={t("HTTP/HTTPS JSON 配置（复制到客户端 MCP 配置文件）:")} />
       )}
@@ -923,13 +1013,31 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [globalLang, setGlobalLang] = useState<"zh" | "en">(lang);
   const [savingGlobal, setSavingGlobal] = useState(false);
 
+  // Local agent auto-detect & one-click apply state
+  const [detectLocal, setDetectLocal] = useState<DetectLocalResponse | null>(null);
+  const [detectingLocal, setDetectingLocal] = useState(true);
+  const [applyingClient, setApplyingClient] = useState<string | null>(null);
+  const [appliedResult, setAppliedResult] = useState<ApplyLocalResponse | null>(null);
+  const [appliedPromptLang, setAppliedPromptLang] = useState<"zh" | "en">(lang);
+
   const isCloudLlm = live.status?.privacy.llm.mode === "cloud";
 
   useEffect(() => {
     setPromptLang(lang);
     setEditPromptLang(lang);
     setGlobalLang(lang);
+    setAppliedPromptLang(lang);
   }, [lang]);
+
+  const loadLocalDetect = useCallback(async () => {
+    setDetectingLocal(true);
+    try {
+      const res = await apiGet<DetectLocalResponse>("/api/admin/connections/detect_local").catch(() => null);
+      setDetectLocal(res);
+    } finally {
+      setDetectingLocal(false);
+    }
+  }, []);
 
   const loadTokensAndLog = useCallback(async () => {
     try {
@@ -973,7 +1081,8 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   useEffect(() => {
     void loadTokensAndLog();
-  }, [loadTokensAndLog]);
+    void loadLocalDetect();
+  }, [loadTokensAndLog, loadLocalDetect]);
 
   useEffect(() => {
     void loadViaOptions(client);
@@ -1042,22 +1151,64 @@ export function AgentsView({ live }: AgentsViewProps) {
     setSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
   };
 
+  const handleCreatePresetSelect = (presetId: string, nextScopes: string[]) => {
+    setScopes(nextScopes);
+    setSyncPolicy((prev) =>
+      clampSyncPolicyWithScopes(
+        {
+          ...prev,
+          sync_on_turn: presetId === "collab" || presetId === "admin" ? true : prev.sync_on_turn,
+        },
+        nextScopes,
+      ),
+    );
+  };
+
   const handleEditScopesChange = (nextScopes: string[]) => {
     setEditingScopes(nextScopes);
     setEditingSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
   };
 
+  const handleEditPresetSelect = (_presetId: string, nextScopes: string[]) => {
+    handleEditScopesChange(nextScopes);
+  };
+
   const needsPublicAdminConfirm =
     (via === "public" || via === "custom") && (scopes.includes("admin") || scopes.includes("delete:any"));
 
-  const openCreateModal = () => {
-    setClient("kiro");
-    setName(DEFAULT_NAMES.kiro);
+  const openCreateModal = (initialClient = "kiro") => {
+    setClient(initialClient);
+    setName(DEFAULT_NAMES[initialClient] || initialClient || "agent");
     setScopes([...PERMISSION_PRESETS[1].scopes]);
-    setSyncPolicy({ ...DEFAULT_SYNC_POLICY });
+    setSyncPolicy({ ...DEFAULT_SYNC_POLICY, sync_on_turn: true });
     setPublicAdminConfirmed(false);
     setShowCreatePreview(false);
     setCreateOpen(true);
+  };
+
+  const handleApplyLocal = async (item: DetectedLocalClient) => {
+    if (applyingClient) return;
+    setApplyingClient(item.client);
+    try {
+      const res = await act(
+        () =>
+          apiPost<ApplyLocalResponse>("/api/admin/connections/apply_local", {
+            client: item.client,
+            name: DEFAULT_NAMES[item.client] || item.client,
+            scopes: [...PERMISSION_PRESETS[1].scopes],
+            sync_policy: { ...DEFAULT_SYNC_POLICY, sync_on_turn: true },
+            install_skill: true,
+            via: "local",
+          }),
+        t("已自动写入 {0} 配置并完成接入", clientLabel(item.client, t)),
+      );
+      if (res) {
+        setAppliedResult(res);
+        await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
+      }
+    } finally {
+      setApplyingClient(null);
+    }
   };
 
   const handleCreate = async () => {
@@ -1262,6 +1413,211 @@ export function AgentsView({ live }: AgentsViewProps) {
         <h1 className="m-0 text-xl font-semibold tracking-tight">{t("外部Agent集成")}</h1>
       </div>
 
+      {/* Quick Connect Card: Local Auto-Detect + Online Universal MCP */}
+      <Card
+        title={
+          <span className="inline-flex items-center gap-2">
+            <Wand2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+            <span>{t("快速接入")}</span>
+          </span>
+        }
+        subtitle={t("自动探测本机已安装的 AI 客户端并一键写入配置与 Skill，或快速配置线上个人 Agent。")}
+        actions={
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={detectingLocal}
+            onClick={() => void loadLocalDetect()}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${detectingLocal ? "animate-spin" : ""}`} aria-hidden="true" />
+            <span>{t("重新探测")}</span>
+          </Button>
+        }
+      >
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* Left: Local AI Platforms */}
+          <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+              <Laptop className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+              <span>{t("本机 AI 平台（自动探测 · 一键配置）")}</span>
+            </div>
+
+            {detectingLocal && !detectLocal ? (
+              <p className="m-0 text-xs text-[var(--text-muted)]">{t("正在探测本机客户端…")}</p>
+            ) : !detectLocal || !detectLocal.supported ? (
+              <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                {t("当前运行环境（如容器或远程服务）不支持自动修改本机配置文件，请点击下方「新增接入」生成配置或命令。")}
+              </p>
+            ) : (() => {
+              const allLocal = detectLocal.local_clients ?? [];
+              const detected = allLocal.filter((c) => c.detected !== false);
+              if (detected.length === 0) {
+                return (
+                  <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                    {t("暂未检测到已安装的本机 AI 平台，可点击下方「新增接入」手动创建配置。")}
+                  </p>
+                );
+              }
+              return (
+                <div className="space-y-2">
+                  {detected.map((item) => {
+                    const isBusy = applyingClient === item.client;
+                    const canWrite = item.can_auto_write !== false;
+                    return (
+                      <div
+                        key={item.client}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium text-[var(--text-primary)]">
+                              {clientLabel(item.client, t)}
+                            </span>
+                            {item.already_configured ? (
+                              <Badge tone="ok">{t("已配置")}</Badge>
+                            ) : (
+                              <Badge tone="accent">{t("已检测到")}</Badge>
+                            )}
+                          </div>
+                          {item.config_path && (
+                            <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                              {item.config_path}
+                            </div>
+                          )}
+                          {item.reason && (
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              {tb(item.reason)}
+                            </div>
+                          )}
+                        </div>
+                        {canWrite ? (
+                          <Button
+                            size="sm"
+                            variant={item.already_configured ? "default" : "primary"}
+                            disabled={applyingClient !== null}
+                            onClick={() => void handleApplyLocal(item)}
+                          >
+                            {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                            <span>{t("一键接入并安装 Skill")}</span>
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            onClick={() => openCreateModal(item.client)}
+                          >
+                            {t("查看配置步骤")}
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Right: Online Personal Agents */}
+          <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+              <Globe className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+              <span>{t("线上个人 Agent（通用 MCP 一键配置）")}</span>
+            </div>
+            <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+              {t("适用于云端或桌面网页版个人 Agent：一键生成 Streamable HTTP 参数、Bearer 令牌与提示词。")}
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {ONLINE_QUICK_CLIENTS.map((item) => (
+                <Button
+                  key={item.client}
+                  size="sm"
+                  className="justify-start"
+                  onClick={() => openCreateModal(item.client)}
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                  <span className="truncate">{t(item.labelKey)}</span>
+                </Button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {appliedResult && (
+          <div className="mt-4 space-y-3 rounded-lg border border-[var(--ok-border,var(--border-hairline))] bg-[var(--bg-canvas)] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <Check className="h-4 w-4 text-[var(--ok-fg)]" aria-hidden="true" />
+                <span>
+                  {t("{0} 一键接入结果", clientLabel(appliedResult.connection.client, t))}
+                </span>
+              </div>
+              <Button size="sm" variant="ghost" onClick={() => setAppliedResult(null)}>
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("收起")}</span>
+              </Button>
+            </div>
+
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+              {appliedResult.applied.config_path && (
+                <>
+                  <dt className="text-[var(--text-muted)]">{t("已写入配置")}</dt>
+                  <dd className="m-0 font-mono break-all">{appliedResult.applied.config_path}</dd>
+                </>
+              )}
+              {appliedResult.applied.backup_path && (
+                <>
+                  <dt className="text-[var(--text-muted)]">{t("原配置备份")}</dt>
+                  <dd className="m-0 font-mono break-all">{appliedResult.applied.backup_path}</dd>
+                </>
+              )}
+              <dt className="text-[var(--text-muted)]">{t("Skill 状态")}</dt>
+              <dd className="m-0">
+                {appliedResult.applied.skill_installed ? (
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    <Badge tone="ok">{t("已安装 Skill")}</Badge>
+                    {appliedResult.applied.skill_path && (
+                      <span className="font-mono text-[var(--text-muted)]">
+                        {appliedResult.applied.skill_path}
+                      </span>
+                    )}
+                  </span>
+                ) : (
+                  <Badge>{t("跳过或无需安装")}</Badge>
+                )}
+              </dd>
+            </dl>
+
+            {appliedResult.applied.warning && (
+              <Banner tone="warn">{tb(appliedResult.applied.warning)}</Banner>
+            )}
+
+            <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  {t("推荐提示词（可粘贴到客户端规则或系统指令）")}
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant={appliedPromptLang === "zh" ? "primary" : "default"}
+                    onClick={() => setAppliedPromptLang("zh")}
+                  >
+                    ZH
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={appliedPromptLang === "en" ? "primary" : "default"}
+                    onClick={() => setAppliedPromptLang("en")}
+                  >
+                    EN
+                  </Button>
+                </div>
+              </div>
+              <CopyBox text={appliedResult.connection.prompt[appliedPromptLang] || ""} />
+            </div>
+          </div>
+        )}
+      </Card>
+
       {/* Active Connections Table (First!) */}
       <Card title={t("已有接入")}>
         {loading ? (
@@ -1351,7 +1707,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         )}
 
         <div className="mt-4 border-t border-[var(--border-hairline)] pt-3">
-          <Button variant="primary" onClick={openCreateModal}>
+          <Button variant="primary" onClick={() => openCreateModal()}>
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>{t("新增接入")}</span>
           </Button>
@@ -1560,14 +1916,24 @@ export function AgentsView({ live }: AgentsViewProps) {
             </label>
           </div>
 
-          <PermissionMatrixEditor scopes={scopes} onChange={handleCreateScopesChange} />
+          <PermissionPresetSelector scopes={scopes} onSelectPreset={handleCreatePresetSelect} />
 
-          <SyncPolicyEditor
-            scopes={scopes}
-            policy={syncPolicy}
-            isCloudLlm={isCloudLlm}
-            onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
-          />
+          <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+            <summary className="flex cursor-pointer items-center justify-between text-xs font-medium text-[var(--text-muted)] select-none">
+              <span>{t("自定义细粒度权限与同步策略（高级）")}</span>
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            </summary>
+            <div className="mt-3 space-y-4 border-t border-[var(--border-hairline)] pt-3">
+              <PermissionGranularEditor scopes={scopes} onChange={handleCreateScopesChange} />
+
+              <SyncPolicyEditor
+                scopes={scopes}
+                policy={syncPolicy}
+                isCloudLlm={isCloudLlm}
+                onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
+              />
+            </div>
+          </details>
 
           <div className="space-y-1.5">
             <div className="text-xs font-medium text-[var(--text-muted)]">{t("接入方式")}</div>
@@ -1754,7 +2120,8 @@ export function AgentsView({ live }: AgentsViewProps) {
               {t("修改权限、同步规则或提示词均不会轮换令牌，客户端无需重新配置密钥。")}
             </Banner>
 
-            <PermissionMatrixEditor scopes={editingScopes} onChange={handleEditScopesChange} />
+            <PermissionPresetSelector scopes={editingScopes} onSelectPreset={handleEditPresetSelect} />
+            <PermissionGranularEditor scopes={editingScopes} onChange={handleEditScopesChange} />
 
             <SyncPolicyEditor
               scopes={editingScopes}

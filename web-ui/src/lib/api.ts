@@ -36,19 +36,31 @@ export function notifyUnauthorized(): void {
 
 export function getAdminToken(): string {
   try {
-    return sessionStorage.getItem(ADMIN_TOKEN_KEY) || "";
+    const sessionVal = sessionStorage.getItem(ADMIN_TOKEN_KEY);
+    if (sessionVal) return sessionVal;
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    return localStorage.getItem(ADMIN_TOKEN_KEY) || "";
   } catch {
     return "";
   }
 }
 
-export function setAdminToken(token: string): void {
+export function setAdminToken(token: string, remember = false): void {
+  const trimmed = token.trim();
+  if (!trimmed) {
+    clearAdminToken();
+    return;
+  }
   try {
-    const trimmed = token.trim();
-    if (trimmed) {
-      sessionStorage.setItem(ADMIN_TOKEN_KEY, trimmed);
-    } else {
+    if (remember) {
+      localStorage.setItem(ADMIN_TOKEN_KEY, trimmed);
       sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+    } else {
+      sessionStorage.setItem(ADMIN_TOKEN_KEY, trimmed);
+      localStorage.removeItem(ADMIN_TOKEN_KEY);
     }
   } catch {
     // Ignore storage errors
@@ -58,6 +70,11 @@ export function setAdminToken(token: string): void {
 export function clearAdminToken(): void {
   try {
     sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    localStorage.removeItem(ADMIN_TOKEN_KEY);
   } catch {
     // Ignore storage errors
   }

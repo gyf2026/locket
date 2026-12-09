@@ -14,6 +14,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from .asr_models import folder_bytes
+from .mirrors import HF_OFFICIAL, resolve_hf_endpoints
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -69,17 +70,27 @@ def is_present(root: Path) -> bool:
 
 
 def download(root: Path, endpoint: str = "") -> None:
-    """用 fastembed 自己的下载,保证它能离线加载。endpoint 为空时用官方地址或环境变量 HF_ENDPOINT。"""
+    """用 fastembed 自己的下载,保证它能离线加载。endpoint 为空或 auto 时按需选择最快端点并回退。"""
     import huggingface_hub.constants as hf
     from fastembed import TextEmbedding
 
     hf.HF_HUB_DISABLE_XET = True  # 和语音识别模型一样,不用 xet 分块传输(国内网络下会卡住)
     old = hf.ENDPOINT
-    if endpoint:
-        hf.ENDPOINT = endpoint
+    endpoints = resolve_hf_endpoints(endpoint)
+    last_err: Exception | None = None
     try:
         root.mkdir(parents=True, exist_ok=True)
-        TextEmbedding(MODEL_NAME, cache_dir=str(root))
+        for idx, ep in enumerate(endpoints):
+            hf.ENDPOINT = ep or HF_OFFICIAL
+            try:
+                TextEmbedding(MODEL_NAME, cache_dir=str(root))
+                return
+            except Exception as err:  # noqa: BLE001 - 网络、镜像异常时尝试一次备用端点
+                last_err = err
+                if idx + 1 < len(endpoints):
+                    log.warning("从 %s 下载语义检索模型失败 (%s)，尝试备用地址", ep or HF_OFFICIAL, err)
+        assert last_err is not None
+        raise last_err
     finally:
         hf.ENDPOINT = old
 

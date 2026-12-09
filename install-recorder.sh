@@ -10,6 +10,7 @@
 set -eu
 
 REPO="gyf2026/locket"
+DEFAULT_MIRROR="https://ghfast.top"
 APP_NAME="Locket Recorder.app"
 
 is_zh() {
@@ -45,11 +46,10 @@ fi
 
 MIRROR="${LOCKET_MIRROR:-}"
 MIRROR="${MIRROR%/}"
-if [ -n "$MIRROR" ]; then
-  DL_BASE="${MIRROR}/${BASE_URL}"
-else
-  DL_BASE="${BASE_URL}"
-fi
+case "$MIRROR" in
+  none | NONE | off | OFF | false | FALSE | 0) MIRROR="" ; DISABLE_FALLBACK=1 ;;
+  *) DISABLE_FALLBACK=0 ;;
+esac
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/locket-recorder-XXXXXX")"
 cleanup() {
@@ -62,8 +62,22 @@ SUMS="${TMP_DIR}/SHA256SUMS.txt"
 EXTRACT_DIR="${TMP_DIR}/extract"
 
 say "正在下载 ${ASSET} 与校验文件…" "Downloading ${ASSET} and checksums..."
-curl -fsSL -L -o "$ARCHIVE" "${DL_BASE}/${ASSET}" || fail "下载 ${ASSET} 失败，请检查网络或镜像地址。" "Failed to download ${ASSET}."
-curl -fsSL -L -o "$SUMS" "${DL_BASE}/SHA256SUMS.txt" || fail "下载 SHA256SUMS.txt 失败。" "Failed to download SHA256SUMS.txt."
+if [ -n "$MIRROR" ]; then
+  DL_BASE="${MIRROR}/${BASE_URL}"
+  (curl -fsSL -L -o "$ARCHIVE" "${DL_BASE}/${ASSET}" && curl -fsSL -L -o "$SUMS" "${DL_BASE}/SHA256SUMS.txt") ||
+    (curl -fsSL -L -o "$ARCHIVE" "${BASE_URL}/${ASSET}" && curl -fsSL -L -o "$SUMS" "${BASE_URL}/SHA256SUMS.txt") ||
+    fail "下载 ${ASSET} 或校验文件失败，请检查网络或镜像地址。" "Failed to download ${ASSET} or SHA256SUMS.txt."
+elif [ "$DISABLE_FALLBACK" = "1" ]; then
+  curl -fsSL -L -o "$ARCHIVE" "${BASE_URL}/${ASSET}" || fail "下载 ${ASSET} 失败，请检查网络。" "Failed to download ${ASSET}."
+  curl -fsSL -L -o "$SUMS" "${BASE_URL}/SHA256SUMS.txt" || fail "下载 SHA256SUMS.txt 失败。" "Failed to download SHA256SUMS.txt."
+else
+  if ! (curl -fsSL --connect-timeout 15 -L -o "$ARCHIVE" "${BASE_URL}/${ASSET}" && curl -fsSL --connect-timeout 15 -L -o "$SUMS" "${BASE_URL}/SHA256SUMS.txt"); then
+    say "GitHub 直连超时或失败，尝试镜像下载…" "Direct GitHub download failed, trying mirror..."
+    DL_BASE="${DEFAULT_MIRROR}/${BASE_URL}"
+    curl -fsSL -L -o "$ARCHIVE" "${DL_BASE}/${ASSET}" || fail "下载 ${ASSET} 失败，请检查网络或镜像地址。" "Failed to download ${ASSET}."
+    curl -fsSL -L -o "$SUMS" "${DL_BASE}/SHA256SUMS.txt" || fail "下载 SHA256SUMS.txt 失败。" "Failed to download SHA256SUMS.txt."
+  fi
+fi
 
 EXPECTED="$(awk -v name="$ASSET" '{ f=$NF; sub(/^\*/, "", f); if (f == name) { print tolower($1); exit } }' "$SUMS")"
 [ -n "$EXPECTED" ] || fail "SHA256SUMS.txt 中未找到 ${ASSET}。" "${ASSET} was not found in SHA256SUMS.txt."

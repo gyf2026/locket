@@ -1,0 +1,389 @@
+"""Cross-platform local client detection, safe atomic MCP merge, skill installation, and admin endpoints."""
+
+from __future__ import annotations
+
+import json
+import os
+import tomllib
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from locket_server.admin import OWNER, AdminService, OwnerOnly
+from locket_server.app import Runtime, build_runtime, create_app
+from locket_server.asr import FakeASR
+from locket_server.client_detect import apply_mcp_config, detect_local_clients, install_skill_for_client
+from locket_server.config import load_config
+from locket_server.connect import LOCAL_CLIENTS, ONLINE_CLIENTS, READ_TOOLS
+from locket_server.service import InvalidInput, PermissionDenied
+from locket_server.store import Principal
+
+TOKEN = "lk_test_token_abc123"
+URL = "http://127.0.0.1:8765/mcp"
+SERVER_DIR = Path("/opt/locket/server")
+W = {"X-Locket-Admin": "1"}
+
+
+def _by_client(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {item["client"]: item for item in items}
+
+
+def _make_skill_src(root: Path) -> Path:
+    src = root / "skills" / "locket"
+    (src / "scripts").mkdir(parents=True, exist_ok=True)
+    (src / "SKILL.md").write_text("# Locket Skill\n", encoding="utf-8")
+    (src / "scripts" / "helper.py").write_text("print('ok')\n", encoding="utf-8")
+    return src
+
+
+# ---- 1. Cross-platform detection ----
+
+
+def test_detect_empty_home_detects_nothing(tmp_path: Path) -> None:
+    for plat in ("darwin", "win32", "linux"):
+        items = detect_local_clients(home=tmp_path, platform=plat, which_fn=lambda _: None, env={})
+        by_id = _by_client(items)
+        assert set(by_id) == set(LOCAL_CLIENTS)
+        assert all(not item["detected"] for item in items)
+
+
+def test_detect_all_local_platforms_darwin(tmp_path: Path) -> None:
+    (tmp_path / ".workbuddy-ai").mkdir()
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".claude.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "Library" / "Application Support" / "Claude").mkdir(parents=True)
+    (tmp_path / ".kiro").mkdir()
+    (tmp_path / ".gemini" / "config").mkdir(parents=True)
+    (tmp_path / ".dsh").mkdir()
+    (tmp_path / ".hermes").mkdir()
+    (tmp_path / ".openclaw").mkdir()
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".vscode").mkdir()
+    (tmp_path / ".codeium" / "windsurf").mkdir(parents=True)
+    (tmp_path / ".trae").mkdir()
+    (tmp_path / "Applications" / "Cherry Studio.app").mkdir(parents=True)
+
+    by_id = _by_client(detect_local_clients(home=tmp_path, platform="darwin", which_fn=lambda _: None, env={}))
+    for cid in LOCAL_CLIENTS:
+        assert by_id[cid]["detected"] is True, f"{cid} should be detected"
+    assert by_id["cherry-studio"]["can_auto_write"] is False
+    assert by_id["cherry-studio"]["config_path"] is None
+    assert by_id["claude-desktop"]["config_path"].endswith("Library/Application Support/Claude/claude_desktop_config.json")
+
+
+def test_detect_win32_and_linux_paths_and_clis(tmp_path: Path) -> None:
+    appdata = tmp_path / "Roaming"
+    localappdata = tmp_path / "Local"
+    (appdata / "Claude").mkdir(parents=True)
+    (appdata / "Code" / "User").mkdir(parents=True)
+    (localappdata / "Programs" / "WorkBuddy").mkdir(parents=True)
+    env_win = {"APPDATA": str(appdata), "LOCALAPPDATA": str(localappdata), "OPENCLAW_CONFIG_PATH": str(tmp_path / "custom-oc.json")}
+
+    win_by_id = _by_client(
+        detect_local_clients(
+            home=tmp_path,
+            platform="win32",
+            which_fn=lambda cmd: f"C:\\bin\\{cmd}.exe" if cmd in {"codex", "gemini", "dsh", "hermes"} else None,
+            env=env_win,
+        )
+    )
+    assert win_by_id["claude-desktop"]["detected"] is True
+    assert win_by_id["claude-desktop"]["config_path"] == str(appdata / "Claude" / "claude_desktop_config.json")
+    assert win_by_id["vscode"]["detected"] is True
+    assert win_by_id["vscode"]["config_path"] == str(appdata / "Code" / "User" / "mcp.json")
+    assert win_by_id["workbuddy"]["detected"] is True
+    assert win_by_id["codex"]["detected"] is True and "cli:codex" in win_by_id["codex"]["signals"]
+    assert win_by_id["gemini-cli"]["detected"] is True and "cli:gemini" in win_by_id["gemini-cli"]["signals"]
+    assert win_by_id["deepseek-harness"]["detected"] is True
+    assert win_by_id["hermes"]["detected"] is True
+    assert win_by_id["openclaw"]["detected"] is True
+    assert win_by_id["openclaw"]["config_path"] == str(tmp_path / "custom-oc.json")
+
+    xdg = tmp_path / "xdg"
+    (xdg / "Claude").mkdir(parents=True)
+    lin_by_id = _by_client(
+        detect_local_clients(
+            home=tmp_path,
+            platform="linux",
+            which_fn=lambda cmd: "/usr/bin/codebuddy" if cmd == "codebuddy" else None,
+            env={"XDG_CONFIG_HOME": str(xdg)},
+        )
+    )
+    assert lin_by_id["claude-desktop"]["detected"] is True
+    assert lin_by_id["claude-desktop"]["config_path"] == str(xdg / "Claude" / "claude_desktop_config.json")
+    assert lin_by_id["workbuddy"]["detected"] is True and "cli:codebuddy" in lin_by_id["workbuddy"]["signals"]
+
+
+# ---- 2. Safe merge, backup, atomic write, corruption protection ----
+
+
+def test_apply_json_clients_preserve_existing_and_create_backup(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 9, 10, 15, 30)
+    kiro_cfg = tmp_path / ".kiro" / "settings" / "mcp.json"
+    kiro_cfg.parent.mkdir(parents=True)
+    kiro_cfg.write_text(
+        json.dumps({"mcpServers": {"existing": {"command": "echo"}}, "extraSetting": True}),
+        encoding="utf-8",
+    )
+
+    res = apply_mcp_config("kiro", TOKEN, URL, home=tmp_path, platform="darwin", now=now)
+    assert res["auto_written"] is True
+    assert res["config_path"] == str(kiro_cfg)
+    assert res["backup_path"] == f"{kiro_cfg}.locket.bak.20261209101530"
+    assert json.loads(Path(res["backup_path"]).read_text(encoding="utf-8"))["extraSetting"] is True
+
+    merged = json.loads(kiro_cfg.read_text(encoding="utf-8"))
+    assert merged["extraSetting"] is True
+    assert merged["mcpServers"]["existing"] == {"command": "echo"}
+    assert merged["mcpServers"]["locket"] == {
+        "url": URL,
+        "headers": {"Authorization": f"Bearer {TOKEN}"},
+        "disabled": False,
+        "autoApprove": list(READ_TOOLS),
+    }
+
+    by_id = _by_client(detect_local_clients(home=tmp_path, platform="darwin", which_fn=lambda _: None, env={}))
+    assert by_id["kiro"]["already_configured"] is True
+
+
+def test_apply_client_specific_schemas(tmp_path: Path) -> None:
+    apply_mcp_config("antigravity", TOKEN, URL, home=tmp_path, platform="darwin")
+    ag = json.loads((tmp_path / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8"))
+    assert ag["mcpServers"]["locket"] == {"serverUrl": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}
+
+    apply_mcp_config("gemini-cli", TOKEN, URL, home=tmp_path, platform="darwin")
+    gc = json.loads((tmp_path / ".gemini" / "settings.json").read_text(encoding="utf-8"))
+    assert gc["mcpServers"]["locket"] == {"httpUrl": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}
+
+    apply_mcp_config("claude-desktop", TOKEN, URL, home=tmp_path, platform="darwin", server_dir=SERVER_DIR, stdio=True)
+    cd = json.loads(
+        (tmp_path / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json").read_text(encoding="utf-8")
+    )
+    assert cd["mcpServers"]["locket"] == {
+        "command": "uv",
+        "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
+        "env": {"LOCKET_TOKEN": TOKEN},
+    }
+
+    apply_mcp_config("vscode", TOKEN, URL, home=tmp_path, platform="linux", env={})
+    vs = json.loads((tmp_path / ".config" / "Code" / "User" / "mcp.json").read_text(encoding="utf-8"))
+    assert vs["servers"]["locket"] == {"type": "http", "url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}
+
+    oc_path = tmp_path / "my-openclaw.json"
+    apply_mcp_config("openclaw", TOKEN, URL, home=tmp_path, platform="linux", env={"OPENCLAW_CONFIG_PATH": str(oc_path)})
+    oc = json.loads(oc_path.read_text(encoding="utf-8"))
+    assert oc["mcpServers"]["locket"]["type"] == "streamable-http"
+
+
+def test_apply_codex_toml_preserves_comments_and_other_servers(tmp_path: Path) -> None:
+    codex_cfg = tmp_path / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True)
+    codex_cfg.write_text(
+        '# Top comment\nmodel = "o3"\n\n# Keep this server\n[mcp_servers.other]\nurl = "https://other.example/mcp"\n',
+        encoding="utf-8",
+    )
+
+    res = apply_mcp_config("codex", TOKEN, URL, home=tmp_path, platform="darwin")
+    assert res["backup_path"] is not None
+    raw = codex_cfg.read_text(encoding="utf-8")
+    assert "# Top comment" in raw
+    assert "# Keep this server" in raw
+    parsed = tomllib.loads(raw)
+    assert parsed["model"] == "o3"
+    assert parsed["mcp_servers"]["other"]["url"] == "https://other.example/mcp"
+    assert parsed["mcp_servers"]["locket"] == {"url": URL, "http_headers": {"Authorization": f"Bearer {TOKEN}"}}
+
+    by_id = _by_client(detect_local_clients(home=tmp_path, platform="darwin", which_fn=lambda _: None, env={}))
+    assert by_id["codex"]["already_configured"] is True
+
+
+def test_apply_yaml_hermes_and_deepseek_harness(tmp_path: Path) -> None:
+    hermes_cfg = tmp_path / ".hermes" / "config.yaml"
+    hermes_cfg.parent.mkdir(parents=True)
+    hermes_cfg.write_text("model: hermes-3\nmcp_servers:\n  fs:\n    command: npx\n", encoding="utf-8")
+    apply_mcp_config("hermes", TOKEN, URL, home=tmp_path, platform="linux", env={})
+    h_parsed = yaml.safe_load(hermes_cfg.read_text(encoding="utf-8"))
+    assert h_parsed["model"] == "hermes-3"
+    assert h_parsed["mcp_servers"]["fs"] == {"command": "npx"}
+    assert h_parsed["mcp_servers"]["locket"] == {"url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}
+
+    dsh_dir = tmp_path / ".dsh"
+    dsh_dir.mkdir()
+    (dsh_dir / "active_profile").write_text("work\n", encoding="utf-8")
+    apply_mcp_config("deepseek-harness", TOKEN, URL, home=tmp_path, platform="linux", env={})
+    patch_file = dsh_dir / "profiles" / "work" / "cordis.patch.yml"
+    assert patch_file.is_file()
+    d_parsed = yaml.safe_load(patch_file.read_text(encoding="utf-8"))
+    assert d_parsed["mcp_servers"]["locket"]["client"] == "dsh-mcp-client"
+    assert d_parsed["mcp_servers"]["locket"]["url"] == URL
+
+
+def test_corrupt_or_non_standard_configs_not_overwritten(tmp_path: Path) -> None:
+    cursor_cfg = tmp_path / ".cursor" / "mcp.json"
+    cursor_cfg.parent.mkdir(parents=True)
+    bad_json = "{broken json"
+    cursor_cfg.write_text(bad_json, encoding="utf-8")
+    with pytest.raises((InvalidInput, ValueError)):
+        apply_mcp_config("cursor", TOKEN, URL, home=tmp_path, platform="darwin")
+    assert cursor_cfg.read_text(encoding="utf-8") == bad_json
+    assert list(cursor_cfg.parent.glob("*.bak.*")) == []
+
+    codex_cfg = tmp_path / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True)
+    bad_toml = "[mcp_servers\nbroken = "
+    codex_cfg.write_text(bad_toml, encoding="utf-8")
+    with pytest.raises((InvalidInput, ValueError)):
+        apply_mcp_config("codex", TOKEN, URL, home=tmp_path, platform="darwin")
+    assert codex_cfg.read_text(encoding="utf-8") == bad_toml
+
+    dsh_cfg = tmp_path / ".dsh" / "profiles" / "default" / "cordis.patch.yml"
+    dsh_cfg.parent.mkdir(parents=True)
+    non_dict_yaml = "- op: replace\n  path: /foo\n"
+    dsh_cfg.write_text(non_dict_yaml, encoding="utf-8")
+    by_id = _by_client(detect_local_clients(home=tmp_path, platform="linux", which_fn=lambda _: None, env={}))
+    assert by_id["deepseek-harness"]["detected"] is True
+    assert by_id["deepseek-harness"]["can_auto_write"] is False
+    with pytest.raises((InvalidInput, ValueError)):
+        apply_mcp_config("deepseek-harness", TOKEN, URL, home=tmp_path, platform="linux", env={})
+    assert dsh_cfg.read_text(encoding="utf-8") == non_dict_yaml
+
+
+# ---- 3. Skill installation ----
+
+
+def test_install_skill_for_client(tmp_path: Path) -> None:
+    skill_src = _make_skill_src(tmp_path / "repo")
+    home = tmp_path / "home"
+
+    kiro_skill = install_skill_for_client("kiro", home=home, skill_src=skill_src)
+    assert kiro_skill == home / ".kiro" / "skills" / "locket"
+    assert (kiro_skill / "SKILL.md").read_text(encoding="utf-8") == "# Locket Skill\n"
+    assert (kiro_skill / "scripts" / "helper.py").is_file()
+
+    # Stale files from older installs are cleaned up on re-install
+    (kiro_skill / "stale.txt").write_text("old", encoding="utf-8")
+    install_skill_for_client("kiro", home=home, skill_src=skill_src)
+    assert not (kiro_skill / "stale.txt").exists()
+
+    claude_skill = install_skill_for_client("claude-code", home=home, skill_src=skill_src)
+    assert claude_skill == home / ".claude" / "skills" / "locket"
+    assert (claude_skill / "SKILL.md").is_file()
+
+    agents_skill = install_skill_for_client("codex", home=home, skill_src=skill_src)
+    assert agents_skill == home / ".agents" / "skills" / "locket"
+    assert (agents_skill / "SKILL.md").is_file()
+
+    assert install_skill_for_client("cherry-studio", home=home, skill_src=skill_src) is None
+    assert install_skill_for_client("other", home=home, skill_src=skill_src) is None
+    assert install_skill_for_client("kiro", home=home, skill_src=tmp_path / "missing") is None
+
+
+# ---- 4. AdminService & REST endpoints ----
+
+
+@pytest.fixture
+def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
+    for key in list(os.environ):
+        if key.startswith("LOCKET_"):
+            monkeypatch.delenv(key)
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.app.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.status.in_container", lambda: False)
+    (work_dir / "locket.toml").write_text("[speaker]\nenabled = false\n", encoding="utf-8")
+    yield fake_home
+
+
+@pytest.fixture
+def rt(isolated_env: Path) -> Iterator[Runtime]:
+    runtime = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    runtime.admin = AdminService(runtime.store, runtime)
+    yield runtime
+    runtime.store.close()
+
+
+def test_rest_detect_local_and_apply_local(rt: Runtime, isolated_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = isolated_env
+    (fake_home / ".cursor").mkdir()
+    cursor_cfg = fake_home / ".cursor" / "mcp.json"
+    cursor_cfg.write_text(json.dumps({"mcpServers": {"other": {"url": "https://x"}}}), encoding="utf-8")
+    monkeypatch.setattr("locket_server.client_detect.shutil.which", lambda _: None)
+
+    c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 5000))
+    det = c.get("/api/admin/connections/detect_local")
+    assert det.status_code == 200
+    body = det.json()
+    assert body["supported"] is True
+    assert [o["client"] for o in body["online_clients"]] == list(ONLINE_CLIENTS)
+    by_id = _by_client(body["local_clients"])
+    assert by_id["cursor"]["detected"] is True
+    assert by_id["cursor"]["already_configured"] is False
+
+    # Non-owner admin cannot call apply_local
+    agent_tok = rt.store.add_token("ops", ["read", "write", "admin"])
+    remote = TestClient(create_app(rt), base_url="http://192.168.1.5:8765", client=("192.168.1.9", 1))
+    assert remote.get("/api/admin/connections/detect_local", headers={"Authorization": f"Bearer {agent_tok}"}).status_code == 200
+    deny = remote.post(
+        "/api/admin/connections/apply_local",
+        json={"client": "cursor"},
+        headers={**W, "Authorization": f"Bearer {agent_tok}"},
+    )
+    assert deny.status_code == 403 and deny.json()["owner_only"] is True
+
+    # Owner applies local connection + installs skill
+    resp = c.post(
+        "/api/admin/connections/apply_local",
+        json={"client": "cursor", "scopes": ["work:read", "work:write"], "install_skill": True},
+        headers=W,
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["connection"]["client"] == "cursor"
+    assert data["applied"]["config_path"] == str(cursor_cfg)
+    assert data["applied"]["backup_path"] is not None and Path(data["applied"]["backup_path"]).is_file()
+    assert data["applied"]["skill_installed"] is True
+    assert Path(data["applied"]["skill_path"], "SKILL.md").is_file()
+
+    written = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+    assert written["mcpServers"]["other"] == {"url": "https://x"}
+    assert written["mcpServers"]["locket"]["headers"]["Authorization"] == f"Bearer {data['connection']['token']}"
+
+    det2 = c.get("/api/admin/connections/detect_local").json()
+    assert _by_client(det2["local_clients"])["cursor"]["already_configured"] is True
+    assert _by_client(det2["local_clients"])["cursor"]["skill_installed"] is True
+
+
+def test_apply_local_corrupt_config_leaves_no_orphan_token(rt: Runtime, isolated_env: Path) -> None:
+    kiro_cfg = isolated_env / ".kiro" / "settings" / "mcp.json"
+    kiro_cfg.parent.mkdir(parents=True)
+    kiro_cfg.write_text("{corrupt", encoding="utf-8")
+
+    c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 5000))
+    resp = c.post("/api/admin/connections/apply_local", json={"client": "kiro"}, headers=W)
+    assert resp.status_code == 400
+    assert kiro_cfg.read_text(encoding="utf-8") == "{corrupt"
+    assert rt.store.list_tokens() == []
+
+
+def test_container_disables_local_detect_and_apply(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: True)
+    c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 5000))
+    det = c.get("/api/admin/connections/detect_local")
+    assert det.status_code == 200
+    assert det.json()["supported"] is False
+    assert det.json()["local_clients"] == []
+    assert len(det.json()["online_clients"]) == len(ONLINE_CLIENTS)
+
+    resp = c.post("/api/admin/connections/apply_local", json={"client": "cursor"}, headers=W)
+    assert resp.status_code == 400

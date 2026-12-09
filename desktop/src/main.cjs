@@ -1,29 +1,35 @@
 "use strict";
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, net, protocol, safeStorage, session, shell } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, protocol, safeStorage, session, shell, Tray } = require("electron");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { claimPairing, connectionStatus, consoleUrl, readConnection } = require("./connection.cjs");
-const { ensureLocalBackend, probe } = require("./backend.cjs");
+const { ensureLocalBackend, findLocalBackend, installLatest, probe, startLocalBackend } = require("./backend.cjs");
 const { UploadQueue } = require("./queue.cjs");
 const { translateRecorder } = require("./i18n.js");
 const { LocalMicHandoff } = require("./local-mic.cjs");
 
 const SCHEME = "locket-recorder";
 const HOME = `${SCHEME}://app/index.html`;
+const LOCAL_SERVER = "http://127.0.0.1:8765";
 const FILES = new Set(["/index.html", "/style.css", "/i18n.js", "/renderer.js", "/pcm.js"]);
+const TRAY_ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAPUlEQVR4nGNgoBVQSXD9j4zJ1kiSQYQ04zWEWM04DaHIAGwK0AFeQ4aBAQMfC1RJSMQaglczPoOI1kgqAACcJirwwuFpFgAAAABJRU5ErkJggg==";
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
 } }]);
 
 let window;
+let tray;
+let trayLanguage = "zh";
 let config;
 let queue;
 let connection;
+let localSetupInFlight = false;
 let recording = false;
 let handoff;
 let connected = false;
+let lastProbe = "";
 let connectionDetail = "";
 let checkingHealth = false;
 let quitting = false;
@@ -46,11 +52,97 @@ function updateQueue(status) {
 }
 
 function status() {
-  return { config: connectionStatus(config), connected, connectionDetail, upload };
+  return {
+    config: connectionStatus(config),
+    connected,
+    paused: lastProbe === "paused",
+    connectionDetail,
+    upload,
+  };
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  try {
+    const visible = Boolean(window && !window.isDestroyed() && window.isVisible() && !window.isMinimized());
+    const canConsole = Boolean((config?.console || config?.console_token) && (connected || lastProbe === "paused"));
+    const canRecord = Boolean(connected && !voiceSampleActive && queue);
+    const menu = Menu.buildFromTemplate([
+      {
+        label: translateRecorder(visible ? "隐藏窗口" : "显示窗口", trayLanguage),
+        click: () => {
+          if (!window || window.isDestroyed()) return;
+          if (window.isVisible() && !window.isMinimized()) {
+            window.hide();
+          } else {
+            if (window.isMinimized()) window.restore();
+            window.show();
+            window.focus();
+          }
+          updateTrayMenu();
+        },
+      },
+      {
+        label: translateRecorder(recording ? "停止录音" : "开始录音", trayLanguage),
+        enabled: canRecord,
+        click: () => {
+          if (window && !window.isDestroyed()) {
+            window.webContents.send("recorder:toggle-recording", !recording);
+          }
+        },
+      },
+      {
+        label: translateRecorder("打开管理后台", trayLanguage),
+        enabled: canConsole,
+        click: () => {
+          if (config && (config.console || config.console_token) && (connected || lastProbe === "paused")) {
+            void shell.openExternal(consoleUrl(config, "/console/overview"));
+          }
+        },
+      },
+      { type: "separator" },
+      {
+        label: translateRecorder("退出", trayLanguage),
+        click: () => {
+          quitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(menu);
+    tray.setToolTip(translateRecorder("Locket 录音客户端", trayLanguage));
+  } catch {
+    // Ignore tray update errors on unsupported desktop environments.
+  }
+}
+
+function createTray() {
+  try {
+    const icon = nativeImage.createFromDataURL(TRAY_ICON_DATA_URL);
+    tray = new Tray(icon);
+    tray.setToolTip(translateRecorder("Locket 录音客户端", trayLanguage));
+    if (process.platform !== "darwin") {
+      tray.on("click", () => {
+        if (!window || window.isDestroyed()) return;
+        if (window.isVisible() && !window.isMinimized()) {
+          window.hide();
+        } else {
+          if (window.isMinimized()) window.restore();
+          window.show();
+          window.focus();
+        }
+        updateTrayMenu();
+      });
+    }
+    updateTrayMenu();
+  } catch {
+    tray = undefined;
+  }
 }
 
 function emitStatus() {
   if (window && !window.isDestroyed()) window.webContents.send("recorder:status", status());
+  updateTrayMenu();
 }
 
 function detailForProbe(result) {
@@ -64,8 +156,7 @@ function detailForProbe(result) {
   return details[result] ?? "无法连接后端，将自动重试";
 }
 
-async function selectConfig(next) {
-  if (recording || voiceSampleActive || connection) throw new Error("请先停止录音或等待连接完成。");
+async function applyConfig(next) {
   if (!safeStorage.isEncryptionAvailable()) throw new Error("系统凭据加密不可用，无法保存配置。");
   const previous = queue;
   const replacement = new UploadQueue(path.join(storage(), "recordings"), next, send, updateQueue);
@@ -77,12 +168,20 @@ async function selectConfig(next) {
   previous?.deactivate();
   config = next;
   connected = false;
+  lastProbe = "";
   connectionDetail = "";
   voiceSampleActive = false;
   resumeAfterVoiceSample = false;
   queue = replacement;
   emitStatus();
   return status();
+}
+
+async function selectConfig(next) {
+  if (recording || voiceSampleActive || connection || localSetupInFlight) {
+    throw new Error("请先停止录音或等待连接完成。");
+  }
+  return applyConfig(next);
 }
 
 async function loadSaved() {
@@ -94,17 +193,18 @@ async function loadSaved() {
   } catch (error) {
     config = undefined;
     queue = undefined;
-    if (error.code !== "ENOENT") progress("无法读取已保存的连接，请重新导入配置。");
+    if (error.code !== "ENOENT") progress("无法读取已保存的连接，请重新配置。");
   }
 }
 
 async function connect() {
-  if (!config) throw new Error("请先粘贴配对链接完成授权，或导入配置文件。");
+  if (!config) throw new Error("请先选择本机服务，或粘贴配对链接完成授权。");
   if (!connection) {
     const current = config;
     connection = (async () => {
       if (current.recording_token || current.mode !== "local") {
         const result = await probe(send, current.server, current.recording_token);
+        lastProbe = result;
         if (result !== "ready") {
           connected = false;
           connectionDetail = detailForProbe(result);
@@ -118,8 +218,22 @@ async function connect() {
           throw new Error(messages[result]);
         }
       } else {
+        const pre = await probe(send, current.server, current.recording_token);
+        if (pre === "paused" || pre === "protected" || pre === "unsupported") {
+          lastProbe = pre;
+          connected = false;
+          connectionDetail = detailForProbe(pre);
+          emitStatus();
+          const messages = {
+            protected: "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。",
+            paused: "后端已暂停录音接入，请在控制台恢复。",
+            unsupported: "后端版本不支持桌面录音，请先更新服务。",
+          };
+          throw new Error(messages[pre]);
+        }
         await ensureLocalBackend(send, current.server, storage(), resources(), progress, current.recording_token);
       }
+      lastProbe = "ready";
       connected = true;
       connectionDetail = "";
       emitStatus();
@@ -131,15 +245,17 @@ async function connect() {
 }
 
 async function checkHealth() {
-  if (!config || connection || checkingHealth) return;
+  if (!config || connection || localSetupInFlight || checkingHealth) return;
   checkingHealth = true;
   const target = config;
   try {
     const result = await probe(send, target.server, target.recording_token);
     if (target !== config) return;
+    const prevPaused = lastProbe === "paused";
+    lastProbe = result;
     const nextConnected = result === "ready";
     const nextDetail = detailForProbe(result);
-    if (nextConnected !== connected || nextDetail !== connectionDetail) {
+    if (nextConnected !== connected || nextDetail !== connectionDetail || prevPaused !== (result === "paused")) {
       connected = nextConnected;
       connectionDetail = nextDetail;
       emitStatus();
@@ -166,33 +282,90 @@ async function stopRecording() {
   recording = false;
   const previous = handoff;
   handoff = undefined;
-  await previous?.stop();
+  try {
+    await previous?.stop();
+  } finally {
+    updateTrayMenu();
+  }
+}
+
+function createLocalConfig() {
+  return readConnection({
+    format: 1, mode: "local", server: LOCAL_SERVER, name: "recorder-local", console: true,
+  });
+}
+
+async function finishLocalProbe(probeState) {
+  if (probeState === "ready") {
+    await applyConfig(createLocalConfig());
+    lastProbe = "ready";
+    connected = true;
+    connectionDetail = "";
+    emitStatus();
+    progress("已连接");
+    return { state: "ready", status: status() };
+  }
+  if (probeState === "protected") {
+    return { state: "protected", consoleUrl: LOCAL_SERVER };
+  }
+  if (probeState === "paused") {
+    await applyConfig(createLocalConfig());
+    lastProbe = "paused";
+    connected = false;
+    connectionDetail = detailForProbe("paused");
+    emitStatus();
+    return { state: "paused", status: status() };
+  }
+  throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
 }
 
 function registerIpc() {
   handle("status", status);
-  handle("use-local", async () => {
-    await selectConfig(readConnection({
-      format: 1, mode: "local", server: "http://127.0.0.1:8765", name: "recorder-local", console: true,
-    }));
-    return status();
-  });
-  handle("import", async language => {
-    const pick = await dialog.showOpenDialog(window, {
-      title: translateRecorder("导入 Locket 录音配置", language),
-      filters: [{ name: translateRecorder("Locket 配置", language), extensions: ["json"] }],
-      properties: ["openFile"],
-    });
-    if (pick.canceled) return status();
-    const file = pick.filePaths[0];
-    if ((await fs.stat(file)).size > 16_384) throw new Error("配置文件过大。");
-    let raw;
-    try {
-      raw = JSON.parse(await fs.readFile(file, "utf8"));
-    } catch {
-      throw new Error("无法读取配置文件。");
+  handle("language", lang => {
+    if (lang === "zh" || lang === "en") {
+      trayLanguage = lang;
+      updateTrayMenu();
     }
-    return selectConfig(readConnection(raw));
+  });
+  handle("check-local", async () => {
+    if (recording || voiceSampleActive || connection || localSetupInFlight) {
+      throw new Error("请先停止录音或等待连接完成。");
+    }
+    localSetupInFlight = true;
+    try {
+      const probed = await probe(send, LOCAL_SERVER);
+      if (probed !== "offline") {
+        return await finishLocalProbe(probed);
+      }
+      const found = await findLocalBackend(storage());
+      if (!found) {
+        return { state: "not_installed", targetDir: path.join(storage(), "backend") };
+      }
+      const started = await startLocalBackend(send, LOCAL_SERVER, storage(), found, progress);
+      return await finishLocalProbe(started);
+    } finally {
+      localSetupInFlight = false;
+    }
+  });
+  handle("install-local", async () => {
+    if (recording || voiceSampleActive || connection || localSetupInFlight) {
+      throw new Error("请先停止录音或等待连接完成。");
+    }
+    localSetupInFlight = true;
+    try {
+      const probed = await probe(send, LOCAL_SERVER);
+      if (probed !== "offline") {
+        return await finishLocalProbe(probed);
+      }
+      const destination = path.join(storage(), "backend");
+      await installLatest(send, storage(), destination, resources(), progress);
+      await fs.writeFile(path.join(destination, ".locket-recorder-ready"), "", { mode: 0o600 });
+      const found = await findLocalBackend(storage());
+      const started = await startLocalBackend(send, LOCAL_SERVER, storage(), found, progress);
+      return await finishLocalProbe(started);
+    } finally {
+      localSetupInFlight = false;
+    }
   });
   handle("pair", async url => selectConfig(await claimPairing(send, url)));
   handle("connect", connect);
@@ -202,6 +375,7 @@ function registerIpc() {
       if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
       if (recording) return;
       recording = true;
+      updateTrayMenu();
       handoff = LocalMicHandoff.forConnection(config, progress);
       try {
         await handoff?.start();
@@ -226,7 +400,7 @@ function registerIpc() {
   });
   handle("open-console", async (targetPath = "/console/overview") => {
     if (!(config?.console || config?.console_token)) throw new Error("此配置没有控制台权限。");
-    if (!connected) throw new Error("请先连接 Locket 服务。");
+    if (!connected && lastProbe !== "paused") throw new Error("请先连接 Locket 服务。");
     const safePath = typeof targetPath === "string" && targetPath.startsWith("/") ? targetPath : "/console/overview";
     await shell.openExternal(consoleUrl(config, safePath));
   });
@@ -242,11 +416,13 @@ function registerIpc() {
         await stopRecording();
       }
       voiceSampleActive = true;
+      updateTrayMenu();
       return { resume: false };
     }
     voiceSampleActive = false;
     const resume = resumeAfterVoiceSample;
     resumeAfterVoiceSample = false;
+    updateTrayMenu();
     return { resume };
   });
   handle("voice-sample-upload", async pcmArrayBuffer => {
@@ -278,6 +454,7 @@ function registerIpc() {
       return { ...(data || {}), resume };
     } finally {
       voiceSampleActive = false;
+      updateTrayMenu();
     }
   });
   handle("minimize", () => window.minimize());
@@ -307,7 +484,7 @@ async function initialize() {
   await loadSaved();
   registerIpc();
   window = new BrowserWindow({
-    width: 580, height: 530, minWidth: 470, minHeight: 430,
+    width: 580, height: 560, minWidth: 470, minHeight: 430,
     title: "Locket 录音客户端",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -322,12 +499,17 @@ async function initialize() {
       window.minimize();
     }
   });
+  window.on("show", updateTrayMenu);
+  window.on("hide", updateTrayMenu);
+  window.on("minimize", updateTrayMenu);
+  window.on("restore", updateTrayMenu);
   window.webContents.on("render-process-gone", () => {
     voiceSampleActive = false;
     resumeAfterVoiceSample = false;
     void stopRecording();
   });
   await window.loadURL(HOME);
+  createTray();
   setInterval(() => { if (queue) void queue.pump(); }, 2_000).unref();
   setInterval(() => { void checkHealth(); }, HEALTH_CHECK_MS).unref();
 }

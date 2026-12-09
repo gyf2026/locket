@@ -6,12 +6,14 @@
 # Environment variables:
 #   LOCKET_HOME      install folder (default ~/Locket)
 #   LOCKET_REF       branch or tag to install (default main)
+#   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://ghfast.top)
 #   LOCKET_ARCHIVE   use this local .tar.gz instead of downloading (for testing)
 #   LOCKET_NO_START  set to 1 to skip starting Locket at the end
 #   LOCKET_DEFAULTS  set to 1 to answer every question with its default (no prompts)
 set -eu
 
 REPO="gyf2026/locket"
+DEFAULT_MIRROR="https://ghfast.top"
 REF="${LOCKET_REF:-main}"
 TARGET="${LOCKET_HOME:-$HOME/Locket}"
 MARK=".locket-install"
@@ -101,8 +103,27 @@ if [ -n "${LOCKET_ARCHIVE:-}" ]; then
   cp "$LOCKET_ARCHIVE" "$tmp/locket.tar.gz"
 else
   say "正在下载 Locket($REF)…" "Downloading Locket ($REF)..."
-  curl -fsSL "https://github.com/$REPO/archive/$REF.tar.gz" -o "$tmp/locket.tar.gz" ||
-    fail "下载失败,请检查网络" "download failed, check your network"
+  ARCHIVE_URL="https://github.com/$REPO/archive/$REF.tar.gz"
+  MIRROR="${LOCKET_MIRROR:-}"
+  MIRROR="${MIRROR%/}"
+  case "$MIRROR" in
+    none | NONE | off | OFF | false | FALSE | 0) MIRROR="" ; DISABLE_FALLBACK=1 ;;
+    *) DISABLE_FALLBACK=0 ;;
+  esac
+  if [ -n "$MIRROR" ]; then
+    curl -fsSL "${MIRROR}/${ARCHIVE_URL}" -o "$tmp/locket.tar.gz" ||
+      curl -fsSL "$ARCHIVE_URL" -o "$tmp/locket.tar.gz" ||
+      fail "下载失败,请检查网络" "download failed, check your network"
+  elif [ "$DISABLE_FALLBACK" = "1" ]; then
+    curl -fsSL "$ARCHIVE_URL" -o "$tmp/locket.tar.gz" ||
+      fail "下载失败,请检查网络" "download failed, check your network"
+  else
+    curl -fsSL --connect-timeout 15 "$ARCHIVE_URL" -o "$tmp/locket.tar.gz" || {
+      say "GitHub 直连超时或失败，尝试镜像下载…" "Direct GitHub download failed, trying mirror..."
+      curl -fsSL "${DEFAULT_MIRROR}/${ARCHIVE_URL}" -o "$tmp/locket.tar.gz" ||
+        fail "下载失败,请检查网络" "download failed, check your network"
+    }
+  fi
 fi
 mkdir "$tmp/src"
 tar -xzf "$tmp/locket.tar.gz" -C "$tmp/src"
@@ -145,6 +166,25 @@ if grep -q '^HF_ENDPOINT=' .env 2>/dev/null; then
 fi
 
 say "Locket 已安装到 $TARGET" "Locket is installed in $TARGET"
+
+# ---- 全局命令入口 (~/.local/bin/locket) ----
+
+mkdir -p "$HOME/.local/bin"
+cat >"$HOME/.local/bin/locket" <<EOF
+#!/bin/sh
+cd "$TARGET/server" || exit 1
+if [ -x "$TARGET/server/.venv/bin/locket" ]; then
+  exec "$TARGET/server/.venv/bin/locket" "\$@"
+fi
+exec uv run locket "\$@"
+EOF
+chmod 755 "$HOME/.local/bin/locket"
+if [ "${LOCKET_NO_START:-}" != "1" ]; then
+  case ":${PATH}:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) say "提示: 请将 $HOME/.local/bin 加入 PATH 后即可在任意位置运行 locket" "Note: add $HOME/.local/bin to your PATH to run locket from anywhere" ;;
+  esac
+fi
 
 # ---- 启动 ----
 

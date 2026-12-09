@@ -97,7 +97,7 @@ def cmd_init(args: argparse.Namespace, cfg: Config) -> int:
         print(f"已创建配置: {target}")
     print(f"数据目录: {cfg.data_dir}")
     print("下一步:")
-    print("  locket serve                              # 启动,默认用电脑麦克风记录")
+    print("  locket serve                              # 启动,默认关闭电脑麦克风，可在管理后台按需开启")
     print("  打开 http://localhost:8765/               # 管理后台:配置记忆整理模型、令牌、设备")
     return 0
 
@@ -738,6 +738,29 @@ def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
+    from .doctor import run_doctor
+    from .store import Store
+
+    store = Store(cfg.db_path, cfg.audio_dir)
+    try:
+        report = run_doctor(cfg, store, probe_llm=bool(getattr(args, "probe", False)), probe_tailscale=bool(getattr(args, "probe", False)))
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report["ok"] else 1
+    icons = {"ok": "[OK]", "warn": "[WARN]", "error": "[ERR]", "info": "[INFO]"}
+    for item in report["checks"]:
+        tag = icons.get(item["status"], "[?]")
+        print(f"{tag:6} {item['name']}: {item['summary']}")
+        if item.get("detail"):
+            print(f"       -> {item['detail']}")
+    s = report["summary"]
+    print(f"\n体检结果: {s['ok']} 正常, {s['warn']} 警告, {s['error']} 错误, {s['info']} 提示")
+    return 0 if report["ok"] else 1
+
+
 def cmd_demo(args: argparse.Namespace, cfg: Config) -> int:
     from .demo import run_demo
 
@@ -867,6 +890,11 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="查看服务状态")
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=cmd_status)
+
+    doctor = sub.add_parser("doctor", help="检查本地环境、存储、模型、网络与配置健康状态")
+    doctor.add_argument("--json", action="store_true", help="以 JSON 输出")
+    doctor.add_argument("--probe", action="store_true", help="同时检测已配置 LLM 与 Tailscale 的在线状态")
+    doctor.set_defaults(func=cmd_doctor)
 
     demo = sub.add_parser("demo", help="端到端演示:音频 -> 转写 -> 总结 -> MCP 查询(使用临时数据目录)")
     demo.add_argument("--file", help="音频文件,默认使用 samples/demo.m4a")

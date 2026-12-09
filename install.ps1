@@ -5,6 +5,7 @@
 # Environment variables:
 #   LOCKET_HOME      install folder (default %USERPROFILE%\Locket)
 #   LOCKET_REF       branch or tag to install (default main)
+#   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://ghfast.top)
 #   LOCKET_ARCHIVE   use this local .zip instead of downloading (for testing)
 #   LOCKET_NO_START  set to 1 to skip starting Locket at the end
 #   LOCKET_DEFAULTS  set to 1 to answer every question with its default (no prompts)
@@ -15,6 +16,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"  # Invoke-WebRequest is much faster without the progress bar
 
 $Repo = "gyf2026/locket"
+$DefaultMirror = "https://ghfast.top"
 $Ref = if ($env:LOCKET_REF) { $env:LOCKET_REF } else { "main" }
 $Target = if ($env:LOCKET_HOME) { $env:LOCKET_HOME } else { Join-Path $HOME "Locket" }
 $Mark = ".locket-install"
@@ -87,7 +89,26 @@ try {
         Copy-Item $env:LOCKET_ARCHIVE $zip
     } else {
         Write-Host "Downloading Locket ($Ref)..."
-        Invoke-WebRequest -UseBasicParsing "https://github.com/$Repo/archive/$Ref.zip" -OutFile $zip
+        $archiveUrl = "https://github.com/$Repo/archive/$Ref.zip"
+        $mirrorRaw = if ($env:LOCKET_MIRROR) { $env:LOCKET_MIRROR.Trim().TrimEnd("/") } else { "" }
+        $disableFallback = $mirrorRaw -match "^(none|off|false|0)$"
+        if ($mirrorRaw -and -not $disableFallback) {
+            try {
+                Invoke-WebRequest -UseBasicParsing "$mirrorRaw/$archiveUrl" -OutFile $zip
+            } catch {
+                Write-Host "Mirror download failed, trying GitHub directly..."
+                Invoke-WebRequest -UseBasicParsing $archiveUrl -OutFile $zip
+            }
+        } elseif ($disableFallback) {
+            Invoke-WebRequest -UseBasicParsing $archiveUrl -OutFile $zip
+        } else {
+            try {
+                Invoke-WebRequest -UseBasicParsing $archiveUrl -TimeoutSec 20 -OutFile $zip
+            } catch {
+                Write-Host "Direct GitHub download failed, trying mirror..."
+                Invoke-WebRequest -UseBasicParsing "$DefaultMirror/$archiveUrl" -OutFile $zip
+            }
+        }
     }
     Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp "src")
     $src = Get-ChildItem (Join-Path $tmp "src") -Directory | Select-Object -First 1
@@ -136,6 +157,17 @@ if ($hasMirror) {
 }
 
 Write-Host "Locket is installed in $Target"
+
+# ---- Global CLI shim (%USERPROFILE%\.local\bin\locket.cmd) ----
+
+$shimDir = Join-Path $HOME ".local\bin"
+New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
+$shimPath = Join-Path $shimDir "locket.cmd"
+$shimContent = "@echo off`r`npushd `"$server`"`r`nif exist `"$server\.venv\Scripts\locket.exe`" (`r`n  `"$server\.venv\Scripts\locket.exe`" %*`r`n) else (`r`n  uv run locket %*`r`n)`r`nset `"EXITCODE=%ERRORLEVEL%`"`r`npopd`r`nexit /b %EXITCODE%`r`n"
+[System.IO.File]::WriteAllText($shimPath, $shimContent, [System.Text.Encoding]::ASCII)
+if ($env:LOCKET_NO_START -ne "1" -and ($env:Path -split ";" -notcontains $shimDir)) {
+    Write-Host "Note: add $shimDir to your PATH to run locket from anywhere."
+}
 
 # ---- Start ----
 

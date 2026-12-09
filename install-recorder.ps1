@@ -13,6 +13,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $Repo = "gyf2026/locket"
+$DefaultMirror = "https://ghfast.top"
 $Asset = "recorder-locket-windows-x64-setup.exe"
 $BaseUrl = if ($env:LOCKET_VERSION) {
     "https://github.com/$Repo/releases/download/$($env:LOCKET_VERSION)"
@@ -21,7 +22,7 @@ $BaseUrl = if ($env:LOCKET_VERSION) {
 }
 
 $Mirror = if ($env:LOCKET_MIRROR) { $env:LOCKET_MIRROR.Trim().TrimEnd("/") } else { "" }
-$DownloadBase = if ($Mirror) { "$Mirror/$BaseUrl" } else { $BaseUrl }
+$DisableFallback = $Mirror -match "^(none|off|false|0)$"
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("locket-recorder-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -Path $TempDir -ItemType Directory -Force | Out-Null
@@ -31,8 +32,28 @@ try {
     $SumsPath = Join-Path $TempDir "SHA256SUMS.txt"
 
     Write-Host "Downloading $Asset and SHA256SUMS.txt..."
-    Invoke-WebRequest -UseBasicParsing -Uri "$DownloadBase/$Asset" -OutFile $SetupPath
-    Invoke-WebRequest -UseBasicParsing -Uri "$DownloadBase/SHA256SUMS.txt" -OutFile $SumsPath
+    if ($Mirror -and -not $DisableFallback) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$Mirror/$BaseUrl/$Asset" -OutFile $SetupPath
+            Invoke-WebRequest -UseBasicParsing -Uri "$Mirror/$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath
+        } catch {
+            Write-Host "Mirror download failed, trying GitHub directly..."
+            Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$Asset" -OutFile $SetupPath
+            Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath
+        }
+    } elseif ($DisableFallback) {
+        Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$Asset" -OutFile $SetupPath
+        Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath
+    } else {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$Asset" -TimeoutSec 20 -OutFile $SetupPath
+            Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/SHA256SUMS.txt" -TimeoutSec 20 -OutFile $SumsPath
+        } catch {
+            Write-Host "Direct GitHub download failed, trying mirror..."
+            Invoke-WebRequest -UseBasicParsing -Uri "$DefaultMirror/$BaseUrl/$Asset" -OutFile $SetupPath
+            Invoke-WebRequest -UseBasicParsing -Uri "$DefaultMirror/$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath
+        }
+    }
 
     $Expected = $null
     foreach ($line in Get-Content -LiteralPath $SumsPath) {

@@ -8,7 +8,7 @@ import { ConsoleApp } from "./console/ConsoleApp";
 import { I18nProvider, useI18n } from "./i18n";
 import { JournalApp } from "./journal/JournalApp";
 import { QuickNoteModal } from "./journal/QuickNoteModal";
-import { bootstrapTokenFromHash, onUnauthorized } from "./lib/api";
+import { bootstrapTokenFromHash, clearAdminToken, onUnauthorized } from "./lib/api";
 import { useTheme } from "./lib/theme";
 import { useLiveStatus } from "./lib/useLiveStatus";
 import { useHashRoute } from "./router";
@@ -21,6 +21,7 @@ function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [externalRefreshSignal, setExternalRefreshSignal] = useState(0);
+  const [, setTokenRevision] = useState(0);
 
   const live = useLiveStatus(!needsToken);
 
@@ -61,6 +62,13 @@ function AppShell() {
 
   const handleTokenSubmitted = () => {
     setNeedsToken(false);
+    setTokenRevision((n) => n + 1);
+    void live.refreshNow();
+  };
+
+  const handleSignOut = () => {
+    clearAdminToken();
+    setTokenRevision((n) => n + 1);
     void live.refreshNow();
   };
 
@@ -74,6 +82,7 @@ function AppShell() {
         onCycleTheme={cycleTheme}
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onRefreshStatus={live.refreshNow}
+        onSignOut={handleSignOut}
       />
 
       <div className="flex-1">

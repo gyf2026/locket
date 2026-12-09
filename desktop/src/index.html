@@ -27,13 +27,34 @@
         <p id="connection-detail" class="muted" hidden></p>
       </div>
       <div id="setup-panel">
-        <p id="setup-hint" class="muted" data-i18n>请粘贴控制台生成的一次性配对链接完成授权。</p>
-        <form id="pair-form" class="pair-row">
-          <input id="pair-url" type="url" autocomplete="off" placeholder="粘贴控制台生成的一次性配对链接">
-          <button id="pair-submit" type="submit" class="primary" data-i18n>配对并连接</button>
-        </form>
+        <div class="setup-option">
+          <h3 data-i18n>使用本机服务（推荐）</h3>
+          <p class="muted" data-i18n>连接本机已运行或已安装的 Locket 后端（http://127.0.0.1:8765）。</p>
+          <div class="actions setup-actions">
+            <button id="use-local" type="button" class="primary" data-i18n>使用本机服务</button>
+          </div>
+          <p id="local-progress" class="muted" hidden></p>
+          <div id="local-protected-hint" class="install-confirm" hidden>
+            <p id="local-protected-text"></p>
+          </div>
+          <div id="install-confirm" class="install-confirm" hidden>
+            <p id="install-confirm-text" data-i18n>未检测到本机 Locket 服务，是否立即一键安装到本地并启动？</p>
+            <p id="install-target-dir" class="muted"></p>
+            <div class="actions setup-actions">
+              <button id="install-confirm-yes" type="button" class="primary" data-i18n>立即安装并启动</button>
+              <button id="install-confirm-no" type="button" data-i18n>取消</button>
+            </div>
+          </div>
+        </div>
+        <div class="setup-option">
+          <h3 data-i18n>连接其他终端</h3>
+          <p id="setup-hint" class="muted" data-i18n>请粘贴控制台生成的一次性配对链接完成授权。</p>
+          <form id="pair-form" class="pair-row">
+            <input id="pair-url" type="url" autocomplete="off" placeholder="粘贴控制台生成的一次性配对链接">
+            <button id="pair-submit" type="submit" class="primary" data-i18n>配对并连接</button>
+          </form>
+        </div>
         <div class="actions setup-actions">
-          <button id="import" type="button" data-i18n>导入配置文件</button>
           <button id="cancel-reauth" type="button" data-i18n hidden>取消</button>
         </div>
       </div>

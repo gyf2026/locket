@@ -8,6 +8,19 @@ const english = new Map(Object.entries({
   "最小化": "Minimize",
   "后端连接": "Server connection",
   "使用本机服务": "Use local server",
+  "使用本机服务（推荐）": "Use local server (Recommended)",
+  "连接本机已运行或已安装的 Locket 后端（http://127.0.0.1:8765）。": "Connect to a running or installed local Locket server (http://127.0.0.1:8765).",
+  "连接其他终端": "Connect to another device",
+  "未检测到本机 Locket 服务，是否立即一键安装到本地并启动？": "No local Locket server detected. Install locally and start it now?",
+  "立即安装并启动": "Install & start",
+  "显示窗口": "Show window",
+  "隐藏窗口": "Hide window",
+  "开始录音": "Start recording",
+  "退出": "Quit",
+  "未找到本机 Locket 后端。": "No local Locket server found.",
+  "无法读取已保存的连接，请重新配置。": "Could not read the saved connection. Set it up again.",
+  "请先选择本机服务，或粘贴配对链接完成授权。": "Select the local server or paste a pairing link first.",
+  "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。": "The local server requires a token. Generate a one-time pairing link from its console and paste it below.",
   "导入配置文件": "Import connection file",
   "配对并连接": "Pair & connect",
   "粘贴控制台生成的一次性配对链接": "Paste the one-time pairing link from the console",
@@ -118,6 +131,8 @@ const dynamicEnglish = [
   [/^无法开始录音，请检查麦克风权限。(.*)$/s, "Could not start recording. Check microphone permissions.$1"],
   [/^已录制 (\d+) 秒$/, (_, seconds) => `${seconds}s recorded`],
   [/^声纹上传失败（HTTP (\d+)）$/, "Voiceprint upload failed (HTTP $1)."],
+  [/^安装目录：(.+)$/, "Install folder: $1"],
+  [/^本机服务已开启令牌保护，请前往控制台（(.+)）生成一次性配对链接并粘贴到下方。$/, "The local server requires a token. Open the console ($1), generate a one-time pairing link, and paste it below."],
 ];
 
 function translateRecorder(text, language) {

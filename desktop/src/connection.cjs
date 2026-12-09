@@ -52,7 +52,7 @@ function readConnection(raw) {
       via: raw.via || "local",
       name,
       server: url.origin,
-      console: Boolean(raw.console ?? raw.console_token ?? !raw.recording_token),
+      console: Boolean(raw.console ?? true),
     };
     if (raw.recording_token) config.recording_token = raw.recording_token;
     if (raw.console_token) config.console_token = raw.console_token;

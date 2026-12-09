@@ -9,13 +9,15 @@ import { packager } from "@electron/packager";
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(directory);
 const [platform = process.platform, arch = process.arch] = process.argv.slice(2);
-if (!["darwin", "win32"].includes(platform) || !["arm64", "x64"].includes(arch)) {
-  throw new Error("Usage: npm run package -- darwin|win32 arm64|x64");
+if (!["darwin", "win32", "linux"].includes(platform) || !["arm64", "x64"].includes(arch)) {
+  throw new Error("Usage: npm run package -- darwin|win32|linux arm64|x64");
 }
 const pkg = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
 const staging = await mkdtemp(path.join(tmpdir(), "locket-recorder-build-"));
 const out = path.join(directory, "dist");
-const baseName = `recorder-locket-${platform === "darwin" ? "macos" : "windows"}-${arch}.zip`;
+const platformLabel = platform === "darwin" ? "macos" : platform === "win32" ? "windows" : "linux";
+const ext = platform === "linux" ? "tar.gz" : "zip";
+const baseName = `recorder-locket-${platformLabel}-${arch}.${ext}`;
 const archive = path.join(out, baseName);
 const pendingArchive = path.join(out, `.${process.pid}-${baseName}`);
 const installerBase = "recorder-locket-windows-x64-setup";
@@ -30,10 +32,10 @@ try {
   await cp(path.join(directory, "package.json"), path.join(src, "package.json"));
   const [result] = await packager({
     dir: src, platform, arch, out: path.join(staging, "packed"),
-    name: "Locket Recorder", executableName: "Locket Recorder",
+    name: "Locket Recorder", executableName: platform === "linux" ? "locket-recorder" : "Locket Recorder",
     appBundleId: "com.locket.recorder", appVersion: pkg.version,
     electronVersion: pkg.devDependencies.electron, asar: true,
-    extraResource: ["LICENSE", "NOTICE", platform === "darwin" ? "install.sh" : "install.ps1"]
+    extraResource: ["LICENSE", "NOTICE", platform === "win32" ? "install.ps1" : "install.sh"]
       .map(file => path.join(root, file)),
     usageDescription: { Microphone: "Locket records only while you have explicitly enabled recording." },
   });
@@ -41,7 +43,7 @@ try {
     const app = path.join(result, "Locket Recorder.app");
     execFileSync("codesign", ["--force", "--sign", "-", "--deep", app], { stdio: "inherit" });
     execFileSync("ditto", ["-c", "-k", "--norsrc", "--keepParent", app, pendingArchive], { stdio: "inherit" });
-  } else {
+  } else if (platform === "win32") {
     const python = process.platform === "win32" ? "python" : "python3";
     execFileSync(python, [path.join(directory, "package-windows.py"), result, pendingArchive], { stdio: "inherit" });
     if (process.platform === "win32" && arch === "x64") {
@@ -62,6 +64,8 @@ try {
       await rename(pendingInstaller, installer);
       console.log(installer);
     }
+  } else {
+    execFileSync("tar", ["-czf", pendingArchive, "-C", path.dirname(result), path.basename(result)], { stdio: "inherit" });
   }
   await rename(pendingArchive, archive);
   console.log(archive);

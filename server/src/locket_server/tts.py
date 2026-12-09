@@ -58,7 +58,7 @@ class FakeTTS:
         return "fake"
 
 
-def ensure_model(models_dir: Path, url: str) -> Path:
+def ensure_model(models_dir: Path, url: str, *, mirror: str = "") -> Path:
     """下载并解压 sherpa-onnx 的 TTS 模型包,返回模型目录。"""
     name = Path(urlparse(url).path).name.removesuffix(".tar.bz2")
     target = Path(models_dir) / "tts" / name
@@ -66,26 +66,42 @@ def ensure_model(models_dir: Path, url: str) -> Path:
         return target
     import httpx
 
+    from .mirrors import resolve_github_urls
+
     target.parent.mkdir(parents=True, exist_ok=True)
     archive = target.parent / (name + ".tar.bz2.part")
-    log.info("首次使用 TTS,下载模型(约 170MB)自 %s", urlparse(url).hostname)
-    with httpx.stream("GET", url, follow_redirects=True, timeout=120) as resp:
-        resp.raise_for_status()
-        with archive.open("wb") as f:
-            for chunk in resp.iter_bytes(1 << 16):
-                f.write(chunk)
-    with tarfile.open(archive, "r:bz2") as tar:
-        tar.extractall(target.parent, filter="data")
-    archive.unlink()
-    return target
+    candidates = resolve_github_urls(url, mirror) or [url]
+    last_err: Exception | None = None
+    for idx, candidate in enumerate(candidates):
+        log.info("首次使用 TTS,下载模型(约 170MB)自 %s", urlparse(candidate).hostname)
+        try:
+            with httpx.stream("GET", candidate, follow_redirects=True, timeout=120) as resp:
+                resp.raise_for_status()
+                with archive.open("wb") as f:
+                    for chunk in resp.iter_bytes(1 << 16):
+                        f.write(chunk)
+            with tarfile.open(archive, "r:bz2") as tar:
+                tar.extractall(target.parent, filter="data")
+            archive.unlink(missing_ok=True)
+            return target
+        except Exception as err:  # noqa: BLE001 - 网络、镜像异常时尝试一次备用地址
+            last_err = err
+            archive.unlink(missing_ok=True)
+            if idx + 1 < len(candidates):
+                log.warning("从 %s 下载 TTS 模型失败 (%s)，尝试备用地址", urlparse(candidate).hostname, err)
+    assert last_err is not None
+    raise last_err
 
 
 class SherpaTTS:
-    def __init__(self, models_dir: Path, url: str, speed: float = 1.0, threads: int = 2) -> None:
+    def __init__(
+        self, models_dir: Path, url: str, speed: float = 1.0, threads: int = 2, *, mirror: str = "",
+    ) -> None:
         self.models_dir = Path(models_dir)
         self.url = url
         self.speed = speed
         self.threads = threads
+        self.mirror = mirror
         self._tts: Any = None
         self._lock = threading.Lock()
 
@@ -93,7 +109,7 @@ class SherpaTTS:
         if self._tts is None:
             import sherpa_onnx as so
 
-            d = ensure_model(self.models_dir, self.url)
+            d = ensure_model(self.models_dir, self.url, mirror=self.mirror)
             fsts = ",".join(str(d / f) for f in ("date.fst", "number.fst", "phone.fst") if (d / f).exists())
             vits = so.OfflineTtsVitsModelConfig(
                 model=str(d / "model.onnx"),
@@ -149,4 +165,4 @@ def build_tts(cfg: Config) -> TTS:
     check_consent(cfg)
     if cfg.tts.provider == "cloud":
         return CloudTTS(cfg.tts.cloud, cfg.tts.voice)
-    return SherpaTTS(cfg.models_dir, cfg.tts.model_url, cfg.tts.speed)
+    return SherpaTTS(cfg.models_dir, cfg.tts.model_url, cfg.tts.speed, mirror=cfg.updates.mirror)

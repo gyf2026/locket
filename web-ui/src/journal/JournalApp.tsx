@@ -52,23 +52,45 @@ export function JournalApp({
   const [organizing, setOrganizing] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
-  const navItems: Array<{ view: JournalView; label: string; icon: React.ReactNode }> = [
-    { view: "timeline", label: t("时间线"), icon: <BookOpen className="h-4 w-4" aria-hidden="true" /> },
-    { view: "projects", label: t("项目进展"), icon: <FolderKanban className="h-4 w-4" aria-hidden="true" /> },
-    { view: "topics", label: t("主题"), icon: <Hash className="h-4 w-4" aria-hidden="true" /> },
-    { view: "people", label: t("人物"), icon: <Users className="h-4 w-4" aria-hidden="true" /> },
-    { view: "sources", label: t("来源"), icon: <Layers className="h-4 w-4" aria-hidden="true" /> },
+  const navGroups: Array<{
+    key: string;
+    label: string;
+    items: Array<{ view: JournalView; label: string; icon: React.ReactNode }>;
+  }> = [
     {
-      view: "commitments",
-      label: t("待办与决定"),
-      icon: <ClipboardCheck className="h-4 w-4" aria-hidden="true" />,
+      key: "daily",
+      label: t("日常"),
+      items: [
+        { view: "timeline", label: t("时间线"), icon: <BookOpen className="h-4 w-4" aria-hidden="true" /> },
+        {
+          view: "commitments",
+          label: t("待办与决定"),
+          icon: <ClipboardCheck className="h-4 w-4" aria-hidden="true" />,
+        },
+        { view: "projects", label: t("项目进展"), icon: <FolderKanban className="h-4 w-4" aria-hidden="true" /> },
+      ],
     },
-    { view: "search", label: t("检索"), icon: <Search className="h-4 w-4" aria-hidden="true" /> },
-    { view: "ask", label: t("问记忆"), icon: <MessageSquare className="h-4 w-4" aria-hidden="true" /> },
     {
-      view: "profile",
-      label: t("长期画像"),
-      icon: <UserCircle2 className="h-4 w-4" aria-hidden="true" />,
+      key: "explore",
+      label: t("探索"),
+      items: [
+        { view: "search", label: t("检索"), icon: <Search className="h-4 w-4" aria-hidden="true" /> },
+        { view: "ask", label: t("问记忆"), icon: <MessageSquare className="h-4 w-4" aria-hidden="true" /> },
+        { view: "topics", label: t("主题"), icon: <Hash className="h-4 w-4" aria-hidden="true" /> },
+        { view: "people", label: t("人物"), icon: <Users className="h-4 w-4" aria-hidden="true" /> },
+        { view: "sources", label: t("来源"), icon: <Layers className="h-4 w-4" aria-hidden="true" /> },
+      ],
+    },
+    {
+      key: "mine",
+      label: t("我的"),
+      items: [
+        {
+          view: "profile",
+          label: t("长期画像"),
+          icon: <UserCircle2 className="h-4 w-4" aria-hidden="true" />,
+        },
+      ],
     },
   ];
 
@@ -184,24 +206,31 @@ export function JournalApp({
         <aside className="flex shrink-0 flex-col gap-4 md:sticky md:top-20 md:w-56">
           <nav
             aria-label={t("记忆仓库")}
-            className="flex gap-1.5 overflow-x-auto pb-1 md:flex-col md:overflow-visible md:pb-0"
+            className="flex gap-1.5 overflow-x-auto pb-1 md:flex-col md:gap-3 md:overflow-visible md:pb-0"
           >
-            {navItems.map((item) => {
-              const active = route.view === item.view;
-              return (
-                <button
-                  key={item.view}
-                  type="button"
-                  onClick={() => navigateTo(`#/journal/${item.view}`)}
-                  className={`lk-btn justify-start px-3 py-2 text-sm whitespace-nowrap ${
-                    active ? "lk-btn-primary" : "lk-btn-ghost"
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+            {navGroups.map((group) => (
+              <div key={group.key} className="contents md:flex md:flex-col md:gap-1">
+                <div className="hidden px-3 pt-1 pb-0.5 text-[11px] font-medium tracking-wider text-[var(--text-muted)] md:block">
+                  {group.label}
+                </div>
+                {group.items.map((item) => {
+                  const active = route.view === item.view;
+                  return (
+                    <button
+                      key={item.view}
+                      type="button"
+                      onClick={() => navigateTo(`#/journal/${item.view}`)}
+                      className={`lk-btn justify-start px-3 py-2 text-sm whitespace-nowrap ${
+                        active ? "lk-btn-primary" : "lk-btn-ghost"
+                      }`}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
 
           {/* Subtle bottom rail organize status card */}

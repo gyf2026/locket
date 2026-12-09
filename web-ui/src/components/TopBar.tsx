@@ -3,6 +3,7 @@ import {
   ArrowUpCircle,
   Command,
   Languages,
+  LogOut,
   Mic,
   MicOff,
   Monitor,
@@ -13,7 +14,7 @@ import {
   Sun,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import { apiGet, apiPost } from "../lib/api";
+import { apiGet, apiPost, getAdminToken } from "../lib/api";
 import type { ThemePreference } from "../lib/theme";
 import type { InputSourceStatus, StatusResponse } from "../lib/types";
 import { navigateTo, type AppMode } from "../router";
@@ -31,6 +32,7 @@ export interface TopBarProps {
   onCycleTheme: () => void;
   onOpenCommandPalette: () => void;
   onRefreshStatus: () => Promise<void>;
+  onSignOut?: () => void;
 }
 
 export function TopBar({
@@ -41,6 +43,7 @@ export function TopBar({
   onCycleTheme,
   onOpenCommandPalette,
   onRefreshStatus,
+  onSignOut,
 }: TopBarProps) {
   const { t, lang, toggleLang } = useI18n();
   const { toast, showError } = useToast();
@@ -122,6 +125,26 @@ export function TopBar({
       setBusyKey(null);
     }
   };
+
+  const handleEnableMic = async () => {
+    setBusyKey("__enable_mic__");
+    try {
+      await apiPost("/api/admin/mic", { enabled: true });
+      toast(t("已打开麦克风"));
+      await Promise.all([loadInputs(), onRefreshStatus()]);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const hasToken = Boolean(getAdminToken());
+  const canEnableMicFromPopover =
+    Boolean(status?.mic) &&
+    !status?.mic.enabled &&
+    status?.mic.state !== "local_client" &&
+    !status?.storage?.in_container;
 
   const usableInputs = inputs.filter((i) => i.kind !== "mic" || i.enabled);
   const canPauseAll = usableInputs.some((i) => !i.paused);
@@ -224,6 +247,11 @@ export function TopBar({
                     {inputs.map((item) => {
                       const label = item.name === "mic" ? t("电脑麦克风") : item.name;
                       const isMicDisabled = item.kind === "mic" && !item.enabled;
+                      const showEnableMic =
+                        isMicDisabled &&
+                        item.state !== "local_client" &&
+                        status?.mic?.state !== "local_client" &&
+                        !status?.storage?.in_container;
                       return (
                         <div
                           key={item.name}
@@ -233,24 +261,51 @@ export function TopBar({
                             <div className="truncate text-xs font-medium">{label}</div>
                             <div className="mt-1">{inputStatusBadge(item, t)}</div>
                           </div>
-                          {!isMicDisabled && (
+                          {showEnableMic ? (
                             <Button
                               size="sm"
-                              variant={item.paused ? "primary" : "default"}
+                              variant="primary"
                               disabled={busyKey !== null}
-                              onClick={() => toggleSourcePause(!item.paused, item.name)}
+                              onClick={() => void handleEnableMic()}
                             >
-                              {item.paused ? (
-                                <Play className="h-3 w-3" aria-hidden="true" />
-                              ) : (
-                                <Pause className="h-3 w-3" aria-hidden="true" />
-                              )}
-                              <span>{item.paused ? t("恢复接收") : t("暂停接收")}</span>
+                              <Mic className="h-3 w-3" aria-hidden="true" />
+                              <span>{t("开启麦克风")}</span>
                             </Button>
+                          ) : (
+                            !isMicDisabled && (
+                              <Button
+                                size="sm"
+                                variant={item.paused ? "primary" : "default"}
+                                disabled={busyKey !== null}
+                                onClick={() => toggleSourcePause(!item.paused, item.name)}
+                              >
+                                {item.paused ? (
+                                  <Play className="h-3 w-3" aria-hidden="true" />
+                                ) : (
+                                  <Pause className="h-3 w-3" aria-hidden="true" />
+                                )}
+                                <span>{item.paused ? t("恢复接收") : t("暂停接收")}</span>
+                              </Button>
+                            )
                           )}
                         </div>
                       );
                     })}
+                  </div>
+                )}
+
+                {inputs.length === 0 && canEnableMicFromPopover && (
+                  <div className="mt-2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      className="w-full"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleEnableMic()}
+                    >
+                      <Mic className="h-3 w-3" aria-hidden="true" />
+                      <span>{t("开启麦克风")}</span>
+                    </Button>
                   </div>
                 )}
 
@@ -314,6 +369,19 @@ export function TopBar({
             <Languages className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{lang === "en" ? "中文" : "EN"}</span>
           </Button>
+
+          {hasToken && onSignOut && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={onSignOut}
+              title={t("退出登录")}
+              aria-label={t("退出登录")}
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">{t("退出")}</span>
+            </Button>
+          )}
         </div>
       </div>
     </header>

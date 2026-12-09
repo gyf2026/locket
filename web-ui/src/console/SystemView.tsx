@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Archive,
+  ArrowRight,
   ArrowUpCircle,
   ChevronDown,
   Download,
@@ -10,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   Shield,
+  Stethoscope,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -29,13 +31,15 @@ import type {
   ArchivePreview,
   AutostartStatus,
   BackupItem,
+  DoctorCheckItem,
+  DoctorReport,
   SettingsResponse,
   TrashItem,
   TrashResponse,
   UpdateStatusResponse,
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import { navigateTo, type ParsedRoute } from "../router";
+import { navigateTo, resolveLegacyHash, type ParsedRoute } from "../router";
 import { useConsoleAction } from "./consoleHelpers";
 
 type SystemTab = "general" | "transfer" | "recovery";
@@ -121,6 +125,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [trashHasMore, setTrashHasMore] = useState(false);
   const [loadingMoreTrash, setLoadingMoreTrash] = useState(false);
   const [busyTrashId, setBusyTrashId] = useState<number | null>(null);
+
+  // Doctor state
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [runningDoctor, setRunningDoctor] = useState(false);
+  const [doctorError, setDoctorError] = useState("");
 
   const loadData = useCallback(async () => {
     try {
@@ -439,6 +448,46 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       enabled ? t("已设为登录后自动运行") : t("已取消开机自动运行"),
     );
     await loadData();
+  };
+
+  const handleRunDoctor = async () => {
+    if (runningDoctor) return;
+    setRunningDoctor(true);
+    setDoctorError("");
+    try {
+      const report = await apiGet<DoctorReport>("/api/admin/doctor");
+      setDoctorReport(report);
+    } catch (err) {
+      setDoctorError(err instanceof Error ? tb(err.message) : String(err));
+      showError(err);
+    } finally {
+      setRunningDoctor(false);
+    }
+  };
+
+  const doctorActionHash = (item: DoctorCheckItem): string | null => {
+    if (item.action_hash) return item.action_hash;
+    if (item.page) return resolveLegacyHash(`#/${item.page}`) ?? `#/${item.page}`;
+    const key = `${item.id ?? ""} ${item.name}`.toLowerCase();
+    if (key.includes("asr") || key.includes("whisper") || key.includes("sensevoice")) {
+      return "#/console/models?tab=asr";
+    }
+    if (key.includes("search") || key.includes("embed") || key.includes("semantic")) {
+      return "#/console/models?tab=search";
+    }
+    if (key.includes("llm") || key.includes("organizer")) {
+      return "#/console/models";
+    }
+    if (key.includes("mic") || key.includes("portaudio") || key.includes("audio")) {
+      return "#/console/devices?tab=capture";
+    }
+    if (key.includes("tailscale") || key.includes("network") || key.includes("lan") || key.includes("port")) {
+      return "#/console/devices?tab=network";
+    }
+    if (key.includes("agent") || key.includes("mcp") || key.includes("connect")) {
+      return "#/console/agents";
+    }
+    return null;
   };
 
   const handleExport = async () => {
@@ -916,6 +965,90 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               </div>
             </Card>
           )}
+
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <Stethoscope className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                <span>{t("运行环境体检")}</span>
+              </span>
+            }
+            subtitle={t("按需检测端口服务、存储持久化、麦克风、本地模型、大模型连通性及 Agent 接入状态（仅在点击时执行，无后台探针）。")}
+            actions={
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={runningDoctor}
+                onClick={() => void handleRunDoctor()}
+              >
+                {runningDoctor ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Stethoscope className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{doctorReport ? t("重新体检") : t("开始体检")}</span>
+              </Button>
+            }
+          >
+            {doctorError && <Banner tone="bad">{doctorError}</Banner>}
+            {!doctorReport && !doctorError && (
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {t("点击右上角「开始体检」即时诊断当前运行环境与各项模块配置。")}
+              </p>
+            )}
+            {doctorReport && (
+              <div className="space-y-2.5">
+                {(doctorReport.checks ?? []).map((item, idx) => {
+                  const st = (item.status || "").toLowerCase();
+                  const tone =
+                    st === "ok" || st === "pass"
+                      ? "ok"
+                      : st === "warn" || st === "warning"
+                        ? "warn"
+                        : st === "fail" || st === "error"
+                          ? "bad"
+                          : "neutral";
+                  const statusLabel =
+                    tone === "ok"
+                      ? t("正常")
+                      : tone === "warn"
+                        ? t("注意")
+                        : tone === "bad"
+                          ? t("异常")
+                          : t("跳过");
+                  const hash = doctorActionHash(item);
+                  const detailText = item.detail || item.message || "";
+                  return (
+                    <div
+                      key={item.id || `${item.name}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={tone}>{statusLabel}</Badge>
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {tb(item.label || item.name)}
+                          </span>
+                        </div>
+                        {detailText && (
+                          <p className="m-0 text-xs text-[var(--text-muted)]">{tb(detailText)}</p>
+                        )}
+                        {item.hint && (
+                          <p className="m-0 text-xs text-[var(--accent)]">{tb(item.hint)}</p>
+                        )}
+                      </div>
+                      {hash && (
+                        <Button size="sm" variant="ghost" onClick={() => navigateTo(hash)}>
+                          <span>{t("前往检查")}</span>
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
 
           <Card
             title={

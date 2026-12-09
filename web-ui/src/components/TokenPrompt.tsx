@@ -12,10 +12,11 @@ export interface TokenPromptProps {
 export function TokenPrompt({ onSubmitted }: TokenPromptProps) {
   const { t } = useI18n();
   const [value, setValue] = useState(() => getAdminToken());
+  const [remember, setRemember] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setAdminToken(value);
+    setAdminToken(value, remember);
     onSubmitted();
   };
 
@@ -52,22 +53,34 @@ export function TokenPrompt({ onSubmitted }: TokenPromptProps) {
             {t(" 的令牌。")}
           </p>
           <p className="m-0 text-xs text-[var(--text-muted)]">
-            {t("令牌只保存在这个浏览器标签页里,关闭后失效。")}
+            {remember
+              ? t("令牌将保存在此浏览器的本地存储中，直到你退出登录。")
+              : t("令牌只保存在这个浏览器标签页里,关闭后失效。")}
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-4 flex flex-wrap items-center gap-2">
-          <input
-            type="password"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder="lk_…"
-            autoComplete="off"
-            className="lk-input min-w-56 flex-1"
-          />
-          <Button type="submit" variant="primary">
-            {t("进入")}
-          </Button>
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder="lk_…"
+              autoComplete="off"
+              className="lk-input min-w-56 flex-1"
+            />
+            <Button type="submit" variant="primary">
+              {t("进入")}
+            </Button>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => setRemember(e.target.checked)}
+            />
+            <span>{t("在此浏览器记住登录")}</span>
+          </label>
         </form>
       </Card>
     </div>

@@ -16,6 +16,9 @@ let current;
 let busy = false;
 let reauthorizing = false;
 let connecting = false;
+let localInstallPrompt = null;
+let localProtectedConsoleUrl = "";
+let progressMessage = "";
 let capture;
 let packets = [];
 let startedAt = 0;
@@ -52,6 +55,7 @@ function applyLanguage() {
   ui.language.lang = language === "zh" ? "en" : "zh-CN";
   for (const [node, label] of labels) node.textContent = t(label);
   ui["pair-url"].placeholder = t(pairPlaceholder);
+  void api.setLanguage?.(language)?.catch?.(() => {});
   message(errorMessage);
   render();
 }
@@ -70,6 +74,7 @@ function render(status = current) {
   ui["cancel-reauth"].disabled = busy;
 
   const isConnected = Boolean(current?.connected);
+  const canOpenConsole = Boolean(config?.console && (isConnected || current?.paused));
   ui["status-pill"].textContent = t(connecting && !isConnected ? "正在连接…" : isConnected ? "已连接" : "未连接");
   ui["status-pill"].className = `status-pill ${isConnected ? "is-connected" : "is-disconnected"}`;
   ui["server-summary"].textContent = config ? `${viaLabel(config)} · ${config.server}` : "";
@@ -77,7 +82,24 @@ function render(status = current) {
   ui["connection-detail"].hidden = !detail;
   ui["connection-detail"].textContent = t(detail);
 
-  ui.import.disabled = ui["pair-url"].disabled = ui["pair-submit"].disabled = busy || Boolean(capture) || isVoiceActive;
+  const setupDisabled = busy || Boolean(capture) || isVoiceActive;
+  ui["use-local"].disabled = setupDisabled;
+  ui["install-confirm-yes"].disabled = setupDisabled;
+  ui["install-confirm-no"].disabled = setupDisabled;
+  ui["pair-url"].disabled = ui["pair-submit"].disabled = setupDisabled;
+
+  ui["install-confirm"].hidden = !localInstallPrompt;
+  ui["install-target-dir"].hidden = !localInstallPrompt?.targetDir;
+  ui["install-target-dir"].textContent = localInstallPrompt?.targetDir
+    ? t(`安装目录：${localInstallPrompt.targetDir}`)
+    : "";
+  ui["local-protected-hint"].hidden = !localProtectedConsoleUrl;
+  ui["local-protected-text"].textContent = localProtectedConsoleUrl
+    ? t(`本机服务已开启令牌保护，请前往控制台（${localProtectedConsoleUrl}）生成一次性配对链接并粘贴到下方。`)
+    : "";
+  ui["local-progress"].hidden = !(showSetup && progressMessage);
+  ui["local-progress"].textContent = progressMessage ? t(progressMessage) : "";
+
   ui.record.disabled = busy || !isConnected || isVoiceActive;
   ui.record.textContent = t(capture ? "停止录音" : "开始录音并上传");
   ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
@@ -102,9 +124,9 @@ function render(status = current) {
   ui["voice-close"].disabled = voiceBusy;
   ui["voice-done"].hidden = !voiceDoneResult;
   ui["voice-open-console"].hidden = !voiceDoneResult || !config?.console;
-  ui["voice-open-console"].disabled = busy || !isConnected || voiceBusy;
+  ui["voice-open-console"].disabled = busy || !canOpenConsole || voiceBusy;
 
-  ui.admin.disabled = busy || !isConnected || !config?.console;
+  ui.admin.disabled = busy || !canOpenConsole;
   ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken;
   ui["console-tip"].textContent = t(tokenCopied ? "令牌已复制，请粘贴到网页控制台的登录框。" : consoleTip);
   const { pending, uploading, error } = current?.upload || {};
@@ -120,6 +142,7 @@ async function task(action) {
   try {
     await action();
   } catch (error) {
+    progressMessage = "";
     message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
   } finally {
     busy = false;
@@ -279,6 +302,7 @@ async function cancelVoiceSample(errorMsg = "") {
       await start();
     }
   } catch (error) {
+    progressMessage = "";
     message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
   } finally {
     voiceBusy = false;
@@ -370,29 +394,69 @@ ui.language.onclick = () => {
 ui.reauth.onclick = () => {
   if (busy || capture) return;
   reauthorizing = true;
+  localInstallPrompt = null;
+  localProtectedConsoleUrl = "";
+  progressMessage = "";
   message("");
   render();
-  ui["pair-url"].focus();
+  ui["use-local"].focus();
 };
 ui["cancel-reauth"].onclick = () => {
   if (busy) return;
   reauthorizing = false;
+  localInstallPrompt = null;
+  localProtectedConsoleUrl = "";
+  progressMessage = "";
   message("");
   render();
 };
-ui.import.onclick = () => task(async () => {
-  const before = current?.config;
-  const status = await api.importConfig(language);
+ui["use-local"].onclick = () => task(async () => {
+  localInstallPrompt = null;
+  localProtectedConsoleUrl = "";
+  progressMessage = "";
+  const result = await api.checkLocal();
+  if (result?.state === "not_installed") {
+    localInstallPrompt = { targetDir: result.targetDir || "" };
+    return;
+  }
+  if (result?.state === "protected") {
+    localProtectedConsoleUrl = result.consoleUrl || "http://127.0.0.1:8765";
+    ui["pair-url"].focus();
+    return;
+  }
   tokenCopied = false;
-  if (status.config && status.config !== before) reauthorizing = false;
-  render(status);
-  if (!status.connected && status.config && (before !== status.config || !before)) await connect();
+  reauthorizing = false;
+  progressMessage = "";
+  if (result?.status) render(result.status);
 });
+ui["install-confirm-yes"].onclick = () => task(async () => {
+  progressMessage = "";
+  const result = await api.installLocal();
+  localInstallPrompt = null;
+  if (result?.state === "protected") {
+    localProtectedConsoleUrl = result.consoleUrl || "http://127.0.0.1:8765";
+    ui["pair-url"].focus();
+    return;
+  }
+  tokenCopied = false;
+  reauthorizing = false;
+  progressMessage = "";
+  if (result?.status) render(result.status);
+});
+ui["install-confirm-no"].onclick = () => {
+  if (busy) return;
+  localInstallPrompt = null;
+  progressMessage = "";
+  render();
+};
 ui["pair-form"].onsubmit = event => {
   event.preventDefault();
   void task(async () => {
     const status = await api.pairWithUrl(ui["pair-url"].value);
     ui["pair-url"].value = "";
+    localInstallPrompt = null;
+    localProtectedConsoleUrl = "";
+    progressMessage = "";
     tokenCopied = false;
     reauthorizing = false;
     render(status);
@@ -425,12 +489,18 @@ ui["voice-stop"].onclick = () => { void stopAndUploadVoiceSample(); };
 ui["voice-cancel"].onclick = () => { void cancelVoiceSample(); };
 ui["voice-open-console"].onclick = () => task(() => api.openConsole("/console/models?tab=voice"));
 api.onProgress(text => {
+  progressMessage = text === "已连接" ? "" : (text || "");
   if (current && text === "已连接" && !current.connected) {
-    render({ ...current, connected: true, connectionDetail: "" });
+    render({ ...current, connected: true, paused: false, connectionDetail: "" });
+  } else {
+    render();
   }
 });
 api.onStatus(next => { render(next); });
 api.onQueue(upload => { if (current) render({ ...current, upload }); });
+api.onToggleRecording?.(shouldRecord => {
+  void task(() => shouldRecord ? start() : stop());
+});
 applyLanguage();
 void task(async () => {
   render(await api.status());

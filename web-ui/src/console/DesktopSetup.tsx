@@ -31,16 +31,6 @@ const DOWNLOADS = {
 
 const FUNNEL_PORTS = [8443, 10000, 443];
 
-function downloadConfig(config: { name: string }) {
-  const blob = new Blob([JSON.stringify(config, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = config.name + ".locket.json";
-  anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-}
-
 function pickInitialMode(access: AccessStatus): DesktopMode {
   const bases = access.desktop_bases;
   if (bases.some(item => item.via === "public" || item.via === "custom")) return "public";
@@ -79,7 +69,7 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
   const [selectedPublicUrl, setSelectedPublicUrl] = useState(publicBases[0]?.url ?? "");
   const [name, setName] = useState("");
   const [consoleAccess, setConsoleAccess] = useState(false);
-  const [creating, setCreating] = useState<"pair" | "config" | null>(null);
+  const [creating, setCreating] = useState(false);
   const [pairingUrl, setPairingUrl] = useState("");
 
   // Inline setup states
@@ -233,9 +223,9 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
     }
   };
 
-  const runConfigAction = async (kind: "pair" | "config") => {
+  const handleCreatePairing = async () => {
     if (creating) return;
-    setCreating(kind);
+    setCreating(true);
     try {
       let targetBase = readyBase;
       let lanNewlyEnabled = false;
@@ -264,42 +254,28 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
 
       if (!targetBase) return;
 
-      if (kind === "pair") {
-        const res = await apiPost<{ url: string }>("/api/admin/desktop/pair", {
-          platform,
-          name: name.trim(),
-          base: targetBase,
-          console: consoleAccess,
-        });
-        setPairingUrl(res.url);
-        toast(
-          lanNewlyEnabled
-            ? t("已开启局域网接入并生成配对链接，请重启服务后在客户端配对")
-            : funnelNewlyEnabled
-              ? t("已自动开启 Tailscale Funnel 并生成配对链接")
-              : t("一次性配对链接已生成"),
-        );
+      const res = await apiPost<{ url: string }>("/api/admin/desktop/pair", {
+        platform,
+        name: name.trim(),
+        base: targetBase,
+        console: consoleAccess,
+      });
+      setPairingUrl(res.url);
+      await onCreated();
+      if (lanNewlyEnabled) {
+        toast(t("已开启局域网接入并生成配对链接，请重启服务使其生效"));
+        await onRestart();
       } else {
-        const config = await apiPost<{ name: string }>("/api/admin/desktop/config", {
-          platform,
-          name: name.trim(),
-          base: targetBase,
-          console: consoleAccess,
-        });
-        downloadConfig(config);
         toast(
-          lanNewlyEnabled
-            ? t("已开启局域网接入并下载配置，请重启服务使其生效")
-            : funnelNewlyEnabled
-              ? t("已自动开启 Tailscale Funnel 并下载配置")
-              : t("接入配置已下载"),
+          funnelNewlyEnabled
+            ? t("已自动开启 Tailscale Funnel 并生成配对链接")
+            : t("一次性配对链接已生成"),
         );
       }
-      await onCreated();
     } catch (err) {
       showError(err);
     } finally {
-      setCreating(null);
+      setCreating(false);
     }
   };
 
@@ -372,7 +348,7 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
         </div>
 
         <p className="m-0 text-sm text-[var(--text-muted)]">
-          {t("本机、局域网与公网客户端均统一使用一次性配对链接授权：在下方生成链接后粘贴进客户端即可完成配对与连接测试（也可改为下载 JSON 配置文件）。")}
+          {t("同一台电脑可直接在桌面客户端选择「使用本机服务」，无需粘贴链接（若已开启令牌鉴权，则仍需生成配对链接）。连接其他电脑时，在下方生成一次性配对链接并粘贴进客户端即可。")}
         </p>
 
         {/* Step 2: Connection / pairing */}
@@ -573,7 +549,7 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
               className="space-y-3"
               onSubmit={event => {
                 event.preventDefault();
-                void runConfigAction("pair");
+                void handleCreatePairing();
               }}
             >
               {mode === "lan" && lanBases.length > 0 && access.restart_needed.length > 0 && (
@@ -665,8 +641,10 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
 
               <p className="m-0 text-xs text-[var(--text-muted)]">
                 {mode === "local"
-                  ? t("本机客户端也通过一次性配对链接授权；配对成功后控制台将显示为「本机」，自动关闭后台内置麦克风（显示「已启用本地客户端」），默认使用桌面客户端录音。此地址仅限本机使用（127.0.0.1）。")
-                  : t("一次性配对链接和配置文件均包含接入凭据，请只提供给你管理的客户端。")}
+                  ? access.require_access_token
+                    ? t("当前已开启令牌鉴权，本机客户端也需通过一次性配对链接授权；配对成功后将自动关闭后台内置麦克风（显示「已启用本地客户端」），默认使用桌面客户端录音。此地址仅限本机使用（127.0.0.1）。")
+                    : t("同一台电脑可直接在桌面客户端选择「使用本机服务」，无需粘贴链接。若需要重新绑定，也可生成本机一次性配对链接（127.0.0.1）。")
+                  : t("一次性配对链接包含接入凭据，请只提供给你管理的客户端。")}
                 {mode === "lan" && (" " + t("局域网 HTTP 会明文传输令牌，请仅在可信网络使用。"))}
                 {!access.network_enabled && (" " + t("当前已暂停网络录音，请在收音设置中恢复。"))}
               </p>
@@ -675,24 +653,16 @@ export function DesktopSetup({ platform, access, onCreated, onRefreshLive, onOpe
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={creating !== null || (canAutoFunnelInline && !funnelConfirm)}
+                  disabled={creating || (canAutoFunnelInline && !funnelConfirm)}
                 >
                   <Link2 className="h-4 w-4" aria-hidden="true" />
-                  {creating === "pair"
+                  {creating
                     ? t("正在生成配对链接…")
                     : canEnableLanInline
                       ? t("开启局域网并生成配对链接")
                       : canAutoFunnelInline
                         ? t("自动开启 Funnel 并生成配对链接")
                         : t("生成一次性配对链接")}
-                </Button>
-                <Button
-                  type="button"
-                  disabled={creating !== null || (canAutoFunnelInline && !funnelConfirm)}
-                  onClick={() => void runConfigAction("config")}
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  {creating === "config" ? t("正在生成配置…") : t("改为下载 JSON 配置")}
                 </Button>
                 {mode === "public" && publicBases.length > 0 && (
                   <Button type="button" size="sm" variant="ghost" onClick={onOpenNetwork}>

@@ -26,9 +26,25 @@ from .agent import MemoryAgent
 from .config import ESP32_CACHE_MAX_MINUTES, Config, ConsentRequired, in_container, is_local_url, public_https_origin, summary_vocabulary
 from .autostart import AutostartError
 from .autostart import current as autostart_current
-from .connect import CLIENTS, agent_prompt, client_setups, client_supports, mcp_url
+from .client_detect import (
+    apply_mcp_config,
+    detect_local_clients as scan_local_clients,
+    install_skill_for_client,
+    preflight_client_config,
+)
+from .connect import (
+    CLIENTS,
+    LOCAL_CLIENTS,
+    ONLINE_CLIENT_META,
+    ONLINE_CLIENTS,
+    agent_prompt,
+    client_setups,
+    client_supports,
+    mcp_url,
+)
 from .asr_models import (
     CATALOG,
+    LANGUAGE_CATALOG,
     MIRRORS,
     SENSEVOICE,
     SENSEVOICE_LANGUAGES,
@@ -37,7 +53,9 @@ from .asr_models import (
     mirror_url,
     model_label,
     official_url,
+    recommend_models,
 )
+from .doctor import run_doctor as _run_doctor
 from .llm import LLMError, OpenAICompatClient, pick_model
 from .network import Tailscale, TailscaleError, lan_addresses
 from .providers import (
@@ -275,6 +293,8 @@ class AdminService:
             "pending": next(iter(self._pending_asr), None),
             "mirror": cfg.asr.mirror,
             "mirrors": list(MIRRORS),
+            "recommended_for_language": recommend_models(cfg.asr.language),
+            "language_catalog": list(LANGUAGE_CATALOG),
             "cloud": {
                 "provider": cloud.provider,
                 "base_url": cloud.base_url,
@@ -431,8 +451,12 @@ class AdminService:
         self._admin(p)
         if model not in catalog_names():
             raise InvalidInput(f"本地模型只能是 {', '.join(catalog_names())}")
-        if language is not None and not re.fullmatch(r"[a-z]{0,3}", language):
-            raise InvalidInput("language 为语言代码(如 zh、en),留空为自动识别")
+        if language is not None:
+            language = language.strip().lower()
+            if language in {"auto", "other"}:
+                language = ""
+            if not re.fullmatch(r"[a-z]{0,3}", language):
+                raise InvalidInput("language 为语言代码(如 zh、en),留空为自动识别")
         if mirror is not None:
             self.set_asr_mirror(p, mirror)
         if language is None and model in self._pending_asr:
@@ -469,9 +493,10 @@ class AdminService:
     def set_asr_mirror(self, p: Principal, mirror: str) -> dict[str, Any]:
         self._admin(p)
         mirror = (mirror or "").strip().rstrip("/")
-        if mirror and (urlparse(mirror).scheme != "https" or not urlparse(mirror).hostname):
-            raise InvalidInput("下载源必须是 https:// 开头的地址,留空为 Hugging Face 官方")
-        return self._patch(p, "set_asr_mirror", {"asr.mirror": mirror}, f"mirror={urlparse(mirror).hostname or 'huggingface'}")
+        if mirror not in {"", "auto", "official"} and (urlparse(mirror).scheme != "https" or not urlparse(mirror).hostname):
+            raise InvalidInput("下载源必须是 auto、official、留空或 https:// 开头的地址")
+        detail = mirror if mirror in {"auto", "official"} else (urlparse(mirror).hostname or "huggingface")
+        return self._patch(p, "set_asr_mirror", {"asr.mirror": mirror}, f"mirror={detail}")
 
     def use_asr(self, p: Principal, provider: str) -> dict[str, Any]:
         """在本地和已配置好的云端 ASR 之间切换。"""
@@ -1004,6 +1029,73 @@ class AdminService:
                 self.rt.sources.set_local_client(self.store.active_local_desktop_recorder())
         self.store.add_admin_log(p.name, "revoke_connection", f"name={name}")
         return {"ok": True}
+
+    def detect_local_clients(self, p: Principal) -> dict[str, Any]:
+        """探测本机已安装的 AI 客户端与 IDE 及其配置/Skill 状态。"""
+        self._admin(p)
+        supported = not in_container()
+        local_clients = scan_local_clients() if supported else []
+        online_clients = [dict(ONLINE_CLIENT_META[cid]) for cid in ONLINE_CLIENTS]
+        return {
+            "supported": supported,
+            "local_clients": local_clients,
+            "online_clients": online_clients,
+        }
+
+    def apply_local_connection(
+        self,
+        p: Principal,
+        client: str,
+        name: str = "",
+        scopes: list[str] | None = None,
+        sync_policy: dict[str, Any] | None = None,
+        install_skill: bool = True,
+        via: str = "local",
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """为本机 AI 客户端创建接入、安全合并 MCP 配置并可选安装 Skill。"""
+        self._owner(p, "本机一键配置 AI 客户端")
+        if in_container():
+            raise InvalidInput("容器中无法直接写入本机客户端配置文件，请使用手动接入配置")
+        if client not in CLIENTS:
+            raise InvalidInput(f"客户端只能是 {'、'.join(CLIENTS)}")
+        if client not in LOCAL_CLIENTS:
+            raise InvalidInput(f"{client} 为线上客户端，请使用常规创建接入流程")
+        target_scopes = scopes if scopes is not None else ["read", "write"]
+        preflight_client_config(client)
+        conn = self.create_connection(
+            p, client, target_scopes, via=via, name=name, confirm=confirm, sync_policy=sync_policy,
+        )
+        try:
+            opt = self._option(p, client, via)
+            written = apply_mcp_config(
+                client,
+                conn["token"],
+                conn["url"],
+                server_dir=SERVER_DIR,
+                stdio=bool(opt.get("stdio")),
+            )
+            skill_path = install_skill_for_client(client) if install_skill else None
+        except Exception:
+            self.store.revoke_token(conn["name"])
+            raise
+        self.store.add_admin_log(
+            p.name,
+            "apply_local_connection",
+            f"name={conn['name']} client={client} config={written.get('config_path') or 'manual'} skill={bool(skill_path)}",
+        )
+        return {
+            "ok": True,
+            "connection": conn,
+            "applied": {
+                "config_path": written["config_path"],
+                "backup_path": written["backup_path"],
+                "auto_written": written["auto_written"],
+                "skill_installed": skill_path is not None,
+                "skill_path": str(skill_path) if skill_path is not None else None,
+                "note": written.get("note"),
+            },
+        }
 
     # ---- 设备 ----
 
@@ -1970,6 +2062,13 @@ class AdminService:
             raise InvalidInput(str(err)) from None
         self.store.add_admin_log(p.name, "set_tailscale", f"mode={mode}")
         return {"ok": True, "tailscale": st}
+
+    def doctor(self, p: Principal, *, probe: bool = False) -> dict[str, Any]:
+        self._admin(p)
+        return _run_doctor(self.rt.cfg, self.store, probe_llm=probe, probe_tailscale=probe)
+
+    def run_doctor(self, p: Principal, *, probe: bool = False) -> dict[str, Any]:
+        return self.doctor(p, probe=probe)
 
     def set_public_url(self, p: Principal, url: str) -> dict[str, Any]:
         self._owner(p, "设置公网地址")

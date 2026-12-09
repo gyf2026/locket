@@ -42,9 +42,13 @@ export function LlmConfigForm({
     startId === settings.llm.provider ? settings.llm.base_url : "",
   );
   // Single canonical modelValue state: dropdown updates it, manual input edits it directly.
-  const [modelValue, setModelValue] = useState(() =>
-    startId === settings.llm.provider ? settings.llm.model : "",
-  );
+  const [modelValue, setModelValue] = useState(() => {
+    const initial = presets.find((p) => p.id === startId) ?? presets[0];
+    if (initial && initial.id === settings.llm.provider && settings.llm.model) {
+      return settings.llm.model;
+    }
+    return initial?.suggested || "";
+  });
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [consentChecked, setConsentChecked] = useState(() => currentPreset?.consented ?? false);
   const [statusMessage, setStatusMessage] = useState("");
@@ -63,10 +67,53 @@ export function LlmConfigForm({
     if (!currentPreset) return;
     setApiKeyInput("");
     setBaseUrlInput(currentPreset.id === settings.llm.provider ? settings.llm.base_url : "");
-    setModelValue(currentPreset.id === settings.llm.provider ? settings.llm.model : "");
+    const nextModel =
+      currentPreset.id === settings.llm.provider && settings.llm.model
+        ? settings.llm.model
+        : currentPreset.suggested || "";
+    setModelValue(nextModel);
     setAvailableModels([]);
     setConsentChecked(Boolean(currentPreset.consented));
     setStatusMessage("");
+
+    if (!currentPreset.local) return;
+    let cancelled = false;
+    setLoadingModels(true);
+    apiPost<{ models: string[]; suggested?: string }>("/api/admin/llm/models", {
+      provider: currentPreset.id,
+      base_url: null,
+      api_key: null,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.models ?? [];
+        setAvailableModels(list);
+        const target = res.suggested || (nextModel && list.includes(nextModel) ? nextModel : "");
+        if (target) {
+          setModelValue(target);
+        } else if (!nextModel.trim() && list.length > 0) {
+          setModelValue(list[0]);
+        }
+        if (list.length > 0) {
+          setStatusMessage(
+            t("找到 {0} 个模型", list.length) +
+              (res.suggested ? t(",推荐 {0}", res.suggested) : ""),
+          );
+        } else {
+          setStatusMessage(t("已连接本机 Ollama，但尚未拉取模型（可运行 ollama pull qwen3:4b）"));
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setStatusMessage(t("未检测到本机 Ollama 服务，请先启动 Ollama 后点「读取模型列表」"));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingModels(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [currentPreset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!currentPreset) return null;
@@ -77,7 +124,7 @@ export function LlmConfigForm({
     api_key: apiKeyInput.trim() || null,
   });
 
-  const handleLoadModels = async () => {
+  const handleLoadModels = async (quiet = false) => {
     setLoadingModels(true);
     setStatusMessage(t("读取中…"));
     try {
@@ -98,7 +145,9 @@ export function LlmConfigForm({
       );
     } catch (err) {
       setStatusMessage("");
-      showError(err);
+      if (!quiet) {
+        showError(err);
+      }
     } finally {
       setLoadingModels(false);
     }
@@ -251,6 +300,11 @@ export function LlmConfigForm({
                 }
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
+                onBlur={() => {
+                  if (apiKeyInput.trim() && availableModels.length === 0 && !loadingModels) {
+                    void handleLoadModels(true);
+                  }
+                }}
               />
             </label>
             {currentPreset.key_url && (
@@ -287,7 +341,7 @@ export function LlmConfigForm({
         <div className="space-y-1.5">
           <div className="text-xs font-medium text-[var(--text-muted)]">{t("模型")}</div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button disabled={loadingModels} onClick={handleLoadModels}>
+            <Button disabled={loadingModels} onClick={() => void handleLoadModels(false)}>
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loadingModels ? "animate-spin" : ""}`}
                 aria-hidden="true"

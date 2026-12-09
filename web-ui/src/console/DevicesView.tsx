@@ -643,11 +643,43 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   {t("一次性配网地址含配对凭证，请勿转发或公开截图。设备丢失或怀疑令牌泄露时，请在「设备列表」及时移除该设备，吊销旧令牌。")}
                 </Banner>
               </div>
-            ) : <Banner tone="warn" actions={<Button size="sm" onClick={() => setTab("network")}>{t("网络接入")}</Button>}>
-              {access.in_container
-                ? t("填写 Docker 宿主机局域网地址或公网 HTTPS 地址后，即可生成配网地址。")
-                : t("启用局域网或配置公网 HTTPS 后，即可生成配网地址。")}
-            </Banner>}
+            ) : (
+              <div className="space-y-3">
+                <Banner
+                  tone="warn"
+                  actions={
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!access.in_container && !access.host_locked && !access.lan_enabled && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={async () => {
+                            await handleToggleLan(true);
+                            await onRestart();
+                          }}
+                        >
+                          {t("一键开启局域网接入")}
+                        </Button>
+                      )}
+                      {access.lan_enabled && access.restart_needed.length > 0 && (
+                        <Button size="sm" variant="primary" onClick={() => void onRestart()}>
+                          {t("重启服务")}
+                        </Button>
+                      )}
+                      <Button size="sm" onClick={() => setTab("network")}>
+                        {t("网络接入")}
+                      </Button>
+                    </div>
+                  }
+                >
+                  {access.in_container
+                    ? t("填写 Docker 宿主机局域网地址或公网 HTTPS 地址后，即可生成配网地址。")
+                    : access.lan_enabled && access.restart_needed.length > 0
+                      ? t("已开启局域网接入，请重启 Locket 服务使其生效。")
+                      : t("启用局域网或配置公网 HTTPS 后，即可生成配网地址。")}
+                </Banner>
+              </div>
+            )}
           </Card>
           {activeTab === "esp32" && cacheSettings}
           {activeTab === "xiaozhi" && (
@@ -1123,16 +1155,47 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               )}
             </div>
           ) : (
-            <Banner
-              tone="warn"
-              actions={
-                <Button size="sm" onClick={() => setTab("network")}>
-                  {t("网络接入")}
-                </Button>
-              }
-            >
-              {t("先开启 Tailscale 访问，或填写其他隧道的公网地址。")}
-            </Banner>
+            <div className="space-y-3">
+              {generatedOwnerToken && (
+                <div className="space-y-2">
+                  <Banner tone="ok">
+                    {t("已自动生成管理员令牌并开启公网访问保护（当前浏览器已自动登录），请妥善保存此令牌（仅显示一次）：")}
+                  </Banner>
+                  <CopyBox text={generatedOwnerToken} />
+                </div>
+              )}
+              <Banner
+                tone="warn"
+                actions={
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!access.require_access_token && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={protecting}
+                        onClick={() => void handleEnableProtection()}
+                      >
+                        {protecting ? t("正在开启…") : t("一键生成管理员令牌并开启鉴权")}
+                      </Button>
+                    )}
+                    {!access.in_container && ts?.installed && ts?.running && ts?.mode === "off" && (
+                      <Button
+                        size="sm"
+                        variant={access.require_access_token ? "primary" : "default"}
+                        onClick={() => void handleSetTailscale("serve", false)}
+                      >
+                        {t("一键开启 Tailscale Serve")}
+                      </Button>
+                    )}
+                    <Button size="sm" onClick={() => setTab("network")}>
+                      {t("网络接入")}
+                    </Button>
+                  </div>
+                }
+              >
+                {t("先开启 Tailscale 访问，或填写其他隧道的公网地址。")}
+              </Banner>
+            </div>
           )}
         </Card>
       )}

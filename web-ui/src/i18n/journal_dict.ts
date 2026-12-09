@@ -380,4 +380,7 @@ export const JOURNAL_UI: Record<string, string> = {
   "选择多条合计超过 15 字或选长句": "Select multiple clips totaling >15 characters or pick a longer sentence",
   "选择单条超过 15 字的单人清晰长句（或多条合计超过 15 字）即可直接登记该设备声纹。": "Select a single clear single-speaker sentence over 15 characters (or multiple clips totaling >15 characters) to enroll this device's voiceprint directly.",
   "可切换上方日期，选择有超过 15 字单人清晰发言的转写片段登记声纹。": "Switch to a date above that has clear single-speaker transcript clips over 15 characters to enroll a voiceprint.",
+  "日常": "Daily",
+  "探索": "Explore",
+  "我的": "Mine",
 };

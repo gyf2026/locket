@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from .config import UpdateConfig
+from .mirrors import resolve_github_urls
 from .timeutil import to_iso, utcnow
 
 log = logging.getLogger(__name__)
@@ -355,17 +356,35 @@ class UpdateManager:
                 return self.detail()
 
         url = f"https://api.github.com/repos/{cfg.repo}/releases/latest"
+        urls = resolve_github_urls(url, cfg.mirror)
+        release: Any = None
+        last_err: Exception | None = None
         try:
             with self._client_factory() as client:
-                resp = client.get(url, headers={"Accept": "application/vnd.github+json"})
-                if resp.status_code == 404:
-                    with self._lock:
-                        self._last_checked_at = now
-                        self._available = False
-                        self._check_error = None
-                    return self.detail()
-                resp.raise_for_status()
-                release = resp.json()
+                for idx, candidate in enumerate(urls):
+                    try:
+                        resp = client.get(candidate, headers={"Accept": "application/vnd.github+json"})
+                        if resp.status_code == 404:
+                            if idx + 1 < len(urls):
+                                continue
+                            with self._lock:
+                                self._last_checked_at = now
+                                self._available = False
+                                self._check_error = None
+                            return self.detail()
+                        resp.raise_for_status()
+                        parsed = resp.json()
+                        if not isinstance(parsed, dict):
+                            raise ValueError("release payload is not a JSON object")
+                        release = parsed
+                        break
+                    except Exception as err:  # noqa: BLE001
+                        last_err = err
+                        if idx + 1 < len(urls):
+                            log.warning("通过镜像检查更新失败 (%s)，回退到 GitHub 直连", err)
+                else:
+                    assert last_err is not None
+                    raise last_err
         except Exception as err:  # noqa: BLE001
             with self._lock:
                 self._last_checked_at = now
@@ -461,6 +480,45 @@ class UpdateManager:
             log.exception("自动更新失败")
             self._set_progress("error", f"自动更新失败（已保持原版本）: {err}")
 
+    def _download_with_fallback(
+        self, client: httpx.Client, urls: list[str], dest: Path, target_version: str,
+    ) -> None:
+        last_err: Exception | None = None
+        for idx, download_url in enumerate(urls):
+            try:
+                with client.stream("GET", download_url) as resp:
+                    resp.raise_for_status()
+                    total = int(resp.headers.get("content-length") or 0)
+                    done = 0
+                    self._set_progress("running", f"正在下载发行包 v{target_version}…", done=0, total=total)
+                    with dest.open("wb") as fh:
+                        for chunk in resp.iter_bytes(_CHUNK_SIZE):
+                            fh.write(chunk)
+                            done += len(chunk)
+                            self._set_progress("running", f"正在下载发行包 v{target_version}…", done=done, total=total)
+                return
+            except Exception as err:  # noqa: BLE001
+                last_err = err
+                dest.unlink(missing_ok=True)
+                if idx + 1 < len(urls):
+                    log.warning("从镜像下载发行包失败 (%s)，回退到 GitHub 直连", err)
+        assert last_err is not None
+        raise last_err
+
+    def _fetch_sums_with_fallback(self, client: httpx.Client, urls: list[str]) -> str:
+        last_err: Exception | None = None
+        for idx, sums_dl_url in enumerate(urls):
+            try:
+                sums_resp = client.get(sums_dl_url)
+                sums_resp.raise_for_status()
+                return sums_resp.text
+            except Exception as err:  # noqa: BLE001
+                last_err = err
+                if idx + 1 < len(urls):
+                    log.warning("从镜像下载校验文件失败 (%s)，回退到 GitHub 直连", err)
+        assert last_err is not None
+        raise last_err
+
     def apply_update_sync(
         self,
         *,
@@ -471,30 +529,20 @@ class UpdateManager:
         mirror: str = "",
     ) -> bool:
         """同步执行下载、SHA-256 校验、备份、文件替换（失败自动回滚）与依赖同步/重启。"""
-        download_url = apply_mirror(asset_url, mirror)
-        sums_dl_url = apply_mirror(sums_url, mirror) if sums_url else ""
+        download_urls = resolve_github_urls(asset_url, mirror)
+        sums_urls = resolve_github_urls(sums_url, mirror) if sums_url else []
 
         with tempfile.TemporaryDirectory(prefix="locket-update-") as tmp:
             tmp_dir = Path(tmp)
             archive_path = tmp_dir / (asset_name or f"locket-v{target_version}.tar.gz")
             self._set_progress("running", f"正在下载发行包 v{target_version}…", done=0, total=0)
             with self._client_factory() as client:
-                with client.stream("GET", download_url) as resp:
-                    resp.raise_for_status()
-                    total = int(resp.headers.get("content-length") or 0)
-                    done = 0
-                    self._set_progress("running", f"正在下载发行包 v{target_version}…", done=0, total=total)
-                    with archive_path.open("wb") as fh:
-                        for chunk in resp.iter_bytes(_CHUNK_SIZE):
-                            fh.write(chunk)
-                            done += len(chunk)
-                            self._set_progress("running", f"正在下载发行包 v{target_version}…", done=done, total=total)
+                self._download_with_fallback(client, download_urls, archive_path, target_version)
 
-                if sums_dl_url:
+                if sums_urls:
                     self._set_progress("running", "正在校验 SHA-256 完整性…")
-                    sums_resp = client.get(sums_dl_url)
-                    sums_resp.raise_for_status()
-                    expected = parse_sha256sums(sums_resp.text, archive_path.name)
+                    sums_text = self._fetch_sums_with_fallback(client, sums_urls)
+                    expected = parse_sha256sums(sums_text, archive_path.name)
                     if expected is None:
                         raise ValueError(f"SHA256SUMS.txt 中未找到 {archive_path.name} 的校验摘要")
                     if not verify_sha256(archive_path, expected):

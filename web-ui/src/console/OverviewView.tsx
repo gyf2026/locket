@@ -3,6 +3,7 @@ import { ArrowRight, Cpu, Mic, Pause, Play, Radio, ShieldCheck, Users } from "lu
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { OnboardingCard } from "../components/OnboardingCard";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtBytes, fmtTime, micStateLabel } from "../lib/format";
@@ -123,6 +124,16 @@ export function OverviewView({ live }: OverviewViewProps) {
     }
   };
 
+  const handleEnableMic = async () => {
+    setBusySource("mic");
+    try {
+      await act(() => apiPost("/api/admin/mic", { enabled: true }), t("已打开麦克风"));
+      await loadData();
+    } finally {
+      setBusySource(null);
+    }
+  };
+
   if (loading && !status) {
     return (
       <Card title={t("概览")}>
@@ -133,6 +144,18 @@ export function OverviewView({ live }: OverviewViewProps) {
 
   const mic = status?.mic;
   const p = status?.pipeline ?? {};
+  const inContainer = Boolean(status?.storage?.in_container ?? settings?.in_container);
+  const showOnboarding = Boolean(
+    status &&
+      settings &&
+      status.counts.segments === 0 &&
+      status.counts.summaries === 0 &&
+      !settings.llm.enabled &&
+      !settings.asr.model,
+  );
+  const canEnableMic = Boolean(
+    mic && !mic.enabled && mic.state !== "local_client" && !inContainer,
+  );
 
   return (
     <div className="space-y-4">
@@ -155,7 +178,9 @@ export function OverviewView({ live }: OverviewViewProps) {
         )}
       </div>
 
-      {settings && !settings.llm.enabled && (
+      <OnboardingCard visible={showOnboarding} />
+
+      {settings && !settings.llm.enabled && !showOnboarding && (
         <Card
           title={t("启用记忆整理与语音问答")}
           subtitle={t(
@@ -202,6 +227,16 @@ export function OverviewView({ live }: OverviewViewProps) {
               >
                 <Play className="h-3 w-3" aria-hidden="true" />
                 <span>{t("恢复麦克风")}</span>
+              </Button>
+            ) : canEnableMic ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busySource !== null}
+                onClick={() => void handleEnableMic()}
+              >
+                <Mic className="h-3 w-3" aria-hidden="true" />
+                <span>{t("开启麦克风")}</span>
               </Button>
             ) : undefined
           }

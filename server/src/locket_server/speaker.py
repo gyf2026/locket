@@ -47,32 +47,53 @@ def _unit(v: np.ndarray) -> np.ndarray:
 # ---- 声纹模型 ----
 
 
-def ensure_model(path: Path, url: str) -> Path:
+def ensure_model(path: Path, url: str, *, mirror: str = "auto") -> Path:
     """模型不存在时下载。先写临时文件,完成后改名,避免中断留下半个文件。"""
     if path.is_file() and path.stat().st_size > 0:
         return path
     import httpx
 
+    from .mirrors import resolve_hf_endpoints, rewrite_hf_url
+
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".part")
-    log.info("首次使用,下载声纹模型(约 28MB)自 %s", urlparse(url).hostname)
-    with httpx.stream("GET", url, follow_redirects=True, timeout=60) as resp:
-        resp.raise_for_status()
-        with tmp.open("wb") as f:
-            for chunk in resp.iter_bytes(1 << 16):
-                f.write(chunk)
-    tmp.replace(path)
-    return path
+    candidates: list[str] = []
+    for ep in resolve_hf_endpoints(mirror):
+        candidate = rewrite_hf_url(url, ep)
+        if candidate not in candidates:
+            candidates.append(candidate)
+    if not candidates:
+        candidates = [url]
+
+    last_err: Exception | None = None
+    for idx, candidate in enumerate(candidates):
+        log.info("首次使用,下载声纹模型(约 28MB)自 %s", urlparse(candidate).hostname)
+        try:
+            with httpx.stream("GET", candidate, follow_redirects=True, timeout=60) as resp:
+                resp.raise_for_status()
+                with tmp.open("wb") as f:
+                    for chunk in resp.iter_bytes(1 << 16):
+                        f.write(chunk)
+            tmp.replace(path)
+            return path
+        except Exception as err:  # noqa: BLE001 - 网络、镜像异常时尝试一次备用端点
+            last_err = err
+            tmp.unlink(missing_ok=True)
+            if idx + 1 < len(candidates):
+                log.warning("从 %s 下载声纹模型失败 (%s)，尝试备用地址", urlparse(candidate).hostname, err)
+    assert last_err is not None
+    raise last_err
 
 
 class SherpaEmbedder:
     """sherpa-onnx + 3D-Speaker CAM++ 中英文模型,192 维。模型在第一次使用时加载。"""
 
-    def __init__(self, models_dir: Path, url: str, threads: int = 2) -> None:
+    def __init__(self, models_dir: Path, url: str, threads: int = 2, *, mirror: str = "auto") -> None:
         self.url = url
         self.path = Path(models_dir) / "speaker" / Path(urlparse(url).path).name
         self.model_name = self.path.stem
         self.threads = threads
+        self.mirror = mirror
         self._extractor: Any = None
         self._lock = threading.Lock()
 
@@ -81,7 +102,7 @@ class SherpaEmbedder:
             if self._extractor is None:
                 import sherpa_onnx
 
-                ensure_model(self.path, self.url)
+                ensure_model(self.path, self.url, mirror=self.mirror)
                 cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(self.path), num_threads=self.threads)
                 self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
             return self._extractor

@@ -2,12 +2,12 @@
 
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { mkdtemp, rm } = require("node:fs/promises");
+const { chmod, mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
 const { LocalMicHandoff } = require("../src/local-mic.cjs");
-const { probe, selectRelease, verifyArchive } = require("../src/backend.cjs");
+const { downloadReleaseArchive, findLocalBackend, probe, resolveMirrorPrefix, selectRelease, verifyArchive } = require("../src/backend.cjs");
 const { claimPairing, connectionStatus, consoleUrl, readConnection, readPairingUrl } = require("../src/connection.cjs");
 const { UploadQueue } = require("../src/queue.cjs");
 
@@ -180,4 +180,164 @@ test("consoleUrl embeds console_token in the hash and joins existing query param
     consoleUrl(withToken, "/console/models?tab=voice"),
     `https://locket.example/#/console/models?tab=voice&token=${encoded}`,
   );
+});
+
+test("dual-mode connectionStatus defaults local mode console to true and preserves remote rules", () => {
+  const localDefault = readConnection({ format: 1, mode: "local", server: "http://127.0.0.1:8765" });
+  assert.equal(localDefault.console, true);
+  assert.deepEqual(connectionStatus(localDefault), {
+    mode: "local",
+    via: "local",
+    server: "http://127.0.0.1:8765",
+    name: "recorder",
+    console: true,
+    needsConsoleToken: false,
+    paired: false,
+  });
+
+  const localTokenWithoutConsoleField = readConnection({
+    format: 1,
+    mode: "local",
+    server: "http://127.0.0.1:8765",
+    recording_token: "lk_" + "H".repeat(43),
+  });
+  assert.equal(connectionStatus(localTokenWithoutConsoleField).console, true);
+  assert.equal(connectionStatus(localTokenWithoutConsoleField).paired, true);
+
+  const remoteStatus = connectionStatus(readConnection(remote));
+  assert.equal(remoteStatus.mode, "remote");
+  assert.equal(remoteStatus.via, "public");
+  assert.equal(remoteStatus.console, false);
+  assert.equal(remoteStatus.paired, true);
+});
+
+test("findLocalBackend detects managed, user-home, and PATH backends without downloading", async t => {
+  const root = await mkdtemp(join(tmpdir(), "locket-find-backend-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const emptyStorage = join(root, "empty-storage");
+  const emptyHome = join(root, "empty-home");
+  assert.equal(await findLocalBackend(emptyStorage, { home: emptyHome, pathEnv: "", platform: "linux" }), null);
+
+  const managedStorage = join(root, "managed-storage");
+  const managedPython = join(managedStorage, "backend", "server", ".venv", "bin", "python");
+  await mkdir(join(managedStorage, "backend", "server", ".venv", "bin"), { recursive: true });
+  await writeFile(join(managedStorage, "backend", ".locket-recorder-ready"), "");
+  await writeFile(managedPython, "");
+  const foundManaged = await findLocalBackend(managedStorage, { home: emptyHome, pathEnv: "", platform: "linux" });
+  assert.equal(foundManaged.kind, "managed");
+  assert.equal(foundManaged.command, managedPython);
+
+  const homeWithInstall = join(root, "user-home");
+  const homePython = join(homeWithInstall, "Locket", "server", ".venv", "Scripts", "python.exe");
+  await mkdir(join(homeWithInstall, "Locket", "server", ".venv", "Scripts"), { recursive: true });
+  await writeFile(join(homeWithInstall, "Locket", "server", "pyproject.toml"), "[project]\nname='locket-server'\n");
+  await writeFile(homePython, "");
+  const foundHome = await findLocalBackend(emptyStorage, { home: homeWithInstall, pathEnv: "", platform: "win32" });
+  assert.equal(foundHome.kind, "user-home");
+  assert.equal(foundHome.command, homePython);
+
+  const binDir = join(root, "bin");
+  const locketBin = join(binDir, "locket");
+  await mkdir(binDir, { recursive: true });
+  await writeFile(locketBin, "#!/bin/sh\n");
+  await chmod(locketBin, 0o755);
+  const foundPath = await findLocalBackend(emptyStorage, { home: emptyHome, pathEnv: binDir, platform: "linux" });
+  assert.equal(foundPath.kind, "path");
+  assert.equal(foundPath.command, locketBin);
+});
+
+test("install-time mirror fallback applies only during downloadReleaseArchive and enforces SHA-256", async () => {
+  assert.equal(resolveMirrorPrefix(""), "https://ghfast.top");
+  assert.equal(resolveMirrorPrefix("https://mirror.example/"), "https://mirror.example");
+  assert.equal(resolveMirrorPrefix("none"), "");
+
+  const tag = "v1.0.18";
+  const archive = `locket-${tag}.tar.gz`;
+  const bytes = Buffer.from("official-release-archive");
+  const sums = createHash("sha256").update(bytes).digest("hex") + "  " + archive + "\n";
+  const releaseJson = {
+    tag_name: tag,
+    assets: [archive, "SHA256SUMS.txt"].map(name => ({
+      name,
+      browser_download_url: `https://github.com/gyf2026/locket/releases/download/${tag}/${name}`,
+    })),
+  };
+
+  const calls = [];
+  const downloaded = await downloadReleaseArchive(async url => {
+    calls.push(url);
+    if (url.startsWith("https://api.github.com/") || url.startsWith("https://github.com/")) {
+      throw new Error("ETIMEDOUT");
+    }
+    if (url === `https://custom-mirror.example/https://api.github.com/repos/gyf2026/locket/releases/latest`) {
+      return { ok: true, status: 200, json: async () => releaseJson };
+    }
+    if (url === `https://custom-mirror.example/https://github.com/gyf2026/locket/releases/download/${tag}/${archive}`) {
+      return { ok: true, status: 200, arrayBuffer: async () => bytes };
+    }
+    if (url === `https://custom-mirror.example/https://github.com/gyf2026/locket/releases/download/${tag}/SHA256SUMS.txt`) {
+      return { ok: true, status: 200, text: async () => sums };
+    }
+    return { ok: false, status: 404 };
+  }, "linux", () => {}, "https://custom-mirror.example");
+
+  assert.equal(downloaded.archive, archive);
+  assert.deepEqual(downloaded.bytes, bytes);
+  assert.ok(calls.some(u => u === "https://api.github.com/repos/gyf2026/locket/releases/latest"));
+  assert.ok(calls.some(u => u.startsWith("https://custom-mirror.example/")));
+
+  await assert.rejects(
+    () => downloadReleaseArchive(async url => {
+      if (url.endsWith("/releases/latest")) return { ok: true, status: 200, json: async () => releaseJson };
+      if (url.endsWith(`/${archive}`)) return { ok: true, status: 200, arrayBuffer: async () => Buffer.from("tampered") };
+      if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, status: 200, text: async () => sums };
+      return { ok: false, status: 404 };
+    }, "linux", () => {}, "none"),
+    /SHA-256/,
+  );
+
+  // probe never touches any mirror prefix
+  const probeUrls = [];
+  assert.equal(await probe(async url => {
+    probeUrls.push(url);
+    throw new Error("ECONNREFUSED");
+  }, "http://127.0.0.1:8765"), "offline");
+  assert.ok(probeUrls.every(u => u.startsWith("http://127.0.0.1:8765/")));
+});
+
+test("desktop client removes JSON config import and exposes dual-mode + install-prompt + tray contracts", async () => {
+  const srcDir = join(__dirname, "../src");
+  const [preload, main, html, renderer] = await Promise.all([
+    readFile(join(srcDir, "preload.cjs"), "utf8"),
+    readFile(join(srcDir, "main.cjs"), "utf8"),
+    readFile(join(srcDir, "index.html"), "utf8"),
+    readFile(join(srcDir, "renderer.js"), "utf8"),
+  ]);
+
+  assert.ok(!preload.includes("importConfig"));
+  assert.ok(!preload.includes('call("import")'));
+  assert.ok(preload.includes('checkLocal: call("check-local")'));
+  assert.ok(preload.includes('installLocal: call("install-local")'));
+
+  assert.ok(!main.includes('handle("import"'));
+  assert.ok(main.includes('handle("check-local"'));
+  assert.ok(main.includes('handle("install-local"'));
+  assert.ok(main.includes("new Tray("));
+  assert.ok(main.includes("nativeImage.createFromDataURL"));
+  assert.ok(main.includes("lastProbe"));
+
+  assert.ok(!html.includes('id="import"'));
+  assert.ok(html.includes('id="use-local"'));
+  assert.ok(html.includes('id="install-confirm"'));
+  assert.ok(html.includes('id="install-confirm-yes"'));
+  assert.ok(html.includes('id="install-confirm-no"'));
+  assert.ok(html.includes('id="pair-url"'));
+  assert.ok(html.includes('id="pair-submit"'));
+
+  assert.ok(!renderer.includes("importConfig"));
+  assert.ok(renderer.includes("api.checkLocal()"));
+  assert.ok(renderer.includes("api.installLocal()"));
+  assert.ok(renderer.includes('result?.state === "not_installed"'));
+  assert.ok(renderer.includes('result?.state === "protected"'));
 });

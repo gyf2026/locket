@@ -45,4 +45,20 @@ test("the recorder can switch languages without losing live connection and uploa
     translateRecorder("点击「打开管理后台」会自动携带令牌登录；如要在其他浏览器打开，可复制令牌。", "en"),
     "Clicking Open admin console signs you in automatically; copy the token if you want to open it in another browser.",
   );
+  assert.equal(translateRecorder("使用本机服务（推荐）", "en"), "Use local server (Recommended)");
+  assert.equal(translateRecorder("连接其他终端", "en"), "Connect to another device");
+  assert.equal(
+    translateRecorder("未检测到本机 Locket 服务，是否立即一键安装到本地并启动？", "en"),
+    "No local Locket server detected. Install locally and start it now?",
+  );
+  assert.equal(translateRecorder("立即安装并启动", "en"), "Install & start");
+  assert.equal(translateRecorder("显示窗口", "en"), "Show window");
+  assert.equal(translateRecorder("隐藏窗口", "en"), "Hide window");
+  assert.equal(translateRecorder("开始录音", "en"), "Start recording");
+  assert.equal(translateRecorder("退出", "en"), "Quit");
+  assert.equal(translateRecorder("安装目录：/tmp/locket/backend", "en"), "Install folder: /tmp/locket/backend");
+  assert.equal(
+    translateRecorder("本机服务已开启令牌保护，请前往控制台（http://127.0.0.1:8765）生成一次性配对链接并粘贴到下方。", "en"),
+    "The local server requires a token. Open the console (http://127.0.0.1:8765), generate a one-time pairing link, and paste it below.",
+  );
 });

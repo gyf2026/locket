@@ -48,13 +48,36 @@ const ENROLL_SECONDS = 20;
 const TEST_SECONDS = 6;
 
 const ASR_LANGUAGE_CHIPS: Array<{ code: string; labelKey: string }> = [
-  { code: "", labelKey: "自动识别" },
+  { code: "", labelKey: "自动识别 (auto)" },
   { code: "zh", labelKey: "普通话 (zh)" },
   { code: "yue", labelKey: "粤语 (yue)" },
   { code: "en", labelKey: "英语 (en)" },
   { code: "ja", labelKey: "日语 (ja)" },
   { code: "ko", labelKey: "韩语 (ko)" },
+  { code: "fr", labelKey: "法语 (fr)" },
+  { code: "de", labelKey: "德语 (de)" },
+  { code: "es", labelKey: "西班牙语 (es)" },
+  { code: "other", labelKey: "其他语种" },
 ];
+
+const KNOWN_CHIP_CODES = new Set(["", "auto", "zh", "yue", "en", "ja", "ko", "fr", "de", "es"]);
+
+function recommendModelsForLanguage(
+  langCode: string,
+  otherMode: boolean,
+): { primary: string; secondary: string; unsupported: string[] } {
+  const norm = (langCode || "").trim().toLowerCase();
+  if (otherMode && !norm) {
+    return { primary: "small", secondary: "medium", unsupported: ["sensevoice-small-int8"] };
+  }
+  if (norm === "" || norm === "auto" || norm === "zh" || norm === "yue" || norm === "ja" || norm === "ko") {
+    return { primary: "sensevoice-small-int8", secondary: "small", unsupported: [] };
+  }
+  if (norm === "en") {
+    return { primary: "small", secondary: "base", unsupported: [] };
+  }
+  return { primary: "small", secondary: "medium", unsupported: ["sensevoice-small-int8"] };
+}
 
 interface VoiceTestVerdict {
   mean: number;
@@ -195,7 +218,9 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
   // ASR form state (preserved even while live.asrDownloads updates)
   const [asrModel, setAsrModel] = useState("");
   const [asrLang, setAsrLang] = useState("");
-  const [asrMirror, setAsrMirror] = useState("");
+  const [otherLangMode, setOtherLangMode] = useState(false);
+  const [asrMirror, setAsrMirror] = useState("auto");
+  const langInputRef = useRef<HTMLInputElement | null>(null);
   const [cloudProvider, setCloudProvider] = useState("openai");
   const [cloudUrl, setCloudUrl] = useState("");
   const [cloudModel, setCloudModel] = useState("whisper-1");
@@ -245,8 +270,10 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
       if (!asrInitializedRef.current) {
         asrInitializedRef.current = true;
         setAsrModel(s.asr.model);
-        setAsrLang(s.asr.language || "");
-        setAsrMirror(s.asr.mirror || "");
+        const initialLang = s.asr.language || "";
+        setAsrLang(initialLang);
+        setOtherLangMode(Boolean(initialLang && !KNOWN_CHIP_CODES.has(initialLang.trim().toLowerCase())));
+        setAsrMirror(s.asr.mirror ?? (s.asr.mirrors.includes("auto") ? "auto" : ""));
         setCloudProvider(s.asr.cloud.provider || "openai");
         setCloudUrl(s.asr.cloud.base_url || "");
         setCloudModel(s.asr.cloud.model || "whisper-1");
@@ -891,212 +918,316 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
           <Card
             title={t("推荐本地语音识别模型（按需下载，录音不离开电脑）")}
             subtitle={t(
-              "仓库不内置大模型，也不默认下载。推荐 SenseVoiceSmall-int8（中英日韩粤混读极快）或 faster-whisper small；选择下载源后点击即可从开源或镜像地址按需下载。",
+              "先选择你的主要识别语言，系统会为你匹配最适合的本地模型；下载源支持按需自动测速或手动指定，无后台日常探针。",
             )}
           >
-            <div className="space-y-4">
-              {activeDownloads.length > 0 && (
-                <div className="space-y-2">
-                  {activeDownloads.map(([name, dl]) => {
-                    if (dl.state === "downloading") {
-                      const pct =
-                        dl.total_bytes > 0
-                          ? Math.min(99, Math.floor((100 * dl.done_bytes) / dl.total_bytes))
-                          : 0;
-                      return (
-                        <div
-                          key={name}
-                          className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-                        >
-                          <span className="font-medium">{t("正在下载 {0}", name)}</span>
-                          <progress className="lk-progress w-48" max={100} value={pct} />
-                          <span className="text-xs tabular-nums text-[var(--text-muted)]">
-                            {pct}% · {sizeText(Math.round(dl.done_bytes / 1048576))} /{" "}
-                            {sizeText(Math.round(dl.total_bytes / 1048576))}
-                          </span>
-                          {settings.asr.pending === name && (
-                            <span className="text-xs text-[var(--text-muted)]">
-                              {t("下载完成后自动切换")}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    }
-                    if (dl.state === "error") {
-                      return (
-                        <Banner key={name} tone="bad">
-                          {t("下载 {0} 失败:{1}", name, dl.error || "")}{" "}
-                          {!settings.asr.mirror &&
-                            t("国内网络可以把下载源换成国内镜像后再试。")}
-                        </Banner>
-                      );
-                    }
-                    return null;
-                  })}
-                </div>
-              )}
+            {(() => {
+              const trimmedLang = asrLang.trim().toLowerCase();
+              const isOtherSelected = otherLangMode || (trimmedLang !== "" && !KNOWN_CHIP_CODES.has(trimmedLang));
+              const recommendation = recommendModelsForLanguage(asrLang, otherLangMode);
+              const modelByName = new Map(settings.asr.models.map((m) => [m.name, m]));
+              const recommendedModels = [recommendation.primary, recommendation.secondary]
+                .map((id) => modelByName.get(id))
+                .filter((m): m is NonNullable<typeof m> => Boolean(m));
+              const recommendedSet = new Set(recommendedModels.map((m) => m.name));
+              const otherModels = settings.asr.models.filter((m) => !recommendedSet.has(m.name));
+              const currentUnsupported = Boolean(
+                settings.asr.model && recommendation.unsupported.includes(settings.asr.model),
+              );
 
-              {/* Download Source Selection */}
-              <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                <label className="block min-w-64 flex-1 space-y-1">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">
-                    {t("模型下载源（开源官方 / 国内镜像）")}
-                  </span>
-                  <select
-                    className="lk-input w-full text-sm"
-                    value={asrMirror}
-                    onChange={(e) => setAsrMirror(e.target.value)}
-                  >
-                    {settings.asr.mirrors.map((u) => (
-                      <option key={u || "official"} value={u}>
-                        {u
-                          ? t("国内镜像 {0}", u.replace("https://", ""))
-                          : t("Hugging Face 开源官方 (huggingface.co)")}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <Button size="sm" onClick={handleSaveMirror}>
-                  {t("保存下载源")}
-                </Button>
-              </div>
+              const mirrorLabel = (u: string) => {
+                if (u === "auto") return t("自动（仅下载时按需选择，无日常探针）");
+                if (u === "") return t("Hugging Face 官方");
+                if (u === "https://hf-mirror.com") return t("国内镜像 (hf-mirror.com)");
+                return t("国内镜像 {0}", u.replace("https://", ""));
+              };
 
-              {/* Recommended Model Cards */}
-              <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-                {settings.asr.models.map((m) => {
-                  const isCurrent = settings.asr.provider === "local" && settings.asr.model === m.name;
-                  const isDownloading = downloadsMap[m.name]?.state === "downloading";
-                  return (
-                    <div
-                      key={m.name}
-                      className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 ${
-                        isCurrent
+              const renderModelCard = (
+                m: SettingsResponse["asr"]["models"][number],
+                recRole?: "primary" | "secondary",
+              ) => {
+                const isCurrent = settings.asr.provider === "local" && settings.asr.model === m.name;
+                const isDownloading = downloadsMap[m.name]?.state === "downloading";
+                const isUnsupported = recommendation.unsupported.includes(m.name);
+                return (
+                  <div
+                    key={m.name}
+                    className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 ${
+                      isUnsupported
+                        ? "border-[var(--border-hairline)] bg-[var(--bg-canvas)] opacity-65"
+                        : isCurrent
                           ? "border-[var(--accent)] bg-[var(--accent-soft)]/35"
                           : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
-                      }`}
-                    >
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-sm font-semibold text-[var(--text-primary)]">
-                              {m.label}
-                            </span>
-                            {m.recommended && <Badge tone="ok">{t("推荐")}</Badge>}
-                            {m.family && (
-                              <Badge>{m.family === "sensevoice" ? "SenseVoice" : "Whisper"}</Badge>
-                            )}
-                            {m.slow_on_cpu && <Badge tone="warn">{t("在 CPU 上较慢")}</Badge>}
-                          </div>
-                          <span className="text-xs tabular-nums text-[var(--text-muted)]">
-                            {sizeText(m.size_mb)}
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-sm font-semibold text-[var(--text-primary)]">
+                            {m.label}
                           </span>
+                          {isUnsupported ? (
+                            <Badge tone="warn">{t("不支持当前语言")}</Badge>
+                          ) : recRole === "primary" ? (
+                            <Badge tone="ok">{t("首选推荐")}</Badge>
+                          ) : recRole === "secondary" ? (
+                            <Badge tone="accent">{t("备选推荐")}</Badge>
+                          ) : (
+                            m.recommended && <Badge tone="ok">{t("推荐")}</Badge>
+                          )}
+                          {m.family && (
+                            <Badge>{m.family === "sensevoice" ? "SenseVoice" : "Whisper"}</Badge>
+                          )}
+                          {m.slow_on_cpu && <Badge tone="warn">{t("在 CPU 上较慢")}</Badge>}
                         </div>
+                        <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                          {sizeText(m.size_mb)}
+                        </span>
+                      </div>
 
-                        {m.summary && (
-                          <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                            {tb(m.summary)}
-                          </p>
+                      {m.summary && (
+                        <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                          {tb(m.summary)}
+                        </p>
+                      )}
+                      {m.languages && (
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          {t("支持语言")}: {tb(m.languages)}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {m.official_url && (
+                          <a
+                            href={m.official_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                          >
+                            <span>{t("开源地址")}</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
                         )}
-                        {m.languages && (
-                          <div className="text-[11px] text-[var(--text-muted)]">
-                            {t("支持语言")}: {tb(m.languages)}
-                          </div>
+                        {m.mirror_url && (
+                          <a
+                            href={m.mirror_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                          >
+                            <span>{t("镜像地址")}</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          {m.official_url && (
-                            <a
-                              href={m.official_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
-                            >
-                              <span>{t("开源地址")}</span>
-                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                            </a>
-                          )}
-                          {m.mirror_url && (
-                            <a
-                              href={m.mirror_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
-                            >
-                              <span>{t("镜像地址")}</span>
-                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                            </a>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          {isCurrent ? (
-                            <Badge tone="ok">{t("当前使用")}</Badge>
-                          ) : isDownloading ? (
-                            <Button size="sm" disabled>
-                              {t("正在下载…")}
-                            </Button>
-                          ) : m.downloaded ? (
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              onClick={() => void handleSelectLocalAsr(m.name)}
-                            >
-                              {t("切换到此模型")}
-                            </Button>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              onClick={() => void handleSelectLocalAsr(m.name)}
-                            >
-                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{t("下载并启用")}</span>
-                            </Button>
-                          )}
-                        </div>
+                      <div className="flex items-center gap-2">
+                        {isCurrent ? (
+                          <Badge tone="ok">{t("当前使用")}</Badge>
+                        ) : isDownloading ? (
+                          <Button size="sm" disabled>
+                            {t("正在下载…")}
+                          </Button>
+                        ) : isUnsupported ? (
+                          <Button size="sm" disabled title={t("该模型不支持所选语言")}>
+                            {t("不适用当前语言")}
+                          </Button>
+                        ) : m.downloaded ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => void handleSelectLocalAsr(m.name)}
+                          >
+                            {t("切换到此模型")}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => void handleSelectLocalAsr(m.name)}
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t("下载并启用")}</span>
+                          </Button>
+                        )}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                );
+              };
 
-              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-                <span className="block text-xs font-medium text-[var(--text-muted)]">
-                  {t("识别语言设置")}
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {ASR_LANGUAGE_CHIPS.map((chip) => {
-                    const active = asrLang.trim() === chip.code;
-                    return (
-                      <Button
-                        key={chip.code || "auto"}
-                        size="sm"
-                        variant={active ? "primary" : "default"}
-                        onClick={() => setAsrLang(chip.code)}
+              return (
+                <div className="space-y-4">
+                  {/* Language-first Chip Bar at TOP */}
+                  <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[var(--text-muted)]">
+                        {t("识别语言设置")}
+                      </span>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {t("切换语言将即时更新下方推荐模型")}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ASR_LANGUAGE_CHIPS.map((chip) => {
+                        const active =
+                          chip.code === "other"
+                            ? isOtherSelected
+                            : !isOtherSelected &&
+                              (chip.code === ""
+                                ? trimmedLang === "" || trimmedLang === "auto"
+                                : trimmedLang === chip.code);
+                        return (
+                          <Button
+                            key={chip.code || "auto"}
+                            size="sm"
+                            variant={active ? "primary" : "default"}
+                            onClick={() => {
+                              if (chip.code === "other") {
+                                setOtherLangMode(true);
+                                if (KNOWN_CHIP_CODES.has(trimmedLang)) {
+                                  setAsrLang("");
+                                }
+                                window.setTimeout(() => langInputRef.current?.focus(), 0);
+                              } else {
+                                setOtherLangMode(false);
+                                setAsrLang(chip.code);
+                              }
+                            }}
+                          >
+                            {t(chip.labelKey)}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={langInputRef}
+                        type="text"
+                        className="lk-input min-w-52 flex-1 text-sm"
+                        placeholder={
+                          isOtherSelected
+                            ? t("输入 2~3 位 ISO 语言代码，如 ru、ar、pt、hi")
+                            : t("留空自动识别,如 zh、en")
+                        }
+                        value={asrLang}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setAsrLang(nextVal);
+                          const norm = nextVal.trim().toLowerCase();
+                          if (norm && !KNOWN_CHIP_CODES.has(norm)) {
+                            setOtherLangMode(true);
+                          } else if (norm) {
+                            setOtherLangMode(false);
+                          }
+                        }}
+                      />
+                      {settings.asr.model && !currentUnsupported && (
+                        <Button onClick={() => void handleSelectLocalAsr(settings.asr.model)}>
+                          {t("保存语言设置")}
+                        </Button>
+                      )}
+                    </div>
+                    {currentUnsupported && (
+                      <p className="m-0 text-xs text-[var(--warn-fg)]">
+                        {t("当前模型不支持所选语言，请直接点击下方推荐的 Whisper 模型切换。")}
+                      </p>
+                    )}
+                  </div>
+
+                  {activeDownloads.length > 0 && (
+                    <div className="space-y-2">
+                      {activeDownloads.map(([name, dl]) => {
+                        if (dl.state === "downloading") {
+                          const pct =
+                            dl.total_bytes > 0
+                              ? Math.min(99, Math.floor((100 * dl.done_bytes) / dl.total_bytes))
+                              : 0;
+                          return (
+                            <div
+                              key={name}
+                              className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+                            >
+                              <span className="font-medium">{t("正在下载 {0}", name)}</span>
+                              <progress className="lk-progress w-48" max={100} value={pct} />
+                              <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                                {pct}% · {sizeText(Math.round(dl.done_bytes / 1048576))} /{" "}
+                                {sizeText(Math.round(dl.total_bytes / 1048576))}
+                              </span>
+                              {settings.asr.pending === name && (
+                                <span className="text-xs text-[var(--text-muted)]">
+                                  {t("下载完成后自动切换")}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+                        if (dl.state === "error") {
+                          return (
+                            <Banner key={name} tone="bad">
+                              {t("下载 {0} 失败:{1}", name, dl.error || "")}{" "}
+                              {settings.asr.mirror !== "https://hf-mirror.com" &&
+                                t("国内网络可以把下载源换成国内镜像后再试。")}
+                            </Banner>
+                          );
+                        }
+                        return null;
+                      })}
+                    </div>
+                  )}
+
+                  {/* Download Source Selection */}
+                  <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <label className="block min-w-64 flex-1 space-y-1">
+                      <span className="text-xs font-medium text-[var(--text-muted)]">
+                        {t("模型下载源（按需选择，无日常探针）")}
+                      </span>
+                      <select
+                        className="lk-input w-full text-sm"
+                        value={asrMirror}
+                        onChange={(e) => setAsrMirror(e.target.value)}
                       >
-                        {t(chip.labelKey)}
-                      </Button>
-                    );
-                  })}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    className="lk-input min-w-52 flex-1 text-sm"
-                    placeholder={t("留空自动识别,如 zh、en")}
-                    value={asrLang}
-                    onChange={(e) => setAsrLang(e.target.value)}
-                  />
-                  {settings.asr.model && (
-                    <Button onClick={() => void handleSelectLocalAsr(settings.asr.model)}>
-                      {t("保存语言设置")}
+                        {settings.asr.mirrors.map((u) => (
+                          <option key={u || "official"} value={u}>
+                            {mirrorLabel(u)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <Button size="sm" onClick={handleSaveMirror}>
+                      {t("保存下载源")}
                     </Button>
+                  </div>
+
+                  {/* Recommended 2 Model Cards */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-[var(--text-muted)]">
+                      {t("为当前语言推荐的模型")}
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                      {recommendedModels.map((m, idx) =>
+                        renderModelCard(m, idx === 0 ? "primary" : "secondary"),
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Remaining Models inside <details> */}
+                  {otherModels.length > 0 && (
+                    <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50">
+                      <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs font-medium text-[var(--text-muted)] select-none">
+                        <span>{t("查看全部模型")} ({otherModels.length})</span>
+                        <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                      </summary>
+                      <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--border-hairline)] p-3 lg:grid-cols-2">
+                        {otherModels.map((m) => renderModelCard(m))}
+                      </div>
+                    </details>
                   )}
                 </div>
-              </div>
-            </div>
+              );
+            })()}
           </Card>
 
           <details className="lk-card overflow-hidden">

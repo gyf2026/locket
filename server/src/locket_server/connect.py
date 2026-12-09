@@ -14,12 +14,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
 
+import yaml
+
 from .permissions import INFO_CATEGORIES, can_delete_any, can_delete_own, expand_scopes
 
 SERVER_NAME = "locket"
 CLIENTS = (
     "kiro",
     "claude-code",
+    "claude-desktop",
     "cursor",
     "vscode",
     "codex",
@@ -33,8 +36,34 @@ CLIENTS = (
     "trae",
     "gemini-cli",
     "cherry-studio",
+    "deepseek-harness",
+    "hermes",
     "other",
 )
+ONLINE_CLIENTS = ("muse", "xiaodou", "doubao-work", "other")
+ONLINE_CLIENT_META: dict[str, dict[str, str]] = {
+    "muse": {"client": "muse", "id": "muse", "label": "Muse", "description": "线上个人 Agent，支持导入 HTTP MCP JSON"},
+    "xiaodou": {"client": "xiaodou", "id": "xiaodou", "label": "小豆 (Xiaodou)", "description": "线上个人 Agent，支持 HTTP MCP 接入"},
+    "doubao-work": {"client": "doubao-work", "id": "doubao-work", "label": "豆包工作台", "description": "线上个人 Agent，支持 HTTP MCP 接入"},
+    "other": {"client": "other", "id": "other", "label": "通用 HTTP / stdio", "description": "适用于其他支持 MCP 的客户端或自定义脚本"},
+}
+LOCAL_CLIENTS: dict[str, dict[str, Any]] = {
+    "workbuddy": {"id": "workbuddy", "label": "WorkBuddy", "category": "ide", "config_format": "json", "supports_skill": True},
+    "codex": {"id": "codex", "label": "Codex", "category": "cli", "config_format": "toml", "supports_skill": True},
+    "claude-code": {"id": "claude-code", "label": "Claude Code", "category": "cli", "config_format": "json", "supports_skill": True},
+    "claude-desktop": {"id": "claude-desktop", "label": "Claude Desktop", "category": "desktop", "config_format": "json", "supports_skill": True},
+    "kiro": {"id": "kiro", "label": "Kiro", "category": "ide", "config_format": "json", "supports_skill": True},
+    "antigravity": {"id": "antigravity", "label": "Antigravity", "category": "ide", "config_format": "json", "supports_skill": True},
+    "gemini-cli": {"id": "gemini-cli", "label": "Gemini CLI", "category": "cli", "config_format": "json", "supports_skill": True},
+    "deepseek-harness": {"id": "deepseek-harness", "label": "DeepSeek Harness", "category": "cli", "config_format": "yaml", "supports_skill": True},
+    "hermes": {"id": "hermes", "label": "Hermes", "category": "agent", "config_format": "yaml", "supports_skill": True},
+    "openclaw": {"id": "openclaw", "label": "OpenClaw", "category": "agent", "config_format": "json", "supports_skill": True},
+    "cursor": {"id": "cursor", "label": "Cursor", "category": "ide", "config_format": "json", "supports_skill": True},
+    "vscode": {"id": "vscode", "label": "VS Code", "category": "ide", "config_format": "json", "supports_skill": True},
+    "windsurf": {"id": "windsurf", "label": "Windsurf", "category": "ide", "config_format": "json", "supports_skill": True},
+    "trae": {"id": "trae", "label": "Trae", "category": "ide", "config_format": "json", "supports_skill": True},
+    "cherry-studio": {"id": "cherry-studio", "label": "Cherry Studio", "category": "desktop", "config_format": "manual", "supports_skill": False},
+}
 TOKEN_ENV = "LOCKET_TOKEN"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -142,6 +171,55 @@ def _claude_code(token: str, url: str) -> dict[str, str]:
     }
 
 
+def _claude_desktop(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, str]:
+    entry = _stdio_entry(token, server_dir) if stdio else {"type": "http", **_http_entry(token, url)}
+    return {
+        "json": _dumps({"mcpServers": {SERVER_NAME: entry}}),
+        "path": "~/Library/Application Support/Claude/claude_desktop_config.json (Windows: %APPDATA%\\Claude\\claude_desktop_config.json, Linux: ~/.config/Claude/claude_desktop_config.json)",
+    }
+
+
+def _workbuddy(token: str, url: str) -> dict[str, str]:
+    return {
+        "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}}),
+        "path": "~/.workbuddy-ai/mcp.json(Windows: %USERPROFILE%\\.workbuddy-ai\\mcp.json)",
+    }
+
+
+def _deepseek_harness(token: str, url: str) -> dict[str, str]:
+    doc = {
+        "mcp_servers": {
+            SERVER_NAME: {
+                "client": "dsh-mcp-client",
+                "type": "http",
+                "url": url,
+                "headers": {"Authorization": f"Bearer {token}"},
+            }
+        }
+    }
+    return {
+        "yaml": yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
+        "path": "~/.dsh/profiles/default/cordis.patch.yml (Windows: %USERPROFILE%\\.dsh\\profiles\\default\\cordis.patch.yml)",
+    }
+
+
+def _hermes(token: str, url: str) -> dict[str, str]:
+    doc = {
+        "mcp_servers": {
+            SERVER_NAME: {
+                "url": url,
+                "headers": {"Authorization": f"Bearer {token}"},
+            }
+        }
+    }
+    args = ["hermes", "mcp", "add", SERVER_NAME, "--url", url, "--header", f"Authorization: Bearer {token}"]
+    return {
+        "yaml": yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
+        "command": shlex.join(args),
+        "path": "~/.hermes/config.yaml (Windows: %USERPROFILE%\\.hermes\\config.yaml)",
+    }
+
+
 def _codex(token: str, url: str, server_dir: Path, stdio: bool, token_env: str = TOKEN_ENV) -> dict[str, str]:
     toml = (
         f"[mcp_servers.{SERVER_NAME}]\n"
@@ -234,15 +312,19 @@ def client_setups(
     setups: dict[str, dict[str, str]] = {
         "kiro": _kiro(token, url),
         "claude-code": _claude_code(token, url),
+        "claude-desktop": _claude_desktop(token, url, server_dir, stdio),
         "cursor": _cursor(token, url),
         "vscode": _vscode(token, url),
         "codex": _codex(token, url, server_dir, stdio, token_env=env_var),
         "antigravity": _antigravity(token, url),
+        "workbuddy": _workbuddy(token, url),
         "windsurf": _windsurf(token, url),
         "gemini-cli": _gemini_cli(token, url),
         "trae": _trae(token, url),
         "cherry-studio": _cherry_studio(token, url),
         "openclaw": _openclaw(token, url),
+        "deepseek-harness": _deepseek_harness(token, url),
+        "hermes": _hermes(token, url),
     }
     for cid in CLIENTS:
         entry = setups.setdefault(cid, dict(generic))
