@@ -47,7 +47,9 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
+# 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
+RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
 WRITE_LOCK_BACKOFF_S = 0.3
 MAX_PENDING_DEVICES = 32
@@ -115,6 +117,7 @@ CREATE TABLE IF NOT EXISTS recording_receipts (
     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     recording_id TEXT NOT NULL,
     digest TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (source_id, recording_id)
 );
 CREATE TABLE IF NOT EXISTS voice_capture_windows (
@@ -580,6 +583,7 @@ class Store:
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
             13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16, 16: MIGRATE_V16_TO_V17,
+            17: _migrate_v17_to_v18,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -702,6 +706,17 @@ class Store:
             )
             return int(cur.lastrowid or 0)
 
+    def purge_receipts(self, older_than: datetime) -> int:
+        """删除写入时间早于 older_than 的录音上传回执。返回删除条数。
+
+        保留期按回执写入时间算,不是录音时间:离线很久的录音今天才补传,回执也要留够时间,
+        否则客户端重传时会被当成新录音。时间未知的回执(极老的库)不动。
+        """
+        with self._tx() as c:
+            return c.execute(
+                "DELETE FROM recording_receipts WHERE created_at != '' AND created_at < ?", (to_iso(older_than),)
+            ).rowcount
+
     def recording_upload_sources(self) -> set[str]:
         rows = self._query(
             "SELECT s.name FROM sources s WHERE EXISTS"
@@ -724,7 +739,10 @@ class Store:
             self._conn.execute("PRAGMA synchronous = FULL")
             try:
                 with self._tx() as c:
-                    c.execute("INSERT INTO recording_receipts VALUES (?, ?, ?)", (source_id, recording_id, digest))
+                    c.execute(
+                        "INSERT INTO recording_receipts(source_id, recording_id, digest, created_at) VALUES (?, ?, ?, ?)",
+                        (source_id, recording_id, digest, to_iso(utcnow())),
+                    )
                     audio = c.execute(
                         "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, ?, ?)",
                         (source_id, filename, to_iso(started_at), seconds, voice_source),
@@ -4679,6 +4697,15 @@ CREATE TABLE IF NOT EXISTS pending_voiceprints (
 CREATE INDEX IF NOT EXISTS pending_voiceprints_status ON pending_voiceprints(status, created_at);
 COMMIT;
 """
+
+
+def _migrate_v17_to_v18(conn: sqlite3.Connection) -> None:
+    """给录音上传回执加写入时间,便于按保留期清理;已有回执从迁移时刻起算。"""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(recording_receipts)")}
+    if not columns or "created_at" in columns:
+        return
+    conn.execute("ALTER TABLE recording_receipts ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
+    conn.execute("UPDATE recording_receipts SET created_at = ?", (to_iso(utcnow()),))
 
 
 def _migrate_v14_to_v15(conn: sqlite3.Connection) -> None:

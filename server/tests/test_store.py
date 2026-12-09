@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from locket_server.store import Store
-from locket_server.timeutil import file_stamp
+from locket_server.store import SCHEMA_VERSION, Store
+from locket_server.timeutil import file_stamp, to_iso, utcnow
 
 T0 = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)
 
@@ -27,6 +27,40 @@ def add_audio_file(store: Store, source_id: int, at: datetime, keep: bool = Fals
     if keep:
         store.set_keep(audio_id, True)
     return audio_id
+
+
+def test_recording_receipts_are_purged_after_the_retention_period(store: Store) -> None:
+    source = store.ensure_source("desk", "device")
+    store.save_recording(source, "a" * 24, "d1", "a.wav", T0, 10.0, "zh", [])
+    store.save_recording(source, "b" * 24, "d2", "b.wav", T0, 10.0, "zh", [])
+    # 保留期按「回执写入时间」算,不是录音时间:离线很久的录音今天补传,回执也要留够 30 天
+    store._conn.execute(
+        "UPDATE recording_receipts SET created_at = ? WHERE recording_id = ?",
+        (to_iso(utcnow() - timedelta(days=40)), "a" * 24),
+    )
+    assert store.purge_receipts(utcnow() - timedelta(days=30)) == 1
+    assert store.recording_receipt(source, "a" * 24) is None
+    assert store.recording_receipt(source, "b" * 24) == "d2"  # 没到期的照常去重
+    assert store.purge_receipts(utcnow() - timedelta(days=30)) == 0
+
+
+def test_migration_from_v17_backfills_receipt_times(tmp_path: Path) -> None:
+    db = tmp_path / "db.sqlite3"
+    old = Store(db, tmp_path / "audio")
+    source = old.ensure_source("desk", "device")
+    old.save_recording(source, "a" * 24, "d1", "a.wav", T0, 10.0, "zh", [])
+    old._conn.execute("ALTER TABLE recording_receipts DROP COLUMN created_at")
+    old._conn.execute("PRAGMA user_version = 17")
+    old.close()
+
+    migrated = Store(db, tmp_path / "audio")
+    try:
+        assert int(migrated._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION
+        row = migrated._query("SELECT created_at FROM recording_receipts WHERE recording_id = ?", ("a" * 24,))[0]
+        assert row["created_at"]  # 旧回执从迁移时刻起算,不会一升级就被清掉
+        assert migrated.purge_receipts(utcnow() - timedelta(days=30)) == 0
+    finally:
+        migrated.close()
 
 
 # --- 1.2 表、来源、检索 ---

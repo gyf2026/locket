@@ -34,7 +34,7 @@ from .service import MemoryService
 from .sources import SourceManager
 from .speaker import SherpaEmbedder, SpeakerLabeler
 from .status import HEARTBEAT_S, build_status, heartbeat, mark_stopped
-from .store import Store
+from .store import RECEIPT_RETENTION_DAYS, Store
 from .summarize import Summarizer
 from .timeutil import to_iso, utcnow
 from .tts import TTS, build_tts
@@ -291,6 +291,11 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         trash_removed = await asyncio.to_thread(rt.store.purge_trash, None, utcnow() - timedelta(days=30))
         if trash_removed:
             log.info("已清理 %d 条超过 30 天的回收站记录", trash_removed)
+        receipts = await asyncio.to_thread(
+            rt.store.purge_receipts, utcnow() - timedelta(days=RECEIPT_RETENTION_DAYS)
+        )
+        if receipts:
+            log.info("已清理 %d 条超过 %d 天的录音上传回执", receipts, RECEIPT_RETENTION_DAYS)
 
     async def auto_backup() -> None:
         created = await asyncio.to_thread(

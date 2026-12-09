@@ -95,7 +95,7 @@ def test_schema_v17_migration_and_desktop_console_owner_upgrade(tmp_path: Path) 
 
     s2 = Store(db, audio_dir)
     try:
-        assert int(s2._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION == 17
+        assert int(s2._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION
         tokens = {t.name: t for t in s2.list_tokens()}
         assert "owner" in tokens["macos-old-ui"].scopes
         assert s2.list_pending_voiceprints() == []
