@@ -65,6 +65,8 @@ export function useLiveStatus(enabled = true, sessionRevision = 0): LiveStatusSt
       if (org) setOrganize(org);
       if (search) setSearchSettings(search);
       setPollError(null);
+      // 推送断了但轮询还能拿到状态,就不算「连接中断」:顶栏只在拿不到状态时才告警。
+      setStreamError(null);
     } catch (err) {
       if (!mountedRef.current || generationRef.current !== generation) return;
       setPollError(err instanceof Error ? err.message : String(err));
