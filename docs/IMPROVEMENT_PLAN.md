@@ -102,7 +102,7 @@
 | B-23 | `doctor` 缺运行时健康检查 | 🟡 | `doctor.py:70-73` 已加「转写线程已死」；**剩余** `backlog` / `updates` / `voice_pending` | S |
 | B-24 | `/api/admin/events` 每 2 秒为每个客户端重算全套状态并 `os.walk` 模型目录 | ⬜ | `admin_api.py:545-586` 仍是 `asyncio.sleep(2.0)` 循环；`asr_models.py:227` 仍 `os.walk` | S/M |
 | B-25 | `/api/admin/ask` 把模型失败当 200 正常回答；`int()` 异常原文返回 | ✅ | 复核后只有前半句成立：非流式 `/ask` 模型失败改为 502 `upstream_error`（`agent.py` 的 `AgentResult.error`、`admin.py` 的 `UpstreamError`）；流式 `/ask/stream` 原本已发 `error` 事件；`int()` 原文返回未发现 | S |
-| B-26 | `desktop-console` 令牌每次打开数据库被静默升级为 owner | ⬜ | `store.py:529-533` 仍执行 `UPDATE tokens SET scopes = 'admin,delete,owner,read,write' WHERE client = 'desktop-console'` | S |
+| B-26 | `desktop-console` 令牌每次打开数据库被静默升级为 owner | 不做 | owner 只挡「配置云端服务与密钥、创建高权限接入」等操作,本机用户打开网页后台即可完成,权限收紧对本人无意义(2026-12-09 用户判断) | S |
 | B-27 | 更新器无取消 / 断点续传；备份失败仍继续；成功后丢弃回滚目录 | 🟡 | `updater.py:696-697` 已有 `rollback_dir`；无 `cancel()`；回滚目录保留策略未复核 | M |
 
 ### P2（16 条摘要，❓ 未逐条复核）
