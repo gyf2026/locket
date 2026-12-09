@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { existsSync } = require("node:fs");
-const { mkdir, mkdtemp, rm } = require("node:fs/promises");
+const { mkdir, mkdtemp } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { extname, join } = require("node:path");
 const { test } = require("node:test");
@@ -14,7 +14,7 @@ const { downloadRecorderAsset, applyClientUpdate } = require("../src/updater.cjs
 test("Windows packaged Electron stages and applies an ASAR in a Unicode path", {
   skip: process.platform !== "win32" || !process.versions.electron,
 }, async t => {
-  const { readFile, writeFile } = require("original-fs").promises;
+  const { readFile, rm, writeFile } = require("original-fs").promises;
   const root = await mkdtemp(join(tmpdir(), "Locket 更新 '测试'-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const resourcesPath = join(root, "resources");
