@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
+import { NavList } from "../components/NavList";
 import { useI18n } from "../i18n";
 import { CONSOLE_NAV } from "../lib/nav";
 import type { LiveStatusState } from "../lib/useLiveStatus";
@@ -66,25 +67,21 @@ export function ConsoleApp({ route, live }: ConsoleAppProps) {
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6 md:flex-row">
-        <nav aria-label={t("控制台")} className="flex shrink-0 flex-wrap gap-1.5 md:w-52 md:flex-col md:flex-nowrap">
-          {navItems.map((item) => {
-            const active = route.view === item.view;
-            return (
-              <button
-                key={item.view}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => navigateTo(`#/console/${item.view}`)}
-                className={`lk-btn justify-start px-3 py-2 text-sm whitespace-nowrap ${
-                  active ? "lk-btn-primary" : "lk-btn-ghost"
-                }`}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        <NavList
+          label={t("控制台")}
+          groups={[
+            {
+              key: "console",
+              items: navItems.map((item) => ({
+                key: item.view,
+                label: item.label,
+                icon: item.icon,
+                active: route.view === item.view,
+                onClick: () => navigateTo(`#/console/${item.view}`),
+              })),
+            },
+          ]}
+        />
 
         <main className="min-w-0 flex-1 space-y-4">
           {status && !status.storage.persistent && status.storage.warning && (

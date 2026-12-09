@@ -1,6 +1,6 @@
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, Download, PowerOff, Search, Sparkles } from "lucide-react";
+import { Download, PowerOff, Search, Sparkles } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -10,6 +10,8 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
+import { Switch } from "../components/Switch";
+import { EmptyState } from "../components/EmptyState";
 import { CaptureView } from "./CaptureView";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
@@ -273,9 +275,11 @@ export function ModelsView({ route, live }: ModelsViewProps) {
             </dd>
           </dl>
         ) : (
-          <p className="m-0 text-sm text-[var(--text-muted)]">
-            {t("还没有配置。没有模型时转写照常保存,但不会整理成摘要和交谈记忆。")}
-          </p>
+          <EmptyState
+            title={t("还没有配置")}
+            description={t("没有模型时转写照常保存,但不会整理成摘要和交谈记忆。")}
+            className="py-6"
+          />
         )}
       </Card>
 
@@ -392,12 +396,11 @@ export function ModelsView({ route, live }: ModelsViewProps) {
 
       {/* Provider configuration */}
       {llm.enabled ? (
-        <details open={openrouterOk} className="lk-card overflow-hidden">
-          <summary className="flex cursor-pointer items-center justify-between px-4 py-3.5 text-base font-semibold select-none sm:px-5">
+        <details className="lk-details" open={openrouterOk}>
+          <summary>
             <span>{t("配置服务商")}</span>
-            <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
           </summary>
-          <div className="border-t border-[var(--border-hairline)] p-4 sm:p-5">
+          <div className="border-t border-[var(--border-hairline)]">
             <LlmConfigForm
               settings={settings}
               live={live}
@@ -442,15 +445,12 @@ export function ModelsView({ route, live }: ModelsViewProps) {
           )}
         >
           <div className="space-y-3">
-            <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={searchEnabledOverride ?? search.enabled}
-                disabled={busySearch}
-                onChange={(e) => handleSearchToggle(e.target.checked)}
-              />
-              <span>{t("开启语义检索")}</span>
-            </label>
+            <Switch
+              checked={searchEnabledOverride ?? search.enabled}
+              disabled={busySearch}
+              onChange={handleSearchToggle}
+              label={t("开启语义检索")}
+            />
 
             {search.state === "off" && (
               <p className="m-0 text-sm text-[var(--text-muted)]">

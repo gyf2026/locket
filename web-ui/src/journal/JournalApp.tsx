@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "../components/Button";
+import { NavList } from "../components/NavList";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
@@ -195,34 +196,20 @@ export function JournalApp({
       <div className="flex flex-col gap-6 md:flex-row md:items-start">
         {/* Responsive Left Rail */}
         <aside className="flex shrink-0 flex-col gap-4 md:sticky md:top-20 md:w-56">
-          <nav
-            aria-label={t("记忆仓库")}
-            className="flex gap-1.5 overflow-x-auto pb-1 md:flex-col md:gap-3 md:overflow-visible md:pb-0"
-          >
-            {navGroups.map((group) => (
-              <div key={group.key} className="contents md:flex md:flex-col md:gap-1">
-                <div className="hidden px-3 pt-1 pb-0.5 text-[11px] font-medium tracking-wider text-[var(--text-muted)] md:block">
-                  {group.label}
-                </div>
-                {group.items.map((item) => {
-                  const active = route.view === item.view;
-                  return (
-                    <button
-                      key={item.view}
-                      type="button"
-                      onClick={() => navigateTo(`#/journal/${item.view}`)}
-                      className={`lk-btn justify-start px-3 py-2 text-sm whitespace-nowrap ${
-                        active ? "lk-btn-primary" : "lk-btn-ghost"
-                      }`}
-                    >
-                      {item.icon}
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </nav>
+          <NavList
+            label={t("记忆仓库")}
+            groups={navGroups.map((group) => ({
+              key: group.key,
+              label: group.label,
+              items: group.items.map((item) => ({
+                key: item.view,
+                label: item.label,
+                icon: item.icon,
+                active: route.view === item.view,
+                onClick: () => navigateTo(`#/journal/${item.view}`),
+              })),
+            }))}
+          />
 
           {/* Subtle bottom rail organize status card */}
           <div className="hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 text-xs space-y-2.5 md:block">

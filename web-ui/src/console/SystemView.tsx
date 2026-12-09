@@ -4,7 +4,6 @@ import {
   Archive,
   ArrowRight,
   ArrowUpCircle,
-  ChevronDown,
   Download,
   ExternalLink,
   HardDrive,
@@ -25,6 +24,8 @@ import { CopyBox } from "../components/CopyBox";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
+import { Switch } from "../components/Switch";
+import { EmptyState } from "../components/EmptyState";
 import { useI18n } from "../i18n";
 import { apiDownloadBlob, apiGet, apiPost, archiveRequest } from "../lib/api";
 import { fmtBytes, fmtTime, kindLabel, parseNumber, todayStr } from "../lib/format";
@@ -799,8 +800,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 {updateInfo.available && updateInfo.latest_version && (
                   <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3">
                     {updateInfo.release_notes && (
-                      <details className="text-xs">
-                        <summary className="cursor-pointer font-medium text-[var(--text-primary)]">
+                      <details className="lk-details">
+                        <summary>
                           {t("查看 v{0} 更新说明", updateInfo.latest_version)}
                         </summary>
                         <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 font-sans text-xs text-[var(--text-primary)]">
@@ -906,14 +907,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 )}
 
                 <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-                  <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={updateCheckEnabled}
-                      onChange={(e) => setUpdateCheckEnabled(e.target.checked)}
-                    />
-                    <span>{t("自动检查 GitHub 正式版更新（仅发公开只读请求，不上传任何个人或设备数据）")}</span>
-                  </label>
+                  <Switch
+                    checked={updateCheckEnabled}
+                    onChange={setUpdateCheckEnabled}
+                    label={t("自动检查 GitHub 正式版更新（仅发公开只读请求，不上传任何个人或设备数据）")}
+                  />
 
                   <div className="flex flex-wrap items-center gap-2">
                     <input
@@ -1079,14 +1077,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               )}
             >
               <div className="space-y-3">
-                <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autostart.installed}
-                    onChange={(e) => handleToggleAutostart(e.target.checked)}
-                  />
-                  <span>{t("登录后自动运行 Locket")}</span>
-                </label>
+                <Switch
+                  checked={autostart.installed}
+                  onChange={handleToggleAutostart}
+                  label={t("登录后自动运行 Locket")}
+                />
 
                 {autostart.installed && (
                   <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -1263,10 +1258,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 ))}
               </div>
 
-              <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
+              <details className="lk-details">
+                <summary>
                   <span>{t("按日期导出记忆")}</span>
-                  <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                 </summary>
                 <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] p-3.5 sm:grid-cols-2">
                   <label className="block space-y-1">
@@ -1358,10 +1352,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   </div>
 
                   {importPreview.settings.length > 0 && (
-                    <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
-                      <summary className="flex cursor-pointer items-center justify-between px-3 py-2 text-xs font-medium select-none">
+                    <details className="lk-details">
+                      <summary>
                         <span>{t("查看将修改的设置")}</span>
-                        <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
                       </summary>
                       <ul className="m-0 border-t border-[var(--border-hairline)] px-6 py-2 text-xs space-y-1">
                         {importPreview.settings.map((key) => (
@@ -1476,7 +1469,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             {loadingRecovery && backups.length === 0 ? (
               <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
             ) : backups.length === 0 ? (
-              <p className="m-0 text-sm text-[var(--text-muted)]">{t("还没有生成备份文件。")}</p>
+              <EmptyState title={t("还没有生成备份文件。")} className="py-6" />
             ) : (
               <div className="space-y-2">
                 {backups.map((bk) => (
@@ -1547,7 +1540,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             {loadingRecovery && trashItems.length === 0 ? (
               <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
             ) : trashItems.length === 0 ? (
-              <p className="m-0 text-sm text-[var(--text-muted)]">{t("回收站为空。")}</p>
+              <EmptyState title={t("回收站为空。")} className="py-6" />
             ) : (
               <div className="space-y-2.5">
                 {trashItems.map((entry) => (

@@ -221,6 +221,11 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
   };
 
   const semanticReady = live.searchSettings?.enabled && live.searchSettings?.state === "ready";
+  const activeFilterCount = [kindInput, sourceInput, topicInput, personInput, sinceInput, untilInput].filter(
+    (v) => v.trim() !== "",
+  ).length;
+  const [filtersOpen, setFiltersOpen] = useState(activeFilterCount > 0);
+  const hasResults = hasAnyUrlFilter && !invalidDates && !failed && !loading && items.length > 0;
 
   return (
     <div className="space-y-6">
@@ -241,8 +246,9 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
         onSubmit={handleSubmit}
         className="lk-card space-y-3 p-4 sm:p-5"
       >
-        <div className="flex flex-col gap-2.5 sm:flex-row">
-          <div className="relative flex-1">
+        {/* 一行：搜索框 + 检索 + 结果数 + 清除 */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative min-w-48 flex-1">
             <SearchIcon
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
               aria-hidden="true"
@@ -256,9 +262,35 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
               className="lk-input w-full pl-9 text-sm"
             />
           </div>
+          <Button type="submit" variant="primary">
+            <SearchIcon className="h-4 w-4" aria-hidden="true" />
+            <span>{t("检索")}</span>
+          </Button>
+          {(hasAnyUrlFilter || qInput || topicInput || personInput || sourceInput || kindInput || sinceInput || untilInput) && (
+            <Button type="button" variant="ghost" onClick={handleClear}>
+              <X className="h-4 w-4" aria-hidden="true" />
+              <span>{t("清除筛选")}</span>
+            </Button>
+          )}
+          {hasResults && (
+            <span className="text-xs text-[var(--text-muted)]">
+              {t("已加载 {0} 条结果", items.length)}
+            </span>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        <details
+          className="lk-details"
+          open={filtersOpen}
+          onToggle={(e) => setFiltersOpen(e.currentTarget.open)}
+        >
+          <summary>
+            <span className="inline-flex items-center gap-2">
+              <span>{t("筛选条件")}</span>
+              {activeFilterCount > 0 && <Badge tone="accent">{activeFilterCount}</Badge>}
+            </span>
+          </summary>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
           <div className="space-y-1">
             <label htmlFor="search-kind" className="block text-[11px] font-medium text-[var(--text-muted)]">
               {t("类型")}
@@ -356,19 +388,8 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
               className="lk-input w-full text-sm"
             />
           </div>
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-hairline)] pt-3">
-          <Button type="submit" variant="primary">
-            <SearchIcon className="h-4 w-4" aria-hidden="true" />
-            <span>{t("检索")}</span>
-          </Button>
-          {(hasAnyUrlFilter || qInput || topicInput || personInput || sourceInput || kindInput || sinceInput || untilInput) && (
-            <Button type="button" variant="ghost" onClick={handleClear}>
-              <X className="h-4 w-4" aria-hidden="true" />
-              <span>{t("清除筛选")}</span>
-            </Button>
-          )}
-        </div>
+          </div>
+        </details>
       </form>
 
       {/* Results */}
@@ -390,10 +411,7 @@ export function SearchView({ params, live, updatedMemory, onInspect }: SearchVie
         <EmptyState title={t("没有找到。")} />
       ) : (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-[var(--text-muted)]">
-              {t("已加载 {0} 条结果", items.length)}
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
               size="sm"
               variant={batchMode ? "primary" : "ghost"}

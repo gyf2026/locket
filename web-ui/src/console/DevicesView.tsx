@@ -1,6 +1,6 @@
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, ChevronDown, Cpu, ExternalLink, Globe, Laptop, Monitor, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
+import { ArrowLeft, ArrowRight, Cpu, ExternalLink, Globe, Laptop, Monitor, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -11,6 +11,7 @@ import { KeepAlive } from "../components/KeepAlive";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
+import { Switch } from "../components/Switch";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost, setAdminToken } from "../lib/api";
 import { fmtTime } from "../lib/format";
@@ -482,7 +483,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           platform={route.params.get("platform") === "windows" ? "windows" : "macos"}
           access={access}
           onCreated={loadData}
-          onRefreshLive={live.refreshNow}
           onOpenNetwork={() => setTab("network")}
           onRestart={onRestart}
         />
@@ -736,8 +736,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           </Card>
           {activeTab === "esp32" && cacheSettings}
           {activeTab === "xiaozhi" && (
-            <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
-              <summary className="cursor-pointer font-medium">{t("设备已显示六位激活码")}</summary>
+            <details className="lk-details">
+              <summary>{t("设备已显示六位激活码")}</summary>
               <p className="text-sm text-[var(--text-muted)]">{t("适用于直连局域网的手动配对。只确认你手中设备当前显示的验证码。公网请使用一次性地址。")}</p>
               <label className="mb-3 flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={approveVoice} onChange={(e) => setApproveVoice(e.target.checked)} />
@@ -835,16 +835,12 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                         {t("监听地址被环境变量 LOCKET_SERVER_HOST 固定,这里不能修改。")}
                       </Banner>
                     )}
-                    <label className="inline-flex items-start gap-2 text-sm cursor-pointer">
-                      <input
-                        type="checkbox"
-                        className="mt-0.5 shrink-0"
-                        checked={access.lan_enabled}
-                        disabled={access.host_locked}
-                        onChange={(e) => handleToggleLan(e.target.checked)}
-                      />
-                      <span>{t("允许局域网设备接入。更改后需重启 Locket。")}</span>
-                    </label>
+                    <Switch
+                      checked={access.lan_enabled}
+                      disabled={access.host_locked}
+                      onChange={handleToggleLan}
+                      label={t("允许局域网设备接入。更改后需重启 Locket。")}
+                    />
                     {remoteBases.length > 0 && (
                       <p className="m-0 text-sm text-[var(--text-muted)]">
                         {t("设备连的是这台电脑开的热点时，可以用宿主机的局域网地址配网。测试公网 Funnel 时，请让设备连接另一条可上网的 Wi-Fi。")}
@@ -895,10 +891,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   </div>
                 ) : (
                   <>
-                    <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                      <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
+                    <details className="lk-details">
+                      <summary>
                         <span>{t("配置 Tailscale Serve / Funnel")}</span>
-                        <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                       </summary>
                       <div className="space-y-3 border-t border-[var(--border-hairline)] p-3.5 text-sm">
                         {!ts?.installed ? (
@@ -1046,10 +1041,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                       </div>
                     </details>
 
-                    <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                      <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
+                    <details className="lk-details">
+                      <summary>
                         <span>{t("其他隧道(Cloudflare Tunnel 等)")}</span>
-                        <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                       </summary>
                       <div className="space-y-2.5 border-t border-[var(--border-hairline)] p-3.5">
                         <p className="m-0 text-xs text-[var(--text-muted)]">
@@ -1090,8 +1084,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     {protecting ? t("正在开启…") : t("一键生成管理员令牌并开启鉴权")}
                   </Button>
                 </div>
-                <details className="text-xs">
-                  <summary className="cursor-pointer font-medium text-[var(--text-muted)] select-none">
+                <details className="lk-details">
+                  <summary>
                     {t("已有管理员令牌？手动输入")}
                   </summary>
                   <div className="mt-2.5 space-y-2.5">
@@ -1111,19 +1105,19 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             )}
           </Card>
 
-          <details className="lk-card p-4 sm:p-5">
-            <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm font-semibold select-none">
+          <details className="lk-details">
+            <summary>
               {t("高级 · 自定义音频接入")}
-              <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
             </summary>
             <div className="mt-3 space-y-3">
-              <label className="inline-flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={access.network_enabled} onChange={async (e) => {
-                  await act(() => apiPost("/api/admin/network", { enabled: e.target.checked }));
+              <Switch
+                checked={access.network_enabled}
+                onChange={async (enabled) => {
+                  await act(() => apiPost("/api/admin/network", { enabled }));
                   await loadData();
-                }} />
-                {t("接受手机和自定义音频连接")}
-              </label>
+                }}
+                label={t("接受手机和自定义音频连接")}
+              />
               <p className="m-0 text-xs text-[var(--text-muted)]">
                 {t("自定义客户端向 /ws/audio 发送 16 kHz、16 位单声道 PCM，并使用仅写入令牌。")}
               </p>

@@ -383,4 +383,7 @@ export const JOURNAL_UI: Record<string, string> = {
   "日常": "Daily",
   "探索": "Explore",
   "我的": "Mine",
+  "更多": "More",
+  "展开全文": "Show full text",
+  "筛选条件": "Filters",
 };

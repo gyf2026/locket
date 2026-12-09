@@ -2,7 +2,6 @@ import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
-  ChevronDown,
   Download,
   ExternalLink,
   FileAudio,
@@ -26,6 +25,8 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
+import { Switch } from "../components/Switch";
+import { EmptyState } from "../components/EmptyState";
 import { useI18n } from "../i18n";
 import { apiBinary, apiGet, apiIngestFile, apiPost, apiVoiceRecordingBlobUrl } from "../lib/api";
 import { recordPcm } from "../lib/audioRecorder";
@@ -801,33 +802,19 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 </Banner>
               )}
 
-              <label
-                className={`inline-flex items-center gap-2 text-sm ${
-                  micState === "local_client" ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  disabled={micState === "local_client"}
-                  checked={micState === "local_client" ? false : micEnabled}
-                  onChange={(e) => handleToggleMic(e.target.checked)}
-                />
-                <span>{t("启用电脑麦克风(写入配置,下次启动仍然有效)")}</span>
-              </label>
+              <Switch
+                disabled={micState === "local_client"}
+                checked={micState === "local_client" ? false : micEnabled}
+                onChange={handleToggleMic}
+                label={t("启用电脑麦克风(写入配置,下次启动仍然有效)")}
+              />
 
-              <label
-                className={`flex items-center gap-2 text-sm ${
-                  micEnabled && micState !== "local_client" ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  disabled={!micEnabled || micState === "local_client"}
-                  checked={micAutoStart}
-                  onChange={(e) => handleToggleMicAutoStart(e.target.checked)}
-                />
-                <span>{t("启动服务时自动开始监听（默认关闭，避免启动即占用麦克风或蓝牙听筒）")}</span>
-              </label>
+              <Switch
+                disabled={!micEnabled || micState === "local_client"}
+                checked={micAutoStart}
+                onChange={handleToggleMicAutoStart}
+                label={t("启动服务时自动开始监听（默认关闭，避免启动即占用麦克风或蓝牙听筒）")}
+              />
 
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -866,18 +853,14 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
             )}
           >
             <div className="space-y-3">
-              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={mergeEnabled}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setMergeEnabled(checked);
-                    void handleSaveMerge(checked);
-                  }}
-                />
-                <span>{t("合并重复的转写")}</span>
-              </label>
+              <Switch
+                checked={mergeEnabled}
+                onChange={(checked) => {
+                  setMergeEnabled(checked);
+                  void handleSaveMerge(checked);
+                }}
+                label={t("合并重复的转写")}
+              />
 
               <div className="flex flex-wrap items-center gap-2.5 text-sm">
                 <label className="inline-flex items-center gap-2">
@@ -1266,12 +1249,11 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
 
                   {/* Remaining Models inside <details> */}
                   {otherModels.length > 0 && (
-                    <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50">
-                      <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs font-medium text-[var(--text-muted)] select-none">
+                    <details className="lk-details">
+                      <summary>
                         <span>{t("查看全部模型")} ({otherModels.length})</span>
-                        <ChevronDown className="h-4 w-4" aria-hidden="true" />
                       </summary>
-                      <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--border-hairline)] p-3 lg:grid-cols-2">
+                      <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--border-hairline)] lg:grid-cols-2">
                         {otherModels.map((m) => renderModelCard(m))}
                       </div>
                     </details>
@@ -1281,12 +1263,11 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
             })()}
           </Card>
 
-          <details className="lk-card overflow-hidden">
-            <summary className="flex cursor-pointer items-center justify-between px-4 py-3.5 text-base font-semibold select-none sm:px-5">
+          <details className="lk-details">
+            <summary>
               <span>{t("云端识别(可选)")}</span>
-              <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
             </summary>
-            <div className="space-y-3 border-t border-[var(--border-hairline)] p-4 sm:p-5">
+            <div className="space-y-3 border-t border-[var(--border-hairline)]">
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-[var(--text-muted)]">{t("服务商")}</span>
                 <select
@@ -1393,14 +1374,11 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 {t("已录入的人按姓名标注，其他人按录音内的说话人编号标注。声纹只保存在本机。")}
               </p>
 
-              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={speakerEnabled}
-                  onChange={(e) => handleToggleSpeakerLabeling(e.target.checked)}
-                />
-                <span>{t("标注说话人")}</span>
-              </label>
+              <Switch
+                checked={speakerEnabled}
+                onChange={handleToggleSpeakerLabeling}
+                label={t("标注说话人")}
+              />
             </div>
           </Card>
 
@@ -1587,9 +1565,11 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
             }
           >
             {pendingVoiceprints.length === 0 ? (
-              <p className="m-0 text-sm text-[var(--text-muted)]">
-                {t("暂无待确认声纹。通过桌面客户端点击「录制声纹」或长按小智/ESP32 按钮录制上传后，将出现在这里。")}
-              </p>
+              <EmptyState
+                title={t("暂无待确认声纹")}
+                description={t("通过桌面客户端点击「录制声纹」或长按小智/ESP32 按钮录制上传后，将出现在这里。")}
+                className="py-6"
+              />
             ) : (
               <div className="space-y-3">
                 {pendingVoiceprints.map((pv) => {
@@ -1786,10 +1766,9 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                 }}
               />
 
-              <details className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm font-medium select-none">
+              <details className="lk-details">
+                <summary>
                   <span>{t("历史设备录音补录")}</span>
-                  <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                 </summary>
                 <div className="space-y-2.5 border-t border-[var(--border-hairline)] p-3">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1889,9 +1868,11 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
                       </div>
                     </fieldset>
                   ) : (
-                    <p className="m-0 text-sm text-[var(--text-muted)]">
-                      {t("暂无已上传的片段。请对着设备独自说 20 秒左右，等录音上传后点刷新。")}
-                    </p>
+                    <EmptyState
+                      title={t("暂无已上传的片段")}
+                      description={t("请对着设备独自说 20 秒左右，等录音上传后点刷新。")}
+                      className="py-6"
+                    />
                   ))}
                 </div>
               </details>
@@ -1965,12 +1946,11 @@ export function CaptureView({ section: activeTab, live }: CaptureViewProps) {
             </Card>
           )}
 
-          <details className="lk-card overflow-hidden">
-            <summary className="flex cursor-pointer items-center justify-between px-4 py-3.5 text-base font-semibold select-none sm:px-5">
+          <details className="lk-details">
+            <summary>
               <span>{t("测试与阈值")}</span>
-              <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
             </summary>
-            <div className="space-y-4 border-t border-[var(--border-hairline)] p-4 sm:p-5">
+            <div className="space-y-4 border-t border-[var(--border-hairline)]">
               <div className="flex flex-wrap items-center gap-2.5 text-sm">
                 <label className="inline-flex items-center gap-2">
                   <span className="text-[var(--text-muted)]">{t("判断阈值")}</span>

@@ -9,6 +9,8 @@ export interface DrawerProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   widthClass?: string;
+  /** 叠在抽屉上的弹窗打开时传 false，避免一次 Esc 同时关掉两层 */
+  closeOnEscape?: boolean;
 }
 
 export function Drawer({
@@ -18,17 +20,18 @@ export function Drawer({
   children,
   footer,
   widthClass = "max-w-xl",
+  closeOnEscape = true,
 }: DrawerProps) {
   const { t } = useI18n();
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !closeOnEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, closeOnEscape]);
 
   if (!open) return null;
 

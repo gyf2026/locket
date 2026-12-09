@@ -6,6 +6,7 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { OnboardingCard } from "../components/OnboardingCard";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
+import { EmptyState } from "../components/EmptyState";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtBytes, fmtTime, inputKindLabel, micStateLabel } from "../lib/format";
@@ -194,6 +195,48 @@ export function OverviewView({ live }: OverviewViewProps) {
     mic && !mic.enabled && mic.state !== "local_client" && !inContainer,
   );
 
+  // 顶部四个关键数字：首屏就能看出有没有问题，点一下去处理。
+  const pendingOrganize = live.organize?.pending ?? 0;
+  const failedCount = p.failed ?? 0;
+  const kpis = [
+    {
+      key: "segments",
+      label: t("转写分段"),
+      value: status?.counts.segments ?? 0,
+      hint: t("已处理 {0}", p.processed ?? 0),
+      tone: "neutral",
+      onClick: () => navigateTo("#/journal/timeline"),
+    },
+    {
+      key: "memories",
+      label: t("记忆"),
+      value: (status?.counts.conversations ?? 0) + (status?.counts.summaries ?? 0),
+      hint: t("交谈 {0} · 摘要 {1}", status?.counts.conversations ?? 0, status?.counts.summaries ?? 0),
+      tone: "neutral",
+      onClick: () => navigateTo("#/journal/timeline"),
+    },
+    {
+      key: "pending",
+      label: t("待整理"),
+      value: pendingOrganize,
+      hint: pendingOrganize > 0 ? t("去整理") : t("已全部整理"),
+      tone: pendingOrganize > 0 ? "warn" : "neutral",
+      onClick: () => navigateTo("#/console/models"),
+    },
+    {
+      key: "failed",
+      label: t("转写失败"),
+      value: failedCount,
+      hint: failedCount > 0 ? t("去处理") : t("没有失败"),
+      tone: failedCount > 0 ? "bad" : "neutral",
+      onClick: () => {
+        document
+          .getElementById("lk-transcription-failures")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      },
+    },
+  ] as const;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -213,6 +256,38 @@ export function OverviewView({ live }: OverviewViewProps) {
             )}
           </div>
         )}
+      </div>
+
+      {/* 关键数字 */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {kpis.map((kpi) => (
+          <button
+            key={kpi.key}
+            type="button"
+            onClick={kpi.onClick}
+            className={`lk-card flex flex-col gap-1 p-4 text-left transition-colors hover:border-[var(--accent)] ${
+              kpi.tone === "bad"
+                ? "border-[var(--bad-border)]"
+                : kpi.tone === "warn"
+                  ? "border-[var(--warn-border)]"
+                  : ""
+            }`}
+          >
+            <span className="text-xs text-[var(--text-muted)]">{kpi.label}</span>
+            <span
+              className={`text-2xl font-semibold tabular-nums ${
+                kpi.tone === "bad"
+                  ? "text-[var(--bad-fg)]"
+                  : kpi.tone === "warn"
+                    ? "text-[var(--warn-fg)]"
+                    : "text-[var(--text-primary)]"
+              }`}
+            >
+              {kpi.value}
+            </span>
+            <span className="text-xs text-[var(--text-muted)]">{kpi.hint}</span>
+          </button>
+        ))}
       </div>
 
       <OnboardingCard live={live} />
@@ -432,7 +507,7 @@ export function OverviewView({ live }: OverviewViewProps) {
               </table>
             </div>
           ) : (
-            <p className="m-0 text-sm text-[var(--text-muted)]">{t("当前没有活跃输入源")}</p>
+            <EmptyState title={t("当前没有活跃输入源")} className="py-6" />
           )}
 
           <div className="flex flex-wrap items-center gap-4 border-t border-[var(--border-hairline)] pt-2.5 text-xs tabular-nums text-[var(--text-muted)]">
@@ -440,82 +515,77 @@ export function OverviewView({ live }: OverviewViewProps) {
               {t("识别队列 {0},已处理 {1},失败 {2},无语音 {3}", p.queued ?? 0, p.processed ?? 0, p.failed ?? 0, p.empty ?? 0)}
             </span>
           </div>
-          <TranscriptionFailures live={live} />
+          <div id="lk-transcription-failures">
+            <TranscriptionFailures live={live} />
+          </div>
         </div>
       </Card>
 
-      {/* Service & Data Panels */}
+      {/* 服务与数据：原来的三张卡合成一张 */}
       {status && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <Card
-            title={
-              <span className="flex items-center gap-1.5 text-sm">
-                <ShieldCheck className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+        <Card title={t("服务与数据")}>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <section className="space-y-2">
+              <h3 className="m-0 flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("服务")}</span>
-              </span>
-            }
-          >
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-              <dt className="text-[var(--text-muted)]">{t("状态")}</dt>
-              <dd className="m-0">
-                {status.serve.running ? (
-                  <Badge tone="ok">{t("运行中")}</Badge>
-                ) : (
-                  <Badge tone="bad">{t("未运行")}</Badge>
-                )}
-              </dd>
-              <dt className="text-[var(--text-muted)]">{t("启动于")}</dt>
-              <dd className="m-0 tabular-nums">{fmtTime(status.serve.started, lang)}</dd>
-              <dt className="text-[var(--text-muted)]">{t("版本")}</dt>
-              <dd className="m-0 font-mono text-xs self-center">{status.serve.version}</dd>
-              <dt className="text-[var(--text-muted)]">{t("时区")}</dt>
-              <dd className="m-0 font-mono text-xs self-center">{status.timezone}</dd>
-            </dl>
-          </Card>
+              </h3>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+                <dt className="text-[var(--text-muted)]">{t("状态")}</dt>
+                <dd className="m-0">
+                  {status.serve.running ? (
+                    <Badge tone="ok">{t("运行中")}</Badge>
+                  ) : (
+                    <Badge tone="bad">{t("未运行")}</Badge>
+                  )}
+                </dd>
+                <dt className="text-[var(--text-muted)]">{t("启动于")}</dt>
+                <dd className="m-0 tabular-nums">{fmtTime(status.serve.started, lang)}</dd>
+                <dt className="text-[var(--text-muted)]">{t("时区")}</dt>
+                <dd className="m-0 font-mono text-xs self-center">{status.timezone}</dd>
+              </dl>
+            </section>
 
-          <Card title={<span className="text-sm">{t("数据")}</span>}>
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm tabular-nums">
-              <dt className="text-[var(--text-muted)]">{t("转写分段")}</dt>
-              <dd className="m-0 font-medium">{status.counts.segments}</dd>
-              <dt className="text-[var(--text-muted)]">{t("交谈 / 摘要")}</dt>
-              <dd className="m-0 font-medium">
-                {status.counts.conversations} / {status.counts.summaries}
-              </dd>
-              <dt className="text-[var(--text-muted)]">{t("Agent 观察")}</dt>
-              <dd className="m-0 font-medium">{status.counts.observations}</dd>
-              <dt className="text-[var(--text-muted)]">{t("录音")}</dt>
-              <dd className="m-0 text-xs self-center">
-                {t(
-                  "{0} 段,{1}(保存 {2} 段)",
-                  status.audio.files,
-                  fmtBytes(status.audio.bytes),
-                  status.audio.kept,
-                )}
-              </dd>
-              <dt className="text-[var(--text-muted)]">{t("持久化")}</dt>
-              <dd className="m-0">
-                {status.storage.persistent ? (
-                  <Badge tone="ok">{t("是")}</Badge>
-                ) : (
-                  <Badge tone="bad">{t("否")}</Badge>
-                )}
-              </dd>
-            </dl>
-          </Card>
+            <section className="space-y-2">
+              <h3 className="m-0 text-xs font-medium text-[var(--text-muted)]">{t("数据")}</h3>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm tabular-nums">
+                <dt className="text-[var(--text-muted)]">{t("Agent 观察")}</dt>
+                <dd className="m-0 font-medium">{status.counts.observations}</dd>
+                <dt className="text-[var(--text-muted)]">{t("录音")}</dt>
+                <dd className="m-0 text-xs self-center">
+                  {t(
+                    "{0} 段,{1}(保存 {2} 段)",
+                    status.audio.files,
+                    fmtBytes(status.audio.bytes),
+                    status.audio.kept,
+                  )}
+                </dd>
+                <dt className="text-[var(--text-muted)]">{t("持久化")}</dt>
+                <dd className="m-0">
+                  {status.storage.persistent ? (
+                    <Badge tone="ok">{t("是")}</Badge>
+                  ) : (
+                    <Badge tone="bad">{t("否")}</Badge>
+                  )}
+                </dd>
+              </dl>
+            </section>
 
-          <Card title={<span className="text-sm">{t("最近")}</span>}>
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm tabular-nums">
-              <dt className="text-[var(--text-muted)]">{t("转写")}</dt>
-              <dd className="m-0">{fmtTime(status.last.segment, lang)}</dd>
-              <dt className="text-[var(--text-muted)]">{t("摘要")}</dt>
-              <dd className="m-0">{fmtTime(status.last.summary, lang)}</dd>
-              <dt className="text-[var(--text-muted)]">{t("交谈")}</dt>
-              <dd className="m-0">{fmtTime(status.last.conversation, lang)}</dd>
-              <dt className="text-[var(--text-muted)]">{t("画像")}</dt>
-              <dd className="m-0">{fmtTime(status.last.profile, lang)}</dd>
-            </dl>
-          </Card>
-        </div>
+            <section className="space-y-2">
+              <h3 className="m-0 text-xs font-medium text-[var(--text-muted)]">{t("最近")}</h3>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm tabular-nums">
+                <dt className="text-[var(--text-muted)]">{t("转写")}</dt>
+                <dd className="m-0">{fmtTime(status.last.segment, lang)}</dd>
+                <dt className="text-[var(--text-muted)]">{t("摘要")}</dt>
+                <dd className="m-0">{fmtTime(status.last.summary, lang)}</dd>
+                <dt className="text-[var(--text-muted)]">{t("交谈")}</dt>
+                <dd className="m-0">{fmtTime(status.last.conversation, lang)}</dd>
+                <dt className="text-[var(--text-muted)]">{t("画像")}</dt>
+                <dd className="m-0">{fmtTime(status.last.profile, lang)}</dd>
+              </dl>
+            </section>
+          </div>
+        </Card>
       )}
     </div>
   );

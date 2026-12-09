@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -8,6 +8,7 @@ import {
   History,
   MessageSquareText,
   Mic,
+  MoreHorizontal,
   PenLine,
   Pencil,
   Smartphone,
@@ -64,11 +65,31 @@ export function MemoryCard({
   const [deleting, setDeleting] = useState(false);
   const [keeping, setKeeping] = useState(false);
   const [kept, setKept] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
 
   const isTranscriptCapable = item.kind === "conversation" || item.kind === "summary";
   const isSegment = item.kind === "segment";
   const speaker = speakerName(item, t);
   const bodyText = item.body || item.text;
+  const bodyLong = bodyText.length > 180 || bodyText.split("\n").length > 6;
   const details = item.details;
   const topics = item.tags?.topic ?? [];
   const people = item.tags?.person ?? [];
@@ -212,9 +233,24 @@ export function MemoryCard({
             </h3>
           )}
           {bodyText && (
-            <p className="m-0 whitespace-pre-wrap text-[15px] leading-relaxed text-[var(--text-primary)]/95">
-              {bodyText}
-            </p>
+            <div className="space-y-1">
+              <p
+                className={`m-0 max-w-[68ch] whitespace-pre-wrap text-[15px] leading-relaxed text-[var(--text-primary)]/95 ${
+                  bodyLong && !expanded ? "line-clamp-6" : ""
+                }`.trim()}
+              >
+                {bodyText}
+              </p>
+              {bodyLong && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded((v) => !v)}
+                  className="cursor-pointer text-xs text-[var(--accent)] hover:underline"
+                >
+                  {expanded ? t("收起") : t("展开全文")}
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -322,7 +358,7 @@ export function MemoryCard({
           </div>
         )}
 
-        {/* Action bar */}
+        {/* Action bar：原文 / 编辑常驻，其余收进「更多」 */}
         <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)]/70 pt-2.5">
           {isTranscriptCapable && (
             <Button size="sm" variant="ghost" onClick={() => onInspect(item, "transcript")}>
@@ -331,33 +367,71 @@ export function MemoryCard({
             </Button>
           )}
           {!isSegment && (
-            <>
-              <Button size="sm" variant="ghost" onClick={() => onInspect(item, "correct")}>
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("纠正")}</span>
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => onInspect(item, "edit")}>
-                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("编辑")}</span>
-              </Button>
-            </>
-          )}
-          {item.edited_by && (
-            <Button size="sm" variant="ghost" onClick={() => onInspect(item, "history")}>
-              <History className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("修改历史")}</span>
+            <Button size="sm" variant="ghost" onClick={() => onInspect(item, "edit")}>
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("编辑")}</span>
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="danger-ghost"
-            onClick={handleDelete}
-            disabled={deleting}
-            className="ml-auto"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("删除")}</span>
-          </Button>
+          <div ref={menuRef} className="relative ml-auto">
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("更多")}</span>
+            </Button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="lk-card absolute right-0 bottom-full z-20 mb-1 min-w-36 overflow-hidden p-1 shadow-lg"
+              >
+                {!isSegment && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="lk-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onInspect(item, "correct");
+                    }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("纠正")}</span>
+                  </button>
+                )}
+                {item.edited_by && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="lk-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onInspect(item, "history");
+                    }}
+                  >
+                    <History className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("修改历史")}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="lk-menu-item text-[var(--bad-fg)]"
+                  disabled={deleting}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void handleDelete();
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("删除")}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </article>

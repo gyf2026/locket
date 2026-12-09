@@ -496,6 +496,120 @@ meter.lk-meter::-webkit-meter-even-less-good-value {
     border-radius: 9999px;
   }
 
+  /* 折叠块统一外观：细边框 + 标题行右侧箭头 */
+  .lk-details {
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    background-color: var(--bg-canvas);
+  }
+
+  .lk-details > summary {
+    display: flex;
+    cursor: pointer;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.625rem 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    list-style: none;
+    user-select: none;
+  }
+
+  .lk-details > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .lk-details > summary::after {
+    content: "";
+    flex-shrink: 0;
+    width: 0.4rem;
+    height: 0.4rem;
+    border-right: 1.5px solid var(--text-muted);
+    border-bottom: 1.5px solid var(--text-muted);
+    transform: translateY(-0.125rem) rotate(45deg);
+    transition: transform 150ms ease;
+  }
+
+  .lk-details[open] > summary::after {
+    transform: translateY(0.125rem) rotate(225deg);
+  }
+
+  .lk-details > *:not(summary) {
+    padding-inline: 0.875rem;
+  }
+
+  .lk-details > *:last-child {
+    padding-bottom: 0.875rem;
+  }
+
+  /* 「更多」菜单里的条目 */
+  .lk-menu-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.375rem 0.625rem;
+    border-radius: 0.375rem;
+    font-size: 0.875rem;
+    text-align: left;
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .lk-menu-item:hover {
+    background-color: var(--bg-secondary);
+  }
+
+  .lk-menu-item:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* 拨动开关 */
+  .lk-switch {
+    position: relative;
+    display: inline-flex;
+    height: 1.25rem;
+    width: 2.25rem;
+    flex-shrink: 0;
+    align-items: center;
+    border: 1px solid var(--border-hairline);
+    border-radius: 9999px;
+    background-color: var(--bg-secondary);
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .lk-switch-on {
+    border-color: var(--accent);
+    background-color: var(--accent);
+  }
+
+  .lk-switch-thumb {
+    display: block;
+    height: 0.875rem;
+    width: 0.875rem;
+    border-radius: 9999px;
+    background-color: var(--text-muted);
+    transform: translateX(0.125rem);
+    transition: transform 150ms ease, background-color 150ms ease;
+  }
+
+  .lk-switch-on .lk-switch-thumb {
+    background-color: var(--accent-contrast);
+    transform: translateX(1rem);
+  }
+
+  /* 窄屏横向滚动的导航：隐藏滚动条，保留滑动 */
+  .lk-nav-scroll {
+    scrollbar-width: none;
+  }
+
+  .lk-nav-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
   /* 加载占位：替换整块「加载中…」，数据到位后版式不跳 */
   .lk-skeleton {
     display: block;

@@ -373,6 +373,34 @@ export function MemoryInspectorDrawer({
           t("记忆详情")
         )
       }
+      footer={
+        item && activeTab === "correct" ? (
+          <>
+            <Button onClick={requestClose}>{t("取消")}</Button>
+            <Button
+              type="submit"
+              form="lk-inspector-correct"
+              variant="primary"
+              disabled={correcting || !correctNote.trim()}
+            >
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+              <span>{correcting ? t("正在纠正…") : t("提交纠正")}</span>
+            </Button>
+          </>
+        ) : item && activeTab === "edit" ? (
+          <>
+            <Button onClick={requestClose}>{t("取消")}</Button>
+            <Button
+              type="submit"
+              form="lk-inspector-edit"
+              variant="primary"
+              disabled={savingEdit || !body.trim()}
+            >
+              <span>{savingEdit ? t("正在保存…") : t("保存")}</span>
+            </Button>
+          </>
+        ) : undefined
+      }
     >
       {item && (
         <div className="space-y-4">
@@ -545,7 +573,7 @@ export function MemoryInspectorDrawer({
 
           {/* Tab 2: Natural-language correction */}
           {activeTab === "correct" && (
-            <form onSubmit={handleCorrectSubmit} className="space-y-4">
+            <form id="lk-inspector-correct" onSubmit={handleCorrectSubmit} className="space-y-4">
               <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/45 p-3 text-xs leading-relaxed text-[var(--text-muted)]">
                 {item.title && <div className="font-medium text-[var(--text-primary)]">{item.title}</div>}
                 <div className="mt-1 line-clamp-4 whitespace-pre-wrap">{item.body || item.text}</div>
@@ -565,18 +593,12 @@ export function MemoryInspectorDrawer({
                 />
               </div>
 
-              <div className="flex justify-end">
-                <Button type="submit" variant="primary" disabled={correcting || !correctNote.trim()}>
-                  <Sparkles className="h-4 w-4" aria-hidden="true" />
-                  <span>{correcting ? t("正在纠正…") : t("提交纠正")}</span>
-                </Button>
-              </div>
             </form>
           )}
 
           {/* Tab 3: Structured edit */}
           {activeTab === "edit" && (
-            <form onSubmit={handleEditSubmit} className="space-y-3.5">
+            <form id="lk-inspector-edit" onSubmit={handleEditSubmit} className="space-y-3.5">
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-[var(--text-muted)]">{t("标题")}</label>
                 <input
@@ -701,11 +723,6 @@ export function MemoryInspectorDrawer({
                 />
               </div>
 
-              <div className="flex justify-end pt-1">
-                <Button type="submit" variant="primary" disabled={savingEdit || !body.trim()}>
-                  <span>{savingEdit ? t("正在保存…") : t("保存")}</span>
-                </Button>
-              </div>
             </form>
           )}
 
