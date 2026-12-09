@@ -165,6 +165,29 @@ def test_progress_is_measured_from_folder_size(tmp_path: Path) -> None:
     assert folder_bytes(tmp_path) == 500
 
 
+def test_states_walk_the_models_folder_only_while_downloading(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    """状态推送每两秒调一次 states(),没在下载时不该去遍历模型目录。"""
+    import locket_server.asr_models as am
+
+    walks: list[Path] = []
+    real = am.folder_bytes
+    monkeypatch.setattr(am, "folder_bytes", lambda root: (walks.append(root), real(root))[1])
+    admin, hub = make(rt)
+    assert admin.get_settings(OWNER)["asr"]["downloads"] == {}
+    assert walks == []
+
+    admin.set_asr_local(OWNER, "large-v3")
+    wait_for(lambda: admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]["done_bytes"] >= 1000)
+    assert len(walks) >= 2  # 开始下载量一次,推送进度再量
+
+    hub.fail = "连接超时"
+    hub.release.set()
+    wait_for(lambda: admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]["state"] == "error")
+    after = len(walks)
+    failed = admin.get_settings(OWNER)["asr"]["downloads"]["large-v3"]
+    assert failed["done_bytes"] >= 1000 and len(walks) == after  # 失败后不再遍历,进度停在最后一次量到的位置
+
+
 def test_download_uses_plain_http_and_mirror(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import importlib
 

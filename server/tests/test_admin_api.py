@@ -627,6 +627,38 @@ def test_admin_events_disconnects_when_token_is_revoked(rt: Runtime, monkeypatch
         assert sum(line.startswith("data: ") for line in response.iter_lines()) == 1
 
 
+def test_admin_events_share_one_snapshot_between_connections(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    """多个页面同时开着状态流时,同一时刻只算一次状态;每条连接仍各自验令牌。"""
+    import asyncio
+
+    calls = 0
+    real = rt.service.get_status
+
+    def counted(p):  # noqa: ANN001, ANN202
+        nonlocal calls
+        calls += 1
+        return real(p)
+
+    real_sleep = asyncio.sleep
+    sleeps = 0
+
+    async def stop_after_first_tick(delay: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps >= 2:  # 每条连接发完第一次数据就结束,时钟不推进,第二条连接落在同一份快照的有效期内
+            await real_sleep(0)
+            raise asyncio.CancelledError
+        await real_sleep(0)
+
+    monkeypatch.setattr(rt.service, "get_status", counted)
+    monkeypatch.setattr("locket_server.admin_api.asyncio.sleep", stop_after_first_tick)
+    c = local(rt)
+    for _ in range(2):
+        with c.stream("GET", "/api/admin/events") as resp:
+            assert sum(line.startswith("data: ") for line in resp.iter_lines()) == 1
+    assert calls == 1
+
+
 def test_admin_search_by_source_and_portable_sources_roundtrip(rt: Runtime, tmp_path: Path) -> None:
     import json
     from datetime import UTC, datetime, timedelta

@@ -245,6 +245,7 @@ class _State:
     state: str  # downloading | done | error
     start_bytes: int
     total_bytes: int
+    done_bytes: int = 0  # 最近一次量到的进度;下载结束后不再遍历目录,进度就停在这里
     error: str = ""
 
 
@@ -295,10 +296,15 @@ class ModelDownloads:
                 log.exception("模型 %s 下载后切换失败", name)
 
     def states(self) -> dict[str, dict[str, Any]]:
-        now = folder_bytes(self.root)
+        """下载进度。状态推送每两秒调一次,所以只有下载进行中才去遍历模型目录量大小。"""
+        with self._lock:
+            active = any(s.state == "downloading" for s in self._states.values())
+        now = folder_bytes(self.root) if active else 0
         with self._lock:
             out = {}
             for name, s in self._states.items():
-                done = s.total_bytes if s.state == "done" else min(max(0, now - s.start_bytes), s.total_bytes)
+                if s.state == "downloading":
+                    s.done_bytes = min(max(0, now - s.start_bytes), s.total_bytes)
+                done = s.total_bytes if s.state == "done" else s.done_bytes
                 out[name] = {"state": s.state, "done_bytes": done, "total_bytes": s.total_bytes, "error": s.error}
             return out

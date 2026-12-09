@@ -38,6 +38,8 @@ from .store import Principal, Store
 from .xiaozhi import is_local_request
 
 LOOPBACK_NAMES = {"localhost", "127.0.0.1", "[::1]"}
+# 状态流每 2 秒推一次;同时开着的多个页面共用这份时间内的同一份快照,不各算一遍。
+EVENTS_SNAPSHOT_TTL_S = 1.5
 WEB_DIR = Path(__file__).resolve().parent / "web"
 # 页面只加载自己的脚本和样式;录音页需要连接 WebSocket
 CSP = (
@@ -487,6 +489,7 @@ def _forget_range(service: MemoryService, p: Principal, body: dict[str, Any]) ->
 
 def admin_router(admin: AdminService, store: Store, service: MemoryService) -> APIRouter:
     router = APIRouter()
+    shared_snapshot: dict[str, Any] = {"at": -1.0, "json": ""}  # 所有状态流共用;内容与调用方身份无关
     for method, path, fn in admin_routes(admin, service):
         _add(router, store, method, "/api/admin" + path, fn, max_body=MAX_ASK_BODY if path == "/ask" else MAX_BODY)
 
@@ -584,16 +587,21 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
             return _failure(err)
 
         def snapshot() -> str:
-            p = resolve_admin(request, store)
+            p = resolve_admin(request, store)  # 每条连接每轮都重新验令牌:吊销后立即断开
             if not has_any_read(p):
                 raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
+            now = time.monotonic()
+            if now - shared_snapshot["at"] < EVENTS_SNAPSHOT_TTL_S:
+                return shared_snapshot["json"]
             payload = {
                 "status": service.get_status(p),
                 "organize": admin.organize_status(p),
                 "asr_downloads": admin.downloads.states(),
                 "search": admin.search_status(p),
             }
-            return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            shared_snapshot["at"] = now
+            shared_snapshot["json"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            return shared_snapshot["json"]
 
         async def stream() -> AsyncIterator[str]:
             last_json: str | None = None
