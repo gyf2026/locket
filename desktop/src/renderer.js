@@ -29,6 +29,16 @@ let voiceBusy = false;
 let voiceElapsedS = 0;
 let voiceDoneResult = null;
 let voiceSession = null;
+let clientUpdateInfo = null;
+let clientUpdateStatusText = "";
+let clientUpdateBusy = false;
+let backendUpdateInfo = null;
+let backendUpdateStatusText = "";
+let backendUpdateBusy = false;
+let backendPollTimer = null;
+let backendRestartPreviousVersion = "";
+let backendPollStartedAt = 0;
+const BACKEND_POLL_TIMEOUT_MS = 180_000;
 const CLIP_PACKETS = 100;
 const VOICE_MAX_S = 25;
 
@@ -132,6 +142,47 @@ function render(status = current) {
   const { pending, uploading, error } = current?.upload || {};
   ui.retry.disabled = busy || !isConnected || !pending || uploading || isVoiceActive;
   ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", uploading && pending ? "正在上传" : "", error].filter(Boolean).map(t).join(" · ");
+
+  const appVer = current?.appVersion || "—";
+  ui["client-version-label"].textContent = t(`客户端 v${appVer}`);
+  ui["check-client-update"].disabled = busy || clientUpdateBusy || backendUpdateBusy;
+  const showClientApply = Boolean(clientUpdateInfo?.available && clientUpdateInfo?.canAutoUpdate);
+  const showClientManual = Boolean(clientUpdateInfo?.available && !clientUpdateInfo?.canAutoUpdate && clientUpdateInfo?.releaseUrl);
+  ui["apply-client-update"].hidden = !showClientApply;
+  ui["apply-client-update"].disabled = busy || clientUpdateBusy || backendUpdateBusy || Boolean(capture) || isVoiceActive;
+  ui["apply-client-update"].textContent = clientUpdateInfo?.latestVersion
+    ? t(`更新客户端到 v${clientUpdateInfo.latestVersion}`)
+    : t("更新客户端");
+  ui["open-client-release"].hidden = !showClientManual;
+  ui["open-client-release"].disabled = busy || clientUpdateBusy;
+  ui["client-update-status"].hidden = !clientUpdateStatusText;
+  ui["client-update-status"].textContent = clientUpdateStatusText ? t(clientUpdateStatusText) : "";
+
+  const canBackendRow = Boolean(config && canOpenConsole);
+  ui["backend-update-row"].hidden = !canBackendRow;
+  if (canBackendRow) {
+    const scopeLabel = config.mode === "local" ? t("本机后端") : t("远程后端");
+    const backendVer = backendUpdateInfo?.current_version ? ` v${backendUpdateInfo.current_version}` : "";
+    ui["backend-version-label"].textContent = `${scopeLabel}${backendVer}`;
+    const backendActive = Boolean(
+      backendUpdateBusy
+      || backendUpdateInfo?.apply?.state === "running"
+      || backendUpdateInfo?.apply?.state === "restarting"
+      || backendPollTimer,
+    );
+    ui["check-backend-update"].disabled = busy || clientUpdateBusy || backendActive;
+    const showBackendApply = Boolean(backendUpdateInfo?.available && backendUpdateInfo?.can_auto_update && !backendActive);
+    const showBackendRelease = Boolean(backendUpdateInfo?.available && !backendUpdateInfo?.can_auto_update && backendUpdateInfo?.release_url);
+    ui["apply-backend-update"].hidden = !showBackendApply;
+    ui["apply-backend-update"].disabled = busy || clientUpdateBusy || backendActive;
+    ui["apply-backend-update"].textContent = backendUpdateInfo?.latest_version
+      ? t(`一键更新后端到 v${backendUpdateInfo.latest_version}`)
+      : t("一键更新后端");
+    ui["open-backend-release"].hidden = !showBackendRelease;
+    ui["open-backend-release"].disabled = busy;
+    ui["backend-update-status"].hidden = !backendUpdateStatusText;
+    ui["backend-update-status"].textContent = backendUpdateStatusText ? t(backendUpdateStatusText) : "";
+  }
 }
 
 async function task(action) {
@@ -391,8 +442,107 @@ ui.language.onclick = () => {
   localStorage.setItem(languageKey, language);
   applyLanguage();
 };
+function stopBackendPolling() {
+  if (backendPollTimer) {
+    clearTimeout(backendPollTimer);
+    backendPollTimer = null;
+  }
+  backendRestartPreviousVersion = "";
+  backendPollStartedAt = 0;
+}
+
+function resetBackendUpdateState() {
+  stopBackendPolling();
+  backendUpdateInfo = null;
+  backendUpdateStatusText = "";
+  backendUpdateBusy = false;
+}
+
+function formatBackendStatus(info) {
+  if (!info) return "";
+  if (info.check_error) return info.check_error;
+  const applyState = info.apply?.state;
+  if (applyState === "running") {
+    return info.apply?.message || "正在下载并更新后端…";
+  }
+  if (applyState === "restarting") {
+    return "后端正在重启以应用新版本，请稍候…";
+  }
+  if (applyState === "error") {
+    return info.apply?.message || "后端更新失败，已保留原版本。";
+  }
+  if (info.available && info.latest_version) {
+    if (!info.can_auto_update) {
+      return info.auto_update_reason || `发现新版本 v${info.latest_version}（当前部署不支持在线更新，请参考发布页升级）`;
+    }
+    return `发现后端新版本 v${info.latest_version}（当前 v${info.current_version}）`;
+  }
+  return `后端已是最新版本（v${info.current_version || "?"}）`;
+}
+
+function scheduleBackendPoll() {
+  if (backendPollTimer) clearTimeout(backendPollTimer);
+  if (Date.now() - backendPollStartedAt > BACKEND_POLL_TIMEOUT_MS) {
+    stopBackendPolling();
+    backendUpdateBusy = false;
+    backendUpdateStatusText = "等待后端重启超时，请稍后重新检查后端版本。";
+    render();
+    return;
+  }
+  backendPollTimer = setTimeout(() => { void pollBackendUpdate(); }, 3000);
+}
+
+async function pollBackendUpdate() {
+  try {
+    const info = await api.pollBackendUpdate();
+    backendUpdateInfo = info;
+    const state = info?.apply?.state;
+    if (state === "running" || state === "restarting") {
+      backendUpdateStatusText = formatBackendStatus(info);
+      render();
+      scheduleBackendPoll();
+      return;
+    }
+    if (state === "error") {
+      stopBackendPolling();
+      backendUpdateBusy = false;
+      backendUpdateStatusText = formatBackendStatus(info);
+      render();
+      return;
+    }
+    if (
+      backendRestartPreviousVersion
+      && info.current_version
+      && info.current_version !== backendRestartPreviousVersion
+    ) {
+      stopBackendPolling();
+      backendUpdateBusy = false;
+      backendUpdateStatusText = `后端已成功更新到 v${info.current_version}`;
+      render();
+      try { await connect(); } catch { /* health check will sync */ }
+      return;
+    }
+    if (backendRestartPreviousVersion && state === "idle") {
+      stopBackendPolling();
+      backendUpdateBusy = false;
+      backendUpdateStatusText = `后端已恢复运行（当前 v${info.current_version}），请检查更新结果。`;
+      render();
+      return;
+    }
+    stopBackendPolling();
+    backendUpdateBusy = false;
+    backendUpdateStatusText = formatBackendStatus(info);
+    render();
+  } catch {
+    backendUpdateStatusText = "后端正在重启中，正在等待重新上线…";
+    render();
+    scheduleBackendPoll();
+  }
+}
+
 ui.reauth.onclick = () => {
-  if (busy || capture) return;
+  if (busy || capture || voiceRecording || voiceBusy) return;
+  resetBackendUpdateState();
   reauthorizing = true;
   localInstallPrompt = null;
   localProtectedConsoleUrl = "";
@@ -427,6 +577,7 @@ ui["use-local"].onclick = () => task(async () => {
   tokenCopied = false;
   reauthorizing = false;
   progressMessage = "";
+  resetBackendUpdateState();
   if (result?.status) render(result.status);
 });
 ui["install-confirm-yes"].onclick = () => task(async () => {
@@ -441,6 +592,7 @@ ui["install-confirm-yes"].onclick = () => task(async () => {
   tokenCopied = false;
   reauthorizing = false;
   progressMessage = "";
+  resetBackendUpdateState();
   if (result?.status) render(result.status);
 });
 ui["install-confirm-no"].onclick = () => {
@@ -459,6 +611,7 @@ ui["pair-form"].onsubmit = event => {
     progressMessage = "";
     tokenCopied = false;
     reauthorizing = false;
+    resetBackendUpdateState();
     render(status);
     await connect();
   });
@@ -488,6 +641,99 @@ ui["voice-start"].onclick = () => { void startVoiceSample(); };
 ui["voice-stop"].onclick = () => { void stopAndUploadVoiceSample(); };
 ui["voice-cancel"].onclick = () => { void cancelVoiceSample(); };
 ui["voice-open-console"].onclick = () => task(() => api.openConsole("/console/models?tab=voice"));
+ui["check-client-update"].onclick = () => {
+  if (busy || clientUpdateBusy || backendUpdateBusy) return;
+  clientUpdateBusy = true;
+  clientUpdateStatusText = "正在检查客户端更新…";
+  message("");
+  render();
+  void api.checkClientUpdate().then(info => {
+    clientUpdateInfo = info;
+    if (!info.available) {
+      clientUpdateStatusText = `客户端已是最新版本（v${info.currentVersion}）`;
+    } else if (info.canAutoUpdate) {
+      clientUpdateStatusText = `发现客户端新版本 v${info.latestVersion}（当前 v${info.currentVersion}）`;
+    } else {
+      clientUpdateStatusText = info.reason || `发现新版本 v${info.latestVersion}，请前往 GitHub 下载更新。`;
+    }
+  }).catch(err => {
+    clientUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+  }).finally(() => {
+    clientUpdateBusy = false;
+    render();
+  });
+};
+ui["apply-client-update"].onclick = () => {
+  if (busy || clientUpdateBusy || backendUpdateBusy || capture || voiceRecording || voiceBusy) return;
+  clientUpdateBusy = true;
+  clientUpdateStatusText = "正在下载并校验客户端更新包…";
+  message("");
+  render();
+  void api.applyClientUpdate().then(res => {
+    if (res?.upToDate) {
+      clientUpdateInfo = { ...(clientUpdateInfo || {}), available: false };
+      clientUpdateStatusText = `客户端已是最新版本（v${res.latestVersion}）`;
+    } else if (res?.relaunching) {
+      clientUpdateStatusText = "更新已就绪，客户端即将自动重启安装…";
+    }
+  }).catch(err => {
+    clientUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+    clientUpdateBusy = false;
+    render();
+  });
+};
+ui["open-client-release"].onclick = () => {
+  if (clientUpdateInfo?.releaseUrl) void api.openReleaseUrl(clientUpdateInfo.releaseUrl);
+};
+ui["check-backend-update"].onclick = () => {
+  if (busy || clientUpdateBusy || backendUpdateBusy) return;
+  backendUpdateBusy = true;
+  backendUpdateStatusText = "正在检查后端更新…";
+  message("");
+  render();
+  void api.checkBackendUpdate(true).then(info => {
+    backendUpdateInfo = info;
+    backendUpdateStatusText = formatBackendStatus(info);
+    if (info?.apply?.state === "running" || info?.apply?.state === "restarting") {
+      backendRestartPreviousVersion = info.current_version || "";
+      backendPollStartedAt = Date.now();
+      scheduleBackendPoll();
+      return;
+    }
+    backendUpdateBusy = false;
+  }).catch(err => {
+    backendUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+    backendUpdateBusy = false;
+  }).finally(() => {
+    render();
+  });
+};
+ui["apply-backend-update"].onclick = () => {
+  if (busy || clientUpdateBusy || backendUpdateBusy || backendPollTimer) return;
+  backendUpdateBusy = true;
+  backendRestartPreviousVersion = backendUpdateInfo?.current_version || "";
+  backendPollStartedAt = Date.now();
+  backendUpdateStatusText = "正在触发后端更新…";
+  message("");
+  render();
+  void api.applyBackendUpdate().then(res => {
+    if (res?.status) {
+      backendUpdateInfo = res.status;
+      backendUpdateStatusText = formatBackendStatus(res.status);
+    } else {
+      backendUpdateStatusText = "后端正在重启中，正在等待重新上线…";
+    }
+    scheduleBackendPoll();
+  }).catch(err => {
+    backendUpdateBusy = false;
+    stopBackendPolling();
+    backendUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+    render();
+  });
+};
+ui["open-backend-release"].onclick = () => {
+  if (backendUpdateInfo?.release_url) void api.openReleaseUrl(backendUpdateInfo.release_url);
+};
 api.onProgress(text => {
   progressMessage = text === "已连接" ? "" : (text || "");
   if (current && text === "已连接" && !current.connected) {

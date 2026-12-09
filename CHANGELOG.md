@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.0.20] - 2026-12-09
+
+- Add on-demand self-update support to Desktop Recorder (`desktop/src/updater.cjs`) with SHA-256 verification and mirror fallback across macOS (`.app` atomic swap with rollback), Windows (silent installer & portable `.zip` rollback swap), and Linux (`.tar.gz`), keeping zero background update probes.
+- Allow admin-authorized Desktop Recorder clients (local `console: true` or remote `console_token`) to check and trigger updates on both local and remote Locket backends (`/api/admin/update/check`, `/api/admin/update/apply`, `/api/admin/update`) with active-only restart polling and clean fallback guidance for Docker or unprivileged clients.
+
 ## [1.0.19] - 2026-12-09
 
 - Upgrade Desktop Recorder to a lightweight dual-mode flow (Local Service auto-detection/auto-start/install-confirmation with default Web Console access vs. Remote one-time pairing link only), removing JSON config file import/download from both Desktop and Web Console, adding a lightweight cross-platform system tray, Linux packaging, and global `locket` CLI shims with install-time mirror fallback in `install.sh` / `install.ps1`.

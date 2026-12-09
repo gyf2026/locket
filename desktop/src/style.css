@@ -131,4 +131,6 @@ button:disabled { opacity: .55; }
 }
 .voice-done p { margin: 0; font-size: 13px; }
 .voice-done-actions { margin-top: 8px; }
+.update-row + .update-row { margin-top: 10px; padding-top: 10px; border-top: 1px dashed light-dark(#d8ddd8, #3c4841); }
+.update-actions { align-items: center; }
 #error { color: light-dark(#9b2521, #ffaaa3); padding-bottom: 6px; }

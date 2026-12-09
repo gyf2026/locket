@@ -295,8 +295,10 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
 }
 
 module.exports = {
+  REPO,
   downloadReleaseArchive,
   ensureLocalBackend,
+  fetchWithMirrorFallback,
   findLocalBackend,
   installLatest,
   probe,

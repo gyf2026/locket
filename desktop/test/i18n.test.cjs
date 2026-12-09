@@ -61,4 +61,13 @@ test("the recorder can switch languages without losing live connection and uploa
     translateRecorder("本机服务已开启令牌保护，请前往控制台（http://127.0.0.1:8765）生成一次性配对链接并粘贴到下方。", "en"),
     "The local server requires a token. Open the console (http://127.0.0.1:8765), generate a one-time pairing link, and paste it below.",
   );
+  assert.equal(translateRecorder("版本与更新", "en"), "Version & updates");
+  assert.equal(translateRecorder("检查客户端更新", "en"), "Check client update");
+  assert.equal(translateRecorder("检查后端更新", "en"), "Check backend update");
+  assert.equal(translateRecorder("客户端 v1.0.19", "en"), "Client v1.0.19");
+  assert.equal(translateRecorder("更新客户端到 v1.0.20", "en"), "Update client to v1.0.20");
+  assert.equal(translateRecorder("一键更新后端到 v1.0.20", "en"), "Update backend to v1.0.20");
+  assert.equal(translateRecorder("客户端已是最新版本（v1.0.19）", "en"), "Client is up to date (v1.0.19)");
+  assert.equal(translateRecorder("发现后端新版本 v1.0.20（当前 v1.0.19）", "en"), "Backend update v1.0.20 available (current v1.0.19)");
+  assert.equal(translateRecorder("后端已成功更新到 v1.0.20", "en"), "Backend updated to v1.0.20");
 });

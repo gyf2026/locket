@@ -99,6 +99,27 @@
       </div>
       <p id="console-tip" hidden>点击「打开管理后台」会自动携带令牌登录；如要在其他浏览器打开，可复制令牌。</p>
     </section>
+    <section id="update-section" aria-labelledby="update-heading">
+      <h2 id="update-heading" data-i18n>版本与更新</h2>
+      <div class="update-row">
+        <div class="actions update-actions">
+          <span id="client-version-label" class="muted"></span>
+          <button id="check-client-update" type="button" data-i18n>检查客户端更新</button>
+          <button id="apply-client-update" type="button" class="primary" hidden data-i18n>更新客户端</button>
+          <button id="open-client-release" type="button" hidden data-i18n>前往下载</button>
+        </div>
+        <p id="client-update-status" class="muted" hidden></p>
+      </div>
+      <div id="backend-update-row" class="update-row" hidden>
+        <div class="actions update-actions">
+          <span id="backend-version-label" class="muted"></span>
+          <button id="check-backend-update" type="button" data-i18n>检查后端更新</button>
+          <button id="apply-backend-update" type="button" class="primary" hidden data-i18n>一键更新后端</button>
+          <button id="open-backend-release" type="button" hidden data-i18n>查看发布页</button>
+        </div>
+        <p id="backend-update-status" class="muted" hidden></p>
+      </div>
+    </section>
     <p id="error" role="alert" hidden></p>
   </main>
   <script src="./i18n.js" defer></script>

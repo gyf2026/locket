@@ -9,6 +9,17 @@ const { ensureLocalBackend, findLocalBackend, installLatest, probe, startLocalBa
 const { UploadQueue } = require("./queue.cjs");
 const { translateRecorder } = require("./i18n.js");
 const { LocalMicHandoff } = require("./local-mic.cjs");
+const {
+  applyBackendUpdate,
+  applyClientUpdate,
+  canManageBackend,
+  checkBackendUpdate,
+  checkClientUpdate,
+  downloadRecorderAsset,
+  isWindowsPortableInstall,
+  pollBackendUpdateStatus,
+} = require("./updater.cjs");
+const { version: APP_VERSION } = require("../package.json");
 
 const SCHEME = "locket-recorder";
 const HOME = `${SCHEME}://app/index.html`;
@@ -36,6 +47,8 @@ let quitting = false;
 let upload = { pending: 0, uploading: false, error: "" };
 let voiceSampleActive = false;
 let resumeAfterVoiceSample = false;
+let lastClientUpdate = null;
+let clientUpdateInFlight = false;
 const HEALTH_CHECK_MS = 10_000;
 const storage = () => app.getPath("userData");
 const configPath = () => path.join(storage(), "connection.bin");
@@ -58,6 +71,8 @@ function status() {
     paused: lastProbe === "paused",
     connectionDetail,
     upload,
+    appVersion: APP_VERSION,
+    isPackaged: app.isPackaged,
   };
 }
 
@@ -407,6 +422,74 @@ function registerIpc() {
   handle("copy-console-token", () => {
     if (!config?.console_token) throw new Error("此配置不包含控制台令牌。");
     clipboard.writeText(config.console_token);
+  });
+  handle("check-client-update", async () => {
+    const portable = process.platform === "win32" ? isWindowsPortableInstall(process.execPath) : false;
+    const result = await checkClientUpdate(send, APP_VERSION, process.platform, process.arch, {
+      portable,
+      isPackaged: app.isPackaged,
+    });
+    lastClientUpdate = result;
+    return result;
+  });
+  handle("apply-client-update", async () => {
+    if (clientUpdateInFlight || voiceSampleActive || localSetupInFlight) {
+      throw new Error("当前正在执行其他任务，请稍后再试。");
+    }
+    clientUpdateInFlight = true;
+    try {
+      const portable = process.platform === "win32" ? isWindowsPortableInstall(process.execPath) : false;
+      const info = lastClientUpdate?.available
+        ? lastClientUpdate
+        : await checkClientUpdate(send, APP_VERSION, process.platform, process.arch, {
+            portable,
+            isPackaged: app.isPackaged,
+          });
+      if (!info.available) {
+        return { relaunching: false, upToDate: true, latestVersion: info.latestVersion };
+      }
+      if (!info.canAutoUpdate) {
+        throw new Error(info.reason || "当前系统暂不支持自动更新客户端，请前往 GitHub Releases 手动下载。");
+      }
+      if (recording) {
+        await stopRecording();
+      }
+      const downloaded = await downloadRecorderAsset(send, info, undefined, progress);
+      await applyClientUpdate({
+        ...downloaded,
+        platform: process.platform,
+        execPath: process.execPath,
+        isPackaged: app.isPackaged,
+        pid: process.pid,
+        onProgress: progress,
+      });
+      quitting = true;
+      setTimeout(() => app.quit(), 150);
+      return { relaunching: true, targetVersion: info.latestVersion };
+    } finally {
+      clientUpdateInFlight = false;
+    }
+  });
+  handle("check-backend-update", async (force = true) => {
+    if (!config) throw new Error("请先连接 Locket 服务。");
+    if (!canManageBackend(config)) throw new Error("此客户端没有后端管理权限，无法更新后端。");
+    return checkBackendUpdate(send, config, { force: Boolean(force) });
+  });
+  handle("apply-backend-update", async () => {
+    if (!config) throw new Error("请先连接 Locket 服务。");
+    if (!canManageBackend(config)) throw new Error("此客户端没有后端管理权限，无法更新后端。");
+    return applyBackendUpdate(send, config);
+  });
+  handle("poll-backend-update", async () => {
+    if (!config) throw new Error("请先连接 Locket 服务。");
+    if (!canManageBackend(config)) throw new Error("此客户端没有后端管理权限，无法更新后端。");
+    return pollBackendUpdateStatus(send, config);
+  });
+  handle("open-release-url", async targetUrl => {
+    if (typeof targetUrl !== "string" || !targetUrl.startsWith("https://github.com/gyf2026/locket/releases")) {
+      throw new Error("无效的发布页地址。");
+    }
+    await shell.openExternal(targetUrl);
   });
   handle("voice-sample-active", async active => {
     if (active === true) {
