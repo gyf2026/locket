@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+- Make the web console and memory journal feel faster: skeleton placeholders while data loads, keep the current view alive when switching tabs, scroll back to the top on navigation, apply high-frequency toggles immediately, and stop refetching everything on every status push.
+- Simplify the web console and memory journal: four key numbers on the overview, one list-style navigation shared by both, toggle switches for on/off settings, network access configured in a single place, the agent integration page reduced to existing connections with "Add connection" in a drawer, and one look for collapsible sections and empty lists. Memory cards clamp long text with an expand toggle and keep "Original / Edit" visible with the rest in a "More" menu, the memory inspector keeps its save buttons pinned, and search filters collapse into one row.
+- Polish the web look: readable accent text in light and dark themes, one small-text size, table headers with a background and row hover, 150 ms transitions for dialogs, drawers, banners and toasts, hover states on clickable cards, and a favicon with page descriptions.
+
 - Unify the API contract across web, desktop, phone and MCP: stable error codes with `retry` and `X-Locket-Retry`, recording status fields (`version`, `paused_reason`, `source_name`, `server_time`, `timezone`), shared pagination (`limit` / `offset` / `has_more` / `next_offset`, MCP included) and user-timezone ISO 8601 timestamps.
 - Return runtime messages in the requested language: MCP `lang` and `Accept-Language`, recording-channel errors in Chinese or English, error-code based translations in the web console, and `Accept-Language` on every desktop and phone request.
 - Unify wording and navigation: `docs/GLOSSARY.md` and `docs/API_CONTRACT.md`, one navigation source for sidebar, command palette and tabs, "Remove / Move to Trash / Delete permanently" for deletions, consistent microphone status and organize button wording, and a shared `danger-ghost` button style.
