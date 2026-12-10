@@ -678,7 +678,8 @@ def test_cancelled_update_worker_returns_to_idle(tmp_path: Path, monkeypatch: py
 
     monkeypatch.setattr(mgr, "_download_with_fallback", cancelled)
     assert mgr.check_now(force=True)["available"] is True
-    assert mgr.start_update()["apply"]["state"] == "running"
+    # start_update 启动后台线程后立即返回快照;若取消失效发生在返回前,状态可能已是 idle。
+    assert mgr.start_update()["apply"]["state"] in {"running", "idle"}
 
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and mgr.detail()["apply"]["state"] == "running":
