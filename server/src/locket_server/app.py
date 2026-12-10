@@ -36,7 +36,7 @@ from .speaker import SherpaEmbedder, SpeakerLabeler
 from .status import HEARTBEAT_S, build_status, heartbeat, mark_stopped
 from .store import RECEIPT_RETENTION_DAYS, Store
 from .summarize import Summarizer
-from .timeutil import to_iso, utcnow
+from .timeutil import file_stamp, to_iso, utcnow
 from .tts import TTS, build_tts
 from .updater import UpdateManager
 from .work_organizer import WorkOrganizer
@@ -215,12 +215,18 @@ def build_runtime(
     rt.context_organizer = ContextOrganizer(service.context, chat, rules=cfg.memory_rules)
     if rt.semantic is not None:
         service.context.embedder = _SemanticEmbedder(rt.semantic)
+
+    def backup_before_update() -> Path:
+        now = utcnow()
+        dest = rt.cfg.backups_dir / f"before-update-{file_stamp(now)}-{now.microsecond:06d}.sqlite3"
+        return store.backup(dest)
+
     rt.updater = UpdateManager(
         repo_root=Path(__file__).resolve().parents[3],
         current_version=__version__,
         config_fn=lambda: rt.cfg.updates,
         in_container_fn=in_container,
-        backup_fn=lambda: store.create_backup(rt.cfg.backups_dir),
+        backup_fn=backup_before_update,
         restart_fn=lambda mode="process": rt.request_restart(mode),
         on_rules_updated=lambda: rt.mcp_notifier.notify_changed() if rt.mcp_notifier else None,
     )

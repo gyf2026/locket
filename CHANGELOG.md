@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-10
+
+- Fix native backend updates by creating a SQLite snapshot before replacing program files. If the snapshot fails, the updater stops before replacing those files.
+
 ## [1.1.0] - 2026-12-10
 
 - Introduce the `Materials -> Facts -> Evidence` cross-agent context layer (`ctx_*` tables, Schema v20 with automatic backup and migration, and `locket context reset`).
@@ -208,7 +212,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/gyf2026/locket/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/gyf2026/locket/compare/v1.0.26...v1.1.0
 [1.0.26]: https://github.com/gyf2026/locket/compare/v1.0.25...v1.0.26
 [1.0.25]: https://github.com/gyf2026/locket/compare/v1.0.22...v1.0.25

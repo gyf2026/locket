@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sqlite3
 import time
 import subprocess
 import sys
@@ -12,6 +13,8 @@ import tarfile
 import threading
 import zipfile
 from collections.abc import Callable, Iterator
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -532,6 +535,36 @@ def _apply(mgr: UpdateManager) -> bool:
     return mgr.apply_update_sync(
         target_version="1.1.0", asset_name=_ASSET, asset_url=_ASSET_URL, sums_url=_SUMS_URL,
     )
+
+
+def test_runtime_updater_backs_up_the_live_database_before_replacing_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _b27_repo(tmp_path)
+    cfg = replace(load_config(tmp_path / "locket.toml"), data_dir=repo / "server" / "data")
+    rt = build_runtime(cfg)
+    try:
+        mgr = rt.updater
+        assert mgr is not None
+        mgr.repo_root = repo
+        transport = _release_transport(_b27_archive())
+        monkeypatch.setattr(mgr, "_client_factory", lambda: httpx.Client(transport=transport))
+        monkeypatch.setattr(mgr, "_refresh_rules", lambda: None)
+        source_id = rt.store.ensure_source("before-update", "file")
+        swap = mgr._swap_managed_files
+
+        def swap_after_backup(src_root: Path, rollback_dir: Path, *, scope: str = "all") -> dict[str, object]:
+            (snapshot,) = cfg.backups_dir.glob("before-update-*.sqlite3")
+            with closing(sqlite3.connect(snapshot)) as db:
+                assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                source = db.execute("SELECT name FROM sources WHERE id = ?", (source_id,)).fetchone()
+                assert source == ("before-update",)
+            return swap(src_root, rollback_dir, scope=scope)
+
+        monkeypatch.setattr(mgr, "_swap_managed_files", swap_after_backup)
+        assert _apply(mgr) is True
+    finally:
+        rt.store.close()
 
 
 def test_rollback_snapshot_survives_the_update_and_can_be_restored(tmp_path: Path) -> None:
