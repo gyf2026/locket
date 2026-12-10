@@ -9,6 +9,7 @@ import {
   Eye,
   FolderGit2,
   GitMerge,
+  Loader2,
   Plus,
   RefreshCw,
   Trash2,
@@ -16,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { Badge, type BadgeTone } from "../components/Badge";
+import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
@@ -54,6 +56,27 @@ interface EntityRef {
   kind: string;
 }
 
+interface MergeCandidateFact {
+  id: number;
+  type: string;
+  statement: string;
+  state: string;
+  event_at: string;
+}
+
+interface MergeCandidate {
+  id: number;
+  category: string;
+  similarity: number;
+  created_at: string;
+  fact_a: MergeCandidateFact;
+  fact_b: MergeCandidateFact;
+}
+
+interface MergeCandidatesResponse {
+  items: MergeCandidate[];
+}
+
 interface FactHit {
   id: number;
   type: string;
@@ -66,6 +89,7 @@ interface FactHit {
   sensitivity?: "sensitive";
   supersedes?: number;
   conflict_of?: number;
+  duplicate_of?: number;
   topic_key?: string;
   entities: EntityRef[];
   evidence_ids: number[];
@@ -189,6 +213,7 @@ const FACT_STATES = [
   "cancelled",
   "superseded",
   "retracted",
+  "merged",
 ] as const;
 
 const ENTITY_KINDS = ["person", "project", "place", "event", "topic", "other"] as const;
@@ -215,6 +240,7 @@ function stateLabel(state: string, t: (k: string) => string): string {
     cancelled: t("已取消"),
     superseded: t("已替代"),
     retracted: t("已驳回"),
+    merged: t("已合并"),
   };
   return map[state] ?? state;
 }
@@ -265,6 +291,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const [factsHits, setFactsHits] = useState<FactHit[]>([]);
   const [factsLoading, setFactsLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+
+  // ---- Merge candidates (WP11) ----
+  const [mergeCandidates, setMergeCandidates] = useState<MergeCandidate[]>([]);
+  const [mergeLoading, setMergeLoading] = useState(false);
+  const [mergeError, setMergeError] = useState(false);
+  const [mergeBusyId, setMergeBusyId] = useState<number | null>(null);
 
   // Add fact form
   const [showAdd, setShowAdd] = useState(false);
@@ -336,6 +368,20 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     [queryText, selectedEntityId, entityInput, typeFilter, stateFilter, showError],
   );
 
+  const loadMergeCandidates = useCallback(async () => {
+    setMergeLoading(true);
+    try {
+      const res = await apiGet<MergeCandidatesResponse>("/api/admin/context/merge_candidates?limit=50");
+      setMergeCandidates(res.items || []);
+      setMergeError(false);
+    } catch (err) {
+      setMergeError(true);
+      showError(err);
+    } finally {
+      setMergeLoading(false);
+    }
+  }, [showError]);
+
   const loadProjects = useCallback(async () => {
     try {
       const res = await apiGet<{ entities: EntityBrief[] }>("/api/admin/context/entities?kind=project");
@@ -399,6 +445,31 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     }
   }, [metricsDays, showError]);
 
+  const handleMergeCandidate = async (candidate: MergeCandidate, action: "confirm" | "reject") => {
+    if (mergeBusyId !== null) return;
+    if (action === "confirm") {
+      const ok = await confirm({
+        title: t("确认合并"),
+        message: t("确认把这两条事实合并为一条？合并后其中一条会标记为已合并，保留最新的一条。"),
+        confirmLabel: t("确认合并"),
+      });
+      if (!ok) return;
+    }
+    setMergeBusyId(candidate.id);
+    try {
+      await apiPost<{ id: number; status: string }>(
+        `/api/admin/context/merge_candidates/${candidate.id}/${action}`,
+        {},
+      );
+      toast(action === "confirm" ? t("已确认合并") : t("已拒绝合并"));
+      await Promise.all([loadMergeCandidates(), loadFacts("", false)]);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setMergeBusyId(null);
+    }
+  };
+
   const paramsKey = params?.toString() ?? "";
   useEffect(() => {
     if (!params) return;
@@ -453,11 +524,13 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
 
   useEffect(() => {
     void loadMaterialsStatus();
-    if (tab === "facts") void loadFacts("", false);
-    else if (tab === "handoff") void loadProjects();
+    if (tab === "facts") {
+      void loadFacts("", false);
+      void loadMergeCandidates();
+    } else if (tab === "handoff") void loadProjects();
     else if (tab === "entities") void loadEntities();
     else if (tab === "metrics") void loadMetrics();
-  }, [tab, refreshSignal, loadFacts, loadProjects, loadEntities, loadMetrics, loadMaterialsStatus]);
+  }, [tab, refreshSignal, loadFacts, loadProjects, loadEntities, loadMetrics, loadMaterialsStatus, loadMergeCandidates]);
 
   useEffect(() => {
     if (tab === "handoff" && selectedProjectId) void loadHandoff(selectedProjectId);
@@ -653,6 +726,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             <Badge tone="accent">{factTypeLabel(fact.type, t)}</Badge>
             <Badge tone={stateTone(fact.state)}>{stateLabel(fact.state, t)}</Badge>
             <Badge tone="neutral">{originLabel(fact.origin, t)}</Badge>
+            {fact.state === "merged" && <Badge tone="neutral">{t("已合并")}</Badge>}
             {fact.sensitivity === "sensitive" && <Badge tone="warn">{t("敏感")}</Badge>}
             <span className="text-xs text-[var(--text-muted)]">#{fact.id}</span>
           </div>
@@ -721,6 +795,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
           </p>
         )}
 
+        {fact.state === "merged" && (
+          <p className="m-0 text-xs text-[var(--text-muted)]">
+            {fact.duplicate_of ? t("已合并入 #{0}", fact.duplicate_of) : t("已合并入其他事实")}
+          </p>
+        )}
+
         {fact.entities.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
             {fact.entities.map((ent) => (
@@ -761,7 +841,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 </Button>
               </>
             )}
-            {fact.state !== "done" && fact.state !== "retracted" && fact.state !== "superseded" && (
+            {fact.state !== "done" && fact.state !== "retracted" && fact.state !== "superseded" && fact.state !== "merged" && (
               <Button
                 size="sm"
                 onClick={() =>
@@ -844,6 +924,14 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       </Card>
     );
   };
+
+  // 「最新情况」：取未合并事实中最晚的 event_at(完成/发生时间)。
+  const latestFact = factsHits
+    .filter((f) => f.state !== "merged")
+    .reduce<FactHit | null>(
+      (best, f) => (!best || String(f.event_at) > String(best.event_at) ? f : best),
+      null,
+    );
 
   return (
     <div className="space-y-4">
@@ -1011,6 +1099,112 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               </div>
             )}
           </Card>
+
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <GitMerge className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{t("待确认合并")}</span>
+                {mergeCandidates.length > 0 && <Badge tone="warn">{mergeCandidates.length}</Badge>}
+              </span>
+            }
+            subtitle={t("系统发现可能重复的事实，确认后合并为一条，拒绝后不再提示。")}
+            actions={
+              <Button size="sm" variant="ghost" disabled={mergeLoading} onClick={() => void loadMergeCandidates()}>
+                <RefreshCw className={`h-3.5 w-3.5 ${mergeLoading ? "animate-spin" : ""}`} aria-hidden="true" />
+                <span>{t("刷新")}</span>
+              </Button>
+            }
+          >
+            {mergeError ? (
+              <Banner tone="bad">
+                {t("加载待确认合并失败。")}{" "}
+                <button
+                  type="button"
+                  className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent-fg)] underline"
+                  onClick={() => void loadMergeCandidates()}
+                >
+                  {t("重试")}
+                </button>
+              </Banner>
+            ) : mergeLoading && mergeCandidates.length === 0 ? (
+              <SkeletonList count={1} />
+            ) : mergeCandidates.length === 0 ? (
+              <p className="m-0 text-sm text-[var(--text-muted)]">{t("没有待确认的合并项。")}</p>
+            ) : (
+              <div className="space-y-2.5">
+                {mergeCandidates.map((cand) => {
+                  const busy = mergeBusyId === cand.id;
+                  return (
+                    <div
+                      key={cand.id}
+                      className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                        <span>#{cand.id}</span>
+                        <Badge tone="neutral">{t("来源分类：{0}", cand.category)}</Badge>
+                        <Badge tone="warn">{t("相似度 {0}", `${Math.round(cand.similarity * 100)}%`)}</Badge>
+                        <span>{fmtTime(cand.created_at, lang)}</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {[cand.fact_a, cand.fact_b].map((f, idx) => (
+                          <div
+                            key={`${f.id}-${idx}`}
+                            className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 text-sm"
+                          >
+                            <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                              <Badge tone="accent">{factTypeLabel(f.type, t)}</Badge>
+                              <span>#{f.id}</span>
+                              <span>{fmtTime(f.event_at, lang)}</span>
+                            </div>
+                            <p className="m-0 whitespace-pre-wrap leading-relaxed text-[var(--text-primary)]">
+                              {f.statement}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={busy || mergeBusyId !== null}
+                          onClick={() => void handleMergeCandidate(cand, "confirm")}
+                        >
+                          {busy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{t("确认合并")}</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={busy || mergeBusyId !== null}
+                          onClick={() => void handleMergeCandidate(cand, "reject")}
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t("拒绝")}</span>
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+
+          {latestFact && (
+            <Card title={t("最新情况")}>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                <Badge tone="accent">{factTypeLabel(latestFact.type, t)}</Badge>
+                <span>#{latestFact.id}</span>
+                <span>{fmtTime(latestFact.event_at, lang)}</span>
+              </div>
+              <p className="m-0 mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
+                {latestFact.statement}
+              </p>
+            </Card>
+          )}
 
           {factsData?.resolution && factsData.resolution.status !== "resolved" && (
             <Card className="border-[var(--warn-border)] bg-[var(--warn-bg)]/30">

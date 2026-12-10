@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-FACT_STATES = ("proposed", "confirmed", "done", "cancelled", "superseded", "disputed", "retracted")
+FACT_STATES = ("proposed", "confirmed", "done", "cancelled", "superseded", "disputed", "retracted", "merged")
 FACT_ORIGINS = ("user_confirmed", "user_stated", "agent_reported", "organizer_inferred")
 SENSITIVITIES = ("normal", "sensitive")
 ENTITY_KINDS = ("person", "project", "place", "event", "topic", "other")
@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS ctx_materials (
     content_hash TEXT NOT NULL UNIQUE,
     organize_state TEXT NOT NULL DEFAULT 'done' CHECK (organize_state IN ('pending', 'done', 'failed')),
     organized_at TEXT,
-    organize_error TEXT
+    organize_error TEXT,
+    granted_scopes TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS ctx_materials_pending ON ctx_materials(organize_state, id);
 
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS ctx_facts (
     sensitivity TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN {SENSITIVITIES}),
     supersedes INTEGER REFERENCES ctx_facts(id),
     conflict_of INTEGER REFERENCES ctx_facts(id),
+    duplicate_of INTEGER REFERENCES ctx_facts(id),
     owner_token TEXT NOT NULL DEFAULT '',
     source_client TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
@@ -101,6 +103,7 @@ CREATE TABLE IF NOT EXISTS ctx_evidence (
     fact_id INTEGER NOT NULL REFERENCES ctx_facts(id) ON DELETE CASCADE,
     material_id INTEGER NOT NULL REFERENCES ctx_materials(id),
     span TEXT NOT NULL DEFAULT '',
+    snippet TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL DEFAULT 'supports' CHECK (role IN ('supports', 'contradicts')),
     PRIMARY KEY (fact_id, material_id)
 );
@@ -159,4 +162,19 @@ CREATE TABLE IF NOT EXISTS ctx_metrics (
     feedback TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ctx_metrics_tool ON ctx_metrics(tool, at);
+
+CREATE TABLE IF NOT EXISTS ctx_merge_candidates (
+    id INTEGER PRIMARY KEY,
+    category TEXT NOT NULL DEFAULT '',
+    fact_a_id INTEGER NOT NULL REFERENCES ctx_facts(id) ON DELETE CASCADE,
+    fact_b_id INTEGER NOT NULL REFERENCES ctx_facts(id) ON DELETE CASCADE,
+    similarity REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'rejected')),
+    canonical_fact_id INTEGER,
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ctx_merge_candidates_status ON ctx_merge_candidates(status, id);
 """

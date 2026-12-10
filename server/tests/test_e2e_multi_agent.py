@@ -16,11 +16,42 @@ from locket_server.admin import AdminService
 from locket_server.app import Runtime, build_runtime, create_app
 from locket_server.asr import FakeASR
 from locket_server.config import load_config
-from locket_server.llm import FakeChatClient
+from locket_server.context.organizer import ContextOrganizer
+from locket_server.llm import ChatReply, FakeChatClient
 from locket_server.mcp_server import build_mcp
 from locket_server.store import Principal
 
 W = {"X-Locket-Admin": "1"}
+
+
+class _EchoChat:
+    def __init__(self, registry: dict[str, list[dict]]) -> None:
+        self.registry = registry
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        content = messages[-1]["content"]
+        for body, items in self.registry.items():
+            if body and body in content:
+                return ChatReply(json.dumps({"items": items}, ensure_ascii=False))
+        return ChatReply(json.dumps({"items": []}))
+
+    def describe(self) -> str:
+        return "echo"
+
+
+def _organize(rt, items: list[dict]) -> None:
+    """按最新一条待整理材料的正文回显 items,把它整理成事实。"""
+    svc = rt.service.context
+    row = svc.repo.one("SELECT body FROM ctx_materials WHERE organize_state = 'pending' ORDER BY id DESC LIMIT 1")
+    if row is None:
+        return
+    ContextOrganizer(svc, _EchoChat({row["body"]: items})).run_once()
+
+
+def _facts(rt, material_id: int) -> list:
+    return rt.service.context.repo.q(
+        "SELECT f.* FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
+        " WHERE e.material_id = ? ORDER BY f.id", (int(material_id),))
 T10 = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)  # 上海 10:00
 T15 = datetime(2026, 12, 7, 7, 0, tzinfo=UTC)  # 上海 15:00
 T18 = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)  # 上海 18:00
@@ -167,43 +198,35 @@ async def test_e2e_permissions_handoff_timeline_and_llm_merge(rt: Runtime) -> No
 
     # 先由 claude-code 在 15:00 写入最新决定（3小时）与最新偏好
     async with Client(build_mcp(rt.service, rt.store.verify_token, claude_p)) as c_claude:
+        items_15 = [
+            {"type": "goal", "statement": "完成多 Agent 交接闭环", "event_at": T15.isoformat(),
+             "entities": [{"name": "Demo Repo", "kind": "project", "attrs": {"repo": "git@github.com:u/demo.git"}}]},
+            {"type": "decision", "statement": "ESP32 离线缓存设为 3 小时", "topic_key": "cache_ttl",
+             "event_at": T15.isoformat(), "entities": [{"name": "Demo Repo", "kind": "project"}]},
+            {"type": "progress", "statement": "将 ESP32 离线缓存改成 3 小时并进入测试", "event_at": T15.isoformat(),
+             "entities": [{"name": "Demo Repo", "kind": "project"}]},
+            {"type": "next", "statement": "运行集成测试", "event_at": T15.isoformat(),
+             "entities": [{"name": "Demo Repo", "kind": "project"}]},
+            {"type": "preference", "statement": "Python 项目统一使用 uv", "topic_key": "pkg_mgr",
+             "event_at": T15.isoformat()},
+        ]
         res_15 = _payload(await c_claude.call_tool("report", {
             "occurred_at": T15.isoformat(),
             "client": "claude-code",
-            "items": [
-                {"type": "goal", "statement": "完成多 Agent 交接闭环", "event_at": T15.isoformat(),
-                 "entities": [{"name": "Demo Repo", "kind": "project", "attrs": {"repo": "git@github.com:u/demo.git"}}]},
-                {"type": "decision", "statement": "ESP32 离线缓存设为 3 小时", "topic_key": "cache_ttl",
-                 "event_at": T15.isoformat(), "entities": [{"name": "Demo Repo", "kind": "project"}]},
-                {"type": "progress", "statement": "将 ESP32 离线缓存改成 3 小时并进入测试", "event_at": T15.isoformat(),
-                 "entities": [{"name": "Demo Repo", "kind": "project"}]},
-                {"type": "next", "statement": "运行集成测试", "event_at": T15.isoformat(),
-                 "entities": [{"name": "Demo Repo", "kind": "project"}]},
-                {"type": "preference", "statement": "Python 项目统一使用 uv", "topic_key": "pkg_mgr",
-                 "event_at": T15.isoformat()},
-            ],
+            "items": items_15,
         }))
-        assert res_15["duplicate"] is False
-        dec_15_id = res_15["items"][1]["fact_id"]
-        prog_15_id = res_15["items"][2]["fact_id"]
-        pref_15_id = res_15["items"][4]["fact_id"]
+        assert res_15["duplicate"] is False and res_15["organize"] == "pending"
+        _organize(rt, items_15)
+        facts_15 = _facts(rt, res_15["material_id"])
+        dec_15_id = facts_15[1]["id"]
+        prog_15_id = facts_15[2]["id"]
+        pref_15_id = facts_15[4]["id"]
 
         # 相同内容+时间上报幂等去重
         res_dup = _payload(await c_claude.call_tool("report", {
             "occurred_at": T15.isoformat(),
             "client": "claude-code",
-            "items": [
-                {"type": "goal", "statement": "完成多 Agent 交接闭环", "event_at": T15.isoformat(),
-                 "entities": [{"name": "Demo Repo", "kind": "project", "attrs": {"repo": "git@github.com:u/demo.git"}}]},
-                {"type": "decision", "statement": "ESP32 离线缓存设为 3 小时", "topic_key": "cache_ttl",
-                 "event_at": T15.isoformat(), "entities": [{"name": "Demo Repo", "kind": "project"}]},
-                {"type": "progress", "statement": "将 ESP32 离线缓存改成 3 小时并进入测试", "event_at": T15.isoformat(),
-                 "entities": [{"name": "Demo Repo", "kind": "project"}]},
-                {"type": "next", "statement": "运行集成测试", "event_at": T15.isoformat(),
-                 "entities": [{"name": "Demo Repo", "kind": "project"}]},
-                {"type": "preference", "statement": "Python 项目统一使用 uv", "topic_key": "pkg_mgr",
-                 "event_at": T15.isoformat()},
-            ],
+            "items": items_15,
         }))
         assert res_dup["duplicate"] is True and res_dup["material_id"] == res_15["material_id"]
 
@@ -215,28 +238,37 @@ async def test_e2e_permissions_handoff_timeline_and_llm_merge(rt: Runtime) -> No
 
     # 18:00 时，codex 补报 10:00 的早期记录（1 小时）——按 repo 指纹关联到同一个 Demo Repo，且旧事不得覆盖新决定
     async with Client(mcp_codex2) as c_codex:
+        items_10 = [
+            {"type": "decision", "statement": "ESP32 离线缓存设为 1 小时", "topic_key": "cache_ttl",
+             "event_at": T10.isoformat(), "entities": [{"name": "https://github.com/u/demo.git", "kind": "project"}]},
+            {"type": "progress", "statement": "初始搭建脚手架", "event_at": T10.isoformat(),
+             "entities": [{"name": "https://github.com/u/demo.git", "kind": "project"}]},
+        ]
         res_10 = _payload(await c_codex.call_tool("report", {
             "occurred_at": T10.isoformat(),
             "client": "codex",
-            "items": [
-                {"type": "decision", "statement": "ESP32 离线缓存设为 1 小时", "topic_key": "cache_ttl",
-                 "event_at": T10.isoformat(), "entities": [{"name": "https://github.com/u/demo.git", "kind": "project"}]},
-                {"type": "progress", "statement": "初始搭建脚手架", "event_at": T10.isoformat(),
-                 "entities": [{"name": "https://github.com/u/demo.git", "kind": "project"}]},
-            ],
+            "items": items_10,
         }))
-        assert res_10["items"][0]["state"] == "superseded"
+        _organize(rt, items_10)
+        facts_10 = _facts(rt, res_10["material_id"])
+        old_decision = [f for f in facts_10 if f["statement"] == "ESP32 离线缓存设为 1 小时"][0]
+        # 补报的更早事件不得覆盖 15:00 已确认的更新决定
+        assert old_decision["state"] != "confirmed"
+        assert rt.service.context.repo.fact(dec_15_id)["state"] == "confirmed"
 
         # codex 尝试删除 claude-code 的进展：delete:own 必须被拒绝！
         assert "delete:own" in _err(await c_codex.call_tool("delete_fact", {"fact_id": prog_15_id}))
 
         # codex 再写一条自己的临时记录，验证 delete:own 可以删自己的
+        own_item = {"type": "progress", "statement": "临时调试记录", "entities": [{"name": "Demo Repo", "kind": "project"}]}
         own_rep = _payload(await c_codex.call_tool("report", {
             "occurred_at": (T15 + timedelta(minutes=1)).isoformat(),
-            "items": [{"type": "progress", "statement": "临时调试记录", "entities": [{"name": "Demo Repo", "kind": "project"}]}],
+            "items": [own_item],
         }))
-        del_own = _payload(await c_codex.call_tool("delete_fact", {"fact_id": own_rep["items"][0]["fact_id"]}))
-        assert del_own["deleted"] == own_rep["items"][0]["fact_id"]
+        _organize(rt, [own_item])
+        own_fid = _facts(rt, own_rep["material_id"])[0]["id"]
+        del_own = _payload(await c_codex.call_tool("delete_fact", {"fact_id": own_fid}))
+        assert del_own["deleted"] == own_fid
 
     # cursor（仅读）接手项目：按 repo 取回完整交接，看不到未授权的敏感/语音记录
     async with Client(build_mcp(rt.service, rt.store.verify_token, cursor_p)) as c_cursor:
@@ -251,12 +283,14 @@ async def test_e2e_permissions_handoff_timeline_and_llm_merge(rt: Runtime) -> No
         assert changes["changes"] and changes["next_seq"] >= 1
 
     # 4. 网页与上下文集成：上报敏感事实需 sensitive:write，admin + delete:any 可删任意来源
+    sens_items = [{"type": "event", "statement": "隐私体检记录", "entities": ["Demo Repo"]}]
     sens_res = web.post("/api/admin/context/report", headers=W, json={
         "sensitivity": "sensitive",
-        "items": [{"type": "event", "statement": "隐私体检记录", "entities": ["Demo Repo"]}],
+        "items": sens_items,
     })
     assert sens_res.status_code == 200, sens_res.text
-    sens_fid = sens_res.json()["items"][0]["fact_id"]
+    _organize(rt, sens_items)
+    sens_fid = _facts(rt, sens_res.json()["material_id"])[0]["id"]
     # 无 sensitive:read 的 cursor 看不到该敏感事实
     async with Client(build_mcp(rt.service, rt.store.verify_token, cursor_p)) as c_cursor:
         q_sens = _payload(await c_cursor.call_tool("query_facts", {"text": "隐私体检"}))

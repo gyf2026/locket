@@ -1,12 +1,15 @@
-"""网页(控制台)使用的上下文接口。"""
+"""网页(控制台)使用的上下文接口。上报后由整理模型生成事实。"""
 
 from __future__ import annotations
 
+import json
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from locket_server.admin_api import admin_routes
+from locket_server.context.organizer import ContextOrganizer
+from locket_server.llm import ChatReply
 from locket_server.service import MemoryService
 from locket_server.store import Principal, Store
 
@@ -14,19 +17,37 @@ SH = ZoneInfo("Asia/Shanghai")
 OWNER = Principal("console", frozenset({"owner"}))
 
 
+class _EchoChat:
+    def __init__(self, items: list[dict]) -> None:
+        self.items = items
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        return ChatReply(json.dumps({"items": self.items}, ensure_ascii=False))
+
+    def describe(self) -> str:
+        return "echo"
+
+
 @pytest.fixture
-def routes(tmp_path):
+def env(tmp_path):
     store = Store(tmp_path / "db.sqlite3", tmp_path / "audio")
     svc = MemoryService(store, SH)
     table = {(m, p): fn for m, p, fn in admin_routes(admin=None, service=svc)}  # type: ignore[arg-type]
-    yield table
+    yield table, svc
     store.close()
 
 
-def test_web_flow(routes):
-    rep = routes[("POST", "/context/report")](OWNER, {"items": [
-        {"type": "appointment", "statement": "周五和王总吃饭", "entities": ["王总"], "sensitivity": "sensitive"}]})
-    fid = rep["items"][0]["fact_id"]
+def test_web_flow(env):
+    routes, svc = env
+    items = [{"type": "appointment", "statement": "周五和王总吃饭", "entities": ["王总"],
+              "sensitivity": "sensitive"}]
+    rep = routes[("POST", "/context/report")](OWNER, {"items": items})
+    assert rep["organize"] == "pending"
+    ContextOrganizer(svc.context, _EchoChat(items)).run_once()
+    mid = rep["material_id"]
+    fid = svc.context.repo.q(
+        "SELECT f.id FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id WHERE e.material_id = ?", (mid,)
+    )[0]["id"]
     facts = routes[("GET", "/context/facts")](OWNER, {"entity": "王总", "limit": "10"})
     assert facts["hits"][0]["id"] == fid and facts["hits"][0]["sensitivity"] == "sensitive"  # 网页不折叠,只带标签
     assert routes[("POST", "/context/confirm")](OWNER, {"fact_id": fid})["state"] == "confirmed"

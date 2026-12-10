@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
+from . import db_crypto
 from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .permissions import ALL_SCOPES, validate_scopes
@@ -48,7 +49,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 22
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -292,7 +293,8 @@ CREATE TABLE IF NOT EXISTS tokens (
     revoked_at TEXT,
     client TEXT NOT NULL DEFAULT '',
     via TEXT NOT NULL DEFAULT '',
-    created_by TEXT NOT NULL DEFAULT ''
+    created_by TEXT NOT NULL DEFAULT '',
+    secret TEXT
 );
 CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
@@ -522,7 +524,8 @@ class Store:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None)
+        # WP10(b): 若库已加密且 sqlcipher3 可用,用 PRAGMA key 打开;否则普通明文 SQLite(默认不变)。
+        self._conn = db_crypto.connect(self.db_path, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._configure()
         check_fts_support(self._conn)
@@ -585,6 +588,7 @@ class Store:
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
             13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16, 16: MIGRATE_V16_TO_V17,
             17: _migrate_v17_to_v18, 18: _migrate_v18_to_v19, 19: _migrate_v19_to_v20,
+            20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -661,15 +665,17 @@ class Store:
     def auto_backup(
         self, backups_dir: Path, keep: int = 7, now: datetime | None = None, tz: tzinfo | None = None,
     ) -> Path | None:
-        """每天最多创建一份 auto-YYYYMMDD-HHMMSS.sqlite3 快照，只保留最近 keep 份。"""
+        """每 12 小时最多创建一份 auto 快照(WP10:原按天去重改为 12 小时桶),只保留最近 keep 份。"""
         backups_dir = Path(backups_dir)
         backups_dir.mkdir(parents=True, exist_ok=True)
         current = now or utcnow()
         local_dt = current.astimezone(tz) if tz is not None else current
-        day_stamp = local_dt.strftime("%Y%m%d")
-        if any(backups_dir.glob(f"auto-{day_stamp}-*.sqlite3")):
+        # 12 小时桶:0 点–11:59 为 b0,12 点–23:59 为 b1;同一桶内不重复备份。
+        bucket = local_dt.hour // 12
+        bucket_key = f"{local_dt.strftime('%Y%m%d')}-b{bucket}"
+        if any(backups_dir.glob(f"auto-{bucket_key}-*.sqlite3")):
             return None
-        stamp = local_dt.strftime("%Y%m%d-%H%M%S")
+        stamp = f"{bucket_key}-{local_dt.strftime('%H%M%S')}"
         created = self.backup(backups_dir / f"auto-{stamp}.sqlite3")
         autos = sorted(backups_dir.glob("auto-*.sqlite3"), key=lambda p: p.name, reverse=True)
         for stale in autos[max(1, keep):]:
@@ -2574,8 +2580,10 @@ class Store:
         try:
             with self._tx() as c:
                 c.execute(
-                    "INSERT INTO tokens(name, hash, scopes, created_at, client, via, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (name, _hash_token(token), ",".join(sorted(scope_set)), to_iso(utcnow()), client, via, created_by),
+                    "INSERT INTO tokens(name, hash, scopes, created_at, client, via, created_by, secret)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (name, _hash_token(token), ",".join(sorted(scope_set)), to_iso(utcnow()), client, via,
+                     created_by, token),
                 )
         except sqlite3.IntegrityError as err:
             raise ValueError(f"令牌名称 {name} 已存在") from err
@@ -2625,6 +2633,47 @@ class Store:
         )
         return [TokenInfo(r[0], r[1].split(","), r[2], r[3], r[4], r[5], r[6]) for r in rows]
 
+    def set_token_secret(self, name: str, secret: str) -> None:
+        """保存/更新令牌明文(可逆,本地存储;受整库加密保护)。"""
+        with self._tx() as c:
+            c.execute("UPDATE tokens SET secret = ? WHERE name = ?", (secret, name))
+
+    def get_token_secret(self, name: str) -> str | None:
+        """读取令牌明文;旧版仅哈希的令牌返回 None。"""
+        rows = self._query("SELECT secret FROM tokens WHERE name = ?", (name,))
+        return rows[0]["secret"] if rows and rows[0]["secret"] else None
+
+    def cleanup_orphan_tokens(self) -> list[str]:
+        """清理重复的本机(local)接入令牌:同一 (client, via=local) 只保留最新一份,其余吊销。
+
+        设备令牌(名称在 devices 表中)和 owner 令牌永不清理。返回被吊销的令牌名称(WP6)。
+        """
+        device_names = {d.name for d in self.list_devices()}
+        groups: dict[tuple[str, str], list[TokenInfo]] = {}
+        for tok in self.list_tokens():
+            if tok.revoked_at or tok.name == "owner" or "owner" in tok.scopes:
+                continue
+            if tok.via != "local" or not tok.client or tok.name in device_names:
+                continue
+            groups.setdefault((tok.client, tok.via), []).append(tok)
+        revoked: list[str] = []
+        for tokens in groups.values():
+            if len(tokens) < 2:
+                continue
+            # 保留最新创建的;created_at 相同则按名称排序保留最后一个,保证结果稳定。
+            ordered = sorted(tokens, key=lambda t: (t.created_at or "", t.name))
+            for stale in ordered[:-1]:
+                if self.revoke_token(stale.name):
+                    revoked.append(stale.name)
+        return revoked
+
+    def reset_initial_sync(self, name: str) -> None:
+        """清除某个接入的「首次全量同步已完成」标记,让权限扩展后重新生成补拉 pending_action(WP7)。"""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE agent_sync_configs SET initial_sync_completed_at = NULL WHERE token_name = ?", (name,)
+            )
+
     def update_token_scopes(self, name: str, scopes: Iterable[str]) -> None:
         scope_set = validate_scopes(scopes, allow_owner=False)
         with self._tx() as c:
@@ -2644,8 +2693,8 @@ class Store:
         token = "lk_" + secrets.token_urlsafe(32)
         with self._tx() as c:
             done = c.execute(
-                "UPDATE tokens SET hash = ?, created_at = ? WHERE name = ? AND revoked_at IS NULL",
-                (_hash_token(token), to_iso(utcnow()), name),
+                "UPDATE tokens SET hash = ?, secret = ?, created_at = ? WHERE name = ? AND revoked_at IS NULL",
+                (_hash_token(token), token, to_iso(utcnow()), name),
             ).rowcount
         if not done:
             raise ValueError(f"没有找到有效的令牌 {name}")
@@ -4386,7 +4435,22 @@ class Store:
 
     def get_sync_config(self, token_name: str) -> dict[str, Any]:
         rows = self._query("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,))
-        return self._sync_dict(rows[0]) if rows else self._default_sync_config(token_name)
+        cfg = self._sync_dict(rows[0]) if rows else self._default_sync_config(token_name)
+        # WP8:把全局上下文整理规则签名并入策略版本计算(规则变化 → policy_version 变化)。
+        cfg["context_rules_signature"] = self.get_context_rules_signature()
+        return cfg
+
+    def get_context_rules_signature(self) -> str:
+        rows = self._query("SELECT value FROM app_kv WHERE key = 'context_rules_signature'")
+        return str(rows[0]["value"]) if rows and rows[0]["value"] else ""
+
+    def set_context_rules_signature(self, signature: str) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO app_kv(key, value, updated_at) VALUES ('context_rules_signature', ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (str(signature)[:64], to_iso(utcnow())),
+            )
 
     def list_sync_configs(self) -> dict[str, dict[str, Any]]:
         rows = self._query("SELECT * FROM agent_sync_configs")
@@ -4775,6 +4839,77 @@ CREATE TABLE IF NOT EXISTS pending_voiceprints (
 CREATE INDEX IF NOT EXISTS pending_voiceprints_status ON pending_voiceprints(status, created_at);
 COMMIT;
 """
+
+
+def _migrate_v21_to_v22(conn: sqlite3.Connection) -> None:
+    """P4-WP11:允许 state='merged'、新增 duplicate_of 与合并候选表。旧表需重建以满足 CHECK 约束。"""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ctx_facts'").fetchone()
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(ctx_facts)")}
+    if cols and ("merged" not in (row[0] if row else "") or "duplicate_of" not in cols):
+        dup_expr = "duplicate_of" if "duplicate_of" in cols else "NULL"
+        conn.executescript(
+            "CREATE TABLE ctx_facts_v22 ("
+            " id INTEGER PRIMARY KEY,"
+            " type TEXT NOT NULL,"
+            " category TEXT NOT NULL,"
+            " statement TEXT NOT NULL,"
+            " topic_key TEXT NOT NULL DEFAULT '',"
+            " event_at TEXT NOT NULL,"
+            " due_at TEXT,"
+            " received_at TEXT NOT NULL,"
+            " organized_at TEXT,"
+            " state TEXT NOT NULL DEFAULT 'proposed'"
+            "   CHECK (state IN ('proposed','confirmed','done','cancelled','superseded','disputed','retracted','merged')),"
+            " origin TEXT NOT NULL,"
+            " sensitivity TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN ('normal','sensitive')),"
+            " supersedes INTEGER REFERENCES ctx_facts(id),"
+            " conflict_of INTEGER REFERENCES ctx_facts(id),"
+            " duplicate_of INTEGER REFERENCES ctx_facts(id),"
+            " owner_token TEXT NOT NULL DEFAULT '',"
+            " source_client TEXT NOT NULL DEFAULT '',"
+            " updated_at TEXT NOT NULL"
+            ");"
+            "INSERT INTO ctx_facts_v22( id, type, category, statement, topic_key, event_at, due_at, received_at,"
+            " organized_at, state, origin, sensitivity, supersedes, conflict_of, duplicate_of, owner_token,"
+            " source_client, updated_at)"
+            f" SELECT id, type, category, statement, topic_key, event_at, due_at, received_at, organized_at, state,"
+            f" origin, sensitivity, supersedes, conflict_of, {dup_expr}, owner_token, source_client, updated_at"
+            " FROM ctx_facts;"
+            "DROP TABLE ctx_facts;"
+            "ALTER TABLE ctx_facts_v22 RENAME TO ctx_facts;"
+            "CREATE INDEX IF NOT EXISTS ctx_facts_state ON ctx_facts(state, event_at);"
+            "CREATE INDEX IF NOT EXISTS ctx_facts_topic ON ctx_facts(topic_key);"
+        )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS ctx_merge_candidates ("
+        " id INTEGER PRIMARY KEY,"
+        " category TEXT NOT NULL DEFAULT '',"
+        " fact_a_id INTEGER NOT NULL REFERENCES ctx_facts(id) ON DELETE CASCADE,"
+        " fact_b_id INTEGER NOT NULL REFERENCES ctx_facts(id) ON DELETE CASCADE,"
+        " similarity REAL NOT NULL DEFAULT 0,"
+        " status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','rejected')),"
+        " canonical_fact_id INTEGER,"
+        " created_at TEXT NOT NULL,"
+        " decided_at TEXT,"
+        " decided_by TEXT NOT NULL DEFAULT '',"
+        " note TEXT NOT NULL DEFAULT ''"
+        ")"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS ctx_merge_candidates_status ON ctx_merge_candidates(status, id)")
+
+
+def _migrate_v20_to_v21(conn: sqlite3.Connection) -> None:
+    """统一入库与 S1 隔离所需的新列;已存在则跳过,旧数据不重建。"""
+    def _add(table: str, column: str, spec: str) -> None:
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if cols and column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {spec}")
+
+    _add("tokens", "secret", "TEXT")
+    _add("ctx_materials", "granted_scopes", "TEXT NOT NULL DEFAULT '[]'")
+    _add("ctx_evidence", "snippet", "TEXT NOT NULL DEFAULT ''")
+    _add("ctx_facts", "conflict_of", "INTEGER REFERENCES ctx_facts(id)")
 
 
 def _migrate_v19_to_v20(conn: sqlite3.Connection) -> None:

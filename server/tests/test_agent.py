@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from locket_server.agent import MemoryAgent
+from locket_server.context.organizer import ContextOrganizer
 from locket_server.llm import ChatReply, FakeChatClient, ToolCall
 from locket_server.service import MemoryService
 from locket_server.store import Principal, Store
@@ -31,6 +32,17 @@ def make_agent(store: Store, replies: list) -> tuple[MemoryAgent, FakeChatClient
 
 def call(name: str, **args: object) -> ChatReply:
     return ChatReply(None, [ToolCall(f"c-{name}", name, dict(args))])
+
+
+class _EchoChat:
+    def __init__(self, items: list[dict]) -> None:
+        self.items = items
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        return ChatReply(json.dumps({"items": self.items}, ensure_ascii=False))
+
+    def describe(self) -> str:
+        return "echo"
 
 
 def add_seg(store: Store, text: str, at: datetime) -> int:
@@ -132,12 +144,13 @@ def test_history_kept_between_questions(store: Store) -> None:
 
 def test_ask_queries_context_facts_and_records_citations(store: Store) -> None:
     svc = MemoryService(store, SH, now_fn=lambda: NOW)
-    svc.context.report(OWNER, items=[{
+    item = {
         "type": "decision",
         "statement": "Locket 下一步用 FastMCP",
         "entities": [{"name": "Locket", "kind": "project"}],
-        "confirmed": True,
-    }])
+    }
+    svc.context.report(OWNER, items=[item])
+    ContextOrganizer(svc.context, _EchoChat([item])).run_once()
     fake = FakeChatClient([call("query_facts", entity="Locket"), "决定用 FastMCP [ctx:1]。"])
     agent = MemoryAgent(svc, OWNER, fake, now_fn=lambda: NOW)
     result = agent.ask("Locket 做了什么决定")

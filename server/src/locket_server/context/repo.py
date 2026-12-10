@@ -17,13 +17,14 @@ from .schema import FACT_TYPE_CATEGORY, SCHEMA
 
 # 允许的状态流转。到 confirmed 另需调用方有确认权限(见 ContextRepo.transition)。
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
-    "proposed": frozenset({"confirmed", "done", "cancelled", "superseded", "disputed", "retracted"}),
-    "confirmed": frozenset({"done", "cancelled", "superseded", "disputed", "retracted"}),
-    "disputed": frozenset({"confirmed", "superseded", "retracted"}),
-    "done": frozenset({"confirmed", "proposed", "retracted"}),
-    "cancelled": frozenset({"confirmed", "proposed", "retracted"}),
+    "proposed": frozenset({"confirmed", "done", "cancelled", "superseded", "disputed", "retracted", "merged"}),
+    "confirmed": frozenset({"done", "cancelled", "superseded", "disputed", "retracted", "merged"}),
+    "disputed": frozenset({"confirmed", "superseded", "retracted", "merged"}),
+    "done": frozenset({"confirmed", "proposed", "retracted", "merged"}),
+    "cancelled": frozenset({"confirmed", "proposed", "retracted", "merged"}),
     "superseded": frozenset(),
     "retracted": frozenset(),
+    "merged": frozenset(),
 }
 # 默认视为「仍然有效」的状态
 OPEN_STATES = ("proposed", "confirmed", "disputed")
@@ -70,7 +71,7 @@ class ContextRepo:
     def insert_material(
         self, c: sqlite3.Connection, *, source_type: str, source_client: str, token_name: str,
         occurred_at: datetime, received_at: datetime, sensitivity: str, body: str, organize_pending: bool,
-        dedup_extra: str = "",
+        dedup_extra: str = "", granted_scopes: str = "[]",
     ) -> tuple[int, bool]:
         """返回 (id, 是否新建)。相同令牌、事件时间、正文视为重复上报,返回已有 id。"""
         occ = to_iso(occurred_at)
@@ -80,11 +81,14 @@ class ContextRepo:
             return int(row[0]), False
         cur = c.execute(
             "INSERT INTO ctx_materials(source_type, source_client, token_name, occurred_at, received_at,"
-            " sensitivity, body, content_hash, organize_state) VALUES (?,?,?,?,?,?,?,?,?)",
+            " sensitivity, body, content_hash, organize_state, granted_scopes) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (source_type, source_client, token_name, occ, to_iso(received_at), sensitivity, body, h,
-             "pending" if organize_pending else "done"),
+             "pending" if organize_pending else "done", granted_scopes),
         )
         return int(cur.lastrowid or 0), True
+
+    def material(self, material_id: int) -> sqlite3.Row | None:
+        return self.one("SELECT * FROM ctx_materials WHERE id = ?", (int(material_id),))
 
     # ---- 实体 ----
 
@@ -153,7 +157,7 @@ class ContextRepo:
         due_at: datetime | None, received_at: datetime, state: str, origin: str, sensitivity: str,
         supersedes: int | None, conflict_of: int | None, owner_token: str, source_client: str,
         entity_ids: Iterable[int], material_id: int | None, organized: bool, now: datetime,
-        actor: str,
+        actor: str, snippet: str = "",
     ) -> int:
         cur = c.execute(
             "INSERT INTO ctx_facts(type, category, statement, topic_key, event_at, due_at, received_at, organized_at,"
@@ -168,7 +172,8 @@ class ContextRepo:
         for eid in dict.fromkeys(entity_ids):
             c.execute("INSERT OR IGNORE INTO ctx_fact_entities(fact_id, entity_id) VALUES (?,?)", (fid, eid))
         if material_id is not None:
-            c.execute("INSERT OR IGNORE INTO ctx_evidence(fact_id, material_id) VALUES (?,?)", (fid, material_id))
+            c.execute("INSERT OR IGNORE INTO ctx_evidence(fact_id, material_id, snippet) VALUES (?,?,?)",
+                      (fid, material_id, snippet or ""))
         cat = FACT_TYPE_CATEGORY[type]
         c.execute(
             "INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note, category, sensitivity,"
@@ -227,6 +232,7 @@ class ContextRepo:
         c.execute("DELETE FROM ctx_vectors WHERE kind = 'fact' AND ref_id = ?", (fact_id,))
         c.execute("UPDATE ctx_facts SET supersedes = NULL WHERE supersedes = ?", (fact_id,))
         c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE conflict_of = ?", (fact_id,))
+        c.execute("UPDATE ctx_facts SET duplicate_of = NULL WHERE duplicate_of = ?", (fact_id,))
         c.execute("DELETE FROM ctx_fact_entities WHERE fact_id = ?", (fact_id,))
         c.execute("DELETE FROM ctx_evidence WHERE fact_id = ?", (fact_id,))
         c.execute("DELETE FROM ctx_facts WHERE id = ?", (fact_id,))

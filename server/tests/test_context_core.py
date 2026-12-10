@@ -1,13 +1,20 @@
-"""上下文层核心行为:上报、状态流转、冲突、权限、敏感、对象解析。"""
+"""上下文层核心行为:上报、状态流转、冲突、权限、敏感、对象解析。
+
+上报(items/text)现在一律先进入待整理材料,事实由整理器(模型)复核后生成。
+测试用一个回显材料 items 的假模型(EchoChat)在 report 后跑一轮整理,以继续验证原有断言。
+"""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from locket_server.context import ContextService, NotFound
+from locket_server.context.organizer import ContextOrganizer
+from locket_server.llm import ChatReply
 from locket_server.service import InvalidInput, PermissionDenied
 from locket_server.store import Principal, Store
 
@@ -19,6 +26,54 @@ RW = frozenset({f"{c}:{a}" for c in ("work", "commitments", "profile", "memory")
 
 def P(name: str, *extra: str, base: frozenset[str] = RW) -> Principal:
     return Principal(name, frozenset(base | set(extra)))
+
+
+class EchoChat:
+    """假整理模型:按材料正文回显预先登记的结构化 items。"""
+
+    def __init__(self, registry: dict[str, list[dict]]) -> None:
+        self.registry = registry
+        self.calls: list[list[dict]] = []
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        self.calls.append(messages)
+        content = messages[-1]["content"]
+        for body, items in self.registry.items():
+            if body and body in content:
+                return ChatReply(json.dumps({"items": items}, ensure_ascii=False))
+        return ChatReply(json.dumps({"items": []}))
+
+    def describe(self) -> str:
+        return "echo"
+
+
+def _registry(svc: ContextService) -> dict[str, list[dict]]:
+    reg = getattr(svc, "_echo_registry", None)
+    if reg is None:
+        reg = {}
+        svc._echo_registry = reg  # type: ignore[attr-defined]
+    return reg
+
+
+def facts_for(svc: ContextService, material_id: int | None) -> list:
+    if not material_id:
+        return []
+    return svc.repo.q(
+        "SELECT f.* FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
+        " WHERE e.material_id = ? ORDER BY f.id", (int(material_id),))
+
+
+def report_items(svc: ContextService, p: Principal, items: list[dict], **kwargs) -> dict:
+    """上报 items 后立即用回显整理器整理一轮,返回带 facts 的结果。"""
+    res = svc.report(p, items=items, **kwargs)
+    mid = res.get("material_id")
+    if mid:
+        row = svc.repo.one("SELECT body FROM ctx_materials WHERE id = ?", (int(mid),))
+        if row is not None:
+            _registry(svc)[row["body"]] = items
+        ContextOrganizer(svc, EchoChat(_registry(svc))).run_once()
+    res["facts"] = facts_for(svc, mid)
+    return res
 
 
 @pytest.fixture()
@@ -35,27 +90,39 @@ def svc(tmp_path, clock) -> ContextService:
 def report_one(svc, p, **item):
     item.setdefault("type", "event")
     item.setdefault("statement", "测试事实")
-    res = svc.report(p, items=[item])
-    return res["items"][0]
+    res = report_items(svc, p, [item])
+    facts = res["facts"]
+    if not facts:
+        out = {"index": 0, "stored": False}
+        if res.get("items") and res["items"][0].get("error"):
+            out["error"] = res["items"][0]["error"]
+        return out
+    f = facts[0]
+    out = {"index": 0, "fact_id": int(f["id"]), "state": f["state"], "stored": True}
+    if f["conflict_of"]:
+        out["conflict_of"] = int(f["conflict_of"])
+    return out
 
 
 def test_report_creates_proposed_fact_with_evidence(svc):
     a = P("agent-a")
-    r = svc.report(a, items=[{"type": "appointment", "statement": "周五和王总吃饭",
-                              "entities": [{"name": "王总", "kind": "person"}], "due_at": "2026-12-11T19:00"}])
-    item = r["items"][0]
-    assert item["stored"] and item["state"] == "proposed"
+    r = report_items(svc, a, [{"type": "appointment", "statement": "周五和王总吃饭",
+                          "entities": [{"name": "王总", "kind": "person"}], "due_at": "2026-12-11T19:00"}])
+    assert r["organize"] == "pending" and r["material_id"] is not None
+    fact = r["facts"][0]
+    assert fact["state"] == "proposed" and fact["origin"] == "organizer_inferred"
     q = svc.query_facts(a, entity="王总")
     assert q["resolution"]["status"] == "resolved"
     hit = q["hits"][0]
-    assert hit["origin"] == "agent_reported" and hit["evidence_ids"] == [r["material_id"]]
+    assert hit["evidence_ids"] == [r["material_id"]]
     ev = svc.get_evidence(a, r["material_id"])
     assert "周五和王总吃饭" in ev["body"] and ev["fact_ids"] == [hit["id"]]
+    assert ev["snippets"] and "周五和王总吃饭" in ev["snippets"][0]["snippet"]
 
 
 def test_duplicate_report_is_idempotent(svc):
     a = P("agent-a")
-    first = svc.report(a, items=[{"type": "note", "statement": "x 事项"}], occurred_at="2026-12-10T10:00")
+    first = report_items(svc, a, [{"type": "note", "statement": "x 事项"}], occurred_at="2026-12-10T10:00")
     second = svc.report(a, items=[{"type": "note", "statement": "x 事项"}], occurred_at="2026-12-10T10:00")
     assert second["duplicate"] is True and second["material_id"] == first["material_id"]
     assert len(svc.query_facts(a)["hits"]) == 1
@@ -96,11 +163,24 @@ def test_reschedule_conflict_then_confirm_resolves(svc, clock):
     assert r2["state"] == "proposed" and r2["conflict_of"] == f1
     q = svc.query_facts(a, entity="王总", types=["appointment"])
     states = {h["id"]: h["state"] for h in q["hits"]}
-    assert states[f1] == "disputed" and states[r2["fact_id"]] == "proposed"
+    # 冲突只提议:旧的已确认事实绝不自动降级为 disputed
+    assert states[f1] == "confirmed" and states[r2["fact_id"]] == "proposed"
     assert any("冲突" in lead["why"] for lead in q["leads"])
     svc.confirm_fact(adm, r2["fact_id"])
     q = svc.query_facts(a, entity="王总", types=["appointment"])
     assert [h["statement"] for h in q["hits"]] == ["改到周五吃饭"]
+
+
+def test_low_priv_conflict_does_not_downgrade_confirmed(svc, clock):
+    owner, low = Principal("web", frozenset({"owner"})), P("agent-a")
+    f1 = report_one(svc, owner, type="appointment", statement="周三吃饭", topic_key="k",
+                    event_at="2026-12-08T10:00")["fact_id"]
+    svc.confirm_fact(owner, f1)
+    clock["now"] = NOW + timedelta(days=1)
+    r2 = report_one(svc, low, type="appointment", statement="改周五", topic_key="k",
+                    event_at="2026-12-09T10:00")
+    assert r2["state"] == "proposed" and r2["conflict_of"] == f1
+    assert svc.repo.fact(f1)["state"] == "confirmed"  # 低权上报不能降级已确认事实
 
 
 def test_reject_restores_disputed_fact(svc, clock):
@@ -117,10 +197,12 @@ def test_backfilled_old_fact_does_not_override_newer(svc):
     f_new = report_one(svc, a, type="appointment", statement="周五吃饭", topic_key="k", event_at="2026-12-09T10:00")["fact_id"]
     svc.confirm_fact(adm, f_new)
     old = report_one(svc, a, type="appointment", statement="周三吃饭(补录)", topic_key="k", event_at="2026-12-01T10:00")
-    assert old["state"] == "superseded"
+    # 补录的旧事不得覆盖已确认的新决定;旧事保持未确认(可能成为合并候选)
+    assert old["state"] == "proposed"
     assert svc.repo.fact(f_new)["state"] == "confirmed"
     hits = svc.query_facts(a)["hits"]
-    assert [h["statement"] for h in hits] == ["周五吃饭"]
+    assert hits[0]["id"] == f_new and hits[0]["statement"] == "周五吃饭"
+    assert all(h["state"] == "proposed" for h in hits if h["id"] != f_new)
 
 
 def test_invalid_transitions(svc):
@@ -181,8 +263,8 @@ def test_sensitive_scopes(svc):
 
 def test_sensitive_not_leaked_in_evidence_gaps_changes_candidates(svc):
     w = P("writer", "sensitive:write")
-    res = svc.report(w, items=[{"type": "event", "statement": "和心理医生约诊", "sensitivity": "sensitive",
-                                "entities": [{"name": "李医生", "kind": "person"}]}])
+    res = report_items(svc, w, [{"type": "event", "statement": "和心理医生约诊", "sensitivity": "sensitive",
+                            "entities": [{"name": "李医生", "kind": "person"}]}])
     mid = res["material_id"]
     plain = P("plain")
     with pytest.raises(NotFound):
@@ -192,6 +274,23 @@ def test_sensitive_not_leaked_in_evidence_gaps_changes_candidates(svc):
     assert q["hits"] == [] and q["resolution"]["status"] == "unmatched" and "candidates" not in q["resolution"]
     assert svc.list_entities(plain)["entities"] == []
     assert svc.query_facts(P("r", "sensitive:read"), entity="李医生")["hits"]
+
+
+def test_evidence_only_returns_visible_snippets_not_mixed_body(svc):
+    """S1:混合类别材料只返回可见事实的 snippet,绝不回整段混合 body。"""
+    a = P("agent-a")
+    res = report_items(svc, a, [
+        {"type": "progress", "statement": "项目进展甲"},
+        {"type": "event", "statement": "私人记忆乙"},
+    ])
+    mid = res["material_id"]
+    assert len(res["facts"]) == 2
+    reader = P("work-reader", base=frozenset({"work:read"}))
+    ev = svc.get_evidence(reader, mid)
+    assert ev["fact_ids"] and len(ev["fact_ids"]) == 1
+    assert [s["snippet"] for s in ev["snippets"]] == ["项目进展甲"]
+    assert "body" not in ev and ev.get("redacted") is True
+    assert "私人记忆乙" not in json.dumps(ev, ensure_ascii=False)
 
 
 def test_delete_permissions(svc):
@@ -212,9 +311,9 @@ def test_same_name_is_ambiguous_then_context_resolves(svc):
         p1 = svc.repo.create_entity(c, kind="person", name="小王", now=NOW, attrs={"relation": "同事"})
         p2 = svc.repo.create_entity(c, kind="person", name="小王", now=NOW, attrs={"relation": "邻居"})
         proj = svc.repo.create_entity(c, kind="project", name="Locket", now=NOW)
-    svc.report(a, items=[{"type": "event", "statement": "小王评审了 Locket 设计", "entities": [
+    report_items(svc, a, [{"type": "event", "statement": "小王评审了 Locket 设计", "entities": [
         {"id": p1}, {"id": proj}]}])
-    svc.report(a, items=[{"type": "event", "statement": "小王借了我的梯子", "entities": [{"id": p2}]}])
+    report_items(svc, a, [{"type": "event", "statement": "小王借了我的梯子", "entities": [{"id": p2}]}])
     q = svc.query_facts(a, entity="小王")
     # 两者近期都有记录,分差不够 → ambiguous,不返回任何事实
     assert q["resolution"]["status"] == "ambiguous" and q["hits"] == []
@@ -223,7 +322,7 @@ def test_same_name_is_ambiguous_then_context_resolves(svc):
     q = svc.query_facts(a, entity="小王", with_entities=["Locket"])
     assert q["resolution"]["status"] == "resolved" and q["resolution"]["match"] == "context"
     assert "Locket" in q["hits"][0]["statement"]
-    # 上报时遇到歧义,不静默绑定
+    # 上报时遇到歧义,不静默绑定:该条直接作为错误返回
     res = svc.report(a, items=[{"type": "note", "statement": "x 备注", "entities": ["小王"]}])
     assert res["items"][0]["error"] == "ambiguous_entity"
 
@@ -281,7 +380,7 @@ def test_pending_organize_gap_and_handoff(svc):
     with svc.store._tx() as c:
         proj = svc.repo.create_entity(c, kind="project", name="Locket", now=NOW, attrs={"repo": "github.com/x/locket"})
         other = svc.repo.create_entity(c, kind="project", name="Other", now=NOW)
-    svc.report(a, items=[
+    report_items(svc, a, [
         {"type": "goal", "statement": "做跨 Agent 上下文", "entities": [{"id": proj}]},
         {"type": "blocker", "statement": "等待评测集", "entities": [{"id": proj}]},
         {"type": "next", "statement": "写 resolver", "entities": [{"id": proj}]},
@@ -339,14 +438,18 @@ def test_retry_after_ambiguous_entity_does_not_hit_duplicate(svc):
     with svc.store._tx() as c:
         p1 = svc.repo.create_entity(c, kind="person", name="小王", now=NOW, attrs={"role": "同事"})
         svc.repo.create_entity(c, kind="person", name="小王", now=NOW, attrs={"role": "邻居"})
-    first = svc.report(a, occurred_at="2026-12-10T10:00", items=[{
-        "type": "note", "statement": "找小王对齐接口", "entities": [{"name": "小王"}],
-    }])
+    first = report_items(svc, a, [{"type": "note", "statement": "找小王对齐接口", "entities": [{"name": "小王"}]}],
+                         occurred_at="2026-12-10T10:00")
+    # 名称歧义在关卡①被拒绝,材料不下沉
     assert first["material_id"] is None and first["items"][0]["error"] == "ambiguous_entity"
-    retry = svc.report(a, occurred_at="2026-12-10T10:00", items=[{
+    retry = report_items(svc, a, [{"type": "note", "statement": "找小王对齐接口", "entities": [{"id": p1}]}],
+                         occurred_at="2026-12-10T10:00")
+    assert retry["duplicate"] is False and retry["facts"]
+    # 完全相同(含实体 id)的再次上报是幂等的
+    again = svc.report(a, occurred_at="2026-12-10T10:00", items=[{
         "type": "note", "statement": "找小王对齐接口", "entities": [{"id": p1}],
     }])
-    assert retry["duplicate"] is False and retry["items"][0]["stored"] is True
+    assert again["duplicate"] is True
 
 
 def test_multiword_keyword_search_and_relevance_priority(svc):
@@ -381,3 +484,5 @@ def test_material_stats_reports_counts_and_samples(svc):
     stats = svc.material_stats(adm)
     assert stats["pending"] == 1 and stats["failed"] == 1
     assert stats["failed_samples"][0]["error"] == "TimeoutError"
+    assert stats["last_failed_error"] == "TimeoutError"
+    assert stats["organizer_ready"] is False

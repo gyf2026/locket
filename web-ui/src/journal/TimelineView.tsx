@@ -25,6 +25,7 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { OnboardingCard } from "../components/OnboardingCard";
+import { usePasswordPrompt } from "../components/PasswordPrompt";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
 import { SkeletonList } from "../components/Skeleton";
@@ -68,6 +69,7 @@ export function TimelineView({
   const { t, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
+  const pwd = usePasswordPrompt();
 
   const date = useMemo(() => {
     if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) return dateParam;
@@ -380,7 +382,20 @@ export function TimelineView({
         danger: true,
       });
       if (!confirmed || !mounted.current) return;
-      await apiPost("/api/admin/forget_range", { since: date, until });
+      const totalCount = (counts.segments ?? 0) + (counts.memories ?? 0) + (counts.audio ?? 0);
+      let password: string | undefined;
+      if (totalCount > 10) {
+        const entered = await pwd.prompt({
+          message: t("将删除 {0} 条记录，超过 10 条需要再次输入控制台访问密码。", totalCount),
+          confirmLabel: t("删除"),
+        });
+        if (entered === null) return;
+        password = entered;
+      }
+      await apiPost(
+        "/api/admin/forget_range",
+        password ? { since: date, until, password } : { since: date, until },
+      );
       toast(t("已删除该日记录"));
       setSegments([]);
       await Promise.all([loadDay(false), live.refreshNow()]);
@@ -451,9 +466,21 @@ export function TimelineView({
       danger: true,
     });
     if (!ok) return;
+    let password: string | undefined;
+    if (selectedMemList.length > 10) {
+      const entered = await pwd.prompt({
+        message: t("将删除选中的 {0} 条记忆，超过 10 条需要再次输入控制台访问密码。", selectedMemList.length),
+        confirmLabel: t("删除"),
+      });
+      if (entered === null) return;
+      password = entered;
+    }
     setBatchDeleting(true);
     try {
-      await apiPost("/api/admin/forget", { ids: selectedMemList });
+      await apiPost(
+        "/api/admin/forget",
+        password ? { ids: selectedMemList, password } : { ids: selectedMemList },
+      );
       toast(t("已移入回收站"));
       setSelectedMemIds({});
       await Promise.all([loadDay(true), live.refreshNow()]);
@@ -1007,6 +1034,7 @@ export function TimelineView({
         onClose={() => setBatchTagOpen(false)}
         onUpdated={handleBatchTagged}
       />
+      {pwd.modal}
     </div>
   );
 }

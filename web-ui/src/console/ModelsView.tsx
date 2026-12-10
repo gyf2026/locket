@@ -21,6 +21,7 @@ import type { LiveStatusState } from "../lib/useLiveStatus";
 import { CONSOLE_TABS } from "../lib/nav";
 import { navigateTo, type ParsedRoute } from "../router";
 import { LlmConfigForm } from "./LlmConfigForm";
+import { ContextRulesEditor } from "./ContextRulesEditor";
 import { MemoryRulesEditor } from "./MemoryRulesEditor";
 import { OrganizeControl } from "./OrganizeControl";
 import { modeBadge, useConsoleAction } from "./consoleHelpers";
@@ -315,6 +316,8 @@ export function ModelsView({ route, live, active }: ModelsViewProps) {
       )}
 
       <MemoryRulesEditor />
+
+      <ContextRulesEditor />
 
       {/* Summarize rules & vocabulary */}
       <Card

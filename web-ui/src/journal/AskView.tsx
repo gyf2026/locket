@@ -4,6 +4,7 @@ import { AlertTriangle, BookOpen, Cpu, Loader2, MessageSquare, Send, Sparkles, S
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { usePasswordPrompt } from "../components/PasswordPrompt";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost, apiPostStream } from "../lib/api";
@@ -104,6 +105,7 @@ function loadStoredTurns(): ChatTurn[] {
 export function AskView({ live, onInspect }: AskViewProps) {
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
+  const pwd = usePasswordPrompt();
 
   const [turns, setTurns] = useState<ChatTurn[]>(() => loadStoredTurns());
   const [input, setInput] = useState("");
@@ -276,7 +278,19 @@ export function AskView({ live, onInspect }: AskViewProps) {
     setConfirmingTurnId(turn.id);
     try {
       if (turn.pendingDelete) {
-        await apiPost("/api/admin/forget", { ids: turn.pendingDelete.ids });
+        let password: string | undefined;
+        if (turn.pendingDelete.ids.length > 10) {
+          const entered = await pwd.prompt({
+            message: t("将删除 {0} 条记忆，超过 10 条需要再次输入控制台访问密码。", turn.pendingDelete.ids.length),
+            confirmLabel: t("删除"),
+          });
+          if (entered === null) return;
+          password = entered;
+        }
+        await apiPost(
+          "/api/admin/forget",
+          password ? { ids: turn.pendingDelete.ids, password } : { ids: turn.pendingDelete.ids },
+        );
       }
       if (turn.pendingRange) {
         await apiPost("/api/admin/forget_range", {
@@ -561,6 +575,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
           </form>
         </div>
       )}
+      {pwd.modal}
     </div>
   );
 }

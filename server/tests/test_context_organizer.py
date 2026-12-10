@@ -139,3 +139,48 @@ def test_organizer_receives_known_entities_and_proposes_attrs_and_aliases(svc):
     assert attrs["repo"] == "github.com/x/locket" and attrs["lang"] == "Python"
     aliases = {(a["alias"], a["origin"], a["confirmed"]) for a in svc.repo.aliases(eid)}
     assert aliases == {("LocketApp", "organizer", 0), ("小L", "organizer", 0)}
+
+
+def test_permission_washing_category_blocked(svc):
+    """低权令牌的材料不能让整理器写出越权类别的事实(以材料 granted_scopes 为写上限)。"""
+    low = Principal("low", frozenset({"work:write"}))
+    svc.report(low, items=[{"type": "progress", "statement": "工作进展"}])
+    chat = FakeChat({"items": [
+        {"type": "progress", "statement": "工作进展"},
+        {"type": "preference", "statement": "越权的偏好"},  # profile:write 不在快照内 → 丢弃
+    ]})
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    adm = Principal("adm", frozenset({"owner"}))
+    stmts = {h["statement"] for h in svc.query_facts(adm, include_closed=True)["hits"]}
+    assert "工作进展" in stmts and "越权的偏好" not in stmts
+
+
+def test_permission_washing_sensitive_blocked(svc):
+    """快照没有 sensitive:write 时,整理器抽出的敏感事实必须丢弃。"""
+    with svc.store._tx() as c:
+        svc.repo.insert_material(
+            c, source_type="agent", source_client="low", token_name="low", occurred_at=NOW, received_at=NOW,
+            sensitivity="sensitive", body="复查血糖偏高", organize_pending=True,
+            granted_scopes=json.dumps(["memory:write"]),
+        )
+    chat = FakeChat({"items": [{"type": "event", "statement": "复查血糖偏高"}]})
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    adm = Principal("adm", frozenset({"owner"}))
+    assert svc.query_facts(adm, include_closed=True)["hits"] == []
+
+
+def test_organizer_uses_context_rules_as_prompt_base(svc):
+    """默认提示词来自 context_rules;用户覆盖会替换/追加到系统提示。"""
+    from locket_server.context_rules import DEFAULT_CONTEXT_RULES
+
+    svc.report(A, text="随便说点什么", occurred_at="2026-12-09T10:00")
+    chat = FakeChat({"items": []})
+    ContextOrganizer(svc, chat, rules={"fact_extraction": "自定义整理基座XYZ"}).run_once()
+    system = chat.calls[0][0]["content"]
+    assert "自定义整理基座XYZ" in system
+    assert DEFAULT_CONTEXT_RULES["fact_extraction"] not in system
+    # 未覆盖时使用仓库默认提示词基座
+    svc.report(A, text="再来一句", occurred_at="2026-12-09T11:00")
+    chat2 = FakeChat({"items": []})
+    ContextOrganizer(svc, chat2).run_once()
+    assert DEFAULT_CONTEXT_RULES["fact_extraction"] in chat2.calls[0][0]["content"]

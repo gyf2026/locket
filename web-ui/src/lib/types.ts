@@ -478,10 +478,18 @@ export interface DetectedLocalClient {
   reason?: string;
 }
 
+export interface OnlineClientMeta {
+  client: string;
+  id?: string;
+  label?: string;
+  description?: string;
+}
+
 export interface DetectLocalResponse {
   supported: boolean;
   local_clients: DetectedLocalClient[];
-  online_clients?: string[];
+  /** 后端 /connections/detect_local 返回的是对象数组(含 client/label/description)。 */
+  online_clients?: OnlineClientMeta[];
 }
 
 export interface ApplyLocalResponse {
@@ -490,9 +498,11 @@ export interface ApplyLocalResponse {
   applied: {
     config_path?: string | null;
     backup_path?: string | null;
+    auto_written?: boolean;
     skill_installed?: boolean;
     skill_path?: string | null;
     warning?: string | null;
+    note?: string | null;
   };
 }
 

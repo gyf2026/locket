@@ -175,7 +175,47 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   return (data ?? {}) as T;
 }
 
-export async function apiPost<T>(path: string, body: unknown = {}, tokenOverride?: string): Promise<T> {
+/**
+ * 带 X-Locket-Admin 头的 GET(用于 WP6 小眼睛:GET /connections/{name}/token 要求该头)。
+ * 与 apiGet 分开,避免给所有 GET 都加写请求头。
+ */
+export async function apiGetAdmin<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const resp = await fetchWithLoopbackRecovery(path, () => ({
+    method: "GET",
+    signal,
+    headers: authHeaders({ Accept: "application/json", "X-Locket-Admin": "1" }),
+    credentials: "same-origin",
+  }));
+  const data = await parseJsonSafe(resp);
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw new ApiError(401, data);
+  }
+  if (!resp.ok) {
+    throw new ApiError(resp.status, data);
+  }
+  return (data ?? {}) as T;
+}
+
+/** 不在 401 时触发全局登录跳转的 GET(用于登录门自身的会话探测)。 */
+export async function apiGetSilent<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const resp = await fetch(path, {
+    method: "GET",
+    signal,
+    headers: authHeaders({ Accept: "application/json" }),
+    credentials: "same-origin",
+  });
+  const data = await parseJsonSafe(resp);
+  if (!resp.ok) throw new ApiError(resp.status, data);
+  return (data ?? {}) as T;
+}
+
+export async function apiPost<T>(
+  path: string,
+  body: unknown = {},
+  tokenOverride?: string,
+  signal?: AbortSignal,
+): Promise<T> {
   const payload = JSON.stringify(body);
   const resp = await fetchWithLoopbackRecovery(
     path,
@@ -190,6 +230,7 @@ export async function apiPost<T>(path: string, body: unknown = {}, tokenOverride
         method: "POST",
         headers,
         body: payload,
+        signal,
         credentials: "same-origin",
       };
     },

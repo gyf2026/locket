@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import os
 import re
+import shutil
 import wave
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict
@@ -28,7 +30,20 @@ import httpx
 
 from .agent import MemoryAgent
 from .memory_rules import fetch_repository_rules, rule_overrides
-from .config import ESP32_CACHE_MAX_MINUTES, Config, ConsentRequired, in_container, is_local_url, public_https_origin, summary_vocabulary
+from .context_rules import DEFAULT_CONTEXT_RULES, merged_rules as merged_context_rules
+from .context_rules import rule_overrides as context_rule_overrides
+from .context_rules import fetch_repository_rules as fetch_context_repository_rules
+from .config import (
+    ESP32_CACHE_MAX_MINUTES,
+    Config,
+    ConsentRequired,
+    hash_password,
+    in_container,
+    is_local_url,
+    public_https_origin,
+    summary_vocabulary,
+    verify_password,
+)
 from .autostart import AutostartError
 from .autostart import current as autostart_current
 from .client_detect import (
@@ -76,7 +91,7 @@ from .providers import (
     llm_provider,
     provider_base_url,
 )
-from .permissions import expand_scopes, has_any_read, validate_scopes
+from .permissions import INFO_CATEGORIES, describe_permissions, expand_scopes, has_any_read, validate_scopes
 from .recording_api import VOICE_SAMPLE_TEXT
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .settings import (
@@ -101,9 +116,16 @@ MODULES = (
     {"id": "video", "name": "视频", "state": "planned", "detail": "暂未开放"},
 )
 TOKEN_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+BATCH_DELETE_PASSWORD_THRESHOLD = 10  # WP10(c):超过 10 条的批量/范围删除需二次密码
 SERVER_DIR = Path(__file__).resolve().parents[2]
 TEST_PROMPT = "只回复 OK 两个字母。"
 BACKUP_NAME = re.compile(r"^[A-Za-z0-9._-]+\.sqlite3$")
+
+
+def _rules_signature(overrides: dict[str, Any]) -> str:
+    """上下文整理规则覆盖的稳定签名,写入 app_kv 供 policy_version 使用(WP8)。"""
+    raw = json.dumps({str(k): str(v) for k, v in sorted(overrides.items())}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 class OwnerOnly(PermissionDenied):
@@ -431,6 +453,8 @@ class AdminService:
             else:
                 self.rt.ingest.set_paused(name, bool(paused))
         self.store.add_admin_log(p.name, "pause_listening", f"paused={bool(paused)} source={source or 'all'}")
+        if getattr(self.rt, "mcp_notifier", None) is not None:
+            self.rt.mcp_notifier.notify_changed()
         return {"ok": True, "mic": self.rt.sources.status(), "sources": self._inputs()}
 
     def set_merge(self, p: Principal, enabled: bool | None = None, min_similarity: float | None = None) -> dict[str, Any]:
@@ -786,6 +810,20 @@ class AdminService:
             raise PermissionDenied(f"不能授予超过你自己的权限({', '.join(sorted(p.scopes))})")
         return scope_set
 
+    def _require_batch_password(self, p: Principal, body: dict[str, Any], count: int) -> None:
+        """WP10(c):范围/批量删除超过 10 条时需要二次输入控制台密码。
+
+        尚未设置控制台密码时(首次初始化)不拦截,避免锁死;设置后凭 password 字段校验 password_hash。
+        """
+        if count <= BATCH_DELETE_PASSWORD_THRESHOLD:
+            return
+        stored = str(getattr(self.rt.cfg, "password_hash", "") or "")
+        if not stored:
+            return
+        password = body.get("password")
+        if not isinstance(password, str) or not verify_password(password, stored):
+            raise InvalidInput("删除超过 10 条记录需要输入控制台访问密码", code="password_required")
+
     def _mine(self, p: Principal, name: str) -> TokenInfo:
         found = [t for t in self.store.list_tokens() if t.name == name and not t.revoked_at]
         if not found:
@@ -962,13 +1000,21 @@ class AdminService:
         self._admin(p)
         info = self._mine(p, name)
         effective_scopes: Iterable[str] = info.scopes
+        scopes_expanded = False
         if scopes is not None:
             scope_set = self._check_grant(p, scopes)
+            old_eff = expand_scopes(info.scopes)
+            new_eff = expand_scopes(scope_set)
+            added = {s for s in (new_eff - old_eff) if s.endswith((":read", ":write"))}
             try:
                 self.store.update_token_scopes(name, scope_set)
             except ValueError as err:
                 raise InvalidInput(str(err)) from None
             effective_scopes = scope_set
+            if added:
+                # WP7:权限扩展出新的读写类别 → 清掉首次同步完成标记,生成补拉 pending_action。
+                scopes_expanded = True
+                self.store.reset_initial_sync(name)
         policy_args = _parse_sync_policy(sync_policy)
         prompt_args = _parse_custom_prompt(custom_prompt)
         if policy_args or prompt_args:
@@ -987,6 +1033,7 @@ class AdminService:
             "sync_config": sync,
             "generated_prompt": generated,
             "prompt": effective,
+            "scopes_expanded": scopes_expanded,
         }
 
     def preview_connection_prompt(
@@ -1020,6 +1067,11 @@ class AdminService:
         info = self._mine(p, name)
         if name in {d.name for d in self.store.list_devices()}:
             raise InvalidInput("小智设备的令牌不能在这里重新生成,请让设备重新配对")
+        if info.client in {"macos", "windows"}:
+            raise InvalidInput("桌面录音令牌不能在这里重新生成,请在桌面端重新配置录音接入")
+        # WP6:非 owner 轮换不得越权——新令牌权限必须仍是调用者权限的子集。
+        if "owner" not in p.scopes:
+            self._check_grant(p, list(info.scopes))
         client = info.client if info.client in CLIENTS else "other"
         target = via or info.via or "local"
         opt = self._option(p, client, target)
@@ -1028,6 +1080,54 @@ class AdminService:
             self.store.set_token_via(name, target)
         self.store.add_admin_log(p.name, "rotate_connection", f"name={name} via={target}")
         return self._connection_info(name, token, client, target, info.scopes, opt)
+
+    def get_connection_token(self, p: Principal, name: str) -> dict[str, Any]:
+        """WP6:回环 owner 在小眼睛处查看令牌明文;旧版仅哈希的返回 no_secret 提示。
+
+        访问控制(仅回环 + owner + X-Locket-Admin)由路由层保证;这里只做业务校验,不写任何日志。
+        """
+        self._admin(p)
+        if "owner" not in p.scopes:
+            raise OwnerOnly("只有用户本人可以查看令牌明文")
+        found = [t for t in self.store.list_tokens() if t.name == name and not t.revoked_at]
+        if not found:
+            raise InvalidInput(f"没有找到有效的接入 {name}")
+        secret = self.store.get_token_secret(name)
+        if not secret:
+            raise InvalidInput("该令牌是旧版仅哈希保存,无法查看,请重新生成")
+        return {"ok": True, "name": name, "token": secret, "client": found[0].client, "via": found[0].via}
+
+    def cleanup_orphan_tokens(self, p: Principal) -> dict[str, Any]:
+        """WP6:清理重复的本机接入令牌(同一 client+local 只保留最新一份)。"""
+        self._owner(p, "清理孤儿令牌")
+        revoked = self.store.cleanup_orphan_tokens()
+        self.store.add_admin_log(p.name, "cleanup_orphan_tokens", f"revoked={len(revoked)}")
+        return {"ok": True, "revoked": revoked}
+
+    def verify_connection(self, p: Principal, token: str | None = None) -> dict[str, Any]:
+        """WP7:回显真实 principal / scopes / allowed_tools,供控制台「测试连接」。
+
+        token 为空时验证当前调用者;否则验证传入的令牌(用于检查某个接入的实际权限)。
+        """
+        self._admin(p)
+        if token:
+            found = self.store.verify_token(token)
+            if found is None:
+                raise InvalidInput("令牌无效或已吊销")
+            principal = found
+        else:
+            principal = p
+        perms = describe_permissions(principal)
+        return {
+            "ok": True,
+            "principal": principal.name,
+            "scopes": sorted(principal.scopes),
+            "effective_scopes": perms["effective_scopes"],
+            "allowed_tools": perms["allowed_tools"],
+            "categories": perms["categories"],
+            "delete": perms["delete"],
+            "admin": perms["admin"],
+        }
 
     def revoke_connection(self, p: Principal, name: str) -> dict[str, Any]:
         self._admin(p)
@@ -1057,6 +1157,23 @@ class AdminService:
             "online_clients": online_clients,
         }
 
+    def _rollback_applied_config(self, written: dict[str, Any] | None) -> None:
+        """把 apply_mcp_config 写入的配置文件还原到备份;原本不存在则删除新文件。"""
+        if not written or not written.get("auto_written"):
+            return
+        config_path = written.get("config_path")
+        if not config_path:
+            return
+        path = Path(config_path)
+        backup = written.get("backup_path")
+        try:
+            if backup and Path(backup).is_file():
+                shutil.copy2(backup, path)
+            elif not backup and path.exists():
+                path.unlink()
+        except OSError:
+            pass
+
     def apply_local_connection(
         self,
         p: Principal,
@@ -1078,9 +1195,27 @@ class AdminService:
             raise InvalidInput(f"{client} 为线上客户端，请使用常规创建接入流程")
         target_scopes = scopes if scopes is not None else ["read", "write"]
         preflight_client_config(client)
-        conn = self.create_connection(
-            p, client, target_scopes, via=via, name=name, confirm=confirm, sync_policy=sync_policy,
-        )
+        # WP6 幂等:同一 client + via=local 已有未吊销的令牌则复用(rotate),不再新建,避免孤儿。
+        reused: TokenInfo | None = None
+        if via == "local" and "owner" in p.scopes:
+            device_names = {d.name for d in self.store.list_devices()}
+            reused = next(
+                (
+                    t for t in self.store.list_tokens()
+                    if not t.revoked_at and t.name != "owner" and t.client == client
+                    and t.via == "local" and t.name not in device_names
+                ),
+                None,
+            )
+        if reused is not None:
+            if scopes is not None or sync_policy is not None:
+                self.update_connection(p, reused.name, scopes, sync_policy=sync_policy)
+            conn = self.rotate_connection(p, reused.name, via)
+        else:
+            conn = self.create_connection(
+                p, client, target_scopes, via=via, name=name, confirm=confirm, sync_policy=sync_policy,
+            )
+        written: dict[str, Any] | None = None
         try:
             opt = self._option(p, client, via)
             written = apply_mcp_config(
@@ -1092,6 +1227,8 @@ class AdminService:
             )
             skill_path = install_skill_for_client(client) if install_skill else None
         except Exception:
+            # WP6 事务化:配置或 Skill 失败 → 还原配置备份并吊销刚生成的令牌,不留残留。
+            self._rollback_applied_config(written)
             self.store.revoke_token(conn["name"])
             raise
         self.store.add_admin_log(
@@ -1131,9 +1268,11 @@ class AdminService:
 
         removed = remove_mcp_config(client)
         revoked_tokens: list[str] = []
-        if revoke_tokens:
+        # WP6:仅当确实从配置里移除了条目,才精确吊销该 client 的 via=local 令牌;
+        # 未移除(removed=False)时由前端提示用户手动删除令牌,后端不误吊销。
+        if revoke_tokens and removed.get("removed"):
             for tok in self.store.list_tokens():
-                if not tok.revoked_at and tok.name != "owner" and tok.client == client:
+                if not tok.revoked_at and tok.name != "owner" and tok.client == client and tok.via == "local":
                     self.store.revoke_token(tok.name)
                     revoked_tokens.append(tok.name)
 
@@ -2360,6 +2499,52 @@ class AdminService:
             "summarize.model_rules": "{}",
         })
         return self.model_rules(p)
+
+    # ---- WP2:上下文整理规则(读/存/从仓库重置) ----
+
+    def context_rules(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        overrides = dict(self.rt.cfg.context_rule_overrides)
+        return {"rules": merged_context_rules(overrides), "custom": list(overrides), "defaults": dict(DEFAULT_CONTEXT_RULES)}
+
+    def save_context_rules(self, p: Principal, rules: object) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            overrides = context_rule_overrides(rules)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        saved = dict(self.rt.cfg.context_rule_overrides) | overrides
+        self._patch(p, "save_context_rules", {"summarize.context_rules": json.dumps(saved, ensure_ascii=False)})
+        self.store.set_context_rules_signature(_rules_signature(dict(self.rt.cfg.context_rule_overrides)))
+        if getattr(self.rt, "mcp_notifier", None) is not None:
+            self.rt.mcp_notifier.notify_changed()
+        return self.context_rules(p)
+
+    def reset_context_rules(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            rules = fetch_context_repository_rules()
+        except (ValueError, httpx.HTTPError):
+            raise InvalidInput("无法获取仓库最新规则，请稍后重试。") from None
+        self._patch(p, "reset_context_rules", {"summarize.context_rules": json.dumps(rules, ensure_ascii=False)})
+        self.store.set_context_rules_signature(_rules_signature(dict(self.rt.cfg.context_rule_overrides)))
+        if getattr(self.rt, "mcp_notifier", None) is not None:
+            self.rt.mcp_notifier.notify_changed()
+        return self.context_rules(p)
+
+    # ---- WP10(a):控制台访问密码 ----
+
+    def set_access_password(self, p: Principal, password: str) -> dict[str, Any]:
+        """设置/重置控制台访问密码;写入 [access].password_hash(加盐 PBKDF2)。需要 owner 身份。"""
+        self._owner(p, "设置控制台访问密码")
+        text = str(password or "")
+        if len(text) < 6:
+            raise InvalidInput("控制台密码至少 6 个字符")
+        if len(text) > 200:
+            raise InvalidInput("控制台密码不能超过 200 个字符")
+        self._patch(p, "set_access_password", {"access.password_hash": hash_password(text)})
+        self.store.add_admin_log(p.name, "set_access_password", "updated")
+        return {"ok": True, "password_set": True}
 
     def set_summarize_rules(
         self,

@@ -123,7 +123,11 @@ def test_codex_local_uses_stdio() -> None:
     assert args == ["codex", "mcp", "add", "locket", "--env", f"LOCKET_TOKEN={TOKEN}", "--",
                     "uv", "run", "--directory", str(SERVER_DIR), "locket", "mcp"]  # fmt: skip
     parsed = tomllib.loads(s["toml"])
-    assert parsed == {"mcp_servers": {"locket": {"url": URL, "http_headers": {"Authorization": f"Bearer {TOKEN}"}}}}
+    assert parsed == {"mcp_servers": {"locket": {
+        "command": "uv",
+        "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
+        "env": {"LOCKET_TOKEN": TOKEN},
+    }}}
     assert "~/.codex/config.toml" in s["path"]
 
 
@@ -166,17 +170,27 @@ def test_dedicated_client_setups_match_schemas() -> None:
 
     assert json.loads(s["trae"]["json"]) == {"mcpServers": {"locket": {"type": "streamable-http", **http_entry(REMOTE)}}}
     assert "~/.trae/mcp.json" in s["trae"]["path"]
-    assert json.loads(s["openclaw"]["json"]) == {"mcpServers": {"locket": {"type": "streamable-http", **http_entry(REMOTE)}}}
+    assert json.loads(s["openclaw"]["json"]) == {
+        "mcp": {"servers": {"locket": {"url": REMOTE, "transport": "streamable-http", **http_entry(REMOTE)}}}
+    }
     assert json.loads(s["cherry-studio"]["json"]) == {"mcpServers": {"locket": {"type": "streamableHttp", **http_entry(REMOTE)}}}
 
-    assert json.loads(s["claude-desktop"]["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry(REMOTE)}}}
+    assert json.loads(s["claude-desktop"]["json"]) == {"mcpServers": {"locket": {
+        "command": "npx",
+        "args": ["-y", "mcp-remote", REMOTE, "--header", f"Authorization: Bearer {TOKEN}"],
+    }}}
     assert "claude_desktop_config.json" in s["claude-desktop"]["path"]
     local_cd = setups(URL, stdio=True)["claude-desktop"]
     assert json.loads(local_cd["json"])["mcpServers"]["locket"]["command"] == "uv"
 
     dsh = yaml.safe_load(s["deepseek-harness"]["yaml"])
-    assert dsh["mcp_servers"]["locket"]["client"] == "dsh-mcp-client"
-    assert dsh["mcp_servers"]["locket"]["url"] == REMOTE
+    assert isinstance(dsh, list) and len(dsh) == 1
+    dsh_entry = dsh[0]["insert"][0]
+    assert dsh_entry["id"] == "mcp-locket"
+    assert dsh_entry["name"] == "@deepseek-ai/dsh-mcp-client"
+    assert dsh_entry["config"]["serverName"] == "locket"
+    assert dsh_entry["config"]["transport"] == "streamable-http"
+    assert dsh_entry["config"]["url"] == REMOTE
     assert "cordis.patch.yml" in s["deepseek-harness"]["path"]
 
     hermes = yaml.safe_load(s["hermes"]["yaml"])

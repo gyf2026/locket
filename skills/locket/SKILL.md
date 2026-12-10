@@ -15,7 +15,7 @@ All tools below come from the `locket` MCP server. If they are missing, tell the
 ## Session start, permissions & dynamic sync
 
 1. Call `get_my_permissions` (optionally passing `known_policy_version`) to inspect granted category scopes (`profile`, `work`, `commitments`, `memory`, `transcript`), sensitive scopes (`sensitive:read`, `sensitive:write`, `sensitive:edit`), `delete:own`/`delete:any`, `admin`, `sync_policy`, `policy_version`, and `pending_actions`.
-2. If any tool response carries `_locket_update`, immediately call `get_my_permissions` to fetch the updated `instructions`, `sync_policy`, and `pending_actions`.
+2. If any tool response carries `_locket_update`, use the `instructions`, `allowed_tools`, `sync_policy`, and `pending_actions` it contains directly — no need to call `get_my_permissions` again for the same rules.
 3. **Initial full sync -> incremental sync**: when `sync_policy.sync_mode == "initial_full"`, pull baseline facts within granted `*:read` scopes (`get_handoff`, `query_facts`, `list_changes`), backfill non-secret workspace history within granted `*:write` scopes (`report`), then call `ack_sync_status(mode="initial_full", initial_sync_completed=True)`.
 
 ## Reading & verifying evidence (no LLM on read path)
@@ -35,13 +35,13 @@ Query on demand — do not dump full history at session start.
 
 ## Reporting, confirming & correcting
 
-- **Report facts or freeform text**: call `report`:
-  - `items`: list of `{type, statement, entities, event_at, due_at, topic_key, supersedes, sensitivity}`.
+- **Report facts or freeform text**: call `report` to submit observations. Locket normalizes everything through its organizer model before it becomes queryable facts, so results are **not immediately visible**:
+  - `items`: list of `{type, statement, entities, event_at, due_at, topic_key, supersedes, sensitivity}` — these are strong hints for the organizer.
     - `type`: `goal` | `progress` | `decision` | `blocker` | `next` | `todo` | `commitment` | `appointment` | `preference` | `event` | `note`.
     - `event_at`: ISO 8601 timestamp of when the event actually happened (must not be in the future; future appointments/deadlines belong in `due_at`).
     - `topic_key`: stable identifier for the same recurring/reschedulable item so updates detect conflicts accurately.
-  - `text`: freeform material for background organization (`organize="pending"`).
-  - Reported facts default to `proposed`. If an entity is `ambiguous`, retry that item with the chosen `entities[].id` after asking the user.
+  - `text`: freeform material for background organization. The response returns `organize='pending'` (a return value, not a parameter).
+  - Both `items` and `text` are written to a pending material and only become `proposed` facts after organization. If an entity is `ambiguous`, retry that item with the chosen `entities[].id` after asking the user.
 - **Sensitive data (`sensitive:write` / `sensitive:read` / `sensitive:edit`)**:
   - Decide by context when private health, financial, credential-adjacent personal, or intimate facts should carry `sensitivity="sensitive"`.
   - Without `sensitive:write`, sensitive reports are rejected (`sensitive_not_allowed`). Without `sensitive:read`, sensitive facts are hidden. Without `sensitive:edit`, sensitive facts cannot be edited or deleted.

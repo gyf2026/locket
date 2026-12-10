@@ -5,10 +5,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import re
+import secrets
+import time
 import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
@@ -19,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 from .asr_models import SENSEVOICE, SENSEVOICE_LANGUAGES, model_label
 from .memory_rules import DEFAULT_MEMORY_RULES, rule_overrides
+from .context_rules import rule_overrides as context_rule_overrides
 from .overlap import MergeConfig
 from .providers import ASR_PROVIDERS, infer_provider
 
@@ -57,8 +63,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": "", "cache_minutes": 180},
     "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15,
-                  "model_rules": "{}", "repository_rules": "{}"},
-    "access": {"public_url": "", "docker_lan_url": "", "require_token": False},
+                  "model_rules": "{}", "repository_rules": "{}", "context_rules": "{}"},
+    "access": {"public_url": "", "docker_lan_url": "", "require_token": False, "password_hash": ""},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
     "updates": {"check_enabled": True, "repo": "gyf2026/locket", "mirror": ""},
@@ -193,6 +199,8 @@ class Config:
     summary_gap_minutes: int = 15
     memory_rules: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MEMORY_RULES))
     custom_memory_rules: dict[str, str] = field(default_factory=dict)
+    context_rule_overrides: dict[str, str] = field(default_factory=dict)  # WP2 上下文整理规则的用户覆盖
+    password_hash: str = ""  # WP10(a) 控制台访问密码(加盐 PBKDF2),空 = 尚未设置(允许本机初始化)
     search: SearchConfig = field(default_factory=SearchConfig)
     merge: MergeConfig = field(default_factory=MergeConfig)
     updates: UpdateConfig = field(default_factory=UpdateConfig)
@@ -392,6 +400,8 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         memory_rules=DEFAULT_MEMORY_RULES | rule_overrides(json.loads(m["summarize"]["repository_rules"]))
         | rule_overrides(json.loads(m["summarize"]["model_rules"])),
         custom_memory_rules=rule_overrides(json.loads(m["summarize"]["model_rules"])),
+        context_rule_overrides=context_rule_overrides(json.loads(m["summarize"].get("context_rules") or "{}")),
+        password_hash=str(m["access"].get("password_hash") or ""),
         summary_gap_minutes=_summary_gap_minutes(m["summarize"].get("window_gap_minutes", 15)),
         search=_build_search(m["search"]),
         merge=MergeConfig(
@@ -570,3 +580,71 @@ def describe_privacy(cfg: Config) -> list[str]:
     else:
         tts = tr(f"TTS: 云端 {cfg.tts.cloud.host} (回答文本会发送到该服务商)", f"TTS: cloud {cfg.tts.cloud.host} (answer text is sent to this provider)")
     return [asr, llm, tts]
+
+
+# ---- WP10(a) 控制台访问密码与会话(仅标准库:hashlib / hmac / secrets) ----
+
+PBKDF2_ALGO = "pbkdf2_sha256"
+PBKDF2_ITERATIONS = 120_000
+SESSION_COOKIE = "locket_session"
+SESSION_TTL_S = 7 * 24 * 3600
+
+
+def hash_password(password: str) -> str:
+    """用 PBKDF2-HMAC-SHA256 加随机盐生成密码哈希,格式 pbkdf2_sha256$iterations$salt_hex$hash_hex。"""
+    if not isinstance(password, str) or not password:
+        raise ValueError("密码不能为空")
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+    return f"{PBKDF2_ALGO}${PBKDF2_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    """校验密码与 hash_password 生成的哈希;格式不对或为空一律返回 False。"""
+    if not password or not stored or not isinstance(stored, str):
+        return False
+    try:
+        algo, iterations, salt_hex, hash_hex = stored.split("$")
+        if algo != PBKDF2_ALGO:
+            return False
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations)
+        )
+        return hmac.compare_digest(digest.hex(), hash_hex)
+    except (ValueError, TypeError):
+        return False
+
+
+def _session_secret(password_hash: str) -> bytes:
+    """会话签名密钥:由当前密码哈希派生。改密码即自动让旧会话失效。"""
+    return hashlib.sha256(("locket-session:" + password_hash).encode("utf-8")).digest()
+
+
+def make_session(password_hash: str, ttl_seconds: int = SESSION_TTL_S) -> str:
+    """签发签名会话串:base64url(payload).hmac_hex。payload 含 exp。"""
+    if not password_hash:
+        raise ValueError("尚未设置控制台密码")
+    payload = json.dumps(
+        {"sub": "owner", "iat": int(time.time()), "exp": int(time.time()) + int(ttl_seconds)},
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    body = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    sig = hmac.new(_session_secret(password_hash), body.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+
+def verify_session(token: str, password_hash: str) -> bool:
+    """校验会话串签名与过期时间。"""
+    if not token or not password_hash or "." not in token:
+        return False
+    body, _, sig = token.rpartition(".")
+    expected = hmac.new(_session_secret(password_hash), body.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, sig):
+        return False
+    try:
+        padded = body + "=" * (-len(body) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+        return int(data.get("exp", 0)) > int(time.time())
+    except (ValueError, TypeError):
+        return False

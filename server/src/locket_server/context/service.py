@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import sqlite3
@@ -25,8 +26,25 @@ MAX_ITEMS = 50
 MAX_LIMIT = 50
 RESPONSE_BYTE_CAP = 24_000
 FUTURE_SLACK = timedelta(minutes=5)
-STATE_WEIGHT = {"confirmed": 3.0, "disputed": 1.5, "proposed": 1.0, "done": 0.5, "cancelled": 0.2}
-CLOSED_STATES = ("done", "cancelled", "superseded", "retracted")
+STATE_WEIGHT = {"confirmed": 3.0, "disputed": 1.5, "proposed": 1.0, "done": 0.5, "cancelled": 0.2, "merged": 0.1}
+CLOSED_STATES = ("done", "cancelled", "superseded", "retracted", "merged")
+# P4-WP11 语义去重/合并阈值。
+AUTO_MERGE_THRESHOLD = 0.86
+SUGGEST_THRESHOLD = 0.55
+_TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
+
+
+def _similarity(a: str, b: str) -> float:
+    """max(difflib 归一化相似度, token Jaccard)。"""
+    na, nb = norm(a), norm(b)
+    if not na or not nb:
+        return 0.0
+    ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+    ta = set(_TOKEN_RE.findall(na))
+    tb = set(_TOKEN_RE.findall(nb))
+    union = ta | tb
+    jac = len(ta & tb) / len(union) if union else 0.0
+    return max(ratio, jac)
 
 
 class NotFound(InvalidInput):
@@ -59,6 +77,8 @@ class ContextService:
         self.embedder = embedder
         self.repo = ContextRepo(store)
         self.resolver = Resolver(self.repo, now_fn, weights=resolver_weights)
+        # 是否有可用的整理模型;由 ContextOrganizer 维护,供材料状态接口展示。
+        self.organizer_ready: bool = False
 
     # ---- 权限 ----
 
@@ -126,7 +146,11 @@ class ContextService:
         client: str = "",
         source_type: str = "agent",
     ) -> dict[str, Any]:
-        """通用上报。items 为结构化事实(直接入库为 proposed);text 为待后台整理的自由文本材料。"""
+        """提交观察。items 与 text 一律写成待整理的 ctx_materials(organize_state='pending')。
+
+        结构化 items 只是「强提示」,不直接入库为事实;它们会被拼进材料正文,交给整理模型复核。
+        上报时记录该令牌此刻的 effective scopes 快照(granted_scopes),作为整理阶段的写上限。
+        """
         items = items or []
         if not items and not text.strip():
             raise InvalidInput("items 和 text 至少提供一个")
@@ -139,7 +163,7 @@ class ContextService:
         if occurred > now + FUTURE_SLACK:
             raise InvalidInput("occurred_at 不能晚于当前时间")
 
-        # 先整体校验权限与参数:任何一项不满足就整批拒绝(不静默丢弃、不降级)
+        # 关卡①:按上报令牌自身权限先筛,越权直接整批拒绝(不静默丢弃、不降级)
         parsed: list[dict[str, Any]] = []
         for i, raw in enumerate(items):
             parsed.append(self._parse_item(p, raw, i, now, sensitivity))
@@ -153,60 +177,95 @@ class ContextService:
                 f"令牌 {p.name} 没有 sensitive:write 权限,不能上报敏感内容", "sensitive_not_allowed"
             )
 
-        body_parts = [f"[{it['type']}] {it['statement']}" for it in parsed]
+        # 关卡①(续):显式实体 id / 名称歧义 / supersedes 仍按上报令牌自身可见范围校验。
+        # 越权或歧义作为该条错误返回(不静默绑定),但不在此处入库事实(事实由整理器生成)。
+        vis = self.visibility(p)
+        for it in parsed:
+            if it["supersedes"]:
+                r = self.repo.fact(int(it["supersedes"]))
+                if r is None or r["category"] not in vis.categories or (
+                        r["sensitivity"] == "sensitive" and not vis.sensitive):
+                    raise NotFound(f"supersedes 指向的事实 #{it['supersedes']} 不存在")
+        accepted: list[dict[str, Any]] = []
+        items_out: list[dict[str, Any]] = []
+        for it in parsed:
+            err = self._ref_error(it, vis)
+            if err is not None:
+                items_out.append({"index": it["idx"], "stored": False, "organize": "rejected", **err})
+                continue
+            accepted.append(it)
+            items_out.append(
+                {"index": it["idx"], "type": it["type"], "statement": it["statement"], "organize": "pending"})
+        if not accepted and not text.strip():
+            return {
+                "material_id": None, "duplicate": False, "received_at": self._ts(to_iso(now)),
+                "organize": "none", "items": items_out,
+            }
+
+        # items 以 "[type] statement"(附实体线索)形式拼入材料正文,作为整理模型的强提示。
+        body_parts = [self._item_hint(it) for it in accepted]
         if text.strip():
             clean_text, _ = sanitize_text(text.strip())
             body_parts.append(clean_text)
         body = "\n".join(body_parts)
         mat_sens = "sensitive" if sensitivity == "sensitive" or any(
-            it["sensitivity"] == "sensitive" for it in parsed) else "normal"
-        vis = self.visibility(p)
+            it["sensitivity"] == "sensitive" for it in accepted) else "normal"
+        # 上报时令牌 effective scopes 快照:整理器据此做写上限,消除权限洗白。
+        granted_scopes = json.dumps(sorted(expand_scopes(p.scopes)), ensure_ascii=False)
         dedup_extra = (
             json.dumps(
-                [[{k: e[k] for k in ("id", "name", "kind")} for e in it["entities"]] for it in parsed],
+                [[{k: e[k] for k in ("id", "name", "kind")} for e in it["entities"]] for it in accepted],
                 ensure_ascii=False, sort_keys=True,
             )
-            if parsed
+            if accepted
             else ""
         )
-        results: list[dict[str, Any]] = []
-        mat_id: int | None = None
         with self.store._tx() as c:
             mid, created = self.repo.insert_material(
                 c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
-                received_at=now, sensitivity=mat_sens, body=body, organize_pending=bool(text.strip()),
-                dedup_extra=dedup_extra,
+                received_at=now, sensitivity=mat_sens, body=body, organize_pending=True,
+                dedup_extra=dedup_extra, granted_scopes=granted_scopes,
             )
             if not created:
-                existing = self.repo.q(
-                    "SELECT f.id, f.state FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
-                    " WHERE e.material_id = ? ORDER BY f.id", (mid,))
                 return {
                     "material_id": mid,
                     "duplicate": True,
                     "received_at": self._ts(to_iso(now)),
-                    "items": [{"fact_id": r["id"], "state": r["state"], "duplicate": True} for r in existing],
+                    "organize": "pending",
+                    "items": items_out,
                 }
-            for it in parsed:
-                item_origin = (
-                    ("user_confirmed" if (it["confirmed"] and self.can_confirm(p)) else "user_stated")
-                    if source_type == "web"
-                    else "agent_reported"
-                )
-                results.append(self._store_item(c, p, it, mid, now, client, vis, origin=item_origin))
-            if not text.strip() and not any(r.get("stored") for r in results):
-                c.execute("DELETE FROM ctx_materials WHERE id = ?", (mid,))
-                mat_id = None
-            else:
-                mat_id = mid
         self._index_pending()
         return {
-            "material_id": mat_id,
+            "material_id": mid,
             "duplicate": False,
             "received_at": self._ts(to_iso(now)),
-            "organize": "pending" if text.strip() else "none",
-            "items": results,
+            "organize": "pending",
+            "items": items_out,
         }
+
+    def _ref_error(self, it: dict[str, Any], vis: Visibility) -> dict[str, Any] | None:
+        """上报关卡①的实体线索校验:显式 id 必须可见;名称歧义要求调用方先消歧。"""
+        for ref in it["entities"]:
+            if ref["id"]:
+                ent = self.repo.entity(int(ref["id"]))
+                if ent is None or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
+                    return {"error": "entity_not_found", "entity": ref["id"]}
+            else:
+                res = self.resolver.resolve(ref["name"], vis, kind=ref["kind"])
+                if res.status == "ambiguous":
+                    return {"error": "ambiguous_entity", "entity": ref["name"], "candidates": res.candidates}
+        return None
+
+    @staticmethod
+    def _item_hint(it: dict[str, Any]) -> str:
+        """把一条结构化 item 拼成材料正文里的强提示行。"""
+        line = f"[{it['type']}] {it['statement']}"
+        names = [str(e.get("name")) for e in it["entities"] if e.get("name")]
+        if names:
+            line += f"（涉及:{'、'.join(names)}）"
+        if it.get("due_at") is not None:
+            line += f"（截止:{to_iso(it['due_at'])}）"
+        return line
 
     def _parse_item(
         self, p: Principal, raw: dict[str, Any], idx: int, now: datetime, default_sens: str,
@@ -275,7 +334,15 @@ class ContextService:
     def _store_item(
         self, c: sqlite3.Connection, p: Principal, it: dict[str, Any], material_id: int, now: datetime,
         client: str, vis: Visibility, *, origin: str = "agent_reported", lenient: bool = False,
+        granted_scopes: frozenset[str] | None = None, snippet: str = "", owner_token: str | None = None,
     ) -> dict[str, Any]:
+        # 写上限:整理阶段以材料上报时的权限快照为准,而不是整理器自身的 owner 身份。
+        if granted_scopes is not None:
+            cat = FACT_TYPE_CATEGORY[it["type"]]
+            if f"{cat}:write" not in granted_scopes:
+                return {"index": it["idx"], "stored": False, "dropped": "category_not_allowed"}
+            if it["sensitivity"] == "sensitive" and "sensitive:write" not in granted_scopes:
+                return {"index": it["idx"], "stored": False, "dropped": "sensitive_not_allowed"}
         entity_ids: list[int] = []
         entity_info: list[dict[str, Any]] = []
         for ref in it["entities"]:
@@ -296,31 +363,32 @@ class ContextService:
         for old in targets:
             if old["state"] not in OPEN_STATES:
                 continue
-            old_ts = from_iso(old["event_at"])
-            if it["event_at"] < old_ts:  # 补录的旧事不覆盖新决定
-                state = "superseded"
-                notes.append(f"已有更新的记录 #{old['id']},本条按旧事补录保存")
+            if supersedes and int(old["id"]) == int(supersedes):
                 continue
             if old["state"] in ("confirmed", "disputed") and not (state == "confirmed" and can_confirm):
                 conflict_of = int(old["id"])
         fid = self.repo.insert_fact(
             c, type=it["type"], statement=it["statement"], topic_key=it["topic_key"], event_at=it["event_at"],
             due_at=it["due_at"], received_at=now, state=state, origin=origin, sensitivity=it["sensitivity"],
-            supersedes=supersedes, conflict_of=conflict_of, owner_token=p.name, source_client=client,
-            entity_ids=entity_ids, material_id=material_id, organized=True, now=now, actor=p.name,
+            supersedes=supersedes, conflict_of=conflict_of, owner_token=owner_token if owner_token is not None else p.name,
+            source_client=client, entity_ids=entity_ids, material_id=material_id, organized=True, now=now,
+            actor=p.name, snippet=snippet,
         )
-        # 处理被替代 / 冲突的旧事实
-        if state != "superseded":
-            for old in targets:
-                if old["state"] not in OPEN_STATES or it["event_at"] < from_iso(old["event_at"]):
-                    continue
-                if old["state"] == "proposed" or (state == "confirmed" and can_confirm):
-                    self.repo.transition(c, int(old["id"]), "superseded", actor=p.name, now=now, can_confirm=True,
-                                         note=f"被 #{fid} 替代")
-                elif old["state"] == "confirmed":
-                    self.repo.transition(c, int(old["id"]), "disputed", actor=p.name, now=now, can_confirm=True,
-                                         note=f"与 #{fid} 冲突,待核对")
-                    notes.append(f"与已确认的 #{old['id']} 冲突,已标记待核对")
+        # 显式 supersedes:仅当确有替代意图时把旧条标为 superseded。
+        if supersedes:
+            old = self.repo.fact(int(supersedes))
+            if old is not None and old["state"] in OPEN_STATES:
+                self.repo.transition(c, int(supersedes), "superseded", actor=p.name, now=now, can_confirm=True,
+                                     note=f"被 #{fid} 替代")
+                c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ? AND conflict_of = ?",
+                          (fid, int(supersedes)))
+                notes.append(f"已替代 #{supersedes}")
+        # 语义去重/合并与收敛 supersede(同 topic_key 且新 event_at 更大才覆盖旧值)。
+        notes.extend(self._resolve_similar(c, fid, it, entity_ids, now, p))
+        cur = c.execute("SELECT state, conflict_of FROM ctx_facts WHERE id = ?", (fid,)).fetchone()
+        if cur is not None:
+            state = cur["state"]
+            conflict_of = cur["conflict_of"] if cur["conflict_of"] else conflict_of
         out: dict[str, Any] = {
             "index": it["idx"], "fact_id": fid, "state": state, "stored": True, "entities": entity_info,
         }
@@ -350,6 +418,236 @@ class ContextService:
                 if set(entity_ids) == ents or (ents & set(entity_ids)):
                     rows[int(r["id"])] = r
         return list(rows.values())
+
+    # ---- 语义去重 / 合并(P4-WP11) ----
+
+    def _load_merge_rules(self, c: sqlite3.Connection) -> list[dict[str, Any]]:
+        row = c.execute("SELECT value FROM ctx_state WHERE key = 'merge_rules'").fetchone()
+        if not row:
+            return []
+        try:
+            data = json.loads(row[0])
+        except (TypeError, ValueError):
+            return []
+        return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+    def _save_merge_rules(self, c: sqlite3.Connection, rules: list[dict[str, Any]]) -> None:
+        c.execute("INSERT OR REPLACE INTO ctx_state(key, value) VALUES ('merge_rules', ?)",
+                  (json.dumps(rules[-200:], ensure_ascii=False),))
+
+    @staticmethod
+    def _match_rules(rules: list[dict[str, Any]], it: dict[str, Any], entity_ids: list[int]) -> Any:
+        cat = FACT_TYPE_CATEGORY[it["type"]]
+        for rule in rules:
+            if rule.get("category") != cat:
+                continue
+            rids = {int(x) for x in (rule.get("entities") or [])}
+            if rids:
+                if not (rids & set(entity_ids)):
+                    continue
+            else:
+                tk = rule.get("topic_key") or ""
+                if not tk or tk != it["topic_key"]:
+                    continue
+            yield rule
+
+    def _merge_facts(
+        self, c: sqlite3.Connection, canonical_id: int, dup_id: int, now: datetime, actor: str,
+    ) -> None:
+        """把 dup 合并进 canonical(state='merged', duplicate_of),并迁移实体/证据。"""
+        if int(canonical_id) == int(dup_id):
+            return
+        canon = self.repo.fact(int(canonical_id))
+        dup = self.repo.fact(int(dup_id))
+        if canon is None or dup is None or dup["state"] in ("merged", "superseded", "retracted"):
+            return
+        try:
+            self.repo.transition(c, int(dup_id), "merged", actor=actor, now=now, can_confirm=True,
+                                 note=f"合并到 #{canonical_id}")
+        except StateError:
+            return
+        c.execute("UPDATE ctx_facts SET duplicate_of = ? WHERE id = ?", (int(canonical_id), int(dup_id)))
+        c.execute(
+            "INSERT OR IGNORE INTO ctx_fact_entities(fact_id, entity_id)"
+            " SELECT ?, entity_id FROM ctx_fact_entities WHERE fact_id = ?", (int(canonical_id), int(dup_id)),
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO ctx_evidence(fact_id, material_id, span, snippet, role)"
+            " SELECT ?, material_id, span, snippet, role FROM ctx_evidence WHERE fact_id = ?",
+            (int(canonical_id), int(dup_id)),
+        )
+        if dup["sensitivity"] == "sensitive" and canon["sensitivity"] != "sensitive":
+            c.execute("UPDATE ctx_facts SET sensitivity = 'sensitive' WHERE id = ?", (int(canonical_id),))
+        if not canon["topic_key"] and dup["topic_key"]:
+            c.execute("UPDATE ctx_facts SET topic_key = ? WHERE id = ?", (dup["topic_key"], int(canonical_id)))
+        c.execute("UPDATE ctx_facts SET updated_at = ? WHERE id = ?", (to_iso(now), int(canonical_id)))
+
+    def _record_merge_candidate(
+        self, c: sqlite3.Connection, a_id: int, b_id: int, category: str, similarity: float, now: datetime,
+    ) -> None:
+        """记录待确认合并候选;同一对(含已拒绝)不再重复提示。"""
+        if int(a_id) == int(b_id):
+            return
+        exists = c.execute(
+            "SELECT 1 FROM ctx_merge_candidates WHERE category = ?"
+            " AND ((fact_a_id = ? AND fact_b_id = ?) OR (fact_a_id = ? AND fact_b_id = ?))"
+            " AND status IN ('pending', 'confirmed', 'rejected') LIMIT 1",
+            (category, int(a_id), int(b_id), int(b_id), int(a_id)),
+        ).fetchone()
+        if exists:
+            return
+        c.execute(
+            "INSERT INTO ctx_merge_candidates(category, fact_a_id, fact_b_id, similarity, status, created_at)"
+            " VALUES (?,?,?,?, 'pending', ?)",
+            (category, int(a_id), int(b_id), round(float(similarity), 4), to_iso(now)),
+        )
+
+    def _resolve_similar(
+        self, c: sqlite3.Connection, new_id: int, it: dict[str, Any], entity_ids: list[int], now: datetime,
+        p: Principal,
+    ) -> list[str]:
+        """新 fact 落库后:收敛 supersede + 自动合并 + 待确认候选。"""
+        cat = FACT_TYPE_CATEGORY[it["type"]]
+        sql = ("SELECT f.* FROM ctx_facts f WHERE f.category = ?"
+               " AND f.state IN ('proposed','confirmed','disputed') AND f.id != ?")
+        args: list[Any] = [cat, int(new_id)]
+        ors: list[str] = []
+        if it["topic_key"]:
+            ors.append("f.topic_key = ?")
+            args.append(it["topic_key"])
+        if entity_ids:
+            marks = ",".join("?" for _ in entity_ids)
+            ors.append(f"EXISTS (SELECT 1 FROM ctx_fact_entities fe WHERE fe.fact_id = f.id"
+                       f" AND fe.entity_id IN ({marks}))")
+            args.extend(int(e) for e in entity_ids)
+        if not ors:
+            return []
+        rows = self.repo.q(sql + " AND (" + " OR ".join(ors) + ") ORDER BY f.id", args)
+        if not rows:
+            return []
+        rules = self._load_merge_rules(c)
+        scored: list[tuple[float, sqlite3.Row, dict[str, Any] | None]] = []
+        for r in rows:
+            sim = _similarity(it["statement"], r["statement"])
+            rule = next(iter(self._match_rules(rules, it, entity_ids)), None)
+            if rule is not None:
+                canon = self.repo.fact(int(rule.get("canonical_id") or 0))
+                if canon is not None:
+                    sim = max(sim, _similarity(it["statement"], canon["statement"]))
+            scored.append((sim, r, rule))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        notes: list[str] = []
+        new_ts = it["event_at"]
+        auto_done = False
+        done_ids: set[int] = set()
+        for sim, r, rule in scored:
+            old_id = int(r["id"])
+            if old_id in done_ids:
+                continue
+            old = self.repo.fact(old_id)
+            if old is None or old["state"] not in OPEN_STATES:
+                continue
+            same_topic = bool(it["topic_key"]) and old["topic_key"] == it["topic_key"]
+            old_ts = from_iso(old["event_at"])
+            # 收敛 supersede:同 topic_key 且新 event_at 更大,且语义高度一致 → 真正更新
+            if same_topic and new_ts > old_ts and sim >= AUTO_MERGE_THRESHOLD:
+                self.repo.transition(c, old_id, "superseded", actor=p.name, now=now, can_confirm=True,
+                                     note=f"被 #{new_id} 更新")
+                c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ? AND conflict_of = ?",
+                          (int(new_id), old_id))
+                done_ids.add(old_id)
+                notes.append(f"#{old_id} 已被更新的 #{new_id} 覆盖")
+                continue
+            if auto_done:
+                continue
+            if sim >= AUTO_MERGE_THRESHOLD or (rule is not None and sim >= SUGGEST_THRESHOLD):
+                new_row = self.repo.fact(int(new_id))
+                if new_row is None or new_row["state"] not in OPEN_STATES:
+                    auto_done = True
+                    continue
+                if new_ts > old_ts:
+                    self._merge_facts(c, int(new_id), old_id, now, p.name)
+                    done_ids.add(old_id)
+                    notes.append(f"#{old_id} 已合并到 #{new_id}")
+                else:
+                    self._merge_facts(c, old_id, int(new_id), now, p.name)
+                    done_ids.add(old_id)
+                    notes.append(f"#{new_id} 已合并到 #{old_id}")
+                    auto_done = True
+                continue
+            if sim >= SUGGEST_THRESHOLD:
+                self._record_merge_candidate(c, old_id, int(new_id), cat, sim, now)
+        return notes
+
+    def list_merge_candidates(self, p: Principal, limit: int = 50) -> dict[str, Any]:
+        """列出待确认的合并候选(用户本人/admin 确认或拒绝)。"""
+        self._require_admin(p)
+        rows = self.repo.q(
+            "SELECT mc.*, fa.type AS a_type, fa.statement AS a_statement, fa.state AS a_state,"
+            " fa.event_at AS a_event_at, fb.type AS b_type, fb.statement AS b_statement,"
+            " fb.state AS b_state, fb.event_at AS b_event_at"
+            " FROM ctx_merge_candidates mc JOIN ctx_facts fa ON fa.id = mc.fact_a_id"
+            " JOIN ctx_facts fb ON fb.id = mc.fact_b_id"
+            " WHERE mc.status = 'pending' ORDER BY mc.id DESC LIMIT ?",
+            (max(1, min(int(limit), 200)),),
+        )
+        items = [{
+            "id": int(r["id"]), "category": r["category"], "similarity": round(float(r["similarity"]), 4),
+            "created_at": self._ts(r["created_at"]),
+            "fact_a": {"id": int(r["fact_a_id"]), "type": r["a_type"], "statement": r["a_statement"],
+                       "state": r["a_state"], "event_at": self._ts(r["a_event_at"])},
+            "fact_b": {"id": int(r["fact_b_id"]), "type": r["b_type"], "statement": r["b_statement"],
+                       "state": r["b_state"], "event_at": self._ts(r["b_event_at"])},
+        } for r in rows]
+        return {"items": items}
+
+    def confirm_merge_candidate(self, p: Principal, candidate_id: int) -> dict[str, Any]:
+        """确认合并两条事实,并记录合并规则使后续同类相似新事实自动合并。"""
+        self._require_admin(p)
+        now = self._now()
+        with self.store._tx() as c:
+            cand = c.execute("SELECT * FROM ctx_merge_candidates WHERE id = ?", (int(candidate_id),)).fetchone()
+            if cand is None:
+                raise NotFound("合并候选不存在")
+            if cand["status"] != "pending":
+                raise InvalidInput("合并候选已处理", "candidate_not_pending")
+            a = self.repo.fact(int(cand["fact_a_id"]))
+            b = self.repo.fact(int(cand["fact_b_id"]))
+            if a is None or b is None:
+                c.execute("UPDATE ctx_merge_candidates SET status = 'rejected', decided_at = ?, decided_by = ?,"
+                          " note = 'fact_missing' WHERE id = ?", (to_iso(now), p.name, int(candidate_id)))
+                raise NotFound("合并事实不存在")
+            canon = a if from_iso(a["event_at"]) >= from_iso(b["event_at"]) else b
+            dup = b if int(canon["id"]) == int(a["id"]) else a
+            self._merge_facts(c, int(canon["id"]), int(dup["id"]), now, p.name)
+            shared = a["topic_key"] or b["topic_key"] or f"merge-{int(canon['id'])}"
+            c.execute("UPDATE ctx_facts SET topic_key = ? WHERE id IN (?, ?) AND (topic_key = '' OR topic_key IS NULL)",
+                      (shared, int(a["id"]), int(b["id"])))
+            ents = sorted(set(self.repo.fact_entity_ids(int(a["id"]))) & set(self.repo.fact_entity_ids(int(b["id"]))))
+            if not ents:
+                ents = sorted(set(self.repo.fact_entity_ids(int(canon["id"]))))
+            rules = self._load_merge_rules(c)
+            rules.append({"category": cand["category"], "entities": ents, "topic_key": shared,
+                          "canonical_id": int(canon["id"]), "created_at": to_iso(now)})
+            self._save_merge_rules(c, rules)
+            c.execute("UPDATE ctx_merge_candidates SET status = 'confirmed', canonical_fact_id = ?, decided_at = ?,"
+                      " decided_by = ?, note = ? WHERE id = ?",
+                      (int(canon["id"]), to_iso(now), p.name, "confirmed", int(candidate_id)))
+        return {"id": int(candidate_id), "status": "confirmed", "canonical_fact_id": int(canon["id"])}
+
+    def reject_merge_candidate(self, p: Principal, candidate_id: int, note: str = "") -> dict[str, Any]:
+        """拒绝合并候选;同一对不再重复提示。"""
+        self._require_admin(p)
+        now = self._now()
+        with self.store._tx() as c:
+            cand = c.execute("SELECT status FROM ctx_merge_candidates WHERE id = ?", (int(candidate_id),)).fetchone()
+            if cand is None:
+                raise NotFound("合并候选不存在")
+            if cand["status"] != "pending":
+                raise InvalidInput("合并候选已处理", "candidate_not_pending")
+            c.execute("UPDATE ctx_merge_candidates SET status = 'rejected', decided_at = ?, decided_by = ?, note = ?"
+                      " WHERE id = ?", (to_iso(now), p.name, note or "rejected", int(candidate_id)))
+        return {"id": int(candidate_id), "status": "rejected"}
 
     # ---- 向量(可选) ----
 
@@ -466,6 +764,8 @@ class ContextService:
             out["supersedes"] = row["supersedes"]
         if row["conflict_of"]:
             out["conflict_of"] = row["conflict_of"]
+        if row["duplicate_of"]:
+            out["duplicate_of"] = row["duplicate_of"]
         if row["topic_key"]:
             out["topic_key"] = row["topic_key"]
         return out
@@ -677,22 +977,37 @@ class ContextService:
         return gaps
 
     def get_evidence(self, p: Principal, material_id: int) -> dict[str, Any]:
+        """返回某材料中「调用方可见事实」的原文片段(snippet)与材料元信息。
+
+        S1 隔离:混合正文的材料不再原样返回整段 body;只有该材料下所有事实都对调用方可见时,
+        才附带完整 body 供核对。跨类别/跨敏感的事实既不列出,也不通过 body 泄漏。
+        """
         vis = self._require_read(p)
         mat = self.repo.one("SELECT * FROM ctx_materials WHERE id = ?", (int(material_id),))
         if mat is None or (mat["sensitivity"] == "sensitive" and not vis.sensitive):
             raise NotFound("没有找到可见的依据")
         clause, params = vis.clause("f")
-        facts = self.repo.q(
-            "SELECT f.id FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
+        visible = self.repo.q(
+            "SELECT f.id, e.snippet FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
             f" WHERE e.material_id = ? AND {clause} ORDER BY f.id", [int(material_id), *params])
-        if not facts:
+        all_ids = [int(r[0]) for r in self.repo.q(
+            "SELECT fact_id FROM ctx_evidence WHERE material_id = ? ORDER BY fact_id", (int(material_id),))]
+        if not all_ids or not visible:
             raise NotFound("没有找到可见的依据")
-        return {
+        visible_ids = [int(r["id"]) for r in visible]
+        out: dict[str, Any] = {
             "material_id": int(mat["id"]), "source_type": mat["source_type"], "source_client": mat["source_client"],
             "occurred_at": self._ts(mat["occurred_at"]), "received_at": self._ts(mat["received_at"]),
-            "organize_state": mat["organize_state"], "body": mat["body"],
-            "sensitivity": mat["sensitivity"], "fact_ids": [int(r["id"]) for r in facts],
+            "organize_state": mat["organize_state"], "sensitivity": mat["sensitivity"],
+            "fact_ids": visible_ids,
+            "snippets": [{"fact_id": int(r["id"]), "snippet": r["snippet"] or ""} for r in visible],
         }
+        # 只有全部事实都可见时才回完整 body;否则绝不回整段混合正文。
+        if len(visible_ids) == len(all_ids):
+            out["body"] = mat["body"]
+        else:
+            out["redacted"] = True
+        return out
 
     # ---- 交接 ----
 
@@ -863,7 +1178,13 @@ class ContextService:
                 " FROM ctx_materials WHERE organize_state = 'failed' ORDER BY id DESC LIMIT 10"
             )
         ]
-        return {**counts, "failed_samples": failed_samples}
+        out: dict[str, Any] = {
+            **counts,
+            "organizer_ready": bool(self.organizer_ready),
+            "last_failed_error": failed_samples[0]["error"] if failed_samples else "",
+            "failed_samples": failed_samples,
+        }
+        return out
 
     def retry_failed_materials(self, p: Principal) -> dict[str, Any]:
         self._require_admin(p)

@@ -172,7 +172,7 @@ export function clientLabel(id: string, t: TranslateFn): string {
   const key = trimmed.toLowerCase().replace(/[\s_]+/g, "-");
   if (key in CLIENT_KEY_ALIASES) return CLIENT_KEY_ALIASES[key];
   const localized: Record<string, string> = {
-    "doubao-work": t("豆包工作"),
+    "doubao-work": t("豆包工作台"),
     xiaodou: t("小豆"),
     other: t("其他客户端"),
     xiaozhi: t("小智设备"),

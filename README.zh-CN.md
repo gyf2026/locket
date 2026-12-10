@@ -31,7 +31,7 @@ Locket 既能听取你的日常语音（电脑麦克风、手机浏览器、ESP3
 | **音频输入源** | 电脑麦克风（`sources.mic.auto_start` 默认关闭，按需开启）、手机浏览器（HTTPS 二维码扫码录音）、小智官方固件设备与 ESP32-S3 方盒固件、自定义 PCM WebSocket（`/ws/audio`）、离线音频文件导入；支持多端并发收音、**分输入源单独暂停**与**重叠语音自动去重合并**（`heard_by`） |
 | **语音识别与声纹** | 本地 ASR 按需在「语音识别」页下载：**SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）或 **Faster Whisper** 多语种模型，也支持用户明确确认后的云端 ASR；本地 **CAM++** 声纹识别支持通用样本与设备专用样本 |
 | **LLM 与语义检索** | 智谱 GLM、DeepSeek、OpenAI、OpenRouter（API Key 或一键 OAuth 登录）、完全离线的 **Ollama** 本地模型；关键词 FTS5 + 本地多语种向量（`paraphrase-multilingual-MiniLM-L12-v2`）RRF 跨语种混合检索 |
-| **MCP 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、豆包工作台、小豆（Xiaodou）、Muse、OpenClaw、Windsurf、Trae、Gemini CLI、Cherry Studio**，以及**通用 Streamable HTTP / stdio** 标准配置说明 |
+| **MCP 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、豆包工作台、小豆（Xiaodou）、Muse、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**，以及**通用 Streamable HTTP / stdio** 标准配置说明 |
 | **跨客户端同步与治理** | 5 类信息读写细粒度权限 + `delete:own` / `admin` + `delete:any`；项目指纹归一、严禁未来时间的事件时间重放；服务端入库前密钥/源码片段自动脱敏；控制台下发**全局规则 / 单 Agent 提示词 / 同步策略**并通过 `_locket_update` 自动发现；**首次全量、后续增量**双阶段同步协议 |
 
 ## 核心特色
@@ -39,9 +39,9 @@ Locket 既能听取你的日常语音（电脑麦克风、手机浏览器、ESP3
 - **耳朵和大脑合一**：既捕获现实生活中的口述与对话（摘要、交谈决定、待办承诺、主题、人物），也汇集各个 AI 客户端的项目进度与技术偏好，统一存放在本机 SQLite 数据库中。
 - **录音与核心数据不出本机**：语音转写、声纹向量与语义索引默认全部在本地运行；录音原件默认保留 24 小时，可在「隐私与通用」调整。任何云端 ASR 或云端大模型均需用户明确同意后才启用。
 - **一套 MCP，全客户端热同步**：每个 Agent 使用独立令牌与最小权限。你在管理后台修改**全局 Agent 指令**、**单个 Agent 自定义提示词**或**同步策略**后，接入的客户端会在新会话或下次调用 MCP 工具时通过 `_locket_update`、`policy_version` 和 `pending_actions` 自动感知并更新，无需逐个重新复制提示词。
-- **首次全量、后续增量同步**：首次使用 Locket MCP 的 Agent（`sync_policy.sync_mode == "initial_full"`）会根据自己实际被授予的 `read` / `write` 数据范围（`profile`、`work`、`commitments`、`memory`、`transcript`）先完成一次基线全量同步，调用 `ack_sync_status(mode='initial_full', initial_sync_completed=True)` 确认后，自动切换为按 `sync_policy`（`recommended_since` 游标、每轮同步或定时汇总）运行增量同步。
-- **跨客户端接着上次做**：`get_handoff` 与 `report` 按仓库规范化指纹与事件时间 `event_at` 排序，旧事补录不会覆盖最新已确认决定；读取路径不调用大模型，确定性实体解析在歧义时返回候选而不盲猜。
-- **材料 → 事实 → 依据与核对**：Agent 通过 `report` 上报结构化事实（默认 `proposed`）或自由文本，`admin` 令牌或网页用户本人通过 `confirm_fact` 确认；在网页「上下文与事实」可沿依据回看原记录、纠正状态、确认合并同名对象并查看只读观测指标。
+- **首次全量、后续增量同步**：首次使用 Locket MCP 的 Agent（`sync_policy.sync_mode == "initial_full"`）会根据自己实际被授予的**读取范围**（`profile`、`work`、`commitments`、`memory`、`transcript`）先完成一次基线全量同步；**写入侧补录只覆盖 `work`、`profile`、`commitments`、`memory`，不含 `transcript`**。随后调用 `ack_sync_status(mode='initial_full', initial_sync_completed=True)` 确认，自动切换为按 `sync_policy`（`recommended_since` 游标、每轮同步或定时汇总）运行增量同步。
+- **跨客户端接着上次做**：`get_handoff` 按仓库规范化指纹解析项目，上下文层按事件时间 `event_at` 与 `due_at` 排序，旧事补录不会覆盖最新已确认决定；读取路径不调用大模型，确定性实体解析在歧义时返回候选而不盲猜。
+- **材料 → 事实 → 依据与核对**：Agent 通过 `report` 上报结构化提示或自由文本，经 Locket 整理模型复核后才成为可查询的 `proposed` 事实（不保证立即可查）；`admin` 令牌或网页用户本人通过 `confirm_fact` 确认；在网页「上下文与事实」可沿依据回看原文片段、纠正状态、确认合并同名对象并查看只读观测指标。
 - **不需要硬件，也欢迎硬件**：仅电脑麦克风即可使用；手机扫码即可当无线拾音端；支持小智官方固件与刷好录音固件的 ESP32-S3 方盒，可在控制台查看连接方式、分段上传状态并下发离线缓存上限。
 
 ## 功能详解
@@ -149,16 +149,23 @@ uv run locket serve
 在管理后台 **「Agent 与令牌」** 页选择客户端并点击「创建并接入」，Locket 会自动生成独立令牌、客户端专属配置与对应权限的推荐提示词：
 
 - **深链 / 命令一键安装**：Kiro、Cursor、VS Code 提供一键打开链接与 JSON 配置；Claude Code、Codex、Gemini CLI 提供终端安装命令。
-- **桌面与国内常见 Agent 客户端**：提供 Antigravity、WorkBuddy、豆包工作台、小豆（Xiaodou）、Muse、OpenClaw、Windsurf、Trae、Cherry Studio 等客户端的配置文件路径与导入方式。
+- **桌面与国内常见 Agent 客户端**：提供配置文件路径与导入方式，例如 **WorkBuddy / CodeBuddy** 写入 `~/.codebuddy/mcp.json`（`mcpServers` + `type`）、**OpenClaw** 写入 `mcp.servers`（`transport: streamable-http`）、**DeepSeek Harness** 追加到活动 profile 的 `cordis.patch.yml` 顶层数组（`- insert: [{ id, name: "@deepseek-ai/dsh-mcp-client", config: { serverName, transport: "streamable-http", url, headers } }]`），另含 Antigravity、豆包工作台、小豆（Xiaodou）、Muse、Hermes、Windsurf、Trae、Cherry Studio 等。
 - **通用配置**：无论你使用什么 Agent 或自研框架，只要支持 **Streamable HTTP**（`http://127.0.0.1:8765/mcp` 或局域网 / Tailscale / 公网地址，带 `Authorization: Bearer <令牌>`）或 **stdio**（`uv run --directory <server目录> locket mcp`，环境变量 `LOCKET_TOKEN=<令牌>`），均可直接按照向导提供的通用模板接入。
 
 没有浏览器时（如 Docker），可用 CLI：`docker compose exec locket locket connect add codex --via tailscale`，也支持 `connect list`、`rotate`、`revoke`、`options`；带 `admin` 的 Agent 可通过 MCP 创建和管理受限的子接入。
 
 ### 首次全量同步与后续增量协议
 
-1. **首次连接自检与全量基线同步**：Agent 首次接入并访问 Locket MCP 时，若检测到 `sync_policy.sync_mode == "initial_full"`、`pending_actions` 包含 `initial_full_sync` 或任意工具返回附带 `_locket_update.initial_sync_required == true`，应严格按自己拥有的授权范围完成一次基线全量同步（拉取授权分类的已有画像/项目/待办/近期记忆；将授权写入范围内的本地非涉密历史进展与偏好补录进 Locket）。
+1. **首次连接自检与全量基线同步**：Agent 首次接入并访问 Locket MCP 时，若检测到 `sync_policy.sync_mode == "initial_full"`、`pending_actions` 包含 `initial_full_sync` 或任意工具返回附带 `_locket_update.initial_sync_required == true`，应在授权读取范围内完成一次基线全量同步（拉取授权分类的已有画像/项目/待办/近期记忆，如授权含 `transcript` 也拉取）；写入侧补录只覆盖 `work`、`profile`、`commitments`、`memory` 中的本地非涉密历史进展与偏好，**不含 `transcript`**。
 2. **确认并切换增量模式**：首次全量同步完成后，调用 `ack_sync_status(mode="initial_full", initial_sync_completed=True)`，服务端记录 `initial_sync_completed_at`、`initial_sync_scopes` 与基线游标 `last_sync_cursor`，并在控制台展示「增量同步中」。
 3. **后续增量与配置热更新**：之后 Agent 按 `sync_policy` 运行增量同步（使用 `recommended_since` 窗口、每轮结束摘要 `turn` 同步、定时 `digest` 补漏或自动画像补充）。你在控制台修改全局规则、单 Agent 提示词或同步时间后，已接入的客户端会在下次调用任意工具时收到 `_locket_update`，自动拉取最新 `instructions` 与 `pending_actions`（如 `configure_schedule`、`update_schedule`、`disable_schedule`）。
+
+### 令牌生命周期、控制台密码、备份与加密
+
+- **删除即吊销**：删除一份接入会吊销其令牌，设备或 Agent 无法再连接，已上报的记录仍然保留，需重新生成令牌才能再接入。控制台可在本机回环的 owner 身份下查看令牌明文以便复制或恢复；令牌不会出现在日志或 JSON 导出里。
+- **控制台访问密码**：在「系统 → 隐私与通用」设置（或运行 `locket access set-password`）。设置后，本机 `localhost` 打开控制台也需密码登录，一次批量删除超过 10 条时会再次要求输入。MCP 管理工具不提供范围或批量删除。
+- **自动备份**：每 12 小时自动在 `backups/` 写入一份快照并保留最近几份。快照包含令牌表（含可用令牌），请按机密对待，切勿外传。
+- **数据库加密**：运行 `locket db encrypt` 可把 SQLite 数据库迁移为加密的 SQLCipher 文件（密钥存 `data/.dbkey`，权限 0600）。这需要可选依赖 `sqlcipher3-binary`；未安装时 Locket 继续以**明文** SQLite 运行，控制台与诊断会明确提示加密不可用。迁移前请先备份。
 
 ### 安装配套 Agent Skill
 
@@ -227,7 +234,8 @@ docker compose exec locket locket token add 我 --scope owner
 
 ## 隐私、迁移与纠错
 
-- **隐私边界**：详见 [docs/PRIVACY.zh-CN.md](docs/PRIVACY.zh-CN.md)。音频转写、声纹与检索向量默认全部本机处理；云端服务需逐项确认；服务端入库前自动脱敏敏感凭据；版本更新检查只读且无遥测。
+- **隐私边界**：详见 [docs/PRIVACY.zh-CN.md](docs/PRIVACY.zh-CN.md)。音频转写、声纹与检索向量默认全部本机处理；云端服务需逐项确认；服务端入库前自动脱敏敏感凭据；令牌以可逆明文 secret 保存（仅本机 owner 可查看），受全库加密保护；版本更新检查只读且无遥测。
+- **加密与备份**：数据库可通过 `locket db encrypt` 迁移为 SQLCipher 加密库（需可选依赖 `sqlcipher3-binary`，否则仍为明文）；每 12 小时的自动快照包含令牌表，请按机密对待、切勿外传。
 - **跨平台迁移**：在「系统 → 导入与导出」可按日期导出或分模块迁移记忆、转写、声纹样本和系统配置（UTF-8 JSON，可在 Windows、macOS、Linux 之间互通）。
 - **纠错与自动学习**：在「记忆」页点击「纠正」并用一句话指出错误，模型会自动修正记忆并在有依据时记住常用人名、地名与术语，所有修改均有版本历史可一键回退。
 

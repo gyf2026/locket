@@ -17,6 +17,7 @@ from mcp import Client
 from locket_server.app import Runtime, build_runtime, create_app
 from locket_server.asr import FakeASR
 from locket_server.config import load_config
+from locket_server.context.organizer import ContextOrganizer
 from locket_server.llm import ChatReply, FakeChatClient, ToolCall
 from locket_server.mcp_server import build_mcp
 from locket_server.portable import export_archive, import_records, read_archive, settings_changes
@@ -26,6 +27,17 @@ from locket_server.store import SCHEMA_VERSION, Principal, Store
 from locket_server.summarize import Summarizer
 
 W = {"X-Locket-Admin": "1"}
+
+
+class _EchoChat:
+    def __init__(self, items: list[dict]) -> None:
+        self.items = items
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        return ChatReply(json.dumps({"items": self.items}, ensure_ascii=False))
+
+    def describe(self) -> str:
+        return "echo"
 
 
 @pytest.fixture(autouse=True)
@@ -154,11 +166,12 @@ async def test_commitments_api_mcp_and_portable_roundtrip(rt: Runtime, tmp_path:
     # MCP tools for commitments / facts
     mcp = build_mcp(rt.service, rt.store.verify_token, Principal("kiro", frozenset({"read", "write"})))
     async with Client(mcp) as client:
-        rep = json.loads((await client.call_tool("report", {"items": [
-            {"type": "todo", "statement": "检查发布脚本"},
-        ]})).content[0].text)
-        fid = rep["items"][0]["fact_id"]
+        item = {"type": "todo", "statement": "检查发布脚本"}
+        rep = json.loads((await client.call_tool("report", {"items": [item]})).content[0].text)
+        assert rep["organize"] == "pending"
+        ContextOrganizer(rt.service.context, _EchoChat([item])).run_once()
         listed = json.loads((await client.call_tool("query_facts", {"types": ["todo"]})).content[0].text)
+        fid = listed["hits"][0]["id"]
         assert [h["id"] for h in listed["hits"]] == [fid]
         toggled = json.loads(
             (await client.call_tool("update_fact", {"fact_id": fid, "state": "done", "reason": "已完成"})).content[0].text

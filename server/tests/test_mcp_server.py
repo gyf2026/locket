@@ -10,6 +10,8 @@ import pytest
 from fastapi import FastAPI
 from mcp import Client
 
+from locket_server.context.organizer import ContextOrganizer
+from locket_server.llm import ChatReply
 from locket_server.mcp_server import build_mcp, http_routes, resolve_principal
 from locket_server.service import MemoryService, PermissionDenied
 from locket_server.store import Principal, Store
@@ -38,6 +40,27 @@ def payload(result) -> dict:  # noqa: ANN001
     if result.structured_content is not None:
         return result.structured_content
     return json.loads(result.content[0].text)
+
+
+class _EchoChat:
+    """回显 items 的假整理模型。"""
+
+    def __init__(self, items: list[dict]) -> None:
+        self.items = items
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        return ChatReply(json.dumps({"items": self.items}, ensure_ascii=False))
+
+    def describe(self) -> str:
+        return "echo"
+
+
+def _organize(service: MemoryService, items: list[dict]) -> None:
+    ContextOrganizer(service.context, _EchoChat(items)).run_once()
+
+
+def _latest_fact(service: MemoryService):  # noqa: ANN202
+    return service.context.repo.one("SELECT * FROM ctx_facts ORDER BY id DESC LIMIT 1")
 
 
 def error_text(result) -> str:  # noqa: ANN001
@@ -103,8 +126,9 @@ async def test_write_only_cannot_read(service: MemoryService, store: Store) -> N
     async with Client(mcp) as client:
         assert "读取权限" in error_text(await client.call_tool("query_facts", {"text": "原型"}))
         result = payload(await client.call_tool("report", {"items": [{"type": "note", "statement": "用户在赶工"}]}))
-    fid = result["items"][0]["fact_id"]
-    fact = service.context.repo.fact(fid)
+        assert result["organize"] == "pending"
+    _organize(service, [{"type": "note", "statement": "用户在赶工"}])
+    fact = _latest_fact(service)
     assert fact is not None and fact["owner_token"] == "logger"
 
 
@@ -112,8 +136,9 @@ async def test_observation_source_cannot_be_spoofed(service: MemoryService, stor
     mcp = build_mcp(service, store.verify_token, Principal("claude", frozenset({"read", "write"})))
     async with Client(mcp) as client:
         result = await client.call_tool("report", {"items": [{"type": "note", "statement": "x"}]})
-    fid = payload(result)["items"][0]["fact_id"]
-    assert service.context.repo.fact(fid)["owner_token"] == "claude"  # type: ignore[index]
+    assert payload(result)["organize"] == "pending"
+    _organize(service, [{"type": "note", "statement": "x"}])
+    assert _latest_fact(service)["owner_token"] == "claude"  # type: ignore[index]
 
 
 async def test_no_principal_rejected(service: MemoryService, store: Store) -> None:
@@ -126,14 +151,18 @@ async def test_invalid_input_reported(service: MemoryService, store: Store) -> N
     mcp = build_mcp(service, store.verify_token, Principal("t", frozenset({"read", "write", "delete"})))
     async with Client(mcp) as client:
         assert "ISO 8601" in error_text(await client.call_tool("query_facts", {"text": "x", "since": "昨天"}))
-        fid = payload(await client.call_tool("report", {"items": [{"type": "note", "statement": "测试"}]}))["items"][0]["fact_id"]
+        assert payload(await client.call_tool("report", {"items": [{"type": "note", "statement": "测试"}]}))["organize"] == "pending"
+        _organize(service, [{"type": "note", "statement": "测试"}])
+        fid = _latest_fact(service)["id"]
         assert "invalid_transition" in error_text(await client.call_tool("update_fact", {"fact_id": fid, "state": "bogus"}))
 
 
 async def test_update_fact_records_edits_and_requires_write(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, Principal("kiro", frozenset({"read", "write"})))
     async with Client(mcp) as client:
-        fid = payload(await client.call_tool("report", {"items": [{"type": "note", "statement": "用户在赶工"}]}))["items"][0]["fact_id"]
+        assert payload(await client.call_tool("report", {"items": [{"type": "note", "statement": "用户在赶工"}]}))["organize"] == "pending"
+        _organize(service, [{"type": "note", "statement": "用户在赶工"}])
+        fid = _latest_fact(service)["id"]
         updated = payload(await client.call_tool("update_fact", {
             "fact_id": fid, "statement": "用户在赶工,周五交原型", "reason": "补充",
         }))
@@ -263,9 +292,11 @@ async def test_auto_approved_tools_exist_and_only_read(admin_mcp) -> None:  # no
 
 async def test_agent_updates_fact(service: MemoryService, store: Store) -> None:
     """需求 21.2:带 write 的 Agent 可以修改未确认事实,修改者记为令牌名称;只读令牌不行。"""
-    fid = service.context.report(
+    service.context.report(
         Principal("claude", frozenset({"memory:write"})), items=[{"type": "note", "statement": "用户住在北京"}],
-    )["items"][0]["fact_id"]
+    )
+    _organize(service, [{"type": "note", "statement": "用户住在北京"}])
+    fid = _latest_fact(service)["id"]
     reader = build_mcp(service, store.verify_token, Principal("viewer", frozenset({"read"})))
     async with Client(reader) as client:
         assert "write" in error_text(await client.call_tool("update_fact", {"fact_id": fid, "statement": "x"}))

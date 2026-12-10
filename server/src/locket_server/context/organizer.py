@@ -1,7 +1,8 @@
-"""后台整理:把待整理的材料(自由文本、语音转写整理出的记忆)交给 LLM 提议事实,再由程序校验发布。
+"""后台整理:把待整理的材料(自由文本、结构化上报提示、语音转写整理出的记忆)交给 LLM 提议事实,再由程序校验发布。
 
 原则:模型只提议。发布时由程序校验类型、时间、权限与对象,结果一律是 proposed + organizer_inferred,
-永远不会自动变成 confirmed。整理失败的材料标记 failed,可重试;读取仍返回已有结果。
+永远不会自动变成 confirmed。写上限来自「材料上报时的权限快照(granted_scopes)」,而不是整理器自身的
+owner 身份,从而消除权限洗白。整理失败的材料标记 failed,可重试;读取仍返回已有结果。
 """
 
 from __future__ import annotations
@@ -12,12 +13,13 @@ import threading
 from datetime import datetime
 from typing import Any
 
+from ..context_rules import BASE_RULE_KEY, DEFAULT_CONTEXT_RULES
 from ..llm import ChatClient, LLMError
 from ..sanitize import sanitize_text
 from ..store import Principal
 from ..summarize import parse_json_object
 from ..timeutil import from_iso, to_iso
-from .schema import ENTITY_KINDS, FACT_TYPE_CATEGORY, FACT_TYPES
+from .schema import ENTITY_KINDS, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
 from .service import FUTURE_SLACK, MAX_NAME, MAX_STATEMENT, ContextService
 
 log = logging.getLogger(__name__)
@@ -26,20 +28,7 @@ ORGANIZER_NAME = "locket-organizer"
 BATCH = 5
 MAX_ITEMS_PER_MATERIAL = 12
 
-PROMPT = f"""你是 Locket 的上下文整理助手。下面是一段材料(用户说过的话、某个 Agent 的上报或备注)及其发生时间,以及系统里已有的活跃对象列表(如有)。
-请抽取其中值得长期记住、以后可能被查询的事实,只输出一个 JSON 对象,不要输出其他文字:
-{{"items": [{{"type": "...", "statement": "一句话", "entities": [{{"name": "...", "kind": "person|project|place|event|topic|other", "attrs": {{"可选短属性名": "值"}}, "aliases": ["同一对象的其他称呼"]}}],
-"event_at": "ISO 8601 或空", "due_at": "ISO 8601 或空", "topic_key": "同一件事的稳定短标识或空"}}],
-"alias_proposals": [{{"entity": "已有对象规范名", "alias": "材料中的新别名"}}]}}
-
-type 只能是: {", ".join(FACT_TYPES)}。
-要求:
-1. 只写材料里有依据的内容;不要推断、不要补全没说过的细节。没有值得记的内容就输出 {{"items": []}}。
-2. statement 用材料的主要语言,一句话,包含谁、做什么、结果;不写密钥、口令、代码或大段原文。
-3. entities 只列材料里明确出现的人、项目、地点;若明显指向「已有对象」里的某一个,优先使用该已有规范名,并在 aliases / alias_proposals 里列出新称呼(不要强行合并同名但可能不同的人);attrs 只填材料明确给出的客观属性(如关系、职位、仓库地址),没有就留空。
-4. event_at 是这件事发生(或被说出)的时间;材料没说就留空,由系统取材料的发生时间。未来的约定、截止时间写 due_at。
-5. 同一件事后续改期或更新时保持 topic_key 一致(如 dinner-wang-2026-12)。
-6. 最多 {MAX_ITEMS_PER_MATERIAL} 条。"""
+PROMPT = DEFAULT_CONTEXT_RULES.get(BASE_RULE_KEY, "")
 
 
 class ContextOrganizer:
@@ -47,10 +36,21 @@ class ContextOrganizer:
         self, ctx: ContextService, chat: ChatClient | None, rules: dict[str, str] | None = None,
     ) -> None:
         self.ctx = ctx
-        self.chat = chat
+        self._chat = chat
         self.rules = dict(rules or {})
         self.lock = threading.Lock()
         self.principal = Principal(ORGANIZER_NAME, frozenset({"owner"}))
+        self.ctx.organizer_ready = chat is not None
+
+    @property
+    def chat(self) -> ChatClient | None:
+        return self._chat
+
+    @chat.setter
+    def chat(self, value: ChatClient | None) -> None:
+        self._chat = value
+        # 让材料状态接口能反映整理模型是否已配置。
+        self.ctx.organizer_ready = value is not None
 
     def tick(self, now: datetime | None = None) -> dict[str, int | None | bool]:
         if not self.lock.acquire(blocking=False):
@@ -67,7 +67,7 @@ class ContextOrganizer:
                 " WHERE organize_state = 'failed'").rowcount
 
     def run_once(self, limit: int = BATCH) -> dict[str, int | None | bool]:
-        if self.chat is None:
+        if self._chat is None:
             return {"organized": None, "failed": None, "busy": False}
         rows = self.ctx.repo.q(
             "SELECT * FROM ctx_materials WHERE organize_state = 'pending' ORDER BY id LIMIT ?", (limit,))
@@ -101,13 +101,36 @@ class ContextOrganizer:
             lines.append(f"- {e['canonical_name']} ({e['kind']}){al_txt}")
         return "已有活跃对象:\n" + "\n".join(lines) + "\n\n"
 
+    def _system_prompt(self) -> str:
+        """以 context_rules 的 fact_extraction 为基座,叠加其余规则与用户覆盖。"""
+        rules = dict(DEFAULT_CONTEXT_RULES)
+        rules.update({k: v for k, v in self.rules.items() if isinstance(v, str) and v.strip()})
+        base = rules.get(BASE_RULE_KEY) or PROMPT
+        extras = [f"[{k}]\n{v.strip()}" for k, v in rules.items()
+                  if k != BASE_RULE_KEY and isinstance(v, str) and v.strip()]
+        if extras:
+            base = base + "\n\n整理补充规则:\n" + "\n\n".join(extras)
+        return base
+
+    @staticmethod
+    def _granted_scopes(m: Any) -> frozenset[str] | None:
+        """读取材料上报时的权限快照。旧材料(无快照)返回 None,沿用整理器 owner 视角。"""
+        try:
+            raw = m["granted_scopes"]
+        except (KeyError, IndexError):
+            raw = ""
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        return frozenset(str(x) for x in data) if isinstance(data, list) else None
+
     def _organize(self, m: Any) -> None:
-        system_prompt = PROMPT
-        extra = [f"[{k}]\n{v.strip()}" for k, v in self.rules.items() if isinstance(v, str) and v.strip()]
-        if extra:
-            system_prompt = system_prompt + "\n\n整理补充规则:\n" + "\n\n".join(extra)
+        system_prompt = self._system_prompt()
         known_block = self._known_entities_block()
-        reply = self.chat.chat([  # type: ignore[union-attr]
+        reply = self._chat.chat([  # type: ignore[union-attr]
             {"role": "system", "content": system_prompt},
             {
                 "role": "user",
@@ -125,12 +148,21 @@ class ContextOrganizer:
         items = [self._validate(raw, i, occurred, now, m["sensitivity"]) for i, raw in
                  enumerate(data["items"][:MAX_ITEMS_PER_MATERIAL])]
         items = [it for it in items if it is not None]
+        granted = self._granted_scopes(m)
         vis = self.ctx.visibility(self.principal)
+        dropped = 0
         with self.ctx.store._tx() as c:
             for it in items:
+                if granted is not None:
+                    cat = FACT_TYPE_CATEGORY[it["type"]]
+                    if f"{cat}:write" not in granted or (
+                            it["sensitivity"] == "sensitive" and "sensitive:write" not in granted):
+                        dropped += 1
+                        continue  # 权限洗白拦截:越权类别/敏感事实丢弃,不计入本批失败
                 res = self.ctx._store_item(
                     c, self.principal, it, int(m["id"]), now, m["source_client"], vis,
-                    origin="organizer_inferred", lenient=True,
+                    origin="organizer_inferred", lenient=True, granted_scopes=granted, snippet=it.get("snippet", ""),
+                    owner_token=m["token_name"] or "",
                 )
                 for ref, info in zip(it["entities"], res.get("entities") or []):
                     if not info.get("linked", True) or not info.get("id"):
@@ -162,6 +194,8 @@ class ContextOrganizer:
                     )
             c.execute("UPDATE ctx_materials SET organize_state = 'done', organized_at = ?, organize_error = NULL"
                       " WHERE id = ?", (to_iso(now), m["id"]))
+        if dropped:
+            log.info("材料 %s 有 %s 条提议因超出上报权限快照被丢弃", m["id"], dropped)
         self.ctx._index_pending()
 
     @staticmethod
@@ -208,6 +242,8 @@ class ContextOrganizer:
         statement, _ = sanitize_text(str(raw.get("statement", "")).strip())
         if not statement:
             return None
+        snippet, _ = sanitize_text(str(raw.get("snippet") or "").strip())
+        snippet = (snippet or statement)[:MAX_STATEMENT]
         try:
             event_at = self.ctx._time(raw.get("event_at") or None, "event_at") or occurred
             due_at = self.ctx._time(raw.get("due_at") or None, "due_at")
@@ -219,25 +255,37 @@ class ContextOrganizer:
 
         ents = []
         for e in raw.get("entities") or []:
-            if not isinstance(e, dict) or not str(e.get("name", "")).strip():
+            if isinstance(e, str):
+                e = {"name": e}
+            if not isinstance(e, dict):
                 continue
-            name, _ = sanitize_text(str(e["name"]).strip())
-            if not name:
+            eid = e.get("id")
+            name_raw = str(e.get("name") or "").strip()
+            if not name_raw and not eid:
                 continue
-            name = name[:MAX_NAME]
+            name = ""
+            if name_raw:
+                name, _ = sanitize_text(name_raw)
+                name = name[:MAX_NAME]
             kind = str(e.get("kind") or "other")
             ents.append({
                 "name": name,
-                "id": None,
+                "id": int(eid) if eid else None,
                 "kind": kind if kind in ENTITY_KINDS else "other",
                 "attrs": self._clean_attrs(e.get("attrs")),
                 "aliases": self._clean_aliases(e.get("aliases"), name, norm),
             })
 
+        # 敏感由模型判定;缺省回退材料敏感度;材料本身敏感时不可降级为 normal。
+        sens = str(raw.get("sensitivity") or "").strip()
+        if sens not in SENSITIVITIES:
+            sens = mat_sens
+        if mat_sens == "sensitive":
+            sens = "sensitive"
         return {
-            "idx": idx, "type": ftype, "statement": statement[:MAX_STATEMENT],
+            "idx": idx, "type": ftype, "statement": statement[:MAX_STATEMENT], "snippet": snippet,
             "topic_key": norm(str(raw.get("topic_key") or ""))[:80], "event_at": event_at, "due_at": due_at,
-            "sensitivity": mat_sens, "entities": ents, "supersedes": None, "confirmed": False,
+            "sensitivity": sens, "entities": ents, "supersedes": None, "confirmed": False,
         }
 
 
@@ -265,4 +313,3 @@ def sync_voice_memories(ctx: ContextService, limit: int = 50) -> int:
                 added += int(created)
         c.execute("INSERT OR REPLACE INTO ctx_state(key, value) VALUES ('voice_cursor', ?)", (str(rows[-1]["id"]),))
     return added
-

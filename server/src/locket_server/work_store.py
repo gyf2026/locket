@@ -23,8 +23,17 @@ PROJECT_STATUSES = ("active", "paused", "done", "archived")
 REPORT_KINDS = ("checkpoint", "turn", "digest", "handoff")
 SYNC_STATES = ("unconfigured", "awaiting_client", "active", "error")
 
-V11_TABLES_SQL = """
-CREATE TABLE IF NOT EXISTS work_projects (
+# WP8:上报指引(reporting guidance)的版本与简短中英文说明。变更上报格式时应递增版本号,
+# 从而让 compute_policy_version 变化,在线/离线 Agent 下次调用都会收到 _locket_update。
+REPORTING_RULES_VERSION = "2026-12-1"
+REPORTING_GUIDANCE = {
+    "zh": "上报用 report(items 或 text)；只写授权范围内的非涉密内容，不写密钥、口令或大段原文；"
+          "每条尽量带原话 snippet，便于日后核对；完成后按 sync_policy 增量同步。",
+    "en": "Use report(items or text); send only authorized non-sensitive content, never secrets, passwords, or long verbatim source; "
+          "include a verbatim snippet per fact when possible; then continue incremental sync per sync_policy.",
+}
+
+V11_TABLES_SQL = """CREATE TABLE IF NOT EXISTS work_projects (
     id INTEGER PRIMARY KEY,
     slug TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
@@ -494,8 +503,21 @@ def compute_policy_version(
     global_zh: str = "",
     global_en: str = "",
     allowed_tools: Iterable[str] | None = None,
+    context_rules: dict[str, str] | None = None,
+    reporting_guidance_version: str = "",
 ) -> str:
-    """对服务端版本、有效权限、可用工具集、同步策略与全局/自定义提示词计算稳定的短版本号。"""
+    """对服务端版本、有效权限、可用工具集、同步策略、上下文整理规则、上报指引版本与全局/自定义提示词计算稳定的短版本号。"""
+    if context_rules is None:
+        try:
+            from .context_rules import DEFAULT_CONTEXT_RULES
+
+            context_rules = DEFAULT_CONTEXT_RULES
+        except Exception:  # noqa: BLE001 - 规则文件缺失时不影响版本计算
+            context_rules = {}
+    rules_payload = json.dumps(
+        {str(k): str(v) for k, v in sorted(context_rules.items())}, ensure_ascii=False, sort_keys=True
+    )
+    rules_hash = hashlib.sha256(rules_payload.encode("utf-8")).hexdigest()[:10]
     payload = {
         "server_version": server_version,
         "scopes": sorted(scopes),
@@ -507,6 +529,9 @@ def compute_policy_version(
         "custom_en": (sync_cfg.get("custom_prompt_en") or "").strip(),
         "global_zh": (global_zh or "").strip(),
         "global_en": (global_en or "").strip(),
+        "context_rules_hash": rules_hash,
+        "context_rules_signature": (sync_cfg.get("context_rules_signature") or ""),
+        "reporting_guidance_version": reporting_guidance_version or REPORTING_RULES_VERSION,
     }
     if allowed_tools is not None:
         payload["allowed_tools"] = sorted(allowed_tools)

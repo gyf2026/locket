@@ -23,6 +23,7 @@ from .config import ConsentRequired
 from .ingest import bearer_token
 from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
 from .service import InvalidInput, MemoryService, PermissionDenied
+from .work_store import REPORTING_GUIDANCE, REPORTING_RULES_VERSION
 from .store import Principal
 
 if TYPE_CHECKING:
@@ -44,8 +45,8 @@ INSTRUCTIONS = """Locket 是用户的个人记忆与跨 Agent 上下文中心。
 - 核对语音原话:用 search_transcript(需要 transcript:read)或 get_conversation(需要 memory:read 与 transcript:read)。
 - 增量跟进与提醒去重:用 list_changes(保存 next_seq 下次传给 since_seq)。
 上报、确认与修改:
-- 通用上报用 report:支持结构化 items(type: goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note;用 topic_key 稳定标识同一件事以检测冲突;event_at 为真实发生时间、不得晚于现在,未来约定用 due_at)或待整理的自由文本 text。
-- 普通令牌上报的结果是 proposed(未确认);只有用户本人或持 admin 权限的令牌可用 confirm_fact 确认或驳回(调用前先向用户确认)。
+- 通用上报用 report:提交你的观察,由 Locket 统一整理(经整理模型复核)后再入库,**不保证立即可查**。可传结构化 items(type: goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note;用 topic_key 稳定标识同一件事以检测冲突;event_at 为真实发生时间、不得晚于现在,未来约定用 due_at;单条 statement 建议 ≤200 字,准确、要素齐全),也可传待整理的自由文本 text(不限字数)。200 字只是给 Agent 的软标准,后端不校验、不拒收、不截断。
+- 整理后的事实默认是 proposed(未确认);只有用户本人或持 admin 权限的令牌可用 confirm_fact 确认或驳回(调用前先向用户确认)。与已确认旧事实冲突时只会给新事实标注 conflict_of,不会自动把旧已确认事实降级为争议。
 - 隐私与敏感数据由 Agent 自行判断何时标 sensitivity='sensitive'(如健康、财务、证件、亲密关系类):需令牌具备 sensitive:write 才能上报,具备 sensitive:read 才能读取,具备 sensitive:edit 才能修改/改标/删除。不要记录密钥、令牌、密码、源码或大段原文。
 - 纠正或改状态(如 done/cancelled)用 update_fact(写明 reason);删除前必须向用户确认后用 delete_fact(delete:own 仅删自己上报的,delete:any + admin 可删任意来源)。
 时间参数用 ISO 8601;不带时区时按用户时区理解。"""
@@ -182,8 +183,16 @@ def build_mcp(
         except (PermissionDenied, InvalidInput, ConsentRequired) as err:
             raise ToolError(f"[{error_code(err)}] {err}") from None
         if piggyback and isinstance(res, dict):
-            notice = service.check_policy_update(principal, lang or request_lang(ctx.headers))
+            chosen_lang = lang or request_lang(ctx.headers)
+            notice = service.check_policy_update(principal, chosen_lang)
             if notice is not None:
+                # WP8:_locket_update 附带上报规则版本与简短上报指引(中英)。
+                en = str(chosen_lang).strip().lower().startswith("en")
+                notice = {
+                    **notice,
+                    "reporting_rules_version": REPORTING_RULES_VERSION,
+                    "reporting_guidance": REPORTING_GUIDANCE["en" if en else "zh"],
+                }
                 res = {**res, "_locket_update": notice}
         return res
 
@@ -282,12 +291,12 @@ def _context_tools(
     ctx_svc = service.context
 
     @mcp.tool(
-        description="通用上报。items 是结构化事实列表,每项: type(goal/progress/decision/blocker/next/todo/commitment/"
-        "appointment/preference/event/note)、statement(一句话,不含密钥与代码原文)、entities(涉及的人/项目/地点,字符串或"
-        "{name,kind,id})、event_at(事件真实发生时间,不得晚于现在)、due_at(约定或截止时间,可以在未来)、topic_key(同一件事的稳定标识,"
-        "改期/更新时保持不变以便检测冲突)、supersedes(被替代的事实 id)、sensitivity(normal/sensitive)。text 是需要后台整理的自由文本。"
-        "上报结果默认是 proposed(未确认);对象有歧义时该条会返回 ambiguous_entity 与候选,请向用户追问后用 entities.id 重试。"
-        "各类别需要对应 *:write;sensitivity=sensitive 另需 sensitive:write,否则整批被拒绝。"
+        description="提交观察。items(text)与 text 都会先写成待整理材料,由 Locket 统一经整理模型复核后才入库,**不保证立即可查**。"
+        "items 是结构化提示列表,每项: type(goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note)、"
+        "statement(一句话,建议≤200字、准确要素齐全、不含密钥与代码原文)、entities(涉及的人/项目/地点,字符串或{name,kind,id})、"
+        "event_at(事件真实发生时间,不得晚于现在)、due_at(约定或截止时间,可以在未来)、topic_key(同一件事的稳定标识,改期/更新时保持不变)、"
+        "sensitivity(normal/sensitive)。text 为自由文本材料,不限字数。后端不校验/不拒收/不硬截断 200 字,它只是提示词软标准。"
+        "各类别需要对应 *:write;sensitivity=sensitive 另需 sensitive:write,否则整批被拒绝。返回 material_id 与 organize='pending'。"
     )
     def report(
         ctx: Context, items: list[dict[str, Any]] | None = None, text: str = "", occurred_at: str = "",
@@ -299,8 +308,9 @@ def _context_tools(
     @mcp.tool(
         description="按问题取证:按对象(entity 名称或 entity_id)、类型、状态、时间、关键词查询事实。先返回 resolution(唯一命中/"
         "ambiguous/unmatched);对象有歧义或未命中时不会返回任何事实,请追问用户。命中带 state(confirmed 才是已确认)、origin、"
-        "event_at、evidence_ids;leads 提示值得再查的线索,gaps 说明缺口。默认只返回有效状态,历史用 include_closed 或 states。"
-        "返回有大小上限,用 next_cursor 翻页。需要对应类别的 *:read;敏感事实另需 sensitive:read。"
+        "event_at、evidence_ids;leads 提示值得再查的线索,gaps 说明缺口。注意事实由上报材料异步整理后才可查,刚上报不一定立即可见。"
+        "默认只返回有效状态,历史用 include_closed 或 states。返回有大小上限,用 next_cursor 翻页。需要对应类别的 *:read;"
+        "敏感事实另需 sensitive:read。"
     )
     def query_facts(
         ctx: Context, entity: str = "", entity_id: int = 0, kind: str = "", with_entities: list[str] | None = None,
@@ -321,7 +331,9 @@ def _context_tools(
         return run(ctx, lambda p: ctx_svc.resolve_entity(
             p, name, kind=kind, with_entities=with_entities, since=since or None, until=until or None, client=client))
 
-    @mcp.tool(description="按 evidence_ids 里的材料 id 回查依据原文(已脱敏)。无权限与不存在一样返回 not_found。需要对应类别的 *:read。")
+    @mcp.tool(description="按 evidence_ids 里的材料 id 回查依据:返回你可读事实的原文片段(snippet)与材料元信息(已脱敏)。"
+                           "跨类别/跨敏感的事实不会出现,也不会返回整段混合正文;只有该材料全部事实都对你可见时才附完整 body。"
+                           "无权限与不存在一样返回 not_found。需要对应类别的 *:read,敏感事实另需 sensitive:read。")
     def get_evidence(ctx: Context, material_id: int) -> dict[str, Any]:
         return run(ctx, lambda p: ctx_svc.get_evidence(p, material_id))
 
@@ -339,12 +351,13 @@ def _context_tools(
         return run(ctx, lambda p: ctx_svc.list_changes(p, since_seq=since_seq, limit=limit))
 
     @mcp.tool(description="确认(confirm)或驳回(reject)一条事实;确认会解决与它冲突的旧记录。需要 admin(或用户本人)。"
-                           "还需要对应类别读写权限，敏感事实另需 sensitive:read 与 sensitive:edit。调用前请先向用户确认。")
+                           "已确认事实只能由 admin/用户本人改动,低权令牌无法把它降级。"
+                           "还需要对应类别读写权限,敏感事实另需 sensitive:read 与 sensitive:edit。调用前请先向用户确认。")
     def confirm_fact(ctx: Context, fact_id: int, action: str = "confirm", note: str = "") -> dict[str, Any]:
         return run(ctx, lambda p: ctx_svc.confirm_fact(p, fact_id, action=action, note=note))
 
     @mcp.tool(description="纠正或更新一条事实:改 statement/due_at、把状态改为 done/cancelled(完成/取消)、改 sensitivity。"
-                           "已确认事实的内容只有 admin 可改;改敏感标记需 sensitive:edit。需要对应类别读写权限，敏感事实另需 sensitive:read 与 sensitive:edit。")
+                           "已确认事实的内容只有 admin/用户本人可改;改敏感标记需 sensitive:edit。需要对应类别读写权限,敏感事实另需 sensitive:read 与 sensitive:edit。")
     def update_fact(
         ctx: Context, fact_id: int, statement: str | None = None, state: str | None = None,
         due_at: str | None = None, sensitivity: str | None = None, reason: str = "",
@@ -353,7 +366,7 @@ def _context_tools(
             p, fact_id, statement=statement, state=state, due_at=due_at, sensitivity=sensitivity, reason=reason))
 
     @mcp.tool(description="永久删除一条事实及其不再被引用的依据,不可恢复。调用前请向用户确认。需要 delete:own(仅删自己上报的)"
-                           "或 admin + delete:any，也需要对应类别读写权限;敏感事实另需 sensitive:read 与 sensitive:edit。")
+                           "或 admin + delete:any,也需要对应类别读写权限;敏感事实另需 sensitive:read 与 sensitive:edit。")
     def delete_fact(ctx: Context, fact_id: int) -> dict[str, Any]:
         return run(ctx, lambda p: ctx_svc.delete_fact(p, fact_id))
 
@@ -445,8 +458,9 @@ def _admin_tools(
         return run(ctx, lambda p: admin.connection_options(p, client))
 
     @mcp.tool(
-        description="为一个 Agent 客户端创建一份接入:scopes 是 read、write、delete 的组合(不能超过你自己的权限,不能含 admin),"
-        "via 是接入方式。返回令牌、这个客户端的安装链接或命令(setup)、推荐提示词(prompt,中英文)。令牌只显示这一次。需要 admin。"
+        description="为一个 Agent 客户端创建一份接入:scopes 可取 profile/work/commitments/memory/transcript 各自的 read/write,"
+        "以及 sensitive:read/write/edit、delete:own/delete:any(须配 admin);非 owner 不能授予 admin/delete:any,且不能超过你自己的权限。"
+        "via 是接入方式。返回令牌、这个客户端的安装链接或命令(setup)、推荐提示词(prompt,中英文)。令牌创建后可在管理后台查看。需要 admin。"
     )
     def create_connection(
         ctx: Context, client: str, scopes: list[str], via: str = "local", name: str = ""

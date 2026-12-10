@@ -1,4 +1,4 @@
-"""上下文工具经 MCP 调用:参数、错误码、权限。"""
+"""上下文工具经 MCP 调用:参数、错误码、权限。上报后由整理器生成事实(异步语义)。"""
 
 from __future__ import annotations
 
@@ -8,12 +8,33 @@ from zoneinfo import ZoneInfo
 import pytest
 from mcp import Client
 
+from locket_server.context import ContextService
+from locket_server.context.organizer import ContextOrganizer
+from locket_server.llm import ChatReply
 from locket_server.mcp_server import build_mcp
 from locket_server.service import MemoryService
 from locket_server.store import Principal, Store
 
 SH = ZoneInfo("Asia/Shanghai")
 RW = frozenset({f"{c}:{a}" for c in ("work", "commitments", "profile", "memory") for a in ("read", "write")})
+
+
+class FakeChat:
+    """回显给定的 items,模拟整理模型。"""
+
+    def __init__(self, items: list[dict]) -> None:
+        self.items = items
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        return ChatReply(json.dumps({"items": self.items}, ensure_ascii=False))
+
+    def describe(self) -> str:
+        return "fake"
+
+
+def organize(store: Store, items: list[dict]) -> dict:
+    """把 store 里待整理的材料用假模型整理成事实。"""
+    return ContextOrganizer(ContextService(store, SH), FakeChat(items)).run_once()
 
 
 @pytest.fixture
@@ -39,8 +60,11 @@ async def test_report_query_confirm_flow(store):
     admin = Principal("boss", RW | {"admin"})
     r = payload(await call(store, agent, "report", {"items": [
         {"type": "appointment", "statement": "周五和王总吃饭", "entities": ["王总"], "due_at": "2026-12-11T19:00"}]}))
-    fid = r["items"][0]["fact_id"]
+    assert r["organize"] == "pending" and r["material_id"] is not None
+    organize(store, [{"type": "appointment", "statement": "周五和王总吃饭",
+                      "entities": [{"name": "王总", "kind": "person"}], "due_at": "2026-12-11T19:00"}])
     q = payload(await call(store, agent, "query_facts", {"entity": "王总"}))
+    fid = q["hits"][0]["id"]
     assert q["hits"][0]["state"] == "proposed" and q["resolution"]["status"] == "resolved"
     denied = await call(store, agent, "confirm_fact", {"fact_id": fid})
     assert denied.is_error and "confirm_denied" in denied.content[0].text
@@ -56,7 +80,7 @@ async def test_sensitive_rejected_without_scope_and_error_code(store):
     assert res.is_error and "sensitive_not_allowed" in res.content[0].text
     ok = await call(store, Principal("w", RW | {"sensitive:write"}), "report", {"items": [
         {"type": "event", "statement": "体检异常", "sensitivity": "sensitive"}]})
-    assert payload(ok)["items"][0]["stored"]
+    assert payload(ok)["organize"] == "pending"
 
 
 async def test_not_found_is_uniform(store):
@@ -86,6 +110,7 @@ async def test_permissions_matrix_and_allowed_tools(store):
 async def test_transcript_and_conversation_tools(store):
     dev = store.ensure_source("desk", "device")
     from datetime import timedelta
+
     from locket_server.timeutil import utcnow
     now = utcnow()
     store.add_segment(dev, None, now - timedelta(minutes=2), now, "zh", "周三下午三点开会")
@@ -107,10 +132,13 @@ async def test_resolve_changes_delete_and_policy_piggyback(store):
     kiro = Principal("kiro", RW | {"delete:own"})
     r = payload(await call(store, kiro, "report", {"items": [
         {"type": "progress", "statement": "完成了 MCP 精简", "entities": [{"name": "Locket", "kind": "project"}]}]}))
-    fid = r["items"][0]["fact_id"]
+    assert r["organize"] == "pending"
+    organize(store, [{"type": "progress", "statement": "完成了 MCP 精简",
+                      "entities": [{"name": "Locket", "kind": "project"}]}])
     # 首次带未完成初始同步时 piggyback 下发 _locket_update
     q = payload(await call(store, kiro, "query_facts", {"entity": "Locket"}))
     assert "_locket_update" in q
+    fid = q["hits"][0]["id"]
     res = payload(await call(store, kiro, "resolve_entity", {"name": "Locket"}))
     assert res["resolution"]["status"] == "resolved"
     ch = payload(await call(store, kiro, "list_changes", {"since_seq": 0}))

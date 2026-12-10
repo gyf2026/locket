@@ -27,13 +27,21 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .admin import OWNER, AdminService, OwnerOnly, UpstreamError
-from .config import ConsentRequired, UpdateConfig
+from .config import (
+    SESSION_COOKIE,
+    SESSION_TTL_S,
+    ConsentRequired,
+    UpdateConfig,
+    make_session,
+    verify_password,
+    verify_session,
+)
 from .errors import Utf8JSONResponse, code_for_status, json_error
 from .context.api import context_routes
 from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
 from .updater import apply_mirror
 from .ingest import bearer_token
-from .permissions import has_any_read, has_scope
+from .permissions import describe_permissions, has_any_read, has_scope
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .store import Principal, Store
 from .xiaozhi import is_local_request
@@ -74,20 +82,41 @@ def host_name(host_header: str) -> str:
     return host.rsplit(":", 1)[0] if ":" in host else host
 
 
+def _current_password_hash(request: Request) -> str:
+    provider = getattr(request.app.state, "password_hash", None)
+    try:
+        return str(provider() if callable(provider) else (provider or ""))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def resolve_admin(request: Request, store: Store) -> Principal:
+    """解析管理后台身份(WP10a)。
+
+    优先接受控制台登录会话(签名 Cookie);其次接受带 admin 范围的 Bearer 令牌。
+    设过控制台密码后,本机回环也不再免密直接 owner(但 CLI/服务端直连不受影响);
+    未设密码时允许本机回环直接作为 owner 完成首次初始化,避免锁死。
+    """
     client = request.client.host if request.client else None
     token = bearer_token(request.headers.get("authorization"))
     require_token = getattr(request.app.state, "require_access_token", lambda: False)()
-    if not require_token and not token and is_local_request(client, request.headers):
+    pw_hash = _current_password_hash(request)
+    if pw_hash and verify_session(request.cookies.get(SESSION_COOKIE, ""), pw_hash):
+        return OWNER
+    if token:
+        found = store.verify_token(token)
+        if found is None:
+            raise ApiError(401, "令牌无效或已吊销", "token_required", need_token=True)
+        if "admin" not in found.scopes:
+            raise ApiError(403, f"令牌 {found.name} 没有 admin 权限", "permission_denied", params={"scope": "admin"})
+        return found
+    if pw_hash:
+        raise ApiError(401, "请先登录控制台或使用 admin 令牌", "session_required", need_login=True)
+    if not require_token and is_local_request(client, request.headers):
         if host_name(request.headers.get("host", "")) not in LOOPBACK_NAMES:
             raise ApiError(403, "请用 http://localhost:<端口>/ 打开管理后台", "host_not_allowed")
         return OWNER
-    found = store.verify_token(token) if token else None
-    if found is None:
-        raise ApiError(401, "从其他设备访问管理后台需要带 admin 范围的令牌", "token_required", need_token=True)
-    if "admin" not in found.scopes:
-        raise ApiError(403, f"令牌 {found.name} 没有 admin 权限", "permission_denied", params={"scope": "admin"})
-    return found
+    raise ApiError(401, "从其他设备访问管理后台需要带 admin 范围的令牌", "token_required", need_token=True)
 
 
 def check_write(request: Request) -> None:
@@ -132,6 +161,8 @@ def _failure(err: Exception) -> JSONResponse:
         return _error(400, str(err), "consent_required", consent_required=True)
     if isinstance(err, UpstreamError):
         return _error(502, str(err), "upstream_error")
+    if isinstance(err, InvalidInput):
+        return _error(400, str(err), getattr(err, "code", None) or "invalid_input")
     return _error(400, str(err), "invalid_input")
 
 
@@ -302,8 +333,28 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         )
         return {**res, "timezone": s.tz_name()}
 
+    def forget_ids(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        ids = _ids(b)
+        a._require_batch_password(p, b, len(ids))
+        return {"deleted": s.forget(p, ids)}
+
+    def purge_trash(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        ids = _int_list(b, "ids")
+        a._require_batch_password(p, b, len(ids) if ids else 11)
+        return s.purge_trash(p, ids)
+
+    def forget_range(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        _require_owner(p, "按时间范围删除")
+        preview = s.preview_delete_range(p, str(b.get("since", "")), str(b.get("until", "")))
+        counts = preview.get("counts") or {}
+        a._require_batch_password(p, b, sum(int(v) for v in counts.values()))
+        return {"deleted": s.delete_range(p, str(b.get("since", "")), str(b.get("until", "")))}
+
     return context_routes(s) + [
-        ("GET", "/session", lambda p, b: {"can_delete_day": {"owner", "delete"} <= p.scopes}),
+        ("GET", "/session", lambda p, b: {
+            "can_delete_day": {"owner", "delete"} <= p.scopes,
+            "password_set": bool(getattr(a.rt.cfg, "password_hash", "")),
+        }),
         ("GET", "/settings", lambda p, b: a.get_settings(p)),
         ("GET", "/doctor", lambda p, b: a.doctor(p, probe=str(b.get("probe", "")).lower() in {"1", "true", "yes"})),
         ("GET", "/log", log),
@@ -369,6 +420,9 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             client=_str(b, "client"), via=_str(b, "via"), name=_str(b, "name"))),  # fmt: skip
         ("POST", "/connections/rotate", lambda p, b: a.rotate_connection(p, str(b.get("name", "")), _str(b, "via"))),
         ("POST", "/connections/revoke", lambda p, b: a.revoke_connection(p, str(b.get("name", "")))),
+        ("GET", "/connections/verify", lambda p, b: a.verify_connection(p)),
+        ("POST", "/connections/verify", lambda p, b: a.verify_connection(p, _str(b, "token"))),
+        ("POST", "/connections/cleanup_orphans", lambda p, b: a.cleanup_orphan_tokens(p)),
         # 跨客户端工作项目与结构化画像
         ("GET", "/projects", lambda p, b: a.list_projects(p, _str(b, "status"), _str(b, "q") or "")),
         ("GET", "/projects/detail", lambda p, b: a.get_project_detail(p, b.get("id"))),
@@ -420,6 +474,9 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/memory_rules", lambda p, b: a.model_rules(p)),
         ("POST", "/memory_rules", lambda p, b: a.save_model_rules(p, b.get("rules"))),
         ("POST", "/memory_rules/reset", lambda p, b: a.reset_model_rules(p)),
+        ("GET", "/context_rules", lambda p, b: a.context_rules(p)),
+        ("POST", "/context_rules", lambda p, b: a.save_context_rules(p, b.get("rules"))),
+        ("POST", "/context_rules/reset", lambda p, b: a.reset_context_rules(p)),
         ("GET", "/journal/recent-focus", lambda p, b: s.get_recent_focus(p, _str(b, "project") or "")),
         ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
             p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"))),  # fmt: skip
@@ -437,7 +494,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/backups/create", lambda p, b: a.create_backup(p)),
         ("GET", "/trash", trash),
         ("POST", "/trash/restore", lambda p, b: s.restore_trash(p, _int_list(b, "ids") or [])),
-        ("POST", "/trash/purge", lambda p, b: s.purge_trash(p, _int_list(b, "ids"))),
+        ("POST", "/trash/purge", purge_trash),
         # 网络接入
         ("GET", "/access", lambda p, b: a.access_status(p)),
         ("POST", "/devices/esp32_cache", lambda p, b: a.set_esp32_cache_minutes(p, _int(b, "minutes"))),
@@ -463,7 +520,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
         ("POST", "/topics/delete", lambda p, b: s.delete_topic(
             p, _str(b, "name") or "", _str(b, "action") or "")),
-        ("POST", "/forget", lambda p, b: {"deleted": s.forget(p, _ids(b))}),
+        ("POST", "/forget", forget_ids),
         ("POST", "/ask", lambda p, b: a.ask(p, s, _str(b, "question") or "", b.get("history"))),
         ("POST", "/commitments/toggle", lambda p, b: s.set_commitment_done(
             p, str(b.get("memory_id", "")), str(b.get("category", "")), str(b.get("item_key", "")),
@@ -485,7 +542,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/keep", lambda p, b: s.keep_audio(p, _ids(b), _bool(b, "keep") is not False)),
         ("POST", "/forget_range/preview", lambda p, b: s.preview_delete_range(
             p, str(b.get("since", "")), str(b.get("until", "")))),  # fmt: skip
-        ("POST", "/forget_range", lambda p, b: _forget_range(s, p, b)),
+        ("POST", "/forget_range", forget_range),
     ]
 
 
@@ -499,6 +556,35 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     shared_snapshot: dict[str, Any] = {"at": -1.0, "json": ""}  # 所有状态流共用;内容与调用方身份无关
     for method, path, fn in admin_routes(admin, service):
         _add(router, store, method, "/api/admin" + path, fn, max_body=MAX_ASK_BODY if path == "/ask" else MAX_BODY)
+
+    async def merge_candidate_confirm(request: Request) -> Response:
+        try:
+            cid = int(request.path_params.get("candidate_id", ""))
+        except (TypeError, ValueError):
+            return _error(400, "候选 id 无效", "invalid_input")
+
+        async def run(p: Principal, body: dict[str, Any]) -> Any:
+            return await run_in_threadpool(service.context.confirm_merge_candidate, p, cid)
+
+        return await _call_async(request, store, run, write=True)
+
+    async def merge_candidate_reject(request: Request) -> Response:
+        try:
+            cid = int(request.path_params.get("candidate_id", ""))
+        except (TypeError, ValueError):
+            return _error(400, "候选 id 无效", "invalid_input")
+
+        async def run(p: Principal, body: dict[str, Any]) -> Any:
+            note = body.get("note")
+            return await run_in_threadpool(
+                service.context.reject_merge_candidate, p, cid, str(note) if note else "")
+
+        return await _call_async(request, store, run, write=True)
+
+    router.add_api_route("/api/admin/context/merge_candidates/{candidate_id}/confirm",
+                         merge_candidate_confirm, methods=["POST"], include_in_schema=False)
+    router.add_api_route("/api/admin/context/merge_candidates/{candidate_id}/reject",
+                         merge_candidate_reject, methods=["POST"], include_in_schema=False)
 
     _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(
         p, raw, q.get("label", ""), q.get("person", "")))
@@ -815,6 +901,87 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
         response = RedirectResponse("/#/llm?openrouter=ok", status_code=303)
         response.delete_cookie(OAUTH_COOKIE, path="/oauth/openrouter/callback")
         return response
+
+    # ---- WP10(a):控制台访问密码与会话 ----
+
+    @router.post("/api/admin/session/login", include_in_schema=False)
+    async def session_login(request: Request) -> Response:
+        try:
+            body = await _body(request)
+        except ApiError as err:
+            return _failure(err)
+        pw_hash = _current_password_hash(request)
+        if not pw_hash:
+            return _error(400, "尚未设置控制台密码,请先在本机初始化", "password_not_set")
+        if not verify_password(str(body.get("password") or ""), pw_hash):
+            return _error(401, "密码错误", "invalid_password")
+        response = Utf8JSONResponse({"ok": True})
+        response.set_cookie(
+            SESSION_COOKIE, make_session(pw_hash), max_age=SESSION_TTL_S, httponly=True,
+            samesite="lax", secure=request.url.scheme == "https", path="/",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @router.post("/api/admin/session/logout", include_in_schema=False)
+    async def session_logout(request: Request) -> Response:
+        response = Utf8JSONResponse({"ok": True})
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    @router.post("/api/admin/session/set-password", include_in_schema=False)
+    async def session_set_password(request: Request) -> Response:
+        try:
+            check_write(request)
+            body = await _body(request)
+        except ApiError as err:
+            return _failure(err)
+        pw_hash = _current_password_hash(request)
+        if pw_hash:
+            try:
+                p = resolve_admin(request, store)
+            except (ApiError, OwnerOnly, PermissionDenied) as err:
+                return _failure(err)
+            if "owner" not in p.scopes:
+                return _error(403, "只有用户本人可以设置控制台密码", "owner_only")
+            old = body.get("old_password")
+            if old is not None and not verify_password(str(old), pw_hash):
+                return _error(401, "原密码错误", "invalid_password")
+        else:
+            client = request.client.host if request.client else None
+            if not is_local_request(client, request.headers) or host_name(
+                request.headers.get("host", "")
+            ) not in LOOPBACK_NAMES:
+                return _error(403, "首次设置控制台密码只能在本机浏览器操作", "local_only")
+            p = OWNER
+        try:
+            admin.set_access_password(p, str(body.get("password") or ""))
+        except (InvalidInput, OwnerOnly, PermissionDenied) as err:
+            return _failure(err)
+        response = Utf8JSONResponse({"ok": True, "password_set": True})
+        new_hash = _current_password_hash(request)
+        if new_hash:
+            response.set_cookie(
+                SESSION_COOKIE, make_session(new_hash), max_age=SESSION_TTL_S, httponly=True,
+                samesite="lax", secure=request.url.scheme == "https", path="/",
+            )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @router.get("/api/admin/connections/{name}/token", include_in_schema=False)
+    async def connection_token(request: Request, name: str) -> Response:
+        try:
+            client = request.client.host if request.client else None
+            if not is_local_request(client, request.headers) or host_name(
+                request.headers.get("host", "")
+            ) not in LOOPBACK_NAMES:
+                raise ApiError(403, "令牌明文只允许在本机浏览器查看", "local_only")
+            if request.headers.get(WRITE_HEADER) != "1":
+                raise ApiError(403, "缺少 X-Locket-Admin 请求头", "csrf_header_missing")
+            p = resolve_admin(request, store)
+            return Utf8JSONResponse(admin.get_connection_token(p, name))
+        except (ApiError, OwnerOnly, PermissionDenied, InvalidInput) as err:
+            return _failure(err)
 
     return router
 

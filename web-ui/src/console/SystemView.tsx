@@ -21,6 +21,7 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
+import { usePasswordPrompt } from "../components/PasswordPrompt";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
@@ -75,6 +76,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const { t, tb, te, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
+  const pwd = usePasswordPrompt();
   const act = useConsoleAction(live);
 
   const rawTab = route.params.get("tab");
@@ -489,9 +491,21 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       danger: true,
     });
     if (!ok) return;
+    let password: string | undefined;
+    if (id === undefined && trashTotal > 10) {
+      const entered = await pwd.prompt({
+        message: t("将永久删除回收站里的 {0} 条记录，超过 10 条需要再次输入控制台访问密码。", trashTotal),
+        confirmLabel: t("永久删除"),
+      });
+      if (entered === null) return;
+      password = entered;
+    }
     setBusyTrashId(id ?? -1);
     try {
-      await apiPost("/api/admin/trash/purge", id === undefined ? {} : { ids: [id] });
+      await apiPost(
+        "/api/admin/trash/purge",
+        id === undefined ? (password ? { password } : {}) : { ids: [id] },
+      );
       toast(id === undefined ? t("回收站已清空") : t("已永久删除"));
       await loadRecovery();
     } catch (err) {
@@ -694,6 +708,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   return (
     <div className="space-y-4">
+      {pwd.modal}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
         <h1 className="m-0 text-xl font-semibold tracking-tight">{t("系统与数据")}</h1>
         <SegmentedControl<SystemTab>

@@ -7,9 +7,10 @@ VS Code vscode:mcp/install,Claude Code `claude mcp add`,Codex `codex mcp add`。
 import base64
 import hashlib
 import json
+import os
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
@@ -67,6 +68,72 @@ LOCAL_CLIENTS: dict[str, dict[str, Any]] = {
 }
 TOKEN_ENV = "LOCKET_TOKEN"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+# DeepSeek Harness 官方 cordis.patch.yml 顶层数组条目格式
+DSH_MCP_CLIENT = "@deepseek-ai/dsh-mcp-client"
+DSH_ENTRY_ID = "mcp-locket"
+DSH_PATCH_NAME = "cordis.patch.yml"
+
+
+def dsh_patch_path(home: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
+    """解析 DeepSeek Harness 的 cordis.patch.yml 真实写入路径。
+
+    优先使用活动 profile（环境变量 DSH_PROFILE、active_profile/current_profile 文件、
+    config.yaml 均支持）；其次扫描 ``~/.dsh/profiles/*/cordis.patch.yml``（desktop 优先，
+    再按最近修改时间）；都没有时回退到 ``~/.dsh/cordis.patch.yml``。
+    可通过 ``home``/``env`` 注入以便测试。
+    """
+    resolved_home = home if home is not None else Path.home()
+    resolved_env = env if env is not None else os.environ
+    dsh_dir = resolved_home / ".dsh"
+
+    def _safe_name(val: str) -> str | None:
+        cleaned = val.strip()
+        if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
+            return None
+        return cleaned
+
+    profile: str | None = _safe_name(resolved_env.get("DSH_PROFILE") or "")
+    if profile is None:
+        for fname in ("active_profile", "current_profile"):
+            p = dsh_dir / fname
+            if p.is_file():
+                try:
+                    if prof := _safe_name(p.read_text(encoding="utf-8")):
+                        profile = prof
+                        break
+                except OSError:
+                    pass
+    if profile is None:
+        for fname in ("config.yaml", "config.yml"):
+            p = dsh_dir / fname
+            if not p.is_file():
+                continue
+            try:
+                data = yaml.safe_load(p.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    for key in ("active_profile", "profile"):
+                        val = data.get(key)
+                        if isinstance(val, str) and (prof := _safe_name(val)):
+                            profile = prof
+                            break
+            except (OSError, yaml.YAMLError):
+                pass
+            if profile is not None:
+                break
+    if profile is not None:
+        return dsh_dir / "profiles" / profile / DSH_PATCH_NAME
+
+    profiles_dir = dsh_dir / "profiles"
+    if profiles_dir.is_dir():
+        patches = [p for p in profiles_dir.glob(f"*/{DSH_PATCH_NAME}") if p.is_file()]
+        patches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        desktop = [p for p in patches if p.parent.name == "desktop"]
+        if desktop:
+            return desktop[0]
+        if patches:
+            return patches[0]
+
+    return dsh_dir / DSH_PATCH_NAME
 
 
 def token_env_name(name: str | None = None) -> str:
@@ -166,7 +233,14 @@ def _claude_code(token: str, url: str) -> dict[str, str]:
 
 
 def _claude_desktop(token: str, url: str, server_dir: Path, stdio: bool) -> dict[str, str]:
-    entry = _stdio_entry(token, server_dir) if stdio else {"type": "http", **_http_entry(token, url)}
+    if stdio:
+        entry = _stdio_entry(token, server_dir)
+    else:
+        # Claude Desktop 本身不支持远程 HTTP，需借助 mcp-remote 代理
+        entry = {
+            "command": "npx",
+            "args": ["-y", "mcp-remote", url, "--header", f"Authorization: Bearer {token}"],
+        }
     return {
         "json": _dumps({"mcpServers": {SERVER_NAME: entry}}),
         "path": "~/Library/Application Support/Claude/claude_desktop_config.json (Windows: %APPDATA%\\Claude\\claude_desktop_config.json, Linux: ~/.config/Claude/claude_desktop_config.json)",
@@ -176,24 +250,37 @@ def _claude_desktop(token: str, url: str, server_dir: Path, stdio: bool) -> dict
 def _workbuddy(token: str, url: str) -> dict[str, str]:
     return {
         "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}}),
-        "path": "~/.workbuddy-ai/mcp.json(Windows: %USERPROFILE%\\.workbuddy-ai\\mcp.json)",
+        "path": "~/.codebuddy/mcp.json(Windows: %USERPROFILE%\\.codebuddy\\mcp.json)",
     }
 
 
-def _deepseek_harness(token: str, url: str) -> dict[str, str]:
-    doc = {
-        "mcp_servers": {
-            SERVER_NAME: {
-                "client": "dsh-mcp-client",
-                "type": "http",
+def _deepseek_harness(
+    token: str, url: str, home: Path | None = None, env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    doc = [{
+        "insert": [{
+            "id": DSH_ENTRY_ID,
+            "name": DSH_MCP_CLIENT,
+            "config": {
+                "serverName": SERVER_NAME,
+                "transport": "streamable-http",
                 "url": url,
                 "headers": {"Authorization": f"Bearer {token}"},
-            }
-        }
-    }
+            },
+        }],
+    }]
+    resolved_home = home if home is not None else Path.home()
+    patch = dsh_patch_path(resolved_home, env)
+    try:
+        rel = patch.relative_to(resolved_home)
+        posix = "~/" + rel.as_posix()
+        win = "%USERPROFILE%\\" + "\\".join(rel.parts)
+    except ValueError:
+        posix = str(patch)
+        win = str(patch)
     return {
         "yaml": yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
-        "path": "~/.dsh/profiles/default/cordis.patch.yml (Windows: %USERPROFILE%\\.dsh\\profiles\\default\\cordis.patch.yml)",
+        "path": f"{posix} (Windows: {win})",
     }
 
 
@@ -215,17 +302,24 @@ def _hermes(token: str, url: str) -> dict[str, str]:
 
 
 def _codex(token: str, url: str, server_dir: Path, stdio: bool, token_env: str = TOKEN_ENV) -> dict[str, str]:
+    path = "~/.codex/config.toml(Windows: %USERPROFILE%\\.codex\\config.toml)"
+    if stdio:  # 本机:提供直接 TOML 与 stdio CLI 两种方式
+        toml = (
+            f"[mcp_servers.{SERVER_NAME}]\n"
+            f'command = "uv"\n'
+            f"args = {json.dumps(['run', '--directory', str(server_dir), 'locket', 'mcp'])}\n"
+            f"\n[mcp_servers.{SERVER_NAME}.env]\n"
+            f"{TOKEN_ENV} = {json.dumps(token)}\n"
+        )
+        args = ["codex", "mcp", "add", SERVER_NAME, "--env", f"{TOKEN_ENV}={token}", "--",
+                "uv", "run", "--directory", str(server_dir), "locket", "mcp"]  # fmt: skip
+        return {"toml": toml, "path": path, "command": shlex.join(args)}
+    # 远程:优先提供免 CLI、免环境变量的 config.toml 片段，命令行作为可选项
     toml = (
         f"[mcp_servers.{SERVER_NAME}]\n"
         f"url = {json.dumps(url)}\n"
         f'http_headers = {{ Authorization = {json.dumps(f"Bearer {token}")} }}\n'
     )
-    path = "~/.codex/config.toml(Windows: %USERPROFILE%\\.codex\\config.toml)"
-    if stdio:  # 本机:提供直接 TOML 与 stdio CLI 两种方式
-        args = ["codex", "mcp", "add", SERVER_NAME, "--env", f"{TOKEN_ENV}={token}", "--",
-                "uv", "run", "--directory", str(server_dir), "locket", "mcp"]  # fmt: skip
-        return {"toml": toml, "path": path, "command": shlex.join(args)}
-    # 远程:优先提供免 CLI、免环境变量的 config.toml 片段，命令行作为可选项
     return {
         "toml": toml,
         "path": path,
@@ -277,7 +371,11 @@ def _cherry_studio(token: str, url: str) -> dict[str, str]:
 
 def _openclaw(token: str, url: str) -> dict[str, str]:
     return {
-        "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "streamable-http", **_http_entry(token, url)}}}),
+        "json": _dumps({"mcp": {"servers": {SERVER_NAME: {
+            "url": url,
+            "transport": "streamable-http",
+            "headers": {"Authorization": f"Bearer {token}"},
+        }}}}),
     }
 
 

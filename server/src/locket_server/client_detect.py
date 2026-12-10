@@ -17,7 +17,17 @@ import yaml
 from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import Table
 
-from .connect import LOCAL_CLIENTS, READ_TOOLS, SERVER_NAME, _http_entry, _stdio_entry
+from .connect import (
+    DSH_ENTRY_ID,
+    DSH_MCP_CLIENT,
+    DSH_PATCH_NAME,
+    LOCAL_CLIENTS,
+    READ_TOOLS,
+    SERVER_NAME,
+    _http_entry,
+    _stdio_entry,
+    dsh_patch_path,
+)
 from .service import InvalidInput
 
 DEFAULT_SKILL_SRC = Path(__file__).resolve().parents[3] / "skills" / "locket"
@@ -86,47 +96,6 @@ def _check_paths(candidates: list[tuple[str, Path]]) -> list[str]:
     return [label for label, path in candidates if path.exists()]
 
 
-def _dsh_profile(home: Path, env: Mapping[str, str]) -> str:
-    dsh_dir = home / ".dsh"
-
-    def _safe_name(val: str) -> str | None:
-        cleaned = val.strip()
-        if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
-            return None
-        return cleaned
-
-    if env_prof := _safe_name(env.get("DSH_PROFILE") or ""):
-        return env_prof
-    for fname in ("active_profile", "current_profile"):
-        p = dsh_dir / fname
-        if p.is_file():
-            try:
-                if prof := _safe_name(p.read_text(encoding="utf-8")):
-                    return prof
-            except OSError:
-                pass
-    for fname in ("config.yaml", "config.yml"):
-        p = dsh_dir / fname
-        if p.is_file():
-            try:
-                data = yaml.safe_load(p.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    for key in ("active_profile", "profile"):
-                        val = data.get(key)
-                        if isinstance(val, str) and (prof := _safe_name(val)):
-                            return prof
-            except (OSError, yaml.YAMLError):
-                pass
-    profiles_dir = dsh_dir / "profiles"
-    if profiles_dir.is_dir():
-        if (profiles_dir / "default").is_dir():
-            return "default"
-        for child in sorted(profiles_dir.iterdir()):
-            if child.is_dir() and (child / "cordis.patch.yml").is_file():
-                return child.name
-    return "default"
-
-
 def _resolve_target(
     client: str,
     *,
@@ -162,8 +131,8 @@ def _resolve_target(
                     return
 
     if client == "workbuddy":
-        cfg = home / ".workbuddy-ai" / "mcp.json"
-        add_paths([("~/.workbuddy-ai", home / ".workbuddy-ai"), ("~/.workbuddy-ai/mcp.json", cfg)])
+        cfg = home / ".codebuddy" / "mcp.json"
+        add_paths([("~/.codebuddy", home / ".codebuddy"), ("~/.codebuddy/mcp.json", cfg)])
         add_cli("codebuddy")
         add_cli("workbuddy")
         add_apps("WorkBuddy", "CodeBuddy")
@@ -218,9 +187,8 @@ def _resolve_target(
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "deepseek-harness":
-        profile = _dsh_profile(home, env)
-        cfg = home / ".dsh" / "profiles" / profile / "cordis.patch.yml"
-        add_paths([("~/.dsh", home / ".dsh"), (f"~/.dsh/profiles/{profile}/cordis.patch.yml", cfg)])
+        cfg = dsh_patch_path(home, env)
+        add_paths([("~/.dsh", home / ".dsh"), (str(cfg), cfg)])
         add_cli("dsh")
         return _TargetSpec(cfg, "yaml", tuple(signals), bool(signals))
 
@@ -329,10 +297,117 @@ def _json_container_key(client: str) -> str:
     return "servers" if client == "vscode" else "mcpServers"
 
 
-def _dsh_container_key(data: dict[str, Any]) -> str:
-    if "mcpServers" in data:
-        return "mcpServers"
-    return "mcp_servers"
+def _openclaw_servers(data: dict[str, Any]) -> dict[str, Any] | None:
+    """返回 OpenClaw 的 mcp.servers 映射；非标准结构抛 InvalidInput。"""
+    mcp_block = data.get("mcp")
+    if mcp_block is None:
+        return None
+    if not isinstance(mcp_block, dict):
+        raise InvalidInput("配置文件中的 mcp 字段不是 JSON 对象")
+    servers = mcp_block.get("servers")
+    if servers is None:
+        return None
+    if not isinstance(servers, dict):
+        raise InvalidInput("配置文件中的 mcp.servers 字段不是 JSON 对象")
+    return servers
+
+
+def _ensure_openclaw_servers(data: dict[str, Any]) -> dict[str, Any]:
+    mcp_block = data.get("mcp")
+    if mcp_block is None:
+        mcp_block = {}
+        data["mcp"] = mcp_block
+    elif not isinstance(mcp_block, dict):
+        raise InvalidInput("配置文件中的 mcp 字段不是 JSON 对象，已中止写入")
+    servers = mcp_block.get("servers")
+    if servers is None:
+        servers = {}
+        mcp_block["servers"] = servers
+    elif not isinstance(servers, dict):
+        raise InvalidInput("配置文件中的 mcp.servers 字段不是 JSON 对象，已中止写入")
+    return servers
+
+
+def _dsh_locket_entry(token: str, url: str) -> dict[str, Any]:
+    return {
+        "id": DSH_ENTRY_ID,
+        "name": DSH_MCP_CLIENT,
+        "config": {
+            "serverName": SERVER_NAME,
+            "transport": "streamable-http",
+            "url": url,
+            "headers": {"Authorization": f"Bearer {token}"},
+        },
+    }
+
+
+def _dsh_item_is_locket(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if item.get("id") == DSH_ENTRY_ID:
+        return True
+    if item.get("name") == DSH_MCP_CLIENT:
+        return True
+    cfg = item.get("config")
+    return isinstance(cfg, dict) and cfg.get("serverName") == SERVER_NAME and item.get("name") == DSH_MCP_CLIENT
+
+
+def _parse_dsh_patch(path: Path) -> list[Any]:
+    """解析 cordis.patch.yml 顶层数组；空文件返回 []；非数组抛 InvalidInput。"""
+    text = _read_text(path)
+    if not text.strip():
+        return []
+    try:
+        parsed = yaml.safe_load(text)
+    except yaml.YAMLError as err:
+        raise InvalidInput(f"配置文件 {path} 不是有效的 YAML: {err}") from None
+    if parsed is None:
+        return []
+    if not isinstance(parsed, list):
+        raise InvalidInput(f"配置文件 {path} 顶层必须是 YAML 数组（{DSH_PATCH_NAME}）")
+    return parsed
+
+
+def _dsh_contains_locket(entries: list[Any]) -> bool:
+    for op in entries:
+        if _dsh_item_is_locket(op):
+            return True
+        if isinstance(op, dict) and isinstance(op.get("insert"), list):
+            if any(_dsh_item_is_locket(item) for item in op["insert"]):
+                return True
+    return False
+
+
+def _dsh_merge_locket(entries: list[Any], token: str, url: str) -> list[Any]:
+    """把 locket 条目并入顶层数组：已有则替换该条目，否则追加一条新的 insert。保留其它既有条目。"""
+    new_entry = _dsh_locket_entry(token, url)
+    for op in entries:
+        if isinstance(op, dict) and isinstance(op.get("insert"), list):
+            insert_items = op["insert"]
+            for idx, item in enumerate(insert_items):
+                if _dsh_item_is_locket(item):
+                    insert_items[idx] = new_entry
+                    return entries
+    entries.append({"insert": [new_entry]})
+    return entries
+
+
+def _dsh_remove_locket(entries: list[Any]) -> tuple[list[Any], bool]:
+    removed = False
+    kept_entries: list[Any] = []
+    for op in entries:
+        if isinstance(op, dict) and isinstance(op.get("insert"), list):
+            kept_items = [item for item in op["insert"] if not _dsh_item_is_locket(item)]
+            if len(kept_items) != len(op["insert"]):
+                removed = True
+            if kept_items:
+                kept_entries.append({**op, "insert": kept_items})
+            continue
+        if _dsh_item_is_locket(op):
+            removed = True
+            continue
+        kept_entries.append(op)
+    return kept_entries, removed
 
 
 def _inspect_config(client: str, spec: _TargetSpec) -> tuple[bool, bool, str | None]:
@@ -346,15 +421,14 @@ def _inspect_config(client: str, spec: _TargetSpec) -> tuple[bool, bool, str | N
     try:
         if spec.config_format == "json":
             data = _parse_json_doc(path)
-            key = _json_container_key(client)
-            servers = data.get(key)
-            if servers is not None and not isinstance(servers, dict):
-                return False, False, f"配置文件中的 {key} 字段不是对象"
+            if client == "openclaw":
+                servers = _openclaw_servers(data)
+            else:
+                key = _json_container_key(client)
+                servers = data.get(key)
+                if servers is not None and not isinstance(servers, dict):
+                    return False, False, f"配置文件中的 {key} 字段不是对象"
             already = isinstance(servers, dict) and SERVER_NAME in servers
-            if not already and client == "openclaw":
-                mcp_block = data.get("mcp")
-                if isinstance(mcp_block, dict) and isinstance(mcp_block.get("servers"), dict):
-                    already = SERVER_NAME in mcp_block["servers"]
             return already, True, None
 
         if spec.config_format == "toml":
@@ -366,16 +440,10 @@ def _inspect_config(client: str, spec: _TargetSpec) -> tuple[bool, bool, str | N
             return already, True, None
 
         if spec.config_format == "yaml":
-            data = _parse_yaml_doc(path)
             if client == "deepseek-harness":
-                for k in ("mcpServers", "mcp_servers"):
-                    if k in data and data[k] is not None and not isinstance(data[k], dict):
-                        return False, False, f"cordis.patch.yml 中的 {k} 格式非标准映射，暂不支持自动合并"
-                already = any(
-                    isinstance(data.get(k), dict) and SERVER_NAME in data[k]
-                    for k in ("mcpServers", "mcp_servers")
-                )
-                return already, True, None
+                entries = _parse_dsh_patch(path)
+                return _dsh_contains_locket(entries), True, None
+            data = _parse_yaml_doc(path)
             servers = data.get("mcp_servers")
             if servers is not None and not isinstance(servers, dict):
                 return False, False, "配置文件中的 mcp_servers 字段不是 YAML 映射"
@@ -460,7 +528,6 @@ def _entry_for_client(
     *,
     server_dir: Path | None,
     stdio: bool,
-    container_key: str = "mcpServers",
 ) -> dict[str, Any]:
     if client == "kiro":
         return {**_http_entry(token, url), "disabled": False, "autoApprove": list(READ_TOOLS)}
@@ -471,15 +538,14 @@ def _entry_for_client(
     if client == "claude-desktop":
         if stdio and server_dir is not None:
             return _stdio_entry(token, server_dir)
-        return {"type": "http", **_http_entry(token, url)}
-    if client in {"trae", "openclaw"}:
+        return {"command": "npx", "args": ["-y", "mcp-remote", url, "--header", f"Authorization: Bearer {token}"]}
+    if client == "openclaw":
+        # OpenClaw 官方结构：mcp.servers.<name> 使用 transport + url + headers（无 type）
+        return {"url": url, "transport": "streamable-http", "headers": {"Authorization": f"Bearer {token}"}}
+    if client == "trae":
         return {"type": "streamable-http", **_http_entry(token, url)}
     if client == "hermes":
         return _http_entry(token, url)
-    if client == "deepseek-harness":
-        if container_key == "mcpServers":
-            return {"type": "http", **_http_entry(token, url)}
-        return {"client": "dsh-mcp-client", "type": "http", **_http_entry(token, url)}
     if client == "cursor":
         return _http_entry(token, url)
     return {"type": "http", **_http_entry(token, url)}
@@ -500,13 +566,16 @@ def _build_merged_content(
 
     if spec.config_format == "json":
         data = _parse_json_doc(path) if exists else {}
-        key = _json_container_key(client)
-        servers = data.get(key)
-        if servers is None:
-            servers = {}
-            data[key] = servers
-        elif not isinstance(servers, dict):
-            raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
+        if client == "openclaw":
+            servers = _ensure_openclaw_servers(data)
+        else:
+            key = _json_container_key(client)
+            servers = data.get(key)
+            if servers is None:
+                servers = {}
+                data[key] = servers
+            elif not isinstance(servers, dict):
+                raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
         servers[SERVER_NAME] = _entry_for_client(client, token, url, server_dir=server_dir, stdio=stdio)
         return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
@@ -519,25 +588,36 @@ def _build_merged_content(
         elif not isinstance(servers, dict | Table):
             raise InvalidInput(f"配置文件 {path} 的 mcp_servers 字段不是 TOML 表，已中止写入")
         entry = tomlkit.table()
-        entry["url"] = url
-        headers = tomlkit.inline_table()
-        headers["Authorization"] = f"Bearer {token}"
-        entry["http_headers"] = headers
+        if client == "codex" and stdio and server_dir is not None:
+            # 本地 stdio：与 connect._codex 的 stdio 输出一致（command/args/env）
+            entry["command"] = "uv"
+            args = tomlkit.array()
+            args.extend(["run", "--directory", str(server_dir), "locket", "mcp"])
+            entry["args"] = args
+            env = tomlkit.table()
+            env["LOCKET_TOKEN"] = token
+            entry["env"] = env
+        else:
+            entry["url"] = url
+            headers = tomlkit.inline_table()
+            headers["Authorization"] = f"Bearer {token}"
+            entry["http_headers"] = headers
         servers[SERVER_NAME] = entry
         return tomlkit.dumps(doc)
 
     if spec.config_format == "yaml":
+        if client == "deepseek-harness":
+            entries = _parse_dsh_patch(path) if exists else []
+            entries = _dsh_merge_locket(entries, token, url)
+            return yaml.safe_dump(entries, sort_keys=False, allow_unicode=True)
         data = _parse_yaml_doc(path) if exists else {}
-        key = _dsh_container_key(data) if client == "deepseek-harness" else "mcp_servers"
-        servers = data.get(key)
+        servers = data.get("mcp_servers")
         if servers is None:
             servers = {}
-            data[key] = servers
+            data["mcp_servers"] = servers
         elif not isinstance(servers, dict):
-            raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 YAML 映射，已中止写入")
-        servers[SERVER_NAME] = _entry_for_client(
-            client, token, url, server_dir=server_dir, stdio=stdio, container_key=key
-        )
+            raise InvalidInput(f"配置文件 {path} 的 mcp_servers 字段不是 YAML 映射，已中止写入")
+        servers[SERVER_NAME] = _entry_for_client(client, token, url, server_dir=server_dir, stdio=stdio)
         return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
 
     raise InvalidInput(f"不支持自动写入配置格式: {spec.config_format}")
@@ -709,20 +789,25 @@ def _build_removed_content(client: str, spec: _TargetSpec) -> tuple[str | None, 
 
     if spec.config_format == "json":
         data = _parse_json_doc(path)
-        key = _json_container_key(client)
-        servers = data.get(key)
         removed = False
-        if servers is not None and not isinstance(servers, dict):
-            raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
-        if isinstance(servers, dict) and SERVER_NAME in servers:
-            servers.pop(SERVER_NAME, None)
-            removed = True
         if client == "openclaw":
-            mcp_block = data.get("mcp")
-            if isinstance(mcp_block, dict) and isinstance(mcp_block.get("servers"), dict):
-                if SERVER_NAME in mcp_block["servers"]:
-                    mcp_block["servers"].pop(SERVER_NAME, None)
-                    removed = True
+            servers = _openclaw_servers(data)
+            if isinstance(servers, dict) and SERVER_NAME in servers:
+                servers.pop(SERVER_NAME, None)
+                removed = True
+            # 顺带清理旧版本曾错误写入的顶层 mcpServers
+            legacy = data.get("mcpServers")
+            if isinstance(legacy, dict) and SERVER_NAME in legacy:
+                legacy.pop(SERVER_NAME, None)
+                removed = True
+        else:
+            key = _json_container_key(client)
+            servers = data.get(key)
+            if servers is not None and not isinstance(servers, dict):
+                raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
+            if isinstance(servers, dict) and SERVER_NAME in servers:
+                servers.pop(SERVER_NAME, None)
+                removed = True
         if not removed:
             return None, False
         return json.dumps(data, ensure_ascii=False, indent=2) + "\n", True
@@ -738,17 +823,19 @@ def _build_removed_content(client: str, spec: _TargetSpec) -> tuple[str | None, 
         return None, False
 
     if spec.config_format == "yaml":
+        if client == "deepseek-harness":
+            entries = _parse_dsh_patch(path)
+            kept, removed = _dsh_remove_locket(entries)
+            if not removed:
+                return None, False
+            return yaml.safe_dump(kept, sort_keys=False, allow_unicode=True), True
         data = _parse_yaml_doc(path)
-        removed = False
-        keys = ("mcpServers", "mcp_servers") if client == "deepseek-harness" else ("mcp_servers",)
-        for k in keys:
-            servers = data.get(k)
-            if servers is not None and not isinstance(servers, dict):
-                raise InvalidInput(f"配置文件 {path} 的 {k} 字段不是 YAML 映射，已中止写入")
-            if isinstance(servers, dict) and SERVER_NAME in servers:
-                servers.pop(SERVER_NAME, None)
-                removed = True
-        if not removed:
+        servers = data.get("mcp_servers")
+        if servers is not None and not isinstance(servers, dict):
+            raise InvalidInput(f"配置文件 {path} 的 mcp_servers 字段不是 YAML 映射，已中止写入")
+        if isinstance(servers, dict) and SERVER_NAME in servers:
+            servers.pop(SERVER_NAME, None)
+        else:
             return None, False
         return yaml.safe_dump(data, sort_keys=False, allow_unicode=True), True
 

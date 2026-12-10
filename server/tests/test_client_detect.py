@@ -59,7 +59,7 @@ def test_detect_empty_home_detects_nothing(tmp_path: Path) -> None:
 
 
 def test_detect_all_local_platforms_darwin(tmp_path: Path) -> None:
-    (tmp_path / ".workbuddy-ai").mkdir()
+    (tmp_path / ".codebuddy").mkdir()
     (tmp_path / ".codex").mkdir()
     (tmp_path / ".claude.json").write_text("{}", encoding="utf-8")
     (tmp_path / "Library" / "Application Support" / "Claude").mkdir(parents=True)
@@ -185,7 +185,12 @@ def test_apply_client_specific_schemas(tmp_path: Path) -> None:
     oc_path = tmp_path / "my-openclaw.json"
     apply_mcp_config("openclaw", TOKEN, URL, home=tmp_path, platform="linux", env={"OPENCLAW_CONFIG_PATH": str(oc_path)})
     oc = json.loads(oc_path.read_text(encoding="utf-8"))
-    assert oc["mcpServers"]["locket"]["type"] == "streamable-http"
+    assert oc["mcp"]["servers"]["locket"] == {
+        "url": URL,
+        "transport": "streamable-http",
+        "headers": {"Authorization": f"Bearer {TOKEN}"},
+    }
+    assert "mcpServers" not in oc
 
 
 def test_apply_codex_toml_preserves_comments_and_other_servers(tmp_path: Path) -> None:
@@ -227,8 +232,13 @@ def test_apply_yaml_hermes_and_deepseek_harness(tmp_path: Path) -> None:
     patch_file = dsh_dir / "profiles" / "work" / "cordis.patch.yml"
     assert patch_file.is_file()
     d_parsed = yaml.safe_load(patch_file.read_text(encoding="utf-8"))
-    assert d_parsed["mcp_servers"]["locket"]["client"] == "dsh-mcp-client"
-    assert d_parsed["mcp_servers"]["locket"]["url"] == URL
+    assert isinstance(d_parsed, list)
+    entry = d_parsed[0]["insert"][0]
+    assert entry["id"] == "mcp-locket"
+    assert entry["name"] == "@deepseek-ai/dsh-mcp-client"
+    assert entry["config"]["serverName"] == "locket"
+    assert entry["config"]["transport"] == "streamable-http"
+    assert entry["config"]["url"] == URL
 
 
 def test_corrupt_or_non_standard_configs_not_overwritten(tmp_path: Path) -> None:
@@ -251,14 +261,14 @@ def test_corrupt_or_non_standard_configs_not_overwritten(tmp_path: Path) -> None
 
     dsh_cfg = tmp_path / ".dsh" / "profiles" / "default" / "cordis.patch.yml"
     dsh_cfg.parent.mkdir(parents=True)
-    non_dict_yaml = "- op: replace\n  path: /foo\n"
-    dsh_cfg.write_text(non_dict_yaml, encoding="utf-8")
+    bad_yaml = "- insert: [unclosed\n"
+    dsh_cfg.write_text(bad_yaml, encoding="utf-8")
     by_id = _by_client(detect_local_clients(home=tmp_path, platform="linux", which_fn=lambda _: None, env={}))
     assert by_id["deepseek-harness"]["detected"] is True
     assert by_id["deepseek-harness"]["can_auto_write"] is False
     with pytest.raises((InvalidInput, ValueError)):
         apply_mcp_config("deepseek-harness", TOKEN, URL, home=tmp_path, platform="linux", env={})
-    assert dsh_cfg.read_text(encoding="utf-8") == non_dict_yaml
+    assert dsh_cfg.read_text(encoding="utf-8") == bad_yaml
 
 
 # ---- 3. Skill installation ----

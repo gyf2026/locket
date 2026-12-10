@@ -141,7 +141,7 @@ class Runtime:
         self.summarizer.rules = new.memory_rules
         self.summarizer.gap = timedelta(minutes=new.summary_gap_minutes)
         if self.context_organizer is not None:
-            self.context_organizer.rules = dict(new.memory_rules)
+            self.context_organizer.rules = dict(new.context_rule_overrides)
         if old.timezone != new.timezone:
             tz = new.tzinfo()
             self.summarizer.tz = self.service.tz = tz
@@ -212,7 +212,7 @@ def build_runtime(
     rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)
     rt.semantic = build_semantic(cfg, store)
     rt.work_organizer = WorkOrganizer(store, chat, tz)
-    rt.context_organizer = ContextOrganizer(service.context, chat, rules=cfg.memory_rules)
+    rt.context_organizer = ContextOrganizer(service.context, chat, rules=cfg.context_rule_overrides)
     if rt.semantic is not None:
         service.context.embedder = _SemanticEmbedder(rt.semantic)
 
@@ -336,7 +336,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             rt.store.auto_backup, rt.cfg.backups_dir, 7, utcnow(), rt.cfg.tzinfo(),
         )
         if created is not None:
-            log.info("已创建每日自动快照备份: %s", created.name)
+            log.info("已创建 12 小时自动快照备份: %s", created.name)
 
     async def check_updates() -> None:
         if rt.updater is not None and rt.cfg.updates.check_enabled and not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -372,6 +372,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   default_response_class=Utf8JSONResponse)  # fmt: skip
     app.state.require_access_token = lambda: rt.cfg.require_access_token
+    app.state.password_hash = lambda: rt.cfg.password_hash
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException) -> Response:

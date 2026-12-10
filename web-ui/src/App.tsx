@@ -91,10 +91,17 @@ function AppShell() {
       />
 
       <div className="flex-1">
-        {needsToken ? (
+        {needsToken && route.mode !== "console" ? (
           <TokenPrompt onSubmitted={handleTokenSubmitted} />
         ) : route.mode === "console" ? (
-          <ConsoleApp route={route} live={live} />
+          <ConsoleApp
+            route={route}
+            live={live}
+            onAuthenticated={() => {
+              setNeedsToken(false);
+              setTokenRevision((n) => n + 1);
+            }}
+          />
         ) : (
           <JournalApp
             key={tokenRevision}

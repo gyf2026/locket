@@ -714,6 +714,57 @@ def cmd_backup(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def cmd_access(args: argparse.Namespace, cfg: Config) -> int:
+    """控制台访问密码(WP10a):locket access set-password。"""
+    from .config import hash_password
+    from .settings import config_target, patch_config
+
+    if args.access_command != "set-password":
+        return 2
+    password = args.password
+    if not password:
+        import getpass
+
+        password = getpass.getpass("新的控制台密码(至少 6 位): ")
+        confirm = getpass.getpass("再次输入确认: ")
+        if password != confirm:
+            print("两次输入不一致,未修改。", file=sys.stderr)
+            return 2
+    if len(password) < 6:
+        print("密码至少 6 个字符。", file=sys.stderr)
+        return 2
+    path = config_target(cfg)
+    try:
+        patch_config(path, {"access.password_hash": hash_password(password)})
+    except Exception as err:  # noqa: BLE001
+        print(f"写入控制台密码失败: {type(err).__name__}: {err}", file=sys.stderr)
+        return 2
+    print("已设置控制台访问密码。之后访问管理后台需要先登录(本机也需密码)。")
+    return 0
+
+
+def cmd_db(args: argparse.Namespace, cfg: Config) -> int:
+    """记忆数据库加密(WP10b):locket db encrypt / status。"""
+    import json as _json
+
+    from . import db_crypto
+
+    if args.db_command == "status":
+        print(_json.dumps(db_crypto.status(cfg.data_dir), ensure_ascii=False, indent=2))
+        return 0
+    if args.db_command != "encrypt":
+        return 2
+    result = db_crypto.encrypt_database(cfg.db_path, cfg.data_dir, cfg.backups_dir)
+    print(_json.dumps(result, ensure_ascii=False, indent=2))
+    if not result.get("ok"):
+        print(
+            "提示:记忆数据库加密未启用(常见于离线环境)。其它功能不受影响;"
+            "安装 sqlcipher3-binary 后可再次运行 `locket db encrypt`。",
+            file=sys.stderr,
+        )
+    return 0
+
+
 def cmd_context(args: argparse.Namespace, cfg: Config) -> int:
     from .store import Store
 
@@ -891,6 +942,15 @@ def build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("name")
     for p in (add, revoke, token.choices["list"]):
         p.set_defaults(func=cmd_token)
+
+    access = sub.add_parser("access", help="控制台访问密码").add_subparsers(dest="access_command", required=True)
+    asp = access.add_parser("set-password", help="设置或重置控制台访问密码(本机也需密码登录)")
+    asp.add_argument("--password", help="直接提供密码(默认交互输入)")
+    asp.set_defaults(func=cmd_access)
+
+    db = sub.add_parser("db", help="记忆数据库加密(SQLCipher)").add_subparsers(dest="db_command", required=True)
+    db.add_parser("encrypt", help="迁移为加密库(需安装 sqlcipher3-binary)").set_defaults(func=cmd_db)
+    db.add_parser("status", help="查看加密能力与密钥状态").set_defaults(func=cmd_db)
 
     keep = sub.add_parser("keep", help="保存转写对应的录音,不受 24 小时自动删除影响")
     keep.add_argument("ids", nargs="+", help="转写 id,例如 s:12")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from datetime import timedelta
@@ -15,6 +16,8 @@ from locket_server.admin import AdminService
 from locket_server.app import Runtime, build_runtime, create_app
 from locket_server.asr import FakeASR
 from locket_server.config import load_config
+from locket_server.context.organizer import ContextOrganizer
+from locket_server.llm import ChatReply
 from locket_server.mcp_server import build_mcp
 from locket_server.pagination import clamp_limit, clamp_offset, page
 from locket_server.service import MemoryService
@@ -23,6 +26,21 @@ from locket_server.timeutil import utcnow
 from locket_server.work_store import compute_pending_actions
 
 W = {"X-Locket-Admin": "1"}
+
+
+class _EchoChat:
+    def __init__(self, registry: dict[str, list[dict]]) -> None:
+        self.registry = registry
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        content = messages[-1]["content"]
+        for body, items in self.registry.items():
+            if body and body in content:
+                return ChatReply(json.dumps({"items": items}, ensure_ascii=False))
+        return ChatReply(json.dumps({"items": []}))
+
+    def describe(self) -> str:
+        return "echo"
 
 
 @pytest.fixture(autouse=True)
@@ -106,6 +124,10 @@ async def test_mcp_tools_page_with_offset(tmp_path: Path) -> None:
         async with Client(mcp) as client:
             for idx in range(3):
                 await client.call_tool("report", {"items": [{"type": "note", "statement": f"原型第 {idx} 版"}]})
+            registry = {
+                f"[note] 原型第 {idx} 版": [{"type": "note", "statement": f"原型第 {idx} 版"}] for idx in range(3)
+            }
+            ContextOrganizer(service.context, _EchoChat(registry)).run_once()
             first = (await client.call_tool("query_facts", {"text": "原型", "limit": 2})).structured_content
             assert len(first["hits"]) == 2 and first["has_more"] is True and first["next_cursor"] == "o:2"
             second = (

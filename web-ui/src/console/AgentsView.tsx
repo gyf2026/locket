@@ -32,7 +32,7 @@ import { Modal } from "../components/Modal";
 import { SkeletonRows } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiGet, apiPost } from "../lib/api";
+import { apiGet, apiGetAdmin, apiPost } from "../lib/api";
 import { fmtTime, type TranslateFn } from "../lib/format";
 import type {
   AdminLogEntry,
@@ -107,12 +107,7 @@ const DEFAULT_NAMES: Record<string, string> = {
   other: "agent",
 };
 
-const ONLINE_QUICK_CLIENTS: Array<{ client: string; labelKey: string }> = [
-  { client: "muse", labelKey: "Muse" },
-  { client: "xiaodou", labelKey: "小豆（Xiaodou）" },
-  { client: "doubao-work", labelKey: "豆包工作台" },
-  { client: "other", labelKey: "通用 HTTP/stdio" },
-];
+const ONLINE_QUICK_CLIENTS: string[] = ["muse", "xiaodou", "doubao-work", "other"];
 
 const REMOTE_QUICK_CLIENTS = [
   "workbuddy",
@@ -810,6 +805,11 @@ function SetupInstructions({
         <p className="m-0 text-xs text-[var(--text-muted)]">
           {t("点击后 {0} 会打开并请你确认添加。", name)}
         </p>
+        {setup.link && (
+          <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+            {t("深链会把令牌放在链接里（会出现在浏览器历史与剪贴板中）；介意的话请改用下方 JSON 配置手动粘贴。")}
+          </p>
+        )}
         {setup.json && (
           <CopyBox
             text={setup.json}
@@ -1081,7 +1081,7 @@ function SetupInstructions({
 
 export function AgentsView({ live }: AgentsViewProps) {
   const { t, tb, lang } = useI18n();
-  const { toast } = useToast();
+  const { toast, showError } = useToast();
   const confirm = useConfirm();
   const act = useConsoleAction(live);
 
@@ -1095,12 +1095,18 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [createOpen, setCreateOpen] = useState(false);
   const [client, setClient] = useState<string>("kiro");
   const [name, setName] = useState<string>(DEFAULT_NAMES.kiro);
-  const [scopes, setScopes] = useState<string[]>([...PERMISSION_PRESETS[1].scopes]);
+  const [scopes, setScopes] = useState<string[]>([...PERMISSION_PRESETS[0].scopes]);
   const [syncPolicy, setSyncPolicy] = useState<SyncPolicy>({ ...DEFAULT_SYNC_POLICY });
   const [viaOptions, setViaOptions] = useState<ConnectionOption[]>([]);
   const [via, setVia] = useState<string>("local");
   const [publicAdminConfirmed, setPublicAdminConfirmed] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [cleaningOrphans, setCleaningOrphans] = useState(false);
+
+  // WP6：令牌小眼睛(仅回环 owner 可查)显示状态与缓存
+  const [tokenSecrets, setTokenSecrets] = useState<Record<string, string>>({});
+  const [visibleTokens, setVisibleTokens] = useState<Record<string, boolean>>({});
+  const [loadingTokenName, setLoadingTokenName] = useState<string | null>(null);
 
   // Live preview in Create builder
   const [showCreatePreview, setShowCreatePreview] = useState(false);
@@ -1113,6 +1119,8 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [preferredViaMode, setPreferredViaMode] = useState<ModalPresetMode>("local");
   const [promptLang, setPromptLang] = useState<"zh" | "en">(lang);
   const resultRef = useRef<HTMLDivElement | null>(null);
+  const viaRequestRef = useRef(0);
+  const detailRequestRef = useRef(0);
 
   // Edit modal (permissions + sync + prompt without rotation)
   const [editingToken, setEditingToken] = useState<TokenInfo | null>(null);
@@ -1198,10 +1206,14 @@ export function AgentsView({ live }: AgentsViewProps) {
   }, []);
 
   const loadViaOptions = useCallback(async (selectedClient: string) => {
+    // WP9：客户端快速切换时只采用最后一次请求的结果，避免慢响应覆盖新选择。
+    const requestId = ++viaRequestRef.current;
     try {
       const res = await apiGet<ConnectionOptionsResponse>(
         `/api/admin/connections/options?${new URLSearchParams({ client: selectedClient })}`,
+        AbortSignal.timeout(15000),
       );
+      if (requestId !== viaRequestRef.current) return;
       const opts = res.options ?? [];
       setViaOptions(opts);
       setVia((prev) => {
@@ -1221,7 +1233,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         return opts.find((o) => o.available)?.via ?? "local";
       });
     } catch {
-      setViaOptions([]);
+      if (requestId === viaRequestRef.current) setViaOptions([]);
     }
   }, [preferredViaMode]);
 
@@ -1234,26 +1246,32 @@ export function AgentsView({ live }: AgentsViewProps) {
     void loadViaOptions(client);
   }, [client, loadViaOptions]);
 
-  // Live preview prompt for Create form
+  // Live preview prompt for Create form（WP9：带超时并丢弃过期响应）
   useEffect(() => {
     if (!showCreatePreview) return;
+    let cancelled = false;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setLoadingCreatePreview(true);
       try {
-        const res = await apiPost<{ zh: string; en: string }>("/api/admin/connections/preview_prompt", {
-          scopes,
-          sync_policy: syncPolicy,
-          client,
-          via,
-        });
-        setCreatePreviewPrompt(res);
+        const res = await apiPost<{ zh: string; en: string }>(
+          "/api/admin/connections/preview_prompt",
+          { scopes, sync_policy: syncPolicy, client, via },
+          undefined,
+          controller.signal,
+        );
+        if (!cancelled) setCreatePreviewPrompt(res);
       } catch {
-        // ignore transient preview error
+        // ignore transient preview error / abort
       } finally {
-        setLoadingCreatePreview(false);
+        if (!cancelled) setLoadingCreatePreview(false);
       }
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
   }, [showCreatePreview, scopes, syncPolicy, client, via]);
 
   // Live preview prompt for Edit Modal
@@ -1302,17 +1320,10 @@ export function AgentsView({ live }: AgentsViewProps) {
     setSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
   };
 
-  const handleCreatePresetSelect = (presetId: string, nextScopes: string[]) => {
+  const handleCreatePresetSelect = (_presetId: string, nextScopes: string[]) => {
+    // 选择预设只调整权限；同步策略保持默认关闭，由用户显式开启(WP5)。
     setScopes(nextScopes);
-    setSyncPolicy((prev) =>
-      clampSyncPolicyWithScopes(
-        {
-          ...prev,
-          sync_on_turn: presetId === "collab" || presetId === "admin" ? true : prev.sync_on_turn,
-        },
-        nextScopes,
-      ),
-    );
+    setSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
   };
 
   const handleEditScopesChange = (nextScopes: string[]) => {
@@ -1328,15 +1339,19 @@ export function AgentsView({ live }: AgentsViewProps) {
   const needsPublicAdminConfirm =
     (via === "public" || via === "custom") && (scopes.includes("admin") || scopes.includes("delete:any"));
 
+  // WP9：接入方式自带的警告(如局域网 http 明文传输令牌)。
+  const selectedViaWarning = viaOptions.find((opt) => opt.via === via)?.warning;
+
   const openCreateModal = (initialClient = "kiro", presetMode: ModalPresetMode = "local") => {
     setPreferredViaMode(presetMode);
     setModalResult(null);
     setClient(initialClient);
     setName(DEFAULT_NAMES[initialClient] || initialClient || "agent");
-    setScopes([...PERMISSION_PRESETS[1].scopes]);
-    setSyncPolicy({ ...DEFAULT_SYNC_POLICY, sync_on_turn: true });
+    setScopes([...PERMISSION_PRESETS[0].scopes]);
+    setSyncPolicy({ ...DEFAULT_SYNC_POLICY });
     setPublicAdminConfirmed(false);
-    setShowCreatePreview(false);
+    // WP5：一键接入路径必须默认展开提示词预览。
+    setShowCreatePreview(presetMode === "auto");
     if (presetMode === "local" || presetMode === "auto") {
       setVia("local");
     } else if (presetMode === "remote") {
@@ -1347,20 +1362,44 @@ export function AgentsView({ live }: AgentsViewProps) {
     setCreateOpen(true);
   };
 
+  // WP5：高风险权限(admin / delete:any / sensitive:*)写入前二次确认。
+  const confirmHighRiskScopes = async (): Promise<boolean> => {
+    const risky: string[] = [];
+    if (scopes.includes("admin")) risky.push(t("管理 Locket"));
+    if (scopes.includes("delete:any")) risky.push(t("删除任意来源记录"));
+    if (scopes.some((s) => s.startsWith("sensitive:"))) risky.push(t("敏感数据权限"));
+    if (risky.length === 0) return true;
+    return confirm({
+      title: t("确认高风险权限"),
+      message: t(
+        "你即将授予 {0} 级权限。任何持有该令牌的 Agent 都能执行对应操作，请确认你信任它。",
+        risky.join(t("、")),
+      ),
+      confirmLabel: t("确认权限并写入"),
+      danger: true,
+    });
+  };
+
   const handleApplyLocal = async () => {
     if (applyingClient || removingClient || !scopes.length) return;
+    if (!(await confirmHighRiskScopes())) return;
     setApplyingClient(client);
     try {
       const res = await act(
         () =>
-          apiPost<ApplyLocalResponse>("/api/admin/connections/apply_local", {
-            client,
-            name,
-            scopes,
-            sync_policy: syncPolicy,
-            install_skill: true,
-            via: "local",
-          }),
+          apiPost<ApplyLocalResponse>(
+            "/api/admin/connections/apply_local",
+            {
+              client,
+              name,
+              scopes,
+              sync_policy: syncPolicy,
+              install_skill: true,
+              via: "local",
+            },
+            undefined,
+            AbortSignal.timeout(30000),
+          ),
         t("已自动写入 {0} 配置并完成接入", clientLabel(client, t)),
       );
       if (res) {
@@ -1378,14 +1417,14 @@ export function AgentsView({ live }: AgentsViewProps) {
     if (applyingClient || removingClient) return;
     const label = clientLabel(item.client, t);
     const ok = await confirm({
-      title: t("撤销 {0} 接入", label),
+      title: t("删除 {0} 接入", label),
       message: t(
         item.config_path
-          ? "将从 {0} 中安全移除 Locket 的 MCP 配置条目（自动备份原文件，保留其他 MCP 服务），同时吊销对应令牌，并在无其他平台共用时清理 Locket Skill。确认继续？"
-          : "将移除 {0} 的 Locket 接入配置并吊销对应令牌，确认继续？",
+          ? "将从 {0} 中安全移除 Locket 的 MCP 配置条目（自动备份原文件，保留其他 MCP 服务），并删除对应令牌。删除后该设备无法再连接，已上报的记录会保留；如需恢复使用，请重新生成令牌。确认继续？"
+          : "将移除 {0} 的 Locket 接入配置并删除对应令牌。删除后该设备无法再连接，已上报的记录会保留；如需恢复使用，请重新生成令牌。确认继续？",
         item.config_path || label,
       ),
-      confirmLabel: t("撤销接入"),
+      confirmLabel: t("删除接入"),
       danger: true,
     });
     if (!ok) return;
@@ -1394,12 +1433,17 @@ export function AgentsView({ live }: AgentsViewProps) {
     try {
       const res = await act(
         () =>
-          apiPost<RemoveLocalResponse>("/api/admin/connections/remove_local", {
-            client: item.client,
-            revoke_tokens: true,
-            remove_skill: true,
-          }),
-        t("已撤销 {0} 接入并移除其 MCP 配置", label),
+          apiPost<RemoveLocalResponse>(
+            "/api/admin/connections/remove_local",
+            {
+              client: item.client,
+              revoke_tokens: true,
+              remove_skill: true,
+            },
+            undefined,
+            AbortSignal.timeout(30000),
+          ),
+        t("已删除 {0} 接入并移除其 MCP 配置", label),
       );
       if (res) {
         if (appliedResult?.connection.client === item.client) {
@@ -1413,17 +1457,27 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const handleCreate = async () => {
+    if (needsPublicAdminConfirm && !publicAdminConfirmed) {
+      toast(t("请先勾选确认公网管理权限的风险"), true);
+      return;
+    }
+    if (!(await confirmHighRiskScopes())) return;
     setCreating(true);
     try {
       const res = await act(() =>
-        apiPost<ConnectionResult>("/api/admin/connections", {
-          client,
-          name: name.trim(),
-          via,
-          scopes,
-          confirm: publicAdminConfirmed,
-          sync_policy: syncPolicy,
-        }),
+        apiPost<ConnectionResult>(
+          "/api/admin/connections",
+          {
+            client,
+            name: name.trim(),
+            via,
+            scopes,
+            confirm: publicAdminConfirmed,
+            sync_policy: syncPolicy,
+          },
+          undefined,
+          AbortSignal.timeout(30000),
+        ),
       );
       if (res) {
         setCreatedResult(res);
@@ -1437,6 +1491,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const openEditModal = async (tok: TokenInfo) => {
+    const requestId = ++detailRequestRef.current;
     setEditingToken(tok);
     setEditDirty(false);
     setLoadingDetail(true);
@@ -1465,7 +1520,9 @@ export function AgentsView({ live }: AgentsViewProps) {
     try {
       const detail = await apiGet<ConnectionDetailResponse>(
         `/api/admin/connections/detail?${new URLSearchParams({ name: tok.name })}`,
+        AbortSignal.timeout(15000),
       );
+      if (requestId !== detailRequestRef.current) return;
       setEditingDetail(detail);
       const nextScopes = expandScopesForEditor(detail.scopes ?? tok.scopes);
       setEditingScopes(nextScopes);
@@ -1514,15 +1571,20 @@ export function AgentsView({ live }: AgentsViewProps) {
     try {
       const res = await act(
         () =>
-          apiPost("/api/admin/connections/update", {
-            name: editingToken.name,
-            scopes: editingScopes,
-            sync_policy: editingSyncPolicy,
-            custom_prompt: {
-              zh: editingCustomPrompt.zh ?? "",
-              en: editingCustomPrompt.en ?? "",
+          apiPost(
+            "/api/admin/connections/update",
+            {
+              name: editingToken.name,
+              scopes: editingScopes,
+              sync_policy: editingSyncPolicy,
+              custom_prompt: {
+                zh: editingCustomPrompt.zh ?? "",
+                en: editingCustomPrompt.en ?? "",
+              },
             },
-          }),
+            undefined,
+            AbortSignal.timeout(20000),
+          ),
         t("权限与提示词已更新，立即生效（令牌不变）"),
       );
       if (res) {
@@ -1546,7 +1608,12 @@ export function AgentsView({ live }: AgentsViewProps) {
     });
     if (!ok) return;
     const res = await act(() =>
-      apiPost<ConnectionResult>("/api/admin/connections/rotate", { name: tok.name }),
+      apiPost<ConnectionResult>(
+        "/api/admin/connections/rotate",
+        { name: tok.name },
+        undefined,
+        AbortSignal.timeout(30000),
+      ),
     );
     if (res) {
       setCreatedResult(res);
@@ -1559,17 +1626,121 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   const handleRevoke = async (tok: TokenInfo) => {
     const ok = await confirm({
-      title: t("吊销"),
-      message: t("吊销 {0}?使用它的 Agent 或设备会立刻失去访问权限。", tok.name),
-      confirmLabel: t("吊销"),
+      title: t("删除接入"),
+      message: t(
+        "删除 {0}？删除后该设备无法再连接，已上报的记录会保留；如需恢复使用，请重新生成令牌。",
+        tok.name,
+      ),
+      confirmLabel: t("删除"),
       danger: true,
     });
     if (!ok) return;
     await act(
-      () => apiPost("/api/admin/connections/revoke", { name: tok.name }),
-      t("已吊销"),
+      () =>
+        apiPost(
+          "/api/admin/connections/revoke",
+          { name: tok.name },
+          undefined,
+          AbortSignal.timeout(15000),
+        ),
+      t("已删除"),
     );
     await loadTokensAndLog();
+  };
+
+  // WP6：小眼睛显示/隐藏令牌(仅本机 owner)；旧版无 secret 时提示重新生成。
+  const toggleTokenVisibility = async (name: string) => {
+    if (visibleTokens[name]) {
+      setVisibleTokens((prev) => ({ ...prev, [name]: false }));
+      return;
+    }
+    if (!tokenSecrets[name]) {
+      setLoadingTokenName(name);
+      try {
+        const res = await apiGetAdmin<{ token: string }>(
+          `/api/admin/connections/${encodeURIComponent(name)}/token`,
+          AbortSignal.timeout(15000),
+        );
+        setTokenSecrets((prev) => ({ ...prev, [name]: res.token }));
+      } catch (err) {
+        const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
+        if (code === "local_only" || code === "session_required" || code === "csrf_header_missing") {
+          showError(err);
+        } else {
+          toast(t("该令牌是旧版仅保存哈希，无法查看，请重新生成后再试。"), true);
+        }
+        return;
+      } finally {
+        setLoadingTokenName(null);
+      }
+    }
+    setVisibleTokens((prev) => ({ ...prev, [name]: true }));
+  };
+
+  const handleCopyToken = async (name: string) => {
+    let secret = tokenSecrets[name];
+    if (!secret) {
+      setLoadingTokenName(name);
+      try {
+        const res = await apiGetAdmin<{ token: string }>(
+          `/api/admin/connections/${encodeURIComponent(name)}/token`,
+          AbortSignal.timeout(15000),
+        );
+        secret = res.token;
+        setTokenSecrets((prev) => ({ ...prev, [name]: res.token }));
+      } catch (err) {
+        const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
+        if (code === "local_only" || code === "session_required" || code === "csrf_header_missing") {
+          showError(err);
+        } else {
+          toast(t("该令牌是旧版仅保存哈希，无法查看，请重新生成后再试。"), true);
+        }
+        return;
+      } finally {
+        setLoadingTokenName(null);
+      }
+    }
+    try {
+      await copyText(secret);
+      toast(t("已复制令牌"));
+    } catch {
+      toast(t("复制失败,请手动选中复制"), true);
+    }
+  };
+
+  // WP6：清理重复的本机接入令牌(孤儿)。
+  const handleCleanupOrphans = async () => {
+    if (cleaningOrphans) return;
+    const ok = await confirm({
+      title: t("清理孤儿令牌"),
+      message: t(
+        "将删除同一本机客户端上重复或残留的接入令牌，只保留最新一份。删除后旧配置里的令牌会失效，确认继续？",
+      ),
+      confirmLabel: t("清理"),
+    });
+    if (!ok) return;
+    setCleaningOrphans(true);
+    try {
+      const res = await act(() =>
+        apiPost<{ ok: boolean; revoked: string[] }>(
+          "/api/admin/connections/cleanup_orphans",
+          {},
+          undefined,
+          AbortSignal.timeout(20000),
+        ),
+      );
+      if (res) {
+        const n = res.revoked?.length ?? 0;
+        toast(
+          n > 0
+            ? t("已清理 {0} 个孤儿令牌", n)
+            : t("没有发现需要清理的孤儿令牌"),
+        );
+        await loadTokensAndLog();
+      }
+    } finally {
+      setCleaningOrphans(false);
+    }
   };
 
   const handleCopyEditPrompt = async () => {
@@ -1621,6 +1792,40 @@ export function AgentsView({ live }: AgentsViewProps) {
   }, [createdResult]);
 
   if (loadFailed) return <ConsoleLoadError retry={loadTokensAndLog} loading={loading} />;
+
+  // WP5：实时提示词预览(创建与一键接入共用)。
+  const renderPromptPreview = () => (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+          <Sparkles className="h-3.5 w-3.5 text-[var(--accent-fg)]" aria-hidden="true" />
+          <span>{t("提示词预览（根据当前权限与同步策略自动生成）")}</span>
+          {loadingCreatePreview && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+        </span>
+        <div className="flex items-center gap-1">
+          <Button
+            size="sm"
+            variant={promptLang === "zh" ? "primary" : "default"}
+            onClick={() => setPromptLang("zh")}
+          >
+            ZH
+          </Button>
+          <Button
+            size="sm"
+            variant={promptLang === "en" ? "primary" : "default"}
+            onClick={() => setPromptLang("en")}
+          >
+            EN
+          </Button>
+        </div>
+      </div>
+      {createPreviewPrompt ? (
+        <CopyBox text={createPreviewPrompt[promptLang] || ""} />
+      ) : (
+        <p className="m-0 text-xs text-[var(--text-muted)]">{t("正在生成提示词预览…")}</p>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-4">
@@ -1731,7 +1936,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                                 ) : (
                                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                                 )}
-                                <span>{t("撤销")}</span>
+                                <span>{t("删除")}</span>
                               </Button>
                             ) : (
                               <Button
@@ -1794,15 +1999,18 @@ export function AgentsView({ live }: AgentsViewProps) {
                 {t("适用于云端或桌面网页版个人 Agent：弹窗提供 Streamable HTTP 参数、配置文件与引导提示词。")}
               </p>
               <div className="grid grid-cols-2 gap-1.5">
-                {ONLINE_QUICK_CLIENTS.map((item) => (
+                {(detectLocal?.online_clients?.length
+                  ? detectLocal.online_clients.map((item) => item.client)
+                  : ONLINE_QUICK_CLIENTS
+                ).map((cid) => (
                   <Button
-                    key={item.client}
+                    key={cid}
                     size="sm"
                     className="justify-start"
-                    onClick={() => openCreateModal(item.client, "online")}
+                    onClick={() => openCreateModal(cid, "online")}
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
-                    <span className="truncate">{t(item.labelKey)}</span>
+                    <span className="truncate">{clientLabel(cid, t)}</span>
                   </Button>
                 ))}
               </div>
@@ -1858,6 +2066,12 @@ export function AgentsView({ live }: AgentsViewProps) {
                 <Banner tone="warn">{tb(appliedResult.applied.warning)}</Banner>
               )}
 
+              {appliedResult.applied.note && (
+                <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                  {tb(appliedResult.applied.note)}
+                </p>
+              )}
+
               <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[var(--text-muted)]">
@@ -1904,9 +2118,21 @@ export function AgentsView({ live }: AgentsViewProps) {
       </Modal>
 
       {/* Active Connections Table */}
-      <Card title={t("已有接入")}>
+      <Card
+        title={t("已有接入")}
+        actions={
+          <Button size="sm" variant="ghost" disabled={cleaningOrphans} onClick={() => void handleCleanupOrphans()}>
+            {cleaningOrphans ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{t("清理孤儿令牌")}</span>
+          </Button>
+        }
+      >
         {loading ? (
-          <SkeletonRows rows={3} cols={5} />
+          <SkeletonRows rows={3} cols={8} />
         ) : liveTokens.length > 0 ? (
           <div className="space-y-3">
             <div className="table-wrap">
@@ -1919,6 +2145,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                     <th>{t("权限")}</th>
                     <th>{t("同步状态")}</th>
                     <th>{t("创建")}</th>
+                    <th>{t("令牌")}</th>
                     <th className="text-right">{t("操作")}</th>
                   </tr>
                 </thead>
@@ -1942,6 +2169,44 @@ export function AgentsView({ live }: AgentsViewProps) {
                             <div className="mt-0.5">{t("由 {0} 创建", tok.created_by)}</div>
                           )}
                         </td>
+                        <td>
+                          {isOwner ? (
+                            <span className="text-xs text-[var(--text-muted)]">—</span>
+                          ) : (
+                            <div className="flex items-center gap-1">
+                              <span className="font-mono text-xs text-[var(--text-muted)]">
+                                {visibleTokens[tok.name]
+                                  ? tokenSecrets[tok.name] || ""
+                                  : "••••••••"}
+                              </span>
+                              <button
+                                type="button"
+                                className="lk-btn lk-btn-ghost rounded p-1"
+                                disabled={loadingTokenName === tok.name}
+                                aria-label={
+                                  visibleTokens[tok.name]
+                                    ? t("隐藏令牌")
+                                    : t("显示令牌")
+                                }
+                                onClick={() => void toggleTokenVisibility(tok.name)}
+                              >
+                                {loadingTokenName === tok.name ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                className="lk-btn lk-btn-ghost rounded p-1"
+                                aria-label={t("复制令牌")}
+                                onClick={() => void handleCopyToken(tok.name)}
+                              >
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
+                        </td>
                         <td className="text-right">
                           {isOwner ? (
                             <span className="text-xs text-[var(--text-muted)]">
@@ -1963,7 +2228,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                                 onClick={() => handleRevoke(tok)}
                               >
                                 <Trash2 className="h-3 w-3" aria-hidden="true" />
-                                <span>{t("吊销")}</span>
+                                <span>{t("删除")}</span>
                               </Button>
                             </div>
                           )}
@@ -1976,7 +2241,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             </div>
             {revokedCount > 0 && (
               <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("另有 {0} 份已吊销的接入。", revokedCount)}
+                {t("另有 {0} 份已删除的接入。", revokedCount)}
               </p>
             )}
           </div>
@@ -1995,7 +2260,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             />
             {revokedCount > 0 && (
               <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("另有 {0} 份已吊销的接入。", revokedCount)}
+                {t("另有 {0} 份已删除的接入。", revokedCount)}
               </p>
             )}
           </div>
@@ -2072,7 +2337,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             <div className="space-y-4">
               <Banner tone="info">
                 {t(
-                  "接入 {0} 已创建,令牌只显示这一次。不用时在上面的列表里吊销。",
+                  "接入 {0} 已创建，令牌只显示这一次。不用时在上面的列表里删除。",
                   createdResult.name,
                 )}
               </Banner>
@@ -2182,7 +2447,12 @@ export function AgentsView({ live }: AgentsViewProps) {
               </Button>
               <Button
                 variant="primary"
-                disabled={creating || applyingClient !== null || scopes.length === 0}
+                disabled={
+                  creating ||
+                  applyingClient !== null ||
+                  scopes.length === 0 ||
+                  (needsPublicAdminConfirm && !publicAdminConfirmed)
+                }
                 onClick={preferredViaMode === "auto" ? handleApplyLocal : handleCreate}
               >
                 {creating || applyingClient ? (
@@ -2190,7 +2460,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                 ) : (
                   <Plus className="h-4 w-4" aria-hidden="true" />
                 )}
-                <span>{t(preferredViaMode === "auto" ? "确认权限并接入" : "创建并生成配置")}</span>
+                <span>{t(preferredViaMode === "auto" ? "确认权限并写入" : "创建并生成配置")}</span>
               </Button>
             </>
           )
@@ -2259,6 +2529,9 @@ export function AgentsView({ live }: AgentsViewProps) {
           </div>
         ) : preferredViaMode === "auto" ? (
           <div className="space-y-4">
+            <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+              {t("一键接入会先确认权限与同步策略，再写入客户端配置并安装 Skill。请核对下方权限与提示词后确认。")}
+            </p>
             <PermissionPresetSelector scopes={scopes} onSelectPreset={handleCreatePresetSelect} />
             <PermissionGranularEditor scopes={scopes} onChange={handleCreateScopesChange} />
             <SyncPolicyEditor
@@ -2267,6 +2540,9 @@ export function AgentsView({ live }: AgentsViewProps) {
               isCloudLlm={isCloudLlm}
               onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
             />
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/30 p-3">
+              {renderPromptPreview()}
+            </div>
           </div>
         ) : (
         <div className="space-y-4">
@@ -2373,6 +2649,10 @@ export function AgentsView({ live }: AgentsViewProps) {
               })}
             </div>
           </div>
+
+          {selectedViaWarning && (
+            <Banner tone="warn">{tb(selectedViaWarning)}</Banner>
+          )}
 
           {needsPublicAdminConfirm && (
             <Banner tone="warn">
