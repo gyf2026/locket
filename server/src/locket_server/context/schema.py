@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS ctx_materials (
     organize_state TEXT NOT NULL DEFAULT 'done' CHECK (organize_state IN ('pending', 'done', 'failed')),
     organized_at TEXT,
     organize_error TEXT,
-    granted_scopes TEXT NOT NULL DEFAULT '[]'
+    granted_scopes TEXT NOT NULL DEFAULT '[]',
+    reported_items TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS ctx_materials_pending ON ctx_materials(organize_state, id);
 

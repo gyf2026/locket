@@ -340,8 +340,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
 
     def purge_trash(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         ids = _int_list(b, "ids")
-        a._require_batch_password(p, b, len(ids) if ids else 11)
-        return s.purge_trash(p, ids)
+        return s.purge_trash(p, ids, check_count=lambda count: a._require_batch_password(p, b, count))
 
     def forget_range(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         _require_owner(p, "按时间范围删除")
@@ -353,6 +352,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
     return context_routes(s) + [
         ("GET", "/session", lambda p, b: {
             "can_delete_day": {"owner", "delete"} <= p.scopes,
+            "can_set_password": "owner" in p.scopes,
             "password_set": bool(getattr(a.rt.cfg, "password_hash", "")),
         }),
         ("GET", "/settings", lambda p, b: a.get_settings(p)),

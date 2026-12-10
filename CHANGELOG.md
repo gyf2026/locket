@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-10
+
+- Use the Agent's reported completion time to select the current status of the same task, even when reports arrive out of order.
+- Organize large structured reports in batches and preserve reported event times, due dates, and topic keys.
+- Open the local console without a password by default. Password authentication can be enabled from System settings.
+
 ## [1.2.0] - 2026-12-10
 
 ### Changed

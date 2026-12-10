@@ -31,6 +31,7 @@ CLOSED_STATES = ("done", "cancelled", "superseded", "retracted", "merged")
 # P4-WP11 语义去重/合并阈值。
 AUTO_MERGE_THRESHOLD = 0.86
 SUGGEST_THRESHOLD = 0.55
+STATUS_TYPES = frozenset({"goal", "progress", "decision", "blocker", "next", "todo", "commitment"})
 _TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
 
 
@@ -212,19 +213,19 @@ class ContextService:
             it["sensitivity"] == "sensitive" for it in accepted) else "normal"
         # 上报时令牌 effective scopes 快照:整理器据此做写上限,消除权限洗白。
         granted_scopes = json.dumps(sorted(expand_scopes(p.scopes)), ensure_ascii=False)
-        dedup_extra = (
-            json.dumps(
-                [[{k: e[k] for k in ("id", "name", "kind")} for e in it["entities"]] for it in accepted],
-                ensure_ascii=False, sort_keys=True,
-            )
-            if accepted
-            else ""
-        )
+        reported_items = json.dumps([
+            {"type": it["type"], "statement": it["statement"], "hint": hint,
+             "event_at": to_iso(it["event_at"]) if it["event_at"] else None,
+             "due_at": to_iso(it["due_at"]) if it["due_at"] else None, "topic_key": it["topic_key"],
+             "entities": [{k: e[k] for k in ("id", "name", "kind")} for e in it["entities"]]}
+            for it, hint in zip(accepted, body_parts)
+        ], ensure_ascii=False, sort_keys=True)
         with self.store._tx() as c:
             mid, created = self.repo.insert_material(
                 c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
                 received_at=now, sensitivity=mat_sens, body=body, organize_pending=True,
-                dedup_extra=dedup_extra, granted_scopes=granted_scopes,
+                dedup_extra=reported_items if accepted else "", granted_scopes=granted_scopes,
+                reported_items=reported_items,
             )
             if not created:
                 return {
@@ -279,8 +280,8 @@ class ContextService:
         sens = str(raw.get("sensitivity") or default_sens)
         if sens not in SENSITIVITIES:
             raise InvalidInput(f"items[{idx}].sensitivity 只能是 {list(SENSITIVITIES)}")
-        event_at = self._time(raw.get("event_at"), f"items[{idx}].event_at") or now
-        if event_at > now + FUTURE_SLACK:
+        event_at = self._time(raw.get("event_at"), f"items[{idx}].event_at")
+        if event_at is not None and event_at > now + FUTURE_SLACK:
             raise InvalidInput(f"items[{idx}].event_at 不能晚于当前时间;未来的约定请用 due_at")
         due_at = self._time(raw.get("due_at"), f"items[{idx}].due_at")
         ents: list[dict[str, Any]] = []
@@ -388,7 +389,7 @@ class ContextService:
         cur = c.execute("SELECT state, conflict_of FROM ctx_facts WHERE id = ?", (fid,)).fetchone()
         if cur is not None:
             state = cur["state"]
-            conflict_of = cur["conflict_of"] if cur["conflict_of"] else conflict_of
+            conflict_of = cur["conflict_of"]
         out: dict[str, Any] = {
             "index": it["idx"], "fact_id": fid, "state": state, "stored": True, "entities": entity_info,
         }
@@ -523,6 +524,13 @@ class ContextService:
         if not ors:
             return []
         rows = self.repo.q(sql + " AND (" + " OR ".join(ors) + ") ORDER BY f.id", args)
+        rows = [row for row in rows if row["sensitivity"] == it["sensitivity"]]
+        entity_set = set(entity_ids)
+        explicit_status = it.get("reported_topic") and it["type"] in STATUS_TYPES
+        if explicit_status:
+            rows = [row for row in rows if not row["topic_key"] or (
+                row["topic_key"] == it["topic_key"] and set(self.repo.fact_entity_ids(int(row["id"]))) == entity_set
+            )]
         if not rows:
             return []
         rules = self._load_merge_rules(c)
@@ -538,6 +546,31 @@ class ContextService:
         scored.sort(key=lambda x: x[0], reverse=True)
         notes: list[str] = []
         new_ts = it["event_at"]
+        matching_statuses = []
+        for sim, old, _ in scored:
+            if not it["topic_key"] or old["topic_key"] != it["topic_key"]:
+                continue
+            old_entities = set(self.repo.fact_entity_ids(int(old["id"])))
+            if old_entities != entity_set:
+                continue
+            if (explicit_status and old["type"] in STATUS_TYPES) or (
+                    old["type"] == it["type"] and sim >= AUTO_MERGE_THRESHOLD):
+                matching_statuses.append(old)
+        newest = max(matching_statuses, key=lambda row: from_iso(row["event_at"]), default=None)
+        if newest is not None and from_iso(newest["event_at"]) > new_ts:
+            self.repo.transition(c, new_id, "superseded", actor=p.name, now=now, can_confirm=True,
+                                 note=f"#{newest['id']} 的完成时间更晚")
+            c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ?", (new_id,))
+            return [f"#{newest['id']} 的完成时间更晚"]
+        for old in matching_statuses:
+            if new_ts > from_iso(old["event_at"]):
+                old_id = int(old["id"])
+                self.repo.transition(c, old_id, "superseded", actor=p.name, now=now, can_confirm=True,
+                                     note=f"被完成时间更晚的 #{new_id} 更新")
+                c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ? AND conflict_of = ?", (new_id, old_id))
+                notes.append(f"#{old_id} 已被更新的 #{new_id} 覆盖")
+        if notes or matching_statuses:
+            return notes
         auto_done = False
         done_ids: set[int] = set()
         for sim, r, rule in scored:
@@ -547,17 +580,7 @@ class ContextService:
             old = self.repo.fact(old_id)
             if old is None or old["state"] not in OPEN_STATES:
                 continue
-            same_topic = bool(it["topic_key"]) and old["topic_key"] == it["topic_key"]
             old_ts = from_iso(old["event_at"])
-            # 收敛 supersede:同 topic_key 且新 event_at 更大,且语义高度一致 → 真正更新
-            if same_topic and new_ts > old_ts and sim >= AUTO_MERGE_THRESHOLD:
-                self.repo.transition(c, old_id, "superseded", actor=p.name, now=now, can_confirm=True,
-                                     note=f"被 #{new_id} 更新")
-                c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ? AND conflict_of = ?",
-                          (int(new_id), old_id))
-                done_ids.add(old_id)
-                notes.append(f"#{old_id} 已被更新的 #{new_id} 覆盖")
-                continue
             if auto_done:
                 continue
             if sim >= AUTO_MERGE_THRESHOLD or (rule is not None and sim >= SUGGEST_THRESHOLD):

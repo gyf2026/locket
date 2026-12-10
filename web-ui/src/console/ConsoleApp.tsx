@@ -5,7 +5,7 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { NavList } from "../components/NavList";
 import { useI18n } from "../i18n";
-import { apiGetSilent, apiPost, clearAdminToken, onUnauthorized, setAdminToken } from "../lib/api";
+import { ApiError, apiGetSilent, apiPost, clearAdminToken, onUnauthorized, setAdminToken } from "../lib/api";
 import { CONSOLE_NAV } from "../lib/nav";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
@@ -23,11 +23,10 @@ export interface ConsoleAppProps {
   onAuthenticated?: () => void;
 }
 
-type AuthPhase = "checking" | "login" | "setup" | "ready";
+type AuthPhase = "checking" | "login" | "token" | "ready";
 
 /**
- * 控制台入口(WP10)：先探测是否已设置访问密码 / 已有会话，再决定是否显示登录页。
- * 密码登录走 /session/login；首次使用走 /session/set-password；任何 401 触发登录页。
+ * 已获准访问时直接进入控制台；需要凭据时选择对应的登录方式。
  */
 export function ConsoleApp({ route, live, onAuthenticated }: ConsoleAppProps) {
   const { t } = useI18n();
@@ -37,17 +36,17 @@ export function ConsoleApp({ route, live, onAuthenticated }: ConsoleAppProps) {
     let cancelled = false;
     (async () => {
       try {
-        const ses = await apiGetSilent<{ password_set?: boolean }>(
+        await apiGetSilent(
           "/api/admin/session",
           AbortSignal.timeout(8000),
         );
         if (cancelled) return;
-        setPhase(ses.password_set ? "ready" : "setup");
+        setPhase("ready");
       } catch (err) {
         if (cancelled) return;
-        const status = err && typeof err === "object" && "status" in err ? (err as { status?: number }).status : undefined;
-        // 需要登录；后端不可用时不挡住控制台，交给子视图显示具体错误。
-        setPhase(status === 401 ? "login" : "ready");
+        setPhase(err instanceof ApiError && err.status === 401
+          ? (err.code === "token_required" ? "token" : "login")
+          : "ready");
       }
     })();
     return () => {
@@ -66,10 +65,10 @@ export function ConsoleApp({ route, live, onAuthenticated }: ConsoleAppProps) {
     );
   }
 
-  if (phase === "login" || phase === "setup") {
+  if (phase === "login" || phase === "token") {
     return (
       <ConsoleAuthScreen
-        initialMode={phase}
+        initialTokenMode={phase === "token"}
         onDone={() => {
           setPhase("ready");
           onAuthenticated?.();
@@ -82,17 +81,15 @@ export function ConsoleApp({ route, live, onAuthenticated }: ConsoleAppProps) {
 }
 
 function ConsoleAuthScreen({
-  initialMode,
+  initialTokenMode,
   onDone,
 }: {
-  initialMode: "login" | "setup";
+  initialTokenMode: boolean;
   onDone: () => void;
 }) {
   const { t, te } = useI18n();
-  const [mode, setMode] = useState<"login" | "setup">(initialMode);
   const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [tokenMode, setTokenMode] = useState(false);
+  const [tokenMode, setTokenMode] = useState(initialTokenMode);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -103,31 +100,17 @@ function ConsoleAuthScreen({
       setError(t("请输入密码"));
       return;
     }
-    if (mode === "setup") {
-      if (password.length < 6) {
-        setError(t("密码至少 6 位"));
-        return;
-      }
-      if (password !== confirm) {
-        setError(t("两次输入的密码不一致"));
-        return;
-      }
-    }
     setBusy(true);
     try {
-      if (mode === "setup") {
-        await apiPost("/api/admin/session/set-password", { password });
-      } else {
-        await apiPost("/api/admin/session/login", { password });
-      }
+      await apiPost("/api/admin/session/login", { password });
       onDone();
     } catch (err) {
       const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
       if (code === "invalid_password") {
         setError(t("密码错误，请重新输入"));
       } else if (code === "password_not_set") {
-        setMode("setup");
-        setError(t("尚未设置控制台密码，请先设置。"));
+        setTokenMode(true);
+        setError(te(err));
       } else {
         setError(te(err));
       }
@@ -165,12 +148,10 @@ function ConsoleAuthScreen({
             </span>
             <div>
               <h1 className="m-0 text-base font-semibold">
-                {mode === "setup" ? t("设置控制台访问密码") : t("登录控制台")}
+                {t("登录控制台")}
               </h1>
               <p className="m-0 mt-0.5 text-xs text-[var(--text-muted)]">
-                {mode === "setup"
-                  ? t("首次使用请设置访问密码，之后每次打开控制台都需要输入。")
-                  : t("请输入控制台访问密码继续。")}
+                {tokenMode ? t("请输入 admin 令牌") : t("请输入控制台访问密码继续。")}
               </p>
             </div>
           </div>
@@ -189,29 +170,17 @@ function ConsoleAuthScreen({
                 <span className="text-xs font-medium text-[var(--text-muted)]">{t("访问密码")}</span>
                 <input
                   type="password"
-                  autoComplete={mode === "setup" ? "new-password" : "current-password"}
+                  autoComplete="current-password"
                   className="lk-input w-full text-sm"
                   value={password}
                   autoFocus
                   onChange={(e) => setPassword(e.target.value)}
                 />
               </label>
-              {mode === "setup" && (
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">{t("确认密码")}</span>
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    className="lk-input w-full text-sm"
-                    value={confirm}
-                    onChange={(e) => setConfirm(e.target.value)}
-                  />
-                </label>
-              )}
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="submit" variant="primary" disabled={busy}>
                   {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                  <span>{mode === "setup" ? t("设置密码并进入") : t("登录")}</span>
+                  <span>{t("登录")}</span>
                 </Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => setTokenMode(true)}>
                   <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />

@@ -49,7 +49,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -588,7 +588,7 @@ class Store:
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
             13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16, 16: MIGRATE_V16_TO_V17,
             17: _migrate_v17_to_v18, 18: _migrate_v18_to_v19, 19: _migrate_v19_to_v20,
-            20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22,
+            20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22, 22: _migrate_v22_to_v23,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -2334,16 +2334,23 @@ class Store:
                 c.execute("DELETE FROM trash WHERE id = ?", (r["id"],))
         return {"memories": mem_count, "segments": seg_count, "ids": restored_ids}
 
-    def purge_trash(self, trash_ids: list[int] | None = None, older_than: datetime | None = None) -> int:
+    def purge_trash(
+        self, trash_ids: list[int] | None = None, older_than: datetime | None = None, *,
+        check_count: Callable[[int], None] | None = None,
+    ) -> int:
         with self._tx() as c:
             if trash_ids is not None:
                 if not trash_ids:
                     return 0
                 marks = ",".join("?" * len(trash_ids))
-                return c.execute(f"DELETE FROM trash WHERE id IN ({marks})", trash_ids).rowcount
-            if older_than is not None:
-                return c.execute("DELETE FROM trash WHERE deleted_at < ?", (to_iso(older_than),)).rowcount
-            return c.execute("DELETE FROM trash").rowcount
+                match, params = f" WHERE id IN ({marks})", tuple(trash_ids)
+            elif older_than is not None:
+                match, params = " WHERE deleted_at < ?", (to_iso(older_than),)
+            else:
+                match, params = "", ()
+            if check_count is not None:
+                check_count(int(c.execute("SELECT COUNT(*) FROM trash" + match, params).fetchone()[0]))
+            return c.execute("DELETE FROM trash" + match, params).rowcount
 
     @staticmethod
     def _range_rows(
@@ -4839,6 +4846,12 @@ CREATE TABLE IF NOT EXISTS pending_voiceprints (
 CREATE INDEX IF NOT EXISTS pending_voiceprints_status ON pending_voiceprints(status, created_at);
 COMMIT;
 """
+
+
+def _migrate_v22_to_v23(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(ctx_materials)")}
+    if columns and "reported_items" not in columns:
+        conn.execute("ALTER TABLE ctx_materials ADD COLUMN reported_items TEXT NOT NULL DEFAULT '[]'")
 
 
 def _migrate_v21_to_v22(conn: sqlite3.Connection) -> None:

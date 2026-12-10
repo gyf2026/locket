@@ -36,7 +36,7 @@ Query on demand — do not dump full history at session start.
 ## Reporting, confirming & correcting
 
 - **Report facts or freeform text**: call `report` to submit observations. Locket normalizes everything through its organizer model before it becomes queryable facts, so results are **not immediately visible**:
-  - `items`: list of `{type, statement, entities, event_at, due_at, topic_key, supersedes, sensitivity}` — these are strong hints for the organizer.
+  - `items`: list of `{type, statement, entities, event_at, due_at, topic_key, supersedes, sensitivity}` — these are strong hints for the organizer. For task status, keep the same `topic_key` and entities across updates and set `event_at` to the actual completion time.
     - `type`: `goal` | `progress` | `decision` | `blocker` | `next` | `todo` | `commitment` | `appointment` | `preference` | `event` | `note`.
     - `event_at`: ISO 8601 timestamp of when the event actually happened (must not be in the future; future appointments/deadlines belong in `due_at`).
     - `topic_key`: stable identifier for the same recurring/reschedulable item so updates detect conflicts accurately.

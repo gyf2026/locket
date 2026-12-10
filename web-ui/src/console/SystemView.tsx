@@ -28,7 +28,7 @@ import { useToast } from "../components/Toast";
 import { Switch } from "../components/Switch";
 import { EmptyState } from "../components/EmptyState";
 import { useI18n } from "../i18n";
-import { apiDownloadBlob, apiGet, apiPost, archiveRequest } from "../lib/api";
+import { apiDownloadBlob, apiGet, apiPost, archiveRequest, isLoopbackOrigin } from "../lib/api";
 import { fmtBytes, fmtTime, kindLabel, parseNumber, todayStr } from "../lib/format";
 import type {
   ArchiveImportResult,
@@ -96,6 +96,37 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [audioHours, setAudioHours] = useState("24");
   const [busyGeneral, setBusyGeneral] = useState(false);
   const [timezone, setTimezone] = useState("");
+  const [accessSession, setAccessSession] = useState<{ password_set: boolean; can_set_password: boolean }>();
+  const [newPassword, setNewPassword] = useState("");
+  const [passwordConfirmation, setPasswordConfirmation] = useState("");
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiGet<{ password_set: boolean; can_set_password: boolean }>("/api/admin/session", controller.signal)
+      .then(setAccessSession)
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  const enablePassword = async () => {
+    if (newPassword !== passwordConfirmation) {
+      toast(t("两次输入的密码不一致"), true);
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      await apiPost("/api/admin/session/set-password", { password: newPassword });
+      setAccessSession({ password_set: true, can_set_password: true });
+      setNewPassword("");
+      setPasswordConfirmation("");
+      toast(t("已设置控制台访问密码"));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSavingPassword(false);
+    }
+  };
 
   // Online update state
   const [updateInfo, setUpdateInfo] = useState<UpdateStatusResponse | null>(null);
@@ -492,7 +523,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     });
     if (!ok) return;
     let password: string | undefined;
-    if (id === undefined && trashTotal > 10) {
+    if (accessSession?.password_set && id === undefined && trashTotal > 10) {
       const entered = await pwd.prompt({
         message: t("将永久删除回收站里的 {0} 条记录，超过 10 条需要再次输入控制台访问密码。", trashTotal),
         confirmLabel: t("永久删除"),
@@ -961,6 +992,30 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   </div>
                 </div>
               </div>
+            </Card>
+          )}
+
+          {accessSession?.can_set_password && isLoopbackOrigin() && (
+            <Card title={t("控制台访问密码")}>
+              {accessSession.password_set ? <Badge tone="ok">{t("已开启")}</Badge> : (
+                <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => {
+                  e.preventDefault();
+                  void enablePassword();
+                }}>
+                  <label className="flex flex-col gap-1 text-xs">
+                    {t("访问密码")}
+                    <input className="lk-input" type="password" autoComplete="new-password" minLength={6}
+                      maxLength={200} required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs">
+                    {t("确认密码")}
+                    <input className="lk-input" type="password" autoComplete="new-password" minLength={6}
+                      maxLength={200} required value={passwordConfirmation}
+                      onChange={(e) => setPasswordConfirmation(e.target.value)} />
+                  </label>
+                  <Button type="submit" disabled={savingPassword}>{t("开启密码认证")}</Button>
+                </form>
+              )}
             </Card>
           )}
 

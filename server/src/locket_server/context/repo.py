@@ -71,7 +71,7 @@ class ContextRepo:
     def insert_material(
         self, c: sqlite3.Connection, *, source_type: str, source_client: str, token_name: str,
         occurred_at: datetime, received_at: datetime, sensitivity: str, body: str, organize_pending: bool,
-        dedup_extra: str = "", granted_scopes: str = "[]",
+        dedup_extra: str = "", granted_scopes: str = "[]", reported_items: str = "[]",
     ) -> tuple[int, bool]:
         """返回 (id, 是否新建)。相同令牌、事件时间、正文视为重复上报,返回已有 id。"""
         occ = to_iso(occurred_at)
@@ -81,9 +81,10 @@ class ContextRepo:
             return int(row[0]), False
         cur = c.execute(
             "INSERT INTO ctx_materials(source_type, source_client, token_name, occurred_at, received_at,"
-            " sensitivity, body, content_hash, organize_state, granted_scopes) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " sensitivity, body, content_hash, organize_state, granted_scopes, reported_items)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (source_type, source_client, token_name, occ, to_iso(received_at), sensitivity, body, h,
-             "pending" if organize_pending else "done", granted_scopes),
+             "pending" if organize_pending else "done", granted_scopes, reported_items),
         )
         return int(cur.lastrowid or 0), True
 

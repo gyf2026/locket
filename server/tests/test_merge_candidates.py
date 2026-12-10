@@ -186,6 +186,50 @@ def test_latest_event_at_wins_regardless_of_received_order(svc):
     assert rows[f_old]["state"] == "merged" and int(rows[f_old]["duplicate_of"]) == f_new
 
 
+def test_agents_use_reported_completion_time_for_the_same_task(svc):
+    agent_b = Principal("agent-b", BASE)
+
+    def status(statement, kind, event_at, occurred_at, agent):
+        item = {"type": kind, "statement": statement, "event_at": event_at, "topic_key": "release"}
+        model = {"type": kind, "statement": f"发布: {statement}", "report_index": 0,
+                 "event_at": "2026-12-09T09:00", "topic_key": "wrong-key"}
+        return sp(svc, [item], p=agent, occurred_at=occurred_at, model_items=[model])["facts"][0]
+
+    first = status("测试还没结束", "blocker", "2026-12-03T10:00", "2026-12-10T09:00", A)
+    svc.confirm_fact(ADMIN, first["id"])
+    latest = status("通过验收并发布", "progress", "2026-12-07T10:00", "2026-12-10T10:00", agent_b)
+    late = status("修复了测试", "progress", "2026-12-05T10:00", "2026-12-10T11:00", A)
+
+    assert latest["topic_key"] == "release"
+    assert latest["event_at"].startswith("2026-12-07T02:00")
+    assert fact_row(svc, first["id"])["state"] == "superseded"
+    assert late["state"] == "superseded"
+    assert [hit["id"] for hit in svc.query_facts(A)["hits"]] == [latest["id"]]
+
+
+def test_organizer_processes_full_structured_batch(svc):
+    class BatchChat:
+        def __init__(self):
+            self.sizes = []
+
+        def chat(self, messages):
+            statements = [line.removeprefix("[note] ") for line in messages[-1]["content"].splitlines()
+                          if line.startswith("[note] ")]
+            self.sizes.append(len(statements))
+            return ChatReply(json.dumps({"items": [
+                {"type": "note", "statement": statement, "report_index": i}
+                for i, statement in enumerate(statements)
+            ]}))
+
+    items = [{"type": "note", "statement": f"Independent observation {i}"} for i in range(50)]
+    report = svc.report(A, items=items)
+    chat = BatchChat()
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    assert chat.sizes == [12, 12, 12, 12, 2]
+    assert {row["statement"] for row in facts_all(svc)} == {item["statement"] for item in items}
+    assert svc.repo.material(report["material_id"])["organize_state"] == "done"
+
+
 def test_merge_candidates_endpoint_lists_pending(tmp_path):
     store = Store(tmp_path / "e.sqlite3", tmp_path / "a")
     service = MemoryService(store, TZ, now_fn=lambda: NOW)

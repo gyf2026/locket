@@ -84,6 +84,8 @@ def test_first_run_set_password_bootstraps_then_locks(rt: Runtime) -> None:
     c = local(rt)
     # 未设密码时,本机回环可作为 owner 完成初始化。
     assert c.get("/api/admin/settings").status_code == 200
+    assert c.get("/api/admin/session").json()["password_set"] is False
+    assert remote(rt).get("/api/admin/settings").status_code == 401
     res = c.post("/api/admin/session/set-password", json={"password": "abc12345"}, headers=W)
     assert res.status_code == 200, res.text
     assert res.json()["password_set"] is True
@@ -110,6 +112,21 @@ def test_batch_delete_over_ten_needs_password(rt: Runtime) -> None:
 
     ok = c.post("/api/admin/forget", json={"ids": ids, "password": "batch-pass"}, headers=W)
     assert ok.status_code == 200 and ok.json()["deleted"]["memories"] == 11
+
+
+def test_trash_purge_checks_password_only_over_ten_records(rt: Runtime) -> None:
+    rt.cfg = replace(rt.cfg, password_hash=hash_password("batch-pass"))
+    source = rt.store.ensure_source("mic", "mic")
+    ids = [f"m:{rt.store.add_memory(source, 'observation', f'记忆 {i}')}" for i in range(11)]
+    rt.store.delete(ids, trash_actor="owner")
+    c = local(rt)
+    assert c.post("/api/admin/session/login", json={"password": "batch-pass"}).status_code == 200
+
+    rejected = c.post("/api/admin/trash/purge", json={}, headers=W)
+    assert rejected.status_code == 400 and rejected.json()["code"] == "password_required"
+    first_id = rt.store.list_trash(limit=1)["items"][0]["id"]
+    assert c.post("/api/admin/trash/purge", json={"ids": [first_id]}, headers=W).json()["purged"] == 1
+    assert c.post("/api/admin/trash/purge", json={}, headers=W).json()["purged"] == 10
 
 
 # ---- WP10(d):auto_backup 每 12 小时一份 ----

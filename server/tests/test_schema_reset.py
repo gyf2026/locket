@@ -1,4 +1,4 @@
-"""Schema v22 升级与 ctx_* 重置测试: 保留令牌/设置/声纹, 自动备份后重建上下文表。"""
+"""Schema v23 升级与 ctx_* 重置测试: 保留令牌/设置/声纹, 自动备份后重建上下文表。"""
 
 from __future__ import annotations
 
@@ -10,12 +10,12 @@ from locket_server.store import SCHEMA_VERSION, Store
 from locket_server.timeutil import utcnow
 
 
-def test_fresh_db_starts_at_v22_with_ctx_tables(tmp_path: Path) -> None:
+def test_fresh_db_starts_at_v23_with_ctx_tables(tmp_path: Path) -> None:
     db = tmp_path / "fresh.sqlite3"
     s = Store(db, tmp_path / "audio")
     try:
         ver = int(s._query("PRAGMA user_version")[0][0])
-        assert ver == SCHEMA_VERSION == 22
+        assert ver == SCHEMA_VERSION == 23
         tables = {
             r[0]
             for r in s._query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ctx_%'")
@@ -28,7 +28,7 @@ def test_fresh_db_starts_at_v22_with_ctx_tables(tmp_path: Path) -> None:
         s.close()
 
 
-def test_v18_upgrades_to_v22_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
+def test_v18_upgrades_to_v23_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
     db = tmp_path / "v18.sqlite3"
     old = Store(db, tmp_path / "audio")
     old.add_token("kiro", ["work:read", "work:write"], client="kiro", via="local")
@@ -44,16 +44,16 @@ def test_v18_upgrades_to_v22_with_backup_and_preserves_tokens(tmp_path: Path) ->
 
     upgraded = Store(db, tmp_path / "audio")
     try:
-        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 22
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 23
         assert [t.name for t in upgraded.list_tokens()] == ["kiro"]
-        backups = list((tmp_path / "backups").glob("before-v22-*.sqlite3"))
+        backups = list((tmp_path / "backups").glob("before-v23-*.sqlite3"))
         assert len(backups) == 1
         assert sqlite3.connect(backups[0]).execute("PRAGMA user_version").fetchone()[0] == 18
     finally:
         upgraded.close()
 
 
-def test_v19_upgrades_to_v22_and_backfills_ctx_changes(tmp_path: Path) -> None:
+def test_v19_upgrades_to_v23_and_backfills_ctx_changes(tmp_path: Path) -> None:
     db = tmp_path / "v19.sqlite3"
     old = Store(db, tmp_path / "audio")
     repo = ContextRepo(old)
@@ -81,11 +81,35 @@ def test_v19_upgrades_to_v22_and_backfills_ctx_changes(tmp_path: Path) -> None:
 
     upgraded = Store(db, tmp_path / "audio")
     try:
-        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 22
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 23
         row = upgraded._query("SELECT category, sensitivity, fact_type, statement FROM ctx_changes WHERE fact_id = 7")[0]
         assert (row["category"], row["sensitivity"], row["fact_type"], row["statement"]) == (
             "work", "normal", "goal", "上线 v20"
         )
+    finally:
+        upgraded.close()
+
+
+def test_v22_pending_material_survives_upgrade(tmp_path: Path) -> None:
+    db = tmp_path / "v22.sqlite3"
+    old = Store(db, tmp_path / "audio")
+    try:
+        repo = ContextRepo(old)
+        now = utcnow()
+        with old._tx() as c:
+            material_id, _ = repo.insert_material(
+                c, source_type="agent", source_client="agent", token_name="agent", occurred_at=now,
+                received_at=now, sensitivity="normal", body="已有材料", organize_pending=True,
+            )
+            c.execute("ALTER TABLE ctx_materials DROP COLUMN reported_items")
+            c.execute("PRAGMA user_version = 22")
+    finally:
+        old.close()
+
+    upgraded = Store(db, tmp_path / "audio")
+    try:
+        material = ContextRepo(upgraded).material(material_id)
+        assert (material["body"], material["organize_state"], material["reported_items"]) == ("已有材料", "pending", "[]")
     finally:
         upgraded.close()
 

@@ -20,13 +20,13 @@ from ..store import Principal
 from ..summarize import parse_json_object
 from ..timeutil import from_iso, to_iso
 from .schema import ENTITY_KINDS, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
-from .service import FUTURE_SLACK, MAX_NAME, MAX_STATEMENT, ContextService
+from .service import FUTURE_SLACK, MAX_ITEMS, MAX_NAME, MAX_STATEMENT, ContextService
 
 log = logging.getLogger(__name__)
 
 ORGANIZER_NAME = "locket-organizer"
 BATCH = 5
-MAX_ITEMS_PER_MATERIAL = 12
+STRUCTURED_BATCH = 12
 
 PROMPT = DEFAULT_CONTEXT_RULES.get(BASE_RULE_KEY, "")
 
@@ -80,7 +80,8 @@ class ContextOrganizer:
                 failed += 1
                 log.warning("整理材料 %s 失败: %s", m["id"], type(err).__name__)
                 with self.ctx.store._tx() as c:
-                    c.execute("UPDATE ctx_materials SET organize_state = 'failed', organize_error = ? WHERE id = ?",
+                    c.execute("UPDATE ctx_materials SET organize_state = 'failed', organize_error = ?"
+                              " WHERE id = ? AND organize_state = 'pending'",
                               (type(err).__name__ + (": " + str(err)[:120] if isinstance(err, LLMError) else ""),
                                m["id"]))
         return {"organized": done, "failed": failed, "busy": False}
@@ -127,31 +128,70 @@ class ContextOrganizer:
             return None
         return frozenset(str(x) for x in data) if isinstance(data, list) else None
 
-    def _organize(self, m: Any) -> None:
-        system_prompt = self._system_prompt()
-        known_block = self._known_entities_block()
+    def _extract(self, m: Any, body: str, system_prompt: str, known_block: str, reported: list[dict]) -> dict:
+        if reported:
+            system_prompt += (
+                "\n以下是本批结构化上报。提议事实来自其中一条时，返回该条的 report_index"
+                "（从 0 开始）；来自自由文本时省略该字段。逐条检查，保留各条独立事实。"
+            )
+            body += "\n\n结构化上报字段（按上面的顺序）:\n" + json.dumps(reported, ensure_ascii=False)
         reply = self._chat.chat([  # type: ignore[union-attr]
             {"role": "system", "content": system_prompt},
             {
                 "role": "user",
                 "content": (
                     f"{known_block}材料发生时间: {m['occurred_at']}\n"
-                    f"来源: {m['source_type']}/{m['source_client']}\n\n{m['body']}"
+                    f"来源: {m['source_type']}/{m['source_client']}\n\n{body}"
                 ),
             },
         ])
         data = parse_json_object(reply.content or "")
         if data is None or not isinstance(data.get("items"), list):
             raise ValueError("模型没有返回合法的 JSON")
+        if len(data["items"]) > MAX_ITEMS + STRUCTURED_BATCH:
+            raise ValueError("模型返回的事实数量超限")
+        return data
+
+    def _organize(self, m: Any) -> None:
+        system_prompt = self._system_prompt()
+        known_block = self._known_entities_block()
+        reported = json.loads(m["reported_items"])
+        body = m["body"]
+        structured_body = "\n".join(item["hint"] for item in reported)
+        batches = [(body, reported)]
+        if len(reported) > STRUCTURED_BATCH:
+            chunks = [reported[i:i + STRUCTURED_BATCH] for i in range(0, len(reported), STRUCTURED_BATCH)]
+            batches = [("\n".join(item["hint"] for item in chunk), chunk) for chunk in chunks]
+            free_text = body[len(structured_body):].strip()
+            if free_text:
+                batches.append((free_text, []))
         now = self.ctx._now()
         occurred = from_iso(m["occurred_at"])
-        items = [self._validate(raw, i, occurred, now, m["sensitivity"]) for i, raw in
-                 enumerate(data["items"][:MAX_ITEMS_PER_MATERIAL])]
-        items = [it for it in items if it is not None]
+        items, alias_proposals = [], []
+        for batch_body, sources in batches:
+            data = self._extract(m, batch_body, system_prompt, known_block, sources)
+            for raw in data["items"]:
+                if not isinstance(raw, dict):
+                    continue
+                source = self._reported_source(raw, sources)
+                if (source is None and len(data["items"]) == len(sources) == 1
+                        and batch_body == sources[0]["hint"] and raw.get("type") == sources[0]["type"]):
+                    source = sources[0]
+                if source is not None:
+                    raw = {**raw, **{key: source[key] for key in ("event_at", "due_at", "topic_key") if source[key]}}
+                item = self._validate(raw, len(items), occurred, now, m["sensitivity"])
+                if item is not None:
+                    item["reported_topic"] = bool(source and source["topic_key"])
+                    items.append(item)
+            if isinstance(data.get("alias_proposals"), list):
+                alias_proposals.extend(data["alias_proposals"][:10])
         granted = self._granted_scopes(m)
         vis = self.ctx.visibility(self.principal)
         dropped = 0
         with self.ctx.store._tx() as c:
+            if not c.execute("SELECT 1 FROM ctx_materials WHERE id = ? AND organize_state = 'pending'",
+                             (m["id"],)).fetchone():
+                return
             for it in items:
                 if granted is not None:
                     cat = FACT_TYPE_CATEGORY[it["type"]]
@@ -180,7 +220,7 @@ class ContextOrganizer:
                                 )
                     for al in ref.get("aliases") or []:
                         self.ctx.repo.add_alias(c, eid, al, origin="organizer", confirmed=False)
-            for prop in (data.get("alias_proposals") or [])[:10]:
+            for prop in alias_proposals:
                 if not isinstance(prop, dict):
                     continue
                 ent_name, _ = sanitize_text(str(prop.get("entity") or "").strip())
@@ -197,6 +237,15 @@ class ContextOrganizer:
         if dropped:
             log.info("材料 %s 有 %s 条提议因超出上报权限快照被丢弃", m["id"], dropped)
         self.ctx._index_pending()
+
+    @staticmethod
+    def _reported_source(raw: dict, sources: list[dict]) -> dict | None:
+        index = raw.get("report_index")
+        if type(index) is int and 0 <= index < len(sources) and sources[index]["type"] == raw.get("type"):
+            return sources[index]
+        exact = [source for source in sources if source["type"] == raw.get("type")
+                 and source["statement"] == raw.get("statement")]
+        return exact[0] if len(exact) == 1 else None
 
     @staticmethod
     def _clean_attrs(raw: Any) -> dict[str, str]:

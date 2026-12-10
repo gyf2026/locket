@@ -78,13 +78,17 @@ export function TimelineView({
 
   const [dayError, setDayError] = useState(false);
   const [canDelete, setCanDelete] = useState<boolean | null>(null);
+  const [passwordSet, setPasswordSet] = useState(false);
   const dayRequest = useRef(0);
   const transcriptSection = useRef<HTMLElement>(null);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
-    apiGet<{ can_delete_day: boolean }>("/api/admin/session")
-      .then((session) => setCanDelete(session.can_delete_day))
+    apiGet<{ can_delete_day: boolean; password_set: boolean }>("/api/admin/session")
+      .then((session) => {
+        setCanDelete(session.can_delete_day);
+        setPasswordSet(session.password_set);
+      })
       .catch(showError);
     if (openTranscript) {
       transcriptSection.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -384,7 +388,7 @@ export function TimelineView({
       if (!confirmed || !mounted.current) return;
       const totalCount = (counts.segments ?? 0) + (counts.memories ?? 0) + (counts.audio ?? 0);
       let password: string | undefined;
-      if (totalCount > 10) {
+      if (passwordSet && totalCount > 10) {
         const entered = await pwd.prompt({
           message: t("将删除 {0} 条记录，超过 10 条需要再次输入控制台访问密码。", totalCount),
           confirmLabel: t("删除"),
@@ -467,7 +471,7 @@ export function TimelineView({
     });
     if (!ok) return;
     let password: string | undefined;
-    if (selectedMemList.length > 10) {
+    if (passwordSet && selectedMemList.length > 10) {
       const entered = await pwd.prompt({
         message: t("将删除选中的 {0} 条记忆，超过 10 条需要再次输入控制台访问密码。", selectedMemList.length),
         confirmLabel: t("删除"),

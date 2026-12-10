@@ -830,11 +830,13 @@ class MemoryService:
             raise InvalidInput(f"trash_ids 应包含 1 到 {MAX_FORGET} 个条目")
         return self.store.restore_trash([int(i) for i in trash_ids])
 
-    def purge_trash(self, p: Principal, trash_ids: list[int] | None = None) -> dict[str, int]:
+    def purge_trash(
+        self, p: Principal, trash_ids: list[int] | None = None, *, check_count: Callable[[int], None] | None = None,
+    ) -> dict[str, int]:
         if not (can_delete_own(p) or can_delete_any(p)):
             raise PermissionDenied(f"令牌 {p.name} 没有 delete 权限")
         clean_ids = [int(i) for i in trash_ids] if trash_ids is not None else None
-        return {"purged": self.store.purge_trash(trash_ids=clean_ids)}
+        return {"purged": self.store.purge_trash(trash_ids=clean_ids, check_count=check_count)}
 
     def create_note(
         self,

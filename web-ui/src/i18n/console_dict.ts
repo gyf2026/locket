@@ -670,6 +670,8 @@ export const CONSOLE_UI: Record<string, string> = {
   "敏感:修改": "Sens:E",
   "正在检查登录状态…": "Checking sign-in status…",
   "设置控制台访问密码": "Set console access password",
+  "已设置控制台访问密码": "Console access password enabled",
+  "开启密码认证": "Enable password authentication",
   "登录控制台": "Sign in to console",
   "首次使用请设置访问密码，之后每次打开控制台都需要输入。": "Set an access password first; you'll need it each time you open the console.",
   "请输入控制台访问密码继续。": "Enter the console access password to continue.",

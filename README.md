@@ -165,7 +165,7 @@ Without a browser (e.g., Docker), manage connections via CLI (`docker compose ex
 ### Token lifecycle, console password, backups & encryption
 
 - **Delete = revoke.** Deleting a connection revokes its token: the device or agent can no longer connect, records it already reported are kept, and you must generate a new token to reconnect. The console can reveal a connection's plaintext token (loopback owner only) for copy or recovery; tokens never appear in logs or JSON exports.
-- **Console access password.** Set one under **System → Privacy & General** (or run `locket access set-password`). Once set, the console requires a password login even on `localhost`, and deleting more than 10 records in one batch asks for it again. Admin MCP tools never expose range or bulk deletion.
+- **Console access password.** Off by default. Set one under **System → Privacy & General** (or run `locket access set-password`). Once set, the console requires a password login even on `localhost`, and deleting more than 10 records in one batch asks for it again. Admin MCP tools never expose range or bulk deletion.
 - **Automatic backups.** Locket writes an automatic snapshot every 12 hours into `backups/` and keeps the latest few. Snapshots include the tokens table (with usable secrets), so treat backup files as secrets and never share them.
 - **Database encryption.** Run `locket db encrypt` to migrate the SQLite database to an encrypted SQLCipher file (`data/.dbkey`, mode 0600). This requires the optional `sqlcipher3-binary` package; if it is not installed, Locket keeps running on a **plaintext** SQLite database and the console/diagnostics report that encryption is unavailable. Always back up before migrating.
 
