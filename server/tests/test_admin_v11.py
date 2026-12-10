@@ -166,6 +166,10 @@ def test_connection_detail_sync_policy_and_update_without_rotation(rt: Runtime) 
     assert ujson["prompt"]["zh"] == "仅使用中文自定义提示词"
     assert ujson["prompt"]["en"] == ujson["generated_prompt"]["en"]
     assert data["mcp_http"] in ujson["generated_prompt"]["en"] and token not in ujson["generated_prompt"]["en"]
+    assert "`profile:write`" not in ujson["generated_prompt"]["en"]
+    assert "`work:write`" in ujson["generated_prompt"]["en"]
+    assert "`get_my_permissions`" in ujson["generated_prompt"]["en"]
+    assert "`_locket_update`" in ujson["generated_prompt"]["en"]
 
     verified = rt.store.verify_token(token)
     assert verified is not None and verified.scopes == {"work:read", "work:write"}
@@ -182,10 +186,11 @@ def test_connection_detail_sync_policy_and_update_without_rotation(rt: Runtime) 
     preview = c.post(
         "/api/admin/connections/preview_prompt",
         json={
-            "scopes": ["work:read", "work:write"],
+            "scopes": ["transcript:read"],
             "sync_policy": {"sync_on_turn": True},
             "client": "claude-code",
             "via": "local",
+            "name": "cc-main",
         },
         headers=W,
     )
@@ -193,6 +198,9 @@ def test_connection_detail_sync_policy_and_update_without_rotation(rt: Runtime) 
     pjson = preview.json()
     assert data["mcp_http"] in pjson["zh"] and data["mcp_http"] in pjson["en"]
     assert "安全输入" in pjson["zh"] and "secure input" in pjson["en"]
+    assert "`principal` is `cc-main`" in pjson["en"]
+    assert "`transcript:read`" in pjson["en"] and "`memory:read`" not in pjson["en"]
+    assert "Sync: off." in pjson["en"]
 
     # 轮换令牌后的提示词也不包含真实令牌
     rotated = c.post("/api/admin/connections/rotate", json={"name": "cc-main"}, headers=W)

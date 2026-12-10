@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-10
+
+- Review category permissions, sensitive data access, and sync settings before writing one-click Agent configuration.
+- Show transcript access separately and reflect the permission that reading daily memories also grants transcript access.
+- Refresh the bilingual default prompt when permissions or sync settings change. The shorter prompt asks the Agent to verify its identity and retrieve the current policy from MCP.
+
 ## [1.1.4] - 2026-12-10
 
 - Guide agents to start authorized sync from the connection dialog. The onboarding message verifies the connection identity and follows the initial, per-turn, and scheduled sync policies returned by MCP.
@@ -229,7 +235,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.5...HEAD
+[1.1.5]: https://github.com/gyf2026/locket/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/gyf2026/locket/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/gyf2026/locket/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/gyf2026/locket/compare/v1.1.1...v1.1.2

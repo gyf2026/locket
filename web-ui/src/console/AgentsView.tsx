@@ -132,20 +132,16 @@ const REMOTE_QUICK_CLIENTS = [
   "cherry-studio",
 ] as const;
 
-type ModalPresetMode = "local" | "remote" | "online";
+type ModalPresetMode = "local" | "remote" | "online" | "auto";
 
 function firstMcpCallPrompt(name: string, lang: "zh" | "en"): string {
   const principal = JSON.stringify(name);
   return (lang === "zh" ? [
-    `请现在设置 Locket 同步。先调用 Locket MCP 的 get_my_permissions（lang="zh"）。如果调用失败或 principal 与 ${principal} 不一致，请停止并告诉我原因。`,
-    "身份匹配后，使用返回的 instructions、allowed_tools 和 sync_policy，依次执行 pending_actions。若有 initial_full_sync，现在就在它的 read_scopes 和 write_scopes 范围内完成首次基线同步，实际完成后再调用 ack_sync_status 确认。",
-    "我授权执行返回的同步待办，并启用后台已勾选且此令牌有权执行的持续同步。遇到定时任务待办时，请按返回的时间和时区在客户端实际创建、更新或关闭这个接入的 Locket 任务，成功后再确认。定时任务每次运行时先刷新 MCP 策略并核对身份。如果 sync_policy.sync_on_turn 为 true，请从现在起在每轮有新工作进展时按规则增量发送。如果客户端支持保存接入规则，请保存这条行为规则供后续会话使用。",
-    "最后告诉我哪些操作已完成，哪些因权限、数据来源或客户端能力受限而未完成。未执行成功的操作请保留为待办。",
+    `请调用 Locket MCP 的 get_my_permissions（lang="zh"），核对 principal 是否为 ${principal}。调用失败或身份不符时停止并告知我。`,
+    "我授权你按 MCP 返回的 instructions、allowed_tools 和 sync_policy 执行 pending_actions，并启用当前策略授权的持续同步。实际完成后再调用 ack_sync_status。后续使用前刷新策略，有 _locket_update 时采用更新内容。",
   ] : [
-    `Set up Locket sync now. First call get_my_permissions on Locket MCP (lang="en"). If the call fails or principal does not match ${principal}, stop and tell me why.`,
-    "Once the identity matches, follow the returned instructions, allowed_tools, and sync_policy, and execute pending_actions in order. If initial_full_sync is pending, perform it now within its read_scopes and write_scopes. Call ack_sync_status only after the baseline has actually finished.",
-    "I authorize the returned sync actions and the ongoing sync policies enabled in Locket that this token permits. For a scheduling action, actually create, update, or disable this connection's Locket task in the client using the returned times and time zone, then acknowledge success. On each scheduled run, refresh the MCP policy and verify the identity first. If sync_policy.sync_on_turn is true, send incremental updates after turns with new work progress. Save this behavior for future sessions if the client supports persistent rules.",
-    "Tell me what you completed and what remains blocked by permissions, data access, or client capabilities. Leave unfinished actions pending.",
+    `Call get_my_permissions on Locket MCP (lang="en") and verify that principal is ${principal}. Stop and tell me if the call fails or the identity differs.`,
+    "I authorize you to perform pending_actions and enable ongoing sync as permitted by the returned instructions, allowed_tools, and sync_policy. Call ack_sync_status after the action succeeds. Refresh the policy before future use and apply any _locket_update.",
   ]).join("\n\n");
 }
 
@@ -298,6 +294,7 @@ function PermissionGranularEditor({
                 const { title, hint } = categoryLabel(cat, t);
                 const readKey = `${cat}:read`;
                 const writeKey = `${cat}:write`;
+                const inheritsRead = cat === "transcript" && scopes.includes("memory:read");
                 return (
                   <tr
                     key={cat}
@@ -311,7 +308,9 @@ function PermissionGranularEditor({
                       <input
                         type="checkbox"
                         aria-label={`${title} ${t("读取")}`}
-                        checked={scopes.includes(readKey)}
+                        checked={inheritsRead || scopes.includes(readKey)}
+                        disabled={inheritsRead}
+                        title={inheritsRead ? t("日常记忆读取已包含原始转写读取") : undefined}
                         onChange={() => onChange(normalizeScopesAfterToggle(scopes, readKey))}
                       />
                     </td>
@@ -594,6 +593,7 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
     work: t("项目"),
     commitments: t("待办"),
     memory: t("记忆"),
+    transcript: t("原始转写"),
   };
   const hasLegacyRead = scopes.includes("read");
   const hasLegacyWrite = scopes.includes("write");
@@ -602,7 +602,7 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
     const r =
       hasLegacyRead ||
       scopes.includes(`${cat}:read`) ||
-      (cat === "memory" && scopes.includes("transcript:read"));
+      (cat === "transcript" && scopes.includes("memory:read"));
     const w = hasLegacyWrite || scopes.includes(`${cat}:write`);
     if (r && w) {
       pills.push({ key: cat, label: `${shortNames[cat]}:${t("读/写")}` });
@@ -1259,6 +1259,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   // Live preview prompt for Edit Modal
   useEffect(() => {
     if (!editingToken || loadingDetail) return;
+    let current = true;
     const timer = window.setTimeout(async () => {
       try {
         const res = await apiPost<{ zh: string; en: string }>("/api/admin/connections/preview_prompt", {
@@ -1266,15 +1267,19 @@ export function AgentsView({ live }: AgentsViewProps) {
           sync_policy: editingSyncPolicy,
           client: editingDetail?.client ?? editingToken.client,
           via: editingDetail?.via ?? editingToken.via,
+          name: editingToken.name,
         });
-        if (res.zh || res.en) {
+        if (current) {
           setEditingGeneratedPrompt(res);
         }
       } catch {
         // ignore transient preview error
       }
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
   }, [
     editingToken,
     loadingDetail,
@@ -1332,7 +1337,9 @@ export function AgentsView({ live }: AgentsViewProps) {
     setSyncPolicy({ ...DEFAULT_SYNC_POLICY, sync_on_turn: true });
     setPublicAdminConfirmed(false);
     setShowCreatePreview(false);
-    if (presetMode === "remote") {
+    if (presetMode === "local" || presetMode === "auto") {
+      setVia("local");
+    } else if (presetMode === "remote") {
       setVia("lan");
     } else if (presetMode === "online") {
       setVia("public");
@@ -1340,23 +1347,24 @@ export function AgentsView({ live }: AgentsViewProps) {
     setCreateOpen(true);
   };
 
-  const handleApplyLocal = async (item: DetectedLocalClient) => {
-    if (applyingClient) return;
-    setApplyingClient(item.client);
+  const handleApplyLocal = async () => {
+    if (applyingClient || removingClient || !scopes.length) return;
+    setApplyingClient(client);
     try {
       const res = await act(
         () =>
           apiPost<ApplyLocalResponse>("/api/admin/connections/apply_local", {
-            client: item.client,
-            name: DEFAULT_NAMES[item.client] || item.client,
-            scopes: [...PERMISSION_PRESETS[1].scopes],
-            sync_policy: { ...DEFAULT_SYNC_POLICY, sync_on_turn: true },
+            client,
+            name,
+            scopes,
+            sync_policy: syncPolicy,
             install_skill: true,
             via: "local",
           }),
-        t("已自动写入 {0} 配置并完成接入", clientLabel(item.client, t)),
+        t("已自动写入 {0} 配置并完成接入", clientLabel(client, t)),
       );
       if (res) {
+        setCreateOpen(false);
         setAppliedResult(res);
         setFirstCallName(res.connection.name);
         await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
@@ -1730,7 +1738,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                                 size="sm"
                                 variant="primary"
                                 disabled={busyAny}
-                                onClick={() => void handleApplyLocal(item)}
+                                onClick={() => openCreateModal(item.client, "auto")}
                               >
                                 {isApplying && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                                 <span>{t("一键接入并安装 Skill")}</span>
@@ -1872,7 +1880,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                     </Button>
                   </div>
                 </div>
-                <CopyBox text={appliedResult.connection.prompt[appliedPromptLang] || ""} />
+                <CopyBox text={firstMcpCallPrompt(appliedResult.connection.name, appliedPromptLang)} />
               </div>
             </div>
           )}
@@ -2143,14 +2151,16 @@ export function AgentsView({ live }: AgentsViewProps) {
       <Modal
         open={createOpen}
         onClose={() => {
-          if (creating) return;
+          if (creating || applyingClient) return;
           setCreateOpen(false);
           setModalResult(null);
         }}
         title={
           modalResult
             ? t("{0} 接入指引与配置", clientLabel(modalResult.client, t))
-            : t("新增接入")
+            : preferredViaMode === "auto"
+              ? t("{0} 接入权限", clientLabel(client, t))
+              : t("新增接入")
         }
         maxWidthClass="max-w-3xl"
         footer={
@@ -2167,16 +2177,20 @@ export function AgentsView({ live }: AgentsViewProps) {
             </Button>
           ) : (
             <>
-              <Button onClick={() => setCreateOpen(false)} disabled={creating}>
+              <Button onClick={() => setCreateOpen(false)} disabled={creating || applyingClient !== null}>
                 {t("取消")}
               </Button>
-              <Button variant="primary" disabled={creating} onClick={handleCreate}>
-                {creating ? (
+              <Button
+                variant="primary"
+                disabled={creating || applyingClient !== null || scopes.length === 0}
+                onClick={preferredViaMode === "auto" ? handleApplyLocal : handleCreate}
+              >
+                {creating || applyingClient ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 ) : (
                   <Plus className="h-4 w-4" aria-hidden="true" />
                 )}
-                <span>{t("创建并生成配置")}</span>
+                <span>{t(preferredViaMode === "auto" ? "确认权限并接入" : "创建并生成配置")}</span>
               </Button>
             </>
           )
@@ -2242,6 +2256,17 @@ export function AgentsView({ live }: AgentsViewProps) {
                 <CopyBox text={modalResult.prompt?.[promptLang] || ""} />
               </div>
             </details>
+          </div>
+        ) : preferredViaMode === "auto" ? (
+          <div className="space-y-4">
+            <PermissionPresetSelector scopes={scopes} onSelectPreset={handleCreatePresetSelect} />
+            <PermissionGranularEditor scopes={scopes} onChange={handleCreateScopesChange} />
+            <SyncPolicyEditor
+              scopes={scopes}
+              policy={syncPolicy}
+              isCloudLlm={isCloudLlm}
+              onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
+            />
           </div>
         ) : (
         <div className="space-y-4">

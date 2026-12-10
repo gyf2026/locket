@@ -658,6 +658,48 @@ def _prompt_en(
     return "\n".join(lines)
 
 
+def connection_prompt(
+    scopes: Iterable[str],
+    sync_policy: dict[str, Any] | None,
+    *,
+    url: str,
+    name: str | None = None,
+    server_dir: Path | None = None,
+) -> dict[str, str]:
+    """Generate short onboarding prompts; MCP supplies the live rules."""
+    env_var = token_env_name(name)
+    identity_zh = f"，核对 `principal` 为 `{name}`，不符时停止并告知我" if name else ""
+    identity_en = f" and verify `principal` is `{name}`. Stop and tell me if it differs" if name else ""
+    selected = set(scopes)
+    configured = ", ".join(f"`{scope}`" for scope in sorted(selected))
+    effective = expand_scopes(selected)
+    stdio = (
+        f" `uv run --directory {shlex.quote(str(server_dir))} locket mcp` (`{TOKEN_ENV}=<{env_var}>`)."
+        if server_dir is not None else ""
+    )
+    policy = sync_policy or {}
+    sync_options = (
+        ("sync_on_turn", "work:write", "每轮进展", "turn progress"),
+        ("sync_scheduled", "work:write", "定时汇总", "scheduled summaries"),
+        ("sync_profile_auto", "profile:write", "偏好自动同步", "automatic preference sync"),
+    )
+    sync_labels = [(zh, en) for key, scope, zh, en in sync_options if policy.get(key) and scope in effective]
+    return {
+        "zh": "\n\n".join((
+            f"使用 Locket MCP（Streamable HTTP `{url}`）。如需配置，请通过安全输入提供当前接入专用的 `{env_var}`，用于 Bearer 认证。"
+            + (f" 本机 stdio：{stdio}" if stdio else ""),
+            f"先调用 `get_my_permissions`{identity_zh}。按返回的 `instructions`、`allowed_tools`、`sync_policy` 和 `pending_actions` 行事，有 `_locket_update` 时采用最新策略。",
+            f"配置摘要（以 MCP 返回为准）：{configured or '未选择权限'}。同步：{'、'.join(zh for zh, _ in sync_labels) or '关闭'}。",
+        )),
+        "en": "\n\n".join((
+            f"Use Locket MCP (Streamable HTTP `{url}`). If setup is needed, use secure input for this connection's `{env_var}` as the Bearer token."
+            + (f" Local stdio:{stdio}" if stdio else ""),
+            f"First call `get_my_permissions`{identity_en}. Follow its `instructions`, `allowed_tools`, `sync_policy`, and `pending_actions`, and apply any `_locket_update`.",
+            f"Configured scopes (MCP reports the current policy): {configured or 'none selected'}. Sync: {', '.join(en for _, en in sync_labels) or 'off'}.",
+        )),
+    }
+
+
 def agent_prompt(
     scopes: Iterable[str],
     sync_policy: dict[str, Any] | None = None,

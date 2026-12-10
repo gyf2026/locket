@@ -44,9 +44,9 @@ from .connect import (
     LOCAL_CLIENTS,
     ONLINE_CLIENT_META,
     ONLINE_CLIENTS,
-    agent_prompt,
     client_setups,
     client_supports,
+    connection_prompt,
     mcp_url,
 )
 from .asr_models import (
@@ -840,27 +840,18 @@ class AdminService:
         scopes: Iterable[str],
         sync_config: dict[str, Any] | None = None,
         *,
-        url: str | None = None,
+        url: str,
         stdio: bool = False,
         name: str | None = None,
     ) -> tuple[dict[str, str], dict[str, str]]:
         global_inst = self.store.get_global_instructions()
         gz = (global_inst.get("zh") or "").strip()
         ge = (global_inst.get("en") or "").strip()
-        try:
-            generated = agent_prompt(
-                scopes,
-                sync_policy=sync_config,
-                timezone=self.rt.cfg.timezone,
-                url=url,
-                stdio=stdio,
-                server_dir=SERVER_DIR if stdio else None,
-                name=name,
-                global_zh=gz,
-                global_en=ge,
-            )  # type: ignore[call-arg]
-        except TypeError:
-            generated = agent_prompt(scopes)
+        generated = connection_prompt(scopes, sync_config, url=url, name=name, server_dir=SERVER_DIR if stdio else None)
+        if gz:
+            generated["zh"] += f"\n\n【全局规则】\n{gz}"
+        if ge:
+            generated["en"] += f"\n\n[Global Rules]\n{ge}"
         zh_custom = ((sync_config or {}).get("custom_prompt_zh") or "").strip()
         en_custom = ((sync_config or {}).get("custom_prompt_en") or "").strip()
         eff_zh = f"{zh_custom}\n\n【全局规则】\n{gz}" if (zh_custom and gz) else (zh_custom or generated["zh"])
@@ -1005,10 +996,13 @@ class AdminService:
         sync_policy: dict[str, Any] | None = None,
         client: str | None = None,
         via: str | None = None,
+        name: str | None = None,
     ) -> dict[str, str]:
         self._admin(p)
         if not isinstance(scopes, list):
             raise InvalidInput("scopes 应为字符串列表")
+        if name and not TOKEN_NAME.fullmatch(name):
+            raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
         if scopes:
             try:
                 validate_scopes(scopes, allow_owner=False)
@@ -1017,7 +1011,7 @@ class AdminService:
         policy_args = _parse_sync_policy(sync_policy)
         fake_sync = {**self.store._default_sync_config("preview"), **policy_args}
         url, stdio = self._resolve_mcp_target(p, client, via)
-        generated, _ = self._build_prompts(scopes, fake_sync, url=url, stdio=stdio)
+        generated, _ = self._build_prompts(scopes, fake_sync, url=url, stdio=stdio, name=name)
         return generated
 
     def rotate_connection(self, p: Principal, name: str, via: str | None = None) -> dict[str, Any]:

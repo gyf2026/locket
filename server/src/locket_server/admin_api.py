@@ -366,7 +366,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"))),  # fmt: skip
         ("POST", "/connections/preview_prompt", lambda p, b: a.preview_connection_prompt(
             p, _list(b, "scopes") or [], sync_policy=b.get("sync_policy"),
-            client=_str(b, "client"), via=_str(b, "via"))),  # fmt: skip
+            client=_str(b, "client"), via=_str(b, "via"), name=_str(b, "name"))),  # fmt: skip
         ("POST", "/connections/rotate", lambda p, b: a.rotate_connection(p, str(b.get("name", "")), _str(b, "via"))),
         ("POST", "/connections/revoke", lambda p, b: a.revoke_connection(p, str(b.get("name", "")))),
         # 跨客户端工作项目与结构化画像

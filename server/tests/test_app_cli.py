@@ -192,7 +192,7 @@ def test_connect_cli(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.Mon
     code, out, err = run_cli(["connect", "add", "claude-code", "--scope", "read,write"], capsys)
     assert code == 0, err
     assert "claude mcp add --transport http locket http://127.0.0.1:8765/mcp" in out
-    assert "query_facts" in out and "lk_" in out and "stdio" not in out
+    assert "get_my_permissions" in out and "lk_" in out and "stdio" not in out
     code, out, _ = run_cli(["connect", "list"], capsys)
     assert "claude-code" in out and "read,write" in out and "local" in out
     code, out, _ = run_cli(["connect", "rotate", "claude-code"], capsys)

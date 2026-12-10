@@ -120,7 +120,8 @@ def test_owner_creates_several_connections(rt: Runtime) -> None:
     b = admin.create_connection(OWNER, "kiro", ["read"], "local")
     assert (a["name"], b["name"]) == ("kiro", "kiro-2")
     assert a["url"] == "https://mac.tailnet.ts.net:8443/mcp" and a["token"] in a["setup"]["json"]
-    assert "report" in a["prompt"]["en"] and "don't try to write" in b["prompt"]["en"]
+    assert "`write`" in a["prompt"]["en"] and "`write`" not in b["prompt"]["en"]
+    assert "`get_my_permissions`" in a["prompt"]["en"] and "`get_my_permissions`" in b["prompt"]["en"]
     listed = {c["name"]: c for c in admin.list_connections(OWNER)}
     assert listed["kiro"]["via"] == "tailscale" and listed["kiro"]["client"] == "kiro" and listed["kiro"]["created_by"] == "owner"
     assert "token" not in listed["kiro"]
@@ -133,7 +134,7 @@ def test_update_rotate_revoke(rt: Runtime) -> None:
     assert rt.store.verify_token(first["token"]).scopes == {"read", "write", "delete"}  # type: ignore[union-attr]
     again = admin.rotate_connection(OWNER, "cursor")
     assert rt.store.verify_token(first["token"]) is None and again["token"] != first["token"]
-    assert "delete_fact" in again["prompt"]["en"] and again["setup"]["link"].startswith("cursor://")
+    assert "`delete`" in again["prompt"]["en"] and again["setup"]["link"].startswith("cursor://")
     admin.revoke_connection(OWNER, "cursor")
     assert rt.store.verify_token(again["token"]) is None
     with pytest.raises(InvalidInput):

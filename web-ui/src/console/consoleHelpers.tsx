@@ -114,6 +114,7 @@ export const INFO_CATEGORIES = [
   "work",
   "commitments",
   "memory",
+  "transcript",
 ] as const;
 
 export type InfoCategory = (typeof INFO_CATEGORIES)[number];
@@ -194,8 +195,6 @@ export function expandScopesForEditor(rawScopes: string[]): string[] {
       for (const cat of INFO_CATEGORIES) out.add(`${cat}:write`);
     } else if (sc === "delete") {
       out.add("delete:own");
-    } else if (sc === "transcript:read") {
-      out.add("memory:read");
     } else {
       out.add(sc);
     }
@@ -235,6 +234,7 @@ export function categoryLabel(cat: InfoCategory, t: TranslateFn): { title: strin
     work: { title: t("项目与工作进展"), hint: t("读取近期关注和项目进展，或上报工作记录") },
     commitments: { title: t("待办与决定"), hint: t("待办事项、承诺与决定核销") },
     memory: { title: t("日常记忆与观察"), hint: t("录音转写结果与整理摘要、交谈记忆与观察笔记") },
+    transcript: { title: t("原始录音与转写"), hint: t("读取原始录音与转写依据，或上传录音材料") },
   };
   return map[cat];
 }
