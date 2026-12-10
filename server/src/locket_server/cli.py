@@ -249,7 +249,7 @@ def cmd_ingest(args: argparse.Namespace, cfg: Config) -> int:
 
 def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
     from .admin import AdminService, ConfigOnlyRuntime
-    from .app import build_semantic
+    from .app import _SemanticEmbedder, build_semantic
     from .mcp_server import build_mcp
     from .service import MemoryService
     from .status import build_status
@@ -263,6 +263,7 @@ def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
         return 2
     service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
     service.semantic = build_semantic(cfg, store)  # 只查询;下载模型和补索引由 serve 进程负责
+    service.context.embedder = _SemanticEmbedder(service.semantic)
     admin = AdminService(store, ConfigOnlyRuntime(cfg)) if "admin" in principal.scopes else None
     mcp = build_mcp(service, store.verify_token, default=principal, admin=admin)
     log.info("MCP stdio 已启动,身份 %s,权限 %s", principal.name, ",".join(sorted(principal.scopes)))
@@ -713,6 +714,25 @@ def cmd_backup(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def cmd_context(args: argparse.Namespace, cfg: Config) -> int:
+    from .store import Store
+
+    if args.context_command == "reset":
+        if not args.yes:
+            answer = input("确认清空所有上下文表(ctx_*,将先自动备份)? [y/N] ").strip().lower()
+            if answer not in {"y", "yes"}:
+                print("已取消。")
+                return 0
+        store = Store(cfg.db_path, cfg.audio_dir)
+        try:
+            backup_path = store.reset_context_tables()
+            print(f"已备份到 {backup_path} 并重置上下文表。")
+            return 0
+        finally:
+            store.close()
+    return 2
+
+
 def cmd_restore_backup(args: argparse.Namespace) -> int:
     from .recovery import restore_snapshot
 
@@ -911,6 +931,11 @@ def build_parser() -> argparse.ArgumentParser:
     backup.add_argument("--restore", metavar="文件", help="恢复 SQLite 快照")
     backup.add_argument("--into", metavar="新目录", help="恢复目标数据目录")
     backup.set_defaults(func=cmd_backup)
+
+    ctx = sub.add_parser("context", help="跨 Agent 上下文管理").add_subparsers(dest="context_command", required=True)
+    creset = ctx.add_parser("reset", help="备份后清空并重建所有 ctx_* 上下文表(保留令牌、设置与录音)")
+    creset.add_argument("--yes", "-y", action="store_true", help="跳过交互确认")
+    creset.set_defaults(func=cmd_context)
 
     status = sub.add_parser("status", help="查看服务状态")
     status.add_argument("--json", action="store_true")

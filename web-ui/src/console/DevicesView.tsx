@@ -238,8 +238,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     }
   };
 
-  const openRecordings = (name: string) =>
-    navigateTo(`#/journal/sources?${new URLSearchParams({ selected: name })}`);
+  const openRecordings = (_name: string) =>
+    navigateTo("#/journal/timeline?section=transcript");
 
   const handleSaveCacheMinutes = async (minutes: number) => {
     setSavingCache(true);

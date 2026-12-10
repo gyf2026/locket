@@ -20,7 +20,7 @@ function isDismissed(): boolean {
 
 function nextStep(status: StatusResponse): { title: string; detail: string; route?: string; organize?: boolean } {
   if (status.counts.summaries + status.counts.conversations > 0) {
-    return { title: "找回第一条记忆", detail: "在搜索页输入刚才录音里说过的关键词。", route: "#/journal/search" };
+    return { title: "找回第一条记忆", detail: "在上下文与事实页搜索刚才录音或上报的内容。", route: "#/journal/context" };
   }
   if (status.counts.segments > 0) {
     return status.privacy.llm.mode === "off"
@@ -66,7 +66,7 @@ export function OnboardingCard({ live }: { live: LiveStatusState }) {
     >
       {route ? (
         <Button size="sm" variant="primary" onClick={() => {
-          if (route === "#/journal/search") dismiss();
+          if (route === "#/journal/context") dismiss();
           navigateTo(route);
         }}>
           {t(next.title)}<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

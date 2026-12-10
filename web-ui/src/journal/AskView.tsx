@@ -151,6 +151,10 @@ export function AskView({ live, onInspect }: AskViewProps) {
   };
 
   const openCitation = async (cit: CitationItem) => {
+    if (cit.id.startsWith("ctx:")) {
+      navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", q: cit.title || "" })}`);
+      return;
+    }
     setOpeningCitationId(cit.id);
     try {
       const res = await apiGet<{ items: MemoryItem[] }>(

@@ -204,3 +204,23 @@ def test_connect_cli(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.Mon
     assert info["setup"]["link"].startswith("cursor://") and info["prompt"]["en"]
     assert run_cli(["connect", "revoke", "claude-code"], capsys)[0] == 0
     assert run_cli(["connect", "revoke", "claude-code"], capsys)[0] == 2
+
+
+def test_context_reset_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    cfg = load_config()
+    store = Store(cfg.db_path, cfg.audio_dir)
+    store.add_token("kiro", ["work:read"], client="kiro", via="local")
+    with store._tx() as c:
+        c.execute("INSERT INTO ctx_entities(kind, canonical_name, norm_name, created_at, updated_at)"
+                  " VALUES ('project', 'Locket', 'locket', '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z')")
+    store.close()
+
+    code, out, err = run_cli(["context", "reset", "--yes"], capsys)
+    assert code == 0, err
+    assert "重置上下文表" in out
+    reopened = Store(cfg.db_path, cfg.audio_dir)
+    try:
+        assert reopened._query("SELECT COUNT(*) FROM ctx_entities")[0][0] == 0
+        assert [t.name for t in reopened.list_tokens()] == ["kiro"]
+    finally:
+        reopened.close()

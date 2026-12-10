@@ -52,6 +52,10 @@ def test_answers_with_tool_results(store: Store) -> None:
     assistant = fake.requests[1]["messages"][-2]
     assert assistant["tool_calls"][0]["function"]["name"] == "recent"
     assert {t["function"]["name"] for t in fake.requests[0]["tools"]} == {
+        "query_facts",
+        "resolve_entity",
+        "get_handoff",
+        "get_evidence",
         "search_memory",
         "recent",
         "list_between",
@@ -124,3 +128,19 @@ def test_history_kept_between_questions(store: Store) -> None:
     agent.ask("第二问")
     roles = [m["role"] for m in fake.requests[1]["messages"]]
     assert roles == ["system", "user", "assistant", "user"]
+
+
+def test_ask_queries_context_facts_and_records_citations(store: Store) -> None:
+    svc = MemoryService(store, SH, now_fn=lambda: NOW)
+    svc.context.report(OWNER, items=[{
+        "type": "decision",
+        "statement": "Locket 下一步用 FastMCP",
+        "entities": [{"name": "Locket", "kind": "project"}],
+        "confirmed": True,
+    }])
+    fake = FakeChatClient([call("query_facts", entity="Locket"), "决定用 FastMCP [ctx:1]。"])
+    agent = MemoryAgent(svc, OWNER, fake, now_fn=lambda: NOW)
+    result = agent.ask("Locket 做了什么决定")
+    assert "FastMCP" in result.answer
+    assert [c["id"] for c in result.citations] == ["ctx:1"]
+    assert "Locket 下一步用 FastMCP" in fake.requests[1]["messages"][-1]["content"]

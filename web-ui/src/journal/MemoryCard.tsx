@@ -105,7 +105,7 @@ export function MemoryCard({
       onSourceClick(name);
       return;
     }
-    navigateTo(`#/journal/sources?${new URLSearchParams({ selected: name })}`);
+    navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", q: name })}`);
   };
 
   const renderSourceIcon = (name: string, kind: string) => {
@@ -128,8 +128,8 @@ export function MemoryCard({
       onTagClick(type, value);
       return;
     }
-    const qs = new URLSearchParams({ [type]: value });
-    navigateTo(`#/journal/search?${qs.toString()}`);
+    const qs = new URLSearchParams({ tab: "facts", entity: value });
+    navigateTo(`#/journal/context?${qs.toString()}`);
   };
 
   const handleDelete = async () => {

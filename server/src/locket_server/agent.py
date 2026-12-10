@@ -16,26 +16,90 @@ from .timeutil import utcnow
 
 MAX_STEPS = 6
 
-SYSTEM_PROMPT = """你是 Locket 的记忆整理助手,帮用户查找和管理自己的记忆。
+SYSTEM_PROMPT = """你是 Locket 的记忆与上下文助手,帮用户查找、核对并管理自己的记录。
 现在是 {now}(时区 {tz})。用户说的「今天」「昨天」「刚才」都按这个时区理解。
-记忆包括:设备听到的语音转写(kind=segment,speaker=me 是用户本人、other 是其他人)、定时摘要(summary)、
-交谈记忆(conversation,含决定、用户的待办 my_todos、对方答应的事 their_commitments)、Agent 写入的观察(observation)和长期画像(profile)。
-记忆带主题、人物和来源标签。问某个主题或某个人时,先用 list_tags 查到准确名称,再用 search_memory 的 topic、person 筛选;问某个设备或 Agent 的内容时,先用 list_sources 查来源名,再用 search_memory 的 source 筛选。
-问待办、承诺或决定时可用 list_commitments。
-问某一天发生了什么时用 get_day。
-每条记忆有 id(s: 开头是转写,m: 开头是其他记忆)、时间和来源。检索时优先用短关键词,别名或同义词放在 alternatives。
-核对谁说了什么时,调用 get_conversation 查原文,优先采用 speaker_confirmed 的标记。needs_refresh 表示摘要等待重整。
+Locket 中有两层数据:
+1. 结构化事实与项目交接(ctx_facts):包括项目目标/进展/决定/阻塞/下一步、待办/约定/承诺、偏好/人物画像/事件/备注,以及多客户端上报的事实。
+   - 问项目进展、交接、阻塞或最近做到哪时,优先用 get_handoff。
+   - 问某个人、项目、主题的事实、决定、待办、习惯或跨设备汇报时,优先用 query_facts(遇到重名对象用 resolve_entity 确认,不要代猜;需要看上报原文或依据时用 get_evidence)。
+2. 语音转写与日常记忆:设备听到的语音转写(s: 开头)、定时摘要(summary)、交谈记忆(conversation)。
+   - 问某天发生了什么、核对谁说了什么或语音原文时,用 get_day、search_memory、get_conversation;保存/删除录音和旧记忆用 keep_audio、propose_delete、propose_delete_range。
 
 规则:
-- 只根据工具返回的内容回答,不要编造。找不到就直说。回答时提到时间和来源,尽量附上对应的记忆编号(例如 [m:12]),方便用户点击查看原文。
+- 只根据工具返回的内容回答,不要编造。找不到就直说。如果工具返回 resolution=ambiguous,请列出候选向用户追问。
+- 回答时尽量附上来源编号:结构化事实附 [ctx:<id>],记忆/转写附 [m:<id>] 或 [s:<id>],方便用户点开查看。
 - 工具里的时间参数用 ISO 8601,可以只写日期(2026-11-24)或不带时区的本地时间(2026-11-24T15:00)。
-- 用户要求删除时,先用检索工具找到对应条目,再调用 propose_delete 列出要删的 id。
-  propose_delete 不会真正删除,用户确认后才会删。不要说「已删除」。
-- 用户要求删除一整段时间(如「昨天下午的内容」)时,调用 propose_delete_range,同样等用户确认。
-- 用户要求保存某段录音时,先找到对应的转写(s: 开头的 id),再调用 keep_audio。
+- 用户要求删除时,先用检索工具找到对应条目,再调用 propose_delete 列出要删的 id。propose_delete 不会真正删除,用户确认后才会删。不要说「已删除」。
 - 用用户提问的语言回答,简短直接。"""
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "query_facts",
+            "description": "查询结构化上下文事实(项目进展、决定、阻塞、待办、约定、偏好、人物事件等),带对象消歧、状态权重和缺口提示。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity": {"type": "string", "description": "对象名称(如人名、项目名)"},
+                    "entity_id": {"type": "integer", "description": "已知对象 id"},
+                    "kind": {"type": "string", "enum": ["person", "project", "place", "event", "topic", "other"]},
+                    "with_entities": {"type": "array", "items": {"type": "string"}, "description": "共现对象名,辅助重名消歧"},
+                    "types": {"type": "array", "items": {"type": "string"}},
+                    "states": {"type": "array", "items": {"type": "string"}},
+                    "since": {"type": "string"},
+                    "until": {"type": "string"},
+                    "text": {"type": "string", "description": "关键词或语义检索词"},
+                    "include_closed": {"type": "boolean", "default": False},
+                    "limit": {"type": "integer", "default": 20},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resolve_entity",
+            "description": "把人名、项目名等指代词解析为系统内已确认或唯一的实体;若存在多个同名候选会返回 ambiguous。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["person", "project", "place", "event", "topic", "other"]},
+                    "with_entities": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_handoff",
+            "description": "获取某个项目的交接状态面板:目标、决定、阻塞、下一步、近期进展、已完成与冲突待核对项。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string"},
+                    "repo": {"type": "string"},
+                    "entity_id": {"type": "integer"},
+                    "days": {"type": "integer", "default": 14},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_evidence",
+            "description": "读取某个依据 material_id 对应的原始上报正文与关联事实 id。",
+            "parameters": {
+                "type": "object",
+                "properties": {"material_id": {"type": "integer"}},
+                "required": ["material_id"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -191,6 +255,10 @@ class AgentResult:
 
 
 TOOL_LABELS: dict[str, str] = {
+    "query_facts": "正在查询结构化事实",
+    "resolve_entity": "正在解析对象",
+    "get_handoff": "正在读取项目交接",
+    "get_evidence": "正在核对原始依据",
     "search_memory": "正在检索记忆",
     "list_tags": "正在查询主题与人物标签",
     "list_sources": "正在查询记忆来源",
@@ -317,7 +385,7 @@ class MemoryAgent:
     def _run_tool(self, call: ToolCall) -> Message:
         try:
             result = self._dispatch(call.name, call.arguments)
-        except (InvalidInput, PermissionDenied, TypeError) as err:
+        except (InvalidInput, PermissionDenied, TypeError, ValueError, KeyError) as err:
             result = {"error": str(err)}
         self._record_seen(call.name, result)
         return {"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)}
@@ -325,6 +393,16 @@ class MemoryAgent:
     def _record_seen(self, tool_name: str, result: Any) -> None:
         if not isinstance(result, dict):
             return
+        if tool_name == "query_facts" and isinstance(result.get("hits"), list):
+            for h in result["hits"]:
+                if isinstance(h, dict) and h.get("id"):
+                    self._add_fact_citation(h)
+        if tool_name == "get_handoff":
+            for key in ("goal", "decisions", "blockers", "next", "recent_progress", "completed", "disputed"):
+                if isinstance(result.get(key), list):
+                    for h in result[key]:
+                        if isinstance(h, dict) and h.get("id"):
+                            self._add_fact_citation(h)
         candidates: list[dict[str, Any]] = []
         if isinstance(result.get("items"), list):
             if tool_name == "list_commitments":
@@ -354,10 +432,23 @@ class MemoryAgent:
                     "source": item.get("source"),
                 }
 
+    def _add_fact_citation(self, hit: dict[str, Any]) -> None:
+        cid = f"ctx:{hit['id']}"
+        if cid in self._seen:
+            return
+        ents = [e.get("name", "") for e in (hit.get("entities") or []) if isinstance(e, dict) and e.get("name")]
+        self._seen[cid] = {
+            "id": cid,
+            "kind": f"fact:{hit.get('type') or ''}",
+            "title": (hit.get("statement") or "")[:50],
+            "time": hit.get("event_at"),
+            "source": ", ".join(ents) or hit.get("origin") or "",
+        }
+
     def _citations(self, answer: str) -> list[dict[str, Any]]:
         mentioned: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
-        for mid in re.findall(r"\b(?:m|s):\d+\b", answer or ""):
+        for mid in re.findall(r"\b(?:m|s|ctx):\d+\b", answer or ""):
             if mid in self._seen and mid not in seen_ids:
                 seen_ids.add(mid)
                 mentioned.append(self._seen[mid])
@@ -369,6 +460,38 @@ class MemoryAgent:
 
     def _dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         p, svc = self.principal, self.service
+        if name == "query_facts":
+            return svc.context.query_facts(
+                p,
+                entity=str(args.get("entity") or ""),
+                entity_id=int(args["entity_id"]) if args.get("entity_id") is not None else None,
+                kind=str(args.get("kind") or ""),
+                with_entities=args.get("with_entities"),
+                types=args.get("types"),
+                states=args.get("states"),
+                since=args.get("since"),
+                until=args.get("until"),
+                text=str(args.get("text") or ""),
+                include_closed=bool(args.get("include_closed", False)),
+                limit=int(args.get("limit", 20)),
+            )
+        if name == "resolve_entity":
+            return svc.context.resolve_entity(
+                p,
+                str(args.get("name") or ""),
+                kind=str(args.get("kind") or ""),
+                with_entities=args.get("with_entities"),
+            )
+        if name == "get_handoff":
+            return svc.context.get_handoff(
+                p,
+                project=str(args.get("project") or ""),
+                repo=str(args.get("repo") or ""),
+                entity_id=int(args["entity_id"]) if args.get("entity_id") is not None else None,
+                days=int(args.get("days", 14)),
+            )
+        if name == "get_evidence":
+            return svc.context.get_evidence(p, material_id=int(args["material_id"]))
         if name == "search_memory":
             return {"items": svc.search_memory(p, str(args.get("query", "")), args.get("since"), args.get("until"),
                                                int(args.get("limit", 20)), args.get("kind"), args.get("topic"),

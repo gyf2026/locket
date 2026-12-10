@@ -583,7 +583,7 @@ export function TimelineView({
                   key={`dt:${tp.name}`}
                   type="button"
                   onClick={() =>
-                    navigateTo(`#/journal/search?${new URLSearchParams({ topic: tp.name })}`)
+                    navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", entity: tp.name })}`)
                   }
                   className="rounded-full bg-[var(--bg-secondary)] px-2 py-0.5 text-xs text-[var(--text-muted)] hover:text-[var(--accent)] cursor-pointer"
                 >
@@ -595,7 +595,7 @@ export function TimelineView({
                   key={`dp:${p.name}`}
                   type="button"
                   onClick={() =>
-                    navigateTo(`#/journal/search?${new URLSearchParams({ person: p.name })}`)
+                    navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", entity: p.name })}`)
                   }
                   className="rounded-full bg-[var(--accent-soft)]/60 px-2 py-0.5 text-xs text-[var(--accent)] cursor-pointer"
                 >
@@ -961,7 +961,11 @@ export function TimelineView({
             </span>
           }
           actions={
-            <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/profile")}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => navigateTo("#/journal/context?tab=facts&types=preference")}
+            >
               {t("查看完整画像")}
             </Button>
           }

@@ -219,7 +219,7 @@
 
 ### 管理后台上下文接口（`/api/admin/context/*`）
 
-- `GET /api/admin/context/facts`、`/entities`、`/evidence`、`/changes`、`/handoff`、`/duplicates`、`/metrics`、`/fact/edits`
+- `GET /api/admin/context/facts`、`/entities`、`/evidence`、`/changes`、`/handoff`、`/duplicates`、`/metrics`、`/materials/status`、`/fact/edits`
 - `POST /api/admin/context/confirm`、`/fact/update`、`/fact/delete`、`/entity/alias`、`/entity/update`、`/entity/merge`、`/feedback`、`/report`、`/retry_failed`
-- 网页端由用户本人操作，敏感事实**不折叠显示**（仅带「敏感」标签），实体合并只能由用户在网页确认。
+- 网页端已切换至新版视图（`#/journal/context`、`#/journal/ask`、`#/journal/timeline`），旧版 `projects`/`commitments`/`search` 等路由自动重定向至 `#/journal/context`，快捷手记弹窗（`QuickNoteModal`）直接通过 `POST /api/admin/context/report` 入库；敏感事实**不折叠显示**（仅带「敏感」标签），实体合并只能由用户在网页确认。
 - 模型整理规则仍通过 `GET/POST /api/admin/memory_rules` 与 `POST /api/admin/memory_rules/reset` 维护，同时作用于传统整理与 `ContextOrganizer`。

@@ -1,4 +1,4 @@
-"""Schema v19 升级与 ctx_* 重置测试: 保留令牌/设置/声纹, 自动备份后重建上下文表。"""
+"""Schema v20 升级与 ctx_* 重置测试: 保留令牌/设置/声纹, 自动备份后重建上下文表。"""
 
 from __future__ import annotations
 
@@ -10,12 +10,12 @@ from locket_server.store import SCHEMA_VERSION, Store
 from locket_server.timeutil import utcnow
 
 
-def test_fresh_db_starts_at_v19_with_ctx_tables(tmp_path: Path) -> None:
+def test_fresh_db_starts_at_v20_with_ctx_tables(tmp_path: Path) -> None:
     db = tmp_path / "fresh.sqlite3"
     s = Store(db, tmp_path / "audio")
     try:
         ver = int(s._query("PRAGMA user_version")[0][0])
-        assert ver == SCHEMA_VERSION == 19
+        assert ver == SCHEMA_VERSION == 20
         tables = {
             r[0]
             for r in s._query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ctx_%'")
@@ -26,7 +26,7 @@ def test_fresh_db_starts_at_v19_with_ctx_tables(tmp_path: Path) -> None:
         s.close()
 
 
-def test_v18_upgrades_to_v19_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
+def test_v18_upgrades_to_v20_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
     db = tmp_path / "v18.sqlite3"
     old = Store(db, tmp_path / "audio")
     old.add_token("kiro", ["work:read", "work:write"], client="kiro", via="local")
@@ -42,11 +42,48 @@ def test_v18_upgrades_to_v19_with_backup_and_preserves_tokens(tmp_path: Path) ->
 
     upgraded = Store(db, tmp_path / "audio")
     try:
-        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 19
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 20
         assert [t.name for t in upgraded.list_tokens()] == ["kiro"]
-        backups = list((tmp_path / "backups").glob("before-v19-*.sqlite3"))
+        backups = list((tmp_path / "backups").glob("before-v20-*.sqlite3"))
         assert len(backups) == 1
         assert sqlite3.connect(backups[0]).execute("PRAGMA user_version").fetchone()[0] == 18
+    finally:
+        upgraded.close()
+
+
+def test_v19_upgrades_to_v20_and_backfills_ctx_changes(tmp_path: Path) -> None:
+    db = tmp_path / "v19.sqlite3"
+    old = Store(db, tmp_path / "audio")
+    repo = ContextRepo(old)
+    now = utcnow()
+    with old._tx() as c:
+        c.execute("DROP TABLE ctx_changes")
+        c.execute(
+            "CREATE TABLE ctx_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, fact_id INTEGER NOT NULL,"
+            " from_state TEXT, to_state TEXT NOT NULL, at TEXT NOT NULL, actor TEXT NOT NULL, note TEXT NOT NULL DEFAULT '')"
+        )
+        fid = repo.create_entity(c, kind="project", name="Locket", now=now)
+        c.execute(
+            "INSERT INTO ctx_facts(id, type, category, statement, topic_key, event_at, received_at, state,"
+            " origin, sensitivity, owner_token, source_client, updated_at)"
+            " VALUES (7, 'goal', 'work', '上线 v20', '', ?, ?, 'confirmed', 'agent_reported', 'normal', 'k', 'k', ?)",
+            (now.isoformat(), now.isoformat(), now.isoformat()),
+        )
+        c.execute("INSERT INTO ctx_fact_entities(fact_id, entity_id) VALUES (7, ?)", (fid,))
+        c.execute(
+            "INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note) VALUES (7, NULL, 'confirmed', ?, 'k', 'created')",
+            (now.isoformat(),),
+        )
+    old._conn.execute("PRAGMA user_version = 19")
+    old.close()
+
+    upgraded = Store(db, tmp_path / "audio")
+    try:
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 20
+        row = upgraded._query("SELECT category, sensitivity, fact_type, statement FROM ctx_changes WHERE fact_id = 7")[0]
+        assert (row["category"], row["sensitivity"], row["fact_type"], row["statement"]) == (
+            "work", "normal", "goal", "上线 v20"
+        )
     finally:
         upgraded.close()
 

@@ -10,17 +10,9 @@ import type { MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type JournalView, type ParsedRoute } from "../router";
 import { AskView } from "./AskView";
-import { CommitmentsView } from "./CommitmentsView";
 import { ContextView } from "./ContextView";
 import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawer";
-import { PeopleView } from "./PeopleView";
-import { RecentFocusView } from "./RecentFocusView";
-import { ProfileView } from "./ProfileView";
-import { ProjectsView } from "./ProjectsView";
-import { SearchView } from "./SearchView";
-import { SourcesView } from "./SourcesView";
 import { TimelineView } from "./TimelineView";
-import { TopicsView } from "./TopicsView";
 
 export interface ModeAppProps {
   route: ParsedRoute;
@@ -125,58 +117,7 @@ export function JournalApp({
   const renderView = (view: string) => {
     const r = routeFor(view);
     switch (view) {
-      case "context":
-        return <ContextView refreshSignal={refreshSignal + externalRefreshSignal} />;
-      case "projects":
-        return (
-          <ProjectsView
-            selectedParam={r.params.get("selected")}
-            refreshSignal={refreshSignal + externalRefreshSignal}
-          />
-        );
-      case "topics":
-        return (
-          <TopicsView
-            selectedParam={r.params.get("selected")}
-            updatedMemory={updatedMemory}
-            onInspect={handleInspect}
-          />
-        );
-      case "people":
-        return (
-          <PeopleView
-            selectedParam={r.params.get("selected")}
-            updatedMemory={updatedMemory}
-            onInspect={handleInspect}
-          />
-        );
-      case "sources":
-        return (
-          <SourcesView
-            selectedParam={r.params.get("selected")}
-            updatedMemory={updatedMemory}
-            onInspect={handleInspect}
-          />
-        );
-      case "commitments":
-        return <CommitmentsView updatedMemory={updatedMemory} onInspect={handleInspect} />;
-      case "search":
-        return (
-          <SearchView
-            params={r.params}
-            live={live}
-            updatedMemory={updatedMemory}
-            onInspect={handleInspect}
-          />
-        );
-      case "ask":
-        return <AskView live={live} onInspect={handleInspect} />;
-      case "recent-focus":
-        return <RecentFocusView refreshSignal={refreshSignal} onInspect={handleInspect} />;
-      case "profile":
-        return <ProfileView updatedMemory={updatedMemory} onInspect={handleInspect} />;
       case "timeline":
-      default:
         return (
           <TimelineView
             key={timelineKey(r)}
@@ -190,6 +131,11 @@ export function JournalApp({
             onOpenQuickNote={onOpenQuickNote}
           />
         );
+      case "ask":
+        return <AskView live={live} onInspect={handleInspect} />;
+      case "context":
+      default:
+        return <ContextView params={r.params} refreshSignal={refreshSignal + externalRefreshSignal} />;
     }
   };
 

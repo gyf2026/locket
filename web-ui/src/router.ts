@@ -2,18 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 export type AppMode = "journal" | "console";
 
-export type JournalView =
-  | "timeline"
-  | "context"
-  | "projects"
-  | "topics"
-  | "people"
-  | "sources"
-  | "commitments"
-  | "search"
-  | "ask"
-  | "profile"
-  | "recent-focus";
+export type JournalView = "context" | "ask" | "timeline";
 export type ConsoleView = "overview" | "models" | "capture" | "agents" | "devices" | "system";
 
 export interface ParsedRoute {
@@ -23,19 +12,7 @@ export interface ParsedRoute {
   hash: string;
 }
 
-const JOURNAL_VIEWS = new Set<string>([
-  "timeline",
-  "context",
-  "projects",
-  "topics",
-  "people",
-  "sources",
-  "commitments",
-  "search",
-  "ask",
-  "profile",
-  "recent-focus",
-]);
+const JOURNAL_VIEWS = new Set<string>(["context", "ask", "timeline"]);
 const CONSOLE_VIEWS = new Set<string>(["overview", "models", "capture", "agents", "devices", "system"]);
 
 function buildHash(path: string, params?: URLSearchParams): string {
@@ -58,7 +35,7 @@ function captureDestination(params: URLSearchParams): string {
 export function resolveLegacyHash(rawHash: string): string | null {
   const clean = rawHash.trim();
   if (!clean || clean === "#" || clean === "#/" || clean === "/") {
-    return "#/journal/timeline";
+    return "#/journal/context";
   }
 
   const withoutHash = clean.startsWith("#") ? clean.slice(1) : clean;
@@ -68,14 +45,46 @@ export function resolveLegacyHash(rawHash: string): string | null {
   const params = new URLSearchParams(rawQuery);
 
   if (rawPath === "" || rawPath === "/") {
-    return "#/journal/timeline";
+    return "#/journal/context";
   }
 
   // Already canonical?
   const parts = rawPath.split("/").filter(Boolean);
   if (parts[0] === "journal") {
-    const v = parts[1] || "timeline";
-    return JOURNAL_VIEWS.has(v) ? null : buildHash("/journal/timeline", params);
+    const v = parts[1] || "context";
+    if (JOURNAL_VIEWS.has(v)) return null;
+    if (v === "projects") {
+      const next = new URLSearchParams({ tab: "handoff" });
+      const sel = params.get("selected");
+      if (sel && /^\d+$/.test(sel)) next.set("entity_id", sel);
+      else if (sel) next.set("entity", sel);
+      return buildHash("/journal/context", next);
+    }
+    if (v === "commitments") {
+      return buildHash("/journal/context", new URLSearchParams({ tab: "facts", types: "todo,commitment,decision" }));
+    }
+    if (v === "topics" || v === "people") {
+      const next = new URLSearchParams({ tab: "entities", kind: v === "topics" ? "topic" : "person" });
+      if (params.get("selected")) next.set("q", params.get("selected") || "");
+      return buildHash("/journal/context", next);
+    }
+    if (v === "search") {
+      const next = new URLSearchParams({ tab: "facts" });
+      const q = params.get("q");
+      const ent = params.get("entity") || params.get("person") || params.get("topic") || params.get("source");
+      if (q) next.set("q", q);
+      if (ent) next.set("entity", ent);
+      return buildHash("/journal/context", next);
+    }
+    if (v === "sources") {
+      const next = new URLSearchParams({ tab: "facts" });
+      if (params.get("selected")) next.set("q", params.get("selected") || "");
+      return buildHash("/journal/context", next);
+    }
+    if (v === "profile" || v === "recent-focus") {
+      return buildHash("/journal/context", new URLSearchParams({ tab: "facts" }));
+    }
+    return buildHash("/journal/context", params);
   }
   if (parts[0] === "console") {
     const v = parts[1] || "overview";
@@ -87,7 +96,11 @@ export function resolveLegacyHash(rawHash: string): string | null {
   switch (parts[0]) {
     case "memories": {
       if (params.get("q") || params.get("topic") || params.get("person")) {
-        return buildHash("/journal/search", params);
+        const next = new URLSearchParams({ tab: "facts" });
+        if (params.get("q")) next.set("q", params.get("q") || "");
+        const ent = params.get("person") || params.get("topic");
+        if (ent) next.set("entity", ent);
+        return buildHash("/journal/context", next);
       }
       const next = new URLSearchParams();
       const date = params.get("date");
@@ -122,7 +135,7 @@ export function resolveLegacyHash(rawHash: string): string | null {
       return buildHash("/console/system", params);
     }
     default:
-      return "#/journal/timeline";
+      return "#/journal/context";
   }
 }
 
@@ -135,7 +148,7 @@ export function parseHash(rawHash: string): ParsedRoute {
   const query = qIndex >= 0 ? withoutHash.slice(qIndex + 1) : "";
   const parts = path.split("/").filter(Boolean);
   const mode: AppMode = parts[0] === "console" ? "console" : "journal";
-  const defaultView = mode === "console" ? "overview" : "timeline";
+  const defaultView = mode === "console" ? "overview" : "context";
   const view = parts[1] || defaultView;
   return {
     mode,

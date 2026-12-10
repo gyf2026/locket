@@ -179,7 +179,7 @@ export function TopBar({
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3 sm:gap-5">
           <a
-            href="#/journal/timeline"
+            href="#/journal/context"
             className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)] no-underline"
           >
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)]">
@@ -192,7 +192,7 @@ export function TopBar({
             value={mode}
             ariaLabel={t("Locket 管理后台")}
             onChange={(nextMode) => {
-              navigateTo(nextMode === "console" ? "#/console/overview" : "#/journal/timeline");
+              navigateTo(nextMode === "console" ? "#/console/overview" : "#/journal/context");
             }}
             options={[
               { value: "journal", label: t("记忆仓库") },

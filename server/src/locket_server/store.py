@@ -48,7 +48,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -584,7 +584,7 @@ class Store:
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
             13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16, 16: MIGRATE_V16_TO_V17,
-            17: _migrate_v17_to_v18, 18: _migrate_v18_to_v19,
+            17: _migrate_v17_to_v18, 18: _migrate_v18_to_v19, 19: _migrate_v19_to_v20,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -4775,6 +4775,29 @@ CREATE TABLE IF NOT EXISTS pending_voiceprints (
 CREATE INDEX IF NOT EXISTS pending_voiceprints_status ON pending_voiceprints(status, created_at);
 COMMIT;
 """
+
+
+def _migrate_v19_to_v20(conn: sqlite3.Connection) -> None:
+    """ctx_changes 增加可见性与内容快照列,使已删除事实仍保留审计变更与权限隔离。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(ctx_changes)")}
+    if not cols:
+        return
+    for col, spec in (
+        ("category", "TEXT NOT NULL DEFAULT ''"),
+        ("sensitivity", "TEXT NOT NULL DEFAULT 'normal'"),
+        ("fact_type", "TEXT NOT NULL DEFAULT ''"),
+        ("statement", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE ctx_changes ADD COLUMN {col} {spec}")
+    conn.execute(
+        "UPDATE ctx_changes"
+        " SET category = COALESCE((SELECT category FROM ctx_facts WHERE id = ctx_changes.fact_id), category),"
+        "     sensitivity = COALESCE((SELECT sensitivity FROM ctx_facts WHERE id = ctx_changes.fact_id), sensitivity),"
+        "     fact_type = COALESCE((SELECT type FROM ctx_facts WHERE id = ctx_changes.fact_id), fact_type),"
+        "     statement = COALESCE((SELECT statement FROM ctx_facts WHERE id = ctx_changes.fact_id), statement)"
+        " WHERE fact_type = '' OR category = ''"
+    )
 
 
 def _migrate_v18_to_v19(conn: sqlite3.Connection) -> None:

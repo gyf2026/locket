@@ -22,8 +22,10 @@ A = Principal("agent-a", frozenset({"work:read", "work:write", "memory:read", "m
 class FakeChat:
     def __init__(self, payload: object | Exception) -> None:
         self.payload = payload
+        self.calls: list[list[dict]] = []
 
     def chat(self, messages, tools=None):  # noqa: ANN001
+        self.calls.append(messages)
         if isinstance(self.payload, Exception):
             raise self.payload
         text = self.payload if isinstance(self.payload, str) else json.dumps(self.payload, ensure_ascii=False)
@@ -114,3 +116,26 @@ def test_voice_memories_become_materials_once(svc):
     assert sync_voice_memories(svc) == 0
     m = svc.repo.one("SELECT * FROM ctx_materials")
     assert m["source_type"] == "voice" and m["organize_state"] == "pending" and "review" in m["body"]
+
+
+def test_organizer_receives_known_entities_and_proposes_attrs_and_aliases(svc):
+    with svc.store._tx() as c:
+        eid = svc.repo.create_entity(c, kind="project", name="Locket", now=NOW, attrs={"repo": "github.com/x/locket"})
+    svc.report(A, text="Locket（也叫小L、LocketApp）现在主要用 Python 重构。", occurred_at="2026-12-09T10:00")
+    chat = FakeChat({
+        "items": [{
+            "type": "progress",
+            "statement": "Locket 使用 Python 重构",
+            "entities": [{"name": "Locket", "kind": "project",
+                          "attrs": {"repo": "overwrite-ignored", "lang": "Python"}, "aliases": ["LocketApp"]}],
+        }],
+        "alias_proposals": [{"entity": "Locket", "alias": "小L"}],
+    })
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    user_msg = chat.calls[0][1]["content"]
+    assert "已有活跃对象" in user_msg and "Locket (project)" in user_msg
+    ent = svc.repo.entity(eid)
+    attrs = json.loads(ent["attrs"])
+    assert attrs["repo"] == "github.com/x/locket" and attrs["lang"] == "Python"
+    aliases = {(a["alias"], a["origin"], a["confirmed"]) for a in svc.repo.aliases(eid)}
+    assert aliases == {("LocketApp", "organizer", 0), ("小L", "organizer", 0)}

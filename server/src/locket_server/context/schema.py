@@ -112,7 +112,11 @@ CREATE TABLE IF NOT EXISTS ctx_changes (
     to_state TEXT NOT NULL,
     at TEXT NOT NULL,
     actor TEXT NOT NULL,
-    note TEXT NOT NULL DEFAULT ''
+    note TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    sensitivity TEXT NOT NULL DEFAULT 'normal',
+    fact_type TEXT NOT NULL DEFAULT '',
+    statement TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS ctx_fact_edits (

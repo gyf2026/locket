@@ -45,8 +45,9 @@ def norm(text: str) -> str:
     return _STRIP.sub("", unicodedata.normalize("NFKC", text or "").casefold())
 
 
-def content_hash(token_name: str, occurred_at: str, body: str) -> str:
-    return hashlib.sha256(f"{token_name}\x00{occurred_at}\x00{body}".encode()).hexdigest()
+def content_hash(token_name: str, occurred_at: str, body: str, dedup_extra: str = "") -> str:
+    raw = f"{token_name}\x00{occurred_at}\x00{body}" + (f"\x00{dedup_extra}" if dedup_extra else "")
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 class ContextRepo:
@@ -69,10 +70,11 @@ class ContextRepo:
     def insert_material(
         self, c: sqlite3.Connection, *, source_type: str, source_client: str, token_name: str,
         occurred_at: datetime, received_at: datetime, sensitivity: str, body: str, organize_pending: bool,
+        dedup_extra: str = "",
     ) -> tuple[int, bool]:
         """返回 (id, 是否新建)。相同令牌、事件时间、正文视为重复上报,返回已有 id。"""
         occ = to_iso(occurred_at)
-        h = content_hash(token_name, occ, body)
+        h = content_hash(token_name, occ, body, dedup_extra)
         row = c.execute("SELECT id FROM ctx_materials WHERE content_hash = ?", (h,)).fetchone()
         if row:
             return int(row[0]), False
@@ -167,9 +169,11 @@ class ContextRepo:
             c.execute("INSERT OR IGNORE INTO ctx_fact_entities(fact_id, entity_id) VALUES (?,?)", (fid, eid))
         if material_id is not None:
             c.execute("INSERT OR IGNORE INTO ctx_evidence(fact_id, material_id) VALUES (?,?)", (fid, material_id))
+        cat = FACT_TYPE_CATEGORY[type]
         c.execute(
-            "INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note) VALUES (?,?,?,?,?,?)",
-            (fid, None, state, to_iso(now), actor, "created"),
+            "INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note, category, sensitivity,"
+            " fact_type, statement) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (fid, None, state, to_iso(now), actor, "created", cat, sensitivity, type, statement),
         )
         return fid
 
@@ -189,10 +193,12 @@ class ContextRepo:
         can_confirm: bool, note: str = "",
     ) -> None:
         """唯一的状态修改入口:校验流转是否合法,到 confirmed 必须有确认权限,并写变更日志。"""
-        row = c.execute("SELECT state FROM ctx_facts WHERE id = ?", (fact_id,)).fetchone()
+        row = c.execute(
+            "SELECT state, category, sensitivity, type, statement FROM ctx_facts WHERE id = ?", (fact_id,)
+        ).fetchone()
         if row is None:
             raise StateError("事实不存在", "not_found")
-        cur_state = row[0]
+        cur_state, cat, sens, ftype, stmt = row[0], row[1], row[2], row[3], row[4]
         if to_state == cur_state:
             return
         if to_state not in ALLOWED_TRANSITIONS.get(cur_state, frozenset()):
@@ -201,8 +207,9 @@ class ContextRepo:
             raise StateError("只有用户本人或持 admin 权限的令牌可以确认事实", "confirm_denied")
         c.execute("UPDATE ctx_facts SET state = ?, updated_at = ? WHERE id = ?", (to_state, to_iso(now), fact_id))
         c.execute(
-            "INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note) VALUES (?,?,?,?,?,?)",
-            (fact_id, cur_state, to_state, to_iso(now), actor, note),
+            "INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note, category, sensitivity,"
+            " fact_type, statement) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (fact_id, cur_state, to_state, to_iso(now), actor, note, cat, sens, ftype, stmt),
         )
 
     def log_edit(

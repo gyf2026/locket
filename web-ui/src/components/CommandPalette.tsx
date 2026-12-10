@@ -2,9 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, PenLine, Search, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
-import { fmtTime, kindLabel } from "../lib/format";
+import { fmtTime } from "../lib/format";
 import { CONSOLE_NAV, CONSOLE_TABS, JOURNAL_NAV } from "../lib/nav";
-import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import { Badge } from "./Badge";
 
@@ -12,6 +11,13 @@ export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   onNewNote?: () => void;
+}
+
+interface PaletteHit {
+  id: number;
+  type: string;
+  statement: string;
+  event_at: string;
 }
 
 interface NavCommand {
@@ -26,7 +32,7 @@ interface NavCommand {
 export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps) {
   const { t, lang } = useI18n();
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<MemoryItem[]>([]);
+  const [hits, setHits] = useState<PaletteHit[]>([]);
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -94,10 +100,10 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
     setSearching(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await apiGet<{ items: MemoryItem[] }>(
-          `/api/admin/search?${new URLSearchParams({ q: trimmed, limit: "6" })}`,
+        const res = await apiGet<{ hits: PaletteHit[] }>(
+          `/api/admin/context/facts?${new URLSearchParams({ q: trimmed, limit: "6" })}`,
         );
-        if (!cancelled) setHits(res.items || []);
+        if (!cancelled) setHits(res.hits || []);
       } catch {
         if (!cancelled) setHits([]);
       } finally {
@@ -132,7 +138,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
     e.preventDefault();
     const trimmed = query.trim();
     if (trimmed) {
-      go(`#/journal/search?${new URLSearchParams({ q: trimmed })}`);
+      go(`#/journal/context?${new URLSearchParams({ tab: "facts", q: trimmed })}`);
     } else if (filteredCommands[0]) {
       go(filteredCommands[0].hash);
     }
@@ -192,7 +198,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
           {query.trim() && (
             <button
               type="button"
-              onClick={() => go(`#/journal/search?${new URLSearchParams({ q: query.trim() })}`)}
+              onClick={() => go(`#/journal/context?${new URLSearchParams({ tab: "facts", q: query.trim() })}`)}
               className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--bg-secondary)] cursor-pointer"
             >
               <span className="flex items-center gap-2.5">
@@ -209,31 +215,24 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
                 {t("搜索记忆")} {searching ? `· ${t("读取中…")}` : ""}
               </div>
               <div className="space-y-0.5">
-                {hits.map((item) => {
-                  const datePart = item.time ? item.time.slice(0, 10) : "";
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() =>
-                        go(
-                          datePart
-                            ? `#/journal/timeline?${new URLSearchParams({ date: datePart })}`
-                            : `#/journal/search?${new URLSearchParams({ q: query.trim() })}`,
-                        )
-                      }
-                      className="flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left hover:bg-[var(--bg-secondary)] cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
-                        <Badge>{kindLabel(item.kind, t)}</Badge>
-                        <span>{fmtTime(item.time, lang)}</span>
-                      </div>
-                      <div className="line-clamp-1 text-sm font-medium text-[var(--text-primary)]">
-                        {item.title || item.body || item.text}
-                      </div>
-                    </button>
-                  );
-                })}
+                {hits.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      go(`#/journal/context?${new URLSearchParams({ tab: "facts", q: query.trim() })}`)
+                    }
+                    className="flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left hover:bg-[var(--bg-secondary)] cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                      <Badge>{item.type}</Badge>
+                      <span>{fmtTime(item.event_at, lang)}</span>
+                    </div>
+                    <div className="line-clamp-1 text-sm font-medium text-[var(--text-primary)]">
+                      {item.statement}
+                    </div>
+                  </button>
+                ))}
               </div>
             </div>
           )}

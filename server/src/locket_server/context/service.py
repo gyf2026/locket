@@ -162,11 +162,21 @@ class ContextService:
         mat_sens = "sensitive" if sensitivity == "sensitive" or any(
             it["sensitivity"] == "sensitive" for it in parsed) else "normal"
         vis = self.visibility(p)
+        dedup_extra = (
+            json.dumps(
+                [[{k: e[k] for k in ("id", "name", "kind")} for e in it["entities"]] for it in parsed],
+                ensure_ascii=False, sort_keys=True,
+            )
+            if parsed
+            else ""
+        )
         results: list[dict[str, Any]] = []
+        mat_id: int | None = None
         with self.store._tx() as c:
             mid, created = self.repo.insert_material(
                 c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
                 received_at=now, sensitivity=mat_sens, body=body, organize_pending=bool(text.strip()),
+                dedup_extra=dedup_extra,
             )
             if not created:
                 existing = self.repo.q(
@@ -185,9 +195,14 @@ class ContextService:
                     else "agent_reported"
                 )
                 results.append(self._store_item(c, p, it, mid, now, client, vis, origin=item_origin))
+            if not text.strip() and not any(r.get("stored") for r in results):
+                c.execute("DELETE FROM ctx_materials WHERE id = ?", (mid,))
+                mat_id = None
+            else:
+                mat_id = mid
         self._index_pending()
         return {
-            "material_id": mid,
+            "material_id": mat_id,
             "duplicate": False,
             "received_at": self._ts(to_iso(now)),
             "organize": "pending" if text.strip() else "none",
@@ -240,7 +255,7 @@ class ContextService:
         """把上报里的对象线索绑定到实体。返回 (实体 id 或 None, 说明)。"""
         if ref["id"]:
             ent = self.repo.entity(ref["id"])
-            if ent is None:
+            if ent is None or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
                 return None, {"error": "entity_not_found", "entity": ref["id"]}
             return int(ent["id"]), {"id": int(ent["id"]), "name": ent["canonical_name"], "match": "id"}
         res = self.resolver.resolve(
@@ -278,7 +293,7 @@ class ContextService:
         supersedes = it["supersedes"]
         conflict_of: int | None = None
         notes: list[str] = []
-        targets = self._conflict_targets(it, entity_ids, supersedes)
+        targets = self._conflict_targets(vis, it, entity_ids, supersedes)
         for old in targets:
             if old["state"] not in OPEN_STATES:
                 continue
@@ -316,17 +331,21 @@ class ContextService:
             out["notes"] = notes
         return out
 
-    def _conflict_targets(self, it: dict[str, Any], entity_ids: list[int], supersedes: int | None) -> list[sqlite3.Row]:
+    def _conflict_targets(
+        self, vis: Visibility, it: dict[str, Any], entity_ids: list[int], supersedes: int | None,
+    ) -> list[sqlite3.Row]:
         rows: dict[int, sqlite3.Row] = {}
         if supersedes:
             r = self.repo.fact(supersedes)
-            if r is None:
-                raise InvalidInput(f"supersedes 指向的事实 #{supersedes} 不存在")
+            if r is None or r["category"] not in vis.categories or (r["sensitivity"] == "sensitive" and not vis.sensitive):
+                raise NotFound(f"supersedes 指向的事实 #{supersedes} 不存在")
             rows[int(r["id"])] = r
         if it["topic_key"]:
+            clause, params = vis.clause("f")
             for r in self.repo.q(
-                "SELECT * FROM ctx_facts WHERE topic_key = ? AND category = ? AND state IN ('proposed','confirmed','disputed')",
-                (it["topic_key"], FACT_TYPE_CATEGORY[it["type"]]),
+                f"SELECT f.* FROM ctx_facts f WHERE f.topic_key = ? AND f.category = ? AND {clause}"
+                " AND f.state IN ('proposed','confirmed','disputed')",
+                (it["topic_key"], FACT_TYPE_CATEGORY[it["type"]], *params),
             ):
                 ents = set(self.repo.fact_entity_ids(int(r["id"])))
                 if set(entity_ids) == ents or (ents & set(entity_ids)):
@@ -538,16 +557,16 @@ class ContextService:
             else:
                 sql.append(f"AND f.id IN ({','.join('?' for _ in text_scores)})")
                 args.extend(text_scores)
-                rows = self.repo.q(" ".join(sql) + " LIMIT 500", args)
+                rows = self.repo.q(" ".join(sql) + " ORDER BY f.event_at DESC, f.id DESC LIMIT 500", args)
         else:
-            rows = self.repo.q(" ".join(sql) + " LIMIT 500", args)
+            rows = self.repo.q(" ".join(sql) + " ORDER BY f.event_at DESC, f.id DESC LIMIT 500", args)
 
         def key(r: sqlite3.Row) -> tuple[float, float, str]:
-            rel = text_scores.get(int(r["id"]), 0.0) * 100 if text_scores else 0.0
-            return (rel + STATE_WEIGHT.get(r["state"], 0.0), 0.0, r["event_at"])
+            rel = round(text_scores.get(int(r["id"]), 0.0), 8) if text_scores else 0.0
+            return (rel, STATE_WEIGHT.get(r["state"], 0.0), r["event_at"])
 
-        # 文本检索时相关度优先;否则按「确认状态权重,再按事件时间」
-        ordered = sorted(rows, key=lambda r: (key(r)[0], key(r)[2]), reverse=True)
+        # 文本检索时相关度优先,其次确认状态权重,最后按事件时间
+        ordered = sorted(rows, key=key, reverse=True)
         page = ordered[offset : offset + limit]
         hits: list[dict[str, Any]] = []
         used = 0
@@ -586,19 +605,34 @@ class ContextService:
             raise InvalidInput("cursor 无效,请使用上一次返回的 next_cursor")
         return int(m.group(1))
 
-    def _keyword_ids(self, text: str) -> list[int]:
-        t = text.strip()
-        if len(t) >= 3:
-            q = '"' + t.replace('"', '""') + '"'
+    def _keyword_token_ids(self, tok: str) -> list[int]:
+        if len(tok) >= 3:
+            q = '"' + tok.replace('"', '""') + '"'
             try:
                 return [int(r[0]) for r in self.repo.q(
                     "SELECT rowid FROM ctx_facts_fts WHERE ctx_facts_fts MATCH ? ORDER BY rank LIMIT 200", (q,))]
             except sqlite3.OperationalError:
                 pass
-        esc = t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        esc = tok.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return [int(r[0]) for r in self.repo.q(
-            "SELECT id FROM ctx_facts WHERE statement LIKE ? ESCAPE '\\' ORDER BY event_at DESC LIMIT 200",
+            "SELECT id FROM ctx_facts WHERE statement LIKE ? ESCAPE '\\' ORDER BY event_at DESC, id DESC LIMIT 200",
             (f"%{esc}%",))]
+
+    def _keyword_ids(self, text: str) -> list[int]:
+        tokens = [tok for tok in text.strip().split() if tok]
+        if not tokens:
+            return []
+        if len(tokens) == 1:
+            return self._keyword_token_ids(tokens[0])
+        per_token = [self._keyword_token_ids(tok) for tok in tokens]
+        counts: dict[int, int] = {}
+        rank_sum: dict[int, int] = {}
+        for lst in per_token:
+            for pos, fid in enumerate(lst):
+                counts[fid] = counts.get(fid, 0) + 1
+                rank_sum[fid] = rank_sum.get(fid, 0) + pos
+        # 命中词数越多越靠前(全部命中优先,不足全部则按命中词数降序补入并集)
+        return sorted(counts, key=lambda fid: (-counts[fid], rank_sum[fid]))[:200]
 
     def _scope(self, vis: Visibility, **filters: Any) -> dict[str, Any]:
         out: dict[str, Any] = {"categories": sorted(vis.categories), "sensitive": vis.sensitive}
@@ -744,11 +778,17 @@ class ContextService:
         vis = self._require_read(p)
         t0 = _time.perf_counter()
         limit = max(1, min(int(limit or 50), 200))
-        clause, params = vis.clause("f")
+        marks = ",".join("?" for _ in vis.categories)
+        vis_sql = f"COALESCE(f.category, NULLIF(ch.category, '')) IN ({marks})"
+        vis_params: list[Any] = sorted(vis.categories)
+        if not vis.sensitive:
+            vis_sql += " AND COALESCE(f.sensitivity, ch.sensitivity, 'normal') = 'normal'"
         rows = self.repo.q(
-            "SELECT ch.seq, ch.fact_id, ch.from_state, ch.to_state, ch.at, ch.actor, ch.note, f.type, f.statement,"
-            " f.due_at FROM ctx_changes ch JOIN ctx_facts f ON f.id = ch.fact_id"
-            f" WHERE ch.seq > ? AND {clause} ORDER BY ch.seq LIMIT ?", [int(since_seq), *params, limit + 1])
+            "SELECT ch.seq, ch.fact_id, ch.from_state, ch.to_state, ch.at, ch.actor, ch.note,"
+            " COALESCE(f.type, ch.fact_type) AS type, COALESCE(f.statement, ch.statement) AS statement,"
+            " f.due_at AS due_at"
+            " FROM ctx_changes ch LEFT JOIN ctx_facts f ON f.id = ch.fact_id"
+            f" WHERE ch.seq > ? AND {vis_sql} ORDER BY ch.seq LIMIT ?", [int(since_seq), *vis_params, limit + 1])
         more = len(rows) > limit
         rows = rows[:limit]
         changes = [{
@@ -804,6 +844,27 @@ class ContextService:
                 for r in rows
             ],
         }
+
+    def material_stats(self, p: Principal) -> dict[str, Any]:
+        self._require_admin(p)
+        counts = {"pending": 0, "done": 0, "failed": 0}
+        for r in self.repo.q("SELECT organize_state, COUNT(*) AS n FROM ctx_materials GROUP BY organize_state"):
+            counts[str(r["organize_state"])] = int(r["n"])
+        failed_samples = [
+            {
+                "id": int(r["id"]),
+                "source_type": r["source_type"],
+                "source_client": r["source_client"],
+                "occurred_at": self._ts(r["occurred_at"]),
+                "error": r["organize_error"] or "",
+                "preview": (r["body"] or "")[:100],
+            }
+            for r in self.repo.q(
+                "SELECT id, source_type, source_client, occurred_at, organize_error, body"
+                " FROM ctx_materials WHERE organize_state = 'failed' ORDER BY id DESC LIMIT 10"
+            )
+        ]
+        return {**counts, "failed_samples": failed_samples}
 
     def retry_failed_materials(self, p: Principal) -> dict[str, Any]:
         self._require_admin(p)
@@ -904,6 +965,7 @@ class ContextService:
             if changing_sens:
                 self.repo.log_edit(c, int(fact_id), p.name, "sensitivity", row["sensitivity"], sensitivity, reason, now)
                 c.execute("UPDATE ctx_facts SET sensitivity = ? WHERE id = ?", (sensitivity, int(fact_id)))
+                c.execute("UPDATE ctx_changes SET sensitivity = ? WHERE fact_id = ?", (sensitivity, int(fact_id)))
             if state is not None:
                 try:
                     self.repo.transition(c, int(fact_id), state, actor=p.name, now=now, can_confirm=can_confirm,
@@ -928,8 +990,12 @@ class ContextService:
         mats = [int(r[0]) for r in self.repo.q("SELECT material_id FROM ctx_evidence WHERE fact_id = ?", (int(fact_id),))]
         with self.store._tx() as c:
             self.repo.delete_fact(c, int(fact_id))
-            c.execute("INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note) VALUES (?,?,?,?,?,?)",
-                      (int(fact_id), row["state"], "deleted", to_iso(self._now()), p.name, "deleted"))
+            c.execute(
+                "INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note, category, sensitivity,"
+                " fact_type, statement) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (int(fact_id), row["state"], "deleted", to_iso(self._now()), p.name, "deleted",
+                 row["category"], row["sensitivity"], row["type"], row["statement"]),
+            )
             for m in mats:  # 不再被任何事实引用、且无需整理的材料一并清除
                 left = c.execute("SELECT 1 FROM ctx_evidence WHERE material_id = ? LIMIT 1", (m,)).fetchone()
                 if not left:

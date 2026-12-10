@@ -213,7 +213,7 @@ export function OverviewView({ live }: OverviewViewProps) {
       value: (status?.counts.conversations ?? 0) + (status?.counts.summaries ?? 0),
       hint: t("交谈 {0} · 摘要 {1}", status?.counts.conversations ?? 0, status?.counts.summaries ?? 0),
       tone: "neutral",
-      onClick: () => navigateTo("#/journal/timeline"),
+      onClick: () => navigateTo("#/journal/context"),
     },
     {
       key: "pending",

@@ -28,7 +28,22 @@ import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 
 export interface ContextViewProps {
+  params?: URLSearchParams;
   refreshSignal?: number;
+}
+
+interface MaterialsStatus {
+  pending: number;
+  done: number;
+  failed: number;
+  failed_samples: Array<{
+    id: number;
+    source_type: string;
+    source_client: string;
+    occurred_at: string;
+    error: string;
+    preview: string;
+  }>;
 }
 
 type ContextTab = "facts" | "handoff" | "entities" | "metrics";
@@ -231,12 +246,14 @@ function factTypeLabel(type: string, t: (k: string) => string): string {
   return map[type] ?? type;
 }
 
-export function ContextView({ refreshSignal = 0 }: ContextViewProps) {
+export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
   const confirm = useConfirm();
 
   const [tab, setTab] = useState<ContextTab>("facts");
+  const [matStatus, setMatStatus] = useState<MaterialsStatus | null>(null);
+  const [retryingFailed, setRetryingFailed] = useState(false);
 
   // ---- Facts tab state ----
   const [queryText, setQueryText] = useState("");
@@ -382,12 +399,65 @@ export function ContextView({ refreshSignal = 0 }: ContextViewProps) {
     }
   }, [metricsDays, showError]);
 
+  const paramsKey = params?.toString() ?? "";
   useEffect(() => {
+    if (!params) return;
+    const tParam = params.get("tab");
+    if (tParam === "facts" || tParam === "handoff" || tParam === "entities" || tParam === "metrics") {
+      setTab(tParam);
+    }
+    const qParam = params.get("q");
+    if (qParam !== null) {
+      if (tParam === "entities") setEntitySearch(qParam);
+      else setQueryText(qParam);
+    }
+    const entParam = params.get("entity");
+    if (entParam !== null) {
+      setEntityInput(entParam);
+      setSelectedEntityId(null);
+    }
+    const eidParam = params.get("entity_id");
+    if (eidParam && /^\d+$/.test(eidParam)) {
+      if (tParam === "handoff") setSelectedProjectId(Number(eidParam));
+      else setSelectedEntityId(Number(eidParam));
+    }
+    const typesParam = params.get("types");
+    if (typesParam !== null) setTypeFilter(typesParam);
+    const kindParam = params.get("kind");
+    if (kindParam !== null && tParam === "entities") setEntityKindFilter(kindParam);
+    const statesParam = params.get("states");
+    if (statesParam !== null) setStateFilter(statesParam);
+  }, [paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const loadMaterialsStatus = useCallback(async () => {
+    try {
+      const res = await apiGet<MaterialsStatus>("/api/admin/context/materials/status");
+      setMatStatus(res);
+    } catch {
+      // Optional status bar; ignore transient failure
+    }
+  }, []);
+
+  const handleRetryFailedMaterials = async () => {
+    setRetryingFailed(true);
+    try {
+      const res = await apiPost<{ retried: number }>("/api/admin/context/retry_failed", {});
+      toast(t("已重置 {0} 条失败材料为待整理", res.retried));
+      await loadMaterialsStatus();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setRetryingFailed(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadMaterialsStatus();
     if (tab === "facts") void loadFacts("", false);
     else if (tab === "handoff") void loadProjects();
     else if (tab === "entities") void loadEntities();
     else if (tab === "metrics") void loadMetrics();
-  }, [tab, refreshSignal, loadFacts, loadProjects, loadEntities, loadMetrics]);
+  }, [tab, refreshSignal, loadFacts, loadProjects, loadEntities, loadMetrics, loadMaterialsStatus]);
 
   useEffect(() => {
     if (tab === "handoff" && selectedProjectId) void loadHandoff(selectedProjectId);
@@ -799,6 +869,24 @@ export function ContextView({ refreshSignal = 0 }: ContextViewProps) {
         />
       </div>
 
+      {matStatus && (matStatus.pending > 0 || matStatus.failed > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/50 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-[var(--text-primary)]">
+            {matStatus.pending > 0 && <Badge tone="warn">{t("待整理 {0}", matStatus.pending)}</Badge>}
+            {matStatus.failed > 0 && <Badge tone="bad">{t("整理失败 {0}", matStatus.failed)}</Badge>}
+            {matStatus.failed > 0 && matStatus.failed_samples[0]?.error && (
+              <span className="text-[var(--text-muted)]">{matStatus.failed_samples[0].error}</span>
+            )}
+          </div>
+          {matStatus.failed > 0 && (
+            <Button size="sm" disabled={retryingFailed} onClick={() => void handleRetryFailedMaterials()}>
+              <RefreshCw className={`h-3.5 w-3.5 ${retryingFailed ? "animate-spin" : ""}`} aria-hidden="true" />
+              <span>{t("重试失败材料")}</span>
+            </Button>
+          )}
+        </div>
+      )}
+
       {tab === "facts" && (
         <div className="space-y-3">
           <Card className="space-y-3">
@@ -828,6 +916,7 @@ export function ContextView({ refreshSignal = 0 }: ContextViewProps) {
                 onChange={(e) => setTypeFilter(e.target.value)}
               >
                 <option value="">{t("全部类型")}</option>
+                <option value="todo,commitment,decision">{t("待办与决定")}</option>
                 {FACT_TYPES.map((ft) => (
                   <option key={ft} value={ft}>
                     {factTypeLabel(ft, t)}

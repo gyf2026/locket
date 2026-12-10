@@ -233,6 +233,10 @@ flowchart LR
   - 下一步（Step 4 & 5）：更新 `API_CONTRACT.md`、`ARCHITECTURE.md`、`CAPABILITIES.zh-CN.md`、`README*.md`，跑全量 `pytest` + `npm run build` 终验，然后统一单次提交。
 - 2026-12-10 Step 4 & 5 完成（文档同步、全量终验与统一提交）：
   - 已更新 `docs/API_CONTRACT.md`、`docs/ARCHITECTURE.md`、`docs/CAPABILITIES.zh-CN.md`、`README.md`、`README.zh-CN.md`，与新 MCP 工具集、敏感三权限、`ctx_*` 表结构及 `/api/admin/context/*` 对齐。
+- 2026-12-10 收尾升级完成（Review 修复、Organizer/Ask 增强与 Web UI 彻底切换，Schema v20）：
+  - **数据与后端修复**：`SCHEMA_VERSION = 20`（`ctx_changes` 增加 `category`/`sensitivity`/`fact_type`/`statement` 快照并支持 v19→v20 回填，`delete_fact` 写入快照后 `list_changes` 改用 `LEFT JOIN` 保权可见）；`report()` 为实体引用参与材料去重并在整批无事实且无待整理文本时清理空材料，解决歧义重提被去重拦截；`_keyword_ids()` 拆词交并排优并让文本相关性排序严格高于状态权重，`query_facts` SQL 补齐 `ORDER BY event_at DESC, id DESC LIMIT 500`；`_bind_entity(id)` 与 `_conflict_targets()`（`supersedes`/`topic_key`）补齐可见性与敏感权限校验；新增 `GET /api/admin/context/materials/status`；`cli.py` 在 `cmd_mcp` 挂载 `_SemanticEmbedder` 并新增 `locket context reset [--yes]`。
+  - **Organizer 与内置问答**：`ContextOrganizer` 提示词注入最多 60 个活跃对象及已确认别名，支持 `entities[].attrs`/`aliases` 与顶层 `alias_proposals`（不覆盖已有属性、仅写入 `origin='organizer', confirmed=False`）；`MemoryAgent` 接入 `query_facts`/`resolve_entity`/`get_handoff`/`get_evidence` 及 `[ctx:<id>]` 引用追踪。
+  - **网页端完全切换**：下线 9 个旧版 Journal 页面（`ProjectsView`/`CommitmentsView`/`RecentFocusView`/`ProfileView`/`TopicsView`/`PeopleView`/`SourcesView`/`TagDirectoryView`/`SearchView`），默认路由切至 `#/journal/context` 并为旧路由提供参数重定向；`ContextView` 支持 URL 参数联动与待整理/失败材料状态条重试；`QuickNoteModal` 改为直接调用 `/api/admin/context/report`；`AskView`/`CommandPalette`/`TopBar`/关联跳转全部对齐新页面。
   - 终验命令与结果：
     - `cd web-ui && npm run typecheck && npm run build`：退出码 0，生成产物至 `server/src/locket_server/web/`。
     - `cd server && uv run --offline pytest -q`：**798 passed, 1 skipped, 2 deselected**（0 failures，其中 1 skipped 为平台相关跳过，2 deselected 为默认标记过滤）。

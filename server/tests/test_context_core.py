@@ -315,3 +315,69 @@ def test_owner_has_all_powers(svc):
     fid = report_one(svc, owner, statement="私人", sensitivity="sensitive")["fact_id"]
     assert svc.confirm_fact(owner, fid)["state"] == "confirmed"
     assert svc.query_facts(owner)["hits"]
+
+
+def test_delete_fact_appears_in_list_changes_with_visibility(svc):
+    owner = Principal("web", frozenset({"owner"}))
+    reader = P("reader")
+    sens_reader = P("sens-reader", "sensitive:read")
+    f_norm = report_one(svc, owner, type="note", statement="要删除的普通手记")["fact_id"]
+    f_sens = report_one(svc, owner, type="note", statement="要删除的敏感手记", sensitivity="sensitive")["fact_id"]
+    svc.delete_fact(owner, f_norm)
+    svc.delete_fact(owner, f_sens)
+
+    plain = svc.list_changes(reader)["changes"]
+    assert [(c["fact_id"], c["to"]) for c in plain if c["to"] == "deleted"] == [(f_norm, "deleted")]
+    sens = svc.list_changes(sens_reader)["changes"]
+    assert {(c["fact_id"], c["to"]) for c in sens if c["to"] == "deleted"} == {
+        (f_norm, "deleted"), (f_sens, "deleted")
+    }
+
+
+def test_retry_after_ambiguous_entity_does_not_hit_duplicate(svc):
+    a = P("agent-a")
+    with svc.store._tx() as c:
+        p1 = svc.repo.create_entity(c, kind="person", name="小王", now=NOW, attrs={"role": "同事"})
+        svc.repo.create_entity(c, kind="person", name="小王", now=NOW, attrs={"role": "邻居"})
+    first = svc.report(a, occurred_at="2026-12-10T10:00", items=[{
+        "type": "note", "statement": "找小王对齐接口", "entities": [{"name": "小王"}],
+    }])
+    assert first["material_id"] is None and first["items"][0]["error"] == "ambiguous_entity"
+    retry = svc.report(a, occurred_at="2026-12-10T10:00", items=[{
+        "type": "note", "statement": "找小王对齐接口", "entities": [{"id": p1}],
+    }])
+    assert retry["duplicate"] is False and retry["items"][0]["stored"] is True
+
+
+def test_multiword_keyword_search_and_relevance_priority(svc):
+    adm = P("admin", "admin")
+    report_one(svc, adm, type="decision", statement="PostgreSQL 单机部署规范", confirmed=True)
+    f_both = report_one(svc, adm, type="note", statement="主库采用 PostgreSQL 配合 Redis 做热点缓存")["fact_id"]
+    q = svc.query_facts(adm, text="PostgreSQL Redis")
+    assert [h["id"] for h in q["hits"]][0] == f_both
+
+
+def test_hidden_entity_id_and_supersedes_blocked(svc):
+    owner = Principal("web", frozenset({"owner"}))
+    plain = P("plain", base=frozenset({"work:read", "work:write"}))
+    with svc.store._tx() as c:
+        hidden_ent = svc.repo.create_entity(c, kind="person", name="秘密联系人", now=NOW)
+    report_one(svc, owner, type="event", statement="仅记忆类别的记录", entities=[{"id": hidden_ent}])
+    sens_fid = report_one(svc, owner, type="decision", statement="秘密决定", sensitivity="sensitive")["fact_id"]
+
+    res = svc.report(plain, items=[{"type": "progress", "statement": "试探实体", "entities": [{"id": hidden_ent}]}])
+    assert res["items"][0]["error"] == "entity_not_found"
+    with pytest.raises(NotFound):
+        svc.report(plain, items=[{"type": "decision", "statement": "覆盖", "supersedes": sens_fid}])
+
+
+def test_material_stats_reports_counts_and_samples(svc):
+    adm = P("admin", "admin")
+    r_fail = svc.report(adm, text="第一条待整理", occurred_at="2026-12-10T09:00")
+    svc.report(adm, text="第二条待整理", occurred_at="2026-12-10T10:00")
+    with svc.store._tx() as c:
+        c.execute("UPDATE ctx_materials SET organize_state = 'failed', organize_error = 'TimeoutError' WHERE id = ?",
+                  (r_fail["material_id"],))
+    stats = svc.material_stats(adm)
+    assert stats["pending"] == 1 and stats["failed"] == 1
+    assert stats["failed_samples"][0]["error"] == "TimeoutError"
