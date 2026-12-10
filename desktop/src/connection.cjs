@@ -38,7 +38,7 @@ function readConnection(raw) {
     throw new Error("无法识别配置文件，请在 Locket 控制台重新下载。");
   }
   if (raw.recording_token !== undefined && (typeof raw.recording_token !== "string" || !TOKEN.test(raw.recording_token))) {
-    throw new Error("连接另一台设备需要录音上传令牌。");
+    throw new Error("连接另一台设备需要录音授权令牌。");
   }
   if (raw.console_token !== undefined && (typeof raw.console_token !== "string" || !TOKEN.test(raw.console_token))) {
     throw new Error("控制台令牌无效。");
@@ -60,7 +60,7 @@ function readConnection(raw) {
     return config;
   }
   if (!raw.recording_token) {
-    throw new Error("连接另一台设备需要录音上传令牌。");
+    throw new Error("连接另一台设备需要录音授权令牌。");
   }
   const inferredVia = loopback ? "local" : privateLan(url.hostname) ? "lan" : "public";
   return {

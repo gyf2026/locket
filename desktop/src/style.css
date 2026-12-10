@@ -1,7 +1,9 @@
 :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
 body { margin: 0; background: light-dark(#f8f7f4, #1a1c1b); color: light-dark(#242824, #edf0ed); }
+[hidden] { display: none !important; }
 main { max-width: 580px; margin: auto; padding: 22px 24px; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+header .actions { justify-content: flex-end; }
 h1 { font-size: 22px; margin: 0; }
 section { border-top: 1px solid light-dark(#d8ddd8, #3c4841); margin-top: 18px; padding-top: 13px; }
 h2 { font-size: 15px; margin: 0 0 9px; }
@@ -57,6 +59,11 @@ button:disabled { opacity: .55; }
   background: light-dark(#fdf0eb, #3a231b);
   border-color: light-dark(#e7c2b4, #653c2e);
 }
+.status-pill.is-paused {
+  color: light-dark(#6e4d04, #ffda85);
+  background: light-dark(#fff4d5, #372d17);
+  border-color: light-dark(#dbc38d, #66542f);
+}
 .server-summary { color: light-dark(#4e5850, #b8c2ba); overflow-wrap: anywhere; }
 .muted { font-size: 13px; color: light-dark(#586259, #aeb8b0); }
 #client-update-script-command { display: block; overflow-wrap: anywhere; margin-bottom: .5rem; }
@@ -84,13 +91,14 @@ button:disabled { opacity: .55; }
   color: light-dark(#242824, #edf0ed);
   line-height: 1.6;
 }
-.voice-meter {
+.voice-heading-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
+  margin-bottom: 9px;
 }
+.voice-heading-row h2 { margin: 0; }
 .voice-badge {
   display: inline-flex;
   align-items: center;
@@ -116,7 +124,8 @@ button:disabled { opacity: .55; }
   50% { opacity: .35; transform: scale(.75); }
 }
 #voice-peak {
-  flex: 1 1 100%;
+  display: block;
+  margin-top: 10px;
   width: 100%;
   height: 8px;
   accent-color: #246045;
@@ -134,4 +143,5 @@ button:disabled { opacity: .55; }
 .voice-done-actions { margin-top: 8px; }
 .update-row + .update-row { margin-top: 10px; padding-top: 10px; border-top: 1px dashed light-dark(#d8ddd8, #3c4841); }
 .update-actions { align-items: center; }
-#error { color: light-dark(#9b2521, #ffaaa3); padding-bottom: 6px; }
+.error { color: light-dark(#9b2521, #ffaaa3); }
+#error { padding-bottom: 6px; }

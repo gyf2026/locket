@@ -13,8 +13,8 @@
       <h1 data-i18n>Locket 录音客户端</h1>
       <div class="actions">
         <button id="reauth" type="button" data-i18n hidden>重新授权</button>
-        <button id="language" type="button">English</button>
         <button id="minimize" type="button" data-i18n>最小化</button>
+        <button id="language" type="button">English</button>
       </div>
     </header>
     <section aria-labelledby="connection-heading">
@@ -63,11 +63,11 @@
       </div>
     </section>
     <section aria-labelledby="recording-heading">
-      <h2 id="recording-heading" data-i18n>录音与上传</h2>
+      <h2 id="recording-heading" data-i18n>录音与发送</h2>
       <div class="actions">
-        <button id="record" type="button" class="primary" disabled>开始录音并上传</button>
-        <button id="retry" type="button" data-i18n disabled>重试上传</button>
-        <button id="voice-open" type="button" data-i18n disabled>录制声纹</button>
+        <button id="record" type="button" class="primary" disabled>开始录音</button>
+        <button id="retry" type="button" aria-describedby="queue" data-i18n hidden disabled>重新发送到后端</button>
+        <button id="voice-open" type="button" aria-controls="voice-panel" aria-expanded="false" data-i18n disabled>录制声纹</button>
       </div>
       <p id="recording-status" role="status">录音已关闭。开始后可以最小化。</p>
       <p id="queue" role="status"></p>
@@ -79,26 +79,29 @@
           <option value="180" data-i18n>3 小时</option>
         </select>
       </p>
-      <button id="open-failed-recordings" type="button" data-i18n hidden>查看上传失败的录音</button>
+      <button id="open-failed-recordings" type="button" data-i18n hidden>查看发送失败的录音</button>
     </section>
     <section id="voice-panel" aria-labelledby="voice-heading" hidden>
-      <h2 id="voice-heading" data-i18n>录制声纹样本</h2>
+      <div class="voice-heading-row">
+        <h2 id="voice-heading" tabindex="-1" data-i18n>录制声纹样本</h2>
+        <span id="voice-live-badge" class="voice-badge" role="status" hidden data-i18n>录制声纹中</span>
+        <span id="voice-elapsed" class="muted" hidden></span>
+      </div>
       <blockquote id="voice-sample-text" class="sample-quote">正在获取朗读文本…</blockquote>
       <p id="voice-sample-translation" class="muted" hidden></p>
-      <div class="voice-meter">
-        <span id="voice-live-badge" class="voice-badge" hidden data-i18n>录制声纹中</span>
-        <span id="voice-elapsed" class="muted"></span>
-        <progress id="voice-peak" max="1" value="0"></progress>
-      </div>
+      <progress id="voice-peak" max="1" value="0" aria-label="麦克风音量" hidden></progress>
       <p id="voice-hint" class="muted" data-i18n>点击「开始录制」后，请在安静环境下清晰朗读上方文字。</p>
+      <p id="voice-progress" class="muted" role="status" hidden></p>
+      <p id="voice-error" class="error" role="alert" hidden></p>
       <div class="actions voice-actions">
         <button id="voice-start" type="button" class="primary" data-i18n>开始录制</button>
-        <button id="voice-stop" type="button" class="primary" data-i18n hidden>结束并上传</button>
+        <button id="voice-stop" type="button" class="primary" data-i18n hidden>结束并发送到后端</button>
+        <button id="voice-retry-text" type="button" data-i18n hidden>重试获取朗读文本</button>
         <button id="voice-cancel" type="button" data-i18n hidden>取消</button>
         <button id="voice-close" type="button" data-i18n>收起</button>
       </div>
       <div id="voice-done" class="voice-done" hidden>
-        <p id="voice-done-text" data-i18n>声纹已上传至后台（已记录设备来源），请前往管理后台选择归属。</p>
+        <p id="voice-done-text" data-i18n>声纹样本已发送到后端，请在管理后台选择归属。</p>
         <div class="actions voice-done-actions">
           <button id="voice-open-console" type="button" data-i18n hidden>前往后台确认归属</button>
         </div>
@@ -122,7 +125,7 @@
           <button id="apply-client-update" type="button" class="primary" hidden data-i18n>更新客户端</button>
           <button id="open-client-release" type="button" hidden data-i18n>前往下载</button>
         </div>
-        <p id="client-update-status" class="muted" hidden></p>
+        <p id="client-update-status" class="muted" role="status" hidden></p>
         <div id="client-update-fallback" hidden>
           <p id="client-update-script-hint" class="muted"></p>
           <code id="client-update-script-command"></code>
@@ -139,10 +142,10 @@
           <button id="apply-backend-update" type="button" class="primary" hidden data-i18n>一键更新后端</button>
           <button id="open-backend-release" type="button" hidden data-i18n>查看发布页</button>
         </div>
-        <p id="backend-update-status" class="muted" hidden></p>
+        <p id="backend-update-status" class="muted" role="status" hidden></p>
       </div>
     </section>
-    <p id="error" role="alert" hidden></p>
+    <p id="error" class="error" role="alert" hidden></p>
   </main>
   <script src="./i18n.js" defer></script>
   <script src="./clip-time.js" defer></script>

@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-10
+
+- Let the macOS and Windows recorders download updates during recording. Installation waits for the final audio to be saved and stops if saving fails.
+- Show when all recordings have reached the backend, and distinguish pending recordings from failed recordings kept on the device.
+- Show the voiceprint indicator beside its heading only during capture. Move the language switch to the far right and keep backend update progress visible during restarts.
+
 ## [1.1.2] - 2026-12-10
 
 - Show a copyable MCP verification message after guided or one-click Agent setup. One `get_my_permissions` call returns the current instructions and pending sync actions.
@@ -218,7 +224,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/gyf2026/locket/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/gyf2026/locket/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/gyf2026/locket/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/gyf2026/locket/compare/v1.0.26...v1.1.0

@@ -284,7 +284,7 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
   const status = await probe(send, server, token);
   if (status === "ready") return;
   if (status === "protected") {
-    throw new Error(token ? "上传令牌无效或已撤销，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
+    throw new Error(token ? "录音授权已失效，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
   }
   if (status === "paused" || status === "disabled") throw new Error(messages[status === "paused" ? "recording_paused" : "recording_disabled"]);
   if (status === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
@@ -299,7 +299,7 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
   }
   const started = await startLocalBackend(send, server, storage, backend, onProgress, token);
   if (started === "protected") {
-    throw new Error(token ? "上传令牌无效或已撤销，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
+    throw new Error(token ? "录音授权已失效，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
   }
   if (started === "paused" || started === "disabled") {
     throw new Error(messages[started === "paused" ? "recording_paused" : "recording_disabled"]);

@@ -99,7 +99,7 @@ class UploadQueue {
       // 缓存写满后还允许写完正在录的那一段(最多一段),再往后才拒绝,所以"已满"之后不会再丢音频。
       const known = names.includes(name) || partials.includes(name + ".partial");
       if (names.length >= MAX_CLIPS || (!known && bytes >= this.maxBytes + MAX_CLIP_BYTES)) {
-        throw new Error("待上传录音已满，请恢复连接后再录音。");
+        throw new Error("录音缓存已满，请恢复连接后再录音。");
       }
       const file = path.join(this.dir, name);
       const partial = file + ".partial";
@@ -168,7 +168,7 @@ class UploadQueue {
         const code = errorCode(res);
         if ([400, 409, 413].includes(res.status)) {
           await fs.rename(file, path.join(this.failedDir, name));
-          error = messages[code] || `有录音无法上传（HTTP ${res.status}），原件已保留。`;
+          error = messages[code] || `后端未接收这段录音（HTTP ${res.status}），原件留在本机。`;
           this.errorCode = "";
           continue;
         }

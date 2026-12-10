@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld("locket", {
   voiceSampleText: call("voice-sample-text"),
   uploadVoiceSample: call("voice-sample-upload"),
   onProgress: on("progress"),
+  onClientUpdateProgress: on("client-update-progress"),
   onQueue: on("queue"),
   onFlush: on("flush"),
   flushResult: call("flush-result"),

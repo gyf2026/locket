@@ -28,16 +28,23 @@ let writeError;
 let stopping;
 let locallyPaused = false;
 let starting;
+let retrying = false;
 let voicePanelOpen = false;
 let voiceRecording = false;
 let voiceBusy = false;
+let voiceProgress = "";
+let voiceError = "";
 let voiceElapsedS = 0;
 let voiceDoneResult = null;
 let voiceSession = null;
 let voiceSampleText = "";
+let voiceTextLoading = false;
+let voiceTextRequest = 0;
 let clientUpdateInfo = null;
 let clientUpdateStatusText = "";
 let clientUpdateBusy = false;
+let clientUpdateApplying = false;
+let clientUpdateSaving = false;
 let clientUpdateFailed = false;
 let clientUpdateScriptCopied = false;
 let backendUpdateInfo = null;
@@ -87,6 +94,7 @@ function applyLanguage() {
   ui.language.lang = language === "zh" ? "en" : "zh-CN";
   for (const [node, label] of labels) node.textContent = t(label);
   ui["pair-url"].placeholder = t(pairPlaceholder);
+  ui["pair-url"].setAttribute("aria-label", t(pairPlaceholder));
   void api.setLanguage?.(language)?.catch?.(() => {});
   message(errorMessage);
   render();
@@ -99,7 +107,7 @@ function render(status = current) {
   const showSetup = !config || reauthorizing;
 
   ui.reauth.hidden = !config;
-  ui.reauth.disabled = busy || Boolean(capture) || isVoiceActive;
+  ui.reauth.disabled = busy || Boolean(capture) || isVoiceActive || clientUpdateApplying || backendUpdateBusy;
   ui["connected-panel"].hidden = showSetup;
   ui["setup-panel"].hidden = !showSetup;
   ui["cancel-reauth"].hidden = !config || !reauthorizing;
@@ -107,14 +115,16 @@ function render(status = current) {
 
   const isConnected = Boolean(current?.connected);
   const canOpenConsole = Boolean(config?.console && (isConnected || current?.paused));
-  ui["status-pill"].textContent = t(connecting && !isConnected ? "正在连接…" : isConnected ? "已连接" : "未连接");
-  ui["status-pill"].className = `status-pill ${isConnected ? "is-connected" : "is-disconnected"}`;
+  const receivePaused = !isConnected && current?.paused;
+  ui["status-pill"].textContent = t(isConnected ? "已连接" : connecting ? "正在连接…"
+    : receivePaused ? "后端暂停接收" : "未连接");
+  ui["status-pill"].className = `status-pill ${isConnected ? "is-connected" : receivePaused ? "is-paused" : "is-disconnected"}`;
   ui["server-summary"].textContent = config ? `${viaLabel(config)} · ${config.server}` : "";
   const detail = !isConnected ? (current?.connectionDetail || "") : "";
   ui["connection-detail"].hidden = !detail;
   ui["connection-detail"].textContent = t(detail);
 
-  const setupDisabled = busy || Boolean(capture) || isVoiceActive;
+  const setupDisabled = busy || Boolean(capture) || isVoiceActive || clientUpdateApplying;
   ui["use-local"].disabled = setupDisabled;
   ui["open-local-console"].disabled = setupDisabled;
   ui["install-confirm-yes"].disabled = setupDisabled;
@@ -133,28 +143,38 @@ function render(status = current) {
   ui["local-progress"].hidden = !(showSetup && progressMessage);
   ui["local-progress"].textContent = progressMessage ? t(progressMessage) : "";
 
-  ui.record.disabled = busy || (!capture && !isConnected) || isVoiceActive || (!capture && queueFull());
-  ui.record.textContent = t(capture ? "暂停录音" : locallyPaused ? "继续录音" : "开始录音并上传");
+  ui.record.disabled = busy || Boolean(stopping) || isVoiceActive || showSetup
+    || (!capture && (!isConnected || queueFull() || clientUpdateApplying));
+  ui.record.textContent = t(capture ? "停止录音" : locallyPaused ? "继续录音" : "开始录音");
   ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
-  ui["recording-status"].textContent = t(capture
-    ? isConnected ? "正在录音" : "正在本机录音并缓存"
-    : "麦克风已关闭");
+  ui["recording-status"].textContent = t(voiceRecording ? "麦克风正用于录制声纹"
+    : stopping ? "正在保存录音尾段…"
+    : capture ? isConnected ? "正在录音" : "正在本机录音并缓存"
+    : starting ? "正在打开麦克风…" : "麦克风已关闭");
 
-  ui["voice-open"].disabled = !isConnected || busy || isVoiceActive;
+  ui["voice-open"].disabled = !isConnected || busy || isVoiceActive || showSetup || clientUpdateApplying;
+  ui["voice-open"].setAttribute("aria-expanded", String(voicePanelOpen));
   ui["voice-panel"].hidden = !voicePanelOpen;
   ui["voice-live-badge"].hidden = !voiceRecording;
-  ui["voice-elapsed"].textContent = voiceBusy
-    ? t("正在上传声纹录音…")
-    : voiceRecording
-      ? t(`已录制 ${voiceElapsedS} 秒`)
-      : "";
+  ui["voice-elapsed"].hidden = !voiceRecording;
+  ui["voice-elapsed"].textContent = voiceRecording ? t(`已录制 ${voiceElapsedS} 秒`) : "";
+  ui["voice-peak"].hidden = !voiceRecording;
   ui["voice-peak"].value = voiceSession ? voiceSession.peak : 0;
+  ui["voice-peak"].setAttribute("aria-label", t("麦克风音量"));
+  ui["voice-progress"].hidden = !voiceProgress;
+  ui["voice-progress"].textContent = t(voiceProgress);
+  ui["voice-error"].hidden = !voiceError;
+  ui["voice-error"].textContent = t(voiceError);
+  ui["voice-sample-text"].hidden = !voiceTextLoading && !voiceSampleText;
   ui["voice-sample-text"].textContent = voiceSampleText || t("正在获取朗读文本…");
   const sampleTranslation = voiceSampleText ? t(voiceSampleText) : "";
   ui["voice-sample-translation"].hidden = language !== "en" || !sampleTranslation || sampleTranslation === voiceSampleText;
   ui["voice-sample-translation"].textContent = sampleTranslation;
-  ui["voice-start"].hidden = voiceRecording;
-  ui["voice-start"].disabled = busy || voiceBusy || !isConnected || !voiceSampleText;
+  ui["voice-hint"].hidden = !voiceSampleText || isVoiceActive || Boolean(voiceDoneResult);
+  ui["voice-start"].hidden = voiceRecording || !voiceSampleText;
+  ui["voice-start"].disabled = busy || voiceBusy || !isConnected || clientUpdateApplying;
+  ui["voice-retry-text"].hidden = voiceTextLoading || Boolean(voiceSampleText);
+  ui["voice-retry-text"].disabled = !isConnected || clientUpdateApplying;
   ui["voice-stop"].hidden = !voiceRecording;
   ui["voice-stop"].disabled = voiceBusy;
   ui["voice-cancel"].hidden = !voiceRecording;
@@ -171,9 +191,19 @@ function render(status = current) {
   const { pending, failed, uploading, error, pendingBytes = 0, maxBytes = 0 } = current?.upload || {};
   const percent = maxBytes ? Math.floor((pendingBytes / maxBytes) * 100) : 0;
   ui["open-failed-recordings"].hidden = !failed;
-  ui.retry.disabled = busy || !isConnected || !pending || uploading || isVoiceActive;
-  ui.queue.textContent = [pending ? `待上传 ${pending} 段` : "", failed ? `上传失败 ${failed} 段（原件已保留）` : "", uploading && pending ? "正在补传录音" : "",
-    queueFull() ? "待上传录音已满，请恢复连接后再录音。" : percent >= 80 ? `离线缓存已用 ${percent}%` : "", error].filter(Boolean).map(t).join(" · ");
+  const sending = retrying || uploading;
+  const allSent = config && maxBytes > 0 && !pending && !failed && !pendingBytes && !error
+    && !starting && !capture && !stopping && !writeError && !sending;
+  ui.retry.hidden = !pending;
+  ui.retry.disabled = busy || !isConnected || !pending || sending || showSetup || clientUpdateApplying;
+  ui.queue.textContent = [
+    allSent ? "已全部传到后端" : "",
+    pending ? (sending ? `正在向后端发送，剩余 ${pending} 段` : `本机有 ${pending} 段待发送到后端`) : "",
+    failed ? `发送失败 ${failed} 段（原件留在本机）` : "",
+    queueFull() ? "录音缓存已满，请恢复连接后再录音。" : percent >= 80 ? `离线缓存已用 ${percent}%` : "",
+    error,
+  ].filter(Boolean).map(t).join(" · ");
+  ui.queue.hidden = !ui.queue.textContent;
   ui["offline-minutes"].value = offlineMinutes;
 
   const appVer = current?.appVersion || "—";
@@ -182,16 +212,20 @@ function render(status = current) {
   const showClientApply = Boolean(clientUpdateInfo?.available && clientUpdateInfo?.canAutoUpdate);
   const showClientManual = Boolean(clientUpdateInfo?.available && !clientUpdateInfo?.canAutoUpdate && clientUpdateInfo?.releaseUrl);
   ui["apply-client-update"].hidden = !showClientApply;
-  ui["apply-client-update"].disabled = busy || clientUpdateBusy || backendUpdateBusy || Boolean(capture) || isVoiceActive;
+  ui["apply-client-update"].disabled = busy || clientUpdateBusy || backendUpdateBusy || isVoiceActive;
   ui["apply-client-update"].textContent = clientUpdateInfo?.latestVersion
     ? t(`更新客户端到 v${clientUpdateInfo.latestVersion}`)
     : t("更新客户端");
   ui["open-client-release"].hidden = !showClientManual;
   ui["open-client-release"].disabled = busy || clientUpdateBusy;
-  ui["client-update-status"].hidden = !clientUpdateStatusText;
-  ui["client-update-status"].textContent = clientUpdateStatusText ? t(clientUpdateStatusText) : "";
+  const updateStatus = showClientApply && isVoiceActive && !clientUpdateBusy
+    ? "请先完成或取消声纹录制，再更新客户端。" : clientUpdateStatusText;
+  const updateNote = showClientApply && capture && !clientUpdateSaving
+    ? "安装前会保存并停止当前录音。" : "";
+  ui["client-update-status"].textContent = [updateStatus, updateNote].filter(Boolean).map(t).join(" ");
+  ui["client-update-status"].hidden = !ui["client-update-status"].textContent;
   const updateScript = current?.clientUpdateScript;
-  ui["client-update-fallback"].hidden = !clientUpdateFailed || !updateScript;
+  ui["client-update-fallback"].hidden = !clientUpdateFailed || !updateScript || Boolean(capture) || isVoiceActive;
   if (updateScript) {
     ui["client-update-script-hint"].textContent = t(updateScript.url.endsWith(".ps1")
       ? "客户端更新失败。请在 PowerShell 运行官方更新脚本。"
@@ -200,7 +234,7 @@ function render(status = current) {
     ui["copy-client-update-script"].textContent = t(clientUpdateScriptCopied ? "已复制更新命令" : "复制更新命令");
   }
 
-  const canBackendRow = Boolean(config && canOpenConsole);
+  const canBackendRow = Boolean(config?.console && (canOpenConsole || backendUpdateBusy || backendUpdateStatusText));
   ui["backend-update-row"].hidden = !canBackendRow;
   if (canBackendRow) {
     const scopeLabel = config.mode === "local" ? t("本机后端") : t("远程后端");
@@ -212,11 +246,11 @@ function render(status = current) {
       || backendUpdateInfo?.apply?.state === "restarting"
       || backendPollTimer,
     );
-    ui["check-backend-update"].disabled = busy || clientUpdateBusy || backendActive;
+    ui["check-backend-update"].disabled = busy || clientUpdateBusy || backendActive || !canOpenConsole;
     const showBackendApply = Boolean(backendUpdateInfo?.available && backendUpdateInfo?.can_auto_update && !backendActive);
     const showBackendRelease = Boolean(backendUpdateInfo?.available && !backendUpdateInfo?.can_auto_update && backendUpdateInfo?.release_url);
     ui["apply-backend-update"].hidden = !showBackendApply;
-    ui["apply-backend-update"].disabled = busy || clientUpdateBusy || backendActive;
+    ui["apply-backend-update"].disabled = busy || clientUpdateBusy || backendActive || !canOpenConsole;
     ui["apply-backend-update"].textContent = backendUpdateInfo?.latest_version
       ? t(`一键更新后端到 v${backendUpdateInfo.latest_version}`)
       : t("一键更新后端");
@@ -267,8 +301,13 @@ function submitClip(final = true) {
 }
 
 function start() {
+  if (clientUpdateApplying) return Promise.resolve();
   if (starting) return starting;
-  starting = startCapture().finally(() => { starting = undefined; });
+  starting = startCapture().finally(() => {
+    starting = undefined;
+    render();
+  });
+  render();
   return starting;
 }
 
@@ -316,23 +355,28 @@ async function startCapture() {
   }
 }
 
+function flushAudioWorklet(node) {
+  // The worklet delivers its partial packet before it acknowledges the flush.
+  return new Promise(resolve => {
+    const finish = flushed => {
+      window.clearTimeout(timeout);
+      node.port.removeEventListener("message", receive);
+      resolve(flushed);
+    };
+    const receive = ({ data }) => { if (data?.type === "flushed") finish(true); };
+    const timeout = window.setTimeout(() => finish(false), 500);
+    node.port.addEventListener("message", receive);
+    node.port.postMessage("flush");
+  });
+}
+
 function stop() {
   if (stopping) return stopping;
   if (!capture) return Promise.resolve();
   const { stream, context, source, node } = capture;
   stopping = (async () => {
     try {
-      // The worklet sends its partial packet before acknowledging this request.
-      const workletFlushed = await new Promise(resolve => {
-        const timeout = window.setTimeout(() => resolve(false), 500);
-        const receive = ({ data }) => {
-          if (data?.type !== "flushed") return;
-          window.clearTimeout(timeout);
-          resolve(true);
-        };
-        node.port.addEventListener("message", receive);
-        node.port.postMessage("flush");
-      });
+      const workletFlushed = await flushAudioWorklet(node);
       submitClip();
       await pendingWrite;
       if (writeError) throw writeError;
@@ -346,10 +390,13 @@ function stop() {
         await context.close();
       } finally {
         await api.setRecording(false);
-        render();
       }
     }
-  })().finally(() => { stopping = undefined; });
+  })().finally(() => {
+    stopping = undefined;
+    render();
+  });
+  render();
   return stopping;
 }
 
@@ -393,6 +440,7 @@ async function teardownVoiceSession(session) {
   if (!session) return;
   clearInterval(session.timerId);
   session.node.port.onmessage = null;
+  session.node.port.close();
   session.stream.getTracks().forEach(track => track.stop());
   session.source.disconnect();
   await session.context.close().catch(() => {});
@@ -403,10 +451,12 @@ async function stopAndUploadVoiceSample() {
   if (!session || !voiceRecording || voiceBusy) return;
   voiceRecording = false;
   voiceBusy = true;
-  voiceSession = null;
+  voiceProgress = "正在把声纹样本发送到后端…";
   render();
   try {
-    await teardownVoiceSession(session);
+    const flushed = await flushAudioWorklet(session.node).finally(() => teardownVoiceSession(session));
+    voiceSession = null;
+    if (!flushed) throw new Error("声纹录音未完整保存，请重新录制。");
     const totalBytes = session.chunks.reduce((sum, buf) => sum + buf.byteLength, 0);
     const combined = new Uint8Array(totalBytes);
     let offset = 0;
@@ -421,11 +471,13 @@ async function stopAndUploadVoiceSample() {
     }
   } catch (error) {
     const r = await api.setVoiceSampleActive(false).catch(() => null);
-    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+    voiceError = error.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
     if (r?.resume && !capture) {
       await start().catch(() => {});
     }
   } finally {
+    voiceSession = null;
+    voiceProgress = "";
     voiceBusy = false;
     render();
   }
@@ -441,13 +493,12 @@ async function cancelVoiceSample(errorMsg = "") {
   try {
     await teardownVoiceSession(session);
     const res = await api.setVoiceSampleActive(false);
-    if (errorMsg) message(errorMsg);
+    voiceError = errorMsg;
     if (res?.resume && !capture) {
       await start();
     }
   } catch (error) {
-    progressMessage = "";
-    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+    voiceError = error.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
   } finally {
     voiceBusy = false;
     render();
@@ -455,8 +506,10 @@ async function cancelVoiceSample(errorMsg = "") {
 }
 
 async function startVoiceSample() {
-  if (voiceRecording || voiceBusy || busy || !current?.connected) return;
+  if (voiceRecording || voiceBusy || busy || clientUpdateApplying || !current?.connected || !voiceSampleText) return;
   voiceBusy = true;
+  voiceProgress = "正在准备麦克风…";
+  voiceError = "";
   voiceDoneResult = null;
   voiceElapsedS = 0;
   message("");
@@ -492,7 +545,7 @@ async function startVoiceSample() {
       peak: 0,
     };
     node.port.onmessage = ({ data }) => {
-      if (voiceSession !== session || !voiceRecording) return;
+      if (voiceSession !== session || !(data instanceof ArrayBuffer)) return;
       session.chunks.push(data);
       session.peak = measureLevel(data);
       ui["voice-peak"].value = session.peak;
@@ -520,11 +573,12 @@ async function startVoiceSample() {
     stream?.getTracks().forEach(track => track.stop());
     await context?.close().catch(() => {});
     const r = await api.setVoiceSampleActive(false).catch(() => null);
-    message(micErrorText(error));
+    voiceError = micErrorText(error);
     if (r?.resume && !capture) {
       await start().catch(() => {});
     }
   } finally {
+    voiceProgress = "";
     voiceBusy = false;
     render();
   }
@@ -634,9 +688,12 @@ async function pollBackendUpdate() {
 }
 
 ui.reauth.onclick = () => {
-  if (busy || capture || voiceRecording || voiceBusy) return;
+  if (busy || capture || voiceRecording || voiceBusy || backendUpdateBusy || clientUpdateApplying) return;
   resetBackendUpdateState();
   reauthorizing = true;
+  voicePanelOpen = false;
+  voiceTextLoading = false;
+  voiceTextRequest += 1;
   localInstallPrompt = null;
   localProtectedConsoleUrl = "";
   progressMessage = "";
@@ -714,7 +771,20 @@ ui.record.onclick = () => task(async () => {
   locallyPaused = true;
   await stop();
 });
-ui.retry.onclick = () => task(api.retry);
+ui.retry.onclick = async () => {
+  if (ui.retry.disabled) return;
+  retrying = true;
+  message("");
+  render();
+  try {
+    await api.retry();
+  } catch (error) {
+    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+  } finally {
+    retrying = false;
+    render();
+  }
+};
 ui["open-failed-recordings"].onclick = () => task(api.openFailedRecordings);
 ui["open-logs"].onclick = () => task(api.openLogs);
 ui.admin.onclick = () => task(() => api.openConsole("/console/overview"));
@@ -725,21 +795,38 @@ ui["copy-token"].onclick = () => task(async () => {
 });
 ui.minimize.onclick = () => task(api.minimize);
 async function loadVoiceSampleText() {
+  if (voiceTextLoading) return;
+  const request = ++voiceTextRequest;
+  voiceTextLoading = true;
+  voiceSampleText = "";
+  voiceError = "";
+  render();
   try {
     const res = await api.voiceSampleText();
-    voiceSampleText = res?.text || "";
+    if (request !== voiceTextRequest) return;
+    if (!res?.text) throw new Error("未收到朗读文本，请重试。");
+    voiceSampleText = res.text;
   } catch (error) {
-    message(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+    if (request === voiceTextRequest) voiceError = error.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+  } finally {
+    if (request === voiceTextRequest) {
+      voiceTextLoading = false;
+      render();
+    }
   }
-  render();
 }
 
 ui["voice-open"].onclick = () => {
-  if (!current?.connected || busy || voiceBusy || voiceRecording) return;
+  if (ui["voice-open"].disabled) return;
+  if (voicePanelOpen) {
+    ui["voice-heading"].focus();
+    return;
+  }
   voicePanelOpen = true;
   voiceDoneResult = null;
   message("");
   render();
+  ui["voice-heading"].focus();
   void loadVoiceSampleText();
 };
 ui["voice-close"].onclick = () => {
@@ -747,7 +834,9 @@ ui["voice-close"].onclick = () => {
   voicePanelOpen = false;
   voiceDoneResult = null;
   render();
+  ui["voice-open"].focus();
 };
+ui["voice-retry-text"].onclick = () => { void loadVoiceSampleText(); };
 ui["voice-start"].onclick = () => { void startVoiceSample(); };
 ui["voice-stop"].onclick = () => { void stopAndUploadVoiceSample(); };
 ui["voice-cancel"].onclick = () => { void cancelVoiceSample(); };
@@ -785,8 +874,10 @@ ui["check-client-update"].onclick = () => {
   });
 };
 ui["apply-client-update"].onclick = () => {
-  if (busy || clientUpdateBusy || backendUpdateBusy || capture || voiceRecording || voiceBusy) return;
+  if (ui["apply-client-update"].disabled || ui["apply-client-update"].hidden) return;
   clientUpdateBusy = true;
+  clientUpdateApplying = true;
+  clientUpdateSaving = false;
   clientUpdateFailed = false;
   clientUpdateScriptCopied = false;
   clientUpdateStatusText = "正在下载并校验客户端更新包…";
@@ -797,14 +888,18 @@ ui["apply-client-update"].onclick = () => {
       clientUpdateInfo = { ...(clientUpdateInfo || {}), available: false };
       clientUpdateStatusText = `客户端已是最新版本（v${res.latestVersion}）`;
       clientUpdateBusy = false;
+      clientUpdateApplying = false;
       render();
     } else if (res?.relaunching) {
       clientUpdateStatusText = "更新已就绪，客户端即将自动重启安装…";
+      render();
     }
   }).catch(err => {
-    clientUpdateFailed = true;
+    clientUpdateFailed = !clientUpdateSaving;
     clientUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
     clientUpdateBusy = false;
+    clientUpdateApplying = false;
+    clientUpdateSaving = false;
     render();
   });
 };
@@ -871,14 +966,17 @@ ui["open-backend-release"].onclick = () => {
 };
 api.onProgress(text => {
   progressMessage = text === "已连接" ? "" : (text || "");
-  if (clientUpdateBusy && text) {
-    clientUpdateStatusText = text;
-  }
   if (current && text === "已连接" && !current.connected) {
     render({ ...current, connected: true, paused: false, connectionDetail: "" });
   } else {
     render();
   }
+});
+api.onClientUpdateProgress(({ message: text, savingRecording }) => {
+  if (!clientUpdateApplying) return;
+  clientUpdateSaving = savingRecording;
+  clientUpdateStatusText = text;
+  render();
 });
 function stopWhenBlocked() {
   if (!capture && !starting) return;
@@ -910,7 +1008,11 @@ api.onQueue(upload => {
   if (upload.maxBytes && upload.pendingBytes >= upload.maxBytes) stopWhenBlocked();
 });
 api.onToggleRecording?.(shouldRecord => {
-  void task(() => shouldRecord ? start() : stop());
+  void task(() => {
+    if (shouldRecord) return start();
+    locallyPaused = true;
+    return stop();
+  });
 });
 applyLanguage();
 void task(async () => {

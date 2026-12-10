@@ -81,6 +81,12 @@ function progress(message) {
   if (window && !window.isDestroyed()) window.webContents.send("recorder:progress", message);
 }
 
+function clientUpdateProgress(message, savingRecording = false) {
+  if (window && !window.isDestroyed()) {
+    window.webContents.send("recorder:client-update-progress", { message, savingRecording });
+  }
+}
+
 function updateQueue(status) {
   upload = status;
   if (window && !window.isDestroyed()) window.webContents.send("recorder:queue", status);
@@ -106,7 +112,7 @@ function updateTrayMenu() {
   try {
     const visible = Boolean(window && !window.isDestroyed() && window.isVisible() && !window.isMinimized());
     const canConsole = Boolean((config?.console || config?.console_token) && (connected || lastProbe === "paused" || lastProbe === "disabled"));
-    const canRecord = Boolean((recording || connected) && !voiceSampleActive && queue);
+    const canRecord = Boolean((recording || (connected && !clientUpdateInFlight)) && !voiceSampleActive && queue);
     const menu = Menu.buildFromTemplate([
       {
         label: translateRecorder(visible ? "隐藏窗口" : "显示窗口", trayLanguage),
@@ -476,7 +482,7 @@ function registerIpc() {
   handle("open-failed-recordings", async () => {
     if (!queue) return;
     const error = await shell.openPath(queue.failedDir);
-    if (error) throw new Error("无法打开上传失败的录音目录。");
+    if (error) throw new Error("无法打开保存发送失败录音的目录。");
   });
   handle("retry", async () => {
     if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
@@ -514,10 +520,11 @@ function registerIpc() {
     if (action === "open") await shell.openExternal(script.url);
   });
   handle("apply-client-update", async () => {
-    if (clientUpdateInFlight || voiceSampleActive || localSetupInFlight) {
+    if (clientUpdateInFlight || voiceSampleActive || localSetupInFlight || quitting || quitInFlight) {
       throw new Error("当前正在执行其他任务，请稍后再试。");
     }
     clientUpdateInFlight = true;
+    updateTrayMenu();
     try {
       const portable = process.platform === "win32" ? isWindowsPortableInstall(process.execPath) : false;
       const info = lastClientUpdate?.available
@@ -534,9 +541,12 @@ function registerIpc() {
       if (!info.canAutoUpdate) {
         throw new Error(info.reason || "当前系统暂不支持自动更新客户端，请前往 GitHub Releases 手动下载。");
       }
-      await flushRecording();
-      const downloaded = await downloadRecorderAsset(send, info, undefined, progress);
+      const downloaded = await downloadRecorderAsset(send, info, undefined, clientUpdateProgress);
       try {
+        if (recording || flushRequest) {
+          clientUpdateProgress("正在保存录音尾段，保存后将安装更新…", true);
+          await flushRecording();
+        }
         await fs.writeFile(pendingUpdatePath(), info.latestVersion, { mode: 0o600 });
         await applyClientUpdate({
           ...downloaded,
@@ -545,7 +555,7 @@ function registerIpc() {
           resourcesPath: process.resourcesPath,
           isPackaged: app.isPackaged,
           pid: process.pid,
-          onProgress: progress,
+          onProgress: clientUpdateProgress,
         });
       } catch (error) {
         await fs.rm(pendingUpdatePath(), { force: true }).catch(() => {});
@@ -557,6 +567,7 @@ function registerIpc() {
       return { relaunching: true, targetVersion: info.latestVersion, updateMode: downloaded.updateMode };
     } finally {
       clientUpdateInFlight = false;
+      updateTrayMenu();
     }
   });
   handle("check-backend-update", async (force = true) => {
@@ -582,12 +593,13 @@ function registerIpc() {
   });
   handle("voice-sample-active", async active => {
     if (active === true) {
+      if (quitting || quitInFlight || clientUpdateInFlight) throw new Error("正在退出或更新，请稍后再试。");
       if (!connected) throw new Error("请先连接 Locket 服务。");
+      voiceSampleActive = true;
       if (recording) {
         resumeAfterVoiceSample = true;
         await stopRecording();
       }
-      voiceSampleActive = true;
       updateTrayMenu();
       return { resume: false };
     }
@@ -623,7 +635,7 @@ function registerIpc() {
         data = null;
       }
       if (!res.ok) {
-        throw new Error(recordingMessages[recordingErrorCode(res)] || data?.error || data?.detail || `声纹上传失败（HTTP ${res.status}）`);
+        throw new Error(recordingMessages[recordingErrorCode(res)] || data?.error || data?.detail || `声纹样本发送失败（HTTP ${res.status}）`);
       }
       const resume = resumeAfterVoiceSample;
       resumeAfterVoiceSample = false;
@@ -673,7 +685,7 @@ async function initialize() {
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", event => event.preventDefault());
   window.on("close", event => {
-    if (recording && !quitting) {
+    if ((recording || voiceSampleActive || clientUpdateInFlight) && !quitting) {
       event.preventDefault();
       window.minimize();
     }
@@ -709,6 +721,13 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => { if (window && !window.isDestroyed()) { window.restore(); window.focus(); } });
   app.on("before-quit", event => {
+    if (voiceSampleActive || (clientUpdateInFlight && !quitting)) {
+      event.preventDefault();
+      window?.show();
+      dialog.showErrorBox("Locket", translateRecorder(voiceSampleActive
+        ? "正在录制声纹，请先完成或取消。" : "客户端正在更新，请等待更新完成。", trayLanguage));
+      return;
+    }
     if (!recording && !quitInFlight && !flushRequest) {
       quitting = true;
       return;

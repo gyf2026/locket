@@ -2,11 +2,13 @@
 
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const { mkdtemp, mkdir, rm, writeFile } = require("node:fs/promises");
+const { createRequire } = require("node:module");
 const { tmpdir } = require("node:os");
 const { extname, join } = require("node:path");
 const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
 
 const { readConnection } = require("../src/connection.cjs");
 const {
@@ -428,3 +430,80 @@ test("applyClientUpdate asar mode validates target app.asar presence", async t =
     /未找到现有 app\.asar/,
   );
 });
+
+for (const [platform, failure] of [["darwin", null], ["win32", null], ["darwin", "download"], ["win32", "flush"]]) {
+  test(`${platform} update while recording ${failure ? `handles ${failure} failure` : "downloads before flushing and installing"}`, async t => {
+    const root = await mkdtemp(join(tmpdir(), "locket-update-recording-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const staged = join(root, "download");
+    await mkdir(staged);
+    const mainPath = join(__dirname, "../src/main.cjs");
+    const loadMainDependency = createRequire(mainPath);
+    const handlers = new Map();
+    const requests = [];
+    const downloaded = Promise.withResolvers();
+    const flushRequested = Promise.withResolvers();
+    const webContents = {
+      isCrashed: () => false,
+      send(channel, id) {
+        if (channel === "recorder:flush") {
+          requests.push("flush");
+          flushRequested.resolve(id);
+        }
+      },
+    };
+    const electron = {
+      app: { getPath: () => root, isPackaged: true, requestSingleInstanceLock: () => false, quit() {} },
+      ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+      protocol: { registerSchemesAsPrivileged() {} },
+    };
+    runInNewContext(`${readFileSync(mainPath, "utf8")}\nwindow = recorderWindow; recording = true; registerIpc();`, {
+      __dirname: join(__dirname, "../src"),
+      process: { platform, arch: process.arch, versions: process.versions, execPath: process.execPath, pid: process.pid },
+      Promise, setTimeout, clearTimeout,
+      recorderWindow: { webContents, isDestroyed: () => false },
+      require(name) {
+        if (name === "electron") return electron;
+        if (name !== "./updater.cjs") return loadMainDependency(name);
+        return {
+          checkClientUpdate: async () => ({ available: true, canAutoUpdate: true, latestVersion: "9.9.9" }),
+          isWindowsPortableInstall: () => false,
+          async downloadRecorderAsset() {
+            requests.push("download");
+            if (failure === "download") throw new Error("download failed");
+            return downloaded.promise;
+          },
+          async applyClientUpdate() { requests.push("install"); },
+        };
+      },
+    });
+    const invoke = (name, ...args) => handlers.get(`recorder:${name}`)(
+      { sender: webContents, senderFrame: { url: "locket-recorder://app/index.html", parent: null } }, ...args,
+    );
+    const updating = invoke("apply-client-update");
+    if (failure === "download") {
+      await assert.rejects(updating, /download failed/);
+      assert.deepEqual(requests, ["download"]);
+      return;
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, ["download"]);
+    const marker = join(root, "pending-client-update");
+    downloaded.resolve({ tempDir: staged });
+    const id = await flushRequested.promise;
+    assert.deepEqual(requests, ["download", "flush"]);
+    if (failure === "flush") {
+      invoke("flush-result", id, "could not write recording");
+      await assert.rejects(updating, /could not write recording/);
+      assert.deepEqual(requests, ["download", "flush"]);
+      assert.equal(existsSync(marker), false);
+      assert.equal(existsSync(staged), false);
+    } else {
+      await invoke("recording", false);
+      invoke("flush-result", id, null);
+      assert.equal((await updating).relaunching, true);
+      assert.deepEqual(requests, ["download", "flush", "install"]);
+      assert.equal(readFileSync(marker, "utf8"), "9.9.9");
+    }
+  });
+}
