@@ -4,6 +4,28 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-10
+
+### Changed
+- Unified ingestion: every report (structured `items` or free `text`) is stored as a pending material and organized by the configured LLM; facts are proposed and normalized instead of written directly.
+- `get_evidence` now returns only the source snippets of facts the caller may read; mixed materials are redacted, closing a cross-category / cross-sensitive leak.
+- A conflicting report no longer downgrades a confirmed fact; it is marked `conflict_of` for review. The latest state is always decided by the latest event (completion) time, not submission time.
+- Agent permissions are presented as four roles (report-only / read-only / collaborate / admin) with per-category granularity and separate sensitive consent.
+- Console access now requires a password (PBKDF2 + HMAC session); automatic backups run every 12 hours; deleting more than 10 records at once requires re-entering the password.
+- Deleting a connection now reads "删除": the device can no longer connect, its reported records are kept, and a new token must be generated.
+
+### Added
+- Semantic dedup/merge: similar facts auto-merge (>=0.86), ambiguous pairs wait for owner confirmation in the memory page (0.55-0.86), and confirmed pairs auto-merge future similar facts.
+- The organizing model now tags each fact's sensitivity; sensitive facts require the token's `sensitive:write` and are never stored as normal.
+- Customizable material-organizing rules with "restore repository rules".
+- Token reveal ("eye") on the connections page; orphan-token cleanup; connection verification; per-category sync baseline refresh after permission expansion.
+- `_locket_update` carries reporting guidance so agents learn policy and rule changes without manual re-notification.
+- Optional memory-database encryption (SQLCipher) with capability detection; runs on plain SQLite until `sqlcipher3-binary` is installed, then `locket db encrypt` enables it.
+
+### Fixed
+- One-click connection formats for WorkBuddy (`~/.codebuddy/mcp.json`), OpenClaw (`mcp.servers` + `transport`), DeepSeek Harness (`cordis.patch.yml` insert array), Claude Desktop remote (`mcp-remote`) and Codex local (stdio command/env).
+- False supersede of complementary notes sharing a topic; permission laundering through the organizer; rotate privilege escalation; `apply_local` partial-failure rollback; orphan tokens; cross-client token deletion.
+
 ## [1.1.5] - 2026-12-10
 
 - Review category permissions, sensitive data access, and sync settings before writing one-click Agent configuration.
