@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from queue import Queue
 
 import numpy as np
 import pytest
@@ -596,29 +597,26 @@ def test_reconnect_keeps_the_new_connection_registered(env: Env, monkeypatch: py
     token = env.pair()
     headers = {**HEADERS, "Authorization": f"Bearer {token}"}
     name = "xiaozhi-000001"
-    cleaned: list[str] = []  # 每次连接收尾都会更新设备的最近在线时间,用它确认收尾确实跑完了
-    monkeypatch.setattr(env.rt.hub.store, "touch_device", lambda device_id: cleaned.append(device_id))
-    old = env.client.websocket_connect("/xiaozhi/v1/", headers=headers).__enter__()
-    new = env.client.websocket_connect("/xiaozhi/v1/", headers=headers).__enter__()
-    old_closed = False
-    try:
+    cleaned: Queue[str] = Queue()
+    monkeypatch.setattr(env.rt.hub.store, "touch_device", cleaned.put)
+    with (
+        env.client.websocket_connect("/xiaozhi/v1/", headers=headers) as old,
+        env.client.websocket_connect("/xiaozhi/v1/", headers=headers) as new,
+    ):
         hello(old)
         reply = hello(new)
         assert env.rt.hub.connections[name].session_id == reply["session_id"]
-        old.__exit__(None, None, None)  # 旧连接这才断开
-        old_closed = True
-        assert len(cleaned) == 1
+        # 等服务端处理断开并更新最近在线时间，再让 TestClient 取消 WebSocket 任务。
+        old.close()
+        assert cleaned.get(timeout=3) == MAC
         # 新连接仍然在注册表里:换模型、换唤起词仍然能到达它,状态也仍由它维护
         assert env.rt.hub.connections[name].session_id == reply["session_id"]
         assert {s["name"]: s["mode"] for s in env.rt.ingest.sources_status()}[name] == "paused"
         env.rt.hub.set_wake_words(("你好小智",))
         assert env.rt.hub.connections[name].wake_words == ("你好小智",)
-    finally:
-        if not old_closed:
-            old.__exit__(None, None, None)
-        new.__exit__(None, None, None)
+        new.close()
+        assert cleaned.get(timeout=3) == MAC
     # 最后一条连接断开后照常注销
-    assert len(cleaned) == 2
     assert name not in env.rt.hub.connections
     status = {s["name"]: s for s in env.rt.ingest.sources_status()}[name]
     assert status["online"] is False and status["mode"] is None
