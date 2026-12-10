@@ -4,6 +4,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-10
+
+- Introduce the `Materials -> Facts -> Evidence` cross-agent context layer (`ctx_*` tables, Schema v20 with automatic backup and migration, and `locket context reset`).
+- Replace the fragmented MCP toolset with focused context and evidence tools (`report`, `query_facts`, `resolve_entity`, `get_evidence`, `get_handoff`, `list_changes`, `confirm_fact`, `update_fact`, `delete_fact`), alongside transcript, status, and admin tools.
+- Enforce explicit `sensitive:write`, `sensitive:read`, and `sensitive:edit` agent permissions and restrict fact confirmation and entity merging to `admin`/owner tokens.
+- Enhance `ContextOrganizer` with active entity injection, non-destructive entity attribute merging, and unconfirmed alias proposals; upgrade `MemoryAgent` Q&A (`ask`) to query `ctx_facts` and attach `[ctx:<id>]` citations.
+- Cut the Web UI over to `#/journal/context` (Facts & Evidence, Project Handoff, Entities & Merge, Metrics, pending/failed material queue status & retry, uncollapsed sensitive facts), `#/journal/ask`, and `#/journal/timeline`; retire 9 legacy journal views with automatic hash redirects and update Quick Note to report directly to `/api/admin/context/report`.
+
 ## [1.0.26] - 2026-12-10
 
 - Release the updater lock before returning cached status. A skipped background version check no longer blocks the console status and remote update checks.
@@ -200,7 +208,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.0.26...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/gyf2026/locket/compare/v1.0.26...v1.1.0
 [1.0.26]: https://github.com/gyf2026/locket/compare/v1.0.25...v1.0.26
 [1.0.25]: https://github.com/gyf2026/locket/compare/v1.0.22...v1.0.25
 [1.0.22]: https://github.com/gyf2026/locket/compare/v1.0.21...v1.0.22
