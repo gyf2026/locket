@@ -23,6 +23,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Protocol
 
+from .context.schema import FACT_CATEGORIES
+
 INFO_CATEGORIES = ("profile", "work", "commitments", "memory", "transcript")
 CATEGORY_SCOPES = frozenset(f"{cat}:{action}" for cat in INFO_CATEGORIES for action in ("read", "write"))
 DELETE_SCOPES = frozenset({"delete:own", "delete:any"})
@@ -112,26 +114,32 @@ def allowed_mcp_tools(p: PrincipalLike) -> list[str]:
     eff = expand_scopes(p.scopes)
     is_owner = OWNER_SCOPE in eff
     any_read = has_any_read(p)
+    fact_read = any(f"{cat}:read" in eff for cat in FACT_CATEGORIES)
+    fact_write = any(f"{cat}:write" in eff for cat in FACT_CATEGORIES)
+    fact_edit = any({f"{cat}:read", f"{cat}:write"} <= eff for cat in FACT_CATEGORIES)
     tools = ["get_my_permissions"]
-    if any_read:
-        tools.extend(["get_status", "list_sources", "query_facts", "resolve_entity", "get_evidence", "list_changes"])
-    elif "admin" in eff:
+    if any_read or "admin" in eff:
         tools.extend(["get_status", "list_sources"])
+    if fact_read:
+        tools.extend(["query_facts", "resolve_entity", "get_evidence", "list_changes"])
     if is_owner or "work:read" in eff:
         tools.append("get_handoff")
     if is_owner or "transcript:read" in eff:
         tools.append("search_transcript")
     if is_owner or ("memory:read" in eff and "transcript:read" in eff):
         tools.append("get_conversation")
-    if is_owner or has_any_write(p):
-        tools.extend(["report", "update_fact"])
+    if fact_write:
+        tools.append("report")
+    if fact_edit:
+        tools.append("update_fact")
     if is_owner or any_read or has_any_write(p):
         tools.append("ack_sync_status")
-    if can_delete_own(p) or can_delete_any(p):
+    if fact_edit and (can_delete_own(p) or can_delete_any(p)):
         tools.append("delete_fact")
+    if fact_edit and "admin" in eff:
+        tools.append("confirm_fact")
     if is_owner or "admin" in eff:
         tools.extend([
-            "confirm_fact",
             "get_settings", "pause_listening", "set_mic", "list_audio_devices",
             "set_network", "set_asr", "use_llm", "list_llm_models",
             "list_devices", "approve_device", "remove_device", "forget_voiceprint",

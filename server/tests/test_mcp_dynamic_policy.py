@@ -192,8 +192,44 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         assert "请优先记录每次架构决策。" in got_prompt.messages[0].content.text
 
 
+async def test_first_mcp_call_delivers_rules_even_without_initial_sync(store: Store) -> None:
+    store.add_token("settings-agent", ["admin"], client="cursor")
+    store.set_global_instructions(en="Use the settings console for operational changes.")
+    service = MemoryService(store, SH, status_fn=lambda: {"serve": {"running": True}}, now_fn=lambda: NOW)
+    p = Principal("settings-agent", frozenset({"admin"}))
+    async with Client(build_mcp(service, store.verify_token, p)) as client:
+        result = _payload(await client.call_tool("get_status", {}))
+        update = result["_locket_update"]
+        assert not update["initial_sync_required"] and update["pending_actions"] == []
+        assert "get_settings" in update["instructions"]
+        assert "confirm_fact" not in update["allowed_tools"]
+        assert "_locket_update" not in _payload(await client.call_tool("get_status", {}))
+        permissions = _payload(await client.call_tool("get_my_permissions", {"lang": "en"}))
+        assert permissions["principal"] == "settings-agent"
+        assert "Use the settings console" in permissions["instructions"]
+
+
+async def test_stdio_policy_uses_current_scopes_and_rejects_revoked_token(store: Store) -> None:
+    token = store.add_token("stdio-agent", ["work:read", "work:write"], client="codex")
+    service = MemoryService(store, SH)
+    async with Client(build_mcp(service, store.verify_token, stdio_token=token)) as client:
+        initial = _payload(await client.call_tool("get_my_permissions", {}))
+        assert "report" in initial["allowed_tools"]
+
+        store.update_token_scopes("stdio-agent", ["work:read"])
+        updated = _payload(await client.call_tool("query_facts", {}))["_locket_update"]
+        assert "report" not in updated["allowed_tools"]
+        report = await client.call_tool("report", {"items": [{"type": "progress", "statement": "Blocked"}]})
+        assert report.is_error
+
+        assert store.revoke_token("stdio-agent")
+        revoked = await client.call_tool("get_my_permissions", {})
+        assert revoked.is_error and "token_invalid" in revoked.content[0].text
+
+
 async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: Store) -> None:
     store.add_token("reader-agent", ["profile:read", "work:read"], client="cursor")
+    store.upsert_sync_config("reader-agent", sync_scheduled=True)
     service = MemoryService(store, SH, status_fn=lambda: {"serve": {"running": True}}, now_fn=lambda: NOW)
     p = Principal("reader-agent", frozenset({"profile:read", "work:read"}))
     mcp = build_mcp(service, store.verify_token, p)
@@ -210,6 +246,7 @@ async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: 
         perms = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
         assert "ack_sync_status" in perms["allowed_tools"]
         assert perms["sync_policy"]["sync_mode"] == "initial_full"
+        assert perms["sync_policy"]["sync_scheduled"] is False
         assert len(perms["pending_actions"]) == 1
         act = perms["pending_actions"][0]
         assert act["type"] == "initial_full_sync"

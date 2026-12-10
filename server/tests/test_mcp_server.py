@@ -88,7 +88,8 @@ async def test_read_with_read_scope(service: MemoryService, store: Store) -> Non
         assert len(hits["items"]) == 1
         assert payload(await client.call_tool("query_facts", {}))["hits"] == []
         status = payload(await client.call_tool("get_status", {}))
-        assert status == {"serve": {"running": False}}
+        assert status["serve"] == {"running": False}
+        assert "instructions" in status["_locket_update"]
         # 越权写入被拒绝
         err = error_text(await client.call_tool("report", {"items": [{"type": "note", "statement": "x"}]}))
         assert "write" in err

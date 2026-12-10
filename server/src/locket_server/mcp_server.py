@@ -32,8 +32,8 @@ Verify = Callable[[str], Principal | None]
 
 INSTRUCTIONS = """Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取用户说话,本地转写并整理成材料与事实,同时也保存跨客户端的工作进展、偏好、约定和待办。
 每次开始新会话或权限/同步策略可能变更时,调用 get_my_permissions(可传 known_policy_version)获取最新权限矩阵(含 sensitive:read/write/edit)、sync_policy、pending_actions 与 instructions。
-首次使用 Locket MCP 时(sync_policy.sync_mode='initial_full' 或 pending_actions 含 initial_full_sync),应当严格按当前令牌被授予的 read/write 数据范围完成一次基线同步,然后调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 确认;之后按 sync_policy 增量同步。
-若任一 Locket MCP 工具返回里附带了 `_locket_update`,说明用户在后台修改了规则、同步策略或升级了服务端,请立刻调用 get_my_permissions 获取最新 instructions 并按 pending_actions 提示用户。
+首次同步时(sync_policy.sync_mode='initial_full' 或 pending_actions 含 initial_full_sync),在当前令牌授权范围内完成基线同步后调用 ack_sync_status(mode='initial_full', initial_sync_completed=True),之后按 sync_policy 增量同步。若用户只要求验证接入，本轮只检查身份、权限和待办。
+首次成功调用或规则更新后,普通工具响应可能附带 `_locket_update`。直接使用其中的 instructions、allowed_tools、sync_policy 和 pending_actions,无需再调用工具读取同一份规则。以下工具按当前令牌的实际权限使用。
 你也可以读取 MCP Resource `locket://instructions/{lang}` 或 `locket://policy/{lang}`,或调用 MCP Prompt `locket_rules`。
 读取与取证(响应路径不调用大模型,按需少量查询):
 - 恢复某个项目:用 get_handoff(传入 project、repo 或 entity_id)。项目未匹配或有歧义时只返回 resolution 与 gaps,不代入相似项目。
@@ -57,8 +57,8 @@ set_mic、set_network 开关输入源;set_asr 切换语音识别;use_llm 切换�
 
 
 
-def resolve_principal(headers: Any, verify: Verify, default: Principal | None) -> Principal:
-    token = bearer_token(headers.get("authorization")) if headers else None
+def resolve_principal(headers: Any, verify: Verify, default: Principal | None, *, stdio_token: str = "") -> Principal:
+    token = (bearer_token(headers.get("authorization")) if headers else None) or stdio_token
     if token:
         principal = verify(token)
         if principal is None:
@@ -165,7 +165,8 @@ class McpNotifier:
 
 
 def build_mcp(
-    service: MemoryService, verify: Verify, default: Principal | None = None, admin: AdminService | None = None
+    service: MemoryService, verify: Verify, default: Principal | None = None, admin: AdminService | None = None,
+    *, stdio_token: str = "",
 ) -> MCPServer:
     instructions = INSTRUCTIONS + (ADMIN_INSTRUCTIONS if admin is not None else "")
     mcp: MCPServer = MCPServer(name="locket", instructions=instructions, version=__version__)
@@ -174,7 +175,7 @@ def build_mcp(
 
     def run(ctx: Context, fn: Callable[[Principal], Any], *, piggyback: bool = True, lang: str = "") -> Any:
         try:
-            principal = resolve_principal(ctx.headers, verify, default)
+            principal = resolve_principal(ctx.headers, verify, default, stdio_token=stdio_token)
             notifier.register(ctx, principal.name)
             res = fn(principal)
         except (PermissionDenied, InvalidInput, ConsentRequired) as err:
@@ -231,7 +232,7 @@ def build_mcp(
 
     @mcp.tool(description="读取 Locket 服务状态:设备是否在线、是否静音、ASR 和 LLM 在本地还是云端、数据量。需要任意 read 或 admin。")
     def get_status(ctx: Context) -> dict[str, Any]:
-        return run(ctx, service.get_status, piggyback=False)
+        return run(ctx, service.get_status)
 
     @mcp.tool(description="列出所有记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。返回 has_more 和 next_offset,翻页时把 next_offset 传给 offset。需要任意 read 或 admin。")
     def list_sources(
@@ -337,12 +338,12 @@ def _context_tools(
         return run(ctx, lambda p: ctx_svc.list_changes(p, since_seq=since_seq, limit=limit))
 
     @mcp.tool(description="确认(confirm)或驳回(reject)一条事实;确认会解决与它冲突的旧记录。需要 admin(或用户本人)。"
-                           "调用前请先向用户确认。")
+                           "还需要对应类别读写权限，敏感事实另需 sensitive:read 与 sensitive:edit。调用前请先向用户确认。")
     def confirm_fact(ctx: Context, fact_id: int, action: str = "confirm", note: str = "") -> dict[str, Any]:
         return run(ctx, lambda p: ctx_svc.confirm_fact(p, fact_id, action=action, note=note))
 
     @mcp.tool(description="纠正或更新一条事实:改 statement/due_at、把状态改为 done/cancelled(完成/取消)、改 sensitivity。"
-                           "已确认事实的内容只有 admin 可改;改敏感标记或敏感事实需 sensitive:edit。需要对应类别的 *:write。")
+                           "已确认事实的内容只有 admin 可改;改敏感标记需 sensitive:edit。需要对应类别读写权限，敏感事实另需 sensitive:read 与 sensitive:edit。")
     def update_fact(
         ctx: Context, fact_id: int, statement: str | None = None, state: str | None = None,
         due_at: str | None = None, sensitivity: str | None = None, reason: str = "",
@@ -351,7 +352,7 @@ def _context_tools(
             p, fact_id, statement=statement, state=state, due_at=due_at, sensitivity=sensitivity, reason=reason))
 
     @mcp.tool(description="永久删除一条事实及其不再被引用的依据,不可恢复。调用前请向用户确认。需要 delete:own(仅删自己上报的)"
-                           "或 admin + delete:any;敏感事实另需 sensitive:edit。")
+                           "或 admin + delete:any，也需要对应类别读写权限;敏感事实另需 sensitive:read 与 sensitive:edit。")
     def delete_fact(ctx: Context, fact_id: int) -> dict[str, Any]:
         return run(ctx, lambda p: ctx_svc.delete_fact(p, fact_id))
 

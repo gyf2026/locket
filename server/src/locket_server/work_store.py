@@ -522,25 +522,18 @@ _READ_TOOLS_BY_CAT: dict[str, tuple[str, ...]] = {
     "transcript": ("search_transcript",),
 }
 
-_WRITE_TOOLS_BY_CAT: dict[str, tuple[str, ...]] = {
-    "work": ("report", "update_fact"),
-    "profile": ("report", "update_fact"),
-    "memory": ("report", "update_fact"),
-    "commitments": ("report", "update_fact"),
-}
-
 _CAT_LABELS_ZH: dict[str, str] = {
     "profile": "用户画像与偏好",
-    "work": "项目进展与跨客户端上下文",
-    "commitments": "待办、承诺与决定",
+    "work": "项目进展、决定与跨客户端上下文",
+    "commitments": "待办、承诺与约定",
     "memory": "日常记忆与交谈摘要",
     "transcript": "原始语音转写",
 }
 
 _CAT_LABELS_EN: dict[str, str] = {
     "profile": "user profile and preferences",
-    "work": "project progress and cross-client context",
-    "commitments": "to-dos, commitments and decisions",
+    "work": "project progress, decisions, and cross-client context",
+    "commitments": "to-dos, commitments, and appointments",
     "memory": "daily memories and conversation summaries",
     "transcript": "raw speech transcripts",
 }
@@ -566,7 +559,9 @@ def build_initial_sync_plan(scopes: Iterable[str]) -> dict[str, Any]:
 
     write_tools: list[str] = []
     for cat in write_scopes:
-        write_tools.extend(_WRITE_TOOLS_BY_CAT.get(cat, ()))
+        write_tools.append("report")
+        if cat in read_scopes:
+            write_tools.append("update_fact")
 
     effective_sync_scopes = sorted([f"{cat}:read" for cat in read_scopes] + [f"{cat}:write" for cat in write_scopes])
     return {
@@ -635,6 +630,9 @@ def compute_pending_actions(
                     "message": message,
                 }
             )
+
+    if scopes is not None and "work:write" not in expand_scopes(scopes):
+        return actions
 
     want_sched = bool(sync_cfg.get("sync_scheduled"))
     times = list(sync_cfg.get("schedule_times") or ["12:00", "18:00"])

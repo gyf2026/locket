@@ -22,6 +22,8 @@ from locket_server.connect import (
     mcp_url,
     token_env_name,
 )
+from locket_server.permissions import allowed_mcp_tools
+from locket_server.store import Principal
 
 TOKEN = "lk_test-Token_123"
 URL = "http://127.0.0.1:8765/mcp"
@@ -212,6 +214,22 @@ def test_prompt_follows_scopes() -> None:
     assert "query_facts" not in write_only["en"] and "report" in write_only["en"]
     sens = agent_prompt(["read", "write", "sensitive:read", "sensitive:write", "sensitive:edit"])
     assert "sensitive:read" in sens["en"] and "sensitive:write" in sens["en"] and "sensitive:edit" in sens["en"]
+
+
+@pytest.mark.parametrize(("scopes", "expected"), [
+    (["transcript:read"], {"search_transcript"}),
+    (["transcript:write"], set()),
+    (["work:write", "delete:own"], {"report"}),
+    (["memory:read", "work:write", "admin", "delete:any"], {"query_facts", "search_transcript", "report"}),
+    (["work:read", "work:write", "admin", "delete:any"], {"query_facts", "report", "update_fact", "confirm_fact", "delete_fact"}),
+])
+def test_prompt_and_discovery_match_callable_fact_tools(scopes: list[str], expected: set[str]) -> None:
+    tools = {"search_transcript", "query_facts", "report", "update_fact", "confirm_fact", "delete_fact"}
+    prompts = agent_prompt(scopes, sync_policy={"sync_scheduled": True})
+    for prompt in prompts.values():
+        assert {tool for tool in tools if f"`{tool}`" in prompt} == expected
+        assert "`report(text=...)`" not in prompt
+    assert set(allowed_mcp_tools(Principal("example", frozenset(scopes)))) & tools == expected
 
 
 def test_prompt_loads_context_only_when_the_task_needs_it() -> None:

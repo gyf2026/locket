@@ -134,6 +134,14 @@ const REMOTE_QUICK_CLIENTS = [
 
 type ModalPresetMode = "local" | "remote" | "online";
 
+function firstMcpCallPrompt(name: string, lang: "zh" | "en", t: TranslateFn): string {
+  return t(
+    "请调用 Locket MCP 的 get_my_permissions（lang={0}），确认 principal 是 {1}。读取返回的 instructions 和 pending_actions，告诉我当前权限和待处理事项；这次只检查接入。",
+    lang,
+    name,
+  );
+}
+
 function buildAgentBootstrapPrompt(res: ConnectionResult, lang: "zh" | "en", clientName: string): string {
   const setup = res.setup || {};
   const configBlock = setup.json || setup.toml || setup.yaml || setup.snippet || "";
@@ -1139,6 +1147,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [applyingClient, setApplyingClient] = useState<string | null>(null);
   const [removingClient, setRemovingClient] = useState<string | null>(null);
   const [appliedResult, setAppliedResult] = useState<ApplyLocalResponse | null>(null);
+  const [firstCallName, setFirstCallName] = useState<string | null>(null);
   const [appliedPromptLang, setAppliedPromptLang] = useState<"zh" | "en">(lang);
 
   const isCloudLlm = live.status?.privacy.llm.mode === "cloud";
@@ -1348,6 +1357,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       );
       if (res) {
         setAppliedResult(res);
+        setFirstCallName(res.connection.name);
         await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
       }
     } finally {
@@ -1617,7 +1627,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       <Drawer
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        closeOnEscape={!createOpen && editingToken === null}
+        closeOnEscape={!createOpen && editingToken === null && firstCallName === null}
         title={
           <span className="inline-flex items-center gap-2">
             <Wand2 className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
@@ -1867,6 +1877,22 @@ export function AgentsView({ live }: AgentsViewProps) {
           )}
         </div>
       </Drawer>
+
+      <Modal
+        open={firstCallName !== null}
+        onClose={() => setFirstCallName(null)}
+        title={t("在 Agent 中验证 MCP 接入")}
+        footer={<Button onClick={() => setFirstCallName(null)}>{t("完成")}</Button>}
+      >
+        {firstCallName !== null && (
+          <div className="space-y-3">
+            <p className="m-0 text-sm text-[var(--text-muted)]">
+              {t("客户端加载 MCP 配置后，复制并发送这条消息。Agent 调用一次 MCP 就能获取权限、使用规则和同步待办。")}
+            </p>
+            <CopyBox text={firstMcpCallPrompt(firstCallName, lang, t)} />
+          </div>
+        )}
+      </Modal>
 
       {/* Active Connections Table */}
       <Card title={t("已有接入")}>
@@ -2159,43 +2185,17 @@ export function AgentsView({ live }: AgentsViewProps) {
           <div className="space-y-4">
             <Banner tone="info">
               {t(
-                "接入 {0} 已创建，令牌仅显示这一次。将下方配置写入客户端，或直接复制引导提示词发给 Agent 自动完成设置。",
+                "接入 {0} 已创建。先在客户端完成 MCP 配置，再发送验证消息。令牌仅显示这一次。",
                 modalResult.name,
               )}
             </Banner>
 
             <div className="space-y-2 rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-secondary)]/35 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="m-0 text-sm font-semibold">{t("发给 Agent 自动配置（最省事）")}</h3>
-                  <p className="mt-0.5 mb-0 text-xs text-[var(--text-muted)]">
-                    {t("复制后直接发送给对应 Agent，Agent 会自行读取接入参数、配置文件与使用规则完成配置。")}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1">
-                  <Button
-                    size="sm"
-                    variant={promptLang === "zh" ? "primary" : "default"}
-                    onClick={() => setPromptLang("zh")}
-                  >
-                    ZH
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={promptLang === "en" ? "primary" : "default"}
-                    onClick={() => setPromptLang("en")}
-                  >
-                    EN
-                  </Button>
-                </div>
-              </div>
-              <CopyBox
-                text={buildAgentBootstrapPrompt(
-                  modalResult,
-                  promptLang,
-                  clientLabel(modalResult.client, t),
-                )}
-              />
+              <h3 className="m-0 text-sm font-semibold">{t("在 Agent 中验证 MCP 接入")}</h3>
+              <p className="m-0 text-xs text-[var(--text-muted)]">
+                {t("客户端加载 MCP 配置后，复制并发送这条消息。Agent 调用一次 MCP 就能获取权限、使用规则和同步待办。")}
+              </p>
+              <CopyBox text={firstMcpCallPrompt(modalResult.name, lang, t)} />
             </div>
 
             <SetupInstructions
@@ -2204,6 +2204,34 @@ export function AgentsView({ live }: AgentsViewProps) {
               token={modalResult.token}
               url={modalResult.url}
             />
+
+            <details className="lk-details">
+              <summary>{t("发给 Agent 自动配置（包含访问令牌）")}</summary>
+              <div className="mt-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="m-0 text-xs text-[var(--text-muted)]">
+                    {t("仅在你信任且允许该 Agent 处理访问令牌时使用。")}
+                  </p>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant={promptLang === "zh" ? "primary" : "default"}
+                      onClick={() => setPromptLang("zh")}
+                    >
+                      ZH
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={promptLang === "en" ? "primary" : "default"}
+                      onClick={() => setPromptLang("en")}
+                    >
+                      EN
+                    </Button>
+                  </div>
+                </div>
+                <CopyBox text={buildAgentBootstrapPrompt(modalResult, promptLang, clientLabel(modalResult.client, t))} />
+              </div>
+            </details>
 
             <details className="lk-details">
               <summary>

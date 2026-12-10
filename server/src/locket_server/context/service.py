@@ -17,9 +17,8 @@ from ..store import Principal, Store
 from ..timeutil import from_iso, to_iso, to_user_iso, utcnow
 from .repo import OPEN_STATES, ContextRepo, StateError, norm
 from .resolver import Resolution, Resolver, Visibility, parse_entity_ref
-from .schema import ENTITY_KINDS, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
+from .schema import ENTITY_KINDS, FACT_CATEGORIES, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
 
-FACT_CATEGORIES = ("work", "commitments", "profile", "memory")
 MAX_STATEMENT = 500
 MAX_NAME = 60
 MAX_ITEMS = 50

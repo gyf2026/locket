@@ -264,8 +264,8 @@ def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
     service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
     service.semantic = build_semantic(cfg, store)  # 只查询;下载模型和补索引由 serve 进程负责
     service.context.embedder = _SemanticEmbedder(service.semantic)
-    admin = AdminService(store, ConfigOnlyRuntime(cfg)) if "admin" in principal.scopes else None
-    mcp = build_mcp(service, store.verify_token, default=principal, admin=admin)
+    admin = AdminService(store, ConfigOnlyRuntime(cfg))
+    mcp = build_mcp(service, store.verify_token, admin=admin, stdio_token=token)
     log.info("MCP stdio 已启动,身份 %s,权限 %s", principal.name, ",".join(sorted(principal.scopes)))
     try:
         asyncio.run(mcp.run_stdio_async())

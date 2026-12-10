@@ -248,6 +248,9 @@ class MemoryService:
                 "read": plan["read_scopes"],
                 "write": plan["write_scopes"],
             }
+            out["sync_on_turn"] = bool(cfg.get("sync_on_turn")) and "work" in plan["write_scopes"]
+            out["sync_scheduled"] = bool(cfg.get("sync_scheduled")) and "work" in plan["write_scopes"]
+            out["sync_profile_auto"] = bool(cfg.get("sync_profile_auto")) and "profile" in plan["write_scopes"]
         anchor_raw = cfg.get("last_report_at") or cfg.get("initial_sync_completed_at") or cfg.get("schedule_confirmed_at")
         if anchor_raw:
             since_dt = from_iso(anchor_raw) - timedelta(minutes=15)
@@ -1231,66 +1234,37 @@ class MemoryService:
         }
 
     def check_policy_update(self, p: Principal, lang: str = "zh") -> dict[str, Any] | None:
-        """策略有变化时返回一条通知。运行时消息按 lang 返回中英文(需求 28.6)。"""
-        sync_raw = self.store.get_sync_config(p.name)
-        seen = sync_raw.get("last_seen_policy_version") or ""
-        plan = build_initial_sync_plan(p.scopes)
-        initial_required = (not sync_raw.get("initial_sync_completed_at")) and plan["has_syncable_scopes"]
+        """首次调用或策略变更时随工具结果下发运行时指令。"""
         bundle = self._policy_bundle(p, lang)
+        sync_raw = bundle["sync_raw"]
+        seen = sync_raw.get("last_seen_policy_version") or ""
         current = bundle["policy_version"]
-        perms = bundle["perms"]
-        en = is_english(lang)
-        key = "en" if en else "zh"
-        if not seen:
-            if not initial_required:
-                return None
-            return {
-                "policy_version": current,
-                "server_version": __version__,
-                "auto_synced": True,
-                "has_pending_actions": True,
-                "initial_sync_required": True,
-                "sync_mode": "initial_full",
-                "scopes": perms["effective_scopes"],
-                "allowed_tools": perms["allowed_tools"],
-                "sync_policy": bundle["sync_policy"],
-                "pending_actions": bundle["pending_actions"],
-                "instructions": bundle["instructions"][key],
-                "authorized_sync_scopes": {
-                    "read": plan["read_scopes"],
-                    "write": plan["write_scopes"],
-                },
-                "action": (
-                    "First time using Locket MCP: complete the full baseline sync within the authorized scopes following the "
-                    "attached allowed_tools, sync_policy and instructions, then call "
-                    "ack_sync_status(mode='initial_full', initial_sync_completed=True) to switch to incremental sync."
-                    if en else
-                    "首次使用 Locket MCP：请先按本次附带的 allowed_tools、sync_policy 与 instructions 完成授权范围内的全量基线同步，"
-                    "再调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 切换为增量同步。"
-                ),
-            }
         if current == seen:
             return None
+        perms = bundle["perms"]
+        en = is_english(lang)
+        sync_policy = bundle["sync_policy"]
+        initial_required = sync_policy["initial_sync_required"]
         pending = bundle["pending_actions"]
-        self.store.mark_policy_seen(p.name, current, at=self._now())
+        if seen or not initial_required:
+            self.store.mark_policy_seen(p.name, current, at=self._now())
         return {
             "policy_version": current,
             "server_version": __version__,
             "auto_synced": True,
             "has_pending_actions": bool(pending),
             "initial_sync_required": initial_required,
-            "sync_mode": "initial_full" if initial_required else "incremental",
+            "sync_mode": sync_policy["sync_mode"],
             "scopes": perms["effective_scopes"],
             "allowed_tools": perms["allowed_tools"],
-            "sync_policy": bundle["sync_policy"],
+            "sync_policy": sync_policy,
             "pending_actions": pending,
-            "instructions": bundle["instructions"][key],
+            "instructions": bundle["instructions"]["en" if en else "zh"],
+            "authorized_sync_scopes": sync_policy["authorized_sync_scopes"],
             "action": (
-                "Locket permissions, rules or MCP capabilities were synced automatically: follow the latest allowed_tools, "
-                "sync_policy and instructions in this payload; there is no need to ask the user to re-teach them."
+                "Use the allowed_tools, sync_policy and instructions in this response. Review pending_actions before syncing."
                 if en else
-                "Locket 权限、规则或 MCP 能力已自动同步：请直接按本字段中的最新 allowed_tools、"
-                "sync_policy 与 instructions 执行，无需让用户重新调教。"
+                "请使用本次响应中的 allowed_tools、sync_policy 和 instructions，同步前查看 pending_actions。"
             ),
         }
 

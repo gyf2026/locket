@@ -23,6 +23,7 @@ FACT_TYPE_CATEGORY = {
     "note": "memory",
 }
 FACT_TYPES = tuple(FACT_TYPE_CATEGORY)
+FACT_CATEGORIES = tuple(dict.fromkeys(FACT_TYPE_CATEGORY.values()))
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS ctx_materials (
