@@ -490,13 +490,13 @@ def _prompt_zh(
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
             sync_notes.append(
-                "每轮结束或完成任务时，调用 `report`（≤100 字核心摘要，填真实 `occurred_at` / `event_at`）自动同步。"
+                "仅当 `sync_policy.sync_on_turn` 开启且本轮有新工作进展时，在回复前调用 `report`。用结构化 `items` 提交 `type='progress'` 等授权工作类型，填写真实 `event_at` 和稳定 `topic_key`，只写新增进展的简短摘要。"
             )
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             comparison = "与 `query_facts` / `list_changes` 对比" if can_work_read else "与客户端本地同步记录比对"
             sync_notes.append(
-                f"按定时汇总策略（{times}）补漏：先扫描 `sync_policy.recommended_since` 以来客户端本地活跃会话摘要与工作区 `git log --no-patch` 提交标题/时间（只读，不读源码/diff/密钥），再{comparison}，仅补录遗漏的工作进展（用 `report` 填真实历史 `event_at`）；配置好定时提醒后调用 `ack_sync_status(mode='scheduled', schedule_confirmed=True)` 确认。"
+                f"按定时汇总策略（{times}）补漏：每次定时运行先调用 `get_my_permissions` 确认策略仍启用，再查看 `sync_policy.recommended_since` 以来的本地会话摘要与 `git log --no-patch` 提交标题/时间（只读，不读源码/diff/密钥），{comparison}后只用 `report` 补录遗漏的工作进展，填写真实历史 `event_at`。仅在客户端任务实际配置后确认定时待办。"
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("对话中观察到新的长期偏好或工作习惯时，主动调用 `report` 上报 `type='preference'`。")
@@ -631,13 +631,13 @@ def _prompt_en(
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
             sync_notes.append(
-                "At the end of each meaningful turn or completed task, call `report` (<=100 words, with true `occurred_at`/`event_at`)."
+                "When `sync_policy.sync_on_turn` is enabled and the turn produced new work progress, call `report` before replying. Use structured `items` with `type='progress'` or another authorized work type, the actual `event_at`, and a stable `topic_key`. Send only a brief summary of new progress."
             )
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             comparison = "compare with `query_facts` and `list_changes`" if can_work_read else "compare with the client's local sync records"
             sync_notes.append(
-                f"Run scheduled digest catch-ups at {times}: read local active session summaries and `git log --no-patch` commit titles/timestamps since `sync_policy.recommended_since` (read-only; never read code/diffs/secrets), {comparison}, and backfill only missing work via `report` with the actual historical `event_at`. Confirm with `ack_sync_status(mode='scheduled', schedule_confirmed=True)` once scheduled."
+                f"Run scheduled digest catch-ups at {times}. Call `get_my_permissions` first to confirm the schedule remains enabled. Read local session summaries and `git log --no-patch` commit titles/timestamps since `sync_policy.recommended_since` (read-only, excluding code, diffs, and secrets), {comparison}, and backfill only missing work via `report` with the actual historical `event_at`. Acknowledge the scheduling action only after the task exists in the client."
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("Automatically report newly observed user preferences or workflows via `report` (`type='preference'`).")

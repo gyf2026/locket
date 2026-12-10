@@ -33,6 +33,7 @@ Verify = Callable[[str], Principal | None]
 INSTRUCTIONS = """Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取用户说话,本地转写并整理成材料与事实,同时也保存跨客户端的工作进展、偏好、约定和待办。
 每次开始新会话或权限/同步策略可能变更时,调用 get_my_permissions(可传 known_policy_version)获取最新权限矩阵(含 sensitive:read/write/edit)、sync_policy、pending_actions 与 instructions。
 首次同步时(sync_policy.sync_mode='initial_full' 或 pending_actions 含 initial_full_sync),在当前令牌授权范围内完成基线同步后调用 ack_sync_status(mode='initial_full', initial_sync_completed=True),之后按 sync_policy 增量同步。若用户只要求验证接入，本轮只检查身份、权限和待办。
+用户要求开始同步时，实际执行 pending_actions；完成客户端定时任务的配置后才确认，客户端不支持的任务保留为待办。只有 sync_policy.sync_on_turn 为 true 时，才在每轮有新工作进展时用 report 的结构化 items 补录授权范围内的进展。
 首次成功调用或规则更新后,普通工具响应可能附带 `_locket_update`。直接使用其中的 instructions、allowed_tools、sync_policy 和 pending_actions,无需再调用工具读取同一份规则。以下工具按当前令牌的实际权限使用。
 你也可以读取 MCP Resource `locket://instructions/{lang}` 或 `locket://policy/{lang}`,或调用 MCP Prompt `locket_rules`。
 读取与取证(响应路径不调用大模型,按需少量查询):

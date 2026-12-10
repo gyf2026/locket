@@ -134,12 +134,19 @@ const REMOTE_QUICK_CLIENTS = [
 
 type ModalPresetMode = "local" | "remote" | "online";
 
-function firstMcpCallPrompt(name: string, lang: "zh" | "en", t: TranslateFn): string {
-  return t(
-    "请调用 Locket MCP 的 get_my_permissions（lang={0}），确认 principal 是 {1}。读取返回的 instructions 和 pending_actions，告诉我当前权限和待处理事项；这次只检查接入。",
-    lang,
-    name,
-  );
+function firstMcpCallPrompt(name: string, lang: "zh" | "en"): string {
+  const principal = JSON.stringify(name);
+  return (lang === "zh" ? [
+    `请现在设置 Locket 同步。先调用 Locket MCP 的 get_my_permissions（lang="zh"）。如果调用失败或 principal 与 ${principal} 不一致，请停止并告诉我原因。`,
+    "身份匹配后，使用返回的 instructions、allowed_tools 和 sync_policy，依次执行 pending_actions。若有 initial_full_sync，现在就在它的 read_scopes 和 write_scopes 范围内完成首次基线同步，实际完成后再调用 ack_sync_status 确认。",
+    "我授权执行返回的同步待办，并启用后台已勾选且此令牌有权执行的持续同步。遇到定时任务待办时，请按返回的时间和时区在客户端实际创建、更新或关闭这个接入的 Locket 任务，成功后再确认。定时任务每次运行时先刷新 MCP 策略并核对身份。如果 sync_policy.sync_on_turn 为 true，请从现在起在每轮有新工作进展时按规则增量发送。如果客户端支持保存接入规则，请保存这条行为规则供后续会话使用。",
+    "最后告诉我哪些操作已完成，哪些因权限、数据来源或客户端能力受限而未完成。未执行成功的操作请保留为待办。",
+  ] : [
+    `Set up Locket sync now. First call get_my_permissions on Locket MCP (lang="en"). If the call fails or principal does not match ${principal}, stop and tell me why.`,
+    "Once the identity matches, follow the returned instructions, allowed_tools, and sync_policy, and execute pending_actions in order. If initial_full_sync is pending, perform it now within its read_scopes and write_scopes. Call ack_sync_status only after the baseline has actually finished.",
+    "I authorize the returned sync actions and the ongoing sync policies enabled in Locket that this token permits. For a scheduling action, actually create, update, or disable this connection's Locket task in the client using the returned times and time zone, then acknowledge success. On each scheduled run, refresh the MCP policy and verify the identity first. If sync_policy.sync_on_turn is true, send incremental updates after turns with new work progress. Save this behavior for future sessions if the client supports persistent rules.",
+    "Tell me what you completed and what remains blocked by permissions, data access, or client capabilities. Leave unfinished actions pending.",
+  ]).join("\n\n");
 }
 
 function buildAgentBootstrapPrompt(res: ConnectionResult, lang: "zh" | "en", clientName: string): string {
@@ -159,9 +166,6 @@ function buildAgentBootstrapPrompt(res: ConnectionResult, lang: "zh" | "en", cli
     if (configBlock) {
       lines.push(`- Direct MCP config:\n\`\`\`\n${configBlock}\n\`\`\``);
     }
-    if (res.prompt?.en) {
-      lines.push(`- Follow these Locket rules:\n${res.prompt.en}`);
-    }
   } else {
     lines.push(`请帮我将 Locket MCP 接入到 ${clientName}（${res.via} 接入方式）：`);
     lines.push(`- MCP 服务地址（Streamable HTTP）：${res.url}`);
@@ -175,11 +179,8 @@ function buildAgentBootstrapPrompt(res: ConnectionResult, lang: "zh" | "en", cli
     if (configBlock) {
       lines.push(`- 可直接写入的配置内容：\n\`\`\`\n${configBlock}\n\`\`\``);
     }
-    if (res.prompt?.zh) {
-      lines.push(`- 请同时遵守以下 Locket 使用规则：\n${res.prompt.zh}`);
-    }
   }
-  return lines.join("\n\n");
+  return [...lines, firstMcpCallPrompt(res.name, lang)].join("\n\n");
 }
 
 const DEFAULT_SYNC_POLICY: SyncPolicy = {
@@ -1881,15 +1882,15 @@ export function AgentsView({ live }: AgentsViewProps) {
       <Modal
         open={firstCallName !== null}
         onClose={() => setFirstCallName(null)}
-        title={t("在 Agent 中验证 MCP 接入")}
+        title={t("在 Agent 中开始同步")}
         footer={<Button onClick={() => setFirstCallName(null)}>{t("完成")}</Button>}
       >
         {firstCallName !== null && (
           <div className="space-y-3">
             <p className="m-0 text-sm text-[var(--text-muted)]">
-              {t("客户端加载 MCP 配置后，复制并发送这条消息。Agent 调用一次 MCP 就能获取权限、使用规则和同步待办。")}
+              {t("客户端加载 MCP 配置后，复制并发送这条消息，让 Agent 执行当前权限和设置对应的同步任务。")}
             </p>
-            <CopyBox text={firstMcpCallPrompt(firstCallName, lang, t)} />
+            <CopyBox text={firstMcpCallPrompt(firstCallName, lang)} />
           </div>
         )}
       </Modal>
@@ -2185,17 +2186,17 @@ export function AgentsView({ live }: AgentsViewProps) {
           <div className="space-y-4">
             <Banner tone="info">
               {t(
-                "接入 {0} 已创建。先在客户端完成 MCP 配置，再发送验证消息。令牌仅显示这一次。",
+                "接入 {0} 已创建。先在客户端完成 MCP 配置，再发送同步消息。令牌仅显示这一次。",
                 modalResult.name,
               )}
             </Banner>
 
             <div className="space-y-2 rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-secondary)]/35 p-3.5">
-              <h3 className="m-0 text-sm font-semibold">{t("在 Agent 中验证 MCP 接入")}</h3>
+              <h3 className="m-0 text-sm font-semibold">{t("在 Agent 中开始同步")}</h3>
               <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("客户端加载 MCP 配置后，复制并发送这条消息。Agent 调用一次 MCP 就能获取权限、使用规则和同步待办。")}
+                {t("客户端加载 MCP 配置后，复制并发送这条消息，让 Agent 执行当前权限和设置对应的同步任务。")}
               </p>
-              <CopyBox text={firstMcpCallPrompt(modalResult.name, lang, t)} />
+              <CopyBox text={firstMcpCallPrompt(modalResult.name, lang)} />
             </div>
 
             <SetupInstructions

@@ -1262,9 +1262,9 @@ class MemoryService:
             "instructions": bundle["instructions"]["en" if en else "zh"],
             "authorized_sync_scopes": sync_policy["authorized_sync_scopes"],
             "action": (
-                "Use the allowed_tools, sync_policy and instructions in this response. Review pending_actions before syncing."
+                "Use the allowed_tools, sync_policy, and instructions in this response. When authorized to sync, execute pending_actions and apply only the ongoing policies currently enabled in sync_policy."
                 if en else
-                "请使用本次响应中的 allowed_tools、sync_policy 和 instructions，同步前查看 pending_actions。"
+                "请使用本次响应中的 allowed_tools、sync_policy 和 instructions。获准同步时，执行 pending_actions，并只启用 sync_policy 中当前开启的持续同步策略。"
             ),
         }
 

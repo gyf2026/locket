@@ -116,7 +116,10 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         # 1. Initial get_my_permissions delivers instructions, policy_version, and pending_actions (initial_full_sync + configure_schedule)
         h1 = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
         ver1 = h1["policy_version"]
-        assert "report" in h1["instructions"]
+        assert "sync_policy.sync_on_turn" in h1["instructions"]
+        assert "结构化 `items`" in h1["instructions"] and "`report`" in h1["instructions"]
+        assert h1["sync_policy"]["sync_on_turn"] is True
+        assert h1["sync_policy"]["sync_scheduled"] is True
         assert h1["sync_policy"]["sync_mode"] == "initial_full"
         assert h1["sync_policy"]["initial_sync_required"] is True
         assert h1["sync_policy"]["authorized_sync_scopes"] == {"read": ["profile", "work"], "write": ["work"]}
@@ -124,8 +127,12 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         assert pending_types == ["initial_full_sync", "configure_schedule"]
         init_act = h1["pending_actions"][0]
         assert init_act["read_scopes"] == ["profile", "work"] and init_act["write_scopes"] == ["work"]
+        assert "实际完成后才调用" in init_act["message"]
         sched_act = h1["pending_actions"][1]
         assert sched_act["schedule_times"] == ["12:00", "18:00"]
+        assert sched_act["timezone"] == "Asia/Shanghai"
+        assert "已在接入消息中授权" in sched_act["message"]
+        assert "如果客户端不支持定时任务，保留此待办" in sched_act["message"]
 
         # Calling with same known_policy_version skips repeating instructions
         h_cached = _payload(await client.call_tool("get_my_permissions", {"known_policy_version": ver1}))
@@ -145,6 +152,7 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         p_cleared = _payload(await client.call_tool("get_my_permissions", {"known_policy_version": ver1}))
         assert p_cleared["pending_actions"] == [] and p_cleared.get("policy_unchanged") is True
         assert p_cleared["sync_policy"]["sync_mode"] == "incremental"
+        assert p_cleared["sync_policy"]["sync_on_turn"] is True
 
         # Before any backend change, normal MCP tools do NOT carry _locket_update
         cur_ok = _payload(await client.call_tool("query_facts", {}))
@@ -229,7 +237,7 @@ async def test_stdio_policy_uses_current_scopes_and_rejects_revoked_token(store:
 
 async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: Store) -> None:
     store.add_token("reader-agent", ["profile:read", "work:read"], client="cursor")
-    store.upsert_sync_config("reader-agent", sync_scheduled=True)
+    store.upsert_sync_config("reader-agent", sync_scheduled=True, sync_on_turn=True)
     service = MemoryService(store, SH, status_fn=lambda: {"serve": {"running": True}}, now_fn=lambda: NOW)
     p = Principal("reader-agent", frozenset({"profile:read", "work:read"}))
     mcp = build_mcp(service, store.verify_token, p)
@@ -247,6 +255,7 @@ async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: 
         assert "ack_sync_status" in perms["allowed_tools"]
         assert perms["sync_policy"]["sync_mode"] == "initial_full"
         assert perms["sync_policy"]["sync_scheduled"] is False
+        assert perms["sync_policy"]["sync_on_turn"] is False
         assert len(perms["pending_actions"]) == 1
         act = perms["pending_actions"][0]
         assert act["type"] == "initial_full_sync"

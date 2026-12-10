@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-10
+
+- Guide agents to start authorized sync from the connection dialog. The onboarding message verifies the connection identity and follows the initial, per-turn, and scheduled sync policies returned by MCP.
+- Keep scheduled setup pending when the client cannot create a task. Confirm initial sync or scheduling only after the corresponding work succeeds.
+
 ## [1.1.3] - 2026-12-10
 
 - Let the macOS and Windows recorders download updates during recording. Installation waits for the final audio to be saved and stops if saving fails.
@@ -224,7 +229,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/gyf2026/locket/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/gyf2026/locket/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/gyf2026/locket/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/gyf2026/locket/compare/v1.1.0...v1.1.1

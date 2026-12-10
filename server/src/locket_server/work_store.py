@@ -608,14 +608,16 @@ def compute_pending_actions(
                 scope_detail = "; ".join(parts) if parts else "run one baseline sync within the authorized scopes"
                 message = (
                     f"First time using Locket MCP: {scope_detail}. "
-                    "When done, call ack_sync_status(mode='initial_full', initial_sync_completed=True) to confirm; "
+                    "Use the read_tools and write_tools provided for this action. Page through authorized reads and send only the authorized non-sensitive summaries. "
+                    "Only when the baseline is complete, call ack_sync_status(mode='initial_full', initial_sync_completed=True); "
                     "afterwards switch to incremental sync per the current sync_policy."
                 )
             else:
                 scope_detail = "；".join(parts) if parts else "按授权范围执行一次基线同步"
                 message = (
                     f"首次接入 Locket MCP：{scope_detail}。"
-                    "完成后请调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 确认，"
+                    "使用此待办列出的 read_tools 与 write_tools，按需翻页拉取授权数据，只发送授权范围内的非涉密摘要。"
+                    "实际完成后才调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 确认，"
                     "后续按当前 sync_policy 配置切换为增量同步。"
                 )
             actions.append(
@@ -639,6 +641,18 @@ def compute_pending_actions(
     confirmed_at = sync_cfg.get("schedule_confirmed_at")
     applied_sched = sync_cfg.get("applied_sync_scheduled")
     applied_times = sync_cfg.get("applied_schedule_times")
+    schedule_instructions = (
+        "If the user already authorized the enabled sync policies in the onboarding message, set up the recurring task in this client now. "
+        "Otherwise ask for authorization. On each run, call get_my_permissions, verify the principal, and check that scheduled sync is still enabled and authorized, "
+        "then send only missing work progress authorized by the current policy using recommended_since. "
+        "Call ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) only after the task is saved. "
+        "If the client has no scheduler, leave this action pending and report the limitation."
+        if en else
+        "如果用户已在接入消息中授权执行已开启的同步策略，就在当前客户端实际配置定时任务；否则先征得授权。"
+        "每次定时运行时先调用 get_my_permissions，核对接入身份并确认定时同步仍开启且有权限，再按 recommended_since 补录授权范围内遗漏的工作进展。"
+        "确认任务已保存后，才调用 ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...)。"
+        "如果客户端不支持定时任务，保留此待办并说明原因。"
+    )
 
     if want_sched and not confirmed_at:
         actions.append(
@@ -647,12 +661,9 @@ def compute_pending_actions(
                 "schedule_times": times,
                 "timezone": timezone,
                 "message": (
-                    f"Locket has enabled scheduled summary sync ({', '.join(times)}, timezone {timezone}). "
-                    "Ask the user whether a scheduled task may be configured in this client, then call "
-                    "ack_sync_status(mode='scheduled', schedule_confirmed=True)."
+                    f"Locket has enabled scheduled summary sync ({', '.join(times)}, timezone {timezone}). {schedule_instructions}"
                     if en else
-                    f"Locket 已开启定时汇总同步（{', '.join(times)}，时区 {timezone}），"
-                    "请询问用户是否允许在当前客户端配置定时任务，并在完成后调用 ack_sync_status(mode='scheduled', schedule_confirmed=True)。"
+                    f"Locket 已开启定时汇总同步（{', '.join(times)}，时区 {timezone}）。{schedule_instructions}"
                 ),
             }
         )
@@ -665,11 +676,10 @@ def compute_pending_actions(
                 "timezone": timezone,
                 "message": (
                     f"Locket scheduled summary times changed from {', '.join(applied_times)} to {', '.join(times)} "
-                    f"(timezone {timezone}). Ask the user whether to update the client's local scheduled task, then call "
-                    "ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) to confirm."
+                    f"(timezone {timezone}). Update the existing task instead of creating a duplicate. {schedule_instructions}"
                     if en else
-                    f"Locket 定时汇总时间已从 {', '.join(applied_times)} 改为 {', '.join(times)}（时区 {timezone}），"
-                    "请提示用户是否更新客户端本地定时任务，并调用 ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) 确认。"
+                    f"Locket 定时汇总时间已从 {', '.join(applied_times)} 改为 {', '.join(times)}（时区 {timezone}）。"
+                    f"请更新已有任务，避免重复创建。{schedule_instructions}"
                 ),
             }
         )
@@ -678,11 +688,11 @@ def compute_pending_actions(
             {
                 "type": "disable_schedule",
                 "message": (
-                    "Locket has turned off scheduled summary sync. Ask the user whether to disable the client's local "
-                    "scheduled task, then call ack_sync_status(mode='scheduled', schedule_confirmed=False) to confirm."
+                    "Locket has turned off scheduled summary sync. If authorized, disable the existing local task and then call "
+                    "ack_sync_status(mode='scheduled', schedule_confirmed=False). Otherwise ask the user."
                     if en else
-                    "Locket 后台已关闭定时汇总同步，请提示用户是否停用客户端本地对应的定时任务，"
-                    "并调用 ack_sync_status(mode='scheduled', schedule_confirmed=False) 确认。"
+                    "Locket 后台已关闭定时汇总同步。若用户已授权执行此变更，请停用客户端本地对应的任务，"
+                    "实际停用后调用 ack_sync_status(mode='scheduled', schedule_confirmed=False)。否则请先询问用户。"
                 ),
             }
         )
