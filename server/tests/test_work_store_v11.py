@@ -61,7 +61,7 @@ def test_permissions_model_and_delete_sensitivity() -> None:
     assert desc["categories"]["memory"] == {"read": False, "write": False}
     assert desc["delete"] == {"own": True, "any": False}
     assert "get_my_permissions" in desc["allowed_tools"]
-    assert "forget" in desc["allowed_tools"]
+    assert "delete_fact" in desc["allowed_tools"]
     assert "create_connection" not in desc["allowed_tools"]
 
 

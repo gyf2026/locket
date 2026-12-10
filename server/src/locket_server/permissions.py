@@ -26,8 +26,10 @@ from typing import Any, Protocol
 INFO_CATEGORIES = ("profile", "work", "commitments", "memory", "transcript")
 CATEGORY_SCOPES = frozenset(f"{cat}:{action}" for cat in INFO_CATEGORIES for action in ("read", "write"))
 DELETE_SCOPES = frozenset({"delete:own", "delete:any"})
+# 敏感事实(健康、财务、证件等)的独立权限:上报 / 读取 / 修改。默认全关,旧版聚合权限 read/write 也不展开到这里。
+SENSITIVE_SCOPES = frozenset({"sensitive:write", "sensitive:read", "sensitive:edit"})
 LEGACY_SCOPES = frozenset({"read", "write", "delete", "admin"})
-ALL_SCOPES = LEGACY_SCOPES | CATEGORY_SCOPES | DELETE_SCOPES
+ALL_SCOPES = LEGACY_SCOPES | CATEGORY_SCOPES | DELETE_SCOPES | SENSITIVE_SCOPES
 OWNER_SCOPE = "owner"
 
 
@@ -112,37 +114,24 @@ def allowed_mcp_tools(p: PrincipalLike) -> list[str]:
     any_read = has_any_read(p)
     tools = ["get_my_permissions"]
     if any_read:
-        tools.extend(["get_current_context", "get_handoff_context", "search_memory", "get_status", "list_sources"])
+        tools.extend(["get_status", "list_sources", "query_facts", "resolve_entity", "get_evidence", "list_changes"])
     elif "admin" in eff:
         tools.extend(["get_status", "list_sources"])
-    if is_owner or "profile:read" in eff:
-        tools.append("get_profile")
-    if is_owner or "profile:write" in eff:
-        tools.append("report_user_profile")
     if is_owner or "work:read" in eff:
-        tools.extend(["list_projects", "get_project_state", "find_activity"])
-    if is_owner or "work:write" in eff:
-        tools.extend(["report_work_progress", "log_activity"])
-    if is_owner or "commitments:read" in eff:
-        tools.append("list_commitments")
-    if is_owner or "commitments:write" in eff:
-        tools.append("set_commitment_done")
-    if is_owner or "memory:read" in eff:
-        tools.extend(["get_day", "list_topics", "list_people", "get_memory_history"])
-    if is_owner or "memory:read" in eff or "work:read" in eff:
-        tools.append("get_timeline")
+        tools.append("get_handoff")
+    if is_owner or "transcript:read" in eff:
+        tools.append("search_transcript")
     if is_owner or ("memory:read" in eff and "transcript:read" in eff):
         tools.append("get_conversation")
-    if is_owner or "memory:write" in eff or "profile:write" in eff:
-        tools.append("add_observation")
-    if is_owner or "memory:write" in eff or "profile:write" in eff or "work:write" in eff:
-        tools.extend(["update_memory", "revert_memory"])
+    if is_owner or has_any_write(p):
+        tools.extend(["report", "update_fact"])
     if is_owner or any_read or has_any_write(p):
         tools.append("ack_sync_status")
     if can_delete_own(p) or can_delete_any(p):
-        tools.extend(["forget", "delete_work_update", "delete_profile_fact"])
+        tools.append("delete_fact")
     if is_owner or "admin" in eff:
         tools.extend([
+            "confirm_fact",
             "get_settings", "pause_listening", "set_mic", "list_audio_devices",
             "set_network", "set_asr", "use_llm", "list_llm_models",
             "list_devices", "approve_device", "remove_device", "forget_voiceprint",
@@ -169,6 +158,11 @@ def describe_permissions(
                 "write": is_owner or f"{cat}:write" in eff,
             }
             for cat in INFO_CATEGORIES
+        },
+        "sensitive": {
+            "read": is_owner or "sensitive:read" in eff,
+            "write": is_owner or "sensitive:write" in eff,
+            "edit": is_owner or "sensitive:edit" in eff,
         },
         "delete": {
             "own": can_delete_own(p),

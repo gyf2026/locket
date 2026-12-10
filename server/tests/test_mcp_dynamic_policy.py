@@ -113,10 +113,10 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
     mcp = build_mcp(service, store.verify_token, p)
 
     async with Client(mcp) as client:
-        # 1. Initial get_handoff_context delivers instructions, policy_version, and pending_actions (initial_full_sync + configure_schedule)
-        h1 = _payload(await client.call_tool("get_handoff_context", {"lang": "zh"}))
+        # 1. Initial get_my_permissions delivers instructions, policy_version, and pending_actions (initial_full_sync + configure_schedule)
+        h1 = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
         ver1 = h1["policy_version"]
-        assert "report_work_progress" in h1["instructions"]
+        assert "report" in h1["instructions"]
         assert h1["sync_policy"]["sync_mode"] == "initial_full"
         assert h1["sync_policy"]["initial_sync_required"] is True
         assert h1["sync_policy"]["authorized_sync_scopes"] == {"read": ["profile", "work"], "write": ["work"]}
@@ -128,7 +128,7 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         assert sched_act["schedule_times"] == ["12:00", "18:00"]
 
         # Calling with same known_policy_version skips repeating instructions
-        h_cached = _payload(await client.call_tool("get_handoff_context", {"known_policy_version": ver1}))
+        h_cached = _payload(await client.call_tool("get_my_permissions", {"known_policy_version": ver1}))
         assert h_cached.get("policy_unchanged") is True
         assert "instructions" not in h_cached
 
@@ -147,7 +147,7 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         assert p_cleared["sync_policy"]["sync_mode"] == "incremental"
 
         # Before any backend change, normal MCP tools do NOT carry _locket_update
-        cur_ok = _payload(await client.call_tool("get_current_context", {}))
+        cur_ok = _payload(await client.call_tool("query_facts", {}))
         assert "_locket_update" not in cur_ok
 
         # 2. Owner updates Global Agent Instructions and schedule times mid-session
@@ -155,7 +155,7 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         store.upsert_sync_config("codex-main", sync_scheduled=True, schedule_times=["12:00", "21:00"])
 
         # Next normal tool call piggybacks _locket_update automatically!
-        cur_notice = _payload(await client.call_tool("get_current_context", {}))
+        cur_notice = _payload(await client.call_tool("query_facts", {}))
         assert "_locket_update" in cur_notice
         assert cur_notice["_locket_update"]["has_pending_actions"] is True
         ver2 = cur_notice["_locket_update"]["policy_version"]
@@ -170,7 +170,7 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         assert refreshed["pending_actions"][0]["to"] == ["12:00", "21:00"]
 
         # Subsequent normal call has no _locket_update noise once seen
-        cur_clean = _payload(await client.call_tool("get_current_context", {}))
+        cur_clean = _payload(await client.call_tool("query_facts", {}))
         assert "_locket_update" not in cur_clean
 
         # 4. Disabling schedule triggers disable_schedule pending action
@@ -200,7 +200,7 @@ async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: 
 
     async with Client(mcp) as client:
         # Unseen first-time agent calling a regular tool receives _locket_update prompting initial full sync
-        cur = _payload(await client.call_tool("get_current_context", {}))
+        cur = _payload(await client.call_tool("query_facts", {}))
         assert "_locket_update" in cur
         assert cur["_locket_update"]["initial_sync_required"] is True
         assert cur["_locket_update"]["sync_mode"] == "initial_full"
@@ -258,9 +258,9 @@ async def test_permission_change_silently_piggybacks_on_list_tools_and_pushes_no
     async with Client(mcp) as client:
         # Mark initial policy seen
         first_perms = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
-        assert "report_work_progress" not in first_perms["allowed_tools"]
-        # Regular list-returning tool is clean before any change
-        topics1 = _payload(await client.call_tool("list_topics", {}))
+        assert "report" not in first_perms["allowed_tools"]
+        # Regular query tool is clean before any change
+        topics1 = _payload(await client.call_tool("query_facts", {}))
         assert "_locket_update" not in topics1
 
         # Grant work:read + work:write & update global rule mid-session, verify live session push works
@@ -273,8 +273,8 @@ async def test_permission_change_silently_piggybacks_on_list_tools_and_pushes_no
         assert ("resource", "locket://policy/zh") in events
         assert ("resource", "locket://instructions/zh") in events
 
-        # Next normal list-returning call automatically carries self-contained updated rules & tools
-        topics2 = _payload(await client.call_tool("list_topics", {}))
+        # Next normal query call automatically carries self-contained updated rules & tools
+        topics2 = _payload(await client.call_tool("query_facts", {}))
         assert "_locket_update" in topics2
         upd = topics2["_locket_update"]
         assert upd["auto_synced"] is True
@@ -283,7 +283,7 @@ async def test_permission_change_silently_piggybacks_on_list_tools_and_pushes_no
         assert "新规则：自动同步。" in upd["instructions"]
 
         # Subsequent call has zero _locket_update noise once silently synced
-        topics3 = _payload(await client.call_tool("list_topics", {}))
+        topics3 = _payload(await client.call_tool("query_facts", {}))
         assert "_locket_update" not in topics3
 
         # When Principal carries newly granted scopes, check_policy_update delivers expanded allowed_tools too
@@ -292,5 +292,5 @@ async def test_permission_change_silently_piggybacks_on_list_tools_and_pushes_no
             Principal("cursor-live", frozenset({"memory:read", "work:read", "work:write"})),
         )
         assert upd_expanded is not None
-        assert "report_work_progress" in upd_expanded["allowed_tools"]
+        assert "report" in upd_expanded["allowed_tools"]
         assert "work:write" in upd_expanded["scopes"]

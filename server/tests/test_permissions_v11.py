@@ -62,9 +62,9 @@ def seed_all_categories(store: Store, svc: MemoryService) -> dict[str, Any]:
         stage="implementing",
         occurred_at=t_recent,
     )
-    fact_res = svc.report_user_profile(
-        writer,
-        [{"category": "preference", "key": "lang", "statement": "代码讨论用中文"}],
+    fact_res = store.upsert_profile_fact(
+        category="preference", fact_key="lang", statement="代码讨论用中文",
+        source_name=writer.name, is_owner=True, now=NOW,
     )
     return {
         "seg": f"s:{seg_id}",
@@ -73,7 +73,7 @@ def seed_all_categories(store: Store, svc: MemoryService) -> dict[str, Any]:
         "profile_mem": f"m:{prof_id}",
         "work_update_id": upd["update_id"],
         "work_mem": upd["memory_id"],
-        "fact_id": fact_res["results"][0]["fact"]["id"],
+        "fact_id": fact_res["fact"]["id"],
     }
 
 
@@ -269,9 +269,9 @@ def test_agent_prompt_granular_scopes_and_sync_policy() -> None:
         timezone="Asia/Shanghai",
     )
     assert "Asia/Shanghai" in p["en"] and "Asia/Shanghai" in p["zh"]
-    assert "get_my_permissions" in p["en"] and "get_handoff_context" in p["en"]
-    assert "report_work_progress" in p["en"] and "occurred_at" in p["en"]
-    assert "report_user_profile" in p["en"] and "ack_sync_status" in p["en"]
+    assert "get_my_permissions" in p["en"] and "get_handoff" in p["en"]
+    assert "report" in p["en"] and "event_at" in p["en"]
+    assert "query_facts" in p["en"] and "ack_sync_status" in p["en"]
     assert "12:00, 18:00" in p["en"]
     assert "delete:own" in p["en"]
     assert "get_conversation" not in p["en"]

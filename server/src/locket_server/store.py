@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
+from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .permissions import ALL_SCOPES, validate_scopes
 from .timeutil import from_iso, to_iso, utcnow
@@ -47,7 +48,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -527,6 +528,7 @@ class Store:
         check_fts_support(self._conn)
         migrated = self._migrate()
         self._conn.executescript(SCHEMA)
+        self._conn.executescript(CONTEXT_SCHEMA)
         self._migrate_voiceprints()
         if migrated:
             self._conn.execute("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")
@@ -582,7 +584,7 @@ class Store:
             6: _migrate_v6_to_v7, 7: _migrate_v7_to_v8, 8: _migrate_v8_to_v9, 9: _migrate_v9_to_v10,
             10: _migrate_v10_to_v11, 11: _migrate_v11_to_v12, 12: _migrate_v12_to_v13,
             13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16, 16: MIGRATE_V16_TO_V17,
-            17: _migrate_v17_to_v18,
+            17: _migrate_v17_to_v18, 18: _migrate_v18_to_v19,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -634,6 +636,27 @@ class Store:
         finally:
             target.close()
         return dest
+
+    def reset_context_tables(self) -> Path:
+        """备份当前库后清空并重建所有 ctx_* 上下文表; 保留令牌、设置、声纹与音频文件。"""
+        from .timeutil import file_stamp
+
+        target = self.db_path.parent / "backups" / f"before-context-reset-{file_stamp(utcnow())}.sqlite3"
+        with self._lock:
+            self.backup(target)
+            self._conn.execute("PRAGMA foreign_keys = OFF")
+            try:
+                with self._tx() as c:
+                    for tbl in (
+                        "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
+                        "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
+                        "ctx_aliases", "ctx_entities", "ctx_materials",
+                    ):
+                        c.execute(f"DROP TABLE IF EXISTS {tbl}")
+                self._conn.executescript(CONTEXT_SCHEMA)
+            finally:
+                self._conn.execute("PRAGMA foreign_keys = ON")
+        return target
 
     def auto_backup(
         self, backups_dir: Path, keep: int = 7, now: datetime | None = None, tz: tzinfo | None = None,
@@ -1465,8 +1488,13 @@ class Store:
         until: datetime | None = None,
         limit: int = 20,
         offset: int = 0,
+        *,
+        source_kind: str | None = None,
     ) -> list[MemoryItem]:
         where, params = _time_filter(MEMORY_AT, since, until)
+        if source_kind:
+            where.append("src.kind = ?")
+            params.append(source_kind)
         if kinds:
             where.append(f"m.kind IN ({','.join('?' * len(kinds))})")
             params.extend(kinds)
@@ -1480,6 +1508,59 @@ class Store:
             f" AND m.kind IN ({','.join('?' * len(kinds))})"
         )
         return self._memories_where(where, [*bounds, *bounds, *kinds], 200, newest_first=True)
+
+    def add_profile_observations(
+        self, source_name: str, observations: list[dict[str, Any]], now: datetime,
+    ) -> list[int]:
+        received = to_iso(now)
+        ids = []
+        with self._tx() as c:
+            for observation in observations:
+                project_id = observation["scope_project_id"]
+                payload = json.dumps(observation, ensure_ascii=False, sort_keys=True)
+                row = c.execute(
+                    "SELECT id FROM profile_observations WHERE source_name = ? AND project_id IS ?"
+                    " AND input_json = ? AND received_at >= ? ORDER BY id DESC LIMIT 1",
+                    (source_name, project_id, payload, to_iso(now - timedelta(days=30))),
+                ).fetchone()
+                if row:
+                    ids.append(row["id"])
+                    continue
+                cursor = c.execute(
+                    "INSERT INTO profile_observations(source_name, project_id, input_json, received_at) VALUES (?, ?, ?, ?)",
+                    (source_name, project_id, payload, received),
+                )
+                ids.append(int(cursor.lastrowid or 0))
+            self._touch_sync_report_tx(c, source_name, received)
+        return ids
+
+    def pending_profile_observations(self, until: datetime) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT o.*, p.name AS project_name FROM profile_observations o"
+            " LEFT JOIN work_projects p ON p.id = o.project_id"
+            " WHERE o.reviewed_at IS NULL AND o.received_at <= ? ORDER BY o.received_at, o.id LIMIT 100",
+            (to_iso(until),),
+        )
+        return [
+            {"id": r["id"], "source": r["source_name"], "project": r["project_name"],
+             "received_at": r["received_at"], **json.loads(r["input_json"])}
+            for r in rows
+        ]
+
+    def mark_profile_observations_reviewed(self, ids: list[int], now: datetime) -> None:
+        if ids:
+            with self._tx() as c:
+                c.executemany("UPDATE profile_observations SET reviewed_at = ? WHERE id = ?",
+                              [(to_iso(now), observation_id) for observation_id in ids])
+
+    def recent_focus_reports(self, since: datetime, until: datetime) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT u.*, p.name AS project_name FROM work_updates u JOIN work_projects p ON p.id = u.project_id"
+            " WHERE u.occurred_at >= ? AND u.occurred_at <= ? AND p.status = 'active'"
+            " ORDER BY u.occurred_at DESC, u.id DESC LIMIT 80",
+            (to_iso(since), to_iso(until)),
+        )
+        return [{**self._update_dict(row), "project_name": row["project_name"]} for row in rows]
 
     def recent_review_reports(self, since: datetime, until: datetime) -> list[dict[str, Any]]:
         return [self._update_dict(r) for r in self._query(
@@ -4694,6 +4775,11 @@ CREATE TABLE IF NOT EXISTS pending_voiceprints (
 CREATE INDEX IF NOT EXISTS pending_voiceprints_status ON pending_voiceprints(status, created_at);
 COMMIT;
 """
+
+
+def _migrate_v18_to_v19(conn: sqlite3.Connection) -> None:
+    """新建跨 Agent 上下文表 (ctx_*); 保留原有设置、令牌、声纹与业务表。"""
+    conn.executescript(CONTEXT_SCHEMA)
 
 
 def _migrate_v17_to_v18(conn: sqlite3.Connection) -> None:

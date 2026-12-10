@@ -211,7 +211,7 @@ def test_merge_suggestion_accept_merges_projects(store: Store) -> None:
     assert len(merged_updates) == 2
 
 
-def test_summarizer_profile_input_includes_facts_and_active_projects(store: Store) -> None:
+def test_summarizer_profile_input_excludes_unreviewed_facts_and_project_status(store: Store) -> None:
     store.upsert_profile_fact(
         category="preference",
         fact_key="lang",
@@ -251,8 +251,8 @@ def test_summarizer_profile_input_includes_facts_and_active_projects(store: Stor
     assert summarizer.run_profile(datetime(2026, 12, 7, 10, 0, tzinfo=SH)) == 1
     user_input = fake.requests[0]["messages"][1]["content"]
     assert "[用户已确认权威] [preference] 技术讨论用中文" in user_input
-    assert "[tech_stack] Python 使用 uv" in user_input
-    assert "Locket (阶段:implementing, 最近客户端:codex): 正在开发跨客户端项目记忆后端。" in user_input
+    assert "[tech_stack] Python 使用 uv" not in user_input
+    assert "正在开发跨客户端项目记忆后端。" not in user_input
 
 
 def test_runtime_apply_hotswaps_work_organizer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

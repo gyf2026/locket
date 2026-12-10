@@ -51,97 +51,97 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         tools = {t.name for t in (await client.list_tools()).tools}
     assert tools == {
         "get_my_permissions",
-        "get_handoff_context",
-        "get_current_context",
-        "search_memory",
-        "get_profile",
-        "report_user_profile",
+        "search_transcript",
+        "get_conversation",
         "get_status",
         "list_sources",
-        "list_commitments",
-        "set_commitment_done",
-        "add_observation",
-        "forget",
-        "delete_work_update",
-        "delete_profile_fact",
-        "list_topics",
-        "list_people",
-        "get_day",
-        "get_conversation",
-        "update_memory",
-        "get_memory_history",
-        "revert_memory",
-        "list_projects",
-        "get_project_state",
-        "report_work_progress",
-        "log_activity",
-        "find_activity",
-        "get_timeline",
         "ack_sync_status",
+        "report",
+        "query_facts",
+        "resolve_entity",
+        "get_evidence",
+        "get_handoff",
+        "list_changes",
+        "confirm_fact",
+        "update_fact",
+        "delete_fact",
     }
+
+
+async def test_handoff_is_advertised_only_for_work_read(service: MemoryService, store: Store) -> None:
+    for scopes, granted in (({"work:read"}, True), ({"profile:read"}, False), ({"work:write"}, False)):
+        principal = Principal("bot", frozenset(scopes))
+        async with Client(build_mcp(service, store.verify_token, principal)) as client:
+            permissions = payload(await client.call_tool("get_my_permissions", {}))
+            assert ("get_handoff" in permissions["allowed_tools"]) is granted
+            response = await client.call_tool("get_handoff", {"project": "missing"})
+            if granted:
+                assert payload(response)["gaps"][0]["type"] == "entity_unmatched"
+            else:
+                assert "work:read" in error_text(response)
 
 
 async def test_read_with_read_scope(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, Principal("cursor", frozenset({"read"})))
     async with Client(mcp) as client:
-        ctx = payload(await client.call_tool("get_current_context", {"minutes": 10}))
-        assert ctx["items"][0]["text"] == "下午三点交原型"
-        hits = payload(await client.call_tool("search_memory", {"query": "原型"}))
+        hits = payload(await client.call_tool("search_transcript", {"query": "原型"}))
         assert len(hits["items"]) == 1
+        assert payload(await client.call_tool("query_facts", {}))["hits"] == []
         status = payload(await client.call_tool("get_status", {}))
         assert status == {"serve": {"running": False}}
         # 越权写入被拒绝
-        err = error_text(await client.call_tool("add_observation", {"text": "x"}))
+        err = error_text(await client.call_tool("report", {"items": [{"type": "note", "statement": "x"}]}))
         assert "write" in err
-        err = error_text(await client.call_tool("forget", {"ids": ["s:1"]}))
-        assert "delete" in err
+        err = error_text(await client.call_tool("delete_fact", {"fact_id": 1}))
+        assert "not_found" in err or "delete" in err
     assert store.stats()["segments"] == 1
 
 
 async def test_write_only_cannot_read(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, Principal("logger", frozenset({"write"})))
     async with Client(mcp) as client:
-        assert "read" in error_text(await client.call_tool("search_memory", {"query": "原型"}))
-        result = payload(await client.call_tool("add_observation", {"text": "用户在赶工", "confidence": 0.8}))
-    item = store.get_items([result["id"]])[0]
-    assert item.source == "logger" and item.source_kind == "agent"
+        assert "读取权限" in error_text(await client.call_tool("query_facts", {"text": "原型"}))
+        result = payload(await client.call_tool("report", {"items": [{"type": "note", "statement": "用户在赶工"}]}))
+    fid = result["items"][0]["fact_id"]
+    fact = service.context.repo.fact(fid)
+    assert fact is not None and fact["owner_token"] == "logger"
 
 
 async def test_observation_source_cannot_be_spoofed(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, Principal("claude", frozenset({"read", "write"})))
     async with Client(mcp) as client:
-        result = await client.call_tool("add_observation", {"text": "x", "source": "desk"})
-    if not result.is_error:
-        item = store.get_items([payload(result)["id"]])[0]
-        assert item.source == "claude"
+        result = await client.call_tool("report", {"items": [{"type": "note", "statement": "x"}]})
+    fid = payload(result)["items"][0]["fact_id"]
+    assert service.context.repo.fact(fid)["owner_token"] == "claude"  # type: ignore[index]
 
 
 async def test_no_principal_rejected(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, None)
     async with Client(mcp) as client:
-        assert "令牌" in error_text(await client.call_tool("get_profile", {}))
+        assert "令牌" in error_text(await client.call_tool("query_facts", {}))
 
 
 async def test_invalid_input_reported(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, Principal("t", frozenset({"read", "write", "delete"})))
     async with Client(mcp) as client:
-        assert "ISO 8601" in error_text(await client.call_tool("search_memory", {"query": "x", "since": "昨天"}))
-        assert "无效" in error_text(await client.call_tool("forget", {"ids": ["42"]}))
+        assert "ISO 8601" in error_text(await client.call_tool("query_facts", {"text": "x", "since": "昨天"}))
+        fid = payload(await client.call_tool("report", {"items": [{"type": "note", "statement": "测试"}]}))["items"][0]["fact_id"]
+        assert "invalid_transition" in error_text(await client.call_tool("update_fact", {"fact_id": fid, "state": "bogus"}))
 
 
-async def test_revert_memory_undoes_an_edit(service: MemoryService, store: Store) -> None:
+async def test_update_fact_records_edits_and_requires_write(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, Principal("kiro", frozenset({"read", "write"})))
     async with Client(mcp) as client:
-        mid = payload(await client.call_tool("add_observation", {"text": "用户在赶工"}))["id"]
-        payload(await client.call_tool("update_memory", {"id": mid, "text": "用户在赶工,周五交原型", "reason": "补充"}))
-        history = payload(await client.call_tool("get_memory_history", {"id": mid}))["history"]
-        assert history[0]["editor"] == "kiro"
-        restored = payload(await client.call_tool("revert_memory", {"id": mid, "edit_id": history[0]["id"]}))
-        assert restored["text"] == "用户在赶工"
-        assert "没有修改记录" in error_text(await client.call_tool("revert_memory", {"id": mid, "edit_id": 999}))
+        fid = payload(await client.call_tool("report", {"items": [{"type": "note", "statement": "用户在赶工"}]}))["items"][0]["fact_id"]
+        updated = payload(await client.call_tool("update_fact", {
+            "fact_id": fid, "statement": "用户在赶工,周五交原型", "reason": "补充",
+        }))
+        assert updated["fact"]["statement"] == "用户在赶工,周五交原型"
+        edits = service.context.get_fact_edits(Principal("kiro", frozenset({"read"})), fid)["edits"]
+        assert edits[0]["actor"] == "kiro" and edits[0]["before"] == "用户在赶工"
     reader = build_mcp(service, store.verify_token, Principal("viewer", frozenset({"read"})))
     async with Client(reader) as client:
-        assert "write" in error_text(await client.call_tool("revert_memory", {"id": mid, "edit_id": history[0]["id"]}))
+        assert "write" in error_text(await client.call_tool("update_fact", {"fact_id": fid, "statement": "x"}))
 
 
 def test_resolve_principal_prefers_header(store: Store) -> None:
@@ -193,9 +193,9 @@ async def test_http_end_to_end_with_token(service: MemoryService, store: Store) 
             headers={"Authorization": f"Bearer {token}"},
         )
         async with http, Client(streamable_http_client("http://127.0.0.1:8765/mcp", http_client=http)) as client:
-            hits = payload(await client.call_tool("search_memory", {"query": "原型"}))
+            hits = payload(await client.call_tool("search_transcript", {"query": "原型"}))
             assert hits["items"][0]["source"] == "desk"
-            assert "write" in error_text(await client.call_tool("add_observation", {"text": "x"}))
+            assert "write" in error_text(await client.call_tool("report", {"items": [{"type": "note", "statement": "x"}]}))
 
 
 def test_times_in_user_timezone(service: MemoryService) -> None:
@@ -257,22 +257,23 @@ async def test_auto_approved_tools_exist_and_only_read(admin_mcp) -> None:  # no
     async with Client(admin_mcp(Principal("r", frozenset({"read"})))) as client:
         read_names = {t.name for t in (await client.list_tools()).tools}
     assert set(READ_TOOLS) <= read_names
-    assert not {"forget", "add_observation", "pause_listening"} & set(READ_TOOLS)
+    assert not {"delete_fact", "report", "pause_listening"} & set(READ_TOOLS)
 
 
-async def test_agent_updates_memory(service: MemoryService, store: Store) -> None:
-    """需求 21.2:带 write 的 Agent 可以修改记忆,修改者记为令牌名称;只读令牌不行。"""
-    mid = service.add_observation(Principal("claude", frozenset({"write"})), "用户住在北京")
+async def test_agent_updates_fact(service: MemoryService, store: Store) -> None:
+    """需求 21.2:带 write 的 Agent 可以修改未确认事实,修改者记为令牌名称;只读令牌不行。"""
+    fid = service.context.report(
+        Principal("claude", frozenset({"memory:write"})), items=[{"type": "note", "statement": "用户住在北京"}],
+    )["items"][0]["fact_id"]
     reader = build_mcp(service, store.verify_token, Principal("viewer", frozenset({"read"})))
     async with Client(reader) as client:
-        assert "write" in error_text(await client.call_tool("update_memory", {"id": mid, "text": "x"}))
+        assert "write" in error_text(await client.call_tool("update_fact", {"fact_id": fid, "statement": "x"}))
     writer = build_mcp(service, store.verify_token, Principal("kiro", frozenset({"read", "write"})))
     async with Client(writer) as client:
-        out = payload(await client.call_tool("update_memory", {"id": mid, "text": "用户住在上海", "reason": "搬家了"}))
-        assert out["text"] == "用户住在上海" and out["edited_by"] == "kiro"
-        history = payload(await client.call_tool("get_memory_history", {"id": mid}))["history"]
-        assert history[0]["reason"] == "搬家了" and history[0]["before"]["text"] == "用户住在北京"
-        assert "转写原文不能修改" in error_text(await client.call_tool("update_memory", {"id": "s:1", "text": "x"}))
+        out = payload(await client.call_tool("update_fact", {"fact_id": fid, "statement": "用户住在上海", "reason": "搬家了"}))
+        assert out["fact"]["statement"] == "用户住在上海"
+        edits = service.context.get_fact_edits(Principal("kiro", frozenset({"read"})), fid)["edits"]
+        assert edits[0]["actor"] == "kiro" and edits[0]["reason"] == "搬家了" and edits[0]["before"] == "用户住在北京"
 
 
 @pytest.mark.parametrize("base", ["https://mac.tailnet.ts.net:8443", "http://192.168.1.5:8765", "https://locket.example.com"])
@@ -288,5 +289,5 @@ async def test_http_works_through_tailscale_lan_and_public(service: MemoryServic
             assert (await anon.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})).status_code == 401
         http = httpx.AsyncClient(transport=transport, base_url=base, headers={"Authorization": f"Bearer {token}"})
         async with http, Client(streamable_http_client(f"{base}/mcp", http_client=http)) as client:
-            hits = payload(await client.call_tool("search_memory", {"query": "原型"}))
+            hits = payload(await client.call_tool("search_transcript", {"query": "原型"}))
             assert hits["items"][0]["source"] == "desk"

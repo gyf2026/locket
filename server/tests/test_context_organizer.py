@@ -1,0 +1,116 @@
+"""上下文整理器:模型只提议,程序校验;失败可重试;语音记忆入材料。"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from locket_server.context import ContextService
+from locket_server.context.organizer import ContextOrganizer, sync_voice_memories
+from locket_server.llm import ChatReply, LLMError
+from locket_server.store import Principal, Store
+
+TZ = ZoneInfo("Asia/Shanghai")
+NOW = datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
+A = Principal("agent-a", frozenset({"work:read", "work:write", "memory:read", "memory:write",
+                                     "commitments:read", "commitments:write", "profile:read", "profile:write"}))
+
+
+class FakeChat:
+    def __init__(self, payload: object | Exception) -> None:
+        self.payload = payload
+
+    def chat(self, messages, tools=None):  # noqa: ANN001
+        if isinstance(self.payload, Exception):
+            raise self.payload
+        text = self.payload if isinstance(self.payload, str) else json.dumps(self.payload, ensure_ascii=False)
+        return ChatReply(text)
+
+    def describe(self) -> str:
+        return "fake"
+
+
+@pytest.fixture()
+def svc(tmp_path) -> ContextService:
+    return ContextService(Store(tmp_path / "t.sqlite3", tmp_path / "audio"), TZ, now_fn=lambda: NOW)
+
+
+def test_organizer_publishes_proposed_only(svc):
+    svc.report(A, text="周五晚上和王总吃饭,他说想聊预算。我答应周四前发报价。", occurred_at="2026-12-09T10:00")
+    chat = FakeChat({"items": [
+        {"type": "appointment", "statement": "周五晚上和王总吃饭", "entities": [{"name": "王总", "kind": "person"}],
+         "due_at": "2026-12-11T19:00", "topic_key": "dinner-wang"},
+        {"type": "todo", "statement": "周四前发报价给王总", "entities": [{"name": "王总", "kind": "person"}],
+         "due_at": "2026-12-10"},
+        {"type": "bogus", "statement": "非法类型会被丢弃"},
+        {"type": "event", "statement": "   "},
+        {"type": "event", "statement": "未来的事件时间被退回", "event_at": "2030-01-01"},
+    ]})
+    res = ContextOrganizer(svc, chat).run_once()
+    assert res == {"organized": 1, "failed": 0, "busy": False}
+    hits = svc.query_facts(A, entity="王总")["hits"]
+    assert {h["statement"] for h in hits} == {"周五晚上和王总吃饭", "周四前发报价给王总"}
+    assert all(h["state"] == "proposed" and h["origin"] == "organizer_inferred" for h in hits)
+    ev = svc.query_facts(A, text="未来的事件时间")["hits"][0]
+    assert ev["event_at"].startswith("2026-12-09")  # 退回到材料发生时间
+    # 材料已整理,不再有 pending 缺口
+    assert not any(g["type"] == "pending_organize" for g in svc.query_facts(A)["gaps"])
+
+
+def test_organizer_never_confirms_and_ambiguous_entity_is_not_bound(svc):
+    with svc.store._tx() as c:
+        svc.repo.create_entity(c, kind="person", name="小王", now=NOW)
+        svc.repo.create_entity(c, kind="person", name="小王", now=NOW)
+    svc.report(A, text="小王说周三有空", occurred_at="2026-12-09T10:00")
+    chat = FakeChat({"items": [{"type": "event", "statement": "小王说周三有空", "entities": [{"name": "小王"}],
+                                "confirmed": True, "state": "confirmed"}]})
+    ContextOrganizer(svc, chat).run_once()
+    hit = svc.query_facts(A, text="周三有空")["hits"][0]
+    assert hit["state"] == "proposed" and hit["entities"] == []  # 歧义对象不绑定
+
+
+def test_failure_marks_material_and_retry(svc):
+    svc.report(A, text="一些需要整理的话", occurred_at="2026-12-09T10:00")
+    org = ContextOrganizer(svc, FakeChat(LLMError("boom")))
+    assert org.run_once()["failed"] == 1
+    assert svc.repo.one("SELECT organize_state FROM ctx_materials")["organize_state"] == "failed"
+    # 读取不受影响
+    assert svc.query_facts(A)["hits"] == []
+    assert org.retry_failed() == 1
+    org.chat = FakeChat("不是 JSON")
+    assert org.run_once()["failed"] == 1
+    org.retry_failed()
+    org.chat = FakeChat({"items": []})
+    assert org.run_once()["organized"] == 1
+
+
+def test_no_chat_is_noop(svc):
+    svc.report(A, text="x" * 10, occurred_at="2026-12-09T10:00")
+    assert ContextOrganizer(svc, None).run_once()["organized"] is None
+    assert svc.repo.one("SELECT organize_state FROM ctx_materials")["organize_state"] == "pending"
+
+
+def test_sensitive_material_stays_sensitive(svc):
+    p = Principal("w", frozenset(A.scopes | {"sensitive:write"}))
+    svc.report(p, text="今天复查血糖偏高", occurred_at="2026-12-09T10:00", sensitivity="sensitive")
+    ContextOrganizer(svc, FakeChat({"items": [{"type": "event", "statement": "复查血糖偏高"}]})).run_once()
+    assert svc.query_facts(A, text="血糖")["hits"] == []
+    assert svc.query_facts(Principal("r", frozenset(A.scopes | {"sensitive:read"})), text="血糖")["hits"]
+
+
+def test_voice_memories_become_materials_once(svc):
+    store = svc.store
+    src = store.ensure_source("desk", "device")
+    agent_src = store.ensure_source("kiro", "agent")
+    with store._tx() as c:
+        c.execute("INSERT INTO memories(source_id, created_at, kind, text) VALUES (?, ?, 'summary', ?)",
+                  (src, "2026-12-09T02:00:00.000+00:00", "下午和老板约了周五review"))
+        c.execute("INSERT INTO memories(source_id, created_at, kind, text) VALUES (?, ?, 'summary', ?)",
+                  (agent_src, "2026-12-09T03:00:00.000+00:00", "agent 的备注不进来"))
+    assert sync_voice_memories(svc) == 1
+    assert sync_voice_memories(svc) == 0
+    m = svc.repo.one("SELECT * FROM ctx_materials")
+    assert m["source_type"] == "voice" and m["organize_state"] == "pending" and "review" in m["body"]

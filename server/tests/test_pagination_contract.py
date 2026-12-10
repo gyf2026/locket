@@ -102,23 +102,20 @@ async def test_mcp_tools_page_with_offset(tmp_path: Path) -> None:
                 tags={"topic": ["预算" if index < 2 else "招聘"]},
             )
         store.add_memory(pad, "observation", "平板上的记录", created_at=now)
-        mcp = build_mcp(service, store.verify_token, Principal("t", frozenset({"read", "work:read"})))
+        mcp = build_mcp(service, store.verify_token, Principal("t", frozenset({"read", "write", "work:read"})))
         async with Client(mcp) as client:
-            first = (await client.call_tool("search_memory", {"query": "原型", "limit": 2})).structured_content
-            assert len(first["items"]) == 2 and first["has_more"] is True and first["next_offset"] == 2
+            for idx in range(3):
+                await client.call_tool("report", {"items": [{"type": "note", "statement": f"原型第 {idx} 版"}]})
+            first = (await client.call_tool("query_facts", {"text": "原型", "limit": 2})).structured_content
+            assert len(first["hits"]) == 2 and first["has_more"] is True and first["next_cursor"] == "o:2"
             second = (
-                await client.call_tool("search_memory", {"query": "原型", "limit": 2, "offset": first["next_offset"]})
+                await client.call_tool("query_facts", {"text": "原型", "limit": 2, "cursor": first["next_cursor"]})
             ).structured_content
-            assert len(second["items"]) == 1 and second["has_more"] is False and second["next_offset"] is None
-
-            topics = (await client.call_tool("list_topics", {"limit": 1})).structured_content
-            assert len(topics["items"]) == 1 and topics["has_more"] is True and topics["next_offset"] == 1
-            rest = (await client.call_tool("list_topics", {"limit": 1, "offset": 1})).structured_content
-            assert [t["name"] for t in rest["items"]] != [t["name"] for t in topics["items"]]
+            assert len(second["hits"]) == 1 and second["has_more"] is False and "next_cursor" not in second
 
             sources = (await client.call_tool("list_sources", {"limit": 1})).structured_content
             assert len(sources["items"]) == 1 and sources["has_more"] is True
-            assert len((await client.call_tool("list_sources", {"offset": 1})).structured_content["items"]) == 1
+            assert len((await client.call_tool("list_sources", {"offset": 1})).structured_content["items"]) >= 1
     finally:
         store.close()
 

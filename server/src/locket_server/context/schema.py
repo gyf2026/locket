@@ -1,0 +1,157 @@
+"""跨 Agent 上下文层的表结构(材料 → 事实 → 依据,外加实体)。所有表以 ctx_ 开头,与旧表互不影响。"""
+
+from __future__ import annotations
+
+FACT_STATES = ("proposed", "confirmed", "done", "cancelled", "superseded", "disputed", "retracted")
+FACT_ORIGINS = ("user_confirmed", "user_stated", "agent_reported", "organizer_inferred")
+SENSITIVITIES = ("normal", "sensitive")
+ENTITY_KINDS = ("person", "project", "place", "event", "topic", "other")
+SOURCE_TYPES = ("voice", "agent", "web")
+
+# 事实类型 → 所属信息类别(决定读写权限)。类别沿用 permissions.INFO_CATEGORIES。
+FACT_TYPE_CATEGORY = {
+    "goal": "work",
+    "progress": "work",
+    "decision": "work",
+    "blocker": "work",
+    "next": "work",
+    "todo": "commitments",
+    "commitment": "commitments",
+    "appointment": "commitments",
+    "preference": "profile",
+    "event": "memory",
+    "note": "memory",
+}
+FACT_TYPES = tuple(FACT_TYPE_CATEGORY)
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS ctx_materials (
+    id INTEGER PRIMARY KEY,
+    source_type TEXT NOT NULL CHECK (source_type IN {SOURCE_TYPES}),
+    source_client TEXT NOT NULL DEFAULT '',
+    token_name TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    sensitivity TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN {SENSITIVITIES}),
+    body TEXT NOT NULL,
+    content_hash TEXT NOT NULL UNIQUE,
+    organize_state TEXT NOT NULL DEFAULT 'done' CHECK (organize_state IN ('pending', 'done', 'failed')),
+    organized_at TEXT,
+    organize_error TEXT
+);
+CREATE INDEX IF NOT EXISTS ctx_materials_pending ON ctx_materials(organize_state, id);
+
+CREATE TABLE IF NOT EXISTS ctx_entities (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN {ENTITY_KINDS}),
+    canonical_name TEXT NOT NULL,
+    norm_name TEXT NOT NULL,
+    attrs TEXT NOT NULL DEFAULT '{{}}',
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'merged')),
+    merged_into INTEGER REFERENCES ctx_entities(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ctx_entities_norm ON ctx_entities(norm_name);
+
+CREATE TABLE IF NOT EXISTS ctx_aliases (
+    id INTEGER PRIMARY KEY,
+    entity_id INTEGER NOT NULL REFERENCES ctx_entities(id) ON DELETE CASCADE,
+    alias TEXT NOT NULL,
+    norm_alias TEXT NOT NULL,
+    origin TEXT NOT NULL DEFAULT 'user',
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (entity_id, norm_alias)
+);
+CREATE INDEX IF NOT EXISTS ctx_aliases_norm ON ctx_aliases(norm_alias);
+
+CREATE TABLE IF NOT EXISTS ctx_facts (
+    id INTEGER PRIMARY KEY,
+    type TEXT NOT NULL CHECK (type IN {FACT_TYPES}),
+    category TEXT NOT NULL,
+    statement TEXT NOT NULL,
+    topic_key TEXT NOT NULL DEFAULT '',
+    event_at TEXT NOT NULL,
+    due_at TEXT,
+    received_at TEXT NOT NULL,
+    organized_at TEXT,
+    state TEXT NOT NULL DEFAULT 'proposed' CHECK (state IN {FACT_STATES}),
+    origin TEXT NOT NULL CHECK (origin IN {FACT_ORIGINS}),
+    sensitivity TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN {SENSITIVITIES}),
+    supersedes INTEGER REFERENCES ctx_facts(id),
+    conflict_of INTEGER REFERENCES ctx_facts(id),
+    owner_token TEXT NOT NULL DEFAULT '',
+    source_client TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ctx_facts_state ON ctx_facts(state, event_at);
+CREATE INDEX IF NOT EXISTS ctx_facts_topic ON ctx_facts(topic_key);
+CREATE VIRTUAL TABLE IF NOT EXISTS ctx_facts_fts USING fts5(statement, tokenize='trigram');
+
+CREATE TABLE IF NOT EXISTS ctx_fact_entities (
+    fact_id INTEGER NOT NULL REFERENCES ctx_facts(id) ON DELETE CASCADE,
+    entity_id INTEGER NOT NULL REFERENCES ctx_entities(id),
+    PRIMARY KEY (fact_id, entity_id)
+);
+CREATE INDEX IF NOT EXISTS ctx_fact_entities_entity ON ctx_fact_entities(entity_id);
+
+CREATE TABLE IF NOT EXISTS ctx_evidence (
+    fact_id INTEGER NOT NULL REFERENCES ctx_facts(id) ON DELETE CASCADE,
+    material_id INTEGER NOT NULL REFERENCES ctx_materials(id),
+    span TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'supports' CHECK (role IN ('supports', 'contradicts')),
+    PRIMARY KEY (fact_id, material_id)
+);
+CREATE INDEX IF NOT EXISTS ctx_evidence_material ON ctx_evidence(material_id);
+
+CREATE TABLE IF NOT EXISTS ctx_changes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    fact_id INTEGER NOT NULL,
+    from_state TEXT,
+    to_state TEXT NOT NULL,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS ctx_fact_edits (
+    id INTEGER PRIMARY KEY,
+    fact_id INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    field TEXT NOT NULL,
+    before TEXT,
+    after TEXT,
+    reason TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS ctx_vectors (
+    kind TEXT NOT NULL,
+    ref_id INTEGER NOT NULL,
+    dim INTEGER NOT NULL,
+    vec BLOB NOT NULL,
+    PRIMARY KEY (kind, ref_id)
+);
+
+CREATE TABLE IF NOT EXISTS ctx_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ctx_metrics (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    token_name TEXT NOT NULL DEFAULT '',
+    resolution TEXT NOT NULL DEFAULT '',
+    hits INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms REAL NOT NULL DEFAULT 0,
+    degraded TEXT NOT NULL DEFAULT '',
+    gap TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT '',
+    feedback TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ctx_metrics_tool ON ctx_metrics(tool, at);
+"""

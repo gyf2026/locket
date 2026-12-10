@@ -381,6 +381,49 @@ function PermissionGranularEditor({
           </label>
         </div>
       </div>
+
+      <div className="space-y-1.5">
+        <div className="text-xs font-medium text-[var(--text-muted)]">
+          {t("隐私与敏感数据权限（默认全关）")}
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {(
+            [
+              {
+                key: "sensitive:write",
+                title: t("敏感数据:上报"),
+                hint: t("允许 Agent 按场景判断是否标记 sensitivity=sensitive 上报"),
+              },
+              {
+                key: "sensitive:read",
+                title: t("敏感数据:读取"),
+                hint: t("允许读取敏感事实、实体与依据原文"),
+              },
+              {
+                key: "sensitive:edit",
+                title: t("敏感数据:修改"),
+                hint: t("允许修改、改标或删除敏感事实"),
+              },
+            ] as const
+          ).map((item) => (
+            <label
+              key={item.key}
+              className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5 shrink-0"
+                checked={scopes.includes(item.key)}
+                onChange={() => onChange(normalizeScopesAfterToggle(scopes, item.key))}
+              />
+              <div className="min-w-0">
+                <div className="font-medium text-[var(--text-primary)]">{item.title}</div>
+                <div className="mt-0.5 text-xs text-[var(--text-muted)]">{item.hint}</div>
+              </div>
+            </label>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -536,7 +579,7 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
   if (scopes.includes("owner")) {
     return <Badge tone="accent">{t("所有者")}</Badge>;
   }
-  const pills: Array<{ key: string; label: string; tone?: "neutral" | "bad" | "accent" }> = [];
+  const pills: Array<{ key: string; label: string; tone?: "neutral" | "bad" | "accent" | "warn" }> = [];
   const shortNames: Record<string, string> = {
     profile: t("画像"),
     work: t("项目"),
@@ -567,6 +610,15 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
   }
   if (scopes.includes("admin")) {
     pills.push({ key: "admin", label: "admin", tone: "accent" });
+  }
+  if (scopes.includes("sensitive:write")) {
+    pills.push({ key: "sensitive:write", label: t("敏感:上报"), tone: "warn" });
+  }
+  if (scopes.includes("sensitive:read")) {
+    pills.push({ key: "sensitive:read", label: t("敏感:读取"), tone: "warn" });
+  }
+  if (scopes.includes("sensitive:edit")) {
+    pills.push({ key: "sensitive:edit", label: t("敏感:修改"), tone: "warn" });
   }
 
   return (

@@ -545,7 +545,7 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
           <EmptyState
             icon={<UserCircle2 className="h-5 w-5" aria-hidden="true" />}
             title={t("暂无结构化偏好或画像条目。")}
-            description={t("你可以手动添加常用偏好与约束，或开启 Agent 自动画像同步后由助手上报。")}
+            description={t("你可以手动添加偏好，也可让 Agent 提交观察，由 Locket 整理。")}
           />
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -630,7 +630,7 @@ export function ProfileView({ updatedMemory, onInspect }: ProfileViewProps) {
       {agentNotes.length > 0 && (
         <section className="space-y-3 border-t border-[var(--border-hairline)] pt-6">
           <h2 className="font-editorial m-0 text-lg font-semibold text-[var(--text-primary)]">
-            {t("Agent 补充画像")}
+            {t("历史 Agent 观察")}
           </h2>
           <div className="space-y-4">
             {agentNotes.map((note) => (

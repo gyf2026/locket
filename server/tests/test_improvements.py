@@ -144,19 +144,26 @@ async def test_commitments_api_mcp_and_portable_roundtrip(rt: Runtime, tmp_path:
     page1 = c.get("/api/commitments?limit=2&offset=0").json()
     assert len(page1["items"]) == 2 and page1["has_more"] is True
 
-    # MCP tools for commitments
+    # Also toggle second old commitment via service before portable roundtrip check
+    old_open = rt.service.list_commitments(Principal("kiro", frozenset({"read"})), status="open")["items"]
+    rt.service.set_commitment_done(
+        Principal("kiro", frozenset({"write"})),
+        old_open[0]["memory_id"], old_open[0]["category"], old_open[0]["item_key"], True,
+    )
+
+    # MCP tools for commitments / facts
     mcp = build_mcp(rt.service, rt.store.verify_token, Principal("kiro", frozenset({"read", "write"})))
     async with Client(mcp) as client:
-        listed = json.loads((await client.call_tool("list_commitments", {"status": "open"})).content[0].text)
-        assert listed["counts"]["done"] == 1
-        second = listed["items"][0]
+        rep = json.loads((await client.call_tool("report", {"items": [
+            {"type": "todo", "statement": "检查发布脚本"},
+        ]})).content[0].text)
+        fid = rep["items"][0]["fact_id"]
+        listed = json.loads((await client.call_tool("query_facts", {"types": ["todo"]})).content[0].text)
+        assert [h["id"] for h in listed["hits"]] == [fid]
         toggled = json.loads(
-            (await client.call_tool(
-                "set_commitment_done",
-                {"memory_id": second["memory_id"], "category": second["category"], "item_key": second["item_key"], "done": True},
-            )).content[0].text
+            (await client.call_tool("update_fact", {"fact_id": fid, "state": "done", "reason": "已完成"})).content[0].text
         )
-        assert toggled["done"] is True
+        assert toggled["fact"]["state"] == "done"
 
     # Portable export/import preserves commitment_states, source_meta, and summarize rules
     rt.cfg = load_config()

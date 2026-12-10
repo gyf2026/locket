@@ -4,6 +4,7 @@ export type AppMode = "journal" | "console";
 
 export type JournalView =
   | "timeline"
+  | "context"
   | "projects"
   | "topics"
   | "people"
@@ -11,7 +12,8 @@ export type JournalView =
   | "commitments"
   | "search"
   | "ask"
-  | "profile";
+  | "profile"
+  | "recent-focus";
 export type ConsoleView = "overview" | "models" | "capture" | "agents" | "devices" | "system";
 
 export interface ParsedRoute {
@@ -23,6 +25,7 @@ export interface ParsedRoute {
 
 const JOURNAL_VIEWS = new Set<string>([
   "timeline",
+  "context",
   "projects",
   "topics",
   "people",
@@ -31,6 +34,7 @@ const JOURNAL_VIEWS = new Set<string>([
   "search",
   "ask",
   "profile",
+  "recent-focus",
 ]);
 const CONSOLE_VIEWS = new Set<string>(["overview", "models", "capture", "agents", "devices", "system"]);
 

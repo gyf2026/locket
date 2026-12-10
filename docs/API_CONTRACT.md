@@ -33,12 +33,16 @@
 | `token_invalid` | 401 | 令牌无效或已撤销 |
 | `unauthorized` | 401 | 未通过鉴权 |
 | `permission_denied` | 403 | 权限不足，`params.scope` 给出缺少的范围 |
+| `confirm_denied` | 403 | 确认事实需要 `admin` 权限（或网页本人） |
+| `sensitive_not_allowed` | 403 | 缺少 `sensitive:write` 或 `sensitive:edit` 权限 |
+| `confirmed_readonly` | 403 | 已确认事实的内容仅用户本人或 `admin` 令牌可改 |
 | `owner_only` | 403 | 仅限本人（owner）操作 |
 | `host_not_allowed` | 403 | 管理后台要用 `http://localhost:<端口>/` 打开 |
 | `csrf_header_missing` | 403 | 缺少 `X-Locket-Admin: 1` 请求头 |
 | `cross_origin_denied` | 403 | 跨站请求被拒绝 |
 | `local_only` | 403 | 仅限本机操作 |
-| `not_found` | 404 | 资源不存在 |
+| `not_found` | 404 | 资源不存在或无权查看（不泄露存在性） |
+| `invalid_transition` | 400、422 | 事实状态流转不合法 |
 | `method_not_allowed` | 405 | 方法不允许 |
 | `conflict` | 409 | 与现有记录冲突 |
 | `payload_too_large` | 413 | 请求体过大 |
@@ -142,9 +146,10 @@
 
 - 管理后台：`/api/admin/log`、`/api/admin/trash`、`/api/admin/search`、`/api/admin/segments`
 - 仪表盘：`/api/memories`、`/api/commitments`
-- MCP：`search_memory`、`list_topics`、`list_people`、`list_memory_sources`、`list_commitments`、`list_projects`、`find_activity`
+- MCP（offset 分页）：`list_sources`、`search_transcript`
+- MCP（游标分页）：`query_facts`（传返回的 `next_cursor` 给 `cursor`，并有字节上限 `24 KB`）与 `list_changes`（传返回的 `next_seq` 给 `since_seq`）
 
-MCP 翻页时把 `next_offset` 原样传给 `offset`。`list_projects` 的返回键是 `items`。`/api/admin/projects` 不分页。
+`/api/admin/projects` 不分页。
 
 ## 4. 时间与时区
 
@@ -177,3 +182,44 @@ MCP 翻页时把 `next_offset` 原样传给 `offset`。`list_projects` 的返回
 - `X-Locket-Error` 响应头保留，旧桌面客户端和固件依赖它。
 - 录音状态接口在暂停或关闭时仍返回 503，旧客户端靠状态码判断。
 - 桌面客户端从 `GET /api/recordings/voice-sample` 取朗读文本；旧后端没有这个接口时回退到本地内置文本。
+
+
+## 8. 跨 Agent 上下文层（MCP 工具与网页接口）
+
+设计目标与实体解析说明见 [MCP 上下文开发设计](MCP_CONTEXT_DESIGN.zh-CN.md) 与 [整体开发文档](MCP_CONTEXT_DEV_PLAN.zh-CN.md)。
+
+### 权限范围补充
+
+- 分类读写：`profile`、`work`、`commitments`、`memory`、`transcript` 各自独立 `read` / `write`（`memory:read` 包含 `transcript:read`）。
+- 敏感数据独立权限（默认全关，旧版 `read`/`write` 不展开）：
+  - `sensitive:write`：允许上报 `sensitivity="sensitive"` 材料与事实；未授权时整批拒绝并返回 `sensitive_not_allowed`。
+  - `sensitive:read`：允许读取敏感事实、实体、变更与依据原文；未授权时对调用方表现为空/`not_found`，不泄露存在性。
+  - `sensitive:edit`：允许修改、改标敏感标记或删除敏感事实。
+- 确认权限：只有网页本人（`owner`）或持 `admin` 权限的令牌可把事实置为 `confirmed`（或 `reject`）；普通令牌上报的事实默认为 `proposed`。
+
+### MCP 工具清单（上下文与读写）
+
+| MCP 工具 | 所需权限 | 契约说明 |
+|---|---|---|
+| `get_my_permissions` | 无需额外权限 | 返回细粒度权限矩阵（含 `sensitive`）、`allowed_tools`、`sync_policy`、`policy_version`、`pending_actions` 与 `instructions`。 |
+| `get_status` / `list_sources` | 任意 `*:read` 或 `admin` | 服务运行状态与记忆来源列表（offset 分页）。 |
+| `ack_sync_status` | 任意 `*:read` 或 `*:write` | 确认首次全量基线同步或定时补漏策略。 |
+| `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 通用上报：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）直接入库为 `proposed`，或自由文本 `text` 进入 `ctx_materials` 待后台整理。带幂等去重、凭据脱敏与冲突检测（`disputed` / `superseded`）。 |
+| `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
+| `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |
+| `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查已脱敏原始材料与关联 `fact_ids`；无权与不存在均返回 `not_found`。 |
+| `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复项目目标、有效决定、阻塞、下一步、近期进展、已完成与待核对冲突。 |
+| `list_changes` | 任意 `*:read` | 按 `since_seq` 增量读取 `ctx_changes` 状态变化日志，返回 `next_seq` 供助理去重；记录重复拉取观测指标。 |
+| `confirm_fact` | `admin` + 对应类别 `*:write`（敏感需 `sensitive:edit`） | 确认（`confirm`）或驳回（`reject`）提议事实；确认会解决冲突的旧记录，驳回可恢复原记录。 |
+| `update_fact` | 对应类别 `*:write`；敏感需 `sensitive:edit` | 修改 `statement`、`due_at`、`state`（`done`/`cancelled` 等）、`sensitivity`，记录到 `ctx_fact_edits`。已确认事实的内容仅本人或 `admin` 可改。 |
+| `delete_fact` | `delete:own` 或 `admin + delete:any`；敏感需 `sensitive:edit` | 永久删除事实并清理 FTS5/向量及无引用的非 pending 材料。 |
+| `search_transcript` | `transcript:read` | 检索原始语音转写分段（offset 分页）。 |
+| `get_conversation` | `memory:read` + `transcript:read` | 读取一条交谈或摘要记忆及对应原始转写和说话人。 |
+| 管理工具（19 个） | `admin` | `get_settings`、`pause_listening`、`set_mic`、`list_audio_devices`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`organize_now`、`get_connection_options`、`create_connection`、`list_connections`、`rotate_connection`、`revoke_connection`、`get_admin_log`。 |
+
+### 管理后台上下文接口（`/api/admin/context/*`）
+
+- `GET /api/admin/context/facts`、`/entities`、`/evidence`、`/changes`、`/handoff`、`/duplicates`、`/metrics`、`/fact/edits`
+- `POST /api/admin/context/confirm`、`/fact/update`、`/fact/delete`、`/entity/alias`、`/entity/update`、`/entity/merge`、`/feedback`、`/report`、`/retry_failed`
+- 网页端由用户本人操作，敏感事实**不折叠显示**（仅带「敏感」标签），实体合并只能由用户在网页确认。
+- 模型整理规则仍通过 `GET/POST /api/admin/memory_rules` 与 `POST /api/admin/memory_rules/reset` 维护，同时作用于传统整理与 `ContextOrganizer`。

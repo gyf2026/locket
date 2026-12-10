@@ -42,21 +42,21 @@ Locket captures spoken real-world context (laptop mic, phone browser, ESP32 / xi
 - **Audio & core data stay home.** Recording, transcription, voiceprints, and semantic search run locally by default. Raw audio retention defaults to 24 hours (configurable in Privacy & General). Cloud ASR or cloud LLMs run only after explicit consent.
 - **One MCP, live configuration sync.** Each agent has its own scoped token. When you update **Global Agent Instructions**, per-agent prompts, or sync policies in the console, connected clients automatically discover the update via `_locket_update`, `policy_version`, and `pending_actions` on their next session or tool call—no re-pasting prompts required.
 - **Initial full sync, then incremental sync.** Every first-time MCP Agent (`sync_policy.sync_mode == "initial_full"`) performs a one-time baseline full sync strictly within its authorized read/write categories (`profile`, `work`, `commitments`, `memory`, `transcript`), confirms completion via `ack_sync_status(mode="initial_full", initial_sync_completed=True)`, and transitions automatically to incremental sync governed by `sync_policy`.
-- **Pick up where you left off.** `get_handoff_context` and `report_work_progress` normalize repository fingerprints and replay project state strictly in `occurred_at` event-time order so backfills never overwrite newer progress.
-- **Structured user profile & corrections.** Record preferences, workflows, tech stack, and constraints via `report_user_profile`, lock owner-verified facts, resolve conflicts in the console, and edit/restore any memory with full revision history (`update_memory`, `get_memory_history`).
+- **Pick up where you left off.** `get_handoff` and `report` normalize repository fingerprints, enforce `event_at` vs. `due_at` ordering so backfills never overwrite newer decisions, and resolve entities deterministically without LLMs on the read path (`ambiguous` / `unmatched` candidates instead of guessing).
+- **Materials → Facts → Evidence & curation.** Report structured facts (`proposed` by default) or freeform text (`report`), confirm facts in the web console or via `admin` tokens (`confirm_fact`), verify source materials (`get_evidence`), and merge duplicate entities manually in the web console.
 - **No hardware required, hardware welcome.** Start with your laptop mic, add a phone via QR code, or connect xiaozhi / ESP32-S3 hardware with per-device status badges and offline cache limit configuration.
 
 ## What It Does
 
-- **Admin Console** at `http://localhost:8765/`: bilingual English/Chinese UI covering Overview, Memories & Conversations, Projects & Profile, Recording & Devices (ESP32, phone, mic, network access), Voiceprint, Agents & Tokens, Privacy & General, and System (updates & cross-platform import/export).
+- **Admin Console** at `http://localhost:8765/`: bilingual English/Chinese UI covering Overview, Timeline, Context & Facts (Facts & Evidence, Project Handoff, Entities & Merge, Read-only Observability), Projects, Commitments, Recording & Devices (ESP32, phone, mic, network access), Voiceprint, Agents & Tokens, Privacy & General, and System (updates & cross-platform import/export).
 - **Granular MCP Permission Model**:
   - Independent `read` / `write` scopes across `profile`, `work`, `commitments`, `memory`, and `transcript`.
+  - Independent sensitive data scopes (`sensitive:write`, `sensitive:read`, `sensitive:edit`, all off by default); sensitive facts are never hidden from the owner in the web UI (tagged only).
   - Split deletion safety: `delete:own` (records created by the token) vs. `admin` + `delete:any` (records from any source, after explicit user confirmation).
   - Automatic server-side redaction scrubs API keys, Bearer tokens, credentialed URLs, private keys, and long code blocks before writing MCP records.
 - **MCP Tools, Resources & Prompts**:
-  - **Discovery & Sync**: `get_my_permissions`, `get_handoff_context`, `get_current_context`, `ack_sync_status`; MCP Resources `locket://instructions/{lang}`, `locket://policy/{lang}`; MCP Prompt `locket_rules`.
-  - **Cross-Client Work & Profile**: `list_projects`, `get_project_state`, `report_work_progress`, `log_activity`, `find_activity`, `get_timeline`, `get_profile`, `report_user_profile`.
-  - **Memory Search & Curation**: `search_memory`, `get_day`, `get_conversation`, `list_topics`, `list_people`, `get_status`, `list_sources`, `list_commitments`, `set_commitment_done`, `add_observation`, `update_memory`, `get_memory_history`, `revert_memory`, `forget`, `delete_work_update`, `delete_profile_fact`.
+  - **Discovery & Sync**: `get_my_permissions`, `get_status`, `list_sources`, `ack_sync_status`; MCP Resources `locket://instructions/{lang}`, `locket://policy/{lang}`; MCP Prompt `locket_rules`.
+  - **Context, Facts & Evidence**: `report`, `query_facts`, `resolve_entity`, `get_evidence`, `get_handoff`, `list_changes`, `confirm_fact` (`admin`), `update_fact`, `delete_fact`, `search_transcript`, `get_conversation`.
   - **Admin Tools (`admin` scope)**: `get_settings`, `pause_listening`, `set_mic`, `list_audio_devices`, `set_network`, `set_asr`, `use_llm`, `list_llm_models`, `list_devices`, `approve_device`, `remove_device`, `forget_voiceprint`, `organize_now`, `get_connection_options`, `create_connection`, `list_connections`, `rotate_connection`, `revoke_connection`, `get_admin_log`.
 - **Cross-Platform Export & Import**: Migrate memories, transcripts, voiceprint samples, and system settings as UTF-8 JSON archives between macOS, Windows, and Linux via **System → Import & Export**.
 
@@ -130,6 +130,12 @@ Without `--extra mic`, everything else (phone, ESP32, audio files, multi-agent M
 - **Safe startup defaults**: `sources.mic.auto_start` and eager ASR download are disabled by default so starting Locket won't open your mic or download large models unexpectedly. When ready for local transcription, select and download **SenseVoiceSmall-int8** or a **Whisper** model on the **Speech Recognition** page (or set `HF_ENDPOINT=https://hf-mirror.com` in mainland China).
 - **Open the console**: `locket serve` opens **http://localhost:8765/** (pass `--no-browser` to skip). Pick an organizing LLM provider (GLM, DeepSeek, OpenAI, OpenRouter OAuth, or local Ollama) and review the data disclosure prompt.
 - **Voiceprints**: Enroll general or device-specific samples on the **Voiceprint** page. Pause any input or all inputs anytime from the top bar.
+
+## Long-term Profile, Recent Focus, and Memory Rules
+
+- **Long-term profile** reflects lasting habits, preferences, and constraints. Agent observations enter a pending review queue. Locket publishes the results and keeps previous profile versions.
+- **Facts & evidence layer** uses `query_facts` and `get_handoff` without calling an LLM on the read path; `report` submits structured facts or freeform text for background organization.
+- In **Console → Models & Processing → Memory model rules**, edit the built-in guidance for summaries, profiles, recent focus, and commitment review. Saving takes effect on the next run. **Restore repository rules** fetches the latest rules on the official `main` branch. A failed fetch preserves the saved rules.
 
 ## Releases & Online Updates
 

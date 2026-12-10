@@ -28,7 +28,10 @@ from .permissions import (
 )
 from .sanitize import sanitize_decisions, sanitize_list, sanitize_text
 from .store import MEMORY_KINDS, PROFILE_FACT_CATEGORIES, TAG_TYPES, MemoryItem, Principal, Store
-from .summarize import ACTIVITY_FIELDS, DETAIL_FIELDS, parse_json_object, render_text, split_body
+from .summarize import (
+    ACTIVITY_FIELDS, DETAIL_FIELDS, RECENT_FOCUS_JOB, RECENT_FOCUS_WINDOW, SYSTEM_SOURCE,
+    parse_json_object, render_text, split_body,
+)
 from .timeutil import from_iso, utcnow
 from .pagination import page, with_next_offset
 from .work_store import build_initial_sync_plan, compute_pending_actions, compute_policy_version, is_english
@@ -125,6 +128,9 @@ class MemoryService:
         self.tz = tz
         self._status_fn = status_fn or (lambda: {})
         self._now = now_fn
+        from .context import ContextService  # 延迟导入,避免与上下文层互相依赖
+
+        self.context = ContextService(store, tz, now_fn=now_fn)  # 跨 Agent 上下文层(材料→事实→依据)
 
     # ---- 辅助 ----
 
@@ -203,6 +209,9 @@ class MemoryService:
     def _work_update(self, upd: dict[str, Any]) -> dict[str, Any]:
         return {
             **upd,
+            "report_id": upd["id"],
+            "source_type": "work_report",
+            "confirmation_status": "unverified",
             "occurred_at": self._local_iso(upd.get("occurred_at")),
             "ingested_at": self._local_iso(upd.get("ingested_at")),
             "organized_at": self._local_iso(upd.get("organized_at")),
@@ -277,11 +286,11 @@ class MemoryService:
         if not 1 <= minutes <= MAX_MINUTES:
             raise InvalidInput(f"minutes 应在 1 到 {MAX_MINUTES} 之间")
         now = self._now()
-        profile = self.store.memories(kinds=["profile"], limit=1) if has_scope(p, "profile:read") else []
+        profile = self.store.memories(kinds=["profile"], limit=1, source_kind="system") if has_scope(p, "profile:read") else []
         recent_items = [
             self._item(i)
             for i in self.store.recent(minutes, now=now)
-            if self._can_read_kind(p, i.kind)
+            if self._can_read_kind(p, i.kind) and (i.kind != "profile" or i.source_kind == "system")
         ]
         return {
             "now": now.astimezone(self.tz).isoformat(timespec="seconds"),
@@ -574,7 +583,7 @@ class MemoryService:
         include_conflicts: bool = False,
     ) -> dict[str, Any]:
         self._require(p, "profile:read")
-        scope_project_id: int | None = None
+        scope_project_id = -1
         if project and project.strip():
             found = self.store.find_project(project=project.strip())
             scope_project_id = found["id"] if found is not None else -1
@@ -594,14 +603,39 @@ class MemoryService:
                 )
         except ValueError as err:
             raise InvalidInput(str(err)) from None
-        system = [m for m in self.store.memories(kinds=["profile"], limit=50) if m.source_kind == "system"]
-        notes = [m for m in self.store.memories(kinds=["profile"], limit=50) if m.source_kind == "agent"]
+        system = self.store.memories(kinds=["profile"], limit=1, source_kind="system")
         return {
             "profile": system[0].text if system else None,
             "updated": self._item(system[0])["time"] if system else None,
-            "facts": [self._fact(f) for f in facts],
-            "agent_notes": [self._item(n) for n in notes],
+            "facts": [self._fact(f) for f in facts if f["verified_by_owner"] or f["source_name"] == SYSTEM_SOURCE or f["status"] == "conflict"],
+            "agent_notes": [],
         }
+
+    def get_recent_focus(self, p: Principal, project: str = "") -> dict[str, Any]:
+        self._require(p, "work:read")
+        job = self.store.get_job(RECENT_FOCUS_JOB)
+        since = self._now() - RECENT_FOCUS_WINDOW
+        matched = self.store.find_project(project=project.strip()) if project.strip() else None
+        if not job or (project.strip() and not matched):
+            return {"items": [], "updated": None, "window_days": RECENT_FOCUS_WINDOW.days}
+        items = []
+        for item in json.loads(job.cursor or "[]"):
+            proj = self.store.get_project(item["project_id"])
+            if not proj or proj["status"] != "active" or (matched and matched["id"] != proj["id"]):
+                continue
+            report = self.store.get_work_update(item["report_id"])
+            if not report or report["project_id"] != proj["id"] or from_iso(report["occurred_at"]) < since:
+                continue
+            items.append({
+                "project_id": proj["id"], "project": proj["name"], "project_slug": proj["slug"],
+                "summary": item["summary"],
+                "occurred_at": self._local_iso(report["occurred_at"]), "source": report["source_name"],
+                "report_id": report["id"], "memory_id": report["memory_id"],
+                "source_type": "organized_focus", "confirmation_status": "unverified",
+            })
+        items.sort(key=lambda item: item["occurred_at"], reverse=True)
+        return {"items": items, "updated": self._local_iso(job.last_run_at),
+                "window_days": RECENT_FOCUS_WINDOW.days}
 
     def get_status(self, p: Principal) -> dict[str, Any]:
         if not (has_any_read(p) or has_scope(p, "admin")):
@@ -713,6 +747,12 @@ class MemoryService:
             raise InvalidInput(f"text 应为 1 到 {MAX_OBSERVATION_CHARS} 个字符")
         if confidence is not None and not 0 <= confidence <= 1:
             raise InvalidInput("confidence 应在 0 到 1 之间")
+        if kind == "profile":
+            ids = self.store.add_profile_observations(p.name, [{
+                "category": "observation", "statement": text, "scope_project_id": None,
+                "confidence": confidence,
+            }], self._now())
+            return f"profile-observation:{ids[0]}"
         mid = self.store.add_memory(self._agent_source(p), kind, text, created_at=self._now(), confidence=confidence)
         return f"m:{mid}"
 
@@ -947,7 +987,7 @@ class MemoryService:
                                  *(tag for values in (item.tags or {}).values() for tag in values)])
         evidence = [pair for pair in unique_aliases(pairs)
                     if contains_term(known_before, pair[0]) and contains_term(note, pair[1])]
-        return self.update_memory(p, memory_id, **patch, reason=note, expected=item, learned=evidence)
+        return self.update_memory(p, memory_id, **patch, reason=note, expected=item, learned=evidence, user_edit=True)
 
     def update_memory(
         self,
@@ -967,12 +1007,15 @@ class MemoryService:
         keywords: list[str] | None = None,
         expected: MemoryItem | None = None,
         learned: list[Correction] | None = None,
+        user_edit: bool = False,
     ) -> dict[str, Any]:
         """只改给出的字段。修改者记为令牌名称,修改前的内容进入历史,可以恢复。"""
         if not has_any_write(p):
             raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
         item = expected or self._memory(memory_id)
         self._require_write_for_kind(p, item.kind)
+        if item.kind == "profile" and not user_edit:
+            raise PermissionDenied("请提交画像观察，由 Locket 整理。可在网页修改正式画像。")
         given = {"decisions": decisions, "my_todos": my_todos, "their_commitments": their_commitments, "next": next_steps}
         detail_changes: dict[str, Any] = {k: _clean_list(v, k) for k, v in given.items() if v is not None}
         if where is not None:
@@ -1015,11 +1058,13 @@ class MemoryService:
         self._memory(memory_id)
         return [{**h, "at": self._local_iso(h["at"])} for h in self.store.memory_history(memory_id)]
 
-    def revert_memory(self, p: Principal, memory_id: str, edit_id: int) -> dict[str, Any]:
+    def revert_memory(self, p: Principal, memory_id: str, edit_id: int, *, user_edit: bool = False) -> dict[str, Any]:
         if not has_any_write(p):
             raise PermissionDenied(f"令牌 {p.name} 没有 write 权限")
         item = self._memory(memory_id)
         self._require_write_for_kind(p, item.kind)
+        if item.kind == "profile" and not user_edit:
+            raise PermissionDenied("只能在网页恢复正式画像。")
         try:
             self.store.revert_memory(memory_id, int(edit_id), p.name, at=self._now())
         except ValueError as err:
@@ -1112,21 +1157,30 @@ class MemoryService:
         slug_cf = matched["slug"].casefold() if matched else clean_proj.casefold()
         name_cf = matched["name"].casefold() if matched else clean_proj.casefold()
         filtered: list[MemoryItem] = []
+        canonical_slugs: dict[str, bool] = {}
         for item in candidates:
             details = item.details or {}
-            det_proj = str(details.get("project") or "").casefold()
-            det_where = str(details.get("where") or "").casefold()
-            topic_cfs = [t.casefold() for t in (item.tags or {}).get("topic", [])]
-            if (
-                (matched and det_proj == slug_cf)
-                or (not matched and (det_proj == slug_cf or slug_cf in det_where or slug_cf in item.text.casefold()))
-                or name_cf in topic_cfs
-                or name_cf in det_where
-                or name_cf in item.text.casefold()
-            ):
-                filtered.append(item)
-                if len(filtered) >= wanted:
-                    break
+            det_proj = str(details.get("project") or "").strip().casefold()
+            if det_proj:
+                # Structured membership takes precedence over incidental textual mentions.
+                # Mirrors created before a project merge can still carry its original slug.
+                if det_proj not in canonical_slugs:
+                    belongs = det_proj == slug_cf
+                    if matched and not belongs:
+                        canonical = self.store.get_project(det_proj)
+                        belongs = canonical is not None and canonical["id"] == matched["id"]
+                    canonical_slugs[det_proj] = belongs
+                if not canonical_slugs[det_proj]:
+                    continue
+            else:
+                # Preserve discovery of older, unstructured activity notes.
+                det_where = str(details.get("where") or "").casefold()
+                topic_cfs = [t.casefold() for t in (item.tags or {}).get("topic", [])]
+                if not (name_cf in topic_cfs or name_cf in det_where or name_cf in item.text.casefold()):
+                    continue
+            filtered.append(item)
+            if len(filtered) >= wanted:
+                break
         return page([self._item(i) for i in filtered[offset:]], limit, offset)
 
     def get_timeline(self, p: Principal, day: str | None = None) -> dict[str, Any]:
@@ -1317,8 +1371,8 @@ class MemoryService:
             key = "en" if str(lang).strip().lower().startswith("en") else "zh"
             out["instructions"] = bundle["instructions"] if lang == "both" else bundle["instructions"][key]
         if include_profile and has_scope(p, "profile:read"):
-            system = [m for m in self.store.memories(kinds=["profile"], limit=50) if m.source_kind == "system"]
-            scope_pid = matched_proj["id"] if matched_proj is not None else None
+            system = self.store.memories(kinds=["profile"], limit=1, source_kind="system")
+            scope_pid = matched_proj["id"] if matched_proj is not None else -1
             facts = self.store.list_profile_facts(
                 status="active",
                 scope_project_id=scope_pid,
@@ -1328,20 +1382,26 @@ class MemoryService:
             out["profile"] = {
                 "narrative": system[0].text if system else None,
                 "updated": self._item(system[0])["time"] if system else None,
-                "facts": [self._fact(f) for f in facts],
+                "facts": [self._fact(f) for f in facts if f["verified_by_owner"] or f["source_name"] == SYSTEM_SOURCE],
             }
         if include_work and has_scope(p, "work:read"):
             if matched_proj is not None:
                 recent_updates = list(
                     reversed(self.store.list_project_updates(matched_proj["id"], limit=lim, newest_first=True))
                 )
+                focus = self.get_recent_focus(p, project=str(matched_proj["id"]))
+                focus["items"] = focus["items"][:min(3, lim)]
                 out["work"] = {
+                    "match_status": "matched",
+                    "recent_focus": focus,
                     "matched_project": self._project(matched_proj, include_superseded=False),
                     "updates": [self._work_update(u) for u in recent_updates],
                 }
             else:
-                active = self.store.list_projects(status="active", limit=lim)
+                requested = any(value.strip() for value in (project, repo, path))
+                active = [] if requested else self.store.list_projects(status="active", limit=lim)
                 out["work"] = {
+                    "match_status": "not_found" if requested else "not_requested",
                     "matched_project": None,
                     "active_projects": [self._project(proj, include_superseded=False) for proj in active],
                 }
@@ -1361,6 +1421,16 @@ class MemoryService:
         except ValueError as err:
             raise InvalidInput(str(err)) from None
         return [self._project(proj) for proj in projects]
+
+    def get_work_report(self, p: Principal, report_id: int) -> dict[str, Any]:
+        """按工作记录主键读取一条已保存的上报，不查找记忆或展开原始转写。"""
+        self._require(p, "work:read")
+        if not 1 <= report_id <= 2**63 - 1:
+            raise InvalidInput("report_id 应为有效的正整数")
+        report = self.store.get_work_update(report_id)
+        if report is None:
+            raise InvalidInput(f"没有找到工作上报 #{report_id}")
+        return self._work_update(report)
 
     def get_project_state(
         self,
@@ -1490,7 +1560,6 @@ class MemoryService:
         if not isinstance(facts, list) or not facts or len(facts) > MAX_LIST_ITEMS:
             raise InvalidInput(f"facts 应为 1 到 {MAX_LIST_ITEMS} 项的列表")
         now = self._now()
-        is_owner = "owner" in p.scopes
         parsed: list[dict[str, Any]] = []
         for idx, entry in enumerate(facts):
             if not isinstance(entry, dict):
@@ -1500,9 +1569,11 @@ class MemoryService:
                 raise InvalidInput(f"category 只能是 {'、'.join(PROFILE_FACT_CATEGORIES)}")
             statement_raw = str(entry.get("statement") or "").strip()
             statement, _ = sanitize_text(statement_raw)
+            statement = statement[:500]
             if not statement:
                 raise InvalidInput("statement 不能为空")
             fact_key = str(entry.get("key") if entry.get("key") is not None else (entry.get("fact_key") or "")).strip()
+            fact_key = sanitize_text(fact_key)[0][:80]
             raw_conf = entry.get("confidence", 0.8)
             try:
                 confidence = float(0.8 if raw_conf is None else raw_conf)
@@ -1526,33 +1597,11 @@ class MemoryService:
                 "fact_key": fact_key,
                 "scope_project_id": scope_project_id,
                 "confidence": confidence,
-                "observed_at": obs_dt,
-                "evidence": evidence,
+                "observed_at": obs_dt.isoformat() if obs_dt else None,
+                "evidence": evidence[:200],
             })
-        results: list[dict[str, Any]] = []
-        for item in parsed:
-            try:
-                res = self.store.upsert_profile_fact(
-                    category=item["category"],
-                    statement=item["statement"],
-                    source_name=p.name,
-                    fact_key=item["fact_key"],
-                    scope_project_id=item["scope_project_id"],
-                    confidence=item["confidence"],
-                    observed_at=item["observed_at"],
-                    evidence=item["evidence"],
-                    is_owner=is_owner,
-                    now=now,
-                )
-            except ValueError as err:
-                raise InvalidInput(str(err)) from None
-            formatted: dict[str, Any] = {"status": res["status"], "fact": self._fact(res["fact"])}
-            if "existing_fact" in res:
-                formatted["existing_fact"] = self._fact(res["existing_fact"])
-            if "active_fact" in res:
-                formatted["active_fact"] = self._fact(res["active_fact"])
-            results.append(formatted)
-        return {"count": len(results), "results": results}
+        ids = self.store.add_profile_observations(p.name, parsed, now)
+        return {"count": len(ids), "results": [{"status": "pending", "observation_id": oid} for oid in ids]}
 
     def delete_work_update(self, p: Principal, update_id: int) -> dict[str, Any]:
         if not (can_delete_own(p) or can_delete_any(p)):

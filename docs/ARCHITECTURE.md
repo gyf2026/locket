@@ -58,7 +58,7 @@ flowchart LR
 6. **Index.** A background job embeds new and edited memories with a local multilingual model (fastembed, ONNX, about 220 MB) and stores the vectors next to them. Profiles and raw transcripts are not embedded.
 7. **Serve.** `MemoryService` checks the caller's scopes and answers MCP tools, the admin console, and the built-in memory agent from the same code. A search with a query runs keyword (FTS5) and semantic (cosine over the in-memory vectors, threshold 0.35) in parallel and merges them with reciprocal rank fusion; filters for kind, time, topic, person and client apply to both.
 
-Agents also write: observations (`add_observation`), activities in AI clients (`log_activity`: what, where to resume, next steps) and corrections (`update_memory`). Every edit keeps the previous version in `memory_edits`, so the owner can revert it, and the next profile update treats corrected items as authoritative.
+Agents read and write through `MemoryService` and its cross-agent context layer (`ContextService`: Materials → Facts → Evidence, plus deterministic entity resolution without LLMs on the read path). Agents report structured items or freeform text (`report`), query facts (`query_facts`, `get_handoff`, `resolve_entity`), inspect sanitized source materials (`get_evidence`), track state changes (`list_changes`), and correct or delete facts (`update_fact`, `delete_fact`, plus `confirm_fact` for `admin` tokens). Every edit keeps history in `ctx_fact_edits` (and `memory_edits` for journal items), and sensitive facts require explicit `sensitive:write` / `sensitive:read` / `sensitive:edit` token scopes.
 
 ## Configuration at runtime
 
@@ -76,7 +76,7 @@ Owner-only actions: entering keys, first-time cloud consent, OpenRouter login, c
 
 ## Storage
 
-One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 trigram index for Chinese substring search), `memories` (summaries, conversations, observations, profiles, activities; +FTS5), `memory_tags`, `memory_edits` (previous versions), `memory_vectors`, `tokens` (SHA-256 hashes only), `devices`, `voice_samples`, `admin_log`, `runtime_status` (heartbeat read by the stdio MCP process and the CLI). Schema upgrades run automatically and keep existing data. Raw audio lives in `data/audio/`. The default retention is 24 hours. Clips kept by the owner and failed transcriptions are retained beyond that window.
+One SQLite file (WAL) per data directory: `sources`, `audio`, `segments` (+FTS5 trigram index for Chinese substring search), `memories` (summaries, conversations, observations, profiles, activities; +FTS5), `memory_tags`, `memory_edits` (previous versions), `memory_vectors`, `ctx_*` cross-agent context tables (`ctx_materials`, `ctx_entities`, `ctx_aliases`, `ctx_facts` + FTS5 trigram, `ctx_fact_entities`, `ctx_evidence`, `ctx_changes`, `ctx_fact_edits`, `ctx_vectors`, `ctx_state`, `ctx_metrics`), `tokens` (SHA-256 hashes only), `devices`, `voice_samples`, `admin_log`, `runtime_status` (heartbeat read by the stdio MCP process and the CLI). Schema upgrades run automatically (currently `SCHEMA_VERSION = 19`) after creating a backup snapshot in `backups/`. Raw audio lives in `data/audio/`. The default retention is 24 hours. Clips kept by the owner and failed transcriptions are retained beyond that window.
 
 ## Platforms
 

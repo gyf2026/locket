@@ -81,6 +81,20 @@ def test_current_context_minutes_bounded(svc: MemoryService) -> None:
         svc.get_current_context(READER, minutes=60 * 24 * 8)
 
 
+def test_find_activity_project_prefers_structured_membership_over_mentions(svc: MemoryService) -> None:
+    web = svc.report_work_progress(
+        WRITER, "Verified the production browser build.", project="Recorder Web",
+        repo="https://git.example.test/acme/recorder-web",
+    )
+    svc.report_work_progress(
+        WRITER, "Verified installation; Recorder Web was not part of this test.", project="Desktop Sync",
+        repo="https://git.example.test/acme/desktop-sync",
+    )
+    legacy = svc.log_activity(WRITER, "Recorder Web documentation checks passed.")
+    found = svc.find_activity_page(READER, project="Recorder Web", limit=10)
+    assert {item["id"] for item in found["items"]} == {web["memory_id"], legacy["id"]}
+
+
 def test_search_with_local_dates(svc: MemoryService, store: Store) -> None:
     add_seg(store, "昨天的预算讨论", datetime(2026, 11, 23, 15, 0, tzinfo=SH))
     add_seg(store, "今天的预算讨论", datetime(2026, 11, 24, 9, 0, tzinfo=SH))
@@ -98,15 +112,16 @@ def test_search_validates(svc: MemoryService) -> None:
     assert svc.search_memory(READER, "x", limit=1000) == []  # 上限被截断而不是报错
 
 
-def test_profile_combines_system_and_agent_notes(svc: MemoryService, store: Store) -> None:
+def test_profile_omits_unreviewed_agent_observations(svc: MemoryService, store: Store) -> None:
     sys_src = store.ensure_source("locket", "system")
     store.add_memory(sys_src, "profile", "旧", created_at=NOW - timedelta(days=2))
     store.add_memory(sys_src, "profile", "新", created_at=NOW - timedelta(days=1))
     svc.add_observation(WRITER, "用户是左撇子", kind="profile")
     p = svc.get_profile(READER)
     assert p["profile"] == "新"
-    assert [n["text"] for n in p["agent_notes"]] == ["用户是左撇子"]
-    assert p["agent_notes"][0]["source"] == "claude"
+    assert p["agent_notes"] == []
+    observations = store.pending_profile_observations(NOW)
+    assert [(o["statement"], o["source"]) for o in observations] == [("用户是左撇子", "claude")]
 
 
 def test_status_passthrough(svc: MemoryService) -> None:

@@ -1,0 +1,84 @@
+"""管理后台(网页)用的上下文接口。调用方是控制台令牌,等同用户本人。"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from ..service import InvalidInput, MemoryService
+from ..store import Principal
+
+Handler = Callable[[Principal, dict[str, Any]], Any]
+
+
+def _i(body: dict[str, Any], key: str, default: int | None = None) -> int | None:
+    v = body.get(key, default)
+    if v in (None, ""):
+        return default
+    if isinstance(v, bool):
+        raise InvalidInput(f"{key} 应为整数")
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise InvalidInput(f"{key} 应为整数") from None
+
+
+def _need(body: dict[str, Any], key: str) -> int:
+    v = _i(body, key)
+    if v is None:
+        raise InvalidInput(f"缺少 {key}")
+    return v
+
+
+def _csv(body: dict[str, Any], key: str) -> list[str] | None:
+    v = body.get(key)
+    if isinstance(v, list):
+        return [str(x) for x in v] or None
+    if isinstance(v, str) and v.strip():
+        return [x.strip() for x in v.split(",") if x.strip()]
+    return None
+
+
+def _flag(body: dict[str, Any], key: str) -> bool:
+    v = body.get(key)
+    return v is True or str(v).lower() in {"1", "true", "yes"}
+
+
+def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
+    c = service.context
+
+    def facts(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        return c.query_facts(
+            p, entity=str(b.get("entity") or ""), entity_id=_i(b, "entity_id"), kind=str(b.get("kind") or ""),
+            with_entities=_csv(b, "with"), types=_csv(b, "types"), states=_csv(b, "states"),
+            since=b.get("since") or None, until=b.get("until") or None, text=str(b.get("q") or ""),
+            include_closed=_flag(b, "include_closed"), limit=_i(b, "limit", 30) or 30, cursor=str(b.get("cursor") or ""),
+        )
+
+    return [
+        ("GET", "/context/facts", facts),
+        ("GET", "/context/entities", lambda p, b: c.list_entities(p, kind=str(b.get("kind") or ""), text=str(b.get("q") or ""))),
+        ("GET", "/context/evidence", lambda p, b: c.get_evidence(p, _need(b, "id"))),
+        ("GET", "/context/changes", lambda p, b: c.list_changes(p, since_seq=_i(b, "since_seq", 0) or 0,
+                                                                  limit=_i(b, "limit", 50) or 50)),
+        ("GET", "/context/handoff", lambda p, b: c.get_handoff(
+            p, project=str(b.get("project") or ""), entity_id=_i(b, "entity_id"))),
+        ("GET", "/context/duplicates", lambda p, b: c.duplicate_suspects(p)),
+        ("GET", "/context/metrics", lambda p, b: c.metrics_summary(p, _i(b, "days", 7) or 7)),
+        ("GET", "/context/fact/edits", lambda p, b: c.get_fact_edits(p, _need(b, "fact_id"))),
+        ("POST", "/context/confirm", lambda p, b: c.confirm_fact(
+            p, _need(b, "fact_id"), action=str(b.get("action") or "confirm"), note=str(b.get("note") or ""))),
+        ("POST", "/context/fact/update", lambda p, b: c.update_fact(
+            p, _need(b, "fact_id"), statement=b.get("statement"), state=b.get("state"), due_at=b.get("due_at"),
+            sensitivity=b.get("sensitivity"), reason=str(b.get("reason") or ""))),
+        ("POST", "/context/fact/delete", lambda p, b: c.delete_fact(p, _need(b, "fact_id"))),
+        ("POST", "/context/retry_failed", lambda p, b: c.retry_failed_materials(p)),
+        ("POST", "/context/entity/alias", lambda p, b: c.confirm_alias(p, _need(b, "entity_id"), str(b.get("alias") or ""))),
+        ("POST", "/context/entity/update", lambda p, b: c.update_entity(
+            p, _need(b, "entity_id"), name=b.get("name"), attrs=b.get("attrs"))),
+        ("POST", "/context/entity/merge", lambda p, b: c.merge_entities(p, _need(b, "keep"), _need(b, "drop"))),
+        ("POST", "/context/feedback", lambda p, b: c.mark_feedback(p, _need(b, "query_id"), str(b.get("verdict") or ""))),
+        ("POST", "/context/report", lambda p, b: c.report(
+            p, items=b.get("items"), text=str(b.get("text") or ""), occurred_at=b.get("occurred_at") or None,
+            sensitivity=str(b.get("sensitivity") or "normal"), client="web", source_type="web")),
+    ]

@@ -1,0 +1,1104 @@
+"""跨 Agent 上下文服务:上报、取证、确认、纠正、删除、观测。读取路径不调用生成式模型。"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time as _time
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta, tzinfo
+from typing import Any
+
+from ..permissions import OWNER_SCOPE, can_delete_source, expand_scopes, has_scope
+from ..sanitize import sanitize_text
+from ..service import InvalidInput, PermissionDenied, parse_user_time
+from ..store import Principal, Store
+from ..timeutil import from_iso, to_iso, to_user_iso, utcnow
+from .repo import OPEN_STATES, ContextRepo, StateError, norm
+from .resolver import Resolution, Resolver, Visibility, parse_entity_ref
+from .schema import ENTITY_KINDS, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
+
+FACT_CATEGORIES = ("work", "commitments", "profile", "memory")
+MAX_STATEMENT = 500
+MAX_NAME = 60
+MAX_ITEMS = 50
+MAX_LIMIT = 50
+RESPONSE_BYTE_CAP = 24_000
+FUTURE_SLACK = timedelta(minutes=5)
+STATE_WEIGHT = {"confirmed": 3.0, "disputed": 1.5, "proposed": 1.0, "done": 0.5, "cancelled": 0.2}
+CLOSED_STATES = ("done", "cancelled", "superseded", "retracted")
+
+
+class NotFound(InvalidInput):
+    """对象不存在,或调用方无权看到。两种情况对外表现一致,避免泄露存在性。"""
+
+    def __init__(self, message: str = "没有找到可见的记录") -> None:
+        super().__init__(message, "not_found")
+
+
+def _rrf(ranks: Sequence[list[int]], k: int = 60) -> dict[int, float]:
+    out: dict[int, float] = {}
+    for lst in ranks:
+        for i, fid in enumerate(lst):
+            out[fid] = out.get(fid, 0.0) + 1.0 / (k + i + 1)
+    return out
+
+
+class ContextService:
+    def __init__(
+        self,
+        store: Store,
+        tz: tzinfo,
+        now_fn: Callable[[], datetime] = utcnow,
+        embedder: Any | None = None,
+        resolver_weights: dict[str, float] | None = None,
+    ) -> None:
+        self.store = store
+        self.tz = tz
+        self._now = now_fn
+        self.embedder = embedder
+        self.repo = ContextRepo(store)
+        self.resolver = Resolver(self.repo, now_fn, weights=resolver_weights)
+
+    # ---- 权限 ----
+
+    @staticmethod
+    def can_confirm(p: Principal) -> bool:
+        return OWNER_SCOPE in p.scopes or "admin" in expand_scopes(p.scopes)
+
+    @staticmethod
+    def visibility(p: Principal) -> Visibility:
+        cats = frozenset(c for c in FACT_CATEGORIES if has_scope(p, f"{c}:read"))
+        return Visibility(cats, has_scope(p, "sensitive:read"))
+
+    def _require_read(self, p: Principal) -> Visibility:
+        vis = self.visibility(p)
+        if not vis.categories:
+            raise PermissionDenied(f"令牌 {p.name} 没有任何类别的读取权限")
+        return vis
+
+    def _authorize_fact(self, p: Principal, row: sqlite3.Row, need: str) -> None:
+        """need: read | write | edit。无权时一律表现为不存在,不泄露记录是否存在。"""
+        cat = row["category"]
+        if not has_scope(p, f"{cat}:read"):
+            raise NotFound()
+        sensitive = row["sensitivity"] == "sensitive"
+        if sensitive and not has_scope(p, "sensitive:read"):
+            raise NotFound()
+        if need in ("write", "edit") and not has_scope(p, f"{cat}:write"):
+            raise PermissionDenied(f"令牌 {p.name} 没有 {cat}:write 权限")
+        if need == "edit" and sensitive and not has_scope(p, "sensitive:edit"):
+            raise PermissionDenied(f"令牌 {p.name} 没有 sensitive:edit 权限", "sensitive_not_allowed")
+
+    # ---- 时间与文本 ----
+
+    def _time(self, value: str | datetime | None, field: str) -> datetime | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=self.tz)
+        try:
+            return parse_user_time(value, self.tz)
+        except InvalidInput as err:
+            raise InvalidInput(f"{field}: {err}") from None
+
+    def _ts(self, iso: str | None) -> str | None:
+        return to_user_iso(from_iso(iso), self.tz) if iso else None
+
+    @staticmethod
+    def _clean(text: str, limit: int, field: str) -> str:
+        t = (text or "").strip()
+        if not t:
+            raise InvalidInput(f"{field} 不能为空")
+        out, _ = sanitize_text(t)
+        return out[:limit]
+
+    # ---- 上报 ----
+
+    def report(
+        self,
+        p: Principal,
+        *,
+        items: list[dict[str, Any]] | None = None,
+        text: str = "",
+        occurred_at: str | None = None,
+        sensitivity: str = "normal",
+        client: str = "",
+        source_type: str = "agent",
+    ) -> dict[str, Any]:
+        """通用上报。items 为结构化事实(直接入库为 proposed);text 为待后台整理的自由文本材料。"""
+        items = items or []
+        if not items and not text.strip():
+            raise InvalidInput("items 和 text 至少提供一个")
+        if len(items) > MAX_ITEMS:
+            raise InvalidInput(f"一次最多上报 {MAX_ITEMS} 条")
+        if sensitivity not in SENSITIVITIES:
+            raise InvalidInput(f"sensitivity 只能是 {list(SENSITIVITIES)}")
+        now = self._now()
+        occurred = self._time(occurred_at, "occurred_at") or now
+        if occurred > now + FUTURE_SLACK:
+            raise InvalidInput("occurred_at 不能晚于当前时间")
+
+        # 先整体校验权限与参数:任何一项不满足就整批拒绝(不静默丢弃、不降级)
+        parsed: list[dict[str, Any]] = []
+        for i, raw in enumerate(items):
+            parsed.append(self._parse_item(p, raw, i, now, sensitivity))
+        if text.strip():
+            if not has_scope(p, "memory:write"):
+                raise PermissionDenied(f"令牌 {p.name} 没有 memory:write 权限,不能上报自由文本")
+            if sensitivity == "sensitive" and not has_scope(p, "sensitive:write"):
+                raise PermissionDenied(f"令牌 {p.name} 没有 sensitive:write 权限", "sensitive_not_allowed")
+        if any(it["sensitivity"] == "sensitive" for it in parsed) and not has_scope(p, "sensitive:write"):
+            raise PermissionDenied(
+                f"令牌 {p.name} 没有 sensitive:write 权限,不能上报敏感内容", "sensitive_not_allowed"
+            )
+
+        body_parts = [f"[{it['type']}] {it['statement']}" for it in parsed]
+        if text.strip():
+            clean_text, _ = sanitize_text(text.strip())
+            body_parts.append(clean_text)
+        body = "\n".join(body_parts)
+        mat_sens = "sensitive" if sensitivity == "sensitive" or any(
+            it["sensitivity"] == "sensitive" for it in parsed) else "normal"
+        vis = self.visibility(p)
+        results: list[dict[str, Any]] = []
+        with self.store._tx() as c:
+            mid, created = self.repo.insert_material(
+                c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
+                received_at=now, sensitivity=mat_sens, body=body, organize_pending=bool(text.strip()),
+            )
+            if not created:
+                existing = self.repo.q(
+                    "SELECT f.id, f.state FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
+                    " WHERE e.material_id = ? ORDER BY f.id", (mid,))
+                return {
+                    "material_id": mid,
+                    "duplicate": True,
+                    "received_at": self._ts(to_iso(now)),
+                    "items": [{"fact_id": r["id"], "state": r["state"], "duplicate": True} for r in existing],
+                }
+            for it in parsed:
+                item_origin = (
+                    ("user_confirmed" if (it["confirmed"] and self.can_confirm(p)) else "user_stated")
+                    if source_type == "web"
+                    else "agent_reported"
+                )
+                results.append(self._store_item(c, p, it, mid, now, client, vis, origin=item_origin))
+        self._index_pending()
+        return {
+            "material_id": mid,
+            "duplicate": False,
+            "received_at": self._ts(to_iso(now)),
+            "organize": "pending" if text.strip() else "none",
+            "items": results,
+        }
+
+    def _parse_item(
+        self, p: Principal, raw: dict[str, Any], idx: int, now: datetime, default_sens: str,
+    ) -> dict[str, Any]:
+        ftype = str(raw.get("type", "")).strip()
+        if ftype not in FACT_TYPE_CATEGORY:
+            raise InvalidInput(f"items[{idx}].type 只能是 {list(FACT_TYPES)}")
+        cat = FACT_TYPE_CATEGORY[ftype]
+        if not has_scope(p, f"{cat}:write"):
+            raise PermissionDenied(f"令牌 {p.name} 没有 {cat}:write 权限,不能上报 {ftype}")
+        sens = str(raw.get("sensitivity") or default_sens)
+        if sens not in SENSITIVITIES:
+            raise InvalidInput(f"items[{idx}].sensitivity 只能是 {list(SENSITIVITIES)}")
+        event_at = self._time(raw.get("event_at"), f"items[{idx}].event_at") or now
+        if event_at > now + FUTURE_SLACK:
+            raise InvalidInput(f"items[{idx}].event_at 不能晚于当前时间;未来的约定请用 due_at")
+        due_at = self._time(raw.get("due_at"), f"items[{idx}].due_at")
+        ents: list[dict[str, Any]] = []
+        for e in raw.get("entities") or []:
+            if isinstance(e, str):
+                e = {"name": e}
+            if not isinstance(e, dict) or not (e.get("name") or e.get("id")):
+                raise InvalidInput(f"items[{idx}].entities 每项需要 name 或 id")
+            kind = str(e.get("kind") or "")
+            if kind and kind not in ENTITY_KINDS:
+                raise InvalidInput(f"items[{idx}].entities.kind 只能是 {list(ENTITY_KINDS)}")
+            ents.append({
+                "name": self._clean(str(e["name"]), MAX_NAME, "entities.name") if e.get("name") else "",
+                "id": int(e["id"]) if e.get("id") else None, "kind": kind,
+                "attrs": e.get("attrs") if isinstance(e.get("attrs"), dict) else {},
+            })
+        return {
+            "idx": idx, "type": ftype,
+            "statement": self._clean(str(raw.get("statement", "")), MAX_STATEMENT, f"items[{idx}].statement"),
+            "topic_key": norm(str(raw.get("topic_key") or ""))[:80],
+            "event_at": event_at, "due_at": due_at, "sensitivity": sens, "entities": ents,
+            "supersedes": int(raw["supersedes"]) if raw.get("supersedes") else None,
+            "confirmed": bool(raw.get("confirmed")),
+        }
+
+    def _bind_entity(
+        self, c: sqlite3.Connection, ref: dict[str, Any], vis: Visibility, now: datetime, *, source_client: str,
+        others: list[int],
+    ) -> tuple[int | None, dict[str, Any]]:
+        """把上报里的对象线索绑定到实体。返回 (实体 id 或 None, 说明)。"""
+        if ref["id"]:
+            ent = self.repo.entity(ref["id"])
+            if ent is None:
+                return None, {"error": "entity_not_found", "entity": ref["id"]}
+            return int(ent["id"]), {"id": int(ent["id"]), "name": ent["canonical_name"], "match": "id"}
+        res = self.resolver.resolve(
+            ref["name"], vis, kind=ref["kind"], with_entities=others, source_client=source_client,
+        )
+        if res.status == "resolved" and res.entity is not None:
+            return int(res.entity["id"]), {"id": res.entity["id"], "name": res.entity["name"], "match": res.match}
+        if res.status == "ambiguous":
+            return None, {"error": "ambiguous_entity", "entity": ref["name"], "candidates": res.candidates}
+        eid = self.repo.create_entity(
+            c, kind=ref["kind"] or "other", name=ref["name"], now=now, attrs=ref["attrs"], confirmed=False,
+        )
+        info: dict[str, Any] = {"id": eid, "name": ref["name"], "match": "new"}
+        if res.candidates:
+            info["near_candidates"] = res.candidates  # 提示 Agent:可能是已有对象的别名,需用户确认后再合并
+        return eid, info
+
+    def _store_item(
+        self, c: sqlite3.Connection, p: Principal, it: dict[str, Any], material_id: int, now: datetime,
+        client: str, vis: Visibility, *, origin: str = "agent_reported", lenient: bool = False,
+    ) -> dict[str, Any]:
+        entity_ids: list[int] = []
+        entity_info: list[dict[str, Any]] = []
+        for ref in it["entities"]:
+            eid, info = self._bind_entity(c, ref, vis, now, source_client=client, others=entity_ids)
+            if eid is None:
+                if lenient:  # 整理器遇到歧义对象:不绑定,事实仍保存(陈述里保留原名)
+                    entity_info.append({**info, "linked": False})
+                    continue
+                return {"index": it["idx"], **info, "stored": False}
+            entity_ids.append(eid)
+            entity_info.append(info)
+        can_confirm = self.can_confirm(p) and origin in ("agent_reported", "user_stated", "user_confirmed")
+        state = "confirmed" if (it["confirmed"] and can_confirm) else "proposed"
+        supersedes = it["supersedes"]
+        conflict_of: int | None = None
+        notes: list[str] = []
+        targets = self._conflict_targets(it, entity_ids, supersedes)
+        for old in targets:
+            if old["state"] not in OPEN_STATES:
+                continue
+            old_ts = from_iso(old["event_at"])
+            if it["event_at"] < old_ts:  # 补录的旧事不覆盖新决定
+                state = "superseded"
+                notes.append(f"已有更新的记录 #{old['id']},本条按旧事补录保存")
+                continue
+            if old["state"] in ("confirmed", "disputed") and not (state == "confirmed" and can_confirm):
+                conflict_of = int(old["id"])
+        fid = self.repo.insert_fact(
+            c, type=it["type"], statement=it["statement"], topic_key=it["topic_key"], event_at=it["event_at"],
+            due_at=it["due_at"], received_at=now, state=state, origin=origin, sensitivity=it["sensitivity"],
+            supersedes=supersedes, conflict_of=conflict_of, owner_token=p.name, source_client=client,
+            entity_ids=entity_ids, material_id=material_id, organized=True, now=now, actor=p.name,
+        )
+        # 处理被替代 / 冲突的旧事实
+        if state != "superseded":
+            for old in targets:
+                if old["state"] not in OPEN_STATES or it["event_at"] < from_iso(old["event_at"]):
+                    continue
+                if old["state"] == "proposed" or (state == "confirmed" and can_confirm):
+                    self.repo.transition(c, int(old["id"]), "superseded", actor=p.name, now=now, can_confirm=True,
+                                         note=f"被 #{fid} 替代")
+                elif old["state"] == "confirmed":
+                    self.repo.transition(c, int(old["id"]), "disputed", actor=p.name, now=now, can_confirm=True,
+                                         note=f"与 #{fid} 冲突,待核对")
+                    notes.append(f"与已确认的 #{old['id']} 冲突,已标记待核对")
+        out: dict[str, Any] = {
+            "index": it["idx"], "fact_id": fid, "state": state, "stored": True, "entities": entity_info,
+        }
+        if conflict_of:
+            out["conflict_of"] = conflict_of
+        if notes:
+            out["notes"] = notes
+        return out
+
+    def _conflict_targets(self, it: dict[str, Any], entity_ids: list[int], supersedes: int | None) -> list[sqlite3.Row]:
+        rows: dict[int, sqlite3.Row] = {}
+        if supersedes:
+            r = self.repo.fact(supersedes)
+            if r is None:
+                raise InvalidInput(f"supersedes 指向的事实 #{supersedes} 不存在")
+            rows[int(r["id"])] = r
+        if it["topic_key"]:
+            for r in self.repo.q(
+                "SELECT * FROM ctx_facts WHERE topic_key = ? AND category = ? AND state IN ('proposed','confirmed','disputed')",
+                (it["topic_key"], FACT_TYPE_CATEGORY[it["type"]]),
+            ):
+                ents = set(self.repo.fact_entity_ids(int(r["id"])))
+                if set(entity_ids) == ents or (ents & set(entity_ids)):
+                    rows[int(r["id"])] = r
+        return list(rows.values())
+
+    # ---- 向量(可选) ----
+
+    def _index_pending(self, limit: int = 64) -> None:
+        if self.embedder is None:
+            return
+        try:
+            import numpy as np
+
+            facts = self.repo.q(
+                "SELECT f.id, f.statement FROM ctx_facts f LEFT JOIN ctx_vectors v ON v.kind='fact' AND v.ref_id=f.id"
+                " WHERE v.ref_id IS NULL LIMIT ?", (limit,))
+            ents = self.repo.q(
+                "SELECT e.id, e.canonical_name FROM ctx_entities e LEFT JOIN ctx_vectors v"
+                " ON v.kind='entity' AND v.ref_id=e.id WHERE v.ref_id IS NULL AND e.status='active' LIMIT ?", (limit,))
+            alias_map: dict[int, list[str]] = {}
+            if ents:
+                for a in self.repo.q("SELECT entity_id, alias FROM ctx_aliases WHERE confirmed = 1 ORDER BY id"):
+                    alias_map.setdefault(int(a["entity_id"]), []).append(str(a["alias"]))
+            for kind, rows in (("fact", facts), ("entity", ents)):
+                if not rows:
+                    continue
+                texts = [
+                    " ".join([r[1], *alias_map.get(int(r[0]), [])]) if kind == "entity" else r[1]
+                    for r in rows
+                ]
+                mat = self.embedder.embed(texts)
+                with self.store._tx() as c:
+                    for r, vec in zip(rows, mat, strict=True):
+                        v = np.asarray(vec, dtype=np.float32)
+                        c.execute("INSERT OR REPLACE INTO ctx_vectors(kind, ref_id, dim, vec) VALUES (?,?,?,?)",
+                                  (kind, int(r[0]), int(v.shape[0]), v.tobytes()))
+        except Exception:  # 语义索引是可选增强,失败不影响主流程
+            return
+
+    def _vector_rank(self, kind: str, text: str, limit: int = 50, min_score: float = 0.35) -> list[int] | None:
+        """返回按相似度排序的 ref_id;语义不可用返回 None(调用方据此标记降级)。"""
+        if self.embedder is None:
+            return None
+        try:
+            import numpy as np
+
+            rows = self.repo.q("SELECT ref_id, vec FROM ctx_vectors WHERE kind = ?", (kind,))
+            if not rows:
+                return []
+            q = np.asarray(self.embedder.embed([text])[0], dtype=np.float32)
+            mat = np.stack([np.frombuffer(r["vec"], dtype=np.float32) for r in rows])
+            sims = mat @ q
+            order = np.argsort(-sims)[:limit]
+            return [int(rows[i]["ref_id"]) for i in order if float(sims[i]) >= min_score]
+        except Exception:
+            return None
+
+    # ---- 对象解析 ----
+
+    def resolve_entity(
+        self, p: Principal, name: str, *, kind: str = "", with_entities: list[str] | None = None,
+        since: str | None = None, until: str | None = None, client: str = "",
+    ) -> dict[str, Any]:
+        vis = self._require_read(p)
+        t0 = _time.perf_counter()
+        res = self._resolve(name, vis, kind, with_entities or [], since, until, client)
+        out = {"resolution": res.as_dict()}
+        self._metric("resolve_entity", p, res.status if not res.match else f"{res.status}:{res.match}", 0, out,
+                     t0, "", "" if res.status == "resolved" else "entity_" + res.status, {"entity": name})
+        return out
+
+    def _resolve(
+        self, name: str, vis: Visibility, kind: str, with_names: list[str], since: str | None, until: str | None,
+        client: str,
+    ) -> Resolution:
+        hints: list[int] = []
+        for w in with_names:
+            ref = parse_entity_ref(w)
+            if ref:
+                hints.append(ref)
+                continue
+            r = self.resolver.resolve(w, vis)
+            if r.status == "resolved" and r.entity:
+                hints.append(int(r.entity["id"]))
+        near = self._vector_rank("entity", name, limit=5, min_score=0.6) if self.embedder else None
+        return self.resolver.resolve(
+            name, vis, kind=kind, with_entities=hints, since=self._time(since, "since"), until=self._time(until, "until"),
+            source_client=client, semantic_near=near,
+        )
+
+    # ---- 读取 ----
+
+    def _hit(self, row: sqlite3.Row, vis: Visibility) -> dict[str, Any]:
+        fid = int(row["id"])
+        ents = []
+        for eid in self.repo.fact_entity_ids(fid):
+            e = self.repo.entity(eid)
+            if e is not None:
+                ents.append({"id": int(e["id"]), "name": e["canonical_name"], "kind": e["kind"]})
+        marks = ",".join("?" for _ in range(1))
+        _ = marks
+        ev = [
+            int(r[0]) for r in self.repo.q(
+                "SELECT e.material_id FROM ctx_evidence e JOIN ctx_materials m ON m.id = e.material_id"
+                " WHERE e.fact_id = ?" + ("" if vis.sensitive else " AND m.sensitivity = 'normal'") + " ORDER BY 1",
+                (fid,))
+        ]
+        out: dict[str, Any] = {
+            "id": fid, "type": row["type"], "statement": row["statement"][:MAX_STATEMENT], "state": row["state"],
+            "origin": row["origin"], "event_at": self._ts(row["event_at"]), "received_at": self._ts(row["received_at"]),
+            "entities": ents, "evidence_ids": ev,
+        }
+        if row["due_at"]:
+            out["due_at"] = self._ts(row["due_at"])
+        if row["sensitivity"] == "sensitive":
+            out["sensitivity"] = "sensitive"
+        if row["supersedes"]:
+            out["supersedes"] = row["supersedes"]
+        if row["conflict_of"]:
+            out["conflict_of"] = row["conflict_of"]
+        if row["topic_key"]:
+            out["topic_key"] = row["topic_key"]
+        return out
+
+    def query_facts(
+        self,
+        p: Principal,
+        *,
+        entity: str = "",
+        entity_id: int | None = None,
+        kind: str = "",
+        with_entities: list[str] | None = None,
+        types: list[str] | None = None,
+        states: list[str] | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        text: str = "",
+        include_closed: bool = False,
+        limit: int = 20,
+        cursor: str = "",
+        client: str = "",
+    ) -> dict[str, Any]:
+        vis = self._require_read(p)
+        t0 = _time.perf_counter()
+        limit = max(1, min(int(limit or 20), MAX_LIMIT))
+        offset = self._cursor(cursor)
+        degraded: list[str] = []
+        resolution: Resolution | None = None
+        entity_filter: int | None = None
+        if entity_id:
+            ent = self.repo.entity(int(entity_id))
+            if ent is None or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
+                raise NotFound("没有找到该对象")
+            entity_filter = int(ent["id"])
+        elif entity:
+            resolution = self._resolve(entity, vis, kind, with_entities or [], since, until, client)
+            if resolution.status == "resolved" and resolution.entity:
+                entity_filter = int(resolution.entity["id"])
+            else:
+                gap = "entity_ambiguous" if resolution.status == "ambiguous" else "entity_unmatched"
+                out = {
+                    "resolution": resolution.as_dict(), "hits": [], "leads": [],
+                    "gaps": [self._gap(gap, entity, vis)], "scope": self._scope(vis, entity=entity, kind=kind),
+                    "has_more": False,
+                }
+                self._metric("query_facts", p, resolution.status, 0, out, t0, "", gap, out["scope"])
+                return out
+        if types:
+            bad = [t for t in types if t not in FACT_TYPE_CATEGORY]
+            if bad:
+                raise InvalidInput(f"未知的事实类型 {bad},可选 {list(FACT_TYPES)}")
+        wanted_states = list(states) if states else (
+            list(OPEN_STATES) + ["done", "cancelled", "superseded", "retracted"] if include_closed else list(OPEN_STATES)
+        )
+
+        clause, params = vis.clause("f")
+        sql = ["SELECT f.* FROM ctx_facts f"]
+        args: list[Any] = []
+        if entity_filter is not None:
+            sql.append("JOIN ctx_fact_entities fe ON fe.fact_id = f.id AND fe.entity_id = ?")
+            args.append(entity_filter)
+        sql.append(f"WHERE {clause}")
+        args.extend(params)
+        sql.append(f"AND f.state IN ({','.join('?' for _ in wanted_states)})")
+        args.extend(wanted_states)
+        if types:
+            sql.append(f"AND f.type IN ({','.join('?' for _ in types)})")
+            args.extend(types)
+        lo, hi = self._time(since, "since"), self._time(until, "until")
+        if lo:
+            sql.append("AND f.event_at >= ?")
+            args.append(to_iso(lo))
+        if hi:
+            sql.append("AND f.event_at <= ?")
+            args.append(to_iso(hi))
+        text_scores: dict[int, float] = {}
+        if text.strip():
+            kw = self._keyword_ids(text.strip())
+            vec = self._vector_rank("fact", text.strip())
+            if self.embedder is None:
+                degraded.append("keyword_only")
+            elif vec is None:
+                degraded.append("semantic_unavailable")
+            lists = [kw] + ([vec] if vec else [])
+            text_scores = _rrf(lists)
+            if not text_scores:
+                rows: list[sqlite3.Row] = []
+            else:
+                sql.append(f"AND f.id IN ({','.join('?' for _ in text_scores)})")
+                args.extend(text_scores)
+                rows = self.repo.q(" ".join(sql) + " LIMIT 500", args)
+        else:
+            rows = self.repo.q(" ".join(sql) + " LIMIT 500", args)
+
+        def key(r: sqlite3.Row) -> tuple[float, float, str]:
+            rel = text_scores.get(int(r["id"]), 0.0) * 100 if text_scores else 0.0
+            return (rel + STATE_WEIGHT.get(r["state"], 0.0), 0.0, r["event_at"])
+
+        # 文本检索时相关度优先;否则按「确认状态权重,再按事件时间」
+        ordered = sorted(rows, key=lambda r: (key(r)[0], key(r)[2]), reverse=True)
+        page = ordered[offset : offset + limit]
+        hits: list[dict[str, Any]] = []
+        used = 0
+        for r in page:
+            h = self._hit(r, vis)
+            size = len(json.dumps(h, ensure_ascii=False))
+            if hits and used + size > RESPONSE_BYTE_CAP:
+                break
+            used += size
+            hits.append(h)
+        has_more = offset + len(hits) < len(ordered)
+        out: dict[str, Any] = {
+            "hits": hits, "leads": self._leads(hits, entity_filter, vis), "gaps": [],
+            "scope": self._scope(vis, entity=entity or entity_id or "", kind=kind, types=types, states=wanted_states,
+                                 text=text),
+            "has_more": has_more,
+        }
+        if has_more:
+            out["next_cursor"] = f"o:{offset + len(hits)}"
+        if resolution is not None:
+            out["resolution"] = resolution.as_dict()
+        out["gaps"] = self._gaps(hits, vis, entity or str(entity_id or ""))
+        if degraded:
+            out["degraded"] = degraded
+        qid = self._metric("query_facts", p, resolution.status if resolution else "", len(hits), out, t0,
+                           ",".join(degraded), ",".join(g["type"] for g in out["gaps"]), out["scope"])
+        out["query_id"] = qid
+        return out
+
+    @staticmethod
+    def _cursor(cursor: str) -> int:
+        if not cursor:
+            return 0
+        m = re.fullmatch(r"o:(\d+)", cursor)
+        if not m:
+            raise InvalidInput("cursor 无效,请使用上一次返回的 next_cursor")
+        return int(m.group(1))
+
+    def _keyword_ids(self, text: str) -> list[int]:
+        t = text.strip()
+        if len(t) >= 3:
+            q = '"' + t.replace('"', '""') + '"'
+            try:
+                return [int(r[0]) for r in self.repo.q(
+                    "SELECT rowid FROM ctx_facts_fts WHERE ctx_facts_fts MATCH ? ORDER BY rank LIMIT 200", (q,))]
+            except sqlite3.OperationalError:
+                pass
+        esc = t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return [int(r[0]) for r in self.repo.q(
+            "SELECT id FROM ctx_facts WHERE statement LIKE ? ESCAPE '\\' ORDER BY event_at DESC LIMIT 200",
+            (f"%{esc}%",))]
+
+    def _scope(self, vis: Visibility, **filters: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {"categories": sorted(vis.categories), "sensitive": vis.sensitive}
+        out.update({k: v for k, v in filters.items() if v not in ("", None, [])})
+        return out
+
+    def _leads(self, hits: list[dict[str, Any]], entity_id: int | None, vis: Visibility) -> list[dict[str, Any]]:
+        leads: list[dict[str, Any]] = []
+        now = self._now()
+        for h in hits:
+            if h["state"] == "disputed" or h.get("conflict_of"):
+                leads.append({"fact_id": h["id"], "why": "与另一条记录冲突,待用户或管理 Agent 核对;不要把任一条当作定论"})
+            if h["state"] == "proposed" and h["type"] in ("appointment", "todo", "commitment"):
+                leads.append({"fact_id": h["id"], "why": "尚未确认的提议,不能当作已定安排"})
+            if h.get("due_at") and h["state"] in ("proposed", "confirmed") and from_iso(h["due_at"]) < now:
+                leads.append({"fact_id": h["id"], "why": "已过期限仍未完成,可能需要跟进或关闭"})
+        if entity_id is not None:
+            clause, params = vis.clause("f")
+            n = self.repo.one(
+                "SELECT COUNT(*) FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id"
+                f" WHERE fe.entity_id = ? AND f.state = 'superseded' AND {clause}", [entity_id, *params])
+            if n and n[0]:
+                leads.append({"why": f"该对象有 {n[0]} 条已被替代的历史记录,可用 states=['superseded'] 回看"})
+        return leads[:10]
+
+    def _gap(self, kind: str, subject: str, vis: Visibility) -> dict[str, Any]:
+        msg = {
+            "entity_ambiguous": f"「{subject}」在授权范围内匹配到多个对象,请向用户追问是哪一个",
+            "entity_unmatched": f"在授权范围内没有找到名为「{subject}」的对象(未代入相似对象;不代表没发生过)",
+        }[kind]
+        return {"type": kind, "detail": msg}
+
+    def _gaps(self, hits: list[dict[str, Any]], vis: Visibility, subject: str) -> list[dict[str, Any]]:
+        gaps: list[dict[str, Any]] = []
+        if not hits:
+            gaps.append({"type": "no_match", "detail": "在当前授权范围和筛选条件下没有找到相关记录(不代表没发生过)"})
+        pending = self.repo.one("SELECT COUNT(*) FROM ctx_materials WHERE organize_state = 'pending'"
+                                + ("" if vis.sensitive else " AND sensitivity = 'normal'"))
+        if pending and pending[0]:
+            gaps.append({"type": "pending_organize", "detail": f"有 {pending[0]} 条材料等待后台整理,结果可能不是最新"})
+        if hits and all(h["state"] == "proposed" for h in hits):
+            gaps.append({"type": "unconfirmed_only", "detail": "命中的记录全部是未确认的提议"})
+        return gaps
+
+    def get_evidence(self, p: Principal, material_id: int) -> dict[str, Any]:
+        vis = self._require_read(p)
+        mat = self.repo.one("SELECT * FROM ctx_materials WHERE id = ?", (int(material_id),))
+        if mat is None or (mat["sensitivity"] == "sensitive" and not vis.sensitive):
+            raise NotFound("没有找到可见的依据")
+        clause, params = vis.clause("f")
+        facts = self.repo.q(
+            "SELECT f.id FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
+            f" WHERE e.material_id = ? AND {clause} ORDER BY f.id", [int(material_id), *params])
+        if not facts:
+            raise NotFound("没有找到可见的依据")
+        return {
+            "material_id": int(mat["id"]), "source_type": mat["source_type"], "source_client": mat["source_client"],
+            "occurred_at": self._ts(mat["occurred_at"]), "received_at": self._ts(mat["received_at"]),
+            "organize_state": mat["organize_state"], "body": mat["body"],
+            "sensitivity": mat["sensitivity"], "fact_ids": [int(r["id"]) for r in facts],
+        }
+
+    # ---- 交接 ----
+
+    def get_handoff(
+        self, p: Principal, *, project: str = "", repo: str = "", entity_id: int | None = None, days: int = 14,
+        client: str = "",
+    ) -> dict[str, Any]:
+        if not has_scope(p, "work:read"):
+            raise PermissionDenied(f"令牌 {p.name} 没有 work:read 权限")
+        vis = Visibility(frozenset({"work"}), has_scope(p, "sensitive:read"))
+        t0 = _time.perf_counter()
+        resolution: Resolution | None = None
+        ent_id: int | None = None
+        if entity_id:
+            ent = self.repo.entity(int(entity_id))
+            if ent is not None and self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
+                ent_id = int(ent["id"])
+        elif repo:
+            from ..work_store import normalize_repo_fingerprint
+
+            fp = normalize_repo_fingerprint(repo)
+            for e in self.repo.q("SELECT * FROM ctx_entities WHERE kind='project' AND status='active'"):
+                if normalize_repo_fingerprint(str(json.loads(e["attrs"] or "{}").get("repo", ""))) == fp and fp:
+                    if self.resolver._has_visible_or_no_facts(int(e["id"]), vis):
+                        ent_id = int(e["id"])
+                        break
+        if ent_id is None and project:
+            resolution = self._resolve(project, vis, "project", [], None, None, client)
+            if resolution.status == "resolved" and resolution.entity:
+                ent_id = int(resolution.entity["id"])
+        if ent_id is None:
+            out: dict[str, Any] = {
+                "resolution": resolution.as_dict() if resolution else {"status": "unmatched"},
+                "gaps": [self._gap("entity_ambiguous" if resolution and resolution.status == "ambiguous"
+                                   else "entity_unmatched", project or repo, vis)],
+            }
+            self._metric("get_handoff", p, (resolution.status if resolution else "unmatched"), 0, out, t0, "",
+                         "entity_unmatched", {"project": project})
+            return out
+        ent = self.repo.entity(ent_id)
+        assert ent is not None
+        base = {"entity_id": ent_id}
+        _ = base
+        clause, params = vis.clause("f")
+        horizon = to_iso(self._now() - timedelta(days=max(1, min(int(days), 365))))
+
+        def pick(types: list[str], states: list[str], recent_only: bool, lim: int) -> list[dict[str, Any]]:
+            sql = ("SELECT f.* FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id WHERE fe.entity_id = ?"
+                   f" AND {clause} AND f.type IN ({','.join('?' for _ in types)})"
+                   f" AND f.state IN ({','.join('?' for _ in states)})")
+            a: list[Any] = [ent_id, *params, *types, *states]
+            if recent_only:
+                sql += " AND f.event_at >= ?"
+                a.append(horizon)
+            sql += " ORDER BY f.event_at DESC LIMIT ?"
+            a.append(lim)
+            return [self._hit(r, vis) for r in self.repo.q(sql, a)]
+
+        open_states = list(OPEN_STATES)
+        out = {
+            "project": {"id": ent_id, "name": ent["canonical_name"], "attrs": json.loads(ent["attrs"] or "{}")},
+            "goal": pick(["goal"], open_states, False, 1),
+            "decisions": pick(["decision"], open_states, False, 10),
+            "blockers": pick(["blocker"], open_states, False, 10),
+            "next": pick(["next", "todo"], open_states, False, 10),
+            "recent_progress": pick(["progress"], open_states + ["done"], True, 15),
+            "completed": pick(["next", "todo", "blocker"], ["done"], True, 10),
+            "disputed": pick(list(FACT_TYPES_WORK), ["disputed"], False, 10),
+            "scope": self._scope(vis, window_days=days),
+        }
+        if resolution is not None:
+            out["resolution"] = resolution.as_dict()
+        out["gaps"] = self._gaps([h for k in ("goal", "decisions", "blockers", "next", "recent_progress")
+                                  for h in out[k]], vis, project)  # type: ignore[arg-type]
+        self._metric("get_handoff", p, "resolved", sum(len(v) for v in out.values() if isinstance(v, list)), out, t0,
+                     "", ",".join(g["type"] for g in out["gaps"]), out["scope"])  # type: ignore[arg-type]
+        return out
+
+    # ---- 变更游标 ----
+
+    def list_changes(self, p: Principal, *, since_seq: int = 0, limit: int = 50) -> dict[str, Any]:
+        vis = self._require_read(p)
+        t0 = _time.perf_counter()
+        limit = max(1, min(int(limit or 50), 200))
+        clause, params = vis.clause("f")
+        rows = self.repo.q(
+            "SELECT ch.seq, ch.fact_id, ch.from_state, ch.to_state, ch.at, ch.actor, ch.note, f.type, f.statement,"
+            " f.due_at FROM ctx_changes ch JOIN ctx_facts f ON f.id = ch.fact_id"
+            f" WHERE ch.seq > ? AND {clause} ORDER BY ch.seq LIMIT ?", [int(since_seq), *params, limit + 1])
+        more = len(rows) > limit
+        rows = rows[:limit]
+        changes = [{
+            "seq": r["seq"], "fact_id": r["fact_id"], "from": r["from_state"], "to": r["to_state"],
+            "at": self._ts(r["at"]), "actor": r["actor"], "note": r["note"], "type": r["type"],
+            "statement": r["statement"][:120], **({"due_at": self._ts(r["due_at"])} if r["due_at"] else {}),
+        } for r in rows]
+        dups = 0
+        if rows:
+            seen_key = f"ch_seen:{p.name}"
+            with self.store._tx() as c:
+                prev_row = c.execute("SELECT value FROM ctx_state WHERE key = ?", (seen_key,)).fetchone()
+                seen: dict[str, int] = json.loads(prev_row[0]) if prev_row else {}
+                for r in rows:
+                    fk = str(r["fact_id"])
+                    seq = int(r["seq"])
+                    if seen.get(fk, 0) >= seq:
+                        dups += 1
+                    else:
+                        seen[fk] = seq
+                c.execute("INSERT OR REPLACE INTO ctx_state(key, value) VALUES (?, ?)",
+                          (seen_key, json.dumps(seen, ensure_ascii=False)))
+                if dups:
+                    cur_dup = c.execute("SELECT value FROM ctx_state WHERE key = 'dup_change_fetches'").fetchone()
+                    total_dups = (int(cur_dup[0]) if cur_dup else 0) + dups
+                    c.execute("INSERT OR REPLACE INTO ctx_state(key, value) VALUES ('dup_change_fetches', ?)",
+                              (str(total_dups),))
+        out = {"changes": changes, "next_seq": rows[-1]["seq"] if rows else int(since_seq), "has_more": more}
+        self._metric("list_changes", p, "", len(changes), out, t0, "", "",
+                     {"since_seq": int(since_seq), "limit": limit, "duplicate_fetches": dups})
+        return out
+
+    def get_fact_edits(self, p: Principal, fact_id: int) -> dict[str, Any]:
+        row = self.repo.fact(int(fact_id))
+        if row is None:
+            raise NotFound()
+        self._authorize_fact(p, row, "read")
+        rows = self.repo.q(
+            "SELECT id, at, actor, field, before, after, reason FROM ctx_fact_edits"
+            " WHERE fact_id = ? ORDER BY id DESC", (int(fact_id),))
+        return {
+            "fact_id": int(fact_id),
+            "edits": [
+                {
+                    "id": int(r["id"]),
+                    "at": self._ts(r["at"]),
+                    "actor": r["actor"],
+                    "field": r["field"],
+                    "before": r["before"],
+                    "after": r["after"],
+                    "reason": r["reason"],
+                }
+                for r in rows
+            ],
+        }
+
+    def retry_failed_materials(self, p: Principal) -> dict[str, Any]:
+        self._require_admin(p)
+        with self.store._tx() as c:
+            count = c.execute(
+                "UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
+                " WHERE organize_state = 'failed'").rowcount
+        return {"retried": int(count)}
+
+    # ---- 确认、纠正、删除 ----
+
+    def confirm_fact(self, p: Principal, fact_id: int, *, action: str = "confirm", note: str = "") -> dict[str, Any]:
+        if action not in ("confirm", "reject"):
+            raise InvalidInput("action 只能是 confirm 或 reject")
+        if not self.can_confirm(p):
+            raise PermissionDenied("确认事实需要 admin 权限(或用户本人)", "confirm_denied")
+        row = self.repo.fact(int(fact_id))
+        if row is None:
+            raise NotFound()
+        self._authorize_fact(p, row, "edit")
+        now = self._now()
+        with self.store._tx() as c:
+            try:
+                if action == "confirm":
+                    self.repo.transition(c, int(fact_id), "confirmed", actor=p.name, now=now, can_confirm=True, note=note)
+                    # 被它解决的冲突:同主题、同对象、仍待核对的旧事实 → 已替代
+                    for other in self._open_conflicts(row):
+                        self.repo.transition(c, int(other["id"]), "superseded", actor=p.name, now=now,
+                                             can_confirm=True, note=f"被已确认的 #{fact_id} 替代")
+                else:
+                    self.repo.transition(c, int(fact_id), "retracted", actor=p.name, now=now, can_confirm=True,
+                                         note=note or "驳回")
+                    old = row["conflict_of"]
+                    if old:
+                        o = self.repo.fact(int(old))
+                        others = [r for r in self.repo.q(
+                            "SELECT id FROM ctx_facts WHERE conflict_of = ? AND state IN ('proposed','confirmed')"
+                            " AND id != ?", (old, fact_id))]
+                        if o is not None and o["state"] == "disputed" and not others:
+                            self.repo.transition(c, int(old), "confirmed", actor=p.name, now=now, can_confirm=True,
+                                                 note=f"#{fact_id} 被驳回,恢复")
+            except StateError as err:
+                raise InvalidInput(str(err), err.code) from None
+        cur = self.repo.fact(int(fact_id))
+        assert cur is not None
+        return {"fact_id": int(fact_id), "state": cur["state"]}
+
+    def _open_conflicts(self, row: sqlite3.Row) -> list[sqlite3.Row]:
+        ids: dict[int, sqlite3.Row] = {}
+        if row["conflict_of"]:
+            r = self.repo.fact(int(row["conflict_of"]))
+            if r is not None and r["state"] in ("disputed", "confirmed", "proposed"):
+                ids[int(r["id"])] = r
+        if row["supersedes"]:
+            r = self.repo.fact(int(row["supersedes"]))
+            if r is not None and r["state"] in ("disputed", "confirmed", "proposed"):
+                ids[int(r["id"])] = r
+        if row["topic_key"]:
+            mine = set(self.repo.fact_entity_ids(int(row["id"])))
+            for r in self.repo.q("SELECT * FROM ctx_facts WHERE topic_key = ? AND category = ? AND state = 'disputed'"
+                                 " AND id != ?", (row["topic_key"], row["category"], row["id"])):
+                if mine & set(self.repo.fact_entity_ids(int(r["id"]))) or not mine:
+                    ids[int(r["id"])] = r
+        ids.pop(int(row["id"]), None)
+        return list(ids.values())
+
+    def update_fact(
+        self, p: Principal, fact_id: int, *, statement: str | None = None, state: str | None = None,
+        due_at: str | None = None, sensitivity: str | None = None, reason: str = "",
+    ) -> dict[str, Any]:
+        row = self.repo.fact(int(fact_id))
+        if row is None:
+            raise NotFound()
+        self._authorize_fact(p, row, "write")
+        changing_sens = sensitivity is not None and sensitivity != row["sensitivity"]
+        if changing_sens:
+            if sensitivity not in SENSITIVITIES:
+                raise InvalidInput(f"sensitivity 只能是 {list(SENSITIVITIES)}")
+            if not has_scope(p, "sensitive:edit"):
+                raise PermissionDenied(f"令牌 {p.name} 没有 sensitive:edit 权限", "sensitive_not_allowed")
+        if row["sensitivity"] == "sensitive":
+            self._authorize_fact(p, row, "edit")
+        can_confirm = self.can_confirm(p)
+        content_change = statement is not None or due_at is not None
+        if content_change and row["state"] == "confirmed" and not can_confirm:
+            raise PermissionDenied("已确认的事实只有用户本人或 admin 令牌可以修改内容", "confirmed_readonly")
+        now = self._now()
+        with self.store._tx() as c:
+            if statement is not None:
+                new = self._clean(statement, MAX_STATEMENT, "statement")
+                self.repo.log_edit(c, int(fact_id), p.name, "statement", row["statement"], new, reason, now)
+                self.repo.update_statement(c, int(fact_id), new)
+            if due_at is not None:
+                dt = self._time(due_at, "due_at") if due_at else None
+                self.repo.log_edit(c, int(fact_id), p.name, "due_at", row["due_at"], to_iso(dt) if dt else None,
+                                   reason, now)
+                c.execute("UPDATE ctx_facts SET due_at = ? WHERE id = ?", (to_iso(dt) if dt else None, int(fact_id)))
+            if changing_sens:
+                self.repo.log_edit(c, int(fact_id), p.name, "sensitivity", row["sensitivity"], sensitivity, reason, now)
+                c.execute("UPDATE ctx_facts SET sensitivity = ? WHERE id = ?", (sensitivity, int(fact_id)))
+            if state is not None:
+                try:
+                    self.repo.transition(c, int(fact_id), state, actor=p.name, now=now, can_confirm=can_confirm,
+                                         note=reason)
+                except StateError as err:
+                    if err.code == "confirm_denied":
+                        raise PermissionDenied(str(err), err.code) from None
+                    raise InvalidInput(str(err), err.code) from None
+            c.execute("UPDATE ctx_facts SET updated_at = ? WHERE id = ?", (to_iso(now), int(fact_id)))
+        self._index_pending()
+        cur = self.repo.fact(int(fact_id))
+        assert cur is not None
+        return {"fact": self._hit(cur, self.visibility(p))}
+
+    def delete_fact(self, p: Principal, fact_id: int) -> dict[str, Any]:
+        row = self.repo.fact(int(fact_id))
+        if row is None:
+            raise NotFound()
+        self._authorize_fact(p, row, "edit")
+        if not can_delete_source(p, row["owner_token"]):
+            raise PermissionDenied("没有删除权限:需要 delete:own(仅自己上报的)或 admin + delete:any")
+        mats = [int(r[0]) for r in self.repo.q("SELECT material_id FROM ctx_evidence WHERE fact_id = ?", (int(fact_id),))]
+        with self.store._tx() as c:
+            self.repo.delete_fact(c, int(fact_id))
+            c.execute("INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note) VALUES (?,?,?,?,?,?)",
+                      (int(fact_id), row["state"], "deleted", to_iso(self._now()), p.name, "deleted"))
+            for m in mats:  # 不再被任何事实引用、且无需整理的材料一并清除
+                left = c.execute("SELECT 1 FROM ctx_evidence WHERE material_id = ? LIMIT 1", (m,)).fetchone()
+                if not left:
+                    c.execute("DELETE FROM ctx_materials WHERE id = ? AND organize_state != 'pending'", (m,))
+        return {"deleted": int(fact_id)}
+
+    # ---- 实体管理(用户本人 / admin) ----
+
+    def _require_admin(self, p: Principal) -> None:
+        if not self.can_confirm(p):
+            raise PermissionDenied("管理对象需要 admin 权限(或用户本人)")
+
+    def list_entities(self, p: Principal, *, kind: str = "", text: str = "", limit: int = 100) -> dict[str, Any]:
+        vis = self._require_read(p)
+        rows = self.repo.q("SELECT * FROM ctx_entities WHERE status = 'active' ORDER BY updated_at DESC LIMIT 500")
+        out = []
+        for r in rows:
+            if kind and r["kind"] != kind:
+                continue
+            if text and norm(text) not in r["norm_name"]:
+                continue
+            if not self.resolver._has_visible_or_no_facts(int(r["id"]), vis):
+                continue
+            b = self.resolver.brief(r, vis)
+            b["aliases_all"] = [{"alias": a["alias"], "confirmed": bool(a["confirmed"])}
+                                for a in self.repo.aliases(int(r["id"]))]
+            out.append(b)
+        return {"entities": out[: max(1, min(limit, 200))]}
+
+    def confirm_alias(self, p: Principal, entity_id: int, alias: str) -> dict[str, Any]:
+        self._require_admin(p)
+        if self.repo.entity(entity_id) is None:
+            raise NotFound()
+        with self.store._tx() as c:
+            self.repo.add_alias(c, int(entity_id), alias, origin="user", confirmed=True)
+            c.execute("UPDATE ctx_entities SET confirmed = 1 WHERE id = ?", (int(entity_id),))
+        return {"entity_id": int(entity_id), "alias": alias, "confirmed": True}
+
+    def update_entity(
+        self, p: Principal, entity_id: int, *, name: str | None = None, attrs: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._require_admin(p)
+        e = self.repo.entity(entity_id)
+        if e is None:
+            raise NotFound()
+        now = to_iso(self._now())
+        with self.store._tx() as c:
+            if name:
+                nm = self._clean(name, MAX_NAME, "name")
+                c.execute("UPDATE ctx_entities SET canonical_name = ?, norm_name = ?, updated_at = ? WHERE id = ?",
+                          (nm, norm(nm), now, int(e["id"])))
+                c.execute("DELETE FROM ctx_vectors WHERE kind = 'entity' AND ref_id = ?", (int(e["id"]),))
+            if attrs is not None:
+                merged = {**json.loads(e["attrs"] or "{}"), **attrs}
+                c.execute("UPDATE ctx_entities SET attrs = ?, updated_at = ? WHERE id = ?",
+                          (json.dumps(merged, ensure_ascii=False), now, int(e["id"])))
+        return {"entity_id": int(e["id"])}
+
+    def merge_entities(self, p: Principal, keep: int, drop: int) -> dict[str, Any]:
+        self._require_admin(p)
+        try:
+            with self.store._tx() as c:
+                self.repo.merge_entities(c, int(keep), int(drop), self._now())
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        return {"kept": int(keep), "merged": int(drop)}
+
+    def duplicate_suspects(self, p: Principal) -> dict[str, Any]:
+        """疑似重复的实体对(只提示,合并必须由用户确认)。"""
+        self._require_admin(p)
+        from .resolver import _jaccard
+
+        rows = self.repo.q("SELECT id, kind, canonical_name, norm_name FROM ctx_entities WHERE status='active'")
+        pairs = []
+        for i, a in enumerate(rows):
+            for b in rows[i + 1 :]:
+                if a["kind"] != b["kind"]:
+                    continue
+                if a["norm_name"] in b["norm_name"] or b["norm_name"] in a["norm_name"] or _jaccard(
+                        a["norm_name"], b["norm_name"]) >= 0.6:
+                    pairs.append({"a": {"id": a["id"], "name": a["canonical_name"]},
+                                  "b": {"id": b["id"], "name": b["canonical_name"]}})
+        return {"pairs": pairs[:50]}
+
+    # ---- 观测 ----
+
+    def _metric(
+        self, tool: str, p: Principal, resolution: str, hits: int, payload: dict[str, Any], t0: float, degraded: str,
+        gap: str, scope: Any,
+    ) -> int:
+        try:
+            size = len(json.dumps(payload, ensure_ascii=False))
+            ms = (_time.perf_counter() - t0) * 1000
+            with self.store._tx() as c:
+                cur = c.execute(
+                    "INSERT INTO ctx_metrics(at, tool, token_name, resolution, hits, bytes, elapsed_ms, degraded, gap,"
+                    " scope) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (to_iso(self._now()), tool, p.name, resolution, hits, size, ms, degraded, gap,
+                     json.dumps(scope, ensure_ascii=False)[:500]),
+                )
+            return int(cur.lastrowid or 0)
+        except sqlite3.Error:
+            return 0
+
+    def mark_feedback(self, p: Principal, query_id: int, verdict: str) -> dict[str, Any]:
+        self._require_read(p)
+        if verdict not in ("hit", "miss", "wrong_entity", "stale"):
+            raise InvalidInput("verdict 只能是 hit / miss / wrong_entity / stale")
+        with self.store._tx() as c:
+            cur = c.execute("UPDATE ctx_metrics SET feedback = ? WHERE id = ?", (verdict, int(query_id)))
+            if cur.rowcount == 0:
+                raise NotFound("没有这次查询记录")
+        return {"query_id": int(query_id), "feedback": verdict}
+
+    def metrics_summary(self, p: Principal, days: int = 7) -> dict[str, Any]:
+        self._require_admin(p)
+        since = to_iso(self._now() - timedelta(days=max(1, days)))
+        rows = self.repo.q("SELECT * FROM ctx_metrics WHERE at >= ? ORDER BY id", (since,))
+
+        def pct(vals: list[float], q: float) -> float:
+            if not vals:
+                return 0.0
+            s = sorted(vals)
+            return round(s[min(len(s) - 1, int(q * len(s)))], 2)
+
+        tools: dict[str, Any] = {}
+        for r in rows:
+            t = tools.setdefault(r["tool"], {"count": 0, "ms": [], "bytes": [], "resolution": {}, "degraded": 0,
+                                              "gaps": {}, "feedback": {}})
+            t["count"] += 1
+            t["ms"].append(r["elapsed_ms"])
+            t["bytes"].append(r["bytes"])
+            if r["resolution"]:
+                t["resolution"][r["resolution"]] = t["resolution"].get(r["resolution"], 0) + 1
+            if r["degraded"]:
+                t["degraded"] += 1
+            for g in filter(None, r["gap"].split(",")):
+                t["gaps"][g] = t["gaps"].get(g, 0) + 1
+            if r["feedback"]:
+                t["feedback"][r["feedback"]] = t["feedback"].get(r["feedback"], 0) + 1
+        for t in tools.values():
+            ms, by = t.pop("ms"), t.pop("bytes")
+            t["latency_ms"] = {"p50": pct(ms, 0.5), "p95": pct(ms, 0.95)}
+            t["bytes"] = {"p50": pct(by, 0.5), "p95": pct(by, 0.95)}
+        dup_row = self.repo.one("SELECT value FROM ctx_state WHERE key = 'dup_change_fetches'")
+        recent_rows = self.repo.q("SELECT * FROM ctx_metrics ORDER BY id DESC LIMIT 30")
+        recent = [
+            {
+                "id": int(r["id"]),
+                "at": self._ts(r["at"]),
+                "tool": r["tool"],
+                "token_name": r["token_name"],
+                "resolution": r["resolution"],
+                "hits": int(r["hits"]),
+                "bytes": int(r["bytes"]),
+                "elapsed_ms": round(float(r["elapsed_ms"]), 2),
+                "degraded": r["degraded"],
+                "gap": r["gap"],
+                "scope": r["scope"],
+                "feedback": r["feedback"],
+            }
+            for r in recent_rows
+        ]
+        return {
+            "since": self._ts(since),
+            "tools": tools,
+            "duplicate_change_fetches": int(dup_row[0]) if dup_row else 0,
+            "recent": recent,
+        }
+
+
+FACT_TYPES_WORK = tuple(t for t, c in FACT_TYPE_CATEGORY.items() if c == "work")

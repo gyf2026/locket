@@ -119,3 +119,41 @@ def test_organize_over_http_and_mcp_tool_listed() -> None:
 
     assert "organize_now" in asyncio.run(tools())
     rt.store.close()
+
+
+def test_web_model_rules_save_hot_apply_and_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from locket_server.memory_rules import DEFAULT_MEMORY_RULES
+
+    rt = runtime(AlwaysReply())
+    client = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+    endpoint = "/api/admin/memory_rules"
+    headers = {"X-Locket-Admin": "1"}
+    try:
+        assert client.get(endpoint).json() == {"rules": DEFAULT_MEMORY_RULES, "custom": []}
+        updated = client.post(endpoint, headers=headers, json={"rules": {"summary": "整理时保持人名原文。"}})
+        assert updated.status_code == 200
+        assert updated.json()["custom"] == ["summary"]
+        assert load_config().memory_rules["summary"] == "整理时保持人名原文。"
+        assert "整理时保持人名原文。" in rt.summarizer._summary_prompt(False)
+        assert rt.summarizer.rules["profile"] == DEFAULT_MEMORY_RULES["profile"]
+        second = client.post(endpoint, headers=headers, json={"rules": {"profile": "网页验证画像规则。"}})
+        assert second.json()["rules"]["summary"] == "整理时保持人名原文。"
+        assert client.post(endpoint, headers=headers, json={"rules": {"summary": " "}}).status_code == 400
+
+        def offline() -> dict[str, str]:
+            raise httpx.ConnectError("offline")
+
+        monkeypatch.setattr("locket_server.admin.fetch_repository_rules", offline)
+        assert client.post(endpoint + "/reset", headers=headers, json={}).status_code == 400
+        assert client.get(endpoint).json() == second.json()
+
+        repository = DEFAULT_MEMORY_RULES | {"summary": "仓库新规则。"}
+        monkeypatch.setattr("locket_server.admin.fetch_repository_rules", lambda: repository)
+        restored = client.post(endpoint + "/reset", headers=headers, json={})
+        assert restored.json() == {"rules": repository, "custom": []}
+        assert load_config().memory_rules == repository
+        assert "仓库新规则。" in rt.summarizer._summary_prompt(False)
+    finally:
+        rt.store.close()

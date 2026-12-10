@@ -40,6 +40,7 @@ from .timeutil import to_iso, utcnow
 from .tts import TTS, build_tts
 from .updater import UpdateManager
 from .work_organizer import WorkOrganizer
+from .context.organizer import ContextOrganizer, sync_voice_memories
 from .xiaozhi import DeviceHub, ota_router, tz_offset_minutes
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,18 @@ SHUTDOWN_TIMEOUT_S = 20.0
 
 
 RESTART_FIELDS = ("server", "data_dir")
+
+
+class _SemanticEmbedder:
+    """把语义检索的嵌入模型借给上下文层;模型未就绪时抛错,上下文层据此降级为关键词检索。"""
+
+    def __init__(self, semantic: SemanticSearch) -> None:
+        self._semantic = semantic
+
+    def embed(self, texts: Any) -> Any:
+        if not self._semantic.ready():
+            raise RuntimeError("语义检索未就绪")
+        return self._semantic.embedder.embed(texts)
 
 
 @dataclass
@@ -72,6 +85,7 @@ class Runtime:
     restart_mode: str = "reload"
     semantic: SemanticSearch | None = None
     work_organizer: WorkOrganizer | None = None
+    context_organizer: ContextOrganizer | None = None
     updater: UpdateManager | None = None
     mcp_notifier: Any = None
 
@@ -108,6 +122,8 @@ class Runtime:
             self.summarizer.chat = chat
             if self.work_organizer is not None:
                 self.work_organizer.chat = chat
+            if self.context_organizer is not None:
+                self.context_organizer.chat = chat
             if self.hub is not None:
                 self.hub.set_chat(chat)
         if self.hub is not None and new.xiaozhi.wake_words != old.xiaozhi.wake_words:
@@ -122,7 +138,10 @@ class Runtime:
         self.summarizer.vocabulary = new.summary_vocabulary
         self.summarizer.focus = new.summary_focus
         self.summarizer.ignore = new.summary_ignore
+        self.summarizer.rules = new.memory_rules
         self.summarizer.gap = timedelta(minutes=new.summary_gap_minutes)
+        if self.context_organizer is not None:
+            self.context_organizer.rules = dict(new.memory_rules)
         if old.timezone != new.timezone:
             tz = new.tzinfo()
             self.summarizer.tz = self.service.tz = tz
@@ -182,6 +201,7 @@ def build_runtime(
             vocabulary=cfg.summary_vocabulary,
             focus=cfg.summary_focus,
             ignore=cfg.summary_ignore,
+            rules=cfg.memory_rules,
         ),
         chat,
         started_with=cfg,
@@ -192,6 +212,9 @@ def build_runtime(
     rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)
     rt.semantic = build_semantic(cfg, store)
     rt.work_organizer = WorkOrganizer(store, chat, tz)
+    rt.context_organizer = ContextOrganizer(service.context, chat, rules=cfg.memory_rules)
+    if rt.semantic is not None:
+        service.context.embedder = _SemanticEmbedder(rt.semantic)
     rt.updater = UpdateManager(
         repo_root=Path(__file__).resolve().parents[3],
         current_version=__version__,
@@ -261,6 +284,11 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         result = await asyncio.to_thread(rt.summarizer.tick, utcnow(), run_reviews=False)
         if result["summaries"]:
             log.info("整理完成: 新摘要 %s 条", result["summaries"])
+        if rt.context_organizer is not None:
+            await asyncio.to_thread(sync_voice_memories, rt.service.context)
+            ctx_res = await asyncio.to_thread(rt.context_organizer.tick, utcnow())
+            if ctx_res.get("organized"):
+                log.info("上下文整理完成: %s 条材料", ctx_res["organized"])
         if rt.work_organizer is not None:
             work_res = await asyncio.to_thread(rt.work_organizer.tick, utcnow())
             if work_res.get("organized") or work_res.get("suggestions"):

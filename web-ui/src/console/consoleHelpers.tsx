@@ -118,6 +118,12 @@ export const INFO_CATEGORIES = [
 
 export type InfoCategory = (typeof INFO_CATEGORIES)[number];
 
+export const SENSITIVE_SCOPES = [
+  "sensitive:write",
+  "sensitive:read",
+  "sensitive:edit",
+] as const;
+
 export interface PermissionPreset {
   id: string;
   label: string;
@@ -179,6 +185,9 @@ export function expandScopesForEditor(rawScopes: string[]): string[] {
       out.add("delete:own");
       out.add("delete:any");
       out.add("admin");
+      out.add("sensitive:read");
+      out.add("sensitive:write");
+      out.add("sensitive:edit");
     } else if (sc === "read") {
       for (const cat of INFO_CATEGORIES) out.add(`${cat}:read`);
     } else if (sc === "write") {
@@ -213,6 +222,9 @@ export function scopeLabel(id: string, t: TranslateFn): string {
     "transcript:write": t("原始转写:写"),
     "delete:own": t("仅删自己创建的记录"),
     "delete:any": t("删任意来源记录"),
+    "sensitive:write": t("敏感数据:上报"),
+    "sensitive:read": t("敏感数据:读取"),
+    "sensitive:edit": t("敏感数据:修改"),
   };
   return map[id] ?? id;
 }
@@ -220,7 +232,7 @@ export function scopeLabel(id: string, t: TranslateFn): string {
 export function categoryLabel(cat: InfoCategory, t: TranslateFn): { title: string; hint: string } {
   const map: Record<InfoCategory, { title: string; hint: string }> = {
     profile: { title: t("画像与偏好"), hint: t("长期画像、技术栈、工作流偏好") },
-    work: { title: t("项目与工作进展"), hint: t("跨端共享项目状态、决策与进度") },
+    work: { title: t("项目与工作进展"), hint: t("读取近期关注和项目进展，或上报工作记录") },
     commitments: { title: t("待办与决定"), hint: t("待办事项、承诺与决定核销") },
     memory: { title: t("日常记忆与观察"), hint: t("录音转写结果与整理摘要、交谈记忆与观察笔记") },
   };

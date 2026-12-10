@@ -87,11 +87,8 @@ def test_get_conversation_transcript(svc: MemoryService, store: Store) -> None:
 async def test_index_tools_over_mcp(svc: MemoryService, store: Store) -> None:
     mcp = build_mcp(svc, store.verify_token, READER)
     async with Client(mcp) as client:
-        topics = (await client.call_tool("list_topics", {})).structured_content
-        assert topics["items"][0]["name"] == "预算" and topics["has_more"] is False
-        hits = (await client.call_tool("search_memory", {"person": "老王"})).structured_content
-        assert hits["items"][0]["kind"] == "conversation"
-        day = (await client.call_tool("get_day", {"date": "2026-11-24"})).structured_content
-        assert day["utterances"]["other"] == 1
-        conv = await client.call_tool("get_conversation", {"id": hits["items"][0]["id"]})
+        tr = (await client.call_tool("search_transcript", {"query": "预算"})).structured_content
+        assert len(tr["items"]) >= 1
+        mid = svc.search_memory(READER, kind="conversation")[0]["id"]
+        conv = await client.call_tool("get_conversation", {"id": mid})
         assert len(json.loads(conv.content[0].text)["transcript"]) == 2

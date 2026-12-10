@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bot,
   ClipboardCheck,
+  ListChecks,
   Cpu,
   FolderKanban,
   HardDrive,
@@ -42,6 +43,7 @@ const icon = (Icon: LucideIcon) => <Icon className="h-4 w-4" aria-hidden="true" 
 
 export const JOURNAL_NAV: NavItem<JournalView>[] = [
   { view: "timeline", label: "时间线", group: "日常", keywords: "timeline journal memories 记忆 时间线", icon: icon(BookOpen), hash: "#/journal/timeline" },
+  { view: "context", label: "上下文与事实", group: "日常", keywords: "context facts entities evidence metrics 上下文 事实 对象 依据 观测", icon: icon(Layers), hash: "#/journal/context" },
   { view: "commitments", label: "待办与决定", group: "日常", keywords: "commitments todo decisions 待办 决定", icon: icon(ClipboardCheck), hash: "#/journal/commitments" },
   { view: "projects", label: "项目进展", group: "日常", keywords: "projects 项目 进展", icon: icon(FolderKanban), hash: "#/journal/projects" },
   { view: "search", label: "检索", group: "探索", keywords: "search find filter 检索 搜索", icon: icon(Search), hash: "#/journal/search" },
@@ -49,6 +51,7 @@ export const JOURNAL_NAV: NavItem<JournalView>[] = [
   { view: "topics", label: "主题", group: "探索", keywords: "topics tags 主题 标签", icon: icon(Hash), hash: "#/journal/topics" },
   { view: "people", label: "人物", group: "探索", keywords: "people persons 人物", icon: icon(Users), hash: "#/journal/people" },
   { view: "sources", label: "来源", group: "探索", keywords: "sources devices agents origin 来源 设备", icon: icon(Layers), hash: "#/journal/sources" },
+  { view: "recent-focus", label: "近期关注", group: "我的", keywords: "recent focus priorities 近期关注", icon: icon(ListChecks), hash: "#/journal/recent-focus" },
   { view: "profile", label: "长期画像", group: "我的", keywords: "profile facts 画像 长期画像", icon: icon(UserCircle2), hash: "#/journal/profile" },
 ];
 

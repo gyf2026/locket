@@ -200,16 +200,30 @@ def test_kiro_needs_https_except_localhost(client: str, url: str, ok: bool) -> N
 def test_prompt_follows_scopes() -> None:
     read = agent_prompt(["read"])
     assert set(read) == {"zh", "en"}
-    assert "get_current_context" in read["en"] and "log_activity" not in read["en"] and "forget" not in read["en"]
+    assert "query_facts" in read["en"] and "report" not in read["en"] and "delete_fact" not in read["en"]
     assert "只读" in read["zh"]
     rw = agent_prompt(["read", "write"])
-    assert "log_activity" in rw["en"] and "update_memory" in rw["en"] and "forget" not in rw["en"]
+    assert "report" in rw["en"] and "update_fact" in rw["en"] and "delete_fact" not in rw["en"]
     assert "Never log secrets" in rw["en"]
     full = agent_prompt(["read", "write", "delete", "admin"])
-    assert "forget" in full["en"] and "confirm" in full["en"] and "pause_listening" in full["en"]
+    assert "delete_fact" in full["en"] and "confirm_fact" in full["en"] and "pause_listening" in full["en"]
     assert "skills/locket" in full["en"] and "skills/locket" in full["zh"]
     write_only = agent_prompt(["write"])
-    assert "get_current_context" not in write_only["en"] and "log_activity" in write_only["en"]
+    assert "query_facts" not in write_only["en"] and "report" in write_only["en"]
+    sens = agent_prompt(["read", "write", "sensitive:read", "sensitive:write", "sensitive:edit"])
+    assert "sensitive:read" in sens["en"] and "sensitive:write" in sens["en"] and "sensitive:edit" in sens["en"]
+
+
+def test_prompt_loads_context_only_when_the_task_needs_it() -> None:
+    work = agent_prompt(["work:read"])
+    memory = agent_prompt(["memory:read"])
+    for lang in ("zh", "en"):
+        assert "get_handoff" in work[lang]
+        assert "query_facts" in work[lang]
+        assert "search_transcript" not in work[lang]
+        assert "search_transcript" in memory[lang]
+        assert "get_handoff" not in memory[lang]
+    assert "继续" in work["zh"] and "resuming" in work["en"]
 
 
 def test_prompt_includes_mcp_info_without_token() -> None:

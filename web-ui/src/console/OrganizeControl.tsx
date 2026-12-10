@@ -54,10 +54,13 @@ export function OrganizeControl({ enabled, live, onOrganized }: OrganizeControlP
   const handleOrganize = async () => {
     setRunning(true);
     try {
-      const res = await apiPost<{ summaries: number; profile?: boolean }>("/api/admin/organize", {});
+      const res = await apiPost<{ summaries: number; profile?: number | null; recent_focus?: number | null }>("/api/admin/organize", {});
       toast(
         t("已整理 {0} 条记忆", res.summaries ?? 0) + (res.profile ? t(",画像已更新") : ""),
       );
+      if (res.profile === null || res.recent_focus === null) {
+        toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
+      }
       onOrganized?.();
     } catch (err) {
       showError(err);
@@ -72,7 +75,7 @@ export function OrganizeControl({ enabled, live, onOrganized }: OrganizeControlP
       <Button
         size="sm"
         variant={countParts.length > 0 && enabled ? "primary" : "default"}
-        disabled={!enabled || isBusy || (Boolean(org) && countParts.length === 0 && !org?.error)}
+        disabled={!enabled || isBusy}
         onClick={handleOrganize}
       >
         <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />

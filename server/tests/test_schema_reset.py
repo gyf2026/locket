@@ -1,0 +1,80 @@
+"""Schema v19 升级与 ctx_* 重置测试: 保留令牌/设置/声纹, 自动备份后重建上下文表。"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from locket_server.context.repo import ContextRepo
+from locket_server.store import SCHEMA_VERSION, Store
+from locket_server.timeutil import utcnow
+
+
+def test_fresh_db_starts_at_v19_with_ctx_tables(tmp_path: Path) -> None:
+    db = tmp_path / "fresh.sqlite3"
+    s = Store(db, tmp_path / "audio")
+    try:
+        ver = int(s._query("PRAGMA user_version")[0][0])
+        assert ver == SCHEMA_VERSION == 19
+        tables = {
+            r[0]
+            for r in s._query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ctx_%'")
+        }
+        assert {"ctx_materials", "ctx_entities", "ctx_aliases", "ctx_facts", "ctx_evidence", "ctx_changes",
+                "ctx_fact_edits", "ctx_vectors", "ctx_state", "ctx_metrics"} <= tables
+    finally:
+        s.close()
+
+
+def test_v18_upgrades_to_v19_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
+    db = tmp_path / "v18.sqlite3"
+    old = Store(db, tmp_path / "audio")
+    old.add_token("kiro", ["work:read", "work:write"], client="kiro", via="local")
+    with old._tx() as c:
+        c.execute("DROP TABLE IF EXISTS ctx_facts_fts")
+        for tbl in (
+            "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
+            "ctx_evidence", "ctx_fact_entities", "ctx_facts", "ctx_aliases", "ctx_entities", "ctx_materials",
+        ):
+            c.execute(f"DROP TABLE IF EXISTS {tbl}")
+    old._conn.execute("PRAGMA user_version = 18")
+    old.close()
+
+    upgraded = Store(db, tmp_path / "audio")
+    try:
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 19
+        assert [t.name for t in upgraded.list_tokens()] == ["kiro"]
+        backups = list((tmp_path / "backups").glob("before-v19-*.sqlite3"))
+        assert len(backups) == 1
+        assert sqlite3.connect(backups[0]).execute("PRAGMA user_version").fetchone()[0] == 18
+    finally:
+        upgraded.close()
+
+
+def test_reset_context_tables_backs_up_and_preserves_tokens(tmp_path: Path) -> None:
+    db = tmp_path / "reset.sqlite3"
+    s = Store(db, tmp_path / "audio")
+    try:
+        s.add_token("claude", ["memory:read"], client="claude-code", via="local")
+        repo = ContextRepo(s)
+        now = utcnow()
+        with s._tx() as c:
+            mid, _ = repo.insert_material(
+                c, source_type="agent", source_client="claude", token_name="claude",
+                occurred_at=now, received_at=now, sensitivity="normal", body="材料", organize_pending=False,
+            )
+            eid = repo.create_entity(c, kind="person", name="王总", now=now)
+            repo.insert_fact(
+                c, type="event", statement="测试事实", topic_key="", event_at=now, due_at=None,
+                received_at=now, state="proposed", origin="agent_reported", sensitivity="normal",
+                supersedes=None, conflict_of=None, owner_token="claude", source_client="claude",
+                entity_ids=[eid], material_id=mid, organized=True, now=now, actor="claude",
+            )
+        backup_path = s.reset_context_tables()
+        assert backup_path.exists() and backup_path.name.startswith("before-context-reset-")
+        assert repo.one("SELECT COUNT(*) FROM ctx_facts")[0] == 0
+        assert repo.one("SELECT COUNT(*) FROM ctx_entities")[0] == 0
+        assert repo.one("SELECT COUNT(*) FROM ctx_materials")[0] == 0
+        assert [t.name for t in s.list_tokens()] == ["claude"]
+    finally:
+        s.close()

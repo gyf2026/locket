@@ -80,22 +80,15 @@ def token_env_name(name: str | None = None) -> str:
 # 只读工具,Kiro 里自动批准,不用每次确认
 READ_TOOLS = (
     "get_my_permissions",
-    "get_handoff_context",
-    "get_current_context",
-    "search_memory",
-    "get_day",
-    "get_conversation",
-    "list_topics",
-    "list_people",
-    "get_profile",
-    "list_projects",
-    "get_project_state",
-    "find_activity",
-    "get_timeline",
-    "list_commitments",
-    "get_memory_history",
     "get_status",
     "list_sources",
+    "query_facts",
+    "resolve_entity",
+    "get_evidence",
+    "get_handoff",
+    "list_changes",
+    "search_transcript",
+    "get_conversation",
 )
 
 
@@ -395,6 +388,9 @@ def _prompt_zh(
     can_memory_read: bool,
     can_memory_write: bool,
     can_transcript_read: bool,
+    can_sensitive_read: bool = False,
+    can_sensitive_write: bool = False,
+    can_sensitive_edit: bool = False,
     del_own: bool,
     del_any: bool,
     is_admin: bool,
@@ -409,48 +405,45 @@ def _prompt_zh(
 ) -> str:
     tz_note = f"（用户时区：{timezone}）" if timezone else ""
     lines = [
-        f"你可以通过 MCP 服务器 `locket` 使用我的个人记忆中心 Locket{tz_note}。它保存了我的长期画像、日常语音记忆，以及跨 AI 客户端共享的项目工作进展。",
+        f"你可以通过 MCP 服务器 `locket` 使用我的个人记忆与上下文中心 Locket{tz_note}。它保存了我的长期偏好、日常语音材料、跨客户端项目进展、约定与待办。",
         *(
             [
                 *_mcp_connection_lines_zh(url=url, stdio=stdio, server_dir=server_dir, name=name),
-                "- 动态热更新：接入后若后续我在后台修改了权限、同步策略、全局指令或 Locket 升级，MCP 会自动在 `get_handoff_context`、`get_my_permissions` 或 `_locket_update` 提示中下发最新 `instructions` 与 `pending_actions`，无需我手动重新复制提示词。",
+                "- 动态热更新：接入后若后续我在后台修改了权限、同步策略、全局指令或 Locket 升级，MCP 会自动在 `get_my_permissions` 或 `_locket_update` 提示中下发最新 `instructions` 与 `pending_actions`，无需我手动重新复制提示词。",
             ]
             if include_mcp_setup
             else []
         ),
-        "- 每次新会话或权限可能变更时，可先调用 `get_my_permissions` 自省当前细粒度权限与 `sync_policy`（无需更换令牌即可在后台动态调整）。",
+        "- 每次新会话或权限可能变更时，可先调用 `get_my_permissions` 自省当前细粒度权限（含 `sensitive:read/write/edit`）与 `sync_policy`（无需更换令牌即可在后台动态调整）。",
     ]
     if can_read_any:
-        lines.append("- 开始对话或切换工作区时，调用 `get_handoff_context`（尽量传入 `project`/`repo`/`path`）和 `get_current_context` 了解近期上下文。")
-        if can_profile_read:
-            lines.append("- 需要长期背景和偏好事实时，调用 `get_profile`。")
         if can_work_read:
-            lines.append("- 需要衔接之前在任意客户端的工作时，用 `list_projects`、`get_project_state`、`find_activity` 和 `get_timeline`。")
-        if can_memory_read:
-            conv_hint = "；用 `get_conversation` 核对原话和说话人" if can_transcript_read else ""
-            lines.append(
-                f"- 涉及我过去说过或做过的事时，用 `search_memory` 检索（可按主题、人物、时间筛选，别名放在 `alternatives`）{conv_hint}。引用记忆时说明 ID、时间和来源。"
-            )
-        if can_commitments_read:
-            lines.append("- 查看待办、承诺和决定时，用 `list_commitments`。")
+            lines.append("- 继续之前的工作或切换到已有项目时，按需调用 `get_handoff`（传 `project`/`repo`/`entity_id`）。已有足够依据时，不必再查。")
+        lines.append(
+            "- 查询任何事实（项目进展、偏好、约定、待办或历史记忆）用 `query_facts`（支持 `entity`、`with_entities`、`types`、`states`、`since`/`until`、`text`）。"
+            "若只确认对象指向，用 `resolve_entity`；遇到 `ambiguous` 或 `unmatched` 时不要代入相似对象，请向我追问。"
+        )
+        lines.append("- 需要核对某条事实的原始材料依据时，用 `get_evidence(material_id)`；按游标增量追踪状态变化用 `list_changes(since_seq)`。")
+        if can_transcript_read:
+            conv_note = "；读取某条交谈或摘要对应的原话与说话人用 `get_conversation`" if can_memory_read else ""
+            lines.append(f"- 需要核对语音原话时，用 `search_transcript`{conv_note}。")
+        if can_sensitive_read:
+            lines.append("- 你拥有 `sensitive:read` 权限，可按需读取标记为敏感的事实与依据。")
 
     if can_write_any:
-        if can_work_write:
-            lines.append(
-                "- 完成任务、阶段性推进、切换任务或结束会话时，优先用 `report_work_progress`（也可用 `log_activity`）上报：`project`（项目/目录名）、`repo`（脱敏后的 git remote 地址，不含凭证）、`path`（工作区根目录绝对路径，切勿写入自然语言；恢复位置描述请填到 `where`）、`summary`、`stage`（建议使用统一小写枚举：`planning` / `setup` / `implementing` / `testing` / `blocked` / `releasing` / `released` / `maintaining` / `done`，版本号等细节写到 `summary` 或 `where`）、`goal`、`decisions`、`completed`、`blockers`、`resolved_blockers`、`next_steps`；"
-                "务必设置 `occurred_at`（ISO 8601，写事情真实发生的时间，补录写历史时间，严禁填未来时间），以便按事件时间正确重放项目状态。"
-            )
-        if can_profile_write:
-            lines.append("- 发现值得长期记住的用户偏好、工作流、技术栈或约束时，用 `report_user_profile`（或 `add_observation`）记录。")
-        if can_memory_write:
-            lines.append("- 记录一般观察可用 `add_observation`；发现记忆有错时，先告诉我要改什么，再用 `update_memory` 修改并写明理由。")
-        elif can_work_write or can_profile_write:
-            lines.append("- 发现已有记录有错时，先告诉我要改什么，再用 `update_memory` 修改并写明理由。")
-        if can_commitments_write:
-            lines.append("- 核销待办或承诺完成状态时，用 `set_commitment_done`。")
+        lines.append(
+            "- 上报进展、偏好、约定、待办或观察时用 `report`：结构化 `items` 填写 `type`、`statement`、`entities`、真实发生时间 `event_at`（不得晚于现在，未来约定写 `due_at`）、稳定标识 `topic_key`；需要后台整理的自由文本填 `text`。上报结果默认为 `proposed`（未确认）。"
+        )
+        lines.append("- 纠正或更新事实（如改状态为 `done`/`cancelled`、改 `statement`/`due_at`）时，先说明要改什么，再用 `update_fact` 写明理由。")
+        if can_sensitive_write:
+            lines.append("- 你拥有 `sensitive:write` 权限：涉及健康、财务、证件等隐私数据时，由你自行判断是否标记 `sensitivity='sensitive'` 上报。")
+        else:
+            lines.append("- 你没有 `sensitive:write` 权限，不要上报需要标为 `sensitive` 的隐私事实。")
+        if can_sensitive_edit:
+            lines.append("- 你拥有 `sensitive:edit` 权限，可修改或改标敏感事实。")
         lines.append("- 不要记录密钥、令牌、密码、代码或文档原文、对话原文，以及我说过不要记的内容。")
     elif can_read_any:
-        lines.append("- 这个令牌是只读的：不要尝试写入、修改或删除记忆。")
+        lines.append("- 这个令牌是只读的：不要尝试写入、修改或删除事实。")
 
     if can_read_any or can_write_any:
         init_parts_zh: list[str] = []
@@ -488,23 +481,23 @@ def _prompt_zh(
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
             sync_notes.append(
-                "每轮结束或完成任务时，调用 `report_work_progress`（`report_kind='turn'`，≤100 字核心摘要，带上 `session_id`/`turn_id` 与真实 `occurred_at`）自动同步。"
+                "每轮结束或完成任务时，调用 `report`（≤100 字核心摘要，填真实 `occurred_at` / `event_at`）自动同步。"
             )
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             sync_notes.append(
-                f"按定时汇总策略（{times}）补漏：先扫描 `sync_policy.recommended_since` 以来客户端本地活跃会话摘要与工作区 `git log --no-patch` 提交标题/时间（只读，不读源码/diff/密钥），再与 `get_timeline` 和 `find_activity` 对比，仅补录遗漏的工作进展（`report_kind='digest'`，标准幂等 `event_id` 格式 `digest:<client>:<YYYY-MM-DD>:<project_slug>`，填真实历史 `occurred_at`）；配置好定时提醒后调用 `ack_sync_status(mode='scheduled', schedule_confirmed=True)` 确认。"
+                f"按定时汇总策略（{times}）补漏：先扫描 `sync_policy.recommended_since` 以来客户端本地活跃会话摘要与工作区 `git log --no-patch` 提交标题/时间（只读，不读源码/diff/密钥），再与 `query_facts` / `list_changes` 对比，仅补录遗漏的工作进展（用 `report` 填真实历史 `event_at`）；配置好定时提醒后调用 `ack_sync_status(mode='scheduled', schedule_confirmed=True)` 确认。"
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
-            sync_notes.append("对话中观察到新的长期偏好或工作习惯时，主动调用 `report_user_profile` 上报。")
+            sync_notes.append("对话中观察到新的长期偏好或工作习惯时，主动调用 `report` 上报 `type='preference'`。")
         if sync_notes:
             lines.append("- 同步规则：" + " ".join(sync_notes))
 
     if del_own:
         scope_note = "拥有 `admin` + `delete:any`，确认后可删除任意来源记录。" if del_any else "仅有 `delete:own`，只能删除当前令牌自己创建的记录。"
-        lines.append(f"- 只有在我明确要求、并且你列出要删除的条目让我确认之后，才用 `forget`、`delete_work_update` 或 `delete_profile_fact` 删除。删除不可恢复。{scope_note}")
+        lines.append(f"- 只有在我明确要求、并且你列出要删除的条目让我确认之后，才用 `delete_fact` 删除。删除不可恢复。{scope_note}")
     if is_admin:
-        lines.append("- 你可以管理 Locket：`pause_listening` 暂停或恢复收音、`use_llm` 切换整理模型、`get_settings` 查看配置等。修改前先告诉我要改什么。")
+        lines.append("- 你拥有 `admin` 权限：在向我确认后，可用 `confirm_fact` 确认或驳回提议事实；也可管理 Locket（`pause_listening` 暂停或恢复收音、`use_llm` 切换整理模型、`get_settings` 查看配置等，修改前先告诉我要改什么）。")
     if can_write_any:
         lines.append("如果你的客户端支持 Agent Skills（Kiro、Claude Code、Codex 等），另外安装 Locket 仓库里的 `skills/locket`，里面有更详细的记录规则。")
     if global_instructions.strip():
@@ -525,6 +518,9 @@ def _prompt_en(
     can_memory_read: bool,
     can_memory_write: bool,
     can_transcript_read: bool,
+    can_sensitive_read: bool = False,
+    can_sensitive_write: bool = False,
+    can_sensitive_edit: bool = False,
     del_own: bool,
     del_any: bool,
     is_admin: bool,
@@ -539,48 +535,45 @@ def _prompt_en(
 ) -> str:
     tz_note = f" (User timezone: {timezone})" if timezone else ""
     lines = [
-        f"You can use my personal memory hub, Locket, through the MCP server `locket`{tz_note}. It stores my long-term profile, spoken memories, and shared project work progress across AI clients.",
+        f"You can use my personal memory & context hub, Locket, through the MCP server `locket`{tz_note}. It stores my preferences, spoken memories, shared project work progress, appointments, and to-dos.",
         *(
             [
                 *_mcp_connection_lines_en(url=url, stdio=stdio, server_dir=server_dir, name=name),
-                "- Live sync: once connected, if I change permissions, sync rules, global rules, or upgrade Locket in the console, the latest `instructions` and `pending_actions` are pushed automatically via `get_handoff_context`, `get_my_permissions`, or `_locket_update` without re-pasting this prompt.",
+                "- Live sync: once connected, if I change permissions, sync rules, global rules, or upgrade Locket in the console, the latest `instructions` and `pending_actions` are pushed automatically via `get_my_permissions` or `_locket_update` without re-pasting this prompt.",
             ]
             if include_mcp_setup
             else []
         ),
-        "- At session start or if permissions may have changed, call `get_my_permissions` to inspect your granular scopes and `sync_policy` live without rotating your token.",
+        "- At session start or if permissions may have changed, call `get_my_permissions` to inspect your granular scopes (including `sensitive:read/write/edit`) and `sync_policy` live without rotating your token.",
     ]
     if can_read_any:
-        lines.append("- At the start of a conversation or workspace switch, call `get_handoff_context` (passing `project`/`repo`/`path` when known) and `get_current_context` for recent context.")
-        if can_profile_read:
-            lines.append("- Call `get_profile` when you need long-term background and structured preferences.")
         if can_work_read:
-            lines.append("- Use `list_projects`, `get_project_state`, `find_activity`, and `get_timeline` to pick up work across AI clients.")
-        if can_memory_read:
-            conv_hint = " Use `get_conversation` to verify quotes and speakers." if can_transcript_read else ""
-            lines.append(
-                f"- When something I said or did before matters, use `search_memory` (filter by topic, person, or time and pass synonyms in `alternatives`).{conv_hint} Cite the memory ID, time, and source."
-            )
-        if can_commitments_read:
-            lines.append("- Use `list_commitments` to check open to-dos, commitments, and decisions.")
+            lines.append("- When resuming earlier work or switching to an existing project, use `get_handoff` as needed (pass `project`/`repo`/`entity_id`). Stop looking up context once you have enough evidence.")
+        lines.append(
+            "- To query facts (work progress, preferences, appointments, to-dos, or memories), use `query_facts` (filter by `entity`, `with_entities`, `types`, `states`, `since`/`until`, `text`). "
+            "Use `resolve_entity` when disambiguating an entity; if `ambiguous` or `unmatched`, ask me rather than substituting a similar entity."
+        )
+        lines.append("- Use `get_evidence(material_id)` to verify original source material, and `list_changes(since_seq)` for incremental change tracking.")
+        if can_transcript_read:
+            conv_hint = " Use `get_conversation` to verify conversation quotes and speakers." if can_memory_read else ""
+            lines.append(f"- Use `search_transcript` to search raw speech transcripts.{conv_hint}")
+        if can_sensitive_read:
+            lines.append("- You hold `sensitive:read` and may read facts and evidence marked `sensitive`.")
 
     if can_write_any:
-        if can_work_write:
-            lines.append(
-                "- When you finish a task, reach a checkpoint, switch tasks, or end a session, prefer `report_work_progress` (or `log_activity` for simple notes) with `project` (project/folder name), `repo` (credential-stripped git remote URL), `path` (absolute workspace root path only—never put prose descriptions in `path`; put resume notes in `where`), `summary`, `stage` (use canonical lowercase values: `planning` / `setup` / `implementing` / `testing` / `blocked` / `releasing` / `released` / `maintaining` / `done`; put release versions or extra details in `summary` or `where`), `goal`, `decisions`, `completed`, `blockers`, `resolved_blockers`, `next_steps`; "
-                "always pass `occurred_at` (ISO 8601 timestamp of when the work actually happened, including backfills; never a future time) so strict event-time replay stays accurate."
-            )
-        if can_profile_write:
-            lines.append("- When you observe lasting user preferences, workflows, tech stack, or constraints, record them with `report_user_profile` (or `add_observation`).")
-        if can_memory_write:
-            lines.append("- Use `add_observation` for general observations; if a memory is wrong, tell me what you want to change, then call `update_memory` with a short reason.")
-        elif can_work_write or can_profile_write:
-            lines.append("- If a record is wrong, tell me what you want to change, then call `update_memory` with a short reason.")
-        if can_commitments_write:
-            lines.append("- Use `set_commitment_done` to mark commitments or to-dos done.")
+        lines.append(
+            "- Use `report` to record progress, preferences, appointments, to-dos, or observations: pass structured `items` (`type`, `statement`, `entities`, true `event_at` not in the future, optional `due_at` for future commitments, stable `topic_key`) or freeform `text` for background organization. Reported items start as `proposed`."
+        )
+        lines.append("- Use `update_fact` (with a short `reason`, after telling me) to correct a fact or mark it `done`/`cancelled`.")
+        if can_sensitive_write:
+            lines.append("- You hold `sensitive:write`: decide when private/health/financial facts should be reported with `sensitivity='sensitive'`.")
+        else:
+            lines.append("- You do NOT hold `sensitive:write`: do not report sensitive facts.")
+        if can_sensitive_edit:
+            lines.append("- You hold `sensitive:edit` and may edit or re-tag sensitive facts.")
         lines.append("- Never log secrets, tokens, passwords, source code, document contents, conversation text, or anything I asked you not to record.")
     elif can_read_any:
-        lines.append("- This token is read-only: don't try to write, edit or delete memories.")
+        lines.append("- This token is read-only: don't try to write, edit or delete facts.")
 
     if can_read_any or can_write_any:
         init_parts_en: list[str] = []
@@ -618,23 +611,23 @@ def _prompt_en(
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
             sync_notes.append(
-                "At the end of each meaningful turn or completed task, call `report_work_progress` (`report_kind='turn'`, <=100 words, with `session_id`/`turn_id` and true `occurred_at`)."
+                "At the end of each meaningful turn or completed task, call `report` (<=100 words, with true `occurred_at`/`event_at`)."
             )
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             sync_notes.append(
-                f"Run scheduled digest catch-ups at {times}: read local active session summaries and `git log --no-patch` commit titles/timestamps since `sync_policy.recommended_since` (read-only; never read code/diffs/secrets), diff against `get_timeline`/`find_activity`, and backfill only missing work via `report_work_progress` (`report_kind='digest'`, idempotent `event_id` like `digest:<client>:<YYYY-MM-DD>:<project_slug>`, true `occurred_at`); confirm with `ack_sync_status(mode='scheduled', schedule_confirmed=True)` once scheduled."
+                f"Run scheduled digest catch-ups at {times}: read local active session summaries and `git log --no-patch` commit titles/timestamps since `sync_policy.recommended_since` (read-only; never read code/diffs/secrets), diff against `query_facts`/`list_changes`, and backfill only missing work via `report` (with true historical `event_at`); confirm with `ack_sync_status(mode='scheduled', schedule_confirmed=True)` once scheduled."
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
-            sync_notes.append("Automatically report newly observed user preferences or workflows via `report_user_profile`.")
+            sync_notes.append("Automatically report newly observed user preferences or workflows via `report` (`type='preference'`).")
         if sync_notes:
             lines.append("- Sync policy: " + " ".join(sync_notes))
 
     if del_own:
         scope_note = "You hold `admin` + `delete:any` and may delete records from any source once confirmed." if del_any else "You hold `delete:own` only and can delete only records created by this token."
-        lines.append(f"- Use `forget`, `delete_work_update`, or `delete_profile_fact` only when I explicitly ask, and only after you list the items and I confirm. Deletion cannot be undone. {scope_note}")
+        lines.append(f"- Use `delete_fact` only when I explicitly ask, and only after you list the items and I confirm. Deletion cannot be undone. {scope_note}")
     if is_admin:
-        lines.append("- You can manage Locket: `pause_listening` to pause or resume listening, `use_llm` to switch the organizing model, `get_settings` to read the configuration, and more. Tell me what you'll change before you change it.")
+        lines.append("- You hold `admin`: after confirming with me, you may call `confirm_fact` to confirm or reject proposed facts, and manage Locket (`pause_listening`, `use_llm`, `get_settings`, etc.; tell me what you'll change first).")
     if can_write_any:
         lines.append("If your client supports Agent Skills (Kiro, Claude Code, Codex and others), also install `skills/locket` from the Locket repository; it has more detailed logging rules.")
     if global_instructions.strip():
@@ -670,6 +663,9 @@ def agent_prompt(
         "can_memory_read": is_owner or "memory:read" in eff,
         "can_memory_write": is_owner or "memory:write" in eff,
         "can_transcript_read": is_owner or "transcript:read" in eff,
+        "can_sensitive_read": is_owner or "sensitive:read" in eff,
+        "can_sensitive_write": is_owner or "sensitive:write" in eff,
+        "can_sensitive_edit": is_owner or "sensitive:edit" in eff,
         "del_own": can_delete_own(type("P", (), {"scopes": eff})()),
         "del_any": can_delete_any(type("P", (), {"scopes": eff})()),
         "is_admin": is_owner or "admin" in eff,

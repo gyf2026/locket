@@ -211,14 +211,87 @@ def test_six_hour_review_uses_recent_agent_evidence(store: Store) -> None:
         occurred_at=NOW + timedelta(hours=1), ingested_at=NOW + timedelta(hours=2),
     )["memory_id"]
     fake = FakeChatClient([
-        "- 报告已提交", f'{{"reviews":[{{"item":1,"status":"completed","evidence":"{evidence}"}}]}}',
+        '{"items":[]}', f'{{"reviews":[{{"item":1,"status":"completed","evidence":"{evidence}"}}]}}',
     ])
     summarizer.chat = fake
     assert summarizer.review_tick(NOW + timedelta(hours=5)) == 0
     assert fake.requests == []
-    assert summarizer.review_tick(NOW + timedelta(hours=6)) == 1
+    assert summarizer.review_tick(NOW + timedelta(hours=6)) == 0
     assert "已提交最终报告" in fake.requests[0]["messages"][-1]["content"]
     item = store.list_commitments(status="open")["items"][0]
     assert item["review"] == {"status": "completed", "evidence_id": evidence} and not item["done"]
     store.set_commitment_done(f"m:{todo}", item["category"], item["item_key"], False, "owner")
     assert store.list_commitments(status="open")["items"][0]["review"] is None
+
+
+def test_reported_profile_requires_model_review(store: Store) -> None:
+    import json
+
+    from locket_server.llm import LLMError
+    from locket_server.service import MemoryService, PermissionDenied
+    from locket_server.store import Principal
+
+    service = MemoryService(store, SH, now_fn=lambda: NOW)
+    agent = Principal("agent", frozenset({"profile:read", "profile:write", "work:write"}))
+    service.report_work_progress(agent, project="Locket", summary="测试发布", occurred_at=NOW)
+    fact = {"category": "workflow", "key": "package_manager", "statement": "该项目通常用 uv",
+            "project": "Locket", "observed_at": NOW.isoformat()}
+    pending = service.report_user_profile(agent, [fact])["results"][0]
+    assert pending["status"] == "pending"
+    assert service.report_user_profile(agent, [fact])["results"][0] == pending
+    assert service.get_profile(agent, project="Locket")["facts"] == []
+
+    class Offline(FakeChatClient):
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            raise LLMError("offline")
+
+    summarizer = Summarizer(store, Offline([]), SH)
+    assert summarizer.run_profile(NOW, day=NOW.date()) is None
+    assert len(store.pending_profile_observations(NOW)) == 1
+
+    summarizer.chat = FakeChatClient([json.dumps({
+        "narrative": "工作中重视可复现的验证。",
+        "facts": [
+            {"observation_id": pending["observation_id"], "statement": "Locket 使用 uv 管理依赖"},
+            {"observation_id": 9999, "statement": "伪造事实"},
+        ],
+    })])
+    assert summarizer.run_profile(NOW, day=NOW.date()) == 1
+    assert not store.pending_profile_observations(NOW)
+    refined = service.get_profile(agent, project="Locket")
+    assert [item["statement"] for item in refined["facts"]] == ["Locket 使用 uv 管理依赖"]
+    profile_id = store.memories(kinds=["profile"], source_kind="system")[0].id
+    with pytest.raises(PermissionDenied):
+        service.update_memory(agent, profile_id, text="绕过整理", reason="测试")
+
+
+def test_recent_focus_validates_reports_scopes_and_expiration(store: Store) -> None:
+    import json
+
+    from locket_server.service import MemoryService, PermissionDenied
+    from locket_server.store import Principal
+
+    update = store.add_work_update(
+        source_name="codex", project="Locket", summary="重试构建前先检查签名",
+        occurred_at=NOW - timedelta(days=2), ingested_at=NOW,
+    )
+    fake = FakeChatClient([json.dumps({"items": [
+        {"report_id": update["update_id"], "summary": "核对安装包签名"},
+        {"report_id": 9999, "summary": "伪造来源"},
+    ]})])
+    summarizer = Summarizer(store, fake, SH)
+    assert summarizer.organize_now(NOW)["recent_focus"] == 1
+    service = MemoryService(store, SH, now_fn=lambda: NOW)
+    reader = Principal("reader", frozenset({"work:read"}))
+    assert "get_handoff" in service.get_my_permissions(reader)["allowed_tools"]
+    with pytest.raises(PermissionDenied):
+        service.get_recent_focus(Principal("profile-only", frozenset({"profile:read"})))
+    result = service.get_recent_focus(reader, project="Locket")
+    assert [(i["summary"], i["source"]) for i in result["items"]] == [("核对安装包签名", "codex")]
+    assert service.get_recent_focus(reader, project="Unknown")["items"] == []
+    assert result["items"][0]["memory_id"] == update["memory_id"]
+    summarizer.chat = FakeChatClient(['{"items":[{"report_id":9999,"summary":"无效"}]}'])
+    assert summarizer.organize_now(NOW + timedelta(hours=1))["recent_focus"] is None
+    assert service.get_recent_focus(reader, project="Locket") == result
+    expired = MemoryService(store, SH, now_fn=lambda: NOW + timedelta(days=14))
+    assert expired.get_recent_focus(reader)["items"] == []

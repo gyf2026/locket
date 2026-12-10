@@ -107,6 +107,16 @@ CREATE TABLE IF NOT EXISTS user_profile_facts (
 CREATE INDEX IF NOT EXISTS profile_facts_lookup ON user_profile_facts(status, category, scope_project_id);
 CREATE INDEX IF NOT EXISTS profile_facts_key ON user_profile_facts(fact_key, scope_project_id, status);
 
+CREATE TABLE IF NOT EXISTS profile_observations (
+    id INTEGER PRIMARY KEY,
+    source_name TEXT NOT NULL,
+    project_id INTEGER REFERENCES work_projects(id) ON DELETE CASCADE,
+    input_json TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    reviewed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS profile_observations_received ON profile_observations(received_at DESC);
+
 CREATE TABLE IF NOT EXISTS agent_sync_configs (
     token_name TEXT PRIMARY KEY,
     sync_on_turn INTEGER NOT NULL DEFAULT 0,
@@ -505,17 +515,18 @@ def compute_policy_version(
 
 
 _READ_TOOLS_BY_CAT: dict[str, tuple[str, ...]] = {
-    "profile": ("get_profile",),
-    "work": ("list_projects", "get_project_state", "find_activity"),
-    "commitments": ("list_commitments",),
-    "memory": ("get_timeline", "get_day", "search_memory"),
+    "profile": ("query_facts",),
+    "work": ("get_handoff", "query_facts"),
+    "commitments": ("query_facts", "list_changes"),
+    "memory": ("query_facts", "resolve_entity", "get_evidence"),
+    "transcript": ("search_transcript",),
 }
 
 _WRITE_TOOLS_BY_CAT: dict[str, tuple[str, ...]] = {
-    "work": ("report_work_progress",),
-    "profile": ("report_user_profile",),
-    "memory": ("add_observation",),
-    "commitments": ("set_commitment_done",),
+    "work": ("report", "update_fact"),
+    "profile": ("report", "update_fact"),
+    "memory": ("report", "update_fact"),
+    "commitments": ("report", "update_fact"),
 }
 
 _CAT_LABELS_ZH: dict[str, str] = {

@@ -29,6 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from .admin import OWNER, AdminService, OwnerOnly, UpstreamError
 from .config import ConsentRequired, UpdateConfig
 from .errors import Utf8JSONResponse, code_for_status, json_error
+from .context.api import context_routes
 from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
 from .updater import apply_mirror
 from .ingest import bearer_token
@@ -266,7 +267,7 @@ def _update_memory(service: MemoryService, p: Principal, b: dict[str, Any]) -> d
     return service.update_memory(
         p, str(b.get("id", "")), _str(b, "text"), _str(b, "title"), _list(b, "decisions"), _list(b, "my_todos"),
         _list(b, "their_commitments"), _list(b, "topics"), _list(b, "people"), _str(b, "reason") or "",
-        where=_str(b, "where"), next_steps=_list(b, "next_steps"),
+        where=_str(b, "where"), next_steps=_list(b, "next_steps"), user_edit=True,
     )  # fmt: skip
 
 
@@ -301,7 +302,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         )
         return {**res, "timezone": s.tz_name()}
 
-    return [
+    return context_routes(s) + [
         ("GET", "/session", lambda p, b: {"can_delete_day": {"owner", "delete"} <= p.scopes}),
         ("GET", "/settings", lambda p, b: a.get_settings(p)),
         ("GET", "/doctor", lambda p, b: a.doctor(p, probe=str(b.get("probe", "")).lower() in {"1", "true", "yes"})),
@@ -416,6 +417,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
         ("POST", "/general", lambda p, b: a.set_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
+        ("GET", "/memory_rules", lambda p, b: a.model_rules(p)),
+        ("POST", "/memory_rules", lambda p, b: a.save_model_rules(p, b.get("rules"))),
+        ("POST", "/memory_rules/reset", lambda p, b: a.reset_model_rules(p)),
+        ("GET", "/journal/recent-focus", lambda p, b: s.get_recent_focus(p, _str(b, "project") or "")),
         ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
             p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"))),  # fmt: skip
         ("GET", "/transcription/failures", lambda p, b: a.failed_transcriptions(p)),
@@ -476,7 +481,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, s, _str(b, "id") or "", _str(b, "note") or "")),
         ("POST", "/memories/update", lambda p, b: _update_memory(s, p, b)),
         ("GET", "/memories/history", lambda p, b: {"history": s.memory_history(p, str(b.get("id", "")))}),
-        ("POST", "/memories/revert", lambda p, b: s.revert_memory(p, str(b.get("id", "")), _int(b, "edit_id"))),
+        ("POST", "/memories/revert", lambda p, b: s.revert_memory(p, str(b.get("id", "")), _int(b, "edit_id"), user_edit=True)),
         ("POST", "/keep", lambda p, b: s.keep_audio(p, _ids(b), _bool(b, "keep") is not False)),
         ("POST", "/forget_range/preview", lambda p, b: s.preview_delete_range(
             p, str(b.get("since", "")), str(b.get("until", "")))),  # fmt: skip

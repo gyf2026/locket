@@ -41,5 +41,5 @@ def test_demo_end_to_end_with_fake_asr(tmp_path: Path, monkeypatch: pytest.Monke
     assert code == 0, text
     assert "老王说预算" in text
     assert "未配置 LLM" in text
-    assert "search_memory" in text and "add_observation -> m:" in text
+    assert "search_transcript" in text and "report -> fact:" in text
     assert (tmp_path / "demo" / "locket.sqlite3").exists()

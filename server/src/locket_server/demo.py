@@ -93,11 +93,11 @@ def run_demo(
         say(tr("  MCP 调用失败: ", "  MCP call failed: ") + f"{type(err).__name__}: {err}")
         return 1
     say(tr("  工具: ", "  Tools: ") + ', '.join(result['tools']))
-    say(tr(f"  get_current_context 返回 {len(result['context']['items'])} 条最近的记忆", f"  get_current_context returned {len(result['context']['items'])} recent items"))
-    say(f"  search_memory(\"{query}\"):")
+    say(tr(f"  query_facts 返回 {len(result['facts'])} 条事实", f"  query_facts returned {len(result['facts'])} facts"))
+    say(f"  search_transcript(\"{query}\"):")
     for hit in result["hits"] or [{"text": tr("(没有结果)", "(no results)"), "time": "", "source": ""}]:
         say(f"    {hit['time'][:16].replace('T', ' ')} {hit['source']}: {hit['text']}")
-    say(f"  add_observation -> {result['observation']}")
+    say(f"  report -> fact:{result['fact_id']}")
     say(tr(f"\n完成。演示数据在 {target},可以直接删除。", f"\nDone. Demo data is in {target}; you can delete it."))
     return 0
 
@@ -119,12 +119,15 @@ async def _query_over_mcp(token: str, query: str) -> dict[str, Any]:
     )
     async with Client(params) as client:
         tools = sorted(t.name for t in (await client.list_tools()).tools)
-        context = (await client.call_tool("get_current_context", {"minutes": 24 * 60})).structured_content
-        hits = (await client.call_tool("search_memory", {"query": query})).structured_content
-        obs = (await client.call_tool("add_observation", {"text": tr("用户运行了 Locket 演示", "The user ran the Locket demo")})).structured_content
+        hits = (await client.call_tool("search_transcript", {"query": query})).structured_content
+        rep = (await client.call_tool("report", {"items": [
+            {"type": "note", "statement": tr("用户运行了 Locket 演示", "The user ran the Locket demo")},
+        ]})).structured_content
+        facts = (await client.call_tool("query_facts", {"limit": 10})).structured_content
+    rep_items = (rep or {}).get("items") or [{}]
     return {
         "tools": tools,
-        "context": context or {"items": []},
+        "facts": (facts or {}).get("hits", []),
         "hits": (hits or {}).get("items", []),
-        "observation": (obs or {}).get("id"),
+        "fact_id": rep_items[0].get("fact_id"),
     }

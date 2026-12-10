@@ -1,0 +1,317 @@
+"""上下文层核心行为:上报、状态流转、冲突、权限、敏感、对象解析。"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from locket_server.context import ContextService, NotFound
+from locket_server.service import InvalidInput, PermissionDenied
+from locket_server.store import Principal, Store
+
+TZ = ZoneInfo("Asia/Shanghai")
+NOW = datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
+
+RW = frozenset({f"{c}:{a}" for c in ("work", "commitments", "profile", "memory") for a in ("read", "write")})
+
+
+def P(name: str, *extra: str, base: frozenset[str] = RW) -> Principal:
+    return Principal(name, frozenset(base | set(extra)))
+
+
+@pytest.fixture()
+def clock() -> dict[str, datetime]:
+    return {"now": NOW}
+
+
+@pytest.fixture()
+def svc(tmp_path, clock) -> ContextService:
+    store = Store(tmp_path / "t.sqlite3", tmp_path / "audio")
+    return ContextService(store, TZ, now_fn=lambda: clock["now"])
+
+
+def report_one(svc, p, **item):
+    item.setdefault("type", "event")
+    item.setdefault("statement", "测试事实")
+    res = svc.report(p, items=[item])
+    return res["items"][0]
+
+
+def test_report_creates_proposed_fact_with_evidence(svc):
+    a = P("agent-a")
+    r = svc.report(a, items=[{"type": "appointment", "statement": "周五和王总吃饭",
+                              "entities": [{"name": "王总", "kind": "person"}], "due_at": "2026-12-11T19:00"}])
+    item = r["items"][0]
+    assert item["stored"] and item["state"] == "proposed"
+    q = svc.query_facts(a, entity="王总")
+    assert q["resolution"]["status"] == "resolved"
+    hit = q["hits"][0]
+    assert hit["origin"] == "agent_reported" and hit["evidence_ids"] == [r["material_id"]]
+    ev = svc.get_evidence(a, r["material_id"])
+    assert "周五和王总吃饭" in ev["body"] and ev["fact_ids"] == [hit["id"]]
+
+
+def test_duplicate_report_is_idempotent(svc):
+    a = P("agent-a")
+    first = svc.report(a, items=[{"type": "note", "statement": "x 事项"}], occurred_at="2026-12-10T10:00")
+    second = svc.report(a, items=[{"type": "note", "statement": "x 事项"}], occurred_at="2026-12-10T10:00")
+    assert second["duplicate"] is True and second["material_id"] == first["material_id"]
+    assert len(svc.query_facts(a)["hits"]) == 1
+
+
+def test_secrets_are_redacted(svc):
+    a = P("agent-a")
+    report_one(svc, a, type="note", statement="token sk-abcdefghijklmnop1234 在这里")
+    assert "sk-abcdefghijklmnop1234" not in svc.query_facts(a)["hits"][0]["statement"]
+
+
+def test_future_event_at_rejected_but_due_at_allowed(svc):
+    a = P("agent-a")
+    with pytest.raises(InvalidInput):
+        svc.report(a, items=[{"type": "event", "statement": "未来", "event_at": "2027-01-01"}])
+    assert report_one(svc, a, type="todo", statement="交报告", due_at="2027-01-01")["stored"]
+
+
+def test_normal_token_cannot_confirm_but_admin_can(svc):
+    a, adm = P("agent-a"), P("admin-agent", "admin")
+    fid = report_one(svc, a, type="appointment", statement="周五聚餐")["fact_id"]
+    with pytest.raises(PermissionDenied):
+        svc.confirm_fact(a, fid)
+    assert svc.confirm_fact(adm, fid)["state"] == "confirmed"
+    with pytest.raises(PermissionDenied):
+        svc.update_fact(a, fid, statement="改掉")  # 已确认内容普通令牌不可改
+    assert svc.update_fact(adm, fid, statement="周五晚聚餐")["fact"]["statement"] == "周五晚聚餐"
+
+
+def test_reschedule_conflict_then_confirm_resolves(svc, clock):
+    a, adm = P("agent-a"), P("admin", "admin")
+    f1 = report_one(svc, a, type="appointment", statement="周三吃饭", topic_key="dinner-wang",
+                    entities=["王总"], event_at="2026-12-08T10:00")["fact_id"]
+    svc.confirm_fact(adm, f1)
+    clock["now"] = NOW + timedelta(days=1)
+    r2 = report_one(svc, a, type="appointment", statement="改到周五吃饭", topic_key="dinner-wang",
+                    entities=["王总"], event_at="2026-12-09T10:00")
+    assert r2["state"] == "proposed" and r2["conflict_of"] == f1
+    q = svc.query_facts(a, entity="王总", types=["appointment"])
+    states = {h["id"]: h["state"] for h in q["hits"]}
+    assert states[f1] == "disputed" and states[r2["fact_id"]] == "proposed"
+    assert any("冲突" in lead["why"] for lead in q["leads"])
+    svc.confirm_fact(adm, r2["fact_id"])
+    q = svc.query_facts(a, entity="王总", types=["appointment"])
+    assert [h["statement"] for h in q["hits"]] == ["改到周五吃饭"]
+
+
+def test_reject_restores_disputed_fact(svc, clock):
+    a, adm = P("agent-a"), P("admin", "admin")
+    f1 = report_one(svc, a, type="appointment", statement="周三吃饭", topic_key="k", event_at="2026-12-08T10:00")["fact_id"]
+    svc.confirm_fact(adm, f1)
+    r2 = report_one(svc, a, type="appointment", statement="改周五", topic_key="k", event_at="2026-12-09T10:00")
+    svc.confirm_fact(adm, r2["fact_id"], action="reject")
+    assert svc.repo.fact(f1)["state"] == "confirmed"
+
+
+def test_backfilled_old_fact_does_not_override_newer(svc):
+    a, adm = P("agent-a"), P("admin", "admin")
+    f_new = report_one(svc, a, type="appointment", statement="周五吃饭", topic_key="k", event_at="2026-12-09T10:00")["fact_id"]
+    svc.confirm_fact(adm, f_new)
+    old = report_one(svc, a, type="appointment", statement="周三吃饭(补录)", topic_key="k", event_at="2026-12-01T10:00")
+    assert old["state"] == "superseded"
+    assert svc.repo.fact(f_new)["state"] == "confirmed"
+    hits = svc.query_facts(a)["hits"]
+    assert [h["statement"] for h in hits] == ["周五吃饭"]
+
+
+def test_invalid_transitions(svc):
+    a, adm = P("agent-a"), P("admin", "admin")
+    fid = report_one(svc, a)["fact_id"]
+    svc.confirm_fact(adm, fid, action="reject")  # retracted
+    with pytest.raises(InvalidInput):
+        svc.update_fact(adm, fid, state="done")
+    with pytest.raises(PermissionDenied):
+        svc.update_fact(a, report_one(svc, a, statement="另一条")["fact_id"], state="confirmed")
+
+
+def test_done_hides_from_default_and_changes_logged(svc):
+    a = P("agent-a")
+    fid = report_one(svc, a, type="todo", statement="发报价")["fact_id"]
+    svc.update_fact(a, fid, state="done")
+    assert svc.query_facts(a)["hits"] == []
+    assert svc.query_facts(a, states=["done"])["hits"][0]["id"] == fid
+    ch = svc.list_changes(a)["changes"]
+    assert [c["to"] for c in ch if c["fact_id"] == fid] == ["proposed", "done"]
+    seq = ch[-1]["seq"]
+    assert svc.list_changes(a, since_seq=seq)["changes"] == []
+
+
+# ---- 权限与敏感 ----
+
+def test_category_permissions(svc):
+    w = P("work-only", base=frozenset({"work:read", "work:write"}))
+    with pytest.raises(PermissionDenied):
+        svc.report(w, items=[{"type": "preference", "statement": "喜欢茶"}])
+    a = P("agent-a")
+    report_one(svc, a, type="preference", statement="喜欢乌龙茶")
+    assert svc.query_facts(w)["hits"] == []
+
+
+def test_sensitive_scopes(svc):
+    plain = P("plain")
+    with pytest.raises(PermissionDenied) as e:
+        svc.report(plain, items=[{"type": "event", "statement": "体检血压偏高", "sensitivity": "sensitive"}])
+    assert e.value.code == "sensitive_not_allowed"
+
+    w = P("writer", "sensitive:write")
+    fid = report_one(svc, w, statement="体检血压偏高", sensitivity="sensitive")["fact_id"]
+    # 写权限不含读权限
+    assert svc.query_facts(w, text="血压")["hits"] == []
+    with pytest.raises(NotFound):
+        svc.update_fact(w, fid, state="done")
+    r = P("reader", "sensitive:read")
+    hits = svc.query_facts(r, text="血压")["hits"]
+    assert hits and hits[0]["sensitivity"] == "sensitive"
+    # 读不含改
+    with pytest.raises(PermissionDenied):
+        svc.update_fact(r, fid, statement="改")
+    e = P("editor", "sensitive:read", "sensitive:edit")
+    assert svc.update_fact(e, fid, statement="体检血压正常")["fact"]["statement"] == "体检血压正常"
+    assert svc.update_fact(e, fid, sensitivity="normal")["fact"].get("sensitivity") is None
+
+
+def test_sensitive_not_leaked_in_evidence_gaps_changes_candidates(svc):
+    w = P("writer", "sensitive:write")
+    res = svc.report(w, items=[{"type": "event", "statement": "和心理医生约诊", "sensitivity": "sensitive",
+                                "entities": [{"name": "李医生", "kind": "person"}]}])
+    mid = res["material_id"]
+    plain = P("plain")
+    with pytest.raises(NotFound):
+        svc.get_evidence(plain, mid)
+    assert svc.list_changes(plain)["changes"] == []
+    q = svc.query_facts(plain, entity="李医生")
+    assert q["hits"] == [] and q["resolution"]["status"] == "unmatched" and "candidates" not in q["resolution"]
+    assert svc.list_entities(plain)["entities"] == []
+    assert svc.query_facts(P("r", "sensitive:read"), entity="李医生")["hits"]
+
+
+def test_delete_permissions(svc):
+    a, b = P("agent-a", "delete:own"), P("agent-b", "delete:own")
+    fid = report_one(svc, a)["fact_id"]
+    with pytest.raises(PermissionDenied):
+        svc.delete_fact(b, fid)
+    svc.delete_fact(a, fid)
+    assert svc.query_facts(a)["hits"] == []
+    assert svc.repo.one("SELECT 1 FROM ctx_facts_fts WHERE rowid = ?", (fid,)) is None
+
+
+# ---- 对象解析 ----
+
+def test_same_name_is_ambiguous_then_context_resolves(svc):
+    a = P("agent-a")
+    with svc.store._tx() as c:
+        p1 = svc.repo.create_entity(c, kind="person", name="小王", now=NOW, attrs={"relation": "同事"})
+        p2 = svc.repo.create_entity(c, kind="person", name="小王", now=NOW, attrs={"relation": "邻居"})
+        proj = svc.repo.create_entity(c, kind="project", name="Locket", now=NOW)
+    svc.report(a, items=[{"type": "event", "statement": "小王评审了 Locket 设计", "entities": [
+        {"id": p1}, {"id": proj}]}])
+    svc.report(a, items=[{"type": "event", "statement": "小王借了我的梯子", "entities": [{"id": p2}]}])
+    q = svc.query_facts(a, entity="小王")
+    # 两者近期都有记录,分差不够 → ambiguous,不返回任何事实
+    assert q["resolution"]["status"] == "ambiguous" and q["hits"] == []
+    assert {c["attrs"]["relation"] for c in q["resolution"]["candidates"]} == {"同事", "邻居"}
+    # 带上共现对象后消歧
+    q = svc.query_facts(a, entity="小王", with_entities=["Locket"])
+    assert q["resolution"]["status"] == "resolved" and q["resolution"]["match"] == "context"
+    assert "Locket" in q["hits"][0]["statement"]
+    # 上报时遇到歧义,不静默绑定
+    res = svc.report(a, items=[{"type": "note", "statement": "x 备注", "entities": ["小王"]}])
+    assert res["items"][0]["error"] == "ambiguous_entity"
+
+
+def test_unmatched_does_not_substitute_similar(svc):
+    a = P("agent-a")
+    report_one(svc, a, statement="王总说周五有空", entities=[{"name": "王总", "kind": "person"}])
+    q = svc.query_facts(a, entity="王总监")
+    assert q["resolution"]["status"] == "unmatched" and q["hits"] == []
+    assert q["resolution"]["candidates"][0]["name"] == "王总"
+    assert q["gaps"][0]["type"] == "entity_unmatched"
+
+
+def test_alias_confirmation_and_merge(svc):
+    a, adm = P("agent-a"), P("admin", "admin")
+    r1 = report_one(svc, a, statement="老王今天来电", entities=[{"name": "老王", "kind": "person"}])
+    r2 = report_one(svc, a, statement="王总邮件", entities=[{"name": "王总", "kind": "person"}])
+    ids = {e["name"]: e["id"] for e in svc.list_entities(a)["entities"]}
+    # 未确认别名不参与精确层
+    with svc.store._tx() as c:
+        svc.repo.add_alias(c, ids["王总"], "王叔", confirmed=False)
+    assert svc.query_facts(a, entity="王叔")["resolution"]["status"] == "unmatched"
+    svc.confirm_alias(adm, ids["王总"], "王叔")
+    assert svc.query_facts(a, entity="王叔")["resolution"]["match"] == "alias"
+    with pytest.raises(PermissionDenied):
+        svc.merge_entities(a, ids["王总"], ids["老王"])
+    svc.merge_entities(adm, ids["王总"], ids["老王"])
+    q = svc.query_facts(a, entity="老王")
+    assert q["resolution"]["entity"]["id"] == ids["王总"] or q["resolution"]["status"] != "ambiguous"
+    assert {h["id"] for h in svc.query_facts(a, entity="王总")["hits"]} == {r1["fact_id"], r2["fact_id"]}
+
+
+# ---- 读取行为 ----
+
+def test_pagination_bounded_and_text_search(svc):
+    a = P("agent-a")
+    for i in range(30):
+        report_one(svc, a, statement=f"第{i}号会议纪要 预算讨论", event_at=f"2026-12-0{1 + i % 9}T10:00")
+    q = svc.query_facts(a, limit=10)
+    assert len(q["hits"]) == 10 and q["has_more"] and q["next_cursor"] == "o:10"
+    q2 = svc.query_facts(a, limit=10, cursor=q["next_cursor"])
+    assert {h["id"] for h in q["hits"]}.isdisjoint({h["id"] for h in q2["hits"]})
+    assert len(svc.query_facts(a, text="预算讨论", limit=50)["hits"]) == 30
+    assert svc.query_facts(a, text="会")["degraded"] == ["keyword_only"]  # 短词走 LIKE,且标注降级
+    with pytest.raises(InvalidInput):
+        svc.query_facts(a, cursor="bad")
+
+
+def test_pending_organize_gap_and_handoff(svc):
+    a = P("agent-a")
+    svc.report(a, text="今天聊了下个版本的计划", client="kiro")
+    q = svc.query_facts(a)
+    assert any(g["type"] == "pending_organize" for g in q["gaps"])
+
+    with svc.store._tx() as c:
+        proj = svc.repo.create_entity(c, kind="project", name="Locket", now=NOW, attrs={"repo": "github.com/x/locket"})
+        other = svc.repo.create_entity(c, kind="project", name="Other", now=NOW)
+    svc.report(a, items=[
+        {"type": "goal", "statement": "做跨 Agent 上下文", "entities": [{"id": proj}]},
+        {"type": "blocker", "statement": "等待评测集", "entities": [{"id": proj}]},
+        {"type": "next", "statement": "写 resolver", "entities": [{"id": proj}]},
+        {"type": "progress", "statement": "完成数据层", "entities": [{"id": proj}]},
+        {"type": "progress", "statement": "别的项目的进展", "entities": [{"id": other}]},
+    ])
+    h = svc.get_handoff(a, repo="https://github.com/x/locket.git")
+    assert h["project"]["name"] == "Locket"
+    assert h["blockers"][0]["statement"] == "等待评测集" and h["next"][0]["statement"] == "写 resolver"
+    assert [x["statement"] for x in h["recent_progress"]] == ["完成数据层"]
+    assert svc.get_handoff(a, project="不存在的项目")["gaps"][0]["type"] == "entity_unmatched"
+    with pytest.raises(PermissionDenied):
+        svc.get_handoff(P("p", base=frozenset({"memory:read"})))
+
+
+def test_metrics_and_feedback(svc):
+    a, adm = P("agent-a"), P("admin", "admin")
+    report_one(svc, a, entities=["张三"])
+    qid = svc.query_facts(a, entity="张三")["query_id"]
+    svc.query_facts(a, entity="不存在")
+    svc.mark_feedback(a, qid, "hit")
+    s = svc.metrics_summary(adm)["tools"]["query_facts"]
+    assert s["count"] == 2 and s["feedback"] == {"hit": 1} and "p95" in s["latency_ms"]
+    assert "entity_unmatched" in s["gaps"]
+    with pytest.raises(PermissionDenied):
+        svc.metrics_summary(a)
+
+
+def test_owner_has_all_powers(svc):
+    owner = Principal("web", frozenset({"owner"}))
+    fid = report_one(svc, owner, statement="私人", sensitivity="sensitive")["fact_id"]
+    assert svc.confirm_fact(owner, fid)["state"] == "confirmed"
+    assert svc.query_facts(owner)["hits"]

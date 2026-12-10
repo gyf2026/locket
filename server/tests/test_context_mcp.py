@@ -1,0 +1,121 @@
+"""上下文工具经 MCP 调用:参数、错误码、权限。"""
+
+from __future__ import annotations
+
+import json
+from zoneinfo import ZoneInfo
+
+import pytest
+from mcp import Client
+
+from locket_server.mcp_server import build_mcp
+from locket_server.service import MemoryService
+from locket_server.store import Principal, Store
+
+SH = ZoneInfo("Asia/Shanghai")
+RW = frozenset({f"{c}:{a}" for c in ("work", "commitments", "profile", "memory") for a in ("read", "write")})
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "db.sqlite3", tmp_path / "audio")
+    yield s
+    s.close()
+
+
+def payload(result) -> dict:  # noqa: ANN001
+    assert not result.is_error, result.content
+    return result.structured_content if result.structured_content is not None else json.loads(result.content[0].text)
+
+
+async def call(store, principal, tool, args):  # noqa: ANN001
+    mcp = build_mcp(MemoryService(store, SH), store.verify_token, principal)
+    async with Client(mcp) as client:
+        return await client.call_tool(tool, args)
+
+
+async def test_report_query_confirm_flow(store):
+    agent = Principal("kiro", RW)
+    admin = Principal("boss", RW | {"admin"})
+    r = payload(await call(store, agent, "report", {"items": [
+        {"type": "appointment", "statement": "周五和王总吃饭", "entities": ["王总"], "due_at": "2026-12-11T19:00"}]}))
+    fid = r["items"][0]["fact_id"]
+    q = payload(await call(store, agent, "query_facts", {"entity": "王总"}))
+    assert q["hits"][0]["state"] == "proposed" and q["resolution"]["status"] == "resolved"
+    denied = await call(store, agent, "confirm_fact", {"fact_id": fid})
+    assert denied.is_error and "confirm_denied" in denied.content[0].text
+    assert payload(await call(store, admin, "confirm_fact", {"fact_id": fid}))["state"] == "confirmed"
+    h = payload(await call(store, agent, "get_evidence", {"material_id": q["hits"][0]["evidence_ids"][0]}))
+    assert "王总" in h["body"]
+
+
+async def test_sensitive_rejected_without_scope_and_error_code(store):
+    agent = Principal("kiro", RW)
+    res = await call(store, agent, "report", {"items": [
+        {"type": "event", "statement": "体检异常", "sensitivity": "sensitive"}]})
+    assert res.is_error and "sensitive_not_allowed" in res.content[0].text
+    ok = await call(store, Principal("w", RW | {"sensitive:write"}), "report", {"items": [
+        {"type": "event", "statement": "体检异常", "sensitivity": "sensitive"}]})
+    assert payload(ok)["items"][0]["stored"]
+
+
+async def test_not_found_is_uniform(store):
+    agent = Principal("kiro", RW)
+    res = await call(store, agent, "get_evidence", {"material_id": 999})
+    assert res.is_error and "not_found" in res.content[0].text
+    res = await call(store, agent, "update_fact", {"fact_id": 999, "state": "done"})
+    assert res.is_error and "not_found" in res.content[0].text
+
+
+async def test_handoff_requires_work_read(store):
+    res = await call(store, Principal("p", frozenset({"memory:read"})), "get_handoff", {"project": "x"})
+    assert res.is_error and "work:read" in res.content[0].text
+
+
+async def test_permissions_matrix_and_allowed_tools(store):
+    p = Principal("agent", RW | {"sensitive:read", "sensitive:write"})
+    perms = payload(await call(store, p, "get_my_permissions", {}))
+    assert perms["sensitive"] == {"read": True, "write": True, "edit": False}
+    assert set(perms["allowed_tools"]) >= {
+        "get_my_permissions", "query_facts", "resolve_entity", "get_evidence", "get_handoff",
+        "list_changes", "report", "update_fact", "ack_sync_status",
+    }
+    assert "search_memory" not in perms["allowed_tools"]
+
+
+async def test_transcript_and_conversation_tools(store):
+    dev = store.ensure_source("desk", "device")
+    from datetime import timedelta
+    from locket_server.timeutil import utcnow
+    now = utcnow()
+    store.add_segment(dev, None, now - timedelta(minutes=2), now, "zh", "周三下午三点开会")
+    mid = store.add_memory(dev, "conversation", "讨论了周三开会", created_at=now)
+    only_work = Principal("w", frozenset({"work:read"}))
+    assert (await call(store, only_work, "search_transcript", {"query": "周三"})).is_error
+    only_tr = Principal("t", frozenset({"transcript:read"}))
+    assert (await call(store, only_tr, "get_conversation", {"id": f"m:{mid}"})).is_error
+    both = Principal("mt", frozenset({"memory:read", "transcript:read"}))
+    tr = payload(await call(store, both, "search_transcript", {"query": "周三"}))
+    assert tr["items"]
+    conv = payload(await call(store, both, "get_conversation", {"id": f"m:{mid}"}))
+    assert conv["memory"]["id"] == f"m:{mid}"
+
+
+async def test_resolve_changes_delete_and_policy_piggyback(store):
+    store.add_token("kiro", sorted(RW | {"delete:own"}), client="kiro", via="local")
+    store.upsert_sync_config("kiro", sync_on_turn=False, sync_scheduled=False)
+    kiro = Principal("kiro", RW | {"delete:own"})
+    r = payload(await call(store, kiro, "report", {"items": [
+        {"type": "progress", "statement": "完成了 MCP 精简", "entities": [{"name": "Locket", "kind": "project"}]}]}))
+    fid = r["items"][0]["fact_id"]
+    # 首次带未完成初始同步时 piggyback 下发 _locket_update
+    q = payload(await call(store, kiro, "query_facts", {"entity": "Locket"}))
+    assert "_locket_update" in q
+    res = payload(await call(store, kiro, "resolve_entity", {"name": "Locket"}))
+    assert res["resolution"]["status"] == "resolved"
+    ch = payload(await call(store, kiro, "list_changes", {"since_seq": 0}))
+    assert ch["changes"] and ch["next_seq"] >= 1
+    ho = payload(await call(store, kiro, "get_handoff", {"project": "Locket"}))
+    assert ho["recent_progress"][0]["id"] == fid
+    dl = payload(await call(store, kiro, "delete_fact", {"fact_id": fid}))
+    assert dl["deleted"] == fid

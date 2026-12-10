@@ -96,12 +96,14 @@ def test_update_activity_fields(service: MemoryService) -> None:
 async def test_mcp_activity_tools(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, KIRO)
     async with Client(mcp) as client:
-        r = await client.call_tool("log_activity", {"what": "接入 Locket", "where": "~/proj", "next_steps": ["测试"]})
+        r = await client.call_tool("report", {"items": [
+            {"type": "progress", "statement": "接入 Locket (~/proj)", "entities": [{"name": "Locket", "kind": "project"}]},
+        ]})
         assert not r.is_error, r.content
-        found = await client.call_tool("find_activity", {"client": "kiro"})
+        found = await client.call_tool("query_facts", {"entity": "Locket"})
         assert "接入 Locket" in found.content[0].text
-        timeline = await client.call_tool("get_timeline", {"date": "2026-12-04"})
-        assert "接入 Locket" in timeline.content[0].text
+        changes = await client.call_tool("list_changes", {"since_seq": 0})
+        assert "proposed" in changes.content[0].text
 
 
 def test_skill_file() -> None:
@@ -112,5 +114,6 @@ def test_skill_file() -> None:
     fields = dict(line.split(": ", 1) for line in head.group(1).splitlines() if ": " in line)
     assert fields["name"] == SKILL.parent.name == "locket"
     assert 0 < len(fields["description"]) <= 1024
-    for tool in ("log_activity", "find_activity", "get_timeline", "update_memory", "get_current_context", "search_memory"):
+    for tool in ("report", "query_facts", "resolve_entity", "get_evidence", "get_handoff", "list_changes",
+                 "update_fact", "confirm_fact", "delete_fact", "search_transcript"):
         assert f"`{tool}`" in text

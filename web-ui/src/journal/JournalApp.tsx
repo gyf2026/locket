@@ -11,8 +11,10 @@ import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type JournalView, type ParsedRoute } from "../router";
 import { AskView } from "./AskView";
 import { CommitmentsView } from "./CommitmentsView";
+import { ContextView } from "./ContextView";
 import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawer";
 import { PeopleView } from "./PeopleView";
+import { RecentFocusView } from "./RecentFocusView";
 import { ProfileView } from "./ProfileView";
 import { ProjectsView } from "./ProjectsView";
 import { SearchView } from "./SearchView";
@@ -95,8 +97,7 @@ export function JournalApp({
   const organizeDisabled =
     organizing ||
     !org?.enabled ||
-    org.busy ||
-    (!pendingCount && !refreshPendingCount);
+    org.busy;
 
   const handleRailOrganize = async () => {
     setOrganizing(true);
@@ -104,10 +105,14 @@ export function JournalApp({
       const res = await apiPost<{
         ok: boolean;
         summaries: number | null;
-        profile?: boolean;
+        profile?: number | null;
+        recent_focus?: number | null;
       }>("/api/admin/organize", {});
       const count = res.summaries ?? 0;
       toast(t("整理完成:新增 {0} 条记忆", count) + (res.profile ? t(",画像已更新") : ""));
+      if (res.profile === null || res.recent_focus === null) {
+        toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
+      }
       setRefreshSignal((n) => n + 1);
       await live.refreshNow();
     } catch (err) {
@@ -120,6 +125,8 @@ export function JournalApp({
   const renderView = (view: string) => {
     const r = routeFor(view);
     switch (view) {
+      case "context":
+        return <ContextView refreshSignal={refreshSignal + externalRefreshSignal} />;
       case "projects":
         return (
           <ProjectsView
@@ -164,6 +171,8 @@ export function JournalApp({
         );
       case "ask":
         return <AskView live={live} onInspect={handleInspect} />;
+      case "recent-focus":
+        return <RecentFocusView refreshSignal={refreshSignal} onInspect={handleInspect} />;
       case "profile":
         return <ProfileView updatedMemory={updatedMemory} onInspect={handleInspect} />;
       case "timeline":

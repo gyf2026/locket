@@ -693,7 +693,7 @@ def cmd_profile(args: argparse.Namespace, cfg: Config) -> int:
         s = Summarizer(store, chat, cfg.tzinfo(), settle=timedelta(0), vocabulary=cfg.summary_vocabulary)
         s.run_summary(now)
         n = s.run_profile(now, day=now.astimezone(cfg.tzinfo()).date())
-        latest = store.memories(kinds=["profile"], limit=1)
+        latest = store.memories(kinds=["profile"], limit=1, source_kind="system")
         print(latest[0].text if n and latest else "今天还没有可以提炼的摘要。")
         return 0
     finally:

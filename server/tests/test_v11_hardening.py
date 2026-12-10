@@ -156,7 +156,8 @@ def test_secret_redaction_across_write_endpoints(service: MemoryService, store: 
         p,
         facts=[{"category": "workflow", "statement": "使用 api_key=supersecret999 调用内网模型"}],
     )
-    assert "supersecret999" not in prof["results"][0]["fact"]["statement"]
+    assert prof["results"][0]["status"] == "pending"
+    assert "supersecret999" not in store.pending_profile_observations(service._now())[0]["statement"]
 
 
 def test_compact_handoff_and_recommended_since(service: MemoryService, store: Store) -> None:

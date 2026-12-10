@@ -207,9 +207,9 @@ async def test_mcp_tool_errors_carry_code(tmp_path: Path) -> None:
         service = MemoryService(store, utcnow().astimezone().tzinfo)  # type: ignore[arg-type]
         mcp = build_mcp(service, store.verify_token, Principal("t", frozenset({"read"})))
         async with Client(mcp) as client:
-            denied = await client.call_tool("report_user_profile", {"facts": []})
+            denied = await client.call_tool("report", {"items": [{"type": "note", "statement": "x"}]})
             assert denied.is_error and "[permission_denied]" in denied.content[0].text
-            invalid = await client.call_tool("get_day", {"date": "not-a-date"})
+            invalid = await client.call_tool("query_facts", {"since": "not-a-date"})
             assert invalid.is_error and "[invalid_input]" in invalid.content[0].text
     finally:
         store.close()

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import tomllib
@@ -17,6 +18,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from .asr_models import SENSEVOICE, SENSEVOICE_LANGUAGES, model_label
+from .memory_rules import DEFAULT_MEMORY_RULES, rule_overrides
 from .overlap import MergeConfig
 from .providers import ASR_PROVIDERS, infer_provider
 
@@ -54,7 +56,8 @@ DEFAULTS: dict[str, Any] = {
         "cloud": {"base_url": "", "model": "", "voice": "", "api_key_env": "", "consent": False},
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": "", "cache_minutes": 180},
-    "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15},
+    "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15,
+                  "model_rules": "{}", "repository_rules": "{}"},
     "access": {"public_url": "", "docker_lan_url": "", "require_token": False},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
@@ -188,6 +191,8 @@ class Config:
     summary_focus: str = ""
     summary_ignore: str = ""
     summary_gap_minutes: int = 15
+    memory_rules: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MEMORY_RULES))
+    custom_memory_rules: dict[str, str] = field(default_factory=dict)
     search: SearchConfig = field(default_factory=SearchConfig)
     merge: MergeConfig = field(default_factory=MergeConfig)
     updates: UpdateConfig = field(default_factory=UpdateConfig)
@@ -384,6 +389,9 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         summary_vocabulary=summary_vocabulary(m["summarize"]["vocabulary"]),
         summary_focus=_summary_rule_text(m["summarize"].get("focus", ""), "summarize.focus"),
         summary_ignore=_summary_rule_text(m["summarize"].get("ignore", ""), "summarize.ignore"),
+        memory_rules=DEFAULT_MEMORY_RULES | rule_overrides(json.loads(m["summarize"]["repository_rules"]))
+        | rule_overrides(json.loads(m["summarize"]["model_rules"])),
+        custom_memory_rules=rule_overrides(json.loads(m["summarize"]["model_rules"])),
         summary_gap_minutes=_summary_gap_minutes(m["summarize"].get("window_gap_minutes", 15)),
         search=_build_search(m["search"]),
         merge=MergeConfig(

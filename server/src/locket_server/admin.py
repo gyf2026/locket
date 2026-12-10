@@ -22,7 +22,12 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import json
+
+import httpx
+
 from .agent import MemoryAgent
+from .memory_rules import fetch_repository_rules, rule_overrides
 from .config import ESP32_CACHE_MAX_MINUTES, Config, ConsentRequired, in_container, is_local_url, public_https_origin, summary_vocabulary
 from .autostart import AutostartError
 from .autostart import current as autostart_current
@@ -1790,6 +1795,13 @@ class AdminService:
             work_res = wo.tick(now)
             result["work_projects"] = work_res.get("organized")
             result["merge_suggestions"] = work_res.get("suggestions")
+        co = getattr(self.rt, "context_organizer", None)
+        if co is not None and co.chat is not None:
+            from .context.organizer import sync_voice_memories
+
+            sync_voice_memories(self.rt.service.context)
+            ctx_res = co.tick(now)
+            result["context_materials"] = ctx_res.get("organized")
         self.store.add_admin_log(p.name, "organize_now", f"summaries={result['summaries']} profile={result['profile']}")
         return {"ok": True, **result, "pending": summarizer.pending()}
 
@@ -2328,6 +2340,32 @@ class AdminService:
         if not changes:
             raise InvalidInput("没有要修改的项")
         return self._patch(p, "set_general", changes, _detail(changes))
+
+    def model_rules(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        return {"rules": self.rt.cfg.memory_rules, "custom": list(self.rt.cfg.custom_memory_rules)}
+
+    def save_model_rules(self, p: Principal, rules: object) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            overrides = rule_overrides(rules)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        saved = self.rt.cfg.custom_memory_rules | overrides
+        self._patch(p, "save_model_rules", {"summarize.model_rules": json.dumps(saved, ensure_ascii=False)})
+        return self.model_rules(p)
+
+    def reset_model_rules(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        try:
+            rules = fetch_repository_rules()
+        except (ValueError, httpx.HTTPError):
+            raise InvalidInput("无法获取仓库最新规则，请稍后重试。") from None
+        self._patch(p, "reset_model_rules", {
+            "summarize.repository_rules": json.dumps(rules, ensure_ascii=False),
+            "summarize.model_rules": "{}",
+        })
+        return self.model_rules(p)
 
     def set_summarize_rules(
         self,

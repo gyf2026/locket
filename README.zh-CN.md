@@ -7,7 +7,7 @@
 
 Locket 既能听取你的日常语音（电脑麦克风、手机浏览器、ESP32 / 小智硬件或音频文件）并在**你自己的电脑上**完成本地转写与整理，也能汇聚你在多个 AI 编程助手（Kiro、Claude Code、Codex、Cursor、Antigravity 等）里的项目进展、决策与长期画像。所有能力通过标准 **MCP（stdio / Streamable HTTP）** 按细粒度权限提供，换一个助手也不用从头交代背景。
 
-[English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [Kiro 使用说明](docs/KIRO.md) · [更新日志](CHANGELOG.md)
+[English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [MCP 上下文开发设计](docs/MCP_CONTEXT_DESIGN.zh-CN.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [Kiro 使用说明](docs/KIRO.md) · [更新日志](CHANGELOG.md)
 
 > **Kiroween 2026 评审入口。** 请结合已提交的演示视频查看[参赛快照 `kiroween-submission`](https://github.com/gyf2026/locket/tree/kiroween-submission)。`main` 分支持续维护并发布[正式版本](https://github.com/gyf2026/locket/releases)。如需运行当年参赛版本，请检出 `kiroween-submission` 标签并按该版本说明安装。
 
@@ -40,21 +40,21 @@ Locket 既能听取你的日常语音（电脑麦克风、手机浏览器、ESP3
 - **录音与核心数据不出本机**：语音转写、声纹向量与语义索引默认全部在本地运行；录音原件默认保留 24 小时，可在「隐私与通用」调整。任何云端 ASR 或云端大模型均需用户明确同意后才启用。
 - **一套 MCP，全客户端热同步**：每个 Agent 使用独立令牌与最小权限。你在管理后台修改**全局 Agent 指令**、**单个 Agent 自定义提示词**或**同步策略**后，接入的客户端会在新会话或下次调用 MCP 工具时通过 `_locket_update`、`policy_version` 和 `pending_actions` 自动感知并更新，无需逐个重新复制提示词。
 - **首次全量、后续增量同步**：首次使用 Locket MCP 的 Agent（`sync_policy.sync_mode == "initial_full"`）会根据自己实际被授予的 `read` / `write` 数据范围（`profile`、`work`、`commitments`、`memory`、`transcript`）先完成一次基线全量同步，调用 `ack_sync_status(mode='initial_full', initial_sync_completed=True)` 确认后，自动切换为按 `sync_policy`（`recommended_since` 游标、每轮同步或定时汇总）运行增量同步。
-- **跨客户端接着上次做**：`get_handoff_context` 与 `report_work_progress` 按仓库规范化指纹和事件时间 `occurred_at` 重放项目状态；配套 `skills/locket/SKILL.md` 与脱敏采集约束让历史补录不会覆盖最新进展。
-- **结构化用户画像与纠错学习**：支持 `report_user_profile` 记录偏好、工作流、技术栈与约束，支持本人锁定事实（`verified_by_owner`）与冲突裁决；任何记忆可在控制台或通过 `update_memory` 更正，保留完整版本历史且支持恢复。
+- **跨客户端接着上次做**：`get_handoff` 与 `report` 按仓库规范化指纹与事件时间 `event_at` 排序，旧事补录不会覆盖最新已确认决定；读取路径不调用大模型，确定性实体解析在歧义时返回候选而不盲猜。
+- **材料 → 事实 → 依据与核对**：Agent 通过 `report` 上报结构化事实（默认 `proposed`）或自由文本，`admin` 令牌或网页用户本人通过 `confirm_fact` 确认；在网页「上下文与事实」可沿依据回看原记录、纠正状态、确认合并同名对象并查看只读观测指标。
 - **不需要硬件，也欢迎硬件**：仅电脑麦克风即可使用；手机扫码即可当无线拾音端；支持小智官方固件与刷好录音固件的 ESP32-S3 方盒，可在控制台查看连接方式、分段上传状态并下发离线缓存上限。
 
 ## 功能详解
 
-- **管理后台** `http://localhost:8765/`：中英文双语界面，覆盖概览、记忆与交谈、项目与画像、输入源与 ESP32 设备管理、声纹录入、Agent 与令牌、隐私与通用、系统（更新检查、导入导出迁移）。
+- **管理后台** `http://localhost:8765/`：中英文双语界面，覆盖概览、时间线、上下文与事实（事实与依据、项目交接、对象与合并、观测）、项目与待办、输入源与设备管理、声纹录入、Agent 与令牌、隐私与通用、系统（更新检查、导入导出迁移）。
 - **细粒度 MCP 权限模型**：
   - 信息分类独立控制 `read` / `write`：`profile`（用户画像与偏好）、`work`（跨客户端项目与工作进展）、`commitments`（待办、承诺与决定核销）、`memory`（日常摘要、交谈与观察）、`transcript`（原始语音转写与录音）。
+  - 敏感数据独立权限：`sensitive:write`（上报）、`sensitive:read`（读取）、`sensitive:edit`（修改），默认全关；网页由用户本人查看，敏感事实不折叠仅加标签。
   - 删除权限两级分离：`delete:own`（仅删当前令牌创建的记录）与 `admin` + `delete:any`（确认后删除任意来源）。
   - 服务端会在写入入库前自动拦截并脱敏常见 Token、API Key、带凭证 URL、私钥与长代码块。
 - **MCP 工具、资源与提示词清单**：
-  - **上下文与政策发现**：`get_my_permissions`、`get_handoff_context`、`get_current_context`、`ack_sync_status`；MCP Resources `locket://instructions/{lang}`、`locket://policy/{lang}`；MCP Prompt `locket_rules`。
-  - **跨客户端工作与画像**：`list_projects`、`get_project_state`、`report_work_progress`、`log_activity`、`find_activity`、`get_timeline`、`get_profile`、`report_user_profile`。
-  - **记忆检索与治理**：`search_memory`、`get_day`、`get_conversation`、`list_topics`、`list_people`、`get_status`、`list_sources`、`list_commitments`、`set_commitment_done`、`add_observation`、`update_memory`、`get_memory_history`、`revert_memory`、`forget`、`delete_work_update`、`delete_profile_fact`。
+  - **上下文与政策发现**：`get_my_permissions`、`get_status`、`list_sources`、`ack_sync_status`；MCP Resources `locket://instructions/{lang}`、`locket://policy/{lang}`；MCP Prompt `locket_rules`。
+  - **跨 Agent 上下文、取证与治理**：`report`、`query_facts`、`resolve_entity`、`get_evidence`、`get_handoff`、`list_changes`、`confirm_fact`（需 `admin`）、`update_fact`、`delete_fact`、`search_transcript`、`get_conversation`。
   - **管理能力（需 `admin`）**：`get_settings`、`pause_listening`、`set_mic`、`list_audio_devices`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`organize_now`、`get_connection_options`、`create_connection`、`list_connections`、`rotate_connection`、`revoke_connection`、`get_admin_log`。
 - **档案跨平台导入与导出**：在「系统 → 导入与导出」可按模块或日期导出 UTF-8 JSON 档案，在 macOS、Windows 与 Linux 之间无损迁移记忆、声纹样本和系统配置（密钥、令牌与原始录音需单独保管）。
 
@@ -128,6 +128,12 @@ uv run locket serve
 - **启动安全默认**：`sources.mic.auto_start` 与本地 ASR 自动下载默认关闭，启动后不会擅自开麦或占用大量带宽。需要本地转写时，前往控制台「语音识别」页按需选择 **SenseVoiceSmall-int8** 或 **Whisper** 模型下载（国内网络可直接切换 `hf-mirror.com` 镜像或设置 `HF_ENDPOINT=https://hf-mirror.com`）。
 - **打开管理后台**：`locket serve` 会打开 **http://localhost:8765/**（支持 `--no-browser`）。在概览页可选择记忆整理大模型（GLM、DeepSeek、OpenAI、OpenRouter 一键登录或本地 Ollama）并确认数据出站范围。
 - **声纹录入**：在「声纹」页录制通用样本，或从特定设备录音添加设备专用样本。随时可在页面顶部暂停全部或单个输入源。
+
+## 长期画像、近期关注与整理规则
+
+- **长期画像**保留稳定的偏好、习惯和约束。Agent 上报收到 `pending`，Locket 整理后才进入正式结果。已确认事实由用户管理。原有画像保留历史。
+- **跨 Agent 事实与依据层**：读取路径不调用大模型，Agent 用 `query_facts` / `get_handoff` / `get_evidence` 取证，用 `report` 上报结构化事实或自由文本。
+- 在「控制台 → 模型与处理 → 大模型整理规则」编辑摘要、长期画像、近期关注和待办复核的内置规则。保存后下一次整理使用新规则。点击「恢复仓库规则」会从官方仓库的 `main` 拉取最新规则，获取失败时继续使用已保存的规则。
 
 ## 版本更新与在线升级
 
