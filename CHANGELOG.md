@@ -8,7 +8,7 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 - Keep a task hidden across the timeline, task list, and recording card when the organized fact and extracted task share recording evidence. Search and restore still work.
 - Show inferred scene labels on organized recordings, including work chats, meetings, small talk, family conversations, and arguments.
-- Update the Xiaozhi Cube ESP32-S3 recorder with local VADNet speech detection, clearer listening and backend status, and improved SD cache recovery and upload handling.
+- Fix online update detection on Windows: select the backend package by exact name so firmware ZIPs in a release are never mistaken for it.
 
 ## [1.5.9] - 2026-12-11
 

@@ -252,8 +252,15 @@ def _select_release_assets(release: dict[str, Any], prefer_zip: bool) -> tuple[s
     sums_url = by_name.get("SHA256SUMS.txt", "")
 
     preferred_exts = (".zip", ".tar.gz", ".tgz") if prefer_zip else (".tar.gz", ".tgz", ".zip")
+    tag_name = str(release.get("tag_name") or "").strip()
+    for ext in preferred_exts:
+        # 优先精确匹配后端包，避免误选同扩展名的固件包（如 locket-vX-esp32s3-*.zip）
+        if (url := by_name.get(f"locket-{tag_name}{ext}")):
+            return f"locket-{tag_name}{ext}", url, sums_url
     for ext in preferred_exts:
         for name, url in by_name.items():
+            if "-esp32" in name:
+                continue
             if name.startswith("locket-") and name.endswith(ext) and url:
                 return name, url, sums_url
     tag = str(release.get("tag_name") or "release").strip()
