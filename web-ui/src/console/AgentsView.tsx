@@ -14,7 +14,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Shield,
+  Pencil,
   Sparkles,
   Trash2,
   Wand2,
@@ -1137,8 +1137,9 @@ export function AgentsView({ live }: AgentsViewProps) {
   const viaRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
 
-  // Edit modal (permissions + sync + prompt without rotation)
+  // Edit modal (name, permissions, sync and prompt without rotation)
   const [editingToken, setEditingToken] = useState<TokenInfo | null>(null);
+  const [editingName, setEditingName] = useState("");
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [editingDetail, setEditingDetail] = useState<ConnectionDetailResponse | null>(null);
   const [editingScopes, setEditingScopes] = useState<string[]>([]);
@@ -1208,7 +1209,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       const items = (tokRes.items ?? []).filter(token => !["macos", "windows", "desktop-console"].includes(token.client));
       setTokens(items);
       // 列表里已经没有的名字(已删除/已清理)，顺手丢掉缓存的密钥。
-      const alive = new Set(items.map((token) => token.name));
+      const alive = new Set(items.filter((token) => !token.revoked).map((token) => token.name));
       const keep = <T,>(prev: Record<string, T>): Record<string, T> => {
         const stale = Object.keys(prev).filter((name) => !alive.has(name));
         if (stale.length === 0) return prev;
@@ -1275,7 +1276,7 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   // Live preview prompt for Create form（WP9：带超时并丢弃过期响应）
   useEffect(() => {
-    if (!showCreatePreview) return;
+    if (!createOpen || preferredViaMode === "auto" || !showCreatePreview) return;
     let cancelled = false;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
@@ -1283,7 +1284,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       try {
         const res = await apiPost<{ zh: string; en: string }>(
           "/api/admin/connections/preview_prompt",
-          { scopes, sync_policy: syncPolicy, client, via },
+          { scopes, sync_policy: syncPolicy, client, via, name: name.trim() },
           undefined,
           controller.signal,
         );
@@ -1299,7 +1300,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [showCreatePreview, scopes, syncPolicy, client, via]);
+  }, [createOpen, preferredViaMode, showCreatePreview, scopes, syncPolicy, client, via, name]);
 
   // Live preview prompt for Edit Modal
   useEffect(() => {
@@ -1312,7 +1313,7 @@ export function AgentsView({ live }: AgentsViewProps) {
           sync_policy: editingSyncPolicy,
           client: editingDetail?.client ?? editingToken.client,
           via: editingDetail?.via ?? editingToken.via,
-          name: editingToken.name,
+          name: editingName.trim() || editingToken.name,
         });
         if (current) {
           setEditingGeneratedPrompt(res);
@@ -1327,6 +1328,7 @@ export function AgentsView({ live }: AgentsViewProps) {
     };
   }, [
     editingToken,
+    editingName,
     loadingDetail,
     editingScopes,
     editingSyncPolicy,
@@ -1377,8 +1379,9 @@ export function AgentsView({ live }: AgentsViewProps) {
     setScopes([...PERMISSION_PRESETS[0].scopes]);
     setSyncPolicy({ ...DEFAULT_SYNC_POLICY });
     setPublicAdminConfirmed(false);
-    // WP5：一键接入路径必须默认展开提示词预览。
-    setShowCreatePreview(presetMode === "auto");
+    setShowCreatePreview(false);
+    setCreatePreviewPrompt(null);
+    setLoadingCreatePreview(false);
     if (presetMode === "local" || presetMode === "auto") {
       setVia("local");
     } else if (presetMode === "remote") {
@@ -1418,7 +1421,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             "/api/admin/connections/apply_local",
             {
               client,
-              name,
+              name: name.trim(),
               scopes,
               sync_policy: syncPolicy,
               install_skill: true,
@@ -1524,6 +1527,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   const openEditModal = async (tok: TokenInfo) => {
     const requestId = ++detailRequestRef.current;
     setEditingToken(tok);
+    setEditingName(tok.name);
     setEditDirty(false);
     setLoadingDetail(true);
     setEditingDetail(null);
@@ -1598,15 +1602,17 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const handleSaveEdit = async () => {
-    if (!editingToken) return;
+    if (!editingToken || !editingName.trim()) return;
+    const oldName = editingToken.name;
     setSavingEdit(true);
     try {
       const res = await act(
         () =>
-          apiPost(
+          apiPost<{ name: string }>(
             "/api/admin/connections/update",
             {
-              name: editingToken.name,
+              name: oldName,
+              new_name: editingName.trim(),
               scopes: editingScopes,
               sync_policy: editingSyncPolicy,
               custom_prompt: {
@@ -1617,9 +1623,18 @@ export function AgentsView({ live }: AgentsViewProps) {
             undefined,
             AbortSignal.timeout(20000),
           ),
-        t("权限与提示词已更新，立即生效（令牌不变）"),
+        t("接入已更新，立即生效"),
       );
       if (res) {
+        if (res.name !== oldName) {
+          forgetTokenSecret(oldName);
+          setCreatedResult((prev) => prev?.name === oldName ? null : prev);
+          setModalResult((prev) => prev?.name === oldName ? null : prev);
+          setAppliedResult((prev) => prev?.connection.name === oldName
+            ? { ...prev, connection: { ...prev.connection, name: res.name } }
+            : prev);
+          if (editingToken.via === "local") setFirstCallName(res.name);
+        }
         setEditDirty(false);
         setEditingToken(null);
         await loadTokensAndLog();
@@ -1671,7 +1686,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       danger: true,
     });
     if (!ok) return;
-    await act(
+    const res = await act(
       () =>
         apiPost(
           "/api/admin/connections/revoke",
@@ -1681,8 +1696,13 @@ export function AgentsView({ live }: AgentsViewProps) {
         ),
       t("已删除"),
     );
-    forgetTokenSecret(tok.name);
-    await loadTokensAndLog();
+    if (res) {
+      forgetTokenSecret(tok.name);
+      setCreatedResult((prev) => prev?.name === tok.name ? null : prev);
+      setModalResult((prev) => prev?.name === tok.name ? null : prev);
+      setAppliedResult((prev) => prev?.connection.name === tok.name ? null : prev);
+      await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
+    }
   };
 
   // WP6：小眼睛显示/隐藏令牌(仅本机 owner)；旧版无 secret 时提示重新生成。
@@ -1825,7 +1845,6 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   const agentTokens = tokens.filter((tok) => !tok.device && !isPhoneToken(tok) && !isDesktopToken(tok));
   const liveTokens = agentTokens.filter((tok) => !tok.revoked);
-  const revokedCount = agentTokens.length - liveTokens.length;
 
   const activeEditPromptText =
     editingCustomPrompt[editPromptLang] ?? editingGeneratedPrompt[editPromptLang] ?? "";
@@ -1837,40 +1856,6 @@ export function AgentsView({ live }: AgentsViewProps) {
   }, [createdResult]);
 
   if (loadFailed) return <ConsoleLoadError retry={loadTokensAndLog} loading={loading} />;
-
-  // WP5：实时提示词预览(创建与一键接入共用)。
-  const renderPromptPreview = () => (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
-          <Sparkles className="h-3.5 w-3.5 text-[var(--accent-fg)]" aria-hidden="true" />
-          <span>{t("提示词预览（根据当前权限与同步策略自动生成）")}</span>
-          {loadingCreatePreview && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
-        </span>
-        <div className="flex items-center gap-1">
-          <Button
-            size="sm"
-            variant={promptLang === "zh" ? "primary" : "default"}
-            onClick={() => setPromptLang("zh")}
-          >
-            ZH
-          </Button>
-          <Button
-            size="sm"
-            variant={promptLang === "en" ? "primary" : "default"}
-            onClick={() => setPromptLang("en")}
-          >
-            EN
-          </Button>
-        </div>
-      </div>
-      {createPreviewPrompt ? (
-        <CopyBox text={createPreviewPrompt[promptLang] || ""} />
-      ) : (
-        <p className="m-0 text-xs text-[var(--text-muted)]">{t("正在生成提示词预览…")}</p>
-      )}
-    </div>
-  );
 
   return (
     <div className="space-y-4">
@@ -2260,8 +2245,8 @@ export function AgentsView({ live }: AgentsViewProps) {
                           ) : (
                             <div className="flex flex-col items-end gap-1.5">
                               <Button size="sm" onClick={() => openEditModal(tok)}>
-                                <Shield className="h-3 w-3" aria-hidden="true" />
-                                <span>{t("权限与提示词")}</span>
+                                <Pencil className="h-3 w-3" aria-hidden="true" />
+                                <span>{t("修改")}</span>
                               </Button>
                               <Button size="sm" onClick={() => handleRotate(tok)}>
                                 <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -2284,11 +2269,6 @@ export function AgentsView({ live }: AgentsViewProps) {
                 </tbody>
               </table>
             </div>
-            {revokedCount > 0 && (
-              <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("另有 {0} 份已删除的接入。", revokedCount)}
-              </p>
-            )}
           </div>
         ) : (
           <div className="space-y-2">
@@ -2303,11 +2283,6 @@ export function AgentsView({ live }: AgentsViewProps) {
                 </Button>
               }
             />
-            {revokedCount > 0 && (
-              <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("另有 {0} 份已删除的接入。", revokedCount)}
-              </p>
-            )}
           </div>
         )}
       </Card>
@@ -2591,8 +2566,18 @@ export function AgentsView({ live }: AgentsViewProps) {
         ) : preferredViaMode === "auto" ? (
           <div className="space-y-4">
             <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-              {t("一键接入会先确认权限与同步策略，再写入客户端配置并安装 Skill。请核对下方权限与提示词后确认。")}
+              {t("确认后会写入客户端配置并安装 Skill。接入完成后可复制同步提示词。")}
             </p>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">{t("标志")}</span>
+              <input
+                type="text"
+                className="lk-input w-full text-sm"
+                maxLength={40}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
             <PermissionPresetSelector scopes={scopes} onSelectPreset={handleCreatePresetSelect} />
             <PermissionGranularEditor scopes={scopes} onChange={handleCreateScopesChange} />
             <SyncPolicyEditor
@@ -2601,9 +2586,6 @@ export function AgentsView({ live }: AgentsViewProps) {
               isCloudLlm={isCloudLlm}
               onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
             />
-            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/30 p-3">
-              {renderPromptPreview()}
-            </div>
           </div>
         ) : (
         <div className="space-y-4">
@@ -2822,7 +2804,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         open={editingToken !== null}
         onClose={closeEdit}
         title={
-          editingToken ? `${t("权限与提示词")} · ${editingToken.name}` : t("权限与提示词")
+          editingToken ? `${t("修改接入")} · ${editingToken.name}` : t("修改接入")
         }
         maxWidthClass="max-w-3xl"
         footer={
@@ -2830,7 +2812,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             <Button onClick={closeEdit}>{t("取消")}</Button>
             <Button
               variant="primary"
-              disabled={savingEdit || loadingDetail}
+              disabled={savingEdit || loadingDetail || !editingName.trim()}
               onClick={handleSaveEdit}
             >
               {savingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
@@ -2847,8 +2829,22 @@ export function AgentsView({ live }: AgentsViewProps) {
         ) : (
           <div className="space-y-4">
             <Banner tone="info" className="text-xs">
-              {t("修改权限、同步规则或提示词均不会轮换令牌，客户端无需重新配置密钥。")}
+              {t("保存后客户端可以继续使用现有令牌。")}
             </Banner>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">{t("标志")}</span>
+              <input
+                type="text"
+                className="lk-input w-full text-sm"
+                maxLength={40}
+                value={editingName}
+                onChange={(e) => {
+                  setEditingName(e.target.value);
+                  setEditDirty(true);
+                }}
+              />
+            </label>
 
             <PermissionPresetSelector scopes={editingScopes} onSelectPreset={handleEditPresetSelect} />
             <PermissionGranularEditor scopes={editingScopes} onChange={handleEditScopesChange} />

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -392,18 +393,46 @@ def _dsh_merge_locket(entries: list[Any], token: str, url: str) -> list[Any]:
     return entries
 
 
-def _dsh_remove_locket(entries: list[Any]) -> tuple[list[Any], bool]:
+def _entry_token_hashes(entry: object) -> set[str]:
+    if not isinstance(entry, Mapping):
+        return set()
+    credentials = []
+    env = entry.get("env")
+    if isinstance(env, Mapping):
+        credentials.append(env.get("LOCKET_TOKEN"))
+    for key in ("headers", "http_headers"):
+        headers = entry.get(key)
+        if isinstance(headers, Mapping):
+            credentials.extend(
+                value.removeprefix("Bearer ") for name, value in headers.items()
+                if name.lower() == "authorization" and isinstance(value, str) and value.startswith("Bearer ")
+            )
+    args = entry.get("args")
+    if isinstance(args, list):
+        credentials.extend(
+            arg.removeprefix("Authorization: Bearer ") for arg in args
+            if isinstance(arg, str) and arg.startswith("Authorization: Bearer ")
+        )
+    return {hashlib.sha256(token.encode()).hexdigest() for token in credentials if isinstance(token, str)}
+
+
+def _dsh_remove_locket(
+    entries: list[Any], match_entry: Callable[[object], bool],
+) -> tuple[list[Any], bool]:
+    def matches(item: Any) -> bool:
+        return _dsh_item_is_locket(item) and match_entry(item.get("config"))
+
     removed = False
     kept_entries: list[Any] = []
     for op in entries:
         if isinstance(op, dict) and isinstance(op.get("insert"), list):
-            kept_items = [item for item in op["insert"] if not _dsh_item_is_locket(item)]
+            kept_items = [item for item in op["insert"] if not matches(item)]
             if len(kept_items) != len(op["insert"]):
                 removed = True
             if kept_items:
                 kept_entries.append({**op, "insert": kept_items})
             continue
-        if _dsh_item_is_locket(op):
+        if matches(op):
             removed = True
             continue
         kept_entries.append(op)
@@ -682,10 +711,18 @@ def preflight_client_config(
     already, can_auto_write, reason = _inspect_config(client, spec)
     if spec.config_path.exists() and not can_auto_write:
         raise InvalidInput(reason or f"配置文件 {spec.config_path} 无法安全合并")
+    configured_token_hashes: set[str] = set()
+    if already:
+        def collect_hashes(entry: object) -> bool:
+            configured_token_hashes.update(_entry_token_hashes(entry))
+            return False
+
+        _build_removed_content(client, spec, collect_hashes)
     return {
         "config_path": str(spec.config_path),
         "can_auto_write": can_auto_write,
         "already_configured": already,
+        "token_hashes": configured_token_hashes,
     }
 
 
@@ -780,24 +817,32 @@ def install_skill_for_client(
     return dest
 
 
-def _build_removed_content(client: str, spec: _TargetSpec) -> tuple[str | None, bool]:
+def _build_removed_content(
+    client: str, spec: _TargetSpec, match_entry: Callable[[object], bool],
+) -> tuple[str | None, bool]:
     """Return (new_text, removed) after stripping Locket's entry from the client's MCP config."""
     path = spec.config_path
     assert path is not None
     if not path.exists():
         return None, False
 
+    def matches(servers: object) -> bool:
+        return (
+            isinstance(servers, dict | Table) and SERVER_NAME in servers
+            and match_entry(servers[SERVER_NAME])
+        )
+
     if spec.config_format == "json":
         data = _parse_json_doc(path)
         removed = False
         if client == "openclaw":
             servers = _openclaw_servers(data)
-            if isinstance(servers, dict) and SERVER_NAME in servers:
+            if matches(servers):
                 servers.pop(SERVER_NAME, None)
                 removed = True
             # 顺带清理旧版本曾错误写入的顶层 mcpServers
             legacy = data.get("mcpServers")
-            if isinstance(legacy, dict) and SERVER_NAME in legacy:
+            if matches(legacy):
                 legacy.pop(SERVER_NAME, None)
                 removed = True
         else:
@@ -805,7 +850,7 @@ def _build_removed_content(client: str, spec: _TargetSpec) -> tuple[str | None, 
             servers = data.get(key)
             if servers is not None and not isinstance(servers, dict):
                 raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
-            if isinstance(servers, dict) and SERVER_NAME in servers:
+            if matches(servers):
                 servers.pop(SERVER_NAME, None)
                 removed = True
         if not removed:
@@ -817,7 +862,7 @@ def _build_removed_content(client: str, spec: _TargetSpec) -> tuple[str | None, 
         servers = doc.get("mcp_servers")
         if servers is not None and not isinstance(servers, dict | Table):
             raise InvalidInput(f"配置文件 {path} 的 mcp_servers 字段不是 TOML 表，已中止写入")
-        if isinstance(servers, dict | Table) and SERVER_NAME in servers:
+        if matches(servers):
             del servers[SERVER_NAME]
             return tomlkit.dumps(doc), True
         return None, False
@@ -825,7 +870,7 @@ def _build_removed_content(client: str, spec: _TargetSpec) -> tuple[str | None, 
     if spec.config_format == "yaml":
         if client == "deepseek-harness":
             entries = _parse_dsh_patch(path)
-            kept, removed = _dsh_remove_locket(entries)
+            kept, removed = _dsh_remove_locket(entries, match_entry)
             if not removed:
                 return None, False
             return yaml.safe_dump(kept, sort_keys=False, allow_unicode=True), True
@@ -833,7 +878,7 @@ def _build_removed_content(client: str, spec: _TargetSpec) -> tuple[str | None, 
         servers = data.get("mcp_servers")
         if servers is not None and not isinstance(servers, dict):
             raise InvalidInput(f"配置文件 {path} 的 mcp_servers 字段不是 YAML 映射，已中止写入")
-        if isinstance(servers, dict) and SERVER_NAME in servers:
+        if matches(servers):
             servers.pop(SERVER_NAME, None)
         else:
             return None, False
@@ -849,6 +894,7 @@ def remove_mcp_config(
     platform: str | None = None,
     env: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    token_hashes: set[str] | None = None,
 ) -> dict[str, Any]:
     """Safely remove Locket's MCP entry from the client's config file with backup and atomic write."""
     resolved_home = home if home is not None else Path.home()
@@ -870,8 +916,17 @@ def remove_mcp_config(
             "note": "该客户端不支持自动修改配置文件，请在客户端界面手动移除 Locket MCP 配置",
         }
 
+    removed_hashes: set[str] = set()
+
+    def match_entry(entry: object) -> bool:
+        hashes = _entry_token_hashes(entry)
+        if token_hashes is not None and not hashes.intersection(token_hashes):
+            return False
+        removed_hashes.update(hashes)
+        return True
+
     path = spec.config_path
-    new_text, removed = _build_removed_content(client, spec)
+    new_text, removed = _build_removed_content(client, spec, match_entry)
     if not removed or new_text is None:
         return {
             "config_path": str(path),
@@ -887,6 +942,7 @@ def remove_mcp_config(
         "config_path": str(path),
         "backup_path": str(backup_path),
         "removed": True,
+        "token_hashes": removed_hashes,
         "note": None,
     }
 

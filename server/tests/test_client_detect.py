@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tomllib
@@ -430,7 +431,9 @@ def test_remove_mcp_config_preserves_siblings_across_formats(tmp_path: Path) -> 
     codex_cfg.parent.mkdir(parents=True)
     codex_cfg.write_text("# header comment\n[mcp_servers.existing]\ncommand = 'foo'\n", encoding="utf-8")
     apply_mcp_config("codex", TOKEN, URL, home=tmp_path, platform="darwin", env={})
-    res_toml = remove_mcp_config("codex", home=tmp_path, platform="darwin", env={})
+    res_toml = remove_mcp_config(
+        "codex", home=tmp_path, platform="darwin", env={}, token_hashes={hashlib.sha256(TOKEN.encode()).hexdigest()},
+    )
     assert res_toml["removed"] is True
     after_toml_text = codex_cfg.read_text(encoding="utf-8")
     assert "# header comment" in after_toml_text
@@ -438,12 +441,19 @@ def test_remove_mcp_config_preserves_siblings_across_formats(tmp_path: Path) -> 
     assert "locket" not in after_toml["mcp_servers"]
     assert after_toml["mcp_servers"]["existing"]["command"] == "foo"
 
+    apply_mcp_config("codex", TOKEN, URL, home=tmp_path, platform="darwin", env={}, server_dir=SERVER_DIR)
+    assert remove_mcp_config(
+        "codex", home=tmp_path, platform="darwin", env={}, token_hashes={hashlib.sha256(TOKEN.encode()).hexdigest()},
+    )["removed"] is True
+
     # YAML (Hermes)
     hermes_cfg = tmp_path / ".hermes" / "config.yaml"
     hermes_cfg.parent.mkdir(parents=True)
     hermes_cfg.write_text("mcp_servers:\n  other_srv:\n    url: https://other.example\n", encoding="utf-8")
     apply_mcp_config("hermes", TOKEN, URL, home=tmp_path, platform="darwin", env={})
-    res_yaml = remove_mcp_config("hermes", home=tmp_path, platform="darwin", env={})
+    res_yaml = remove_mcp_config(
+        "hermes", home=tmp_path, platform="darwin", env={}, token_hashes={hashlib.sha256(TOKEN.encode()).hexdigest()},
+    )
     assert res_yaml["removed"] is True
     after_yaml = yaml.safe_load(hermes_cfg.read_text(encoding="utf-8"))
     assert "locket" not in after_yaml["mcp_servers"]
@@ -509,7 +519,40 @@ def test_rest_remove_local_connection(rt: Runtime, isolated_env: Path, monkeypat
     assert written["mcpServers"] == {"other": {"url": "https://keep"}}
     assert rt.store.verify_token(other_tok) is not None
     tokens_after = {t.name: t for t in rt.store.list_tokens()}
-    assert tokens_after["cursor"].revoked_at is not None
+    assert "cursor" not in tokens_after
 
     det_after = c.get("/api/admin/connections/detect_local").json()
     assert _by_client(det_after["local_clients"])["cursor"]["already_configured"] is False
+
+
+def test_manage_revoke_cleans_only_the_bound_local_entry(rt: Runtime, isolated_env: Path) -> None:
+    cfg = isolated_env / ".cursor" / "mcp.json"
+    cfg.parent.mkdir()
+    other_server = {"url": "https://keep.example/mcp"}
+    cfg.write_text(json.dumps({"mcpServers": {"other": other_server}}), encoding="utf-8")
+    client = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 5000))
+
+    def post(route: str, **body: Any) -> dict[str, Any]:
+        response = client.post("/api/admin/connections" + (f"/{route}" if route else ""), json=body, headers=W)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    manual = post("", client="cursor", name="manual-cursor", scopes=["read"])
+    local = post("apply_local", client="cursor", name="my-cursor", install_skill=False)["connection"]
+    assert local["name"] == "my-cursor"
+    assert post("update", name="my-cursor", new_name="renamed-cursor")["name"] == "renamed-cursor"
+    assert rt.store.verify_token(local["token"]).name == "renamed-cursor"
+
+    original_config = cfg.read_text(encoding="utf-8")
+    assert post("revoke", name=manual["name"])["config_removed"] is False
+    assert cfg.read_text(encoding="utf-8") == original_config
+    # A pre-upgrade installation has its credential in the file only.
+    with rt.store._tx() as connection:
+        connection.execute("DELETE FROM local_mcp_bindings")
+    rotated = post("rotate", name="renamed-cursor")
+    # The file still contains the credential installed by one-click setup.
+    assert post("revoke", name="renamed-cursor")["config_removed"] is True
+    assert json.loads(cfg.read_text(encoding="utf-8")) == {"mcpServers": {"other": other_server}}
+    assert rt.store.verify_token(rotated["token"]) is None
+    detected = client.get("/api/admin/connections/detect_local").json()
+    assert _by_client(detected["local_clients"])["cursor"]["already_configured"] is False

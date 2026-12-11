@@ -456,7 +456,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             bool(_bool(b, "confirm")), sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"))),  # fmt: skip
         ("POST", "/connections/update", lambda p, b: a.update_connection(
             p, str(b.get("name", "")), _list(b, "scopes"),
-            sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"))),  # fmt: skip
+            sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"), new_name=_str(b, "new_name"))),  # fmt: skip
         ("POST", "/connections/preview_prompt", lambda p, b: a.preview_connection_prompt(
             p, _list(b, "scopes") or [], sync_policy=b.get("sync_policy"),
             client=_str(b, "client"), via=_str(b, "via"), name=_str(b, "name"))),  # fmt: skip

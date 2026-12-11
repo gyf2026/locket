@@ -525,6 +525,8 @@ def compute_policy_version(
         "scopes": sorted(scopes),
         "sync_on_turn": bool(sync_cfg.get("sync_on_turn")),
         "sync_scheduled": bool(sync_cfg.get("sync_scheduled")),
+        # Refresh agents that saw the revoked policy before it included the cleanup action.
+        "schedule_ack_version": 2,
         "schedule_times": list(sync_cfg.get("schedule_times") or ["12:00", "18:00"]),
         "sync_profile_auto": bool(sync_cfg.get("sync_profile_auto")),
         "custom_zh": (sync_cfg.get("custom_prompt_zh") or "").strip(),
@@ -660,10 +662,8 @@ def compute_pending_actions(
                 }
             )
 
-    if scopes is not None and "work:write" not in expand_scopes(scopes):
-        return actions
-
-    want_sched = bool(sync_cfg.get("sync_scheduled"))
+    can_schedule = scopes is None or "work:write" in expand_scopes(scopes)
+    want_sched = can_schedule and bool(sync_cfg.get("sync_scheduled"))
     times = list(sync_cfg.get("schedule_times") or ["12:00", "18:00"])
     confirmed_at = sync_cfg.get("schedule_confirmed_at")
     applied_sched = sync_cfg.get("applied_sync_scheduled")
@@ -711,14 +711,21 @@ def compute_pending_actions(
             }
         )
     elif not want_sched and applied_sched is True:
+        if can_schedule:
+            reason = "Locket has turned off scheduled summary sync. " if en else "Locket 后台已关闭定时汇总同步。"
+        else:
+            reason = (
+                "This connection no longer has work:write for scheduled summary sync. "
+                if en else "此接入已失去定时汇总所需的 work:write 权限。"
+            )
         actions.append(
             {
                 "type": "disable_schedule",
                 "message": (
-                    "Locket has turned off scheduled summary sync. If authorized, disable the existing local task and then call "
+                    reason + "If authorized, disable the existing local task and then call "
                     "ack_sync_status(mode='scheduled', schedule_confirmed=False). Otherwise ask the user."
                     if en else
-                    "Locket 后台已关闭定时汇总同步。若用户已授权执行此变更，请停用客户端本地对应的任务，"
+                    reason + "若用户已授权执行此变更，请停用客户端本地对应的任务，"
                     "实际停用后调用 ack_sync_status(mode='scheduled', schedule_confirmed=False)。否则请先询问用户。"
                 ),
             }

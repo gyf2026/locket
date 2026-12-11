@@ -1739,12 +1739,20 @@ class MemoryService:
         cursor: str | None = None,
         note: str = "",
     ) -> dict[str, Any]:
+        can_schedule = has_scope(p, "work:write")
+        if not can_schedule and (schedule_confirmed is not None or applied_schedule_times is not None):
+            # A revoked writer can acknowledge removing its own task, but cannot change other sync state.
+            if (
+                schedule_confirmed is False and applied_schedule_times is None
+                and mode.strip().lower() in {"", "scheduled"}
+                and initial_sync_completed is None and cursor is None and not note
+            ):
+                disabled = self.store.ack_schedule_disabled(p.name, at=self._now())
+                if disabled is not None:
+                    return self._sync_config(disabled, principal=p)
+            raise PermissionDenied(f"令牌 {p.name} 没有 work:write 权限，只能确认已应用的定时同步任务已停用")
         if not (has_any_read(p) or has_any_write(p)):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 或 write 权限")
-        if (schedule_confirmed is not None or applied_schedule_times is not None) and not (
-            has_scope(p, "work:write") or has_scope(p, "profile:write")
-        ):
-            raise PermissionDenied(f"令牌 {p.name} 没有 work:write 或 profile:write 权限")
         plan = build_initial_sync_plan(p.scopes)
         try:
             res = self.store.ack_sync_status(

@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-11
+
+- Rename an external Agent connection without rotating its token; the rename keeps its sync policy and existing record ownership, and rejects names already in use.
+- Deleting a connection now removes only the client config entry that actually holds that token, and fully removes connections that own no history instead of leaving revoked entries behind.
+- Show the scheduled-sync cleanup action when an Agent loses `work:write`, and let it confirm the local task is disabled without regaining write access.
+- Clean up revoked local MCP connections that own no history when upgrading older databases.
+
 ## [1.5.2] - 2026-12-11
 
 - Search both corrected and original transcripts from MCP, with the same results as the journal and the original wording preserved.

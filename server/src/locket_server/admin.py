@@ -15,10 +15,12 @@ import io
 import os
 import re
 import shutil
+import threading
 import wave
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict
 from datetime import timedelta
+from functools import wraps
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -175,6 +177,15 @@ def _default_client(url: str, key: str | None, model: str) -> LLMProbe:
     return OpenAICompatClient(url, model, api_key=key, timeout_s=30.0)
 
 
+def _serialize_connection_changes(method: Callable[..., Any]) -> Callable[..., Any]:
+    @wraps(method)
+    def locked(self: AdminService, *args: Any, **kwargs: Any) -> Any:
+        with self._connection_lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
 class AdminService:
     def __init__(
         self,
@@ -189,6 +200,7 @@ class AdminService:
         autostart: Callable[[], Any] | None = None,
     ) -> None:
         self.store = store
+        self._connection_lock = threading.RLock()
         self.rt = runtime
         self._make_client = make_client or _default_client
         self._login = login or OpenRouterLogin()
@@ -780,7 +792,7 @@ class AdminService:
         return self.create_connection(p, "other", scopes, "local", name)
 
     def revoke_token(self, p: Principal, name: str) -> dict[str, Any]:
-        return self.revoke_connection(p, name)
+        return self.revoke_connection(p, name, purge_unused=False)
 
     # ---- MCP 接入管理(需求 25) ----
 
@@ -940,6 +952,7 @@ class AdminService:
         }
         return generated, effective
 
+    @_serialize_connection_changes
     def create_connection(
         self,
         p: Principal,
@@ -959,11 +972,11 @@ class AdminService:
         if via in {"public", "custom"} and ("admin" in scope_set or "delete:any" in scope_set) and not confirm:
             raise InvalidInput("公网接入带管理或跨来源删除权限:任何拿到令牌的人都能改你的 Locket 设置。确认风险后再创建(confirm)")
         name = (name or "").strip() or ("agent" if client == "other" else client)
-        if not TOKEN_NAME.match(name):
+        if not TOKEN_NAME.fullmatch(name):
             raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
         policy_args = _parse_sync_policy(sync_policy)
         prompt_args = _parse_custom_prompt(custom_prompt)
-        name = self._free_token_name(name)
+        name = self.store.free_token_name(name, mcp=True)
         token = self.store.add_token(name, scope_set, client=client, via=via, created_by=p.name)
         if policy_args or prompt_args:
             sync_config = self.store.upsert_sync_config(name, **policy_args, **prompt_args)
@@ -1029,6 +1042,7 @@ class AdminService:
             "llm_is_cloud": bool(self.rt.cfg.llm.enabled and not self.rt.cfg.llm.is_local),
         }
 
+    @_serialize_connection_changes
     def update_connection(
         self,
         p: Principal,
@@ -1036,39 +1050,41 @@ class AdminService:
         scopes: list[str] | None = None,
         sync_policy: dict[str, Any] | None = None,
         custom_prompt: dict[str, Any] | None = None,
+        new_name: str | None = None,
     ) -> dict[str, Any]:
         self._admin(p)
         info = self._mine(p, name)
-        effective_scopes: Iterable[str] = info.scopes
-        scopes_expanded = False
-        if scopes is not None:
-            scope_set = self._check_grant(p, scopes)
-            old_eff = expand_scopes(info.scopes)
-            new_eff = expand_scopes(scope_set)
-            added = {s for s in (new_eff - old_eff) if s.endswith((":read", ":write"))}
-            try:
-                self.store.update_token_scopes(name, scope_set)
-            except ValueError as err:
-                raise InvalidInput(str(err)) from None
-            effective_scopes = scope_set
-            if added:
-                # WP7:权限扩展出新的读写类别 → 清掉首次同步完成标记,生成补拉 pending_action。
-                scopes_expanded = True
-                self.store.reset_initial_sync(name)
+        target_name = name if new_name is None else new_name.strip()
+        if target_name != name and not TOKEN_NAME.fullmatch(target_name):
+            raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
+        if target_name != name and info.client in {"macos", "windows", "desktop-console"}:
+            raise InvalidInput("桌面录音令牌不能在这里修改标志")
+        scope_set = self._check_grant(p, scopes) if scopes is not None else None
+        effective_scopes = info.scopes if scope_set is None else scope_set
+        added = expand_scopes(effective_scopes) - expand_scopes(info.scopes)
+        scopes_expanded = any(scope.endswith((":read", ":write")) for scope in added)
         policy_args = _parse_sync_policy(sync_policy)
         prompt_args = _parse_custom_prompt(custom_prompt)
-        if policy_args or prompt_args:
-            sync = self.store.upsert_sync_config(name, **policy_args, **prompt_args)
-        else:
-            sync = self.store.get_sync_config(name)
         url, stdio = self._resolve_mcp_target(p, info.client, info.via)
-        generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio, name=name)
-        self.store.add_admin_log(p.name, "update_connection", f"name={name} scopes={','.join(sorted(effective_scopes))}")
+        try:
+            sync = self.store.update_mcp_connection(
+                name, target_name, scope_set, reset_initial_sync=scopes_expanded,
+                sync_changes={**policy_args, **prompt_args},
+            )
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio, name=target_name)
+        detail = f"name={name}"
+        if target_name != name:
+            detail += f" new_name={target_name}"
+        self.store.add_admin_log(p.name, "update_connection", f"{detail} scopes={','.join(sorted(effective_scopes))}")
         if getattr(self.rt, "mcp_notifier", None) is not None:
             self.rt.mcp_notifier.notify_changed(name)
+            if target_name != name:
+                self.rt.mcp_notifier.notify_changed(target_name)
         return {
             "ok": True,
-            "name": name,
+            "name": target_name,
             "scopes": sorted(effective_scopes),
             "sync_config": sync,
             "generated_prompt": generated,
@@ -1101,6 +1117,7 @@ class AdminService:
         generated, _ = self._build_prompts(scopes, fake_sync, url=url, stdio=stdio, name=name)
         return generated
 
+    @_serialize_connection_changes
     def rotate_connection(self, p: Principal, name: str, via: str | None = None) -> dict[str, Any]:
         """重新获取接入信息:生成新令牌,旧令牌立即失效。可以顺便换接入方式。"""
         self._admin(p)
@@ -1115,6 +1132,14 @@ class AdminService:
         client = info.client if info.client in CLIENTS else "other"
         target = via or info.via or "local"
         opt = self._option(p, client, target)
+        if "owner" in p.scopes and info.client in LOCAL_CLIENTS and not in_container():
+            # Record legacy installations before the credential in their config stops matching.
+            try:
+                config_hashes = preflight_client_config(info.client).get("token_hashes", set())
+            except InvalidInput:
+                config_hashes = set()
+            if config_hashes:
+                self.store.remember_local_mcp_binding(name, matching_hashes=config_hashes)
         token = self.store.rotate_token(name)
         if target != info.via:
             self.store.set_token_via(name, target)
@@ -1137,6 +1162,7 @@ class AdminService:
             raise InvalidInput("该令牌是旧版仅哈希保存,无法查看,请重新生成")
         return {"ok": True, "name": name, "token": secret, "client": found[0].client, "via": found[0].via}
 
+    @_serialize_connection_changes
     def cleanup_orphan_tokens(self, p: Principal) -> dict[str, Any]:
         """WP6:清理重复的本机接入令牌(同一 client+local 只保留最新一份)。"""
         self._owner(p, "清理孤儿令牌")
@@ -1169,11 +1195,25 @@ class AdminService:
             "admin": perms["admin"],
         }
 
-    def revoke_connection(self, p: Principal, name: str) -> dict[str, Any]:
+    @_serialize_connection_changes
+    def revoke_connection(self, p: Principal, name: str, *, purge_unused: bool = True) -> dict[str, Any]:
         self._admin(p)
-        self._mine(p, name)
-        was_desktop = self.store.token_client_type(name) in {"macos", "windows"}
-        self.store.revoke_token(name)
+        info = self._mine(p, name)
+        was_desktop = info.client in {"macos", "windows"}
+        was_device = any(d.name == name for d in self.store.list_devices())
+        removed: dict[str, Any] | None = None
+        if purge_unused and "owner" in p.scopes and info.client in LOCAL_CLIENTS and not in_container():
+            removed = remove_mcp_config(info.client, token_hashes=self.store.local_mcp_binding_hashes(name))
+
+        try:
+            if was_desktop or was_device or not purge_unused:
+                self.store.revoke_token(name)
+            else:
+                self.store.delete_mcp_connection(name)
+        except Exception:
+            if removed and removed["removed"]:
+                self._rollback_applied_config({**removed, "auto_written": True})
+            raise
         if was_desktop:
             if self.store.token_client_type(f"{name}-ui") == "desktop-console":
                 self.store.revoke_token(f"{name}-ui")
@@ -1183,7 +1223,7 @@ class AdminService:
             if self.rt.sources is not None:
                 self.rt.sources.set_local_client(self.store.active_local_desktop_recorder())
         self.store.add_admin_log(p.name, "revoke_connection", f"name={name}")
-        return {"ok": True}
+        return {"ok": True, "config_removed": bool(removed and removed["removed"])}
 
     def detect_local_clients(self, p: Principal) -> dict[str, Any]:
         """探测本机已安装的 AI 客户端与 IDE 及其配置/Skill 状态。"""
@@ -1214,6 +1254,7 @@ class AdminService:
         except OSError:
             pass
 
+    @_serialize_connection_changes
     def apply_local_connection(
         self,
         p: Principal,
@@ -1234,23 +1275,21 @@ class AdminService:
         if client not in LOCAL_CLIENTS:
             raise InvalidInput(f"{client} 为线上客户端，请使用常规创建接入流程")
         target_scopes = scopes if scopes is not None else ["read", "write"]
-        preflight_client_config(client)
-        # WP6 幂等:同一 client + via=local 已有未吊销的令牌则复用(rotate),不再新建,避免孤儿。
-        reused: TokenInfo | None = None
-        if via == "local" and "owner" in p.scopes:
-            device_names = {d.name for d in self.store.list_devices()}
-            reused = next(
-                (
-                    t for t in self.store.list_tokens()
-                    if not t.revoked_at and t.name != "owner" and t.client == client
-                    and t.via == "local" and t.name not in device_names
-                ),
-                None,
-            )
+        disk_hashes = preflight_client_config(client).get("token_hashes", set())
+        # 只复用配置文件实际引用的接入，避免轮换同客户端的其他令牌。
+        reused = next(
+            (
+                t for t in self.store.list_tokens()
+                if disk_hashes and not t.revoked_at and "owner" not in t.scopes and t.client == client
+                and self.store.local_mcp_binding_hashes(t.name).intersection(disk_hashes)
+            ),
+            None,
+        )
         if reused is not None:
-            if scopes is not None or sync_policy is not None:
-                self.update_connection(p, reused.name, scopes, sync_policy=sync_policy)
-            conn = self.rotate_connection(p, reused.name, via)
+            target_name = name.strip() or reused.name
+            if scopes is not None or sync_policy is not None or target_name != reused.name:
+                self.update_connection(p, reused.name, scopes, sync_policy=sync_policy, new_name=target_name)
+            conn = self.rotate_connection(p, target_name, via)
         else:
             conn = self.create_connection(
                 p, client, target_scopes, via=via, name=name, confirm=confirm, sync_policy=sync_policy,
@@ -1266,10 +1305,12 @@ class AdminService:
                 stdio=bool(opt.get("stdio")),
             )
             skill_path = install_skill_for_client(client) if install_skill else None
+            if written["auto_written"]:
+                self.store.remember_local_mcp_binding(conn["name"])
         except Exception:
             # WP6 事务化:配置或 Skill 失败 → 还原配置备份并吊销刚生成的令牌,不留残留。
             self._rollback_applied_config(written)
-            self.store.revoke_token(conn["name"])
+            self.store.delete_mcp_connection(conn["name"])
             raise
         self.store.add_admin_log(
             p.name,
@@ -1289,6 +1330,7 @@ class AdminService:
             },
         }
 
+    @_serialize_connection_changes
     def remove_local_connection(
         self,
         p: Principal,
@@ -1308,12 +1350,14 @@ class AdminService:
 
         removed = remove_mcp_config(client)
         revoked_tokens: list[str] = []
-        # WP6:仅当确实从配置里移除了条目,才精确吊销该 client 的 via=local 令牌;
-        # 未移除(removed=False)时由前端提示用户手动删除令牌,后端不误吊销。
-        if revoke_tokens and removed.get("removed"):
+        removed_hashes = removed.get("token_hashes", set())
+        if revoke_tokens and removed_hashes:
             for tok in self.store.list_tokens():
-                if not tok.revoked_at and tok.name != "owner" and tok.client == client and tok.via == "local":
-                    self.store.revoke_token(tok.name)
+                if (
+                    not tok.revoked_at and "owner" not in tok.scopes and tok.client == client
+                    and self.store.local_mcp_binding_hashes(tok.name).intersection(removed_hashes)
+                ):
+                    self.store.delete_mcp_connection(tok.name)
                     revoked_tokens.append(tok.name)
 
         skill_res: dict[str, Any] = {

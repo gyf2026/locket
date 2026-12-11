@@ -272,7 +272,9 @@ def build_mcp(
 
     @mcp.tool(
         description="确认或回传客户端同步策略执行状态(首次全量基线同步完成后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
-        "或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。需要任意 read 或 write 权限(定时确认需 work:write 或 profile:write)。"
+        "或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。"
+        "需任意 read 或 write 权限，启用或更新定时任务需 work:write。撤权后可单独传 mode='scheduled' 与 "
+        "schedule_confirmed=false，确认已应用的定时任务已停用。"
     )
     def ack_sync_status(
         ctx: Context,

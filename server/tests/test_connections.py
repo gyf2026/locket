@@ -19,7 +19,7 @@ from locket_server.asr import FakeASR
 from locket_server.config import load_config
 from locket_server.mcp_server import build_mcp
 from locket_server.service import InvalidInput, PermissionDenied
-from locket_server.store import Principal
+from locket_server.store import Principal, Store
 
 AGENT = Principal("ops-agent", frozenset({"read", "write", "delete", "admin"}))
 W = {"X-Locket-Admin": "1"}
@@ -139,6 +139,56 @@ def test_update_rotate_revoke(rt: Runtime) -> None:
     assert rt.store.verify_token(again["token"]) is None
     with pytest.raises(InvalidInput):
         admin.rotate_connection(OWNER, "cursor")
+
+
+def test_rename_preserves_sync_and_record_ownership(rt: Runtime) -> None:
+    admin = make_admin(rt)
+    conn = admin.create_connection(
+        OWNER, "cursor", ["memory:read", "delete:own"], name="original",
+        sync_policy={"sync_on_turn": False}, custom_prompt={"zh": "自定义指令"},
+    )
+    admin.create_connection(OWNER, "cursor", ["read"], name="taken")
+    rt.store.ensure_source("original", "agent")
+    with pytest.raises(InvalidInput):
+        admin.update_connection(OWNER, "original", ["read"], new_name="taken")
+    old_principal = rt.store.verify_token(conn["token"])
+    assert old_principal is not None and old_principal.scopes == {"memory:read", "delete:own"}
+
+    updated = admin.update_connection(OWNER, "original", new_name="renamed")
+    principal = rt.store.verify_token(conn["token"])
+    assert principal is not None and principal.name == "renamed"
+    assert rt.service.get_my_permissions(principal)["principal"] == "renamed"
+    assert updated["sync_config"]["token_name"] == "renamed"
+    assert updated["sync_config"]["custom_prompt_zh"] == "自定义指令"
+    assert rt.store.get_sync_config("original")["custom_prompt_zh"] is None
+    assert {source.name for source in rt.store.list_sources()} >= {"renamed"}
+
+    admin.revoke_connection(OWNER, "renamed")
+    assert rt.store.verify_token(conn["token"]) is None
+    assert rt.store.get_token_secret("renamed") is None
+    assert any(t.name == "renamed" and t.revoked_at for t in rt.store.list_tokens())
+    assert admin.create_connection(OWNER, "cursor", ["delete:own"], name="renamed")["name"] == "renamed-2"
+
+
+def test_legacy_deleted_connections_keep_only_names_that_own_history(tmp_path: Path) -> None:
+    db = tmp_path / "legacy.db"
+    old = Store(db, tmp_path / "audio")
+    old.add_token("unused", ["read"], client="cursor", via="local")
+    old.add_token("has-history", ["read"], client="cursor", via="local")
+    old.ensure_source("has-history", "agent")
+    old.revoke_token("unused")
+    old.revoke_token("has-history")
+    with old._tx() as connection:
+        connection.execute("DROP TABLE local_mcp_bindings")
+    old.close()
+
+    upgraded = Store(db, tmp_path / "audio")
+    try:
+        assert [row.name for row in upgraded.list_tokens()] == ["has-history"]
+        assert upgraded.get_token_secret("has-history") is None
+        assert [row.name for row in upgraded.list_sources()] == ["has-history"]
+    finally:
+        upgraded.close()
 
 
 def test_validation(rt: Runtime) -> None:

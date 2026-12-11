@@ -109,7 +109,7 @@ def can_delete_source(p: PrincipalLike, source_name: str) -> bool:
     return source_name == p.name and can_delete_own(p)
 
 
-def allowed_mcp_tools(p: PrincipalLike) -> list[str]:
+def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> list[str]:
     """返回当前令牌有权调用的 MCP 工具清单。"""
     eff = expand_scopes(p.scopes)
     is_owner = OWNER_SCOPE in eff
@@ -134,7 +134,7 @@ def allowed_mcp_tools(p: PrincipalLike) -> list[str]:
         tools.append("report")
     if fact_edit:
         tools.append("update_fact")
-    if is_owner or any_read or has_any_write(p):
+    if is_owner or any_read or has_any_write(p) or schedule_cleanup:
         tools.append("ack_sync_status")
     if fact_edit and (can_delete_own(p) or can_delete_any(p)):
         tools.append("delete_fact")
@@ -184,6 +184,9 @@ def describe_permissions(
         return summary
     summary["raw_scopes"] = sorted(p.scopes)
     summary["effective_scopes"] = sorted(eff)
-    summary["allowed_tools"] = allowed_mcp_tools(p)
+    schedule_cleanup = bool(
+        sync_config and sync_config.get("applied_sync_scheduled") and not sync_config.get("sync_scheduled")
+    )
+    summary["allowed_tools"] = allowed_mcp_tools(p, schedule_cleanup=schedule_cleanup)
     summary["sync_policy"] = sync_config
     return summary

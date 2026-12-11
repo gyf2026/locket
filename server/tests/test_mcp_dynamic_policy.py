@@ -6,17 +6,21 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
 
 from locket_server.admin import AdminService, OwnerOnly
 from locket_server.app import build_runtime, create_app
+from locket_server.asr import FakeASR
 from locket_server.config import load_config
 from locket_server.connect import agent_prompt, build_runtime_instructions
 from locket_server.mcp_server import build_mcp
@@ -235,6 +239,76 @@ async def test_stdio_policy_uses_current_scopes_and_rejects_revoked_token(store:
         assert revoked.is_error and "token_invalid" in revoked.content[0].text
 
 
+@pytest.mark.parametrize(
+    ("remaining_scopes", "turn_off_schedule", "refresh_tool"),
+    [
+        (["work:read"], True, "query_facts"),
+        (["work:read", "profile:write"], False, "query_facts"),
+        (["admin"], False, "get_status"),
+    ],
+    ids=["read-only", "other-write-scope", "admin-only"],
+)
+async def test_revoke_work_write_sends_schedule_cleanup_and_accepts_ack(
+    tmp_path: Path, remaining_scopes: list[str], turn_off_schedule: bool, refresh_tool: str,
+) -> None:
+    cfg = replace(load_config(tmp_path / "locket.toml"), data_dir=tmp_path / "data")
+    rt = build_runtime(cfg, asr=FakeASR(), chat=None)
+    app = create_app(rt)
+    admin_headers = {"X-Locket-Admin": "1"}
+    base = "http://localhost:8765"
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=base,
+    ) as console:
+        created = await console.post(
+            "/api/admin/connections",
+            json={
+                "client": "codex", "name": "schedule-test", "scopes": [*remaining_scopes, "work:write"],
+                "sync_policy": {"sync_scheduled": True, "schedule_times": ["18:00"]},
+            },
+            headers=admin_headers,
+        )
+        assert created.status_code == 200, created.text
+        token = created.json()["token"]
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), headers={"Authorization": f"Bearer {token}"},
+        ) as http, Client(streamable_http_client(f"{base}/mcp", http_client=http)) as agent:
+            ack_tool = "ack_sync_status"
+            enabled = {"mode": "scheduled", "schedule_confirmed": True, "applied_schedule_times": ["18:00"]}
+            disabled = {"mode": "scheduled", "schedule_confirmed": False}
+            before = _payload(await agent.call_tool("get_my_permissions", {}))
+            assert "configure_schedule" in {item["type"] for item in before["pending_actions"]}
+            assert _payload(await agent.call_tool(ack_tool, enabled))["applied_sync_scheduled"] is True
+
+            changes = {"name": "schedule-test", "scopes": remaining_scopes}
+            if turn_off_schedule:
+                changes["sync_policy"] = {"sync_scheduled": False}
+            response = await console.post("/api/admin/connections/update", json=changes, headers=admin_headers)
+            assert response.status_code == 200, response.text
+            update = _payload(await agent.call_tool(refresh_tool, {}))["_locket_update"]
+            assert "work:write" not in update["scopes"]
+            assert update["sync_policy"]["sync_scheduled"] is False
+            assert ack_tool in update["allowed_tools"]
+            actions = {item["type"]: item["message"] for item in update["pending_actions"]}
+            assert "停用" in actions["disable_schedule"]
+            assert "work:write" in actions["disable_schedule"]
+            assert "schedule_confirmed=False" in actions["disable_schedule"]
+            assert not {"configure_schedule", "update_schedule"} & actions.keys()
+
+            assert (await agent.call_tool("report", {
+                "items": [{"type": "progress", "statement": "Scheduled work report"}],
+            })).is_error
+            assert (await agent.call_tool(ack_tool, enabled)).is_error
+            assert (await agent.call_tool(ack_tool, {**disabled, "initial_sync_completed": True})).is_error
+            for _ in range(2):
+                receipt = _payload(await agent.call_tool(ack_tool, disabled))
+                assert receipt["applied_sync_scheduled"] is False
+                assert receipt["schedule_confirmed_at"] is None
+                assert receipt["applied_schedule_times"] is None
+            final = _payload(await agent.call_tool("get_my_permissions", {}))
+            assert not {"disable_schedule", "configure_schedule"} & {item["type"] for item in final["pending_actions"]}
+            assert final["sync_policy"]["sync_scheduled"] is False
+
+
 async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: Store) -> None:
     store.add_token("reader-agent", ["profile:read", "work:read"], client="cursor")
     store.upsert_sync_config("reader-agent", sync_scheduled=True, sync_on_turn=True)
@@ -265,6 +339,10 @@ async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: 
         # Read-only agent cannot confirm schedule, but CAN confirm initial full sync completion
         bad_sched = await client.call_tool("ack_sync_status", {"mode": "scheduled", "schedule_confirmed": True})
         assert bad_sched.is_error
+        never_configured = await client.call_tool(
+            "ack_sync_status", {"mode": "scheduled", "schedule_confirmed": False},
+        )
+        assert never_configured.is_error
 
         acked = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_full", "initial_sync_completed": True}))
         assert acked["sync_mode"] == "incremental"

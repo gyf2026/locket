@@ -14,13 +14,14 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
 from . import db_crypto
+from .connect import CLIENTS
 from .context.review import queue_voice_window, save_transcript_proposals
 from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
@@ -302,6 +303,10 @@ CREATE TABLE IF NOT EXISTS tokens (
     created_by TEXT NOT NULL DEFAULT '',
     secret TEXT
 );
+CREATE TABLE IF NOT EXISTS local_mcp_bindings (
+    token_id INTEGER PRIMARY KEY REFERENCES tokens(id) ON DELETE CASCADE,
+    config_token_hash TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
     at TEXT NOT NULL,
@@ -537,6 +542,9 @@ class Store:
         self._configure()
         check_fts_support(self._conn)
         migrated = self._migrate()
+        has_mcp_bindings = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_mcp_bindings'"
+        ).fetchone()
         self._conn.executescript(SCHEMA)
         self._conn.executescript(CONTEXT_SCHEMA)
         self._migrate_voiceprints()
@@ -548,6 +556,10 @@ class Store:
                 "UPDATE tokens SET scopes = 'admin,delete,owner,read,write'"
                 " WHERE client = 'desktop-console' AND revoked_at IS NULL AND scopes NOT LIKE '%owner%'"
             )
+            if not has_mcp_bindings:
+                for row in c.execute("SELECT name, client FROM tokens WHERE revoked_at IS NOT NULL").fetchall():
+                    if row["client"] in CLIENTS:
+                        self._delete_mcp_connection_tx(c, row["name"])
 
     # ---- 连接管理 ----
 
@@ -2702,6 +2714,133 @@ class Store:
             )
             return cur.rowcount > 0
 
+    # These fields identify an Agent or control ownership. Audit entries keep the name
+    # used at the time of the action.
+    _MCP_NAME_REFERENCES = (
+        ("sources", "name"),
+        ("source_meta", "source_name"),
+        ("work_updates", "source_name"),
+        ("work_projects", "last_client"),
+        ("user_profile_facts", "source_name"),
+        ("profile_observations", "source_name"),
+        ("ctx_materials", "token_name"),
+        ("ctx_facts", "owner_token"),
+        ("trash", "source_name"),
+        ("tokens", "created_by"),
+        ("desktop_pairing_links", "created_by"),
+    )
+
+    @classmethod
+    def _has_mcp_name_references(cls, c: sqlite3.Connection, name: str) -> bool:
+        return any(
+            c.execute(f"SELECT 1 FROM {table} WHERE {column} = ? LIMIT 1", (name,)).fetchone()
+            for table, column in (*cls._MCP_NAME_REFERENCES, ("devices", "name"))
+        )
+
+    def _rename_mcp_connection_tx(self, c: sqlite3.Connection, name: str, new_name: str) -> None:
+        from .context.repo import content_hash as material_content_hash
+
+        if new_name in {"owner", "voice"} or (
+            c.execute("SELECT 1 FROM tokens WHERE name = ?", (new_name,)).fetchone()
+            or c.execute("SELECT 1 FROM agent_sync_configs WHERE token_name = ?", (new_name,)).fetchone()
+            or self._has_mcp_name_references(c, new_name)
+        ):
+            raise ValueError(f"接入标志 {new_name} 已存在或被历史记录使用")
+        if (
+            name in {"owner", "voice"}
+            or c.execute("SELECT 1 FROM devices WHERE name = ?", (name,)).fetchone()
+            or c.execute("SELECT 1 FROM sources WHERE name = ? AND kind != 'agent'", (name,)).fetchone()
+        ):
+            raise ValueError(f"{name} 是系统或录音来源，无法在此修改标志")
+
+        c.execute("UPDATE tokens SET name = ? WHERE name = ?", (new_name, name))
+        for table, column in self._MCP_NAME_REFERENCES:
+            c.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (new_name, name))
+        c.execute("UPDATE agent_sync_configs SET token_name = ? WHERE token_name = ?", (new_name, name))
+        c.execute("UPDATE journal_hidden_items SET principal = ? WHERE principal = ?", (f"token:{new_name}", f"token:{name}"))
+        for row in c.execute(
+            "SELECT id, occurred_at, body, content_hash, reported_items, sensitivity"
+            " FROM ctx_materials WHERE token_name = ?", (new_name,)
+        ).fetchall():
+            args = (row["occurred_at"], row["body"])
+            extras = ("", row["reported_items"], f"manual:{row['sensitivity']}")
+            for extra in extras:
+                if material_content_hash(name, *args, extra) == row["content_hash"]:
+                    digest = material_content_hash(new_name, *args, extra)
+                    c.execute("UPDATE ctx_materials SET content_hash = ? WHERE id = ?", (digest, row["id"]))
+                    break
+        # Restoring a trashed record reads source names from its snapshot.
+        for row in c.execute("SELECT id, payload_json FROM trash WHERE instr(payload_json, ?) > 0", (name,)).fetchall():
+            payload = json.loads(row["payload_json"])
+            sources = [payload, *payload.get("sources", [])]
+            changed = False
+            for source in sources:
+                if source.get("source_name") == name:
+                    source["source_name"] = new_name
+                    changed = True
+                if source.get("name") == name:
+                    source["name"] = new_name
+                    changed = True
+            if changed:
+                c.execute("UPDATE trash SET payload_json = ? WHERE id = ?", (json.dumps(payload, ensure_ascii=False), row["id"]))
+
+    def update_mcp_connection(
+        self, name: str, new_name: str, scopes: Iterable[str] | None, *,
+        reset_initial_sync: bool, sync_changes: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self._tx() as c:
+            row = c.execute("SELECT scopes FROM tokens WHERE name = ? AND revoked_at IS NULL", (name,)).fetchone()
+            if not row or "owner" in row["scopes"].split(","):
+                raise ValueError(f"没有找到可以修改的令牌 {name}")
+            if new_name != name:
+                self._rename_mcp_connection_tx(c, name, new_name)
+            if scopes is not None:
+                c.execute("UPDATE tokens SET scopes = ? WHERE name = ?", (",".join(sorted(scopes)), new_name))
+            if reset_initial_sync:
+                c.execute(
+                    "UPDATE agent_sync_configs SET initial_sync_completed_at = NULL WHERE token_name = ?", (new_name,)
+                )
+            if sync_changes:
+                return self.upsert_sync_config(new_name, **sync_changes, _connection=c)
+            return self.get_sync_config(new_name)
+
+    def remember_local_mcp_binding(self, name: str, *, matching_hashes: set[str] | None = None) -> None:
+        with self._tx() as c:
+            token = c.execute("SELECT id, hash FROM tokens WHERE name = ? AND revoked_at IS NULL", (name,)).fetchone()
+            if token is not None and (matching_hashes is None or token["hash"] in matching_hashes):
+                c.execute(
+                    "INSERT OR REPLACE INTO local_mcp_bindings(token_id, config_token_hash) VALUES (?, ?)",
+                    (token["id"], token["hash"]),
+                )
+
+    def local_mcp_binding_hashes(self, name: str) -> set[str]:
+        rows = self._query(
+            "SELECT t.hash, b.config_token_hash FROM tokens t LEFT JOIN local_mcp_bindings b ON b.token_id = t.id"
+            " WHERE t.name = ? AND t.revoked_at IS NULL", (name,)
+        )
+        return {digest for row in rows for digest in row if digest}
+
+    def delete_mcp_connection(self, name: str) -> bool:
+        """Remove credentials and policy. Keep the name reserved while it owns data."""
+        with self._tx() as c:
+            return self._delete_mcp_connection_tx(c, name)
+
+    def _delete_mcp_connection_tx(self, c: sqlite3.Connection, name: str) -> bool:
+        row = c.execute("SELECT id, revoked_at FROM tokens WHERE name = ?", (name,)).fetchone()
+        if not row:
+            return False
+        c.execute("DELETE FROM agent_sync_configs WHERE token_name = ?", (name,))
+        c.execute("DELETE FROM local_mcp_bindings WHERE token_id = ?", (row["id"],))
+        if self._has_mcp_name_references(c, name):
+            c.execute(
+                "UPDATE tokens SET revoked_at = COALESCE(revoked_at, ?), secret = NULL, hash = ? WHERE id = ?",
+                (to_iso(utcnow()), secrets.token_hex(32), row["id"]),
+            )
+        else:
+            c.execute("DELETE FROM journal_hidden_items WHERE principal = ?", (f"token:{name}",))
+            c.execute("DELETE FROM tokens WHERE id = ?", (row["id"],))
+        return not row["revoked_at"]
+
     def add_admin_log(self, actor: str, action: str, detail: str = "") -> None:
         """记录管理操作。detail 只写模块和非敏感参数。只保留最近 ADMIN_LOG_KEEP 条。"""
         with self._tx() as c:
@@ -2868,15 +3007,20 @@ class Store:
             c.execute("UPDATE device_setup_links SET device_id = ?, client_id = ? WHERE hash = ?", (device_id, client_id, key))
         return True, token
 
-    def free_token_name(self, base: str) -> str:
+    def free_token_name(self, base: str, *, mcp: bool = False) -> str:
         """名称在表里唯一(含已吊销的令牌),被占用时依次加 -2、-3……。"""
-        taken = {t.name for t in self.list_tokens()}
-        n = 1
-        name = base
-        while name in taken:
-            n += 1
-            name = f"{base}-{n}"
-        return name
+        with self._lock:
+            taken = {t.name for t in self.list_tokens()}
+            if mcp:
+                taken.update(("owner", "voice"))
+            n = 1
+            name = base
+            while name in taken or (mcp and self._has_mcp_name_references(self._conn, name)):
+                n += 1
+                suffix = f"-{n}"
+                stem = base[:40 - len(suffix)] if mcp else base
+                name = stem + suffix
+            return name
 
     def create_desktop_pairing_link(
         self,
@@ -3503,7 +3647,10 @@ class Store:
             "last_sync_note": r["last_sync_note"],
             "last_seen_policy_version": r["last_seen_policy_version"] if "last_seen_policy_version" in keys else "",
             "applied_schedule_times": json.loads(raw_applied) if raw_applied is not None else None,
-            "applied_sync_scheduled": None if raw_applied_sched is None else bool(raw_applied_sched),
+            "applied_sync_scheduled": (
+                (True if r["schedule_confirmed_at"] else None)
+                if raw_applied_sched is None else bool(raw_applied_sched)
+            ),
             "initial_sync_completed_at": r["initial_sync_completed_at"] if "initial_sync_completed_at" in keys else None,
             "initial_sync_scopes": json.loads(raw_init_scopes) if raw_init_scopes else [],
             "updated_at": r["updated_at"],
@@ -4635,11 +4782,12 @@ class Store:
         custom_prompt_en: str | None = None,
         client_sync_state: str | None = None,
         at: datetime | None = None,
+        _connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         now_iso = to_iso(at or utcnow())
         if client_sync_state is not None and client_sync_state not in SYNC_STATES:
             raise ValueError(f"client_sync_state 只能是 {'、'.join(SYNC_STATES)}")
-        with self._tx() as c:
+        with (nullcontext(_connection) if _connection is not None else self._tx()) as c:
             cur = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
             base = self._sync_dict(cur) if cur else self._default_sync_config(token_name)
             next_on_turn = base["sync_on_turn"] if sync_on_turn is None else bool(sync_on_turn)
@@ -4731,6 +4879,23 @@ class Store:
                 " ON CONFLICT(token_name) DO UPDATE SET last_seen_policy_version=excluded.last_seen_policy_version",
                 (token_name, clean_ver, now_iso),
             )
+
+    def ack_schedule_disabled(self, token_name: str, *, at: datetime) -> dict[str, Any] | None:
+        """Confirm cleanup of a previously applied schedule, including a retried confirmation."""
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+            cfg = self._sync_dict(row) if row else None
+            if cfg is None or cfg["applied_sync_scheduled"] is None:
+                return None
+            if cfg["applied_sync_scheduled"]:
+                c.execute(
+                    "UPDATE agent_sync_configs SET schedule_confirmed_at = NULL, applied_sync_scheduled = 0,"
+                    " applied_schedule_times_json = NULL, updated_at = ? WHERE token_name = ?",
+                    (to_iso(at), token_name),
+                )
+                row = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+                return self._sync_dict(row)
+            return cfg
 
     def ack_sync_status(
         self,
