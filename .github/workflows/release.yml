@@ -14,7 +14,29 @@ permissions:
   contents: write
 
 jobs:
+  release-mode:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.mode.outputs.tag }}
+      backend_only: ${{ steps.mode.outputs.backend_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: mode
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          if git tag --list --format='%(contents)' -- "$RELEASE_TAG" | grep -Fxq 'Release-Target: backend'; then
+            echo "backend_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "backend_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
   desktop:
+    needs: release-mode
+    if: needs.release-mode.outputs.backend_only == 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -94,7 +116,8 @@ jobs:
           compression-level: 0
 
   build-and-release:
-    needs: desktop
+    needs: [release-mode, desktop]
+    if: ${{ !cancelled() && needs.release-mode.result == 'success' && (needs.desktop.result == 'success' || (needs.release-mode.outputs.backend_only == 'true' && needs.desktop.result == 'skipped')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -125,13 +148,10 @@ jobs:
           PYTHONUTF8: "1"
 
       - name: Package release archives & checksums
-        id: pkg
         shell: bash
+        env:
+          TAG: ${{ needs.release-mode.outputs.tag }}
         run: |
-          TAG="${{ github.ref_name }}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.tag }}" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          fi
           STAGE="dist/locket-${TAG}"
           rm -rf dist dist-assets && mkdir -p "${STAGE}/server/src" dist-assets
           cp -R server/src/locket_server "${STAGE}/server/src/"
@@ -160,9 +180,9 @@ jobs:
           manifest_out = pathlib.Path("dist-assets") / f"locket-{tag}-manifest.json"
           manifest_out.write_text(json.dumps({"format": 1, "version": tag.lstrip("vV"), "files": files_manifest}, indent=2) + "\n", encoding="utf-8")
           ' "${TAG}"
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/download-artifact@v4
+        if: needs.release-mode.outputs.backend_only == 'false'
         with:
           pattern: desktop-*
           path: dist-assets
@@ -170,19 +190,30 @@ jobs:
 
       - name: Generate release checksums
         working-directory: dist-assets
-        run: sha256sum *.tar.gz *.zip *.exe *.asar *.json > SHA256SUMS.txt
+        run: |
+          shopt -s nullglob
+          sha256sum *.tar.gz *.zip *.exe *.asar *.json > SHA256SUMS.txt
 
-      - name: Publish GitHub Release
+      - name: Publish backend-only release
+        if: needs.release-mode.outputs.backend_only == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-mode.outputs.tag }}
+        run: |
+          gh release create "$TAG" dist-assets/* --verify-tag --title "Locket $TAG · Backend" --generate-notes --latest=false
+
+      - name: Publish combined release
+        if: needs.release-mode.outputs.backend_only == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.pkg.outputs.tag }}
-          name: "Locket ${{ steps.pkg.outputs.tag }}"
+          tag_name: ${{ needs.release-mode.outputs.tag }}
+          name: "Locket ${{ needs.release-mode.outputs.tag }}"
           prerelease: false
           generate_release_notes: true
           files: |
-            dist-assets/locket-${{ steps.pkg.outputs.tag }}.tar.gz
-            dist-assets/locket-${{ steps.pkg.outputs.tag }}.zip
-            dist-assets/locket-${{ steps.pkg.outputs.tag }}-manifest.json
+            dist-assets/locket-${{ needs.release-mode.outputs.tag }}.tar.gz
+            dist-assets/locket-${{ needs.release-mode.outputs.tag }}.zip
+            dist-assets/locket-${{ needs.release-mode.outputs.tag }}-manifest.json
             dist-assets/recorder-locket-*.zip
             dist-assets/recorder-locket-windows-x64-setup.exe
             dist-assets/recorder-locket-app.asar

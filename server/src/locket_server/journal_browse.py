@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from .context.schema import FACT_CATEGORIES
 from .permissions import has_scope
-from .store import MEMORY_AT, TRANSCRIPT_SOURCE_MATCH, _escape_like
+from .store import MEMORY_AT
 from .timeutil import to_iso
 
 if TYPE_CHECKING:
@@ -57,7 +57,18 @@ WITH project_links AS (
     FROM ctx_materials m LEFT JOIN report_projects l ON l.material_id = m.id
     LEFT JOIN ctx_facts f ON f.id = l.fact_id AND f.state IN ('confirmed','done','superseded','merged','cancelled')
     LEFT JOIN ctx_agent_conversations c ON c.material_id = m.id
-    WHERE m.source_type = 'agent' AND ? AND (? OR m.sensitivity = 'normal')
+    WHERE m.source_type = 'agent' AND (? OR m.sensitivity = 'normal')
+      AND (? OR (? AND
+          c.material_id IS NOT NULL AND json_array_length(m.reported_items) = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM ctx_evidence ev JOIN ctx_facts cf ON cf.id = ev.fact_id
+              WHERE ev.material_id = m.id AND cf.category <> 'memory'
+          )
+      ))
+      AND (? OR NOT EXISTS (
+          SELECT 1 FROM ctx_evidence ev JOIN ctx_facts cf ON cf.id = ev.fact_id
+          WHERE ev.material_id = m.id AND cf.sensitivity <> 'normal'
+      ))
     UNION ALL
     SELECT 'w:' || w.id, w.source_name, w.source_name,
         CASE WHEN p.id IS NOT NULL THEN 'project'
@@ -95,12 +106,17 @@ def _entry(service: MemoryService, row: Any, *, full: bool = False) -> dict[str,
 
 def agent_index(
     service: MemoryService, principal: Principal, limit: int, offset: int, *,
-    agent: str, kind: str, topic: str | None,
+    agent: str, kind: str, topic: str | None, mcp: bool = False,
 ) -> dict[str, Any]:
-    service._require(principal, "admin")
+    service._require(principal, "memory:read" if mcp else "admin")
     sensitive = has_scope(principal, "sensitive:read")
     work = has_scope(principal, "work:read")
-    params = [sensitive, _can_read_materials(principal), sensitive, work, work, has_scope(principal, "memory:read")]
+    memory = has_scope(principal, "memory:read")
+    all_categories = _can_read_materials(principal)
+    params = [
+        sensitive, sensitive, all_categories, memory and kind == "dialogue", sensitive,
+        work and (memory or not mcp), work, memory,
+    ]
     conditions = []
     for name, value in (("agent", agent), ("kind", kind), ("topic", topic)):
         if value is not None and (name == "topic" or value):
@@ -112,7 +128,8 @@ def agent_index(
             AGENT_ROWS + "SELECT * FROM entries" + where + " ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?",
             [*params, limit + 1, offset],
         )
-        return {"items": [_entry(service, r, full=True) for r in rows[:limit]], "has_more": len(rows) > limit}
+        items = [_entry(service, r, full=all_categories or not r["id"].startswith("a:")) for r in rows[:limit]]
+        return {"items": items, "has_more": len(rows) > limit}
 
     latest = AGENT_ROWS + f"""
     , ranked AS (
@@ -205,20 +222,9 @@ def timeline(
         bounds = [to_iso(start), to_iso(start + timedelta(days=1))]
     if recordings:
         service._require(principal, "transcript:read")
-        clauses, params = [], []
-        if bounds:
-            clauses.append("s.started_at >= ? AND s.started_at < ?")
-            params.extend(bounds)
-        if source:
-            clauses.append(TRANSCRIPT_SOURCE_MATCH)
-            params.extend([source, f"%,{_escape_like(source.replace(',', '_'))},%"])
-        if query.strip():
-            clauses.append("""(instr(lower(s.text), lower(?)) > 0 OR EXISTS (
-                SELECT 1 FROM ctx_transcript_readings r WHERE r.segment_id = s.id
-                AND instr(lower(r.reading), lower(?)) > 0))""")
-            params.extend([query.strip()] * 2)
-        segments = service.store._segments_where(
-            " AND ".join(clauses) or "1", params, limit + 1, newest_first=True, offset=offset,
+        segments = service.store.transcript_page(
+            query=query, since=start if bounds else None, until=start + timedelta(days=1) if bounds else None,
+            source=source, limit=limit + 1, offset=offset,
         )
         return {
             "items": [

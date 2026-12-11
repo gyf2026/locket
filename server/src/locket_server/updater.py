@@ -266,6 +266,22 @@ def _select_release_assets(release: dict[str, Any], prefer_zip: bool) -> tuple[s
     return "", "", ""
 
 
+def _latest_packaged_backend(releases: list[Any]) -> dict[str, Any] | None:
+    latest = None
+    latest_version = (-1, -1, -1)
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+            continue
+        tag = str(release.get("tag_name") or "")
+        version = parse_semver(tag)
+        if version is None or version <= latest_version:
+            continue
+        asset, _, sums_url = _select_release_assets(release, prefer_zip=(os.name == "nt"))
+        if sums_url and asset in {f"locket-{tag}.zip", f"locket-{tag}.tar.gz"}:
+            latest, latest_version = release, version
+    return latest
+
+
 def _select_manifest_url(release: dict[str, Any]) -> str:
     tag = str(release.get("tag_name") or "").strip()
     expected_name = f"locket-{tag}-manifest.json"
@@ -458,6 +474,29 @@ class UpdateManager:
                 },
             }
 
+    @staticmethod
+    def _fetch_release_metadata(client: httpx.Client, cfg: UpdateConfig, url: str, expected_type: type) -> Any:
+        urls = resolve_github_urls(url, cfg.mirror)
+        for idx, candidate in enumerate(urls):
+            try:
+                resp = client.get(
+                    candidate, headers={"Accept": "application/vnd.github+json"}, timeout=_CHECK_REQUEST_TIMEOUT,
+                )
+                if resp.status_code == 404:
+                    if idx + 1 < len(urls):
+                        continue
+                    return None
+                resp.raise_for_status()
+                parsed = resp.json()
+                if not isinstance(parsed, expected_type):
+                    raise ValueError("unexpected GitHub release payload")
+                return parsed
+            except Exception as err:  # noqa: BLE001
+                if idx + 1 == len(urls):
+                    raise
+                log.warning("通过镜像检查更新失败 (%s)，回退到 GitHub 直连", err)
+        return None
+
     def check_now(self, *, force: bool = False) -> dict[str, Any]:
         now = utcnow()
         cfg = self._config_fn()
@@ -469,39 +508,18 @@ class UpdateManager:
         if not force and (not cfg.check_enabled or recently_checked):
             return self.detail()
 
-        url = f"https://api.github.com/repos/{cfg.repo}/releases/latest"
-        urls = resolve_github_urls(url, cfg.mirror)
-        release: Any = None
-        last_err: Exception | None = None
+        base_url = f"https://api.github.com/repos/{cfg.repo}/releases"
+        release: dict[str, Any] | None = None
         try:
             with self._client_factory() as client:
-                for idx, candidate in enumerate(urls):
-                    try:
-                        resp = client.get(
-                            candidate, headers={"Accept": "application/vnd.github+json"},
-                            timeout=_CHECK_REQUEST_TIMEOUT,
-                        )
-                        if resp.status_code == 404:
-                            if idx + 1 < len(urls):
-                                continue
-                            with self._lock:
-                                self._last_checked_at = now
-                                self._available = False
-                                self._check_error = None
-                            return self.detail()
-                        resp.raise_for_status()
-                        parsed = resp.json()
-                        if not isinstance(parsed, dict):
-                            raise ValueError("release payload is not a JSON object")
-                        release = parsed
-                        break
-                    except Exception as err:  # noqa: BLE001
-                        last_err = err
-                        if idx + 1 < len(urls):
-                            log.warning("通过镜像检查更新失败 (%s)，回退到 GitHub 直连", err)
-                else:
-                    assert last_err is not None
-                    raise last_err
+                # The latest pointer is reserved for releases carrying recorder packages.
+                try:
+                    releases = self._fetch_release_metadata(client, cfg, f"{base_url}?per_page=30", list)
+                    release = _latest_packaged_backend(releases or [])
+                except Exception as err:  # noqa: BLE001
+                    log.debug("无法读取服务端发布列表，检查 Latest 发布: %s", err)
+                if release is None:
+                    release = self._fetch_release_metadata(client, cfg, f"{base_url}/latest", dict)
         except Exception as err:  # noqa: BLE001
             with self._lock:
                 self._last_checked_at = now

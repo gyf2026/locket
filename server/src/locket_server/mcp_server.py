@@ -21,7 +21,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import __version__
 from .config import ConsentRequired
 from .ingest import bearer_token
-from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
+from .journal_browse import agent_index
+from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page, with_next_offset
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .work_store import REPORTING_GUIDANCE, REPORTING_RULES_VERSION
 from .store import Principal
@@ -42,7 +43,8 @@ INSTRUCTIONS = """Locket 是用户的个人记忆与跨 Agent 上下文中心。
 - 查生活安排、人物、偏好、待办或历史事实:用 query_facts(支持 entity、entity_id、kind、with_entities、types、states、since、until、text、include_closed、cursor)。
 - 单独确认对象指向:用 resolve_entity。遇到 ambiguous(同名多个对象)时根据附带的区分信息向用户追问;遇到 unmatched 时明确说明未找到,不代入相似对象。
 - 核对原始材料与依据:用 get_evidence(material_id)。无权限与不存在均返回 not_found,不透露存在性。
-- 核对语音原话:用 search_transcript(需要 transcript:read)或 get_conversation(需要 memory:read 与 transcript:read)。
+- 核对语音转写:用 search_transcript 搜索原词或校对词(需要 transcript:read)，或用 get_conversation 读取记忆的转写依据。
+- 查历史工作项目及进展用 list_project_history，查非项目 Agent 对话用 list_agent_conversations。
 - 增量跟进与提醒去重:用 list_changes(保存 next_seq 下次传给 since_seq)。
 上报、确认与修改:
 - 通用上报用 report:提交你的观察,由 Locket 统一整理(经整理模型复核)后再入库,**不保证立即可查**。可传结构化 items(type: goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note;用 topic_key 稳定标识同一件事以检测冲突;event_at 为真实发生时间、不得晚于现在,未来约定用 due_at;单条 statement 建议 ≤200 字,准确、要素齐全),也可传待整理的自由文本 text(不限字数)。200 字只是给 Agent 的软标准,后端不校验、不拒收、不截断。
@@ -221,7 +223,7 @@ def build_mcp(
     def get_my_permissions(ctx: Context, lang: str = "zh", known_policy_version: str = "") -> dict[str, Any]:
         return run(ctx, lambda p: service.get_my_permissions(p, lang=lang, known_policy_version=known_policy_version), piggyback=False)
 
-    @mcp.tool(description="检索原始语音转写分段(支持关键词与 ISO 8601 时间筛选)。返回 has_more 和 next_offset,翻页时把 next_offset 传给 offset。需要 transcript:read。")
+    @mcp.tool(description="按关键词检索校对后与原始语音转写，展示当前校对文字，有校对时附 original_text。支持来源、ISO 8601 时间与翻页。需要 transcript:read。")
     def search_transcript(
         ctx: Context,
         query: str = "",
@@ -229,12 +231,29 @@ def build_mcp(
         until: str | None = None,
         limit: int = DEFAULT_LIMIT,
         offset: int = 0,
+        source: str = "",
     ) -> dict[str, Any]:
         lim, off = clamp_limit(limit), clamp_offset(offset)
-        return run(
-            ctx,
-            lambda p: service.search_memory_page(p, query, since, until, lim, kind="segment", offset=off),
-        )
+        return run(ctx, lambda p: service.search_transcript(p, query, since, until, source, lim, off))
+
+    @mcp.tool(description="查询历史工作项目。省略 project_id 时可按 query 搜索所有状态的历史项目；"
+                          "传入历史项目的数字 id 或 slug，返回按发生时间倒序的更新。支持 offset 翻页，需要 work:read。")
+    def list_project_history(
+        ctx: Context, project_id: str | int = "", query: str = "", limit: int = DEFAULT_LIMIT, offset: int = 0,
+    ) -> dict[str, Any]:
+        return run(ctx, lambda p: service.list_project_history(
+            p, project_id=project_id, query=query, limit=clamp_limit(limit), offset=clamp_offset(offset),
+        ))
+
+    @mcp.tool(description="查 Agent 的非项目对话。可按 Agent 名过滤；省略 topic 时列出各主题的最新摘要，"
+                          "传返回的 topic 可查看该主题的时间线。支持 offset 翻页，需要 memory:read，混合材料按类别权限过滤。")
+    def list_agent_conversations(
+        ctx: Context, agent: str = "", topic: str | None = None, limit: int = DEFAULT_LIMIT, offset: int = 0,
+    ) -> dict[str, Any]:
+        lim, off = clamp_limit(limit), clamp_offset(offset)
+        return run(ctx, lambda p: with_next_offset(
+            agent_index(service, p, lim, off, agent=agent, kind="dialogue", topic=topic, mcp=True), off,
+        ))
 
     @mcp.tool(description="读取一条交谈或摘要记忆(m: 开头的 id),以及它对应的原始转写和说话人。需要 memory:read 与 transcript:read。")
     def get_conversation(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002 - 工具参数名面向 Agent
@@ -337,7 +356,7 @@ def _context_tools(
     def get_evidence(ctx: Context, material_id: int) -> dict[str, Any]:
         return run(ctx, lambda p: ctx_svc.get_evidence(p, material_id))
 
-    @mcp.tool(description="恢复某个项目:目标、有效决定、阻塞、下一步、近期进展、已完成、待核对冲突。project/repo/entity_id 任选其一;"
+    @mcp.tool(description="恢复某个项目:目标、有效决定、阻塞、下一步、近期进展、已完成、待核对冲突。关联待办需要 commitments:read。project/repo/entity_id 任选其一;"
                            "项目未匹配或有歧义时只返回 resolution 与 gaps。需要 work:read。")
     def get_handoff(
         ctx: Context, project: str = "", repo: str = "", entity_id: int = 0, days: int = 14, client: str = "",

@@ -2003,15 +2003,14 @@ class AdminService:
         key = str(project_id).strip() if project_id is not None else ""
         if not key:
             raise InvalidInput("请提供项目 id")
-        proj = self.store.get_project(int(key) if key.isdigit() else key)
-        if proj is None:
+        history = self.store.project_history_page(key, limit=limit + 1, offset=offset)
+        if history is None:
             raise InvalidInput(f"没有找到项目 {key}")
-        updates = self.store.list_project_updates(proj["id"], limit=limit + 1, newest_first=True, offset=offset)
+        project, updates = history
         facts = self.store.list_profile_facts(
-            status="active", scope_project_id=proj["id"], include_global=False, limit=100,
+            status="active", scope_project_id=project["id"], include_global=False, limit=100,
         )
-        return {"project": {**proj, **self.store.project_provenance(proj["id"])}, "updates": updates[:limit],
-                "facts": facts, "has_more": len(updates) > limit}
+        return {"project": project, "updates": updates[:limit], "facts": facts, "has_more": len(updates) > limit}
 
     def update_project(
         self,

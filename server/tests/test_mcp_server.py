@@ -84,6 +84,8 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         "resolve_entity",
         "get_evidence",
         "get_handoff",
+        "list_project_history",
+        "list_agent_conversations",
         "list_changes",
         "confirm_fact",
         "update_fact",

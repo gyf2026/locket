@@ -1092,13 +1092,16 @@ class ContextService:
     ) -> dict[str, Any]:
         if not has_scope(p, "work:read"):
             raise PermissionDenied(f"令牌 {p.name} 没有 work:read 权限")
-        vis = Visibility(frozenset({"work"}), has_scope(p, "sensitive:read"))
+        categories = {"work"}
+        if has_scope(p, "commitments:read"):
+            categories.add("commitments")
+        vis = Visibility(frozenset(categories), has_scope(p, "sensitive:read"))
         t0 = _time.perf_counter()
         resolution: Resolution | None = None
         ent_id: int | None = None
         if entity_id:
             ent = self.repo.entity(int(entity_id))
-            if ent is not None and self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
+            if ent is not None and ent["kind"] == "project" and self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
                 ent_id = int(ent["id"])
         elif repo:
             from ..work_store import normalize_repo_fingerprint
@@ -1124,8 +1127,6 @@ class ContextService:
             return out
         ent = self.repo.entity(ent_id)
         assert ent is not None
-        base = {"entity_id": ent_id}
-        _ = base
         clause, params = vis.clause("f")
         horizon = to_iso(self._now() - timedelta(days=max(1, min(int(days), 365))))
 
@@ -1137,7 +1138,7 @@ class ContextService:
             if recent_only:
                 sql += " AND f.event_at >= ?"
                 a.append(horizon)
-            sql += " ORDER BY f.event_at DESC LIMIT ?"
+            sql += " ORDER BY f.event_at DESC, f.id DESC LIMIT ?"
             a.append(lim)
             return [self._hit(r, vis) for r in self.repo.q(sql, a)]
 
@@ -1150,7 +1151,7 @@ class ContextService:
             "next": pick(["next", "todo"], open_states, False, 10),
             "recent_progress": pick(["progress"], open_states + ["done"], True, 15),
             "completed": pick(["next", "todo", "blocker"], ["done"], True, 10),
-            "disputed": pick(list(FACT_TYPES_WORK), ["disputed"], False, 10),
+            "disputed": pick([*FACT_TYPES_WORK, "todo"], ["disputed"], False, 10),
             "scope": self._scope(vis, window_days=days),
         }
         if resolution is not None:

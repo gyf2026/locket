@@ -928,3 +928,126 @@ def test_unlinked_recording_uses_only_identified_devices(rt: Runtime) -> None:
     assert [item["id"] for item in res["transcript"]] == [f"s:{line}"]
     assert c.get(endpoint, params={"id": f"m:{unknown}"}).json()["transcript"] == []
     assert c.get(endpoint, params={"id": f"m:{legacy}", "cursor": "bad"}).status_code == 400
+
+
+async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
+    import httpx
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    rt = build_runtime(load_config(), asr=FakeASR(), chat=None)
+    rt.semantic = None
+    owner = Principal("owner", frozenset({"owner", "admin"}))
+    reporter = Principal("agent-a", frozenset({"read", "write", "sensitive:write"}))
+    now = utcnow()
+    old = now - timedelta(days=2)
+    source = rt.store.ensure_source("parity-device", "device")
+    sid = rt.store.add_segment(source, None, old, old + timedelta(seconds=1), "zh", "落客文档")
+    rt.store.add_segment(source, None, now, now + timedelta(seconds=1), "zh", "洛刻安装")
+    entities = [{"name": "当前项目", "kind": "project"}]
+    for kind, statement, sensitivity in [
+        ("progress", "已整理项目资料", "normal"),
+        ("todo", "核对交接文档", "normal"),
+        ("todo", "私密任务", "sensitive"),
+    ]:
+        rt.service.context.create_manual_fact(owner, {
+            "type": kind, "statement": statement, "entities": entities, "sensitivity": sensitivity,
+        })
+    for at, summary in [(now, "当前更新"), (old, "迟到的历史更新")]:
+        rt.store.add_work_update(
+            source_name=reporter.name, project="旧项目", summary=summary, occurred_at=at, ingested_at=now,
+        )
+    project = rt.store.find_project(project="旧项目")
+    assert project is not None
+
+    for at, summary, sensitivity in [
+        (now, "新的讨论", "normal"), (old, "早期讨论", "normal"), (now, "私密讨论", "sensitive"),
+    ]:
+        material = rt.service.context.report(
+            reporter, text=summary + "正文", occurred_at=at.isoformat(), sensitivity=sensitivity,
+        )
+        with rt.store._tx() as conn:
+            conn.execute("INSERT INTO ctx_agent_conversations VALUES (?, ?, ?, ?)",
+                         (material["material_id"], "出游", "出游", summary))
+    legacy = rt.store.add_work_update(
+        source_name=reporter.name, report_kind="turn", session_id="old-session",
+        summary="旧版 Agent 对话", occurred_at=old, ingested_at=now,
+    )
+    with rt.store._tx() as conn:
+        conn.execute("UPDATE work_updates SET project_id = NULL WHERE id = ?", (legacy["update_id"],))
+    # Classified conversations in explicitly mixed material are visible only to fully authorized readers.
+    mixed = rt.service.context.report(reporter, items=[{"type": "note", "statement": "混合内容"}])
+    with rt.store._tx() as conn:
+        conn.execute("INSERT INTO ctx_agent_conversations VALUES (?, ?, ?, ?)",
+                     (mixed["material_id"], "混合", "混合", "混合内容"))
+
+    scopes = {
+        "all": ["read", "sensitive:read"],
+        "work": ["work:read"],
+        "todos": ["work:read", "commitments:read"],
+        "memory": ["memory:read"],
+    }
+    tokens = {name: rt.store.add_token(f"parity-{name}", scope) for name, scope in scopes.items()}
+    app = create_app(rt)
+    base = "http://127.0.0.1:8765"
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1))
+
+    async def mcp_call(name, tool, args, *, denied=False):
+        async with httpx.AsyncClient(
+            transport=transport, base_url=base, headers={"Authorization": f"Bearer {tokens[name]}"},
+        ) as http, Client(streamable_http_client(f"{base}/mcp", http_client=http)) as client:
+            result = await client.call_tool(tool, args)
+            if denied:
+                assert result.is_error
+                return None
+            assert not result.is_error, result.content
+            return result.structured_content
+
+    async with app.router.lifespan_context(app), httpx.AsyncClient(transport=transport, base_url=base) as web:
+        edit = await web.post("/api/admin/context/review/transcript", headers=W, json={
+            "segment_id": sid, "action": "edit", "expected": "落客文档", "reading": "洛刻文档",
+        })
+        assert edit.status_code == 200, edit.text
+        for query, offset in [("落客", 0), ("洛刻", 0), ("洛刻", 1)]:
+            filters = {"source": "parity-device", "limit": 1, "offset": offset}
+            got = await mcp_call("memory", "search_transcript", {"query": query, **filters})
+            view = (await web.get("/api/admin/journal/timeline", params={"recordings": "1", "q": query, **filters})).json()
+            assert got["items"] == [row["memory"] for row in view["items"]]
+            assert got["has_more"] == view["has_more"]
+            if query == "落客" or offset == 1:
+                assert got["items"][0]["text"] == "洛刻文档"
+                assert got["items"][0]["original_text"] == "落客文档"
+        await mcp_call("work", "search_transcript", {"query": "洛刻"}, denied=True)
+
+        handoff = (await web.get("/api/admin/context/handoff", params={"project": "当前项目"})).json()
+        for name, expected in [("all", {"核对交接文档", "私密任务"}), ("todos", {"核对交接文档"}), ("work", set())]:
+            got = await mcp_call(name, "get_handoff", {"project": "当前项目"})
+            assert {row["statement"] for row in got["next"]} == expected
+            assert [row["id"] for row in got["next"]] == [row["id"] for row in handoff["next"] if row["statement"] in expected]
+
+        history = await mcp_call("work", "list_project_history", {"query": "旧项目"})
+        assert [row["id"] for row in history["items"]] == [project["id"]]
+        for offset in (0, 1):
+            got = await mcp_call("work", "list_project_history", {"project_id": project["slug"], "limit": 1, "offset": offset})
+            view = (await web.get("/api/admin/projects/detail", params={"id": project["id"], "limit": 1, "offset": offset})).json()
+            assert (got["project"], got["items"], got["has_more"]) == (view["project"], view["updates"], view["has_more"])
+            assert got["items"][0]["summary"] == ("当前更新", "迟到的历史更新")[offset]
+        await mcp_call("memory", "list_project_history", {}, denied=True)
+
+        endpoint = "/api/admin/journal/agents"
+        common = {"agent": reporter.name}
+        got = await mcp_call("all", "list_agent_conversations", common)
+        view = (await web.get(endpoint, params={"kind": "dialogue", **common})).json()
+        assert got["items"] == view["items"]
+        assert {row["topic"] for row in got["items"]} == {"出游", "old-session", "混合"}
+        for offset in (0, 1, 2):
+            filters = {**common, "topic": "出游", "limit": 1, "offset": offset}
+            got = await mcp_call("all", "list_agent_conversations", filters)
+            view = (await web.get(endpoint, params={"kind": "dialogue", **filters})).json()
+            assert (got["items"], got["has_more"]) == (view["items"], view["has_more"])
+        got = await mcp_call("memory", "list_agent_conversations", {**common, "topic": "出游"})
+        assert [row["summary"] for row in got["items"]] == ["新的讨论", "早期讨论"]
+        assert all("body" not in row for row in got["items"])
+        got = await mcp_call("memory", "list_agent_conversations", common)
+        assert [row["topic"] for row in got["items"]] == ["出游"]
+        await mcp_call("work", "list_agent_conversations", {}, denied=True)

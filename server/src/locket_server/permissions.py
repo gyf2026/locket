@@ -123,7 +123,9 @@ def allowed_mcp_tools(p: PrincipalLike) -> list[str]:
     if fact_read:
         tools.extend(["query_facts", "resolve_entity", "get_evidence", "list_changes"])
     if is_owner or "work:read" in eff:
-        tools.append("get_handoff")
+        tools.extend(["get_handoff", "list_project_history"])
+    if "memory:read" in eff:
+        tools.append("list_agent_conversations")
     if is_owner or "transcript:read" in eff:
         tools.append("search_transcript")
     if is_owner or ("memory:read" in eff and "transcript:read" in eff):

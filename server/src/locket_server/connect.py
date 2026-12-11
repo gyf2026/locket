@@ -154,6 +154,8 @@ READ_TOOLS = (
     "resolve_entity",
     "get_evidence",
     "get_handoff",
+    "list_project_history",
+    "list_agent_conversations",
     "list_changes",
     "search_transcript",
     "get_conversation",
@@ -520,7 +522,7 @@ def _prompt_zh(
     ]
     if can_read_facts:
         if can_work_read:
-            lines.append("- 继续之前的工作或切换到已有项目时，按需调用 `get_handoff`（传 `project`/`repo`/`entity_id`）。已有足够依据时，不必再查。")
+            lines.append("- 继续之前的工作或切换到已有项目时，按需调用 `get_handoff`（传 `project`/`repo`/`entity_id`）。需查历史工作项目或其进展时，用 `list_project_history`。已有足够依据时，不必再查。")
         lines.append(
             "- 在有读取权限的类别内，用 `query_facts` 查事实（支持 `entity`、`with_entities`、`types`、`states`、`since`/`until`、`text`）。"
             "若只确认对象指向，用 `resolve_entity`；遇到 `ambiguous` 或 `unmatched` 时不要代入相似对象，请向我追问。"
@@ -528,9 +530,11 @@ def _prompt_zh(
         lines.append("- 需要核对某条事实的原始材料依据时，用 `get_evidence(material_id)`；按游标增量追踪状态变化用 `list_changes(since_seq)`。")
         if can_sensitive_read:
             lines.append("- 你拥有 `sensitive:read` 权限，可在已有类别读取权限的范围内查阅敏感事实与依据。")
+    if can_memory_read:
+        lines.append("- 用 `list_agent_conversations` 查 Agent 的非项目对话主题及其历史。")
     if can_transcript_read:
         conv_note = "；读取某条交谈或摘要对应的原话与说话人用 `get_conversation`" if can_memory_read else ""
-        lines.append(f"- 需要核对语音原话时，用 `search_transcript`{conv_note}。")
+        lines.append(f"- 用 `search_transcript` 搜索原始或校对后的语音转写{conv_note}。")
 
     if can_write_any:
         lines.append(
@@ -661,7 +665,7 @@ def _prompt_en(
     ]
     if can_read_facts:
         if can_work_read:
-            lines.append("- When resuming earlier work or switching to an existing project, use `get_handoff` as needed (pass `project`/`repo`/`entity_id`). Stop looking up context once you have enough evidence.")
+            lines.append("- When resuming earlier work or switching to an existing project, use `get_handoff` as needed (pass `project`/`repo`/`entity_id`). Use `list_project_history` for historical work projects and their updates. Stop looking up context once you have enough evidence.")
         lines.append(
             "- Use `query_facts` in categories you can read (filter by `entity`, `with_entities`, `types`, `states`, `since`/`until`, `text`). "
             "Use `resolve_entity` when disambiguating an entity; if `ambiguous` or `unmatched`, ask me rather than substituting a similar entity."
@@ -669,9 +673,11 @@ def _prompt_en(
         lines.append("- Use `get_evidence(material_id)` to verify original source material, and `list_changes(since_seq)` for incremental change tracking.")
         if can_sensitive_read:
             lines.append("- With `sensitive:read`, you may read sensitive facts and evidence in categories you can read.")
+    if can_memory_read:
+        lines.append("- Use `list_agent_conversations` to browse non-project Agent conversations and their history.")
     if can_transcript_read:
         conv_hint = " Use `get_conversation` to verify conversation quotes and speakers." if can_memory_read else ""
-        lines.append(f"- Use `search_transcript` to search raw speech transcripts.{conv_hint}")
+        lines.append(f"- Use `search_transcript` to search original and corrected speech transcripts.{conv_hint}")
 
     if can_write_any:
         lines.append(

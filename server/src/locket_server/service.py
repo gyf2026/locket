@@ -316,6 +316,34 @@ class MemoryService:
             "profile": profile[0].text if profile else None,
         }
 
+    def search_transcript(
+        self, p: Principal, query: str, since: str | None, until: str | None,
+        source: str, limit: int, offset: int,
+    ) -> dict[str, Any]:
+        self._require(p, "transcript:read")
+        if len(query.strip()) > 500:
+            raise InvalidInput("查询最多 500 字")
+        segments = self.store.transcript_page(
+            query=query, since=self._time(since), until=self._time(until),
+            source=source, limit=limit + 1, offset=offset,
+        )
+        return page(self._transcript_items(segments), limit, offset)
+
+    def list_project_history(
+        self, p: Principal, *, project_id: str | int, query: str, limit: int, offset: int,
+    ) -> dict[str, Any]:
+        self._require(p, "work:read")
+        if not str(project_id).strip():
+            projects = self.store.list_projects(
+                query=query, limit=limit + 1, offset=offset, include_latest_summary=True,
+            )
+            return page(projects, limit, offset)
+        history = self.store.project_history_page(project_id, limit=limit + 1, offset=offset)
+        if history is None:
+            raise InvalidInput(f"没有找到历史项目 {project_id}")
+        project, updates = history
+        return {"project": project, **page(updates, limit, offset)}
+
     def search_memory(
         self,
         p: Principal,

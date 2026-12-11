@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-11
+
+- Search both corrected and original transcripts from MCP, with the same results as the journal and the original wording preserved.
+- Include visible project to-dos in handoffs and expose historical work projects and non-project Agent conversations through MCP.
+- Publish backend packages independently of the recording clients.
+
 ## [1.5.1] - 2026-12-11
 
 - Match recording filters against the devices associated with an organized memory.

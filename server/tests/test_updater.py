@@ -424,17 +424,18 @@ def test_skipped_background_check_does_not_block_update_status(tmp_path: Path, c
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(str(request.url))
-        if request.url.path.endswith("/releases/latest"):
-            return httpx.Response(200, json={
+        if request.url.path.endswith("/releases"):
+            return httpx.Response(200, json=[{
                 "tag_name": "v1.1.0",
                 "assets": [
                     {"name": _ASSET, "browser_download_url": _ASSET_URL},
+                    {"name": "SHA256SUMS.txt", "browser_download_url": _SUMS_URL},
                     {
                         "name": "locket-v1.1.0-manifest.json",
                         "browser_download_url": _ASSET_URL.replace(".tar.gz", "-manifest.json"),
                     },
                 ],
-            })
+            }])
         raise httpx.ReadTimeout("release manifest unavailable", request=request)
 
     mgr = UpdateManager(

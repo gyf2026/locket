@@ -1714,6 +1714,23 @@ class Store:
             self._unlink(path)
         return ids
 
+    def transcript_page(
+        self, *, query: str, since: datetime | None, until: datetime | None,
+        source: str, limit: int, offset: int,
+    ) -> list[MemoryItem]:
+        clauses, params = _time_filter("s.started_at", since, until)
+        if source:
+            clauses.append(TRANSCRIPT_SOURCE_MATCH)
+            params.extend([source, f"%,{_escape_like(source.replace(',', '_'))},%"])
+        if term := query.strip():
+            clauses.append("""(instr(lower(s.text), lower(?)) > 0 OR EXISTS (
+                SELECT 1 FROM ctx_transcript_readings r WHERE r.segment_id = s.id
+                AND instr(lower(r.reading), lower(?)) > 0))""")
+            params.extend([term, term])
+        return self._segments_where(
+            " AND ".join(clauses) or "1", params, limit, newest_first=True, offset=offset,
+        )
+
     def _search_segments(
         self,
         terms: list[str],
@@ -3983,6 +4000,15 @@ class Store:
             if warnings:
                 created_out["warnings"] = warnings
             return created_out
+
+    def project_history_page(
+        self, project_id: int | str, *, limit: int, offset: int,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+        project = self.get_project(project_id)
+        if project is None:
+            return None
+        pid = project["id"]
+        return {**project, **self.project_provenance(pid)}, self.list_project_updates(pid, limit=limit, offset=offset)
 
     def list_project_updates(
         self, project_id: int, *, limit: int = 50, newest_first: bool = True, offset: int = 0,

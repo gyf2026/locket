@@ -151,7 +151,7 @@
 
 - 管理后台：`/api/admin/log`、`/api/admin/trash`、`/api/admin/search`、`/api/admin/segments`
 - 仪表盘：`/api/memories`、`/api/commitments`
-- MCP（offset 分页）：`list_sources`、`search_transcript`
+- MCP（offset 分页）：`list_sources`、`search_transcript`、`list_project_history`、`list_agent_conversations`
 - MCP（游标分页）：`query_facts`（传返回的 `next_cursor` 给 `cursor`，并有字节上限 `24 KB`）与 `list_changes`（传返回的 `next_seq` 给 `since_seq`）
 
 `/api/admin/projects` 不分页。
@@ -213,12 +213,14 @@
 | `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
 | `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |
 | `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查调用方可见事实的原文片段（`snippet`）与材料元信息（`fact_ids`、`organize_state` 等）。跨类别/跨敏感的事实既不列出、也不经正文泄漏；只有该材料下全部事实都可见时才附完整 `body`，否则标 `redacted`。无权与不存在均返回 `not_found`。 |
-| `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复项目目标、有效决定、阻塞、下一步、近期进展、已完成与待核对冲突。 |
+| `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复项目目标、有效决定、阻塞、下一步、近期进展、已完成与待核对冲突。有 `commitments:read` 时纳入关联待办，敏感待办另需 `sensitive:read`。 |
 | `list_changes` | 任意 `*:read` | 按 `since_seq` 增量读取 `ctx_changes` 状态变化日志，返回 `next_seq` 供助理去重；记录重复拉取观测指标。 |
 | `confirm_fact` | `admin`（或本人）+ 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 确认（`confirm`）或驳回（`reject`）提议事实；确认会解决冲突的旧记录，驳回可恢复原记录。已确认事实只有本人在网页或 `admin` 可改。 |
 | `update_fact` | 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 修改 `statement`、`due_at`、`state`（`done`/`cancelled` 等）、`sensitivity`，记录到 `ctx_fact_edits`。已确认事实的内容仅本人或 `admin` 可改。 |
 | `delete_fact` | `delete:own` 或 `admin + delete:any`，且对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 永久删除事实并清理 FTS5/向量及无引用的非 pending 材料。 |
-| `search_transcript` | `transcript:read` | 检索原始语音转写分段（offset 分页）。 |
+| `search_transcript` | `transcript:read` | 按关键词同时匹配当前校对文本与原始转写，可按来源及发生时间筛选。响应展示校对文本，并用 `original_text` 保留原文。 |
+| `list_project_history` | `work:read` | 用 `query` 搜索历史工作项目，或用 `project_id`（历史项目 ID 或 slug）查看按发生时间排序的更新。 |
+| `list_agent_conversations` | `memory:read` | 列出 Agent 非项目对话的主题摘要，传 `agent` 与 `topic` 查看历史。混合材料按类别和敏感权限控制，历史工作库中的对话另需 `work:read`。 |
 | `get_conversation` | `memory:read` + `transcript:read` | 读取一条交谈或摘要记忆及对应原始转写和说话人。 |
 | 管理工具（19 个） | `admin` | `get_settings`、`pause_listening`、`set_mic`、`list_audio_devices`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`organize_now`、`get_connection_options`、`create_connection`、`list_connections`、`rotate_connection`、`revoke_connection`、`get_admin_log`。 |
 
