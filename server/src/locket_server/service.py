@@ -575,12 +575,13 @@ class MemoryService:
 
     def transcript_page(
         self, p: Principal, since: str, until: str, offset: int = 0, *, source: str | None = None,
+        newest_first: bool = False,
     ) -> dict[str, Any]:
         self._require(p, "transcript:read")
         start, end = self._range(since, until)
         if not 0 <= offset <= 1_000_000:
             raise InvalidInput("offset 超出范围")
-        lines = self.store.transcript_between(start, end, 201, offset, source=source)
+        lines = self.store.transcript_between(start, end, 201, offset, source=source, newest_first=newest_first)
         has_more = len(lines) > 200
         return {
             "items": self._transcript_items(lines[:200]),

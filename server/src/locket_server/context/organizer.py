@@ -172,6 +172,19 @@ class ContextOrganizer:
     def _organize(self, m: Any) -> None:
         system_prompt = self._system_prompt()
         known_block = self._known_entities_block()
+        if m["source_type"] == "agent":
+            known_topics = self.ctx.repo.q(
+                "SELECT DISTINCT c.topic FROM ctx_agent_conversations c JOIN ctx_materials m ON m.id = c.material_id"
+                " WHERE m.token_name = ? AND m.sensitivity = 'normal' ORDER BY m.occurred_at DESC LIMIT 30",
+                (m["token_name"],),
+            )
+            known_block += "此 Agent 的已有对话主题：" + json.dumps([row[0] for row in known_topics], ensure_ascii=False) + "\n"
+            system_prompt += (
+                "\n项目进展绑定已有或原文明确指向的 kind=project 对象。"
+                "只有材料明确是没有工作区项目归属的对话，才额外返回顶层 conversation 对象，包含"
+                " topic（简短主题；同一对话沿用已有主题名）、summary（最新一条简要信息）和 snippet（逐字原话）。"
+                "普通上报、无法判断归属或项目工作对话省略 conversation。不要用 Agent 名称或通用的「对话」作为主题。"
+            )
         reported = json.loads(m["reported_items"])
         body = m["body"]
         voice_text = ""
@@ -198,8 +211,18 @@ class ContextOrganizer:
         now = self.ctx._now()
         occurred = from_iso(m["occurred_at"])
         items, alias_proposals = [], []
+        conversations = set()
         for batch_body, sources in batches:
             data = self._extract(m, batch_body, system_prompt, known_block, sources)
+            candidate = data.get("conversation")
+            if m["source_type"] == "agent" and isinstance(candidate, dict):
+                topic, summary, snippet = (candidate.get(key) for key in ("topic", "summary", "snippet"))
+                if (isinstance(topic, str) and isinstance(summary, str) and isinstance(snippet, str)
+                        and topic.strip() and summary.strip() and snippet.strip() and snippet.strip() in batch_body):
+                    topic = sanitize_text(" ".join(topic.split()))[0][:60]
+                    summary = sanitize_text(summary.strip())[0][:240]
+                    conversations.add((topic, summary))
+
             for raw in data["items"]:
                 if not isinstance(raw, dict):
                     continue
@@ -283,6 +306,13 @@ class ContextOrganizer:
                 if r.status == "resolved" and r.entity is not None:
                     self.ctx.repo.add_alias(
                         c, int(r.entity["id"]), al_name[:MAX_NAME], origin="organizer", confirmed=False,
+                    )
+            if len(conversations) == 1 and (granted is None or "memory:write" in granted):
+                topic, summary = next(iter(conversations))
+                if topic and summary:
+                    c.execute(
+                        "INSERT OR REPLACE INTO ctx_agent_conversations VALUES (?, ?, ?, ?)",
+                        (m["id"], topic.casefold(), topic, summary),
                     )
             c.execute("UPDATE ctx_materials SET organize_state = 'done', organized_at = ?, organize_error = NULL"
                       " WHERE id = ?", (to_iso(now), m["id"]))

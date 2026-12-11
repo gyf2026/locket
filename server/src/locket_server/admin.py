@@ -1998,7 +1998,7 @@ class AdminService:
             "pending_suggestions_count": pending_count,
         }
 
-    def get_project_detail(self, p: Principal, project_id: Any) -> dict[str, Any]:
+    def get_project_detail(self, p: Principal, project_id: Any, *, limit: int = 100, offset: int = 0) -> dict[str, Any]:
         self._admin(p)
         key = str(project_id).strip() if project_id is not None else ""
         if not key:
@@ -2006,11 +2006,12 @@ class AdminService:
         proj = self.store.get_project(int(key) if key.isdigit() else key)
         if proj is None:
             raise InvalidInput(f"没有找到项目 {key}")
-        updates = self.store.list_project_updates(proj["id"], limit=100, newest_first=True)
+        updates = self.store.list_project_updates(proj["id"], limit=limit + 1, newest_first=True, offset=offset)
         facts = self.store.list_profile_facts(
             status="active", scope_project_id=proj["id"], include_global=False, limit=100,
         )
-        return {"project": {**proj, **self.store.project_provenance(proj["id"])}, "updates": updates, "facts": facts}
+        return {"project": {**proj, **self.store.project_provenance(proj["id"])}, "updates": updates[:limit],
+                "facts": facts, "has_more": len(updates) > limit}
 
     def update_project(
         self,

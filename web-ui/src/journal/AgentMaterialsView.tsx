@@ -9,9 +9,10 @@ import { useViewActive } from "../components/KeepAlive";
 import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
+import { TimelineRail } from "./JournalTimeline";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
-import { AGENT_MATERIALS_PATH, factHash, type AgentMaterial, type JournalPage, type OpenMemory } from "./journalContent";
+import { factHash, type AgentMaterial, type OpenMemory } from "./journalContent";
 
 const PAGE_SIZE = 30;
 
@@ -35,45 +36,122 @@ export function AgentMaterialCard({ item, onOpenMemory }: { item: AgentMaterial;
   );
 }
 
-export function AgentMaterialsView({ refreshSignal, onOpenMemory }: { refreshSignal: number; onOpenMemory: OpenMemory }) {
-  const { t } = useI18n();
+type AgentEntry = {
+  id: string;
+  agent: string;
+  source: string;
+  kind: "project" | "dialogue" | "unclassified";
+  topic: string;
+  title: string;
+  occurred_at: string;
+  received_at: string;
+  summary: string;
+  body?: string;
+  fact_id?: number;
+  memory_id?: string;
+  state: AgentMaterial["state"];
+  time_estimated: boolean;
+};
+type AgentGroup = { agent: string; source: string; occurred_at: string; count: number; items: AgentEntry[] };
+type AgentPage = { items?: AgentEntry[]; agents?: AgentGroup[]; has_more: boolean };
+
+const labels = { project: "项目", dialogue: "对话", unclassified: "未归类" };
+
+export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialoguesOnly = false }: {
+  params: URLSearchParams; refreshSignal: number; onOpenMemory: OpenMemory; dialoguesOnly?: boolean;
+}) {
+  const { t, lang } = useI18n();
   const active = useViewActive();
+  const agent = params.get("agent") ?? "";
+  const kind = dialoguesOnly ? "dialogue" : params.get("kind") ?? "";
+  const topic = params.get("topic");
+  const isHistory = topic !== null;
   const [page, setPage] = useState(0);
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<JournalPage<AgentMaterial> | null>(null);
+  const [result, setResult] = useState<AgentPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+
+  function href(nextAgent = "", nextKind = "", nextTopic: string | null = null) {
+    const query = new URLSearchParams();
+    if (nextAgent) query.set("agent", nextAgent);
+    if (nextKind && !dialoguesOnly) query.set("kind", nextKind);
+    if (nextTopic !== null) query.set("topic", nextTopic);
+    const qs = query.toString();
+    return `#/journal/${dialoguesOnly ? "dialogues" : "agents"}${qs ? `?${qs}` : ""}`;
+  }
 
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
+    const query = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
+    if (agent) query.set("agent", agent);
+    if (kind) query.set("kind", kind);
+    if (topic !== null) query.set("topic", topic);
     setLoading(true);
     setFailed(false);
-    apiGet<JournalPage<AgentMaterial>>(`${AGENT_MATERIALS_PATH}?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`, controller.signal)
+    apiGet<AgentPage>(`/api/admin/journal/agents?${query}`, controller.signal)
       .then((res) => { if (!controller.signal.aborted) setResult(res); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [active, page, refreshSignal, attempt]);
+  }, [active, agent, attempt, kind, page, refreshSignal, topic]);
 
-  return (
-    <div className="space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
-        <h1 className="font-editorial m-0 text-2xl font-semibold">{t("Agent 来源")}</h1>
-        <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>
-      </header>
-      {loading ? <SkeletonList /> : failed ? <Banner tone="bad"
-        actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
-        {t("Agent 记录加载失败。")}
-      </Banner> : result?.items.length ? (
-        <div className="space-y-3">
-          {result.items.map((item) => <AgentMaterialCard key={item.id} item={item} onOpenMemory={onOpenMemory} />)}
-        </div>
-      ) : <EmptyState title={t("暂无 Agent 记录")} icon={<Bot className="h-5 w-5" aria-hidden="true" />} />}
-      {(page > 0 || result?.has_more) && <div className="flex justify-between">
-        <Button size="sm" disabled={!page || loading} onClick={() => setPage((n) => n - 1)}>{t("上一页")}</Button>
-        <Button size="sm" disabled={loading || failed || !result?.has_more} onClick={() => setPage((n) => n + 1)}>{t("下一页")}</Button>
-      </div>}
-    </div>
-  );
+  const items = result?.items ?? [];
+  const groups = result?.agents ?? [];
+  const first = items[0];
+  const rootLabel = t(dialoguesOnly ? "对话" : "Agent 来源");
+  const title = isHistory && first ? first.title || t(labels[first.kind]) : agent ? first?.source || agent : rootLabel;
+
+  function preview(item: AgentEntry, showAgent = false) {
+    return <a key={`${item.agent}/${item.kind}/${item.topic}`} href={href(item.agent, item.kind, item.topic)}
+      className="block rounded-lg px-2 py-2.5 hover:bg-[var(--bg-secondary)] focus-visible:bg-[var(--bg-secondary)]">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge>{t(labels[item.kind])}</Badge>
+        <span className="min-w-0 break-words text-sm font-medium">{item.title || t(labels[item.kind])}</span>
+        <time className="text-xs text-[var(--text-muted)]" dateTime={item.occurred_at}>{fmtTime(item.occurred_at, lang)}</time>
+        {showAgent && <span className="text-xs text-[var(--text-muted)]">{item.source}</span>}
+      </div>
+      <p className="mb-0 mt-1 line-clamp-2 break-words text-sm text-[var(--text-muted)]">{item.summary}</p>
+    </a>;
+  }
+
+  return <div className="space-y-4">
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
+      <div>
+        {agent && <nav className="mb-2 flex flex-wrap items-center gap-2 text-xs text-[var(--accent-fg)]" aria-label={rootLabel}>
+          <a href={href()}>{rootLabel}</a>
+          {isHistory && !dialoguesOnly && <><span aria-hidden="true">/</span><a href={href(agent)}>{first?.source || agent}</a></>}
+        </nav>}
+        <h1 className="font-editorial m-0 text-2xl font-semibold">{title}</h1>
+      </div>
+      {!agent && !dialoguesOnly && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>}
+    </header>
+    {loading ? <SkeletonList /> : failed ? <Banner tone="bad" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
+      {t("Agent 记录加载失败。")}
+    </Banner> : !(groups.length || items.length) ? <EmptyState title={t(dialoguesOnly ? "暂无对话" : "暂无 Agent 记录")} icon={<Bot />} /> :
+    groups.length ? <div className="space-y-3">
+      {groups.map((group) => <Card key={group.agent}
+        title={<a href={href(group.agent)} className="hover:underline">{group.source}</a>}
+        subtitle={fmtTime(group.occurred_at, lang)}
+        actions={<a href={href(group.agent)} className="text-sm text-[var(--accent-fg)]">{t("查看全部 {0} 项", group.count)}</a>}>
+        <div className="divide-y divide-[var(--border-hairline)]">{group.items.map((item) => preview(item))}</div>
+      </Card>)}
+    </div> : isHistory ? <TimelineRail entries={items} render={(item) => <Card
+      subtitle={item.time_estimated ? t("时间取自接收时间") : item.source}
+      actions={item.state !== "done" && <Badge tone="warn">{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>}>
+      <p className="m-0 whitespace-pre-wrap break-words text-sm">{item.body || item.summary}</p>
+      <div className="mt-3 flex flex-wrap gap-3 text-xs">
+        {item.fact_id && <a href={factHash(item.fact_id)} className="text-[var(--accent-fg)]">{t("查看依据与历史")}</a>}
+        {item.memory_id && <button type="button" className="text-[var(--accent-fg)]"
+          onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</button>}
+      </div>
+    </Card>} /> : <Card className="divide-y divide-[var(--border-hairline)]">
+      {items.map((item) => preview(item, !agent))}
+    </Card>}
+    {(page > 0 || result?.has_more) && <div className="flex justify-end gap-2">
+      <Button size="sm" disabled={!page || loading} onClick={() => setPage((n) => n - 1)}>{t("上一页")}</Button>
+      <Button size="sm" disabled={loading || failed || !result?.has_more} onClick={() => setPage((n) => n + 1)}>{t("下一页")}</Button>
+    </div>}
+  </div>;
 }

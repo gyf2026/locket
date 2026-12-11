@@ -659,7 +659,7 @@ class Store:
             try:
                 with self._tx() as c:
                     for tbl in (
-                        "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
+                        "ctx_agent_conversations", "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
                         "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
                         "ctx_aliases", "ctx_entities", "ctx_materials",
@@ -1766,13 +1766,14 @@ class Store:
 
     def transcript_between(
         self, since: datetime, until: datetime, limit: int, offset: int, *, source: str | None = None,
+        newest_first: bool = False,
     ) -> list[MemoryItem]:
         where = "s.started_at >= ? AND s.started_at < ?"
         params = [to_iso(since), to_iso(until)]
         if source:
             where += f" AND {TRANSCRIPT_SOURCE_MATCH}"
             params.extend([source, f"%,{_escape_like(source.replace(',', '_'))},%"])
-        return self._segments_where(where, params, limit, offset=offset)
+        return self._segments_where(where, params, limit, newest_first=newest_first, offset=offset)
 
     def latest_transcript_at(self, source: str | None = None) -> str | None:
         if source:
@@ -3965,12 +3966,12 @@ class Store:
             return created_out
 
     def list_project_updates(
-        self, project_id: int, *, limit: int = 50, newest_first: bool = True,
+        self, project_id: int, *, limit: int = 50, newest_first: bool = True, offset: int = 0,
     ) -> list[dict[str, Any]]:
         order = "DESC" if newest_first else "ASC"
         rows = self._query(
-            f"SELECT * FROM work_updates WHERE project_id = ? ORDER BY occurred_at {order}, id {order} LIMIT ?",
-            (project_id, max(1, min(limit, 200))),
+            f"SELECT * FROM work_updates WHERE project_id = ? ORDER BY occurred_at {order}, id {order} LIMIT ? OFFSET ?",
+            (project_id, max(1, min(limit, 200)), offset),
         )
         return [self._update_dict(r) for r in rows]
 

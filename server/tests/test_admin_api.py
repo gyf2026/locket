@@ -800,3 +800,64 @@ def test_console_session_can_read_journal_data_on_remote_host(rt: Runtime) -> No
     c.cookies.set(SESSION_COOKIE, make_session(pw_hash))
     for route in ("/api/day", "/api/days", "/api/commitments", "/api/status"):
         assert c.get(route).status_code == 200
+
+
+def test_cross_day_timeline_orders_and_filters_before_paging(rt: Runtime) -> None:
+    now = utcnow()
+    clock = now - timedelta(days=3)
+    src = rt.store.ensure_source("office", "device")
+    rt.store.add_memory(src, "conversation", "旧场景记录", created_at=now, covers_from=clock,
+                        tags={"topic": ["排期"]})
+    rt.store.add_memory(src, "conversation", "最近场景记录", created_at=now, covers_from=clock + timedelta(days=1))
+    agent = Principal("timeline-agent", frozenset({"read", "write"}))
+    rt.service.context.report(agent, text="历史补报", occurred_at=(clock - timedelta(days=1)).isoformat())
+    c = local(rt)
+    endpoint = "/api/admin/journal/timeline"
+    first = c.get(endpoint, params={"limit": 1}).json()
+    assert first["has_more"]
+    assert first["items"][0]["memory"]["text"] == "最近场景记录"
+    filtered = c.get(endpoint, params={"topic": "排期", "kind": "recording", "limit": 1}).json()
+    assert [item["memory"]["text"] for item in filtered["items"]] == ["旧场景记录"]
+    date = clock.astimezone(rt.service.tz).date().isoformat()
+    assert [item["memory"]["text"] for item in c.get(endpoint, params={"date": date}).json()["items"]] == ["旧场景记录"]
+
+    first_id = rt.store.add_segment(src, None, clock, clock + timedelta(seconds=2), "zh", "落客")
+    rt.store.add_segment(src, None, clock + timedelta(days=1), clock + timedelta(days=1, seconds=2), "zh", "新录音")
+    with rt.store._tx() as conn:
+        conn.execute("INSERT INTO ctx_transcript_readings VALUES (?, '洛刻')", (first_id,))
+    assert c.get(endpoint, params={"recordings": "1", "limit": 1}).json()["items"][0]["memory"]["text"] == "新录音"
+    matches = c.get(endpoint, params={"recordings": "1", "source": "office", "q": "洛刻"}).json()["items"]
+    assert [item["memory"]["text"] for item in matches] == ["洛刻"]
+
+
+def test_agent_index_limits_preview_to_latest_per_topic_and_keeps_history(rt: Runtime) -> None:
+    now = utcnow()
+    agent = Principal("agent-a", frozenset({"read", "write", "sensitive:write"}))
+    new_time = now - timedelta(days=1)
+    old_time = now - timedelta(days=2)
+    for index in range(6):
+        rt.store.add_work_update(source_name=agent.name, project=f"项目 {index}", summary=f"进展 {index}",
+                                 occurred_at=new_time + timedelta(minutes=index))
+    rt.store.add_work_update(source_name=agent.name, project="项目 5", summary="延迟补报的早期进展",
+                             occurred_at=old_time, ingested_at=now)
+    raw = rt.service.context.report(agent, text="讨论周末去哪玩", client="Agent A", occurred_at=now.isoformat())
+    with rt.store._tx() as conn:
+        conn.execute("INSERT INTO ctx_agent_conversations VALUES (?, ?, ?, ?)",
+                     (raw["material_id"], "周末出游", "周末出游", "周末出游的新安排"))
+    other = Principal("agent-b", agent.scopes)
+    rt.service.context.report(other, text="另一来源的上报", client="Agent A", occurred_at=old_time.isoformat())
+    rt.service.context.report(agent, text="敏感私密内容", sensitivity="sensitive")
+    c = local(rt)
+    endpoint = "/api/admin/journal/agents"
+    overview = c.get(endpoint).json()["agents"]
+    assert [bucket["agent"] for bucket in overview] == ["agent-a", "agent-b"]
+    assert overview[0]["count"] == 8 and len(overview[0]["items"]) == 5
+    project = next(item for item in overview[0]["items"] if item["title"] == "项目 5")
+    assert project["summary"] == "进展 5"
+    history = c.get(endpoint, params={"agent": "agent-a", "kind": "project", "topic": project["topic"]}).json()["items"]
+    assert [item["summary"] for item in history] == ["进展 5", "延迟补报的早期进展"]
+    assert c.get(endpoint, params={"kind": "dialogue"}).json()["items"][0]["summary"] == "周末出游的新安排"
+    broad_token = rt.store.add_token("agent-index-admin", ["read", "admin"])
+    limited = remote(rt).get(endpoint, params={"agent": "agent-a"},
+                             headers={"Authorization": f"Bearer {broad_token}"}).json()
+    assert len(limited["items"]) == 7

@@ -196,3 +196,25 @@ def test_system_conversation_backfills_behind_old_voice_cursor(svc):
     chat = FakeChat({"items": [{"type": "event", "statement": "周五验收"}]})
     assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
     assert svc.query_facts(A, text="周五验收")["hits"][0]["state"] == "proposed"
+
+
+def test_agent_conversation_requires_grounding_and_reuses_topic(svc):
+    agent = Principal("dialogue-client", frozenset({"read", "write"}))
+    first = svc.report(agent, text="周末想在公园散步。")
+    chat = FakeChat({"items": [], "conversation": {
+        "topic": "周末安排", "summary": "想去公园散步", "snippet": "周末想在公园散步",
+    }})
+    organizer = ContextOrganizer(svc, chat)
+    assert organizer.run_once()["organized"] == 1
+    match = svc.repo.one("SELECT topic, summary FROM ctx_agent_conversations WHERE material_id = ?",
+                         (first["material_id"],))
+    assert tuple(match) == ("周末安排", "想去公园散步")
+
+    svc.report(agent, text="公园可能下雨。")
+    other = FakeChat({"items": [], "conversation": {
+        "topic": "周末安排", "summary": "继续讨论出游", "snippet": "这句原话不存在",
+    }})
+    organizer.chat = other
+    assert organizer.run_once()["organized"] == 1
+    assert "周末安排" in other.calls[0][1]["content"]
+    assert len(svc.repo.q("SELECT * FROM ctx_agent_conversations")) == 1

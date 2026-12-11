@@ -1,6 +1,20 @@
 // Mode-specific strings for Journal ("记忆仓库").
 // Wave 2 workers may add Journal-only keys here.
 export const JOURNAL_UI: Record<string, string> = {
+  "当天录音与声纹": "Recordings and voiceprints for this day",
+  "搜索时间线": "Search the timeline",
+  "日期": "Date",
+  "时间取自接收时间": "Uses the time the report was received",
+  "时间线加载失败。": "Could not load the timeline.",
+  "查看全部 {0} 项": "View all {0} topics",
+  "没有匹配的记录": "No matching records",
+  "管理当天记录": "Manage this day",
+  "返回时间线": "Back to timeline",
+  "对话": "Agent conversations",
+  "未归类": "Unclassified",
+  "暂无对话": "No Agent conversations yet",
+  "声音转写": "Audio transcripts",
+  "加载更早的记录": "Load older records",
   "人物记录加载失败。": "Could not load people.",
   "保存并确认": "Save and confirm",
   "保留项目": "Keep this project",

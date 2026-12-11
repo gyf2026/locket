@@ -332,16 +332,45 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         )
         return {**res, "timezone": s.tz_name()}
 
+    def journal_timeline(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        from .journal_browse import timeline
+
+        limit, offset = _limit_offset(b)
+        return timeline(
+            s, p, min(limit, 100), offset, date=_str(b, "date") or "", query=(_str(b, "q") or "")[:200],
+            kind=_str(b, "kind") or "", topic=_str(b, "topic") or "", person=_str(b, "person") or "",
+            source=_str(b, "source") or "", recordings=_str(b, "recordings") == "1",
+        )
+
+    def journal_agents(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        from .journal_browse import agent_index
+
+        limit, offset = _limit_offset(b)
+        return agent_index(
+            s, p, min(limit, 100), offset, agent=_str(b, "agent") or "", kind=_str(b, "kind") or "",
+            topic=(_str(b, "topic") or "") if "topic" in b else None,
+        )
+
     def agent_materials(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         limit, offset = _limit_offset(b)
         return s.journal_agent_materials(
             p, limit, offset, date=_str(b, "date") or "", modern=str(b.get("modern", "")) == "1",
         )
 
+    def project_history(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        from .journal_browse import project_timeline
+
+        limit, offset = _limit_offset(b)
+        return project_timeline(s, p, _int(b, "id"), limit, offset)
+
+    def project_detail(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        limit, offset = _limit_offset({"limit": 100, **b})
+        return a.get_project_detail(p, b.get("id"), limit=limit, offset=offset)
+
     def segments(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         res = s.transcript_page(
             p, str(b.get("since", "")), str(b.get("until", "")), clamp_offset(b.get("offset", 0)),
-            source=_str(b, "source") or None,
+            source=_str(b, "source") or None, newest_first=_str(b, "newest") == "1",
         )
         return {**res, "timezone": s.tz_name()}
 
@@ -438,7 +467,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/connections/cleanup_orphans", lambda p, b: a.cleanup_orphan_tokens(p)),
         # 跨客户端工作项目与结构化画像
         ("GET", "/projects", lambda p, b: a.list_projects(p, _str(b, "status"), _str(b, "q") or "")),
-        ("GET", "/projects/detail", lambda p, b: a.get_project_detail(p, b.get("id"))),
+        ("GET", "/projects/detail", project_detail),
         ("POST", "/projects/update", lambda p, b: a.update_project(
             p, _int(b, "id"), name=_str(b, "name"), display_name=_str(b, "display_name"), goal=_str(b, "goal"), status=_str(b, "status"),
             stage=_str(b, "stage"), where_to_resume=_str(b, "where_to_resume"), next_steps=_list(b, "next_steps"),
@@ -495,6 +524,9 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/journal/hidden", lambda p, b: s.journal_hidden(
             p, _str(b, "id") or "", hidden=_bool_req(b, "hidden"))),
         ("GET", "/journal/agent-materials", agent_materials),
+        ("GET", "/journal/timeline", journal_timeline),
+        ("GET", "/journal/agents", journal_agents),
+        ("GET", "/journal/project-history", project_history),
         ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
             p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"))),  # fmt: skip
         ("GET", "/transcription/failures", lambda p, b: a.failed_transcriptions(p)),

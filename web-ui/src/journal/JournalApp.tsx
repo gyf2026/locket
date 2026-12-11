@@ -12,11 +12,12 @@ import { navigateTo, type ParsedRoute } from "../router";
 import { AgentMaterialsView } from "./AgentMaterialsView";
 import { AskView } from "./AskView";
 import { ContextView } from "./ContextView";
-import { JournalConversations, JournalProjects, JournalTodos } from "./JournalCatalogs";
+import { JournalProjects, JournalTodos } from "./JournalCatalogs";
 import { JournalPeople, JournalReview } from "./JournalReview";
 import { JournalOverview } from "./JournalOverview";
 import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawer";
 import { OrganizeSettingsView } from "./OrganizeSettingsView";
+import { JournalTimeline } from "./JournalTimeline";
 import { TimelineView } from "./TimelineView";
 import { useOrganize } from "./useOrganize";
 
@@ -124,7 +125,7 @@ export function JournalApp({
   const renderView = (view: string, r: ParsedRoute) => {
     switch (view) {
       case "timeline":
-        return <TimelineView
+        if (["manage", "enroll", "failures"].some((key) => r.params.get(key) === "1")) return <TimelineView
           key={timelineKey(r)}
           openTranscript={r.params.get("section") === "transcript"}
           openEnroll={r.params.get("enroll") === "1"}
@@ -138,18 +139,23 @@ export function JournalApp({
           onInspect={handleInspect}
           onOpenQuickNote={onOpenQuickNote}
         />;
+        return <JournalTimeline key={r.hash} view={r.view} params={r.params} refreshSignal={combinedRefresh}
+          onInspect={handleInspect} onOpenQuickNote={onOpenQuickNote} />;
       case "ask":
         return <AskView live={live} onInspect={handleInspect} />;
       case "context":
         return <ContextView params={r.params} refreshSignal={combinedRefresh} />;
       case "agents":
-        return <AgentMaterialsView refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
+      case "dialogues":
+        return <AgentMaterialsView key={r.hash} params={r.params} dialoguesOnly={view === "dialogues"}
+          refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
       case "todos":
         return <JournalTodos refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
       case "projects":
-        return <JournalProjects projectId={r.params.get("id")} refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
+        return <JournalProjects key={r.hash} projectId={r.params.get("id")} refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
       case "conversations":
-        return <JournalConversations refreshSignal={combinedRefresh} onInspect={handleInspect} />;
+        return <JournalTimeline key={r.hash} view={r.view} params={r.params} refreshSignal={combinedRefresh}
+          onInspect={handleInspect} />;
       case "people":
         return <JournalPeople refreshSignal={combinedRefresh} />;
       case "review":

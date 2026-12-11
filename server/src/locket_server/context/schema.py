@@ -221,4 +221,10 @@ CREATE TABLE IF NOT EXISTS ctx_project_reviews (
     undone_by TEXT,
     UNIQUE (keep_id, drop_id)
 );
+CREATE TABLE IF NOT EXISTS ctx_agent_conversations (
+    material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    topic_key TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    summary TEXT NOT NULL
+);
 """

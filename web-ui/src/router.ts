@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 export type AppMode = "journal" | "console";
 
-export type JournalView = "overview" | "context" | "ask" | "timeline" | "agents" | "todos" | "projects" | "conversations" | "people" | "review" | "settings";
+export type JournalView = "overview" | "context" | "ask" | "timeline" | "agents" | "todos" | "projects" | "conversations" | "dialogues" | "people" | "review" | "settings";
 export type ConsoleView = "overview" | "models" | "capture" | "agents" | "devices" | "system";
 
 export interface ParsedRoute {
@@ -12,7 +12,7 @@ export interface ParsedRoute {
   hash: string;
 }
 
-const JOURNAL_VIEWS = new Set<string>(["overview", "context", "ask", "timeline", "agents", "todos", "projects", "conversations", "people", "review", "settings"]);
+const JOURNAL_VIEWS = new Set<string>(["overview", "context", "ask", "timeline", "agents", "todos", "projects", "conversations", "dialogues", "people", "review", "settings"]);
 const CONSOLE_VIEWS = new Set<string>(["overview", "models", "capture", "agents", "devices", "system"]);
 
 function buildHash(path: string, params?: URLSearchParams): string {

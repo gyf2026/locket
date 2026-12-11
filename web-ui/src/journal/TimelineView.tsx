@@ -128,7 +128,7 @@ export function TimelineView({
   }, [openTranscript, viewActive]);
 
   const selectRecordingSource = (value: string) => {
-    const next = new URLSearchParams({ section: "transcript" });
+    const next = new URLSearchParams({ section: "transcript", manage: "1" });
     if (value) next.set("source", value);
     if (explicitDate) next.set("date", explicitDate);
     navigateTo(`#/journal/timeline?${next}`);
@@ -252,7 +252,7 @@ export function TimelineView({
   latestStatusRef.current = live.status;
 
   const goDate = (nextDate: string) => {
-    const query = new URLSearchParams({ date: nextDate });
+    const query = new URLSearchParams({ date: nextDate, manage: "1" });
     if (openTranscript) query.set("section", "transcript");
     if (source) query.set("source", source);
     navigateTo(`#/journal/timeline?${query}`);
@@ -302,6 +302,7 @@ export function TimelineView({
             since: date,
             until,
             offset: String(offset),
+            newest: "1",
             ...(source ? { source } : {}),
           })}`,
         );
@@ -622,6 +623,9 @@ export function TimelineView({
 
   return (
     <div className="space-y-6">
+      <Button size="sm" variant="ghost" onClick={() => navigateTo(`#/journal/timeline?${new URLSearchParams({
+        ...(openTranscript ? { section: "transcript" } : {}), ...(source ? { source } : {}), date,
+      })}`)}>{t("返回时间线")}</Button>
       {!openTranscript && <OnboardingCard live={live} />}
       {/* Editorial Day Header */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
@@ -715,7 +719,7 @@ export function TimelineView({
                   key={`dt:${tp.name}`}
                   type="button"
                   onClick={() =>
-                    navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", entity: tp.name })}`)
+                    navigateTo(`#/journal/timeline?${new URLSearchParams({ date, topic: tp.name })}`)
                   }
                   className="rounded-full bg-[var(--bg-secondary)] px-2 py-0.5 text-xs text-[var(--text-muted)] hover:text-[var(--accent)] cursor-pointer"
                 >
@@ -727,7 +731,7 @@ export function TimelineView({
                   key={`dp:${p.name}`}
                   type="button"
                   onClick={() =>
-                    navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", entity: p.name })}`)
+                    navigateTo(`#/journal/timeline?${new URLSearchParams({ date, person: p.name })}`)
                   }
                   className="rounded-full bg-[var(--accent-soft)]/60 px-2 py-0.5 text-xs text-[var(--accent)] cursor-pointer"
                 >

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, FolderGit2, MessageSquare, RefreshCw } from "lucide-react";
+import { ArrowRight, FolderGit2, RefreshCw } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -12,60 +12,12 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
-import type { CommitmentsResponse, CommitmentItem, MemoryItem, WorkProject, WorkUpdate } from "../lib/types";
+import type { CommitmentsResponse, CommitmentItem, WorkProject, WorkUpdate } from "../lib/types";
 import { navigateTo } from "../router";
-import { factHash, factsForTodosHash, type InspectMemory, type JournalFact, type JournalPage, type OpenMemory } from "./journalContent";
-import { MemoryCard } from "./MemoryCard";
+import { factHash, factsForTodosHash, type JournalFact, type OpenMemory } from "./journalContent";
+import { TimelineRail } from "./JournalTimeline";
 
 const PAGE_SIZE = 30;
-
-export function JournalConversations({ refreshSignal, onInspect }: { refreshSignal: number; onInspect: InspectMemory }) {
-  const { t } = useI18n();
-  const active = useViewActive();
-  const [kind, setKind] = useState<"conversation" | "summary">("conversation");
-  const [page, setPage] = useState(0);
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<JournalPage<MemoryItem> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    setLoading(true);
-    setFailed(false);
-    apiGet<JournalPage<MemoryItem>>(`/api/admin/search?kind=${kind}&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`, controller.signal)
-      .then((res) => { if (!controller.signal.aborted) setResult(res); })
-      .catch(() => { if (!controller.signal.aborted) setFailed(true); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [active, kind, page, refreshSignal, attempt]);
-
-  return (
-    <div className="space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
-        <h1 className="font-editorial m-0 text-2xl font-semibold">{t("交谈")}</h1>
-        <SegmentedControl value={kind} ariaLabel={t("类型")} options={[
-          { value: "conversation", label: t("交谈") }, { value: "summary", label: t("摘要") },
-        ]} onChange={(value) => { setKind(value); setPage(0); }} />
-      </header>
-      {loading ? <SkeletonList /> : failed ? <Banner tone="bad"
-        actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
-        {t("交谈加载失败。")}
-      </Banner> : result?.items.length ? (
-        <div className="space-y-3">
-          {result.items.map((item) => <MemoryCard item={item} key={item.id} showDate onInspect={onInspect}
-            onDeleted={() => setAttempt((n) => n + 1)} />)}
-        </div>
-      ) : <EmptyState title={t(kind === "conversation" ? "暂无交谈" : "暂无摘要")}
-        icon={<MessageSquare className="h-5 w-5" aria-hidden="true" />} />}
-      {(page > 0 || result?.has_more) && <div className="flex justify-between">
-        <Button size="sm" disabled={!page || loading} onClick={() => setPage((n) => n - 1)}>{t("上一页")}</Button>
-        <Button size="sm" disabled={loading || failed || !result?.has_more} onClick={() => setPage((n) => n + 1)}>{t("下一页")}</Button>
-      </div>}
-    </div>
-  );
-}
 
 function StructuredTodos({ category, done }: { category: "my_todos" | "their_commitments"; done: boolean }) {
   const { t, lang } = useI18n();
@@ -213,6 +165,7 @@ interface ProjectEntity {
 interface ProjectDetail {
   project: WorkProject;
   updates: WorkUpdate[];
+  has_more?: boolean;
 }
 
 export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
@@ -225,7 +178,11 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
   const [attempt, setAttempt] = useState(0);
   const [projects, setProjects] = useState<WorkProject[]>([]);
   const [entities, setEntities] = useState<ProjectEntity[]>([]);
+  const [projectPage, setProjectPage] = useState(0);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  const [history, setHistory] = useState<{ name: string; items: JournalFact[]; has_more: boolean } | null>(null);
+  const contextId = projectId?.startsWith("entity:") ? projectId.slice(7) : "";
+
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -234,8 +191,14 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
     const signal = controller.signal;
     setLoading(true);
     setFailed(false);
-    if (projectId) {
-      const query = new URLSearchParams({ id: projectId });
+    if (contextId) {
+      const query = new URLSearchParams({ id: contextId, limit: "30", offset: String(projectPage * 30) });
+      apiGet<{ name: string; items: JournalFact[]; has_more: boolean }>(`/api/admin/journal/project-history?${query}`, signal)
+        .then((data) => { if (!signal.aborted) setHistory(data); })
+        .catch(() => { if (!signal.aborted) setFailed(true); })
+        .finally(() => { if (!signal.aborted) setLoading(false); });
+    } else if (projectId) {
+      const query = new URLSearchParams({ id: projectId, limit: "30", offset: String(projectPage * 30) });
       apiGet<ProjectDetail>(`/api/admin/projects/detail?${query}`, signal)
         .then((res) => { if (!signal.aborted) setDetail(res); })
         .catch(() => { if (!signal.aborted) setFailed(true); })
@@ -253,20 +216,30 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
       });
     }
     return () => controller.abort();
-  }, [active, attempt, projectId, refreshSignal]);
+  }, [active, attempt, contextId, projectId, projectPage, refreshSignal]);
 
   const project = detail?.project;
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
-        <h1 className="font-editorial m-0 text-2xl font-semibold">{t("项目")}</h1>
+        <h1 className="font-editorial m-0 text-2xl font-semibold">{contextId && history?.name ? history.name : t("项目")}</h1>
         {projectId ? <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/projects")}>{t("返回项目列表")}</Button>
           : <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/context?tab=handoff")}>{t("项目交接")}</Button>}
       </header>
       {failed && <Banner tone="warn" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
         <RefreshCw className="h-4 w-4" aria-hidden="true" />{t("重试")}
       </Button>}>{t("部分项目内容加载失败")}</Banner>}
-      {loading ? <SkeletonList /> : projectId ? (!failed && project && detail ? <>
+      {loading ? <SkeletonList /> : contextId ? history && !failed && <>
+        {history.items.length ? <TimelineRail
+          entries={history.items.map((item) => ({ ...item, id: String(item.id), occurred_at: item.event_at }))}
+          render={(item) => <Card><a className="block text-sm hover:underline" href={factHash(Number(item.id))}>
+            {item.statement}
+          </a></Card>} /> : <EmptyState title={t("没有匹配的记录")} />}
+        {(projectPage > 0 || history.has_more) && <div className="flex justify-end gap-2">
+          <Button size="sm" disabled={!projectPage} onClick={() => setProjectPage((n) => n - 1)}>{t("上一页")}</Button>
+          <Button size="sm" disabled={!history.has_more} onClick={() => setProjectPage((n) => n + 1)}>{t("下一页")}</Button>
+        </div>}
+      </> : projectId ? (!failed && project && detail ? <>
         <Card title={project.display_name || project.name} subtitle={project.last_occurred_at ? fmtTime(project.last_occurred_at, lang) : undefined}>
           {project.goal && <p className="m-0 text-sm text-[var(--text-muted)]">{project.goal}</p>}
           <p className="m-0 mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed">{project.current_summary || project.latest_summary || project.where_to_resume}</p>
@@ -274,33 +247,29 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
             <ul className="mb-0 text-sm">{project.next_steps.map((step, i) => <li key={i}>{step}</li>)}</ul>
           )}
         </Card>
-        {detail.updates.map((item) => (
-          <Card key={item.id} title={item.title || item.source_name}
-            subtitle={`${fmtTime(item.occurred_at, lang)} · ${item.source_name}`}
-            actions={item.memory_id && <Button size="sm" onClick={() => void onOpenMemory(item.memory_id as string)}>{t("查看原记录")}</Button>}>
+        <TimelineRail entries={detail.updates.map((item) => ({ ...item, id: String(item.id) }))}
+          render={(item) => <Card title={item.title || item.source_name} subtitle={item.source_name}
+            actions={item.memory_id && <Button size="sm" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}>
             <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{item.summary}</p>
-          </Card>
-        ))}
+          </Card>} />
+        {(projectPage > 0 || detail.has_more) && <div className="flex justify-end gap-2">
+          <Button size="sm" disabled={!projectPage} onClick={() => setProjectPage((n) => n - 1)}>{t("上一页")}</Button>
+          <Button size="sm" disabled={!detail.has_more} onClick={() => setProjectPage((n) => n + 1)}>{t("下一页")}</Button>
+        </div>}
       </> : null) : projects.length || entities.length ? (
         <div className="grid gap-3 sm:grid-cols-2">
-          {projects.map((item) => (
-            <Card key={item.id} title={item.display_name || item.name}
-              actions={<Button size="sm" variant="ghost" onClick={() => navigateTo(`#/journal/projects?id=${item.id}`)}>
+          {[...projects.map((item) => ({
+            id: String(item.id), title: item.display_name || item.name, time: item.last_occurred_at,
+            summary: item.current_summary || item.latest_summary || item.goal,
+          })), ...entities.map((item) => ({
+            id: `entity:${item.id}`, title: item.name, time: item.last_fact?.event_at, summary: item.last_fact?.statement,
+          }))].sort((a, b) => (Date.parse(b.time || "1970-01-01") - Date.parse(a.time || "1970-01-01"))).map((item) => (
+            <Card key={item.id} title={item.title}
+              actions={<Button size="sm" variant="ghost" onClick={() => navigateTo(`#/journal/projects?${new URLSearchParams({ id: item.id })}`)}>
                 {t("查看项目")}<ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Button>}>
-              <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{item.current_summary || item.latest_summary || item.goal}</p>
-              {item.last_occurred_at && <p className="m-0 mt-2 text-xs text-[var(--text-muted)]">{fmtTime(item.last_occurred_at, lang)}</p>}
-            </Card>
-          ))}
-          {entities.map((entity) => (
-            <Card key={`entity:${entity.id}`} title={entity.name} actions={<Button size="sm" variant="ghost"
-              onClick={() => navigateTo(`#/journal/context?tab=handoff&entity_id=${entity.id}`)}>
-              {t("查看项目记录")}<ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Button>}>
-              {entity.last_fact && <>
-                <p className="m-0 break-words text-sm">{entity.last_fact.statement}</p>
-                <p className="mb-0 mt-2 text-xs text-[var(--text-muted)]">{fmtTime(entity.last_fact.event_at, lang)}</p>
-              </>}
+              <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{item.summary}</p>
+              {item.time && <p className="m-0 mt-2 text-xs text-[var(--text-muted)]">{fmtTime(item.time, lang)}</p>}
             </Card>
           ))}
         </div>

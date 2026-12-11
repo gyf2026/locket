@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-11
+
+- Browse a continuous, newest-first journal or recording timeline. Filter by date, type, keyword, topic, person, or recording source as appropriate.
+- Group reports by Agent and preview the five most recent projects or conversations. Open a group to see every topic, then browse its history by occurrence time.
+- Separate non-project Agent conversations from audio transcripts. The organizing model can recognize recurring conversation topics from verbatim evidence, and older reports without a reliable classification remain accessible.
+- Order project cards and update histories by occurrence time, including late reports and merged projects.
+
 ## [1.3.0] - 2026-12-11
 
 - Reorganize the memory library around Overview, Timeline, sources, and content types. Show saved notes immediately and open citations at the exact fact or transcript.
