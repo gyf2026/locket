@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from "lucide-react";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { todayStr } from "../lib/format";
+import { useOverlayLayer } from "../lib/overlay";
 import type { DaysResponse } from "../lib/types";
 
 export interface MiniCalendarPopoverProps {
   selectedDate: string;
+  source?: string | null;
+  today: string;
   onSelectDate: (date: string) => void;
 }
 
@@ -20,13 +23,17 @@ function shiftMonth(monthStr: string, delta: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-export function MiniCalendarPopover({ selectedDate, onSelectDate }: MiniCalendarPopoverProps) {
+export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate }: MiniCalendarPopoverProps) {
   const { t, lang } = useI18n();
   const [open, setOpen] = useState(false);
   const [month, setMonth] = useState(() => monthKeyOf(selectedDate));
   const [daysMap, setDaysMap] = useState<Record<string, { memories: number; segments: number }>>({});
   const [loading, setLoading] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const panelId = useId();
+
+  // Esc 只关日历这一层。
+  useOverlayLayer(open, () => setOpen(false));
 
   useEffect(() => {
     setMonth(monthKeyOf(selectedDate));
@@ -36,7 +43,9 @@ export function MiniCalendarPopover({ selectedDate, onSelectDate }: MiniCalendar
     if (!open) return;
     let cancelled = false;
     setLoading(true);
-    apiGet<DaysResponse>(`/api/days?${new URLSearchParams({ month })}`)
+    // 换月时先清空，避免新月份加载完成前还残留上个月的圆点。
+    setDaysMap({});
+    apiGet<DaysResponse>(`/api/days?${new URLSearchParams({ month, ...(source ? { source } : {}) })}`)
       .then((res) => {
         if (!cancelled) setDaysMap(res.days || {});
       })
@@ -49,7 +58,7 @@ export function MiniCalendarPopover({ selectedDate, onSelectDate }: MiniCalendar
     return () => {
       cancelled = true;
     };
-  }, [open, month]);
+  }, [open, month, source]);
 
   useEffect(() => {
     if (!open) return;
@@ -58,15 +67,8 @@ export function MiniCalendarPopover({ selectedDate, onSelectDate }: MiniCalendar
         setOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => document.removeEventListener("mousedown", onPointerDown);
   }, [open]);
 
   const displayDate = useMemo(() => {
@@ -106,7 +108,6 @@ export function MiniCalendarPopover({ selectedDate, onSelectDate }: MiniCalendar
   }, [month]);
 
   const weekdays = [t("日"), t("一"), t("二"), t("三"), t("四"), t("五"), t("六")];
-  const today = todayStr();
 
   return (
     <div ref={rootRef} className="relative">
@@ -114,6 +115,7 @@ export function MiniCalendarPopover({ selectedDate, onSelectDate }: MiniCalendar
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
+        aria-controls={panelId}
         aria-label={t("选择日期")}
         className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-left transition-colors hover:bg-[var(--bg-secondary)] cursor-pointer"
       >
@@ -125,9 +127,10 @@ export function MiniCalendarPopover({ selectedDate, onSelectDate }: MiniCalendar
 
       {open && (
         <div
+          id={panelId}
           role="dialog"
           aria-label={t("日历")}
-          className="lk-card absolute left-0 top-full z-40 mt-2 w-72 p-3.5 shadow-xl"
+          className="lk-card absolute left-0 top-full z-[var(--lk-z-popover)] mt-2 w-72 max-w-[calc(100vw-2rem)] p-3.5 shadow-xl"
         >
           <div className="mb-2.5 flex items-center justify-between">
             <button

@@ -42,8 +42,17 @@ export function fmtBytes(bytes: number | null | undefined): string {
   return `${value.toFixed(i ? 1 : 0)} ${units[i]}`;
 }
 
-export function todayStr(): string {
+export function todayStr(timeZone?: string): string {
   const d = new Date();
+  if (timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" })
+        .formatToParts(d);
+      return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type)?.value).join("-");
+    } catch {
+      // A server without an IANA timezone can still use the browser's calendar.
+    }
+  }
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }

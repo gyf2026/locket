@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from .admin_api import has_console_session
 from .ingest import bearer_token
 from .pagination import with_next_offset
 from .permissions import has_any_read
@@ -27,6 +28,8 @@ def dashboard_router(
     router = APIRouter()
 
     def principal(request: Request, token: str | None) -> Principal:
+        if has_console_session(request):
+            return OWNER
         given = bearer_token(request.headers.get("authorization")) or token
         require_token = getattr(request.app.state, "require_access_token", lambda: False)()
         if not require_token and not given and request.url.hostname in {"localhost", "127.0.0.1", "::1"}:
@@ -114,10 +117,12 @@ def dashboard_router(
             raise HTTPException(403, str(err)) from None
 
     @router.get("/api/days")
-    def api_days(request: Request, token: str | None = Query(default=None), month: str | None = None) -> dict[str, Any]:
+    def api_days(
+        request: Request, token: str | None = Query(default=None), month: str | None = None, source: str | None = None,
+    ) -> dict[str, Any]:
         p = principal(request, token)
         try:
-            return service.get_days(p, month)
+            return service.get_days(p, month, source=source)
         except InvalidInput as err:
             raise HTTPException(400, str(err)) from None
         except PermissionDenied as err:

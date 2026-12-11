@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from . import __version__
 from .connect import build_runtime_instructions
+from .context.schema import FACT_CATEGORIES
 from .corrections import Correction, contains_term, correction_pairs, unique_aliases
 from .llm import ChatClient, LLMError
 from .permissions import (
@@ -275,6 +276,18 @@ class MemoryService:
             d.pop(key, None)
         return d
 
+    def _transcript_items(self, items: list[MemoryItem]) -> list[dict[str, Any]]:
+        by_id = self.store.transcript_readings([int(item.id[2:]) for item in items])
+        transcript = []
+        for item in items:
+            data = self._item(item)
+            reading = by_id.get(int(item.id[2:]))
+            if reading is not None:
+                data["original_text"] = item.text
+                data["text"] = reading
+            transcript.append(data)
+        return transcript
+
     def _time(self, text: str | None) -> datetime | None:
         return parse_user_time(text, self.tz)
 
@@ -495,10 +508,12 @@ class MemoryService:
             "utterances": self.store.speaker_counts(start, end) if (can_mem or has_scope(p, "transcript:read")) else {},
         }
 
-    def get_days(self, p: Principal, month: str | None = None) -> dict[str, Any]:
+    def get_days(self, p: Principal, month: str | None = None, *, source: str | None = None) -> dict[str, Any]:
         """某个月(默认当前月)每天的记忆与转写分段计数。"""
         if not has_any_read(p):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
+        if source:
+            self._require(p, "transcript:read")
         if month is None:
             now = self._now().astimezone(self.tz)
             year, mon = now.year, now.month
@@ -515,7 +530,7 @@ class MemoryService:
         return {
             "month": f"{year:04d}-{mon:02d}",
             "timezone": self.tz_name(),
-            "days": self.store.day_counts(start, end, self.tz),
+            "days": self.store.day_counts(start, end, self.tz, source=source),
         }
 
     def segment_audio(self, p: Principal, segment_id: str) -> Path:
@@ -538,7 +553,7 @@ class MemoryService:
         lines = self.store.summary_transcript(memory_id, limit=501)
         return {
             "memory": items[0],
-            "transcript": [self._item(item) for item in lines[:500]],
+            "transcript": self._transcript_items(lines[:500]),
             "transcript_truncated": len(lines) > 500,
         }
 
@@ -553,15 +568,22 @@ class MemoryService:
     def _local_iso(self, iso: str | None) -> str | None:
         return from_iso(iso).astimezone(self.tz).isoformat(timespec="seconds") if iso else None
 
-    def transcript_page(self, p: Principal, since: str, until: str, offset: int = 0) -> dict[str, Any]:
+    def latest_transcript_date(self, p: Principal, source: str | None = None) -> dict[str, Any]:
+        self._require(p, "transcript:read")
+        latest = self.store.latest_transcript_at(source)
+        return {"date": from_iso(latest).astimezone(self.tz).date().isoformat() if latest else None}
+
+    def transcript_page(
+        self, p: Principal, since: str, until: str, offset: int = 0, *, source: str | None = None,
+    ) -> dict[str, Any]:
         self._require(p, "transcript:read")
         start, end = self._range(since, until)
         if not 0 <= offset <= 1_000_000:
             raise InvalidInput("offset 超出范围")
-        lines = self.store.transcript_between(start, end, 201, offset)
+        lines = self.store.transcript_between(start, end, 201, offset, source=source)
         has_more = len(lines) > 200
         return {
-            "items": [self._item(item) for item in lines[:200]],
+            "items": self._transcript_items(lines[:200]),
             "has_more": has_more,
             "next_offset": offset + 200 if has_more else None,
             "offset": offset,
@@ -613,6 +635,45 @@ class MemoryService:
             "facts": [self._fact(f) for f in facts if f["verified_by_owner"] or f["source_name"] == SYSTEM_SOURCE or f["status"] == "conflict"],
             "agent_notes": [],
         }
+
+    def journal_hidden(self, p: Principal, item_id: str = "", *, hidden: bool | None = None) -> dict[str, Any]:
+        if hidden is not None and (not item_id or len(item_id) > 240 or not item_id.isprintable()):
+            raise InvalidInput("隐藏条目 ID 无效")
+        principal = "owner" if "owner" in p.scopes else f"token:{p.name}"
+        return {"ids": self.store.journal_hidden_items(principal, item_id, hidden=hidden)}
+
+    def journal_agent_materials(
+        self, p: Principal, limit: int, offset: int, *, date: str = "", modern: bool = False,
+    ) -> dict[str, Any]:
+        # Mixed raw reports may contain multiple information categories. Partial read scopes only see their facts.
+        can_materials = all(has_scope(p, f"{category}:read") for category in FACT_CATEGORIES)
+        can_sensitive = has_scope(p, "sensitive:read")
+        start = datetime.combine(self._date(date), time.min, self.tz) if date else None
+        end = start + timedelta(days=1) if start else None
+        rows = self.store.agent_journal_page(
+            start, end, limit + 1, offset, can_materials=can_materials, can_sensitive=can_sensitive,
+            can_work=not modern and has_scope(p, "work:read"),
+            can_memory=not modern and has_scope(p, "memory:read"),
+        )
+        items = []
+        material_ids = [row["material_id"] for row in rows[:limit] if row["material_id"] is not None]
+        links: dict[int, list[int]] = {}
+        if material_ids:
+            marks = ",".join("?" for _ in material_ids)
+            clause, params = self.context.visibility(p).clause("f")
+            for match in self.context.repo.q(
+                f"SELECT e.material_id, f.id FROM ctx_evidence e JOIN ctx_facts f ON f.id = e.fact_id"
+                f" WHERE e.material_id IN ({marks}) AND {clause} ORDER BY f.id",
+                [*material_ids, *params],
+            ):
+                links.setdefault(int(match["material_id"]), []).append(int(match["id"]))
+        for row in rows[:limit]:
+            item = dict(row)
+            item["fact_ids"] = links.get(item.pop("material_id"), [])
+            item["occurred_at"] = self._local_iso(item["occurred_at"])
+            item["received_at"] = self._local_iso(item["received_at"])
+            items.append(item)
+        return {"items": items, "has_more": len(rows) > limit}
 
     def get_recent_focus(self, p: Principal, project: str = "") -> dict[str, Any]:
         self._require(p, "work:read")
@@ -727,7 +788,11 @@ class MemoryService:
         if not has_any_read(p):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         try:
-            return [self._item(i) for i in self.store.get_items(ids) if self._can_read_kind(p, i.kind)]
+            items = [item for item in self.store.get_items(ids) if self._can_read_kind(p, item.kind)]
+            segments = {item["id"]: item for item in self._transcript_items(
+                [item for item in items if item.kind == "segment"],
+            )}
+            return [segments[item.id] if item.id in segments else self._item(item) for item in items]
         except ValueError as err:
             raise InvalidInput(str(err)) from None
 

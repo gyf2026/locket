@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-11
+
+- Reorganize the memory library around Overview, Timeline, sources, and content types. Show saved notes immediately and open citations at the exact fact or transcript.
+- Add a review queue for inferred tasks, transcript corrections, and relationships. Publish high-confidence facts with direct evidence and an edit entry. Preserve original transcripts and use confirmed corrections when organizing future records.
+- Suggest likely duplicate projects across Agent reports and recordings. Show evidence from both sides and support undo from review history.
+- Simplify the console overview around Agent sync, transcription, audio sources, and voiceprints. Put capture settings alongside devices and move model settings for organizing and Q&A into the memory library.
+
 ## [1.2.1] - 2026-12-10
 
 - Use the Agent's reported completion time to select the current status of the same task, even when reports arrive out of order.

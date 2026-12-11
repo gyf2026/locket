@@ -195,6 +195,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
+  const [voiceFailed, setVoiceFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -220,25 +221,31 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   const [cloudKey, setCloudKey] = useState("");
   const [cloudConsent, setCloudConsent] = useState(false);
   const asrInitializedRef = useRef(false);
+  // 表单回写标记：首次加载写一次；本表单保存成功后再同步一次；其余刷新不覆盖未保存的输入。
+  const sourcesInitRef = useRef(false);
+  const sourcesSyncRef = useRef(false);
+  const thresholdInitRef = useRef(false);
 
 
+  // 推荐模型:输入语言时防抖 250ms，并用序号丢弃过期响应，避免每敲一个字符发一次请求。
+  const recommendSeqRef = useRef(0);
   useEffect(() => {
     const trimmed = asrLang.trim().toLowerCase();
     const language = otherLangMode && !trimmed ? "other" : trimmed;
-    let cancelled = false;
-    apiGet<{ primary: string; secondary: string; unsupported?: string[] }>(
-      `/api/admin/asr/recommend?${new URLSearchParams({ language })}`,
-    )
-      .then((rec) => {
-        if (cancelled) return;
-        setAsrRecommendation({ primary: rec.primary, secondary: rec.secondary, unsupported: rec.unsupported ?? [] });
-      })
-      .catch(() => {
-        /* 取不到时保留上一次的结果,模型列表仍可手动选择 */
-      });
-    return () => {
-      cancelled = true;
-    };
+    const seq = ++recommendSeqRef.current;
+    const timer = window.setTimeout(() => {
+      apiGet<{ primary: string; secondary: string; unsupported?: string[] }>(
+        `/api/admin/asr/recommend?${new URLSearchParams({ language })}`,
+      )
+        .then((rec) => {
+          if (recommendSeqRef.current !== seq) return;
+          setAsrRecommendation({ primary: rec.primary, secondary: rec.secondary, unsupported: rec.unsupported ?? [] });
+        })
+        .catch(() => {
+          /* 取不到时保留上一次的结果,模型列表仍可手动选择 */
+        });
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [asrLang, otherLangMode]);
 
   // Voice form state
@@ -277,9 +284,14 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
       ]);
       setSettings(s);
       setDevices(devRes.items ?? []);
-      setSelectedDevice(s.sources.mic.device || "");
-      setMergeEnabled(s.sources.merge.enabled);
-      setMergeThreshold(String(s.sources.merge.min_similarity));
+      // 收音设置表单：只在首次加载和本表单保存成功后回写，避免覆盖用户还没保存的输入。
+      if (!sourcesInitRef.current || sourcesSyncRef.current) {
+        sourcesInitRef.current = true;
+        sourcesSyncRef.current = false;
+        setSelectedDevice(s.sources.mic.device || "");
+        setMergeEnabled(s.sources.merge.enabled);
+        setMergeThreshold(String(s.sources.merge.min_similarity));
+      }
 
       if (!asrInitializedRef.current) {
         asrInitializedRef.current = true;
@@ -304,8 +316,15 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
 
       if (v) {
         setVoice(v);
-        setThresholdInput(String(v.threshold));
-        setSavedThreshold(v.threshold);
+        setVoiceFailed(false);
+        // 阈值输入框同理：只在首次拿到声纹状态时回写，之后由保存操作自己维护。
+        if (!thresholdInitRef.current) {
+          thresholdInitRef.current = true;
+          setThresholdInput(String(v.threshold));
+          setSavedThreshold(v.threshold);
+        }
+      } else {
+        setVoiceFailed(true);
       }
       setLoadFailed(false);
     } catch {
@@ -474,7 +493,10 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   };
 
   const handleApplyDevice = async () => {
-    await act(() => apiPost("/api/admin/mic", { device: selectedDevice }), t("已切换输入设备"));
+    const res = await act(() => apiPost("/api/admin/mic", { device: selectedDevice }), t("已切换输入设备"));
+    if (res === null) return;
+    // 保存成功后才用服务端值回写表单。
+    sourcesSyncRef.current = true;
     await loadData();
   };
 
@@ -491,7 +513,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
       toast(t("请输入有效的数字"), true);
       return;
     }
-    await act(
+    const res = await act(
       () =>
         apiPost("/api/admin/merge", {
           enabled: nextEnabled,
@@ -499,6 +521,8 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
         }),
       t("已保存"),
     );
+    if (res === null) return;
+    sourcesSyncRef.current = true;
     await loadData();
   };
 
@@ -934,7 +958,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
             ) : (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 {modeBadge(settings.asr.provider === "local" ? "local" : "cloud", t)}
-                <span className="font-mono text-xs">
+                <span className="min-w-0 break-all font-mono text-xs">
                   {settings.asr.provider === "local"
                     ? currentAsrModelLabel
                     : `${settings.asr.cloud.base_url} / ${settings.asr.cloud.model}`}
@@ -1346,6 +1370,18 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
       )}
 
       {/* TAB 3: VOICE */}
+      {activeTab === "voice" && !voice && voiceFailed && (
+        <Banner
+          tone="bad"
+          actions={
+            <Button size="sm" disabled={loading} onClick={() => void loadData()}>
+              {loading ? t("加载中…") : t("重新加载")}
+            </Button>
+          }
+        >
+          {t("声纹信息加载失败。请检查服务连接后重试。")}
+        </Banner>
+      )}
       {activeTab === "voice" && voice && (
         <div className="space-y-4">
           <Card
@@ -1705,7 +1741,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
             )}
           </Card>
 
-          <section ref={browserEnrollRef} className="scroll-mt-20">
+          <section ref={browserEnrollRef}>
             <Card
               title={t("浏览器麦克风与历史录音补录")}
               subtitle={t(

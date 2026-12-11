@@ -177,3 +177,23 @@ def test_parse_user_time() -> None:
     assert parse_user_time("2026-11-24", SH) == datetime(2026, 11, 24, tzinfo=SH)
     assert parse_user_time("2026-11-24T08:00:00Z", SH) == datetime(2026, 11, 24, 8, tzinfo=UTC)
     assert parse_user_time(None, SH) is None
+
+
+def test_device_transcript_source_filters_before_pagination(svc: MemoryService, store: Store) -> None:
+    desk = store.ensure_source("desk", "device")
+    laptop = store.ensure_source("laptop", "device")
+    for index in range(201):
+        start = NOW + timedelta(seconds=index)
+        store.add_segment(desk, None, start, start + timedelta(seconds=1), "zh", f"Desk {index}")
+    target = NOW - timedelta(days=1)
+    direct_id = store.add_segment(laptop, None, target, target + timedelta(seconds=1), "zh", "Laptop only")
+    shared_id = store.add_segment(desk, None, target, target + timedelta(seconds=1), "zh", "Both devices")
+    store.merge_heard_by([shared_id], ["laptop"])
+
+    assert svc.latest_transcript_date(READER, "laptop") == {"date": "2026-11-23"}
+    page = svc.transcript_page(READER, "2026-11-23", "2026-11-25", source="laptop")
+    assert [item["id"] for item in page["items"]] == [f"s:{direct_id}", f"s:{shared_id}"]
+    assert page["has_more"] is False
+    assert svc.get_days(READER, "2026-11", source="laptop")["days"] == {
+        "2026-11-23": {"memories": 0, "segments": 2},
+    }

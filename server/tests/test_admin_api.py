@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,10 @@ from locket_server.admin import AdminService
 from locket_server.admin_api import host_name
 from locket_server.app import Runtime, build_runtime, create_app
 from locket_server.asr import FakeASR
-from locket_server.config import load_config
+from locket_server.config import SESSION_COOKIE, hash_password, load_config, make_session
 from locket_server.llm import FakeChatClient
+from locket_server.store import Principal
+from locket_server.timeutil import utcnow
 
 W = {"X-Locket-Admin": "1"}
 
@@ -714,3 +717,86 @@ def test_admin_search_by_source_and_portable_sources_roundtrip(rt: Runtime, tmp_
             target2.store.close()
     finally:
         target.store.close()
+
+
+def test_overview_counts_history_and_real_recording_state(rt: Runtime) -> None:
+    now = utcnow()
+    store = rt.store
+    store.add_token("review-agent", ["read", "write"], client="codex")
+    store.add_token("old-agent", ["read"], client="codex")
+    store.revoke_token("old-agent")
+    store.add_token("desk", ["write"], client="windows")
+    store.add_token("phone-test", ["write"], client="phone")
+    rt.ingest.note_recording_heartbeat("desk", capturing=True)
+    rt.ingest.note_recording_heartbeat("phone-test", capturing=False)
+    source_id = store.ensure_source("desk", "device")
+    for stamp in (now - timedelta(hours=25), now - timedelta(hours=1), now + timedelta(hours=1)):
+        store.add_segment(source_id, None, stamp, stamp + timedelta(seconds=1), "zh", "转写")
+    failed_id = store.add_audio(source_id, "failed.wav", now, 1)
+    store.mark_transcription_failure(failed_id, "recognition")
+    for person in ("me", "me", "同事"):
+        store.add_voice_sample(person, bytes(4), 1, "test")
+    agent = Principal("review-agent", frozenset({"read", "write"}))
+    rt.service.context.report(agent, text="Agent 上报")
+    store.add_work_update(source_name=agent.name, project="Legacy", summary="历史项目报告",
+                          occurred_at=now - timedelta(days=2), ingested_at=now)
+
+    result = local(rt).get("/api/admin/overview")
+    assert result.status_code == 200
+    assert result.json() == {
+        "agents": {"configured": 1, "syncs_24h": 2},
+        "transcripts": {"segments_24h": 1, "queued": 0, "failed": 1},
+        "sources": {"configured": 2, "recording": 1},
+        "voiceprints": {"people": 2},
+    }
+    rt.ingest.set_paused("desk", True)
+    assert local(rt).get("/api/admin/overview").json()["sources"]["recording"] == 0
+
+
+def test_agent_materials_merge_legacy_and_raw_and_enforce_read_scopes(rt: Runtime) -> None:
+    now = utcnow()
+    agent = Principal("review-agent", frozenset({"read", "write", "sensitive:write"}))
+    raw = rt.service.context.report(agent, text="待整理的 Agent 材料")
+    rt.service.context.report(agent, text="敏感材料", sensitivity="sensitive")
+    rt.store.add_work_update(source_name=agent.name, project="Legacy", summary="早期项目报告",
+                             occurred_at=now - timedelta(days=1))
+    owner = local(rt)
+    endpoint = "/api/admin/journal/agent-materials"
+    first = owner.get(endpoint, params={"limit": 1}).json()
+    assert first["has_more"] is True and len(first["items"]) == 1
+    rows = owner.get(endpoint).json()["items"]
+    assert {r["body"] for r in rows} == {"早期项目报告", "待整理的 Agent 材料", "敏感材料"}
+    assert next(r for r in rows if r["id"] == f"agent:{raw['material_id']}")["state"] == "pending"
+    old_date = (now.astimezone(rt.service.tz) - timedelta(days=1)).date().isoformat()
+    assert len(owner.get(endpoint, params={"date": old_date}).json()["items"]) == 1
+    assert len(owner.get(endpoint, params={"modern": 1}).json()["items"]) == 2
+
+    basic_token = rt.store.add_token("basic-admin", ["work:read", "admin"])
+    headers = {"Authorization": f"Bearer {basic_token}"}
+    assert [r["body"] for r in remote(rt).get(endpoint, headers=headers).json()["items"]] == ["早期项目报告"]
+    broad_token = rt.store.add_token("broad-admin", ["read", "admin"])
+    headers = {"Authorization": f"Bearer {broad_token}"}
+    assert {r["body"] for r in remote(rt).get(endpoint, headers=headers).json()["items"]} == {
+        "早期项目报告", "待整理的 Agent 材料",
+    }
+
+
+def test_hidden_overview_items_are_reversible_and_account_scoped(rt: Runtime) -> None:
+    owner = local(rt)
+    endpoint = "/api/admin/journal/hidden"
+    key = {"id": "fact:1"}
+    assert owner.post(endpoint, json={**key, "hidden": True}, headers=W).json() == {"ids": ["fact:1"]}
+    assert local(rt).get(endpoint).json() == {"ids": ["fact:1"]}
+    token = rt.store.add_token("other-admin", ["admin"])
+    assert remote(rt).get(endpoint, headers={"Authorization": f"Bearer {token}"}).json() == {"ids": []}
+    assert owner.post(endpoint, json={**key, "hidden": False}, headers=W).json() == {"ids": []}
+
+
+def test_console_session_can_read_journal_data_on_remote_host(rt: Runtime) -> None:
+    pw_hash = hash_password("browser-fixture-password")
+    c = remote(rt)
+    c.app.state.password_hash = lambda: pw_hash
+    assert c.get("/api/day").status_code == 401
+    c.cookies.set(SESSION_COOKIE, make_session(pw_hash))
+    for route in ("/api/day", "/api/days", "/api/commitments", "/api/status"):
+        assert c.get(route).status_code == 200

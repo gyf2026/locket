@@ -68,8 +68,9 @@ class ContextRepo:
 
     # ---- 材料 ----
 
+    @staticmethod
     def insert_material(
-        self, c: sqlite3.Connection, *, source_type: str, source_client: str, token_name: str,
+        c: sqlite3.Connection, *, source_type: str, source_client: str, token_name: str,
         occurred_at: datetime, received_at: datetime, sensitivity: str, body: str, organize_pending: bool,
         dedup_extra: str = "", granted_scopes: str = "[]", reported_items: str = "[]",
     ) -> tuple[int, bool]:
@@ -133,7 +134,8 @@ class ContextRepo:
     def aliases(self, entity_id: int) -> list[sqlite3.Row]:
         return self.q("SELECT alias, confirmed, origin FROM ctx_aliases WHERE entity_id = ? ORDER BY id", (entity_id,))
 
-    def merge_entities(self, c: sqlite3.Connection, keep: int, drop: int, now: datetime) -> None:
+    def merge_entities(self, c: sqlite3.Connection, keep: int, drop: int, now: datetime,
+                       *, confirm_keep: bool = True) -> None:
         """把 drop 合并进 keep:别名、事实关联迁移,drop 标记为 merged 并重定向。依据不动。"""
         if keep == drop:
             raise ValueError("不能把实体合并到自己")
@@ -149,7 +151,8 @@ class ContextRepo:
         c.execute("DELETE FROM ctx_fact_entities WHERE entity_id = ?", (drop,))
         c.execute("UPDATE ctx_entities SET status = 'merged', merged_into = ?, updated_at = ? WHERE id = ?",
                   (keep, to_iso(now), drop))
-        c.execute("UPDATE ctx_entities SET confirmed = 1, updated_at = ? WHERE id = ?", (to_iso(now), keep))
+        c.execute("UPDATE ctx_entities SET confirmed = MAX(confirmed, ?), updated_at = ? WHERE id = ?",
+                  (int(confirm_keep), to_iso(now), keep))
 
     # ---- 事实 ----
 

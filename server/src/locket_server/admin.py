@@ -233,6 +233,46 @@ class AdminService:
         self._admin(p)
         return recommend_models(language)
 
+    def console_overview(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        now = utcnow()
+        segments, syncs = self.store.recent_record_counts(now - timedelta(hours=24), now)
+        tokens = [token for token in self.store.list_tokens() if not token.revoked_at]
+        devices = self.store.list_devices()
+        device_names = {device.name for device in devices}
+        recorder_names = {
+            token.name for token in tokens
+            if token.client in {"macos", "windows", "phone"}
+            or (not token.client and token.name.startswith("phone") and set(token.scopes) == {"write"})
+        }
+        agents = sum(
+            token.name not in device_names and token.name not in recorder_names
+            and token.client != "desktop-console" and "owner" not in token.scopes
+            and ("owner" in p.scopes or token.created_by == p.name)
+            for token in tokens
+        )
+
+        ingest = getattr(self.rt, "ingest", None)
+        live = [
+            source for source in ingest.sources_status() if source["kind"] in {"mic", "device"}
+        ] if ingest is not None else []
+        configured = recorder_names | {device.name for device in devices if device.approved}
+        configured.update(source["name"] for source in live if source["online"])
+        if self.rt.cfg.mic.enabled:
+            configured.add("mic")
+        recording = {source["name"] for source in live if source["recording"]}
+
+        return {
+            "agents": {"configured": agents, "syncs_24h": syncs},
+            "transcripts": {
+                "segments_24h": segments,
+                "queued": ingest.pipeline.stats()["queued"] if ingest is not None else 0,
+                "failed": self.store.transcription_failure_count(),
+            },
+            "sources": {"configured": len(configured), "recording": len(recording)},
+            "voiceprints": {"people": self.store.enrolled_voice_people()},
+        }
+
     def get_settings(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         cfg = self.rt.cfg
@@ -1900,14 +1940,19 @@ class AdminService:
     def organize_status(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         summarizer = getattr(self.rt, "summarizer", None)
+        context_organizer = getattr(self.rt, "context_organizer", None)
         health = self.store.get_status().get("organize_health", {}).get("value", {})
-        return {"pending": summarizer.pending() if summarizer else 0,
-                "last_attempt_at": health.get("last_attempt_at"),
-                "last_success_at": health.get("last_success_at"),
-                "error": health.get("error"),
-                "refresh_pending": self.store.summary_refresh_count(),
-                "busy": bool(summarizer and summarizer.lock.locked()),
-                "enabled": self.rt.cfg.llm.enabled}  # fmt: skip
+        return {
+            "pending": summarizer.pending() if summarizer else 0,
+            "materials_pending": self.store.pending_context_material_count(),
+            "last_attempt_at": health.get("last_attempt_at"),
+            "last_success_at": health.get("last_success_at"),
+            "error": health.get("error"),
+            "refresh_pending": self.store.summary_refresh_count(),
+            "busy": bool(summarizer and summarizer.lock.locked())
+            or bool(context_organizer and context_organizer.lock.locked()),
+            "enabled": self.rt.cfg.llm.enabled,
+        }
 
     def organize_now(self, p: Principal) -> dict[str, Any]:
         """不等定时任务,马上整理还没整理的转写,并更新今天的画像与工作项目。"""
@@ -1935,6 +1980,7 @@ class AdminService:
             sync_voice_memories(self.rt.service.context)
             ctx_res = co.tick(now)
             result["context_materials"] = ctx_res.get("organized")
+            result["context_failed"] = ctx_res.get("failed")
         self.store.add_admin_log(p.name, "organize_now", f"summaries={result['summaries']} profile={result['profile']}")
         return {"ok": True, **result, "pending": summarizer.pending()}
 

@@ -9,8 +9,9 @@ import pytest
 
 from locket_server.admin_api import admin_routes
 from locket_server.context.organizer import ContextOrganizer
+from locket_server.context.service import NotFound
 from locket_server.llm import ChatReply
-from locket_server.service import MemoryService
+from locket_server.service import MemoryService, PermissionDenied
 from locket_server.store import Principal, Store
 
 SH = ZoneInfo("Asia/Shanghai")
@@ -62,3 +63,22 @@ def test_web_flow(env):
     assert routes[("GET", "/context/metrics")](OWNER, {})["tools"]["query_facts"]["count"] == 3
     routes[("POST", "/context/fact/delete")](OWNER, {"fact_id": fid})
     assert routes[("GET", "/context/facts")](OWNER, {"entity": "王总"})["hits"] == []
+
+
+def test_manual_fact_is_readable_by_id_immediately(env):
+    routes, svc = env
+    create = routes[("POST", "/context/fact")]
+    get = routes[("GET", "/context/fact")]
+    draft = {"type": "note", "statement": "用户刚写的手记", "sensitivity": "sensitive"}
+    with pytest.raises(PermissionDenied):
+        create(Principal("agent", frozenset({"memory:write"})), draft)
+    created = create(OWNER, draft)
+    fid = created["fact_id"]
+    fact = get(OWNER, {"fact_id": str(fid)})["fact"]
+    assert (fact["statement"], fact["state"], fact["origin"]) == (draft["statement"], "confirmed", "user_stated")
+    assert svc.context.repo.material(fact["evidence_ids"][0])["organize_state"] == "done"
+    with pytest.raises(NotFound):
+        get(Principal("reader", frozenset({"memory:read"})), {"fact_id": fid})
+    routes[("POST", "/context/fact/delete")](OWNER, {"fact_id": fid})
+    with pytest.raises(NotFound):
+        get(OWNER, {"fact_id": fid})

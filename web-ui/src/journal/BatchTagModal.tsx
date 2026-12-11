@@ -27,8 +27,17 @@ export function BatchTagModal({ open, ids, onClose, onUpdated }: BatchTagModalPr
 
   const memoryIds = ids.filter((id) => id.startsWith("m:"));
 
+  const resetForm = () => {
+    setAddTopics("");
+    setAddPeople("");
+    setRemoveTopics("");
+    setRemovePeople("");
+  };
+
   const handleClose = () => {
     if (saving) return;
+    // 取消也要清空，下次打开不会带着上次填了一半的内容。
+    resetForm();
     onClose();
   };
 
@@ -47,10 +56,7 @@ export function BatchTagModal({ open, ids, onClose, onUpdated }: BatchTagModalPr
         },
       );
       toast(t("已更新 {0} 条记忆标签", res.updated));
-      setAddTopics("");
-      setAddPeople("");
-      setRemoveTopics("");
-      setRemovePeople("");
+      resetForm();
       onUpdated(res.items || []);
       onClose();
     } catch (err) {

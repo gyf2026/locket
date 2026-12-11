@@ -652,40 +652,41 @@ function SyncStatusCell({
     syncConfig.sync_on_turn || syncConfig.sync_scheduled || syncConfig.sync_profile_auto;
   const state = syncConfig.client_sync_state;
 
+  const lastReport = syncConfig.last_report_at
+    ? t("最近上报 {0}", fmtTime(syncConfig.last_report_at, lang))
+    : null;
+
   return (
-    <div className="space-y-1 text-xs">
-      <div className="flex flex-wrap items-center gap-1">
-        {state === "error" ? (
-          <Badge tone="bad">{t("异常")}</Badge>
-        ) : state === "active" ? (
-          <Badge tone="ok">
-            {syncConfig.last_report_at
-              ? t("已生效 · 最近上报 {0}", fmtTime(syncConfig.last_report_at, lang))
-              : t("已生效")}
-          </Badge>
-        ) : anyEnabled || state === "awaiting_client" ? (
-          <Badge tone="warn">{t("等待客户端应用")}</Badge>
-        ) : (
-          <Badge>{t("未配置")}</Badge>
-        )}
+    <div className="flex w-24 flex-col items-start gap-1 text-xs">
+      {state === "error" ? (
+        <Badge tone="bad">{t("异常")}</Badge>
+      ) : state === "active" ? (
+        <span title={lastReport ?? undefined}>
+          <Badge tone="ok">{t("已生效")}</Badge>
+          {lastReport && <span className="sr-only">{lastReport}</span>}
+        </span>
+      ) : anyEnabled || state === "awaiting_client" ? (
+        <Badge tone="warn">{t("待应用")}</Badge>
+      ) : (
+        <Badge>{t("未配置")}</Badge>
+      )}
 
-        {syncConfig.sync_scheduled && syncConfig.schedule_confirmed_at && (
-          <Badge tone="local">{t("定时已确认")}</Badge>
-        )}
+      {syncConfig.sync_scheduled && syncConfig.schedule_confirmed_at && (
+        <Badge tone="local">{t("已定时")}</Badge>
+      )}
 
-        {syncConfig.initial_sync_completed_at ? (
-          <span title={t("首次全量同步完成于 {0}", fmtTime(syncConfig.initial_sync_completed_at, lang))}>
-            <Badge tone="local">{t("增量同步中")}</Badge>
-          </span>
-        ) : (
-          <Badge tone="warn">{t("待首次全量同步")}</Badge>
-        )}
-      </div>
+      {syncConfig.initial_sync_completed_at ? (
+        <span title={t("首次全量同步完成于 {0}", fmtTime(syncConfig.initial_sync_completed_at, lang))}>
+          <Badge tone="local">{t("增量")}</Badge>
+        </span>
+      ) : (
+        <Badge tone="warn">{t("待全量")}</Badge>
+      )}
 
       {syncConfig.last_sync_note && (
-        <div className="max-w-xs truncate text-xs text-[var(--text-muted)]" title={syncConfig.last_sync_note}>
+        <p className="m-0 max-w-full truncate text-[var(--text-muted)]" title={syncConfig.last_sync_note}>
           {syncConfig.last_sync_note}
-        </div>
+        </p>
       )}
     </div>
   );
@@ -1107,6 +1108,20 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [tokenSecrets, setTokenSecrets] = useState<Record<string, string>>({});
   const [visibleTokens, setVisibleTokens] = useState<Record<string, boolean>>({});
   const [loadingTokenName, setLoadingTokenName] = useState<string | null>(null);
+  // 令牌轮换/删除后，名字相同的缓存就是已作废的旧密钥；epoch 用来丢弃轮换前发出的慢请求。
+  const tokenEpochRef = useRef<Record<string, number>>({});
+
+  const forgetTokenSecret = useCallback((name: string) => {
+    tokenEpochRef.current[name] = (tokenEpochRef.current[name] ?? 0) + 1;
+    const drop = <T,>(prev: Record<string, T>): Record<string, T> => {
+      if (!(name in prev)) return prev;
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    };
+    setTokenSecrets(drop);
+    setVisibleTokens(drop);
+  }, []);
 
   // Live preview in Create builder
   const [showCreatePreview, setShowCreatePreview] = useState(false);
@@ -1190,7 +1205,19 @@ export function AgentsView({ live }: AgentsViewProps) {
           updated_at: null,
         })),
       ]);
-      setTokens((tokRes.items ?? []).filter(token => !["macos", "windows", "desktop-console"].includes(token.client)));
+      const items = (tokRes.items ?? []).filter(token => !["macos", "windows", "desktop-console"].includes(token.client));
+      setTokens(items);
+      // 列表里已经没有的名字(已删除/已清理)，顺手丢掉缓存的密钥。
+      const alive = new Set(items.map((token) => token.name));
+      const keep = <T,>(prev: Record<string, T>): Record<string, T> => {
+        const stale = Object.keys(prev).filter((name) => !alive.has(name));
+        if (stale.length === 0) return prev;
+        const next = { ...prev };
+        for (const name of stale) delete next[name];
+        return next;
+      };
+      setTokenSecrets(keep);
+      setVisibleTokens(keep);
       setLogItems(logRes.items ?? []);
       setGlobalInst({
         zh: globalRes.zh ?? "",
@@ -1403,6 +1430,8 @@ export function AgentsView({ live }: AgentsViewProps) {
         t("已自动写入 {0} 配置并完成接入", clientLabel(client, t)),
       );
       if (res) {
+        // 同名令牌可能被重新生成，缓存里的旧密钥作废。
+        forgetTokenSecret(res.connection.name);
         setCreateOpen(false);
         setAppliedResult(res);
         setFirstCallName(res.connection.name);
@@ -1446,6 +1475,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         t("已删除 {0} 接入并移除其 MCP 配置", label),
       );
       if (res) {
+        for (const name of res.removed.revoked_tokens ?? []) forgetTokenSecret(name);
         if (appliedResult?.connection.client === item.client) {
           setAppliedResult(null);
         }
@@ -1480,6 +1510,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         ),
       );
       if (res) {
+        forgetTokenSecret(res.name);
         setCreatedResult(res);
         setModalResult(res);
         setPublicAdminConfirmed(false);
@@ -1548,7 +1579,8 @@ export function AgentsView({ live }: AgentsViewProps) {
     } catch {
       // Fall back to token info already populated
     } finally {
-      setLoadingDetail(false);
+      // 只有最新一次请求能清加载态，慢的旧请求不会提前结束新请求的加载。
+      if (requestId === detailRequestRef.current) setLoadingDetail(false);
     }
   };
 
@@ -1605,8 +1637,11 @@ export function AgentsView({ live }: AgentsViewProps) {
         tok.name,
       ),
       confirmLabel: t("重新获取"),
+      danger: true,
     });
     if (!ok) return;
+    // 确认后立刻作废缓存：旧令牌从这一刻起就不可用。
+    forgetTokenSecret(tok.name);
     const res = await act(() =>
       apiPost<ConnectionResult>(
         "/api/admin/connections/rotate",
@@ -1616,6 +1651,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       ),
     );
     if (res) {
+      forgetTokenSecret(tok.name);
       setCreatedResult(res);
       await loadTokensAndLog();
       window.setTimeout(() => {
@@ -1645,6 +1681,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         ),
       t("已删除"),
     );
+    forgetTokenSecret(tok.name);
     await loadTokensAndLog();
   };
 
@@ -1655,12 +1692,15 @@ export function AgentsView({ live }: AgentsViewProps) {
       return;
     }
     if (!tokenSecrets[name]) {
+      const epoch = tokenEpochRef.current[name] ?? 0;
       setLoadingTokenName(name);
       try {
         const res = await apiGetAdmin<{ token: string }>(
           `/api/admin/connections/${encodeURIComponent(name)}/token`,
           AbortSignal.timeout(15000),
         );
+        // 请求期间令牌被轮换/删除：这份密钥已经作废，直接丢弃。
+        if ((tokenEpochRef.current[name] ?? 0) !== epoch) return;
         setTokenSecrets((prev) => ({ ...prev, [name]: res.token }));
       } catch (err) {
         const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
@@ -1680,12 +1720,15 @@ export function AgentsView({ live }: AgentsViewProps) {
   const handleCopyToken = async (name: string) => {
     let secret = tokenSecrets[name];
     if (!secret) {
+      const epoch = tokenEpochRef.current[name] ?? 0;
       setLoadingTokenName(name);
       try {
         const res = await apiGetAdmin<{ token: string }>(
           `/api/admin/connections/${encodeURIComponent(name)}/token`,
           AbortSignal.timeout(15000),
         );
+        // 请求期间令牌被轮换/删除：这份密钥已经作废，不缓存也不复制。
+        if ((tokenEpochRef.current[name] ?? 0) !== epoch) return;
         secret = res.token;
         setTokenSecrets((prev) => ({ ...prev, [name]: res.token }));
       } catch (err) {
@@ -1717,6 +1760,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         "将删除同一本机客户端上重复或残留的接入令牌，只保留最新一份。删除后旧配置里的令牌会失效，确认继续？",
       ),
       confirmLabel: t("清理"),
+      danger: true,
     });
     if (!ok) return;
     setCleaningOrphans(true);
@@ -1730,6 +1774,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         ),
       );
       if (res) {
+        for (const name of res.revoked ?? []) forgetTokenSecret(name);
         const n = res.revoked?.length ?? 0;
         toast(
           n > 0
@@ -2143,10 +2188,10 @@ export function AgentsView({ live }: AgentsViewProps) {
                     <th>{t("客户端")}</th>
                     <th>{t("接入方式")}</th>
                     <th>{t("权限")}</th>
-                    <th>{t("同步状态")}</th>
+                    <th className="w-28">{t("同步状态")}</th>
                     <th>{t("创建")}</th>
                     <th>{t("令牌")}</th>
-                    <th className="text-right">{t("操作")}</th>
+                    <th className="w-72 min-w-64 text-right">{t("操作")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2173,8 +2218,8 @@ export function AgentsView({ live }: AgentsViewProps) {
                           {isOwner ? (
                             <span className="text-xs text-[var(--text-muted)]">—</span>
                           ) : (
-                            <div className="flex items-center gap-1">
-                              <span className="font-mono text-xs text-[var(--text-muted)]">
+                            <div className="flex min-w-24 max-w-48 items-center gap-1">
+                              <span className="min-w-0 break-all font-mono text-xs text-[var(--text-muted)]">
                                 {visibleTokens[tok.name]
                                   ? tokenSecrets[tok.name] || ""
                                   : "••••••••"}
@@ -2207,7 +2252,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                             </div>
                           )}
                         </td>
-                        <td className="text-right">
+                        <td className="whitespace-nowrap text-right">
                           {isOwner ? (
                             <span className="text-xs text-[var(--text-muted)]">
                               {t("本人令牌,用命令行管理")}
@@ -2333,11 +2378,16 @@ export function AgentsView({ live }: AgentsViewProps) {
                 <span>{createdResult.name}</span>
               </span>
             }
+            actions={
+              <Button size="sm" onClick={() => setCreatedResult(null)}>
+                {t("我已保存")}
+              </Button>
+            }
           >
             <div className="space-y-4">
               <Banner tone="info">
                 {t(
-                  "接入 {0} 已创建，令牌只显示这一次。不用时在上面的列表里删除。",
+                  "接入 {0} 已创建，令牌只显示这一次。保存后点右上角「我已保存」收起；不用时在上面的列表里删除。",
                   createdResult.name,
                 )}
               </Banner>
@@ -2430,16 +2480,27 @@ export function AgentsView({ live }: AgentsViewProps) {
         maxWidthClass="max-w-3xl"
         footer={
           modalResult ? (
-            <Button
-              variant="primary"
-              onClick={() => {
-                setCreateOpen(false);
-                setModalResult(null);
-              }}
-            >
-              <Check className="h-4 w-4" aria-hidden="true" />
-              <span>{t("完成")}</span>
-            </Button>
+            <>
+              <Button
+                onClick={() => {
+                  setCreateOpen(false);
+                  setModalResult(null);
+                  setCreatedResult(null);
+                }}
+              >
+                {t("我已保存")}
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setCreateOpen(false);
+                  setModalResult(null);
+                }}
+              >
+                <Check className="h-4 w-4" aria-hidden="true" />
+                <span>{t("完成")}</span>
+              </Button>
+            </>
           ) : (
             <>
               <Button onClick={() => setCreateOpen(false)} disabled={creating || applyingClient !== null}>

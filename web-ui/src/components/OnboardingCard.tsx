@@ -24,11 +24,11 @@ function nextStep(status: StatusResponse): { title: string; detail: string; rout
   }
   if (status.counts.segments > 0) {
     return status.privacy.llm.mode === "off"
-      ? { title: "配置记忆整理模型", detail: "转写已入库。配置模型后，就能把转写整理成可检索的记忆。", route: "#/console/models?tab=llm" }
+      ? { title: "配置记忆整理模型", detail: "转写已入库。配置模型后，就能把转写整理成可检索的记忆。", route: "#/journal/settings" }
       : { title: "整理第一条记忆", detail: "转写已入库，可以立即整理成可检索的记忆。", organize: true };
   }
   if (status.pipeline?.retryable) {
-    return { title: "检查录音转写", detail: "录音已保存，转写失败。可以从概览重新转写。", route: "#/console/overview" };
+    return { title: "检查录音转写", detail: "录音已保存，转写失败。可以从转写结果页重新转写。", route: "#/journal/timeline?section=transcript" };
   }
   if (status.privacy.asr.mode === "off") {
     return { title: "配置语音识别", detail: "选择语音识别模型，就能开始转写录音。", route: "#/console/models?tab=asr" };

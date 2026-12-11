@@ -102,7 +102,7 @@ function RecordScreen() {
 
   return (
     <div data-mode="journal" className="lk-app flex min-h-screen flex-col">
-      <header className="sticky top-0 z-20 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 px-4 py-3 backdrop-blur-sm">
+      <header className="sticky top-0 z-[var(--lk-z-header)] border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 px-4 py-3 backdrop-blur-sm">
         <div className="mx-auto flex max-w-md items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)]">
@@ -240,7 +240,7 @@ function RecordScreen() {
           </Card>
         </div>
 
-        <div className="sticky bottom-0 space-y-3 bg-[var(--bg-canvas)]/95 pt-2 pb-4 backdrop-blur-sm">
+        <div className="sticky bottom-0 z-[var(--lk-z-sticky)] space-y-3 bg-[var(--bg-canvas)]/95 pt-2 pb-4 backdrop-blur-sm">
           {!running ? (
             <Button
               variant="primary"

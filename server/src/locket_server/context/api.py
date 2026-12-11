@@ -7,6 +7,7 @@ from typing import Any
 
 from ..service import InvalidInput, MemoryService
 from ..store import Principal
+from .review import decide_project, decide_transcript, people_directory, review_queue
 
 Handler = Callable[[Principal, dict[str, Any]], Any]
 
@@ -56,8 +57,19 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
         )
 
     return [
+        ("GET", "/context/people", lambda p, b: people_directory(c, p, _i(b, "offset", 0) or 0)),
+        ("GET", "/context/review", lambda p, b: review_queue(
+            c, p, history=_flag(b, "history"), offset=_i(b, "offset", 0) or 0)),
+        ("POST", "/context/review/transcript", lambda p, b: decide_transcript(
+            c, p, review_id=_i(b, "id"), segment_id=_i(b, "segment_id"),
+            action=str(b.get("action") or ""), reading=b.get("reading"), expected=b.get("expected"))),
+        ("POST", "/context/review/project", lambda p, b: decide_project(
+            c, p, _need(b, "id"), str(b.get("action") or ""))),
         ("GET", "/context/facts", facts),
-        ("GET", "/context/entities", lambda p, b: c.list_entities(p, kind=str(b.get("kind") or ""), text=str(b.get("q") or ""))),
+        ("GET", "/context/fact", lambda p, b: c.get_fact(p, _need(b, "fact_id"))),
+        ("POST", "/context/fact", lambda p, b: c.create_manual_fact(p, b)),
+        ("GET", "/context/entities", lambda p, b: c.list_entities(
+            p, kind=str(b.get("kind") or ""), text=str(b.get("q") or ""), formal=_flag(b, "formal"))),
         ("GET", "/context/evidence", lambda p, b: c.get_evidence(p, _need(b, "id"))),
         ("GET", "/context/changes", lambda p, b: c.list_changes(p, since_seq=_i(b, "since_seq", 0) or 0,
                                                                   limit=_i(b, "limit", 50) or 50)),
@@ -69,10 +81,11 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
         ("GET", "/context/merge_candidates", lambda p, b: c.list_merge_candidates(p, _i(b, "limit", 50) or 50)),
         ("GET", "/context/fact/edits", lambda p, b: c.get_fact_edits(p, _need(b, "fact_id"))),
         ("POST", "/context/confirm", lambda p, b: c.confirm_fact(
-            p, _need(b, "fact_id"), action=str(b.get("action") or "confirm"), note=str(b.get("note") or ""))),
+            p, _need(b, "fact_id"), action=str(b.get("action") or "confirm"), note=str(b.get("note") or ""),
+            statement=b.get("statement"), person_name=b.get("person_name"))),
         ("POST", "/context/fact/update", lambda p, b: c.update_fact(
             p, _need(b, "fact_id"), statement=b.get("statement"), state=b.get("state"), due_at=b.get("due_at"),
-            sensitivity=b.get("sensitivity"), reason=str(b.get("reason") or ""))),
+            sensitivity=b.get("sensitivity"), reason=str(b.get("reason") or ""), person_name=b.get("person_name"))),
         ("POST", "/context/fact/delete", lambda p, b: c.delete_fact(p, _need(b, "fact_id"))),
         ("POST", "/context/retry_failed", lambda p, b: c.retry_failed_materials(p)),
         ("POST", "/context/entity/alias", lambda p, b: c.confirm_alias(p, _need(b, "entity_id"), str(b.get("alias") or ""))),

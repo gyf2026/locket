@@ -310,6 +310,7 @@ export interface MemoryItem {
   id: string;
   kind: MemoryKind | string;
   text: string;
+  original_text?: string;
   body?: string;
   source: string;
   source_kind: string;
@@ -684,6 +685,7 @@ export interface VoiceStatus {
 
 export interface OrganizeStatus {
   pending: number;
+  materials_pending?: number;
   refresh_pending: number;
   last_attempt_at?: string | null;
   last_success_at?: string | null;

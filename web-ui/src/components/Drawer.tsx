@@ -1,6 +1,10 @@
-import React, { useEffect, useId, useRef } from "react";
+import React, { useId, useRef } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { useFocusTrap } from "../lib/focusTrap";
+import { useBackdropClose, useOverlayLayer, useScrollLock } from "../lib/overlay";
+import { useViewActive } from "./KeepAlive";
 
 export interface DrawerProps {
   open: boolean;
@@ -12,9 +16,6 @@ export interface DrawerProps {
   /** 叠在抽屉上的弹窗打开时传 false，避免一次 Esc 同时关掉两层 */
   closeOnEscape?: boolean;
 }
-
-const FOCUSABLE =
-  'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 export function Drawer({
   open,
@@ -28,92 +29,54 @@ export function Drawer({
   const { t } = useI18n();
   const titleId = useId();
   const panelRef = useRef<HTMLElement | null>(null);
-  const restoreRef = useRef<Element | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // 焦点陷阱 + 关闭时恢复焦点(WP9)。
-  useEffect(() => {
-    if (!open) return;
-    restoreRef.current = document.activeElement;
-    const panel = panelRef.current;
-    const focusables = () =>
-      Array.from(panel?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).filter(
-        (node) => node.offsetParent !== null || node === document.activeElement,
-      );
+  // 所在视图被切到后台时，隐藏视图里的抽屉不该继续占着 Esc、焦点和滚动锁。
+  const viewActive = useViewActive();
+  const visible = open && viewActive;
 
-    const first = focusables()[0];
-    (first ?? panel)?.focus();
+  const { level, isTop } = useOverlayLayer(visible, closeOnEscape ? () => onCloseRef.current() : undefined);
+  useScrollLock(visible);
+  useFocusTrap(visible, panelRef, isTop, bodyRef);
+  const backdrop = useBackdropClose(() => onCloseRef.current());
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && closeOnEscape) {
-        e.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const nodes = focusables();
-      if (nodes.length === 0) {
-        e.preventDefault();
-        panel?.focus();
-        return;
-      }
-      const firstNode = nodes[0];
-      const lastNode = nodes[nodes.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-      if (e.shiftKey) {
-        if (active === firstNode || !panel?.contains(active)) {
-          e.preventDefault();
-          lastNode.focus();
-        }
-      } else if (active === lastNode) {
-        e.preventDefault();
-        firstNode.focus();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      const target = restoreRef.current as HTMLElement | null;
-      if (target && typeof target.focus === "function") target.focus();
-    };
-  }, [open, closeOnEscape]);
+  if (!visible) return null;
 
-  if (!open) return null;
-
-  return (
+  return createPortal(
     <div
-      className="lk-anim-fade fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs"
+      className="lk-anim-fade fixed inset-0 flex justify-end bg-black/40 backdrop-blur-xs"
+      data-overlay-level={level}
       role="dialog"
       aria-modal="true"
       aria-labelledby={title !== undefined ? titleId : undefined}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdrop}
     >
       <aside
         ref={panelRef}
         tabIndex={-1}
         className={`lk-anim-drawer flex h-full w-full ${widthClass} flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-2xl outline-none`}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-4">
-          <h2 id={titleId} className="m-0 text-base font-semibold">{title}</h2>
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
+          <h2 id={titleId} className="m-0 min-w-0 flex-1 text-base font-semibold">{title}</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label={t("关闭窗口")}
-            className="lk-btn lk-btn-ghost rounded-md p-1.5"
+            className="lk-btn lk-btn-ghost shrink-0 rounded-md p-1.5"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div ref={bodyRef} className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && (
           <div className="flex items-center justify-end gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-secondary)]/50 px-5 py-3">
             {footer}
           </div>
         )}
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }

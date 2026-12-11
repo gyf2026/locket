@@ -87,8 +87,9 @@ export function ContextRulesEditor() {
   async function reset() {
     const ok = await confirm({
       title: t("恢复仓库规则"),
-      message: t("从 Locket 仓库获取最新的材料整理规则，并替换全部自定义规则。"),
+      message: t("从 Locket 仓库获取最新的材料整理规则，并替换全部自定义规则。其它分区的未保存修改也会丢弃。"),
       confirmLabel: t("恢复仓库规则"),
+      danger: true,
     });
     if (!ok) return;
     setBusy(true);

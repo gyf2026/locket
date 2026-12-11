@@ -79,6 +79,7 @@ function AppShell() {
     <div data-mode={route.mode} className="lk-app flex flex-col">
       <TopBar
         mode={route.mode}
+        currentView={route.view}
         status={live.status}
         liveConnected={live.connected}
         liveError={!!live.error}
@@ -91,10 +92,11 @@ function AppShell() {
       />
 
       <div className="flex-1">
-        {needsToken && route.mode !== "console" ? (
+        {needsToken && route.mode !== "console" && route.view !== "settings" ? (
           <TokenPrompt onSubmitted={handleTokenSubmitted} />
         ) : route.mode === "console" ? (
           <ConsoleApp
+            key={tokenRevision}
             route={route}
             live={live}
             onAuthenticated={() => {
@@ -109,6 +111,7 @@ function AppShell() {
             live={live}
             externalRefreshSignal={externalRefreshSignal}
             onOpenQuickNote={() => setQuickNoteOpen(true)}
+            onAuthenticated={handleTokenSubmitted}
           />
         )}
       </div>

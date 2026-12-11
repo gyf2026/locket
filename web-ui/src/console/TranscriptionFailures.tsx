@@ -62,7 +62,7 @@ export function TranscriptionFailures({ live }: { live: LiveStatusState }) {
 
   if (!count) return null;
   return (
-    <section className="space-y-2">
+    <section id="lk-transcription-failures" className="space-y-2">
       <p className="m-0 text-sm font-semibold">{t("{0} 段录音转写失败", count)}</p>
       {loadFailed ? (
         <Button size="sm" onClick={() => void load()}>{t("重新加载")}</Button>

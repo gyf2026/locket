@@ -1,30 +1,40 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
-import { Button } from "../components/Button";
-import { NavList } from "../components/NavList";
+import { KeepAlive } from "../components/KeepAlive";
+import { NavList, type NavListGroup } from "../components/NavList";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiPost } from "../lib/api";
+import { apiGet } from "../lib/api";
 import { JOURNAL_NAV } from "../lib/nav";
 import type { MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import { navigateTo, type JournalView, type ParsedRoute } from "../router";
+import { navigateTo, type ParsedRoute } from "../router";
+import { AgentMaterialsView } from "./AgentMaterialsView";
 import { AskView } from "./AskView";
 import { ContextView } from "./ContextView";
+import { JournalConversations, JournalProjects, JournalTodos } from "./JournalCatalogs";
+import { JournalPeople, JournalReview } from "./JournalReview";
+import { JournalOverview } from "./JournalOverview";
 import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawer";
+import { OrganizeSettingsView } from "./OrganizeSettingsView";
 import { TimelineView } from "./TimelineView";
+import { useOrganize } from "./useOrganize";
 
 export interface ModeAppProps {
   route: ParsedRoute;
   live: LiveStatusState;
   externalRefreshSignal?: number;
   onOpenQuickNote?: () => void;
+  onAuthenticated?: () => void;
 }
 
-/** 时间线只在日期或深链参数变化时重挂载；其它参数变化不该丢掉滚动位置和筛选。 */
+const JOURNAL_VIEWS = [...new Set<string>(JOURNAL_NAV.map((item) => item.view))];
+const SIDEBAR_NAV = JOURNAL_NAV.filter((item) => item.view !== "ask" && item.view !== "context");
+
+/** 日期、转写来源和声纹深链决定当前时间线的数据集合。 */
 function timelineKey(route: ParsedRoute): string {
   const p = route.params;
-  return `${p.get("date") ?? ""}|${p.get("section") ?? ""}|${p.get("enroll") ?? ""}`;
+  return `${p.get("date") ?? ""}|${p.get("section") ?? ""}|${p.get("enroll") ?? ""}|${p.get("source") ?? ""}`;
 }
 
 export function JournalApp({
@@ -32,190 +42,149 @@ export function JournalApp({
   live,
   externalRefreshSignal = 0,
   onOpenQuickNote,
+  onAuthenticated,
 }: ModeAppProps) {
   const { t } = useI18n();
   const { toast, showError } = useToast();
-
   const [inspectedItem, setInspectedItem] = useState<MemoryItem | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("transcript");
   const [updatedMemory, setUpdatedMemory] = useState<MemoryItem | null>(null);
-  const [organizing, setOrganizing] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
-
-  // 视图保活：首次进入才挂载，之后隐藏不卸载。切回时不再重拉数据，滚动位置和填了一半的表单都保留。
-  const [visited, setVisited] = useState<string[]>([route.view]);
-  // 每个视图记住自己最后一次的路由，隐藏时不跟着别的视图的路由变化。
-  const [viewRoutes, setViewRoutes] = useState<Record<string, ParsedRoute>>({});
+  const currentView = JOURNAL_VIEWS.includes(route.view) ? route.view : "overview";
+  const [viewRoutes, setViewRoutes] = useState<Record<string, ParsedRoute>>({ [currentView]: route });
+  const combinedRefresh = refreshSignal + externalRefreshSignal;
+  const showTranscript = route.params.get("section") === "transcript";
 
   useEffect(() => {
-    setVisited((prev) => (prev.includes(route.view) ? prev : [...prev, route.view]));
-    setViewRoutes((prev) => ({ ...prev, [route.view]: route }));
-  }, [route]);
-
-  const routeFor = (view: string): ParsedRoute =>
-    view === route.view ? route : (viewRoutes[view] ?? route);
-
-  const navGroups = useMemo(() => {
-    const groups: Array<{
-      key: string;
-      label: string;
-      items: Array<{ view: JournalView; label: string; icon: React.ReactNode }>;
-    }> = [];
-    for (const item of JOURNAL_NAV) {
-      let group = groups.find((g) => g.key === item.group);
-      if (!group) {
-        group = { key: item.group, label: t(item.group), items: [] };
-        groups.push(group);
-      }
-      group.items.push({ view: item.view, label: t(item.label), icon: item.icon });
-    }
-    return groups;
-  }, [t]);
+    setViewRoutes((prev) => ({ ...prev, [currentView]: route }));
+  }, [route, currentView]);
 
   const handleInspect = useCallback((item: MemoryItem, tab: InspectorTab) => {
     setInspectedItem(item);
     setInspectorTab(tab);
   }, []);
 
+  const openMemory = useCallback(async (id: string) => {
+    try {
+      const query = new URLSearchParams({ ids: id });
+      const response = await apiGet<{ items: MemoryItem[] }>(`/api/admin/items?${query}`);
+      const item = response.items.find((candidate) => candidate.id === id);
+      if (item) handleInspect(item, item.kind === "conversation" || item.kind === "summary" || item.kind === "segment" ? "transcript" : "edit");
+      else toast(t("该记录已不存在。"), true);
+    } catch (err) {
+      showError(err);
+    }
+  }, [handleInspect, showError, t, toast]);
+
   const handleUpdated = useCallback((updated: MemoryItem) => {
     const fresh = { ...updated };
     setInspectedItem(fresh);
     setUpdatedMemory(fresh);
+    setRefreshSignal((n) => n + 1);
   }, []);
 
   const org = live.organize;
-  const pendingCount = org?.pending ?? 0;
-  const refreshPendingCount = org?.refresh_pending ?? 0;
-  const organizeDisabled =
-    organizing ||
-    !org?.enabled ||
-    org.busy;
+  const onOrganized = useCallback(() => setRefreshSignal((n) => n + 1), []);
+  const organize = useOrganize(live, onOrganized);
 
-  const handleRailOrganize = async () => {
-    setOrganizing(true);
-    try {
-      const res = await apiPost<{
-        ok: boolean;
-        summaries: number | null;
-        profile?: number | null;
-        recent_focus?: number | null;
-      }>("/api/admin/organize", {});
-      const count = res.summaries ?? 0;
-      toast(t("整理完成:新增 {0} 条记忆", count) + (res.profile ? t(",画像已更新") : ""));
-      if (res.profile === null || res.recent_focus === null) {
-        toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
+  const navGroups = useMemo(() => {
+    const groups: NavListGroup[] = [];
+    for (const item of SIDEBAR_NAV) {
+      let group = groups.find((g) => g.key === item.group);
+      if (!group) {
+        group = { key: item.group, label: item.group ? t(item.group) : undefined, items: [] };
+        groups.push(group);
       }
-      setRefreshSignal((n) => n + 1);
-      await live.refreshNow();
-    } catch (err) {
-      showError(err);
-    } finally {
-      setOrganizing(false);
+      if (item.view === "settings") {
+        group.items.push({
+          key: "organize",
+          label: organize.busy ? t("正在整理…") : t("立即整理"),
+          icon: organize.busy
+            ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            : <Sparkles className="h-4 w-4" aria-hidden="true" />,
+          active: false,
+          disabled: organize.busy || !org,
+          onClick: () => {
+            if (!org?.enabled) navigateTo("#/journal/settings");
+            else void organize.run();
+          },
+        });
+      }
+      group.items.push({
+        key: item.hash,
+        label: t(item.label),
+        icon: item.icon,
+        active: currentView === item.view && (item.view !== "timeline" || item.hash.includes("?") === showTranscript),
+        onClick: () => navigateTo(item.hash),
+      });
     }
-  };
+    return groups;
+  }, [currentView, org, organize.busy, organize.run, showTranscript, t]);
 
-  const renderView = (view: string) => {
-    const r = routeFor(view);
+  const renderView = (view: string, r: ParsedRoute) => {
     switch (view) {
       case "timeline":
-        return (
-          <TimelineView
-            key={timelineKey(r)}
-            openTranscript={r.params.get("section") === "transcript"}
-            openEnroll={r.params.get("enroll") === "1"}
-            dateParam={r.params.get("date")}
-            live={live}
-            updatedMemory={updatedMemory}
-            refreshSignal={refreshSignal + externalRefreshSignal}
-            onInspect={handleInspect}
-            onOpenQuickNote={onOpenQuickNote}
-          />
-        );
+        return <TimelineView
+          key={timelineKey(r)}
+          openTranscript={r.params.get("section") === "transcript"}
+          openEnroll={r.params.get("enroll") === "1"}
+          openFailures={r.params.get("failures") === "1"}
+          dateParam={r.params.get("date")}
+          source={r.params.get("source")}
+          live={live}
+          updatedMemory={updatedMemory}
+          refreshSignal={combinedRefresh}
+          organize={organize}
+          onInspect={handleInspect}
+          onOpenQuickNote={onOpenQuickNote}
+        />;
       case "ask":
         return <AskView live={live} onInspect={handleInspect} />;
       case "context":
+        return <ContextView params={r.params} refreshSignal={combinedRefresh} />;
+      case "agents":
+        return <AgentMaterialsView refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
+      case "todos":
+        return <JournalTodos refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
+      case "projects":
+        return <JournalProjects projectId={r.params.get("id")} refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
+      case "conversations":
+        return <JournalConversations refreshSignal={combinedRefresh} onInspect={handleInspect} />;
+      case "people":
+        return <JournalPeople refreshSignal={combinedRefresh} />;
+      case "review":
+        return <JournalReview key={r.params.get("status")} history={r.params.get("status") === "history"}
+          refreshSignal={combinedRefresh} onChange={onOrganized} />;
+      case "settings":
+        return <OrganizeSettingsView route={r} live={live} onAuthenticated={onAuthenticated} />;
       default:
-        return <ContextView params={r.params} refreshSignal={refreshSignal + externalRefreshSignal} />;
+        return <JournalOverview live={live} refreshSignal={combinedRefresh} onOpenQuickNote={onOpenQuickNote}
+          onInspect={handleInspect} onOpenMemory={openMemory} />;
     }
   };
 
-  // 未知视图（手输的 hash）排到最后，由 renderView 的默认分支兜底。
-  const knownViews: string[] = JOURNAL_NAV.map((item) => item.view);
-  const visitedViews = [
-    ...knownViews.filter((view) => visited.includes(view)),
-    ...visited.filter((view) => !knownViews.includes(view)),
-  ];
-
+  const visitedViews = { ...viewRoutes, [currentView]: route };
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6 md:flex-row md:items-start">
-        {/* Responsive Left Rail */}
-        <aside className="flex shrink-0 flex-col gap-4 md:sticky md:top-20 md:w-56">
-          <NavList
-            label={t("记忆仓库")}
-            groups={navGroups.map((group) => ({
-              key: group.key,
-              label: group.label,
-              items: group.items.map((item) => ({
-                key: item.view,
-                label: item.label,
-                icon: item.icon,
-                active: route.view === item.view,
-                onClick: () => navigateTo(`#/journal/${item.view}`),
-              })),
-            }))}
-          />
-
-          {/* Subtle bottom rail organize status card */}
-          <div className="hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 text-xs space-y-2.5 md:block">
-            <div className="flex items-center justify-between gap-2 font-medium text-[var(--text-primary)]">
-              <span className="inline-flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                <span>{t("记忆整理")}</span>
-              </span>
+        <aside className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] flex shrink-0 flex-col gap-3 bg-[var(--bg-canvas)] md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-52 md:bg-transparent">
+          <NavList label={t("记忆仓库")} groups={navGroups} />
+          {org && ((org.pending ?? 0) > 0 || (org.refresh_pending ?? 0) > 0 || (org.materials_pending ?? 0) > 0) && (
+            <div className="hidden space-y-1 px-3 text-xs text-[var(--text-muted)] md:block" aria-live="polite">
+              {org.pending > 0 && <div>{t("{0} 句待整理", org.pending)}</div>}
+              {(org.materials_pending ?? 0) > 0 && <div>{t("{0} 条材料待整理", org.materials_pending ?? 0)}</div>}
+              {org.refresh_pending > 0 && <div>{t("{0} 条记忆待重新整理", org.refresh_pending)}</div>}
             </div>
-
-            <div className="space-y-0.5 text-[var(--text-muted)]">
-              {!org?.enabled ? (
-                <div>{t("先配置记忆整理模型")}</div>
-              ) : org.busy || organizing ? (
-                <div>{t("正在整理…")}</div>
-              ) : pendingCount > 0 || refreshPendingCount > 0 ? (
-                <>
-                  {pendingCount > 0 && <div>{t("{0} 句待整理", pendingCount)}</div>}
-                  {refreshPendingCount > 0 && (
-                    <div>{t("{0} 条记忆待重新整理", refreshPendingCount)}</div>
-                  )}
-                </>
-              ) : (
-                <div>{t("没有待整理的内容")}</div>
-              )}
-            </div>
-
-            <Button
-              size="sm"
-              className="w-full"
-              disabled={organizeDisabled}
-              onClick={handleRailOrganize}
-            >
-              {(org?.busy || organizing) && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              )}
-              <span>{org?.busy || organizing ? t("整理中…") : t(org?.error ? "重试整理" : "立即整理")}</span>
-            </Button>
-          </div>
+          )}
         </aside>
-
-        {/* Main editorial workspace */}
         <main className="min-w-0 flex-1 pb-12">
-          {visitedViews.map((view) => (
-            <div key={view} hidden={view !== route.view}>
-              {renderView(view)}
-            </div>
+          {Object.entries(visitedViews).map(([view, viewRoute]) => (
+            <KeepAlive key={view} active={view === currentView}>
+              {renderView(view, viewRoute)}
+            </KeepAlive>
           ))}
         </main>
       </div>
-
       <MemoryInspectorDrawer
         item={inspectedItem}
         tab={inspectorTab}

@@ -405,6 +405,7 @@ class Pipeline:
 
 
 DESKTOP_HEARTBEAT_TTL_S = 35.0
+STREAM_RECENT_AUDIO_S = 5.0
 
 
 @dataclass
@@ -423,15 +424,23 @@ class SourceState:
     mode: str | None = None  # 小智设备:listening / paused / speaking
 
     def to_dict(self) -> dict[str, Any]:
+        now = utcnow()
         heartbeat_online = bool(
             self.last_heartbeat_at is not None
-            and (utcnow() - self.last_heartbeat_at).total_seconds() <= DESKTOP_HEARTBEAT_TTL_S
+            and (now - self.last_heartbeat_at).total_seconds() <= DESKTOP_HEARTBEAT_TTL_S
+        )
+        online = self.connections > 0 or heartbeat_online
+        receiving_stream_audio = (
+            self.mode is None and self.connections > 0 and self.last_audio_at is not None
+            and (now - from_iso(self.last_audio_at)).total_seconds() <= STREAM_RECENT_AUDIO_S
         )
         return {
             "mode": self.mode,
             "name": self.name,
             "kind": self.kind,
-            "online": self.connections > 0 or heartbeat_online,
+            "online": online,
+            "recording": online and not self.paused and not self.muted
+            and (self.mode == "listening" or receiving_stream_audio),
             "muted": self.muted,
             "paused": self.paused,
             "connected_at": self.connected_at,

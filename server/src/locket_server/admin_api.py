@@ -90,6 +90,11 @@ def _current_password_hash(request: Request) -> str:
         return ""
 
 
+def has_console_session(request: Request) -> bool:
+    pw_hash = _current_password_hash(request)
+    return bool(pw_hash and verify_session(request.cookies.get(SESSION_COOKIE, ""), pw_hash))
+
+
 def resolve_admin(request: Request, store: Store) -> Principal:
     """解析管理后台身份(WP10a)。
 
@@ -101,7 +106,7 @@ def resolve_admin(request: Request, store: Store) -> Principal:
     token = bearer_token(request.headers.get("authorization"))
     require_token = getattr(request.app.state, "require_access_token", lambda: False)()
     pw_hash = _current_password_hash(request)
-    if pw_hash and verify_session(request.cookies.get(SESSION_COOKIE, ""), pw_hash):
+    if has_console_session(request):
         return OWNER
     if token:
         found = store.verify_token(token)
@@ -327,9 +332,16 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         )
         return {**res, "timezone": s.tz_name()}
 
+    def agent_materials(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        limit, offset = _limit_offset(b)
+        return s.journal_agent_materials(
+            p, limit, offset, date=_str(b, "date") or "", modern=str(b.get("modern", "")) == "1",
+        )
+
     def segments(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         res = s.transcript_page(
             p, str(b.get("since", "")), str(b.get("until", "")), clamp_offset(b.get("offset", 0)),
+            source=_str(b, "source") or None,
         )
         return {**res, "timezone": s.tz_name()}
 
@@ -356,6 +368,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             "password_set": bool(getattr(a.rt.cfg, "password_hash", "")),
         }),
         ("GET", "/settings", lambda p, b: a.get_settings(p)),
+        ("GET", "/overview", lambda p, b: a.console_overview(p)),
         ("GET", "/doctor", lambda p, b: a.doctor(p, probe=str(b.get("probe", "")).lower() in {"1", "true", "yes"})),
         ("GET", "/log", log),
         # 输入源
@@ -478,6 +491,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/context_rules", lambda p, b: a.save_context_rules(p, b.get("rules"))),
         ("POST", "/context_rules/reset", lambda p, b: a.reset_context_rules(p)),
         ("GET", "/journal/recent-focus", lambda p, b: s.get_recent_focus(p, _str(b, "project") or "")),
+        ("GET", "/journal/hidden", lambda p, b: s.journal_hidden(p)),
+        ("POST", "/journal/hidden", lambda p, b: s.journal_hidden(
+            p, _str(b, "id") or "", hidden=_bool_req(b, "hidden"))),
+        ("GET", "/journal/agent-materials", agent_materials),
         ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
             p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"))),  # fmt: skip
         ("GET", "/transcription/failures", lambda p, b: a.failed_transcriptions(p)),
@@ -517,6 +534,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/items", lambda p, b: {"items": s.get_items(
             p, [x.strip() for x in str(b.get("ids", "")).split(",") if x.strip()][:50])}),  # fmt: skip
         ("GET", "/segments", segments),
+        ("GET", "/segments/latest", lambda p, b: s.latest_transcript_date(p, _str(b, "source") or None)),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
         ("POST", "/topics/delete", lambda p, b: s.delete_topic(
             p, _str(b, "name") or "", _str(b, "action") or "")),

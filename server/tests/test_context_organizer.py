@@ -184,3 +184,15 @@ def test_organizer_uses_context_rules_as_prompt_base(svc):
     chat2 = FakeChat({"items": []})
     ContextOrganizer(svc, chat2).run_once()
     assert DEFAULT_CONTEXT_RULES["fact_extraction"] in chat2.calls[0][0]["content"]
+
+
+def test_system_conversation_backfills_behind_old_voice_cursor(svc):
+    system = svc.store.ensure_source("locket", "system")
+    svc.store.add_memory(system, "conversation", "录音提到周五验收", created_at=NOW)
+    with svc.store._tx() as c:
+        c.execute("INSERT INTO ctx_state(key, value) VALUES ('voice_cursor', '9999')")
+    assert sync_voice_memories(svc) == 1
+    assert sync_voice_memories(svc) == 0
+    chat = FakeChat({"items": [{"type": "event", "statement": "周五验收"}]})
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    assert svc.query_facts(A, text="周五验收")["hits"][0]["state"] == "proposed"

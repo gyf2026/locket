@@ -244,6 +244,49 @@ class ContextService:
             "items": items_out,
         }
 
+    def create_manual_fact(self, p: Principal, item: dict[str, Any]) -> dict[str, Any]:
+        if not self.can_confirm(p):
+            raise PermissionDenied("直接记录事实需要 admin 权限(或用户本人)")
+        now = self._now()
+        fields = ("type", "statement", "entities", "due_at", "sensitivity")
+        draft = {key: item[key] for key in fields if key in item}
+        it = self._parse_item(p, {**draft, "confirmed": True}, 0, now, "normal")
+        it["event_at"] = now
+        if it["sensitivity"] == "sensitive" and not has_scope(p, "sensitive:write"):
+            raise PermissionDenied("没有权限记录敏感事实", "sensitive_not_allowed")
+        vis = self.visibility(p)
+        body = self._item_hint(it)
+        with self.store._tx() as c:
+            mid, created = self.repo.insert_material(
+                c, source_type="web", source_client="web", token_name=p.name, occurred_at=it["event_at"],
+                received_at=now, sensitivity=it["sensitivity"], body=body, organize_pending=False,
+                dedup_extra=f'manual:{it["sensitivity"]}',
+            )
+            if created:
+                result = self._store_item(c, p, it, mid, now, "web", vis, origin="user_stated", snippet=body)
+                if not result["stored"]:
+                    raise InvalidInput(f'无法关联对象 {result.get("entity", "")}，请使用无歧义的对象名。',
+                                       str(result.get("error") or "invalid_entity"))
+                fact_id = result["fact_id"]
+            else:
+                existing = c.execute(
+                    "SELECT fact_id FROM ctx_evidence WHERE material_id = ? ORDER BY fact_id LIMIT 1", (mid,),
+                ).fetchone()
+                if existing is None:
+                    raise NotFound()
+                fact_id = existing["fact_id"]
+        self._index_pending()
+        return {"fact_id": int(fact_id)}
+
+    def get_fact(self, p: Principal, fact_id: int) -> dict[str, Any]:
+        if not 0 < fact_id < 2**63:
+            raise NotFound()
+        row = self.repo.fact(fact_id)
+        if row is None:
+            raise NotFound()
+        self._authorize_fact(p, row, "read")
+        return {"fact": self._hit(row, self.visibility(p))}
+
     def _ref_error(self, it: dict[str, Any], vis: Visibility) -> dict[str, Any] | None:
         """上报关卡①的实体线索校验:显式 id 必须可见;名称歧义要求调用方先消歧。"""
         for ref in it["entities"]:
@@ -385,11 +428,20 @@ class ContextService:
                           (fid, int(supersedes)))
                 notes.append(f"已替代 #{supersedes}")
         # 语义去重/合并与收敛 supersede(同 topic_key 且新 event_at 更大才覆盖旧值)。
-        notes.extend(self._resolve_similar(c, fid, it, entity_ids, now, p))
+        # A proposed interpretation must not replace a published fact before review.
+        if not (origin == "organizer_inferred" and (
+                it.get("requires_review") or (it.get("auto_publish") and conflict_of))):
+            notes.extend(self._resolve_similar(c, fid, it, entity_ids, now, p))
         cur = c.execute("SELECT state, conflict_of FROM ctx_facts WHERE id = ?", (fid,)).fetchone()
         if cur is not None:
             state = cur["state"]
             conflict_of = cur["conflict_of"]
+        if (origin == "organizer_inferred" and it.get("auto_publish") and snippet
+                and state == "proposed" and not conflict_of
+                and all(info.get("linked", True) for info in entity_info)):
+            self.repo.transition(c, fid, "confirmed", actor=p.name, now=now, can_confirm=True,
+                                 note="原文依据充分，自动整理")
+            state = "confirmed"
         out: dict[str, Any] = {
             "index": it["idx"], "fact_id": fid, "state": state, "stored": True, "entities": entity_info,
         }
@@ -1219,7 +1271,35 @@ class ContextService:
 
     # ---- 确认、纠正、删除 ----
 
-    def confirm_fact(self, p: Principal, fact_id: int, *, action: str = "confirm", note: str = "") -> dict[str, Any]:
+    def _edit_person_link(self, c: sqlite3.Connection, p: Principal, fact_id: int, name: str, now: datetime) -> None:
+        names = c.execute(
+            "SELECT e.id, e.canonical_name FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
+            " JOIN ctx_facts f ON f.id = fe.fact_id WHERE f.id = ? AND f.type = 'note' AND e.kind = 'person'",
+            (fact_id,),
+        ).fetchall()
+        if len(names) != 1:
+            raise InvalidInput("这条记录没有唯一的人物可供修改。")
+        before = names[0]["canonical_name"]
+        new = self._clean(name, MAX_NAME, "person_name")
+        if new == before:
+            return
+        matches = c.execute(
+            "SELECT id FROM ctx_entities WHERE kind = 'person' AND status = 'active' AND norm_name = ?",
+            (norm(new),),
+        ).fetchall()
+        if len(matches) > 1:
+            raise InvalidInput("有多位同名人物，请先核对对象。")
+        eid = matches[0][0] if matches else self.repo.create_entity(c, kind="person", name=new, now=now)
+        c.execute("DELETE FROM ctx_fact_entities WHERE fact_id = ? AND entity_id = ?", (fact_id, names[0]["id"]))
+        c.execute("INSERT OR IGNORE INTO ctx_fact_entities VALUES (?, ?)", (fact_id, eid))
+        self.repo.log_edit(c, fact_id, p.name, "person_name", before, new, "", now)
+
+    def confirm_fact(self, p: Principal, fact_id: int, *, action: str = "confirm", note: str = "",
+                     statement: str | None = None, person_name: str | None = None) -> dict[str, Any]:
+        if person_name is not None and not isinstance(person_name, str):
+            raise InvalidInput("person_name 应为文本")
+        if statement is not None and not isinstance(statement, str):
+            raise InvalidInput("statement 应为文本")
         if action not in ("confirm", "reject"):
             raise InvalidInput("action 只能是 confirm 或 reject")
         if not self.can_confirm(p):
@@ -1232,9 +1312,19 @@ class ContextService:
         with self.store._tx() as c:
             try:
                 if action == "confirm":
+                    row = c.execute("SELECT * FROM ctx_facts WHERE id = ?", (int(fact_id),)).fetchone()
+                    if row is None or ((statement is not None or person_name is not None) and row["state"] not in ("proposed", "disputed")):
+                        raise InvalidInput("这条建议已处理，请刷新。")
+                    if statement is not None:
+                        new = self._clean(statement, MAX_STATEMENT, "statement")
+                        if new != row["statement"]:
+                            self.repo.log_edit(c, int(fact_id), p.name, "statement", row["statement"], new, note, now)
+                            self.repo.update_statement(c, int(fact_id), new)
+                    if person_name is not None:
+                        self._edit_person_link(c, p, int(fact_id), person_name, now)
                     self.repo.transition(c, int(fact_id), "confirmed", actor=p.name, now=now, can_confirm=True, note=note)
                     # 被它解决的冲突:同主题、同对象、仍待核对的旧事实 → 已替代
-                    for other in self._open_conflicts(row):
+                    for other in (self._open_conflicts(row) if person_name is None else []):
                         self.repo.transition(c, int(other["id"]), "superseded", actor=p.name, now=now,
                                              can_confirm=True, note=f"被已确认的 #{fact_id} 替代")
                 else:
@@ -1277,7 +1367,12 @@ class ContextService:
     def update_fact(
         self, p: Principal, fact_id: int, *, statement: str | None = None, state: str | None = None,
         due_at: str | None = None, sensitivity: str | None = None, reason: str = "",
+        person_name: str | None = None,
     ) -> dict[str, Any]:
+        if person_name is not None:
+            self._require_admin(p)
+            if not isinstance(person_name, str):
+                raise InvalidInput("person_name 应为文本")
         row = self.repo.fact(int(fact_id))
         if row is None:
             raise NotFound()
@@ -1291,7 +1386,7 @@ class ContextService:
         if row["sensitivity"] == "sensitive":
             self._authorize_fact(p, row, "edit")
         can_confirm = self.can_confirm(p)
-        content_change = statement is not None or due_at is not None
+        content_change = statement is not None or due_at is not None or person_name is not None
         if content_change and row["state"] == "confirmed" and not can_confirm:
             raise PermissionDenied("已确认的事实只有用户本人或 admin 令牌可以修改内容", "confirmed_readonly")
         now = self._now()
@@ -1305,6 +1400,8 @@ class ContextService:
                 self.repo.log_edit(c, int(fact_id), p.name, "due_at", row["due_at"], to_iso(dt) if dt else None,
                                    reason, now)
                 c.execute("UPDATE ctx_facts SET due_at = ? WHERE id = ?", (to_iso(dt) if dt else None, int(fact_id)))
+            if person_name is not None:
+                self._edit_person_link(c, p, int(fact_id), person_name, now)
             if changing_sens:
                 self.repo.log_edit(c, int(fact_id), p.name, "sensitivity", row["sensitivity"], sensitivity, reason, now)
                 c.execute("UPDATE ctx_facts SET sensitivity = ? WHERE id = ?", (sensitivity, int(fact_id)))
@@ -1351,7 +1448,8 @@ class ContextService:
         if not self.can_confirm(p):
             raise PermissionDenied("管理对象需要 admin 权限(或用户本人)")
 
-    def list_entities(self, p: Principal, *, kind: str = "", text: str = "", limit: int = 100) -> dict[str, Any]:
+    def list_entities(self, p: Principal, *, kind: str = "", text: str = "", limit: int = 100,
+                      formal: bool = False) -> dict[str, Any]:
         vis = self._require_read(p)
         rows = self.repo.q("SELECT * FROM ctx_entities WHERE status = 'active' ORDER BY updated_at DESC LIMIT 500")
         out = []
@@ -1362,7 +1460,9 @@ class ContextService:
                 continue
             if not self.resolver._has_visible_or_no_facts(int(r["id"]), vis):
                 continue
-            b = self.resolver.brief(r, vis)
+            b = self.resolver.brief(r, vis, formal=formal)
+            if formal and "last_fact" not in b:
+                continue
             b["aliases_all"] = [{"alias": a["alias"], "confirmed": bool(a["confirmed"])}
                                 for a in self.repo.aliases(int(r["id"]))]
             out.append(b)
@@ -1398,12 +1498,18 @@ class ContextService:
         return {"entity_id": int(e["id"])}
 
     def merge_entities(self, p: Principal, keep: int, drop: int) -> dict[str, Any]:
+        from .review import merge_project_entities
+
         self._require_admin(p)
-        try:
-            with self.store._tx() as c:
-                self.repo.merge_entities(c, int(keep), int(drop), self._now())
-        except ValueError as err:
-            raise InvalidInput(str(err)) from None
+        kinds = [row["kind"] for row in self.repo.q("SELECT kind FROM ctx_entities WHERE id IN (?, ?)", (keep, drop))]
+        if keep != drop and kinds == ["project", "project"]:
+            merge_project_entities(self, p, int(keep), int(drop))
+        else:
+            try:
+                with self.store._tx() as c:
+                    self.repo.merge_entities(c, int(keep), int(drop), self._now())
+            except ValueError as err:
+                raise InvalidInput(str(err)) from None
         return {"kept": int(keep), "merged": int(drop)}
 
     def duplicate_suspects(self, p: Principal) -> dict[str, Any]:

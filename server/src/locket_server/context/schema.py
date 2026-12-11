@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS ctx_materials (
     reported_items TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS ctx_materials_pending ON ctx_materials(organize_state, id);
+CREATE INDEX IF NOT EXISTS ctx_materials_source_event ON ctx_materials(source_type, occurred_at);
+CREATE INDEX IF NOT EXISTS ctx_materials_source_receipt ON ctx_materials(source_type, received_at);
 
 CREATE TABLE IF NOT EXISTS ctx_entities (
     id INTEGER PRIMARY KEY,
@@ -178,4 +180,45 @@ CREATE TABLE IF NOT EXISTS ctx_merge_candidates (
     note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ctx_merge_candidates_status ON ctx_merge_candidates(status, id);
+CREATE TABLE IF NOT EXISTS ctx_voice_segments (
+    segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+    material_id INTEGER NOT NULL REFERENCES ctx_materials(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ctx_voice_segments_material ON ctx_voice_segments(material_id);
+
+CREATE TABLE IF NOT EXISTS ctx_transcript_readings (
+    segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+    reading TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ctx_transcript_reviews (
+    id INTEGER PRIMARY KEY,
+    segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+    original TEXT NOT NULL,
+    before TEXT NOT NULL,
+    proposed TEXT NOT NULL,
+    old_word TEXT NOT NULL DEFAULT '',
+    new_word TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected', 'automatic')),
+    after TEXT,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ctx_transcript_reviews_status ON ctx_transcript_reviews(status, id);
+
+CREATE TABLE IF NOT EXISTS ctx_project_reviews (
+    id INTEGER PRIMARY KEY,
+    keep_id INTEGER NOT NULL REFERENCES ctx_entities(id),
+    drop_id INTEGER NOT NULL REFERENCES ctx_entities(id),
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'merged', 'rejected', 'undone')),
+    snapshot TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT,
+    undone_at TEXT,
+    undone_by TEXT,
+    UNIQUE (keep_id, drop_id)
+);
 """

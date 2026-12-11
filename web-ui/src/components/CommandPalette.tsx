@@ -4,6 +4,8 @@ import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { CONSOLE_NAV, CONSOLE_TABS, JOURNAL_NAV } from "../lib/nav";
+import { useFocusTrap } from "../lib/focusTrap";
+import { useBackdropClose, useOverlayLayer, useScrollLock } from "../lib/overlay";
 import { navigateTo } from "../router";
 import { Badge } from "./Badge";
 
@@ -35,14 +37,17 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
   const [hits, setHits] = useState<PaletteHit[]>([]);
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   // 页面与页签的名称来自 lib/nav.tsx,与侧栏保持一致。
   const commands = useMemo<NavCommand[]>(
     () => [
       ...JOURNAL_NAV.map((item) => ({
-        id: `journal-${item.view}`,
+        id: item.hash,
         label: t(item.label),
-        subtitle: t(item.group),
+        subtitle: t(item.group || "记忆仓库"),
         hash: item.hash,
         keywords: item.keywords,
         icon: item.icon,
@@ -73,20 +78,14 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
     if (!open) {
       setQuery("");
       setHits([]);
-      return;
     }
-    const id = window.setTimeout(() => inputRef.current?.focus(), 10);
-    return () => window.clearTimeout(id);
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  // 与弹窗、抽屉共用一套浮层规则：Esc 只关最上面一层、锁背景滚动、焦点留在面板里。
+  const { level, isTop } = useOverlayLayer(open, () => onCloseRef.current());
+  useScrollLock(open);
+  useFocusTrap(open, panelRef, isTop);
+  const backdrop = useBackdropClose(() => onCloseRef.current());
 
   useEffect(() => {
     if (!open) return;
@@ -146,15 +145,14 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-16 sm:pt-24 backdrop-blur-xs"
+      className="lk-anim-fade fixed inset-0 flex items-start justify-center bg-black/45 px-4 pt-16 sm:pt-24 backdrop-blur-xs"
+      data-overlay-level={level}
       role="dialog"
       aria-modal="true"
       aria-label={t("命令面板")}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdrop}
     >
-      <div className="lk-card w-full max-w-xl overflow-hidden shadow-2xl">
+      <div ref={panelRef} tabIndex={-1} className="lk-card lk-anim-rise w-full max-w-xl overflow-hidden shadow-2xl outline-none">
         <form
           onSubmit={handleSearchSubmit}
           className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3"
@@ -220,7 +218,12 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
                     key={item.id}
                     type="button"
                     onClick={() =>
-                      go(`#/journal/context?${new URLSearchParams({ tab: "facts", q: query.trim() })}`)
+                      go(
+                        `#/journal/context?${new URLSearchParams({
+                          tab: "facts",
+                          fact_id: String(item.id),
+                        })}`,
+                      )
                     }
                     className="flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left hover:bg-[var(--bg-secondary)] cursor-pointer"
                   >

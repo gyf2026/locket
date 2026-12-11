@@ -4,6 +4,7 @@ import {
   Command,
   Languages,
   LogOut,
+  MessageSquare,
   Mic,
   MicOff,
   Monitor,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost, getAdminToken } from "../lib/api";
+import { useOverlayLayer } from "../lib/overlay";
 import type { ThemePreference } from "../lib/theme";
 import type { InputSourceStatus, StatusResponse } from "../lib/types";
 import { navigateTo, type AppMode } from "../router";
@@ -26,6 +28,7 @@ import { useToast } from "./Toast";
 
 export interface TopBarProps {
   mode: AppMode;
+  currentView?: string;
   status: StatusResponse | null;
   liveConnected: boolean;
   liveError: boolean;
@@ -39,6 +42,7 @@ export interface TopBarProps {
 
 export function TopBar({
   mode,
+  currentView,
   status,
   liveConnected,
   liveError,
@@ -56,6 +60,23 @@ export function TopBar({
   const [loadingInputs, setLoadingInputs] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  // 顶栏会换行：把实测高度写进 --lk-topbar-h，吸顶的侧栏、滚动落点、轻提示都跟着走。
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const apply = () => {
+      document.documentElement.style.setProperty("--lk-topbar-h", `${header.offsetHeight}px`);
+    };
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+
+  // 气泡也进浮层栈：上面叠着弹窗或抽屉时，Esc 先关最上面那层。
+  useOverlayLayer(popoverOpen, () => setPopoverOpen(false));
 
   const loadInputs = useCallback(async () => {
     setLoadingInputs(true);
@@ -78,14 +99,9 @@ export function TopBar({
         setPopoverOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPopoverOpen(false);
-    };
     document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, [popoverOpen, loadInputs]);
 
@@ -175,11 +191,14 @@ export function TopBar({
     );
 
   return (
-    <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 backdrop-blur-sm">
+    <header
+      ref={headerRef}
+      className="sticky top-0 z-[var(--lk-z-header)] border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 backdrop-blur-sm"
+    >
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3 sm:gap-5">
           <a
-            href="#/journal/context"
+            href="#/journal/overview"
             className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)] no-underline"
           >
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)]">
@@ -190,9 +209,10 @@ export function TopBar({
 
           <SegmentedControl<AppMode>
             value={mode}
+            role="group"
             ariaLabel={t("Locket 管理后台")}
             onChange={(nextMode) => {
-              navigateTo(nextMode === "console" ? "#/console/overview" : "#/journal/context");
+              navigateTo(nextMode === "console" ? "#/console/overview" : "#/journal/overview");
             }}
             options={[
               { value: "journal", label: t("记忆仓库") },
@@ -202,6 +222,17 @@ export function TopBar({
         </div>
 
         <div className="flex items-center gap-2">
+          {mode === "journal" && (
+            <button
+              type="button"
+              aria-current={currentView === "ask" ? "page" : undefined}
+              className="lk-btn lk-btn-primary order-last inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium sm:order-none"
+              onClick={() => navigateTo("#/journal/ask")}
+            >
+              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("问记忆")}
+            </button>
+          )}
           {status?.update?.available && status.update.latest_version && (
             <button
               type="button"
@@ -235,7 +266,7 @@ export function TopBar({
               <div
                 role="dialog"
                 aria-label={t("收音控制")}
-                className="lk-card absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] p-3.5 shadow-xl z-40"
+                className="lk-card absolute right-0 z-[var(--lk-z-popover)] mt-2 max-h-[calc(100vh-var(--lk-topbar-h)-1rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-3.5 shadow-xl"
               >
                 <div className="mb-2.5 flex items-center justify-between">
                   <span className="text-sm font-semibold">{t("收音控制")}</span>

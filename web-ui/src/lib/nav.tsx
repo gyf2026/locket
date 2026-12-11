@@ -2,13 +2,20 @@
 import type { ReactNode } from "react";
 import {
   BookOpen,
+  ClipboardCheck,
+  Users,
   Bot,
   Cpu,
+  FileAudio,
+  FolderGit2,
   HardDrive,
   Layers,
+  ListTodo,
   MessageSquare,
   Mic,
   Terminal,
+  Settings2,
+  Sparkles,
   type LucideIcon,
 } from "lucide-react";
 import type { ConsoleView, JournalView } from "../router";
@@ -35,9 +42,18 @@ export interface NavTab {
 const icon = (Icon: LucideIcon) => <Icon className="h-4 w-4" aria-hidden="true" />;
 
 export const JOURNAL_NAV: NavItem<JournalView>[] = [
-  { view: "context", label: "上下文与事实", group: "日常", keywords: "context facts entities evidence metrics projects commitments search 上下文 事实 对象 依据 交接 待办 检索 观测", icon: icon(Layers), hash: "#/journal/context" },
-  { view: "ask", label: "问记忆", group: "探索", keywords: "ask ai chat qa 问答 问记忆", icon: icon(MessageSquare), hash: "#/journal/ask" },
-  { view: "timeline", label: "时间线", group: "日常", keywords: "timeline journal voice audio transcripts 时间线 语音 转写", icon: icon(BookOpen), hash: "#/journal/timeline" },
+  { view: "overview", label: "概要", group: "", keywords: "overview highlights digest 概要 重点", icon: icon(Sparkles), hash: "#/journal/overview" },
+  { view: "timeline", label: "按时间线", group: "", keywords: "timeline journal date 时间线 日期", icon: icon(BookOpen), hash: "#/journal/timeline" },
+  { view: "agents", label: "Agent 来源", group: "按来源", keywords: "agent source materials Agent 来源 上报", icon: icon(Bot), hash: "#/journal/agents" },
+  { view: "timeline", label: "录音来源", group: "按来源", keywords: "recording source audio transcripts 录音 转写 来源", icon: icon(FileAudio), hash: "#/journal/timeline?section=transcript" },
+  { view: "todos", label: "待办", group: "按类型", keywords: "todo commitments tasks 待办 承诺", icon: icon(ListTodo), hash: "#/journal/todos" },
+  { view: "projects", label: "项目", group: "按类型", keywords: "projects handoff progress 项目 进展 交接", icon: icon(FolderGit2), hash: "#/journal/projects" },
+  { view: "conversations", label: "交谈", group: "按类型", keywords: "conversations summaries 交谈 摘要", icon: icon(MessageSquare), hash: "#/journal/conversations" },
+  { view: "people", label: "人物", group: "按类型", keywords: "people relationships 人物 关系", icon: icon(Users), hash: "#/journal/people" },
+  { view: "review", label: "需要确认", group: "记忆管理", keywords: "review approve merge 校对 确认 合并", icon: icon(ClipboardCheck), hash: "#/journal/review" },
+  { view: "settings", label: "整理设置", group: "记忆管理", keywords: "llm organizer qa settings 整理 模型 规则 问答 设置", icon: icon(Settings2), hash: "#/journal/settings" },
+  { view: "context", label: "上下文与事实", group: "记忆仓库", keywords: "context facts entities evidence metrics projects commitments search 上下文 事实 对象 依据 交接 待办 检索 观测", icon: icon(Layers), hash: "#/journal/context" },
+  { view: "ask", label: "问记忆", group: "记忆仓库", keywords: "ask ai chat qa 问答 问记忆", icon: icon(MessageSquare), hash: "#/journal/ask" },
 ];
 
 export const CONSOLE_NAV: NavItem<ConsoleView>[] = [
@@ -53,10 +69,8 @@ export const CONSOLE_TABS: Partial<Record<ConsoleView, NavTab[]>> = {
   devices: [
     { tab: "devices", label: "设备列表", keywords: "devices list 设备 列表", hash: "#/console/devices?tab=devices" },
     { tab: "network", label: "网络接入", keywords: "network lan tailscale funnel 网络 接入", hash: "#/console/devices?tab=network" },
-    { tab: "capture", label: "收音设置", keywords: "mic input sources merge 收音 输入源 麦克风", hash: "#/console/devices?tab=capture" },
   ],
   models: [
-    { tab: "llm", label: "记忆整理与问答", keywords: "llm organizer qa 记忆整理 问答", hash: "#/console/models?tab=llm" },
     { tab: "asr", label: "语音转写", keywords: "asr speech recognition whisper sensevoice 语音识别 转写", hash: "#/console/models?tab=asr" },
     { tab: "voice", label: "声纹", keywords: "voiceprint speaker enroll 声纹 说话人", hash: "#/console/models?tab=voice" },
     { tab: "media", label: "检索与播报", keywords: "semantic search tts 检索 播报", hash: "#/console/models?tab=media" },

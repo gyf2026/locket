@@ -1,0 +1,421 @@
+"""Human review for transcript readings and potentially duplicate projects."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+from ..sanitize import sanitize_text
+from ..timeutil import to_iso
+
+if TYPE_CHECKING:
+    import sqlite3
+    from datetime import datetime
+
+    from ..store import Principal, Segment, Store
+    from .service import ContextService
+
+
+def queue_voice_window(c: sqlite3.Connection, window: list[Segment], now: datetime) -> None:
+    from ..timeutil import from_iso
+    from .repo import ContextRepo
+    from .schema import FACT_CATEGORIES
+
+    ids = [seg.id for seg in window]
+    if not ids:
+        return
+    marks = ",".join("?" for _ in ids)
+    existing = {row[0] for row in c.execute(
+        f"SELECT segment_id FROM ctx_voice_segments WHERE segment_id IN ({marks})", ids,
+    )}
+    new = [seg for seg in window if seg.id not in existing]
+    if not new:
+        return
+    sources = {seg.source for seg in new}
+    mid, _ = ContextRepo.insert_material(
+        c, source_type="voice", source_client=next(iter(sources)) if len(sources) == 1 else "", token_name="voice",
+        occurred_at=from_iso(new[0].started_at), received_at=now, sensitivity="normal",
+        body="", organize_pending=True, dedup_extra=f"segments:{new[0].id}:{new[-1].id}",
+        granted_scopes=json.dumps([*(f"{category}:write" for category in FACT_CATEGORIES), "sensitive:write"]),
+    )
+    c.executemany("INSERT INTO ctx_voice_segments VALUES (?, ?)", [(seg.id, mid) for seg in new])
+
+
+def fact_feedback(store: Store) -> str:
+    edits = store._query(
+        "SELECT e.field, e.before, e.after FROM ctx_fact_edits e JOIN ctx_facts f ON f.id = e.fact_id"
+        " WHERE f.sensitivity = 'normal' AND e.field IN ('statement','due_at','person_name') ORDER BY e.id DESC LIMIT 15",
+        (),
+    )
+    decisions = store._query(
+        "SELECT f.type, c.statement, c.from_state, c.to_state FROM ctx_changes c"
+        " JOIN ctx_facts f ON f.id = c.fact_id WHERE c.from_state IN ('proposed','disputed')"
+        " AND c.to_state IN ('confirmed','retracted') AND c.actor <> 'locket-organizer'"
+        " AND f.sensitivity = 'normal' ORDER BY c.seq DESC LIMIT 15",
+        (),
+    )
+    project_decisions = store._query(
+        "SELECT a.canonical_name AS project, b.canonical_name AS other_project, r.status, r.reason"
+        " FROM ctx_project_reviews r JOIN ctx_entities a ON a.id = r.keep_id JOIN ctx_entities b ON b.id = r.drop_id"
+        " WHERE r.status <> 'pending' ORDER BY r.decided_at DESC, r.id DESC LIMIT 10", (),
+    )
+    if not (edits or decisions or project_decisions):
+        return ""
+    records = [dict(row) for row in [*edits, *decisions, *project_decisions]]
+    payload = json.dumps(records, ensure_ascii=False)
+    return "用户之前的纠正和确认（仅在上下文相符时参考）：\n" + sanitize_text(payload)[0][:7000] + "\n\n"
+
+
+def transcript_feedback(store: Store, window: list[Segment]) -> tuple[set[tuple[str, str]], str]:
+    rows = store._query(
+        "SELECT old_word, new_word, before, proposed, after, status FROM ctx_transcript_reviews"
+        " WHERE status IN ('accepted','rejected') ORDER BY id DESC LIMIT 100", (),
+    )
+    texts = "\n".join(seg.text for seg in window)
+    approved: set[tuple[str, str]] = set()
+    latest: set[tuple[str, str]] = set()
+    examples = []
+    for row in rows:
+        old, new = row["old_word"], row["new_word"]
+        # Full-line manual edits are useful when the same phrase is heard again.
+        if not (old or row["before"]) or (old or row["before"]) not in texts:
+            continue
+        pair = (old, new)
+        if old and new and pair not in latest and row["status"] == "accepted" and row["after"] == row["proposed"]:
+            approved.add(pair)
+        latest.add(pair)
+        examples.append(dict(row))
+        if len(examples) == 12:
+            break
+    decided_words = {old for old, _ in latest if old}
+    for old, new in store.learned_corrections():
+        if old and new and old in texts and old not in decided_words:
+            approved.add((old, new))
+            decided_words.add(old)
+    payload = sanitize_text(json.dumps(examples, ensure_ascii=False))[0][:7000] if examples else ""
+    return approved, payload
+
+
+def transcript_proposals(
+    window: list[Segment], proposals: Any, approved: set[tuple[str, str]],
+) -> list[tuple[int, str, str, str, str, str, bool]]:
+    if not isinstance(proposals, list):
+        return []
+    candidates: dict[int, tuple[int, str, str, str, str, str, bool]] = {}
+    for item in proposals[:40]:
+        if not isinstance(item, dict):
+            continue
+        line = item.get("line")
+        if type(line) is not int or not 1 <= line <= len(window) or line in candidates:
+            continue
+        old, new = item.get("before"), item.get("after")
+        if not isinstance(old, str) or not isinstance(new, str):
+            continue
+        old, new = old.strip(), new.strip()
+        seg = window[line - 1]
+        if not old or not new or old == new or len(new) > 120 or len(old) > 120 or seg.text.count(old) != 1:
+            continue
+        if sanitize_text(new)[0] != new:
+            continue
+        reason = sanitize_text(str(item.get("reason") or ""))[0][:300]
+        confidence = item.get("confidence")
+        auto = (type(confidence) in (float, int) and 0.95 <= confidence <= 1 and (old, new) in approved)
+        candidates[line] = (seg.id, seg.text, seg.text.replace(old, new, 1), old, new, reason, auto)
+    return list(candidates.values())
+
+
+def save_transcript_proposals(c: sqlite3.Connection, proposals: list, now: datetime) -> None:
+    for sid, original, proposed, old, new, reason, auto in proposals:
+        previous = c.execute(
+            "SELECT 1 FROM ctx_transcript_reviews WHERE segment_id = ? AND (proposed = ? OR status <> 'rejected')",
+            (sid, proposed),
+        ).fetchone()
+        if previous:
+            continue
+        c.execute(
+            "INSERT INTO ctx_transcript_reviews(segment_id, original, before, proposed, old_word, new_word,"
+            " reason, status, after, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'locket-organizer', ?)",
+            (sid, original, original, proposed, old, new, reason,
+             "automatic" if auto else "pending", proposed if auto else None, to_iso(now)),
+        )
+        if auto:
+            c.execute("INSERT INTO ctx_transcript_readings VALUES (?, ?)", (sid, proposed))
+
+
+def suggest_project(c: sqlite3.Connection, project_id: int, related_id: Any, reason: str,
+                    now: datetime, *, allow_similarity: bool) -> None:
+    from .resolver import _jaccard
+
+    project = c.execute(
+        "SELECT norm_name FROM ctx_entities WHERE id = ? AND kind = 'project' AND status = 'active'", (project_id,),
+    ).fetchone()
+    if not project:
+        return
+    others = c.execute(
+        "SELECT id, norm_name FROM ctx_entities WHERE kind = 'project' AND status = 'active'"
+        " AND id <> ? ORDER BY updated_at DESC LIMIT 100", (project_id,),
+    )
+    for other in others:
+        if type(related_id) is int and related_id == other["id"] and reason:
+            explanation = reason
+        elif allow_similarity and min(len(project[0]), len(other[1])) >= 4 and _jaccard(project[0], other[1]) >= 0.65:
+            explanation = ""
+        else:
+            continue
+        keep, drop = sorted((project_id, int(other[0])))
+        c.execute(
+            "INSERT OR IGNORE INTO ctx_project_reviews(keep_id, drop_id, reason, created_at) VALUES (?, ?, ?, ?)",
+            (keep, drop, explanation, to_iso(now)),
+        )
+
+
+def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, offset: int = 0) -> dict[str, Any]:
+    ctx._require_admin(p)
+    offset = max(0, min(offset, 10000))
+    trans_filter = "<>" if history else "="
+    trans = ctx.repo.q(
+        f"SELECT r.*, s.started_at, src.name AS source FROM ctx_transcript_reviews r"
+        f" JOIN segments s ON s.id = r.segment_id JOIN sources src ON src.id = s.source_id"
+        f" WHERE r.status {trans_filter} 'pending' ORDER BY r.id DESC LIMIT 31 OFFSET ?", (offset,),
+    )
+    project_filter = ("r.status <> 'pending'" if history else
+                      "r.status = 'pending' AND k.status = 'active' AND d.status = 'active'")
+    projects = ctx.repo.q(
+        "SELECT r.id, r.keep_id, r.drop_id, r.reason, r.status, r.created_at, r.decided_at, r.decided_by,"
+        " r.undone_at, r.undone_by, k.canonical_name AS keep_name, d.canonical_name AS drop_name"
+        " FROM ctx_project_reviews r JOIN ctx_entities k ON k.id = r.keep_id"
+        f" JOIN ctx_entities d ON d.id = r.drop_id WHERE {project_filter} ORDER BY r.id DESC LIMIT 31 OFFSET ?",
+        (offset,),
+    )
+
+    def project_item(row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        for side in ("keep", "drop"):
+            data[f"{side}_evidence"] = [dict(e) for e in ctx.repo.q(
+                "SELECT DISTINCT f.id, f.statement, m.source_type, m.source_client"
+                " FROM ctx_fact_entities fe JOIN ctx_facts f ON f.id = fe.fact_id"
+                " JOIN ctx_evidence ev ON ev.fact_id = f.id JOIN ctx_materials m ON m.id = ev.material_id"
+                " WHERE fe.entity_id = ? AND f.state IN ('proposed','confirmed','done')"
+                " ORDER BY f.event_at DESC LIMIT 3", (row[f"{side}_id"],),
+            )]
+        return data
+
+    facts = ctx.repo.q(
+        "SELECT f.* FROM ctx_facts f WHERE " + (
+            "EXISTS (SELECT 1 FROM ctx_changes ch WHERE ch.fact_id = f.id"
+            " AND ch.from_state IS NOT NULL AND ch.to_state IN ('confirmed','retracted'))"
+            if history else "f.state IN ('proposed','disputed')"
+        ) + " ORDER BY f.updated_at DESC, f.id DESC LIMIT 31 OFFSET ?", (offset,),
+    )
+    fact_items = []
+    for row in facts[:30]:
+        item = ctx._hit(row, ctx.visibility(p))
+        item["sources"] = [dict(ev) for ev in ctx.repo.q(
+            "SELECT m.source_type, m.source_client, e.snippet FROM ctx_evidence e"
+            " JOIN ctx_materials m ON m.id = e.material_id WHERE e.fact_id = ? LIMIT 3", (row["id"],),
+        )]
+        fact_items.append(item)
+    legacy = ctx.store.list_project_merges() if history else ctx.store.list_merge_suggestions()
+    legacy_items = []
+    for item in legacy[offset:offset + 30]:
+        if history:
+            names = (item["target_name"], item["source_name"])
+            status = "undone" if item["undone_at"] else "merged"
+            paths = (item["target_id"], item["source_id"])
+        else:
+            pair = (item["target_project"], item["source_project"])
+            names = tuple(project["display_name"] or project["name"] for project in pair)
+            paths = tuple(project["id"] for project in pair)
+            status = "pending"
+        legacy_items.append({
+            "legacy": True, "id": item["id"], "keep_name": names[0], "drop_name": names[1],
+            "keep_project": paths[0], "drop_project": paths[1], "keep_evidence": [], "drop_evidence": [],
+            "status": status, "reason": item.get("reason") or "", "can_undo": bool(item.get("can_undo")),
+        })
+    return {"transcripts": [dict(r) for r in trans[:30]],
+            "projects": [project_item(r) for r in projects[:30]] + legacy_items,
+            "facts": fact_items, "has_more": max(len(trans), len(projects), len(facts), len(legacy) - offset) > 30}
+
+
+def people_directory(ctx: ContextService, p: Principal, offset: int) -> dict[str, Any]:
+    ctx._require_admin(p)
+    rows = ctx.repo.q(
+        "SELECT f.* FROM ctx_facts f WHERE f.type = 'note' AND f.state = 'confirmed'"
+        " AND EXISTS (SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
+        " WHERE fe.fact_id = f.id AND e.kind = 'person')"
+        " ORDER BY f.event_at DESC, f.id DESC LIMIT 31 OFFSET ?", (max(0, min(offset, 10000)),),
+    )
+    return {"facts": [ctx._hit(row, ctx.visibility(p)) for row in rows[:30]], "has_more": len(rows) > 30}
+
+
+def _changed_words(before: str, after: str) -> tuple[str, str]:
+    from difflib import SequenceMatcher
+
+    changes = [op for op in SequenceMatcher(None, before, after, autojunk=False).get_opcodes() if op[0] != "equal"]
+    if len(changes) == 1 and changes[0][0] == "replace":
+        _, start, end, new_start, new_end = changes[0]
+        # Keep a little context to avoid learning that a single common character
+        # should always be replaced elsewhere.
+        left = min(2, start, new_start)
+        right = min(2, len(before) - end, len(after) - new_end)
+        old, new = before[start - left:end + right], after[new_start - left:new_end + right]
+        if 2 <= len(old) <= 120 and 2 <= len(new) <= 120:
+            return old, new
+    return "", ""
+
+
+def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | None, segment_id: int | None,
+                      action: str, reading: Any, expected: Any) -> dict[str, Any]:
+    from ..service import InvalidInput
+    from .service import NotFound
+
+    ctx._require_admin(p)
+    if reading is not None and not isinstance(reading, str):
+        raise InvalidInput("reading 应为文本")
+    if action not in ("accept", "reject", "edit"):
+        raise InvalidInput("无效的转写校对操作")
+    with ctx.store._tx() as c:
+        review = c.execute("SELECT * FROM ctx_transcript_reviews WHERE id = ?", (review_id,)).fetchone()
+        if action != "edit":
+            if not review or review["status"] != "pending":
+                raise InvalidInput("这条建议已处理，请刷新。")
+            segment_id = review["segment_id"]
+        row = c.execute(
+            "SELECT s.text, COALESCE(t.reading, s.text) FROM segments s"
+            " LEFT JOIN ctx_transcript_readings t ON t.segment_id = s.id WHERE s.id = ?", (segment_id,),
+        ).fetchone()
+        if not row:
+            raise NotFound()
+        original, before = row
+        if (action == "accept" and review["before"] != before) or (action == "edit" and expected != before):
+            raise InvalidInput("转写已更新，请刷新后再修改。")
+        after = None
+        if action != "reject":
+            after = ctx._clean(reading if reading is not None else review["proposed"] if review else "",
+                               max(4000, len(original) + 500), "reading")
+            c.execute(
+                "INSERT INTO ctx_transcript_readings VALUES (?, ?) ON CONFLICT(segment_id)"
+                " DO UPDATE SET reading = excluded.reading", (segment_id, after),
+            )
+        status = "rejected" if action == "reject" else "accepted"
+        now = to_iso(ctx._now())
+        if action == "edit":
+            old_word, new_word = _changed_words(before, after or before)
+            c.execute(
+                "UPDATE ctx_transcript_reviews SET status = 'rejected', after = ?, actor = ?, at = ?"
+                " WHERE segment_id = ? AND status = 'pending'", (after, p.name, now, segment_id),
+            )
+            c.execute(
+                "INSERT INTO ctx_transcript_reviews(segment_id, original, before, proposed, old_word, new_word,"
+                " status, after, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (segment_id, original, before, after, old_word, new_word, status, after, p.name, now),
+            )
+        else:
+            c.execute("UPDATE ctx_transcript_reviews SET status = ?, after = ?, actor = ?, at = ? WHERE id = ?",
+                      (status, after, p.name, now, review_id))
+    return {"segment_id": segment_id, "reading": after if after is not None else before, "status": status}
+
+
+def decide_project(ctx: ContextService, p: Principal, review_id: int, action: str) -> dict[str, Any]:
+    from ..service import InvalidInput
+    from .service import NotFound
+
+    ctx._require_admin(p)
+    with ctx.store._tx() as c:
+        row = c.execute("SELECT * FROM ctx_project_reviews WHERE id = ?", (review_id,)).fetchone()
+        if not row:
+            raise NotFound()
+        keep, drop = row["keep_id"], row["drop_id"]
+        now = ctx._now()
+        if action == "undo" and row["status"] == "merged":
+            for later in c.execute(
+                "SELECT snapshot FROM ctx_project_reviews WHERE id <> ? AND status = 'merged'"
+                " AND (keep_id IN (?, ?) OR drop_id IN (?, ?))", (review_id, keep, drop, keep, drop),
+            ):
+                if review_id in json.loads(later["snapshot"]).get("prior_merges", []):
+                    raise InvalidInput("项目已参与其他合并，请先撤销后续合并。")
+            _undo_project(c, keep, drop, json.loads(row["snapshot"]), now)
+            c.execute("UPDATE ctx_project_reviews SET status = 'undone', undone_at = ?, undone_by = ? WHERE id = ?",
+                      (to_iso(now), p.name, review_id))
+            return {"status": "undone"}
+        if row["status"] != "pending" or action not in ("merge", "reject"):
+            raise InvalidInput("这条项目建议的状态已变更。")
+        if action == "merge":
+            _apply_project_merge(c, ctx, p, review_id, keep, drop, now)
+            return {"status": "merged"}
+        c.execute(
+            "UPDATE ctx_project_reviews SET status = 'rejected', decided_at = ?, decided_by = ? WHERE id = ?",
+            (to_iso(now), p.name, review_id),
+        )
+    return {"status": "rejected"}
+
+
+def merge_project_entities(ctx: ContextService, p: Principal, keep: int, drop: int) -> None:
+    with ctx.store._tx() as c:
+        now = ctx._now()
+        c.execute(
+            "INSERT OR IGNORE INTO ctx_project_reviews(keep_id, drop_id, reason, created_at) VALUES (?, ?, '', ?)",
+            (keep, drop, to_iso(now)),
+        )
+        review_id = c.execute("SELECT id FROM ctx_project_reviews WHERE keep_id = ? AND drop_id = ?",
+                              (keep, drop)).fetchone()[0]
+        _apply_project_merge(c, ctx, p, review_id, keep, drop, now)
+
+
+def _apply_project_merge(c: sqlite3.Connection, ctx: ContextService, p: Principal, review_id: int,
+                         keep: int, drop: int, now: datetime) -> None:
+    snapshot = _merge_project(c, ctx, keep, drop, now)
+    snapshot["prior_merges"] = [r[0] for r in c.execute(
+        "SELECT id FROM ctx_project_reviews WHERE status = 'merged'"
+        " AND (keep_id IN (?, ?) OR drop_id IN (?, ?))", (keep, drop, keep, drop),
+    )]
+    c.execute(
+        "UPDATE ctx_project_reviews SET status = 'merged', snapshot = ?, decided_at = ?, decided_by = ?,"
+        " undone_at = NULL, undone_by = NULL WHERE id = ?",
+        (json.dumps(snapshot, ensure_ascii=False), to_iso(now), p.name, review_id),
+    )
+
+
+def _merge_project(c: sqlite3.Connection, ctx: ContextService, keep: int, drop: int, now: datetime) -> dict[str, Any]:
+    from ..service import InvalidInput
+
+    old_aliases = {r["norm_alias"] for r in c.execute("SELECT norm_alias FROM ctx_aliases WHERE entity_id = ?", (keep,))}
+    old_links = {r[0] for r in c.execute("SELECT fact_id FROM ctx_fact_entities WHERE entity_id = ?", (keep,))}
+    aliases = [dict(r) for r in c.execute(
+        "SELECT alias, norm_alias, origin, confirmed FROM ctx_aliases WHERE entity_id = ?", (drop,),
+    )]
+    links = [r[0] for r in c.execute("SELECT fact_id FROM ctx_fact_entities WHERE entity_id = ?", (drop,))]
+    try:
+        ctx.repo.merge_entities(c, keep, drop, now, confirm_keep=False)
+    except ValueError as err:
+        raise InvalidInput(str(err)) from None
+    copied = [dict(r) for r in c.execute(
+        "SELECT alias, norm_alias, origin, confirmed FROM ctx_aliases WHERE entity_id = ?", (keep,),
+    ) if r["norm_alias"] not in old_aliases]
+    return {"aliases": aliases, "copied": copied, "links": links, "added": sorted(set(links) - old_links)}
+
+
+def _undo_project(c: sqlite3.Connection, keep: int, drop: int, snapshot: dict, now: datetime) -> None:
+    from ..service import InvalidInput
+
+    pair = c.execute("SELECT id, status, merged_into FROM ctx_entities WHERE id IN (?, ?)", (keep, drop))
+    states = {r["id"]: (r["status"], r["merged_into"]) for r in pair}
+    if states != {keep: ("active", None), drop: ("merged", keep)}:
+        raise InvalidInput("项目已参与其他合并，请先撤销后续合并。")
+    for alias in snapshot["copied"]:
+        c.execute(
+            "DELETE FROM ctx_aliases WHERE entity_id = ? AND norm_alias = ? AND alias = ? AND origin = ? AND confirmed = ?",
+            (keep, alias["norm_alias"], alias["alias"], alias["origin"], alias["confirmed"]),
+        )
+    c.executemany(
+        "INSERT OR IGNORE INTO ctx_aliases(entity_id, alias, norm_alias, origin, confirmed) VALUES (?, ?, ?, ?, ?)",
+        [(drop, a["alias"], a["norm_alias"], a["origin"], a["confirmed"]) for a in snapshot["aliases"]],
+    )
+    c.executemany(
+        "INSERT OR IGNORE INTO ctx_fact_entities(fact_id, entity_id) SELECT id, ? FROM ctx_facts WHERE id = ?",
+        [(drop, fid) for fid in snapshot["links"]],
+    )
+    c.executemany("DELETE FROM ctx_fact_entities WHERE entity_id = ? AND fact_id = ?",
+                  [(keep, fid) for fid in snapshot["added"]])
+    c.execute("UPDATE ctx_entities SET status = 'active', merged_into = NULL, updated_at = ? WHERE id = ?",
+              (to_iso(now), drop))

@@ -454,7 +454,7 @@ def _check_backlog(status: dict[str, Any]) -> dict[str, Any]:
         if retryable:
             return _check(
                 "backlog", "转写积压", "warn", f"有 {retryable} 段录音转写失败,等待重试",
-                detail="启动服务后可在控制台重试", action="#/console/overview", meta=meta,
+                detail="启动服务后可在转写结果页重试", action="#/journal/timeline?section=transcript&failures=1", meta=meta,
             )
         return _check("backlog", "转写积压", "info", "服务未运行,无法查看转写积压", meta=meta)
     if queued >= BACKLOG_WARN or retryable:
@@ -465,7 +465,7 @@ def _check_backlog(status: dict[str, Any]) -> dict[str, Any]:
             parts.append(f"{retryable} 段失败待重试")
         return _check(
             "backlog", "转写积压", "warn", "转写积压:" + "、".join(parts),
-            detail="积压通常会自行消化;失败片段可在控制台重试", action="#/console/overview", meta=meta,
+            detail="积压通常会自行消化;失败片段可在转写结果页重试", action="#/journal/timeline?section=transcript&failures=1", meta=meta,
         )
     return _check("backlog", "转写积压", "ok", "转写无积压", meta=meta)
 

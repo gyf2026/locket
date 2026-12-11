@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -22,7 +22,9 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
+import { focusableWithin } from "../lib/focusTrap";
 import { editorName, fmtClock, fmtTime, kindLabel, sourceDisplayName, speakerName } from "../lib/format";
+import { useOverlayLayer } from "../lib/overlay";
 import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
@@ -67,26 +69,72 @@ export function MemoryCard({
   const [kept, setKept] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuUp, setMenuUp] = useState(true);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLSpanElement>(null);
+  const menuPanelRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+
+  /** 菜单向上弹出需要的高度（最多 3 项 + 内边距）；上方不够就改为向下。 */
+  const MENU_HEIGHT = 160;
+
+  const triggerButton = () => triggerRef.current?.querySelector("button") ?? null;
+
+  const closeMenu = useCallback((restoreFocus = false) => {
+    setMenuOpen(false);
+    if (restoreFocus) triggerButton()?.focus();
+  }, []);
+
+  // Esc 只关菜单这一层；叠在菜单之上的抽屉/弹窗不会被一起关掉。
+  useOverlayLayer(menuOpen, () => closeMenu(true));
 
   useEffect(() => {
     if (!menuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
     document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => document.removeEventListener("mousedown", onPointerDown);
   }, [menuOpen]);
+
+  // 打开时焦点进入第一项。
+  useEffect(() => {
+    if (!menuOpen) return;
+    focusableWithin(menuPanelRef.current)[0]?.focus();
+  }, [menuOpen]);
+
+  const toggleMenu = () => {
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
+    const top = triggerRef.current?.getBoundingClientRect().top ?? 0;
+    setMenuUp(top >= MENU_HEIGHT);
+    setMenuOpen(true);
+  };
+
+  const handleMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const items = focusableWithin(menuPanelRef.current);
+    if (items.length === 0) return;
+    const index = items.indexOf(document.activeElement as HTMLElement);
+    let next: number;
+    if (e.key === "ArrowDown") next = index < 0 ? 0 : (index + 1) % items.length;
+    else if (e.key === "ArrowUp") next = index <= 0 ? items.length - 1 : index - 1;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    else if (e.key === "Tab") {
+      // Tab 离开菜单：关闭即可，焦点按正常顺序往后走。
+      setMenuOpen(false);
+      return;
+    } else return;
+    e.preventDefault();
+    items[next].focus();
+  };
 
   const isTranscriptCapable = item.kind === "conversation" || item.kind === "summary";
   const isSegment = item.kind === "segment";
+  const displayKind = isTranscriptCapable ? t("录音记忆") : item.source_kind === "agent" ? t("Agent 记录") :
+    item.kind === "observation" ? t("手记") : kindLabel(item.kind, t);
   const speaker = speakerName(item, t);
   const bodyText = item.body || item.text;
   const bodyLong = bodyText.length > 180 || bodyText.split("\n").length > 6;
@@ -196,7 +244,7 @@ export function MemoryCard({
           <span className="font-mono text-xs text-[var(--text-muted)]">– {endClock}</span>
         )}
         <div className="ml-auto md:ml-0 md:pt-1">
-          <Badge tone={KIND_TONE[item.kind] ?? "neutral"}>{kindLabel(item.kind, t)}</Badge>
+          <Badge tone={KIND_TONE[item.kind] ?? "neutral"}>{displayKind}</Badge>
         </div>
       </div>
 
@@ -235,7 +283,7 @@ export function MemoryCard({
           {bodyText && (
             <div className="space-y-1">
               <p
-                className={`m-0 max-w-[68ch] whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]/95 ${
+                className={`m-0 max-w-[68ch] whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]/95 ${
                   bodyLong && !expanded ? "line-clamp-6" : ""
                 }`.trim()}
               >
@@ -373,20 +421,28 @@ export function MemoryCard({
             </Button>
           )}
           <div ref={menuRef} className="relative ml-auto">
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((v) => !v)}
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("更多")}</span>
-            </Button>
+            <span ref={triggerRef} className="inline-flex">
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-controls={menuId}
+                onClick={toggleMenu}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("更多")}</span>
+              </Button>
+            </span>
             {menuOpen && (
               <div
+                id={menuId}
+                ref={menuPanelRef}
                 role="menu"
-                className="lk-card absolute right-0 bottom-full z-20 mb-1 min-w-36 overflow-hidden p-1 shadow-lg"
+                onKeyDown={handleMenuKeyDown}
+                className={`lk-card absolute right-0 z-[var(--lk-z-popover)] min-w-36 overflow-hidden p-1 shadow-lg ${
+                  menuUp ? "bottom-full mb-1" : "top-full mt-1"
+                }`}
               >
                 {!isSegment && (
                   <button

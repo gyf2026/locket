@@ -57,11 +57,12 @@ export function LlmConfigForm({
   const [saving, setSaving] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
 
-  const isLocalHostNoToken = useMemo(() => {
+  // 每次渲染都读一次：令牌可能在登录后变化，不能只算一次。
+  const isLocalHostNoToken = (() => {
     if (typeof window === "undefined") return false;
     const host = window.location.hostname;
     return !getAdminToken() && (host === "localhost" || host === "127.0.0.1" || host === "[::1]");
-  }, []);
+  })();
 
   useEffect(() => {
     if (!currentPreset) return;
@@ -114,7 +115,7 @@ export function LlmConfigForm({
     return () => {
       cancelled = true;
     };
-  }, [currentPreset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentPreset, settings.llm.provider, settings.llm.base_url, settings.llm.model, t]);
 
   if (!currentPreset) return null;
 
@@ -259,7 +260,7 @@ export function LlmConfigForm({
         ) : (
           <div className="text-xs text-[var(--text-muted)]">
             {t("地址:")}
-            <code className="font-mono text-[var(--text-primary)]">{currentPreset.base_url}</code>
+            <code className="break-all font-mono text-[var(--text-primary)]">{currentPreset.base_url}</code>
           </div>
         )}
 

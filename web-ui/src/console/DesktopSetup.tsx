@@ -95,9 +95,10 @@ export function DesktopSetup({ platform, access, onCreated, onOpenNetwork, onRes
     }
   }, [access, localBase, mode, tailscaleBases.length]);
 
+  // 配对链接只跟接入方式和访问权限有关：改设备名不清空已生成的链接（想换名字就再生成一次）。
   useEffect(() => {
     setPairingUrl("");
-  }, [mode, selectedLanUrl, selectedPublicUrl, name, consoleAccess]);
+  }, [mode, selectedLanUrl, selectedPublicUrl, consoleAccess]);
 
   const Icon = platform === "macos" ? Laptop : Monitor;
 

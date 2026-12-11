@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import db_crypto
+from .context.review import queue_voice_window, save_transcript_proposals
 from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .permissions import ALL_SCOPES, validate_scopes
@@ -113,6 +114,11 @@ CREATE TABLE IF NOT EXISTS transcription_failures (
     audio_id INTEGER PRIMARY KEY REFERENCES audio(id) ON DELETE CASCADE,
     failed_at TEXT NOT NULL,
     stage TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS journal_hidden_items (
+    principal TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    PRIMARY KEY (principal, item_id)
 );
 CREATE TABLE IF NOT EXISTS recording_receipts (
     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -387,6 +393,7 @@ COMMIT;
 """
 # 记忆的时间点:摘要用它覆盖的起点,其他用创建时间
 MEMORY_AT = "COALESCE(m.covers_from, m.created_at)"
+TRANSCRIPT_SOURCE_MATCH = "(src.name = ? OR (',' || COALESCE(s.heard_by, '') || ',') LIKE ? ESCAPE '\\')"
 
 
 @dataclass(frozen=True)
@@ -652,7 +659,8 @@ class Store:
             try:
                 with self._tx() as c:
                     for tbl in (
-                        "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
+                        "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
+                        "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
                         "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
                         "ctx_aliases", "ctx_entities", "ctx_materials",
                     ):
@@ -1151,6 +1159,7 @@ class Store:
         cursor: int,
         merge_target: tuple[int, list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]] | None = None,
         new_entries: list[tuple[list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]]] | tuple[()] = (),
+        *, transcript_reviews: list | None = None,
     ) -> bool:
         """原子提交延续合并、多段拆分与新增摘要写入，并推进 summarize 游标。"""
         with self._tx() as c:
@@ -1206,6 +1215,9 @@ class Store:
                     c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in e_segs])
                     origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id)
                     self._set_memory_sources(c, mid, origin_ids, source_id)
+            if transcript_reviews is not None:
+                save_transcript_proposals(c, transcript_reviews, now)
+                queue_voice_window(c, window, now)
             self._advance_summary_cursor(c, ids, now, cursor)
             return True
 
@@ -1213,6 +1225,7 @@ class Store:
         self, source_id: int, window: list[Segment], now: datetime, cursor: int,
         kind: str, text: str, title: str | None, details: dict[str, Any], tags: dict[str, list[str]],
         refresh: tuple[int, int] | None = None, *, retry_skipped: bool = False,
+        transcript_reviews: list | None = None,
     ) -> bool:
         with self._tx() as c:
             advance_cursor = refresh is None and not retry_skipped
@@ -1257,7 +1270,20 @@ class Store:
                     self._set_memory_sources(c, mid, origin_ids, source_id)
                 if advance_cursor:
                     self._advance_summary_cursor(c, ids, now, cursor)
+            if transcript_reviews is not None:
+                save_transcript_proposals(c, transcript_reviews, now)
+                queue_voice_window(c, window, now)
             return True
+
+    def transcript_readings(self, ids: list[int]) -> dict[int, str]:
+        readings = {}
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            marks = ",".join("?" for _ in batch)
+            readings.update(self._query(
+                f"SELECT segment_id, reading FROM ctx_transcript_readings WHERE segment_id IN ({marks})", batch,
+            ))
+        return readings
 
     def known_vocabulary(self) -> list[str]:
         """已确认的说话人和重复出现的人物标签。"""
@@ -1687,7 +1713,7 @@ class Store:
                 where.append("s.speaker_label = ? COLLATE NOCASE")
                 params.append(f"person:{name}")
         if source:
-            where.append("(src.name = ? OR (',' || COALESCE(s.heard_by, '') || ',') LIKE ? ESCAPE '\\')")
+            where.append(TRANSCRIPT_SOURCE_MATCH)
             params.extend([source, f"%,{_escape_like(source)},%"])
         if terms:
             match_sql, match_params = _match_clause("s", "segments_fts", terms)
@@ -1738,9 +1764,24 @@ class Store:
                 params.extend([tag_type, value.strip()])
         return self._memories_where(" AND ".join(where) or "1", params, limit, newest_first=True)
 
-    def transcript_between(self, since: datetime, until: datetime, limit: int, offset: int) -> list[MemoryItem]:
-        return self._segments_where("s.started_at >= ? AND s.started_at < ?", [to_iso(since), to_iso(until)],
-                                    limit, offset=offset)
+    def transcript_between(
+        self, since: datetime, until: datetime, limit: int, offset: int, *, source: str | None = None,
+    ) -> list[MemoryItem]:
+        where = "s.started_at >= ? AND s.started_at < ?"
+        params = [to_iso(since), to_iso(until)]
+        if source:
+            where += f" AND {TRANSCRIPT_SOURCE_MATCH}"
+            params.extend([source, f"%,{_escape_like(source.replace(',', '_'))},%"])
+        return self._segments_where(where, params, limit, offset=offset)
+
+    def latest_transcript_at(self, source: str | None = None) -> str | None:
+        if source:
+            return self._query(
+                "SELECT MAX(s.started_at) FROM segments s JOIN sources src ON src.id = s.source_id"
+                f" WHERE {TRANSCRIPT_SOURCE_MATCH}",
+                (source, f"%,{_escape_like(source.replace(',', '_'))},%"),
+            )[0][0]
+        return self._query("SELECT MAX(started_at) FROM segments")[0][0]
 
     def _segments_where(
         self, where: str, params: list[Any], limit: int, newest_first: bool = False, offset: int = 0,
@@ -1870,23 +1911,32 @@ class Store:
             return None
         return resolved
 
-    def day_counts(self, since: datetime, until: datetime, tz: tzinfo) -> dict[str, dict[str, int]]:
+    def day_counts(
+        self, since: datetime, until: datetime, tz: tzinfo, *, source: str | None = None,
+    ) -> dict[str, dict[str, int]]:
         """按用户时区统计 [since, until) 内每天的记忆和转写分段数。"""
         a, b = to_iso(since), to_iso(until)
         counts: dict[str, dict[str, int]] = {}
-        mem_rows = self._query(
-            f"SELECT {MEMORY_AT} AS at FROM memories m"
-            " WHERE m.kind IN ('activity', 'conversation', 'summary', 'observation')"
-            f" AND {MEMORY_AT} >= ? AND {MEMORY_AT} < ?",
-            (a, b),
-        )
-        for r in mem_rows:
-            day = from_iso(r["at"]).astimezone(tz).date().isoformat()
-            counts.setdefault(day, {"memories": 0, "segments": 0})["memories"] += 1
-        seg_rows = self._query(
-            "SELECT started_at FROM segments WHERE started_at >= ? AND started_at < ?",
-            (a, b),
-        )
+        if source:
+            seg_rows = self._query(
+                "SELECT s.started_at FROM segments s JOIN sources src ON src.id = s.source_id"
+                f" WHERE s.started_at >= ? AND s.started_at < ? AND {TRANSCRIPT_SOURCE_MATCH}",
+                (a, b, source, f"%,{_escape_like(source.replace(',', '_'))},%"),
+            )
+        else:
+            mem_rows = self._query(
+                f"SELECT {MEMORY_AT} AS at FROM memories m"
+                " WHERE m.kind IN ('activity', 'conversation', 'summary', 'observation')"
+                f" AND {MEMORY_AT} >= ? AND {MEMORY_AT} < ?",
+                (a, b),
+            )
+            for r in mem_rows:
+                day = from_iso(r["at"]).astimezone(tz).date().isoformat()
+                counts.setdefault(day, {"memories": 0, "segments": 0})["memories"] += 1
+            seg_rows = self._query(
+                "SELECT started_at FROM segments WHERE started_at >= ? AND started_at < ?",
+                (a, b),
+            )
         for r in seg_rows:
             day = from_iso(r["started_at"]).astimezone(tz).date().isoformat()
             counts.setdefault(day, {"memories": 0, "segments": 0})["segments"] += 1
@@ -3071,6 +3121,9 @@ class Store:
             )
             return int(cur.lastrowid or 0)
 
+    def enrolled_voice_people(self) -> int:
+        return int(self._query("SELECT COUNT(DISTINCT person) FROM voice_samples")[0][0])
+
     def voice_samples(self, person: str | None = None) -> list[VoiceSample]:
         where, params = (" WHERE person = ?", (person,)) if person is not None else ("", ())
         rows = self._query(
@@ -3212,6 +3265,67 @@ class Store:
     def get_status(self) -> dict[str, dict[str, Any]]:
         rows = self._query("SELECT key, value_json, updated_at FROM runtime_status")
         return {r[0]: {"value": json.loads(r[1]), "updated_at": r[2]} for r in rows}
+
+    def journal_hidden_items(self, principal: str, item_id: str = "", *, hidden: bool | None = None) -> list[str]:
+        sql = "SELECT item_id FROM journal_hidden_items WHERE principal = ? ORDER BY item_id"
+        if hidden is None:
+            return [row[0] for row in self._query(sql, (principal,))]
+        with self._tx() as c:
+            if hidden:
+                c.execute(
+                    "INSERT OR IGNORE INTO journal_hidden_items(principal, item_id) VALUES (?, ?)", (principal, item_id),
+                )
+            else:
+                c.execute("DELETE FROM journal_hidden_items WHERE principal = ? AND item_id = ?", (principal, item_id))
+            return [row[0] for row in c.execute(sql, (principal,))]
+
+    def pending_context_material_count(self) -> int:
+        return int(self._query("SELECT COUNT(*) FROM ctx_materials WHERE organize_state = 'pending'")[0][0])
+
+    def recent_record_counts(self, since: datetime, until: datetime) -> tuple[int, int]:
+        """Count transcript rows by recording time and Agent submissions by server receipt time."""
+        bounds = (to_iso(since), to_iso(until))
+        row = self._query(
+            "SELECT (SELECT COUNT(*) FROM segments WHERE started_at >= ? AND started_at < ?) AS segments,"
+            " (SELECT COUNT(*) FROM ctx_materials WHERE source_type = 'agent' AND received_at >= ? AND received_at < ?)"
+            " + (SELECT COUNT(*) FROM work_updates WHERE source_name <> 'owner' AND ingested_at >= ? AND ingested_at < ?)"
+            " + (SELECT COUNT(*) FROM memories m JOIN sources src ON src.id = m.source_id"
+            " WHERE src.kind = 'agent' AND m.kind IN ('activity','observation')"
+            " AND m.created_at >= ? AND m.created_at < ?"
+            " AND NOT EXISTS (SELECT 1 FROM work_updates w WHERE w.memory_id = m.id)) AS agent_syncs",
+            bounds * 4,
+        )[0]
+        return int(row["segments"]), int(row["agent_syncs"])
+
+    def agent_journal_page(
+        self, start: datetime | None, end: datetime | None, limit: int, offset: int, *,
+        can_materials: bool, can_sensitive: bool, can_work: bool, can_memory: bool,
+    ) -> list[sqlite3.Row]:
+        bounds = (to_iso(start) if start else "", to_iso(end) if end else "￿")
+        return self._query(
+            """
+            SELECT * FROM (
+                SELECT 'agent:' || id AS id, NULL AS title, COALESCE(NULLIF(source_client, ''), token_name) AS source,
+                    occurred_at, received_at, body, organize_state AS state, id AS material_id
+                FROM ctx_materials
+                WHERE ? AND source_type = 'agent' AND (? OR sensitivity = 'normal')
+                    AND occurred_at >= ? AND occurred_at < ?
+                UNION ALL
+                SELECT CASE WHEN w.memory_id IS NULL THEN 'work:' || w.id ELSE 'm:' || w.memory_id END,
+                    w.title, w.source_name, w.occurred_at, w.ingested_at, COALESCE(m.text, w.summary), 'done', NULL
+                FROM work_updates w LEFT JOIN memories m ON m.id = w.memory_id
+                WHERE ? AND w.source_name <> 'owner' AND w.occurred_at >= ? AND w.occurred_at < ?
+                UNION ALL
+                SELECT 'm:' || m.id, m.title, src.name, COALESCE(m.covers_from, m.created_at),
+                    m.created_at, m.text, 'done', NULL
+                FROM memories m JOIN sources src ON src.id = m.source_id
+                WHERE src.kind = 'agent' AND ((? AND m.kind = 'activity') OR (? AND m.kind = 'observation'))
+                    AND COALESCE(m.covers_from, m.created_at) >= ? AND COALESCE(m.covers_from, m.created_at) < ?
+                    AND NOT EXISTS (SELECT 1 FROM work_updates w WHERE w.memory_id = m.id)
+            ) ORDER BY occurred_at DESC, received_at DESC, id DESC LIMIT ? OFFSET ?
+            """,
+            (can_materials, can_sensitive, *bounds, can_work, *bounds, can_work, can_memory, *bounds, limit, offset),
+        )
 
     def get_job(self, name: str) -> Job | None:
         rows = self._query("SELECT name, last_run_at, cursor FROM jobs WHERE name = ?", (name,))

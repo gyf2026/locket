@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 export type AppMode = "journal" | "console";
 
-export type JournalView = "context" | "ask" | "timeline";
+export type JournalView = "overview" | "context" | "ask" | "timeline" | "agents" | "todos" | "projects" | "conversations" | "people" | "review" | "settings";
 export type ConsoleView = "overview" | "models" | "capture" | "agents" | "devices" | "system";
 
 export interface ParsedRoute {
@@ -12,7 +12,7 @@ export interface ParsedRoute {
   hash: string;
 }
 
-const JOURNAL_VIEWS = new Set<string>(["context", "ask", "timeline"]);
+const JOURNAL_VIEWS = new Set<string>(["overview", "context", "ask", "timeline", "agents", "todos", "projects", "conversations", "people", "review", "settings"]);
 const CONSOLE_VIEWS = new Set<string>(["overview", "models", "capture", "agents", "devices", "system"]);
 
 function buildHash(path: string, params?: URLSearchParams): string {
@@ -24,7 +24,8 @@ function captureDestination(params: URLSearchParams): string {
   if (params.get("tab") === "asr" || params.get("tab") === "voice") {
     return buildHash("/console/models", params);
   }
-  params.set("tab", "capture");
+  params.set("tab", "devices");
+  params.set("section", "capture");
   return buildHash("/console/devices", params);
 }
 
@@ -35,7 +36,7 @@ function captureDestination(params: URLSearchParams): string {
 export function resolveLegacyHash(rawHash: string): string | null {
   const clean = rawHash.trim();
   if (!clean || clean === "#" || clean === "#/" || clean === "/") {
-    return "#/journal/context";
+    return "#/journal/overview";
   }
 
   const withoutHash = clean.startsWith("#") ? clean.slice(1) : clean;
@@ -45,23 +46,29 @@ export function resolveLegacyHash(rawHash: string): string | null {
   const params = new URLSearchParams(rawQuery);
 
   if (rawPath === "" || rawPath === "/") {
-    return "#/journal/context";
+    return "#/journal/overview";
   }
 
   // Already canonical?
   const parts = rawPath.split("/").filter(Boolean);
   if (parts[0] === "journal") {
-    const v = parts[1] || "context";
-    if (JOURNAL_VIEWS.has(v)) return null;
-    if (v === "projects") {
+    const v = parts[1] || "overview";
+    if (v === "projects" && params.has("selected") && !params.has("id")) {
       const next = new URLSearchParams({ tab: "handoff" });
-      const sel = params.get("selected");
-      if (sel && /^\d+$/.test(sel)) next.set("entity_id", sel);
-      else if (sel) next.set("entity", sel);
+      const selected = params.get("selected") ?? "";
+      if (/^\d+$/.test(selected)) next.set("entity_id", selected);
+      else if (selected) next.set("entity", selected);
       return buildHash("/journal/context", next);
     }
+    if (v === "projects" && params.has("selected") && !params.has("id")) {
+      const selected = params.get("selected");
+      const next = new URLSearchParams({ tab: "handoff" });
+      if (selected) next.set(/^\d+$/.test(selected) ? "entity_id" : "entity", selected);
+      return buildHash("/journal/context", next);
+    }
+    if (JOURNAL_VIEWS.has(v)) return null;
     if (v === "commitments") {
-      return buildHash("/journal/context", new URLSearchParams({ tab: "facts", types: "todo,commitment,decision" }));
+      return buildHash("/journal/todos", params);
     }
     if (v === "topics" || v === "people") {
       const next = new URLSearchParams({ tab: "entities", kind: v === "topics" ? "topic" : "person" });
@@ -81,14 +88,18 @@ export function resolveLegacyHash(rawHash: string): string | null {
       if (params.get("selected")) next.set("q", params.get("selected") || "");
       return buildHash("/journal/context", next);
     }
-    if (v === "profile" || v === "recent-focus") {
-      return buildHash("/journal/context", new URLSearchParams({ tab: "facts" }));
-    }
+    if (v === "recent-focus") return buildHash("/journal/overview", params);
+    if (v === "profile") return buildHash("/journal/context", new URLSearchParams({ tab: "facts" }));
     return buildHash("/journal/context", params);
   }
   if (parts[0] === "console") {
     const v = parts[1] || "overview";
     if (v === "capture") return captureDestination(params);
+    if (v === "devices" && params.get("tab") === "capture") return captureDestination(params);
+    if (v === "models" && (params.get("tab") === "llm" || parts[2] === "llm")) {
+      params.delete("tab");
+      return buildHash("/journal/settings", params);
+    }
     return CONSOLE_VIEWS.has(v) ? null : buildHash("/console/overview", params);
   }
 
@@ -110,6 +121,13 @@ export function resolveLegacyHash(rawHash: string): string | null {
     case "overview":
       return buildHash("/console/overview", params);
     case "llm":
+      return buildHash("/journal/settings", params);
+    case "models":
+      if (parts[1] === "llm" || params.get("tab") === "llm") {
+        params.delete("tab");
+        return buildHash("/journal/settings", params);
+      }
+      if (parts[1]) params.set("tab", parts[1]);
       return buildHash("/console/models", params);
     case "sources":
     case "asr":
@@ -135,7 +153,7 @@ export function resolveLegacyHash(rawHash: string): string | null {
       return buildHash("/console/system", params);
     }
     default:
-      return "#/journal/context";
+      return "#/journal/overview";
   }
 }
 
@@ -148,7 +166,7 @@ export function parseHash(rawHash: string): ParsedRoute {
   const query = qIndex >= 0 ? withoutHash.slice(qIndex + 1) : "";
   const parts = path.split("/").filter(Boolean);
   const mode: AppMode = parts[0] === "console" ? "console" : "journal";
-  const defaultView = mode === "console" ? "overview" : "context";
+  const defaultView = "overview";
   const view = parts[1] || defaultView;
   return {
     mode,
@@ -167,7 +185,7 @@ export function navigateTo(hash: string): void {
 
 /** 换视图、页签或日期时回到顶部；只改选中项之类的参数不算换页。 */
 function scrollKey(route: ParsedRoute): string {
-  return `${route.mode}/${route.view}?tab=${route.params.get("tab") ?? ""}&date=${route.params.get("date") ?? ""}`;
+  return `${route.mode}/${route.view}?tab=${route.params.get("tab") ?? ""}&date=${route.params.get("date") ?? ""}&section=${route.params.get("section") ?? ""}`;
 }
 
 export function useHashRoute(): ParsedRoute {

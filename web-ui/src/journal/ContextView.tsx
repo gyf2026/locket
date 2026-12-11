@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -22,12 +22,14 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
+import { useViewActive } from "../components/KeepAlive";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { SkeletonList } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiGet, apiPost } from "../lib/api";
+import { ApiError, apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
+import { navigateTo } from "../router";
 
 export interface ContextViewProps {
   params?: URLSearchParams;
@@ -218,6 +220,75 @@ const FACT_STATES = [
 
 const ENTITY_KINDS = ["person", "project", "place", "event", "topic", "other"] as const;
 
+/** 对象列表每次向后端要的上限；后端目前不按它分页，一次最多返回 500 条。 */
+const ENTITY_FETCH_LIMIT = 100;
+/** 对象卡片先渲染这么多条，点「加载更多」再往下放，避免一次渲染整页。 */
+const ENTITY_PAGE = 50;
+
+type TranslateFn = (k: string) => string;
+
+/** 已提交（防抖后）的事实查询条件；输入框里的草稿不算。 */
+interface FactsQuery {
+  factId: number | null;
+  q: string;
+  entity: string;
+  entityId: number | null;
+  types: string;
+  states: string;
+}
+
+function sameFactsQuery(a: FactsQuery, b: FactsQuery): boolean {
+  return (
+    a.factId === b.factId && a.q === b.q && a.entity === b.entity && a.entityId === b.entityId && a.types === b.types && a.states === b.states
+  );
+}
+
+interface EntitiesQuery {
+  kind: string;
+  q: string;
+}
+
+/** 地址栏参数 → 视图状态。缺省的参数一律回到默认值，避免旧筛选被静默沿用。 */
+interface UrlState {
+  tab: ContextTab;
+  factsQuery: FactsQuery;
+  entitiesQuery: EntitiesQuery;
+  entityId: number | null;
+  projectId: number | null;
+  factId: number | null;
+  metricsDays: number;
+}
+
+function readUrlState(params: URLSearchParams | undefined): UrlState {
+  const tabParam = params?.get("tab");
+  const tab: ContextTab =
+    tabParam === "handoff" || tabParam === "entities" || tabParam === "metrics" ? tabParam : "facts";
+  const q = params?.get("q") ?? "";
+  const eidParam = params?.get("entity_id");
+  const eid = eidParam && /^\d+$/.test(eidParam) ? Number(eidParam) : null;
+  const fidParam = params?.get("fact_id");
+  const factId = fidParam && /^[1-9]\d*$/.test(fidParam) ? Number(fidParam) : null;
+  return {
+    tab,
+    factsQuery: {
+      factId,
+      q: tab === "entities" ? "" : q,
+      entity: params?.get("entity") ?? "",
+      entityId: tab === "handoff" ? null : eid,
+      types: params?.get("types") ?? "",
+      states: params?.get("states") ?? "open",
+    },
+    entitiesQuery: {
+      kind: tab === "entities" ? (params?.get("kind") ?? "") : "",
+      q: tab === "entities" ? q : "",
+    },
+    entityId: tab === "handoff" ? null : eid,
+    projectId: tab === "handoff" ? eid : null,
+    metricsDays: params?.get("days") === "30" ? 30 : 7,
+    factId,
+  };
+}
+
 function stateTone(state: string): BadgeTone {
   switch (state) {
     case "confirmed":
@@ -272,25 +343,111 @@ function factTypeLabel(type: string, t: (k: string) => string): string {
   return map[type] ?? type;
 }
 
+function entityKindLabel(kind: string, t: TranslateFn): string {
+  const map: Record<string, string> = {
+    person: t("人物"),
+    project: t("项目"),
+    place: t("地点"),
+    event: t("事件"),
+    topic: t("主题"),
+    other: t("其他"),
+  };
+  return map[kind] ?? kind;
+}
+
+function resolutionLabel(status: string, t: TranslateFn): string {
+  const map: Record<string, string> = {
+    resolved: t("精确命中"),
+    ambiguous: t("多个候选"),
+    unmatched: t("未匹配"),
+  };
+  return map[status] ?? status;
+}
+
+function gapLabel(gap: string, t: TranslateFn): string {
+  const map: Record<string, string> = {
+    entity_ambiguous: t("对象有歧义"),
+    entity_unmatched: t("对象未匹配"),
+    no_match: t("没有匹配记录"),
+  };
+  return map[gap] ?? gap;
+}
+
+function degradedLabel(value: string, t: TranslateFn): string {
+  const map: Record<string, string> = {
+    keyword_only: t("仅关键词检索"),
+    semantic_unavailable: t("语义检索不可用"),
+  };
+  return map[value] ?? value;
+}
+
+function feedbackLabel(value: string, t: TranslateFn): string {
+  const map: Record<string, string> = {
+    hit: t("命中"),
+    miss: t("漏召"),
+    wrong_entity: t("错对象"),
+    stale: t("过时"),
+  };
+  return map[value] ?? value;
+}
+
+/** 指标里 degraded / gap 可能是逗号拼接的多个枚举，逐个翻译后拼回去。 */
+function joinEnumLabels(value: string, label: (v: string) => string): string {
+  return value
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map(label)
+    .join(" / ");
+}
+
+/** 指标分布：键值对逐项渲染并翻译键名，不再直接甩一段 JSON。 */
+function DistributionPairs({ dist, label }: { dist: Record<string, number>; label: (k: string) => string }) {
+  const entries = Object.entries(dist);
+  if (entries.length === 0) return null;
+  return (
+    <span className="break-all">
+      {entries.map(([key, count], idx) => (
+        <span key={key}>
+          {idx > 0 ? " · " : ""}
+          {label(key)} {count}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
   const confirm = useConfirm();
 
-  const [tab, setTab] = useState<ContextTab>("facts");
+  const viewActive = useViewActive();
+
+  // 首次挂载时地址栏里的筛选直接作为初始状态，省掉一次「先拉默认再拉深链」的多余请求。
+  const [initialUrl] = useState(() => readUrlState(params));
+
+  const [tab, setTab] = useState<ContextTab>(initialUrl.tab);
   const [matStatus, setMatStatus] = useState<MaterialsStatus | null>(null);
   const [retryingFailed, setRetryingFailed] = useState(false);
 
   // ---- Facts tab state ----
-  const [queryText, setQueryText] = useState("");
-  const [entityInput, setEntityInput] = useState("");
-  const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
-  const [typeFilter, setTypeFilter] = useState("");
-  const [stateFilter, setStateFilter] = useState("open");
+  // 输入框里的是草稿；停手约 300ms 后才提交成 factsQuery，请求只认已提交的那份。
+  const [queryText, setQueryText] = useState(initialUrl.factsQuery.q);
+  const [entityInput, setEntityInput] = useState(initialUrl.factsQuery.entity);
+  const [selectedEntityId, setSelectedEntityId] = useState<number | null>(initialUrl.entityId);
+  const [typeFilter, setTypeFilter] = useState(initialUrl.factsQuery.types);
+  const [stateFilter, setStateFilter] = useState(initialUrl.factsQuery.states);
+  const [factsQuery, setFactsQuery] = useState<FactsQuery>(initialUrl.factsQuery);
+  const [factsReload, setFactsReload] = useState(0);
   const [factsData, setFactsData] = useState<FactsResponse | null>(null);
   const [factsHits, setFactsHits] = useState<FactHit[]>([]);
   const [factsLoading, setFactsLoading] = useState(true);
+  const [factsError, setFactsError] = useState<"missing" | "failed" | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 命令面板深链：滚动到这条事实并短暂高亮。
+  const [highlightFactId, setHighlightFactId] = useState<number | null>(initialUrl.factId);
+  const [highlightOn, setHighlightOn] = useState(false);
 
   // ---- Merge candidates (WP11) ----
   const [mergeCandidates, setMergeCandidates] = useState<MergeCandidate[]>([]);
@@ -310,9 +467,13 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   // Per-fact expanded evidence / edits / inline edit
   const [evidenceOpen, setEvidenceOpen] = useState<Record<number, boolean>>({});
   const [evidenceCache, setEvidenceCache] = useState<Record<number, EvidenceData>>({});
+  const [evidenceError, setEvidenceError] = useState<Record<number, boolean>>({});
   const [editsCache, setEditsCache] = useState<Record<number, FactEditRow[]>>({});
+  const [editsLoaded, setEditsLoaded] = useState<Record<number, boolean>>({});
+  const [editsError, setEditsError] = useState<Record<number, boolean>>({});
   const [editingFactId, setEditingFactId] = useState<number | null>(null);
   const [editStatement, setEditStatement] = useState("");
+  const [editPerson, setEditPerson] = useState("");
   const [editState, setEditState] = useState("");
   const [editDueAt, setEditDueAt] = useState("");
   const [editSensitive, setEditSensitive] = useState(false);
@@ -321,129 +482,195 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
 
   // ---- Handoff tab state ----
   const [projects, setProjects] = useState<EntityBrief[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(initialUrl.projectId);
   const [handoff, setHandoff] = useState<HandoffResponse | null>(null);
   const [handoffLoading, setHandoffLoading] = useState(false);
 
   // ---- Entities tab state ----
   const [entities, setEntities] = useState<EntityBrief[]>([]);
   const [duplicates, setDuplicates] = useState<Array<{ a: { id: number; name: string }; b: { id: number; name: string } }>>([]);
-  const [entityKindFilter, setEntityKindFilter] = useState("");
-  const [entitySearch, setEntitySearch] = useState("");
+  const [entityKindFilter, setEntityKindFilter] = useState(initialUrl.entitiesQuery.kind);
+  const [entitySearch, setEntitySearch] = useState(initialUrl.entitiesQuery.q);
+  const [entitiesQuery, setEntitiesQuery] = useState<EntitiesQuery>(initialUrl.entitiesQuery);
+  const [entitiesReload, setEntitiesReload] = useState(0);
+  const [entitiesVisible, setEntitiesVisible] = useState(ENTITY_PAGE);
   const [entitiesLoading, setEntitiesLoading] = useState(false);
   const [aliasInputs, setAliasInputs] = useState<Record<number, string>>({});
   const [editingEntityId, setEditingEntityId] = useState<number | null>(null);
   const [editEntityName, setEditEntityName] = useState("");
   const [editEntityAttrs, setEditEntityAttrs] = useState("");
   const [mergeTargetFor, setMergeTargetFor] = useState<Record<number, number>>({});
+  // 手动合并的目标下拉：聚焦/展开后才渲染 option，避免每张卡片都铺一份全量列表。
+  const [mergePickerOpen, setMergePickerOpen] = useState<Record<number, boolean>>({});
 
   // ---- Metrics tab state ----
-  const [metricsDays, setMetricsDays] = useState(7);
+  const [metricsDays, setMetricsDays] = useState(initialUrl.metricsDays);
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(false);
 
+  // 请求序号：只有最后一次请求能写回 state，慢的旧响应直接丢弃。
+  const factsRequest = useRef(0);
+  const mergeRequest = useRef(0);
+  const projectsRequest = useRef(0);
+  const handoffRequest = useRef(0);
+  const entitiesRequest = useRef(0);
+  const metricsRequest = useRef(0);
+  const factCardRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const highlightDoneRef = useRef<number | null>(null);
+
+  // 事件处理里要用「当前已提交的查询条件」，用 ref 读最新的那份。
+  const factsQueryRef = useRef(factsQuery);
+  factsQueryRef.current = factsQuery;
+  const entitiesQueryRef = useRef(entitiesQuery);
+  entitiesQueryRef.current = entitiesQuery;
+  const selectedProjectIdRef = useRef(selectedProjectId);
+  selectedProjectIdRef.current = selectedProjectId;
+  const metricsDaysRef = useRef(metricsDays);
+  metricsDaysRef.current = metricsDays;
+
   const loadFacts = useCallback(
-    async (cursor = "", append = false) => {
+    async (query: FactsQuery, cursor = "", append = false, silent = false) => {
+      const request = ++factsRequest.current;
       if (append) setLoadingMore(true);
-      else setFactsLoading(true);
+      else if (!silent) setFactsLoading(true);
+      setFactsError(null);
       try {
+        if (query.factId) {
+          const { fact } = await apiGet<{ fact: FactHit }>(`/api/admin/context/fact?fact_id=${query.factId}`);
+          if (request !== factsRequest.current) return;
+          setFactsData(null);
+          setFactsHits([fact]);
+          return;
+        }
         const qs = new URLSearchParams({ limit: "30" });
-        if (queryText.trim()) qs.set("q", queryText.trim());
-        if (selectedEntityId) qs.set("entity_id", String(selectedEntityId));
-        else if (entityInput.trim()) qs.set("entity", entityInput.trim());
-        if (typeFilter) qs.set("types", typeFilter);
-        if (stateFilter === "all") qs.set("include_closed", "true");
-        else if (stateFilter !== "open") qs.set("states", stateFilter);
+        if (query.q) qs.set("q", query.q);
+        if (query.entityId) qs.set("entity_id", String(query.entityId));
+        else if (query.entity) qs.set("entity", query.entity);
+        if (query.types) qs.set("types", query.types);
+        if (query.states === "all") qs.set("include_closed", "true");
+        else if (query.states !== "open") qs.set("states", query.states);
         if (cursor) qs.set("cursor", cursor);
         const res = await apiGet<FactsResponse>(`/api/admin/context/facts?${qs.toString()}`);
+        if (request !== factsRequest.current) return;
         setFactsData(res);
         setFactsHits((prev) => (append ? [...prev, ...(res.hits || [])] : res.hits || []));
       } catch (err) {
-        showError(err);
+        if (request !== factsRequest.current) return;
+        if (!append) {
+          setFactsData(null);
+          setFactsHits([]);
+          setFactsError(err instanceof ApiError && (err.code === "not_found" || err.status === 404) ? "missing" : "failed");
+        } else {
+          showError(err);
+        }
       } finally {
-        setFactsLoading(false);
-        setLoadingMore(false);
-      }
-    },
-    [queryText, selectedEntityId, entityInput, typeFilter, stateFilter, showError],
-  );
-
-  const loadMergeCandidates = useCallback(async () => {
-    setMergeLoading(true);
-    try {
-      const res = await apiGet<MergeCandidatesResponse>("/api/admin/context/merge_candidates?limit=50");
-      setMergeCandidates(res.items || []);
-      setMergeError(false);
-    } catch (err) {
-      setMergeError(true);
-      showError(err);
-    } finally {
-      setMergeLoading(false);
-    }
-  }, [showError]);
-
-  const loadProjects = useCallback(async () => {
-    try {
-      const res = await apiGet<{ entities: EntityBrief[] }>("/api/admin/context/entities?kind=project");
-      const list = res.entities || [];
-      setProjects(list);
-      setSelectedProjectId((prev) => (prev && list.some((p) => p.id === prev) ? prev : (list[0]?.id ?? null)));
-    } catch (err) {
-      showError(err);
-    }
-  }, [showError]);
-
-  const loadHandoff = useCallback(
-    async (pid: number | null) => {
-      if (!pid) {
-        setHandoff(null);
-        return;
-      }
-      setHandoffLoading(true);
-      try {
-        const res = await apiGet<HandoffResponse>(`/api/admin/context/handoff?entity_id=${pid}`);
-        setHandoff(res);
-      } catch (err) {
-        showError(err);
-      } finally {
-        setHandoffLoading(false);
+        if (request === factsRequest.current) {
+          setFactsLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [showError],
   );
 
-  const loadEntities = useCallback(async () => {
-    setEntitiesLoading(true);
+  const loadMergeCandidates = useCallback(async () => {
+    const request = ++mergeRequest.current;
+    setMergeLoading(true);
     try {
-      const qs = new URLSearchParams();
-      if (entityKindFilter) qs.set("kind", entityKindFilter);
-      if (entitySearch.trim()) qs.set("q", entitySearch.trim());
-      const [entRes, dupRes] = await Promise.all([
-        apiGet<{ entities: EntityBrief[] }>(`/api/admin/context/entities?${qs.toString()}`),
-        apiGet<{ pairs: Array<{ a: { id: number; name: string }; b: { id: number; name: string } }> }>(
-          "/api/admin/context/duplicates",
-        ),
-      ]);
-      setEntities(entRes.entities || []);
-      setDuplicates(dupRes.pairs || []);
+      const res = await apiGet<MergeCandidatesResponse>("/api/admin/context/merge_candidates?limit=50");
+      if (request !== mergeRequest.current) return;
+      setMergeCandidates(res.items || []);
+      setMergeError(false);
     } catch (err) {
+      if (request !== mergeRequest.current) return;
+      setMergeError(true);
       showError(err);
     } finally {
-      setEntitiesLoading(false);
+      if (request === mergeRequest.current) setMergeLoading(false);
     }
-  }, [entityKindFilter, entitySearch, showError]);
+  }, [showError]);
 
-  const loadMetrics = useCallback(async () => {
-    setMetricsLoading(true);
+  const loadProjects = useCallback(async () => {
+    const request = ++projectsRequest.current;
     try {
-      const res = await apiGet<MetricsResponse>(`/api/admin/context/metrics?days=${metricsDays}`);
-      setMetrics(res);
+      const res = await apiGet<{ entities: EntityBrief[] }>("/api/admin/context/entities?kind=project");
+      if (request !== projectsRequest.current) return;
+      const list = res.entities || [];
+      setProjects(list);
+      setSelectedProjectId((prev) => (prev && list.some((p) => p.id === prev) ? prev : (list[0]?.id ?? null)));
     } catch (err) {
+      if (request !== projectsRequest.current) return;
       showError(err);
-    } finally {
-      setMetricsLoading(false);
     }
-  }, [metricsDays, showError]);
+  }, [showError]);
+
+  const loadHandoff = useCallback(
+    async (pid: number | null, silent = false) => {
+      if (!pid) {
+        setHandoff(null);
+        return;
+      }
+      const request = ++handoffRequest.current;
+      if (!silent) setHandoffLoading(true);
+      try {
+        const res = await apiGet<HandoffResponse>(`/api/admin/context/handoff?entity_id=${pid}`);
+        if (request !== handoffRequest.current) return;
+        setHandoff(res);
+      } catch (err) {
+        if (request !== handoffRequest.current) return;
+        showError(err);
+      } finally {
+        if (request === handoffRequest.current) setHandoffLoading(false);
+      }
+    },
+    [showError],
+  );
+
+  const loadEntities = useCallback(
+    async (query: EntitiesQuery, silent = false) => {
+      const request = ++entitiesRequest.current;
+      if (!silent) setEntitiesLoading(true);
+      try {
+        const qs = new URLSearchParams({ limit: String(ENTITY_FETCH_LIMIT) });
+        if (query.kind) qs.set("kind", query.kind);
+        if (query.q) qs.set("q", query.q);
+        const [entRes, dupRes] = await Promise.all([
+          apiGet<{ entities: EntityBrief[] }>(`/api/admin/context/entities?${qs.toString()}`),
+          apiGet<{ pairs: Array<{ a: { id: number; name: string }; b: { id: number; name: string } }> }>(
+            "/api/admin/context/duplicates",
+          ),
+        ]);
+        if (request !== entitiesRequest.current) return;
+        setEntities(entRes.entities || []);
+        setDuplicates(dupRes.pairs || []);
+        setEntitiesVisible(ENTITY_PAGE);
+      } catch (err) {
+        if (request !== entitiesRequest.current) return;
+        showError(err);
+      } finally {
+        if (request === entitiesRequest.current) setEntitiesLoading(false);
+      }
+    },
+    [showError],
+  );
+
+  const loadMetrics = useCallback(
+    async (days: number, silent = false) => {
+      const request = ++metricsRequest.current;
+      if (!silent) setMetricsLoading(true);
+      try {
+        const res = await apiGet<MetricsResponse>(`/api/admin/context/metrics?days=${days}`);
+        if (request !== metricsRequest.current) return;
+        setMetrics(res);
+      } catch (err) {
+        if (request !== metricsRequest.current) return;
+        showError(err);
+      } finally {
+        if (request === metricsRequest.current) setMetricsLoading(false);
+      }
+    },
+    [showError],
+  );
 
   const handleMergeCandidate = async (candidate: MergeCandidate, action: "confirm" | "reject") => {
     if (mergeBusyId !== null) return;
@@ -462,7 +689,9 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         {},
       );
       toast(action === "confirm" ? t("已确认合并") : t("已拒绝合并"));
-      await Promise.all([loadMergeCandidates(), loadFacts("", false)]);
+      invalidateFactCache(candidate.fact_a.id);
+      invalidateFactCache(candidate.fact_b.id);
+      await Promise.all([loadMergeCandidates(), loadFacts(factsQueryRef.current, "", false, true)]);
     } catch (err) {
       showError(err);
     } finally {
@@ -470,35 +699,97 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     }
   };
 
-  const paramsKey = params?.toString() ?? "";
+  // 把页签/筛选写回地址栏，但不触发 hashchange：路由只在换页签时回顶部，
+  // 这里只想让地址可分享、可刷新。隐藏视图不写，免得盖掉别的视图的地址。
+  // 基准取当前地址栏而不是 params（props 在 replaceState 后不会更新）。
+  const syncUrl = useCallback(
+    (patch: Record<string, string | null>) => {
+      if (!viewActive) return;
+      const raw = window.location.hash.replace(/^#/, "");
+      const qIndex = raw.indexOf("?");
+      const path = (qIndex >= 0 ? raw.slice(0, qIndex) : raw).replace(/^\/+/, "");
+      if (path !== "journal/context") return;
+      const next = new URLSearchParams(qIndex >= 0 ? raw.slice(qIndex + 1) : "");
+      for (const [key, value] of Object.entries(patch)) {
+        if (value) next.set(key, value);
+        else next.delete(key);
+      }
+      const qs = next.toString();
+      const target = `#/${path}${qs ? `?${qs}` : ""}`;
+      if (window.location.hash !== target) window.history.replaceState(null, "", target);
+    },
+    [viewActive],
+  );
+
   useEffect(() => {
     if (!params) return;
-    const tParam = params.get("tab");
-    if (tParam === "facts" || tParam === "handoff" || tParam === "entities" || tParam === "metrics") {
-      setTab(tParam);
+    const next = readUrlState(params);
+    setTab(next.tab);
+    if (next.tab === "facts") {
+      setQueryText(next.factsQuery.q);
+      setEntityInput(next.factsQuery.entity);
+      setSelectedEntityId(next.entityId);
+      setTypeFilter(next.factsQuery.types);
+      setStateFilter(next.factsQuery.states);
+      setFactsQuery((prev) => (sameFactsQuery(prev, next.factsQuery) ? prev : next.factsQuery));
     }
-    const qParam = params.get("q");
-    if (qParam !== null) {
-      if (tParam === "entities") setEntitySearch(qParam);
-      else setQueryText(qParam);
+    if (next.tab === "entities") {
+      setEntitySearch(next.entitiesQuery.q);
+      setEntityKindFilter(next.entitiesQuery.kind);
+      setEntitiesQuery((prev) =>
+        prev.kind === next.entitiesQuery.kind && prev.q === next.entitiesQuery.q ? prev : next.entitiesQuery,
+      );
     }
-    const entParam = params.get("entity");
-    if (entParam !== null) {
-      setEntityInput(entParam);
-      setSelectedEntityId(null);
-    }
-    const eidParam = params.get("entity_id");
-    if (eidParam && /^\d+$/.test(eidParam)) {
-      if (tParam === "handoff") setSelectedProjectId(Number(eidParam));
-      else setSelectedEntityId(Number(eidParam));
-    }
-    const typesParam = params.get("types");
-    if (typesParam !== null) setTypeFilter(typesParam);
-    const kindParam = params.get("kind");
-    if (kindParam !== null && tParam === "entities") setEntityKindFilter(kindParam);
-    const statesParam = params.get("states");
-    if (statesParam !== null) setStateFilter(statesParam);
-  }, [paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (next.tab === "handoff") setSelectedProjectId(next.projectId);
+    if (next.tab === "metrics") setMetricsDays(next.metricsDays);
+    highlightDoneRef.current = null;
+    setHighlightOn(false);
+    setHighlightFactId(next.factId);
+  }, [params]);
+
+  // 输入框防抖：停手约 300ms 才把草稿提交成查询条件，敲字不再逐字符发请求。
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next: FactsQuery = {
+        factId: highlightFactId,
+        q: queryText.trim(),
+        entity: entityInput.trim(),
+        entityId: selectedEntityId,
+        types: typeFilter,
+        states: stateFilter,
+      };
+      setFactsQuery((prev) => (sameFactsQuery(prev, next) ? prev : next));
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [queryText, entityInput, selectedEntityId, typeFilter, stateFilter, highlightFactId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next: EntitiesQuery = { kind: entityKindFilter, q: entitySearch.trim() };
+      setEntitiesQuery((prev) => (prev.kind === next.kind && prev.q === next.q ? prev : next));
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [entityKindFilter, entitySearch]);
+
+  // 回车 / 点「查询」「刷新」：不等防抖，立刻按当前草稿拉一次。
+  const submitFactsQuery = () => {
+    const next: FactsQuery = {
+      factId: highlightFactId,
+      q: queryText.trim(),
+      entity: entityInput.trim(),
+      entityId: selectedEntityId,
+      types: typeFilter,
+      states: stateFilter,
+    };
+    setFactsQuery((prev) => (sameFactsQuery(prev, next) ? prev : next));
+    setFactsReload((n) => n + 1);
+  };
+
+  const submitEntitiesQuery = () => {
+    const next: EntitiesQuery = { kind: entityKindFilter, q: entitySearch.trim() };
+    setEntitiesQuery((prev) => (prev.kind === next.kind && prev.q === next.q ? prev : next));
+    setEntitiesReload((n) => n + 1);
+  };
 
   const loadMaterialsStatus = useCallback(async () => {
     try {
@@ -522,50 +813,202 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     }
   };
 
+  // 隐藏视图不响应刷新信号：只记下欠账，切回前台再补拉一次；单纯切回前台不重拉。
+  const refreshGate = useRef({ active: viewActive, signal: refreshSignal, pending: false });
+
+  // 页签级加载：材料状态、合并候选、项目列表；刷新信号变化时再静默补拉当前页签的数据。
   useEffect(() => {
+    const gate = refreshGate.current;
+    const becameActive = viewActive && !gate.active;
+    gate.active = viewActive;
+    if (!viewActive) {
+      if (refreshSignal !== gate.signal) {
+        gate.signal = refreshSignal;
+        gate.pending = true;
+      }
+      return;
+    }
+    const signalChanged = refreshSignal !== gate.signal;
+    gate.signal = refreshSignal;
+    const catchUp = gate.pending;
+    gate.pending = false;
+    if (becameActive && !catchUp) return;
+    const refreshOnly = signalChanged || catchUp;
     void loadMaterialsStatus();
     if (tab === "facts") {
-      void loadFacts("", false);
       void loadMergeCandidates();
-    } else if (tab === "handoff") void loadProjects();
-    else if (tab === "entities") void loadEntities();
-    else if (tab === "metrics") void loadMetrics();
-  }, [tab, refreshSignal, loadFacts, loadProjects, loadEntities, loadMetrics, loadMaterialsStatus, loadMergeCandidates]);
+      if (refreshOnly) void loadFacts(factsQueryRef.current, "", false, true);
+    } else if (tab === "handoff") {
+      void loadProjects();
+      if (refreshOnly) void loadHandoff(selectedProjectIdRef.current, true);
+    } else if (tab === "entities") {
+      if (refreshOnly) void loadEntities(entitiesQueryRef.current, true);
+    } else if (tab === "metrics") {
+      if (refreshOnly) void loadMetrics(metricsDaysRef.current, true);
+    }
+  }, [
+    tab,
+    refreshSignal,
+    viewActive,
+    loadMaterialsStatus,
+    loadMergeCandidates,
+    loadFacts,
+    loadProjects,
+    loadHandoff,
+    loadEntities,
+    loadMetrics,
+  ]);
+
+  // 事实列表只认已提交的查询条件；切换筛选用骨架屏，变更后的刷新走静默。
+  const factsActiveRef = useRef(viewActive);
+  useEffect(() => {
+    if (tab !== "facts") return;
+    const becameActive = viewActive && !factsActiveRef.current;
+    factsActiveRef.current = viewActive;
+    if (!viewActive || becameActive) return;
+    void loadFacts(factsQuery, "", false);
+  }, [tab, factsQuery, factsReload, viewActive, loadFacts]);
+
+  const entitiesActiveRef = useRef(viewActive);
+  useEffect(() => {
+    if (tab !== "entities") return;
+    const becameActive = viewActive && !entitiesActiveRef.current;
+    entitiesActiveRef.current = viewActive;
+    if (!viewActive || becameActive) return;
+    void loadEntities(entitiesQuery, false);
+  }, [tab, entitiesQuery, entitiesReload, viewActive, loadEntities]);
+
+  const metricsActiveRef = useRef(viewActive);
+  useEffect(() => {
+    if (tab !== "metrics") return;
+    const becameActive = viewActive && !metricsActiveRef.current;
+    metricsActiveRef.current = viewActive;
+    if (!viewActive || becameActive) return;
+    void loadMetrics(metricsDays, false);
+  }, [tab, metricsDays, viewActive, loadMetrics]);
 
   useEffect(() => {
     if (tab === "handoff" && selectedProjectId) void loadHandoff(selectedProjectId);
   }, [tab, selectedProjectId, loadHandoff]);
+
+  // 命令面板深链：列表里有这条事实就滚过去并高亮几秒；找不到就什么都不做。
+  useEffect(() => {
+    if (highlightFactId === null) return;
+    if (highlightDoneRef.current === highlightFactId) return;
+    if (!factsHits.some((f) => f.id === highlightFactId)) return;
+    highlightDoneRef.current = highlightFactId;
+    setHighlightOn(true);
+    const node = factCardRefs.current[highlightFactId];
+    window.requestAnimationFrame(() => node?.scrollIntoView({ behavior: "smooth", block: "center" }));
+  }, [factsHits, highlightFactId]);
+
+  useEffect(() => {
+    if (!highlightOn) return;
+    const timer = window.setTimeout(() => setHighlightOn(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [highlightOn]);
+
+  const fetchEvidence = async (mids: number[]) => {
+    if (mids.length === 0) return;
+    setEvidenceError((prev) => {
+      const next = { ...prev };
+      for (const mid of mids) delete next[mid];
+      return next;
+    });
+    const results = await Promise.allSettled(
+      mids.map((mid) => apiGet<EvidenceData>(`/api/admin/context/evidence?id=${mid}`)),
+    );
+    const loaded: EvidenceData[] = [];
+    const failed: number[] = [];
+    results.forEach((res, idx) => {
+      if (res.status === "fulfilled") loaded.push(res.value);
+      else failed.push(mids[idx]);
+    });
+    if (loaded.length > 0) {
+      setEvidenceCache((prev) => {
+        const next = { ...prev };
+        for (const ev of loaded) next[ev.material_id] = ev;
+        return next;
+      });
+    }
+    if (failed.length > 0) {
+      setEvidenceError((prev) => {
+        const next = { ...prev };
+        for (const mid of failed) next[mid] = true;
+        return next;
+      });
+      const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (firstRejected) showError(firstRejected.reason);
+    }
+  };
+
+  const fetchEdits = async (fid: number) => {
+    setEditsError((prev) => ({ ...prev, [fid]: false }));
+    try {
+      const res = await apiGet<{ edits: FactEditRow[] }>(`/api/admin/context/fact/edits?fact_id=${fid}`);
+      setEditsCache((prev) => ({ ...prev, [fid]: res.edits || [] }));
+      setEditsLoaded((prev) => ({ ...prev, [fid]: true }));
+    } catch (err) {
+      setEditsError((prev) => ({ ...prev, [fid]: true }));
+      showError(err);
+    }
+  };
+
+  // 保存/纠正/确认之后清掉这条事实的修改历史缓存；面板开着就立刻重拉。
+  const invalidateFactCache = (factId: number, refetch = true) => {
+    setEditsCache((prev) => {
+      const next = { ...prev };
+      delete next[factId];
+      return next;
+    });
+    setEditsLoaded((prev) => {
+      const next = { ...prev };
+      delete next[factId];
+      return next;
+    });
+    setEditsError((prev) => {
+      const next = { ...prev };
+      delete next[factId];
+      return next;
+    });
+    if (refetch && evidenceOpen[factId]) void fetchEdits(factId);
+  };
 
   const toggleEvidence = async (fact: FactHit) => {
     const fid = fact.id;
     const nextOpen = !evidenceOpen[fid];
     setEvidenceOpen((prev) => ({ ...prev, [fid]: nextOpen }));
     if (!nextOpen) return;
-    try {
-      const missingMids = fact.evidence_ids.filter((mid) => !evidenceCache[mid]);
-      const [evList, editsRes] = await Promise.all([
-        Promise.all(missingMids.map((mid) => apiGet<EvidenceData>(`/api/admin/context/evidence?id=${mid}`))),
-        apiGet<{ edits: FactEditRow[] }>(`/api/admin/context/fact/edits?fact_id=${fid}`),
-      ]);
-      if (evList.length > 0) {
-        setEvidenceCache((prev) => {
-          const next = { ...prev };
-          for (const ev of evList) next[ev.material_id] = ev;
-          return next;
-        });
-      }
-      setEditsCache((prev) => ({ ...prev, [fid]: editsRes.edits || [] }));
-    } catch (err) {
-      showError(err);
-    }
+    // 依据按材料缓存、修改历史按事实缓存：展开过就不再重拉，失败的那几条留着重试。
+    const missingMids = fact.evidence_ids.filter((mid) => !evidenceCache[mid] && !evidenceError[mid]);
+    const jobs: Array<Promise<void>> = [];
+    if (missingMids.length > 0) jobs.push(fetchEvidence(missingMids));
+    if (!editsLoaded[fid] && !editsError[fid]) jobs.push(fetchEdits(fid));
+    await Promise.all(jobs);
   };
 
   const handleConfirmFact = async (factId: number, action: "confirm" | "reject") => {
     try {
       await apiPost("/api/admin/context/confirm", { fact_id: factId, action });
       toast(action === "confirm" ? t("已确认") : t("已驳回"));
-      if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId);
-      else await loadFacts("", false);
+      invalidateFactCache(factId);
+      if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId, true);
+      else await loadFacts(factsQueryRef.current, "", false, true);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleMarkDone = async (fact: FactHit) => {
+    try {
+      await apiPost("/api/admin/context/fact/update", {
+        fact_id: fact.id,
+        state: "done",
+        reason: t("网页标记完成"),
+      });
+      invalidateFactCache(fact.id);
+      if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId, true);
+      else await loadFacts(factsQueryRef.current, "", false, true);
     } catch (err) {
       showError(err);
     }
@@ -574,6 +1017,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const startEditFact = (fact: FactHit) => {
     setEditingFactId(fact.id);
     setEditStatement(fact.statement);
+    setEditPerson(fact.entities.find((entity) => entity.kind === "person")?.name ?? "");
     setEditState(fact.state);
     setEditDueAt(fact.due_at ? fact.due_at.slice(0, 16) : "");
     setEditSensitive(fact.sensitivity === "sensitive");
@@ -586,6 +1030,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       await apiPost("/api/admin/context/fact/update", {
         fact_id: fact.id,
         statement: editStatement.trim() || undefined,
+        person_name: fact.type === "note" && fact.entities.filter((entity) => entity.kind === "person").length === 1
+          ? editPerson.trim() || undefined : undefined,
         state: editState !== fact.state ? editState : undefined,
         due_at: editDueAt.trim() ? editDueAt.trim() : fact.due_at ? "" : undefined,
         sensitivity: editSensitive ? "sensitive" : "normal",
@@ -593,7 +1039,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       });
       setEditingFactId(null);
       toast(t("事实已更新"));
-      await loadFacts("", false);
+      invalidateFactCache(fact.id);
+      await loadFacts(factsQueryRef.current, "", false, true);
     } catch (err) {
       showError(err);
     } finally {
@@ -612,7 +1059,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     try {
       await apiPost("/api/admin/context/fact/delete", { fact_id: factId });
       toast(t("已删除"));
-      await loadFacts("", false);
+      invalidateFactCache(factId, false);
+      await loadFacts(factsQueryRef.current, "", false, true);
     } catch (err) {
       showError(err);
     }
@@ -627,18 +1075,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         .map((s) => s.trim())
         .filter(Boolean)
         .map((name) => ({ name }));
-      await apiPost("/api/admin/context/report", {
+      const { fact_id } = await apiPost<{ fact_id: number }>("/api/admin/context/fact", {
+        type: newType,
+        statement: newStatement.trim(),
+        entities: ents,
+        due_at: newDueAt.trim() || undefined,
         sensitivity: newSensitive ? "sensitive" : "normal",
-        items: [
-          {
-            type: newType,
-            statement: newStatement.trim(),
-            entities: ents,
-            due_at: newDueAt.trim() || undefined,
-            confirmed: true,
-            sensitivity: newSensitive ? "sensitive" : "normal",
-          },
-        ],
       });
       setNewStatement("");
       setNewEntities("");
@@ -646,7 +1088,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       setNewSensitive(false);
       setShowAdd(false);
       toast(t("已添加事实"));
-      await loadFacts("", false);
+      navigateTo(`#/journal/context?tab=facts&fact_id=${fact_id}`);
     } catch (err) {
       showError(err);
     } finally {
@@ -660,7 +1102,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       await apiPost("/api/admin/context/entity/alias", { entity_id: entityId, alias: alias.trim() });
       setAliasInputs((prev) => ({ ...prev, [entityId]: "" }));
       toast(t("别名已确认"));
-      await loadEntities();
+      await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
       showError(err);
     }
@@ -673,8 +1115,16 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   };
 
   const saveEditEntity = async (entityId: number) => {
+    let attrs: Record<string, unknown> = {};
+    if (editEntityAttrs.trim()) {
+      try {
+        attrs = JSON.parse(editEntityAttrs) as Record<string, unknown>;
+      } catch {
+        toast(t("属性 JSON 格式有误"), true);
+        return;
+      }
+    }
     try {
-      const attrs = editEntityAttrs.trim() ? (JSON.parse(editEntityAttrs) as Record<string, unknown>) : {};
       await apiPost("/api/admin/context/entity/update", {
         entity_id: entityId,
         name: editEntityName.trim(),
@@ -682,7 +1132,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       });
       setEditingEntityId(null);
       toast(t("对象已更新"));
-      await loadEntities();
+      await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
       showError(err);
     }
@@ -699,7 +1149,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     try {
       await apiPost("/api/admin/context/entity/merge", { keep: keepId, drop: dropId });
       toast(t("已合并对象"));
-      await loadEntities();
+      await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
       showError(err);
     }
@@ -709,7 +1159,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     try {
       await apiPost("/api/admin/context/feedback", { query_id: queryId, verdict });
       toast(t("已标记观测结果"));
-      await loadMetrics();
+      await loadMetrics(metricsDaysRef.current, true);
     } catch (err) {
       showError(err);
     }
@@ -719,11 +1169,23 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     const isEditing = editingFactId === fact.id;
     const evOpen = !!evidenceOpen[fact.id];
     const edits = editsCache[fact.id] || [];
+    const isHighlighted = highlightOn && highlightFactId === fact.id;
     return (
-      <Card key={fact.id} className="space-y-2.5">
+      <div
+        key={fact.id}
+        ref={(node) => {
+          factCardRefs.current[fact.id] = node;
+        }}
+      >
+        <Card
+          className={`space-y-2.5 transition-colors duration-700 ${
+            isHighlighted ? "bg-[var(--accent-soft)]/40 ring-2 ring-[var(--accent)]" : ""
+          }`}
+        >
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="accent">{factTypeLabel(fact.type, t)}</Badge>
+            <Badge tone="accent">{fact.type === "note" && fact.entities.some((entity) => entity.kind === "person")
+              ? t("人物") : factTypeLabel(fact.type, t)}</Badge>
             <Badge tone={stateTone(fact.state)}>{stateLabel(fact.state, t)}</Badge>
             <Badge tone="neutral">{originLabel(fact.origin, t)}</Badge>
             {fact.state === "merged" && <Badge tone="neutral">{t("已合并")}</Badge>}
@@ -744,6 +1206,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         {/* 敏感事实在网页端从不折叠，始终完整展示正文 */}
         {isEditing ? (
           <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/40 p-3">
+            {fact.type === "note" && fact.entities.filter((entity) => entity.kind === "person").length === 1 &&
+              <label className="block text-xs text-[var(--text-muted)]">
+                {t("人物姓名")}
+                <input className="lk-input mt-1 w-full text-sm" value={editPerson}
+                  onChange={(event) => setEditPerson(event.target.value)} />
+              </label>}
             <textarea
               className="lk-input w-full min-h-[70px] text-sm"
               value={editStatement}
@@ -753,7 +1221,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               <select className="lk-input text-xs" value={editState} onChange={(e) => setEditState(e.target.value)}>
                 {FACT_STATES.map((st) => (
                   <option key={st} value={st}>
-                    {stateLabel(st, t)} ({st})
+                    {stateLabel(st, t)}
                   </option>
                 ))}
               </select>
@@ -790,7 +1258,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             </div>
           </div>
         ) : (
-          <p className="m-0 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
+          <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
             {fact.statement}
           </p>
         )}
@@ -808,13 +1276,13 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 key={ent.id}
                 type="button"
                 onClick={() => {
-                  setTab("facts");
-                  setSelectedEntityId(ent.id);
-                  setEntityInput(ent.name);
+                  navigateTo(`#/journal/context?${new URLSearchParams({
+                    tab: "facts", entity: ent.name, entity_id: String(ent.id),
+                  })}`);
                 }}
                 className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-secondary)] px-2 py-0.5 text-xs text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
               >
-                {ent.name} <span className="text-[var(--text-muted)]">({ent.kind})</span>
+                {ent.name} <span className="text-[var(--text-muted)]">({entityKindLabel(ent.kind, t)})</span>
               </button>
             ))}
           </div>
@@ -841,17 +1309,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 </Button>
               </>
             )}
-            {fact.state !== "done" && fact.state !== "retracted" && fact.state !== "superseded" && fact.state !== "merged" && (
-              <Button
-                size="sm"
-                onClick={() =>
-                  void apiPost("/api/admin/context/fact/update", {
-                    fact_id: fact.id,
-                    state: "done",
-                    reason: "web mark done",
-                  }).then(() => (tab === "handoff" && selectedProjectId ? loadHandoff(selectedProjectId) : loadFacts("", false)), showError)
-                }
-              >
+            {fact.state === "confirmed" && ["todo", "commitment", "appointment", "next", "blocker", "goal"].includes(fact.type) && (
+              <Button size="sm" onClick={() => void handleMarkDone(fact)}>
                 {t("标为已完成")}
               </Button>
             )}
@@ -896,8 +1355,19 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                           </span>
                           {ev.sensitivity === "sensitive" && <Badge tone="warn">{t("敏感")}</Badge>}
                         </div>
-                        <div className="whitespace-pre-wrap text-[var(--text-primary)]">{ev.body}</div>
+                        <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">{ev.body}</div>
                       </>
+                    ) : evidenceError[mid] ? (
+                      <div className="flex flex-wrap items-center gap-2 text-[var(--bad-fg)]">
+                        <span>{t("依据加载失败")}</span>
+                        <button
+                          type="button"
+                          className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent-fg)] underline"
+                          onClick={() => void fetchEvidence([mid])}
+                        >
+                          {t("重试")}
+                        </button>
+                      </div>
                     ) : (
                       <div className="text-[var(--text-muted)]">{t("加载中…")}</div>
                     )}
@@ -906,14 +1376,29 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               })
             )}
             <div className="pt-1 font-medium text-[var(--text-primary)]">{t("修改历史")}</div>
-            {edits.length === 0 ? (
+            {editsError[fact.id] ? (
+              <div className="flex flex-wrap items-center gap-2 text-[var(--bad-fg)]">
+                <span>{t("修改历史加载失败")}</span>
+                <button
+                  type="button"
+                  className="cursor-pointer border-0 bg-transparent p-0 text-[var(--accent-fg)] underline"
+                  onClick={() => void fetchEdits(fact.id)}
+                >
+                  {t("重试")}
+                </button>
+              </div>
+            ) : !editsLoaded[fact.id] ? (
+              <div className="text-[var(--text-muted)]">{t("加载中…")}</div>
+            ) : edits.length === 0 ? (
               <div className="text-[var(--text-muted)]">{t("暂无修改记录")}</div>
             ) : (
               <ul className="m-0 space-y-1 pl-4">
                 {edits.map((ed) => (
-                  <li key={ed.id} className="text-[var(--text-muted)]">
+                  <li key={ed.id} className="break-words text-[var(--text-muted)]">
                     <span className="text-[var(--text-primary)]">{ed.actor}</span> · {fmtTime(ed.at, lang)} ·{" "}
-                    <code>{ed.field}</code>: {ed.before ?? "∅"} → {ed.after ?? "∅"}
+                    <span>{ed.field === "person_name" ? t("人物姓名") : ed.field === "statement" ? t("事实陈述")
+                      : ed.field === "due_at" ? t("截止时间") : ed.field}</span>{" · "}
+                    {ed.before ?? "∅"} → {ed.after ?? "∅"}
                     {ed.reason ? `（${ed.reason}）` : ""}
                   </li>
                 ))}
@@ -921,18 +1406,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             )}
           </div>
         )}
-      </Card>
+        </Card>
+      </div>
     );
   };
 
   // 「最新情况」：取未合并事实中最晚的 event_at(完成/发生时间)。
-  const latestFact = factsHits
-    .filter((f) => f.state !== "merged")
-    .reduce<FactHit | null>(
-      (best, f) => (!best || String(f.event_at) > String(best.event_at) ? f : best),
-      null,
-    );
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -940,13 +1419,30 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
           <h1 className="font-editorial m-0 text-2xl font-semibold text-[var(--text-primary)]">
             {t("上下文与事实")}
           </h1>
-          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-            {t("材料 → 事实 → 依据统一视图：可确认、纠正、合并同名对象并查看读取观测。")}
-          </p>
+          <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/timeline?section=transcript")}>
+            {t("查看录音转写")}
+          </Button>
         </div>
         <SegmentedControl<ContextTab>
           value={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            const target = new URLSearchParams({ tab: next });
+            if (next === "facts") {
+              if (queryText.trim()) target.set("q", queryText.trim());
+              if (entityInput.trim()) target.set("entity", entityInput.trim());
+              if (selectedEntityId) target.set("entity_id", String(selectedEntityId));
+              if (typeFilter) target.set("types", typeFilter);
+              if (stateFilter !== "open") target.set("states", stateFilter);
+            } else if (next === "entities") {
+              if (entitySearch.trim()) target.set("q", entitySearch.trim());
+              if (entityKindFilter) target.set("kind", entityKindFilter);
+            } else if (next === "handoff" && selectedProjectId) {
+              target.set("entity_id", String(selectedProjectId));
+            } else if (next === "metrics" && metricsDays !== 7) {
+              target.set("days", String(metricsDays));
+            }
+            navigateTo(`#/journal/context?${target}`);
+          }}
           ariaLabel={t("上下文子视图")}
           options={[
             { value: "facts", label: t("事实与依据") },
@@ -977,31 +1473,44 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
 
       {tab === "facts" && (
         <div className="space-y-3">
+          {highlightFactId ? (
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-medium">{t("事实 #{0}", highlightFactId)}</h2>
+              <Button size="sm" onClick={() => navigateTo("#/journal/context?tab=facts")}>{t("返回事实列表")}</Button>
+            </div>
+          ) : (
           <Card className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
-                className="lk-input min-w-[160px] flex-1 text-sm"
+                className="lk-input min-w-[220px] flex-1 basis-full text-sm sm:basis-auto"
                 placeholder={t("关键词搜索事实…")}
                 value={queryText}
-                onChange={(e) => setQueryText(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && void loadFacts("", false)}
+                onChange={(e) => {
+                  setQueryText(e.target.value);
+                  syncUrl({ q: e.target.value.trim() });
+                }}
+                onKeyDown={(e) => e.key === "Enter" && submitFactsQuery()}
               />
               <input
                 type="text"
-                className="lk-input w-40 text-sm"
+                className="lk-input min-w-[140px] flex-1 text-sm sm:w-44 sm:flex-none"
                 placeholder={t("对象名（可选）")}
                 value={entityInput}
                 onChange={(e) => {
                   setEntityInput(e.target.value);
                   setSelectedEntityId(null);
+                  syncUrl({ entity: e.target.value.trim(), entity_id: null });
                 }}
-                onKeyDown={(e) => e.key === "Enter" && void loadFacts("", false)}
+                onKeyDown={(e) => e.key === "Enter" && submitFactsQuery()}
               />
               <select
-                className="lk-input text-sm"
+                className="lk-input min-w-[140px] flex-1 text-sm sm:w-auto sm:flex-none"
                 value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value)}
+                onChange={(e) => {
+                  setTypeFilter(e.target.value);
+                  syncUrl({ types: e.target.value });
+                }}
               >
                 <option value="">{t("全部类型")}</option>
                 <option value="todo,commitment,decision">{t("待办与决定")}</option>
@@ -1012,9 +1521,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 ))}
               </select>
               <select
-                className="lk-input text-sm"
+                className="lk-input min-w-[140px] flex-1 text-sm sm:w-auto sm:flex-none"
                 value={stateFilter}
-                onChange={(e) => setStateFilter(e.target.value)}
+                onChange={(e) => {
+                  setStateFilter(e.target.value);
+                  syncUrl({ states: e.target.value === "open" ? null : e.target.value });
+                }}
               >
                 <option value="open">{t("有效中（默认）")}</option>
                 <option value="all">{t("全部（含历史）")}</option>
@@ -1024,14 +1536,16 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                   </option>
                 ))}
               </select>
-              <Button size="sm" variant="primary" onClick={() => void loadFacts("", false)}>
-                <RefreshCw className={`h-3.5 w-3.5 ${factsLoading ? "animate-spin" : ""}`} aria-hidden="true" />
-                <span>{t("查询")}</span>
-              </Button>
-              <Button size="sm" onClick={() => setShowAdd((v) => !v)}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("新增事实")}</span>
-              </Button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button size="sm" variant="primary" onClick={submitFactsQuery}>
+                  <RefreshCw className={`h-3.5 w-3.5 ${factsLoading ? "animate-spin" : ""}`} aria-hidden="true" />
+                  <span>{t("查询")}</span>
+                </Button>
+                <Button size="sm" onClick={() => setShowAdd((v) => !v)}>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("新增事实")}</span>
+                </Button>
+              </div>
             </div>
 
             {selectedEntityId && (
@@ -1045,6 +1559,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                   onClick={() => {
                     setSelectedEntityId(null);
                     setEntityInput("");
+                    syncUrl({ entity: null, entity_id: null });
                   }}
                 >
                   {t("清除对象筛选")}
@@ -1099,7 +1614,9 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               </div>
             )}
           </Card>
+          )}
 
+          {!highlightFactId && (mergeCandidates.length > 0 || mergeError) && (
           <Card
             title={
               <span className="flex items-center gap-1.5">
@@ -1192,18 +1709,6 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               </div>
             )}
           </Card>
-
-          {latestFact && (
-            <Card title={t("最新情况")}>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
-                <Badge tone="accent">{factTypeLabel(latestFact.type, t)}</Badge>
-                <span>#{latestFact.id}</span>
-                <span>{fmtTime(latestFact.event_at, lang)}</span>
-              </div>
-              <p className="m-0 mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
-                {latestFact.statement}
-              </p>
-            </Card>
           )}
 
           {factsData?.resolution && factsData.resolution.status !== "resolved" && (
@@ -1224,11 +1729,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                         onClick={() => {
                           setSelectedEntityId(cand.id);
                           setEntityInput(cand.name);
+                          syncUrl({ tab: "facts", entity: cand.name, entity_id: String(cand.id) });
                         }}
                         className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs hover:border-[var(--accent)] cursor-pointer"
                       >
-                        <span className="font-medium">{cand.name}</span> ({cand.kind})
-                        {cand.attrs ? ` ${JSON.stringify(cand.attrs)}` : ""}
+                        <span className="font-medium">{cand.name}</span> ({entityKindLabel(cand.kind, t)})
+                        {cand.attrs ? <span className="break-all"> {JSON.stringify(cand.attrs)}</span> : ""}
                         {cand.last_fact ? ` · ${cand.last_fact.statement}` : ""}
                       </button>
                     ))}
@@ -1252,8 +1758,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
           {factsData?.gaps && factsData.gaps.length > 0 && (
             <div className="space-y-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-muted)]">
               {factsData.gaps.map((g, idx) => (
-                <div key={idx}>
-                  <span className="font-mono">{g.type}</span>: {g.detail}
+                <div key={idx} className="break-words">
+                  <span className="font-mono">{gapLabel(g.type, t)}</span>: {g.detail}
                 </div>
               ))}
             </div>
@@ -1261,6 +1767,13 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
 
           {factsLoading ? (
             <SkeletonList count={4} />
+          ) : factsError ? (
+            <Banner tone={factsError === "missing" ? "warn" : "bad"}
+              actions={factsError === "failed" ? (
+                <Button size="sm" onClick={submitFactsQuery}>{t("重新加载")}</Button>
+              ) : undefined}>
+              {t(factsError === "missing" ? "此事实已删除或当前账号无法查看。" : "事实加载失败。")}
+            </Banner>
           ) : factsHits.length === 0 ? (
             <EmptyState
               title={t("暂无符合条件的事实")}
@@ -1274,7 +1787,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                   <Button
                     size="sm"
                     disabled={loadingMore}
-                    onClick={() => void loadFacts(factsData.next_cursor || "", true)}
+                    onClick={() => void loadFacts(factsQuery, factsData.next_cursor || "", true)}
                   >
                     {loadingMore ? t("加载中…") : t("加载更多")}
                   </Button>
@@ -1293,7 +1806,10 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               <select
                 className="lk-input text-sm"
                 value={selectedProjectId ?? ""}
-                onChange={(e) => setSelectedProjectId(Number(e.target.value) || null)}
+                onChange={(e) => {
+                  setSelectedProjectId(Number(e.target.value) || null);
+                  syncUrl({ entity_id: e.target.value });
+                }}
               >
                 {projects.length === 0 ? (
                   <option value="">{t("暂无项目对象")}</option>
@@ -1390,25 +1906,31 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             <Users className="h-4 w-4 text-[var(--text-muted)]" />
             <input
               type="text"
-              className="lk-input min-w-[160px] flex-1 text-sm"
+              className="lk-input min-w-[200px] flex-1 basis-full text-sm sm:basis-auto"
               placeholder={t("搜索对象名…")}
               value={entitySearch}
-              onChange={(e) => setEntitySearch(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void loadEntities()}
+              onChange={(e) => {
+                setEntitySearch(e.target.value);
+                syncUrl({ q: e.target.value.trim() });
+              }}
+              onKeyDown={(e) => e.key === "Enter" && submitEntitiesQuery()}
             />
             <select
-              className="lk-input text-sm"
+              className="lk-input min-w-[140px] flex-1 text-sm sm:w-auto sm:flex-none"
               value={entityKindFilter}
-              onChange={(e) => setEntityKindFilter(e.target.value)}
+              onChange={(e) => {
+                setEntityKindFilter(e.target.value);
+                syncUrl({ kind: e.target.value });
+              }}
             >
               <option value="">{t("全部类型")}</option>
               {ENTITY_KINDS.map((k) => (
                 <option key={k} value={k}>
-                  {k}
+                  {entityKindLabel(k, t)}
                 </option>
               ))}
             </select>
-            <Button size="sm" variant="primary" onClick={() => void loadEntities()}>
+            <Button size="sm" variant="primary" onClick={submitEntitiesQuery}>
               <RefreshCw className={`h-3.5 w-3.5 ${entitiesLoading ? "animate-spin" : ""}`} />
               <span>{t("刷新")}</span>
             </Button>
@@ -1420,12 +1942,16 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             <EmptyState title={t("暂无对象")} description={t("上报事实或整理材料后会自动生成对象。")} />
           ) : (
             <div className="space-y-3">
-              {entities.map((ent) => (
+              {entities.slice(0, entitiesVisible).map((ent) => {
+                const mergeTargetId = mergeTargetFor[ent.id];
+                const mergeTarget = mergeTargetId ? entities.find((x) => x.id === mergeTargetId) : undefined;
+                const mergeOptionsOpen = !!mergePickerOpen[ent.id];
+                return (
                 <Card key={ent.id} className="space-y-2.5">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-[var(--text-primary)]">{ent.name}</span>
-                      <Badge tone="neutral">{ent.kind}</Badge>
+                      <Badge tone="neutral">{entityKindLabel(ent.kind, t)}</Badge>
                       <Badge tone={ent.confirmed ? "ok" : "warn"}>
                         {ent.confirmed ? t("已确认") : t("未确认")}
                       </Badge>
@@ -1462,11 +1988,11 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                   )}
 
                   {ent.attrs && Object.keys(ent.attrs).length > 0 && (
-                    <div className="font-mono text-xs text-[var(--text-muted)]">{JSON.stringify(ent.attrs)}</div>
+                    <div className="break-all font-mono text-xs text-[var(--text-muted)]">{JSON.stringify(ent.attrs)}</div>
                   )}
 
                   {ent.last_fact && (
-                    <div className="text-xs text-[var(--text-muted)]">
+                    <div className="break-words text-xs text-[var(--text-muted)]">
                       {t("最近事实：")}
                       {ent.last_fact.statement}（{fmtTime(ent.last_fact.event_at, lang)}）
                     </div>
@@ -1517,25 +2043,34 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                       <select
                         className="lk-input px-2 py-1 text-xs"
                         value={mergeTargetFor[ent.id] ?? ""}
+                        onFocus={() => setMergePickerOpen((prev) => ({ ...prev, [ent.id]: true }))}
+                        onMouseDown={() => setMergePickerOpen((prev) => ({ ...prev, [ent.id]: true }))}
+                        onBlur={() => setMergePickerOpen((prev) => ({ ...prev, [ent.id]: false }))}
                         onChange={(e) =>
                           setMergeTargetFor((prev) => ({ ...prev, [ent.id]: Number(e.target.value) }))
                         }
                       >
                         <option value="">{t("选择目标保留对象…")}</option>
-                        {entities
-                          .filter((other) => other.id !== ent.id)
-                          .map((other) => (
-                            <option key={other.id} value={other.id}>
-                              {other.name} (#{other.id})
-                            </option>
-                          ))}
+                        {/* 只在展开时渲染全部候选；收起时保留已选中的那一条，免得显示成空。 */}
+                        {!mergeOptionsOpen && mergeTarget && (
+                          <option value={mergeTarget.id}>
+                            {mergeTarget.name} (#{mergeTarget.id})
+                          </option>
+                        )}
+                        {mergeOptionsOpen &&
+                          entities
+                            .filter((other) => other.id !== ent.id)
+                            .map((other) => (
+                              <option key={other.id} value={other.id}>
+                                {other.name} (#{other.id})
+                              </option>
+                            ))}
                       </select>
                       <Button
                         size="sm"
                         disabled={!mergeTargetFor[ent.id]}
                         onClick={() => {
-                          const keep = entities.find((x) => x.id === mergeTargetFor[ent.id]);
-                          if (keep) void handleMergeEntities(keep.id, ent.id, keep.name, ent.name);
+                          if (mergeTarget) void handleMergeEntities(mergeTarget.id, ent.id, mergeTarget.name, ent.name);
                         }}
                       >
                         {t("并入目标")}
@@ -1543,7 +2078,15 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                     </div>
                   )}
                 </Card>
-              ))}
+                );
+              })}
+              {entities.length > entitiesVisible && (
+                <div className="flex justify-center pt-2">
+                  <Button size="sm" onClick={() => setEntitiesVisible((n) => n + ENTITY_PAGE)}>
+                    {t("加载更多")}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1560,12 +2103,15 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               <select
                 className="lk-input text-xs"
                 value={metricsDays}
-                onChange={(e) => setMetricsDays(Number(e.target.value))}
+                onChange={(e) => {
+                  setMetricsDays(Number(e.target.value));
+                  syncUrl({ days: e.target.value === "7" ? null : e.target.value });
+                }}
               >
                 <option value={7}>{t("最近 7 天")}</option>
                 <option value={30}>{t("最近 30 天")}</option>
               </select>
-              <Button size="sm" onClick={() => void loadMetrics()}>
+              <Button size="sm" onClick={() => void loadMetrics(metricsDays)}>
                 <RefreshCw className={`h-3.5 w-3.5 ${metricsLoading ? "animate-spin" : ""}`} />
                 <span>{t("刷新")}</span>
               </Button>
@@ -1607,17 +2153,18 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                         </div>
                         {Object.keys(stat.resolution).length > 0 && (
                           <div>
-                            {t("解析分布：")} {JSON.stringify(stat.resolution)}
+                            {t("解析分布：")}{" "}
+                            <DistributionPairs dist={stat.resolution} label={(k) => resolutionLabel(k, t)} />
                           </div>
                         )}
                         {Object.keys(stat.gaps).length > 0 && (
                           <div>
-                            {t("缺口分布：")} {JSON.stringify(stat.gaps)}
+                            {t("缺口分布：")} <DistributionPairs dist={stat.gaps} label={(k) => gapLabel(k, t)} />
                           </div>
                         )}
                         {Object.keys(stat.feedback).length > 0 && (
                           <div>
-                            {t("人工标注：")} {JSON.stringify(stat.feedback)}
+                            {t("人工标注：")} <DistributionPairs dist={stat.feedback} label={(k) => feedbackLabel(k, t)} />
                           </div>
                         )}
                       </div>
@@ -1640,13 +2187,15 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono font-medium">{row.tool}</span>
                             <Badge tone="neutral">{row.token_name || "-"}</Badge>
-                            {row.resolution && <Badge tone="accent">{row.resolution}</Badge>}
-                            {row.degraded && <Badge tone="warn">{row.degraded}</Badge>}
-                            {row.feedback && <Badge tone="ok">{row.feedback}</Badge>}
+                            {row.resolution && <Badge tone="accent">{resolutionLabel(row.resolution, t)}</Badge>}
+                            {row.degraded && (
+                              <Badge tone="warn">{joinEnumLabels(row.degraded, (v) => degradedLabel(v, t))}</Badge>
+                            )}
+                            {row.feedback && <Badge tone="ok">{feedbackLabel(row.feedback, t)}</Badge>}
                           </div>
                           <div className="text-[var(--text-muted)]">
                             #{row.id} · {fmtTime(row.at, lang)} · {row.hits} {t("条")} · {row.bytes} B · {row.elapsed_ms} ms
-                            {row.gap ? ` · gap=${row.gap}` : ""}
+                            {row.gap ? ` · ${joinEnumLabels(row.gap, (v) => gapLabel(v, t))}` : ""}
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1">

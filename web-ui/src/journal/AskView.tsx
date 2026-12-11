@@ -4,6 +4,7 @@ import { AlertTriangle, BookOpen, Cpu, Loader2, MessageSquare, Send, Sparkles, S
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { useViewActive } from "../components/KeepAlive";
 import { usePasswordPrompt } from "../components/PasswordPrompt";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
@@ -62,6 +63,8 @@ interface StreamEvent {
 }
 
 const MAX_PERSISTED_TURNS = 40;
+/** 用户离文档底部超过这个距离就算「上翻看历史」，不再自动拽回底部。 */
+const STICK_THRESHOLD_PX = 120;
 
 function normalizePendingDelete(raw: unknown): NormalizedPendingDelete | null {
   if (!raw) return null;
@@ -117,6 +120,11 @@ export function AskView({ live, onInspect }: AskViewProps) {
   );
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  // 用户是否本来就贴着底部：只有这时才自动跟随流式输出，上翻看历史时不再拽回底部。
+  const stickToBottomRef = useRef(true);
+  // 用户主动发送时，无论之前滚到哪都要跟到新消息。
+  const forceScrollRef = useRef(false);
+  const viewActive = useViewActive();
 
   const llmOff = !live.status || live.status.privacy.llm.mode === "off";
 
@@ -131,9 +139,30 @@ export function AskView({ live, onInspect }: AskViewProps) {
     }
   }, [turns]);
 
+  // 只根据用户自己的滚动更新「是否在底部」；流式输出只是把页面撑高，不会触发 scroll 事件。
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [turns, asking]);
+    if (!viewActive) return;
+    const onScroll = () => {
+      const doc = document.documentElement;
+      stickToBottomRef.current =
+        window.scrollY + window.innerHeight >= doc.scrollHeight - STICK_THRESHOLD_PX;
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [viewActive]);
+
+  useEffect(() => {
+    if (!viewActive) return;
+    if (!forceScrollRef.current && !stickToBottomRef.current) return;
+    forceScrollRef.current = false;
+    bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+  }, [turns, asking, viewActive]);
+
+  // 切走时中止流式请求；中止后的收尾在后台完成，回到前台时状态一致。
+  useEffect(() => {
+    if (!viewActive) abortRef.current?.abort();
+  }, [viewActive]);
 
   useEffect(() => {
     return () => {
@@ -154,7 +183,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
 
   const openCitation = async (cit: CitationItem) => {
     if (cit.id.startsWith("ctx:")) {
-      navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", q: cit.title || "" })}`);
+      navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", fact_id: cit.id.slice(4) })}`);
       return;
     }
     setOpeningCitationId(cit.id);
@@ -203,12 +232,14 @@ export function AskView({ live, onInspect }: AskViewProps) {
       citations: [],
     };
 
+    forceScrollRef.current = true;
     setTurns((prev) => [...prev, userTurn, placeholderTurn]);
     setInput("");
     setAsking(true);
 
     const controller = new AbortController();
     abortRef.current = controller;
+    let doneReceived = false;
 
     try {
       await apiPostStream<StreamEvent>(
@@ -232,6 +263,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
               ),
             );
           } else if (ev.type === "done") {
+            doneReceived = true;
             setTurns((prev) =>
               prev.map((item) =>
                 item.id === assistantId
@@ -259,7 +291,17 @@ export function AskView({ live, onInspect }: AskViewProps) {
         controller.signal,
       );
     } catch (err) {
-      if ((err as Error).name !== "AbortError") {
+      if ((err as Error).name === "AbortError") {
+        if (doneReceived) return;
+        // 停止/切走：没吐出任何文字的占位气泡直接移除，半截回答补一句「已停止」。
+        setTurns((prev) =>
+          prev.flatMap((item) => {
+            if (item.id !== assistantId) return [item];
+            if (!item.content.trim()) return [];
+            return [item.resolvedNote ? item : { ...item, resolvedNote: t("已停止") }];
+          }),
+        );
+      } else {
         showError(err);
         setTurns((prev) => prev.filter((item) => item.id !== assistantId || item.content.trim().length > 0));
       }
@@ -350,13 +392,13 @@ export function AskView({ live, onInspect }: AskViewProps) {
           title={t("还没有启用记忆整理模型")}
           description={t("问记忆需要先在控制台配置并启用一个大语言模型。")}
           action={
-            <Button variant="primary" onClick={() => navigateTo("#/console/models")}>
+            <Button variant="primary" onClick={() => navigateTo("#/journal/settings")}>
               {t("前往配置模型")}
             </Button>
           }
         />
       ) : (
-        <div className="flex flex-col gap-4">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
           {turns.length === 0 ? (
             <EmptyState
               icon={<MessageSquare className="h-5 w-5" aria-hidden="true" />}
@@ -421,9 +463,9 @@ export function AskView({ live, onInspect }: AskViewProps) {
                           {t("参考记忆")}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                          {turn.citations.map((cit) => (
+                          {turn.citations.map((cit, cIdx) => (
                             <button
-                              key={cit.id}
+                              key={`${cit.id}-${cIdx}`}
                               type="button"
                               disabled={openingCitationId === cit.id}
                               onClick={() => void openCitation(cit)}
@@ -529,7 +571,8 @@ export function AskView({ live, onInspect }: AskViewProps) {
                 );
               })}
 
-              <div ref={bottomRef} />
+              {/* scroll-mb：停在吸底输入框上方，最后一段文字不被输入框盖住。 */}
+              <div ref={bottomRef} className="scroll-mb-40" />
             </div>
           )}
 

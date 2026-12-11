@@ -102,7 +102,13 @@ export function RestartProgressModal({
   const { t } = useI18n();
 
   return (
-    <Modal open={open} onClose={() => {}} title={mode === "process" ? t("正在重启进程…") : t("正在重启…")} maxWidthClass="max-w-sm">
+    <Modal
+      open={open}
+      onClose={() => {}}
+      hideCloseButton
+      title={mode === "process" ? t("正在重启进程…") : t("正在重启…")}
+      maxWidthClass="max-w-sm"
+    >
       <div className="space-y-4 py-1">
         <div className="flex items-center gap-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-fg)]">

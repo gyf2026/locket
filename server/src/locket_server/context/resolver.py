@@ -80,7 +80,7 @@ class Resolver:
 
     # ---- 展示 ----
 
-    def brief(self, row: sqlite3.Row, vis: Visibility) -> dict[str, Any]:
+    def brief(self, row: sqlite3.Row, vis: Visibility, *, formal: bool = False) -> dict[str, Any]:
         eid = int(row["id"])
         out: dict[str, Any] = {
             "id": eid,
@@ -95,9 +95,10 @@ class Resolver:
         if aliases:
             out["aliases"] = aliases
         clause, params = vis.clause("f")
+        states = "'confirmed','done'" if formal else "'proposed','confirmed','disputed','done'"
         last = self.repo.one(
             "SELECT f.id, f.statement, f.event_at FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id"
-            f" WHERE fe.entity_id = ? AND f.state IN ('proposed','confirmed','disputed','done') AND {clause}"
+            f" WHERE fe.entity_id = ? AND f.state IN ({states}) AND {clause}"
             " ORDER BY f.event_at DESC LIMIT 1",
             [eid, *params],
         )

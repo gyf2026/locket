@@ -1,6 +1,23 @@
 @import "tailwindcss";
 
+[data-overlay-level="0"] { z-index: var(--lk-z-overlay); }
+[data-overlay-level="1"] { z-index: calc(var(--lk-z-overlay) + 2); }
+[data-overlay-level="2"] { z-index: calc(var(--lk-z-overlay) + 4); }
+[data-overlay-level="3"] { z-index: calc(var(--lk-z-overlay) + 6); }
+[data-overlay-level="4"] { z-index: calc(var(--lk-z-overlay) + 8); }
+
 @layer base {
+  :root {
+    /* 顶栏实测高度，由 TopBar 用 ResizeObserver 写入；这里给一个单行时的初值。 */
+    --lk-topbar-h: 3.625rem;
+    /* 层级约定：页内吸顶/吸底 < 顶栏 < 气泡 < 浮层（弹窗/抽屉/命令面板）< 轻提示 */
+    --lk-z-sticky: 20;
+    --lk-z-header: 30;
+    --lk-z-popover: 40;
+    --lk-z-overlay: 50;
+    --lk-z-toast: 60;
+  }
+
   :root,
   [data-theme="light"] {
     color-scheme: light;
@@ -158,6 +175,8 @@
     min-height: 100%;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
+    /* 锚点跳转和 scrollIntoView 不会把标题藏到吸顶的顶栏下面。 */
+    scroll-padding-top: calc(var(--lk-topbar-h) + 1rem);
     font-family:
       -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
       "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
@@ -205,7 +224,8 @@
   box-shadow: var(--shadow-sm);
 }
 
-.lk-input {
+.lk-input,
+.lk-select {
   background-color: var(--bg-canvas);
   border: 1px solid var(--border-hairline);
   border-radius: 0.5rem;
@@ -214,17 +234,25 @@
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.lk-input:hover:not(:disabled) {
+.lk-select {
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.lk-input:hover:not(:disabled),
+.lk-select:hover:not(:disabled) {
   border-color: var(--text-muted);
 }
 
-.lk-input:focus {
+.lk-input:focus,
+.lk-select:focus {
   border-color: var(--accent);
   outline: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
   outline-offset: 0;
 }
 
-.lk-input:disabled {
+.lk-input:disabled,
+.lk-select:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -435,6 +463,18 @@
   padding: 0.625rem 0.75rem;
   border-bottom: 1px solid var(--border-hairline);
   vertical-align: top;
+}
+
+/* 表格里的操作按钮不折行：窄屏宁可整张表横向滚动，也不把「暂停接收」挤成竖排。 */
+.table-wrap .lk-btn {
+  white-space: nowrap;
+}
+
+/* 窄屏给表格一个最小宽度：列不再被挤到逐字换行，容器内横向滚动看全。 */
+@media (max-width: 640px) {
+  .table-wrap table {
+    min-width: 32rem;
+  }
 }
 
 .table-wrap tbody tr {

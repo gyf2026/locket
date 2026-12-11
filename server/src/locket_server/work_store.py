@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS work_updates (
     organized_at TEXT
 );
 CREATE INDEX IF NOT EXISTS work_updates_project_time ON work_updates(project_id, occurred_at, id);
+CREATE INDEX IF NOT EXISTS work_updates_ingested ON work_updates(ingested_at);
+CREATE INDEX IF NOT EXISTS work_updates_memory ON work_updates(memory_id) WHERE memory_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS work_updates_event ON work_updates(source_name, event_id);
 CREATE INDEX IF NOT EXISTS work_updates_turn ON work_updates(project_id, session_id, turn_id);
 CREATE INDEX IF NOT EXISTS work_updates_hash ON work_updates(project_id, content_hash, occurred_at);

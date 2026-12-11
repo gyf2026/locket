@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
-import { KeyRound, Loader2, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
-import { Card } from "../components/Card";
+import { KeepAlive } from "../components/KeepAlive";
 import { NavList } from "../components/NavList";
 import { useI18n } from "../i18n";
-import { ApiError, apiGetSilent, apiPost, clearAdminToken, onUnauthorized, setAdminToken } from "../lib/api";
 import { CONSOLE_NAV } from "../lib/nav";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
+import { AdminSessionGate } from "./AdminSessionGate";
 import { AgentsView } from "./AgentsView";
 import { DevicesView } from "./DevicesView";
 import { ModelsView } from "./ModelsView";
@@ -23,205 +23,11 @@ export interface ConsoleAppProps {
   onAuthenticated?: () => void;
 }
 
-type AuthPhase = "checking" | "login" | "token" | "ready";
-
-/**
- * 已获准访问时直接进入控制台；需要凭据时选择对应的登录方式。
- */
 export function ConsoleApp({ route, live, onAuthenticated }: ConsoleAppProps) {
-  const { t } = useI18n();
-  const [phase, setPhase] = useState<AuthPhase>("checking");
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        await apiGetSilent(
-          "/api/admin/session",
-          AbortSignal.timeout(8000),
-        );
-        if (cancelled) return;
-        setPhase("ready");
-      } catch (err) {
-        if (cancelled) return;
-        setPhase(err instanceof ApiError && err.status === 401
-          ? (err.code === "token_required" ? "token" : "login")
-          : "ready");
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => onUnauthorized(() => setPhase("login")), []);
-
-  if (phase === "checking") {
-    return (
-      <div className="flex min-h-[40vh] items-center justify-center gap-2 text-sm text-[var(--text-muted)]">
-        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-        <span>{t("正在检查登录状态…")}</span>
-      </div>
-    );
-  }
-
-  if (phase === "login" || phase === "token") {
-    return (
-      <ConsoleAuthScreen
-        initialTokenMode={phase === "token"}
-        onDone={() => {
-          setPhase("ready");
-          onAuthenticated?.();
-        }}
-      />
-    );
-  }
-
-  return <ConsoleShell route={route} live={live} />;
-}
-
-function ConsoleAuthScreen({
-  initialTokenMode,
-  onDone,
-}: {
-  initialTokenMode: boolean;
-  onDone: () => void;
-}) {
-  const { t, te } = useI18n();
-  const [password, setPassword] = useState("");
-  const [tokenMode, setTokenMode] = useState(initialTokenMode);
-  const [token, setToken] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const submitPassword = async () => {
-    setError("");
-    if (!password) {
-      setError(t("请输入密码"));
-      return;
-    }
-    setBusy(true);
-    try {
-      await apiPost("/api/admin/session/login", { password });
-      onDone();
-    } catch (err) {
-      const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
-      if (code === "invalid_password") {
-        setError(t("密码错误，请重新输入"));
-      } else if (code === "password_not_set") {
-        setTokenMode(true);
-        setError(te(err));
-      } else {
-        setError(te(err));
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const submitToken = async () => {
-    setError("");
-    if (!token.trim()) {
-      setError(t("请输入 admin 令牌"));
-      return;
-    }
-    setBusy(true);
-    setAdminToken(token.trim());
-    try {
-      await apiGetSilent("/api/admin/session", AbortSignal.timeout(8000));
-      onDone();
-    } catch {
-      clearAdminToken();
-      setError(t("令牌无效或没有 admin 权限"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <div className="mx-auto w-full max-w-md px-4 py-10">
-      <Card>
-        <div className="space-y-4">
-          <div className="flex items-center gap-2">
-            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-fg)]">
-              <LockKeyhole className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div>
-              <h1 className="m-0 text-base font-semibold">
-                {t("登录控制台")}
-              </h1>
-              <p className="m-0 mt-0.5 text-xs text-[var(--text-muted)]">
-                {tokenMode ? t("请输入 admin 令牌") : t("请输入控制台访问密码继续。")}
-              </p>
-            </div>
-          </div>
-
-          {error && <Banner tone="bad">{error}</Banner>}
-
-          {!tokenMode ? (
-            <form
-              className="space-y-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void submitPassword();
-              }}
-            >
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--text-muted)]">{t("访问密码")}</span>
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  className="lk-input w-full text-sm"
-                  value={password}
-                  autoFocus
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </label>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button type="submit" variant="primary" disabled={busy}>
-                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                  <span>{t("登录")}</span>
-                </Button>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setTokenMode(true)}>
-                  <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("改用 admin 令牌登录")}</span>
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <form
-              className="space-y-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void submitToken();
-              }}
-            >
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--text-muted)]">{t("admin 令牌")}</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  className="lk-input w-full text-sm"
-                  value={token}
-                  autoFocus
-                  onChange={(e) => setToken(e.target.value)}
-                />
-              </label>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button type="submit" variant="primary" disabled={busy}>
-                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                  <span>{t("登录")}</span>
-                </Button>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setTokenMode(false)}>
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("改用访问密码登录")}</span>
-                </Button>
-              </div>
-            </form>
-          )}
-        </div>
-      </Card>
-    </div>
+    <AdminSessionGate onAuthenticated={onAuthenticated}>
+      <ConsoleShell route={route} live={live} />
+    </AdminSessionGate>
   );
 }
 
@@ -231,7 +37,8 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
 
   const navItems = CONSOLE_NAV.map((item) => ({ ...item, label: t(item.label) }));
 
-  // 视图保活：首次进入才挂载，之后隐藏不卸载。切回时不再重拉数据，滚动位置和填了一半的表单都保留。
+  // 视图保活：首次进入才挂载，之后隐藏不卸载。切回时不再重拉数据，填了一半的表单和组件状态都保留。
+  // （滚动位置不按视图保留：router 每次换视图或页签都会滚回顶部。）
   const [visited, setVisited] = useState<string[]>([route.view]);
   // 每个视图记住自己最后一次的路由，隐藏时不跟着别的视图的路由变化。
   const [viewRoutes, setViewRoutes] = useState<Record<string, ParsedRoute>>({});
@@ -259,7 +66,7 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
         return <SystemView route={r} live={live} onRestart={restart.triggerRestart} />;
       case "overview":
       default:
-        return <OverviewView live={live} />;
+        return <OverviewView />;
     }
   };
 
@@ -273,21 +80,24 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6 md:flex-row">
-        <NavList
-          label={t("控制台")}
-          groups={[
-            {
-              key: "console",
-              items: navItems.map((item) => ({
-                key: item.view,
-                label: item.label,
-                icon: item.icon,
-                active: route.view === item.view,
-                onClick: () => navigateTo(`#/console/${item.view}`),
-              })),
-            },
-          ]}
-        />
+        {/* 吸顶必须是这个 flex 行容器的直接子元素：窄屏贴在顶栏下方，桌面再往下留一点间距。 */}
+        <div className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] bg-[var(--bg-canvas)] md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:self-start md:bg-transparent">
+          <NavList
+            label={t("控制台")}
+            groups={[
+              {
+                key: "console",
+                items: navItems.map((item) => ({
+                  key: item.view,
+                  label: item.label,
+                  icon: item.icon,
+                  active: route.view === item.view,
+                  onClick: () => navigateTo(`#/console/${item.view}`),
+                })),
+              },
+            ]}
+          />
+        </div>
 
         <main className="min-w-0 flex-1 space-y-4">
           {status && !status.storage.persistent && status.storage.warning && (
@@ -322,9 +132,9 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
 
           <div>
             {visitedViews.map((view) => (
-              <div key={view} hidden={view !== route.view}>
+              <KeepAlive key={view} active={view === route.view}>
                 {renderView(view)}
-              </div>
+              </KeepAlive>
             ))}
           </div>
         </main>

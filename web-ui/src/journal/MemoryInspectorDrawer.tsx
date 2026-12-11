@@ -1,3 +1,4 @@
+import { TranscriptReading } from "./TranscriptReading";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckSquare, History, Loader2, MessageSquareText, Pencil, RotateCcw, Sparkles, UserCheck } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
@@ -35,7 +36,9 @@ export function MemoryInspectorDrawer({
   const { toast, showError } = useToast();
 
   const hasTranscript = item?.kind === "conversation" || item?.kind === "summary";
-  const activeTab: InspectorTab = tab === "transcript" && !hasTranscript ? "correct" : tab;
+  const singleSegment = item?.kind === "segment";
+  const activeTab: InspectorTab = singleSegment ? "transcript" :
+    tab === "transcript" && !hasTranscript ? "correct" : tab;
 
   // Transcript tab state
   const [transcriptLoading, setTranscriptLoading] = useState(false);
@@ -105,6 +108,14 @@ export function MemoryInspectorDrawer({
   // 切换记忆或切换页签时会连续发起请求;只让最后一次请求写回。
   const loadSeq = useRef(0);
 
+  // item 身份会随 onUpdated 变化（内容更新），但那不是「换了一条记忆」。
+  // 表单只在换记忆或显式 bump 版本号时重新同步，转写/历史也只在换记忆、换页签或 bump 时拉取。
+  const itemId = item?.id ?? null;
+  const [syncVersion, setSyncVersion] = useState(0);
+  const [transcriptVersion, setTranscriptVersion] = useState(0);
+  /** 下一次转写加载完成后要执行的回调（如把更新后的记忆交还给外层）。 */
+  const onTranscriptLoaded = useRef<((memory?: MemoryItem) => void) | null>(null);
+
   // Sync structured edit form whenever item changes
   useEffect(() => {
     if (!item) return;
@@ -119,12 +130,19 @@ export function MemoryInspectorDrawer({
     setPeople((item.tags?.person ?? []).join(", "));
     setReason("");
     setCorrectNote("");
+  }, [itemId, syncVersion]);
+
+  // 只有换了一条记忆才重置说话人标注状态和「说话人已更正」横幅。
+  const prevItemId = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevItemId.current === itemId) return;
+    prevItemId.current = itemId;
     setLabelingMode(false);
     setSelectedSegIds({});
     setSpeakerPerson("");
     setAlsoEnroll(false);
     setSpeakerUpdatedBanner(false);
-  }, [item]);
+  }, [itemId]);
 
   const loadTranscript = useCallback(async (memoryId: string) => {
     const seq = ++loadSeq.current;
@@ -133,7 +151,7 @@ export function MemoryInspectorDrawer({
       const res = await apiGet<ConversationResponse>(
         `/api/admin/conversation?${new URLSearchParams({ id: memoryId })}`,
       );
-      if (seq !== loadSeq.current) return res.memory;
+      if (seq !== loadSeq.current) return undefined;
       setTranscript(res.transcript || []);
       setTranscriptTruncated(Boolean(res.transcript_truncated));
       return res.memory;
@@ -165,13 +183,19 @@ export function MemoryInspectorDrawer({
   }, [showError]);
 
   useEffect(() => {
-    if (!item) return;
+    if (!itemId) return;
     if (activeTab === "transcript" && hasTranscript) {
-      void loadTranscript(item.id);
+      void loadTranscript(itemId).then((memory) => {
+        const notify = onTranscriptLoaded.current;
+        onTranscriptLoaded.current = null;
+        notify?.(memory);
+      });
     } else if (activeTab === "history") {
-      void loadHistory(item.id);
+      void loadHistory(itemId);
+    } else {
+      onTranscriptLoaded.current = null;
     }
-  }, [item, activeTab, hasTranscript, loadTranscript, loadHistory]);
+  }, [itemId, activeTab, hasTranscript, transcriptVersion, loadTranscript, loadHistory]);
 
   const tabOptions = useMemo(() => {
     const opts: Array<{ value: InspectorTab; label: React.ReactNode }> = [];
@@ -266,9 +290,12 @@ export function MemoryInspectorDrawer({
         }
       }
       setSelectedSegIds({});
-      const updated = await loadTranscript(item.id);
-      if (updated) onUpdated(updated);
       setSpeakerUpdatedBanner(true);
+      // 不手动 reload：让上面的 effect 按版本号重新拉一次转写，避免同一份转写被拉两遍。
+      onTranscriptLoaded.current = (memory) => {
+        if (memory) onUpdated(memory);
+      };
+      setTranscriptVersion((v) => v + 1);
     } catch (err) {
       showError(err);
     } finally {
@@ -290,6 +317,7 @@ export function MemoryInspectorDrawer({
       toast(t("已纠正"));
       setCorrectNote("");
       onUpdated(updated);
+      setSyncVersion((v) => v + 1);
     } catch (err) {
       showError(err);
     } finally {
@@ -322,6 +350,7 @@ export function MemoryInspectorDrawer({
       const updated = await apiPost<MemoryItem>("/api/admin/memories/update", payload);
       toast(t("已保存,可以在修改历史里恢复"));
       onUpdated(updated);
+      setSyncVersion((v) => v + 1);
     } catch (err) {
       showError(err);
     } finally {
@@ -345,6 +374,7 @@ export function MemoryInspectorDrawer({
       });
       toast(t("已保存,可以在修改历史里恢复"));
       onUpdated(updated);
+      setSyncVersion((v) => v + 1);
       await loadHistory(item.id);
     } catch (err) {
       showError(err);
@@ -374,6 +404,7 @@ export function MemoryInspectorDrawer({
         )
       }
       footer={
+        // 页脚常驻：没有操作按钮的页签也渲染一个「关闭」，内容区高度不随页签跳动。
         item && activeTab === "correct" ? (
           <>
             <Button onClick={requestClose}>{t("取消")}</Button>
@@ -399,18 +430,23 @@ export function MemoryInspectorDrawer({
               <span>{savingEdit ? t("正在保存…") : t("保存")}</span>
             </Button>
           </>
-        ) : undefined
+        ) : (
+          <Button onClick={requestClose}>{t("关闭窗口")}</Button>
+        )
       }
     >
       {item && (
         <div className="space-y-4">
-          <SegmentedControl
+          {singleSegment ? <div className="space-y-3">
+            <TranscriptReading key={item.id} segment={item} />
+            {item.has_audio && <AudioPlayer segmentId={item.id} />}
+          </div> : <SegmentedControl
             value={activeTab}
             onChange={onTabChange}
             options={tabOptions}
             size="sm"
             ariaLabel={t("记忆详情")}
-          />
+          />}
 
           {/* Tab 1: Transcript */}
           {activeTab === "transcript" && hasTranscript && (
@@ -531,11 +567,9 @@ export function MemoryInspectorDrawer({
                                 <Badge>{t("还被 {0} 听到", seg.heard_by.join(t("、")))}</Badge>
                               )}
                             </div>
-                            <p className="m-0 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
-                              {seg.text}
-                            </p>
+                            <TranscriptReading key={seg.text} segment={seg} />
                             {seg.has_audio && (() => {
-                              const charCount = seg.text.replace(/\s+/g, "").length;
+                              const charCount = (seg.text ?? "").replace(/\s+/g, "").length;
                               const isLongSentence = charCount > 15;
                               return (
                                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -576,7 +610,7 @@ export function MemoryInspectorDrawer({
             <form id="lk-inspector-correct" onSubmit={handleCorrectSubmit} className="space-y-4">
               <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/45 p-3 text-xs leading-relaxed text-[var(--text-muted)]">
                 {item.title && <div className="font-medium text-[var(--text-primary)]">{item.title}</div>}
-                <div className="mt-1 line-clamp-4 whitespace-pre-wrap">{item.body || item.text}</div>
+                <div className="mt-1 line-clamp-4 whitespace-pre-wrap break-words">{item.body || item.text}</div>
               </div>
 
               <div className="space-y-1.5">
@@ -774,7 +808,7 @@ export function MemoryInspectorDrawer({
                             {entry.before.title}
                           </div>
                         )}
-                        <div className="whitespace-pre-wrap text-[var(--text-primary)]">
+                        <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">
                           {entry.before.text}
                         </div>
                         {(entry.before.tags?.topic?.length || entry.before.tags?.person?.length) && (

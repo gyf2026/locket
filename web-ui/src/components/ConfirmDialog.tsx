@@ -49,7 +49,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
         maxWidthClass="max-w-md"
         footer={
           <>
-            <Button onClick={() => settle(false)}>
+            {/* 危险操作默认聚焦「取消」，误触回车不会直接执行。 */}
+            <Button data-autofocus onClick={() => settle(false)}>
               {state?.cancelLabel ?? t("取消")}
             </Button>
             <Button

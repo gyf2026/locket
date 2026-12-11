@@ -22,6 +22,7 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { usePasswordPrompt } from "../components/PasswordPrompt";
+import { useViewActive } from "../components/KeepAlive";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
@@ -78,6 +79,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const { toast, showError } = useToast();
   const pwd = usePasswordPrompt();
   const act = useConsoleAction(live);
+  // 保活视图隐藏时不轮询，也不会替用户刷新整页；切回前台后立即补查一次。
+  const viewActive = useViewActive();
 
   const rawTab = route.params.get("tab");
   const activeTab: SystemTab =
@@ -216,15 +219,15 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   }, [applyingUpdate, cancelRequested, currentVersion, updateState]);
 
   useEffect(() => {
-    if (updateWait === null) return;
+    if (updateWait === null || !viewActive) return;
     const tick = () => setClock(Date.now());
     tick();
     const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);
-  }, [updateWait]);
+  }, [updateWait, viewActive]);
 
   useEffect(() => {
-    if (!updateAttempt) return;
+    if (!updateAttempt || !viewActive) return;
     let timer: number;
     let controller: AbortController | undefined;
     let disposed = false;
@@ -297,7 +300,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       window.clearTimeout(timer);
       controller?.abort();
     };
-  }, [updateAttempt, cancelRequested, t, tb, toast]);
+  }, [updateAttempt, cancelRequested, viewActive, t, tb, toast]);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -381,6 +384,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       title: t("回退到上一版本"),
       message: t("将把 Locket 恢复为 v{0} 的文件（保留你的数据与配置），并按需重启服务。确认继续？", target),
       confirmLabel: t("确认回退"),
+      danger: true,
     });
     if (!ok) return;
     const previousVersion = updateInfo?.current_version ?? "";
@@ -609,10 +613,10 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       return "#/console/models?tab=asr";
     }
     if (key.includes("search") || key.includes("embed") || key.includes("semantic")) {
-      return "#/console/models?tab=search";
+      return "#/console/models?tab=media";
     }
     if (key.includes("llm") || key.includes("organizer")) {
-      return "#/console/models";
+      return "#/journal/settings";
     }
     if (key.includes("mic") || key.includes("portaudio") || key.includes("audio")) {
       return "#/console/devices?tab=capture";
@@ -682,6 +686,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       title: t("导入所选内容"),
       message: t("将所选内容合并到当前 Locket？导入的设置会替换相应配置。"),
       confirmLabel: t("导入"),
+      danger: true,
     });
     if (!ok) return;
 
@@ -706,7 +711,31 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     }
   };
 
-  if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
+  // 页签栏独立成块：加载失败时也保留，用户才能切到别的页签。
+  const tabHeader = (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
+      <h1 className="m-0 text-xl font-semibold tracking-tight">{t("系统与数据")}</h1>
+      <SegmentedControl<SystemTab>
+        value={activeTab}
+        onChange={setTab}
+        ariaLabel={t("系统与数据")}
+        options={(CONSOLE_TABS.system ?? []).map((tab) => ({
+          value: tab.tab as SystemTab,
+          label: t(tab.label),
+        }))}
+      />
+    </div>
+  );
+
+  if (loadFailed) {
+    return (
+      <div className="space-y-4">
+        {pwd.modal}
+        {tabHeader}
+        <ConsoleLoadError retry={loadData} loading={loading} />
+      </div>
+    );
+  }
 
   if (loading && !settings) {
     return (
@@ -740,18 +769,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   return (
     <div className="space-y-4">
       {pwd.modal}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("系统与数据")}</h1>
-        <SegmentedControl<SystemTab>
-          value={activeTab}
-          onChange={setTab}
-          ariaLabel={t("系统与数据")}
-          options={(CONSOLE_TABS.system ?? []).map((tab) => ({
-            value: tab.tab as SystemTab,
-            label: t(tab.label),
-          }))}
-        />
-      </div>
+      {tabHeader}
 
       {/* TAB 1: GENERAL & PRIVACY */}
       {activeTab === "general" && (
@@ -1285,7 +1303,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               {live.status?.serve && (
                 <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-xs">
                   <dt className="text-[var(--text-muted)]">{t("版本")}</dt>
-                  <dd className="m-0 font-mono">
+                  <dd className="m-0 min-w-0 break-all font-mono">
                     v{live.status.serve.version}
                     {live.status.serve.git_commit ? ` (${live.status.serve.git_commit})` : ""}
                   </dd>

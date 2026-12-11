@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from locket_server.context.organizer import ContextOrganizer
+from locket_server.context.review import decide_project, decide_transcript, people_directory, review_queue
+from locket_server.summarize import Summarizer
+
+from test_context_organizer import A, FakeChat, svc
+
+TZ = ZoneInfo("Asia/Shanghai")
+NOW = datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
+
+
+def test_confident_facts_publish_and_uncertain_relationship_can_be_corrected(svc):
+    svc.report(A, text="我答应周四发报价。王明可能是我的新同事。")
+    chat = FakeChat({"items": [
+        {"type": "todo", "statement": "周四发报价", "snippet": "我答应周四发报价",
+         "confidence": 0.96, "evidence_kind": "direct"},
+        {"type": "todo", "statement": "预约新客户", "snippet": "原文没有这句话",
+         "confidence": 0.99, "evidence_kind": "direct"},
+        {"type": "note", "statement": "王明可能是用户的同事", "snippet": "王明可能是我的新同事",
+         "entities": [{"name": "王明", "kind": "person"}], "confidence": 0.73, "evidence_kind": "inferred"},
+    ]})
+    organizer = ContextOrganizer(svc, chat)
+    owner = organizer.principal
+    assert organizer.run_once()["organized"] == 1
+    confirmed = svc.query_facts(owner, states=["confirmed"])["hits"]
+    assert [item["statement"] for item in confirmed] == ["周四发报价"]
+    proposed = review_queue(svc, owner)["facts"]
+    assert {item["statement"] for item in proposed} == {"预约新客户", "王明可能是用户的同事"}
+    assert people_directory(svc, owner, 0)["facts"] == []
+    person = next(item for item in proposed if item["type"] == "note")
+    svc.confirm_fact(owner, person["id"], statement="王铭是用户的新同事", person_name="王铭")
+    directory = people_directory(svc, owner, 0)["facts"]
+    assert directory[0]["entities"][0]["name"] == "王铭"
+    assert directory[0]["statement"] == "王铭是用户的新同事"
+    svc.report(A, text="第一次和新同事合作。")
+    organizer.chat = FakeChat({"items": []})
+    assert organizer.run_once()["organized"] == 1
+    prompt = organizer.chat.calls[0][1]["content"]
+    assert "王明可能是用户的同事" in prompt and "王铭是用户的新同事" in prompt
+
+
+def test_transcript_review_preserves_audio_text_and_reuses_human_feedback(svc):
+    store = svc.store
+    source = store.ensure_source("Desk", "device")
+    started = NOW - timedelta(hours=1)
+    first = store.add_segment(source, None, started, started + timedelta(seconds=4), "zh", "欢迎来落客开会")
+    chat = FakeChat({"skip": True, "transcript_corrections": [
+        {"line": 1, "before": "落客", "after": "洛刻", "confidence": 0.97, "reason": "项目名近音"},
+    ]})
+    summarizer = Summarizer(store, chat, TZ)
+    owner = ContextOrganizer(svc, None).principal
+    assert summarizer.run_summary(NOW) == 0
+    review = review_queue(svc, owner)["transcripts"][0]
+    assert review["segment_id"] == first and review["proposed"] == "欢迎来洛刻开会"
+    assert store.transcript_readings([first]) == {}
+    decide_transcript(svc, owner, review_id=review["id"], segment_id=None,
+                      action="accept", reading=None, expected=None)
+    assert store.transcript_readings([first]) == {first: "欢迎来洛刻开会"}
+    assert store._query("SELECT text FROM segments WHERE id = ?", (first,))[0][0] == "欢迎来落客开会"
+    second_at = started + timedelta(minutes=35)
+    second = store.add_segment(source, None, second_at, second_at + timedelta(seconds=2), "zh", "明天去落客开会")
+    assert summarizer.run_summary(NOW) == 0
+    assert "相关的人工转写校对记录" in chat.calls[-1][1]["content"]
+    assert store.transcript_readings([second]) == {second: "明天去洛刻开会"}
+    assert any(item["status"] == "automatic" for item in review_queue(svc, owner, history=True)["transcripts"])
+
+
+def test_project_suggestion_crosses_sources_and_undo_restores_associations(svc):
+    svc.report(A, text="项目星图，交付月球地形可视化。")
+    chat = FakeChat({"items": [{"type": "goal", "statement": "星图交付月球地形可视化",
+                                "entities": [{"name": "星图", "kind": "project"}]}]})
+    organizer = ContextOrganizer(svc, chat)
+    owner = organizer.principal
+    assert organizer.run_once()["organized"] == 1
+    assert svc.list_entities(owner, kind="project", formal=True)["entities"] == []
+    project_id = svc.list_entities(owner, kind="project")["entities"][0]["id"]
+    source = svc.store.ensure_source("Mic", "device")
+    started = NOW - timedelta(hours=1)
+    svc.store.add_segment(source, None, started, started + timedelta(seconds=4), "zh", "月面导航项目目标也是月球地形可视化")
+    Summarizer(svc.store, FakeChat({"skip": True}), TZ).run_summary(NOW)
+    organizer.chat = FakeChat({"items": [{
+        "type": "progress", "statement": "月面导航项目讨论了地形数据",
+        "snippet": "月面导航项目目标也是月球地形可视化",
+        "entities": [{"name": "月面导航", "kind": "project", "related_project_id": project_id,
+                      "merge_reason": "两边描述的是同一份月面可视化交付"}],
+    }]})
+    assert organizer.run_once()["organized"] == 1
+    projects = review_queue(svc, owner)["projects"]
+    assert len(projects) == 1
+    suggestion = projects[0]
+    assert suggestion["keep_evidence"][0]["source_type"] == "agent"
+    assert suggestion["drop_evidence"][0]["source_type"] == "voice"
+    drop, fact_id = suggestion["drop_id"], suggestion["drop_evidence"][0]["id"]
+    decide_project(svc, owner, suggestion["id"], "merge")
+    assert svc.repo.fact_entity_ids(fact_id) == [project_id]
+    assert {e["name"] for e in svc.list_entities(owner, kind="project")["entities"]} == {"星图"}
+    decide_project(svc, owner, suggestion["id"], "undo")
+    assert svc.repo.fact_entity_ids(fact_id) == [drop]
+    assert {e["name"] for e in svc.list_entities(owner, kind="project")["entities"]} == {"星图", "月面导航"}

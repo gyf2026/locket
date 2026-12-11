@@ -1,0 +1,71 @@
+import { useCallback, useRef, useState } from "react";
+import { useToast } from "../components/Toast";
+import { useI18n } from "../i18n";
+import { apiPost } from "../lib/api";
+import type { LiveStatusState } from "../lib/useLiveStatus";
+
+export interface OrganizeController {
+  /** 本地正在提交整理请求。 */
+  organizing: boolean;
+  /** 服务端正在整理，或没有配置整理模型。 */
+  busy: boolean;
+  disabled: boolean;
+  /** 按钮文案：失败后是「重试整理」。 */
+  label: string;
+  run: () => Promise<void>;
+}
+
+/**
+ * 「立即整理」的唯一实现：侧栏和时间线页头共用同一个进行中状态，
+ * 两处同时点也只会发一次 /api/admin/organize。
+ * 整理完成后调用 onDone（外层据此刷新当前视图）并刷新实时状态。
+ */
+export function useOrganize(live: LiveStatusState, onDone?: () => void): OrganizeController {
+  const { t } = useI18n();
+  const { toast, showError } = useToast();
+  const [organizing, setOrganizing] = useState(false);
+  const running = useRef(false);
+
+  const org = live.organize;
+  const busy = Boolean(org?.busy) || organizing;
+  const disabled = organizing || !org?.enabled || Boolean(org?.busy);
+
+  const run = useCallback(async () => {
+    if (running.current || !org?.enabled || org.busy) return;
+    running.current = true;
+    setOrganizing(true);
+    try {
+      const res = await apiPost<{
+        ok: boolean;
+        summaries: number | null;
+        profile?: number | null;
+        recent_focus?: number | null;
+        context_materials?: number | null;
+        context_failed?: number | null;
+      }>("/api/admin/organize", {});
+      const count = res.summaries ?? 0;
+      const completed = [t("新增 {0} 条记忆", count)];
+      if (res.context_materials) completed.push(t("已整理 {0} 条材料", res.context_materials));
+      toast(completed.join(" · "));
+      if (res.context_failed) toast(t("{0} 条材料整理失败", res.context_failed), true);
+      if (res.profile === null || res.recent_focus === null) {
+        toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
+      }
+      onDone?.();
+      await live.refreshNow();
+    } catch (err) {
+      showError(err);
+    } finally {
+      running.current = false;
+      setOrganizing(false);
+    }
+  }, [live, onDone, org, showError, t, toast]);
+
+  return {
+    organizing,
+    busy,
+    disabled,
+    label: busy ? t("整理中…") : t(org?.error ? "重试整理" : "立即整理"),
+    run,
+  };
+}

@@ -1,13 +1,13 @@
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Cpu, ExternalLink, Globe, Laptop, Monitor, QrCode, Radio, Smartphone, Trash2, Wifi } from "lucide-react";
+import { ArrowLeft, ArrowRight, Cpu, ExternalLink, Globe, Laptop, Monitor, QrCode, Radio, Settings2, Smartphone, Trash2, Wifi } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
-import { KeepAlive } from "../components/KeepAlive";
+import { KeepAlive, useViewActive } from "../components/KeepAlive";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
@@ -23,7 +23,7 @@ import { DesktopSetup } from "./DesktopSetup";
 import { CaptureView } from "./CaptureView";
 import { inputDisplayName, inputStatusBadge, isPhoneToken, useConsoleAction, viaLabel } from "./consoleHelpers";
 
-type DevicesTab = "desktop" | "manage" | "devices" | "xiaozhi" | "esp32" | "network" | "phone" | "capture";
+type DevicesTab = "desktop" | "manage" | "devices" | "xiaozhi" | "esp32" | "network" | "phone";
 const FIRMWARE_URL = "https://github.com/gyf2026/locket/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
 
 export interface DevicesViewProps {
@@ -37,10 +37,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const confirm = useConfirm();
   const { toast } = useToast();
   const act = useConsoleAction(live);
+  // 视图被隐藏时不轮询；切回前台后 effect 会重新拉一次。
+  const viewActive = useViewActive();
 
   const rawTab = route.params.get("tab");
   const activeTab: DevicesTab =
-    rawTab === "manage" || rawTab === "desktop" || rawTab === "network" || rawTab === "phone" || rawTab === "xiaozhi" || rawTab === "esp32" || rawTab === "capture" ? rawTab : "devices";
+    rawTab === "manage" || rawTab === "desktop" || rawTab === "network" || rawTab === "phone" || rawTab === "xiaozhi" || rawTab === "esp32" ? rawTab : "devices";
+  const captureRequested = rawTab === "capture" || route.params.get("section") === "capture";
+  const captureHeadingRef = useRef<HTMLHeadingElement>(null);
   const isChildPage = activeTab === "desktop" || activeTab === "manage" || activeTab === "xiaozhi" || activeTab === "esp32" || activeTab === "phone";
   const managedName = route.params.get("device") || "";
   const openDevice = (name: string) => navigateTo(`#/console/devices?${new URLSearchParams({ tab: "manage", device: name })}`);
@@ -76,6 +80,22 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [access, setAccess] = useState<AccessStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
+
+  const settingsAvailable = Boolean(access) && !loadFailed;
+  const focusCaptureSettings = useCallback(() => {
+    captureHeadingRef.current?.focus({ preventScroll: true });
+    captureHeadingRef.current?.scrollIntoView({ block: "start" });
+  }, []);
+  useEffect(() => {
+    if (viewActive && activeTab === "devices" && captureRequested && settingsAvailable) {
+      focusCaptureSettings();
+    }
+  }, [viewActive, activeTab, captureRequested, settingsAvailable, focusCaptureSettings]);
+
+  const openCaptureSettings = () => {
+    if (captureRequested) focusCaptureSettings();
+    else navigateTo("#/console/devices?tab=devices&section=capture");
+  };
   const knownTokenNamesRef = useRef<Set<string>>(new Set());
 
   // Devices tab state
@@ -102,6 +122,15 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [busyPhone, setBusyPhone] = useState(false);
   const [phoneResult, setPhoneResult] = useState<PhoneAddResult | null>(null);
 
+  // 表单脏标记：用户改过、还没保存的输入，重拉数据时不能被服务端值覆盖。
+  const dirtyRef = useRef<Record<string, boolean>>({});
+  const markDirty = (field: string) => {
+    dirtyRef.current[field] = true;
+  };
+  const clearDirty = (field: string) => {
+    delete dirtyRef.current[field];
+  };
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
@@ -122,10 +151,17 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         ...nextDesktops.map(t => t.name),
       ]);
       setAccess(accRes);
-      setPhoneBase(prev => accRes.desktop_bases.some(item => item.url === prev) ? prev : accRes.https_url || "");
-      setPublicUrlInput(accRes.public_url || "");
-      setDockerLanInput(accRes.docker_lan_url || "");
-      setCacheMinutes(accRes.esp32_cache_minutes?.toString() ?? "");
+      const dirty = dirtyRef.current;
+      setPhoneBase((prev) => {
+        const known = accRes.desktop_bases.some(item => item.url === prev);
+        // 用户选过就保留；只有选项已经不存在时才回落到服务端值。
+        if (dirty.phoneBase && known) return prev;
+        if (dirty.phoneBase) delete dirty.phoneBase;
+        return known ? prev : accRes.https_url || "";
+      });
+      if (!dirty.publicUrl) setPublicUrlInput(accRes.public_url || "");
+      if (!dirty.dockerLan) setDockerLanInput(accRes.docker_lan_url || "");
+      if (!dirty.cacheMinutes) setCacheMinutes(accRes.esp32_cache_minutes?.toString() ?? "");
       const bases = accRes.xiaozhi_setup_bases ?? [];
       setSetupBase((prev) => (prev && bases.includes(prev) ? prev : bases[0] || ""));
       setLoadFailed(false);
@@ -149,6 +185,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   }, [live.status]);
 
   useEffect(() => {
+    if (!viewActive) return;
     let current = true;
     apiGet<{ items: InputSourceStatus[] }>("/api/admin/inputs")
       .then((result) => {
@@ -160,7 +197,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       })
       .catch(() => {});
     return () => { current = false; };
-  }, [sourcesKey, loadData]);
+  }, [sourcesKey, loadData, viewActive]);
 
   useEffect(() => {
     setupRequest.current += 1;
@@ -169,6 +206,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     setVoice(false);
     setApproveVoice(false);
     setApprovalCode("");
+    // 「仅显示一次」的 owner 令牌和手机二维码离开页签即销毁。
+    setGeneratedOwnerToken("");
+    setPhoneResult(null);
   }, [activeTab]);
 
   // Handlers: Devices
@@ -238,13 +278,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     }
   };
 
-  const openRecordings = (_name: string) =>
-    navigateTo("#/journal/timeline?section=transcript");
+  const openRecordings = (name: string) =>
+    navigateTo(`#/journal/timeline?${new URLSearchParams({ section: "transcript", source: name })}`);
 
   const handleSaveCacheMinutes = async (minutes: number) => {
     setSavingCache(true);
     try {
       if (await act(() => apiPost("/api/admin/devices/esp32_cache", { minutes }), t("已保存"))) {
+        clearDirty("cacheMinutes");
         await loadData();
       }
     } finally {
@@ -271,14 +312,18 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       () => apiPost("/api/admin/access/docker_lan_url", { url: dockerLanInput.trim() }),
       t("已保存"),
     );
-    if (result) await loadData();
+    if (result) {
+      clearDirty("dockerLan");
+      await loadData();
+    }
   };
 
   const handleSavePublicUrl = async () => {
-    await act(
+    const result = await act(
       () => apiPost("/api/admin/access/public_url", { url: publicUrlInput.trim() }),
       t("已保存"),
     );
+    if (result) clearDirty("publicUrl");
     await loadData();
   };
 
@@ -371,7 +416,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         aria-label={t("公网 HTTPS 地址")}
         placeholder="https://locket.example.com"
         value={publicUrlInput}
-        onChange={(e) => setPublicUrlInput(e.target.value)}
+        onChange={(e) => { markDirty("publicUrl"); setPublicUrlInput(e.target.value); }}
       />
       <Button type="submit" disabled={Boolean(publicUrlInput.trim()) && !access.require_access_token}>{t("保存")}</Button>
       {!access.require_access_token && (
@@ -438,7 +483,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               required
               value={cacheMinutes}
               disabled={access.esp32_cache_locked || savingCache}
-              onChange={(e) => setCacheMinutes(e.target.value)}
+              onChange={(e) => { markDirty("cacheMinutes"); setCacheMinutes(e.target.value); }}
             />
           </label>
           <Button type="submit" disabled={access.esp32_cache_locked || savingCache
@@ -488,39 +533,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         />
       </KeepAlive>
 
-      <KeepAlive active={activeTab === "capture"}>
-        <CaptureView section="sources" live={live} />
-      </KeepAlive>
-
       {activeTab === "devices" && (
         <>
-          <Card title={t("添加设备")}>
-            <div className="grid gap-3 sm:grid-cols-3">
-              {([
-                { tab: "xiaozhi", title: "添加小智", note: "使用支持自定义 OTA 的小智固件", icon: Radio },
-                { tab: "esp32", title: "添加 ESP32", note: "刷入 Locket 固件，支持离线录音", icon: Cpu },
-                { tab: "phone", title: "添加手机", note: "扫描二维码，在浏览器录音", icon: Smartphone },
-                { tab: "desktop", platform: "macos", title: "添加 Mac", note: "下载客户端并接入录音", icon: Laptop },
-                { tab: "desktop", platform: "windows", title: "添加 Windows", note: "下载客户端并接入录音", icon: Monitor },
-              ] as const).map(entry => {
-                const { tab, title, note, icon: Icon } = entry;
-                const platform = "platform" in entry ? entry.platform : null;
-                return (
-                <button key={platform ?? tab} type="button" onClick={() => platform
-                  ? navigateTo("#/console/devices?tab=desktop&platform=" + platform) : setTab(tab)}
-                  className="flex min-w-0 items-start gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 text-left transition-colors hover:border-[var(--accent)]">
-                  <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold">{t(title)}</span>
-                    <span className="mt-1 block text-xs leading-relaxed text-[var(--text-muted)]">{t(note)}</span>
-                  </span>
-                  <ArrowRight className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                </button>
-                );
-              })}
-            </div>
-          </Card>
-          <Card title={t("录音设备")}>
+          <Card title={t("录音设备")} actions={
+            <Button size="sm" variant="ghost" onClick={openCaptureSettings}>
+              <Settings2 className="h-4 w-4" aria-hidden="true" />
+              {t("收音设置")}
+            </Button>
+          }>
             {devices.length > 0 && (
               <p className="mb-3 mt-0 text-sm text-[var(--text-muted)]">
                 {t("设备会保存配对令牌。设备丢失或怀疑令牌泄露时，请及时移除该设备，吊销旧令牌。")}
@@ -531,24 +551,24 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             )}
             <div className="divide-y divide-[var(--border-hairline)]">
               {[
-                { name: "mic", kind: null, via: null as string | null, approved: null, seen: null, remove: null, recordingHttp: false },
+                { name: "mic", kindKey: "mic", kind: null, via: null as string | null, approved: null, seen: null, remove: null, recordingHttp: false },
                 ...devices.map((device) => ({
-                  name: device.name, kind: t("智能设备"), via: null as string | null, approved: device.approved, seen: device.last_seen_at,
+                  name: device.name, kindKey: "device", kind: t("智能设备"), via: null as string | null, approved: device.approved, seen: device.last_seen_at,
                   remove: () => handleRemoveDevice(device.name), recordingHttp: device.recording_http,
                 })),
                 ...phones.map((phone) => ({
-                  name: phone.name, kind: t("手机"), via: phone.via || null, approved: null, seen: null,
+                  name: phone.name, kindKey: "phone", kind: t("手机"), via: phone.via || null, approved: null, seen: null,
                   remove: () => handleRemovePhone(phone.name), recordingHttp: false,
                 })),
                 ...desktops.map(token => ({
-                  name: token.name, kind: token.client === "macos" ? "macOS" : "Windows", via: token.via || null, approved: null, seen: null,
+                  name: token.name, kindKey: "desktop", kind: token.client === "macos" ? "macOS" : "Windows", via: token.via || null, approved: null, seen: null,
                   remove: () => handleRemoveDesktop(token.name), recordingHttp: true,
                 })),
                 ...inputs.filter((item) => item.name !== "mic" && (item.online || item.last_contact_at) &&
                   !devices.some((device) => device.name === item.name) &&
                   !phones.some((phone) => phone.name === item.name) &&
                   !desktops.some((token) => token.name === item.name)).map((item) => ({
-                    name: item.name, kind: t("自定义音频"), via: null as string | null, approved: null, seen: null, remove: null, recordingHttp: false,
+                    name: item.name, kindKey: "custom", kind: t("自定义音频"), via: null as string | null, approved: null, seen: null, remove: null, recordingHttp: false,
                   })),
               ].map((row) => {
                 const input = inputs.find((entry) => entry.name === row.name);
@@ -556,7 +576,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   ? (input?.local_client || (live.status?.mic?.state === "local_client" ? live.status.mic.local_client : null))
                   : null;
                 return (
-                  <div key={row.name} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div key={`${row.kindKey}:${row.name}`} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         {row.remove ? (
@@ -603,8 +623,43 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               })}
             </div>
           </Card>
+          <Card title={t("添加设备")}>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {([
+                { tab: "desktop", platform: "windows", title: "添加 Windows", note: "下载客户端并接入录音", icon: Monitor },
+                { tab: "desktop", platform: "macos", title: "添加 Mac", note: "下载客户端并接入录音", icon: Laptop },
+                { tab: "phone", title: "添加手机", note: "扫描二维码，在浏览器录音", icon: Smartphone },
+                { tab: "esp32", title: "添加 ESP32", note: "刷入 Locket 固件，支持离线录音", icon: Cpu },
+                { tab: "xiaozhi", title: "添加其他小智机器人", note: "使用支持自定义 OTA 的小智固件", icon: Radio },
+              ] as const).map(entry => {
+                const { tab, title, note, icon: Icon } = entry;
+                const platform = "platform" in entry ? entry.platform : null;
+                return (
+                <button key={platform ?? tab} type="button" onClick={() => platform
+                  ? navigateTo("#/console/devices?tab=desktop&platform=" + platform) : setTab(tab)}
+                  className="flex min-w-0 items-start gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 text-left transition-colors hover:border-[var(--accent)]">
+                  <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold">{t(title)}</span>
+                    <span className="mt-1 block text-xs leading-relaxed text-[var(--text-muted)]">{t(note)}</span>
+                  </span>
+                  <ArrowRight className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                </button>
+                );
+              })}
+            </div>
+          </Card>
         </>
       )}
+
+      <section hidden={activeTab !== "devices"} aria-labelledby="recording-capture-settings" className="space-y-3">
+        <h2 id="recording-capture-settings" ref={captureHeadingRef} tabIndex={-1} className="text-base font-semibold">
+          {t("收音设置")}
+        </h2>
+        <KeepAlive active={activeTab === "devices"}>
+          <CaptureView section="sources" live={live} visible={viewActive && activeTab === "devices"} />
+        </KeepAlive>
+      </section>
 
       {activeTab === "manage" && (
         managedDevice || managedPhone || managedDesktop ? (
@@ -816,7 +871,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                           placeholder="http://192.168.1.20:8765"
                           value={dockerLanInput}
                           disabled={access.docker_lan_locked}
-                          onChange={(e) => setDockerLanInput(e.target.value)}
+                          onChange={(e) => { markDirty("dockerLan"); setDockerLanInput(e.target.value); }}
                         />
                         <Button type="submit" disabled={access.docker_lan_locked
                           || dockerLanInput.trim() === access.docker_lan_url}>{t("保存")}</Button>
@@ -919,7 +974,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                           <div className="space-y-3">
                             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
                               <dt className="text-[var(--text-muted)]">{t("设备")}</dt>
-                              <dd className="m-0 font-mono">{ts.dns_name || "—"}</dd>
+                              <dd className="m-0 min-w-0 break-all font-mono">{ts.dns_name || "—"}</dd>
                               <dt className="text-[var(--text-muted)]">{t("状态")}</dt>
                               <dd className="m-0">
                                 <Badge
@@ -1068,6 +1123,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   {t("已自动生成管理员令牌并开启公网访问保护（当前浏览器已自动登录），请妥善保存此令牌（仅显示一次）：")}
                 </Banner>
                 <CopyBox text={generatedOwnerToken} />
+                <Button size="sm" onClick={() => setGeneratedOwnerToken("")}>{t("我已保存")}</Button>
               </div>
             )}
             {access.require_access_token ? (
@@ -1159,6 +1215,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               <label className="block space-y-1.5">
                 <span className="text-sm font-medium">{t("录音接入 HTTPS 地址")}</span>
                 <select className="lk-input block w-full text-sm" value={phoneBase} onChange={event => {
+                  markDirty("phoneBase");
                   setPhoneBase(event.target.value);
                   setPhoneResult(null);
                 }}>
@@ -1198,6 +1255,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                       phoneResult.name,
                     )}
                   </Banner>
+                  <Button size="sm" onClick={() => setPhoneResult(null)}>{t("我已保存")}</Button>
                 </div>
               )}
             </div>
@@ -1209,6 +1267,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     {t("已自动生成管理员令牌并开启公网访问保护（当前浏览器已自动登录），请妥善保存此令牌（仅显示一次）：")}
                   </Banner>
                   <CopyBox text={generatedOwnerToken} />
+                  <Button size="sm" onClick={() => setGeneratedOwnerToken("")}>{t("我已保存")}</Button>
                 </div>
               )}
               <Banner

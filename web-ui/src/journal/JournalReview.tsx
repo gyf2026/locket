@@ -1,0 +1,325 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { ArrowRight, ClipboardCheck, Users } from "lucide-react";
+import { AudioPlayer } from "../components/AudioPlayer";
+import { Badge } from "../components/Badge";
+import { Banner } from "../components/Banner";
+import { Button } from "../components/Button";
+import { Card } from "../components/Card";
+import { EmptyState } from "../components/EmptyState";
+import { useViewActive } from "../components/KeepAlive";
+import { SegmentedControl } from "../components/SegmentedControl";
+import { SkeletonList } from "../components/Skeleton";
+import { useToast } from "../components/Toast";
+import { useI18n } from "../i18n";
+import { apiGet, apiPost } from "../lib/api";
+import { fmtTime } from "../lib/format";
+import { navigateTo } from "../router";
+
+type Source = { source_type: string; source_client: string };
+type Fact = {
+  id: number;
+  type: string;
+  statement: string;
+  state: string;
+  event_at: string;
+  due_at?: string;
+  entities: { id: number; name: string; kind: string }[];
+  sources?: (Source & { snippet: string })[];
+};
+type Transcript = {
+  id: number;
+  segment_id: number;
+  source: string;
+  started_at: string;
+  original: string;
+  before: string;
+  proposed: string;
+  after: string | null;
+  reason: string;
+  status: string;
+};
+type ProjectEvidence = Source & { id: number; statement: string };
+type Project = {
+  id: number;
+  legacy?: boolean;
+  can_undo?: boolean;
+  keep_project?: number;
+  drop_project?: number;
+  keep_name: string;
+  drop_name: string;
+  keep_evidence: ProjectEvidence[];
+  drop_evidence: ProjectEvidence[];
+  status: string;
+  reason: string;
+};
+type Queue = { facts: Fact[]; transcripts: Transcript[]; projects: Project[]; has_more: boolean };
+
+const factURL = (id: number) => `#/journal/context?tab=facts&fact_id=${id}`;
+const todoTypes = new Set(["todo", "commitment", "appointment"]);
+const projectTypes = new Set(["goal", "progress", "decision", "blocker", "next"]);
+
+function ReviewActions({ busy, label, onAccept, onReject }: {
+  busy: boolean; label: string; onAccept: () => void; onReject: () => void;
+}) {
+  const { t } = useI18n();
+  return <div className="flex flex-wrap justify-end gap-2">
+    <Button size="sm" disabled={busy} onClick={onReject}>{t("忽略建议")}</Button>
+    <Button size="sm" variant="primary" disabled={busy} onClick={onAccept}>{label}</Button>
+  </div>;
+}
+
+function ReviewFact({ item, history, busy, decide }: {
+  item: Fact; history: boolean; busy: boolean; decide: (action: string, statement?: string, personName?: string) => void;
+}) {
+  const { t, lang } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(item.statement);
+  const people = item.type === "note" ? item.entities.filter((entity) => entity.kind === "person") : [];
+  const originalName = people.length === 1 ? people[0].name : "";
+  const [name, setName] = useState(originalName);
+  return <Card subtitle={fmtTime(item.event_at, lang)}>
+    {editing ? <div className="space-y-2">
+      {originalName && <label className="block text-xs text-[var(--text-muted)]">
+        {t("人物姓名")}
+        <input className="lk-input mt-1 w-full text-sm" value={name} onChange={(event) => setName(event.target.value)} />
+      </label>}
+      <textarea autoFocus className="lk-input w-full" rows={3} aria-label={t("修改建议")}
+        value={draft} onChange={(event) => setDraft(event.target.value)} />
+    </div> :
+      <p className="m-0 whitespace-pre-wrap break-words text-sm font-medium">{item.statement}</p>}
+    {item.due_at && <p className="text-xs text-[var(--text-muted)]">{t("截止时间")} · {fmtTime(item.due_at, lang)}</p>}
+    {(item.sources ?? []).map((source, index) => <div key={index} className="mt-3 border-l-2 border-[var(--border-hairline)] pl-3 text-sm">
+      <SourceLabel source={source} />
+      {source.snippet && <blockquote className="mt-1 whitespace-pre-wrap break-words">{source.snippet}</blockquote>}
+    </div>)}
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <a className="text-xs text-[var(--accent-fg)] hover:underline" href={factURL(item.id)}>
+          {history ? t("查看依据与历史") : t("查看详情")}
+        </a>
+        {history && <Badge>{factStatus(item.state, t)}</Badge>}
+        {!history && <Button size="sm" variant="ghost" onClick={() => { setEditing(!editing); setDraft(item.statement); setName(originalName); }}>
+          {editing ? t("取消修改") : t("修改建议")}
+        </Button>}
+      </div>
+      {!history && <ReviewActions busy={busy || (editing && (!draft.trim() || (Boolean(originalName) && !name.trim())))} label={editing ? t("保存并确认") : t("确认收录")}
+        onAccept={() => decide("confirm", editing ? draft : undefined, editing && name.trim() !== originalName ? name.trim() : undefined)} onReject={() => decide("reject")} />}
+    </div>
+  </Card>;
+}
+
+function factStatus(state: string, t: (key: string) => string) {
+  if (state === "retracted") return t("已忽略");
+  if (state === "confirmed") return t("已确认");
+  if (state === "done") return t("已完成");
+  if (state === "disputed" || state === "proposed") return t("待确认");
+  return t("已归档");
+}
+
+function SourceLabel({ source }: { source: Source }) {
+  const { t } = useI18n();
+  const label = source.source_type === "voice" ? t("录音来源") :
+    source.source_type === "agent" ? t("Agent 来源") : t("手记");
+  return <span className="text-xs text-[var(--text-muted)]">
+    {label}{source.source_client ? ` · ${source.source_client}` : ""}
+  </span>;
+}
+
+function ReviewTranscript({ item, history, busy, decide }: {
+  item: Transcript; history: boolean; busy: boolean; decide: (action: string, reading?: string) => void;
+}) {
+  const { t, lang } = useI18n();
+  const [draft, setDraft] = useState(item.proposed);
+  const result = item.after ?? item.before;
+  return <Card title={item.source} subtitle={fmtTime(item.started_at, lang)}
+    actions={history && <Badge>{item.status === "automatic" ? t("自动校对") : item.status === "accepted" ? t("已确认") : t("已忽略")}</Badge>}>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <div className="rounded-lg bg-[var(--bg-secondary)] p-3">
+        <p className="mb-1 text-xs text-[var(--text-muted)]">{t("校对前")}</p>
+        <p className="m-0 whitespace-pre-wrap break-words text-sm">{item.before}</p>
+      </div>
+      <div>
+        <label className="mb-1 block text-xs text-[var(--text-muted)]" htmlFor={`transcript-review-${item.id}`}>
+          {history ? t("校对后") : t("建议写法")}
+        </label>
+        {history ? <p className="whitespace-pre-wrap break-words text-sm">{result}</p> :
+          <textarea id={`transcript-review-${item.id}`} className="lk-input w-full" rows={3}
+            value={draft} onChange={(event) => setDraft(event.target.value)} />}
+      </div>
+    </div>
+    {item.reason && <p className="mt-2 text-xs text-[var(--text-muted)]">{item.reason}</p>}
+    {history && item.original !== item.before && <details className="mt-2 text-xs text-[var(--text-muted)]">
+      <summary>{t("查看原始转写")}</summary><p className="whitespace-pre-wrap">{item.original}</p>
+    </details>}
+    {history && item.proposed !== result && <details className="mt-2 text-xs text-[var(--text-muted)]">
+      <summary>{t("建议写法")}</summary><p className="whitespace-pre-wrap">{item.proposed}</p>
+    </details>}
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <AudioPlayer segmentId={`s:${item.segment_id}`} compact />
+      {!history && <ReviewActions busy={busy || !draft.trim()} label={t("采用校对")}
+        onAccept={() => decide("accept", draft)} onReject={() => decide("reject")} />}
+    </div>
+  </Card>;
+}
+
+function ReviewProject({ item, history, busy, decide }: {
+  item: Project; history: boolean; busy: boolean; decide: (action: string) => void;
+}) {
+  const { t } = useI18n();
+  const sides = [
+    { name: item.keep_name, label: t("保留项目"), project: item.keep_project, evidence: item.keep_evidence },
+    { name: item.drop_name, label: t("合入项目"), project: item.drop_project, evidence: item.drop_evidence },
+  ];
+  return <Card>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {sides.map(({ name, label, evidence, project }) => <div key={label} className="rounded-lg bg-[var(--bg-secondary)] p-3">
+        <div className="text-xs text-[var(--text-muted)]">{label}</div>
+        <h3 className="mt-1 break-words text-sm font-semibold">
+          {project ? <a className="hover:underline" href={`#/journal/projects?id=${project}`}>{name}</a> : name}
+        </h3>
+        {evidence.map((entry) => <div key={`${entry.id}/${entry.source_type}/${entry.source_client}`} className="mt-2">
+          <SourceLabel source={entry} />
+          <a href={factURL(entry.id)} className="block break-words text-sm hover:underline">{entry.statement}</a>
+        </div>)}
+      </div>)}
+    </div>
+    {item.reason && <p className="mt-3 break-words text-sm">{item.reason}</p>}
+    {!history && !item.reason && <p className="mt-3 text-sm text-[var(--text-muted)]">{t("项目名称相近，请核对两边的记录。")}</p>}
+    <div className="mt-4 flex justify-end">
+      {history ? (item.status === "merged" ?
+        <Button size="sm" disabled={busy || (item.legacy && !item.can_undo)}
+          onClick={() => decide("undo")}>{t("撤销合并")}</Button> :
+        <Badge>{item.status === "undone" ? t("已撤销") : t("已忽略")}</Badge>) :
+        <ReviewActions busy={busy} label={t("确认合并")} onAccept={() => decide("merge")} onReject={() => decide("reject")} />}
+    </div>
+  </Card>;
+}
+
+function ReviewGroup({ title, children }: { title: string; children: ReactNode[] }) {
+  if (!children.length) return null;
+  return <section className="space-y-3">
+    <h2 className="text-base font-semibold">{title}</h2>
+    {children}
+  </section>;
+}
+
+export function JournalReview({ history, refreshSignal, onChange }: {
+  history: boolean; refreshSignal: number; onChange: () => void;
+}) {
+  const { t } = useI18n();
+  const { showError } = useToast();
+  const active = useViewActive();
+  const [offset, setOffset] = useState(0);
+  const [queue, setQueue] = useState<Queue | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const abort = new AbortController();
+    setQueue(null);
+    setFailed(false);
+    void apiGet<Queue>(`/api/admin/context/review?history=${history ? "1" : "0"}&offset=${offset}`, abort.signal)
+      .then((res) => { if (!abort.signal.aborted) setQueue(res); })
+      .catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    return () => abort.abort();
+  }, [active, history, offset, refreshSignal, retry]);
+
+  async function decide(path: string, request: object) {
+    setBusy(true);
+    try {
+      await apiPost(path, request);
+      onChange();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const groups = [
+    { title: t("待办"), filter: (item: Fact) => todoTypes.has(item.type) },
+    { title: t("人物"), filter: (item: Fact) => item.type === "note" && item.entities.some((e) => e.kind === "person") },
+    { title: t("项目"), filter: (item: Fact) => projectTypes.has(item.type) },
+  ];
+  return <div className="space-y-6">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="text-2xl font-semibold">{t("需要确认")}</h1>
+      <SegmentedControl value={history ? "history" : "pending"} ariaLabel={t("建议状态")}
+        options={[{ value: "pending", label: t("待确认") }, { value: "history", label: t("处理历史") }]}
+        onChange={(value) => { setOffset(0); navigateTo(`#/journal/review${value === "history" ? "?status=history" : ""}`); }} />
+    </header>
+    {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
+      {t("确认记录加载失败。")}
+    </Banner> : !queue ? <SkeletonList count={2} /> : <>
+      {!queue.facts.length && !queue.transcripts.length && !queue.projects.length &&
+        <EmptyState icon={<ClipboardCheck />} title={history ? t("暂无处理历史") : t("没有需要确认的内容")} />}
+      <ReviewGroup title={t("转写校对")}>
+        {queue.transcripts.map((item) => <ReviewTranscript key={item.id} item={item} history={history} busy={busy}
+          decide={(action, reading) => void decide("/api/admin/context/review/transcript", { id: item.id, action, reading })} />)}
+      </ReviewGroup>
+      <ReviewGroup title={t("项目合并建议")}>
+        {queue.projects.map((item) => <ReviewProject key={`${item.legacy ? "legacy" : "context"}:${item.id}`}
+          item={item} history={history} busy={busy} decide={(action) => {
+            if (!item.legacy) void decide("/api/admin/context/review/project", { id: item.id, action });
+            else if (action === "undo") void decide("/api/admin/projects/merges/undo", { id: item.id });
+            else void decide("/api/admin/projects/merge_suggestions/resolve", {
+              id: item.id, action: action === "merge" ? "accept" : "dismiss",
+            });
+          }} />)}
+      </ReviewGroup>
+      {[...groups, { title: t("其他记录"), filter: (item: Fact) => !groups.some(({ filter }) => filter(item)) }]
+        .map(({ title, filter }) => <ReviewGroup key={title} title={title}>
+          {queue.facts.filter(filter).map((item) => <ReviewFact key={item.id} item={item} history={history} busy={busy}
+            decide={(action, statement, person_name) => void decide("/api/admin/context/confirm", { fact_id: item.id, action, statement, person_name })} />)}
+        </ReviewGroup>)}
+      <ReviewPagination offset={offset} hasMore={queue.has_more} setOffset={setOffset} />
+    </>}
+  </div>;
+}
+
+function ReviewPagination({ offset, hasMore, setOffset }: {
+  offset: number; hasMore: boolean; setOffset: (value: number) => void;
+}) {
+  const { t } = useI18n();
+  if (!offset && !hasMore) return null;
+  return <div className="flex justify-end gap-2">
+    <Button size="sm" disabled={!offset} onClick={() => setOffset(offset - 30)}>{t("上一页")}</Button>
+    <Button size="sm" disabled={!hasMore} onClick={() => setOffset(offset + 30)}>{t("下一页")}</Button>
+  </div>;
+}
+
+export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
+  const { t, lang } = useI18n();
+  const active = useViewActive();
+  const [offset, setOffset] = useState(0);
+  const [data, setData] = useState<Pick<Queue, "facts" | "has_more"> | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const abort = new AbortController();
+    setFailed(false);
+    setData(null);
+    void apiGet<Pick<Queue, "facts" | "has_more">>(`/api/admin/context/people?offset=${offset}`, abort.signal)
+      .then((res) => { if (!abort.signal.aborted) setData(res); })
+      .catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    return () => abort.abort();
+  }, [active, offset, refreshSignal, retry]);
+  return <div className="space-y-5">
+    <h1 className="text-2xl font-semibold">{t("人物")}</h1>
+    {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
+      {t("人物记录加载失败。")}
+    </Banner> : !data ? <SkeletonList count={2} /> :
+      !data.facts.length && !offset ? <EmptyState icon={<Users />} title={t("暂无已收录的人物关系")} /> :
+      <><div className="grid gap-3 lg:grid-cols-2">
+        {data.facts.map((item) => <Card key={item.id}
+          title={item.entities.filter((entity) => entity.kind === "person").map((entity) => entity.name).join("、")}
+          subtitle={fmtTime(item.event_at, lang)}>
+          <a className="flex items-start justify-between gap-3 text-sm hover:text-[var(--accent-fg)]" href={factURL(item.id)}>
+            <span>{item.statement}</span><ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+          </a>
+        </Card>)}
+      </div><ReviewPagination offset={offset} hasMore={data.has_more} setOffset={setOffset} /></>}
+  </div>;
+}

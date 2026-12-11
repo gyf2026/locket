@@ -7,6 +7,7 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
 import { splitTags } from "../lib/format";
+import { navigateTo } from "../router";
 
 export interface QuickNoteModalProps {
   open: boolean;
@@ -28,8 +29,10 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
   const [dueAt, setDueAt] = useState("");
   const [sensitive, setSensitive] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [receipt, setReceipt] = useState<{ id: number; text: string } | null>(null);
 
   const resetForm = () => {
+    setReceipt(null);
     setMode("fact");
     setFactType("note");
     setText("");
@@ -40,6 +43,8 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
 
   const handleClose = () => {
     if (saving) return;
+    // 取消也要重置，下次打开不会带着上次填了一半的内容。
+    resetForm();
     onClose();
   };
 
@@ -51,29 +56,26 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
       const sens = sensitive ? "sensitive" : "normal";
       if (mode === "fact") {
         const entList = splitTags(entities).map((name) => ({ name }));
-        await apiPost("/api/admin/context/report", {
-          items: [
-            {
-              type: factType,
-              statement: trimmed,
-              entities: entList,
-              due_at: dueAt.trim() || undefined,
-              confirmed: true,
-              sensitivity: sens,
-            },
-          ],
+        const { fact_id } = await apiPost<{ fact_id: number }>("/api/admin/context/fact", {
+          type: factType,
+          statement: trimmed,
+          entities: entList,
+          due_at: dueAt.trim() || undefined,
           sensitivity: sens,
         });
+        toast(t("已添加事实"));
+        resetForm();
+        onCreated?.();
+        onClose();
+        navigateTo(`#/journal/context?tab=facts&fact_id=${fact_id}`);
       } else {
-        await apiPost("/api/admin/context/report", {
+        const { material_id } = await apiPost<{ material_id: number }>("/api/admin/context/report", {
           text: trimmed,
           sensitivity: sens,
         });
+        setReceipt({ id: material_id, text: trimmed });
+        onCreated?.();
       }
-      toast(t("已记入上下文"));
-      resetForm();
-      onCreated?.();
-      onClose();
     } catch (err) {
       showError(err);
     } finally {
@@ -92,7 +94,9 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
         </span>
       }
       maxWidthClass="max-w-lg"
-      footer={
+      footer={receipt ? (
+        <Button variant="primary" onClick={handleClose}>{t("完成")}</Button>
+      ) : (
         <>
           <Button onClick={handleClose} disabled={saving}>
             {t("取消")}
@@ -102,8 +106,15 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
             <span>{saving ? t("保存中…") : t("保存")}</span>
           </Button>
         </>
-      }
+      )}
     >
+      {receipt ? (
+        <div className="space-y-3">
+          <p className="font-medium">{t("已保存为材料 #{0}", receipt.id)}</p>
+          <p className="whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-secondary)] p-3 text-sm">{receipt.text}</p>
+          <p className="text-sm text-[var(--text-muted)]">{t("已进入整理队列，提取出的事实会显示在事实列表。")}</p>
+        </div>
+      ) : (
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
           <SegmentedControl<NoteMode>
@@ -181,7 +192,7 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
           />
         </label>
 
-        {mode === "fact" && (factType === "todo" || factType === "appointment") && (
+        {mode === "fact" && factType === "todo" && (
           <label className="block space-y-1">
             <span className="text-xs font-medium text-[var(--text-muted)]">{t("截止时间（可选）")}</span>
             <input
@@ -203,6 +214,7 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
           <span>{t("标记为敏感内容（仅持 sensitive:read 权限的 Agent 可读）")}</span>
         </label>
       </div>
+      )}
     </Modal>
   );
 }
