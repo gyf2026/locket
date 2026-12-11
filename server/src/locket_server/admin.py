@@ -2082,8 +2082,10 @@ class AdminService:
         except ValueError as err:
             raise InvalidInput(str(err)) from None
         pending_count = len(self.store.list_merge_suggestions(status="pending"))
+        summaries = self.store.work_project_display_summaries([item["id"] for item in items])
         return {
-            "items": [{**item, **self.store.project_provenance(item["id"])} for item in items],
+            "items": [{**item, **self.store.project_provenance(item["id"]),
+                       "display_summary": summaries.get(item["id"], "")} for item in items],
             "pending_suggestions_count": pending_count,
         }
 
@@ -2096,6 +2098,13 @@ class AdminService:
         if history is None:
             raise InvalidInput(f"没有找到项目 {key}")
         project, updates = history
+        project["display_summary"] = self.store.work_project_display_summaries([project["id"]]).get(project["id"], "")
+        displays = self.store.work_update_display_summaries([row["id"] for row in updates[:limit]])
+        for row in updates[:limit]:
+            if row["source_name"] == "owner":
+                row.update(display_title=row["title"], display_summary=row["summary"])
+            else:
+                row.update(displays.get(row["id"], {"display_title": "", "display_summary": ""}))
         facts = self.store.list_profile_facts(
             status="active", scope_project_id=project["id"], include_global=False, limit=100,
         )

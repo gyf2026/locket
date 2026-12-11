@@ -125,6 +125,7 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(
         ver1 = h1["policy_version"]
         assert "sync_policy.sync_on_turn" in h1["instructions"]
         assert "结构化 `items`" in h1["instructions"] and "`report`" in h1["instructions"]
+        assert "缺标题仍接收" in h1["reporting_guidance"]
         assert h1["sync_policy"]["sync_on_turn"] is True
         assert h1["sync_policy"]["sync_scheduled"] is True
         assert h1["sync_policy"]["sync_mode"] == "initial_full"
@@ -146,6 +147,7 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(
         h_cached = _payload(await client.call_tool("get_my_permissions", {"known_policy_version": ver1}))
         assert h_cached.get("policy_unchanged") is True
         assert "instructions" not in h_cached
+        assert h_cached["reporting_rules_version"] == h1["reporting_rules_version"]
 
         # Confirm initial full sync -> transitions to incremental mode, sets baseline cursor, keeps configure_schedule
         ack_init = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_full", "initial_sync_completed": True}))
@@ -194,6 +196,7 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(
         monkeypatch.setattr(work_store, "INSTRUCTIONS_VERSION", work_store.INSTRUCTIONS_VERSION + 1)
         new_rules = _payload(await client.call_tool("query_facts", {}))["_locket_update"]
         assert new_rules["policy_version"] != ver2
+        assert new_rules["reporting_guidance"] == h1["reporting_guidance"]
 
         # 4. Disabling schedule triggers disable_schedule pending action
         store.upsert_sync_config("codex-main", sync_scheduled=False)

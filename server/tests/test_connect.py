@@ -222,6 +222,8 @@ def test_prompt_follows_scopes() -> None:
     rw = agent_prompt(["read", "write"])
     assert "report" in rw["en"] and "update_fact" in rw["en"] and "delete_fact" not in rw["en"]
     assert "Never log secrets" in rw["en"]
+    assert "report_kind='conversation'" in rw["en"] and "session_title" in rw["en"]
+    assert "report_kind='conversation'" in rw["zh"] and "session_title" in rw["zh"]
     full = agent_prompt(["read", "write", "delete", "admin"])
     assert "delete_fact" in full["en"] and "confirm_fact" in full["en"] and "pause_listening" in full["en"]
     assert "skills/locket" in full["en"] and "skills/locket" in full["zh"]

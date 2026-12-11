@@ -312,6 +312,8 @@ export interface MemoryItem {
   text: string;
   original_text?: string;
   body?: string;
+  display_title?: string;
+  display_summary?: string;
   source: string;
   source_kind: string;
   sources?: MemorySourceRef[];
@@ -885,6 +887,7 @@ export interface WorkProject {
   stage: string;
   current_summary: string;
   latest_summary?: string;
+  display_summary?: string;
   where_to_resume: string;
   decisions: ProjectDecision[];
   completed: string[];
@@ -919,6 +922,8 @@ export interface WorkUpdate {
   report_kind: "checkpoint" | "turn" | "digest" | "handoff" | string;
   title: string;
   summary: string;
+  display_title?: string;
+  display_summary?: string;
   stage: string;
   goal: string;
   decisions: Array<{ key?: string; text: string; supersedes?: string }>;

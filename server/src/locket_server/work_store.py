@@ -39,12 +39,17 @@ LOCAL_HISTORY_GUIDANCE = {
 
 # WP8:上报指引(reporting guidance)的版本与简短中英文说明。变更上报格式时应递增版本号,
 # 从而让 compute_policy_version 变化,在线/离线 Agent 下次调用都会收到 _locket_update。
-REPORTING_RULES_VERSION = "2026-12-1"
+REPORTING_RULES_VERSION = "2026-12-11-session-title-warning"
 REPORTING_GUIDANCE = {
     "zh": "上报用 report(items 或 text)；只写授权范围内的非涉密内容，不写密钥、口令或大段原文；"
+          "单个会话的跟进用 report_kind=conversation，按规范带具体的 session_title，后续沿用同一标题；"
+          "有稳定 session_id 时也传。缺标题仍接收并返回 warnings，后续补齐即可，无需重发。跨会话汇总用 general，省略会话字段。"
           "每条尽量带原话 snippet，便于日后核对；完成后按 sync_policy 增量同步。",
     "en": "Use report(items or text); send only authorized non-sensitive content, never secrets, passwords, or long verbatim source; "
-          "include a verbatim snippet per fact when possible; then continue incremental sync per sync_policy.",
+          "For one chat, set report_kind=conversation and include a specific, stable session_title. "
+          "Include its stable session_id when available. A missing title returns a warning and the report is accepted; "
+          "send the title on future updates without resubmitting. For cross-chat digests use general and omit chat fields. "
+          "Include a verbatim snippet per fact when possible, then continue incremental sync per sync_policy.",
 }
 
 V11_TABLES_SQL = """CREATE TABLE IF NOT EXISTS work_projects (

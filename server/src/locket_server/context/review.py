@@ -192,8 +192,10 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
         data = dict(row)
         for side in ("keep", "drop"):
             data[f"{side}_evidence"] = [dict(e) for e in ctx.repo.q(
-                "SELECT DISTINCT f.id, f.statement, m.source_type, m.source_client"
+                "SELECT DISTINCT f.id, f.statement, m.source_type, m.source_client,"
+                " CASE WHEN f.origin = 'agent_reported' THEN COALESCE(fs.summary, '') ELSE f.statement END AS display_statement"
                 " FROM ctx_fact_entities fe JOIN ctx_facts f ON f.id = fe.fact_id"
+                " LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id"
                 " JOIN ctx_evidence ev ON ev.fact_id = f.id JOIN ctx_materials m ON m.id = ev.material_id"
                 " WHERE fe.entity_id = ? AND f.state IN ('proposed','confirmed','done')"
                 " ORDER BY f.event_at DESC LIMIT 3", (row[f"{side}_id"],),

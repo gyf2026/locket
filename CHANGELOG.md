@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.8] - 2026-12-11
+
+- Show one latest organized summary per Agent conversation in the timeline and conversation list. Open a conversation to browse its earlier summaries, including project conversations from older clients.
+- Accept conversation reports without a title and return a format warning. Use stable session IDs when available and let the organizer match reports with missing session metadata when the evidence supports it.
+- Show model-written summaries in the journal and project history. Backfill older Agent records in batches and keep original reports available for review.
+
 ## [1.5.7] - 2026-12-11
 
 - Show Agent sources and project names together in timeline cards, with direct links to their collections and access to the supporting facts.
@@ -329,7 +335,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.5.7...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.5.8...HEAD
+[1.5.8]: https://github.com/gyf2026/locket/compare/v1.5.7...v1.5.8
 [1.5.7]: https://github.com/gyf2026/locket/compare/v1.5.6...v1.5.7
 [1.1.5]: https://github.com/gyf2026/locket/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/gyf2026/locket/compare/v1.1.3...v1.1.4

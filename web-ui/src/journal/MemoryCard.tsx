@@ -27,6 +27,7 @@ import { editorName, fmtClock, fmtTime, kindLabel, sourceDisplayName, speakerNam
 import { useOverlayLayer } from "../lib/overlay";
 import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
+import { AgentSummary } from "./AgentDialogueCard";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
 
 export interface MemoryCardProps {
@@ -142,9 +143,11 @@ export function MemoryCard({
   const displayKind = isTranscriptCapable ? t("录音记忆") : item.source_kind === "agent" ? t("Agent 记录") :
     item.kind === "observation" ? t("手记") : kindLabel(item.kind, t);
   const speaker = speakerName(item, t);
-  const bodyText = item.body || item.text;
+  const isAgent = item.source_kind === "agent";
+  const title = isAgent ? item.display_title : item.title;
+  const bodyText = isAgent ? item.display_summary || "" : item.body || item.text;
   const bodyLong = bodyText.length > 180 || bodyText.split("\n").length > 6;
-  const details = item.details;
+  const details = isAgent ? undefined : item.details;
   const topics = (item.tags?.topic ?? []).filter((topic) => !projectNames?.includes(topic));
   const people = item.tags?.person ?? [];
   const displaySources =
@@ -285,12 +288,12 @@ export function MemoryCard({
 
         {/* Title & Body */}
         <div className="space-y-1.5">
-          {item.title && !projectNames?.includes(item.title) && (
+          {title && !projectNames?.includes(title) && (
             <h3 className="font-editorial m-0 text-lg font-semibold leading-snug text-[var(--text-primary)]">
-              {item.title}
+              {title}
             </h3>
           )}
-          {bodyText && (
+          {isAgent ? <AgentSummary summary={bodyText} /> : bodyText && (
             <div className="space-y-1">
               <p
                 className={`m-0 max-w-[68ch] whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]/95 ${

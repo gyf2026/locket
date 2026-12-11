@@ -30,6 +30,7 @@ import { useI18n } from "../i18n";
 import { ApiError, apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
+import { factDisplayText } from "./journalContent";
 
 export interface ContextViewProps {
   params?: URLSearchParams;
@@ -62,6 +63,7 @@ interface MergeCandidateFact {
   id: number;
   type: string;
   statement: string;
+  display_statement?: string;
   state: string;
   event_at: string;
 }
@@ -83,6 +85,7 @@ interface FactHit {
   id: number;
   type: string;
   statement: string;
+  display_statement?: string;
   state: string;
   origin: string;
   event_at: string;
@@ -105,7 +108,7 @@ interface EntityBrief {
   attrs?: Record<string, unknown>;
   aliases?: string[];
   aliases_all?: Array<{ alias: string; confirmed: boolean }>;
-  last_fact?: { id: number; statement: string; event_at: string };
+  last_fact?: { id: number; statement: string; display_statement?: string; event_at: string };
 }
 
 interface Resolution {
@@ -1259,7 +1262,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
           </div>
         ) : (
           <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
-            {fact.statement}
+            {factDisplayText(fact, t("暂无整理后的摘要"))}
           </p>
         )}
 
@@ -1675,7 +1678,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                               <span>{fmtTime(f.event_at, lang)}</span>
                             </div>
                             <p className="m-0 whitespace-pre-wrap leading-relaxed text-[var(--text-primary)]">
-                              {f.statement}
+                              {factDisplayText(f, t("暂无整理后的摘要"))}
                             </p>
                           </div>
                         ))}
@@ -1735,7 +1738,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                       >
                         <span className="font-medium">{cand.name}</span> ({entityKindLabel(cand.kind, t)})
                         {cand.attrs ? <span className="break-all"> {JSON.stringify(cand.attrs)}</span> : ""}
-                        {cand.last_fact ? ` · ${cand.last_fact.statement}` : ""}
+                        {cand.last_fact ? ` · ${factDisplayText(cand.last_fact, t("暂无整理后的摘要"))}` : ""}
                       </button>
                     ))}
                   </div>
@@ -1994,7 +1997,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                   {ent.last_fact && (
                     <div className="break-words text-xs text-[var(--text-muted)]">
                       {t("最近事实：")}
-                      {ent.last_fact.statement}（{fmtTime(ent.last_fact.event_at, lang)}）
+                      {factDisplayText(ent.last_fact, t("暂无整理后的摘要"))}（{fmtTime(ent.last_fact.event_at, lang)}）
                     </div>
                   )}
 

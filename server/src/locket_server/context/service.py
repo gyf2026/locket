@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import re
 import sqlite3
 import time as _time
+import unicodedata
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
@@ -146,6 +148,9 @@ class ContextService:
         sensitivity: str = "normal",
         client: str = "",
         source_type: str = "agent",
+        session_id: str = "",
+        session_title: str = "",
+        report_kind: str = "general",
     ) -> dict[str, Any]:
         """提交观察。items 与 text 一律写成待整理的 ctx_materials(organize_state='pending')。
 
@@ -159,6 +164,28 @@ class ContextService:
             raise InvalidInput(f"一次最多上报 {MAX_ITEMS} 条")
         if sensitivity not in SENSITIVITIES:
             raise InvalidInput(f"sensitivity 只能是 {list(SENSITIVITIES)}")
+        if report_kind not in ("general", "conversation"):
+            raise InvalidInput("report_kind 只能是 general 或 conversation")
+        session_id = session_id.strip()
+        session_title = sanitize_text(" ".join(session_title.split()))[0].strip()
+        is_conversation = report_kind == "conversation" or bool(session_id or session_title)
+        feedback: dict[str, Any] = {}
+        if is_conversation:
+            if source_type != "agent":
+                raise InvalidInput("会话信息仅用于 Agent 上报")
+            if not session_title:
+                feedback["warnings"] = [{
+                    "code": "missing_session_title",
+                    "field": "session_title",
+                    "message": "提交不规范：缺少会话标题。本次可照常入库；后续请沿用同一会话标题。 "
+                               "Submission format warning: session_title is missing. Reuse the same title on future reports.",
+                }]
+            if len(session_id) > 200:
+                raise InvalidInput("session_id 最多 200 个字符")
+            if not session_id and session_title:
+                title_key = unicodedata.normalize("NFKC", session_title).casefold()
+                session_id = "title:" + hashlib.sha256(title_key.encode()).hexdigest()
+            session_title = session_title[:120]
         now = self._now()
         occurred = self._time(occurred_at, "occurred_at") or now
         if occurred > now + FUTURE_SLACK:
@@ -200,7 +227,7 @@ class ContextService:
         if not accepted and not text.strip():
             return {
                 "material_id": None, "duplicate": False, "received_at": self._ts(to_iso(now)),
-                "organize": "none", "items": items_out,
+                "organize": "none", "items": items_out, **feedback,
             }
 
         # items 以 "[type] statement"(附实体线索)形式拼入材料正文,作为整理模型的强提示。
@@ -224,6 +251,8 @@ class ContextService:
         if source_type == "agent" and occurred_at is None and not text.strip() and all(it["event_at"] for it in accepted):
             occurred = max(it["event_at"] for it in accepted)
             dedup_extra = historical_report_signature(mat_sens, granted_scopes, reported_items)
+        if is_conversation:
+            dedup_extra = json.dumps([session_id, dedup_extra], ensure_ascii=False)
         with self.store._tx() as c:
             mid, created = self.repo.insert_material(
                 c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
@@ -238,9 +267,15 @@ class ContextService:
                     "received_at": self._ts(to_iso(now)),
                     "organize": "pending",
                     "items": items_out,
+                    **feedback,
                 }
             if source_type == "agent":
                 self.store._touch_sync_report_tx(c, p.name, to_iso(now))
+                c.execute(
+                    "INSERT INTO ctx_agent_report_summaries(material_id, session_id, title_hint, is_conversation)"
+                    " VALUES (?, ?, ?, ?)",
+                    (mid, session_id, session_title, is_conversation),
+                )
         self._index_pending()
         return {
             "material_id": mid,
@@ -248,6 +283,7 @@ class ContextService:
             "received_at": self._ts(to_iso(now)),
             "organize": "pending",
             "items": items_out,
+            **feedback,
         }
 
     def create_manual_fact(self, p: Principal, item: dict[str, Any]) -> dict[str, Any]:
@@ -673,9 +709,13 @@ class ContextService:
         rows = self.repo.q(
             "SELECT mc.*, fa.type AS a_type, fa.statement AS a_statement, fa.state AS a_state,"
             " fa.event_at AS a_event_at, fb.type AS b_type, fb.statement AS b_statement,"
+            " CASE WHEN fa.origin = 'agent_reported' THEN COALESCE(sa.summary, '') ELSE fa.statement END AS a_display,"
+            " CASE WHEN fb.origin = 'agent_reported' THEN COALESCE(sb.summary, '') ELSE fb.statement END AS b_display,"
             " fb.state AS b_state, fb.event_at AS b_event_at"
             " FROM ctx_merge_candidates mc JOIN ctx_facts fa ON fa.id = mc.fact_a_id"
             " JOIN ctx_facts fb ON fb.id = mc.fact_b_id"
+            " LEFT JOIN ctx_agent_fact_summaries sa ON sa.fact_id = fa.id"
+            " LEFT JOIN ctx_agent_fact_summaries sb ON sb.fact_id = fb.id"
             " WHERE mc.status = 'pending' ORDER BY mc.id DESC LIMIT ?",
             (max(1, min(int(limit), 200)),),
         )
@@ -683,9 +723,9 @@ class ContextService:
             "id": int(r["id"]), "category": r["category"], "similarity": round(float(r["similarity"]), 4),
             "created_at": self._ts(r["created_at"]),
             "fact_a": {"id": int(r["fact_a_id"]), "type": r["a_type"], "statement": r["a_statement"],
-                       "state": r["a_state"], "event_at": self._ts(r["a_event_at"])},
+                       "display_statement": r["a_display"], "state": r["a_state"], "event_at": self._ts(r["a_event_at"])},
             "fact_b": {"id": int(r["fact_b_id"]), "type": r["b_type"], "statement": r["b_statement"],
-                       "state": r["b_state"], "event_at": self._ts(r["b_event_at"])},
+                       "display_statement": r["b_display"], "state": r["b_state"], "event_at": self._ts(r["b_event_at"])},
         } for r in rows]
         return {"items": items}
 
@@ -844,6 +884,9 @@ class ContextService:
             "origin": row["origin"], "event_at": self._ts(row["event_at"]), "received_at": self._ts(row["received_at"]),
             "entities": ents, "evidence_ids": ev,
         }
+        if row["origin"] == "agent_reported":
+            display = self.repo.one("SELECT summary FROM ctx_agent_fact_summaries WHERE fact_id = ?", (fid,))
+            out["display_statement"] = display["summary"] if display else ""
         if row["due_at"]:
             out["due_at"] = self._ts(row["due_at"])
         if row["sensitivity"] == "sensitive":

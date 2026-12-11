@@ -97,13 +97,17 @@ class Resolver:
         clause, params = vis.clause("f")
         states = "'confirmed','done'" if formal else "'proposed','confirmed','disputed','done'"
         last = self.repo.one(
-            "SELECT f.id, f.statement, f.event_at FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id"
+            "SELECT f.id, f.statement, f.event_at, f.origin, fs.summary FROM ctx_facts f"
+            " JOIN ctx_fact_entities fe ON fe.fact_id = f.id"
+            " LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id"
             f" WHERE fe.entity_id = ? AND f.state IN ({states}) AND {clause}"
             " ORDER BY f.event_at DESC LIMIT 1",
             [eid, *params],
         )
         if last:
             out["last_fact"] = {"id": last["id"], "statement": last["statement"][:80], "event_at": last["event_at"]}
+            if last["origin"] == "agent_reported":
+                out["last_fact"]["display_statement"] = (last["summary"] or "")[:80]
         return out
 
     def _has_visible_or_no_facts(self, eid: int, vis: Visibility) -> bool:

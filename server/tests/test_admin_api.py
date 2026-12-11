@@ -836,6 +836,71 @@ def test_cross_day_timeline_orders_and_filters_before_paging(rt: Runtime) -> Non
     assert [item["memory"]["text"] for item in organized] == ["最近场景记录", "旧场景记录"]
 
 
+def test_agent_display_surfaces_wait_for_model_summaries(rt: Runtime) -> None:
+    import json
+
+    from locket_server.context.session_summaries import organize_session_summaries
+    from locket_server.llm import ChatReply
+
+    now = utcnow()
+    agent = Principal("display-agent", frozenset({"read", "write"}))
+    work = rt.store.add_work_update(
+        source_name=agent.name, project="发布", title="[progress] work-title",
+        summary="[progress] raw-work", occurred_at=now,
+    )
+    source = rt.store.ensure_source(agent.name, "agent")
+    memory = rt.store.add_memory(source, "observation", "[note] raw-memory", title="[note] memory-title")
+    material = rt.service.context.report(agent, text="[note] raw-material")
+    with rt.store._tx() as conn:
+        conn.execute("UPDATE ctx_materials SET organize_state = 'done' WHERE id = ?", (material["material_id"],))
+        fact = rt.service.context.repo.insert_fact(
+            conn, type="progress", statement="[progress] raw-fact", topic_key="", event_at=now,
+            due_at=None, received_at=now, state="confirmed", origin="agent_reported", sensitivity="normal",
+            supersedes=None, conflict_of=None, owner_token=agent.name, source_client=agent.name,
+            entity_ids=[], material_id=None, organized=True, now=now, actor=agent.name,
+        )
+    client = local(rt)
+    base = "/api/admin"
+    timeline = f"{base}/journal/timeline"
+    project = f"{base}/projects/detail"
+    project_query = {"id": work["project_id"]}
+    summaries = {
+        "raw-work": "发布准备工作已完成。",
+        "raw-memory": "记录了客户的反馈。",
+        "raw-material": "梳理了后续需要确认的事项。",
+        "raw-fact": "已通过最后一轮检查。",
+    }
+
+    def displayed_timeline():
+        return {row["id"]: row["body"] for row in client.get(timeline).json()["items"]}
+
+    assert all(not body for body in displayed_timeline().values())
+    before = client.get(project, params=project_query).json()
+    assert before["project"]["display_summary"] == before["updates"][0]["display_summary"] == ""
+    assert before["updates"][0]["summary"] == "[progress] raw-work"
+
+    class SummaryChat:
+        def chat(self, messages):
+            report = json.loads(messages[1]["content"])["report"]
+            summary = next(value for key, value in summaries.items() if key in report)
+            return ChatReply(json.dumps({"topic": "整理后的标题", "summary": summary}, ensure_ascii=False))
+
+    for _ in range(2):
+        organize_session_summaries(rt.store, SummaryChat(), now)
+    assert displayed_timeline() == {
+        work["memory_id"]: summaries["raw-work"], f"m:{memory}": summaries["raw-memory"],
+        f"a:{material['material_id']}": summaries["raw-material"], f"f:{fact}": summaries["raw-fact"],
+    }
+    detail = client.get(project, params=project_query).json()
+    assert detail["project"]["display_summary"] == detail["updates"][0]["display_summary"] == summaries["raw-work"]
+    row = client.get(f"{base}/items", params={"ids": work["memory_id"]}).json()["items"][0]
+    assert row["display_summary"] == summaries["raw-work"] and row["display_title"] == "整理后的标题"
+    materials = client.get(f"{base}/journal/agent-materials").json()["items"]
+    assert {row["display_summary"] for row in materials} == {summaries[key] for key in summaries if key != "raw-fact"}
+    facts = client.get(f"{base}/context/facts", params={"types": "progress"}).json()["hits"]
+    assert [(row["id"], row["display_statement"]) for row in facts] == [(fact, summaries["raw-fact"])]
+
+
 def test_project_timeline_rows_link_to_their_agent_and_project_collections(rt: Runtime) -> None:
     now = utcnow()
     agent = Principal("agent-stable", frozenset({"read", "write"}))
@@ -889,14 +954,149 @@ def test_agent_index_limits_preview_to_latest_per_topic_and_keeps_history(rt: Ru
     assert [bucket["agent"] for bucket in overview] == ["agent-a", "agent-b"]
     assert overview[0]["count"] == 8 and len(overview[0]["items"]) == 5
     project = next(item for item in overview[0]["items"] if item["title"] == "项目 5")
-    assert project["summary"] == "进展 5"
+    assert project["summary"] == ""
     history = c.get(endpoint, params={"agent": "agent-a", "kind": "project", "topic": project["topic"]}).json()["items"]
-    assert [item["summary"] for item in history] == ["进展 5", "延迟补报的早期进展"]
+    assert [item["summary"] for item in history] == ["", ""]
+    assert [item["body"].splitlines()[0] for item in history] == ["进展 5", "延迟补报的早期进展"]
     assert c.get(endpoint, params={"kind": "dialogue"}).json()["items"][0]["summary"] == "周末出游的新安排"
     broad_token = rt.store.add_token("agent-index-admin", ["read", "admin"])
     limited = remote(rt).get(endpoint, params={"agent": "agent-a"},
                              headers={"Authorization": f"Bearer {broad_token}"}).json()
     assert len(limited["items"]) == 7
+
+
+def test_dialogues_share_a_latest_session_and_model_written_history(rt: Runtime) -> None:
+    import json
+
+    from locket_server.llm import ChatReply
+
+    now = utcnow()
+    agent = Principal("windows-agent", frozenset({"read", "write"}))
+    other = Principal("mac-agent", agent.scopes)
+    for source, at, marker in (
+        (agent.name, now - timedelta(minutes=2), "raw-old"),
+        (agent.name, now - timedelta(minutes=1), "raw-middle"),
+        (other.name, now - timedelta(minutes=1), "raw-other"),
+    ):
+        rt.store.add_work_update(
+            source_name=source, project="项目", summary=marker, occurred_at=at,
+            report_kind="turn", session_id="same-id", title="发布准备",
+        )
+    report = rt.service.context.report(
+        agent, items=[{"type": "progress", "statement": "raw-new", "entities": [{"name": "项目", "kind": "project"}]}],
+        occurred_at=now.isoformat(), client="Windows", session_id="same-id", session_title="发布准备",
+    )
+    replay = rt.service.context.report(
+        agent, items=[{"type": "progress", "statement": "raw-new", "entities": [{"name": "项目", "kind": "project"}]}],
+        occurred_at=now.isoformat(), client="Windows", session_id="same-id", session_title="发布准备",
+    )
+    assert replay["duplicate"] and replay["material_id"] == report["material_id"]
+    summaries = {
+        "raw-old": "列出了发布前需要检查的内容。",
+        "raw-middle": "安装和启动都已验证，还需要复查更新过程。",
+        "raw-new": "更新过程已通过检查，发布前的验证都做完了。",
+        "raw-other": "整理了另一台电脑的安装步骤。",
+    }
+
+    class SummaryChat:
+        def chat(self, messages):
+            if "你为用户整理一条 Agent 会话进展" not in messages[0]["content"]:
+                return ChatReply('{"items":[]}')
+            raw = json.loads(messages[1]["content"])["report"]
+            summary = next(value for marker, value in summaries.items() if marker in raw)
+            return ChatReply(json.dumps({"topic": "发布准备", "summary": summary}, ensure_ascii=False))
+
+    organizer = rt.context_organizer
+    organizer.chat = SummaryChat()
+    organizer.tick(now)
+    organizer.tick(now)
+
+    client = local(rt)
+    timeline_url = "/api/admin/journal/timeline"
+    rows = client.get(timeline_url, params={"kind": "dialogue"}).json()["items"]
+    assert [(row["agent"]["id"], row["dialogue"]["topic"], row["body"]) for row in rows] == [
+        (agent.name, "same-id", summaries["raw-new"]),
+        (other.name, "same-id", summaries["raw-other"]),
+    ]
+    assert client.get(timeline_url, params={"kind": "dialogue", "q": "发布准备", "limit": 1}).json()["has_more"]
+    all_rows = client.get(timeline_url).json()["items"]
+    assert [row["id"] for row in all_rows] == [row["id"] for row in rows]
+    agents_url = "/api/admin/journal/agents"
+    latest = client.get(agents_url, params={"kind": "dialogue", "agent": agent.name}).json()["items"]
+    assert [row["summary"] for row in latest] == [summaries["raw-new"]]
+    history = client.get(agents_url, params={"kind": "dialogue", "agent": agent.name, "topic": "same-id"}).json()["items"]
+    assert [row["summary"] for row in history] == [summaries[key] for key in ("raw-new", "raw-middle", "raw-old")]
+    token = rt.store.add_token("session-memory-reader", ["admin", "memory:read"])
+    limited = remote(rt).get(timeline_url, params={"kind": "dialogue"}, headers={"Authorization": f"Bearer {token}"})
+    assert limited.json()["items"] == []
+
+    rt.service.context.report(agent, text="刚收到的更新", session_id="same-id", session_title="发布准备")
+    latest = client.get(agents_url, params={"kind": "dialogue", "agent": agent.name}).json()["items"]
+    assert [row["summary"] for row in latest] == [summaries["raw-new"]]
+    assert client.get(timeline_url, params={"kind": "dialogue"}).json()["items"][0]["body"] == summaries["raw-new"]
+
+
+def test_agent_project_history_uses_a_summary_of_only_that_projects_reports(rt: Runtime) -> None:
+    import json
+
+    from locket_server.context.session_summaries import organize_project_summaries
+    from locket_server.llm import ChatReply
+
+    agent = Principal("multi-project", frozenset({"read", "write"}))
+    report = rt.service.context.report(agent, items=[
+        {"type": "progress", "statement": "raw-publish", "entities": [{"kind": "project", "name": "发布"}]},
+        {"type": "progress", "statement": "raw-import", "entities": [{"kind": "project", "name": "导入"}]},
+    ])
+    with rt.store._tx() as conn:
+        conn.execute("UPDATE ctx_materials SET organize_state = 'done' WHERE id = ?", (report["material_id"],))
+    replies = {"发布": ("raw-publish", "版本已经发出。"), "导入": ("raw-import", "导入问题已修复。")}
+
+    class SummaryChat:
+        def chat(self, messages):
+            payload = json.loads(messages[1]["content"])
+            expected_report, summary = replies[payload["title"]]
+            assert payload["report"] == expected_report
+            return ChatReply(json.dumps({"topic": payload["title"], "summary": summary}, ensure_ascii=False))
+
+    organize_project_summaries(rt.store, SummaryChat(), utcnow())
+    client = local(rt)
+    for project, (_, summary) in replies.items():
+        rows = client.get("/api/admin/journal/agents", params={
+            "agent": agent.name, "kind": "project", "topic": project,
+        }).json()["items"]
+        assert [(row["summary"], row.get("body")) for row in rows] == [(summary, None)]
+
+
+def test_conversation_reports_warn_about_missing_titles_and_can_group_without_an_id(rt: Runtime) -> None:
+    agent = Principal("title-agent", frozenset({"read", "write"}))
+    other = Principal("other-title-agent", agent.scopes)
+    report = rt.service.context.report
+    missing = report(agent, text="会话内容", report_kind="conversation", session_title="  ")
+    assert missing["material_id"] and missing["organize"] == "pending"
+    assert missing["warnings"][0]["code"] == "missing_session_title"
+    id_only = report(agent, text="会话内容", session_id="chat-1")
+    assert id_only["material_id"] and id_only["warnings"][0]["code"] == "missing_session_title"
+    report(agent, text="第一次上报", report_kind="conversation", session_title="发布  Ａ")
+    report(agent, text="第二次上报", report_kind="conversation", session_title=" 发布 a ")
+    report(other, text="另一个 Agent", report_kind="conversation", session_title="发布 a")
+    report(agent, text="同名会话一", session_id="chat-1", session_title="发布 a")
+    report(agent, text="同名会话二", session_id="chat-2", session_title="发布 a")
+    assert "warnings" not in report(agent, text="跨会话汇总仍可上报")
+
+    client = local(rt)
+    endpoint = "/api/admin/journal/agents"
+    filters = {"agent": agent.name, "kind": "dialogue"}
+    groups = client.get(endpoint, params=filters).json()["items"]
+    assert len(groups) == 3
+    assert {row["topic"] for row in groups if not row["topic"].startswith("title:")} == {"chat-1", "chat-2"}
+    title_group = next(row for row in groups if row["topic"].startswith("title:"))
+    history = client.get(endpoint, params={**filters, "topic": title_group["topic"]}).json()["items"]
+    assert {row["body"] for row in history} == {"第一次上报", "第二次上报"}
+    other_history = client.get(endpoint, params={"agent": other.name, "kind": "dialogue",
+                                               "topic": title_group["topic"]}).json()["items"]
+    assert [row["body"] for row in other_history] == ["另一个 Agent"]
+    ambiguous = client.get(endpoint, params={"kind": "dialogue", "topic": title_group["topic"]})
+    assert ambiguous.status_code == 400
 
 
 def test_recording_source_filter_matches_associated_devices(rt: Runtime) -> None:
@@ -1016,6 +1216,7 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
         "work": ["work:read"],
         "todos": ["work:read", "commitments:read"],
         "memory": ["memory:read"],
+        "writer": ["memory:write"],
     }
     tokens = {name: rt.store.add_token(f"parity-{name}", scope) for name, scope in scopes.items()}
     app = create_app(rt)
@@ -1061,6 +1262,9 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
         for offset in (0, 1):
             got = await mcp_call("work", "list_project_history", {"project_id": project["slug"], "limit": 1, "cursor": f"o:{offset}"})
             view = (await web.get("/api/admin/projects/detail", params={"id": project["id"], "limit": 1, "offset": offset})).json()
+            assert view["project"].pop("display_summary") == ""
+            for update in view["updates"]:
+                assert update.pop("display_title") == update.pop("display_summary") == ""
             assert (got["project"], got["items"], got["has_more"]) == (view["project"], view["updates"], view["has_more"])
             assert got["items"][0]["summary"] == ("当前更新", "迟到的历史更新")[offset]
         await mcp_call("memory", "list_project_history", {}, denied=True)
@@ -1083,3 +1287,10 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
         got = await mcp_call("memory", "list_agent_conversations", common)
         assert [row["topic"] for row in got["items"]] == ["出游"]
         await mcp_call("work", "list_agent_conversations", {}, denied=True)
+        missing = await mcp_call("writer", "report", {"report_kind": "conversation", "text": "收到新的回复"})
+        assert missing["material_id"] and missing["organize"] == "pending"
+        assert missing["warnings"][0]["code"] == "missing_session_title"
+        result = await mcp_call("writer", "report", {
+            "report_kind": "conversation", "session_title": "发布前检查", "text": "收到新的回复",
+        })
+        assert result["material_id"] and result["organize"] == "pending"

@@ -398,7 +398,7 @@ export function MemoryInspectorDrawer({
               <span>{fmtTime(item.time, lang)}</span>
             </div>
             <div className="font-editorial truncate text-lg font-semibold text-[var(--text-primary)]">
-              {item.title || t("记忆详情")}
+              {(item.source_kind === "agent" ? item.display_title : item.title) || t("记忆详情")}
             </div>
           </div>
         ) : (
@@ -617,8 +617,13 @@ export function MemoryInspectorDrawer({
           {activeTab === "correct" && (
             <form id="lk-inspector-correct" onSubmit={handleCorrectSubmit} className="space-y-4">
               <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/45 p-3 text-xs leading-relaxed text-[var(--text-muted)]">
-                {item.title && <div className="font-medium text-[var(--text-primary)]">{item.title}</div>}
-                <div className="mt-1 line-clamp-4 whitespace-pre-wrap break-words">{item.body || item.text}</div>
+                {(item.source_kind === "agent" ? item.display_title : item.title) &&
+                  <div className="font-medium text-[var(--text-primary)]">
+                    {item.source_kind === "agent" ? item.display_title : item.title}
+                  </div>}
+                <div className="mt-1 line-clamp-4 whitespace-pre-wrap break-words">
+                  {item.source_kind === "agent" ? item.display_summary || t("暂无整理后的摘要") : item.body || item.text}
+                </div>
               </div>
 
               <div className="space-y-1.5">

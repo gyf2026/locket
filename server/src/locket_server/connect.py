@@ -552,7 +552,7 @@ def _prompt_zh(
         if can_sensitive_read:
             lines.append("- 你拥有 `sensitive:read` 权限，可在已有类别读取权限的范围内查阅敏感事实与依据。")
     if can_memory_read:
-        lines.append("- 用 `list_agent_conversations` 查 Agent 的非项目对话主题及其历史。")
+        lines.append("- 用 `list_agent_conversations` 查 Agent 会话（含与项目相关的会话）的最新摘要与历史。")
     if can_transcript_read:
         conv_note = "；读取某条交谈或摘要对应的原话与说话人用 `get_conversation`" if can_memory_read else ""
         lines.append(f"- 用 `search_transcript` 搜索原始或校对后的语音转写{conv_note}。")
@@ -563,6 +563,7 @@ def _prompt_zh(
         )
         if can_memory_write:
             lines.append("- 有 `memory:write` 时，也可用 `report(text=...)` 提交待后台整理的摘要。")
+        lines.append("- 跟进单个会话时，用 `report_kind='conversation'` 并按规范带具体的 `session_title`；有客户端提供的稳定 `session_id` 时也一并传。缺标题仍接收并返回 `warnings`，后续补齐即可，无需重发。跨会话汇总用 `report_kind='general'` 并省略会话字段。")
         if can_sensitive_write:
             lines.append("- 你拥有 `sensitive:write` 权限：涉及健康、财务、证件等隐私数据时，由你自行判断是否标记 `sensitivity='sensitive'` 上报。")
         else:
@@ -684,7 +685,7 @@ def _prompt_en(
         if can_sensitive_read:
             lines.append("- With `sensitive:read`, you may read sensitive facts and evidence in categories you can read.")
     if can_memory_read:
-        lines.append("- Use `list_agent_conversations` to browse non-project Agent conversations and their history.")
+        lines.append("- Use `list_agent_conversations` to browse Agent conversations (including project-related ones), with their latest summaries and history.")
     if can_transcript_read:
         conv_hint = " Use `get_conversation` to verify conversation quotes and speakers." if can_memory_read else ""
         lines.append(f"- Use `search_transcript` to search original and corrected speech transcripts.{conv_hint}")
@@ -695,6 +696,7 @@ def _prompt_en(
         )
         if can_memory_write:
             lines.append("- With `memory:write`, you can also submit summaries using `report(text=...)` for background organization.")
+        lines.append("- For a follow-up from one chat, set `report_kind='conversation'` and include its specific `session_title` and stable `session_id` when available. A missing title is accepted with `warnings`; include it on future reports without resubmitting. For cross-chat digests use `report_kind='general'` and omit both session fields.")
         if can_sensitive_write:
             lines.append("- You hold `sensitive:write`: decide when private/health/financial facts should be reported with `sensitivity='sensitive'`.")
         else:

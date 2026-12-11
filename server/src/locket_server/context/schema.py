@@ -25,6 +25,43 @@ FACT_TYPE_CATEGORY = {
 FACT_TYPES = tuple(FACT_TYPE_CATEGORY)
 FACT_CATEGORIES = tuple(dict.fromkeys(FACT_TYPE_CATEGORY.values()))
 
+AGENT_SESSION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ctx_agent_report_summaries (
+    material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL DEFAULT '',
+    is_conversation INTEGER NOT NULL DEFAULT 0,
+    title_hint TEXT NOT NULL DEFAULT '',
+    topic TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    retry_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS work_agent_session_summaries (
+    update_id INTEGER PRIMARY KEY REFERENCES work_updates(id) ON DELETE CASCADE,
+    topic TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    retry_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ctx_agent_project_summaries (
+    material_id INTEGER NOT NULL REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    project_key TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    retry_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (material_id, project_key)
+);
+CREATE TABLE IF NOT EXISTS ctx_agent_memory_summaries (
+    memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+    topic TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    retry_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ctx_agent_fact_summaries (
+    fact_id INTEGER PRIMARY KEY REFERENCES ctx_facts(id) ON DELETE CASCADE,
+    topic TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    retry_at TEXT NOT NULL DEFAULT ''
+);
+"""
+
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS ctx_materials (
     id INTEGER PRIMARY KEY,
@@ -227,4 +264,4 @@ CREATE TABLE IF NOT EXISTS ctx_agent_conversations (
     topic TEXT NOT NULL,
     summary TEXT NOT NULL
 );
-"""
+""" + AGENT_SESSION_SCHEMA

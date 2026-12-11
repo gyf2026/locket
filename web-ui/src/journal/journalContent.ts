@@ -22,6 +22,7 @@ export interface FocusItem {
 export interface JournalFact {
   id: number;
   statement: string;
+  display_statement?: string;
   event_at: string;
   state: string;
 }
@@ -33,6 +34,7 @@ export interface AgentMaterial {
   received_at: string;
   title?: string | null;
   body: string;
+  display_summary?: string;
   state: "pending" | "failed" | "done";
   fact_ids: number[];
 }
@@ -54,7 +56,14 @@ export function factHash(id: number): string {
 }
 
 export function memoryPreview(item: MemoryItem): { title: string; excerpt: string } {
+  if (item.source_kind === "agent") {
+    return { title: item.display_title || item.source, excerpt: item.display_summary || "" };
+  }
   const body = (item.body || item.text || "").trim();
   const title = item.title?.trim() || body.split("\n")[0] || "";
   return { title, excerpt: body.startsWith(title) ? body.slice(title.length).trim() : body };
+}
+
+export function factDisplayText(fact: { statement: string; display_statement?: string }, pending: string): string {
+  return (fact.display_statement ?? fact.statement) || pending;
 }

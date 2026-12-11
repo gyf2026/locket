@@ -38,7 +38,7 @@ import type { DayResponse, MemoryItem, SegmentsResponse } from "../lib/types";
 import { navigateTo } from "../router";
 import { TranscriptionFailures } from "../console/TranscriptionFailures";
 import { AgentMaterialCard } from "./AgentMaterialsView";
-import { AGENT_MATERIALS_PATH, factHash, type AgentMaterial, type JournalFact, type JournalPage } from "./journalContent";
+import { AGENT_MATERIALS_PATH, factDisplayText, factHash, type AgentMaterial, type JournalFact, type JournalPage } from "./journalContent";
 import { AudioUploadModal } from "./AudioUploadModal";
 import { BatchTagModal } from "./BatchTagModal";
 import { MemoryCard } from "./MemoryCard";
@@ -1085,7 +1085,7 @@ export function TimelineView({
           ) : "fact" in row ? (
             <Card key={row.id} subtitle={fmtClock(row.time, lang)} actions={<Badge>{timelineFactLabel(row.fact, t)}</Badge>}>
               <a href={factHash(row.fact.id)} className="block whitespace-pre-wrap break-words text-sm hover:text-[var(--accent-fg)] hover:underline">
-                {row.fact.statement}
+                {factDisplayText(row.fact, t("暂无整理后的摘要"))}
               </a>
             </Card>
           ) : (

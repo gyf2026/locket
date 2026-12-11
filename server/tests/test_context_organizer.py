@@ -218,3 +218,32 @@ def test_agent_conversation_requires_grounding_and_reuses_topic(svc):
     assert organizer.run_once()["organized"] == 1
     assert "周末安排" in other.calls[0][1]["content"]
     assert len(svc.repo.q("SELECT * FROM ctx_agent_conversations")) == 1
+
+
+def test_missing_session_metadata_uses_a_grounded_match_from_the_same_agent(svc):
+    agent = Principal("windows", frozenset({"work:write"}))
+    other = Principal("mac", agent.scopes)
+    for reporter, title in ((agent, "Windows 更新验证"), (other, "其他来源的会话")):
+        svc.report(reporter, items=[{"type": "progress", "statement": "第一轮验证通过"}],
+                   session_id="same-id", session_title=title)
+    follow_up = "刚才这轮 Windows 更新验证已通过"
+    missing = svc.report(agent, items=[{"type": "progress", "statement": follow_up}], report_kind="conversation")
+    chat = FakeChat({"items": [], "conversation": {
+        "topic": "验证完成", "summary": "Windows 已通过更新验证。", "snippet": follow_up, "match_index": 0,
+    }})
+    ContextOrganizer(svc, chat).run_once()
+    assert "Windows 更新验证" in chat.calls[-1][1]["content"]
+    assert "其他来源的会话" not in chat.calls[-1][1]["content"]
+    row = svc.repo.one("SELECT topic_key, topic FROM ctx_agent_conversations WHERE material_id = ?",
+                       (missing["material_id"],))
+    assert tuple(row) == ("same-id", "Windows 更新验证")
+
+    unrelated = svc.report(agent, items=[{"type": "progress", "statement": "新会话测试"}],
+                           report_kind="conversation")
+    chat = FakeChat({"items": [], "conversation": {
+        "topic": "Windows 更新验证", "summary": "开始了另一轮测试。", "snippet": "新会话测试",
+    }})
+    ContextOrganizer(svc, chat).run_once()
+    row = svc.repo.one("SELECT topic_key FROM ctx_agent_conversations WHERE material_id = ?",
+                       (unrelated["material_id"],))
+    assert row["topic_key"] != "same-id"

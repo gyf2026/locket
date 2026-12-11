@@ -250,3 +250,4 @@ class ContextRepo:
         c.execute("INSERT INTO ctx_facts_fts(rowid, statement) VALUES (?, ?)", (fact_id, statement))
         c.execute("DELETE FROM ctx_vectors WHERE kind = 'fact' AND ref_id = ?", (fact_id,))
         c.execute("UPDATE ctx_facts SET statement = ? WHERE id = ?", (statement, fact_id))
+        c.execute("DELETE FROM ctx_agent_fact_summaries WHERE fact_id = ?", (fact_id,))

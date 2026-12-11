@@ -42,6 +42,7 @@ Query on demand — do not dump full history at session start.
     - `event_at`: ISO 8601 timestamp of when the event actually happened (must not be in the future; future appointments/deadlines belong in `due_at`).
     - `topic_key`: stable identifier for the same recurring/reschedulable item so updates detect conflicts accurately.
   - `text`: freeform material for background organization. The response returns `organize='pending'` (a return value, not a parameter).
+  - For an update from one chat, set `report_kind="conversation"` and include its specific `session_title` and stable `session_id` when available. Locket accepts reports without a title and returns `warnings`; include the title on future updates without resubmitting. The organizer writes the display summary and can associate a report without session metadata with an existing chat when the report provides enough evidence. For cross-chat digests use `report_kind="general"` and omit both session fields.
   - Both `items` and `text` are written to a pending material and only become `proposed` facts after organization. If an entity is `ambiguous`, retry that item with the chosen `entities[].id` after asking the user.
 - **Sensitive data (`sensitive:write` / `sensitive:read` / `sensitive:edit`)**:
   - Decide by context when private health, financial, credential-adjacent personal, or intimate facts should carry `sensitivity="sensitive"`.

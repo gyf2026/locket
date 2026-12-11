@@ -14,7 +14,8 @@ import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import type { CommitmentsResponse, CommitmentItem, WorkProject, WorkUpdate } from "../lib/types";
 import { navigateTo } from "../router";
-import { factHash, factsForTodosHash, type JournalFact, type OpenMemory } from "./journalContent";
+import { factDisplayText, factHash, factsForTodosHash, type JournalFact, type OpenMemory } from "./journalContent";
+import { AgentSummary } from "./AgentDialogueCard";
 import { TimelineRail } from "./JournalTimeline";
 
 const PAGE_SIZE = 30;
@@ -57,7 +58,7 @@ function StructuredTodos({ category, done }: { category: "my_todos" | "their_com
       {facts.map((item) => <li key={item.id}>
         <button type="button" onClick={() => navigateTo(factHash(item.id))}
           className="flex w-full items-center gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]">
-          <span className="min-w-0 flex-1 break-words text-sm">{item.statement}</span>
+          <span className="min-w-0 flex-1 break-words text-sm">{factDisplayText(item, t("暂无整理后的摘要"))}</span>
           {item.state === "proposed" && <Badge tone="warn">{t("待确认")}</Badge>}
           <span className="shrink-0 text-xs text-[var(--text-muted)]">{fmtTime(item.event_at, lang)}</span>
           <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -159,7 +160,7 @@ export function JournalTodos({ refreshSignal, onOpenMemory }: { refreshSignal: n
 interface ProjectEntity {
   id: number;
   name: string;
-  last_fact?: { statement: string; event_at: string };
+  last_fact?: { statement: string; display_statement?: string; event_at: string };
 }
 
 interface ProjectDetail {
@@ -233,7 +234,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
         {history.items.length ? <TimelineRail
           entries={history.items.map((item) => ({ ...item, id: String(item.id), occurred_at: item.event_at }))}
           render={(item) => <Card><a className="block text-sm hover:underline" href={factHash(Number(item.id))}>
-            {item.statement}
+            {factDisplayText(item, t("暂无整理后的摘要"))}
           </a></Card>} /> : <EmptyState title={t("没有匹配的记录")} />}
         {(projectPage > 0 || history.has_more) && <div className="flex justify-end gap-2">
           <Button size="sm" disabled={!projectPage} onClick={() => setProjectPage((n) => n - 1)}>{t("上一页")}</Button>
@@ -241,16 +242,12 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
         </div>}
       </> : projectId ? (!failed && project && detail ? <>
         <Card title={project.display_name || project.name} subtitle={project.last_occurred_at ? fmtTime(project.last_occurred_at, lang) : undefined}>
-          {project.goal && <p className="m-0 text-sm text-[var(--text-muted)]">{project.goal}</p>}
-          <p className="m-0 mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed">{project.current_summary || project.latest_summary || project.where_to_resume}</p>
-          {project.next_steps?.length > 0 && (
-            <ul className="mb-0 text-sm">{project.next_steps.map((step, i) => <li key={i}>{step}</li>)}</ul>
-          )}
+          <AgentSummary summary={project.display_summary} />
         </Card>
         <TimelineRail entries={detail.updates.map((item) => ({ ...item, id: String(item.id) }))}
-          render={(item) => <Card title={item.title || item.source_name} subtitle={item.source_name}
+          render={(item) => <Card title={item.display_title || item.source_name} subtitle={item.display_title ? item.source_name : undefined}
             actions={item.memory_id && <Button size="sm" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}>
-            <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{item.summary}</p>
+            <AgentSummary summary={item.display_summary} />
           </Card>} />
         {(projectPage > 0 || detail.has_more) && <div className="flex justify-end gap-2">
           <Button size="sm" disabled={!projectPage} onClick={() => setProjectPage((n) => n - 1)}>{t("上一页")}</Button>
@@ -260,15 +257,16 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
         <div className="grid gap-3 sm:grid-cols-2">
           {[...projects.map((item) => ({
             id: String(item.id), title: item.display_name || item.name, time: item.last_occurred_at,
-            summary: item.current_summary || item.latest_summary || item.goal,
+            summary: item.display_summary,
           })), ...entities.map((item) => ({
-            id: `entity:${item.id}`, title: item.name, time: item.last_fact?.event_at, summary: item.last_fact?.statement,
+            id: `entity:${item.id}`, title: item.name, time: item.last_fact?.event_at,
+            summary: item.last_fact && factDisplayText(item.last_fact, ""),
           }))].sort((a, b) => (Date.parse(b.time || "1970-01-01") - Date.parse(a.time || "1970-01-01"))).map((item) => (
             <Card key={item.id} title={item.title}
               actions={<Button size="sm" variant="ghost" onClick={() => navigateTo(`#/journal/projects?${new URLSearchParams({ id: item.id })}`)}>
                 {t("查看项目")}<ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Button>}>
-              <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{item.summary}</p>
+              <AgentSummary summary={item.summary} />
               {item.time && <p className="m-0 mt-2 text-xs text-[var(--text-muted)]">{fmtTime(item.time, lang)}</p>}
             </Card>
           ))}

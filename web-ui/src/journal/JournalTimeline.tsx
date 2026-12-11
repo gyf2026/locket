@@ -13,6 +13,7 @@ import { apiGet } from "../lib/api";
 import { speakerName } from "../lib/format";
 import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
+import { AgentDialogueCard, AgentSummary } from "./AgentDialogueCard";
 import { AudioUploadModal } from "./AudioUploadModal";
 import { MemoryCard } from "./MemoryCard";
 import { TranscriptReading } from "./TranscriptReading";
@@ -28,6 +29,7 @@ type FeedEntry = {
   agent?: Collection;
   projects?: Collection[];
   memory?: MemoryItem;
+  dialogue?: { topic: string; title: string; state: string };
 };
 
 function CollectionHeading({ agent, projects, source }: {
@@ -203,6 +205,9 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
     </Banner> : loading && !items.length ? <SkeletonList count={3} /> : !items.length ?
       <EmptyState icon={recordingMode ? <FileAudio /> : <BookOpen />} title={t("没有匹配的记录")} /> :
       <TimelineRail entries={items} render={(entry) => {
+        if (entry.dialogue && entry.agent) return <AgentDialogueCard
+          agent={entry.agent.id} source={entry.agent.name} topic={entry.dialogue.topic}
+          title={entry.dialogue.title} summary={entry.body} state={entry.dialogue.state} />;
         const item = entry.memory;
         const projects = entry.projects ?? [];
         const agent = entry.agent ?? (item?.source_kind === "agent" && item.source
@@ -227,7 +232,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           onTagClick={(key, value) => setFilters({ [key]: value })} onDeleted={() => setAttempt((n) => n + 1)} />;
         return <Card title={heading} subtitle={heading ? undefined : entry.source}
           actions={heading ? undefined : <Badge>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>}>
-          <p className="m-0 max-w-[68ch] whitespace-pre-wrap break-words text-sm leading-relaxed">{entry.body}</p>
+          <AgentSummary summary={entry.body} />
           {entry.id.startsWith("f:") && <a className="mt-2 inline-block text-xs text-[var(--accent-fg)]"
             href={factHash(Number(entry.id.slice(2)))}>{t("查看依据与历史")}</a>}
         </Card>;

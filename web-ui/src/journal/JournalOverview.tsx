@@ -13,7 +13,7 @@ import type { CommitmentItem, MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
 import {
-  factHash, FOCUS_PATH, HIDDEN_PATH, memoryPreview, PROJECTS_HASH, TODO_FACTS_PATH, TRANSCRIPT_HASH,
+  factDisplayText, factHash, FOCUS_PATH, HIDDEN_PATH, memoryPreview, PROJECTS_HASH, TODO_FACTS_PATH, TRANSCRIPT_HASH,
   type FocusItem, type InspectMemory, type JournalFact, type OpenMemory,
 } from "./journalContent";
 
@@ -138,7 +138,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     })),
     ...(data.facts ?? []).map((item) => ({
       id: `fact:${item.id}`,
-      title: item.statement,
+      title: factDisplayText(item, t("暂无整理后的摘要")),
       time: item.event_at,
       due: item.due_at,
       open: () => navigateTo(factHash(item.id)),
@@ -162,7 +162,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       return [{
         id: `fact:${item.id}`,
         title: project.name,
-        excerpt: item.statement,
+        excerpt: factDisplayText(item, t("暂无整理后的摘要")),
         time: item.event_at,
         note: item.type === "blocker" ? { label: t("阻塞"), tone: "warn" as const }
           : item.type === "decision" ? { label: t("决定"), tone: "accent" as const } : undefined,

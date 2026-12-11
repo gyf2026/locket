@@ -14,12 +14,14 @@ import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
+import { factDisplayText } from "./journalContent";
 
 type Source = { source_type: string; source_client: string };
 type Fact = {
   id: number;
   type: string;
   statement: string;
+  display_statement?: string;
   state: string;
   event_at: string;
   due_at?: string;
@@ -38,7 +40,7 @@ type Transcript = {
   reason: string;
   status: string;
 };
-type ProjectEvidence = Source & { id: number; statement: string };
+type ProjectEvidence = Source & { id: number; statement: string; display_statement?: string };
 type Project = {
   id: number;
   legacy?: boolean;
@@ -86,11 +88,16 @@ function ReviewFact({ item, history, busy, decide }: {
       <textarea autoFocus className="lk-input w-full" rows={3} aria-label={t("修改建议")}
         value={draft} onChange={(event) => setDraft(event.target.value)} />
     </div> :
-      <p className="m-0 whitespace-pre-wrap break-words text-sm font-medium">{item.statement}</p>}
+      <p className="m-0 whitespace-pre-wrap break-words text-sm font-medium">{factDisplayText(item, t("暂无整理后的摘要"))}</p>}
     {item.due_at && <p className="text-xs text-[var(--text-muted)]">{t("截止时间")} · {fmtTime(item.due_at, lang)}</p>}
     {(item.sources ?? []).map((source, index) => <div key={index} className="mt-3 border-l-2 border-[var(--border-hairline)] pl-3 text-sm">
       <SourceLabel source={source} />
-      {source.snippet && <blockquote className="mt-1 whitespace-pre-wrap break-words">{source.snippet}</blockquote>}
+      {source.snippet && source.source_type === "agent" && <details className="mt-1">
+        <summary className="cursor-pointer">{t("原始材料依据")}</summary>
+        <blockquote className="mt-1 whitespace-pre-wrap break-words">{source.snippet}</blockquote>
+      </details>}
+      {source.snippet && source.source_type !== "agent" &&
+        <blockquote className="mt-1 whitespace-pre-wrap break-words">{source.snippet}</blockquote>}
     </div>)}
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -179,7 +186,7 @@ function ReviewProject({ item, history, busy, decide }: {
         </h3>
         {evidence.map((entry) => <div key={`${entry.id}/${entry.source_type}/${entry.source_client}`} className="mt-2">
           <SourceLabel source={entry} />
-          <a href={factURL(entry.id)} className="block break-words text-sm hover:underline">{entry.statement}</a>
+          <a href={factURL(entry.id)} className="block break-words text-sm hover:underline">{factDisplayText(entry, t("暂无整理后的摘要"))}</a>
         </div>)}
       </div>)}
     </div>
@@ -317,7 +324,7 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
           title={item.entities.filter((entity) => entity.kind === "person").map((entity) => entity.name).join("、")}
           subtitle={fmtTime(item.event_at, lang)}>
           <a className="flex items-start justify-between gap-3 text-sm hover:text-[var(--accent-fg)]" href={factURL(item.id)}>
-            <span>{item.statement}</span><ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{factDisplayText(item, t("暂无整理后的摘要"))}</span><ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
           </a>
         </Card>)}
       </div><ReviewPagination offset={offset} hasMore={data.has_more} setOffset={setOffset} /></>}

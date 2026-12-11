@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from ..context_rules import BASE_RULE_KEY, DEFAULT_CONTEXT_RULES
+from ..journal_browse import dialogue_candidates
 from ..llm import ChatClient, LLMError
 from ..sanitize import sanitize_text
 from ..store import Principal
@@ -21,6 +22,7 @@ from ..timeutil import from_iso, to_iso
 from .review import fact_feedback, suggest_project
 from .schema import ENTITY_KINDS, FACT_CATEGORIES, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
 from .service import FUTURE_SLACK, MAX_ITEMS, MAX_NAME, MAX_STATEMENT, ContextService
+from .session_summaries import organize_project_summaries, organize_session_summaries, summary_text
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +58,12 @@ class ContextOrganizer:
         if not self.lock.acquire(blocking=False):
             return {"organized": None, "failed": None, "busy": True}
         try:
-            return self.run_once()
+            result = self.run_once()
+            if self._chat is not None:
+                at = now or self.ctx._now()
+                organize_session_summaries(self.ctx.store, self._chat, at)
+                organize_project_summaries(self.ctx.store, self._chat, at)
+            return result
         finally:
             self.lock.release()
 
@@ -123,6 +130,7 @@ class ContextOrganizer:
             "只有明确由本人承担且有具体行动的用 todo；他人的承诺用 commitment。"
             "识别材料中有依据的人名及其和用户的关系，用 note 并绑定 kind=person，"
             "陈述包含姓名及关系，topic_key 使用 relationship 加姓名；身份或关系存在歧义时说明不确定性。"
+            "statement 写给用户看，用简单具体的话说明做了什么、结果如何和还差什么。省略内部标签、接口、命令和路径，保留必要的名称与数字。"
             "每条返回原文连续逐字引用 snippet、confidence（0 到 1）和 evidence_kind（direct 或 inferred）。"
             "只有原文明确表达了完整结论（含人物姓名、关系、任务归属和日期等实际声称的字段）才标 direct。"
             "对于有相同目标、交付或代码库但名称不同的项目，保留新项目自己的 name，"
@@ -172,19 +180,28 @@ class ContextOrganizer:
     def _organize(self, m: Any) -> None:
         system_prompt = self._system_prompt()
         known_block = self._known_entities_block()
+        infer_session = explicit_conversation = False
+        known_sessions: list[dict[str, str]] = []
         if m["source_type"] == "agent":
-            known_topics = self.ctx.repo.q(
-                "SELECT DISTINCT c.topic FROM ctx_agent_conversations c JOIN ctx_materials m ON m.id = c.material_id"
-                " WHERE m.token_name = ? AND m.sensitivity = 'normal' ORDER BY m.occurred_at DESC LIMIT 30",
-                (m["token_name"],),
+            metadata = self.ctx.repo.one(
+                "SELECT session_id, is_conversation FROM ctx_agent_report_summaries WHERE material_id = ?", (m["id"],),
             )
-            known_block += "此 Agent 的已有对话主题：" + json.dumps([row[0] for row in known_topics], ensure_ascii=False) + "\n"
-            system_prompt += (
-                "\n项目进展绑定已有或原文明确指向的 kind=project 对象。"
-                "只有材料明确是没有工作区项目归属的对话，才额外返回顶层 conversation 对象，包含"
-                " topic（简短主题；同一对话沿用已有主题名）、summary（最新一条简要信息）和 snippet（逐字原话）。"
-                "普通上报、无法判断归属或项目工作对话省略 conversation。不要用 Agent 名称或通用的「对话」作为主题。"
-            )
+            infer_session = not metadata or not metadata["session_id"]
+            explicit_conversation = bool(metadata and metadata["is_conversation"])
+            system_prompt += "\n项目进展绑定已有或原文明确指向的 kind=project 对象。"
+            if infer_session:
+                known_sessions = dialogue_candidates(self.ctx.store, m["token_name"] or m["source_client"])
+                known_block += "此 Agent 的近期会话候选：" + json.dumps([
+                    {"index": index, "title": row["title"]} for index, row in enumerate(known_sessions)
+                ], ensure_ascii=False) + "\n"
+                if explicit_conversation:
+                    known_block += "这是一条明确标记为来自单个会话的上报，会话标题缺失。\n"
+                system_prompt += (
+                    "若内容明确来自单个会话（可和项目有关），额外返回顶层 conversation 对象，包含"
+                    " topic（具体简短主题）、summary（取自本次原文的易懂进展，中文约 50–100 字）和 snippet（逐字原话）。"
+                    "只有原文有充分线索表明是同一会话的后续时，才加 match_index（上面的候选编号）；"
+                    "同名或同项目不足以合并，有多个可能时省略 match_index。跨会话汇总或无法判断时省略 conversation。"
+                )
         reported = json.loads(m["reported_items"])
         body = m["body"]
         voice_text = ""
@@ -211,17 +228,26 @@ class ContextOrganizer:
         now = self.ctx._now()
         occurred = from_iso(m["occurred_at"])
         items, alias_proposals = [], []
-        conversations = set()
+        conversations: list[tuple[str, str, str]] = []
         for batch_body, sources in batches:
             data = self._extract(m, batch_body, system_prompt, known_block, sources)
             candidate = data.get("conversation")
-            if m["source_type"] == "agent" and isinstance(candidate, dict):
+            if infer_session and isinstance(candidate, dict):
                 topic, summary, snippet = (candidate.get(key) for key in ("topic", "summary", "snippet"))
                 if (isinstance(topic, str) and isinstance(summary, str) and isinstance(snippet, str)
                         and topic.strip() and summary.strip() and snippet.strip() and snippet.strip() in batch_body):
                     topic = sanitize_text(" ".join(topic.split()))[0][:60]
-                    summary = sanitize_text(summary.strip())[0][:240]
-                    conversations.add((topic, summary))
+                    summary = summary_text(summary)
+                    match_index = candidate.get("match_index")
+                    if match_index is None:
+                        conversations.append((f"inferred:{m['id']}", topic, summary))
+                    elif type(match_index) is int and 0 <= match_index < len(known_sessions):
+                        match = known_sessions[match_index]
+                        if any(row is not match and row["title"].casefold() == match["title"].casefold()
+                               for row in known_sessions):
+                            conversations.append((f"inferred:{m['id']}", topic, summary))
+                        else:
+                            conversations.append((match["topic"], match["title"], summary))
 
             for raw in data["items"]:
                 if not isinstance(raw, dict):
@@ -307,12 +333,14 @@ class ContextOrganizer:
                     self.ctx.repo.add_alias(
                         c, int(r.entity["id"]), al_name[:MAX_NAME], origin="organizer", confirmed=False,
                     )
-            if len(conversations) == 1 and (granted is None or "memory:write" in granted):
-                topic, summary = next(iter(conversations))
+            session_matches = {(key, topic) for key, topic, _ in conversations}
+            if len(session_matches) == 1 and (explicit_conversation or granted is None or "memory:write" in granted):
+                topic_key, topic = next(iter(session_matches))
+                summary = summary_text(" ".join(dict.fromkeys(text for _, _, text in conversations)))
                 if topic and summary:
                     c.execute(
                         "INSERT OR REPLACE INTO ctx_agent_conversations VALUES (?, ?, ?, ?)",
-                        (m["id"], topic.casefold(), topic, summary),
+                        (m["id"], topic_key, topic, summary),
                     )
             c.execute("UPDATE ctx_materials SET organize_state = 'done', organized_at = ?, organize_error = NULL"
                       " WHERE id = ?", (to_iso(now), m["id"]))

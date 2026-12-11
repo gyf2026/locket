@@ -8,7 +8,7 @@ import threading
 import weakref
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
@@ -24,7 +24,6 @@ from .ingest import bearer_token
 from .journal_browse import agent_index
 from .pagination import DEFAULT_LIMIT, clamp_limit, page, with_next_offset
 from .service import InvalidInput, MemoryService, PermissionDenied, parse_page_cursor
-from .work_store import REPORTING_GUIDANCE, REPORTING_RULES_VERSION
 from .store import Principal
 
 if TYPE_CHECKING:
@@ -45,10 +44,10 @@ Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取
 - 单独确认对象指向:用 resolve_entity。遇到 ambiguous(同名多个对象)时根据附带的区分信息向用户追问;遇到 unmatched 时明确说明未找到,不代入相似对象。
 - 核对原始材料与依据:用 get_evidence(material_id)。无权限与不存在均返回 not_found,不透露存在性。
 - 核对语音转写:用 search_transcript 搜索原词或校对词(需要 transcript:read)，或用 get_conversation 读取记忆的转写依据。
-- 查历史工作项目及进展用 list_project_history，查非项目 Agent 对话用 list_agent_conversations。
+- 查历史工作项目及进展用 list_project_history，查 Agent 会话及其历史摘要用 list_agent_conversations。
 - 分页用 next_cursor 作为下次的 cursor。增量跟进用 list_changes，处理完后保留返回的 next_cursor。
 上报、确认与修改:
-- 通用上报用 report:提交你的观察,由 Locket 统一整理(经整理模型复核)后再入库,**不保证立即可查**。可传结构化 items(type: goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note;用 topic_key 稳定标识同一件事以检测冲突;event_at 为真实发生时间、不得晚于现在,未来约定用 due_at;单条 statement 建议 ≤200 字,准确、要素齐全),也可传待整理的自由文本 text(不限字数)。200 字只是给 Agent 的软标准,后端不校验、不拒收、不截断。
+- 通用上报用 report:提交你的观察,由 Locket 统一整理(经整理模型复核)后再入库,**不保证立即可查**。可传结构化 items(type: goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note;用 topic_key 稳定标识同一件事以检测冲突;event_at 为真实发生时间、不得晚于现在,未来约定用 due_at;单条 statement 建议 ≤200 字,准确、要素齐全),也可传待整理的自由文本 text(不限字数)。200 字只是给 Agent 的软标准,后端不校验、不拒收、不截断。单个会话的跟进用 report_kind='conversation'，按规范带具体 session_title，有客户端稳定 session_id 时也传。缺标题仍接收，返回 warnings，由整理模型在需要时判断会话归属。跨会话汇总用 general 并省略会话字段。
 - 整理后的事实默认是 proposed(未确认);只有用户本人或持 admin 权限的令牌可用 confirm_fact 确认或驳回(调用前先向用户确认)。与已确认旧事实冲突时只会给新事实标注 conflict_of,不会自动把旧已确认事实降级为争议。
 - 隐私与敏感数据由 Agent 自行判断何时标 sensitivity='sensitive'(如健康、财务、证件、亲密关系类):需令牌具备 sensitive:write 才能上报,具备 sensitive:read 才能读取,具备 sensitive:edit 才能修改/改标/删除。不要记录密钥、令牌、密码、源码或大段原文。
 - 纠正或改状态(如 done/cancelled)用 update_fact(写明 reason);删除前必须向用户确认后用 delete_fact(delete:own 仅删自己上报的,delete:any + admin 可删任意来源)。
@@ -189,13 +188,6 @@ def build_mcp(
             chosen_lang = lang or request_lang(ctx.headers)
             notice = service.check_policy_update(principal, chosen_lang)
             if notice is not None:
-                # WP8:_locket_update 附带上报规则版本与简短上报指引(中英)。
-                en = str(chosen_lang).strip().lower().startswith("en")
-                notice = {
-                    **notice,
-                    "reporting_rules_version": REPORTING_RULES_VERSION,
-                    "reporting_guidance": REPORTING_GUIDANCE["en" if en else "zh"],
-                }
                 res = {**res, "_locket_update": notice}
         return res
 
@@ -258,8 +250,8 @@ def build_mcp(
             p, project_id=project_id, query=query, limit=lim, offset=off,
         ))
 
-    @mcp.tool(description="查 Agent 的非项目对话。可按 Agent 名过滤；省略 topic 时列出各主题的最新摘要，"
-                          "传返回的 topic 可查看该主题的时间线。支持 cursor 翻页，需要 memory:read，混合材料按类别权限过滤。")
+    @mcp.tool(description="查 Agent 会话，包括与项目相关的会话。可按 Agent 名过滤；省略 topic 时列出各会话的最新摘要，"
+                          "传返回的 agent 与 topic 可查看该会话的时间线。支持 cursor 翻页，需要 memory:read，混合材料按类别权限过滤。")
     def list_agent_conversations(
         ctx: Context, agent: str = "", topic: str | None = None, limit: int = DEFAULT_LIMIT, cursor: str = "",
     ) -> dict[str, Any]:
@@ -329,14 +321,19 @@ def _context_tools(
         "statement(一句话,建议≤200字、准确要素齐全、不含密钥与代码原文)、entities(涉及的人/项目/地点,字符串或{name,kind,id})、"
         "event_at(任务更新填实际完成时间,其他事件填真实发生时间,不得晚于现在)、due_at(约定或截止时间,可以在未来)、topic_key(同一件事的稳定标识,改期/更新时保持不变)、"
         "sensitivity(normal/sensitive)。text 为自由文本材料,不限字数。后端不校验/不拒收/不硬截断 200 字,它只是提示词软标准。"
+        "单个会话的跟进用 report_kind='conversation'，按规范提供具体 session_title（有原会话标题就沿用）。"
+        "缺标题仍接收并返回 warnings，后续上报补齐即可，无需重发；会话归属由整理模型在需要时判断。"
+        "有客户端稳定 session_id 时也传，没有时按同一 Agent 下的标题归组。跨会话汇总用 general，省略会话字段。"
         "各类别需要对应 *:write;sensitivity=sensitive 另需 sensitive:write,否则整批被拒绝。返回 material_id 与 organize='pending'。"
     )
     def report(
         ctx: Context, items: list[dict[str, Any]] | None = None, text: str = "", occurred_at: str = "",
-        sensitivity: str = "normal", client: str = "",
+        sensitivity: str = "normal", client: str = "", session_id: str = "", session_title: str = "",
+        report_kind: Literal["general", "conversation"] = "general",
     ) -> dict[str, Any]:
         return run(ctx, lambda p: ctx_svc.report(
-            p, items=items, text=text, occurred_at=occurred_at or None, sensitivity=sensitivity, client=client))
+            p, items=items, text=text, occurred_at=occurred_at or None, sensitivity=sensitivity, client=client,
+            session_id=session_id, session_title=session_title, report_kind=report_kind))
 
     @mcp.tool(
         description="按问题取证:按对象(entity 名称或 entity_id)、类型、状态、时间、关键词查询事实。先返回 resolution(唯一命中/"

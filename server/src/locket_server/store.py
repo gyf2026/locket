@@ -23,6 +23,7 @@ from typing import Any
 from . import db_crypto
 from .connect import CLIENTS
 from .context.review import queue_voice_window, save_transcript_proposals
+from .context.schema import AGENT_SESSION_SCHEMA
 from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .permissions import ALL_SCOPES, validate_scopes
@@ -52,7 +53,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 28
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -610,6 +611,7 @@ class Store:
             17: _migrate_v17_to_v18, 18: _migrate_v18_to_v19, 19: _migrate_v19_to_v20,
             20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22, 22: _migrate_v22_to_v23,
             23: _migrate_v23_to_v24, 24: _migrate_v24_to_v25,
+            25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -673,7 +675,8 @@ class Store:
             try:
                 with self._tx() as c:
                     for tbl in (
-                        "ctx_agent_conversations", "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
+                        "ctx_agent_fact_summaries", "ctx_agent_project_summaries", "ctx_agent_report_summaries", "ctx_agent_conversations",
+                        "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
                         "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
                         "ctx_aliases", "ctx_entities", "ctx_materials",
@@ -2542,6 +2545,8 @@ class Store:
             if details is not None:
                 sets["details"] = json.dumps(details, ensure_ascii=False) if details else None
             c.execute(f"UPDATE memories SET {', '.join(k + ' = ?' for k in sets)} WHERE id = ?", [*sets.values(), mid])
+            if text is not None or title is not None:
+                c.execute("DELETE FROM ctx_agent_memory_summaries WHERE memory_id = ?", (mid,))
             c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))  # 内容变了,向量重新计算
             for tag_type, values in (tags or {}).items():
                 if tag_type not in TAG_TYPES:
@@ -3492,20 +3497,29 @@ class Store:
         return self._query(
             """
             SELECT * FROM (
-                SELECT 'agent:' || id AS id, NULL AS title, COALESCE(NULLIF(source_client, ''), token_name) AS source,
-                    occurred_at, received_at, body, organize_state AS state, id AS material_id
-                FROM ctx_materials
-                WHERE ? AND source_type = 'agent' AND (? OR sensitivity = 'normal')
-                    AND occurred_at >= ? AND occurred_at < ?
+                SELECT 'agent:' || m.id AS id, COALESCE(c.topic, s.topic) AS title,
+                    COALESCE(NULLIF(m.source_client, ''), m.token_name) AS source,
+                    m.occurred_at, m.received_at, m.body, m.organize_state AS state, m.id AS material_id,
+                    COALESCE(c.summary, s.summary, '') AS display_summary
+                FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id
+                LEFT JOIN ctx_agent_conversations c ON c.material_id = m.id
+                WHERE ? AND m.source_type = 'agent' AND (? OR m.sensitivity = 'normal')
+                    AND m.occurred_at >= ? AND m.occurred_at < ?
                 UNION ALL
                 SELECT CASE WHEN w.memory_id IS NULL THEN 'work:' || w.id ELSE 'm:' || w.memory_id END,
-                    w.title, w.source_name, w.occurred_at, w.ingested_at, COALESCE(m.text, w.summary), 'done', NULL
+                    s.topic, w.source_name, w.occurred_at, w.ingested_at, COALESCE(m.text, w.summary),
+                    CASE WHEN s.retry_at <> '' THEN 'failed' WHEN COALESCE(s.summary, '') = '' THEN 'pending' ELSE 'done' END,
+                    NULL, COALESCE(s.summary, '')
                 FROM work_updates w LEFT JOIN memories m ON m.id = w.memory_id
+                LEFT JOIN work_agent_session_summaries s ON s.update_id = w.id
                 WHERE ? AND w.source_name <> 'owner' AND w.occurred_at >= ? AND w.occurred_at < ?
                 UNION ALL
-                SELECT 'm:' || m.id, m.title, src.name, COALESCE(m.covers_from, m.created_at),
-                    m.created_at, m.text, 'done', NULL
+                SELECT 'm:' || m.id, s.topic, src.name, COALESCE(m.covers_from, m.created_at),
+                    m.created_at, m.text,
+                    CASE WHEN s.retry_at <> '' THEN 'failed' WHEN COALESCE(s.summary, '') = '' THEN 'pending' ELSE 'done' END,
+                    NULL, COALESCE(s.summary, '')
                 FROM memories m JOIN sources src ON src.id = m.source_id
+                LEFT JOIN ctx_agent_memory_summaries s ON s.memory_id = m.id
                 WHERE src.kind = 'agent' AND ((? AND m.kind = 'activity') OR (? AND m.kind = 'observation'))
                     AND COALESCE(m.covers_from, m.created_at) >= ? AND COALESCE(m.covers_from, m.created_at) < ?
                     AND NOT EXISTS (SELECT 1 FROM work_updates w WHERE w.memory_id = m.id)
@@ -3513,6 +3527,17 @@ class Store:
             """,
             (can_materials, can_sensitive, *bounds, can_work, *bounds, can_work, can_memory, *bounds, limit, offset),
         )
+
+    def agent_memory_display(self, memory_id: int) -> dict[str, str]:
+        rows = self._query(
+            "SELECT COALESCE(ws.topic, ms.topic, '') AS display_title,"
+            " COALESCE(ws.summary, ms.summary, '') AS display_summary"
+            " FROM memories m LEFT JOIN work_updates w ON w.memory_id = m.id"
+            " LEFT JOIN work_agent_session_summaries ws ON ws.update_id = w.id"
+            " LEFT JOIN ctx_agent_memory_summaries ms ON ms.memory_id = m.id WHERE m.id = ?",
+            (memory_id,),
+        )
+        return dict(rows[0]) if rows else {}
 
     def get_job(self, name: str) -> Job | None:
         rows = self._query("SELECT name, last_run_at, cursor FROM jobs WHERE name = ?", (name,))
@@ -3551,6 +3576,37 @@ class Store:
         }
 
     # ---- v11: 跨客户端共享项目、工作进展、结构化画像与同步策略 ----
+
+    def work_project_display_summaries(self, project_ids: list[int]) -> dict[int, str]:
+        if not project_ids:
+            return {}
+        marks = ", ".join("?" for _ in project_ids)
+        rows = self._query(
+            f"""WITH ready AS (
+                SELECT w.project_id, w.id, w.occurred_at,
+                    CASE WHEN w.source_name = 'owner' THEN w.summary ELSE s.summary END AS summary
+                FROM work_updates w LEFT JOIN work_agent_session_summaries s ON s.update_id = w.id
+                WHERE w.project_id IN ({marks})
+            ), ranked AS (
+                SELECT *, row_number() OVER (PARTITION BY project_id ORDER BY occurred_at DESC, id DESC) AS position
+                FROM ready WHERE summary <> ''
+            )
+            SELECT project_id, summary FROM ranked WHERE position = 1""",
+            project_ids,
+        )
+        return {row["project_id"]: row["summary"] for row in rows}
+
+    def work_update_display_summaries(self, update_ids: list[int]) -> dict[int, dict[str, str]]:
+        if not update_ids:
+            return {}
+        marks = ", ".join("?" for _ in update_ids)
+        rows = self._query(
+            f"SELECT update_id, topic AS display_title, summary AS display_summary"
+            f" FROM work_agent_session_summaries WHERE update_id IN ({marks})",
+            update_ids,
+        )
+        return {row["update_id"]: {"display_title": row["display_title"], "display_summary": row["display_summary"]}
+                for row in rows}
 
     def _project_dict(self, r: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -5231,6 +5287,12 @@ def _migrate_v23_to_v24(conn: sqlite3.Connection) -> None:
         " SELECT 1 FROM json_each(initial_sync_scopes_json)"
         " WHERE value IN ('work:write', 'memory:write', 'profile:write', 'commitments:write')))"
     )
+
+
+def _migrate_v26_to_v27(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(ctx_agent_report_summaries)")}
+    if columns and "is_conversation" not in columns:
+        conn.execute("ALTER TABLE ctx_agent_report_summaries ADD COLUMN is_conversation INTEGER NOT NULL DEFAULT 0")
 
 
 def _migrate_v24_to_v25(conn: sqlite3.Connection) -> None:

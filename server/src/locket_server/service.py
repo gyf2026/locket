@@ -36,7 +36,8 @@ from .summarize import (
 from .timeutil import to_iso, from_iso, utcnow
 from .pagination import page, with_next_offset
 from .work_store import (
-    build_initial_sync_plan, compute_pending_actions, compute_policy_version, initial_sync_status, is_english,
+    REPORTING_GUIDANCE, REPORTING_RULES_VERSION, build_initial_sync_plan, compute_pending_actions,
+    compute_policy_version, initial_sync_status, is_english,
 )
 
 MAX_MINUTES = 60 * 24 * 7
@@ -272,6 +273,8 @@ class MemoryService:
 
     def _item(self, item: MemoryItem) -> dict[str, Any]:
         d = item.to_dict()
+        if item.source_kind == "agent" and item.id.startswith("m:"):
+            d.update(self.store.agent_memory_display(int(item.id[2:])))
         d["time"] = from_iso(item.at).astimezone(self.tz).isoformat(timespec="seconds")
         if item.ended_at:
             d["ended"] = from_iso(item.ended_at).astimezone(self.tz).isoformat(timespec="seconds")
@@ -1364,6 +1367,11 @@ class MemoryService:
             "perms": perms,
             "policy_version": policy_version,
             "instructions": instructions,
+            "reporting": {
+                "reporting_rules_version": REPORTING_RULES_VERSION,
+                "reporting_guidance": REPORTING_GUIDANCE if lang == "both"
+                else REPORTING_GUIDANCE["en" if is_english(lang) else "zh"],
+            },
             "pending_actions": compute_pending_actions(
                 sync_raw, self.tz_name(), scopes=p.scopes, lang=lang, now=self._now().astimezone(self.tz),
             ),
@@ -1397,6 +1405,7 @@ class MemoryService:
             "pending_actions": pending,
             "instructions": bundle["instructions"]["en" if en else "zh"],
             "authorized_sync_scopes": sync_policy["authorized_sync_scopes"],
+            **bundle["reporting"],
             "action": (
                 "Use the allowed_tools, sync_policy, and instructions in this response. When authorized to sync, execute pending_actions and apply only the ongoing policies currently enabled in sync_policy."
                 if en else
@@ -1420,6 +1429,7 @@ class MemoryService:
             "policy_version": bundle["policy_version"],
             "pending_actions": bundle["pending_actions"],
             "instructions": bundle["instructions"] if lang == "both" else bundle["instructions"][key],
+            **bundle["reporting"],
         }
 
     def get_my_permissions(
@@ -1432,6 +1442,7 @@ class MemoryService:
         out["server_version"] = __version__
         out["policy_version"] = ver
         out["pending_actions"] = bundle["pending_actions"]
+        out.update(bundle["reporting"])
         if known_policy_version and known_policy_version.strip() == ver:
             out["policy_unchanged"] = True
         else:

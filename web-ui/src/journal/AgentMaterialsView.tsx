@@ -12,6 +12,7 @@ import { apiGet } from "../lib/api";
 import { TimelineRail } from "./JournalTimeline";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
+import { AgentDialogueCard, AgentSummary, dialogueHash } from "./AgentDialogueCard";
 import { factHash, type AgentMaterial, type OpenMemory } from "./journalContent";
 
 const PAGE_SIZE = 30;
@@ -24,7 +25,7 @@ export function AgentMaterialCard({ item, onOpenMemory }: { item: AgentMaterial;
       actions={item.state === "failed" || item.state === "pending"
         ? <Badge tone={item.state === "failed" ? "bad" : "warn"}>{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>
         : undefined}>
-      <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{item.body}</p>
+      <AgentSummary summary={item.display_summary} state={item.state} />
       {(item.fact_ids.length > 0 || (item.id.startsWith("m:") && onOpenMemory)) && (
         <div className="mt-3 flex flex-wrap gap-2">
           {item.fact_ids.map((id) => <Button size="sm" key={id} onClick={() => navigateTo(factHash(id))}>{t("事实 #{0}", id)}</Button>)}
@@ -101,18 +102,20 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
   const groups = result?.agents ?? [];
   const first = items[0];
   const rootLabel = t(dialoguesOnly ? "对话" : "Agent 来源");
-  const title = isHistory && first ? first.title || t(labels[first.kind]) : agent ? first?.source || agent : rootLabel;
+  const title = isHistory && first ? first.title || t(first.kind === "dialogue" ? "未命名会话" : labels[first.kind])
+    : agent ? first?.source || agent : rootLabel;
 
   function preview(item: AgentEntry, showAgent = false) {
-    return <a key={`${item.agent}/${item.kind}/${item.topic}`} href={href(item.agent, item.kind, item.topic)}
+    return <a key={`${item.agent}/${item.kind}/${item.topic}`}
+      href={item.kind === "dialogue" ? dialogueHash(item.agent, item.topic) : href(item.agent, item.kind, item.topic)}
       className="block rounded-lg px-2 py-2.5 hover:bg-[var(--bg-secondary)] focus-visible:bg-[var(--bg-secondary)]">
       <div className="flex flex-wrap items-center gap-2">
         <Badge>{t(labels[item.kind])}</Badge>
-        <span className="min-w-0 break-words text-sm font-medium">{item.title || t(labels[item.kind])}</span>
+        <span className="min-w-0 break-words text-sm font-medium">{item.title || t(item.kind === "dialogue" ? "未命名会话" : labels[item.kind])}</span>
         <time className="text-xs text-[var(--text-muted)]" dateTime={item.occurred_at}>{fmtTime(item.occurred_at, lang)}</time>
         {showAgent && <span className="text-xs text-[var(--text-muted)]">{item.source}</span>}
       </div>
-      <p className="mb-0 mt-1 line-clamp-2 break-words text-sm text-[var(--text-muted)]">{item.summary}</p>
+      <div className="mt-1 line-clamp-2 text-[var(--text-muted)]"><AgentSummary summary={item.summary} state={item.state} /></div>
     </a>;
   }
 
@@ -140,13 +143,17 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
     </div> : isHistory ? <TimelineRail entries={items} render={(item) => <Card
       subtitle={item.time_estimated ? t("时间取自接收时间") : item.source}
       actions={item.state !== "done" && <Badge tone="warn">{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>}>
-      <p className="m-0 whitespace-pre-wrap break-words text-sm">{item.body || item.summary}</p>
+      <AgentSummary summary={item.summary} state={item.state} />
       <div className="mt-3 flex flex-wrap gap-3 text-xs">
         {item.fact_id && <a href={factHash(item.fact_id)} className="text-[var(--accent-fg)]">{t("查看依据与历史")}</a>}
         {item.memory_id && <button type="button" className="text-[var(--accent-fg)]"
           onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</button>}
       </div>
-    </Card>} /> : <Card className="divide-y divide-[var(--border-hairline)]">
+    </Card>} /> : dialoguesOnly ? <div className="space-y-3">
+      {items.map((item) => <AgentDialogueCard key={item.id} agent={item.agent} source={item.source}
+        topic={item.topic} title={item.title} summary={item.summary} state={item.state}
+        time={fmtTime(item.occurred_at, lang)} />)}
+    </div> : <Card className="divide-y divide-[var(--border-hairline)]">
       {items.map((item) => preview(item, !agent))}
     </Card>}
     {(page > 0 || result?.has_more) && <div className="flex justify-end gap-2">
