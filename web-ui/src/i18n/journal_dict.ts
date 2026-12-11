@@ -2,6 +2,12 @@
 // Wave 2 workers may add Journal-only keys here.
 export const JOURNAL_UI: Record<string, string> = {
   "当天录音与声纹": "Recordings and voiceprints for this day",
+  "查看原始录音转写": "View the raw recording transcript",
+  "收起原始录音转写": "Hide the raw recording transcript",
+  "按天查看录音": "View recordings by day",
+  "原始录音转写加载失败。": "Could not load the raw recording transcript.",
+  "这条记录暂时没有可显示的原始转写。": "This record has no raw transcript to show yet.",
+  "只显示最近的 500 句转写。": "Showing only the latest 500 transcript lines.",
   "搜索时间线": "Search the timeline",
   "日期": "Date",
   "时间取自接收时间": "Uses the time the report was received",

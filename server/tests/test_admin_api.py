@@ -829,6 +829,10 @@ def test_cross_day_timeline_orders_and_filters_before_paging(rt: Runtime) -> Non
     matches = c.get(endpoint, params={"recordings": "1", "source": "office", "q": "洛刻"}).json()["items"]
     assert [item["memory"]["text"] for item in matches] == ["洛刻"]
 
+    # 组织后的录音时间线(不展开原始转写)按类型和录音来源筛选。
+    organized = c.get(endpoint, params={"kind": "recording", "source": "office"}).json()["items"]
+    assert [item["memory"]["text"] for item in organized] == ["最近场景记录", "旧场景记录"]
+
 
 def test_agent_index_limits_preview_to_latest_per_topic_and_keeps_history(rt: Runtime) -> None:
     now = utcnow()

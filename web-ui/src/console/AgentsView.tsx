@@ -2191,7 +2191,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                     <th className="w-28">{t("同步状态")}</th>
                     <th>{t("创建")}</th>
                     <th>{t("令牌")}</th>
-                    <th className="w-72 min-w-64 text-right">{t("操作")}</th>
+                    <th className="w-44 min-w-40 text-right">{t("操作")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2258,7 +2258,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                               {t("本人令牌,用命令行管理")}
                             </span>
                           ) : (
-                            <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            <div className="flex flex-col items-end gap-1.5">
                               <Button size="sm" onClick={() => openEditModal(tok)}>
                                 <Shield className="h-3 w-3" aria-hidden="true" />
                                 <span>{t("权限与提示词")}</span>

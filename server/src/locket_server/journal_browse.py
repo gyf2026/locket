@@ -239,6 +239,10 @@ def timeline(
     if kind:
         clauses.append("kind = ?")
         params.append(kind)
+    if source:
+        # 组织后的时间线按录音来源(设备名)筛选;原始转写模式已在上面的分支处理。
+        clauses.append("source = ? COLLATE NOCASE")
+        params.append(source)
     if query.strip():
         clauses.append("""(instr(lower(body || ' ' || source), lower(?)) > 0 OR EXISTS (
             SELECT 1 FROM memory_tags mt WHERE 'm:' || mt.memory_id = feed.id AND instr(lower(mt.value), lower(?)) > 0

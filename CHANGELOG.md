@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
+- Stack each connection's controls vertically in the External Agent integration table so the action buttons no longer wrap awkwardly.
+- Expose the timeline type filter as a row of one-click chips in place of the suggested tag row, keeping the active type highlighted.
+- Show organized memories first on Recording sources and Audio transcripts; expand a record to load its raw recording transcript on demand instead of listing raw segments up front.
+- Filter the organized recording timeline by recording source on the server so the device selector narrows the history correctly.
+
 ## [1.4.0] - 2026-12-11
 
 - Browse a continuous, newest-first journal or recording timeline. Filter by date, type, keyword, topic, person, or recording source as appropriate.
