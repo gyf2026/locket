@@ -127,17 +127,23 @@ def test_category_read_isolation(store: Store, svc: MemoryService) -> None:
     p_mem = Principal("m-reader", frozenset({"memory:read"}))
     assert "发布" in {t["name"] for t in svc.list_tags(p_mem, "topic")}
     between_m = svc.list_between(p_mem, "2026-12-07T00:00", "2026-12-08T00:00")
-    assert {i["kind"] for i in between_m} <= {"summary", "conversation", "observation", "segment"}
+    assert {i["kind"] for i in between_m} <= {"summary", "conversation", "observation"}
     assert svc.memory_history(p_mem, ids["summary"]) == []
     assert svc.preview_delete_range(p_mem, "2026-12-07", "2026-12-08")["counts"]["segments"] == 1
     day_m = svc.get_day(p_mem, "2026-12-07")
     assert len(day_m["summaries"]) == 1 and day_m["activities"] == []
-    # memory:read 包含读取录音转写结果与整理摘要
-    conv_m = svc.get_conversation(p_mem, ids["summary"])
-    assert conv_m["memory"]["id"] == ids["summary"] and len(conv_m["transcript"]) == 1
-    assert len(svc.transcript_page(p_mem, "2026-12-07T00:00", "2026-12-08T00:00")["items"]) == 1
+    # memory:read 不再隐式授予 transcript:read；读取原始转写或交谈原话需显式授予 transcript:read
+    with pytest.raises(PermissionDenied, match="transcript:read"):
+        svc.get_conversation(p_mem, ids["summary"])
+    with pytest.raises(PermissionDenied, match="transcript:read"):
+        svc.transcript_page(p_mem, "2026-12-07T00:00", "2026-12-08T00:00")
 
-    # 无 memory:read / transcript:read 的令牌仍不得读取转写或交谈详情
+    p_mem_trans = Principal("mt-reader", frozenset({"memory:read", "transcript:read"}))
+    conv_m = svc.get_conversation(p_mem_trans, ids["summary"])
+    assert conv_m["memory"]["id"] == ids["summary"] and len(conv_m["transcript"]) == 1
+    assert len(svc.transcript_page(p_mem_trans, "2026-12-07T00:00", "2026-12-08T00:00")["items"]) == 1
+
+    # 无 transcript:read 的令牌不得读取转写
     with pytest.raises(PermissionDenied, match="transcript:read"):
         svc.transcript_page(p_work, "2026-12-07T00:00", "2026-12-08T00:00")
 

@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.12] - 2026-12-12
+
+- Replace the web console, mobile recorder, and browser favicon logos with the same green circular emblem used by the desktop recorder client.
+- Make `transcript:read` (raw recording and transcript access) an independent optional permission instead of being automatically forced whenever `memory:read` is enabled.
+
 ## [1.5.11] - 2026-12-11
 
 - Shorten the default voice-summary quiet settle buffer from 5 minutes to 1 minute, and count only transcribed segments with more than 2 non-punctuation characters as active speech so short fillers or noise do not keep delaying organization.

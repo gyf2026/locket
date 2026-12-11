@@ -136,13 +136,13 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
   {
     id: "readonly",
     label: "只读",
-    description: "仅读取画像、项目进展、待办与日常记忆（含录音转写结果与整理摘要），不写入也不删除",
+    description: "仅读取画像、项目进展、待办与日常记忆，不写入也不删除",
     scopes: ["profile:read", "work:read", "commitments:read", "memory:read"],
   },
   {
     id: "collab",
     label: "协作",
-    description: "读写画像、项目进展、待办与日常记忆（含读取录音转写与摘要），仅删除自己创建的记录",
+    description: "读写画像、项目进展、待办与日常记忆，仅删除自己创建的记录",
     scopes: [
       "profile:read",
       "profile:write",
@@ -233,7 +233,7 @@ export function categoryLabel(cat: InfoCategory, t: TranslateFn): { title: strin
     profile: { title: t("画像与偏好"), hint: t("长期画像、技术栈、工作流偏好") },
     work: { title: t("项目与工作进展"), hint: t("读取近期关注和项目进展，或上报工作记录") },
     commitments: { title: t("待办与决定"), hint: t("待办事项、承诺与决定核销") },
-    memory: { title: t("日常记忆与观察"), hint: t("录音转写结果与整理摘要、交谈记忆与观察笔记") },
+    memory: { title: t("日常记忆与观察"), hint: t("整理摘要、交谈记忆与观察笔记") },
     transcript: { title: t("原始录音与转写"), hint: t("读取原始录音与转写依据，或上传录音材料") },
   };
   return map[cat];

@@ -9,11 +9,11 @@ import {
   Moon,
   Pause,
   Play,
-  Radio,
   Square,
   Sun,
 } from "lucide-react";
 import { Badge, type BadgeTone } from "../components/Badge";
+import { LocketLogo } from "../components/LocketLogo";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -105,9 +105,7 @@ function RecordScreen() {
       <header className="sticky top-0 z-[var(--lk-z-header)] border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 px-4 py-3 backdrop-blur-sm">
         <div className="mx-auto flex max-w-md items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)]">
-              <Radio className="h-4 w-4" aria-hidden="true" />
-            </span>
+            <LocketLogo className="h-7 w-7 shrink-0" />
             <div>
               <div className="text-sm font-semibold leading-tight">Locket</div>
               <div className="text-xs text-[var(--text-muted)]">{t("手机录音")}</div>

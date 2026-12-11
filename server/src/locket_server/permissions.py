@@ -4,7 +4,7 @@
 - profile: 用户画像与偏好 (profile:read, profile:write)
 - work: 跨客户端项目与工作进展 (work:read, work:write)
 - commitments: 待办、承诺与决定核销 (commitments:read, commitments:write)
-- memory: 日常摘要、交谈记忆与观察 (memory:read 包含读取录音转写结果与整理摘要, memory:write)
+- memory: 日常摘要、交谈记忆与观察 (memory:read, memory:write)
 - transcript: 原始语音转写与录音 (transcript:read, transcript:write)
 
 删除权限分为两级：
@@ -61,8 +61,6 @@ def expand_scopes(scopes: Iterable[str]) -> frozenset[str]:
     eff = set(raw)
     if "read" in raw:
         eff.update(f"{cat}:read" for cat in INFO_CATEGORIES)
-    if "memory:read" in eff:
-        eff.add("transcript:read")  # 「日常记忆与观察 · 读取」包含读取录音转写结果与整理摘要
     if "write" in raw:
         eff.update(f"{cat}:write" for cat in INFO_CATEGORIES)
     if "delete" in raw:

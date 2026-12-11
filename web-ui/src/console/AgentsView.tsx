@@ -292,7 +292,6 @@ function PermissionGranularEditor({
                 const { title, hint } = categoryLabel(cat, t);
                 const readKey = `${cat}:read`;
                 const writeKey = `${cat}:write`;
-                const inheritsRead = cat === "transcript" && scopes.includes("memory:read");
                 return (
                   <tr
                     key={cat}
@@ -306,9 +305,7 @@ function PermissionGranularEditor({
                       <input
                         type="checkbox"
                         aria-label={`${title} ${t("读取")}`}
-                        checked={inheritsRead || scopes.includes(readKey)}
-                        disabled={inheritsRead}
-                        title={inheritsRead ? t("日常记忆读取已包含原始转写读取") : undefined}
+                        checked={scopes.includes(readKey)}
                         onChange={() => onChange(normalizeScopesAfterToggle(scopes, readKey))}
                       />
                     </td>
@@ -624,10 +621,7 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
   const hasLegacyWrite = scopes.includes("write");
 
   for (const cat of INFO_CATEGORIES) {
-    const r =
-      hasLegacyRead ||
-      scopes.includes(`${cat}:read`) ||
-      (cat === "transcript" && scopes.includes("memory:read"));
+    const r = hasLegacyRead || scopes.includes(`${cat}:read`);
     const w = hasLegacyWrite || scopes.includes(`${cat}:write`);
     if (r && w) {
       pills.push({ key: cat, label: `${shortNames[cat]}:${t("读/写")}` });

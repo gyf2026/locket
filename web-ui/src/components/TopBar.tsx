@@ -11,7 +11,6 @@ import {
   Moon,
   Pause,
   Play,
-  Radio,
   Sun,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -23,6 +22,7 @@ import { navigateTo, type AppMode } from "../router";
 import { inputStatusBadge } from "../console/consoleHelpers";
 import { Badge, type BadgeTone } from "./Badge";
 import { Button } from "./Button";
+import { LocketLogo } from "./LocketLogo";
 import { SegmentedControl } from "./SegmentedControl";
 import { useToast } from "./Toast";
 
@@ -203,9 +203,7 @@ export function TopBar({
             href="#/journal/overview"
             className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)] no-underline"
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)]">
-              <Radio className="h-4 w-4" aria-hidden="true" />
-            </span>
+            <LocketLogo className="h-7 w-7 shrink-0" />
             <span>Locket</span>
           </a>
 

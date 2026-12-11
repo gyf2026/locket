@@ -237,7 +237,8 @@ def test_prompt_follows_scopes() -> None:
     (["transcript:read"], {"search_transcript"}),
     (["transcript:write"], set()),
     (["work:write", "delete:own"], {"report"}),
-    (["memory:read", "work:write", "admin", "delete:any"], {"query_facts", "search_transcript", "report"}),
+    (["memory:read", "work:write", "admin", "delete:any"], {"query_facts", "report"}),
+    (["memory:read", "transcript:read", "work:write", "admin", "delete:any"], {"query_facts", "search_transcript", "report"}),
     (["work:read", "work:write", "admin", "delete:any"], {"query_facts", "report", "update_fact", "confirm_fact", "delete_fact"}),
 ])
 def test_prompt_and_discovery_match_callable_fact_tools(scopes: list[str], expected: set[str]) -> None:
@@ -252,11 +253,13 @@ def test_prompt_and_discovery_match_callable_fact_tools(scopes: list[str], expec
 def test_prompt_loads_context_only_when_the_task_needs_it() -> None:
     work = agent_prompt(["work:read"])
     memory = agent_prompt(["memory:read"])
+    transcript = agent_prompt(["transcript:read"])
     for lang in ("zh", "en"):
         assert "get_handoff" in work[lang]
         assert "query_facts" in work[lang]
         assert "search_transcript" not in work[lang]
-        assert "search_transcript" in memory[lang]
+        assert "search_transcript" not in memory[lang]
+        assert "search_transcript" in transcript[lang]
         assert "get_handoff" not in memory[lang]
     assert "继续" in work["zh"] and "resuming" in work["en"]
 
