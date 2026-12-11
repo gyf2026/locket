@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -174,7 +175,8 @@ TIMELINE_MEMORY = f"""
 SELECT 'm:' || m.id AS id, {MEMORY_AT} AS occurred_at,
     CASE WHEN m.kind IN ('conversation','summary') THEN 'recording'
          WHEN src.kind = 'agent' THEN 'agent' ELSE 'note' END AS kind,
-    COALESCE(m.title, '') || ' ' || m.text AS body, src.name AS source, m.created_at AS received_at
+    COALESCE(m.title, '') || ' ' || m.text AS body, src.name AS source, m.created_at AS received_at,
+    CASE WHEN src.kind = 'agent' THEN src.name END AS agent, '[]' AS projects
 FROM memories m JOIN sources src ON src.id = m.source_id
 WHERE ((m.kind IN ('summary','conversation','observation') AND ?)
        OR (m.kind = 'activity' AND ?))
@@ -184,7 +186,11 @@ TIMELINE_WORK = """
 SELECT CASE WHEN m.id IS NOT NULL THEN 'm:' || m.id ELSE 'w:' || w.id END AS id,
     w.occurred_at, CASE WHEN w.project_id IS NOT NULL THEN 'project'
          WHEN w.session_id <> '' AND w.report_kind = 'turn' THEN 'dialogue' ELSE 'agent' END AS kind,
-    COALESCE(p.display_name || ' ' || p.name || ' ', '') || w.title || ' ' || w.summary, w.source_name, w.ingested_at
+    COALESCE(p.display_name || ' ' || p.name || ' ', '') || w.title || ' ' || w.summary,
+    w.source_name, w.ingested_at, NULLIF(w.source_name, 'owner'),
+    CASE WHEN p.id IS NOT NULL THEN json_array(json_object(
+        'id', CAST(p.id AS TEXT), 'name', COALESCE(NULLIF(p.display_name, ''), p.name)
+    )) ELSE '[]' END
 FROM work_updates w LEFT JOIN memories m ON m.id = w.memory_id
 LEFT JOIN work_projects p ON p.id = w.project_id WHERE ?
 """
@@ -196,13 +202,26 @@ SELECT 'f:' || f.id, f.event_at,
              SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
              WHERE fe.fact_id = f.id AND e.kind = 'person'
          ) THEN 'person' ELSE 'note' END,
-    f.statement, f.source_client, f.received_at
+    f.statement, f.source_client, f.received_at,
+    (SELECT json_object(
+        'id', COALESCE(NULLIF(m.token_name, ''), m.source_client),
+        'name', COALESCE(NULLIF(m.source_client, ''), m.token_name)
+     )
+     FROM ctx_evidence ev JOIN ctx_materials m ON m.id = ev.material_id
+     WHERE ev.fact_id = f.id AND ev.role = 'supports' AND m.source_type = 'agent'
+       AND (? OR m.sensitivity = 'normal')
+       AND COALESCE(NULLIF(m.token_name, ''), m.source_client) <> ''
+     ORDER BY m.id LIMIT 1),
+    (SELECT json_group_array(json_object('id', 'entity:' || e.id, 'name', e.canonical_name))
+     FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
+     WHERE fe.fact_id = f.id AND e.kind = 'project')
 FROM ctx_facts f WHERE f.state IN ('confirmed','done')
 """
 TIMELINE_MATERIAL = """
 SELECT 'a:' || m.id, m.occurred_at,
     CASE WHEN c.material_id IS NOT NULL THEN 'dialogue' ELSE 'agent' END,
-    COALESCE(c.topic || ' ', '') || m.body, COALESCE(NULLIF(m.source_client, ''), m.token_name), m.received_at
+    COALESCE(c.topic || ' ', '') || m.body, COALESCE(NULLIF(m.source_client, ''), m.token_name), m.received_at,
+    COALESCE(NULLIF(m.token_name, ''), m.source_client), '[]'
 FROM ctx_materials m LEFT JOIN ctx_agent_conversations c ON c.material_id = m.id
 WHERE m.source_type = 'agent' AND ? AND (? OR m.sensitivity = 'normal')
 """
@@ -238,7 +257,7 @@ def timeline(
     work = has_scope(principal, "work:read")
     sensitive = has_scope(principal, "sensitive:read")
     clauses = []
-    params: list[Any] = [memory, work, work, *fact_params, _can_read_materials(principal), sensitive]
+    params: list[Any] = [memory, work, work, sensitive, *fact_params, _can_read_materials(principal), sensitive]
     if bounds:
         clauses.append("occurred_at >= ? AND occurred_at < ?")
         params.extend(bounds)
@@ -281,21 +300,27 @@ def timeline(
         params.extend([tag_type, value, *filter_params, entity_kind, tag_type, value, value])
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     rows = service.store._query(
-        "WITH feed(id, occurred_at, kind, body, source, received_at) AS ("
+        "WITH feed(id, occurred_at, kind, body, source, received_at, agent, projects) AS ("
         + " UNION ALL ".join((TIMELINE_MEMORY, TIMELINE_WORK, TIMELINE_FACT + f" AND {fact_scope}", TIMELINE_MATERIAL))
         + ") SELECT * FROM feed" + where + " ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?",
         [*params, limit + 1, offset],
     )
     page = rows[:limit]
     items = {item.id: service._item(item) for item in service.store.get_items([r["id"] for r in page if r["id"].startswith("m:")])}
-    return {
-        "items": [
-            {**dict(row), "occurred_at": service._local_iso(row["occurred_at"]),
-             "memory": items.get(row["id"]), "body": row["body"].strip()[:600]}
-            for row in page
-        ],
-        "has_more": len(rows) > limit,
-    }
+    entries = []
+    for row in page:
+        item = dict(row)
+        item["occurred_at"] = service._local_iso(row["occurred_at"])
+        item["memory"] = items.get(row["id"])
+        item["body"] = row["body"].strip()[:600]
+        item["projects"] = json.loads(row["projects"])
+        if row["agent"]:
+            item["agent"] = (
+                json.loads(row["agent"]) if row["id"].startswith("f:")
+                else {"id": row["agent"], "name": row["source"]}
+            )
+        entries.append(item)
+    return {"items": entries, "has_more": len(rows) > limit}
 
 
 def project_timeline(service: MemoryService, principal: Principal, entity_id: int, limit: int, offset: int) -> dict[str, Any]:

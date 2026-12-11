@@ -18,7 +18,34 @@ import { MemoryCard } from "./MemoryCard";
 import { TranscriptReading } from "./TranscriptReading";
 import { factHash, type InspectMemory, type JournalPage } from "./journalContent";
 
-type FeedEntry = { id: string; occurred_at: string; kind: string; body?: string; source?: string; memory?: MemoryItem };
+type Collection = { id: string; name: string };
+type FeedEntry = {
+  id: string;
+  occurred_at: string;
+  kind: string;
+  body?: string;
+  source?: string;
+  agent?: Collection;
+  projects?: Collection[];
+  memory?: MemoryItem;
+};
+
+function CollectionHeading({ agent, projects, source }: {
+  agent?: Collection; projects: Collection[]; source?: string;
+}) {
+  const { t } = useI18n();
+  return <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1 break-words text-sm">
+    {agent ? <a className="font-medium text-[var(--accent-fg)] hover:underline"
+      href={`#/journal/agents?${new URLSearchParams({ agent: agent.id })}`}>
+      {t("Agent 记录")} · {agent.name}
+    </a> : source && <span className="text-[var(--text-muted)]">{source}</span>}
+    {projects.map((project, index) => <span key={project.id} className="inline-flex min-w-0 items-baseline gap-2">
+      {(agent || source || index > 0) && <span className="text-[var(--text-muted)]" aria-hidden="true">-</span>}
+      <a className="min-w-0 break-words font-medium text-[var(--text-primary)] hover:text-[var(--accent-fg)] hover:underline"
+        href={`#/journal/projects?${new URLSearchParams({ id: project.id })}`}>{project.name}</a>
+    </span>)}
+  </span>;
+}
 const LIMIT = 30;
 const kinds = [
   ["", "全部类型"], ["project", "项目"], ["dialogue", "对话"], ["recording", "录音记忆"],
@@ -177,6 +204,12 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
       <EmptyState icon={recordingMode ? <FileAudio /> : <BookOpen />} title={t("没有匹配的记录")} /> :
       <TimelineRail entries={items} render={(entry) => {
         const item = entry.memory;
+        const projects = entry.projects ?? [];
+        const agent = entry.agent ?? (item?.source_kind === "agent" && item.source
+          ? { id: item.source, name: item.source }
+          : undefined);
+        const heading = (agent || projects.length > 0) ?
+          <CollectionHeading agent={agent} projects={projects} source={entry.source} /> : undefined;
         if (item?.kind === "segment") {
           const who = speakerName(item, t);
           return <Card subtitle={[item.source, who].filter(Boolean).join(" · ")}
@@ -188,11 +221,13 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           </Card>;
         }
         if (item) return <MemoryCard item={item} onInspect={onInspect}
+          timelineHeading={heading} projectNames={projects.map((project) => project.name)}
           transcriptLabel={recordingMode ? t("查看原始录音转写") : undefined}
           onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}
           onTagClick={(key, value) => setFilters({ [key]: value })} onDeleted={() => setAttempt((n) => n + 1)} />;
-        return <Card subtitle={entry.source} actions={<Badge>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>}>
-          <p className="m-0 whitespace-pre-wrap break-words text-sm">{entry.body}</p>
+        return <Card title={heading} subtitle={heading ? undefined : entry.source}
+          actions={heading ? undefined : <Badge>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>}>
+          <p className="m-0 max-w-[68ch] whitespace-pre-wrap break-words text-sm leading-relaxed">{entry.body}</p>
           {entry.id.startsWith("f:") && <a className="mt-2 inline-block text-xs text-[var(--accent-fg)]"
             href={factHash(Number(entry.id.slice(2)))}>{t("查看依据与历史")}</a>}
         </Card>;

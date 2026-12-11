@@ -361,7 +361,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         from .journal_browse import project_timeline
 
         limit, offset = _limit_offset(b)
-        return project_timeline(s, p, _int(b, "id"), limit, offset)
+        entity_id = _query_opt_int(b, "id")
+        if entity_id is None:
+            raise InvalidInput("请提供项目 id")
+        return project_timeline(s, p, entity_id, limit, offset)
 
     def project_detail(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         limit, offset = _limit_offset({"limit": 100, **b})

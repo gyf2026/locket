@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -40,6 +40,8 @@ export interface MemoryCardProps {
   onDeleted?: (id: string) => void;
   onTagClick?: (type: "topic" | "person", name: string) => void;
   onSourceClick?: (source: string) => void;
+  timelineHeading?: ReactNode;
+  projectNames?: string[];
 }
 
 const KIND_TONE: Record<string, BadgeTone> = {
@@ -62,6 +64,8 @@ export function MemoryCard({
   onDeleted,
   onTagClick,
   onSourceClick,
+  timelineHeading,
+  projectNames,
 }: MemoryCardProps) {
   const { t, lang } = useI18n();
   const confirm = useConfirm();
@@ -141,7 +145,7 @@ export function MemoryCard({
   const bodyText = item.body || item.text;
   const bodyLong = bodyText.length > 180 || bodyText.split("\n").length > 6;
   const details = item.details;
-  const topics = item.tags?.topic ?? [];
+  const topics = (item.tags?.topic ?? []).filter((topic) => !projectNames?.includes(topic));
   const people = item.tags?.person ?? [];
   const displaySources =
     item.sources && item.sources.length > 0
@@ -220,14 +224,16 @@ export function MemoryCard({
 
   return (
     <article
-      className={`group flex flex-col gap-3 rounded-xl border p-4 sm:p-5 shadow-xs transition-colors md:flex-row md:gap-5 ${
+      className={`group flex flex-col gap-3 rounded-xl border p-4 sm:p-5 shadow-xs transition-colors ${
+        timelineHeading ? "" : "md:flex-row md:gap-5"
+      } ${
         selected
           ? "border-[var(--accent)] bg-[var(--accent-soft)]/25"
           : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)]/35"
       }`}
     >
       {/* Left editorial time gutter */}
-      <div className="flex shrink-0 flex-row items-center gap-2 border-b border-[var(--border-hairline)] pb-2 text-xs text-[var(--text-muted)] md:w-28 md:flex-col md:items-start md:border-r md:border-b-0 md:pr-4 md:pb-0">
+      {!timelineHeading && <div className="flex shrink-0 flex-row items-center gap-2 border-b border-[var(--border-hairline)] pb-2 text-xs text-[var(--text-muted)] md:w-28 md:flex-col md:items-start md:border-r md:border-b-0 md:pr-4 md:pb-0">
         {selectable && (
           <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] cursor-pointer">
             <input
@@ -248,13 +254,15 @@ export function MemoryCard({
         <div className="ml-auto md:ml-0 md:pt-1">
           <Badge tone={KIND_TONE[item.kind] ?? "neutral"}>{displayKind}</Badge>
         </div>
-      </div>
+      </div>}
 
       {/* Main editorial body */}
       <div className="min-w-0 flex-1 space-y-3">
         {/* Metadata pills */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {displaySources.map((src) => (
+        {timelineHeading}
+        {(!timelineHeading || speaker || item.speaker_confirmed || item.heard_by?.length ||
+          item.needs_refresh || item.edited_by) ? <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {!timelineHeading && displaySources.map((src) => (
             <button
               key={src.name}
               type="button"
@@ -273,11 +281,11 @@ export function MemoryCard({
           )}
           {item.needs_refresh && <Badge tone="warn">{t("待重新整理")}</Badge>}
           {item.edited_by && <Badge>{t("已由 {0} 修改", editorName(item.edited_by, t))}</Badge>}
-        </div>
+        </div> : null}
 
         {/* Title & Body */}
         <div className="space-y-1.5">
-          {item.title && (
+          {item.title && !projectNames?.includes(item.title) && (
             <h3 className="font-editorial m-0 text-lg font-semibold leading-snug text-[var(--text-primary)]">
               {item.title}
             </h3>

@@ -836,6 +836,36 @@ def test_cross_day_timeline_orders_and_filters_before_paging(rt: Runtime) -> Non
     assert [item["memory"]["text"] for item in organized] == ["最近场景记录", "旧场景记录"]
 
 
+def test_project_timeline_rows_link_to_their_agent_and_project_collections(rt: Runtime) -> None:
+    now = utcnow()
+    agent = Principal("agent-stable", frozenset({"read", "write"}))
+    ctx = rt.service.context
+    report = ctx.report(agent, client="Windows Agent", text="新版项目上报")
+    with rt.store._tx() as conn:
+        project = ctx.repo.create_entity(conn, kind="project", name="新版项目", now=now)
+        fact = ctx.repo.insert_fact(
+            conn, type="progress", statement="新版项目已交付", topic_key="", event_at=now,
+            due_at=None, received_at=now, state="confirmed", origin="agent_reported", sensitivity="normal",
+            supersedes=None, conflict_of=None, owner_token=agent.name, source_client="",
+            entity_ids=[project], material_id=report["material_id"], organized=True, now=now, actor=agent.name,
+        )
+    rt.store.add_work_update(source_name=agent.name, project="旧版项目", summary="旧版项目已交付", occurred_at=now)
+    client = local(rt)
+    rows = client.get("/api/admin/journal/timeline", params={"kind": "project"}).json()["items"]
+    formal = next(row for row in rows if row["id"] == f"f:{fact}")
+    legacy = next(row for row in rows if row["id"].startswith("m:"))
+    assert formal["agent"] == {"id": agent.name, "name": "Windows Agent"}
+    assert formal["projects"] == [{"id": f"entity:{project}", "name": "新版项目"}]
+    assert legacy["agent"] == {"id": agent.name, "name": agent.name}
+    assert legacy["projects"][0]["name"] == "旧版项目"
+    agent_collection = client.get("/api/admin/journal/agents", params={"agent": formal["agent"]["id"]}).json()
+    assert {row["title"] for row in agent_collection["items"]} == {"新版项目", "旧版项目"}
+    history = client.get("/api/admin/journal/project-history", params={"id": project}).json()
+    assert [row["id"] for row in history["items"]] == [fact]
+    legacy_project = client.get("/api/admin/projects/detail", params={"id": legacy["projects"][0]["id"]}).json()
+    assert [row["summary"] for row in legacy_project["updates"]] == ["旧版项目已交付"]
+
+
 def test_agent_index_limits_preview_to_latest_per_topic_and_keeps_history(rt: Runtime) -> None:
     now = utcnow()
     agent = Principal("agent-a", frozenset({"read", "write", "sensitive:write"}))
