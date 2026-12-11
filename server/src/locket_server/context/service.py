@@ -13,10 +13,10 @@ from typing import Any
 
 from ..permissions import OWNER_SCOPE, can_delete_source, expand_scopes, has_scope
 from ..sanitize import sanitize_text
-from ..service import InvalidInput, PermissionDenied, parse_user_time
+from ..service import InvalidInput, PermissionDenied, parse_page_cursor, parse_user_time
 from ..store import Principal, Store
 from ..timeutil import from_iso, to_iso, to_user_iso, utcnow
-from .repo import OPEN_STATES, ContextRepo, StateError, norm
+from .repo import OPEN_STATES, ContextRepo, StateError, historical_report_signature, norm
 from .resolver import Resolution, Resolver, Visibility, parse_entity_ref
 from .schema import ENTITY_KINDS, FACT_CATEGORIES, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
 
@@ -220,11 +220,15 @@ class ContextService:
              "entities": [{k: e[k] for k in ("id", "name", "kind")} for e in it["entities"]]}
             for it, hint in zip(accepted, body_parts)
         ], ensure_ascii=False, sort_keys=True)
+        dedup_extra = reported_items if accepted else ""
+        if source_type == "agent" and occurred_at is None and not text.strip() and all(it["event_at"] for it in accepted):
+            occurred = max(it["event_at"] for it in accepted)
+            dedup_extra = historical_report_signature(mat_sens, granted_scopes, reported_items)
         with self.store._tx() as c:
             mid, created = self.repo.insert_material(
                 c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
                 received_at=now, sensitivity=mat_sens, body=body, organize_pending=True,
-                dedup_extra=reported_items if accepted else "", granted_scopes=granted_scopes,
+                dedup_extra=dedup_extra, granted_scopes=granted_scopes,
                 reported_items=reported_items,
             )
             if not created:
@@ -235,6 +239,8 @@ class ContextService:
                     "organize": "pending",
                     "items": items_out,
                 }
+            if source_type == "agent":
+                self.store._touch_sync_report_tx(c, p.name, to_iso(now))
         self._index_pending()
         return {
             "material_id": mid,
@@ -614,6 +620,13 @@ class ContextService:
                                  note=f"#{newest['id']} 的完成时间更晚")
             c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ?", (new_id,))
             return [f"#{newest['id']} 的完成时间更晚"]
+        for similarity, old, _ in scored:
+            if (old in matching_statuses and from_iso(old["event_at"]) == new_ts
+                    and old["type"] == it["type"] and similarity >= AUTO_MERGE_THRESHOLD
+                    and old["due_at"] == (to_iso(it["due_at"]) if it["due_at"] else None)):
+                self._merge_facts(c, int(old["id"]), new_id, now, p.name)
+                c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ?", (new_id,))
+                return [f"#{new_id} 已合并到 #{old['id']}"]
         for old in matching_statuses:
             if new_ts > from_iso(old["event_at"]):
                 old_id = int(old["id"])
@@ -866,7 +879,7 @@ class ContextService:
         vis = self._require_read(p)
         t0 = _time.perf_counter()
         limit = max(1, min(int(limit or 20), MAX_LIMIT))
-        offset = self._cursor(cursor)
+        offset = parse_page_cursor(cursor)
         degraded: list[str] = []
         resolution: Resolution | None = None
         entity_filter: int | None = None
@@ -958,8 +971,7 @@ class ContextService:
                                  text=text),
             "has_more": has_more,
         }
-        if has_more:
-            out["next_cursor"] = f"o:{offset + len(hits)}"
+        out["next_cursor"] = f"o:{offset + len(hits)}" if has_more else None
         if resolution is not None:
             out["resolution"] = resolution.as_dict()
         out["gaps"] = self._gaps(hits, vis, entity or str(entity_id or ""))
@@ -969,15 +981,6 @@ class ContextService:
                            ",".join(degraded), ",".join(g["type"] for g in out["gaps"]), out["scope"])
         out["query_id"] = qid
         return out
-
-    @staticmethod
-    def _cursor(cursor: str) -> int:
-        if not cursor:
-            return 0
-        m = re.fullmatch(r"o:(\d+)", cursor)
-        if not m:
-            raise InvalidInput("cursor 无效,请使用上一次返回的 next_cursor")
-        return int(m.group(1))
 
     def _keyword_token_ids(self, tok: str) -> list[int]:
         if len(tok) >= 3:

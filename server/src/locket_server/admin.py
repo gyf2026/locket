@@ -110,7 +110,7 @@ from .settings import (
 from .sources import SourceManager
 from .store import Principal, Store, TokenInfo
 from .timeutil import utcnow
-from .work_store import build_initial_sync_plan, initial_sync_status
+from .work_store import MAX_HISTORY_BACKFILL_DAYS, build_initial_sync_plan, initial_sync_status
 
 OWNER = Principal("owner", frozenset({"read", "write", "delete", "admin", "owner"}))
 MODULES = (
@@ -2781,6 +2781,11 @@ def _parse_sync_policy(sync_policy: Any) -> dict[str, Any]:
     if not isinstance(sync_policy, dict):
         raise InvalidInput("sync_policy 应为对象")
     out: dict[str, Any] = {}
+    days = sync_policy.get("history_backfill_days")
+    if days is not None:
+        if type(days) is not int or not 1 <= days <= MAX_HISTORY_BACKFILL_DAYS:
+            raise InvalidInput(f"history_backfill_days 应为 1 到 {MAX_HISTORY_BACKFILL_DAYS} 之间的整数")
+        out["history_backfill_days"] = days
     for key in ("sync_on_turn", "sync_scheduled", "sync_profile_auto"):
         if key in sync_policy and sync_policy[key] is not None:
             val = sync_policy[key]

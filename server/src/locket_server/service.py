@@ -100,6 +100,17 @@ class InvalidInput(ValueError):
         self.code = code
 
 
+def parse_page_cursor(cursor: str, prefix: str = "o") -> int:
+    if not cursor:
+        return 0
+    match = re.fullmatch(rf"{prefix}:([0-9]{{1,19}})", cursor)
+    if match:
+        position = int(match.group(1))
+        if position <= 2**63 - 1:
+            return position
+    raise InvalidInput("cursor 无效,请使用上一次返回的 next_cursor")
+
+
 def parse_user_time(text: str | None, tz: tzinfo) -> datetime | None:
     """接受 ISO 8601 日期或时间。没有时区的按用户时区理解。"""
     if text is None or text == "":

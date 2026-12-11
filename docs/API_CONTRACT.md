@@ -138,7 +138,7 @@
 
 ## 3. 分页
 
-列表接口统一用 `limit`（默认 20，上限 100）和 `offset`（默认 0），响应带：
+HTTP 列表接口使用 `limit`（默认 20，上限 100）和 `offset`（默认 0），响应带：
 
 | 字段 | 说明 |
 |---|---|
@@ -151,8 +151,8 @@
 
 - 管理后台：`/api/admin/log`、`/api/admin/trash`、`/api/admin/search`、`/api/admin/segments`
 - 仪表盘：`/api/memories`、`/api/commitments`
-- MCP（offset 分页）：`list_sources`、`search_transcript`、`list_project_history`、`list_agent_conversations`
-- MCP（游标分页）：`query_facts`（传返回的 `next_cursor` 给 `cursor`，并有字节上限 `24 KB`）与 `list_changes`（传返回的 `next_seq` 给 `since_seq`）
+
+MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_agent_conversations`、`query_facts` 和 `list_changes` 统一用 `cursor`。首调用省略，续读把返回的 `next_cursor` 原样传回，并保留相同筛选条件。普通分页到末尾返回 `next_cursor: null`。`list_changes` 即使 `has_more: false` 也返回续读游标，处理完当前页后可保存供下次同步。`query_facts` 有 24 KB 响应预算。
 
 `/api/admin/projects` 不分页。
 
@@ -208,13 +208,13 @@
 |---|---|---|
 | `get_my_permissions` | 无需额外权限 | 返回细粒度权限矩阵（含 `sensitive`）、`allowed_tools`、`sync_policy`、`policy_version`、`pending_actions` 与 `instructions`。 |
 | `get_status` / `list_sources` | 任意 `*:read` 或 `admin` | 服务运行状态与记忆来源列表（offset 分页）。 |
-| `ack_sync_status` | 首次全量读取需要 `admin` 和数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write`，撤权后仍可单独确认停用既有定时任务。 | 普通接入按需读取。首次全量读取用 `initial_full_sync` 下发。首次历史补报用 `initial_history_backfill` 下发 30 天时间窗和写入类别，客户端检查并完成补报后传 `mode="initial_history_backfill"` 单独确认。 |
+| `ack_sync_status` | 首次全量读取需要 `admin` 和数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write`，撤权后仍可单独确认停用既有定时任务。 | 首次全量读取用 `initial_full_sync` 下发。历史补报用 `initial_history_backfill` 下发配置的时间窗和写入类别，完成后传 `mode="initial_history_backfill"` 单独确认。控制台创建和编辑接入可设置 `sync_policy.history_backfill_days`（默认 30，范围 1–3650）。修改天数会重新下发一次补报待办。 |
 | `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` **一律先写成待整理材料**（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。返回 `material_id` 与 `organize='pending'`（返回值，不是入参）。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。 |
 | `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
 | `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |
 | `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查调用方可见事实的原文片段（`snippet`）与材料元信息（`fact_ids`、`organize_state` 等）。跨类别/跨敏感的事实既不列出、也不经正文泄漏；只有该材料下全部事实都可见时才附完整 `body`，否则标 `redacted`。无权与不存在均返回 `not_found`。 |
 | `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复项目目标、有效决定、阻塞、下一步、近期进展、已完成与待核对冲突。有 `commitments:read` 时纳入关联待办，敏感待办另需 `sensitive:read`。 |
-| `list_changes` | 任意 `*:read` | 按 `since_seq` 增量读取 `ctx_changes` 状态变化日志，返回 `next_seq` 供助理去重；记录重复拉取观测指标。 |
+| `list_changes` | 任意 `*:read` | 增量读取事实状态变化。处理后保存 `next_cursor`，后续用 `cursor` 续读。 |
 | `confirm_fact` | `admin`（或本人）+ 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 确认（`confirm`）或驳回（`reject`）提议事实；确认会解决冲突的旧记录，驳回可恢复原记录。已确认事实只有本人在网页或 `admin` 可改。 |
 | `update_fact` | 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 修改 `statement`、`due_at`、`state`（`done`/`cancelled` 等）、`sensitivity`，记录到 `ctx_fact_edits`。已确认事实的内容仅本人或 `admin` 可改。 |
 | `delete_fact` | `delete:own` 或 `admin + delete:any`，且对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 永久删除事实并清理 FTS5/向量及无引用的非 pending 材料。 |

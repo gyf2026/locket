@@ -402,6 +402,7 @@ export interface SegmentsResponse {
 }
 
 export interface SyncPolicy {
+  history_backfill_days: number;
   sync_on_turn: boolean;
   sync_scheduled: boolean;
   schedule_times: string[];

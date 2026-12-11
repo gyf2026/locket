@@ -28,6 +28,7 @@ from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_
 from .permissions import ALL_SCOPES, validate_scopes
 from .timeutil import from_iso, to_iso, utcnow
 from .work_store import (
+    DEFAULT_HISTORY_BACKFILL_DAYS,
     JOURNAL_TABLES_SQL,
     PROFILE_FACT_CATEGORIES,
     PROJECT_STATUSES,
@@ -51,7 +52,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -608,7 +609,7 @@ class Store:
             13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16, 16: MIGRATE_V16_TO_V17,
             17: _migrate_v17_to_v18, 18: _migrate_v18_to_v19, 19: _migrate_v19_to_v20,
             20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22, 22: _migrate_v22_to_v23,
-            23: _migrate_v23_to_v24,
+            23: _migrate_v23_to_v24, 24: _migrate_v24_to_v25,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -2740,6 +2741,7 @@ class Store:
 
     def _rename_mcp_connection_tx(self, c: sqlite3.Connection, name: str, new_name: str) -> None:
         from .context.repo import content_hash as material_content_hash
+        from .context.repo import historical_report_signature
 
         if new_name in {"owner", "voice"} or (
             c.execute("SELECT 1 FROM tokens WHERE name = ?", (new_name,)).fetchone()
@@ -2760,11 +2762,14 @@ class Store:
         c.execute("UPDATE agent_sync_configs SET token_name = ? WHERE token_name = ?", (new_name, name))
         c.execute("UPDATE journal_hidden_items SET principal = ? WHERE principal = ?", (f"token:{new_name}", f"token:{name}"))
         for row in c.execute(
-            "SELECT id, occurred_at, body, content_hash, reported_items, sensitivity"
+            "SELECT id, occurred_at, body, content_hash, reported_items, sensitivity, granted_scopes"
             " FROM ctx_materials WHERE token_name = ?", (new_name,)
         ).fetchall():
             args = (row["occurred_at"], row["body"])
-            extras = ("", row["reported_items"], f"manual:{row['sensitivity']}")
+            extras = (
+                "", row["reported_items"], f"manual:{row['sensitivity']}",
+                historical_report_signature(row["sensitivity"], row["granted_scopes"], row["reported_items"]),
+            )
             for extra in extras:
                 if material_content_hash(name, *args, extra) == row["content_hash"]:
                     digest = material_content_hash(new_name, *args, extra)
@@ -3656,6 +3661,9 @@ class Store:
             "initial_sync_scopes": json.loads(raw_init_scopes) if raw_init_scopes else [],
             "initial_history_backfill_completed_at": (
                 r["initial_history_backfill_completed_at"] if "initial_history_backfill_completed_at" in keys else None
+            ),
+            "history_backfill_days": (
+                r["history_backfill_days"] if "history_backfill_days" in keys else DEFAULT_HISTORY_BACKFILL_DAYS
             ),
             "updated_at": r["updated_at"],
         }
@@ -4749,6 +4757,7 @@ class Store:
             "initial_sync_completed_at": None,
             "initial_sync_scopes": [],
             "initial_history_backfill_completed_at": None,
+            "history_backfill_days": DEFAULT_HISTORY_BACKFILL_DAYS,
             "updated_at": None,
         }
 
@@ -4783,6 +4792,7 @@ class Store:
         sync_scheduled: bool | None = None,
         schedule_times: list[str] | None = None,
         sync_profile_auto: bool | None = None,
+        history_backfill_days: int | None = None,
         custom_prompt_zh: str | None = None,
         custom_prompt_en: str | None = None,
         client_sync_state: str | None = None,
@@ -4798,6 +4808,7 @@ class Store:
             next_on_turn = base["sync_on_turn"] if sync_on_turn is None else bool(sync_on_turn)
             next_scheduled = base["sync_scheduled"] if sync_scheduled is None else bool(sync_scheduled)
             next_profile = base["sync_profile_auto"] if sync_profile_auto is None else bool(sync_profile_auto)
+            next_backfill_days = base["history_backfill_days"] if history_backfill_days is None else history_backfill_days
             next_times = base["schedule_times"]
             if schedule_times is not None:
                 clean_times = [str(t).strip()[:10] for t in schedule_times if str(t).strip()]
@@ -4813,13 +4824,16 @@ class Store:
             c.execute(
                 "INSERT INTO agent_sync_configs(token_name, sync_on_turn, sync_scheduled, schedule_times_json,"
                 " sync_profile_auto, custom_prompt_zh, custom_prompt_en, client_sync_state,"
-                " schedule_confirmed_at, last_report_at, last_sync_cursor, last_sync_note, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " schedule_confirmed_at, last_report_at, last_sync_cursor, last_sync_note, updated_at, history_backfill_days)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(token_name) DO UPDATE SET"
                 " sync_on_turn=excluded.sync_on_turn, sync_scheduled=excluded.sync_scheduled,"
                 " schedule_times_json=excluded.schedule_times_json, sync_profile_auto=excluded.sync_profile_auto,"
                 " custom_prompt_zh=excluded.custom_prompt_zh, custom_prompt_en=excluded.custom_prompt_en,"
-                " client_sync_state=excluded.client_sync_state, updated_at=excluded.updated_at",
+                " client_sync_state=excluded.client_sync_state, updated_at=excluded.updated_at,"
+                " initial_history_backfill_completed_at=CASE WHEN history_backfill_days != excluded.history_backfill_days"
+                " THEN NULL ELSE initial_history_backfill_completed_at END,"
+                " history_backfill_days=excluded.history_backfill_days",
                 (
                     token_name,
                     int(next_on_turn),
@@ -4834,6 +4848,7 @@ class Store:
                     base["last_sync_cursor"],
                     base["last_sync_note"],
                     now_iso,
+                    next_backfill_days,
                 ),
             )
             row = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
@@ -5212,6 +5227,25 @@ def _migrate_v23_to_v24(conn: sqlite3.Connection) -> None:
         " SELECT 1 FROM json_each(initial_sync_scopes_json)"
         " WHERE value IN ('work:write', 'memory:write', 'profile:write', 'commitments:write')))"
     )
+
+
+def _migrate_v24_to_v25(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(agent_sync_configs)")}
+    if not columns:
+        return
+    if "history_backfill_days" not in columns:
+        conn.execute(
+            "ALTER TABLE agent_sync_configs ADD COLUMN history_backfill_days"
+            f" INTEGER NOT NULL DEFAULT {DEFAULT_HISTORY_BACKFILL_DAYS}"
+        )
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'ctx_materials'").fetchone():
+        conn.execute(
+            "WITH reports AS (SELECT token_name, MAX(received_at) AS last_report_at FROM ctx_materials"
+            " WHERE source_type = 'agent' GROUP BY token_name)"
+            " UPDATE agent_sync_configs AS config SET last_report_at = reports.last_report_at FROM reports"
+            " WHERE config.token_name = reports.token_name"
+            " AND (config.last_report_at IS NULL OR config.last_report_at < reports.last_report_at)"
+        )
 
 
 def _migrate_v21_to_v22(conn: sqlite3.Connection) -> None:

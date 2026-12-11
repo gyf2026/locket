@@ -24,7 +24,7 @@ Locket 是运行在自己电脑或服务器上的个人记忆中心。你可以�
 
 - **跨客户端交接与统一上下文**：记忆仓库新增「上下文与事实」页面，按「材料 → 事实 → 依据」三层统一呈现项目与生活事项（无需挂靠项目）。读取路径不调用大模型，采用确定性实体解析（精确 → 已确认别名 → 召回 → 上下文打分，歧义时返回候选而不猜），并内置只读观测面板。
 - **确认、合并与敏感权限**：普通 Agent 通过 `report` 上报的观察（结构化 `items` 或自由文本 `text`）统一进入待整理材料，经整理模型复核后才成为 `proposed`（未确认）事实，不保证立即可查；网页用户本人或持 `admin` 权限的令牌可用 `confirm_fact` 确认，实体合并只由用户在网页确认。令牌可独立勾选 `sensitive:write` / `sensitive:read` / `sensitive:edit`（默认全关），网页端不折叠敏感事实仅加标签。
-- **增量跟踪与接入**：通过 `list_changes`（`since_seq` 游标）支持助理类 Agent 增量跟踪与去重。支持 MCP Streamable HTTP 和 stdio，控制台提供多客户端一键接入向导与热更新指令同步。详见 [MCP 接入说明](../README.zh-CN.md#接入-agentmcp) 与 [API 契约](API_CONTRACT.md)。
+- **增量跟踪与接入**：通过 `list_changes`（`cursor` 游标）支持助理类 Agent 增量跟踪与去重。支持 MCP Streamable HTTP 和 stdio，控制台提供多客户端一键接入向导与热更新指令同步。详见 [MCP 接入说明](../README.zh-CN.md#接入-agentmcp) 与 [API 契约](API_CONTRACT.md)。
 
 ## 部署、维护和迁移
 

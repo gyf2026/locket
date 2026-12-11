@@ -272,7 +272,7 @@ def test_agent_prompt_granular_scopes_and_sync_policy() -> None:
     assert "Asia/Shanghai" in p["en"] and "Asia/Shanghai" in p["zh"]
     assert "get_my_permissions" in p["en"] and "get_handoff" in p["en"]
     assert "report" in p["en"] and "event_at" in p["en"]
-    assert "query_facts" in p["en"] and "ack_sync_status" in p["en"]
+    assert "query_facts" in p["en"] and "the pending action" in p["en"]
     assert "12:00, 18:00" in p["en"]
     assert "delete:own" in p["en"]
     assert "get_conversation" not in p["en"]

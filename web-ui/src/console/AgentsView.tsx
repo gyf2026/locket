@@ -174,7 +174,10 @@ function buildAgentBootstrapPrompt(res: ConnectionResult, lang: "zh" | "en", cli
   return [...lines, firstMcpCallPrompt(res.name, lang)].join("\n\n");
 }
 
+const DEFAULT_HISTORY_BACKFILL_DAYS = 30;
+const MAX_HISTORY_BACKFILL_DAYS = 3650;
 const DEFAULT_SYNC_POLICY: SyncPolicy = {
+  history_backfill_days: DEFAULT_HISTORY_BACKFILL_DAYS,
   sync_on_turn: false,
   sync_scheduled: false,
   schedule_times: ["12:00", "18:00"],
@@ -449,6 +452,8 @@ function SyncPolicyEditor({
     scopes.includes("work:write") || scopes.includes("write") || scopes.includes("owner");
   const hasProfileWrite =
     scopes.includes("profile:write") || scopes.includes("write") || scopes.includes("owner");
+  const canBackfill = hasWorkWrite || hasProfileWrite ||
+    scopes.includes("commitments:write") || scopes.includes("memory:write");
   const anySyncEnabled = policy.sync_on_turn || policy.sync_scheduled || policy.sync_profile_auto;
 
   const handleAddTime = () => {
@@ -479,6 +484,31 @@ function SyncPolicyEditor({
       </div>
 
       <div className="space-y-2">
+        {canBackfill && (
+          <label className="flex items-center gap-2 text-xs">
+            <span>{t("本地历史补报天数")}</span>
+            <input
+              type="number"
+              className="lk-input w-20 px-2 py-0.5"
+              min={1}
+              max={MAX_HISTORY_BACKFILL_DAYS}
+              placeholder={String(DEFAULT_HISTORY_BACKFILL_DAYS)}
+              value={policy.history_backfill_days || ""}
+              onChange={(e) => onChange({
+                ...policy,
+                history_backfill_days: Math.min(
+                  MAX_HISTORY_BACKFILL_DAYS,
+                  Math.max(0, Math.trunc(e.target.valueAsNumber || 0)),
+                ),
+              })}
+              onBlur={() => {
+                if (!policy.history_backfill_days) {
+                  onChange({ ...policy, history_backfill_days: DEFAULT_HISTORY_BACKFILL_DAYS });
+                }
+              }}
+            />
+          </label>
+        )}
         <label
           className={`flex items-start gap-2 text-xs ${
             hasWorkWrite ? "cursor-pointer" : "opacity-60 cursor-not-allowed"
@@ -661,10 +691,7 @@ function SyncStatusCell({
       {state === "error" ? (
         <Badge tone="bad">{t("异常")}</Badge>
       ) : state === "active" ? (
-        <span title={lastReport ?? undefined}>
-          <Badge tone="ok">{t("已生效")}</Badge>
-          {lastReport && <span className="sr-only">{lastReport}</span>}
-        </span>
+        <Badge tone="ok">{t("已生效")}</Badge>
       ) : anyEnabled || state === "awaiting_client" ? (
         <Badge tone="warn">{t("待应用")}</Badge>
       ) : (
@@ -686,6 +713,7 @@ function SyncStatusCell({
       )}
 
       {syncConfig.initial_history_backfill_required && <Badge tone="warn">{t("待补报")}</Badge>}
+      {lastReport && <span className="text-[var(--text-muted)]">{lastReport}</span>}
 
       {syncConfig.last_sync_note && (
         <p className="m-0 max-w-full truncate text-[var(--text-muted)]" title={syncConfig.last_sync_note}>
@@ -1547,6 +1575,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                 ? tok.sync_config.schedule_times
                 : ["12:00", "18:00"],
               sync_profile_auto: tok.sync_config.sync_profile_auto,
+              history_backfill_days: tok.sync_config.history_backfill_days ?? DEFAULT_HISTORY_BACKFILL_DAYS,
             },
             fallbackScopes,
           )
@@ -1574,6 +1603,7 @@ export function AgentsView({ live }: AgentsViewProps) {
               sync_scheduled: sc.sync_scheduled,
               schedule_times: sc.schedule_times?.length ? sc.schedule_times : ["12:00", "18:00"],
               sync_profile_auto: sc.sync_profile_auto,
+              history_backfill_days: sc.history_backfill_days ?? DEFAULT_HISTORY_BACKFILL_DAYS,
             },
             nextScopes,
           ),

@@ -22,8 +22,8 @@ from . import __version__
 from .config import ConsentRequired
 from .ingest import bearer_token
 from .journal_browse import agent_index
-from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page, with_next_offset
-from .service import InvalidInput, MemoryService, PermissionDenied
+from .pagination import DEFAULT_LIMIT, clamp_limit, page, with_next_offset
+from .service import InvalidInput, MemoryService, PermissionDenied, parse_page_cursor
 from .work_store import REPORTING_GUIDANCE, REPORTING_RULES_VERSION
 from .store import Principal
 
@@ -32,10 +32,11 @@ if TYPE_CHECKING:
 
 Verify = Callable[[str], Principal | None]
 
-INSTRUCTIONS = """Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取用户说话,本地转写并整理成材料与事实,同时也保存跨客户端的工作进展、偏好、约定和待办。
+INSTRUCTIONS = """Locket is your personal memory and shared context hub. For English instructions and pending actions, call get_my_permissions(lang='en').
+Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取用户说话,本地转写并整理成材料与事实,同时也保存跨客户端的工作进展、偏好、约定和待办。
 每次开始新会话或权限/同步策略可能变更时,调用 get_my_permissions(可传 known_policy_version)获取最新权限矩阵(含 sensitive:read/write/edit)、sync_policy、pending_actions 与 instructions。
-仅有 admin 权限的接入会收到首次全量同步待办。收到 initial_full_sync 时,在当前令牌授权范围内完成基线同步后调用 ack_sync_status(mode='initial_full', initial_sync_completed=True),之后按 sync_policy 增量同步。其他接入按当前任务需要查询授权数据。有对应写入权限的接入首次会收到独立的 initial_history_backfill 待办，只补报最近 30 天在本地完成且遗漏的授权事项，完成后用 ack_sync_status(mode='initial_history_backfill') 确认。若用户只要求验证接入，本轮只检查身份、权限和待办。
-用户要求开始同步时，实际执行 pending_actions；完成客户端定时任务的配置后才确认，客户端不支持的任务保留为待办。只有 sync_policy.sync_on_turn 为 true 时，才在每轮有新工作进展时用 report 的结构化 items 补录授权范围内的进展。
+仅有 admin 权限的接入会收到首次全量同步待办，其他接入按需查询。收到 initial_history_backfill 时，按待办中的时间窗和范围补报。若用户只要求验证接入，本轮只检查身份、权限和待办。
+客户端支持时优先在用户级配置 Locket，以便跨工作区使用。用户授权同步后，按 pending_actions 执行并确认。只有 sync_policy.sync_on_turn 开启且本轮有新进展时，才用 report 补录本轮进展。
 首次成功调用或规则更新后,普通工具响应可能附带 `_locket_update`。直接使用其中的 instructions、allowed_tools、sync_policy 和 pending_actions,无需再调用工具读取同一份规则。以下工具按当前令牌的实际权限使用。
 你也可以读取 MCP Resource `locket://instructions/{lang}` 或 `locket://policy/{lang}`,或调用 MCP Prompt `locket_rules`。
 读取与取证(响应路径不调用大模型,按需少量查询):
@@ -45,7 +46,7 @@ INSTRUCTIONS = """Locket 是用户的个人记忆与跨 Agent 上下文中心。
 - 核对原始材料与依据:用 get_evidence(material_id)。无权限与不存在均返回 not_found,不透露存在性。
 - 核对语音转写:用 search_transcript 搜索原词或校对词(需要 transcript:read)，或用 get_conversation 读取记忆的转写依据。
 - 查历史工作项目及进展用 list_project_history，查非项目 Agent 对话用 list_agent_conversations。
-- 增量跟进与提醒去重:用 list_changes(保存 next_seq 下次传给 since_seq)。
+- 分页用 next_cursor 作为下次的 cursor。增量跟进用 list_changes，处理完后保留返回的 next_cursor。
 上报、确认与修改:
 - 通用上报用 report:提交你的观察,由 Locket 统一整理(经整理模型复核)后再入库,**不保证立即可查**。可传结构化 items(type: goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note;用 topic_key 稳定标识同一件事以检测冲突;event_at 为真实发生时间、不得晚于现在,未来约定用 due_at;单条 statement 建议 ≤200 字,准确、要素齐全),也可传待整理的自由文本 text(不限字数)。200 字只是给 Agent 的软标准,后端不校验、不拒收、不截断。
 - 整理后的事实默认是 proposed(未确认);只有用户本人或持 admin 权限的令牌可用 confirm_fact 确认或驳回(调用前先向用户确认)。与已确认旧事实冲突时只会给新事实标注 conflict_of,不会自动把旧已确认事实降级为争议。
@@ -201,6 +202,18 @@ def build_mcp(
     def run_wrapped(ctx: Context, key: str, fn: Callable[[Principal], Any]) -> dict[str, Any]:
         return run(ctx, lambda p: {key: fn(p)})
 
+    def run_page(
+        ctx: Context, cursor: str, limit: int, fn: Callable[[Principal, int, int], dict[str, Any]],
+    ) -> dict[str, Any]:
+        def read(p: Principal) -> dict[str, Any]:
+            result = fn(p, clamp_limit(limit), parse_page_cursor(cursor))
+            offset = result.pop("next_offset", None)
+            result.pop("offset", None)
+            result["next_cursor"] = f"o:{offset}" if offset is not None else None
+            return result
+
+        return run(ctx, read)
+
     @mcp.resource("locket://instructions/{lang}", mime_type="text/markdown")
     def instructions_resource(lang: str, ctx: Context) -> str:
         """动态获取当前令牌的最新 Locket 运行时指令（zh 或 en）。"""
@@ -223,35 +236,34 @@ def build_mcp(
     def get_my_permissions(ctx: Context, lang: str = "zh", known_policy_version: str = "") -> dict[str, Any]:
         return run(ctx, lambda p: service.get_my_permissions(p, lang=lang, known_policy_version=known_policy_version), piggyback=False)
 
-    @mcp.tool(description="按关键词检索校对后与原始语音转写，展示当前校对文字，有校对时附 original_text。支持来源、ISO 8601 时间与翻页。需要 transcript:read。")
+    @mcp.tool(description="按关键词检索校对后与原始语音转写，展示当前校对文字，有校对时附 original_text。支持来源、ISO 8601 时间与 cursor 翻页。需要 transcript:read。")
     def search_transcript(
         ctx: Context,
         query: str = "",
         since: str | None = None,
         until: str | None = None,
         limit: int = DEFAULT_LIMIT,
-        offset: int = 0,
+        cursor: str = "",
         source: str = "",
     ) -> dict[str, Any]:
-        lim, off = clamp_limit(limit), clamp_offset(offset)
-        return run(ctx, lambda p: service.search_transcript(p, query, since, until, source, lim, off))
+        return run_page(ctx, cursor, limit, lambda p, lim, off:
+                        service.search_transcript(p, query, since, until, source, lim, off))
 
     @mcp.tool(description="查询历史工作项目。省略 project_id 时可按 query 搜索所有状态的历史项目；"
-                          "传入历史项目的数字 id 或 slug，返回按发生时间倒序的更新。支持 offset 翻页，需要 work:read。")
+                          "传入历史项目的数字 id 或 slug，返回按发生时间倒序的更新。支持 cursor 翻页，需要 work:read。")
     def list_project_history(
-        ctx: Context, project_id: str | int = "", query: str = "", limit: int = DEFAULT_LIMIT, offset: int = 0,
+        ctx: Context, project_id: str | int = "", query: str = "", limit: int = DEFAULT_LIMIT, cursor: str = "",
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: service.list_project_history(
-            p, project_id=project_id, query=query, limit=clamp_limit(limit), offset=clamp_offset(offset),
+        return run_page(ctx, cursor, limit, lambda p, lim, off: service.list_project_history(
+            p, project_id=project_id, query=query, limit=lim, offset=off,
         ))
 
     @mcp.tool(description="查 Agent 的非项目对话。可按 Agent 名过滤；省略 topic 时列出各主题的最新摘要，"
-                          "传返回的 topic 可查看该主题的时间线。支持 offset 翻页，需要 memory:read，混合材料按类别权限过滤。")
+                          "传返回的 topic 可查看该主题的时间线。支持 cursor 翻页，需要 memory:read，混合材料按类别权限过滤。")
     def list_agent_conversations(
-        ctx: Context, agent: str = "", topic: str | None = None, limit: int = DEFAULT_LIMIT, offset: int = 0,
+        ctx: Context, agent: str = "", topic: str | None = None, limit: int = DEFAULT_LIMIT, cursor: str = "",
     ) -> dict[str, Any]:
-        lim, off = clamp_limit(limit), clamp_offset(offset)
-        return run(ctx, lambda p: with_next_offset(
+        return run_page(ctx, cursor, limit, lambda p, lim, off: with_next_offset(
             agent_index(service, p, lim, off, agent=agent, kind="dialogue", topic=topic, mcp=True), off,
         ))
 
@@ -263,16 +275,16 @@ def build_mcp(
     def get_status(ctx: Context) -> dict[str, Any]:
         return run(ctx, service.get_status)
 
-    @mcp.tool(description="列出所有记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。返回 has_more 和 next_offset,翻页时把 next_offset 传给 offset。需要任意 read 或 admin。")
+    @mcp.tool(description="列出记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。支持 cursor 翻页。需要任意 read 或 admin。")
     def list_sources(
-        ctx: Context, since: str | None = None, limit: int = DEFAULT_LIMIT, offset: int = 0,
+        ctx: Context, since: str | None = None, limit: int = DEFAULT_LIMIT, cursor: str = "",
     ) -> dict[str, Any]:
-        lim, off = clamp_limit(limit), clamp_offset(offset)
-        return run(ctx, lambda p: page(service.list_memory_sources(p, since, limit=lim + 1, offset=off), lim, off))
+        return run_page(ctx, cursor, limit, lambda p, lim, off:
+                        page(service.list_memory_sources(p, since, limit=lim + 1, offset=off), lim, off))
 
     @mcp.tool(
         description="确认或回传客户端同步策略执行状态(有 admin 权限的接入完成首次全量基线同步后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
-        "或单独传 mode='initial_history_backfill' 确认已完成最近 30 天内授权事项的一次性补报；或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。"
+        "或单独传 mode='initial_history_backfill' 确认已完成待办时间窗内授权事项的一次性补报；或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。"
         "需任意 read 或 write 权限，启用或更新定时任务需 work:write。撤权后可单独传 mode='scheduled' 与 "
         "schedule_confirmed=false，确认已应用的定时任务已停用。"
     )
@@ -366,10 +378,15 @@ def _context_tools(
         return run(ctx, lambda p: ctx_svc.get_handoff(
             p, project=project, repo=repo, entity_id=entity_id or None, days=days, client=client))
 
-    @mcp.tool(description="按 since_seq 增量读取事实状态变化(创建、完成、取消、冲突、替代),用于主动跟进的去重:"
-                           "保存返回的 next_seq,下次从它之后读起。需要任一类别的 *:read。")
-    def list_changes(ctx: Context, since_seq: int = 0, limit: int = 50) -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.list_changes(p, since_seq=since_seq, limit=limit))
+    @mcp.tool(description="增量读取事实状态变化(创建、完成、取消、冲突、替代)。处理完后保留 next_cursor，"
+                          "下次作为 cursor 传入，即使 has_more=false。需要任一类别的 *:read。")
+    def list_changes(ctx: Context, cursor: str = "", limit: int = 50) -> dict[str, Any]:
+        def read(p: Principal) -> dict[str, Any]:
+            result = ctx_svc.list_changes(p, since_seq=parse_page_cursor(cursor, "s"), limit=limit)
+            result["next_cursor"] = f"s:{result.pop('next_seq')}"
+            return result
+
+        return run(ctx, read)
 
     @mcp.tool(description="确认(confirm)或驳回(reject)一条事实;确认会解决与它冲突的旧记录。需要 admin(或用户本人)。"
                            "已确认事实只能由 admin/用户本人改动,低权令牌无法把它降级。"

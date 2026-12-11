@@ -16,8 +16,8 @@ All tools below come from the `locket` MCP server. If they are missing, tell the
 
 1. Call `get_my_permissions` (optionally passing `known_policy_version`) to inspect granted category scopes (`profile`, `work`, `commitments`, `memory`, `transcript`), sensitive scopes (`sensitive:read`, `sensitive:write`, `sensitive:edit`), `delete:own`/`delete:any`, `admin`, `sync_policy`, `policy_version`, and `pending_actions`.
 2. If any tool response carries `_locket_update`, use the `instructions`, `allowed_tools`, `sync_policy`, and `pending_actions` it contains directly — no need to call `get_my_permissions` again for the same rules.
-3. **First connection**. Query authorized data on demand. If MCP returns `initial_full_sync` for an `admin` connection, read the baseline within the listed scopes and confirm with `ack_sync_status(mode="initial_full", initial_sync_completed=True)`.
-4. **First history backfill**. If MCP returns `initial_history_backfill`, use the action's dates and write scopes to report all missing local items completed in that 30-day window. Submit non-sensitive summaries with their actual completion times. Confirm with `ack_sync_status(mode="initial_history_backfill")` after checking the full window and submitting every eligible item. Follow enabled ongoing policies within the current scopes.
+3. **First connection**. Query authorized data on demand. If MCP returns `initial_full_sync` for an `admin` connection, read the baseline within the listed scopes and confirm with `ack_sync_status(mode="initial_full", initial_sync_completed=True)`. Prefer loading Locket MCP at the client's global (user-level) scope where supported, so it is available across all workspaces.
+4. **History backfill and scheduling**. Follow the time window, authorized scope, and confirmation steps in `pending_actions`. When a scheduled action is authorized, use the client’s own scheduler.
 
 ## Reading & verifying evidence (no LLM on read path)
 
@@ -32,7 +32,7 @@ Query on demand — do not dump full history at session start.
 - **Resolve an entity alone**: call `resolve_entity` (pass `with_entities`, `since`/`until`, `client` to help disambiguate).
 - **Verify original material**: call `get_evidence` with a `material_id` from `evidence_ids`. Missing or unauthorized records both return `not_found`.
 - **Verify raw speech transcripts**: call `search_transcript` (`transcript:read`) or `get_conversation` (`memory:read` + `transcript:read`).
-- **Incremental follow-up & dedup**: call `list_changes` with `since_seq` and persist `next_seq` so done/cancelled/unchanged items are not repeated.
+- **Pagination and incremental follow-up**: use `next_cursor` as the next `cursor`. For `list_changes`, keep the latest cursor after processing that page so the next check resumes there.
 
 ## Reporting, confirming & correcting
 

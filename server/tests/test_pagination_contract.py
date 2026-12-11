@@ -107,7 +107,7 @@ def test_admin_lists_share_limit_offset_and_timezone(rt: Runtime) -> None:
     assert memories["timezone"]
 
 
-async def test_mcp_tools_page_with_offset(tmp_path: Path) -> None:
+async def test_mcp_tools_page_with_cursor(tmp_path: Path) -> None:
     store = Store(tmp_path / "db.sqlite3", tmp_path / "audio")
     try:
         service = MemoryService(store, utcnow().astimezone().tzinfo)  # type: ignore[arg-type]
@@ -133,11 +133,15 @@ async def test_mcp_tools_page_with_offset(tmp_path: Path) -> None:
             second = (
                 await client.call_tool("query_facts", {"text": "原型", "limit": 2, "cursor": first["next_cursor"]})
             ).structured_content
-            assert len(second["hits"]) == 1 and second["has_more"] is False and "next_cursor" not in second
+            assert len(second["hits"]) == 1 and second["has_more"] is False and second["next_cursor"] is None
 
             sources = (await client.call_tool("list_sources", {"limit": 1})).structured_content
             assert len(sources["items"]) == 1 and sources["has_more"] is True
-            assert len((await client.call_tool("list_sources", {"offset": 1})).structured_content["items"]) >= 1
+            next_sources = (await client.call_tool("list_sources", {
+                "limit": 1, "cursor": sources["next_cursor"],
+            })).structured_content
+            assert next_sources["items"] and next_sources["items"] != sources["items"]
+            assert (await client.call_tool("list_sources", {"cursor": "s:1"})).is_error
     finally:
         store.close()
 

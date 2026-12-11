@@ -791,6 +791,7 @@ export const CONSOLE_UI: Record<string, string> = {
   "识别队列 {0} · 本次运行的录音任务：成功 {1}、失败 {2}、无语音 {3}": "Queue {0} · Audio jobs this run: {1} succeeded, {2} failed, {3} contained no speech",
   "添加其他小智机器人": "Add another Xiaozhi robot",
   "最近上报 {0}": "Last report {0}",
+  "本地历史补报天数": "Local history backfill days",
   "待应用": "Awaiting",
   "已定时": "Scheduled",
   "增量": "Incremental",

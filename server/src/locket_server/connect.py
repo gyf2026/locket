@@ -527,7 +527,7 @@ def _prompt_zh(
             "- 在有读取权限的类别内，用 `query_facts` 查事实（支持 `entity`、`with_entities`、`types`、`states`、`since`/`until`、`text`）。"
             "若只确认对象指向，用 `resolve_entity`；遇到 `ambiguous` 或 `unmatched` 时不要代入相似对象，请向我追问。"
         )
-        lines.append("- 需要核对某条事实的原始材料依据时，用 `get_evidence(material_id)`；按游标增量追踪状态变化用 `list_changes(since_seq)`。")
+        lines.append("- 需要核对某条事实的原始材料依据时，用 `get_evidence(material_id)`；按游标增量追踪状态变化用 `list_changes(cursor)`。")
         if can_sensitive_read:
             lines.append("- 你拥有 `sensitive:read` 权限，可在已有类别读取权限的范围内查阅敏感事实与依据。")
     if can_memory_read:
@@ -577,7 +577,7 @@ def _prompt_zh(
     elif not is_admin and can_read_any:
         lines.append("- 接入后按当前任务需要查询 Locket，只读取所需的授权数据。")
     if can_write_any:
-        lines.append("- 如收到 `initial_history_backfill`，用 `report` 补报最近 30 天内已完成且未上报的授权事项。处理完整个时间窗后调用 `ack_sync_status(mode='initial_history_backfill')`。")
+        lines.append("- 收到 `initial_history_backfill` 时，按待办中的时间窗和范围补报。")
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
@@ -586,9 +586,8 @@ def _prompt_zh(
             )
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
-            comparison = "与 `query_facts` / `list_changes` 对比" if can_work_read else "与客户端本地同步记录比对"
             sync_notes.append(
-                f"按定时汇总策略（{times}）补漏：每次定时运行先调用 `get_my_permissions` 确认策略仍启用，再查看 `sync_policy.recommended_since` 以来的本地会话摘要与 `git log --no-patch` 提交标题/时间（只读，不读源码/diff/密钥），{comparison}后只用 `report` 补录遗漏的工作进展，填写真实历史 `event_at`。客户端任务配置完成后，调用 `ack_sync_status(mode='scheduled', schedule_confirmed=True)` 确认。"
+                f"定时汇总（{times}）：按待办用客户端自身的调度功能配置任务。每次运行先重新检查同步策略。"
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("对话中观察到新的长期偏好或工作习惯时，主动调用 `report` 上报 `type='preference'`。")
@@ -660,7 +659,7 @@ def _prompt_en(
             "- Use `query_facts` in categories you can read (filter by `entity`, `with_entities`, `types`, `states`, `since`/`until`, `text`). "
             "Use `resolve_entity` when disambiguating an entity; if `ambiguous` or `unmatched`, ask me rather than substituting a similar entity."
         )
-        lines.append("- Use `get_evidence(material_id)` to verify original source material, and `list_changes(since_seq)` for incremental change tracking.")
+        lines.append("- Use `get_evidence(material_id)` to verify original source material, and `list_changes(cursor)` for incremental change tracking.")
         if can_sensitive_read:
             lines.append("- With `sensitive:read`, you may read sensitive facts and evidence in categories you can read.")
     if can_memory_read:
@@ -710,7 +709,7 @@ def _prompt_en(
     elif not is_admin and can_read_any:
         lines.append("- Look up only the authorized Locket data needed for the current task.")
     if can_write_any:
-        lines.append("- If you receive `initial_history_backfill`, use `report` for missing authorized items completed in the last 30 days. After covering the entire window, call `ack_sync_status(mode='initial_history_backfill')`.")
+        lines.append("- If you receive `initial_history_backfill`, follow the action’s time window and scope.")
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
@@ -719,9 +718,8 @@ def _prompt_en(
             )
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
-            comparison = "compare with `query_facts` and `list_changes`" if can_work_read else "compare with the client's local sync records"
             sync_notes.append(
-                f"Run scheduled digest catch-ups at {times}. Call `get_my_permissions` first to confirm the schedule remains enabled. Read local session summaries and `git log --no-patch` commit titles/timestamps since `sync_policy.recommended_since` (read-only, excluding code, diffs, and secrets), {comparison}, and backfill only missing work via `report` with the actual historical `event_at`. After the task exists in the client, acknowledge it with `ack_sync_status(mode='scheduled', schedule_confirmed=True)`."
+                f"Scheduled catch-ups ({times}): follow the pending action to configure the client’s scheduler. Recheck the sync policy on each run."
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("Automatically report newly observed user preferences or workflows via `report` (`type='preference'`).")
@@ -778,7 +776,7 @@ def connection_prompt(
         "en": "\n\n".join((
             f"Use Locket MCP (Streamable HTTP `{url}`). If setup is needed, use secure input for this connection's `{env_var}` as the Bearer token."
             + (f" Local stdio:{stdio}" if stdio else ""),
-            f"First call `get_my_permissions`{identity_en}. Follow its `instructions`, `allowed_tools`, `sync_policy`, and `pending_actions`, and apply any `_locket_update`.",
+            f"First call `get_my_permissions` with `lang='en'`{identity_en}. Follow its `instructions`, `allowed_tools`, `sync_policy`, and `pending_actions`, and apply any `_locket_update`.",
             f"Configured scopes (MCP reports the current policy): {configured or 'none selected'}. Sync: {', '.join(en for _, en in sync_labels) or 'off'}.",
         )),
     }

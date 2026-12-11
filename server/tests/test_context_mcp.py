@@ -141,8 +141,10 @@ async def test_resolve_changes_delete_and_policy_piggyback(store):
     fid = q["hits"][0]["id"]
     res = payload(await call(store, kiro, "resolve_entity", {"name": "Locket"}))
     assert res["resolution"]["status"] == "resolved"
-    ch = payload(await call(store, kiro, "list_changes", {"since_seq": 0}))
-    assert ch["changes"] and ch["next_seq"] >= 1
+    ch = payload(await call(store, kiro, "list_changes", {}))
+    assert ch["changes"] and ch["next_cursor"].startswith("s:")
+    tail = payload(await call(store, kiro, "list_changes", {"cursor": ch["next_cursor"]}))
+    assert tail["changes"] == [] and tail["next_cursor"] == ch["next_cursor"]
     ho = payload(await call(store, kiro, "get_handoff", {"project": "Locket"}))
     assert ho["recent_progress"][0]["id"] == fid
     dl = payload(await call(store, kiro, "delete_fact", {"fact_id": fid}))

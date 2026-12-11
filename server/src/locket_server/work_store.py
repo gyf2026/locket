@@ -24,6 +24,18 @@ PROFILE_FACT_CATEGORIES = ("identity", "preference", "workflow", "tech_stack", "
 PROJECT_STATUSES = ("active", "paused", "done", "archived")
 REPORT_KINDS = ("checkpoint", "turn", "digest", "handoff")
 SYNC_STATES = ("unconfigured", "awaiting_client", "active", "error")
+DEFAULT_HISTORY_BACKFILL_DAYS = 30
+MAX_HISTORY_BACKFILL_DAYS = 3650
+INSTRUCTIONS_VERSION = 4
+
+LOCAL_HISTORY_GUIDANCE = {
+    "zh": "仅检查当前客户端已打开或记录且获授权的工作区与会话，包括其他盘符上的这些工作区。"
+          "只查看会话摘要和 git log --no-patch 的提交标题与时间。"
+          "用 report 提交简短的非涉密记录，event_at 填真实完成时间，沿用已有 topic_key。",
+    "en": "Review only authorized workspaces and sessions opened or recorded by this client, including its workspaces on other drives. "
+          "Read session summaries and commit titles and times from git log --no-patch. "
+          "Use report for brief non-sensitive records, with the actual completion time as event_at and any existing topic_key.",
+}
 
 # WP8:上报指引(reporting guidance)的版本与简短中英文说明。变更上报格式时应递增版本号,
 # 从而让 compute_policy_version 变化,在线/离线 Agent 下次调用都会收到 _locket_update。
@@ -149,6 +161,7 @@ CREATE TABLE IF NOT EXISTS agent_sync_configs (
     initial_sync_completed_at TEXT,
     initial_sync_scopes_json TEXT,
     initial_history_backfill_completed_at TEXT,
+    history_backfill_days INTEGER NOT NULL DEFAULT 30,
     updated_at TEXT NOT NULL
 );
 
@@ -530,7 +543,8 @@ def compute_policy_version(
         "sync_scheduled": bool(sync_cfg.get("sync_scheduled")),
         # Refresh agents that saw the revoked policy before it included the cleanup action.
         "schedule_ack_version": 2,
-        "initial_sync_policy_version": 3,
+        "instructions_version": INSTRUCTIONS_VERSION,
+        "history_backfill_days": sync_cfg.get("history_backfill_days", DEFAULT_HISTORY_BACKFILL_DAYS),
         "schedule_times": list(sync_cfg.get("schedule_times") or ["12:00", "18:00"]),
         "sync_profile_auto": bool(sync_cfg.get("sync_profile_auto")),
         "custom_zh": (sync_cfg.get("custom_prompt_zh") or "").strip(),
@@ -654,7 +668,8 @@ def compute_pending_actions(
 
     if status["initial_history_backfill_required"]:
         until = now or utcnow()
-        start = (until - timedelta(days=30)).isoformat(timespec="seconds")
+        days = sync_cfg.get("history_backfill_days", DEFAULT_HISTORY_BACKFILL_DAYS)
+        start = (until - timedelta(days=days)).isoformat(timespec="seconds")
         end = until.isoformat(timespec="seconds")
         write_scopes = plan["write_scopes"]
         write_desc = joiner.join(labels.get(cat, cat) for cat in write_scopes)
@@ -668,20 +683,15 @@ def compute_pending_actions(
                 "write_scopes": write_scopes,
                 "write_tools": ["report"],
                 "message": (
-                    f"Review the local history you can access and report every missing item completed in the last "
-                    f"30 days ({start} to {end}) in these authorized categories: {write_desc}. "
-                    "Use report with structured items, actual completion times for event_at, and stable topic_key values. "
-                    "Send only brief non-sensitive summaries. Preserve the historical completion status and avoid "
-                    "creating new open tasks, editing existing facts, or pulling a full baseline. Check for duplicates "
-                    "with targeted reads where authorized, or use the client's own delivery records. "
+                    f"Backfill missing items completed in the last {days} days ({start} to {end}) "
+                    f"in these authorized categories: {write_desc}. {LOCAL_HISTORY_GUIDANCE['en']} "
+                    "Preserve completion status and leave existing facts unchanged. "
                     "After reviewing the whole period and sending all eligible items, including when there are none, "
                     "call ack_sync_status(mode='initial_history_backfill'). If any part is inaccessible or a report fails, "
                     "leave the action pending and explain what remains."
                     if en else
-                    f"检查你可访问的本地历史，逐项补报最近 30 天（{start} 至 {end}）已完成且尚未上报的授权事项（{write_desc}）。"
-                    "用 report 的结构化 items 逐条提交非涉密摘要，event_at 填真实完成时间，沿用稳定的 topic_key。"
-                    "保留其历史完成语义，避免创建新的待办、编辑已有事实或全量拉取 Locket。"
-                    "有读权限时可按需查重，否则参考客户端已有上报记录。"
+                    f"补报最近 {days} 天（{start} 至 {end}）已完成且尚未上报的授权事项（{write_desc}）。"
+                    f"{LOCAL_HISTORY_GUIDANCE['zh']}保留历史完成状态，已有事实保持原样。"
                     "检查完整个时间窗并成功提交所有符合条件的事项后，调用 ack_sync_status(mode='initial_history_backfill')。"
                     "若确认没有符合条件的事项，也可确认完成。无法核查某段历史或上报失败时，保留待办并说明。"
                 ),
@@ -695,14 +705,15 @@ def compute_pending_actions(
     applied_sched = sync_cfg.get("applied_sync_scheduled")
     applied_times = sync_cfg.get("applied_schedule_times")
     schedule_instructions = (
-        "If the user already authorized the enabled sync policies in the onboarding message, set up the recurring task in this client now. "
-        "Otherwise ask for authorization. On each run, call get_my_permissions, verify the principal, and check that scheduled sync is still enabled and authorized, "
-        "then send only missing work progress authorized by the current policy using recommended_since. "
+        "If onboarding already authorized sync, configure the task using this client's scheduler. Otherwise ask for authorization. "
+        "On each run, call get_my_permissions to verify the principal and check that scheduled sync remains authorized. "
+        f"Backfill missing authorized work progress since sync_policy.recommended_since. {LOCAL_HISTORY_GUIDANCE['en']} "
         "Call ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) only after the task is saved. "
         "If the client has no scheduler, leave this action pending and report the limitation."
         if en else
-        "如果用户已在接入消息中授权执行已开启的同步策略，就在当前客户端实际配置定时任务；否则先征得授权。"
-        "每次定时运行时先调用 get_my_permissions，核对接入身份并确认定时同步仍开启且有权限，再按 recommended_since 补录授权范围内遗漏的工作进展。"
+        "如果用户已在接入消息中授权执行已开启的同步策略，就用客户端自己的调度功能配置任务；否则先征得授权。"
+        "每次运行先调用 get_my_permissions，核对身份并确认定时同步仍开启且有权限。"
+        f"按 sync_policy.recommended_since 补报遗漏的授权进展。{LOCAL_HISTORY_GUIDANCE['zh']}"
         "确认任务已保存后，才调用 ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...)。"
         "如果客户端不支持定时任务，保留此待办并说明原因。"
     )

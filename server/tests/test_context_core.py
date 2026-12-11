@@ -128,6 +128,32 @@ def test_duplicate_report_is_idempotent(svc):
     assert len(svc.query_facts(a)["hits"]) == 1
 
 
+def test_historical_report_retry_and_recent_upload(svc, monkeypatch):
+    a = P("agent-a")
+    item = {
+        "type": "progress", "statement": "已完成设置页面的集成测试", "event_at": "2026-12-10T10:00",
+        "topic_key": "settings-integration",
+    }
+    first = svc.report(a, items=[item])
+    first_received = svc.store.get_sync_config(a.name)["last_report_at"]
+    assert first_received == svc.repo.material(first["material_id"])["received_at"]
+    assert svc.repo.material(first["material_id"])["occurred_at"] < first_received
+    later = svc._now() + timedelta(seconds=2)
+    monkeypatch.setattr(svc, "_now", lambda: later)
+    retry = svc.report(a, items=[item])
+    assert retry["duplicate"] is True and retry["material_id"] == first["material_id"]
+    assert svc.store.get_sync_config(a.name)["last_report_at"] == first_received
+
+    variant = {**item, "statement": "已完成设置页面的集成测试。"}
+    second = svc.report(a, items=[variant])
+    assert second["material_id"] != first["material_id"]
+    registry = {f"[progress] {entry['statement']}": [entry] for entry in (variant, item)}
+    ContextOrganizer(svc, EchoChat(registry)).run_once()
+    hits = svc.query_facts(a)["hits"]
+    assert len(hits) == 1
+    assert set(hits[0]["evidence_ids"]) == {first["material_id"], second["material_id"]}
+
+
 def test_secrets_are_redacted(svc):
     a = P("agent-a")
     report_one(svc, a, type="note", statement="token sk-abcdefghijklmnop1234 在这里")

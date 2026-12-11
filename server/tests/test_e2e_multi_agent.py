@@ -279,8 +279,8 @@ async def test_e2e_permissions_handoff_timeline_and_llm_merge(rt: Runtime) -> No
         assert [p["statement"] for p in handoff["recent_progress"]] == ["将 ESP32 离线缓存改成 3 小时并进入测试", "初始搭建脚手架"]
         assert "transcript:read" in _err(await c_cursor.call_tool("search_transcript", {"query": "密码"}))
 
-        changes = _payload(await c_cursor.call_tool("list_changes", {"since_seq": 0}))
-        assert changes["changes"] and changes["next_seq"] >= 1
+        changes = _payload(await c_cursor.call_tool("list_changes", {}))
+        assert changes["changes"] and changes["next_cursor"].startswith("s:")
 
     # 4. 网页与上下文集成：上报敏感事实需 sensitive:write，admin + delete:any 可删任意来源
     sens_items = [{"type": "event", "statement": "隐私体检记录", "entities": ["Demo Repo"]}]

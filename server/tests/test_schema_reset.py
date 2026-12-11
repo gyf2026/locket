@@ -1,4 +1,4 @@
-"""Schema v23 升级与 ctx_* 重置测试: 保留令牌/设置/声纹, 自动备份后重建上下文表。"""
+"""数据库升级与 ctx_* 重置测试: 保留令牌、设置和声纹。"""
 
 from __future__ import annotations
 
@@ -10,12 +10,12 @@ from locket_server.store import SCHEMA_VERSION, Store
 from locket_server.timeutil import utcnow
 
 
-def test_fresh_db_starts_at_v23_with_ctx_tables(tmp_path: Path) -> None:
+def test_fresh_db_starts_at_current_version_with_ctx_tables(tmp_path: Path) -> None:
     db = tmp_path / "fresh.sqlite3"
     s = Store(db, tmp_path / "audio")
     try:
         ver = int(s._query("PRAGMA user_version")[0][0])
-        assert ver == SCHEMA_VERSION == 24
+        assert ver == SCHEMA_VERSION
         tables = {
             r[0]
             for r in s._query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ctx_%'")
@@ -28,7 +28,7 @@ def test_fresh_db_starts_at_v23_with_ctx_tables(tmp_path: Path) -> None:
         s.close()
 
 
-def test_v18_upgrades_to_v24_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
+def test_v18_upgrades_to_current_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
     db = tmp_path / "v18.sqlite3"
     old = Store(db, tmp_path / "audio")
     old.add_token("kiro", ["work:read", "work:write"], client="kiro", via="local")
@@ -44,16 +44,16 @@ def test_v18_upgrades_to_v24_with_backup_and_preserves_tokens(tmp_path: Path) ->
 
     upgraded = Store(db, tmp_path / "audio")
     try:
-        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 24
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION
         assert [t.name for t in upgraded.list_tokens()] == ["kiro"]
-        backups = list((tmp_path / "backups").glob("before-v24-*.sqlite3"))
+        backups = list((tmp_path / "backups").glob(f"before-v{SCHEMA_VERSION}-*.sqlite3"))
         assert len(backups) == 1
         assert sqlite3.connect(backups[0]).execute("PRAGMA user_version").fetchone()[0] == 18
     finally:
         upgraded.close()
 
 
-def test_v19_upgrades_to_v24_and_backfills_ctx_changes(tmp_path: Path) -> None:
+def test_v19_upgrades_to_current_and_backfills_ctx_changes(tmp_path: Path) -> None:
     db = tmp_path / "v19.sqlite3"
     old = Store(db, tmp_path / "audio")
     repo = ContextRepo(old)
@@ -81,7 +81,7 @@ def test_v19_upgrades_to_v24_and_backfills_ctx_changes(tmp_path: Path) -> None:
 
     upgraded = Store(db, tmp_path / "audio")
     try:
-        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 24
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == SCHEMA_VERSION
         row = upgraded._query("SELECT category, sensitivity, fact_type, statement FROM ctx_changes WHERE fact_id = 7")[0]
         assert (row["category"], row["sensitivity"], row["fact_type"], row["statement"]) == (
             "work", "normal", "goal", "上线 v20"
@@ -173,10 +173,15 @@ def test_v23_keeps_completed_write_backfills_on_upgrade(tmp_path: Path) -> None:
     at = utcnow()
     with old._tx() as connection:
         connection.execute("ALTER TABLE agent_sync_configs DROP COLUMN initial_history_backfill_completed_at")
+        connection.execute("ALTER TABLE agent_sync_configs DROP COLUMN history_backfill_days")
         connection.execute(
             "INSERT INTO agent_sync_configs(token_name, initial_sync_completed_at, initial_sync_scopes_json, updated_at)"
             " VALUES ('writer', ?, ?, ?), ('reader', ?, ?, ?)",
             (at.isoformat(), '["work:write"]', at.isoformat(), at.isoformat(), '["work:read"]', at.isoformat()),
+        )
+        ContextRepo.insert_material(
+            connection, source_type="agent", source_client="", token_name="writer",
+            occurred_at=at, received_at=at, sensitivity="normal", body="已上报", organize_pending=True,
         )
     old._conn.execute("PRAGMA user_version = 23")
     old.close()
@@ -184,6 +189,8 @@ def test_v23_keeps_completed_write_backfills_on_upgrade(tmp_path: Path) -> None:
     upgraded = Store(db, tmp_path / "audio")
     try:
         assert upgraded.get_sync_config("writer")["initial_history_backfill_completed_at"] == at.isoformat()
+        assert upgraded.get_sync_config("writer")["history_backfill_days"] == 30
+        assert upgraded.get_sync_config("writer")["last_report_at"]
         assert upgraded.get_sync_config("reader")["initial_history_backfill_completed_at"] is None
     finally:
         upgraded.close()

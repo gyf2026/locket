@@ -144,7 +144,7 @@ def test_update_rotate_revoke(rt: Runtime) -> None:
 def test_rename_preserves_sync_and_record_ownership(rt: Runtime) -> None:
     admin = make_admin(rt)
     conn = admin.create_connection(
-        OWNER, "cursor", ["memory:read", "delete:own"], name="original",
+        OWNER, "cursor", ["memory:read", "work:write", "delete:own"], name="original",
         sync_policy={"sync_on_turn": False}, custom_prompt={"zh": "自定义指令"},
     )
     admin.create_connection(OWNER, "cursor", ["read"], name="taken")
@@ -152,7 +152,9 @@ def test_rename_preserves_sync_and_record_ownership(rt: Runtime) -> None:
     with pytest.raises(InvalidInput):
         admin.update_connection(OWNER, "original", ["read"], new_name="taken")
     old_principal = rt.store.verify_token(conn["token"])
-    assert old_principal is not None and old_principal.scopes == {"memory:read", "delete:own"}
+    assert old_principal is not None and old_principal.scopes == {"memory:read", "work:write", "delete:own"}
+    items = [{"type": "progress", "statement": "已完成接入", "event_at": "2026-01-01"}]
+    report = rt.service.context.report(old_principal, items=items)
 
     updated = admin.update_connection(OWNER, "original", new_name="renamed")
     principal = rt.store.verify_token(conn["token"])
@@ -162,6 +164,7 @@ def test_rename_preserves_sync_and_record_ownership(rt: Runtime) -> None:
     assert updated["sync_config"]["custom_prompt_zh"] == "自定义指令"
     assert rt.store.get_sync_config("original")["custom_prompt_zh"] is None
     assert {source.name for source in rt.store.list_sources()} >= {"renamed"}
+    assert rt.service.context.report(principal, items=items)["material_id"] == report["material_id"]
 
     admin.revoke_connection(OWNER, "renamed")
     assert rt.store.verify_token(conn["token"]) is None
@@ -277,3 +280,34 @@ def test_rest_endpoints(rt: Runtime) -> None:
     assert c.post("/api/admin/connections/rotate", json={"name": "kiro"}, headers=W).json()["token"].startswith("lk_")
     assert c.post("/api/admin/connections/revoke", json={"name": "kiro"}, headers=W).status_code == 200
     assert c.post("/api/admin/connections", json={"client": "kiro", "scopes": "read"}, headers=W).status_code == 400
+
+
+def test_history_backfill_days_on_create_and_edit(rt: Runtime) -> None:
+    rt.admin = make_admin(rt)
+    c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 5000))
+    response = c.post("/api/admin/connections", headers=W, json={
+        "client": "kiro", "scopes": ["work:write"], "via": "local",
+        "sync_policy": {"history_backfill_days": 90},
+    })
+    assert response.status_code == 200, response.text
+    connection = response.json()
+    assert connection["sync_config"]["history_backfill_days"] == 90
+    principal = rt.store.verify_token(connection["token"])
+    policy = rt.service.get_my_permissions(principal, lang="en")
+    action, = policy["pending_actions"]
+    assert "last 90 days" in action["message"]
+    rt.service.ack_sync_status(principal, mode="initial_history_backfill")
+
+    for days, pending in [(90, False), (45, True)]:
+        response = c.post("/api/admin/connections/update", headers=W, json={
+            "name": "kiro", "sync_policy": {"history_backfill_days": days},
+        })
+        assert response.status_code == 200, response.text
+        config = c.get("/api/admin/connections/detail?name=kiro").json()["sync_config"]
+        assert config["history_backfill_days"] == days
+        assert config["initial_history_backfill_required"] is pending
+    action, = rt.service.get_my_permissions(principal, lang="en")["pending_actions"]
+    assert "last 45 days" in action["message"]
+    assert c.post("/api/admin/connections/update", headers=W, json={
+        "name": "kiro", "sync_policy": {"history_backfill_days": True},
+    }).status_code == 400

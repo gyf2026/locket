@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
+from locket_server import work_store
 from locket_server.admin import AdminService, OwnerOnly
 from locket_server.app import build_runtime, create_app
 from locket_server.asr import FakeASR
@@ -104,7 +105,9 @@ def test_global_instructions_owner_only_and_rest_api(tmp_path: Path) -> None:
         assert got.status_code == 200 and got.json()["en"] == "Verify i18n on UI edits."
 
 
-async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Store) -> None:
+async def test_dynamic_policy_piggyback_pending_actions_and_resources(
+    store: Store, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store.add_token("codex-main", ["admin", "work:read", "work:write", "profile:read"], client="codex")
     store.upsert_sync_config(
         "codex-main",
@@ -188,6 +191,9 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         # Subsequent normal call has no _locket_update noise once seen
         cur_clean = _payload(await client.call_tool("query_facts", {}))
         assert "_locket_update" not in cur_clean
+        monkeypatch.setattr(work_store, "INSTRUCTIONS_VERSION", work_store.INSTRUCTIONS_VERSION + 1)
+        new_rules = _payload(await client.call_tool("query_facts", {}))["_locket_update"]
+        assert new_rules["policy_version"] != ver2
 
         # 4. Disabling schedule triggers disable_schedule pending action
         store.upsert_sync_config("codex-main", sync_scheduled=False)

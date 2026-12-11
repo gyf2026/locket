@@ -1010,7 +1010,8 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
         assert edit.status_code == 200, edit.text
         for query, offset in [("落客", 0), ("洛刻", 0), ("洛刻", 1)]:
             filters = {"source": "parity-device", "limit": 1, "offset": offset}
-            got = await mcp_call("memory", "search_transcript", {"query": query, **filters})
+            got = await mcp_call("memory", "search_transcript", {"query": query, "source": "parity-device", "limit": 1,
+                                                           "cursor": f"o:{offset}"})
             view = (await web.get("/api/admin/journal/timeline", params={"recordings": "1", "q": query, **filters})).json()
             assert got["items"] == [row["memory"] for row in view["items"]]
             assert got["has_more"] == view["has_more"]
@@ -1028,7 +1029,7 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
         history = await mcp_call("work", "list_project_history", {"query": "旧项目"})
         assert [row["id"] for row in history["items"]] == [project["id"]]
         for offset in (0, 1):
-            got = await mcp_call("work", "list_project_history", {"project_id": project["slug"], "limit": 1, "offset": offset})
+            got = await mcp_call("work", "list_project_history", {"project_id": project["slug"], "limit": 1, "cursor": f"o:{offset}"})
             view = (await web.get("/api/admin/projects/detail", params={"id": project["id"], "limit": 1, "offset": offset})).json()
             assert (got["project"], got["items"], got["has_more"]) == (view["project"], view["updates"], view["has_more"])
             assert got["items"][0]["summary"] == ("当前更新", "迟到的历史更新")[offset]
@@ -1042,7 +1043,8 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
         assert {row["topic"] for row in got["items"]} == {"出游", "old-session", "混合"}
         for offset in (0, 1, 2):
             filters = {**common, "topic": "出游", "limit": 1, "offset": offset}
-            got = await mcp_call("all", "list_agent_conversations", filters)
+            got = await mcp_call("all", "list_agent_conversations",
+                                 {**common, "topic": "出游", "limit": 1, "cursor": f"o:{offset}"})
             view = (await web.get(endpoint, params={"kind": "dialogue", **filters})).json()
             assert (got["items"], got["has_more"]) == (view["items"], view["has_more"])
         got = await mcp_call("memory", "list_agent_conversations", {**common, "topic": "出游"})

@@ -106,7 +106,7 @@ async def test_mcp_activity_tools(service: MemoryService, store: Store) -> None:
         assert "接入 Locket (~/proj)" in material["body"]
         found = await client.call_tool("query_facts", {"entity": "Locket"})
         assert found.structured_content["hits"] == []
-        changes = await client.call_tool("list_changes", {"since_seq": 0})
+        changes = await client.call_tool("list_changes", {})
         assert changes.structured_content["changes"] == []
 
 

@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.5] - 2026-12-11
+
+- Configure how many days of local history each Agent connection should backfill. The default is 30 days. The console shows the latest accepted report.
+- Use one `cursor` / `next_cursor` convention for MCP pagination and incremental changes. HTTP APIs keep their existing pagination.
+- Refresh cached Agent instructions when built-in rules change. Use shared backfill guidance for authorized workspaces and sessions, with an English entry in the MCP handshake.
+- Deduplicate retried historical reports with explicit event times and merge highly similar reports of the same event during organization.
+
 ## [1.5.4] - 2026-12-11
 
 - First connection now reads on demand: only connections with `admin` receive a one-time baseline full sync, while other Agents query just what the current task needs.

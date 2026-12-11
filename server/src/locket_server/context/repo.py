@@ -51,6 +51,10 @@ def content_hash(token_name: str, occurred_at: str, body: str, dedup_extra: str 
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def historical_report_signature(sensitivity: str, granted_scopes: str, reported_items: str) -> str:
+    return json.dumps([sensitivity, granted_scopes, reported_items], ensure_ascii=False)
+
+
 class ContextRepo:
     def __init__(self, store: Store) -> None:
         self.store = store
