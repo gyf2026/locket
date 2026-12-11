@@ -682,4 +682,9 @@ export const JOURNAL_UI: Record<string, string> = {
   "暂无交谈": "No conversations yet",
   "重新打开": "Reopen",
   "全部录音来源": "All recording sources",
+  "一键忽略全部": "Ignore all",
+  "一键忽略全部未确认事项": "Ignore all pending items",
+  "将把所有待确认的转写校对、项目合并建议和记录建议全部标记为已忽略，可在「处理历史」中查看。确认继续？": "This marks all pending transcript corrections, project merge suggestions, and proposed records as ignored. You can still view them in History. Continue?",
+  "全部忽略": "Ignore all",
+  "已忽略全部未确认事项": "Ignored all pending items",
 };

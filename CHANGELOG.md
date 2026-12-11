@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.13] - 2026-12-12
+
+- Restrict transcript correction proposals to key proper nouns (people, projects, products, places, organizations, terminology) instead of prompting for ordinary typos, homophones, or colloquial wording.
+- Add a one-click "Ignore all" button on the Review page (`POST /api/admin/context/review/reject_all`) to dismiss all pending transcript, project-merge, and record suggestions at once.
+- Lower the minimum recording voiceprint enrollment duration from 10s to 8s so single 10s ESP32 uploads can enroll, and add an adaptive RMS fallback so quieter ESP32 recordings are no longer falsely rejected as under 2 seconds.
+
 ## [1.5.12] - 2026-12-12
 
 - Replace the web console, mobile recorder, and browser favicon logos with the same green circular emblem used by the desktop recorder client.

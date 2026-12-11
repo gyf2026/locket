@@ -23,7 +23,9 @@ OTHER = "other"
 WINDOW_S = 1.5
 HOP_S = 0.5
 MIN_WINDOW_RMS = 0.008  # 与切段器的静音阈值一致
-MIN_ENROLL_S = 10.0
+MIN_ADAPTIVE_PEAK_RMS = 0.0015  # 偏小声录音（如 ESP32 远场）自适应降噪下限，纯静音仍会被过滤
+MIN_ADAPTIVE_WINDOW_RMS = 0.001
+MIN_ENROLL_S = 8.0
 MIN_UTTERANCE_S = 0.6
 CLUSTER_THRESHOLD = 0.66
 MAX_ANONYMOUS_SPEAKERS = 12
@@ -140,27 +142,48 @@ class WindowScore:
     score: float
 
 
-def voiced_windows(pcm: bytes) -> list[tuple[float, float, np.ndarray]]:
+def voiced_windows(pcm: bytes, *, min_rms: float = MIN_WINDOW_RMS) -> list[tuple[float, float, np.ndarray]]:
     """1.5 秒窗口、0.5 秒步长,跳过静音窗口。不足一个窗口时整段作为一个窗口。"""
     samples = to_float32(pcm)
     total = len(samples) / SAMPLE_RATE
     if total <= WINDOW_S:
-        return [(0.0, total, samples)] if rms(pcm) >= MIN_WINDOW_RMS else []
+        return [(0.0, total, samples)] if rms(pcm) >= min_rms else []
     win, hop = int(WINDOW_S * SAMPLE_RATE), int(HOP_S * SAMPLE_RATE)
     out: list[tuple[float, float, np.ndarray]] = []
     for start in range(0, len(samples) - win + 1, hop):
         chunk = samples[start : start + win]
-        if float(np.sqrt(np.mean(chunk * chunk))) >= MIN_WINDOW_RMS:
+        if float(np.sqrt(np.mean(chunk * chunk))) >= min_rms:
             out.append((start / SAMPLE_RATE, (start + win) / SAMPLE_RATE, chunk))
     return out
+
+
+def _peak_window_rms(pcm: bytes) -> float:
+    samples = to_float32(pcm)
+    total = len(samples) / SAMPLE_RATE
+    if total <= WINDOW_S:
+        return rms(pcm)
+    win, hop = int(WINDOW_S * SAMPLE_RATE), int(HOP_S * SAMPLE_RATE)
+    peak = 0.0
+    for start in range(0, len(samples) - win + 1, hop):
+        chunk = samples[start : start + win]
+        val = float(np.sqrt(np.mean(chunk * chunk)))
+        if val > peak:
+            peak = val
+    return peak
 
 
 def enroll(pcm: bytes, embedder: SpeakerEmbedder, *, min_seconds: float = MIN_ENROLL_S) -> np.ndarray:
     windows = voiced_windows(pcm)
     voiced_s = len(windows) * HOP_S + (WINDOW_S - HOP_S if windows else 0)
+    if voiced_s < min_seconds and len(pcm) / (SAMPLE_RATE * 2) >= min_seconds:
+        peak = _peak_window_rms(pcm)
+        if peak >= MIN_ADAPTIVE_PEAK_RMS:
+            adaptive_rms = min(MIN_WINDOW_RMS, max(MIN_ADAPTIVE_WINDOW_RMS, peak * 0.3))
+            windows = voiced_windows(pcm, min_rms=adaptive_rms)
+            voiced_s = len(windows) * HOP_S + (WINDOW_S - HOP_S if windows else 0)
     if voiced_s < min_seconds:
         raise EnrollError(
-            f"有效语音约 {voiced_s:.0f} 秒,至少需要 {min_seconds:.0f} 秒。请靠近麦克风多说一会儿。"
+            f"有效语音约 {voiced_s:.1f} 秒,至少需要 {min_seconds:g} 秒。请靠近麦克风多说一会儿。"
         )
     return _unit(np.mean([embedder.embed(w) for _, _, w in windows], axis=0).astype(np.float32))
 

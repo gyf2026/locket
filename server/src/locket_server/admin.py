@@ -1529,7 +1529,7 @@ class AdminService:
             "threshold": self.rt.cfg.speaker.threshold,
             "enabled": self.rt.cfg.speaker.enabled,
             "enroll_command": "locket voice enroll",
-            "min_seconds": 10,
+            "min_seconds": 8,
         }
 
     def start_voice_capture(self, p: Principal, device: str) -> dict[str, Any]:

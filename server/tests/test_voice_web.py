@@ -67,7 +67,7 @@ def test_enroll_test_and_forget_over_http(rt: Runtime) -> None:
 
 def test_enroll_too_short_is_explained(rt: Runtime) -> None:
     r = client(rt).post("/api/admin/voice/enroll", content=tone(3), headers=W)
-    assert r.status_code == 400 and "10" in r.json()["error"]
+    assert r.status_code == 400 and "8" in r.json()["error"]
     assert rt.store.get_voiceprint("me") is None
 
 

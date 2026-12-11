@@ -58,7 +58,7 @@ def test_voiced_windows_skip_silence() -> None:
 
 
 def test_enroll_requires_enough_speech() -> None:
-    with pytest.raises(EnrollError, match="10"):
+    with pytest.raises(EnrollError, match="8"):
         enroll(tone(MY_HZ, 5) + bytes(SAMPLE_RATE * 2 * 10), FakeEmbedder())
     vp = enroll(tone(MY_HZ, 12), FakeEmbedder())
     assert abs(float(np.linalg.norm(vp)) - 1) < 1e-5
@@ -206,7 +206,7 @@ def test_cli_voice_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys:
     assert "未录入" in run(["voice", "status"])[1]
     assert run(["voice", "test", "--file", wav("t.wav", tone(MY_HZ, 3))])[0] == 2
     code, out = run(["voice", "enroll", "--file", wav("short.wav", tone(MY_HZ, 4))])
-    assert code == 2 and "10" in out
+    assert code == 2 and "8" in out
     code, out = run(["voice", "enroll", "--file", wav("me.wav", tone(MY_HZ, 12))])
     assert code == 0, out
     code, out = run(["voice", "test", "--file", wav("me2.wav", tone(MY_HZ, 3))])

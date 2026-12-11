@@ -5,6 +5,7 @@ import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
 import { SegmentedControl } from "../components/SegmentedControl";
@@ -232,7 +233,8 @@ export function JournalReview({ history, refreshSignal, onChange }: {
 }) {
   const { isHidden } = useMemoryVisibility();
   const { t } = useI18n();
-  const { showError } = useToast();
+  const confirm = useConfirm();
+  const { toast, showError } = useToast();
   const active = useViewActive();
   const [offset, setOffset] = useState(0);
   const [queue, setQueue] = useState<Queue | null>(null);
@@ -262,9 +264,33 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     }
   }
 
+  async function rejectAll() {
+    const ok = await confirm({
+      title: t("一键忽略全部未确认事项"),
+      message: t("将把所有待确认的转写校对、项目合并建议和记录建议全部标记为已忽略，可在「处理历史」中查看。确认继续？"),
+      confirmLabel: t("全部忽略"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await apiPost("/api/admin/context/review/reject_all", {});
+      setOffset(0);
+      onChange();
+      toast(t("已忽略全部未确认事项"));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const facts = queue?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
   const transcripts = queue?.transcripts.filter((item) => !isHidden(`s:${item.segment_id}`)) ?? [];
   const projects = queue?.projects.filter((item) => !isHidden(projectReviewId(item))) ?? [];
+  const hasPending = Boolean(
+    !history && queue && (facts.length || transcripts.length || projects.length || queue.has_more),
+  );
   const groups = [
     { title: t("待办"), filter: (item: Fact) => todoTypes.has(item.type) },
     { title: t("人物"), filter: (item: Fact) => item.type === "note" && item.entities.some((e) => e.kind === "person") },
@@ -273,9 +299,16 @@ export function JournalReview({ history, refreshSignal, onChange }: {
   return <div className="space-y-6">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold">{t("需要确认")}</h1>
-      <SegmentedControl value={history ? "history" : "pending"} ariaLabel={t("建议状态")}
-        options={[{ value: "pending", label: t("待确认") }, { value: "history", label: t("处理历史") }]}
-        onChange={(value) => { setOffset(0); navigateTo(`#/journal/review${value === "history" ? "?status=history" : ""}`); }} />
+      <div className="flex flex-wrap items-center gap-2">
+        {hasPending && (
+          <Button size="sm" variant="danger-ghost" disabled={busy} onClick={() => void rejectAll()}>
+            {t("一键忽略全部")}
+          </Button>
+        )}
+        <SegmentedControl value={history ? "history" : "pending"} ariaLabel={t("建议状态")}
+          options={[{ value: "pending", label: t("待确认") }, { value: "history", label: t("处理历史") }]}
+          onChange={(value) => { setOffset(0); navigateTo(`#/journal/review${value === "history" ? "?status=history" : ""}`); }} />
+      </div>
     </header>
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("确认记录加载失败。")}

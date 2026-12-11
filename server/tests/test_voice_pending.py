@@ -318,3 +318,52 @@ def test_enroll_voice_segments_requires_long_sentence_and_allows_2_5s_audio(rt: 
     )
     assert good.status_code == 200, good.text
     assert good.json()["samples"][0]["source"] == "paired-device"
+
+
+def test_enroll_quiet_esp32_segment_and_8s_recording_floor(rt: Runtime) -> None:
+    start = datetime.now(UTC)
+    src = rt.store.ensure_source("esp32-desk", "device")
+    # Quiet 10s speech (RMS ~0.0035 < 0.008) should enroll via adaptive RMS fallback.
+    import numpy as np
+
+    quiet_pcm = (np.frombuffer(tone(10.0, 220), dtype=np.int16) * 0.02).astype(np.int16).tobytes()
+    write_wav(rt.store.audio_dir / "quiet10s.wav", quiet_pcm)
+    quiet_audio = rt.store.add_audio(src, "quiet10s.wav", start, 10.0, "esp32-desk")
+    quiet_seg = rt.store.add_segment(
+        src, quiet_audio, start, start + timedelta(seconds=10.0), "zh",
+        "这是一段距离麦克风稍远但转写清晰的十秒测试录音内容",
+    )
+    # 8.5s normal recording should satisfy the new 8s MIN_ENROLL_S floor.
+    write_wav(rt.store.audio_dir / "clip85s.wav", tone(8.5, 220))
+    short_ok_audio = rt.store.add_audio(src, "clip85s.wav", start + timedelta(seconds=20), 8.5, "esp32-desk")
+    # Pure silence should still be rejected.
+    write_wav(rt.store.audio_dir / "silent10s.wav", b"\x00\x00" * (16000 * 10))
+    silent_audio = rt.store.add_audio(src, "silent10s.wav", start + timedelta(seconds=40), 10.0, "esp32-desk")
+
+    c = _client(rt)
+    assert c.get("/api/admin/voice").json()["min_seconds"] == 8
+    assert c.post(
+        "/api/admin/segments/speaker",
+        headers=W,
+        json={"ids": [f"s:{quiet_seg}"], "person": "me"},
+    ).status_code == 200
+    res_quiet = c.post(
+        "/api/admin/voice/enroll_segments",
+        headers=W,
+        json={"ids": [f"s:{quiet_seg}"], "person": "me", "consent": True},
+    )
+    assert res_quiet.status_code == 200, res_quiet.text
+
+    res_85 = c.post(
+        "/api/admin/voice/enroll_recording",
+        headers=W,
+        json={"audio_ids": [short_ok_audio], "person": "me", "label": "8.5s"},
+    )
+    assert res_85.status_code == 200, res_85.text
+
+    res_silent = c.post(
+        "/api/admin/voice/enroll_recording",
+        headers=W,
+        json={"audio_ids": [silent_audio], "person": "me", "label": "silent"},
+    )
+    assert res_silent.status_code == 400 and "至少需要 8 秒" in res_silent.json()["error"]

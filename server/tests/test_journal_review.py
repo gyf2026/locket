@@ -4,7 +4,13 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from locket_server.context.organizer import ContextOrganizer
-from locket_server.context.review import decide_project, decide_transcript, people_directory, review_queue
+from locket_server.context.review import (
+    decide_project,
+    decide_transcript,
+    people_directory,
+    reject_all_reviews,
+    review_queue,
+)
 from locket_server.summarize import Summarizer
 
 from test_context_organizer import A, FakeChat, svc
@@ -101,3 +107,39 @@ def test_project_suggestion_crosses_sources_and_undo_restores_associations(svc):
     decide_project(svc, owner, suggestion["id"], "undo")
     assert svc.repo.fact_entity_ids(fact_id) == [drop]
     assert {e["name"] for e in svc.list_entities(owner, kind="project")["entities"]} == {"星图", "月面导航"}
+
+
+def test_reject_all_reviews_clears_all_pending_queues(svc):
+    store = svc.store
+    source = store.ensure_source("Desk", "device")
+    started = NOW - timedelta(hours=1)
+    store.add_segment(source, None, started, started + timedelta(seconds=4), "zh", "欢迎来落客开会")
+    Summarizer(store, FakeChat({"skip": True, "transcript_corrections": [
+        {"line": 1, "before": "落客", "after": "洛刻", "confidence": 0.9, "reason": "专名近音"},
+    ]}), TZ).run_summary(NOW)
+
+    svc.report(A, text="王明可能是我的新同事。")
+    organizer = ContextOrganizer(svc, FakeChat({"items": [
+        {"type": "note", "statement": "王明可能是我的同事", "snippet": "王明可能是我的新同事",
+         "entities": [{"name": "王明", "kind": "person"}], "confidence": 0.7, "evidence_kind": "inferred"},
+    ]}))
+    owner = organizer.principal
+    assert organizer.run_once()["organized"] == 2
+
+    before = review_queue(svc, owner)
+    assert len(before["transcripts"]) == 1
+    assert len(before["facts"]) >= 1
+
+    result = reject_all_reviews(svc, owner)
+    assert result["transcripts"] == 1
+    assert result["facts"] == len(before["facts"])
+    assert result["total"] == 1 + len(before["facts"])
+
+    after = review_queue(svc, owner)
+    assert after["transcripts"] == []
+    assert after["projects"] == []
+    assert after["facts"] == []
+
+    hist = review_queue(svc, owner, history=True)
+    assert any(item["status"] == "rejected" for item in hist["transcripts"])
+    assert any(item["state"] == "retracted" for item in hist["facts"])

@@ -421,3 +421,54 @@ def _undo_project(c: sqlite3.Connection, keep: int, drop: int, snapshot: dict, n
                   [(keep, fid) for fid in snapshot["added"]])
     c.execute("UPDATE ctx_entities SET status = 'active', merged_into = NULL, updated_at = ? WHERE id = ?",
               (to_iso(now), drop))
+
+
+def reject_all_reviews(ctx: ContextService, p: Principal) -> dict[str, int]:
+    """一键忽略所有待确认事项（转写校对、项目合并建议、旧版合并建议、待确认事实）。"""
+    ctx._require_admin(p)
+    now = ctx._now()
+    now_iso = to_iso(now)
+    with ctx.store._tx() as c:
+        transcripts = c.execute(
+            "UPDATE ctx_transcript_reviews SET status = 'rejected', after = NULL, actor = ?, at = ?"
+            " WHERE status = 'pending'",
+            (p.name, now_iso),
+        ).rowcount
+        projects = c.execute(
+            "UPDATE ctx_project_reviews SET status = 'rejected', decided_at = ?, decided_by = ?"
+            " WHERE status = 'pending'",
+            (now_iso, p.name),
+        ).rowcount
+        legacy_projects = c.execute(
+            "UPDATE project_merge_suggestions SET status = 'dismissed', resolved_at = ?"
+            " WHERE status = 'pending'",
+            (now_iso,),
+        ).rowcount
+        pending_facts = c.execute(
+            "SELECT id, conflict_of FROM ctx_facts WHERE state IN ('proposed', 'disputed')",
+        ).fetchall()
+        facts = 0
+        for row in pending_facts:
+            ctx.repo.transition(c, int(row["id"]), "retracted", actor=p.name, now=now, can_confirm=True, note="一键忽略")
+            facts += 1
+        for row in pending_facts:
+            old = row["conflict_of"]
+            if old:
+                o = c.execute("SELECT id, state FROM ctx_facts WHERE id = ?", (int(old),)).fetchone()
+                if o is not None and o["state"] == "disputed":
+                    others = c.execute(
+                        "SELECT 1 FROM ctx_facts WHERE conflict_of = ? AND state IN ('proposed', 'confirmed') AND id != ?",
+                        (old, row["id"]),
+                    ).fetchone()
+                    if not others:
+                        ctx.repo.transition(
+                            c, int(old), "confirmed", actor=p.name, now=now, can_confirm=True,
+                            note=f"#{row['id']} 被驳回,恢复",
+                        )
+    total = transcripts + projects + legacy_projects + facts
+    return {
+        "transcripts": transcripts,
+        "projects": projects + legacy_projects,
+        "facts": facts,
+        "total": total,
+    }
