@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.10] - 2026-12-11
+
+- Keep a task hidden across the timeline, task list, and recording card when the organized fact and extracted task share recording evidence. Search and restore still work.
+- Show inferred scene labels on organized recordings, including work chats, meetings, small talk, family conversations, and arguments.
+- Update the Xiaozhi Cube ESP32-S3 recorder with local VADNet speech detection, clearer listening and backend status, and improved SD cache recovery and upload handling.
+
 ## [1.5.9] - 2026-12-11
 
 - Let memory cards use the available page width and give each memory type its own label color.
@@ -341,7 +347,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.5.9...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.5.10...HEAD
+[1.5.10]: https://github.com/gyf2026/locket/compare/v1.5.9...v1.5.10
 [1.5.9]: https://github.com/gyf2026/locket/compare/v1.5.8...v1.5.9
 [1.5.8]: https://github.com/gyf2026/locket/compare/v1.5.7...v1.5.8
 [1.5.7]: https://github.com/gyf2026/locket/compare/v1.5.6...v1.5.7

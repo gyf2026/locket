@@ -293,6 +293,7 @@ export interface MemoryDetails {
   their_commitments?: string[];
   where?: string;
   next?: string[];
+  scene?: string;
 }
 
 export interface MemoryTags {
@@ -325,6 +326,7 @@ export interface MemoryItem {
   speaker?: "me" | "other" | string;
   title?: string;
   details?: MemoryDetails;
+  task_keys?: Partial<Record<"my_todos" | "their_commitments", (string | null)[]>>;
   tags?: MemoryTags;
   edited_by?: string;
   speaker_label?: string;

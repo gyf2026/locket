@@ -16,6 +16,7 @@ from . import __version__
 from .connect import build_runtime_instructions
 from .context.schema import FACT_CATEGORIES
 from .corrections import Correction, contains_term, correction_pairs, unique_aliases
+from .journal_visibility import TASK_FIELDS, related_task_ids
 from .llm import ChatClient, LLMError
 from .permissions import (
     can_delete_any,
@@ -28,7 +29,7 @@ from .permissions import (
     has_scope,
 )
 from .sanitize import sanitize_decisions, sanitize_list, sanitize_text
-from .store import MEMORY_KINDS, PROFILE_FACT_CATEGORIES, TAG_TYPES, MemoryItem, Principal, Store
+from .store import MEMORY_KINDS, PROFILE_FACT_CATEGORIES, TAG_TYPES, MemoryItem, Principal, Store, commitment_key
 from .summarize import (
     ACTIVITY_FIELDS, DETAIL_FIELDS, RECENT_FOCUS_JOB, RECENT_FOCUS_WINDOW, SYSTEM_SOURCE,
     parse_json_object, render_text, split_body,
@@ -284,6 +285,14 @@ class MemoryService:
             body = split_body(item.text, item.details, EDITABLE_DETAILS[item.kind])
             if body != item.text:
                 d["body"] = body  # 不含决定和待办的正文,修改时用
+        if item.details:
+            task_keys = {
+                field: [commitment_key(text) if isinstance(text, str) and text.strip() else None for text in values]
+                for field in TASK_FIELDS.values()
+                if isinstance(values := item.details.get(field), list) and values
+            }
+            if task_keys:
+                d["task_keys"] = task_keys
         for key in ("at", "ended_at", "edited_at"):
             d.pop(key, None)
         return d
@@ -711,8 +720,15 @@ class MemoryService:
         if hidden is not None and (not item_id or len(item_id) > 240 or not item_id.isprintable()):
             raise InvalidInput("隐藏条目 ID 无效")
         principal = "owner" if "owner" in p.scopes else f"token:{p.name}"
-        rows = self.store.journal_hidden_items(principal, item_id, hidden=hidden, label=label.strip()[:240])
-        result: dict[str, Any] = {"ids": [row["item_id"] for row in rows]}
+        restore_ids = related_task_ids(self, p, [item_id]) if hidden is False else ()
+        rows = self.store.journal_hidden_items(
+            principal, item_id, hidden=hidden, label=label.strip()[:240], restore_ids=restore_ids,
+        )
+        ids = [row["item_id"] for row in rows]
+        result: dict[str, Any] = {"ids": ids}
+        related = related_task_ids(self, p, ids).difference(ids)
+        if related:
+            result["related_ids"] = sorted(related)
         labels = {row["item_id"]: row["label"] for row in rows if row["label"]}
         if labels:
             result["labels"] = labels

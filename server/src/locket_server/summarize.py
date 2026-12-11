@@ -46,6 +46,7 @@ SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户随
 要求:
 - 没有的列表字段给空列表。topics 是 1 到 3 个简短主题词。已有主题：{topics}。
 - people 是人名或称呼，不写「我」「他人」。匿名说话人编号仅在各自设备与录音会话内有效。keywords 是 3 到 6 个检索词。
+- scene 是对这段内容场景的推测，只能取：工作交流、会议、闲聊、家庭、争论 之一；都不明显匹配时给空字符串。
 - 顶层 transcript_corrections 数组用于转写校对，即使 skip、分段或延续也放顶层。元素格式
   {{"line": 1, "before": "该行原文中只出现一次的词", "after": "推测写法", "confidence": 0.8, "reason": "依据或歧义"}}。
   提议限于错字、专名或模糊读音。不要因语法风格而改写，不为暗示的姓名填空。
@@ -63,10 +64,11 @@ MULTI_SCENE_PROMPT_GUIDE = (
     '{"items": [{"start_line": 起始行号, "end_line": 结束行号, ...}, ...]} 分别整理（按每行开头的 #行号 切分）；同一场谈话请合并为单个对象输出。'
 )
 
+SCENES = ("工作交流", "会议", "闲聊", "家庭", "争论")
 SUMMARY_TASK = "用 1 到 3 句话总结这段时间用户在做什么、想了什么、有哪些待办和时间点。"
 SUMMARY_SCHEMA = (
     '{"title": "不超过 15 字的标题", "summary": "1 到 3 句", "my_todos": [], '
-    '"topics": [], "people": [], "keywords": []}'
+    '"topics": [], "people": [], "keywords": [], "scene": "工作交流|会议|闲聊|家庭|争论"}'
 )
 CONVERSATION_TASK = (
     "这是用户和其他人的一场交谈或会议。总结交谈的主要内容,分清用户本人和其他人各自说了什么、"
@@ -75,7 +77,7 @@ CONVERSATION_TASK = (
 CONVERSATION_SCHEMA = (
     '{"title": "不超过 15 字的标题", "summary": "2 到 4 句,说明谁提出了什么", "decisions": [], '
     '"my_todos": ["用户本人要做的事"], "their_commitments": ["对方答应做的事"], '
-    '"topics": [], "people": [], "keywords": []}'
+    '"topics": [], "people": [], "keywords": [], "scene": "工作交流|会议|闲聊|家庭|争论"}'
 )
 CONVERSATION_MIN_OTHER_CHARS = 15
 DETAIL_FIELDS = ("decisions", "my_todos", "their_commitments")
@@ -253,6 +255,11 @@ class Summarizer:
             is_conv = _is_conversation(segs)
         if participants:
             details["participants"] = participants
+        scene = str(data.get("scene") or "").strip()
+        if scene not in SCENES and prev_item is not None and isinstance(prev_item.details, dict):
+            scene = str(prev_item.details.get("scene") or "")
+        if scene in SCENES:
+            details["scene"] = scene
         people = [label[7:] for label in participants if label.startswith("person:")]
         tags = {
             "topic": _str_list(data.get("topics")),

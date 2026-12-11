@@ -28,13 +28,22 @@ import { useOverlayLayer } from "../lib/overlay";
 import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import { AgentSummary } from "./AgentDialogueCard";
-import { HideMemoryButton } from "./MemoryVisibility";
-import { isRecordingMemory, journalEntryId, memoryTone, recordingHeading } from "./journalContent";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+import { commitmentEntryId, isRecordingMemory, journalEntryId, memoryTone, recordingHeading } from "./journalContent";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
+
+const SCENE_CLASS: Record<string, string> = {
+  工作交流: "lk-pill-scene-work",
+  会议: "lk-pill-scene-meeting",
+  闲聊: "lk-pill-scene-chat",
+  家庭: "lk-pill-scene-family",
+  争论: "lk-pill-scene-argue",
+};
 
 export interface MemoryCardProps {
   item: MemoryItem;
   showDate?: boolean;
+  showHiddenTasks?: boolean;
   transcriptLabel?: string;
   selectable?: boolean;
   selected?: boolean;
@@ -50,6 +59,7 @@ export interface MemoryCardProps {
 export function MemoryCard({
   item,
   showDate = false,
+  showHiddenTasks = false,
   transcriptLabel,
   selectable = false,
   selected = false,
@@ -62,6 +72,7 @@ export function MemoryCard({
   projectNames,
 }: MemoryCardProps) {
   const { t, lang } = useI18n();
+  const { isHidden } = useMemoryVisibility();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const [deleting, setDeleting] = useState(false);
@@ -142,6 +153,19 @@ export function MemoryCard({
   const bodyText = isAgent ? item.display_summary || "" : item.body || item.text;
   const bodyLong = bodyText.length > 180 || bodyText.split("\n").length > 6;
   const details = isAgent ? undefined : item.details;
+  const taskGroups = ([
+    { category: "my_todos", title: "我的待办", border: "border-[var(--ok-fg)]", textColor: "text-[var(--ok-fg)]" },
+    { category: "their_commitments", title: "对方答应", border: "border-[var(--cloud-fg)]", textColor: "text-[var(--cloud-fg)]" },
+  ] as const).map((group) => ({
+    ...group,
+    tasks: (details?.[group.category] ?? []).map((text, index) => {
+      const itemKey = item.task_keys?.[group.category]?.[index];
+      const id = itemKey ? commitmentEntryId({ memory_id: item.id, category: group.category, item_key: itemKey }) : undefined;
+      return { id, text, index };
+    }).filter(({ id }) => showHiddenTasks || !id || !isHidden(id)),
+  })).filter(({ tasks }) => tasks.length);
+  const sceneRaw = item.details?.scene;
+  const scene = sceneRaw && Object.hasOwn(SCENE_CLASS, sceneRaw) ? sceneRaw : undefined;
   const topics = (item.tags?.topic ?? []).filter((topic) => !projectNames?.includes(topic));
   const people = item.tags?.person ?? [];
   const displaySources =
@@ -267,6 +291,7 @@ export function MemoryCard({
               {displaySources.length === 1 ? <button type="button" className="hover:underline"
                 onClick={() => handleSource(displaySources[0].name)}>{recording.devices}</button> : recording.devices}
               <span> · {recording.title}</span>
+              {scene && <Badge className={`${SCENE_CLASS[scene]} ml-2 align-middle font-sans`}>{t(scene)}</Badge>}
             </h3>
           ) : title && !projectNames?.includes(title) && (
             <h3 className="font-editorial m-0 wrap-anywhere text-lg font-semibold leading-snug text-[var(--text-primary)]">
@@ -298,8 +323,7 @@ export function MemoryCard({
         {/* Structured callouts */}
         {details &&
           (details.decisions?.length ||
-            details.my_todos?.length ||
-            details.their_commitments?.length ||
+            taskGroups.length ||
             details.where ||
             details.next?.length) && (
             <div className="space-y-2.5 pt-1 text-sm">
@@ -314,27 +338,21 @@ export function MemoryCard({
                 </div>
               )}
 
-              {details.my_todos && details.my_todos.length > 0 && (
-                <div className="border-l-2 border-[var(--ok-fg)] pl-3">
-                  <div className="text-xs font-semibold text-[var(--ok-fg)]">{t("我的待办")}</div>
+              {taskGroups.map(({ category, title, border, textColor, tasks }) => (
+                <div key={category} className={`border-l-2 pl-3 ${border}`}>
+                  <div className={`text-xs font-semibold ${textColor}`}>{t(title)}</div>
                   <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-primary)]">
-                    {details.my_todos.map((todo, idx) => (
-                      <li key={idx}>{todo}</li>
+                    {tasks.map(({ id, text, index }) => (
+                      <li key={index}>
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="min-w-0 wrap-anywhere">{text}</span>
+                          {id && <HideMemoryButton id={id} label={text} />}
+                        </div>
+                      </li>
                     ))}
                   </ul>
                 </div>
-              )}
-
-              {details.their_commitments && details.their_commitments.length > 0 && (
-                <div className="border-l-2 border-[var(--cloud-fg)] pl-3">
-                  <div className="text-xs font-semibold text-[var(--cloud-fg)]">{t("对方答应")}</div>
-                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-primary)]">
-                    {details.their_commitments.map((c, idx) => (
-                      <li key={idx}>{c}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              ))}
 
               {details.where && (
                 <div className="border-l-2 border-[var(--border-hairline)] pl-3">

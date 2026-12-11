@@ -234,7 +234,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
             {item.has_audio && <AudioPlayer segmentId={item.id} compact />}
           </Card>;
         }
-        if (item) return <MemoryCard item={item} onInspect={onInspect}
+        if (item) return <MemoryCard item={item} onInspect={onInspect} showHiddenTasks={searching}
           timelineHeading={heading} projectNames={projects.map((project) => project.name)}
           transcriptLabel={recordingMode ? t("查看原始录音转写") : undefined}
           onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}

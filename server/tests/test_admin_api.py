@@ -809,6 +809,54 @@ def test_hidden_recording_keeps_search_results_and_persists_the_restore_label(rt
     assert owner.post(endpoint, json={"id": key, "hidden": False}, headers=W).json() == {"ids": []}
 
 
+@pytest.mark.parametrize("linked_segments", [True, False])
+def test_hidden_voice_task_is_shared_by_facts_and_recordings(rt: Runtime, linked_segments: bool) -> None:
+    from locket_server.context.organizer import sync_voice_memories
+    from locket_server.store import commitment_key
+
+    owner = local(rt)
+    at = utcnow()
+    source = rt.store.ensure_source("office", "device")
+    text = "把改动全部推送上去"
+    other = "检查录音设备"
+    mid = rt.store.add_memory(source, "conversation", f"当天工作：{text}，然后{other}。", covers_from=at,
+                              details={"my_todos": [text, other], "their_commitments": [text]})
+    unrelated = rt.store.add_memory(source, "conversation", f"另一场对话：{text}。", covers_from=at,
+                                    details={"my_todos": [text]})
+    if linked_segments:
+        segment = rt.store.add_segment(source, None, at, at + timedelta(seconds=3), "zh", text)
+        with rt.store._tx() as conn:
+            conn.execute("INSERT OR REPLACE INTO summary_state(memory_id, linked) VALUES (?, 1)", (mid,))
+            conn.execute("INSERT INTO summary_segments(memory_id, segment_id) VALUES (?, ?)", (mid, segment))
+    sync_voice_memories(rt.service.context)
+    repo = rt.service.context.repo
+    material = repo.one("SELECT id FROM ctx_materials WHERE body LIKE '当天工作%'")
+    with rt.store._tx() as conn:
+        fid = repo.insert_fact(
+            conn, type="todo", statement=f"用户说要{text}。", topic_key="", event_at=at, due_at=None, received_at=at,
+            state="confirmed", origin="organizer_inferred", sensitivity="normal", supersedes=None, conflict_of=None,
+            owner_token="voice", source_client="office", entity_ids=[], material_id=material["id"], organized=True,
+            now=at, actor="test", snippet=f"先{text}，再开始其他工作",
+        )
+    fact_id = f"fact:{fid}"
+    task_id = f"todo:m:{mid}:my_todos:{commitment_key(text)}"
+    endpoint = "/api/admin/journal/hidden"
+    timeline = "/api/admin/journal/timeline"
+    assert owner.post(endpoint, json={"id": fact_id, "hidden": True}, headers=W).json() == {
+        "ids": [fact_id], "related_ids": [task_id],
+    }
+    assert local(rt).get(endpoint).json()["related_ids"] == [task_id]
+    assert owner.post(endpoint, json={"id": task_id, "hidden": False}, headers=W).json() == {"ids": []}
+    assert owner.post(endpoint, json={"id": task_id, "hidden": True}, headers=W).json() == {
+        "ids": [task_id], "related_ids": [fact_id],
+    }
+    matches = owner.get(timeline, params={"q": text}).json()["items"]
+    assert {row["id"] for row in matches} == {f"f:{fid}", f"m:{mid}", f"m:{unrelated}"}
+    memory = next(row["memory"] for row in matches if row["id"] == f"m:{mid}")
+    assert memory["task_keys"]["my_todos"] == [commitment_key(text), commitment_key(other)]
+    assert owner.post(endpoint, json={"id": fact_id, "hidden": False}, headers=W).json() == {"ids": []}
+
+
 def test_console_session_can_read_journal_data_on_remote_host(rt: Runtime) -> None:
     pw_hash = hash_password("browser-fixture-password")
     c = remote(rt)

@@ -378,7 +378,13 @@
 .lk-pill-dialogue { --memory-pill-fg: light-dark(#633a9c, #cdb2ff); }
 .lk-pill-person { --memory-pill-fg: light-dark(#973c6d, #f7add2); }
 .lk-pill-agent { --memory-pill-fg: light-dark(#4a5915, #d5e99a); }
-.lk-pill-recording, .lk-pill-dialogue, .lk-pill-person, .lk-pill-agent {
+.lk-pill-scene-work { --memory-pill-fg: light-dark(#1d5fa8, #8cc4ff); }
+.lk-pill-scene-meeting { --memory-pill-fg: light-dark(#6a3fb0, #c3a8ff); }
+.lk-pill-scene-chat { --memory-pill-fg: light-dark(#8a6100, #f2cc6b); }
+.lk-pill-scene-family { --memory-pill-fg: light-dark(#a33d63, #ff9fbf); }
+.lk-pill-scene-argue { --memory-pill-fg: light-dark(#b3321f, #ff9b8a); }
+.lk-pill-recording, .lk-pill-dialogue, .lk-pill-person, .lk-pill-agent,
+.lk-pill-scene-work, .lk-pill-scene-meeting, .lk-pill-scene-chat, .lk-pill-scene-family, .lk-pill-scene-argue {
   color: var(--memory-pill-fg);
   background: color-mix(in srgb, var(--memory-pill-fg) 11%, var(--bg-elevated));
   border-color: color-mix(in srgb, var(--memory-pill-fg) 30%, var(--border-hairline));

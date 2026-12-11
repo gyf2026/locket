@@ -3462,6 +3462,7 @@ class Store:
 
     def journal_hidden_items(
         self, principal: str, item_id: str = "", *, hidden: bool | None = None, label: str = "",
+        restore_ids: Iterable[str] = (),
     ) -> list[sqlite3.Row]:
         sql = "SELECT item_id, label FROM journal_hidden_items WHERE principal = ? ORDER BY item_id"
         if hidden is None:
@@ -3474,7 +3475,10 @@ class Store:
                     (principal, item_id, label),
                 )
             else:
-                c.execute("DELETE FROM journal_hidden_items WHERE principal = ? AND item_id = ?", (principal, item_id))
+                c.executemany(
+                    "DELETE FROM journal_hidden_items WHERE principal = ? AND item_id = ?",
+                    ((principal, key) for key in {item_id, *restore_ids}),
+                )
             return c.execute(sql, (principal,)).fetchall()
 
     def pending_context_material_count(self) -> int:

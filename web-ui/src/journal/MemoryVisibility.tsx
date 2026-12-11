@@ -9,6 +9,7 @@ import { HIDDEN_PATH } from "./journalContent";
 
 interface HiddenEntries {
   ids: string[];
+  related_ids?: string[];
   labels?: Record<string, string>;
 }
 
@@ -62,7 +63,7 @@ export function MemoryVisibilityProvider({ enabled, children }: { enabled: boole
     }
   }
 
-  const ids = new Set(entries?.ids);
+  const ids = new Set([...(entries?.ids ?? []), ...(entries?.related_ids ?? [])]);
   return <VisibilityContext.Provider value={{
     entries, failed, pending, isHidden: (id) => ids.has(id), save, retry: () => setAttempt((n) => n + 1),
   }}>{children}</VisibilityContext.Provider>;

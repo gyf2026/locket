@@ -1,0 +1,103 @@
+--- a/main/boards/xingzhi-cube-1.54tft-wifi/locket_recorder.cc
++++ b/main/boards/xingzhi-cube-1.54tft-wifi/locket_recorder.cc
+@@ -9,6 +9,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <deque>
+ #include <dirent.h>
+ #include <map>
+ #include <mutex>
+@@ -140,7 +141,8 @@
+ }
+ 
+ bool ParseName(const char* name, uint32_t& sequence) {
+-    if (strlen(name) != 12 || name[0] != 'R' || name[8] != '.') {
++    if (strlen(name) != 12 || name[0] != 'R' || name[8] != '.' ||
++        strspn(name + 1, "0123456789ABCDEFabcdef") != 7) {
+         return false;
+     }
+     char hex[8]{};
+@@ -205,8 +207,8 @@
+     std::mutex clips_mutex_;
+     std::mutex clock_mutex_;
+     int64_t clock_offset_ = 0;
+-    std::vector<Clip> clips_;
+-    std::vector<Clip> local_only_;
++    std::deque<Clip> clips_;
++    std::deque<Clip> local_only_;
+     std::map<uint64_t, int64_t> recovered_offsets_;
+     std::function<void(const LocketRecorder::Status&)> show_status_;
+     std::optional<LocketRecorder::Status> last_status_;
+@@ -259,9 +261,20 @@
+ void Recorder::Recover() {
+     DIR* dir = opendir(kDirectory);
+     if (!dir) {
++        card_error_ = true;
++        ESP_LOGW(kTag, "Cannot open the recording cache: errno %d", errno);
+         return;
+     }
+-    while (dirent* entry = readdir(dir)) {
++    for (;;) {
++        errno = 0;
++        const auto* entry = readdir(dir);
++        if (!entry) {
++            if (errno != 0) {
++                card_error_ = true;
++                ESP_LOGW(kTag, "Cannot read the recording cache: errno %d", errno);
++            }
++            break;
++        }
+         uint32_t sequence;
+         if (!ParseName(entry->d_name, sequence)) {
+             continue;
+@@ -281,7 +294,7 @@
+         if (!file) continue;
+         struct stat info{};
+         const bool size_known = fstat(fileno(file), &info) == 0;
+-        const bool has_audio = size_known && info.st_size > sizeof(RecordHeader);
++        const bool has_audio = size_known && info.st_size >= static_cast<off_t>(sizeof(RecordHeader) + sizeof(int16_t));
+         RecordHeader header{};
+         const bool valid = has_audio && fread(&header, sizeof(header), 1, file) == 1 &&
+             header.magic == kMagic && header.sequence == sequence && header.monotonic_ms >= 0;
+@@ -290,11 +303,14 @@
+             if (partial && size_known) unlink(path.c_str());
+             continue;
+         }
++        if (!valid) {
++            ESP_LOGW(kTag, "Invalid cache header for clip %08" PRIx32, sequence);
++            continue;
++        }
+         if (partial && rename(path.c_str(), Path(sequence, "PCM").c_str()) != 0) {
+             ESP_LOGW(kTag, "Cannot recover clip %08" PRIx32, sequence);
+             continue;
+         }
+-        if (!valid) continue;
+         if (header.recorded_ms >= kClockMinimum) {
+             recovered_offsets_[header.boot] = header.recorded_ms - header.monotonic_ms;
+         }
+@@ -376,7 +392,7 @@
+         cached_bytes_ -= oldest.size;
+         if (local_only_.empty()) buffered_audio_bytes_ -= oldest.AudioBytes();
+         else local_only_bytes_ -= oldest.AudioBytes();
+-        queue.erase(queue.begin());
++        queue.pop_front();
+     }
+ }
+ 
+@@ -1114,7 +1130,14 @@
+                 if (unlink(Path(clip.sequence, "PCM").c_str()) == 0 || errno == ENOENT) {
+                     cached_bytes_ -= clip.size;
+                     buffered_audio_bytes_ -= bytes;
+-                    std::erase_if(clips_, [&](const Clip& item) { return item.sequence == clip.sequence; });
++                    if (clips_.front().sequence == clip.sequence) {
++                        clips_.pop_front();
++                    } else {
++                        auto sent = std::find_if(clips_.begin(), clips_.end(), [&](const Clip& item) {
++                            return item.sequence == clip.sequence;
++                        });
++                        if (sent != clips_.end()) clips_.erase(sent);
++                    }
+                     ESP_LOGI(kTag, "Upload confirmed clip=%" PRIu32 " original_ms=%s", clip.sequence,
+                              DecimalTimestamp(header.recorded_ms).c_str());
+                 } else {
