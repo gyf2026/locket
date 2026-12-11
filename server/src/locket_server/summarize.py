@@ -31,6 +31,8 @@ COMMITMENT_REVIEW_JOB = "commitment_review"
 RECENT_FOCUS_JOB = "recent_focus"
 RECENT_FOCUS_WINDOW = timedelta(days=14)
 REVIEW_INTERVAL = timedelta(hours=6)
+DEFAULT_SETTLE_MINUTES = 1
+SUBSTANTIVE_MIN_CHARS = 3  # 大于 2 个有效字（不含空白与标点）才视为非安静语音
 CONTINUATION_LOOKBACK = timedelta(hours=6)
 SUMMARY_SEGMENT_LIMIT = 5000
 REVIEW_KINDS = ["summary", "conversation", "observation", "activity"]
@@ -112,7 +114,7 @@ class Summarizer:
         chat: ChatClient | None,
         tz: tzinfo,
         gap: timedelta = timedelta(minutes=15),
-        settle: timedelta = timedelta(minutes=5),
+        settle: timedelta = timedelta(minutes=DEFAULT_SETTLE_MINUTES),
         max_chars: int = 50_000,
         vocabulary: tuple[str, ...] = (),
         focus: str = "",
@@ -123,7 +125,7 @@ class Summarizer:
         self.chat = chat
         self.tz = tz
         self.gap = gap  # 间隔超过这个时长的分段分成两件事
-        self.settle = settle  # 最后一段距今不足这个时长,视为对话还在进行,下轮再总结
+        self.settle = settle  # 最后一段有效语音距今不足这个时长,视为对话还在进行,下轮再总结
         self.max_chars = max_chars
         self.vocabulary = vocabulary
         self.focus = focus
@@ -428,22 +430,28 @@ class Summarizer:
         windows: list[list[Segment]] = []
         current: list[Segment] = []
         window_end = now
+        last_speech_end: datetime | None = None
         size = 0
         for s in sorted(segments, key=lambda segment: (segment.started_at, segment.id)):
             start, end = from_iso(s.started_at), from_iso(s.ended_at)
+            quiet_since = last_speech_end if last_speech_end is not None else window_end
             starts_new = current and (
-                start - window_end > self.gap
+                start - quiet_since > self.gap
                 or self._local(s.started_at).date() != self._local(current[-1].started_at).date()
                 or size + len(s.text) > self.max_chars
             )
             if starts_new:
                 windows.append(current)
-                current, size = [], 0
+                current, last_speech_end, size = [], None, 0
             window_end = max(window_end, end) if current else end
+            if _is_substantive_text(s.text):
+                last_speech_end = max(last_speech_end, end) if last_speech_end is not None else end
             current.append(s)
             size += len(s.text) + 20
-        if current and now - window_end >= settle:
-            windows.append(current)
+        if current:
+            quiet_since = last_speech_end if last_speech_end is not None else window_end
+            if now - quiet_since >= settle:
+                windows.append(current)
         return windows
 
     def _summary_prompt(self, is_conversation: bool, *, has_previous: bool = False, allow_split: bool = False) -> str:
@@ -811,6 +819,11 @@ def _speaker_label(s: Segment) -> str:
     if kind == "person":
         return label
     return {"me": "我", "other": "他人"}.get(s.speaker or "", s.source)
+
+
+def _is_substantive_text(text: str) -> bool:
+    """识别出大于 2 个有效字（不含空白与标点）才视为非安静语音。"""
+    return len(re.findall(r"[^\W_]", text)) >= SUBSTANTIVE_MIN_CHARS
 
 
 def _is_conversation(window: list[Segment]) -> bool:

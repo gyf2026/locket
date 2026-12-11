@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.11] - 2026-12-11
+
+- Shorten the default voice-summary quiet settle buffer from 5 minutes to 1 minute, and count only transcribed segments with more than 2 non-punctuation characters as active speech so short fillers or noise do not keep delaying organization.
+- Update default memory and context organization rules to refer to the owner in the first person ("我") instead of "用户", and avoid creating tasks or decisions from non-conversational voice dictation or Agent commands.
+
 ## [1.5.10] - 2026-12-11
 
 - Keep a task hidden across the timeline, task list, and recording card when the organized fact and extracted task share recording evidence. Search and restore still work.

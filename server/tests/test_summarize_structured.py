@@ -178,17 +178,25 @@ def test_phonetic_hints_use_known_names_and_places_without_rewriting_transcript(
     assert store.get_items([f"s:{sid}"])[0].text == "周闵明天去北海工园和中山广场"
 
 
-def test_default_settle_five_minutes_and_large_window_limit(store: Store) -> None:
+def test_default_settle_one_minute_and_large_window_limit(store: Store) -> None:
     src = store.ensure_source("desk", "device")
-    # 3 minutes since end -> must wait for 5-minute default settle buffer.
-    store.add_segment(src, None, NOW - timedelta(minutes=4), NOW - timedelta(minutes=3), "zh", "第一句")
+    # 30 seconds since substantive speech end -> must wait for 1-minute default settle buffer.
+    store.add_segment(src, None, NOW - timedelta(seconds=50), NOW - timedelta(seconds=30), "zh", "第一句")
     fake = FakeChatClient(['{"title":"会议","summary":"完整总结"}'])
     summarizer = Summarizer(store, fake, SH)
-    assert summarizer.settle == timedelta(minutes=5)
+    assert summarizer.settle == timedelta(minutes=1)
     assert summarizer.max_chars == 50_000
     assert summarizer.run_summary(NOW) == 0
     assert fake.requests == []
-    assert summarizer.run_summary(NOW + timedelta(minutes=2)) == 1
+    assert summarizer.run_summary(NOW + timedelta(seconds=30)) == 1
+
+    # Trailing <=2-char fillers/noise do not reset the 1-minute quiet settle timer.
+    mid = NOW + timedelta(minutes=10)
+    store.add_segment(src, None, mid - timedelta(seconds=90), mid - timedelta(seconds=70), "zh", "下午三点开会")
+    store.add_segment(src, None, mid - timedelta(seconds=20), mid - timedelta(seconds=15), "zh", "嗯。")
+    store.add_segment(src, None, mid - timedelta(seconds=10), mid - timedelta(seconds=5), "zh", "好的！")
+    fake_quiet = FakeChatClient(['{"title":"开会提醒","summary":"下午三点开会。"}'])
+    assert Summarizer(store, fake_quiet, SH).run_summary(mid) == 1
 
     # A 12,000-char continuous conversation remains a single window under the 50,000-char default.
     later = NOW + timedelta(minutes=30)
