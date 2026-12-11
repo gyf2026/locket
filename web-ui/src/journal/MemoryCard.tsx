@@ -32,6 +32,7 @@ import type { InspectorTab } from "./MemoryInspectorDrawer";
 export interface MemoryCardProps {
   item: MemoryItem;
   showDate?: boolean;
+  transcriptLabel?: string;
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: (id: string, checked: boolean) => void;
@@ -53,6 +54,7 @@ const KIND_TONE: Record<string, BadgeTone> = {
 export function MemoryCard({
   item,
   showDate = false,
+  transcriptLabel,
   selectable = false,
   selected = false,
   onToggleSelect,
@@ -411,7 +413,7 @@ export function MemoryCard({
           {isTranscriptCapable && (
             <Button size="sm" variant="ghost" onClick={() => onInspect(item, "transcript")}>
               <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("原文")}</span>
+              <span>{transcriptLabel ?? t("原文")}</span>
             </Button>
           )}
           {!isSegment && (

@@ -369,7 +369,9 @@ def test_segment_has_audio_and_audio_endpoint(rt: Runtime) -> None:
     bad_aid = rt.store.add_audio(src, "../outside.wav", t0, 0.1)
     seg_traversal = rt.store.add_segment(src, bad_aid, t0 + timedelta(seconds=4), t0 + timedelta(seconds=5), "zh", "越界路径")
 
-    mid = rt.store.add_memory(sys_src, "conversation", "对话摘要", covers_from=t0, covers_to=t0 + timedelta(seconds=6))
+    mid = rt.store.add_memory(
+        sys_src, "conversation", "对话摘要", covers_from=t0, covers_to=t0 + timedelta(seconds=6), source_ids=[src],
+    )
 
     c = local(rt)
     segs = c.get("/api/admin/segments?since=2026-11-30T09:00:00Z&until=2026-11-30T11:00:00Z").json()["items"]
@@ -865,3 +867,64 @@ def test_agent_index_limits_preview_to_latest_per_topic_and_keeps_history(rt: Ru
     limited = remote(rt).get(endpoint, params={"agent": "agent-a"},
                              headers={"Authorization": f"Bearer {broad_token}"}).json()
     assert len(limited["items"]) == 7
+
+
+def test_recording_source_filter_matches_associated_devices(rt: Runtime) -> None:
+    at = utcnow() - timedelta(hours=1)
+    desk = rt.store.ensure_source("desk-mic", "device")
+    mobile = rt.store.ensure_source("mobile-mic", "device")
+    system = rt.store.ensure_source("locket", "system")
+    mid = rt.store.add_memory(system, "summary", "多设备整理结果", covers_from=at, source_ids=[desk, mobile])
+    old = rt.store.add_memory(desk, "conversation", "旧式整理结果", covers_from=at)
+    endpoint = "/api/admin/journal/timeline"
+    c = local(rt)
+    for source, expected in [("desk-mic", {mid, old}), ("mobile-mic", {mid})]:
+        response = c.get(endpoint, params={"kind": "recording", "source": source})
+        assert response.status_code == 200
+        assert {row["id"] for row in response.json()["items"]} == {f"m:{key}" for key in expected}
+
+
+def test_linked_recording_pages_newest_first_without_losing_equal_times(rt: Runtime) -> None:
+    at = utcnow() - timedelta(hours=1)
+    device = rt.store.ensure_source("desk-mic", "device")
+    system = rt.store.ensure_source("locket", "system")
+    ids = [
+        rt.store.add_segment(device, None, at, at + timedelta(seconds=1), "zh", f"转写 {index}")
+        for index in range(505)
+    ]
+    mid = rt.store.add_memory(system, "summary", "带原文的整理记录", covers_from=at, source_ids=[device])
+    with rt.store._tx() as conn:
+        conn.execute("INSERT INTO summary_state(memory_id, linked) VALUES (?, 1)", (mid,))
+        conn.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, sid) for sid in ids])
+    c = local(rt)
+    endpoint = "/api/admin/conversation/transcript"
+    query = {"id": f"m:{mid}", "limit": "100"}
+    seen = []
+    while True:
+        res = c.get(endpoint, params=query).json()
+        seen.extend(row["id"] for row in res["transcript"])
+        if not res["next_cursor"]:
+            break
+        query["cursor"] = res["next_cursor"]
+    assert seen == [f"s:{sid}" for sid in reversed(ids)]
+    legacy = c.get("/api/admin/conversation", params={"id": f"m:{mid}"}).json()
+    assert [row["id"] for row in legacy["transcript"]] == [f"s:{sid}" for sid in ids[:500]]
+    assert legacy["transcript_truncated"]
+
+
+def test_unlinked_recording_uses_only_identified_devices(rt: Runtime) -> None:
+    at = utcnow() - timedelta(hours=1)
+    main = rt.store.ensure_source("desk", "device")
+    duplicate = rt.store.ensure_source("phone", "device")
+    system = rt.store.ensure_source("locket", "system")
+    end = at + timedelta(seconds=2)
+    line = rt.store.add_segment(main, None, at, end, "zh", "桌面麦克风")
+    rt.store.add_segment(duplicate, None, at, end, "zh", "另一设备的无关转写")
+    legacy = rt.store.add_memory(system, "summary", "旧记忆", covers_from=at, covers_to=end, source_ids=[main])
+    unknown = rt.store.add_memory(system, "summary", "来源不明", covers_from=at, covers_to=end)
+    c = local(rt)
+    endpoint = "/api/admin/conversation/transcript"
+    res = c.get(endpoint, params={"id": f"m:{legacy}"}).json()
+    assert [item["id"] for item in res["transcript"]] == [f"s:{line}"]
+    assert c.get(endpoint, params={"id": f"m:{unknown}"}).json()["transcript"] == []
+    assert c.get(endpoint, params={"id": f"m:{legacy}", "cursor": "bad"}).status_code == 400

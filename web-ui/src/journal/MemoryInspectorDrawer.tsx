@@ -43,7 +43,9 @@ export function MemoryInspectorDrawer({
   // Transcript tab state
   const [transcriptLoading, setTranscriptLoading] = useState(false);
   const [transcript, setTranscript] = useState<MemoryItem[]>([]);
-  const [transcriptTruncated, setTranscriptTruncated] = useState(false);
+  const [transcriptCursor, setTranscriptCursor] = useState<string | null>(null);
+  const [transcriptFailed, setTranscriptFailed] = useState(false);
+  const transcriptRequest = useRef<AbortController | null>(null);
   const [labelingMode, setLabelingMode] = useState(false);
   const [selectedSegIds, setSelectedSegIds] = useState<Record<string, boolean>>({});
   const [speakerPerson, setSpeakerPerson] = useState("");
@@ -111,11 +113,9 @@ export function MemoryInspectorDrawer({
   // item 身份会随 onUpdated 变化（内容更新），但那不是「换了一条记忆」。
   // 表单只在换记忆或显式 bump 版本号时重新同步，转写/历史也只在换记忆、换页签或 bump 时拉取。
   const itemId = item?.id ?? null;
+  const currentItemId = useRef(itemId);
+  currentItemId.current = itemId;
   const [syncVersion, setSyncVersion] = useState(0);
-  const [transcriptVersion, setTranscriptVersion] = useState(0);
-  /** 下一次转写加载完成后要执行的回调（如把更新后的记忆交还给外层）。 */
-  const onTranscriptLoaded = useRef<((memory?: MemoryItem) => void) | null>(null);
-
   // Sync structured edit form whenever item changes
   useEffect(() => {
     if (!item) return;
@@ -144,25 +144,29 @@ export function MemoryInspectorDrawer({
     setSpeakerUpdatedBanner(false);
   }, [itemId]);
 
-  const loadTranscript = useCallback(async (memoryId: string) => {
-    const seq = ++loadSeq.current;
+  const loadTranscript = useCallback(async (memoryId: string, cursor?: string | null) => {
+    transcriptRequest.current?.abort();
+    const request = new AbortController();
+    transcriptRequest.current = request;
     setTranscriptLoading(true);
-    try {
-      const res = await apiGet<ConversationResponse>(
-        `/api/admin/conversation?${new URLSearchParams({ id: memoryId })}`,
-      );
-      if (seq !== loadSeq.current) return undefined;
-      setTranscript(res.transcript || []);
-      setTranscriptTruncated(Boolean(res.transcript_truncated));
-      return res.memory;
-    } catch (err) {
-      if (seq !== loadSeq.current) return undefined;
-      showError(err);
+    setTranscriptFailed(false);
+    if (!cursor) {
       setTranscript([]);
-    } finally {
-      if (seq === loadSeq.current) setTranscriptLoading(false);
+      setTranscriptCursor(null);
     }
-  }, [showError]);
+    const params = new URLSearchParams({ id: memoryId });
+    if (cursor) params.set("cursor", cursor);
+    try {
+      const res = await apiGet<ConversationResponse>(`/api/admin/conversation/transcript?${params}`, request.signal);
+      if (request.signal.aborted) return;
+      setTranscript((previous) => cursor ? [...previous, ...res.transcript] : res.transcript);
+      setTranscriptCursor(res.next_cursor ?? null);
+    } catch {
+      if (!request.signal.aborted) setTranscriptFailed(true);
+    } finally {
+      if (!request.signal.aborted) setTranscriptLoading(false);
+    }
+  }, []);
 
   const loadHistory = useCallback(async (memoryId: string) => {
     const seq = ++loadSeq.current;
@@ -185,17 +189,11 @@ export function MemoryInspectorDrawer({
   useEffect(() => {
     if (!itemId) return;
     if (activeTab === "transcript" && hasTranscript) {
-      void loadTranscript(itemId).then((memory) => {
-        const notify = onTranscriptLoaded.current;
-        onTranscriptLoaded.current = null;
-        notify?.(memory);
-      });
-    } else if (activeTab === "history") {
-      void loadHistory(itemId);
-    } else {
-      onTranscriptLoaded.current = null;
+      void loadTranscript(itemId);
+      return () => transcriptRequest.current?.abort();
     }
-  }, [itemId, activeTab, hasTranscript, transcriptVersion, loadTranscript, loadHistory]);
+    if (activeTab === "history") void loadHistory(itemId);
+  }, [itemId, activeTab, hasTranscript, loadTranscript, loadHistory]);
 
   const tabOptions = useMemo(() => {
     const opts: Array<{ value: InspectorTab; label: React.ReactNode }> = [];
@@ -248,11 +246,11 @@ export function MemoryInspectorDrawer({
   );
 
   const toggleAllSegments = () => {
-    if (selectedIdsList.length === transcript.length) {
+    if (selectedIdsList.length === Math.min(transcript.length, 500)) {
       setSelectedSegIds({});
     } else {
       const next: Record<string, boolean> = {};
-      for (const seg of transcript) next[seg.id] = true;
+      for (const seg of transcript.slice(0, 500)) next[seg.id] = true;
       setSelectedSegIds(next);
     }
   };
@@ -289,13 +287,17 @@ export function MemoryInspectorDrawer({
           showError(err);
         }
       }
+      if (currentItemId.current !== item.id) return;
       setSelectedSegIds({});
       setSpeakerUpdatedBanner(true);
-      // 不手动 reload：让上面的 effect 按版本号重新拉一次转写，避免同一份转写被拉两遍。
-      onTranscriptLoaded.current = (memory) => {
-        if (memory) onUpdated(memory);
-      };
-      setTranscriptVersion((v) => v + 1);
+      const selected = new Set(selectedIdsList);
+      const label = saved.person === "me" ? "me" : `person:${saved.person}`;
+      setTranscript((previous) => previous.map((segment) => selected.has(segment.id)
+        ? { ...segment, speaker: saved.person === "me" ? "me" : "other", speaker_label: label, speaker_confirmed: true }
+        : segment));
+      const response = await apiGet<{ items: MemoryItem[] }>(`/api/admin/items?${new URLSearchParams({ ids: item.id })}`);
+      if (currentItemId.current === item.id && response.items[0]) onUpdated(response.items[0]);
+
     } catch (err) {
       showError(err);
     } finally {
@@ -469,12 +471,6 @@ export function MemoryInspectorDrawer({
                 <Banner tone="info">{t("说话人已更正，摘要将在下一轮整理时更新。")}</Banner>
               )}
 
-              {transcriptTruncated && (
-                <Banner tone="warn">
-                  {t("仅显示前 500 句原始转写，更多请在时间线底部查看。")}
-                </Banner>
-              )}
-
               {labelingMode && (
                 <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/55 p-3.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -516,12 +512,17 @@ export function MemoryInspectorDrawer({
                 </div>
               )}
 
-              {transcriptLoading ? (
+              {transcriptFailed && (
+                <Banner tone="warn" actions={<Button size="sm" onClick={() => itemId && void loadTranscript(itemId, transcriptCursor)}>
+                  {t("重试")}
+                </Button>}>{t("原始录音转写加载失败。")}</Banner>
+              )}
+              {transcriptLoading && !transcript.length ? (
                 <div className="flex items-center gap-2 py-8 text-sm text-[var(--text-muted)]">
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   <span>{t("加载中…")}</span>
                 </div>
-              ) : transcript.length === 0 ? (
+              ) : transcript.length === 0 ? !transcriptFailed && (
                 <div className="rounded-lg border border-dashed border-[var(--border-hairline)] p-6 text-center text-sm text-[var(--text-muted)]">
                   {t("这条记忆没有对应的原始转写。")}
                 </div>
@@ -545,6 +546,7 @@ export function MemoryInspectorDrawer({
                             <input
                               type="checkbox"
                               checked={checked}
+                              disabled={!checked && selectedIdsList.length >= 500}
                               aria-label={t("选择片段 {0}", clock)}
                               onChange={(e) =>
                                 setSelectedSegIds((prev) => ({
@@ -577,6 +579,7 @@ export function MemoryInspectorDrawer({
                                   <Button
                                     size="sm"
                                     variant={isLongSentence ? "primary" : "default"}
+                                    disabled={!checked && selectedIdsList.length >= 500}
                                     title={
                                       isLongSentence
                                         ? t("长句可直接登记声纹")
@@ -600,6 +603,11 @@ export function MemoryInspectorDrawer({
                       </div>
                     );
                   })}
+                  {transcriptCursor && !transcriptFailed && <Button
+                    size="sm" disabled={transcriptLoading || savingSpeaker}
+                    onClick={() => itemId && void loadTranscript(itemId, transcriptCursor)}>
+                    {t(transcriptLoading ? "加载中…" : "加载更早的转写")}
+                  </Button>}
                 </div>
               )}
             </div>

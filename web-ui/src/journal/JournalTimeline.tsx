@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { BookOpen, FileAudio } from "lucide-react";
-import type { ConversationResponse } from "../lib/types";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
@@ -11,7 +10,7 @@ import { useViewActive } from "../components/KeepAlive";
 import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
-import { fmtClock, speakerName } from "../lib/format";
+import { speakerName } from "../lib/format";
 import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import { AudioUploadModal } from "./AudioUploadModal";
@@ -47,67 +46,6 @@ export function TimelineRail<T extends { id: string; occurred_at: string }>({
       </li>;
     })}
   </ol>;
-}
-
-/** 整理后的记忆本身不展示原始转写;用户点开后才按需拉取这条记录的原始录音转写。 */
-function RecordingTranscript({ memoryId }: { memoryId: string }) {
-  const { t, lang } = useI18n();
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [transcript, setTranscript] = useState<MemoryItem[] | null>(null);
-  const [truncated, setTruncated] = useState(false);
-
-  async function load() {
-    setLoading(true);
-    setFailed(false);
-    try {
-      const res = await apiGet<ConversationResponse>(`/api/admin/conversation?${new URLSearchParams({ id: memoryId })}`);
-      setTranscript(res.transcript || []);
-      setTruncated(Boolean(res.transcript_truncated));
-    } catch {
-      setFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  function toggle() {
-    const next = !open;
-    setOpen(next);
-    if (next && transcript === null && !loading) void load();
-  }
-
-  return <div className="pt-1">
-    <Button size="sm" variant="ghost" aria-expanded={open} onClick={toggle}>
-      <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />
-      <span>{open ? t("收起原始录音转写") : t("查看原始录音转写")}</span>
-    </Button>
-    {open && <div className="mt-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-      {loading ? <SkeletonList count={1} /> : failed ? (
-        <Banner tone="warn" actions={<Button size="sm" onClick={() => void load()}>{t("重试")}</Button>}>
-          {t("原始录音转写加载失败。")}
-        </Banner>
-      ) : !transcript || transcript.length === 0 ? (
-        <p className="m-0 text-xs text-[var(--text-muted)]">{t("这条记录暂时没有可显示的原始转写。")}</p>
-      ) : (
-        <ol className="m-0 list-none space-y-2 p-0">
-          {transcript.map((seg) => {
-            const who = speakerName(seg, t);
-            return <li key={seg.id} className="space-y-1">
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
-                <span className="font-mono">{fmtClock(seg.time, lang)}</span>
-                {who && <Badge tone={seg.speaker === "me" ? "accent" : "neutral"}>{who}</Badge>}
-              </div>
-              <TranscriptReading segment={seg} />
-              {seg.has_audio && <AudioPlayer segmentId={seg.id} compact />}
-            </li>;
-          })}
-        </ol>
-      )}
-      {truncated && <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">{t("只显示最近的 500 句转写。")}</p>}
-    </div>}
-  </div>;
 }
 
 export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpenQuickNote }: {
@@ -165,8 +103,11 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
   useEffect(() => {
     if (!recordingMode || !active) return;
     const abort = new AbortController();
-    void apiGet<{ sources: { name: string; alias?: string; segments: number }[] }>("/api/sources", abort.signal)
-      .then((res) => { if (!abort.signal.aborted) setSources(res.sources.filter((row) => row.segments > 0)); })
+    void apiGet<{ sources: { name: string; alias?: string; kind: string; segments: number }[] }>("/api/sources", abort.signal)
+      .then((res) => {
+        if (!abort.signal.aborted) setSources(res.sources.filter((row) =>
+          row.segments > 0 || ["device", "file", "mic"].includes(row.kind)));
+      })
       .catch(() => undefined);
     return () => abort.abort();
   }, [active, recordingMode, refreshSignal]);
@@ -174,6 +115,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
   const items = page?.key === filterKey ? page.items : [];
   const title = view === "conversations" ? t("声音转写") : recordingMode ? t("录音来源") : t("按时间线");
   const hasFilters = ["q", "date", "source", "kind", "topic", "person"].some((key) => params.has(key));
+  const showFilterChips = !recordingMode || params.has("topic") || params.has("person");
 
   function manageDay(day: string, device = source) {
     const query = new URLSearchParams({ manage: "1" });
@@ -214,14 +156,14 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
       <Button type="submit" variant="primary">{t("搜索")}</Button>
       {hasFilters && <Button onClick={() => setFilters({ q: "", date: "", source: "", kind: "", topic: "", person: "" })}>{t("清除筛选")}</Button>}
     </form>
-    {!recordingMode && <div className="flex flex-wrap items-center gap-2">
+    {showFilterChips && <div className="flex flex-wrap items-center gap-2">
       {["topic", "person"].map((key) => {
         const value = params.get(key);
         return value && <Button size="sm" variant="primary" key={key} onClick={() => setFilters({ [key]: "" })}>
           {key === "topic" ? "#" : "@"}{value} ×
         </Button>;
       })}
-      {kinds.map(([key, label]) => {
+      {!recordingMode && kinds.map(([key, label]) => {
         const activeKind = params.get("kind") ?? "";
         return <Button size="sm" key={`kind:${key}`} variant={activeKind === key ? "primary" : "ghost"}
           aria-pressed={activeKind === key} onClick={() => setFilters({ kind: key })}>
@@ -245,12 +187,10 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
             {item.has_audio && <AudioPlayer segmentId={item.id} compact />}
           </Card>;
         }
-        if (item) {
-          const card = <MemoryCard item={item} onInspect={onInspect}
-            onTagClick={(key, value) => setFilters({ [key]: value })} onDeleted={() => setAttempt((n) => n + 1)} />;
-          if (!recordingMode) return card;
-          return <div className="space-y-1.5">{card}<RecordingTranscript key={item.id} memoryId={item.id} /></div>;
-        }
+        if (item) return <MemoryCard item={item} onInspect={onInspect}
+          transcriptLabel={recordingMode ? t("查看原始录音转写") : undefined}
+          onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}
+          onTagClick={(key, value) => setFilters({ [key]: value })} onDeleted={() => setAttempt((n) => n + 1)} />;
         return <Card subtitle={entry.source} actions={<Badge>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>}>
           <p className="m-0 whitespace-pre-wrap break-words text-sm">{entry.body}</p>
           {entry.id.startsWith("f:") && <a className="mt-2 inline-block text-xs text-[var(--accent-fg)]"

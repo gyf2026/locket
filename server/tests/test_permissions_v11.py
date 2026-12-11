@@ -48,6 +48,7 @@ def seed_all_categories(store: Store, svc: MemoryService) -> dict[str, Any]:
         covers_from=t_recent - timedelta(minutes=10),
         covers_to=t_recent + timedelta(seconds=10),
         title="发布计划",
+        source_ids=[dev_src],
         details={"decisions": ["周五上线"], "my_todos": ["补全单测"]},
         tags={"topic": ["发布"], "person": ["老王"]},
     )

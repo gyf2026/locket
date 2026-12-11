@@ -240,9 +240,14 @@ def timeline(
         clauses.append("kind = ?")
         params.append(kind)
     if source:
-        # 组织后的时间线按录音来源(设备名)筛选;原始转写模式已在上面的分支处理。
-        clauses.append("source = ? COLLATE NOCASE")
-        params.append(source)
+        clauses.append("""(
+            source = ? COLLATE NOCASE OR (kind = 'recording' AND EXISTS (
+                SELECT 1 FROM memory_sources ms JOIN sources origin ON origin.id = ms.source_id
+                WHERE ms.memory_id = CAST(substr(feed.id, 3) AS INTEGER)
+                  AND origin.name = ? COLLATE NOCASE
+            ))
+        )""")
+        params.extend([source, source])
     if query.strip():
         clauses.append("""(instr(lower(body || ' ' || source), lower(?)) > 0 OR EXISTS (
             SELECT 1 FROM memory_tags mt WHERE 'm:' || mt.memory_id = feed.id AND instr(lower(mt.value), lower(?)) > 0

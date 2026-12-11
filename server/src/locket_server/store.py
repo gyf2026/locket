@@ -1039,22 +1039,41 @@ class Store:
             " WHERE st.revision > 0 AND m.edited_at IS NULL",
         )[0][0])
 
-    def summary_transcript(self, memory_id: str, limit: int = 500) -> list[MemoryItem]:
+    def summary_transcript(
+        self, memory_id: str, limit: int = 500, *, newest_first: bool = False,
+        before: tuple[str, int] | None = None,
+    ) -> list[MemoryItem]:
         mid = _memory_id(memory_id)
         rows = self._query(
-            "SELECT m.covers_from, m.covers_to, st.linked FROM memories m"
+            "SELECT m.covers_from, m.covers_to, st.linked, m.source_id FROM memories m"
             " LEFT JOIN summary_state st ON st.memory_id = m.id WHERE m.id = ?", (mid,),
         )
         if not rows:
             return []
-        start, end, linked = rows[0]
+        start, end, linked, primary_source = rows[0]
         if linked:
-            return self._segments_where(
-                "s.id IN (SELECT segment_id FROM summary_segments WHERE memory_id = ?)", [mid], limit,
-            )
-        if start and end:
-            return self._segments_where("s.started_at >= ? AND s.started_at < ?", [start, end], limit)
-        return []
+            where = "s.id IN (SELECT segment_id FROM summary_segments WHERE memory_id = ?)"
+            params: list[Any] = [mid]
+        elif start and end:
+            # Older summaries lack precise links. Their date range is only safe to
+            # use with an identified recording source, never the entire store.
+            where = """s.started_at >= ? AND s.started_at < ? AND EXISTS (
+                SELECT 1 FROM sources origin
+                WHERE origin.kind IN ('device','mic','file')
+                  AND (origin.id = ? OR EXISTS (
+                      SELECT 1 FROM memory_sources ms WHERE ms.memory_id = ? AND ms.source_id = origin.id
+                  ))
+                  AND (s.source_id = origin.id OR instr(
+                      ',' || COALESCE(s.heard_by, '') || ',', ',' || replace(origin.name, ',', '_') || ','
+                  ) > 0)
+            )"""
+            params = [start, end, primary_source, mid]
+        else:
+            return []
+        if before is not None:
+            where += " AND (s.started_at, s.id) < (?, ?)"
+            params.extend(before)
+        return self._segments_where(where, params, limit, newest_first=newest_first)
 
     def latest_summary_for_sources(
         self,

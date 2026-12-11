@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-11
+
+- Match recording filters against the devices associated with an organized memory.
+- Open the original transcript in a single detail view. Show the latest lines first, load earlier pages on demand, and keep audio, corrections, and speaker labeling available.
+- Limit the transcript fallback for older memories to their known recording sources.
+
 ## [1.5.0] - 2026-12-11
 
 - Stack each connection's controls vertically in the External Agent integration table so the action buttons no longer wrap awkwardly.

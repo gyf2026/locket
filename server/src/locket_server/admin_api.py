@@ -568,6 +568,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/segments", segments),
         ("GET", "/segments/latest", lambda p, b: s.latest_transcript_date(p, _str(b, "source") or None)),
         ("GET", "/conversation", lambda p, b: s.get_conversation(p, str(b.get("id", "")))),
+        ("GET", "/conversation/transcript", lambda p, b: s.conversation_transcript_page(
+            p, _str(b, "id") or "", clamp_limit(b.get("limit", 80)), _str(b, "cursor") or "")),
         ("POST", "/topics/delete", lambda p, b: s.delete_topic(
             p, _str(b, "name") or "", _str(b, "action") or "")),
         ("POST", "/forget", forget_ids),

@@ -393,6 +393,7 @@ export interface ConversationResponse {
   memory: MemoryItem;
   transcript: MemoryItem[];
   transcript_truncated?: boolean;
+  next_cursor?: string | null;
 }
 
 export interface SegmentsResponse {

@@ -33,7 +33,7 @@ from .summarize import (
     ACTIVITY_FIELDS, DETAIL_FIELDS, RECENT_FOCUS_JOB, RECENT_FOCUS_WINDOW, SYSTEM_SOURCE,
     parse_json_object, render_text, split_body,
 )
-from .timeutil import from_iso, utcnow
+from .timeutil import to_iso, from_iso, utcnow
 from .pagination import page, with_next_offset
 from .work_store import build_initial_sync_plan, compute_pending_actions, compute_policy_version, is_english
 
@@ -543,18 +543,46 @@ class MemoryService:
             raise InvalidInput("录音原件不存在或已过期")
         return path
 
-    def get_conversation(self, p: Principal, memory_id: str) -> dict[str, Any]:
-        """交谈或摘要记忆,以及它覆盖时间段内的原始分句(带说话人)。"""
+    def _conversation_memory(self, p: Principal, memory_id: str) -> dict[str, Any]:
         self._require(p, "memory:read")
         self._require(p, "transcript:read")
         items = self.get_items(p, [memory_id])
         if not items or items[0]["kind"] not in {"conversation", "summary"}:
             raise InvalidInput(f"没有找到交谈或摘要记忆 {memory_id}")
+        return items[0]
+
+    def get_conversation(self, p: Principal, memory_id: str) -> dict[str, Any]:
+        """现有 API 与 MCP 的转写响应保留正序和上限。"""
+        memory = self._conversation_memory(p, memory_id)
         lines = self.store.summary_transcript(memory_id, limit=501)
         return {
-            "memory": items[0],
+            "memory": memory,
             "transcript": self._transcript_items(lines[:500]),
             "transcript_truncated": len(lines) > 500,
+        }
+
+    def conversation_transcript_page(
+        self, p: Principal, memory_id: str, limit: int = 80, cursor: str = "",
+    ) -> dict[str, Any]:
+        memory = self._conversation_memory(p, memory_id)
+        limit = max(1, min(limit, 100))
+        before = None
+        if cursor:
+            timestamp, _, segment_id = cursor.rpartition("/")
+            try:
+                at = datetime.fromisoformat(timestamp)
+                sid = int(segment_id)
+                if at.tzinfo is None or not 0 < sid < 2**63:
+                    raise ValueError()
+                before = (to_iso(at), sid)
+            except (ValueError, OverflowError):
+                raise InvalidInput("转写分页位置无效") from None
+        rows = self.store.summary_transcript(memory_id, limit + 1, newest_first=True, before=before)
+        page = rows[:limit]
+        return {
+            "memory": memory,
+            "transcript": self._transcript_items(page),
+            "next_cursor": f"{page[-1].at}/{page[-1].id[2:]}" if len(rows) > limit else None,
         }
 
     def _date(self, text: str | None) -> date:

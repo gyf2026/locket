@@ -32,7 +32,7 @@ def svc(store: Store) -> MemoryService:
     store.add_segment(dev, None, start + timedelta(minutes=1), start, "zh", "最多五十万", speaker="other")
     store.add_segment(dev, None, start + timedelta(hours=2), start, "zh", "不相关的话", speaker="me")
     store.add_memory(sys_src, "conversation", "预算会议纪要", created_at=start, covers_from=start,
-                     covers_to=start + timedelta(minutes=2), title="预算会议",
+                     covers_to=start + timedelta(minutes=2), title="预算会议", source_ids=[dev],
                      details={"my_todos": ["出预算表"]}, tags={"topic": ["预算"], "person": ["老王"]})  # fmt: skip
     yesterday = datetime(2026, 11, 23, 9, 0, tzinfo=SH)
     store.add_memory(sys_src, "summary", "昨天想了想演示", created_at=yesterday, covers_from=yesterday,
