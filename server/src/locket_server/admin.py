@@ -108,7 +108,7 @@ from .settings import (
     secret_status,
 )
 from .sources import SourceManager
-from .store import Principal, Store, TokenInfo
+from .store import Principal, Store, TokenInfo, new_access_token
 from .timeutil import utcnow
 from .work_store import MAX_HISTORY_BACKFILL_DAYS, build_initial_sync_plan, initial_sync_status
 
@@ -1134,7 +1134,9 @@ class AdminService:
         return generated
 
     @_serialize_connection_changes
-    def rotate_connection(self, p: Principal, name: str, via: str | None = None) -> dict[str, Any]:
+    def rotate_connection(
+        self, p: Principal, name: str, via: str | None = None, *, replacement: str | None = None,
+    ) -> dict[str, Any]:
         """重新获取接入信息:生成新令牌,旧令牌立即失效。可以顺便换接入方式。"""
         self._admin(p)
         info = self._mine(p, name)
@@ -1156,7 +1158,7 @@ class AdminService:
                 config_hashes = set()
             if config_hashes:
                 self.store.remember_local_mcp_binding(name, matching_hashes=config_hashes)
-        token = self.store.rotate_token(name)
+        token = self.store.rotate_token(name, replacement=replacement)
         if target != info.via:
             self.store.set_token_via(name, target)
         self.store.add_admin_log(p.name, "rotate_connection", f"name={name} via={target}")
@@ -1291,28 +1293,45 @@ class AdminService:
         if client not in LOCAL_CLIENTS:
             raise InvalidInput(f"{client} 为线上客户端，请使用常规创建接入流程")
         target_scopes = scopes if scopes is not None else ["read", "write"]
-        disk_hashes = preflight_client_config(client).get("token_hashes", set())
+        opt = self._option(p, client, via)
+        preflight = preflight_client_config(client)
+        if not preflight["can_auto_write"]:
+            raise InvalidInput(preflight.get("reason") or "无法自动写入该客户端，请手动导入配置")
+        disk_hashes = preflight.get("token_hashes", set())
+        tokens = self.store.list_tokens()
         # 只复用配置文件实际引用的接入，避免轮换同客户端的其他令牌。
         reused = next(
             (
-                t for t in self.store.list_tokens()
+                t for t in tokens
                 if disk_hashes and not t.revoked_at and "owner" not in t.scopes and t.client == client
                 and self.store.local_mcp_binding_hashes(t.name).intersection(disk_hashes)
             ),
             None,
         )
-        if reused is not None:
-            target_name = name.strip() or reused.name
-            if scopes is not None or sync_policy is not None or target_name != reused.name:
-                self.update_connection(p, reused.name, scopes, sync_policy=sync_policy, new_name=target_name)
-            conn = self.rotate_connection(p, target_name, via)
+        # An explicitly named connection can already exist after a config path change.
+        existing = next((
+            t for t in tokens
+            if t.name == name.strip() and t.client == client
+            and t.via == via and not t.revoked_at and "owner" not in t.scopes
+        ), None)
+        existing_secret = (
+            self.store.get_token_secret(existing.name)
+            if existing is not None and (reused is None or reused.name != existing.name)
+            else None
+        )
+        target = existing if existing_secret else reused
+        replacement = None
+        if target is not None:
+            token = existing_secret or new_access_token()
+            if not existing_secret:
+                replacement = token
+            conn = self._connection_info(target.name, token, client, via, target.scopes, opt)
         else:
             conn = self.create_connection(
                 p, client, target_scopes, via=via, name=name, confirm=confirm, sync_policy=sync_policy,
             )
         written: dict[str, Any] | None = None
         try:
-            opt = self._option(p, client, via)
             written = apply_mcp_config(
                 client,
                 conn["token"],
@@ -1320,13 +1339,23 @@ class AdminService:
                 server_dir=SERVER_DIR,
                 stdio=bool(opt.get("stdio")),
             )
+            if not written["auto_written"]:
+                raise InvalidInput(written.get("note") or "无法自动写入该客户端，请手动导入配置")
             skill_path = install_skill_for_client(client) if install_skill else None
-            if written["auto_written"]:
-                self.store.remember_local_mcp_binding(conn["name"])
+            target_name = name.strip() or conn["name"]
+            if target is not None and (scopes is not None or sync_policy is not None or target_name != target.name):
+                self.update_connection(p, target.name, scopes, sync_policy=sync_policy, new_name=target_name)
+                info = self._mine(p, target_name)
+                conn = self._connection_info(info.name, conn["token"], client, via, info.scopes, opt)
+            self.store.remember_local_mcp_binding(conn["name"])
+            if replacement:
+                # Keep the old credential valid until the new config and Skill have been written.
+                conn = self.rotate_connection(p, conn["name"], via, replacement=replacement)
         except Exception:
-            # WP6 事务化:配置或 Skill 失败 → 还原配置备份并吊销刚生成的令牌,不留残留。
+            # Restore the config and clean up a newly created connection.
             self._rollback_applied_config(written)
-            self.store.delete_mcp_connection(conn["name"])
+            if target is None:
+                self.store.delete_mcp_connection(conn["name"])
             raise
         self.store.add_admin_log(
             p.name,

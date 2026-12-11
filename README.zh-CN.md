@@ -149,7 +149,8 @@ uv run locket serve
 在管理后台 **「Agent 与令牌」** 页选择客户端并点击「创建并接入」，Locket 会自动生成独立令牌、客户端专属配置与对应权限的推荐提示词：
 
 - **深链 / 命令一键安装**：Kiro、Cursor、VS Code 提供一键打开链接与 JSON 配置；Claude Code、Codex、Gemini CLI 提供终端安装命令。
-- **桌面与国内常见 Agent 客户端**：提供配置文件路径与导入方式，例如 **WorkBuddy / CodeBuddy** 写入 `~/.codebuddy/mcp.json`（`mcpServers` + `type`）、**OpenClaw** 写入 `mcp.servers`（`transport: streamable-http`）、**DeepSeek Harness** 追加到活动 profile 的 `cordis.patch.yml` 顶层数组（`- insert: [{ id, name: "@deepseek-ai/dsh-mcp-client", config: { serverName, transport: "streamable-http", url, headers } }]`），另含 Antigravity、豆包工作台、小豆（Xiaodou）、Muse、Hermes、Windsurf、Trae、Cherry Studio 等。
+- **桌面与国内常见 Agent 客户端**：提供配置文件路径与导入方式，例如 **WorkBuddy** 写入 `~/.workbuddy/mcp.json`（`mcpServers` + `type: streamableHttp`）、**OpenClaw** 写入 `mcp.servers`（`transport: streamable-http`）、**DeepSeek Harness** 追加到活动 profile 的 `cordis.patch.yml` 顶层数组（`- insert: [{ id, name: "@deepseek-ai/dsh-mcp-client", config: { serverName, transport: "streamable-http", url, headers } }]`），另含 Antigravity、豆包工作台、小豆（Xiaodou）、Muse、Hermes、Windsurf、Trae、Cherry Studio 等。
+- **本机配置路径**。控制台显示实际写入的文件。Windows 上 Claude Desktop 优先使用已初始化的 MSIX 配置目录。TRAE 使用所安装版本的用户级配置，存在多个版本时从目标客户端打开配置后导入。VS Code 支持编辑器管理的配置，也可识别 `COPILOT_HOME` 或已有的 Copilot 用户配置。
 - **通用配置**：无论你使用什么 Agent 或自研框架，只要支持 **Streamable HTTP**（`http://127.0.0.1:8765/mcp` 或局域网 / Tailscale / 公网地址，带 `Authorization: Bearer <令牌>`）或 **stdio**（`uv run --directory <server目录> locket mcp`，环境变量 `LOCKET_TOKEN=<令牌>`），均可直接按照向导提供的通用模板接入。
 
 没有浏览器时（如 Docker），可用 CLI：`docker compose exec locket locket connect add codex --via tailscale`，也支持 `connect list`、`rotate`、`revoke`、`options`；带 `admin` 的 Agent 可通过 MCP 创建和管理受限的子接入。

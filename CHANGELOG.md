@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.6] - 2026-12-11
+
+- Write WorkBuddy’s desktop configuration to `~/.workbuddy/mcp.json` with the Streamable HTTP transport.
+- Resolve user-level MCP configuration for installed TRAE editions, Claude Desktop MSIX on Windows, and supported VS Code and Copilot variants. Honor configuration directory overrides for supported command-line clients.
+- Preserve unrelated DeepSeek Harness servers and accept configuration files with a UTF-8 byte-order mark.
+- Reconfigure from the console and keep the previous token valid until the new configuration and Skill are written.
+
 ## [1.5.5] - 2026-12-11
 
 - Configure how many days of local history each Agent connection should backfill. The default is 30 days. The console shows the latest accepted report.
@@ -317,7 +324,7 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.5.6...HEAD
 [1.1.5]: https://github.com/gyf2026/locket/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/gyf2026/locket/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/gyf2026/locket/compare/v1.1.2...v1.1.3

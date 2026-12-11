@@ -71,7 +71,8 @@ def test_every_client_has_a_setup() -> None:
     }
     assert "~/.gemini/config/mcp_config.json" in all_setups["antigravity"]["path"]
     for cid in ("workbuddy", "doubao-work", "xiaodou", "muse"):
-        assert json.loads(all_setups[cid]["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry()}}}
+        kind = "streamableHttp" if cid == "workbuddy" else "http"
+        assert json.loads(all_setups[cid]["json"]) == {"mcpServers": {"locket": {"type": kind, **http_entry()}}}
         assert all_setups[cid]["auth_header"] == f"Bearer {TOKEN}"
         assert "stdio" in all_setups[cid] and "stdio_command" in all_setups[cid] and "stdio_env" in all_setups[cid]
     assert mcp_url("http://127.0.0.1:8765") == URL and mcp_url("https://x.ts.net/") == "https://x.ts.net/mcp"
@@ -111,7 +112,7 @@ def test_vscode_link() -> None:
 def test_claude_code_command() -> None:
     s = setups(REMOTE)["claude-code"]
     args = shlex.split(s["command"])
-    assert args == ["claude", "mcp", "add", "--transport", "http", "locket", REMOTE,
+    assert args == ["claude", "mcp", "add", "--scope", "user", "--transport", "http", "locket", REMOTE,
                     "--header", f"Authorization: Bearer {TOKEN}"]  # fmt: skip
     assert json.loads(s["json"]) == {"mcpServers": {"locket": {"type": "http", **http_entry(REMOTE)}}}
     assert "~/.claude.json" in s["path"]
@@ -164,12 +165,12 @@ def test_dedicated_client_setups_match_schemas() -> None:
     }
     assert "~/.gemini/settings.json" in s["gemini-cli"]["path"]
     assert shlex.split(s["gemini-cli"]["command"]) == [
-        "gemini", "mcp", "add", "--transport", "http", "locket", REMOTE,
+        "gemini", "mcp", "add", "--scope", "user", "--transport", "http", "locket", REMOTE,
         "--header", f"Authorization: Bearer {TOKEN}",
     ]  # fmt: skip
 
-    assert json.loads(s["trae"]["json"]) == {"mcpServers": {"locket": {"type": "streamable-http", **http_entry(REMOTE)}}}
-    assert "~/.trae/mcp.json" in s["trae"]["path"]
+    assert json.loads(s["trae"]["json"]) == {"mcpServers": {"locket": http_entry(REMOTE)}}
+    assert "user mcp.json" in s["trae"]["path"]
     assert json.loads(s["openclaw"]["json"]) == {
         "mcp": {"servers": {"locket": {"url": REMOTE, "transport": "streamable-http", **http_entry(REMOTE)}}}
     }

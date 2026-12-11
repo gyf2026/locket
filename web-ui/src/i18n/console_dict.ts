@@ -562,7 +562,7 @@ export const CONSOLE_UI: Record<string, string> = {
   "或通过命令行添加：": "Or add via CLI:",
   "或将以下配置加入到 {0}：": "Or add this config to {0}:",
   "YAML 配置（复制到客户端配置文件）:": "YAML config (copy to client config file):",
-  "已自动写入 {0} 配置并完成接入": "Configured {0} and connected automatically",
+  "已写入 {0} 的 MCP 配置": "Wrote the MCP configuration for {0}",
   "快速接入": "Quick Connect",
   "自动探测本机已安装的 AI 客户端并一键写入配置与 Skill，或快速配置线上个人 Agent。": "Auto-detect local AI clients for one-click MCP & Skill setup, or quickly configure online personal agents.",
   "重新探测": "Re-detect",

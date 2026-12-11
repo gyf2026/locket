@@ -27,7 +27,9 @@ from .connect import (
     SERVER_NAME,
     _http_entry,
     _stdio_entry,
+    config_env_path,
     dsh_patch_path,
+    workbuddy_http_entry,
 )
 from .service import InvalidInput
 
@@ -56,6 +58,7 @@ class _TargetSpec:
     config_format: str  # "json" | "toml" | "yaml" | "manual"
     signals: tuple[str, ...]
     detected: bool
+    reason: str | None = None
 
 
 def _xdg_config(home: Path, env: Mapping[str, str]) -> Path:
@@ -71,6 +74,14 @@ def _appdata(home: Path, env: Mapping[str, str]) -> Path:
 def _localappdata(home: Path, env: Mapping[str, str]) -> Path:
     raw = (env.get("LOCALAPPDATA") or "").strip()
     return Path(raw) if raw else home / "AppData" / "Local"
+
+
+def _user_app_data(home: Path, platform: str, env: Mapping[str, str]) -> Path:
+    if platform == "darwin":
+        return home / "Library" / "Application Support"
+    if platform == "win32":
+        return _appdata(home, env)
+    return _xdg_config(home, env)
 
 
 def _app_roots(
@@ -132,36 +143,41 @@ def _resolve_target(
                     return
 
     if client == "workbuddy":
-        cfg = home / ".codebuddy" / "mcp.json"
-        add_paths([("~/.codebuddy", home / ".codebuddy"), ("~/.codebuddy/mcp.json", cfg)])
-        add_cli("codebuddy")
+        cfg = home / ".workbuddy" / "mcp.json"
+        add_paths([("~/.workbuddy", cfg.parent), ("~/.workbuddy/mcp.json", cfg)])
         add_cli("workbuddy")
-        add_apps("WorkBuddy", "CodeBuddy")
+        add_apps("WorkBuddy")
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "codex":
-        cfg = home / ".codex" / "config.toml"
-        add_paths([("~/.codex", home / ".codex"), ("~/.codex/config.toml", cfg)])
+        cfg = (config_env_path(home, env, "CODEX_HOME") or home / ".codex") / "config.toml"
+        add_paths([(str(cfg.parent), cfg.parent), (str(cfg), cfg)])
         add_cli("codex")
         return _TargetSpec(cfg, "toml", tuple(signals), bool(signals))
 
     if client == "claude-code":
-        cfg = home / ".claude.json"
-        add_paths([("~/.claude.json", cfg), ("~/.claude", home / ".claude")])
+        config_dir = config_env_path(home, env, "CLAUDE_CONFIG_DIR")
+        cfg = (config_dir or home) / ".claude.json"
+        add_paths([(str(cfg), cfg), ("Claude Code config", config_dir or home / ".claude")])
         add_cli("claude")
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "claude-desktop":
-        if platform == "darwin":
-            base_dir = home / "Library" / "Application Support" / "Claude"
-        elif platform == "win32":
-            base_dir = _appdata(home, env) / "Claude"
-        else:
-            base_dir = _xdg_config(home, env) / "Claude"
+        base_dir = _user_app_data(home, platform, env) / "Claude"
+        if platform == "win32":
+            # MSIX virtualizes the Roaming folder. Only consider initialized packages.
+            packages = _localappdata(home, env) / "Packages"
+            msix_dirs = sorted(
+                path for path in packages.glob("Claude_*/LocalCache/Roaming/Claude") if path.is_dir()
+            )
+            if len(msix_dirs) > 1:
+                return _TargetSpec(None, "manual", ("app:Claude",), True,
+                                   "检测到多个 Claude Desktop 安装，请在客户端打开当前配置后手动导入")
+            if msix_dirs:
+                base_dir = msix_dirs[0]
         cfg = base_dir / "claude_desktop_config.json"
         add_paths([("claude-dir", base_dir), ("claude_desktop_config.json", cfg)])
-        if platform == "darwin":
-            add_apps("Claude")
+        add_apps("Claude")
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "kiro":
@@ -182,31 +198,35 @@ def _resolve_target(
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "gemini-cli":
-        cfg = home / ".gemini" / "settings.json"
-        add_paths([("~/.gemini", home / ".gemini"), ("~/.gemini/settings.json", cfg)])
+        cfg = (config_env_path(home, env, "GEMINI_CLI_HOME") or home) / ".gemini" / "settings.json"
+        add_paths([(str(cfg.parent), cfg.parent), (str(cfg), cfg)])
         add_cli("gemini")
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "deepseek-harness":
         cfg = dsh_patch_path(home, env)
-        add_paths([("~/.dsh", home / ".dsh"), (str(cfg), cfg)])
+        dsh_dir = config_env_path(home, env, "DSH_HOME") or home / ".dsh"
+        add_paths([(str(dsh_dir), dsh_dir), (str(cfg), cfg)])
         add_cli("dsh")
+        add_apps("DeepSeek Harness")
         return _TargetSpec(cfg, "yaml", tuple(signals), bool(signals))
 
     if client == "hermes":
-        cfg = home / ".hermes" / "config.yaml"
-        add_paths([("~/.hermes", home / ".hermes"), ("~/.hermes/config.yaml", cfg)])
+        cfg = (config_env_path(home, env, "HERMES_HOME") or home / ".hermes") / "config.yaml"
+        add_paths([(str(cfg.parent), cfg.parent), (str(cfg), cfg)])
         add_cli("hermes")
         return _TargetSpec(cfg, "yaml", tuple(signals), bool(signals))
 
     if client == "openclaw":
-        env_cfg = (env.get("OPENCLAW_CONFIG_PATH") or "").strip()
+        env_cfg = config_env_path(home, env, "OPENCLAW_CONFIG_PATH")
         if env_cfg:
-            cfg = Path(env_cfg).expanduser()
+            cfg = env_cfg
             signals.append("env:OPENCLAW_CONFIG_PATH")
         else:
-            cfg = home / ".openclaw" / "openclaw.json"
-        add_paths([("~/.openclaw", home / ".openclaw"), (str(cfg), cfg)])
+            state_dir = config_env_path(home, env, "OPENCLAW_STATE_DIR")
+            openclaw_home = config_env_path(home, env, "OPENCLAW_HOME") or home
+            cfg = (state_dir or openclaw_home / ".openclaw") / "openclaw.json"
+        add_paths([(str(cfg.parent), cfg.parent), (str(cfg), cfg)])
         add_cli("openclaw")
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
@@ -218,16 +238,20 @@ def _resolve_target(
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "vscode":
-        if platform == "darwin":
-            user_dir = home / "Library" / "Application Support" / "Code" / "User"
-        elif platform == "win32":
-            user_dir = _appdata(home, env) / "Code" / "User"
-        else:
-            user_dir = _xdg_config(home, env) / "Code" / "User"
-        cfg = user_dir / "mcp.json"
-        add_paths([("~/.vscode", home / ".vscode"), ("Code/User/mcp.json", cfg)])
+        app_data = _user_app_data(home, platform, env)
+        user = app_data / "Code" / "User"
+        insiders = app_data / "Code - Insiders" / "User"
+        if not user.is_dir() and insiders.is_dir():
+            user = insiders
+        cfg = user / "mcp.json"
+        copilot_home = config_env_path(home, env, "COPILOT_HOME")
+        copilot_cfg = (copilot_home or home / ".copilot") / "mcp-config.json"
+        if copilot_home or (not cfg.is_file() and copilot_cfg.is_file()):
+            cfg = copilot_cfg
+        add_paths([("~/.vscode", home / ".vscode"), (str(cfg), cfg)])
         add_cli("code")
-        add_apps("Visual Studio Code", "Code")
+        add_cli("code-insiders")
+        add_apps("Visual Studio Code", "Code", "Visual Studio Code - Insiders")
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "windsurf":
@@ -238,10 +262,22 @@ def _resolve_target(
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "trae":
-        cfg = home / ".trae" / "mcp.json"
-        add_paths([("~/.trae", home / ".trae"), ("~/.trae/mcp.json", cfg)])
+        app_data = _user_app_data(home, platform, env)
+        editions = ("Trae", "Trae CN", "TRAE SOLO", "TRAE SOLO CN")
+        user_dirs = [app_data / edition / "User" for edition in editions]
+        installed = [path for path in user_dirs if path.parent.is_dir()]
+        add_apps(*editions)
+        if not installed:
+            installed = [
+                path for path in user_dirs
+                if f"app:{path.parent.name}" in signals or f"app-data:{path.parent.name}" in signals
+            ]
+        if len(installed) > 1:
+            return _TargetSpec(None, "manual", ("app:Trae",), True,
+                               "检测到多个 TRAE 版本，请在目标客户端打开 MCP 配置后手动导入")
+        cfg = (installed[0] if installed else user_dirs[0]) / "mcp.json"
+        add_paths([(str(cfg.parent), cfg.parent), (str(cfg), cfg)])
         add_cli("trae")
-        add_apps("Trae")
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "cherry-studio":
@@ -253,7 +289,7 @@ def _resolve_target(
 
 def _read_text(path: Path) -> str:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as err:
         raise InvalidInput(f"无法读取配置文件 {path}: {err}") from None
 
@@ -294,8 +330,8 @@ def _parse_yaml_doc(path: Path) -> dict[str, Any]:
     return parsed
 
 
-def _json_container_key(client: str) -> str:
-    return "servers" if client == "vscode" else "mcpServers"
+def _json_container_key(client: str, path: Path) -> str:
+    return "servers" if client == "vscode" and path.name == "mcp.json" else "mcpServers"
 
 
 def _openclaw_servers(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -346,8 +382,6 @@ def _dsh_item_is_locket(item: Any) -> bool:
     if not isinstance(item, dict):
         return False
     if item.get("id") == DSH_ENTRY_ID:
-        return True
-    if item.get("name") == DSH_MCP_CLIENT:
         return True
     cfg = item.get("config")
     return isinstance(cfg, dict) and cfg.get("serverName") == SERVER_NAME and item.get("name") == DSH_MCP_CLIENT
@@ -442,7 +476,7 @@ def _dsh_remove_locket(
 def _inspect_config(client: str, spec: _TargetSpec) -> tuple[bool, bool, str | None]:
     """Return (already_configured, can_auto_write, reason)."""
     if spec.config_format == "manual" or spec.config_path is None:
-        return False, False, "该客户端不支持文件自动写入，请在界面中导入生成的 JSON 配置"
+        return False, False, spec.reason or "该客户端不支持文件自动写入，请在界面中导入生成的 JSON 配置"
     path = spec.config_path
     if not path.exists():
         return False, True, None
@@ -453,7 +487,7 @@ def _inspect_config(client: str, spec: _TargetSpec) -> tuple[bool, bool, str | N
             if client == "openclaw":
                 servers = _openclaw_servers(data)
             else:
-                key = _json_container_key(client)
+                key = _json_container_key(client, path)
                 servers = data.get(key)
                 if servers is not None and not isinstance(servers, dict):
                     return False, False, f"配置文件中的 {key} 字段不是对象"
@@ -571,11 +605,11 @@ def _entry_for_client(
     if client == "openclaw":
         # OpenClaw 官方结构：mcp.servers.<name> 使用 transport + url + headers（无 type）
         return {"url": url, "transport": "streamable-http", "headers": {"Authorization": f"Bearer {token}"}}
-    if client == "trae":
-        return {"type": "streamable-http", **_http_entry(token, url)}
+    if client == "workbuddy":
+        return workbuddy_http_entry(token, url)
     if client == "hermes":
         return _http_entry(token, url)
-    if client == "cursor":
+    if client in {"cursor", "trae"}:
         return _http_entry(token, url)
     return {"type": "http", **_http_entry(token, url)}
 
@@ -598,14 +632,17 @@ def _build_merged_content(
         if client == "openclaw":
             servers = _ensure_openclaw_servers(data)
         else:
-            key = _json_container_key(client)
+            key = _json_container_key(client, path)
             servers = data.get(key)
             if servers is None:
                 servers = {}
                 data[key] = servers
             elif not isinstance(servers, dict):
                 raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
-        servers[SERVER_NAME] = _entry_for_client(client, token, url, server_dir=server_dir, stdio=stdio)
+        entry = _entry_for_client(client, token, url, server_dir=server_dir, stdio=stdio)
+        if client == "vscode" and path.name == "mcp-config.json":
+            entry["tools"] = ["*"]
+        servers[SERVER_NAME] = entry
         return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
     if spec.config_format == "toml":
@@ -704,11 +741,11 @@ def preflight_client_config(
         platform=resolved_platform,
         which_fn=lambda _: None,
         env=resolved_env,
-        applications_dir=None,
+        applications_dir=Path("/Applications") if home is None and resolved_platform == "darwin" else None,
     )
-    if spec.config_format == "manual" or spec.config_path is None:
-        return {"config_path": None, "can_auto_write": False}
     already, can_auto_write, reason = _inspect_config(client, spec)
+    if spec.config_path is None:
+        return {"config_path": None, "can_auto_write": False, "reason": reason}
     if spec.config_path.exists() and not can_auto_write:
         raise InvalidInput(reason or f"配置文件 {spec.config_path} 无法安全合并")
     configured_token_hashes: set[str] = set()
@@ -748,14 +785,14 @@ def apply_mcp_config(
         platform=resolved_platform,
         which_fn=lambda _: None,
         env=resolved_env,
-        applications_dir=None,
+        applications_dir=Path("/Applications") if home is None and resolved_platform == "darwin" else None,
     )
     if spec.config_format == "manual" or spec.config_path is None:
         return {
             "config_path": None,
             "backup_path": None,
             "auto_written": False,
-            "note": "该客户端不支持文件自动写入，请使用生成的 JSON 在客户端界面手动导入",
+            "note": spec.reason or "该客户端不支持文件自动写入，请使用生成的 JSON 在客户端界面手动导入",
         }
 
     path = spec.config_path
@@ -846,7 +883,7 @@ def _build_removed_content(
                 legacy.pop(SERVER_NAME, None)
                 removed = True
         else:
-            key = _json_container_key(client)
+            key = _json_container_key(client, path)
             servers = data.get(key)
             if servers is not None and not isinstance(servers, dict):
                 raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
@@ -906,14 +943,14 @@ def remove_mcp_config(
         platform=resolved_platform,
         which_fn=lambda _: None,
         env=resolved_env,
-        applications_dir=None,
+        applications_dir=Path("/Applications") if home is None and resolved_platform == "darwin" else None,
     )
     if spec.config_format == "manual" or spec.config_path is None:
         return {
             "config_path": None,
             "backup_path": None,
             "removed": False,
-            "note": "该客户端不支持自动修改配置文件，请在客户端界面手动移除 Locket MCP 配置",
+            "note": spec.reason or "该客户端不支持自动修改配置文件，请在客户端界面手动移除 Locket MCP 配置",
         }
 
     removed_hashes: set[str] = set()

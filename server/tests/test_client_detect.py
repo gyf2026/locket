@@ -22,6 +22,7 @@ from locket_server.client_detect import (
     apply_mcp_config,
     detect_local_clients,
     install_skill_for_client,
+    preflight_client_config,
     remove_mcp_config,
     remove_skill_for_client,
 )
@@ -60,7 +61,7 @@ def test_detect_empty_home_detects_nothing(tmp_path: Path) -> None:
 
 
 def test_detect_all_local_platforms_darwin(tmp_path: Path) -> None:
-    (tmp_path / ".codebuddy").mkdir()
+    (tmp_path / ".workbuddy").mkdir()
     (tmp_path / ".codex").mkdir()
     (tmp_path / ".claude.json").write_text("{}", encoding="utf-8")
     (tmp_path / "Library" / "Application Support" / "Claude").mkdir(parents=True)
@@ -72,7 +73,7 @@ def test_detect_all_local_platforms_darwin(tmp_path: Path) -> None:
     (tmp_path / ".cursor").mkdir()
     (tmp_path / ".vscode").mkdir()
     (tmp_path / ".codeium" / "windsurf").mkdir(parents=True)
-    (tmp_path / ".trae").mkdir()
+    (tmp_path / "Library" / "Application Support" / "Trae" / "User").mkdir(parents=True)
     (tmp_path / "Applications" / "Cherry Studio.app").mkdir(parents=True)
 
     by_id = _by_client(detect_local_clients(home=tmp_path, platform="darwin", which_fn=lambda _: None, env={}))
@@ -119,16 +120,103 @@ def test_detect_win32_and_linux_paths_and_clis(tmp_path: Path) -> None:
         detect_local_clients(
             home=tmp_path,
             platform="linux",
-            which_fn=lambda cmd: "/usr/bin/codebuddy" if cmd == "codebuddy" else None,
+            which_fn=lambda cmd: "/usr/bin/workbuddy" if cmd == "workbuddy" else None,
             env={"XDG_CONFIG_HOME": str(xdg)},
         )
     )
     assert lin_by_id["claude-desktop"]["detected"] is True
     assert lin_by_id["claude-desktop"]["config_path"] == str(xdg / "Claude" / "claude_desktop_config.json")
-    assert lin_by_id["workbuddy"]["detected"] is True and "cli:codebuddy" in lin_by_id["workbuddy"]["signals"]
+    assert lin_by_id["workbuddy"]["detected"] is True and "cli:workbuddy" in lin_by_id["workbuddy"]["signals"]
 
 
 # ---- 2. Safe merge, backup, atomic write, corruption protection ----
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+@pytest.mark.parametrize("client", [name for name in LOCAL_CLIENTS if name != "cherry-studio"])
+def test_one_click_detect_write_and_remove_use_same_config(tmp_path: Path, client: str, platform: str) -> None:
+    args = {"home": tmp_path, "platform": platform, "env": {}}
+    applied = apply_mcp_config(client, TOKEN, URL, **args)
+    assert applied["auto_written"]
+    detected = _by_client(detect_local_clients(which_fn=lambda _: None, **args))[client]
+    assert detected["already_configured"]
+    assert detected["config_path"] == applied["config_path"]
+    hashes = preflight_client_config(client, **args)["token_hashes"]
+    assert hashes == {hashlib.sha256(TOKEN.encode()).hexdigest()}
+    removed = remove_mcp_config(client, token_hashes=hashes, **args)
+    assert removed["removed"]
+    assert removed["config_path"] == applied["config_path"]
+
+
+@pytest.mark.parametrize(("client", "overrides", "relative_path"), [
+    ("codex", {"CODEX_HOME": "~/alt"}, "alt/config.toml"),
+    ("claude-code", {"CLAUDE_CONFIG_DIR": "~/alt"}, "alt/.claude.json"),
+    ("gemini-cli", {"GEMINI_CLI_HOME": "~/alt"}, "alt/.gemini/settings.json"),
+    ("deepseek-harness", {"DSH_HOME": "~/alt", "DSH_PROFILE": "desktop"}, "alt/profiles/desktop/cordis.patch.yml"),
+    ("hermes", {"HERMES_HOME": "~/alt"}, "alt/config.yaml"),
+    ("openclaw", {"OPENCLAW_HOME": "~/alt"}, "alt/.openclaw/openclaw.json"),
+    ("openclaw", {"OPENCLAW_HOME": "~/ignored", "OPENCLAW_STATE_DIR": "~/alt"}, "alt/openclaw.json"),
+    ("openclaw", {"OPENCLAW_STATE_DIR": "~/ignored", "OPENCLAW_CONFIG_PATH": "~/alt/custom.json"}, "alt/custom.json"),
+    ("vscode", {"COPILOT_HOME": "~/alt"}, "alt/mcp-config.json"),
+])
+def test_one_click_respects_client_home_overrides(
+    tmp_path: Path, client: str, overrides: dict[str, str], relative_path: str,
+) -> None:
+    args = {"home": tmp_path, "platform": "win32", "env": overrides}
+    applied = apply_mcp_config(client, TOKEN, URL, **args)
+    path = tmp_path / relative_path
+    assert applied["config_path"] == str(path)
+    assert path.is_file()
+    assert preflight_client_config(client, **args)["already_configured"]
+    if client == "vscode":
+        assert json.loads(path.read_text(encoding="utf-8")) == {"mcpServers": {"locket": {
+            "type": "http", "url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}, "tools": ["*"],
+        }}}
+    assert remove_mcp_config(client, **args)["removed"]
+
+
+def test_claude_desktop_msix_edits_virtual_config(tmp_path: Path) -> None:
+    env = {"LOCALAPPDATA": str(tmp_path / "Local"), "APPDATA": str(tmp_path / "Roaming")}
+    legacy = tmp_path / "Roaming" / "Claude" / "claude_desktop_config.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("{}", encoding="utf-8")
+    config = tmp_path / "Local" / "Packages" / "Claude_example" / "LocalCache" / "Roaming" / "Claude"
+    config.mkdir(parents=True)
+    result = apply_mcp_config("claude-desktop", TOKEN, URL, home=tmp_path, platform="win32", env=env)
+    assert result["config_path"] == str(config / "claude_desktop_config.json")
+    assert legacy.read_text(encoding="utf-8") == "{}"
+
+
+def test_windows_json_config_with_bom_is_mergeable(tmp_path: Path) -> None:
+    path = tmp_path / ".cursor" / "mcp.json"
+    path.parent.mkdir()
+    path.write_text('{"mcpServers":{"other":{"url":"https://example.test/mcp"}}}', encoding="utf-8-sig")
+    result = apply_mcp_config("cursor", TOKEN, URL, home=tmp_path, platform="win32", env={})
+    assert Path(result["backup_path"]).read_bytes().startswith(b"\xef\xbb\xbf")
+    assert set(json.loads(path.read_text(encoding="utf-8"))["mcpServers"]) == {"other", "locket"}
+
+
+@pytest.mark.parametrize(("platform", "root", "edition"), [
+    ("win32", "AppData/Roaming", "Trae CN"),
+    ("darwin", "Library/Application Support", "TRAE SOLO CN"),
+    ("linux", ".config", "Trae"),
+])
+def test_trae_uses_installed_edition_user_config(tmp_path: Path, platform: str, root: str, edition: str) -> None:
+    config = tmp_path / root / edition / "User" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    result = apply_mcp_config("trae", TOKEN, URL, home=tmp_path, platform=platform, env={})
+    assert result["config_path"] == str(config)
+    assert json.loads(config.read_text(encoding="utf-8")) == {
+        "mcpServers": {"locket": {"url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}},
+    }
+
+
+def test_trae_requires_explicit_target_when_multiple_editions_are_installed(tmp_path: Path) -> None:
+    for edition in ("Trae", "Trae CN"):
+        (tmp_path / "AppData" / "Roaming" / edition / "User").mkdir(parents=True)
+    result = preflight_client_config("trae", home=tmp_path, platform="win32", env={})
+    assert result["config_path"] is None
+    assert not result["can_auto_write"]
 
 
 def test_apply_json_clients_preserve_existing_and_create_backup(tmp_path: Path) -> None:
@@ -383,6 +471,72 @@ def test_rest_detect_local_and_apply_local(rt: Runtime, isolated_env: Path, monk
     det2 = c.get("/api/admin/connections/detect_local").json()
     assert _by_client(det2["local_clients"])["cursor"]["already_configured"] is True
     assert _by_client(det2["local_clients"])["cursor"]["skill_installed"] is True
+
+
+def test_failed_reapply_preserves_previous_token(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = rt.admin.apply_local_connection(OWNER, "cursor", scopes=["work:read"], install_skill=False)
+    token = first["connection"]["token"]
+    path = Path(first["applied"]["config_path"])
+    original = path.read_bytes()
+
+    def fail_to_install(_client):
+        raise OSError("disk is read-only")
+
+    monkeypatch.setattr("locket_server.admin.install_skill_for_client", fail_to_install)
+    with pytest.raises(OSError, match="read-only"):
+        rt.admin.apply_local_connection(OWNER, "cursor", scopes=["work:read"], install_skill=True)
+    assert path.read_bytes() == original
+    assert rt.store.verify_token(token).name == first["connection"]["name"]
+
+
+def test_manual_only_client_cannot_create_orphan_connection(rt: Runtime) -> None:
+    with pytest.raises(InvalidInput, match="手动|导入"):
+        rt.admin.apply_local_connection(OWNER, "cherry-studio")
+    assert not rt.store.list_tokens()
+
+
+def test_apply_workbuddy_repairs_existing_connection(
+    rt: Runtime, isolated_env: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old_token = rt.store.add_token("workbuddy-3", ["work:read"], client="workbuddy", via="local")
+    rt.store.revoke_token("workbuddy-3")
+    new_token = rt.store.add_token("workbuddy-Win", ["work:read"], client="workbuddy", via="local")
+    path = isolated_env / ".workbuddy" / "mcp.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"mcpServers": {
+        "locket": {"headers": {"Authorization": f"Bearer {old_token}"}},
+        "other": {"url": "https://example.test/mcp"},
+    }}), encoding="utf-8")
+    ide_path = isolated_env / ".codebuddy" / "mcp.json"
+    ide_path.parent.mkdir()
+    original_ide_config = json.dumps({"mcpServers": {"locket": {"headers": {"Authorization": f"Bearer {new_token}"}}}})
+    ide_path.write_text(original_ide_config, encoding="utf-8")
+
+    client = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 5000))
+    with monkeypatch.context() as lifetime:
+        lifetime.setattr(rt.store, "close", lambda: None)
+        with client:
+            result = client.post("/api/admin/connections/apply_local", headers=W, json={
+                "client": "workbuddy", "name": "workbuddy-Win",
+                "scopes": ["work:read"], "install_skill": False,
+            })
+            assert result.status_code == 200, result.text
+            assert result.json()["applied"]["config_path"] == str(path)
+            servers = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
+            assert servers["other"] == {"url": "https://example.test/mcp"}
+            assert servers["locket"]["type"] == "streamableHttp"
+            assert servers["locket"]["headers"]["Authorization"] == f"Bearer {new_token}"
+            response = client.post("/mcp", headers={
+                **servers["locket"]["headers"], "Accept": "application/json, text/event-stream",
+            }, json={
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                           "clientInfo": {"name": "WorkBuddy", "version": "test"}},
+            })
+            assert response.status_code == 200
+    assert rt.store.verify_token(new_token).name == "workbuddy-Win"
+    assert {token.name for token in rt.store.list_tokens()} == {"workbuddy-3", "workbuddy-Win"}
+    assert ide_path.read_text(encoding="utf-8") == original_ide_config
 
 
 def test_apply_local_corrupt_config_leaves_no_orphan_token(rt: Runtime, isolated_env: Path) -> None:

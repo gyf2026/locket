@@ -2684,7 +2684,7 @@ class Store:
     ) -> str:
         """创建令牌,返回明文。明文只在这里出现一次,数据库只存哈希。owner 令牌自动带上全部范围。"""
         scope_set = validate_scopes(scopes, allow_owner=allow_owner)
-        token = "lk_" + secrets.token_urlsafe(32)
+        token = new_access_token()
         try:
             with self._tx() as c:
                 c.execute(
@@ -2927,9 +2927,9 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE tokens SET via = ? WHERE name = ?", (via, name))
 
-    def rotate_token(self, name: str) -> str:
+    def rotate_token(self, name: str, *, replacement: str | None = None) -> str:
         """同名同权限换一个新令牌,旧令牌立即失效。返回新令牌明文。"""
-        token = "lk_" + secrets.token_urlsafe(32)
+        token = replacement or new_access_token()
         with self._tx() as c:
             done = c.execute(
                 "UPDATE tokens SET hash = ?, secret = ?, created_at = ? WHERE name = ? AND revoked_at IS NULL",
@@ -5071,6 +5071,10 @@ def normalize_tags(tags: dict[str, list[str]]) -> list[tuple[str, str]]:
                 seen.add(value.lower())
                 out.append((tag_type, value))
     return out
+
+
+def new_access_token() -> str:
+    return "lk_" + secrets.token_urlsafe(32)
 
 
 def _hash_token(token: str) -> str:

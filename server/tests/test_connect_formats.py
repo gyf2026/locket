@@ -40,13 +40,13 @@ def _detect(home: Path) -> dict[str, dict[str, Any]]:
 # ---- 1. connect.client_setups 生成格式 ----
 
 
-def test_workbuddy_uses_codebuddy_path_and_mcpservers_type() -> None:
+def test_workbuddy_uses_desktop_path_and_mcpservers_type() -> None:
     s = client_setups(TOKEN, URL, SERVER_DIR, stdio=False)["workbuddy"]
     assert _json(s) == {
-        "mcpServers": {"locket": {"type": "http", "url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
+        "mcpServers": {"locket": {"type": "streamableHttp", "url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
     }
-    assert "~/.codebuddy/mcp.json" in s["path"]
-    assert r"%USERPROFILE%\.codebuddy\mcp.json" in s["path"]
+    assert "~/.workbuddy/mcp.json" in s["path"]
+    assert r"%USERPROFILE%\.workbuddy\mcp.json" in s["path"]
     assert "workbuddy-ai" not in s["path"]
 
 
@@ -132,11 +132,11 @@ def test_deepseek_harness_setup_path_follows_active_profile(tmp_path: Path) -> N
 
 
 def test_workbuddy_write_and_detect(tmp_path: Path) -> None:
-    res = apply_mcp_config("workbuddy", TOKEN, URL, home=tmp_path, platform="darwin", env={})
-    cfg = tmp_path / ".codebuddy" / "mcp.json"
+    res = apply_mcp_config("workbuddy", TOKEN, URL, home=tmp_path, platform="win32", env={})
+    cfg = tmp_path / ".workbuddy" / "mcp.json"
     assert res["config_path"] == str(cfg)
     assert json.loads(cfg.read_text(encoding="utf-8")) == {
-        "mcpServers": {"locket": {"type": "http", "url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
+        "mcpServers": {"locket": {"type": "streamableHttp", "url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
     }
     assert _detect(tmp_path)["workbuddy"]["already_configured"] is True
 
@@ -206,6 +206,23 @@ def test_dsh_existing_array_preserves_other_entries(tmp_path: Path) -> None:
     assert isinstance(data, list)
     assert data[0] == {"op": "replace", "path": "/foo", "value": 1}
     assert data[1]["insert"][0]["id"] == "mcp-locket"
+
+
+def test_dsh_shared_adapter_does_not_match_unrelated_server(tmp_path: Path) -> None:
+    cfg = tmp_path / ".dsh" / "cordis.patch.yml"
+    cfg.parent.mkdir()
+    unrelated = {"insert": [{
+        "id": "mcp-calendar", "name": "@deepseek-ai/dsh-mcp-client",
+        "config": {"serverName": "calendar", "transport": "streamable-http", "url": REMOTE},
+    }]}
+    cfg.write_text(yaml.safe_dump([unrelated]), encoding="utf-8")
+    assert not _detect(tmp_path)["deepseek-harness"]["already_configured"]
+    apply_mcp_config("deepseek-harness", TOKEN, URL, home=tmp_path, platform="linux", env={})
+    entries = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert entries[0] == unrelated
+    assert entries[1]["insert"][0]["id"] == "mcp-locket"
+    assert remove_mcp_config("deepseek-harness", home=tmp_path, platform="linux", env={})["removed"]
+    assert yaml.safe_load(cfg.read_text(encoding="utf-8")) == [unrelated]
 
 
 def test_dsh_same_name_entry_replaced_without_duplicate(tmp_path: Path) -> None:

@@ -1424,6 +1424,26 @@ export function AgentsView({ live }: AgentsViewProps) {
     setCreateOpen(true);
   };
 
+  const openReconfigureModal = (clientId: string) => {
+    openCreateModal(clientId, "auto");
+    const local = tokens.filter((token) => token.client === clientId && token.via === "local" && !token.revoked);
+    const existing = local.length === 1 ? local[0] : undefined;
+    setName(existing?.name ?? "");
+    if (existing) {
+      const nextScopes = expandScopesForEditor(existing.scopes);
+      setScopes(nextScopes);
+      const config = existing.sync_config;
+      const policy: SyncPolicy = config ? {
+        sync_on_turn: config.sync_on_turn,
+        sync_scheduled: config.sync_scheduled,
+        schedule_times: config.schedule_times ?? DEFAULT_SYNC_POLICY.schedule_times,
+        sync_profile_auto: config.sync_profile_auto,
+        history_backfill_days: config.history_backfill_days ?? DEFAULT_HISTORY_BACKFILL_DAYS,
+      } : DEFAULT_SYNC_POLICY;
+      setSyncPolicy(clampSyncPolicyWithScopes(policy, nextScopes));
+    }
+  };
+
   // WP5：高风险权限(admin / delete:any / sensitive:*)写入前二次确认。
   const confirmHighRiskScopes = async (): Promise<boolean> => {
     const risky: string[] = [];
@@ -1462,7 +1482,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             undefined,
             AbortSignal.timeout(30000),
           ),
-        t("已自动写入 {0} 配置并完成接入", clientLabel(client, t)),
+        t("已写入 {0} 的 MCP 配置", clientLabel(client, t)),
       );
       if (res) {
         // 同名令牌可能被重新生成，缓存里的旧密钥作废。
@@ -1971,7 +1991,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                                 {clientLabel(item.client, t)}
                               </span>
                               {item.already_configured ? (
-                                <Badge tone="ok">{t("已接入")}</Badge>
+                                <Badge tone="ok">{t("已写入配置")}</Badge>
                               ) : (
                                 <Badge tone="accent">{t("已检测到")}</Badge>
                               )}
@@ -1989,19 +2009,24 @@ export function AgentsView({ live }: AgentsViewProps) {
                           </div>
                           {canWrite ? (
                             item.already_configured ? (
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                disabled={busyAny}
-                                onClick={() => void handleRemoveLocal(item)}
-                              >
-                                {isRemoving ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                                ) : (
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                )}
-                                <span>{t("删除")}</span>
-                              </Button>
+                              <div className="flex flex-wrap gap-2">
+                                <Button size="sm" disabled={busyAny} onClick={() => openReconfigureModal(item.client)}>
+                                  {t("重新配置")}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  disabled={busyAny}
+                                  onClick={() => void handleRemoveLocal(item)}
+                                >
+                                  {isRemoving ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  )}
+                                  <span>{t("删除")}</span>
+                                </Button>
+                              </div>
                             ) : (
                               <Button
                                 size="sm"

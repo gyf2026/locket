@@ -74,6 +74,17 @@ DSH_ENTRY_ID = "mcp-locket"
 DSH_PATCH_NAME = "cordis.patch.yml"
 
 
+def config_env_path(home: Path, env: Mapping[str, str], key: str) -> Path | None:
+    raw = (env.get(key) or "").strip()
+    if not raw:
+        return None
+    if raw == "~":
+        return home
+    if raw.startswith(("~/", "~\\")):
+        return home / raw[2:]
+    return Path(raw)
+
+
 def dsh_patch_path(home: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
     """解析 DeepSeek Harness 的 cordis.patch.yml 真实写入路径。
 
@@ -84,7 +95,7 @@ def dsh_patch_path(home: Path | None = None, env: Mapping[str, str] | None = Non
     """
     resolved_home = home if home is not None else Path.home()
     resolved_env = env if env is not None else os.environ
-    dsh_dir = resolved_home / ".dsh"
+    dsh_dir = config_env_path(resolved_home, resolved_env, "DSH_HOME") or resolved_home / ".dsh"
 
     def _safe_name(val: str) -> str | None:
         cleaned = val.strip()
@@ -226,11 +237,12 @@ def _vscode(token: str, url: str) -> dict[str, str]:
 
 
 def _claude_code(token: str, url: str) -> dict[str, str]:
-    args = ["claude", "mcp", "add", "--transport", "http", SERVER_NAME, url, "--header", f"Authorization: Bearer {token}"]
+    args = ["claude", "mcp", "add", "--scope", "user", "--transport", "http", SERVER_NAME, url,
+            "--header", f"Authorization: Bearer {token}"]
     return {
         "command": shlex.join(args),
         "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}}),
-        "path": "~/.claude.json(Windows: %USERPROFILE%\\.claude.json)",
+        "path": "~/.claude.json (Windows: %USERPROFILE%\\.claude.json, override: CLAUDE_CONFIG_DIR/.claude.json)",
     }
 
 
@@ -245,14 +257,21 @@ def _claude_desktop(token: str, url: str, server_dir: Path, stdio: bool) -> dict
         }
     return {
         "json": _dumps({"mcpServers": {SERVER_NAME: entry}}),
-        "path": "~/Library/Application Support/Claude/claude_desktop_config.json (Windows: %APPDATA%\\Claude\\claude_desktop_config.json, Linux: ~/.config/Claude/claude_desktop_config.json)",
+        "path": "~/Library/Application Support/Claude/claude_desktop_config.json "
+                "(Windows: %APPDATA%\\Claude\\claude_desktop_config.json, "
+                "MSIX: %LOCALAPPDATA%\\Packages\\Claude_*\\LocalCache\\Roaming\\Claude\\claude_desktop_config.json, "
+                "Linux: ~/.config/Claude/claude_desktop_config.json)",
     }
+
+
+def workbuddy_http_entry(token: str, url: str) -> dict[str, Any]:
+    return {"type": "streamableHttp", **_http_entry(token, url)}
 
 
 def _workbuddy(token: str, url: str) -> dict[str, str]:
     return {
-        "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}}),
-        "path": "~/.codebuddy/mcp.json(Windows: %USERPROFILE%\\.codebuddy\\mcp.json)",
+        "json": _dumps({"mcpServers": {SERVER_NAME: workbuddy_http_entry(token, url)}}),
+        "path": "~/.workbuddy/mcp.json (Windows: %USERPROFILE%\\.workbuddy\\mcp.json)",
     }
 
 
@@ -299,12 +318,12 @@ def _hermes(token: str, url: str) -> dict[str, str]:
     return {
         "yaml": yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
         "command": shlex.join(args),
-        "path": "~/.hermes/config.yaml (Windows: %USERPROFILE%\\.hermes\\config.yaml)",
+        "path": "~/.hermes/config.yaml (Windows: %USERPROFILE%\\.hermes\\config.yaml, override: HERMES_HOME/config.yaml)",
     }
 
 
 def _codex(token: str, url: str, server_dir: Path, stdio: bool, token_env: str = TOKEN_ENV) -> dict[str, str]:
-    path = "~/.codex/config.toml(Windows: %USERPROFILE%\\.codex\\config.toml)"
+    path = "~/.codex/config.toml (Windows: %USERPROFILE%\\.codex\\config.toml, override: CODEX_HOME/config.toml)"
     if stdio:  # 本机:提供直接 TOML 与 stdio CLI 两种方式
         toml = (
             f"[mcp_servers.{SERVER_NAME}]\n"
@@ -350,18 +369,20 @@ def _windsurf(token: str, url: str) -> dict[str, str]:
 
 
 def _gemini_cli(token: str, url: str) -> dict[str, str]:
-    args = ["gemini", "mcp", "add", "--transport", "http", SERVER_NAME, url, "--header", f"Authorization: Bearer {token}"]
+    args = ["gemini", "mcp", "add", "--scope", "user", "--transport", "http", SERVER_NAME, url,
+            "--header", f"Authorization: Bearer {token}"]
     return {
         "json": _dumps({"mcpServers": {SERVER_NAME: {"httpUrl": url, "headers": {"Authorization": f"Bearer {token}"}}}}),
-        "path": "~/.gemini/settings.json(Windows: %USERPROFILE%\\.gemini\\settings.json)",
+        "path": "~/.gemini/settings.json (Windows: %USERPROFILE%\\.gemini\\settings.json, "
+                "override: GEMINI_CLI_HOME/.gemini/settings.json)",
         "command": shlex.join(args),
     }
 
 
 def _trae(token: str, url: str) -> dict[str, str]:
     return {
-        "json": _dumps({"mcpServers": {SERVER_NAME: {"type": "streamable-http", **_http_entry(token, url)}}}),
-        "path": "~/.trae/mcp.json(Windows: %USERPROFILE%\\.trae\\mcp.json)",
+        "json": _dumps({"mcpServers": {SERVER_NAME: _http_entry(token, url)}}),
+        "path": "TRAE → Settings → MCP → Edit configuration (user mcp.json)",
     }
 
 
