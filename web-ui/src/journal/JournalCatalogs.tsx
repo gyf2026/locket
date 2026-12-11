@@ -14,7 +14,8 @@ import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import type { CommitmentsResponse, CommitmentItem, WorkProject, WorkUpdate } from "../lib/types";
 import { navigateTo } from "../router";
-import { factDisplayText, factHash, factsForTodosHash, type JournalFact, type OpenMemory } from "./journalContent";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+import { commitmentEntryId, factDisplayText, factHash, factsForTodosHash, memoryTone, projectUpdateEntryId, type JournalFact, type OpenMemory } from "./journalContent";
 import { AgentSummary } from "./AgentDialogueCard";
 import { TimelineRail } from "./JournalTimeline";
 
@@ -23,6 +24,7 @@ const PAGE_SIZE = 30;
 function StructuredTodos({ category, done }: { category: "my_todos" | "their_commitments"; done: boolean }) {
   const { t, lang } = useI18n();
   const active = useViewActive();
+  const { isHidden } = useMemoryVisibility();
   const [facts, setFacts] = useState<JournalFact[]>([]);
   const [cursor, setCursor] = useState("");
   const [next, setNext] = useState("");
@@ -52,17 +54,19 @@ function StructuredTodos({ category, done }: { category: "my_todos" | "their_com
     {t("待办事实加载失败。")}
   </Banner>;
   if (loading && !facts.length) return <SkeletonList count={1} />;
-  if (!facts.length) return null;
+  if (!facts.length && !next && !cursor) return null;
   return <Card title={t("手记与整理后的待办")}>
     <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
-      {facts.map((item) => <li key={item.id}>
+      {facts.filter((item) => !isHidden(`fact:${item.id}`)).map((item) => <li key={item.id} className="flex items-center gap-2">
         <button type="button" onClick={() => navigateTo(factHash(item.id))}
-          className="flex w-full items-center gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]">
-          <span className="min-w-0 flex-1 break-words text-sm">{factDisplayText(item, t("暂无整理后的摘要"))}</span>
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]">
+          <Badge tone={memoryTone("todo")}>{t("待办")}</Badge>
+          <span className="min-w-0 flex-1 wrap-anywhere text-sm">{factDisplayText(item, t("暂无整理后的摘要"))}</span>
           {item.state === "proposed" && <Badge tone="warn">{t("待确认")}</Badge>}
           <span className="shrink-0 text-xs text-[var(--text-muted)]">{fmtTime(item.event_at, lang)}</span>
           <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
         </button>
+        <HideMemoryButton id={`fact:${item.id}`} label={factDisplayText(item, t("待办"))} />
       </li>)}
     </ul>
     {(next || cursor) && <div className="flex justify-end gap-2 pt-2">
@@ -76,6 +80,7 @@ export function JournalTodos({ refreshSignal, onOpenMemory }: { refreshSignal: n
   const { t, lang } = useI18n();
   const { showError } = useToast();
   const active = useViewActive();
+  const { isHidden } = useMemoryVisibility();
   const [category, setCategory] = useState<"my_todos" | "their_commitments">("my_todos");
   const [done, setDone] = useState(false);
   const [page, setPage] = useState(0);
@@ -112,6 +117,8 @@ export function JournalTodos({ refreshSignal, onOpenMemory }: { refreshSignal: n
     }
   };
 
+  const items = (result?.items ?? []).filter((item) => !isHidden(commitmentEntryId(item)));
+
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
@@ -131,18 +138,19 @@ export function JournalTodos({ refreshSignal, onOpenMemory }: { refreshSignal: n
       {loading ? <SkeletonList /> : failed ? <Banner tone="bad"
         actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
         {t("待办加载失败。")}
-      </Banner> : result?.items.length ? (
+      </Banner> : items.length ? (
         <Card>
           <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
-            {result.items.map((item) => (
+            {items.map((item) => (
               <li key={`${item.memory_id}:${item.item_key}`} className="flex flex-wrap items-start justify-between gap-2 py-3 first:pt-0 last:pb-0">
-                <div className="min-w-[12rem] flex-1">
-                  <p className="m-0 whitespace-pre-wrap break-words text-sm font-medium">{item.text}</p>
+                <div className="min-w-0 flex-1">
+                  <p className="m-0 whitespace-pre-wrap wrap-anywhere text-sm font-medium"><Badge tone={memoryTone("todo")}>{t("待办")}</Badge> {item.text}</p>
                   <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">{fmtTime(item.time, lang)}{item.source ? ` · ${item.source}` : ""}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" variant="ghost" onClick={() => void onOpenMemory(item.memory_id)}>{t("查看原记录")}</Button>
                   <Button size="sm" disabled={saving} onClick={() => void toggleDone(item)}>{t(item.done ? "重新打开" : "标为完成")}</Button>
+                  <HideMemoryButton id={commitmentEntryId(item)} label={item.text} />
                 </div>
               </li>
             ))}
@@ -160,7 +168,7 @@ export function JournalTodos({ refreshSignal, onOpenMemory }: { refreshSignal: n
 interface ProjectEntity {
   id: number;
   name: string;
-  last_fact?: { statement: string; display_statement?: string; event_at: string };
+  last_fact?: { id: number; statement: string; display_statement?: string; event_at: string };
 }
 
 interface ProjectDetail {
@@ -176,6 +184,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
 }) {
   const { t, lang } = useI18n();
   const active = useViewActive();
+  const { isHidden } = useMemoryVisibility();
   const [attempt, setAttempt] = useState(0);
   const [projects, setProjects] = useState<WorkProject[]>([]);
   const [entities, setEntities] = useState<ProjectEntity[]>([]);
@@ -220,6 +229,15 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
   }, [active, attempt, contextId, projectId, projectPage, refreshSignal]);
 
   const project = detail?.project;
+  const historyItems = (history?.items ?? []).filter((item) => !isHidden(`fact:${item.id}`));
+  const projectCards = [...projects.map((item) => ({
+    id: String(item.id), title: item.display_name || item.name, time: item.last_occurred_at,
+    summary: item.display_summary,
+  })), ...entities.map((item) => ({
+    id: `entity:${item.id}`, title: item.name, time: item.last_fact?.event_at,
+    summary: item.last_fact && !isHidden(`fact:${item.last_fact.id}`) ? factDisplayText(item.last_fact, "") : undefined,
+  }))].filter((item) => !isHidden(`project:${item.id}`))
+    .sort((a, b) => Date.parse(b.time || "1970-01-01") - Date.parse(a.time || "1970-01-01"));
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
@@ -231,9 +249,12 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
         <RefreshCw className="h-4 w-4" aria-hidden="true" />{t("重试")}
       </Button>}>{t("部分项目内容加载失败")}</Banner>}
       {loading ? <SkeletonList /> : contextId ? history && !failed && <>
-        {history.items.length ? <TimelineRail
-          entries={history.items.map((item) => ({ ...item, id: String(item.id), occurred_at: item.event_at }))}
-          render={(item) => <Card><a className="block text-sm hover:underline" href={factHash(Number(item.id))}>
+        {historyItems.length ? <TimelineRail
+          entries={historyItems.map((item) => ({ ...item, id: String(item.id), occurred_at: item.event_at }))}
+          render={(item) => <Card actions={<>
+            <Badge tone={memoryTone("project")}>{t("项目")}</Badge>
+            <HideMemoryButton id={`fact:${item.id}`} label={factDisplayText(item, t("项目"))} />
+          </>}><a className="block wrap-anywhere text-sm hover:underline" href={factHash(Number(item.id))}>
             {factDisplayText(item, t("暂无整理后的摘要"))}
           </a></Card>} /> : <EmptyState title={t("没有匹配的记录")} />}
         {(projectPage > 0 || history.has_more) && <div className="flex justify-end gap-2">
@@ -244,28 +265,31 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory }: {
         <Card title={project.display_name || project.name} subtitle={project.last_occurred_at ? fmtTime(project.last_occurred_at, lang) : undefined}>
           <AgentSummary summary={project.display_summary} />
         </Card>
-        <TimelineRail entries={detail.updates.map((item) => ({ ...item, id: String(item.id) }))}
+        <TimelineRail entries={detail.updates.filter((item) => !isHidden(projectUpdateEntryId(item.id, item.memory_id))).map((item) => ({ ...item, id: String(item.id) }))}
           render={(item) => <Card title={item.display_title || item.source_name} subtitle={item.display_title ? item.source_name : undefined}
-            actions={item.memory_id && <Button size="sm" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}>
+            actions={<>
+              <Badge tone={memoryTone("project")}>{t("项目")}</Badge>
+              {item.memory_id && <Button size="sm" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}
+              <HideMemoryButton id={projectUpdateEntryId(Number(item.id), item.memory_id)}
+                label={item.display_title || item.display_summary || item.source_name} />
+            </>}>
             <AgentSummary summary={item.display_summary} />
           </Card>} />
         {(projectPage > 0 || detail.has_more) && <div className="flex justify-end gap-2">
           <Button size="sm" disabled={!projectPage} onClick={() => setProjectPage((n) => n - 1)}>{t("上一页")}</Button>
           <Button size="sm" disabled={!detail.has_more} onClick={() => setProjectPage((n) => n + 1)}>{t("下一页")}</Button>
         </div>}
-      </> : null) : projects.length || entities.length ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {[...projects.map((item) => ({
-            id: String(item.id), title: item.display_name || item.name, time: item.last_occurred_at,
-            summary: item.display_summary,
-          })), ...entities.map((item) => ({
-            id: `entity:${item.id}`, title: item.name, time: item.last_fact?.event_at,
-            summary: item.last_fact && factDisplayText(item.last_fact, ""),
-          }))].sort((a, b) => (Date.parse(b.time || "1970-01-01") - Date.parse(a.time || "1970-01-01"))).map((item) => (
+      </> : null) : projectCards.length ? (
+        <div className="space-y-3">
+          {projectCards.map((item) => (
             <Card key={item.id} title={item.title}
-              actions={<Button size="sm" variant="ghost" onClick={() => navigateTo(`#/journal/projects?${new URLSearchParams({ id: item.id })}`)}>
-                {t("查看项目")}<ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Button>}>
+              actions={<>
+                <Badge tone={memoryTone("project")}>{t("项目")}</Badge>
+                <Button size="sm" variant="ghost" onClick={() => navigateTo(`#/journal/projects?${new URLSearchParams({ id: item.id })}`)}>
+                  {t("查看项目")}<ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Button>
+                <HideMemoryButton id={`project:${item.id}`} label={item.title} />
+              </>}>
               <AgentSummary summary={item.summary} />
               {item.time && <p className="m-0 mt-2 text-xs text-[var(--text-muted)]">{fmtTime(item.time, lang)}</p>}
             </Card>

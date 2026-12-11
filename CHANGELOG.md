@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.9] - 2026-12-11
+
+- Let memory cards use the available page width and give each memory type its own label color.
+- Use one layout for recordings and other memories. Recording headings show the type, device, and title on one line when space allows.
+- Hide individual entries from journal lists and restore them from the Hidden menu. Hidden entries remain searchable, and visibility preferences are saved per account.
+
 ## [1.5.8] - 2026-12-11
 
 - Show one latest organized summary per Agent conversation in the timeline and conversation list. Open a conversation to browse its earlier summaries, including project conversations from older clients.
@@ -335,7 +341,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.5.8...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.5.9...HEAD
+[1.5.9]: https://github.com/gyf2026/locket/compare/v1.5.8...v1.5.9
 [1.5.8]: https://github.com/gyf2026/locket/compare/v1.5.7...v1.5.8
 [1.5.7]: https://github.com/gyf2026/locket/compare/v1.5.6...v1.5.7
 [1.1.5]: https://github.com/gyf2026/locket/compare/v1.1.4...v1.1.5

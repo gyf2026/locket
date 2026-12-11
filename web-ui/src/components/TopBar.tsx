@@ -38,6 +38,7 @@ export interface TopBarProps {
   onOpenCommandPalette: () => void;
   onRefreshStatus: () => Promise<void>;
   onSignOut?: () => void;
+  journalActions?: React.ReactNode;
 }
 
 export function TopBar({
@@ -52,6 +53,7 @@ export function TopBar({
   onOpenCommandPalette,
   onRefreshStatus,
   onSignOut,
+  journalActions,
 }: TopBarProps) {
   const { t, lang, toggleLang } = useI18n();
   const { toast, showError } = useToast();
@@ -195,7 +197,7 @@ export function TopBar({
       ref={headerRef}
       className="sticky top-0 z-[var(--lk-z-header)] border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 backdrop-blur-sm"
     >
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+      <div className={`mx-auto flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6 ${mode === "console" ? "max-w-7xl" : ""}`}>
         <div className="flex items-center gap-3 sm:gap-5">
           <a
             href="#/journal/overview"
@@ -221,7 +223,7 @@ export function TopBar({
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {mode === "journal" && (
             <button
               type="button"
@@ -384,6 +386,7 @@ export function TopBar({
             )}
           </div>
 
+          {journalActions}
           <Button
             size="sm"
             onClick={onOpenCommandPalette}

@@ -374,6 +374,16 @@
   border-color: var(--cloud-border);
 }
 
+.lk-pill-recording { --memory-pill-fg: light-dark(#14604f, #7de1bf); }
+.lk-pill-dialogue { --memory-pill-fg: light-dark(#633a9c, #cdb2ff); }
+.lk-pill-person { --memory-pill-fg: light-dark(#973c6d, #f7add2); }
+.lk-pill-agent { --memory-pill-fg: light-dark(#4a5915, #d5e99a); }
+.lk-pill-recording, .lk-pill-dialogue, .lk-pill-person, .lk-pill-agent {
+  color: var(--memory-pill-fg);
+  background: color-mix(in srgb, var(--memory-pill-fg) 11%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--memory-pill-fg) 30%, var(--border-hairline));
+}
+
 .lk-pill-accent {
   background-color: var(--accent-soft);
   color: var(--accent-fg, var(--accent));

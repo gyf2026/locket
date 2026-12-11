@@ -525,7 +525,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/journal/recent-focus", lambda p, b: s.get_recent_focus(p, _str(b, "project") or "")),
         ("GET", "/journal/hidden", lambda p, b: s.journal_hidden(p)),
         ("POST", "/journal/hidden", lambda p, b: s.journal_hidden(
-            p, _str(b, "id") or "", hidden=_bool_req(b, "hidden"))),
+            p, _str(b, "id") or "", hidden=_bool_req(b, "hidden"), label=_str(b, "label") or "")),
         ("GET", "/journal/agent-materials", agent_materials),
         ("GET", "/journal/timeline", journal_timeline),
         ("GET", "/journal/agents", journal_agents),

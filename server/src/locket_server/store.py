@@ -53,7 +53,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS transcription_failures (
 CREATE TABLE IF NOT EXISTS journal_hidden_items (
     principal TEXT NOT NULL,
     item_id TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (principal, item_id)
 );
 CREATE TABLE IF NOT EXISTS recording_receipts (
@@ -612,6 +613,7 @@ class Store:
             20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22, 22: _migrate_v22_to_v23,
             23: _migrate_v23_to_v24, 24: _migrate_v24_to_v25,
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
+            28: _migrate_v28_to_v29,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -3458,18 +3460,22 @@ class Store:
         rows = self._query("SELECT key, value_json, updated_at FROM runtime_status")
         return {r[0]: {"value": json.loads(r[1]), "updated_at": r[2]} for r in rows}
 
-    def journal_hidden_items(self, principal: str, item_id: str = "", *, hidden: bool | None = None) -> list[str]:
-        sql = "SELECT item_id FROM journal_hidden_items WHERE principal = ? ORDER BY item_id"
+    def journal_hidden_items(
+        self, principal: str, item_id: str = "", *, hidden: bool | None = None, label: str = "",
+    ) -> list[sqlite3.Row]:
+        sql = "SELECT item_id, label FROM journal_hidden_items WHERE principal = ? ORDER BY item_id"
         if hidden is None:
-            return [row[0] for row in self._query(sql, (principal,))]
+            return self._query(sql, (principal,))
         with self._tx() as c:
             if hidden:
                 c.execute(
-                    "INSERT OR IGNORE INTO journal_hidden_items(principal, item_id) VALUES (?, ?)", (principal, item_id),
+                    "INSERT INTO journal_hidden_items(principal, item_id, label) VALUES (?, ?, ?)"
+                    " ON CONFLICT(principal, item_id) DO UPDATE SET label = excluded.label WHERE excluded.label <> ''",
+                    (principal, item_id, label),
                 )
             else:
                 c.execute("DELETE FROM journal_hidden_items WHERE principal = ? AND item_id = ?", (principal, item_id))
-            return [row[0] for row in c.execute(sql, (principal,))]
+            return c.execute(sql, (principal,)).fetchall()
 
     def pending_context_material_count(self) -> int:
         return int(self._query("SELECT COUNT(*) FROM ctx_materials WHERE organize_state = 'pending'")[0][0])
@@ -5287,6 +5293,12 @@ def _migrate_v23_to_v24(conn: sqlite3.Connection) -> None:
         " SELECT 1 FROM json_each(initial_sync_scopes_json)"
         " WHERE value IN ('work:write', 'memory:write', 'profile:write', 'commitments:write')))"
     )
+
+
+def _migrate_v28_to_v29(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(journal_hidden_items)")}
+    if columns and "label" not in columns:
+        conn.execute("ALTER TABLE journal_hidden_items ADD COLUMN label TEXT NOT NULL DEFAULT ''")
 
 
 def _migrate_v26_to_v27(conn: sqlite3.Connection) -> None:

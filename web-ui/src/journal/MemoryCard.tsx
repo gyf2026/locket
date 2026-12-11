@@ -16,7 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
-import { Badge, type BadgeTone } from "../components/Badge";
+import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
@@ -28,6 +28,8 @@ import { useOverlayLayer } from "../lib/overlay";
 import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import { AgentSummary } from "./AgentDialogueCard";
+import { HideMemoryButton } from "./MemoryVisibility";
+import { isRecordingMemory, journalEntryId, memoryTone, recordingHeading } from "./journalContent";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
 
 export interface MemoryCardProps {
@@ -44,15 +46,6 @@ export interface MemoryCardProps {
   timelineHeading?: ReactNode;
   projectNames?: string[];
 }
-
-const KIND_TONE: Record<string, BadgeTone> = {
-  conversation: "accent",
-  summary: "ok",
-  activity: "cloud",
-  observation: "neutral",
-  profile: "accent",
-  segment: "neutral",
-};
 
 export function MemoryCard({
   item,
@@ -140,7 +133,8 @@ export function MemoryCard({
 
   const isTranscriptCapable = item.kind === "conversation" || item.kind === "summary";
   const isSegment = item.kind === "segment";
-  const displayKind = isTranscriptCapable ? t("录音记忆") : item.source_kind === "agent" ? t("Agent 记录") :
+  const recording = isRecordingMemory(item) ? recordingHeading(item, t) : null;
+  const displayKind = item.source_kind === "agent" ? t("Agent 记录") :
     item.kind === "observation" ? t("手记") : kindLabel(item.kind, t);
   const speaker = speakerName(item, t);
   const isAgent = item.source_kind === "agent";
@@ -227,45 +221,23 @@ export function MemoryCard({
 
   return (
     <article
-      className={`group flex flex-col gap-3 rounded-xl border p-4 sm:p-5 shadow-xs transition-colors ${
-        timelineHeading ? "" : "md:flex-row md:gap-5"
-      } ${
+      className={`group rounded-xl border p-4 sm:p-5 shadow-xs transition-colors ${
         selected
           ? "border-[var(--accent)] bg-[var(--accent-soft)]/25"
           : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)]/35"
       }`}
     >
-      {/* Left editorial time gutter */}
-      {!timelineHeading && <div className="flex shrink-0 flex-row items-center gap-2 border-b border-[var(--border-hairline)] pb-2 text-xs text-[var(--text-muted)] md:w-28 md:flex-col md:items-start md:border-r md:border-b-0 md:pr-4 md:pb-0">
-        {selectable && (
-          <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={selected}
-              aria-label={t("选择记忆")}
-              onChange={(e) => onToggleSelect?.(item.id, e.target.checked)}
-              className="h-4 w-4 rounded accent-[var(--accent)] cursor-pointer"
-            />
-          </label>
-        )}
-        <time dateTime={item.time} className="font-mono text-xs font-medium text-[var(--text-primary)]">
-          {startClock}
-        </time>
-        {endClock && endClock !== startClock && (
-          <span className="font-mono text-xs text-[var(--text-muted)]">– {endClock}</span>
-        )}
-        <div className="ml-auto md:ml-0 md:pt-1">
-          <Badge tone={KIND_TONE[item.kind] ?? "neutral"}>{displayKind}</Badge>
-        </div>
-      </div>}
-
-      {/* Main editorial body */}
-      <div className="min-w-0 flex-1 space-y-3">
-        {/* Metadata pills */}
+      <div className="min-w-0 space-y-3">
         {timelineHeading}
-        {(!timelineHeading || speaker || item.speaker_confirmed || item.heard_by?.length ||
-          item.needs_refresh || item.edited_by) ? <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {!timelineHeading && displaySources.map((src) => (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-[var(--text-muted)]">
+          {selectable && <input type="checkbox" checked={selected} aria-label={t("选择记忆")}
+            onChange={(e) => onToggleSelect?.(item.id, e.target.checked)}
+            className="h-4 w-4 rounded accent-[var(--accent)] cursor-pointer" />}
+          {(!timelineHeading || selectable) && <time dateTime={item.time} className="font-mono">{startClock}
+            {endClock && endClock !== startClock && `–${endClock}`}
+          </time>}
+          {!recording && <Badge tone={memoryTone(isAgent ? "agent" : "note")}>{displayKind}</Badge>}
+          {!timelineHeading && !recording && displaySources.map((src) => (
             <button
               key={src.name}
               type="button"
@@ -284,19 +256,27 @@ export function MemoryCard({
           )}
           {item.needs_refresh && <Badge tone="warn">{t("待重新整理")}</Badge>}
           {item.edited_by && <Badge>{t("已由 {0} 修改", editorName(item.edited_by, t))}</Badge>}
-        </div> : null}
+        </div>
 
         {/* Title & Body */}
         <div className="space-y-1.5">
-          {title && !projectNames?.includes(title) && (
-            <h3 className="font-editorial m-0 text-lg font-semibold leading-snug text-[var(--text-primary)]">
+          {recording ? (
+            <h3 className="font-editorial m-0 wrap-anywhere text-lg font-semibold leading-snug">
+              <Badge tone={memoryTone("recording")} className="align-middle font-sans">{recording.kind}</Badge>
+              <span> · </span>
+              {displaySources.length === 1 ? <button type="button" className="hover:underline"
+                onClick={() => handleSource(displaySources[0].name)}>{recording.devices}</button> : recording.devices}
+              <span> · {recording.title}</span>
+            </h3>
+          ) : title && !projectNames?.includes(title) && (
+            <h3 className="font-editorial m-0 wrap-anywhere text-lg font-semibold leading-snug text-[var(--text-primary)]">
               {title}
             </h3>
           )}
           {isAgent ? <AgentSummary summary={bodyText} /> : bodyText && (
             <div className="space-y-1">
               <p
-                className={`m-0 max-w-[68ch] whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]/95 ${
+                className={`m-0 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-[var(--text-primary)]/95 ${
                   bodyLong && !expanded ? "line-clamp-6" : ""
                 }`.trim()}
               >
@@ -433,7 +413,9 @@ export function MemoryCard({
               <span>{t("编辑")}</span>
             </Button>
           )}
-          <div ref={menuRef} className="relative ml-auto">
+          <div className="ml-auto"><HideMemoryButton id={journalEntryId(item.id)}
+            label={recording ? [recording.kind, recording.devices, recording.title].join(" · ") : title || bodyText || displayKind} /></div>
+          <div ref={menuRef} className="relative">
             <span ref={triggerRef} className="inline-flex">
               <Button
                 size="sm"

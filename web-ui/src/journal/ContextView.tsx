@@ -30,7 +30,8 @@ import { useI18n } from "../i18n";
 import { ApiError, apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
-import { factDisplayText } from "./journalContent";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+import { factDisplayText, factMemoryKind, memoryTone } from "./journalContent";
 
 export interface ContextViewProps {
   params?: URLSearchParams;
@@ -421,6 +422,7 @@ function DistributionPairs({ dist, label }: { dist: Record<string, number>; labe
 }
 
 export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
+  const { isHidden } = useMemoryVisibility();
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
   const confirm = useConfirm();
@@ -1168,6 +1170,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     }
   };
 
+  const visibleFacts = factsHits.filter((fact) =>
+    factsQuery.q.trim() || factsQuery.factId || !isHidden(`fact:${fact.id}`));
   const renderFactCard = (fact: FactHit) => {
     const isEditing = editingFactId === fact.id;
     const evOpen = !!evidenceOpen[fact.id];
@@ -1187,7 +1191,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         >
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="accent">{fact.type === "note" && fact.entities.some((entity) => entity.kind === "person")
+            <Badge tone={memoryTone(factMemoryKind(fact))}>{fact.type === "note" && fact.entities.some((entity) => entity.kind === "person")
               ? t("人物") : factTypeLabel(fact.type, t)}</Badge>
             <Badge tone={stateTone(fact.state)}>{stateLabel(fact.state, t)}</Badge>
             <Badge tone="neutral">{originLabel(fact.origin, t)}</Badge>
@@ -1203,6 +1207,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 {fmtTime(fact.due_at, lang)}
               </span>
             )}
+            <HideMemoryButton id={`fact:${fact.id}`} label={factDisplayText(fact, t("记忆"))} />
           </div>
         </div>
 
@@ -1777,14 +1782,14 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               ) : undefined}>
               {t(factsError === "missing" ? "此事实已删除或当前账号无法查看。" : "事实加载失败。")}
             </Banner>
-          ) : factsHits.length === 0 ? (
+          ) : visibleFacts.length === 0 && !factsData?.has_more ? (
             <EmptyState
               title={t("暂无符合条件的事实")}
               description={t("可尝试清除筛选条件，或点击上方「新增事实」记录一条。")}
             />
           ) : (
             <div className="space-y-3">
-              {factsHits.map(renderFactCard)}
+              {visibleFacts.map(renderFactCard)}
               {factsData?.has_more && factsData.next_cursor && (
                 <div className="flex justify-center pt-2">
                   <Button
@@ -1855,7 +1860,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                     <h2 className="m-0 text-sm font-semibold text-[var(--text-primary)]">
                       {title} ({list.length})
                     </h2>
-                    <div className="space-y-2">{list.map(renderFactCard)}</div>
+                    <div className="space-y-2">{list.filter((fact) => !isHidden(`fact:${fact.id}`)).map(renderFactCard)}</div>
                   </div>
                 );
               })}
@@ -1994,7 +1999,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                     <div className="break-all font-mono text-xs text-[var(--text-muted)]">{JSON.stringify(ent.attrs)}</div>
                   )}
 
-                  {ent.last_fact && (
+                  {ent.last_fact && !isHidden(`fact:${ent.last_fact.id}`) && (
                     <div className="break-words text-xs text-[var(--text-muted)]">
                       {t("最近事实：")}
                       {factDisplayText(ent.last_fact, t("暂无整理后的摘要"))}（{fmtTime(ent.last_fact.event_at, lang)}）

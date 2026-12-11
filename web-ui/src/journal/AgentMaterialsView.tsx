@@ -13,7 +13,8 @@ import { TimelineRail } from "./JournalTimeline";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
 import { AgentDialogueCard, AgentSummary, dialogueHash } from "./AgentDialogueCard";
-import { factHash, type AgentMaterial, type OpenMemory } from "./journalContent";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+import { factHash, journalEntryId, memoryTone, type AgentMaterial, type OpenMemory } from "./journalContent";
 
 const PAGE_SIZE = 30;
 
@@ -22,9 +23,11 @@ export function AgentMaterialCard({ item, onOpenMemory }: { item: AgentMaterial;
   return (
     <Card title={item.title || item.source || t("Agent 上报")}
       subtitle={[fmtTime(item.occurred_at, lang), item.title ? item.source : ""].filter(Boolean).join(" · ")}
-      actions={item.state === "failed" || item.state === "pending"
-        ? <Badge tone={item.state === "failed" ? "bad" : "warn"}>{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>
-        : undefined}>
+      actions={<>
+        <Badge tone={memoryTone("agent")}>{t("Agent 上报")}</Badge>
+        {item.state !== "done" && <Badge tone={item.state === "failed" ? "bad" : "warn"}>{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>}
+        <HideMemoryButton id={journalEntryId(item.id)} label={item.title || item.display_summary || item.source} />
+      </>}>
       <AgentSummary summary={item.display_summary} state={item.state} />
       {(item.fact_ids.length > 0 || (item.id.startsWith("m:") && onOpenMemory)) && (
         <div className="mt-3 flex flex-wrap gap-2">
@@ -55,6 +58,12 @@ type AgentEntry = {
 };
 type AgentGroup = { agent: string; source: string; occurred_at: string; count: number; items: AgentEntry[] };
 type AgentPage = { items?: AgentEntry[]; agents?: AgentGroup[]; has_more: boolean };
+
+function agentEntryId(item: AgentEntry): string {
+  if (item.fact_id) return `fact:${item.fact_id}`;
+  if (item.id.startsWith("a:")) return item.id.split(":", 3).slice(0, 2).join(":");
+  return journalEntryId(item.kind === "dialogue" ? item.id : item.memory_id || item.id);
+}
 
 const labels = { project: "项目", dialogue: "对话", unclassified: "未归类" };
 
@@ -98,25 +107,31 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
     return () => controller.abort();
   }, [active, agent, attempt, kind, page, refreshSignal, topic]);
 
-  const items = result?.items ?? [];
-  const groups = result?.agents ?? [];
-  const first = items[0];
+  const { isHidden } = useMemoryVisibility();
+  const visible = (item: AgentEntry) => !isHidden(agentEntryId(item));
+  const items = (result?.items ?? []).filter(visible);
+  const groups = (result?.agents ?? [])
+    .filter((group) => group.count > group.items.length || group.items.some(visible))
+    .map((group) => ({ ...group, items: group.items.filter(visible) }));
+  const first = result?.items?.[0];
   const rootLabel = t(dialoguesOnly ? "对话" : "Agent 来源");
   const title = isHistory && first ? first.title || t(first.kind === "dialogue" ? "未命名会话" : labels[first.kind])
     : agent ? first?.source || agent : rootLabel;
 
   function preview(item: AgentEntry, showAgent = false) {
-    return <a key={`${item.agent}/${item.kind}/${item.topic}`}
-      href={item.kind === "dialogue" ? dialogueHash(item.agent, item.topic) : href(item.agent, item.kind, item.topic)}
-      className="block rounded-lg px-2 py-2.5 hover:bg-[var(--bg-secondary)] focus-visible:bg-[var(--bg-secondary)]">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge>{t(labels[item.kind])}</Badge>
-        <span className="min-w-0 break-words text-sm font-medium">{item.title || t(item.kind === "dialogue" ? "未命名会话" : labels[item.kind])}</span>
-        <time className="text-xs text-[var(--text-muted)]" dateTime={item.occurred_at}>{fmtTime(item.occurred_at, lang)}</time>
-        {showAgent && <span className="text-xs text-[var(--text-muted)]">{item.source}</span>}
-      </div>
-      <div className="mt-1 line-clamp-2 text-[var(--text-muted)]"><AgentSummary summary={item.summary} state={item.state} /></div>
-    </a>;
+    return <div key={`${item.agent}/${item.kind}/${item.topic}`} className="flex items-start gap-2 pr-2">
+      <a href={item.kind === "dialogue" ? dialogueHash(item.agent, item.topic) : href(item.agent, item.kind, item.topic)}
+        className="min-w-0 flex-1 rounded-lg px-2 py-2.5 hover:bg-[var(--bg-secondary)] focus-visible:bg-[var(--bg-secondary)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={memoryTone(item.kind === "unclassified" ? "agent" : item.kind)}>{t(labels[item.kind])}</Badge>
+          <span className="min-w-0 wrap-anywhere text-sm font-medium">{item.title || t(item.kind === "dialogue" ? "未命名会话" : labels[item.kind])}</span>
+          <time className="text-xs text-[var(--text-muted)]" dateTime={item.occurred_at}>{fmtTime(item.occurred_at, lang)}</time>
+          {showAgent && <span className="text-xs text-[var(--text-muted)]">{item.source}</span>}
+        </div>
+        <div className="mt-1 line-clamp-2 text-[var(--text-muted)]"><AgentSummary summary={item.summary} state={item.state} /></div>
+      </a>
+      <div className="pt-2.5"><HideMemoryButton id={agentEntryId(item)} label={item.title || item.summary || item.source} /></div>
+    </div>;
   }
 
   return <div className="space-y-4">
@@ -142,7 +157,11 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
       </Card>)}
     </div> : isHistory ? <TimelineRail entries={items} render={(item) => <Card
       subtitle={item.time_estimated ? t("时间取自接收时间") : item.source}
-      actions={item.state !== "done" && <Badge tone="warn">{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>}>
+      actions={<>
+        <Badge tone={memoryTone(item.kind === "unclassified" ? "agent" : item.kind)}>{t(labels[item.kind])}</Badge>
+        {item.state !== "done" && <Badge tone="warn">{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>}
+        <HideMemoryButton id={agentEntryId(item)} label={item.title || item.summary || item.source} />
+      </>}>
       <AgentSummary summary={item.summary} state={item.state} />
       <div className="mt-3 flex flex-wrap gap-3 text-xs">
         {item.fact_id && <a href={factHash(item.fact_id)} className="text-[var(--accent-fg)]">{t("查看依据与历史")}</a>}
@@ -150,7 +169,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
           onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</button>}
       </div>
     </Card>} /> : dialoguesOnly ? <div className="space-y-3">
-      {items.map((item) => <AgentDialogueCard key={item.id} agent={item.agent} source={item.source}
+      {items.map((item) => <AgentDialogueCard key={item.id} id={agentEntryId(item)} agent={item.agent} source={item.source}
         topic={item.topic} title={item.title} summary={item.summary} state={item.state}
         time={fmtTime(item.occurred_at, lang)} />)}
     </div> : <Card className="divide-y divide-[var(--border-hairline)]">

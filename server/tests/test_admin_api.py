@@ -794,6 +794,21 @@ def test_hidden_overview_items_are_reversible_and_account_scoped(rt: Runtime) ->
     assert owner.post(endpoint, json={**key, "hidden": False}, headers=W).json() == {"ids": []}
 
 
+def test_hidden_recording_keeps_search_results_and_persists_the_restore_label(rt: Runtime) -> None:
+    owner = local(rt)
+    src = rt.store.ensure_source("office", "device")
+    mid = rt.store.add_memory(src, "conversation", "隐藏后仍可搜索的录音", title="读书会")
+    key = f"memory:m:{mid}"
+    label = "录音记忆 · office · 读书会"
+    endpoint = "/api/admin/journal/hidden"
+    expected = {"ids": [key], "labels": {key: label}}
+    assert owner.post(endpoint, json={"id": key, "hidden": True, "label": label}, headers=W).json() == expected
+    assert local(rt).get(endpoint).json() == expected
+    matches = owner.get("/api/admin/journal/timeline", params={"q": "读书会"}).json()["items"]
+    assert [item["id"] for item in matches] == [f"m:{mid}"]
+    assert owner.post(endpoint, json={"id": key, "hidden": False}, headers=W).json() == {"ids": []}
+
+
 def test_console_session_can_read_journal_data_on_remote_host(rt: Runtime) -> None:
     pw_hash = hash_password("browser-fixture-password")
     c = remote(rt)

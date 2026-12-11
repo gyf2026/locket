@@ -1,3 +1,5 @@
+import { sourceDisplayName } from "../lib/format";
+import type { BadgeTone } from "../components/Badge";
 import type { MemoryItem } from "../lib/types";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
 
@@ -62,6 +64,52 @@ export function memoryPreview(item: MemoryItem): { title: string; excerpt: strin
   const body = (item.body || item.text || "").trim();
   const title = item.title?.trim() || body.split("\n")[0] || "";
   return { title, excerpt: body.startsWith(title) ? body.slice(title.length).trim() : body };
+}
+
+const memoryTones: Record<string, BadgeTone> = {
+  recording: "recording",
+  project: "cloud",
+  dialogue: "dialogue",
+  todo: "warn",
+  person: "person",
+  note: "neutral",
+  agent: "agent",
+};
+
+export function memoryTone(kind: string): BadgeTone {
+  return memoryTones[kind] ?? "neutral";
+}
+
+export function journalEntryId(id: string): string {
+  if (id.startsWith("m:")) return `memory:${id}`;
+  if (id.startsWith("f:")) return `fact:${id.slice(2)}`;
+  return id;
+}
+
+export function projectUpdateEntryId(id: number, memoryId?: string | null): string {
+  return memoryId ? journalEntryId(memoryId) : `w:${id}`;
+}
+
+export function factMemoryKind(fact: { type: string; entities?: { kind: string }[] }): string {
+  if (["todo", "commitment", "appointment"].includes(fact.type)) return "todo";
+  if (["goal", "progress", "decision", "blocker", "next"].includes(fact.type)) return "project";
+  if (fact.type === "note" && fact.entities?.some((entity) => entity.kind === "person")) return "person";
+  return "note";
+}
+
+export function commitmentEntryId(item: { memory_id: string; category: string; item_key: string }): string {
+  return `todo:${item.memory_id}:${item.category}:${item.item_key}`;
+}
+
+export function isRecordingMemory(item: MemoryItem): boolean {
+  return ["conversation", "summary", "segment"].includes(item.kind);
+}
+
+export function recordingHeading(item: MemoryItem, t: (key: string, ...args: (string | number)[]) => string) {
+  const sources = item.sources?.length ? item.sources : [{ name: item.source, kind: item.source_kind }];
+  const devices = sources.map(({ name, kind }) => sourceDisplayName(name, kind, t)).filter(Boolean);
+  const title = item.title?.trim() || t(item.kind === "segment" ? "录音片段" : "未命名录音");
+  return { kind: t("录音记忆"), devices: [...new Set(devices)].join(t("、")) || t("未知设备"), title };
 }
 
 export function factDisplayText(fact: { statement: string; display_statement?: string }, pending: string): string {

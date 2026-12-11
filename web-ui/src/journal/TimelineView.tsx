@@ -38,9 +38,10 @@ import type { DayResponse, MemoryItem, SegmentsResponse } from "../lib/types";
 import { navigateTo } from "../router";
 import { TranscriptionFailures } from "../console/TranscriptionFailures";
 import { AgentMaterialCard } from "./AgentMaterialsView";
-import { AGENT_MATERIALS_PATH, factDisplayText, factHash, type AgentMaterial, type JournalFact, type JournalPage } from "./journalContent";
+import { AGENT_MATERIALS_PATH, factDisplayText, factHash, factMemoryKind, journalEntryId, memoryTone, recordingHeading, type AgentMaterial, type JournalFact, type JournalPage } from "./journalContent";
 import { AudioUploadModal } from "./AudioUploadModal";
 import { BatchTagModal } from "./BatchTagModal";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { MemoryCard } from "./MemoryCard";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
 import { MiniCalendarPopover } from "./MiniCalendarPopover";
@@ -66,12 +67,7 @@ const PAGE_SIZE = 200;
 
 type TimelineFact = JournalFact & { type: string; entities: { kind: string }[] };
 
-function timelineFactLabel(fact: TimelineFact, t: (key: string) => string) {
-  if (["todo", "commitment", "appointment"].includes(fact.type)) return t("待办");
-  if (["goal", "progress", "decision", "blocker", "next"].includes(fact.type)) return t("项目");
-  if (fact.type === "note" && fact.entities.some((entity) => entity.kind === "person")) return t("人物");
-  return fact.type === "note" ? t("手记") : t("记忆");
-}
+const factLabels: Record<string, string> = { todo: "待办", project: "项目", person: "人物", note: "手记" };
 
 export function TimelineView({
   openTranscript,
@@ -91,6 +87,7 @@ export function TimelineView({
   const { toast, showError } = useToast();
   const pwd = usePasswordPrompt();
   const viewActive = useViewActive();
+  const { isHidden } = useMemoryVisibility();
 
   const today = todayStr(live.status?.timezone);
   const explicitDate = dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : null;
@@ -157,7 +154,7 @@ export function TimelineView({
       .catch(() => { if (!controller.signal.aborted) setAgentDayError(true); });
     return () => controller.abort();
   }, [date, openTranscript, source, viewActive, refreshSignal, agentAttempt]);
-  const datedMaterials = agentDay?.date === date ? agentDay.items : [];
+  const datedMaterials = agentDay?.date === date ? agentDay.items.filter((item) => !isHidden(journalEntryId(item.id))) : [];
   const [formalDay, setFormalDay] = useState<{ hits: TimelineFact[]; next_cursor?: string } | null>(null);
   const [formalError, setFormalError] = useState(false);
   const [formalLoading, setFormalLoading] = useState(false);
@@ -190,7 +187,7 @@ export function TimelineView({
     void loadFormalDay("", controller.signal);
     return () => controller.abort();
   }, [loadFormalDay, openTranscript, refreshSignal, source, viewActive]);
-  const datedFacts = formalDay?.hits ?? [];
+  const datedFacts = (formalDay?.hits ?? []).filter((item) => !isHidden(`fact:${item.id}`));
 
 
   const [dayError, setDayError] = useState(false);
@@ -416,17 +413,17 @@ export function TimelineView({
   };
 
   const selectedIdsList = useMemo(
-    () => segments.filter((s) => selectedSegIds[s.id]).map((s) => s.id),
-    [segments, selectedSegIds],
+    () => segments.filter((s) => selectedSegIds[s.id] && !isHidden(s.id)).map((s) => s.id),
+    [segments, selectedSegIds, isHidden],
   );
   const speakerInput = useRef<HTMLInputElement>(null);
 
   const toggleAllSegments = () => {
-    if (selectedIdsList.length === segments.length) {
+    if (selectedIdsList.length === visibleSegments.length) {
       setSelectedSegIds({});
     } else {
       const next: Record<string, boolean> = {};
-      for (const s of segments) next[s.id] = true;
+      for (const s of visibleSegments) next[s.id] = true;
       setSelectedSegIds(next);
     }
   };
@@ -534,6 +531,9 @@ export function TimelineView({
     return combined.sort((a, b) => a.time.localeCompare(b.time));
   }, [day]);
 
+  const visibleItems = allItems.filter((item) => !isHidden(journalEntryId(item.id)));
+  const visibleSegments = segments.filter((item) => !isHidden(item.id));
+
   const organizeAvailable =
     Boolean(live.organize?.enabled) &&
     ((live.organize?.pending ?? 0) > 0 || (live.organize?.refresh_pending ?? 0) > 0 ||
@@ -553,17 +553,14 @@ export function TimelineView({
     );
   }, [isToday, loadedMark, live.status]);
 
-  const selectedMemList = useMemo(
-    () => allItems.filter((item) => selectedMemIds[item.id]).map((item) => item.id),
-    [allItems, selectedMemIds],
-  );
+  const selectedMemList = visibleItems.filter((item) => selectedMemIds[item.id]).map((item) => item.id);
 
   const toggleAllMemories = () => {
-    if (selectedMemList.length === allItems.length) {
+    if (selectedMemList.length === visibleItems.length) {
       setSelectedMemIds({});
     } else {
       const next: Record<string, boolean> = {};
-      for (const item of allItems) next[item.id] = true;
+      for (const item of visibleItems) next[item.id] = true;
       setSelectedMemIds(next);
     }
   };
@@ -793,7 +790,7 @@ export function TimelineView({
           </button>}
 
           <div className="flex items-center gap-2">
-            {transcriptOpen && segments.length > 0 && (
+            {transcriptOpen && visibleSegments.length > 0 && (
               <Button
                 size="sm"
                 variant={labelingOpen ? "primary" : "default"}
@@ -813,7 +810,7 @@ export function TimelineView({
               <Banner tone="info">{t("说话人已更正，摘要将在下一轮整理时更新。")}</Banner>
             )}
 
-            {labelingOpen && segments.length > 0 && (
+            {labelingOpen && visibleSegments.length > 0 && (
               <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/55 p-3.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" onClick={toggleAllSegments}>
@@ -864,7 +861,7 @@ export function TimelineView({
               <Banner tone="bad" actions={<Button size="sm" onClick={() => void loadSegments(segmentsOffset)}>{t("重新加载")}</Button>}>
                 {t("{0} 的转写加载失败。", date)}
               </Banner>
-            ) : segments.length === 0 ? (
+            ) : visibleSegments.length === 0 ? (
               <div className="space-y-2 py-6 text-center text-sm text-[var(--text-muted)]">
                 <p className="m-0">{t(source ? "此设备在所选日期没有转写。" : "所选日期没有录音转写。")}</p>
                 {!useLatest && (
@@ -881,7 +878,8 @@ export function TimelineView({
               </div>
             ) : (
               <div className="space-y-2">
-                {segments.map((seg) => {
+                {visibleSegments.map((seg) => {
+                  const { kind, devices, title } = recordingHeading(seg, t);
                   const clock = fmtClock(seg.time, lang);
                   const who = speakerName(seg, t);
                   const checked = Boolean(selectedSegIds[seg.id]);
@@ -918,10 +916,16 @@ export function TimelineView({
                               <Badge tone={seg.speaker === "me" ? "accent" : "neutral"}>{who}</Badge>
                             )}
                             {seg.speaker_confirmed && <Badge tone="ok">{t("已确认")}</Badge>}
-                            {seg.source && <Badge>{seg.source}</Badge>}
+
                             {seg.heard_by && seg.heard_by.length > 0 && (
                               <Badge>{t("还被 {0} 听到", seg.heard_by.join(t("、")))}</Badge>
                             )}
+                          </div>
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <h3 className="min-w-0 wrap-anywhere text-sm font-medium">
+                              <Badge tone={memoryTone("recording")}>{kind}</Badge> · {devices} · {title}
+                            </h3>
+                            <HideMemoryButton id={seg.id} label={seg.text || `${devices} · ${title}`} />
                           </div>
                           <TranscriptReading key={seg.text} segment={seg} />
                           {seg.has_audio && (() => {
@@ -996,7 +1000,7 @@ export function TimelineView({
       {!source && !openTranscript && <>
       <h2 className="text-base font-semibold">{t("当天的记忆")}</h2>
       <div className="flex flex-wrap items-center justify-end gap-3">
-        {(batchMode || allItems.length > 0) && (
+        {(batchMode || visibleItems.length > 0) && (
           <Button
             size="sm"
             variant={batchMode ? "primary" : "ghost"}
@@ -1011,10 +1015,10 @@ export function TimelineView({
         )}
       </div>
 
-      {batchMode && allItems.length > 0 && (
+      {batchMode && visibleItems.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
           <Button size="sm" onClick={toggleAllMemories}>
-            {selectedMemList.length === allItems.length ? t("取消全选") : t("全选")}
+            {selectedMemList.length === visibleItems.length ? t("取消全选") : t("全选")}
           </Button>
           <span className="text-xs text-[var(--text-muted)]">
             {t("已选 {0} 条", selectedMemList.length)}
@@ -1056,7 +1060,7 @@ export function TimelineView({
         <Banner tone="bad" actions={<Button size="sm" onClick={() => void loadDay()}>{t("重新加载")}</Button>}>
           {t("{0} 的记录加载失败。", date)}
         </Banner>
-      ) : !allItems.length && !datedMaterials.length && !datedFacts.length ? (
+      ) : !visibleItems.length && !datedMaterials.length && !datedFacts.length ? (
         <EmptyState
           icon={<Sparkles className="h-5 w-5" aria-hidden="true" />}
           title={t("这一天")}
@@ -1077,13 +1081,16 @@ export function TimelineView({
       ) : (
         <div className="space-y-4">
           {[
-            ...allItems.map((item) => ({ id: item.id, time: item.time, memory: item })),
+            ...visibleItems.map((item) => ({ id: item.id, time: item.time, memory: item })),
             ...datedMaterials.map((item) => ({ id: item.id, time: item.occurred_at, material: item })),
             ...datedFacts.map((item) => ({ id: `fact:${item.id}`, time: item.event_at, fact: item })),
           ].sort((a, b) => Date.parse(a.time) - Date.parse(b.time)).map((row) => "material" in row ? (
             <AgentMaterialCard key={row.id} item={row.material} />
           ) : "fact" in row ? (
-            <Card key={row.id} subtitle={fmtClock(row.time, lang)} actions={<Badge>{timelineFactLabel(row.fact, t)}</Badge>}>
+            <Card key={row.id} subtitle={fmtClock(row.time, lang)} actions={<>
+              <Badge tone={memoryTone(factMemoryKind(row.fact))}>{t(factLabels[factMemoryKind(row.fact)])}</Badge>
+              <HideMemoryButton id={row.id} label={factDisplayText(row.fact, t("记忆"))} />
+            </>}>
               <a href={factHash(row.fact.id)} className="block whitespace-pre-wrap break-words text-sm hover:text-[var(--accent-fg)] hover:underline">
                 {factDisplayText(row.fact, t("暂无整理后的摘要"))}
               </a>
@@ -1112,7 +1119,7 @@ export function TimelineView({
       </>}
 
       {/* Long-Term Profile Preview */}
-      {!source && !openTranscript && profilePreview && (
+      {!source && !openTranscript && profilePreview && !isHidden(journalEntryId(profilePreview.id)) && (
         <Card
           className="bg-[var(--bg-secondary)]/30"
           title={
@@ -1122,13 +1129,12 @@ export function TimelineView({
             </span>
           }
           actions={
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => navigateTo("#/journal/context?tab=facts&types=preference")}
-            >
-              {t("查看完整画像")}
-            </Button>
+            <>
+              <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/context?tab=facts&types=preference")}>
+                {t("查看完整画像")}
+              </Button>
+              <HideMemoryButton id={journalEntryId(profilePreview.id)} label={profilePreview.title || t("长期画像摘要")} />
+            </>
           }
         >
           <p className="m-0 line-clamp-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-muted)]">

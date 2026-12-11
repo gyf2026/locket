@@ -14,7 +14,8 @@ import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
-import { factDisplayText } from "./journalContent";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+import { factMemoryKind, memoryTone, factDisplayText } from "./journalContent";
 
 type Source = { source_type: string; source_client: string };
 type Fact = {
@@ -79,7 +80,12 @@ function ReviewFact({ item, history, busy, decide }: {
   const people = item.type === "note" ? item.entities.filter((entity) => entity.kind === "person") : [];
   const originalName = people.length === 1 ? people[0].name : "";
   const [name, setName] = useState(originalName);
-  return <Card subtitle={fmtTime(item.event_at, lang)}>
+  const kind = factMemoryKind(item);
+  const kindLabel = kind === "note" ? "手记" : kind === "person" ? "人物" : kind === "todo" ? "待办" : "项目";
+  return <Card subtitle={fmtTime(item.event_at, lang)} actions={<>
+    <Badge tone={memoryTone(kind)}>{t(kindLabel)}</Badge>
+    <HideMemoryButton id={`fact:${item.id}`} label={factDisplayText(item, t("记忆"))} />
+  </>}>
     {editing ? <div className="space-y-2">
       {originalName && <label className="block text-xs text-[var(--text-muted)]">
         {t("人物姓名")}
@@ -138,8 +144,12 @@ function ReviewTranscript({ item, history, busy, decide }: {
   const { t, lang } = useI18n();
   const [draft, setDraft] = useState(item.proposed);
   const result = item.after ?? item.before;
-  return <Card title={item.source} subtitle={fmtTime(item.started_at, lang)}
-    actions={history && <Badge>{item.status === "automatic" ? t("自动校对") : item.status === "accepted" ? t("已确认") : t("已忽略")}</Badge>}>
+  return <Card title={<><Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge> · {item.source || t("未知设备")} · {t("转写校对")}</>}
+    subtitle={fmtTime(item.started_at, lang)}
+    actions={<>
+      {history && <Badge>{item.status === "automatic" ? t("自动校对") : item.status === "accepted" ? t("已确认") : t("已忽略")}</Badge>}
+      <HideMemoryButton id={`s:${item.segment_id}`} label={item.before || item.source} />
+    </>}>
     <div className="grid gap-3 sm:grid-cols-2">
       <div className="rounded-lg bg-[var(--bg-secondary)] p-3">
         <p className="mb-1 text-xs text-[var(--text-muted)]">{t("校对前")}</p>
@@ -169,6 +179,10 @@ function ReviewTranscript({ item, history, busy, decide }: {
   </Card>;
 }
 
+function projectReviewId(item: Project): string {
+  return `review:project:${item.legacy ? "legacy" : "context"}:${item.id}`;
+}
+
 function ReviewProject({ item, history, busy, decide }: {
   item: Project; history: boolean; busy: boolean; decide: (action: string) => void;
 }) {
@@ -177,7 +191,10 @@ function ReviewProject({ item, history, busy, decide }: {
     { name: item.keep_name, label: t("保留项目"), project: item.keep_project, evidence: item.keep_evidence },
     { name: item.drop_name, label: t("合入项目"), project: item.drop_project, evidence: item.drop_evidence },
   ];
-  return <Card>
+  return <Card actions={<>
+    <Badge tone={memoryTone("project")}>{t("项目")}</Badge>
+    <HideMemoryButton id={projectReviewId(item)} label={`${item.keep_name} · ${item.drop_name}`} />
+  </>}>
     <div className="grid gap-3 sm:grid-cols-2">
       {sides.map(({ name, label, evidence, project }) => <div key={label} className="rounded-lg bg-[var(--bg-secondary)] p-3">
         <div className="text-xs text-[var(--text-muted)]">{label}</div>
@@ -213,6 +230,7 @@ function ReviewGroup({ title, children }: { title: string; children: ReactNode[]
 export function JournalReview({ history, refreshSignal, onChange }: {
   history: boolean; refreshSignal: number; onChange: () => void;
 }) {
+  const { isHidden } = useMemoryVisibility();
   const { t } = useI18n();
   const { showError } = useToast();
   const active = useViewActive();
@@ -244,6 +262,9 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     }
   }
 
+  const facts = queue?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
+  const transcripts = queue?.transcripts.filter((item) => !isHidden(`s:${item.segment_id}`)) ?? [];
+  const projects = queue?.projects.filter((item) => !isHidden(projectReviewId(item))) ?? [];
   const groups = [
     { title: t("待办"), filter: (item: Fact) => todoTypes.has(item.type) },
     { title: t("人物"), filter: (item: Fact) => item.type === "note" && item.entities.some((e) => e.kind === "person") },
@@ -259,14 +280,14 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("确认记录加载失败。")}
     </Banner> : !queue ? <SkeletonList count={2} /> : <>
-      {!queue.facts.length && !queue.transcripts.length && !queue.projects.length &&
+      {!facts.length && !transcripts.length && !projects.length &&
         <EmptyState icon={<ClipboardCheck />} title={history ? t("暂无处理历史") : t("没有需要确认的内容")} />}
       <ReviewGroup title={t("转写校对")}>
-        {queue.transcripts.map((item) => <ReviewTranscript key={item.id} item={item} history={history} busy={busy}
+        {transcripts.map((item) => <ReviewTranscript key={item.id} item={item} history={history} busy={busy}
           decide={(action, reading) => void decide("/api/admin/context/review/transcript", { id: item.id, action, reading })} />)}
       </ReviewGroup>
       <ReviewGroup title={t("项目合并建议")}>
-        {queue.projects.map((item) => <ReviewProject key={`${item.legacy ? "legacy" : "context"}:${item.id}`}
+        {projects.map((item) => <ReviewProject key={`${item.legacy ? "legacy" : "context"}:${item.id}`}
           item={item} history={history} busy={busy} decide={(action) => {
             if (!item.legacy) void decide("/api/admin/context/review/project", { id: item.id, action });
             else if (action === "undo") void decide("/api/admin/projects/merges/undo", { id: item.id });
@@ -277,7 +298,7 @@ export function JournalReview({ history, refreshSignal, onChange }: {
       </ReviewGroup>
       {[...groups, { title: t("其他记录"), filter: (item: Fact) => !groups.some(({ filter }) => filter(item)) }]
         .map(({ title, filter }) => <ReviewGroup key={title} title={title}>
-          {queue.facts.filter(filter).map((item) => <ReviewFact key={item.id} item={item} history={history} busy={busy}
+          {facts.filter(filter).map((item) => <ReviewFact key={item.id} item={item} history={history} busy={busy}
             decide={(action, statement, person_name) => void decide("/api/admin/context/confirm", { fact_id: item.id, action, statement, person_name })} />)}
         </ReviewGroup>)}
       <ReviewPagination offset={offset} hasMore={queue.has_more} setOffset={setOffset} />
@@ -297,6 +318,7 @@ function ReviewPagination({ offset, hasMore, setOffset }: {
 }
 
 export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
+  const { isHidden } = useMemoryVisibility();
   const { t, lang } = useI18n();
   const active = useViewActive();
   const [offset, setOffset] = useState(0);
@@ -313,18 +335,22 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
       .catch(() => { if (!abort.signal.aborted) setFailed(true); });
     return () => abort.abort();
   }, [active, offset, refreshSignal, retry]);
+  const people = data?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
   return <div className="space-y-5">
     <h1 className="text-2xl font-semibold">{t("人物")}</h1>
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("人物记录加载失败。")}
     </Banner> : !data ? <SkeletonList count={2} /> :
-      !data.facts.length && !offset ? <EmptyState icon={<Users />} title={t("暂无已收录的人物关系")} /> :
-      <><div className="grid gap-3 lg:grid-cols-2">
-        {data.facts.map((item) => <Card key={item.id}
+      !people.length && !offset && !data.has_more ? <EmptyState icon={<Users />} title={t("暂无已收录的人物关系")} /> :
+      <><div className="space-y-3">
+        {people.map((item) => <Card key={item.id}
           title={item.entities.filter((entity) => entity.kind === "person").map((entity) => entity.name).join("、")}
-          subtitle={fmtTime(item.event_at, lang)}>
+          subtitle={fmtTime(item.event_at, lang)} actions={<>
+            <Badge tone={memoryTone("person")}>{t("人物")}</Badge>
+            <HideMemoryButton id={`fact:${item.id}`} label={factDisplayText(item, t("人物"))} />
+          </>}>
           <a className="flex items-start justify-between gap-3 text-sm hover:text-[var(--accent-fg)]" href={factURL(item.id)}>
-            <span>{factDisplayText(item, t("暂无整理后的摘要"))}</span><ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 wrap-anywhere">{factDisplayText(item, t("暂无整理后的摘要"))}</span><ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
           </a>
         </Card>)}
       </div><ReviewPagination offset={offset} hasMore={data.has_more} setOffset={setOffset} /></>}

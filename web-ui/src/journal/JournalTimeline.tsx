@@ -17,7 +17,8 @@ import { AgentDialogueCard, AgentSummary } from "./AgentDialogueCard";
 import { AudioUploadModal } from "./AudioUploadModal";
 import { MemoryCard } from "./MemoryCard";
 import { TranscriptReading } from "./TranscriptReading";
-import { factHash, type InspectMemory, type JournalPage } from "./journalContent";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+import { factHash, journalEntryId, memoryTone, recordingHeading, type InspectMemory, type JournalPage } from "./journalContent";
 
 type Collection = { id: string; name: string };
 type FeedEntry = {
@@ -82,6 +83,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
 }) {
   const { t } = useI18n();
   const active = useViewActive();
+  const { isHidden } = useMemoryVisibility();
   const recordingMode = view === "conversations" || params.get("section") === "transcript";
   const filterKey = params.toString();
   const date = params.get("date") ?? "";
@@ -141,7 +143,8 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
     return () => abort.abort();
   }, [active, recordingMode, refreshSignal]);
 
-  const items = page?.key === filterKey ? page.items : [];
+  const searching = Boolean(params.get("q")?.trim());
+  const items = page?.key === filterKey ? page.items.filter((entry) => searching || !isHidden(journalEntryId(entry.id))) : [];
   const title = view === "conversations" ? t("声音转写") : recordingMode ? t("录音来源") : t("按时间线");
   const hasFilters = ["q", "date", "source", "kind", "topic", "person"].some((key) => params.has(key));
   const showFilterChips = !recordingMode || params.has("topic") || params.has("person");
@@ -196,7 +199,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
         const activeKind = params.get("kind") ?? "";
         return <Button size="sm" key={`kind:${key}`} variant={activeKind === key ? "primary" : "ghost"}
           aria-pressed={activeKind === key} onClick={() => setFilters({ kind: key })}>
-          {t(label)}
+          {key ? <Badge tone={memoryTone(key)}>{t(label)}</Badge> : t(label)}
         </Button>;
       })}
     </div>}
@@ -205,8 +208,9 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
     </Banner> : loading && !items.length ? <SkeletonList count={3} /> : !items.length ?
       <EmptyState icon={recordingMode ? <FileAudio /> : <BookOpen />} title={t("没有匹配的记录")} /> :
       <TimelineRail entries={items} render={(entry) => {
+        const visibilityId = journalEntryId(entry.id);
         if (entry.dialogue && entry.agent) return <AgentDialogueCard
-          agent={entry.agent.id} source={entry.agent.name} topic={entry.dialogue.topic}
+          id={visibilityId} agent={entry.agent.id} source={entry.agent.name} topic={entry.dialogue.topic}
           title={entry.dialogue.title} summary={entry.body} state={entry.dialogue.state} />;
         const item = entry.memory;
         const projects = entry.projects ?? [];
@@ -217,10 +221,15 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           <CollectionHeading agent={agent} projects={projects} source={entry.source} /> : undefined;
         if (item?.kind === "segment") {
           const who = speakerName(item, t);
-          return <Card subtitle={[item.source, who].filter(Boolean).join(" · ")}
-            actions={<Button size="sm" variant="ghost" onClick={() => manageDay(entry.occurred_at.slice(0, 10), source || item.source)}>
-              {t("当天录音与声纹")}
-            </Button>}>
+          const { kind, devices, title } = recordingHeading(item, t);
+          return <Card title={<><Badge tone={memoryTone("recording")}>{kind}</Badge> · {devices} · {title}</>}
+            subtitle={who}
+            actions={<>
+              <Button size="sm" variant="ghost" onClick={() => manageDay(entry.occurred_at.slice(0, 10), source || item.source)}>
+                {t("当天录音与声纹")}
+              </Button>
+              <HideMemoryButton id={visibilityId} label={item.text || `${devices} · ${title}`} />
+            </>}>
             <TranscriptReading segment={item} />
             {item.has_audio && <AudioPlayer segmentId={item.id} compact />}
           </Card>;
@@ -231,7 +240,10 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}
           onTagClick={(key, value) => setFilters({ [key]: value })} onDeleted={() => setAttempt((n) => n + 1)} />;
         return <Card title={heading} subtitle={heading ? undefined : entry.source}
-          actions={heading ? undefined : <Badge>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>}>
+          actions={<>
+            <Badge tone={memoryTone(entry.kind)}>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>
+            <HideMemoryButton id={visibilityId} label={entry.body || entry.source || t("记忆")} />
+          </>}>
           <AgentSummary summary={entry.body} />
           {entry.id.startsWith("f:") && <a className="mt-2 inline-block text-xs text-[var(--accent-fg)]"
             href={factHash(Number(entry.id.slice(2)))}>{t("查看依据与历史")}</a>}

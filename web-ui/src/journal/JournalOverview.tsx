@@ -1,25 +1,27 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, ClipboardCheck, Eye, EyeOff, FileAudio, FolderGit2, ListTodo, PenLine, Sparkles } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ArrowRight, ClipboardCheck, FileAudio, FolderGit2, ListTodo, PenLine, Sparkles } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { Button } from "../components/Button";
-import { Card } from "../components/Card";
 import { useViewActive } from "../components/KeepAlive";
-import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiGet, apiPost } from "../lib/api";
+import { apiGet } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import type { CommitmentItem, MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import {
-  factDisplayText, factHash, FOCUS_PATH, HIDDEN_PATH, memoryPreview, PROJECTS_HASH, TODO_FACTS_PATH, TRANSCRIPT_HASH,
+  commitmentEntryId, factDisplayText, factHash, FOCUS_PATH, journalEntryId, memoryPreview, memoryTone, PROJECTS_HASH, projectUpdateEntryId, recordingHeading, TODO_FACTS_PATH, TRANSCRIPT_HASH,
   type FocusItem, type InspectMemory, type JournalFact, type OpenMemory,
 } from "./journalContent";
 
 interface OverviewItem {
   id: string;
   title: string;
+  kind: string;
+  legacyId?: string;
+  recordingDevice?: string;
   excerpt?: string;
   time: string;
   source?: string;
@@ -54,18 +56,11 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
   onOpenMemory: OpenMemory;
 }) {
   const { t, lang } = useI18n();
-  const { showError } = useToast();
+  const { isHidden } = useMemoryVisibility();
   const active = useViewActive();
   const [data, setData] = useState<OverviewResults>({});
   const [loadState, setLoadState] = useState<"loading" | "ready" | "failed">("loading");
   const [refresh, setRefresh] = useState(0);
-  const [hiddenIds, setHiddenIds] = useState<string[] | null>(null);
-  const [hiddenError, setHiddenError] = useState(false);
-  const [showHidden, setShowHidden] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const hiddenRequest = useRef(0);
-  const visibilityPending = useRef(false);
-
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -97,38 +92,10 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     return () => controller.abort();
   }, [active, refreshSignal, refresh]);
 
-  useEffect(() => {
-    if (!active) return;
-    const signal = new AbortController();
-    const request = ++hiddenRequest.current;
-    setHiddenError(false);
-    apiGet<{ ids: string[] }>(HIDDEN_PATH, signal.signal)
-      .then(({ ids }) => {
-        if (request === hiddenRequest.current && !signal.signal.aborted) setHiddenIds(ids);
-      })
-      .catch(() => { if (!signal.signal.aborted) setHiddenError(true); });
-    return () => signal.abort();
-  }, [active, refresh]);
-
-  const setItemHidden = async (item: OverviewItem, hidden: boolean) => {
-    if (visibilityPending.current) return;
-    visibilityPending.current = true;
-    setSaving(true);
-    const request = ++hiddenRequest.current;
-    try {
-      const result = await apiPost<{ ids: string[] }>(HIDDEN_PATH, { id: item.id, hidden });
-      if (request === hiddenRequest.current) setHiddenIds(result.ids);
-    } catch (err) {
-      showError(err);
-    } finally {
-      visibilityPending.current = false;
-      setSaving(false);
-    }
-  };
-
   const todoItems: OverviewItem[] = [
     ...(data.commitments ?? []).filter((item) => item.category === "my_todos" || item.category === "their_commitments").map<OverviewItem>((item) => ({
-      id: `todo:${item.memory_id}:${item.category}:${item.item_key}`,
+      id: commitmentEntryId(item),
+      kind: "todo",
       title: item.text,
       time: item.time,
       source: item.source,
@@ -138,6 +105,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     })),
     ...(data.facts ?? []).map((item) => ({
       id: `fact:${item.id}`,
+      kind: "todo",
       title: factDisplayText(item, t("暂无整理后的摘要")),
       time: item.event_at,
       due: item.due_at,
@@ -149,7 +117,9 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
   ));
   const projectItems: OverviewItem[] = [
     ...(data.focus ?? []).map((item) => ({
-      id: `focus:${item.project_id}:${item.report_id}`,
+      id: projectUpdateEntryId(item.report_id, item.memory_id),
+      legacyId: `focus:${item.project_id}:${item.report_id}`,
+      kind: "project",
       title: item.project,
       excerpt: item.summary,
       time: item.occurred_at,
@@ -161,6 +131,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       if (!project) return [];
       return [{
         id: `fact:${item.id}`,
+        kind: "project",
         title: project.name,
         excerpt: factDisplayText(item, t("暂无整理后的摘要")),
         time: item.event_at,
@@ -170,19 +141,19 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       }];
     }),
   ].sort((a, b) => b.time.localeCompare(a.time));
-  const summaryItems = (data.summaries ?? []).map((item): OverviewItem => ({
-    id: `memory:${item.id}`,
-    ...memoryPreview(item),
-    time: item.time,
-    source: item.source,
-    open: () => onInspect(item, "transcript"),
-  }));
-  const allItems = [...todoItems, ...projectItems, ...summaryItems];
-  const hidden = new Set(hiddenIds ?? []);
-  const hiddenItems = allItems.filter((item) => hidden.has(item.id));
-  const visible = (items: OverviewItem[]) => (
-    hiddenIds === null ? [] : items.filter((item) => !hidden.has(item.id))
-  );
+  const summaryItems = (data.summaries ?? []).map((item): OverviewItem => {
+    const { devices, title } = recordingHeading(item, t);
+    return {
+      id: journalEntryId(item.id),
+      kind: "recording",
+      title,
+      recordingDevice: devices,
+      excerpt: memoryPreview(item).excerpt,
+      time: item.time,
+      open: () => onInspect(item, "transcript"),
+    };
+  });
+  const visible = (items: OverviewItem[]) => items.filter((item) => !isHidden(item.id) && !(item.legacyId && isHidden(item.legacyId)));
   const newestProjects = new Map<string, OverviewItem>();
   for (const item of visible(projectItems)) {
     const key = item.title.normalize("NFKC").trim().toLowerCase();
@@ -190,21 +161,27 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
   }
   const now = Date.now();
 
-  const renderItem = (item: OverviewItem, layout: "list" | "activity" | "restore" = "list") => {
-    const restore = layout === "restore";
+  const renderItem = (item: OverviewItem, layout: "list" | "activity" = "list") => {
     const activity = layout === "activity";
     const overdue = item.due && Date.parse(item.due) < now;
+    const title = item.recordingDevice ? `${t("录音记忆")} · ${item.recordingDevice} · ${item.title}` : item.title;
     return (
-      <li className={`group relative min-w-0 ${activity
+      <li className={`flex min-w-0 items-start gap-2 pr-2 ${activity
         ? "rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
         : "border-b border-[var(--border-hairline)] last:border-b-0"}`} key={item.id}>
-        <button type="button" onClick={item.open} title={item.title}
-          className={`block w-full cursor-pointer rounded-lg transition-colors hover:bg-[var(--bg-secondary)] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${activity ? "p-3 pr-9" : "px-2 py-2.5 pr-9"}`}>
-          <span className="flex min-w-0 items-start gap-2">
-            <span className={`${restore ? "block" : item.excerpt ? "line-clamp-1" : "line-clamp-2"} min-w-0 break-words text-sm font-medium leading-snug`}>{item.title}</span>
+        <button type="button" onClick={item.open} title={title}
+          className={`block min-w-0 flex-1 cursor-pointer rounded-lg transition-colors hover:bg-[var(--bg-secondary)] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${activity ? "p-3" : "px-2 py-2.5"}`}>
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+            {item.kind !== "recording" && <Badge tone={memoryTone(item.kind)}>
+              {t(item.kind === "todo" ? "待办" : "项目")}
+            </Badge>}
+            <span className="min-w-0 wrap-anywhere text-sm font-medium leading-snug">
+              {item.recordingDevice && <><Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge> · {item.recordingDevice} · </>}
+              {item.title}
+            </span>
             {item.note && <Badge tone={item.note.tone} className="shrink-0">{item.note.label}</Badge>}
           </span>
-          {item.excerpt && <span className={`mt-1 ${restore ? "block whitespace-pre-wrap" : "line-clamp-2"} break-words text-sm leading-snug text-[var(--text-muted)]`}>{item.excerpt}</span>}
+          {item.excerpt && <span className="mt-1 line-clamp-2 wrap-anywhere text-sm leading-snug text-[var(--text-muted)]">{item.excerpt}</span>}
           <span className="mt-1 flex min-w-0 items-center gap-2 text-xs leading-4 text-[var(--text-muted)]">
             {item.due
               ? <time dateTime={item.due} title={fmtTime(item.due, lang)} className={`shrink-0 ${overdue ? "font-medium text-[var(--bad-fg)]" : ""}`}>
@@ -214,16 +191,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
             {item.source && <span className="truncate" title={item.source}>{item.source}</span>}
           </span>
         </button>
-        <button
-          type="button"
-          disabled={saving || hiddenIds === null}
-          title={t(restore ? "恢复到概要" : "从概要隐藏")}
-          aria-label={t(restore ? "恢复到概要" : "从概要隐藏")}
-          onClick={() => void setItemHidden(item, !restore)}
-          className={`lk-btn lk-btn-ghost absolute right-1 top-1.5 p-1.5 text-[var(--text-muted)] ${restore ? "" : "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100"}`}
-        >
-          {restore ? <Eye className="h-4 w-4" aria-hidden="true" /> : <EyeOff className="h-4 w-4" aria-hidden="true" />}
-        </button>
+        <div className="pt-2.5"><HideMemoryButton id={item.id} label={title} /></div>
       </li>
     );
   };
@@ -239,12 +207,11 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
           </Button>
         </header>
         {preview.length > 0 ? (
-          <ul className={`m-0 list-none p-0 ${activity ? "grid gap-2 lg:grid-cols-3" : ""}`}>
+          <ul className={`m-0 list-none p-0 ${activity ? "grid gap-2" : ""}`}>
             {preview.map((item) => renderItem(item, activity ? "activity" : "list"))}
           </ul>
         ) : <p className={`m-0 py-3 text-sm text-[var(--text-muted)] ${activity ? "px-0" : "px-2"}`}>
-            {loadState === "loading" || (hiddenIds === null && !hiddenError) ? t("读取中…")
-              : hiddenIds === null ? t("无法读取概要显示设置") : t(empty)}
+            {loadState === "loading" ? t("读取中…") : t(empty)}
           </p>}
       </section>
     );
@@ -255,9 +222,6 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
         <h1 className="font-editorial m-0 text-2xl font-semibold">{t("概要")}</h1>
         <div className="flex flex-wrap items-center gap-2">
-          {hiddenItems.length > 0 && <Button size="sm" variant="ghost" onClick={() => setShowHidden(!showHidden)} aria-expanded={showHidden}>
-            <EyeOff className="h-4 w-4" aria-hidden="true" />{t("已隐藏 {0} 条", hiddenItems.length)}
-          </Button>}
           {(live.status?.counts.segments ?? 0) > 0 && <Button size="sm" variant="ghost" onClick={() => navigateTo(TRANSCRIPT_HASH)}>
             <FileAudio className="h-4 w-4" aria-hidden="true" />{t("录音转写")}
           </Button>}
@@ -267,7 +231,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
           {onOpenQuickNote && <Button size="sm" variant="primary" onClick={onOpenQuickNote}><PenLine className="h-4 w-4" aria-hidden="true" />{t("记一条")}</Button>}
         </div>
       </header>
-      {(loadState === "failed" || hiddenError) && <Banner tone="warn"
+      {loadState === "failed" && <Banner tone="warn"
         actions={<Button size="sm" onClick={() => setRefresh((n) => n + 1)}>{t("重试")}</Button>}>{t("部分概要内容加载失败")}</Banner>}
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
         {section("待处理事项", <ListTodo className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />,
@@ -277,9 +241,6 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       </div>
       {section("最近活动总结", <Sparkles className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />,
         "#/journal/conversations", visible(summaryItems), "暂无整理后的活动总结", true)}
-      {showHidden && hiddenItems.length > 0 && <Card title={t("概要中已隐藏的记录")}>
-        <ul className="m-0 list-none p-0">{hiddenItems.map((item) => renderItem(item, "restore"))}</ul>
-      </Card>}
     </div>
   );
 }

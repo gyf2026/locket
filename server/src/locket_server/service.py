@@ -705,11 +705,18 @@ class MemoryService:
             "agent_notes": [],
         }
 
-    def journal_hidden(self, p: Principal, item_id: str = "", *, hidden: bool | None = None) -> dict[str, Any]:
+    def journal_hidden(
+        self, p: Principal, item_id: str = "", *, hidden: bool | None = None, label: str = "",
+    ) -> dict[str, Any]:
         if hidden is not None and (not item_id or len(item_id) > 240 or not item_id.isprintable()):
             raise InvalidInput("隐藏条目 ID 无效")
         principal = "owner" if "owner" in p.scopes else f"token:{p.name}"
-        return {"ids": self.store.journal_hidden_items(principal, item_id, hidden=hidden)}
+        rows = self.store.journal_hidden_items(principal, item_id, hidden=hidden, label=label.strip()[:240])
+        result: dict[str, Any] = {"ids": [row["item_id"] for row in rows]}
+        labels = {row["item_id"]: row["label"] for row in rows if row["label"]}
+        if labels:
+            result["labels"] = labels
+        return result
 
     def journal_agent_materials(
         self, p: Principal, limit: int, offset: int, *, date: str = "", modern: bool = False,

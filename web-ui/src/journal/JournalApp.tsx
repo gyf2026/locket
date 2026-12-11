@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { KeepAlive } from "../components/KeepAlive";
 import { NavList, type NavListGroup } from "../components/NavList";
+import { SkeletonList } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
@@ -19,6 +20,7 @@ import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawe
 import { OrganizeSettingsView } from "./OrganizeSettingsView";
 import { JournalTimeline } from "./JournalTimeline";
 import { TimelineView } from "./TimelineView";
+import { useMemoryVisibility } from "./MemoryVisibility";
 import { useOrganize } from "./useOrganize";
 
 export interface ModeAppProps {
@@ -47,6 +49,8 @@ export function JournalApp({
 }: ModeAppProps) {
   const { t } = useI18n();
   const { toast, showError } = useToast();
+  const { entries, failed: visibilityFailed } = useMemoryVisibility();
+  const loadingVisibility = !entries && !visibilityFailed;
   const [inspectedItem, setInspectedItem] = useState<MemoryItem | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("transcript");
   const [updatedMemory, setUpdatedMemory] = useState<MemoryItem | null>(null);
@@ -171,7 +175,7 @@ export function JournalApp({
 
   const visitedViews = { ...viewRoutes, [currentView]: route };
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+    <div className="w-full px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6 md:flex-row md:items-start">
         <aside className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] flex shrink-0 flex-col gap-3 bg-[var(--bg-canvas)] md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-52 md:bg-transparent">
           <NavList label={t("记忆仓库")} groups={navGroups} />
@@ -184,11 +188,14 @@ export function JournalApp({
           )}
         </aside>
         <main className="min-w-0 flex-1 pb-12">
-          {Object.entries(visitedViews).map(([view, viewRoute]) => (
-            <KeepAlive key={view} active={view === currentView}>
-              {renderView(view, viewRoute)}
-            </KeepAlive>
-          ))}
+          {loadingVisibility && <SkeletonList />}
+          <div hidden={loadingVisibility}>
+            {Object.entries(visitedViews).map(([view, viewRoute]) => (
+              <KeepAlive key={view} active={view === currentView}>
+                {renderView(view, viewRoute)}
+              </KeepAlive>
+            ))}
+          </div>
         </main>
       </div>
       <MemoryInspectorDrawer

@@ -398,7 +398,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
           }
         />
       ) : (
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        <div className="flex w-full min-w-0 flex-col gap-4">
           {turns.length === 0 ? (
             <EmptyState
               icon={<MessageSquare className="h-5 w-5" aria-hidden="true" />}
@@ -424,7 +424,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                     key={turn.id}
                     className={`flex flex-col gap-2.5 rounded-xl border p-4 sm:p-5 ${
                       turn.role === "user"
-                        ? "ml-auto max-w-2xl border-[var(--accent)]/35 bg-[var(--accent-soft)]/40"
+                        ? "ml-auto max-w-[90%] border-[var(--accent)]/35 bg-[var(--accent-soft)]/40"
                         : "border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
                     }`}
                   >

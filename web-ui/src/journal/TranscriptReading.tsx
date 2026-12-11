@@ -36,7 +36,7 @@ export function TranscriptReading({ segment }: { segment: MemoryItem }) {
 
   return <div className="space-y-1.5">
     {draft === null ? <div className="group flex items-start gap-2">
-      <p className="m-0 flex-1 whitespace-pre-wrap break-words text-sm leading-relaxed">{reading}</p>
+      <p className="m-0 min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">{reading}</p>
       <Button size="sm" variant="ghost" title={t("校对转写")} aria-label={t("校对转写")}
         className="shrink-0 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
         onClick={() => setDraft(reading)}>

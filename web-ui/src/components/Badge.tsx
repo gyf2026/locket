@@ -1,6 +1,6 @@
 import React from "react";
 
-export type BadgeTone = "neutral" | "ok" | "warn" | "bad" | "cloud" | "local" | "accent";
+export type BadgeTone = "neutral" | "ok" | "warn" | "bad" | "cloud" | "local" | "accent" | "recording" | "dialogue" | "person" | "agent";
 
 export interface BadgeProps {
   tone?: BadgeTone;
@@ -16,6 +16,10 @@ const TONE_CLASS: Record<BadgeTone, string> = {
   cloud: "lk-pill lk-pill-cloud",
   local: "lk-pill lk-pill-local",
   accent: "lk-pill lk-pill-accent",
+  recording: "lk-pill lk-pill-recording",
+  dialogue: "lk-pill lk-pill-dialogue",
+  person: "lk-pill lk-pill-person",
+  agent: "lk-pill lk-pill-agent",
 };
 
 export function Badge({ tone = "neutral", children, className = "" }: BadgeProps) {

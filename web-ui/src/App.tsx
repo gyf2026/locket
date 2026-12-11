@@ -6,6 +6,7 @@ import { TokenPrompt } from "./components/TokenPrompt";
 import { TopBar } from "./components/TopBar";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { I18nProvider, useI18n } from "./i18n";
+import { HiddenMemoriesButton, MemoryVisibilityProvider } from "./journal/MemoryVisibility";
 import { JournalApp } from "./journal/JournalApp";
 import { QuickNoteModal } from "./journal/QuickNoteModal";
 import { bootstrapTokenFromHash, clearAdminToken, onUnauthorized } from "./lib/api";
@@ -76,60 +77,63 @@ function AppShell() {
   };
 
   return (
-    <div data-mode={route.mode} className="lk-app flex flex-col">
-      <TopBar
-        mode={route.mode}
-        currentView={route.view}
-        status={live.status}
-        liveConnected={live.connected}
-        liveError={!!live.error}
-        statusUpdatedAt={live.lastUpdatedAt}
-        themePreference={themePreference}
-        onCycleTheme={cycleTheme}
-        onOpenCommandPalette={() => setPaletteOpen(true)}
-        onRefreshStatus={live.refreshNow}
-        onSignOut={handleSignOut}
-      />
+    <MemoryVisibilityProvider key={tokenRevision} enabled={route.mode === "journal" && !needsToken}>
+      <div data-mode={route.mode} className="lk-app flex flex-col">
+        <TopBar
+          mode={route.mode}
+          currentView={route.view}
+          status={live.status}
+          liveConnected={live.connected}
+          liveError={!!live.error}
+          statusUpdatedAt={live.lastUpdatedAt}
+          themePreference={themePreference}
+          onCycleTheme={cycleTheme}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onRefreshStatus={live.refreshNow}
+          onSignOut={handleSignOut}
+          journalActions={route.mode === "journal" && !needsToken ? <HiddenMemoriesButton /> : undefined}
+        />
 
-      <div className="flex-1">
-        {needsToken && route.mode !== "console" && route.view !== "settings" ? (
-          <TokenPrompt onSubmitted={handleTokenSubmitted} />
-        ) : route.mode === "console" ? (
-          <ConsoleApp
-            key={tokenRevision}
-            route={route}
-            live={live}
-            onAuthenticated={() => {
-              setNeedsToken(false);
-              setTokenRevision((n) => n + 1);
-            }}
-          />
-        ) : (
-          <JournalApp
-            key={tokenRevision}
-            route={route}
-            live={live}
-            externalRefreshSignal={externalRefreshSignal}
-            onOpenQuickNote={() => setQuickNoteOpen(true)}
-            onAuthenticated={handleTokenSubmitted}
-          />
-        )}
+        <div className="flex-1">
+          {needsToken && route.mode !== "console" && route.view !== "settings" ? (
+            <TokenPrompt onSubmitted={handleTokenSubmitted} />
+          ) : route.mode === "console" ? (
+            <ConsoleApp
+              key={tokenRevision}
+              route={route}
+              live={live}
+              onAuthenticated={() => {
+                setNeedsToken(false);
+                setTokenRevision((n) => n + 1);
+              }}
+            />
+          ) : (
+            <JournalApp
+              key={tokenRevision}
+              route={route}
+              live={live}
+              externalRefreshSignal={externalRefreshSignal}
+              onOpenQuickNote={() => setQuickNoteOpen(true)}
+              onAuthenticated={handleTokenSubmitted}
+            />
+          )}
+        </div>
+
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          onNewNote={() => setQuickNoteOpen(true)}
+        />
+        <QuickNoteModal
+          open={quickNoteOpen}
+          onClose={() => setQuickNoteOpen(false)}
+          onCreated={() => {
+            setExternalRefreshSignal((n) => n + 1);
+            void live.refreshNow();
+          }}
+        />
       </div>
-
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        onNewNote={() => setQuickNoteOpen(true)}
-      />
-      <QuickNoteModal
-        open={quickNoteOpen}
-        onClose={() => setQuickNoteOpen(false)}
-        onCreated={() => {
-          setExternalRefreshSignal((n) => n + 1);
-          void live.refreshNow();
-        }}
-      />
-    </div>
+    </MemoryVisibilityProvider>
   );
 }
 
