@@ -111,10 +111,12 @@ async def test_read_with_read_scope(service: MemoryService, store: Store) -> Non
     async with Client(mcp) as client:
         hits = payload(await client.call_tool("search_transcript", {"query": "原型"}))
         assert len(hits["items"]) == 1
+        assert "instructions" in hits["_locket_update"]
+        assert hits["_locket_update"]["initial_sync_required"] is False
         assert payload(await client.call_tool("query_facts", {}))["hits"] == []
         status = payload(await client.call_tool("get_status", {}))
         assert status["serve"] == {"running": False}
-        assert "instructions" in status["_locket_update"]
+        assert "_locket_update" not in status
         # 越权写入被拒绝
         err = error_text(await client.call_tool("report", {"items": [{"type": "note", "statement": "x"}]}))
         assert "write" in err

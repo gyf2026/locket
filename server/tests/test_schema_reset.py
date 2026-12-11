@@ -15,7 +15,7 @@ def test_fresh_db_starts_at_v23_with_ctx_tables(tmp_path: Path) -> None:
     s = Store(db, tmp_path / "audio")
     try:
         ver = int(s._query("PRAGMA user_version")[0][0])
-        assert ver == SCHEMA_VERSION == 23
+        assert ver == SCHEMA_VERSION == 24
         tables = {
             r[0]
             for r in s._query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ctx_%'")
@@ -28,7 +28,7 @@ def test_fresh_db_starts_at_v23_with_ctx_tables(tmp_path: Path) -> None:
         s.close()
 
 
-def test_v18_upgrades_to_v23_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
+def test_v18_upgrades_to_v24_with_backup_and_preserves_tokens(tmp_path: Path) -> None:
     db = tmp_path / "v18.sqlite3"
     old = Store(db, tmp_path / "audio")
     old.add_token("kiro", ["work:read", "work:write"], client="kiro", via="local")
@@ -44,16 +44,16 @@ def test_v18_upgrades_to_v23_with_backup_and_preserves_tokens(tmp_path: Path) ->
 
     upgraded = Store(db, tmp_path / "audio")
     try:
-        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 23
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 24
         assert [t.name for t in upgraded.list_tokens()] == ["kiro"]
-        backups = list((tmp_path / "backups").glob("before-v23-*.sqlite3"))
+        backups = list((tmp_path / "backups").glob("before-v24-*.sqlite3"))
         assert len(backups) == 1
         assert sqlite3.connect(backups[0]).execute("PRAGMA user_version").fetchone()[0] == 18
     finally:
         upgraded.close()
 
 
-def test_v19_upgrades_to_v23_and_backfills_ctx_changes(tmp_path: Path) -> None:
+def test_v19_upgrades_to_v24_and_backfills_ctx_changes(tmp_path: Path) -> None:
     db = tmp_path / "v19.sqlite3"
     old = Store(db, tmp_path / "audio")
     repo = ContextRepo(old)
@@ -81,7 +81,7 @@ def test_v19_upgrades_to_v23_and_backfills_ctx_changes(tmp_path: Path) -> None:
 
     upgraded = Store(db, tmp_path / "audio")
     try:
-        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 23
+        assert int(upgraded._query("PRAGMA user_version")[0][0]) == 24
         row = upgraded._query("SELECT category, sensitivity, fact_type, statement FROM ctx_changes WHERE fact_id = 7")[0]
         assert (row["category"], row["sensitivity"], row["fact_type"], row["statement"]) == (
             "work", "normal", "goal", "上线 v20"
@@ -165,3 +165,25 @@ def test_migrate_v20_to_v21_adds_new_columns_idempotently(tmp_path: Path) -> Non
     assert "snippet" in cols("ctx_evidence")
     assert "conflict_of" in cols("ctx_facts")
     conn.close()
+
+
+def test_v23_keeps_completed_write_backfills_on_upgrade(tmp_path: Path) -> None:
+    db = tmp_path / "v23.sqlite3"
+    old = Store(db, tmp_path / "audio")
+    at = utcnow()
+    with old._tx() as connection:
+        connection.execute("ALTER TABLE agent_sync_configs DROP COLUMN initial_history_backfill_completed_at")
+        connection.execute(
+            "INSERT INTO agent_sync_configs(token_name, initial_sync_completed_at, initial_sync_scopes_json, updated_at)"
+            " VALUES ('writer', ?, ?, ?), ('reader', ?, ?, ?)",
+            (at.isoformat(), '["work:write"]', at.isoformat(), at.isoformat(), '["work:read"]', at.isoformat()),
+        )
+    old._conn.execute("PRAGMA user_version = 23")
+    old.close()
+
+    upgraded = Store(db, tmp_path / "audio")
+    try:
+        assert upgraded.get_sync_config("writer")["initial_history_backfill_completed_at"] == at.isoformat()
+        assert upgraded.get_sync_config("reader")["initial_history_backfill_completed_at"] is None
+    finally:
+        upgraded.close()

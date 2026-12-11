@@ -555,39 +555,29 @@ def _prompt_zh(
         if can_sensitive_edit:
             lines.append("- `sensitive:edit` 允许调整事实的敏感标记；修改已标记的敏感事实还需要 `sensitive:read`。")
 
-    if can_read_any or can_write_any:
+    if is_admin and can_read_any:
         init_parts_zh: list[str] = []
-        if can_read_any:
-            read_cats_zh = [
-                label
-                for ok, label in (
-                    (can_profile_read, "长期画像"),
-                    (can_work_read, "项目进展"),
-                    (can_commitments_read, "待办与承诺"),
-                    (can_memory_read, "日常记忆"),
-                    (can_transcript_read, "原始语音转写"),
-                )
-                if ok
-            ]
-            if read_cats_zh:
-                init_parts_zh.append(f"拉取授权读取范围内的全量基线数据（{'、'.join(read_cats_zh)}）")
-        if can_write_any:
-            write_cats_zh = [
-                label
-                for ok, label in (
-                    (can_work_write, "项目工作进展"),
-                    (can_profile_write, "结构化偏好"),
-                    (can_memory_write, "观察记忆"),
-                    (can_commitments_write, "待办状态"),
-                )
-                if ok
-            ]
-            if write_cats_zh:
-                init_parts_zh.append(f"补录本地对应范围的非涉密历史上下文（{'、'.join(write_cats_zh)}）")
+        read_cats_zh = [
+            label
+            for ok, label in (
+                (can_profile_read, "长期画像"),
+                (can_work_read, "项目进展"),
+                (can_commitments_read, "待办与承诺"),
+                (can_memory_read, "日常记忆"),
+                (can_transcript_read, "原始语音转写"),
+            )
+            if ok
+        ]
+        if read_cats_zh:
+            init_parts_zh.append(f"拉取授权读取范围内的全量基线数据（{'、'.join(read_cats_zh)}）")
         init_body_zh = "；".join(init_parts_zh) if init_parts_zh else "在授权范围内执行一次基线同步"
         lines.append(
             f"- **首次全量、后续增量**：首次接入 Locket MCP（`sync_policy.sync_mode == 'initial_full'` 或 `pending_actions` 含 `initial_full_sync`）时，{init_body_zh}，并调用 `ack_sync_status(mode='initial_full', initial_sync_completed=True)` 确认；之后统一按 `sync_policy`（`recommended_since`/游标、每轮同步或定时汇总）采用增量同步。"
         )
+    elif not is_admin and can_read_any:
+        lines.append("- 接入后按当前任务需要查询 Locket，只读取所需的授权数据。")
+    if can_write_any:
+        lines.append("- 如收到 `initial_history_backfill`，用 `report` 补报最近 30 天内已完成且未上报的授权事项。处理完整个时间窗后调用 `ack_sync_status(mode='initial_history_backfill')`。")
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
@@ -598,7 +588,7 @@ def _prompt_zh(
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             comparison = "与 `query_facts` / `list_changes` 对比" if can_work_read else "与客户端本地同步记录比对"
             sync_notes.append(
-                f"按定时汇总策略（{times}）补漏：每次定时运行先调用 `get_my_permissions` 确认策略仍启用，再查看 `sync_policy.recommended_since` 以来的本地会话摘要与 `git log --no-patch` 提交标题/时间（只读，不读源码/diff/密钥），{comparison}后只用 `report` 补录遗漏的工作进展，填写真实历史 `event_at`。仅在客户端任务实际配置后确认定时待办。"
+                f"按定时汇总策略（{times}）补漏：每次定时运行先调用 `get_my_permissions` 确认策略仍启用，再查看 `sync_policy.recommended_since` 以来的本地会话摘要与 `git log --no-patch` 提交标题/时间（只读，不读源码/diff/密钥），{comparison}后只用 `report` 补录遗漏的工作进展，填写真实历史 `event_at`。客户端任务配置完成后，调用 `ack_sync_status(mode='scheduled', schedule_confirmed=True)` 确认。"
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("对话中观察到新的长期偏好或工作习惯时，主动调用 `report` 上报 `type='preference'`。")
@@ -698,39 +688,29 @@ def _prompt_en(
         if can_sensitive_edit:
             lines.append("- `sensitive:edit` allows changing sensitivity labels. Editing an already sensitive fact also requires `sensitive:read`.")
 
-    if can_read_any or can_write_any:
+    if is_admin and can_read_any:
         init_parts_en: list[str] = []
-        if can_read_any:
-            read_cats_en = [
-                label
-                for ok, label in (
-                    (can_profile_read, "profile"),
-                    (can_work_read, "projects"),
-                    (can_commitments_read, "commitments"),
-                    (can_memory_read, "memories"),
-                    (can_transcript_read, "raw speech transcripts"),
-                )
-                if ok
-            ]
-            if read_cats_en:
-                init_parts_en.append(f"pull a full baseline across your authorized read scopes ({', '.join(read_cats_en)})")
-        if can_write_any:
-            write_cats_en = [
-                label
-                for ok, label in (
-                    (can_work_write, "project progress"),
-                    (can_profile_write, "profile preferences"),
-                    (can_memory_write, "observations"),
-                    (can_commitments_write, "commitment updates"),
-                )
-                if ok
-            ]
-            if write_cats_en:
-                init_parts_en.append(f"backfill non-secret local history for your authorized write scopes ({', '.join(write_cats_en)})")
+        read_cats_en = [
+            label
+            for ok, label in (
+                (can_profile_read, "profile"),
+                (can_work_read, "projects"),
+                (can_commitments_read, "commitments"),
+                (can_memory_read, "memories"),
+                (can_transcript_read, "raw speech transcripts"),
+            )
+            if ok
+        ]
+        if read_cats_en:
+            init_parts_en.append(f"pull a full baseline across your authorized read scopes ({', '.join(read_cats_en)})")
         init_body_en = " and ".join(init_parts_en) if init_parts_en else "complete one baseline sync within your authorized scopes"
         lines.append(
             f"- **Initial full sync, then incremental**: On your first session with Locket MCP (`sync_policy.sync_mode == 'initial_full'` or `initial_full_sync` in `pending_actions`), {init_body_en}, then confirm with `ack_sync_status(mode='initial_full', initial_sync_completed=True)`. Subsequent syncs run incrementally via `sync_policy` (`recommended_since`/cursor, turn sync, and scheduled catch-ups)."
         )
+    elif not is_admin and can_read_any:
+        lines.append("- Look up only the authorized Locket data needed for the current task.")
+    if can_write_any:
+        lines.append("- If you receive `initial_history_backfill`, use `report` for missing authorized items completed in the last 30 days. After covering the entire window, call `ack_sync_status(mode='initial_history_backfill')`.")
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
@@ -741,7 +721,7 @@ def _prompt_en(
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             comparison = "compare with `query_facts` and `list_changes`" if can_work_read else "compare with the client's local sync records"
             sync_notes.append(
-                f"Run scheduled digest catch-ups at {times}. Call `get_my_permissions` first to confirm the schedule remains enabled. Read local session summaries and `git log --no-patch` commit titles/timestamps since `sync_policy.recommended_since` (read-only, excluding code, diffs, and secrets), {comparison}, and backfill only missing work via `report` with the actual historical `event_at`. Acknowledge the scheduling action only after the task exists in the client."
+                f"Run scheduled digest catch-ups at {times}. Call `get_my_permissions` first to confirm the schedule remains enabled. Read local session summaries and `git log --no-patch` commit titles/timestamps since `sync_policy.recommended_since` (read-only, excluding code, diffs, and secrets), {comparison}, and backfill only missing work via `report` with the actual historical `event_at`. After the task exists in the client, acknowledge it with `ack_sync_status(mode='scheduled', schedule_confirmed=True)`."
             )
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("Automatically report newly observed user preferences or workflows via `report` (`type='preference'`).")

@@ -795,4 +795,6 @@ export const CONSOLE_UI: Record<string, string> = {
   "已定时": "Scheduled",
   "增量": "Incremental",
   "待全量": "Initial pending",
+  "按需": "On demand",
+  "待补报": "Backfill pending",
 };

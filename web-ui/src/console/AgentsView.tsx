@@ -675,13 +675,17 @@ function SyncStatusCell({
         <Badge tone="local">{t("已定时")}</Badge>
       )}
 
-      {syncConfig.initial_sync_completed_at ? (
+      {syncConfig.initial_sync_required ? (
+        <Badge tone="warn">{t("待全量")}</Badge>
+      ) : syncConfig.initial_full_sync_enabled && syncConfig.initial_sync_completed_at ? (
         <span title={t("首次全量同步完成于 {0}", fmtTime(syncConfig.initial_sync_completed_at, lang))}>
           <Badge tone="local">{t("增量")}</Badge>
         </span>
       ) : (
-        <Badge tone="warn">{t("待全量")}</Badge>
+        <Badge>{t("按需")}</Badge>
       )}
+
+      {syncConfig.initial_history_backfill_required && <Badge tone="warn">{t("待补报")}</Badge>}
 
       {syncConfig.last_sync_note && (
         <p className="m-0 max-w-full truncate text-[var(--text-muted)]" title={syncConfig.last_sync_note}>

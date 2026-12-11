@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-11
+
+- First connection now reads on demand: only connections with `admin` receive a one-time baseline full sync, while other Agents query just what the current task needs.
+- Connections with write scopes get a separate one-time `initial_history_backfill` task that lists a 30-day window and asks the Agent to report missing items completed in the past.
+- Confirm a finished history backfill with `ack_sync_status(mode='initial_history_backfill')`; the Agent instructions now state the scheduled-sync acknowledgement explicitly.
+- Show per-connection "on demand" / "backfill pending" sync status in the console, and migrate existing databases so already acknowledged backfills are not re-requested.
+
 ## [1.5.3] - 2026-12-11
 
 - Rename an external Agent connection without rotating its token; the rename keeps its sync policy and existing record ownership, and rejects names already in use.

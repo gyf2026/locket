@@ -110,6 +110,7 @@ from .settings import (
 from .sources import SourceManager
 from .store import Principal, Store, TokenInfo
 from .timeutil import utcnow
+from .work_store import build_initial_sync_plan, initial_sync_status
 
 OWNER = Principal("owner", frozenset({"read", "write", "delete", "admin", "owner"}))
 MODULES = (
@@ -997,16 +998,22 @@ class AdminService:
         opt: dict[str, Any],
         sync_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        sorted_scopes = sorted(scopes)
         clients = client_setups(token, opt["url"], SERVER_DIR, stdio=opt["stdio"], name=name)
         notes = [opt["warning"]] if opt.get("warning") else []
-        sync = sync_config if sync_config is not None else self.store.get_sync_config(name)
-        generated, effective = self._build_prompts(scopes, sync, url=opt["url"], stdio=bool(opt.get("stdio")), name=name)
+        stored_sync = sync_config if sync_config is not None else self.store.get_sync_config(name)
+        sync = self._connection_sync_status(stored_sync, sorted_scopes)
+        generated, effective = self._build_prompts(sorted_scopes, sync, url=opt["url"], stdio=bool(opt.get("stdio")), name=name)
         return {
-            "name": name, "token": token, "client": client, "via": via, "url": opt["url"], "scopes": sorted(scopes),
+            "name": name, "token": token, "client": client, "via": via, "url": opt["url"], "scopes": sorted_scopes,
             "setup": clients[client], "clients": clients, "generated_prompt": generated, "prompt": effective,
             "sync_config": sync, "notes": notes,
             "mcp_stdio": clients["other"].get("stdio"), "mcp_http": opt["url"],
         }  # fmt: skip
+
+    @staticmethod
+    def _connection_sync_status(sync: dict[str, Any], scopes: Iterable[str]) -> dict[str, Any]:
+        return {**sync, **initial_sync_status(sync, build_initial_sync_plan(scopes))}
 
     def list_connections(self, p: Principal) -> list[dict[str, Any]]:
         """本人看到全部;Agent 只看到自己创建的。"""
@@ -1016,7 +1023,9 @@ class AdminService:
         return [
             {"name": t.name, "scopes": t.scopes, "client": t.client, "via": t.via, "created_by": t.created_by,
              "created_at": t.created_at, "revoked": bool(t.revoked_at), "device": t.name in devices,
-             "sync_config": sync_map.get(t.name, self.store._default_sync_config(t.name))}  # fmt: skip
+             "sync_config": self._connection_sync_status(
+                 sync_map.get(t.name, self.store._default_sync_config(t.name)), t.scopes,
+             )}  # fmt: skip
             for t in self.store.list_tokens()
             if "owner" in p.scopes or t.created_by == p.name
         ]
@@ -1025,7 +1034,7 @@ class AdminService:
         """读取单个接入的权限、同步策略与提示词,无需旋转令牌。"""
         self._admin(p)
         info = self._mine(p, name)
-        sync = self.store.get_sync_config(info.name)
+        sync = self._connection_sync_status(self.store.get_sync_config(info.name), info.scopes)
         url, stdio = self._resolve_mcp_target(p, info.client, info.via)
         generated, effective = self._build_prompts(info.scopes, sync, url=url, stdio=stdio, name=info.name)
         return {
@@ -1063,12 +1072,19 @@ class AdminService:
         effective_scopes = info.scopes if scope_set is None else scope_set
         added = expand_scopes(effective_scopes) - expand_scopes(info.scopes)
         scopes_expanded = any(scope.endswith((":read", ":write")) for scope in added)
+        plan = build_initial_sync_plan(effective_scopes)
+        reset_initial_sync = plan["full_sync_enabled"] and bool(
+            added.intersection(plan["baseline_read_scopes"])
+        )
+        if plan["full_sync_enabled"] and "admin" in added:
+            synced = self.store.get_sync_config(name)["initial_sync_scopes"]
+            reset_initial_sync = reset_initial_sync or not set(plan["baseline_read_scopes"]).issubset(synced)
         policy_args = _parse_sync_policy(sync_policy)
         prompt_args = _parse_custom_prompt(custom_prompt)
         url, stdio = self._resolve_mcp_target(p, info.client, info.via)
         try:
             sync = self.store.update_mcp_connection(
-                name, target_name, scope_set, reset_initial_sync=scopes_expanded,
+                name, target_name, scope_set, reset_initial_sync=reset_initial_sync,
                 sync_changes={**policy_args, **prompt_args},
             )
         except ValueError as err:
@@ -1086,7 +1102,7 @@ class AdminService:
             "ok": True,
             "name": target_name,
             "scopes": sorted(effective_scopes),
-            "sync_config": sync,
+            "sync_config": {**sync, **initial_sync_status(sync, plan)},
             "generated_prompt": generated,
             "prompt": effective,
             "scopes_expanded": scopes_expanded,

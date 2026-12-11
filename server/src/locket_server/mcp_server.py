@@ -34,7 +34,7 @@ Verify = Callable[[str], Principal | None]
 
 INSTRUCTIONS = """Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取用户说话,本地转写并整理成材料与事实,同时也保存跨客户端的工作进展、偏好、约定和待办。
 每次开始新会话或权限/同步策略可能变更时,调用 get_my_permissions(可传 known_policy_version)获取最新权限矩阵(含 sensitive:read/write/edit)、sync_policy、pending_actions 与 instructions。
-首次同步时(sync_policy.sync_mode='initial_full' 或 pending_actions 含 initial_full_sync),在当前令牌授权范围内完成基线同步后调用 ack_sync_status(mode='initial_full', initial_sync_completed=True),之后按 sync_policy 增量同步。若用户只要求验证接入，本轮只检查身份、权限和待办。
+仅有 admin 权限的接入会收到首次全量同步待办。收到 initial_full_sync 时,在当前令牌授权范围内完成基线同步后调用 ack_sync_status(mode='initial_full', initial_sync_completed=True),之后按 sync_policy 增量同步。其他接入按当前任务需要查询授权数据。有对应写入权限的接入首次会收到独立的 initial_history_backfill 待办，只补报最近 30 天在本地完成且遗漏的授权事项，完成后用 ack_sync_status(mode='initial_history_backfill') 确认。若用户只要求验证接入，本轮只检查身份、权限和待办。
 用户要求开始同步时，实际执行 pending_actions；完成客户端定时任务的配置后才确认，客户端不支持的任务保留为待办。只有 sync_policy.sync_on_turn 为 true 时，才在每轮有新工作进展时用 report 的结构化 items 补录授权范围内的进展。
 首次成功调用或规则更新后,普通工具响应可能附带 `_locket_update`。直接使用其中的 instructions、allowed_tools、sync_policy 和 pending_actions,无需再调用工具读取同一份规则。以下工具按当前令牌的实际权限使用。
 你也可以读取 MCP Resource `locket://instructions/{lang}` 或 `locket://policy/{lang}`,或调用 MCP Prompt `locket_rules`。
@@ -271,8 +271,8 @@ def build_mcp(
         return run(ctx, lambda p: page(service.list_memory_sources(p, since, limit=lim + 1, offset=off), lim, off))
 
     @mcp.tool(
-        description="确认或回传客户端同步策略执行状态(首次全量基线同步完成后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
-        "或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。"
+        description="确认或回传客户端同步策略执行状态(有 admin 权限的接入完成首次全量基线同步后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
+        "或单独传 mode='initial_history_backfill' 确认已完成最近 30 天内授权事项的一次性补报；或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。"
         "需任意 read 或 write 权限，启用或更新定时任务需 work:write。撤权后可单独传 mode='scheduled' 与 "
         "schedule_confirmed=false，确认已应用的定时任务已停用。"
     )

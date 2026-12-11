@@ -32,14 +32,14 @@ Locket 既能听取你的日常语音（电脑麦克风、手机浏览器、ESP3
 | **语音识别与声纹** | 本地 ASR 按需在「语音识别」页下载：**SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）或 **Faster Whisper** 多语种模型，也支持用户明确确认后的云端 ASR；本地 **CAM++** 声纹识别支持通用样本与设备专用样本 |
 | **LLM 与语义检索** | 智谱 GLM、DeepSeek、OpenAI、OpenRouter（API Key 或一键 OAuth 登录）、完全离线的 **Ollama** 本地模型；关键词 FTS5 + 本地多语种向量（`paraphrase-multilingual-MiniLM-L12-v2`）RRF 跨语种混合检索 |
 | **MCP 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、豆包工作台、小豆（Xiaodou）、Muse、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**，以及**通用 Streamable HTTP / stdio** 标准配置说明 |
-| **跨客户端同步与治理** | 5 类信息读写细粒度权限 + `delete:own` / `admin` + `delete:any`；项目指纹归一、严禁未来时间的事件时间重放；服务端入库前密钥/源码片段自动脱敏；控制台下发**全局规则 / 单 Agent 提示词 / 同步策略**并通过 `_locket_update` 自动发现；**首次全量、后续增量**双阶段同步协议 |
+| **跨客户端同步与治理** | 5 类信息读写细粒度权限 + `delete:own` / `admin` + `delete:any`；项目指纹归一、严禁未来时间的事件时间重放；服务端入库前密钥/源码片段自动脱敏；控制台下发**全局规则 / 单 Agent 提示词 / 同步策略**并通过 `_locket_update` 自动发现；**按需读取**，具有 `admin` 的接入支持首次基线同步 |
 
 ## 核心特色
 
 - **耳朵和大脑合一**：既捕获现实生活中的口述与对话（摘要、交谈决定、待办承诺、主题、人物），也汇集各个 AI 客户端的项目进度与技术偏好，统一存放在本机 SQLite 数据库中。
 - **录音与核心数据不出本机**：语音转写、声纹向量与语义索引默认全部在本地运行；录音原件默认保留 24 小时，可在「隐私与通用」调整。任何云端 ASR 或云端大模型均需用户明确同意后才启用。
 - **一套 MCP，全客户端热同步**：每个 Agent 使用独立令牌与最小权限。你在管理后台修改**全局 Agent 指令**、**单个 Agent 自定义提示词**或**同步策略**后，接入的客户端会在新会话或下次调用 MCP 工具时通过 `_locket_update`、`policy_version` 和 `pending_actions` 自动感知并更新，无需逐个重新复制提示词。
-- **首次全量、后续增量同步**：首次使用 Locket MCP 的 Agent（`sync_policy.sync_mode == "initial_full"`）会根据自己实际被授予的**读取范围**（`profile`、`work`、`commitments`、`memory`、`transcript`）先完成一次基线全量同步；**写入侧补录只覆盖 `work`、`profile`、`commitments`、`memory`，不含 `transcript`**。随后调用 `ack_sync_status(mode='initial_full', initial_sync_completed=True)` 确认，自动切换为按 `sync_policy`（`recommended_since` 游标、每轮同步或定时汇总）运行增量同步。
+- **首次接入按需读取**。普通 Agent 只查询当前任务需要的数据。有可上报数据类别写权限的接入会收到单独的待办，一次性补报最近 30 天内已完成且未上报的本地事项。全量读取需要 `admin` 权限。
 - **跨客户端接着上次做**：`get_handoff` 按仓库规范化指纹解析项目，上下文层按事件时间 `event_at` 与 `due_at` 排序，旧事补录不会覆盖最新已确认决定；读取路径不调用大模型，确定性实体解析在歧义时返回候选而不盲猜。
 - **材料 → 事实 → 依据与核对**：Agent 通过 `report` 上报结构化提示或自由文本，经 Locket 整理模型复核后才成为可查询的 `proposed` 事实（不保证立即可查）；`admin` 令牌或网页用户本人通过 `confirm_fact` 确认；在网页「上下文与事实」可沿依据回看原文片段、纠正状态、确认合并同名对象并查看只读观测指标。
 - **不需要硬件，也欢迎硬件**：仅电脑麦克风即可使用；手机扫码即可当无线拾音端；支持小智官方固件与刷好录音固件的 ESP32-S3 方盒，可在控制台查看连接方式、分段上传状态并下发离线缓存上限。
@@ -154,11 +154,12 @@ uv run locket serve
 
 没有浏览器时（如 Docker），可用 CLI：`docker compose exec locket locket connect add codex --via tailscale`，也支持 `connect list`、`rotate`、`revoke`、`options`；带 `admin` 的 Agent 可通过 MCP 创建和管理受限的子接入。
 
-### 首次全量同步与后续增量协议
+### 首次接入与后续增量同步
 
-1. **首次连接自检与全量基线同步**：Agent 首次接入并访问 Locket MCP 时，若检测到 `sync_policy.sync_mode == "initial_full"`、`pending_actions` 包含 `initial_full_sync` 或任意工具返回附带 `_locket_update.initial_sync_required == true`，应在授权读取范围内完成一次基线全量同步（拉取授权分类的已有画像/项目/待办/近期记忆，如授权含 `transcript` 也拉取）；写入侧补录只覆盖 `work`、`profile`、`commitments`、`memory` 中的本地非涉密历史进展与偏好，**不含 `transcript`**。
+1. **首次接入**。普通接入按需查询。具有 `admin` 权限的接入收到 `initial_full_sync` 待办后，可在授权范围内全量读取基线数据。
 2. **确认并切换增量模式**：首次全量同步完成后，调用 `ack_sync_status(mode="initial_full", initial_sync_completed=True)`，服务端记录 `initial_sync_completed_at`、`initial_sync_scopes` 与基线游标 `last_sync_cursor`，并在控制台展示「增量同步中」。
-3. **后续增量与配置热更新**：之后 Agent 按 `sync_policy` 运行增量同步（使用 `recommended_since` 窗口、每轮结束摘要 `turn` 同步、定时 `digest` 补漏或自动画像补充）。你在控制台修改全局规则、单 Agent 提示词或同步时间后，已接入的客户端会在下次调用任意工具时收到 `_locket_update`，自动拉取最新 `instructions` 与 `pending_actions`（如 `configure_schedule`、`update_schedule`、`disable_schedule`）。
+3. **本地历史补报**。独立的 `initial_history_backfill` 待办列出 30 天时间窗和授权写入类别。核查这段时间内本地已完成的事项，补报未上报的非涉密摘要后，调用 `ack_sync_status(mode="initial_history_backfill")` 确认。
+4. **后续增量与配置热更新**：之后 Agent 按 `sync_policy` 运行增量同步（使用 `recommended_since` 窗口、每轮结束摘要 `turn` 同步、定时 `digest` 补漏或自动画像补充）。你在控制台修改全局规则、单 Agent 提示词或同步时间后，已接入的客户端会在下次调用任意工具时收到 `_locket_update`，自动拉取最新 `instructions` 与 `pending_actions`（如 `configure_schedule`、`update_schedule`、`disable_schedule`）。
 
 ### 令牌生命周期、控制台密码、备份与加密
 

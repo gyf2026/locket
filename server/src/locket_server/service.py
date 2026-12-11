@@ -35,7 +35,9 @@ from .summarize import (
 )
 from .timeutil import to_iso, from_iso, utcnow
 from .pagination import page, with_next_offset
-from .work_store import build_initial_sync_plan, compute_pending_actions, compute_policy_version, is_english
+from .work_store import (
+    build_initial_sync_plan, compute_pending_actions, compute_policy_version, initial_sync_status, is_english,
+)
 
 MAX_MINUTES = 60 * 24 * 7
 MAX_LIMIT = 100
@@ -226,33 +228,29 @@ class MemoryService:
             "updated_at": self._local_iso(fact.get("updated_at")),
         }
 
-    def _sync_config(self, cfg: dict[str, Any], *, principal: Principal | None = None) -> dict[str, Any]:
+    def _sync_config(self, cfg: dict[str, Any], *, principal: Principal) -> dict[str, Any]:
         out = {
             **cfg,
             "schedule_confirmed_at": self._local_iso(cfg.get("schedule_confirmed_at")),
             "last_report_at": self._local_iso(cfg.get("last_report_at")),
             "initial_sync_completed_at": self._local_iso(cfg.get("initial_sync_completed_at")),
+            "initial_history_backfill_completed_at": self._local_iso(cfg.get("initial_history_backfill_completed_at")),
             "updated_at": self._local_iso(cfg.get("updated_at")),
         }
         # 提示词正文是控制台配置项，MCP 运行时返回中移除以节省上下文 Token
         out.pop("custom_prompt_zh", None)
         out.pop("custom_prompt_en", None)
-        plan = build_initial_sync_plan(principal.scopes) if principal is not None else None
-        initial_required = (not cfg.get("initial_sync_completed_at")) and (
-            True if plan is None else plan["has_syncable_scopes"]
-        )
-        out["sync_mode"] = "initial_full" if initial_required else "incremental"
-        out["initial_sync_required"] = initial_required
+        plan = build_initial_sync_plan(principal.scopes)
+        out.update(initial_sync_status(cfg, plan))
         out["initial_sync_scopes"] = list(cfg.get("initial_sync_scopes") or [])
-        if plan is not None:
-            out["authorized_sync_scopes"] = {
-                "read": plan["read_scopes"],
-                "write": plan["write_scopes"],
-            }
-            out["sync_on_turn"] = bool(cfg.get("sync_on_turn")) and "work" in plan["write_scopes"]
-            out["sync_scheduled"] = bool(cfg.get("sync_scheduled")) and "work" in plan["write_scopes"]
-            out["sync_profile_auto"] = bool(cfg.get("sync_profile_auto")) and "profile" in plan["write_scopes"]
-        anchor_raw = cfg.get("last_report_at") or cfg.get("initial_sync_completed_at") or cfg.get("schedule_confirmed_at")
+        out["authorized_sync_scopes"] = {"read": plan["read_scopes"], "write": plan["write_scopes"]}
+        out["sync_on_turn"] = bool(cfg.get("sync_on_turn")) and "work" in plan["write_scopes"]
+        out["sync_scheduled"] = bool(cfg.get("sync_scheduled")) and "work" in plan["write_scopes"]
+        out["sync_profile_auto"] = bool(cfg.get("sync_profile_auto")) and "profile" in plan["write_scopes"]
+        anchor_raw = (
+            cfg.get("last_report_at") or cfg.get("initial_history_backfill_completed_at")
+            or cfg.get("initial_sync_completed_at") or cfg.get("schedule_confirmed_at")
+        )
         if anchor_raw:
             since_dt = from_iso(anchor_raw) - timedelta(minutes=15)
         else:
@@ -1330,7 +1328,8 @@ class MemoryService:
     def _policy_bundle(self, p: Principal, lang: str = "zh") -> dict[str, Any]:
         sync_raw = self.store.get_sync_config(p.name)
         global_inst = self.store.get_global_instructions()
-        perms = describe_permissions(p, self._sync_config(sync_raw, principal=p))
+        sync_policy = self._sync_config(sync_raw, principal=p)
+        perms = describe_permissions(p, sync_policy)
         policy_version = compute_policy_version(
             server_version=__version__,
             scopes=expand_scopes(p.scopes),
@@ -1350,11 +1349,13 @@ class MemoryService:
         )
         return {
             "sync_raw": sync_raw,
-            "sync_policy": self._sync_config(sync_raw, principal=p),
+            "sync_policy": sync_policy,
             "perms": perms,
             "policy_version": policy_version,
             "instructions": instructions,
-            "pending_actions": compute_pending_actions(sync_raw, self.tz_name(), scopes=p.scopes, lang=lang),
+            "pending_actions": compute_pending_actions(
+                sync_raw, self.tz_name(), scopes=p.scopes, lang=lang, now=self._now().astimezone(self.tz),
+            ),
         }
 
     def check_policy_update(self, p: Principal, lang: str = "zh") -> dict[str, Any] | None:
@@ -1739,12 +1740,23 @@ class MemoryService:
         cursor: str | None = None,
         note: str = "",
     ) -> dict[str, Any]:
+        clean_mode = mode.strip().lower()
+        plan = build_initial_sync_plan(p.scopes)
+        if clean_mode == "initial_history_backfill":
+            if not plan["write_scopes"]:
+                raise PermissionDenied("确认首次历史补报需要对应数据类别的写入权限")
+            if any(value is not None for value in (
+                schedule_confirmed, applied_schedule_times, initial_sync_completed, cursor,
+            )):
+                raise InvalidInput("请单独确认首次历史补报")
+            receipt = self.store.ack_initial_history_backfill(p.name, at=self._now())
+            return self._sync_config(receipt, principal=p)
         can_schedule = has_scope(p, "work:write")
         if not can_schedule and (schedule_confirmed is not None or applied_schedule_times is not None):
             # A revoked writer can acknowledge removing its own task, but cannot change other sync state.
             if (
                 schedule_confirmed is False and applied_schedule_times is None
-                and mode.strip().lower() in {"", "scheduled"}
+                and clean_mode in {"", "scheduled"}
                 and initial_sync_completed is None and cursor is None and not note
             ):
                 disabled = self.store.ack_schedule_disabled(p.name, at=self._now())
@@ -1753,7 +1765,11 @@ class MemoryService:
             raise PermissionDenied(f"令牌 {p.name} 没有 work:write 权限，只能确认已应用的定时同步任务已停用")
         if not (has_any_read(p) or has_any_write(p)):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 或 write 权限")
-        plan = build_initial_sync_plan(p.scopes)
+        confirms_baseline = initial_sync_completed is not None or clean_mode in {
+            "initial_full", "initial_full_sync", "full",
+        }
+        if confirms_baseline and not plan["full_sync_enabled"]:
+            raise PermissionDenied("首次全量同步只适用于具有 admin 权限和可同步数据范围的接入")
         try:
             res = self.store.ack_sync_status(
                 p.name,
@@ -1761,7 +1777,7 @@ class MemoryService:
                 schedule_confirmed=schedule_confirmed,
                 applied_schedule_times=applied_schedule_times,
                 initial_sync_completed=initial_sync_completed,
-                initial_sync_scopes=plan["effective_sync_scopes"],
+                initial_sync_scopes=plan["baseline_read_scopes"],
                 cursor=cursor,
                 note=note,
                 at=self._now(),

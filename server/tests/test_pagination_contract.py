@@ -143,12 +143,12 @@ async def test_mcp_tools_page_with_offset(tmp_path: Path) -> None:
 
 
 def test_runtime_messages_follow_lang() -> None:
-    zh = compute_pending_actions({}, "Asia/Shanghai", scopes={"memory:read"}, lang="zh")
-    en = compute_pending_actions({}, "Asia/Shanghai", scopes={"memory:read"}, lang="en")
+    zh = compute_pending_actions({}, "Asia/Shanghai", scopes={"admin", "memory:read"}, lang="zh")
+    en = compute_pending_actions({}, "Asia/Shanghai", scopes={"admin", "memory:read"}, lang="en")
     assert "首次接入 Locket MCP" in zh[0]["message"]
     assert "First time using Locket MCP" in en[0]["message"]
     assert "日常记忆与交谈摘要" in zh[0]["message"] and "daily memories" in en[0]["message"]
-    assert compute_pending_actions({}, "Asia/Shanghai", scopes={"memory:read"})[0]["message"] == zh[0]["message"]
+    assert compute_pending_actions({}, "Asia/Shanghai", scopes={"admin", "memory:read"})[0]["message"] == zh[0]["message"]
 
     scheduled = {
         "initial_sync_completed_at": "2026-01-01T00:00:00+00:00",

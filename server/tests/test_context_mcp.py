@@ -133,11 +133,11 @@ async def test_resolve_changes_delete_and_policy_piggyback(store):
     r = payload(await call(store, kiro, "report", {"items": [
         {"type": "progress", "statement": "完成了 MCP 精简", "entities": [{"name": "Locket", "kind": "project"}]}]}))
     assert r["organize"] == "pending"
+    assert r["_locket_update"]["initial_sync_required"] is False
     organize(store, [{"type": "progress", "statement": "完成了 MCP 精简",
                       "entities": [{"name": "Locket", "kind": "project"}]}])
-    # 首次带未完成初始同步时 piggyback 下发 _locket_update
     q = payload(await call(store, kiro, "query_facts", {"entity": "Locket"}))
-    assert "_locket_update" in q
+    assert "_locket_update" not in q
     fid = q["hits"][0]["id"]
     res = payload(await call(store, kiro, "resolve_entity", {"name": "Locket"}))
     assert res["resolution"]["status"] == "resolved"

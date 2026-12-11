@@ -22,7 +22,7 @@ from locket_server.admin import AdminService, OwnerOnly
 from locket_server.app import build_runtime, create_app
 from locket_server.asr import FakeASR
 from locket_server.config import load_config
-from locket_server.connect import agent_prompt, build_runtime_instructions
+from locket_server.connect import agent_prompt
 from locket_server.mcp_server import build_mcp
 from locket_server.service import MemoryService
 from locket_server.store import SCHEMA_VERSION, Principal, Store
@@ -105,7 +105,7 @@ def test_global_instructions_owner_only_and_rest_api(tmp_path: Path) -> None:
 
 
 async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Store) -> None:
-    store.add_token("codex-main", ["work:read", "work:write", "profile:read"], client="codex")
+    store.add_token("codex-main", ["admin", "work:read", "work:write", "profile:read"], client="codex")
     store.upsert_sync_config(
         "codex-main",
         sync_on_turn=True,
@@ -113,11 +113,11 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         schedule_times=["12:00", "18:00"],
     )
     service = MemoryService(store, SH, status_fn=lambda: {"serve": {"running": True}}, now_fn=lambda: NOW)
-    p = Principal("codex-main", frozenset({"work:read", "work:write", "profile:read"}))
+    p = Principal("codex-main", frozenset({"admin", "work:read", "work:write", "profile:read"}))
     mcp = build_mcp(service, store.verify_token, p)
 
     async with Client(mcp) as client:
-        # 1. Initial get_my_permissions delivers instructions, policy_version, and pending_actions (initial_full_sync + configure_schedule)
+        # 1. Initial get_my_permissions delivers instructions, policy_version, and pending_actions (baseline read, history backfill and schedule configuration)
         h1 = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
         ver1 = h1["policy_version"]
         assert "sync_policy.sync_on_turn" in h1["instructions"]
@@ -128,11 +128,12 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         assert h1["sync_policy"]["initial_sync_required"] is True
         assert h1["sync_policy"]["authorized_sync_scopes"] == {"read": ["profile", "work"], "write": ["work"]}
         pending_types = [act["type"] for act in h1["pending_actions"]]
-        assert pending_types == ["initial_full_sync", "configure_schedule"]
+        assert pending_types == ["initial_full_sync", "initial_history_backfill", "configure_schedule"]
         init_act = h1["pending_actions"][0]
-        assert init_act["read_scopes"] == ["profile", "work"] and init_act["write_scopes"] == ["work"]
-        assert "实际完成后才调用" in init_act["message"]
-        sched_act = h1["pending_actions"][1]
+        assert init_act["read_scopes"] == ["profile", "work"] and init_act["write_scopes"] == []
+        assert "读完后调用" in init_act["message"]
+        assert h1["pending_actions"][1]["write_scopes"] == ["work"]
+        sched_act = h1["pending_actions"][2]
         assert sched_act["schedule_times"] == ["12:00", "18:00"]
         assert sched_act["timezone"] == "Asia/Shanghai"
         assert "已在接入消息中授权" in sched_act["message"]
@@ -149,7 +150,10 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(store: Sto
         assert ack_init["initial_sync_required"] is False
         assert ack_init["initial_sync_completed_at"] is not None
         assert ack_init["last_sync_cursor"]
-        assert ack_init["initial_sync_scopes"] == ["profile:read", "work:read", "work:write"]
+        assert ack_init["initial_sync_scopes"] == ["profile:read", "work:read"]
+        assert ack_init["initial_history_backfill_required"] is True
+        historical_ack = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_history_backfill"}))
+        assert historical_ack["initial_history_backfill_required"] is False
 
         # Confirm schedule -> pending_actions clears completely
         await client.call_tool("ack_sync_status", {"mode": "scheduled", "schedule_confirmed": True})
@@ -309,56 +313,98 @@ async def test_revoke_work_write_sends_schedule_cleanup_and_accepts_ack(
             assert final["sync_policy"]["sync_scheduled"] is False
 
 
-async def test_first_time_agent_piggyback_and_readonly_initial_full_sync(store: Store) -> None:
-    store.add_token("reader-agent", ["profile:read", "work:read"], client="cursor")
-    store.upsert_sync_config("reader-agent", sync_scheduled=True, sync_on_turn=True)
+@pytest.mark.parametrize(
+    "scopes", [
+        ["profile:read", "work:read"],
+        ["profile:read", "work:read", "work:write"],
+        ["work:write"],
+        ["admin", "profile:read", "work:read"],
+        ["admin", "work:write"],
+        ["transcript:write"],
+    ],
+    ids=["read-only", "read-write", "write-only", "admin-read-only", "admin-write-only", "transcript-write"],
+)
+async def test_initial_baseline_requires_admin(store: Store, scopes: list[str]) -> None:
+    token = store.add_token("new-agent", scopes, client="cursor")
+    store.upsert_sync_config("new-agent", sync_scheduled=True, sync_on_turn=True)
     service = MemoryService(store, SH, status_fn=lambda: {"serve": {"running": True}}, now_fn=lambda: NOW)
-    p = Principal("reader-agent", frozenset({"profile:read", "work:read"}))
-    mcp = build_mcp(service, store.verify_token, p)
+    mcp = build_mcp(service, store.verify_token, stdio_token=token)
+    baseline_enabled = "admin" in scopes and "work:read" in scopes
+    work_write = "work:write" in scopes
 
     async with Client(mcp) as client:
-        # Unseen first-time agent calling a regular tool receives _locket_update prompting initial full sync
-        cur = _payload(await client.call_tool("query_facts", {}))
-        assert "_locket_update" in cur
-        assert cur["_locket_update"]["initial_sync_required"] is True
-        assert cur["_locket_update"]["sync_mode"] == "initial_full"
-        assert cur["_locket_update"]["authorized_sync_scopes"] == {"read": ["profile", "work"], "write": []}
+        if "work:read" in scopes:
+            cur = _payload(await client.call_tool("query_facts", {}))
+            assert cur["_locket_update"]["initial_sync_required"] == baseline_enabled
 
-        # Inspect permissions: strictly scoped initial_full_sync action with zero write scopes/tools
         perms = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
-        assert "ack_sync_status" in perms["allowed_tools"]
-        assert perms["sync_policy"]["sync_mode"] == "initial_full"
-        assert perms["sync_policy"]["sync_scheduled"] is False
-        assert perms["sync_policy"]["sync_on_turn"] is False
-        assert len(perms["pending_actions"]) == 1
-        act = perms["pending_actions"][0]
-        assert act["type"] == "initial_full_sync"
-        assert act["read_scopes"] == ["profile", "work"] and act["write_scopes"] == []
-        assert act["write_tools"] == []
+        assert perms["sync_policy"]["initial_full_sync_enabled"] == baseline_enabled
+        assert perms["sync_policy"]["initial_sync_required"] == baseline_enabled
+        assert perms["sync_policy"]["sync_mode"] == ("initial_full" if baseline_enabled else "incremental")
+        assert perms["sync_policy"]["sync_scheduled"] == work_write
+        assert perms["sync_policy"]["sync_on_turn"] == work_write
+        assert ("首次全量、后续增量" in perms["instructions"]) == baseline_enabled
+        if not baseline_enabled and "work:read" in scopes:
+            assert "按当前任务需要查询" in perms["instructions"]
+        tasks = {action["type"]: action for action in perms["pending_actions"]}
+        assert ("configure_schedule" in tasks) == work_write
+        assert ("initial_full_sync" in tasks) == baseline_enabled
+        assert ("initial_history_backfill" in tasks) == work_write
+        if work_write:
+            task = tasks["initial_history_backfill"]
+            assert task["since"] == "2026-11-08T12:00:00+08:00"
+            assert task["until"] == "2026-12-08T12:00:00+08:00"
+            assert task["write_scopes"] == ["work"] and task["write_tools"] == ["report"]
+            assert "read_tools" not in task
+        if baseline_enabled:
+            baseline = tasks["initial_full_sync"]
+            assert baseline["read_scopes"] == ["profile", "work"]
+            assert baseline["write_scopes"] == [] and baseline["write_tools"] == []
+        finished = await client.call_tool("ack_sync_status", {"mode": "initial_full", "initial_sync_completed": True})
+        if baseline_enabled:
+            acked = _payload(finished)
+            assert acked["sync_mode"] == "incremental"
+            assert acked["initial_sync_scopes"] == ["profile:read", "work:read"]
+        else:
+            assert finished.is_error and "admin" in finished.content[0].text
+            assert store.get_sync_config("new-agent")["initial_sync_completed_at"] is None
 
-        # Read-only agent cannot confirm schedule, but CAN confirm initial full sync completion
-        bad_sched = await client.call_tool("ack_sync_status", {"mode": "scheduled", "schedule_confirmed": True})
-        assert bad_sched.is_error
-        never_configured = await client.call_tool(
-            "ack_sync_status", {"mode": "scheduled", "schedule_confirmed": False},
-        )
-        assert never_configured.is_error
-
-        acked = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_full", "initial_sync_completed": True}))
-        assert acked["sync_mode"] == "incremental"
-        assert acked["initial_sync_required"] is False
-        assert acked["initial_sync_scopes"] == ["profile:read", "work:read"]
-
+        if not work_write:
+            bad_sched = await client.call_tool("ack_sync_status", {"mode": "scheduled", "schedule_confirmed": True})
+            assert bad_sched.is_error
+            never_configured = await client.call_tool(
+                "ack_sync_status", {"mode": "scheduled", "schedule_confirmed": False},
+            )
+            assert never_configured.is_error
+        else:
+            _payload(await client.call_tool("ack_sync_status", {"mode": "scheduled", "schedule_confirmed": True}))
+            uploaded = _payload(await client.call_tool("report", {"items": [{
+                "type": "progress", "statement": "已完成同步测试", "event_at": "2026-12-01T09:00:00+08:00",
+                "topic_key": "sync-regression",
+            }]}))
+            assert uploaded["material_id"] is not None
+            forbidden = await client.call_tool("report", {"items": [{
+                "type": "preference", "statement": "画像上报未授权", "event_at": "2026-12-01T09:00:00+08:00",
+            }]})
+            assert forbidden.is_error
+            still_pending = _payload(await client.call_tool("get_my_permissions", {}))
+            assert [action["type"] for action in still_pending["pending_actions"]] == ["initial_history_backfill"]
+        backfill = await client.call_tool("ack_sync_status", {"mode": "initial_history_backfill"})
+        if work_write:
+            backfilled = _payload(backfill)
+            assert backfilled["initial_history_backfill_completed_at"] == "2026-12-08T12:00:00+08:00"
+            assert backfilled["initial_sync_completed_at"] is None
+            retry = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_history_backfill"}))
+            assert retry["initial_history_backfill_completed_at"] == backfilled["initial_history_backfill_completed_at"]
+        else:
+            assert backfill.is_error
         perms_after = _payload(await client.call_tool("get_my_permissions", {"lang": "en"}))
         assert perms_after["pending_actions"] == []
-        assert "Initial full sync, then incremental" in perms_after["instructions"]
+        assert ("Initial full sync, then incremental" in perms_after["instructions"]) == baseline_enabled
 
-    prompts = agent_prompt(["profile:read", "work:read", "work:write"], timezone="Asia/Shanghai")
-    assert "首次全量、后续增量" in prompts["zh"]
-    assert "Initial full sync, then incremental" in prompts["en"]
-    runtime_inst = build_runtime_instructions(["profile:read"], timezone="Asia/Shanghai")
-    assert "首次全量、后续增量" in runtime_inst["zh"]
-    assert "Initial full sync, then incremental" in runtime_inst["en"]
+    prompts = agent_prompt(scopes, timezone="Asia/Shanghai")
+    assert ("首次全量、后续增量" in prompts["zh"]) == baseline_enabled
+    assert ("Initial full sync, then incremental" in prompts["en"]) == baseline_enabled
 
 
 async def test_permission_change_silently_piggybacks_on_list_tools_and_pushes_notification(store: Store) -> None:

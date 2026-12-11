@@ -16,7 +16,8 @@ All tools below come from the `locket` MCP server. If they are missing, tell the
 
 1. Call `get_my_permissions` (optionally passing `known_policy_version`) to inspect granted category scopes (`profile`, `work`, `commitments`, `memory`, `transcript`), sensitive scopes (`sensitive:read`, `sensitive:write`, `sensitive:edit`), `delete:own`/`delete:any`, `admin`, `sync_policy`, `policy_version`, and `pending_actions`.
 2. If any tool response carries `_locket_update`, use the `instructions`, `allowed_tools`, `sync_policy`, and `pending_actions` it contains directly — no need to call `get_my_permissions` again for the same rules.
-3. **Initial full sync -> incremental sync**: when `sync_policy.sync_mode == "initial_full"`, pull baseline facts within granted `*:read` scopes (`get_handoff`, `query_facts`, `list_changes`), backfill non-secret workspace history within granted `*:write` scopes (`report`), then call `ack_sync_status(mode="initial_full", initial_sync_completed=True)`.
+3. **First connection**. Query authorized data on demand. If MCP returns `initial_full_sync` for an `admin` connection, read the baseline within the listed scopes and confirm with `ack_sync_status(mode="initial_full", initial_sync_completed=True)`.
+4. **First history backfill**. If MCP returns `initial_history_backfill`, use the action's dates and write scopes to report all missing local items completed in that 30-day window. Submit non-sensitive summaries with their actual completion times. Confirm with `ack_sync_status(mode="initial_history_backfill")` after checking the full window and submitting every eligible item. Follow enabled ongoing policies within the current scopes.
 
 ## Reading & verifying evidence (no LLM on read path)
 

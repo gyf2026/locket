@@ -221,11 +221,33 @@ def test_apply_local_is_idempotent(rt: Runtime, tmp_path: Path, monkeypatch: pyt
 
 # ---- WP7:权限扩展清掉首次同步标记,触发补拉 ----
 
-def test_update_connection_new_category_resets_initial_sync(rt: Runtime) -> None:
-    rt.admin.create_connection(OWNER, "cursor", ["memory:read"], "local")
-    rt.store.ack_sync_status("cursor", mode="initial_full", initial_sync_completed=True)
-    assert rt.store.get_sync_config("cursor")["initial_sync_completed_at"] is not None
+def test_update_connection_initial_sync_follows_admin_permission(rt: Runtime) -> None:
+    entry = rt.admin.create_connection(OWNER, "cursor", ["memory:read"], "local")
+    assert entry["sync_config"]["initial_full_sync_enabled"] is False
 
-    res = rt.admin.update_connection(OWNER, "cursor", ["memory:read", "work:read"])
-    assert res["scopes_expanded"] is True
-    assert rt.store.get_sync_config("cursor")["initial_sync_completed_at"] is None
+    expanded = rt.admin.update_connection(OWNER, "cursor", ["memory:read", "work:read"])
+    assert expanded["scopes_expanded"] and not expanded["sync_config"]["initial_sync_required"]
+
+    granted = rt.admin.update_connection(OWNER, "cursor", ["admin", "memory:read", "work:read"])
+    assert granted["sync_config"]["initial_sync_required"] is True
+    principal = rt.store.verify_token(entry["token"])
+    assert principal is not None
+    completed = rt.service.ack_sync_status(principal, mode="initial_full", initial_sync_completed=True)
+    assert completed["initial_sync_completed_at"] is not None
+
+    write_expansion = rt.admin.update_connection(OWNER, "cursor", ["admin", "memory:read", "work:read", "work:write"])
+    assert not write_expansion["sync_config"]["initial_sync_required"]
+    expanded = rt.admin.update_connection(
+        OWNER, "cursor", ["admin", "memory:read", "work:read", "work:write", "profile:read"],
+    )
+    assert expanded["scopes_expanded"] and expanded["sync_config"]["initial_sync_required"]
+    assert expanded["sync_config"]["initial_sync_completed_at"] is None
+
+    revoked = rt.admin.update_connection(OWNER, "cursor", ["memory:read", "work:read", "work:write"])
+    assert revoked["sync_config"]["initial_full_sync_enabled"] is False
+    listed = next(row for row in rt.admin.list_connections(OWNER) if row["name"] == "cursor")
+    assert listed["sync_config"]["initial_sync_required"] is False
+    refreshed = rt.store.verify_token(entry["token"])
+    assert refreshed is not None
+    pending = rt.service.get_my_permissions(refreshed)["pending_actions"]
+    assert [action["type"] for action in pending] == ["initial_history_backfill"]

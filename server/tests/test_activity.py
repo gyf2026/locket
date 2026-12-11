@@ -100,10 +100,14 @@ async def test_mcp_activity_tools(service: MemoryService, store: Store) -> None:
             {"type": "progress", "statement": "接入 Locket (~/proj)", "entities": [{"name": "Locket", "kind": "project"}]},
         ]})
         assert not r.is_error, r.content
+        reported = r.structured_content
+        assert reported["organize"] == "pending"
+        material = service.context.repo.material(reported["material_id"])
+        assert "接入 Locket (~/proj)" in material["body"]
         found = await client.call_tool("query_facts", {"entity": "Locket"})
-        assert "接入 Locket" in found.content[0].text
+        assert found.structured_content["hits"] == []
         changes = await client.call_tool("list_changes", {"since_seq": 0})
-        assert "proposed" in changes.content[0].text
+        assert changes.structured_content["changes"] == []
 
 
 def test_skill_file() -> None:

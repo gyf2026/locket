@@ -417,6 +417,9 @@ export interface AgentSyncConfig extends SyncPolicy {
   last_report_at: string | null;
   last_sync_cursor: string;
   last_sync_note: string;
+  initial_full_sync_enabled?: boolean;
+  initial_sync_required?: boolean;
+  initial_history_backfill_required?: boolean;
   initial_sync_completed_at?: string | null;
   initial_sync_scopes?: string[];
   updated_at: string | null;

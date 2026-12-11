@@ -51,7 +51,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -608,6 +608,7 @@ class Store:
             13: _migrate_v13_to_v14, 14: _migrate_v14_to_v15, 15: MIGRATE_V15_TO_V16, 16: MIGRATE_V16_TO_V17,
             17: _migrate_v17_to_v18, 18: _migrate_v18_to_v19, 19: _migrate_v19_to_v20,
             20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22, 22: _migrate_v22_to_v23,
+            23: _migrate_v23_to_v24,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -3653,6 +3654,9 @@ class Store:
             ),
             "initial_sync_completed_at": r["initial_sync_completed_at"] if "initial_sync_completed_at" in keys else None,
             "initial_sync_scopes": json.loads(raw_init_scopes) if raw_init_scopes else [],
+            "initial_history_backfill_completed_at": (
+                r["initial_history_backfill_completed_at"] if "initial_history_backfill_completed_at" in keys else None
+            ),
             "updated_at": r["updated_at"],
         }
 
@@ -4744,6 +4748,7 @@ class Store:
             "applied_sync_scheduled": None,
             "initial_sync_completed_at": None,
             "initial_sync_scopes": [],
+            "initial_history_backfill_completed_at": None,
             "updated_at": None,
         }
 
@@ -4879,6 +4884,20 @@ class Store:
                 " ON CONFLICT(token_name) DO UPDATE SET last_seen_policy_version=excluded.last_seen_policy_version",
                 (token_name, clean_ver, now_iso),
             )
+
+    def ack_initial_history_backfill(self, token_name: str, *, at: datetime) -> dict[str, Any]:
+        now = to_iso(at)
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO agent_sync_configs(token_name, initial_history_backfill_completed_at, updated_at)"
+                " VALUES (?, ?, ?) ON CONFLICT(token_name) DO UPDATE SET"
+                " initial_history_backfill_completed_at = excluded.initial_history_backfill_completed_at,"
+                " updated_at = excluded.updated_at"
+                " WHERE agent_sync_configs.initial_history_backfill_completed_at IS NULL",
+                (token_name, now, now),
+            )
+            row = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
+            return self._sync_dict(row)
 
     def ack_schedule_disabled(self, token_name: str, *, at: datetime) -> dict[str, Any] | None:
         """Confirm cleanup of a previously applied schedule, including a retried confirmation."""
@@ -5177,6 +5196,22 @@ def _migrate_v22_to_v23(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(ctx_materials)")}
     if columns and "reported_items" not in columns:
         conn.execute("ALTER TABLE ctx_materials ADD COLUMN reported_items TEXT NOT NULL DEFAULT '[]'")
+
+
+def _migrate_v23_to_v24(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(agent_sync_configs)")}
+    if not columns:
+        return
+    if "initial_history_backfill_completed_at" not in columns:
+        conn.execute("ALTER TABLE agent_sync_configs ADD COLUMN initial_history_backfill_completed_at TEXT")
+    # Preserve old full-sync acknowledgements that included a write-side backfill.
+    conn.execute(
+        "UPDATE agent_sync_configs SET initial_history_backfill_completed_at = initial_sync_completed_at"
+        " WHERE initial_history_backfill_completed_at IS NULL AND initial_sync_completed_at IS NOT NULL"
+        " AND (initial_sync_scopes_json IS NULL OR EXISTS ("
+        " SELECT 1 FROM json_each(initial_sync_scopes_json)"
+        " WHERE value IN ('work:write', 'memory:write', 'profile:write', 'commitments:write')))"
+    )
 
 
 def _migrate_v21_to_v22(conn: sqlite3.Connection) -> None:

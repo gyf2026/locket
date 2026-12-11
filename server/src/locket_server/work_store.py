@@ -13,10 +13,12 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
 from .permissions import INFO_CATEGORIES, expand_scopes
+from .timeutil import utcnow
 
 PROFILE_FACT_CATEGORIES = ("identity", "preference", "workflow", "tech_stack", "constraint", "goal")
 PROJECT_STATUSES = ("active", "paused", "done", "archived")
@@ -146,6 +148,7 @@ CREATE TABLE IF NOT EXISTS agent_sync_configs (
     applied_sync_scheduled INTEGER,
     initial_sync_completed_at TEXT,
     initial_sync_scopes_json TEXT,
+    initial_history_backfill_completed_at TEXT,
     updated_at TEXT NOT NULL
 );
 
@@ -527,6 +530,7 @@ def compute_policy_version(
         "sync_scheduled": bool(sync_cfg.get("sync_scheduled")),
         # Refresh agents that saw the revoked policy before it included the cleanup action.
         "schedule_ack_version": 2,
+        "initial_sync_policy_version": 3,
         "schedule_times": list(sync_cfg.get("schedule_times") or ["12:00", "18:00"]),
         "sync_profile_auto": bool(sync_cfg.get("sync_profile_auto")),
         "custom_zh": (sync_cfg.get("custom_prompt_zh") or "").strip(),
@@ -586,20 +590,25 @@ def build_initial_sync_plan(scopes: Iterable[str]) -> dict[str, Any]:
     if ("memory" in read_scopes and "transcript" in read_scopes) or is_owner:
         read_tools.append("get_conversation")
 
-    write_tools: list[str] = []
-    for cat in write_scopes:
-        write_tools.append("report")
-        if cat in read_scopes:
-            write_tools.append("update_fact")
-
-    effective_sync_scopes = sorted([f"{cat}:read" for cat in read_scopes] + [f"{cat}:write" for cat in write_scopes])
     return {
         "read_scopes": read_scopes,
         "write_scopes": write_scopes,
         "read_tools": list(dict.fromkeys(read_tools)),
-        "write_tools": list(dict.fromkeys(write_tools)),
-        "effective_sync_scopes": effective_sync_scopes,
-        "has_syncable_scopes": bool(read_scopes or write_scopes),
+        "baseline_read_scopes": sorted(f"{cat}:read" for cat in read_scopes),
+        "full_sync_enabled": (is_owner or "admin" in eff) and bool(read_scopes),
+    }
+
+
+def initial_sync_status(sync_cfg: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    enabled = plan["full_sync_enabled"]
+    pending = enabled and not sync_cfg.get("initial_sync_completed_at")
+    return {
+        "initial_full_sync_enabled": enabled,
+        "initial_sync_required": pending,
+        "initial_history_backfill_required": bool(
+            plan["write_scopes"] and not sync_cfg.get("initial_history_backfill_completed_at")
+        ),
+        "sync_mode": "initial_full" if pending else "incremental",
     }
 
 
@@ -609,60 +618,77 @@ def compute_pending_actions(
     *,
     scopes: Iterable[str] | None = None,
     lang: str = "zh",
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """计算 Locket 后台同步策略与客户端上次 ack 状态之间的差集待办动作。message 按 lang 返回中英文。"""
     en = is_english(lang)
     labels = _CAT_LABELS_EN if en else _CAT_LABELS_ZH
     joiner = ", " if en else "、"
     actions: list[dict[str, Any]] = []
-    if not sync_cfg.get("initial_sync_completed_at"):
-        plan = build_initial_sync_plan(scopes) if scopes is not None else None
-        if plan is None or plan["has_syncable_scopes"]:
-            read_scopes = plan["read_scopes"] if plan else []
-            write_scopes = plan["write_scopes"] if plan else []
-            parts: list[str] = []
-            if read_scopes:
-                read_desc = joiner.join(labels.get(c, c) for c in read_scopes)
-                parts.append(
-                    f"pull the full baseline within the authorized read scopes ({read_desc})"
-                    if en else f"拉取授权读取范围内的全量基线数据（{read_desc}）"
-                )
-            if write_scopes:
-                write_desc = joiner.join(labels.get(c, c) for c in write_scopes)
-                parts.append(
-                    f"review and backfill non-sensitive history and preferences for the authorized write scopes ({write_desc})"
-                    if en else f"梳理并补录本地对应范围的非涉密历史进展/偏好（{write_desc}）"
-                )
-            if en:
-                scope_detail = "; ".join(parts) if parts else "run one baseline sync within the authorized scopes"
-                message = (
-                    f"First time using Locket MCP: {scope_detail}. "
-                    "Use the read_tools and write_tools provided for this action. Page through authorized reads and send only the authorized non-sensitive summaries. "
-                    "Only when the baseline is complete, call ack_sync_status(mode='initial_full', initial_sync_completed=True); "
-                    "afterwards switch to incremental sync per the current sync_policy."
-                )
-            else:
-                scope_detail = "；".join(parts) if parts else "按授权范围执行一次基线同步"
-                message = (
-                    f"首次接入 Locket MCP：{scope_detail}。"
-                    "使用此待办列出的 read_tools 与 write_tools，按需翻页拉取授权数据，只发送授权范围内的非涉密摘要。"
-                    "实际完成后才调用 ack_sync_status(mode='initial_full', initial_sync_completed=True) 确认，"
-                    "后续按当前 sync_policy 配置切换为增量同步。"
-                )
-            actions.append(
-                {
-                    "type": "initial_full_sync",
-                    "mode": "initial_full",
-                    "next_mode": "incremental",
-                    "read_scopes": read_scopes,
-                    "write_scopes": write_scopes,
-                    "read_tools": plan["read_tools"] if plan else [],
-                    "write_tools": plan["write_tools"] if plan else [],
-                    "message": message,
-                }
-            )
+    effective_scopes = expand_scopes(scopes) if scopes is not None else None
+    plan = build_initial_sync_plan(effective_scopes or ())
+    status = initial_sync_status(sync_cfg, plan)
+    if status["initial_sync_required"]:
+        read_scopes = plan["read_scopes"]
+        read_desc = joiner.join(labels.get(cat, cat) for cat in read_scopes)
+        actions.append(
+            {
+                "type": "initial_full_sync",
+                "mode": "initial_full",
+                "next_mode": "incremental",
+                "read_scopes": read_scopes,
+                "write_scopes": [],
+                "read_tools": plan["read_tools"],
+                "write_tools": [],
+                "message": (
+                    f"First time using Locket MCP: pull the full baseline within the authorized read scopes ({read_desc}). "
+                    "Use the listed read_tools and page through the results. After completing the read, call "
+                    "ack_sync_status(mode='initial_full', initial_sync_completed=True)."
+                    if en else
+                    f"首次接入 Locket MCP：拉取授权读取范围内的全量基线数据（{read_desc}）。"
+                    "使用列出的 read_tools 分页读取，读完后调用 "
+                    "ack_sync_status(mode='initial_full', initial_sync_completed=True)。"
+                ),
+            }
+        )
 
-    can_schedule = scopes is None or "work:write" in expand_scopes(scopes)
+    if status["initial_history_backfill_required"]:
+        until = now or utcnow()
+        start = (until - timedelta(days=30)).isoformat(timespec="seconds")
+        end = until.isoformat(timespec="seconds")
+        write_scopes = plan["write_scopes"]
+        write_desc = joiner.join(labels.get(cat, cat) for cat in write_scopes)
+        actions.append(
+            {
+                "type": "initial_history_backfill",
+                "mode": "initial_history_backfill",
+                "since": start,
+                "until": end,
+                "timezone": timezone,
+                "write_scopes": write_scopes,
+                "write_tools": ["report"],
+                "message": (
+                    f"Review the local history you can access and report every missing item completed in the last "
+                    f"30 days ({start} to {end}) in these authorized categories: {write_desc}. "
+                    "Use report with structured items, actual completion times for event_at, and stable topic_key values. "
+                    "Send only brief non-sensitive summaries. Preserve the historical completion status and avoid "
+                    "creating new open tasks, editing existing facts, or pulling a full baseline. Check for duplicates "
+                    "with targeted reads where authorized, or use the client's own delivery records. "
+                    "After reviewing the whole period and sending all eligible items, including when there are none, "
+                    "call ack_sync_status(mode='initial_history_backfill'). If any part is inaccessible or a report fails, "
+                    "leave the action pending and explain what remains."
+                    if en else
+                    f"检查你可访问的本地历史，逐项补报最近 30 天（{start} 至 {end}）已完成且尚未上报的授权事项（{write_desc}）。"
+                    "用 report 的结构化 items 逐条提交非涉密摘要，event_at 填真实完成时间，沿用稳定的 topic_key。"
+                    "保留其历史完成语义，避免创建新的待办、编辑已有事实或全量拉取 Locket。"
+                    "有读权限时可按需查重，否则参考客户端已有上报记录。"
+                    "检查完整个时间窗并成功提交所有符合条件的事项后，调用 ack_sync_status(mode='initial_history_backfill')。"
+                    "若确认没有符合条件的事项，也可确认完成。无法核查某段历史或上报失败时，保留待办并说明。"
+                ),
+            }
+        )
+
+    can_schedule = effective_scopes is None or "work:write" in effective_scopes
     want_sched = can_schedule and bool(sync_cfg.get("sync_scheduled"))
     times = list(sync_cfg.get("schedule_times") or ["12:00", "18:00"])
     confirmed_at = sync_cfg.get("schedule_confirmed_at")
