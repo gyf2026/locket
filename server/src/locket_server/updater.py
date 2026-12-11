@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 
 _SEMVER_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)$")
 _CHECK_TTL_SECONDS = 6 * 3600
-_CHECK_REQUEST_TIMEOUT = 5.0
+_CHECK_REQUEST_TIMEOUT = 15.0
 _CHUNK_SIZE = 65536
 _MANAGED_PATHS = (
     ("server/src/locket_server", True),
@@ -521,7 +521,7 @@ class UpdateManager:
             with self._client_factory() as client:
                 # The latest pointer is reserved for releases carrying recorder packages.
                 try:
-                    releases = self._fetch_release_metadata(client, cfg, f"{base_url}?per_page=30", list)
+                    releases = self._fetch_release_metadata(client, cfg, f"{base_url}?per_page=10", list)
                     release = _latest_packaged_backend(releases or [])
                 except Exception as err:  # noqa: BLE001
                     log.debug("无法读取服务端发布列表，检查 Latest 发布: %s", err)

@@ -8,6 +8,7 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 - Replace the web console, mobile recorder, and browser favicon logos with the same green circular emblem used by the desktop recorder client.
 - Make `transcript:read` (raw recording and transcript access) an independent optional permission instead of being automatically forced whenever `memory:read` is enabled.
+- Improve online update detection reliability by reducing the GitHub releases query to `per_page=10` and raising the metadata timeout to 15 seconds.
 
 ## [1.5.11] - 2026-12-11
 

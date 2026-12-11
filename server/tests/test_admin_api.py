@@ -1279,6 +1279,7 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
         "work": ["work:read"],
         "todos": ["work:read", "commitments:read"],
         "memory": ["memory:read"],
+        "transcript": ["transcript:read"],
         "writer": ["memory:write"],
     }
     tokens = {name: rt.store.add_token(f"parity-{name}", scope) for name, scope in scopes.items()}
@@ -1304,7 +1305,7 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
         assert edit.status_code == 200, edit.text
         for query, offset in [("落客", 0), ("洛刻", 0), ("洛刻", 1)]:
             filters = {"source": "parity-device", "limit": 1, "offset": offset}
-            got = await mcp_call("memory", "search_transcript", {"query": query, "source": "parity-device", "limit": 1,
+            got = await mcp_call("transcript", "search_transcript", {"query": query, "source": "parity-device", "limit": 1,
                                                            "cursor": f"o:{offset}"})
             view = (await web.get("/api/admin/journal/timeline", params={"recordings": "1", "q": query, **filters})).json()
             assert got["items"] == [row["memory"] for row in view["items"]]
@@ -1312,6 +1313,7 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
             if query == "落客" or offset == 1:
                 assert got["items"][0]["text"] == "洛刻文档"
                 assert got["items"][0]["original_text"] == "落客文档"
+        await mcp_call("memory", "search_transcript", {"query": "洛刻"}, denied=True)
         await mcp_call("work", "search_transcript", {"query": "洛刻"}, denied=True)
 
         handoff = (await web.get("/api/admin/context/handoff", params={"project": "当前项目"})).json()
