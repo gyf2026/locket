@@ -1,0 +1,268 @@
+"""Project cards, history and user-confirmed merges in the memory journal."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from .context.project_identity import add_project_name, rename_project
+from .context.repo import norm
+from .context.review import merge_project_entities_tx
+
+if TYPE_CHECKING:
+    from .service import MemoryService
+    from .store import Principal
+
+
+# All work report paths use the same project identity after a journal merge.
+_REPORTS = """
+SELECT j.project_id, 'w:' || w.id AS id, NULL AS fact_id,
+    CASE WHEN w.memory_id IS NOT NULL THEN 'm:' || w.memory_id END AS memory_id,
+    NULLIF(w.source_name, 'owner') AS agent, w.client_type AS client, w.source_name AS source,
+    w.occurred_at, w.ingested_at AS received_at, COALESCE(NULLIF(ws.summary, ''), w.summary) AS summary,
+    'confirmed' AS state, w.merged_sources_json AS contributors, w.id AS sequence
+FROM work_updates w JOIN ctx_journal_work_projects j ON j.work_id = w.project_id
+LEFT JOIN work_agent_session_summaries ws ON ws.update_id = w.id
+UNION ALL
+SELECT 'entity:' || e.id, 'fact:' || f.id, f.id, NULL,
+    COALESCE(NULLIF(m.token_name, ''), NULLIF(m.source_client, '')),
+    COALESCE(t.client, ''), COALESCE(NULLIF(m.source_client, ''), m.token_name, f.source_client),
+    f.event_at, COALESCE(m.received_at, f.received_at),
+    COALESCE(NULLIF(fs.summary, ''), f.statement), f.state, '[]', COALESCE(m.id, f.id)
+FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
+JOIN ctx_facts f ON f.id = fe.fact_id
+LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id
+LEFT JOIN ctx_materials m ON m.id = (
+    SELECT ev.material_id FROM ctx_evidence ev JOIN ctx_materials source ON source.id = ev.material_id
+    WHERE ev.fact_id = f.id AND ev.role = 'supports' AND source.source_type = 'agent'
+      AND (? OR source.sensitivity = 'normal')
+    ORDER BY source.received_at DESC, source.id DESC LIMIT 1
+)
+LEFT JOIN tokens t ON t.name = m.token_name
+WHERE e.kind = 'project' AND e.status = 'active' AND {scope}
+"""
+
+_FORMAL = "state IN ('confirmed','done','superseded','merged','cancelled')"
+
+_EXPLICIT_REPORTS = """
+SELECT DISTINCT 'entity:' || :entity AS project_id,
+    'a:' || m.id AS id, NULL AS fact_id, NULL AS memory_id,
+    COALESCE(NULLIF(m.token_name, ''), NULLIF(m.source_client, '')) AS agent,
+    COALESCE(t.client, '') AS client, COALESCE(NULLIF(m.source_client, ''), m.token_name) AS source,
+    COALESCE(json_extract(item.value, '$.event_at'), m.occurred_at) AS occurred_at,
+    m.received_at, json_extract(item.value, '$.statement') AS summary,
+    CASE WHEN m.organize_state = 'done' THEN 'proposed' ELSE m.organize_state END AS state,
+    '[]' AS contributors, m.id AS sequence
+FROM ctx_materials m JOIN json_each(m.reported_items) item
+JOIN json_each(item.value, '$.entities') ref LEFT JOIN tokens t ON t.name = m.token_name
+WHERE m.source_type = 'agent' AND (:sensitive OR m.sensitivity = 'normal')
+  AND json_extract(item.value, '$.type') IN ('goal','progress','decision','blocker','next')
+  AND json_extract(ref.value, '$.kind') = 'project'
+  AND (
+      json_extract(ref.value, '$.id') IN (SELECT id FROM project_ids)
+      OR (json_extract(ref.value, '$.id') IS NULL AND lower(trim(json_extract(ref.value, '$.name')))
+          IN (SELECT name FROM project_names))
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM ctx_evidence ev JOIN ctx_fact_entities fe ON fe.fact_id = ev.fact_id
+      WHERE ev.material_id = m.id AND fe.entity_id = :entity
+  )
+"""
+
+
+def _reports(service: MemoryService, p: Principal) -> tuple[str, list[Any]]:
+    vis = service.context.visibility(p)
+    scope, params = vis.clause("f")
+    return _REPORTS.format(scope=scope), [vis.sensitive, *params]
+
+
+def _require(service: MemoryService, p: Principal) -> None:
+    service._require(p, "admin")
+    service._require(p, "work:read")
+
+
+def _project(service: MemoryService, p: Principal, conn: sqlite3.Connection, key: str) -> dict[str, Any]:
+    from .service import InvalidInput
+
+    raw_id = key.removeprefix("entity:")
+    row_id = int(raw_id) if raw_id.isascii() and raw_id.isdigit() and len(raw_id) <= 19 else 0
+    if not 0 < row_id < 2**63:
+        raise InvalidInput("找不到项目，请刷新后重试。")
+    if key.startswith("entity:"):
+        entity = service.context.repo.entity(row_id)
+        if (entity is not None and entity["kind"] == "project" and entity["status"] == "active"
+                and (service.context.resolver._has_visible_or_no_facts(entity["id"], service.context.visibility(p))
+                     or conn.execute("SELECT 1 FROM ctx_journal_work_projects WHERE entity_id = ? LIMIT 1",
+                                     (entity["id"],)).fetchone())):
+            return {"id": f"entity:{entity['id']}", "name": entity["canonical_name"], "entity_id": entity["id"]}
+    else:
+        legacy = conn.execute("SELECT * FROM work_projects WHERE id = ?", (row_id,)).fetchone()
+        if legacy is not None:
+            legacy = service.store._canonical_project_tx(conn, legacy)
+            row = conn.execute("SELECT * FROM ctx_journal_work_projects WHERE work_id = ?", (legacy["id"],)).fetchone()
+            return {"id": row["project_id"], "name": row["name"], "entity_id": row["entity_id"], "work_id": row["work_id"]}
+    raise InvalidInput("找不到项目，请刷新后重试。")
+
+
+def _pair(service: MemoryService, p: Principal, conn: sqlite3.Connection, source: str, target: str) -> tuple[dict, dict]:
+    from .service import InvalidInput
+
+    drop, keep = (_project(service, p, conn, key) for key in (source, target))
+    if drop["id"] != source or keep["id"] != target or source == target:
+        raise InvalidInput("项目已变更，请刷新后重新选择合并对象。")
+    return drop, keep
+
+
+def _present(service: MemoryService, row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        **{key: row[key] for key in ("id", "fact_id", "memory_id", "agent", "client", "source", "state")},
+        "summary": row["summary"][:460],
+        "occurred_at": service._local_iso(row["occurred_at"]),
+        "received_at": service._local_iso(row["received_at"]),
+    }
+
+
+def catalog(service: MemoryService, p: Principal) -> dict[str, Any]:
+    _require(service, p)
+    reports, params = _reports(service, p)
+    rows = service.store._query(
+        f"""WITH reports AS ({reports}), newest AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY occurred_at DESC, sequence DESC, id DESC) AS position
+            FROM reports WHERE state NOT IN ('retracted', 'disputed')
+        ), projects AS (
+            SELECT j.project_id AS id, j.name FROM ctx_journal_work_projects j
+            JOIN work_projects w ON w.id = j.work_id WHERE j.entity_id IS NULL AND w.status = 'active'
+            AND NOT EXISTS (SELECT 1 FROM project_merges m WHERE m.source_id = w.id AND m.undone_at IS NULL)
+            UNION ALL
+            SELECT 'entity:' || e.id, e.canonical_name FROM ctx_entities e
+            WHERE e.kind = 'project' AND e.status = 'active' AND (
+                EXISTS (SELECT 1 FROM reports r WHERE r.project_id = 'entity:' || e.id AND r.state <> 'retracted')
+                OR EXISTS (SELECT 1 FROM ctx_journal_work_projects j JOIN work_projects w ON w.id = j.work_id
+                           WHERE j.entity_id = e.id AND w.status = 'active')
+            )
+        )
+        SELECT p.*, n.id AS report_id, n.memory_id, n.occurred_at, n.summary, n.state AS report_state FROM projects p
+        LEFT JOIN newest n ON n.project_id = p.id AND n.position = 1
+        ORDER BY n.occurred_at DESC, p.name, p.id""", params,
+    )
+    return {"items": [{**dict(row), "occurred_at": service._local_iso(row["occurred_at"])} for row in rows]}
+
+
+def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: int) -> dict[str, Any]:
+    _require(service, p)
+    with service.store._lock:
+        project = _project(service, p, service.store._conn, key)
+        reports, params = _reports(service, p)
+        rows = service.store._query(
+            f"WITH reports AS ({reports}) SELECT * FROM reports WHERE project_id = ? AND {_FORMAL}"
+            " ORDER BY occurred_at DESC, sequence DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, project["id"], limit + 1, offset],
+        )
+        result = _preview_side(service, p, project)
+    return {**result, "items": [_present(service, row) for row in rows[:limit]], "has_more": len(rows) > limit}
+
+
+def _preview_side(service: MemoryService, p: Principal, project: dict) -> dict[str, Any]:
+    reports, params = _reports(service, p)
+    rows = service.store._query(
+        f"""WITH reports AS ({reports}), selected AS (
+            SELECT * FROM reports WHERE project_id = ? AND state <> 'retracted'
+        ), clients AS (
+            SELECT selected.* FROM selected WHERE agent IS NOT NULL
+            UNION ALL
+            SELECT project_id, selected.id, fact_id, memory_id, json_extract(marker.value, '$.source'),
+                COALESCE(json_extract(marker.value, '$.client_type'), ''), json_extract(marker.value, '$.source'),
+                occurred_at, received_at, summary, state, contributors, sequence
+            FROM selected, json_each(contributors) marker
+            WHERE COALESCE(json_extract(marker.value, '$.source'), '') NOT IN ('', 'owner', agent)
+        )
+        SELECT * FROM (
+            SELECT *, ROW_NUMBER() OVER (
+                PARTITION BY agent, source, client ORDER BY received_at DESC, occurred_at DESC, sequence DESC, id DESC
+            ) AS position FROM clients
+        ) WHERE position = 1""",
+        [*params, project["id"]],
+    )
+    if project["entity_id"] is not None:
+        rows += service.store._conn.execute(
+            """WITH RECURSIVE project_ids(id) AS (
+                SELECT :entity UNION SELECT e.id FROM ctx_entities e JOIN project_ids ON e.merged_into = project_ids.id
+            ), active_names(entity_id, name) AS (
+                SELECT id, lower(trim(canonical_name)) FROM ctx_entities WHERE kind = 'project' AND status = 'active'
+                UNION
+                SELECT e.id, lower(trim(a.alias)) FROM ctx_aliases a JOIN ctx_entities e ON e.id = a.entity_id
+                WHERE a.confirmed = 1 AND e.kind = 'project' AND e.status = 'active'
+            ), project_names(name) AS (
+                SELECT name FROM active_names GROUP BY name HAVING COUNT(*) = 1 AND MIN(entity_id) = :entity
+            ) """ + _EXPLICIT_REPORTS,
+            {"entity": project["entity_id"], "sensitive": service.context.visibility(p).sensitive},
+        )
+    latest: dict[tuple[str, str, str], sqlite3.Row] = {}
+    for row in sorted(rows, key=lambda item: (item["received_at"], item["occurred_at"], item["sequence"], item["id"]),
+                      reverse=True):
+        if row["agent"]:
+            latest.setdefault((row["agent"], row["source"], row["client"]), row)
+    return {"id": project["id"], "name": project["name"],
+            "clients": [_present(service, row) for row in latest.values()]}
+
+
+def preview(service: MemoryService, p: Principal, source: str, target: str) -> dict[str, Any]:
+    _require(service, p)
+    with service.store._lock:
+        drop, keep = _pair(service, p, service.store._conn, source, target)
+        return {"source": _preview_side(service, p, drop), "target": _preview_side(service, p, keep)}
+
+
+def _attach_work_project(service: MemoryService, conn: sqlite3.Connection, project: dict, now: datetime) -> int:
+    if project["entity_id"] is not None:
+        return project["entity_id"]
+    work_id = project["work_id"]
+    root = service.context.repo.create_entity(conn, kind="project", name=project["name"], now=now)
+    # Old work merges still supply valid names and aliases for future Agent reports.
+    legacy = conn.execute(
+        """WITH RECURSIVE branch(id) AS (
+            SELECT ? UNION SELECT m.source_id FROM project_merges m JOIN branch ON m.target_id = branch.id
+            WHERE m.undone_at IS NULL
+        )
+        SELECT p.name, p.display_name, p.aliases_json, p.repo_fingerprint
+        FROM work_projects p JOIN branch ON branch.id = p.id""",
+        (work_id,),
+    )
+    for name, display_name, aliases, repository in legacy:
+        for alias in (name, display_name, *json.loads(aliases)):
+            if alias and norm(alias) != norm(project["name"]):
+                add_project_name(conn, service.context, root, alias, origin="merge")
+        if repository:
+            service.context.repo.add_alias(conn, root, repository, origin="project_repository", confirmed=True)
+    conn.execute("INSERT INTO ctx_work_project_links(work_id, entity_id) VALUES (?, ?)", (work_id, root))
+    return root
+
+
+def merge(service: MemoryService, p: Principal, source: str, target: str) -> dict[str, Any]:
+    _require(service, p)
+    now = service.context._now()
+    with service.store._tx() as conn:
+        drop, keep = _pair(service, p, conn, source, target)
+        keep_id = _attach_work_project(service, conn, keep, now)
+        drop_id = _attach_work_project(service, conn, drop, now)
+        merge_project_entities_tx(conn, service.context, p, keep_id, drop_id, now)
+    return {"id": f"entity:{keep_id}", "name": keep["name"]}
+
+
+def rename(service: MemoryService, p: Principal, key: str, name: str) -> dict[str, Any]:
+    from .context.service import MAX_NAME
+    from .service import InvalidInput
+
+    _require(service, p)
+    ctx = service.context
+    name = ctx._clean(name, MAX_NAME, "项目名称")
+    now = ctx._now()
+    with service.store._tx() as conn:
+        project = _project(service, p, conn, key)
+        if project["id"] != key:
+            raise InvalidInput("项目已变更，请刷新后重试。")
+        root = _attach_work_project(service, conn, project, now)
+        rename_project(conn, ctx, ctx.repo.entity(root), name, now)
+    return {"id": f"entity:{root}", "name": name}

@@ -12,7 +12,7 @@ import pytest
 from locket_server.context import ContextService
 from locket_server.context.organizer import ContextOrganizer, sync_voice_memories
 from locket_server.llm import ChatReply, LLMError
-from locket_server.store import Principal, Store
+from locket_server.store import SCHEMA_VERSION, Principal, Store
 
 TZ = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
@@ -188,8 +188,50 @@ def test_v29_migration_restores_evidenced_project_without_confirming_suggestion(
         assert by_id[1]["state"] == "proposed"
         assert [(ref["name"], ref["kind"]) for ref in by_id[1]["entities"]] == [("Locket项目", "project")]
         assert [(ref["name"], ref["kind"]) for ref in by_id[2]["entities"]] == [("未匹配", "other")]
-        assert upgraded._query("PRAGMA user_version")[0][0] == 30
+        assert upgraded._query("PRAGMA user_version")[0][0] == SCHEMA_VERSION
         assert upgraded._query("PRAGMA foreign_key_check") == []
+
+
+def test_project_uses_full_repository_across_clients_and_avoids_same_name_collision(svc):
+    for name, repo, client, statement in (
+        ("落客", "https://github.com/acme/locket.git", "mac", "发布桌面端"),
+        ("个人记忆库", "git@github.com:Acme/Locket.git", "win", "发布 Windows 客户端"),
+        ("落客", "https://github.com/other/locket.git", "other", "发布无关项目"),
+        ("落客", "https://github.com/acme/locket.git", "mac", "发布后端"),
+    ):
+        svc.report(A, client=client, items=[{
+            "type": "progress", "statement": statement,
+            "entities": [{"kind": "project", "name": name, "attrs": {"repo": repo}}],
+        }])
+        chat = FakeChat({"items": [{"type": "progress", "report_index": 0, "statement": statement,
+                                    "snippet": statement, "confidence": 1, "evidence_kind": "direct"}]})
+        assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    hits = {row["statement"]: row["entities"][0]["id"] for row in svc.query_facts(A, types=["progress"])["hits"]}
+    assert hits["发布桌面端"] == hits["发布 Windows 客户端"] == hits["发布后端"]
+    assert hits["发布无关项目"] != hits["发布桌面端"]
+
+
+def test_v30_reconciles_legacy_display_name_and_context_projects(svc):
+    store = svc.store
+    legacy = store.add_work_update(source_name="windows", project="旧仓库", summary="历史工作进展", occurred_at=NOW)
+    store.update_project_fields(legacy["project_id"], display_name="现在的名字", aliases=["旧称谓"])
+    with store._tx() as c:
+        old_id = svc.repo.create_entity(c, kind="project", name="旧仓库", now=NOW)
+        keep_id = svc.repo.create_entity(c, kind="project", name="现在的名字", now=NOW)
+        repo_a = svc.repo.create_entity(c, kind="project", name="月面项目", now=NOW,
+                                       attrs={"repo": "github.com/acme/moon"})
+        repo_b = svc.repo.create_entity(c, kind="project", name="月面工具", now=NOW,
+                                       attrs={"repo": "git@github.com:acme/moon.git"})
+        c.execute("PRAGMA user_version = 30")
+    store.close()
+    with closing(Store(store.db_path, store.audio_dir)) as upgraded:
+        context = ContextService(upgraded, TZ)
+        assert context.repo.entity(old_id)["id"] == keep_id
+        assert context.repo.entity(repo_b)["id"] == repo_a
+        row, = upgraded._query("SELECT project_id, name FROM ctx_journal_work_projects WHERE work_id = ?",
+                               (legacy["project_id"],))
+        assert tuple(row) == (f"entity:{keep_id}", "现在的名字")
+        assert {alias["alias"] for alias in context.repo.aliases(keep_id)} >= {"旧仓库", "旧称谓"}
 
 
 def test_permission_washing_category_blocked(svc):

@@ -18,6 +18,7 @@ from ..sanitize import sanitize_text
 from ..service import InvalidInput, PermissionDenied, parse_page_cursor, parse_user_time
 from ..store import Principal, Store
 from ..timeutil import from_iso, to_iso, to_user_iso, utcnow
+from .project_identity import bind_named_project, entity_keys, project_entities, project_repository, rename_project
 from .repo import OPEN_STATES, ContextRepo, StateError, historical_report_signature, norm
 from .resolver import Resolution, Resolver, Visibility, parse_entity_ref
 from .schema import ENTITY_KINDS, FACT_CATEGORIES, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
@@ -244,7 +245,8 @@ class ContextService:
             {"type": it["type"], "statement": it["statement"], "hint": hint,
              "event_at": to_iso(it["event_at"]) if it["event_at"] else None,
              "due_at": to_iso(it["due_at"]) if it["due_at"] else None, "topic_key": it["topic_key"],
-             "entities": [{k: e[k] for k in ("id", "name", "kind")} for e in it["entities"]]}
+             "entities": [{**{k: e[k] for k in ("id", "name", "kind")},
+                           **({"repository": e["repository"]} if e["repository"] else {})} for e in it["entities"]]}
             for it, hint in zip(accepted, body_parts)
         ], ensure_ascii=False, sort_keys=True)
         dedup_extra = reported_items if accepted else ""
@@ -336,7 +338,7 @@ class ContextService:
                 ent = self.repo.entity(int(ref["id"]))
                 if ent is None or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
                     return {"error": "entity_not_found", "entity": ref["id"]}
-            else:
+            elif not ref.get("repository"):
                 res = self.resolver.resolve(ref["name"], vis, kind=ref["kind"])
                 if res.status == "ambiguous":
                     return {"error": "ambiguous_entity", "entity": ref["name"], "candidates": res.candidates}
@@ -378,10 +380,12 @@ class ContextService:
             kind = str(e.get("kind") or "")
             if kind and kind not in ENTITY_KINDS:
                 raise InvalidInput(f"items[{idx}].entities.kind 只能是 {list(ENTITY_KINDS)}")
+            attrs = e.get("attrs") if isinstance(e.get("attrs"), dict) else {}
             ents.append({
                 "name": self._clean(str(e["name"]), MAX_NAME, "entities.name") if e.get("name") else "",
                 "id": int(e["id"]) if e.get("id") else None, "kind": kind,
-                "attrs": e.get("attrs") if isinstance(e.get("attrs"), dict) else {},
+                "attrs": attrs,
+                "repository": project_repository(attrs.get("repo")) if kind == "project" else "",
             })
         return {
             "idx": idx, "type": ftype,
@@ -403,6 +407,8 @@ class ContextService:
                     or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis)):
                 return None, {"error": "entity_not_found", "entity": ref["id"]}
             return int(ent["id"]), {"id": int(ent["id"]), "name": ent["canonical_name"], "match": "id"}
+        if ref["kind"] == "project":
+            return bind_named_project(c, self, ref["name"], ref.get("repository", ""), ref["attrs"], vis, now)
         res = self.resolver.resolve(
             ref["name"], vis, kind=ref["kind"], with_entities=others, source_client=source_client,
         )
@@ -1151,14 +1157,16 @@ class ContextService:
             if ent is not None and ent["kind"] == "project" and self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
                 ent_id = int(ent["id"])
         elif repo:
-            from ..work_store import normalize_repo_fingerprint
-
-            fp = normalize_repo_fingerprint(repo)
-            for e in self.repo.q("SELECT * FROM ctx_entities WHERE kind='project' AND status='active'"):
-                if normalize_repo_fingerprint(str(json.loads(e["attrs"] or "{}").get("repo", ""))) == fp and fp:
-                    if self.resolver._has_visible_or_no_facts(int(e["id"]), vis):
-                        ent_id = int(e["id"])
-                        break
+            fp = project_repository(repo)
+            if fp:
+                with self.store._lock:
+                    matches = [row for row in project_entities(self.store._conn)
+                               if fp in entity_keys(self.store._conn, row)[1]
+                               and self.resolver._has_visible_or_no_facts(row["id"], vis)]
+                if len(matches) == 1:
+                    ent_id = matches[0]["id"]
+                elif len(matches) > 1:
+                    resolution = Resolution("ambiguous", candidates=[self.resolver.brief(row, vis) for row in matches])
         if ent_id is None and project:
             resolution = self._resolve(project, vis, "project", [], None, None, client)
             if resolution.status == "resolved" and resolution.entity:
@@ -1518,31 +1526,36 @@ class ContextService:
 
     def confirm_alias(self, p: Principal, entity_id: int, alias: str) -> dict[str, Any]:
         self._require_admin(p)
-        if self.repo.entity(entity_id) is None:
-            raise NotFound()
         with self.store._tx() as c:
-            self.repo.add_alias(c, int(entity_id), alias, origin="user", confirmed=True)
-            c.execute("UPDATE ctx_entities SET confirmed = 1 WHERE id = ?", (int(entity_id),))
-        return {"entity_id": int(entity_id), "alias": alias, "confirmed": True}
+            entity = self.repo.entity(entity_id)
+            if entity is None:
+                raise NotFound()
+            resolved_id = entity["id"]
+            self.repo.add_alias(c, resolved_id, alias, origin="user", confirmed=True)
+            c.execute("UPDATE ctx_entities SET confirmed = 1 WHERE id = ?", (resolved_id,))
+        return {"entity_id": resolved_id, "alias": alias, "confirmed": True}
 
     def update_entity(
         self, p: Principal, entity_id: int, *, name: str | None = None, attrs: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._require_admin(p)
-        e = self.repo.entity(entity_id)
-        if e is None:
-            raise NotFound()
-        now = to_iso(self._now())
+        now = self._now()
         with self.store._tx() as c:
+            e = self.repo.entity(entity_id)
+            if e is None:
+                raise NotFound()
             if name:
                 nm = self._clean(name, MAX_NAME, "name")
-                c.execute("UPDATE ctx_entities SET canonical_name = ?, norm_name = ?, updated_at = ? WHERE id = ?",
-                          (nm, norm(nm), now, int(e["id"])))
-                c.execute("DELETE FROM ctx_vectors WHERE kind = 'entity' AND ref_id = ?", (int(e["id"]),))
+                if e["kind"] == "project":
+                    rename_project(c, self, e, nm, now)
+                else:
+                    c.execute("UPDATE ctx_entities SET canonical_name = ?, norm_name = ?, updated_at = ? WHERE id = ?",
+                              (nm, norm(nm), to_iso(now), int(e["id"])))
+                    c.execute("DELETE FROM ctx_vectors WHERE kind = 'entity' AND ref_id = ?", (int(e["id"]),))
             if attrs is not None:
                 merged = {**json.loads(e["attrs"] or "{}"), **attrs}
                 c.execute("UPDATE ctx_entities SET attrs = ?, updated_at = ? WHERE id = ?",
-                          (json.dumps(merged, ensure_ascii=False), now, int(e["id"])))
+                          (json.dumps(merged, ensure_ascii=False), to_iso(now), int(e["id"])))
         return {"entity_id": int(e["id"])}
 
     def merge_entities(self, p: Principal, keep: int, drop: int) -> dict[str, Any]:

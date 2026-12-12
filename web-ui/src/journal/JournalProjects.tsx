@@ -1,0 +1,355 @@
+import { useEffect, useState } from "react";
+import { ArrowRight, FolderGit2, GitMerge, GripVertical, Pencil, RefreshCw } from "lucide-react";
+import { Badge } from "../components/Badge";
+import { Banner } from "../components/Banner";
+import { Button } from "../components/Button";
+import { Card } from "../components/Card";
+import { EmptyState } from "../components/EmptyState";
+import { useViewActive } from "../components/KeepAlive";
+import { Modal } from "../components/Modal";
+import { SkeletonList } from "../components/Skeleton";
+import { useToast } from "../components/Toast";
+import { useI18n } from "../i18n";
+import { apiGet, apiPost } from "../lib/api";
+import { clientLabel, fmtTime } from "../lib/format";
+import { navigateTo } from "../router";
+import { AgentSummary } from "./AgentDialogueCard";
+import { factHash, journalEntryId, PROJECTS_HASH, type OpenMemory } from "./journalContent";
+import { TimelineRail } from "./JournalTimeline";
+import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+
+interface Project {
+  id: string;
+  name: string;
+  report_id: string | null;
+  memory_id: string | null;
+  occurred_at: string | null;
+  summary: string | null;
+  report_state: string | null;
+}
+
+interface Report {
+  id: string;
+  fact_id: number | null;
+  memory_id: string | null;
+  agent: string | null;
+  source: string;
+  client: string;
+  occurred_at: string;
+  received_at: string;
+  summary: string;
+  state: string;
+}
+
+interface ProjectClients {
+  id: string;
+  name: string;
+  clients: Report[];
+}
+
+interface ProjectDetail extends ProjectClients {
+  items: Report[];
+  has_more: boolean;
+}
+
+interface MergePreview {
+  source: ProjectClients;
+  target: ProjectClients;
+}
+
+const PAGE_SIZE = 30;
+const PROJECTS_API = "/api/admin/journal/projects";
+const DRAG_TYPE = "application/x-locket-project";
+
+const projectHash = (id: string) => `${PROJECTS_HASH}?${new URLSearchParams({ id })}`;
+const reportKey = (report: { id: string; memory_id: string | null }) =>
+  report.memory_id ? journalEntryId(report.memory_id) : report.id;
+
+function ClientReports({ clients }: { clients: Report[] }) {
+  const { t, lang } = useI18n();
+  if (!clients.length) return <p className="m-0 text-sm text-[var(--text-muted)]">{t("暂无 Agent 上报")}</p>;
+  return <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
+    {clients.map((item) => <li key={JSON.stringify([item.agent, item.source, item.client])}
+      className="space-y-1.5 py-3 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="wrap-anywhere text-sm font-medium">{item.source || item.agent}</span>
+        {item.agent && item.source && item.agent !== item.source && (
+          <span className="wrap-anywhere text-xs text-[var(--text-muted)]">{item.agent}</span>
+        )}
+        {item.client && <Badge>{clientLabel(item.client, t)}</Badge>}
+        {(item.state === "proposed" || item.state === "disputed") && <Badge tone="warn">{t("待确认")}</Badge>}
+        {item.state === "pending" && <Badge tone="warn">{t("待整理")}</Badge>}
+        {item.state === "failed" && <Badge tone="bad">{t("整理失败")}</Badge>}
+      </div>
+      <p className="m-0 text-xs text-[var(--text-muted)]">{t("上报于 {0}", fmtTime(item.received_at, lang))}</p>
+      <AgentSummary summary={item.summary} />
+    </li>)}
+  </ul>;
+}
+
+function ProjectMergeDialog({ projects, source, target, onTarget, onClose, onMerged }: {
+  projects: Project[];
+  source: string;
+  target: string;
+  onTarget: (id: string) => void;
+  onClose: () => void;
+  onMerged: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const { showError, toast } = useToast();
+  const [preview, setPreview] = useState<MergePreview | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setPreview(null);
+    setFailed(false);
+    if (!target) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ source, target });
+    apiGet<MergePreview>(`${PROJECTS_API}/merge-preview?${query}`, controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setPreview(result); })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [source, target, attempt]);
+
+  const ready = preview?.source.id === source && preview?.target.id === target;
+
+  async function confirmMerge() {
+    if (!ready || saving) return;
+    setSaving(true);
+    try {
+      const result = await apiPost<{ id: string }>(`${PROJECTS_API}/merge`, { source, target });
+      toast(t("项目已合并"));
+      onMerged(result.id);
+    } catch (error) {
+      showError(error);
+      setSaving(false);
+    }
+  }
+
+  return <Modal open onClose={() => { if (!saving) onClose(); }} title={t("合并项目")}
+    maxWidthClass="max-w-3xl" hideCloseButton={saving}
+    footer={<>
+      <Button disabled={saving} onClick={onClose}>{t("取消")}</Button>
+      <Button variant="primary" disabled={saving || !ready} onClick={() => void confirmMerge()}>{t("确认合并")}</Button>
+    </>}>
+    <div className="space-y-4">
+      <label className="block text-sm">
+        {t("合并到")}
+        <select className="lk-input mt-1 block w-full" value={target} disabled={saving}
+          onChange={(event) => onTarget(event.target.value)}>
+          <option value="">{t("选择要保留的项目")}</option>
+          {projects.filter((item) => item.id !== source).map((item) =>
+            <option key={item.id} value={item.id}>
+              {item.name} · {t(item.id.startsWith("entity:") ? "项目实体" : "历史工作项目")}
+            </option>)}
+        </select>
+      </label>
+      {failed ? <Banner tone="warn" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
+        {t("合并详情加载失败。")}
+      </Banner> : target && !ready ? <SkeletonList count={2} /> : null}
+      {ready && <div className="space-y-4">
+        <p className="m-0 text-sm">
+          {t("将「{0}」合并到「{1}」。记忆仓库会在「{1}」下显示双方的历史和后续更新。", preview.source.name, preview.target.name)}
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {([["并入的项目", preview.source], ["保留的项目", preview.target]] as const).map(([label, side]) => (
+            <Card key={label} title={side.name} subtitle={t(label)}>
+              <ClientReports clients={side.clients} />
+            </Card>
+          ))}
+        </div>
+      </div>}
+    </div>
+  </Modal>;
+}
+
+function RenameProjectDialog({ project, onClose, onRenamed }: {
+  project: ProjectClients;
+  onClose: () => void;
+  onRenamed: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const { showError, toast } = useToast();
+  const [name, setName] = useState(project.name);
+  const [saving, setSaving] = useState(false);
+  const canSave = name.trim() && name.trim() !== project.name && !saving;
+
+  async function save() {
+    if (!canSave) return;
+    setSaving(true);
+    try {
+      const result = await apiPost<{ id: string }>(`${PROJECTS_API}/rename`, { id: project.id, name: name.trim() });
+      toast(t("项目名称已更新"));
+      onRenamed(result.id);
+    } catch (error) {
+      showError(error);
+      setSaving(false);
+    }
+  }
+
+  return <Modal open title={t("重命名项目")} onClose={() => { if (!saving) onClose(); }} hideCloseButton={saving}
+    footer={<>
+      <Button onClick={onClose} disabled={saving}>{t("取消")}</Button>
+      <Button variant="primary" type="submit" form="rename-journal-project" disabled={!canSave}>{t("保存")}</Button>
+    </>}>
+    <form id="rename-journal-project" onSubmit={(event) => { event.preventDefault(); void save(); }} className="space-y-3">
+      <label className="block text-sm">
+        {t("项目名称")}
+        <input className="lk-input mt-1 block w-full" value={name} onChange={(event) => setName(event.target.value)}
+          required maxLength={60} disabled={saving} />
+      </label>
+      <p className="m-0 text-sm text-[var(--text-muted)]">{t("旧名称会保留为别名，Agent 继续使用旧名称上报时，也会归到这个项目。")}</p>
+    </form>
+  </Modal>;
+}
+
+export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChange }: {
+  projectId: string | null;
+  refreshSignal: number;
+  onOpenMemory: OpenMemory;
+  onChange: () => void;
+}) {
+  const { t, lang } = useI18n();
+  const active = useViewActive();
+  const { isHidden } = useMemoryVisibility();
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  const [page, setPage] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [merge, setMerge] = useState<{ source: string; target: string } | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [dragSource, setDragSource] = useState("");
+  const [dragTarget, setDragTarget] = useState("");
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setFailed(false);
+    const request = projectId
+      ? apiGet<ProjectDetail>(`${PROJECTS_API}/detail?${new URLSearchParams({
+          id: projectId, limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE),
+        })}`, signal).then((data) => { if (!signal.aborted) setDetail(data); })
+      : apiGet<{ items: Project[] }>(PROJECTS_API, signal)
+          .then((data) => { if (!signal.aborted) setProjects(data.items); });
+    request.catch(() => { if (!signal.aborted) setFailed(true); })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [active, attempt, page, projectId, refreshSignal]);
+
+  const visible = projects.filter((item) => !isHidden(`project:${item.id}`));
+  const timeline = detail?.items.filter((item) => !isHidden(reportKey(item))) ?? [];
+  function finishMerge(id: string) {
+    setMerge(null);
+    onChange();
+    navigateTo(projectHash(id));
+  }
+
+  function finishRename(id: string) {
+    setRenaming(false);
+    onChange();
+    navigateTo(projectHash(id));
+  }
+
+  return <div className="space-y-4">
+    <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
+      <h1 className="font-editorial m-0 text-2xl font-semibold">{projectId && detail ? detail.name : t("项目")}</h1>
+      {projectId ? <div className="flex flex-wrap gap-2">
+        {detail && !loading && !failed && <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
+          <Pencil className="h-4 w-4" aria-hidden="true" />{t("重命名项目")}
+        </Button>}
+        <Button size="sm" variant="ghost" onClick={() => navigateTo(PROJECTS_HASH)}>{t("返回项目列表")}</Button>
+      </div>
+        : <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/context?tab=handoff")}>{t("项目交接")}</Button>}
+    </header>
+    {failed ? <Banner tone="warn" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
+      <RefreshCw className="h-4 w-4" aria-hidden="true" />{t("重试")}
+    </Button>}>{t("部分项目内容加载失败")}</Banner>
+    : loading ? <SkeletonList />
+    : projectId ? detail && <>
+      <Card title={t("Agent 最近上报")}>
+        <ClientReports clients={detail.clients.filter((item) => !isHidden(reportKey(item)))} />
+      </Card>
+      {timeline.length ? <TimelineRail entries={timeline} render={(item) => (
+        <Card title={item.source || t("项目")} actions={<>
+          <Badge tone="cloud">{t("项目")}</Badge>
+          {item.fact_id && <Button size="sm" variant="ghost" onClick={() => navigateTo(factHash(item.fact_id!))}>{t("查看详情")}</Button>}
+          {item.memory_id && <Button size="sm" variant="ghost" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}
+          <HideMemoryButton id={reportKey(item)} label={item.source || detail.name} />
+        </>}>
+          <AgentSummary summary={item.summary} />
+        </Card>
+      )} /> : <EmptyState title={t("没有匹配的记录")} />}
+      {(page > 0 || detail.has_more) && <div className="flex justify-end gap-2">
+        <Button size="sm" disabled={!page} onClick={() => setPage((n) => n - 1)}>{t("上一页")}</Button>
+        <Button size="sm" disabled={!detail.has_more} onClick={() => setPage((n) => n + 1)}>{t("下一页")}</Button>
+      </div>}
+    </> : visible.length ? <>
+      {visible.length > 1 && <p className="m-0 text-sm text-[var(--text-muted)]">
+        {t("把项目拖到要保留的项目上，或点击「合并项目」。")}
+      </p>}
+      <div className="space-y-3">
+        {visible.map((item) => <div key={item.id} draggable={visible.length > 1}
+          className={`rounded-xl ${dragTarget === item.id ? "outline-2 outline-offset-2 outline-[var(--accent)]" : ""}`}
+          onDragStart={(event) => {
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData(DRAG_TYPE, item.id);
+            setDragSource(item.id);
+          }}
+          onDragEnd={() => { setDragSource(""); setDragTarget(""); }}
+          onDragOver={(event) => {
+            if (!dragSource || dragSource === item.id) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+            setDragTarget(item.id);
+          }}
+          onDragLeave={(event) => {
+            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragTarget("");
+          }}
+          onDrop={(event) => {
+            if (!dragSource) return;
+            event.preventDefault();
+            const source = event.dataTransfer.getData(DRAG_TYPE);
+            setDragSource("");
+            setDragTarget("");
+            if (source !== item.id && visible.some((project) => project.id === source)) {
+              setMerge({ source, target: item.id });
+            }
+          }}>
+          <Card title={<span className="flex items-center gap-2">
+            {visible.length > 1 && <span className="cursor-grab text-[var(--text-muted)] active:cursor-grabbing"
+              aria-hidden="true">
+              <GripVertical className="h-4 w-4" />
+            </span>}
+            {item.name}
+          </span>} actions={<>
+            {!item.id.startsWith("entity:") && <Badge>{t("历史工作项目")}</Badge>}
+            {visible.length > 1 && <Button size="sm" variant="ghost" onClick={() => setMerge({ source: item.id, target: "" })}>
+              <GitMerge className="h-4 w-4" aria-hidden="true" />{t("合并项目")}
+            </Button>}
+            <Button size="sm" variant="ghost" onClick={() => navigateTo(projectHash(item.id))}>
+              {t("查看项目")}<ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Button>
+            <HideMemoryButton id={`project:${item.id}`} label={item.name} />
+          </>}>
+            {item.report_id && !isHidden(reportKey({ id: item.report_id, memory_id: item.memory_id })) && <>
+              {item.report_state === "proposed" && <Badge tone="warn">{t("待确认")}</Badge>}
+              <AgentSummary summary={item.summary ?? undefined} />
+              {item.occurred_at && <p className="m-0 mt-2 text-xs text-[var(--text-muted)]">{fmtTime(item.occurred_at, lang)}</p>}
+            </>}
+          </Card>
+        </div>)}
+      </div>
+    </> : <EmptyState title={t("暂无项目")} icon={<FolderGit2 className="h-5 w-5" aria-hidden="true" />} />}
+    {merge && <ProjectMergeDialog projects={visible} {...merge}
+      onTarget={(target) => setMerge({ ...merge, target })} onClose={() => setMerge(null)} onMerged={finishMerge} />}
+    {renaming && detail && <RenameProjectDialog project={detail}
+      onClose={() => setRenaming(false)} onRenamed={finishRename} />}
+  </div>;
+}

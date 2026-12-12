@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.15] - 2026-12-12
+
+- Reuse project IDs, confirmed aliases, and full repository addresses when organizing Agent reports. Reconcile existing project duplicates backed by an unambiguous work-project identity or repository, and leave name-only similarities for review.
+- Drag a project onto another in the journal to preview the latest reports from each Agent client and confirm the merge. Existing history and subsequent reports use the retained project.
+- Rename a project from its details page. Retain previous names as aliases and keep the linked Agent clients and reports under the new name.
+
 ## [1.5.14] - 2026-12-12
 
 - Preserve the projects explicitly identified in structured Agent reports so confirmed progress appears in the journal overview.

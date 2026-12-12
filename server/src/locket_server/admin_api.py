@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+from . import journal_projects
 from .admin import OWNER, AdminService, OwnerOnly, UpstreamError
 from .config import (
     SESSION_COOKIE,
@@ -370,6 +371,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         limit, offset = _limit_offset({"limit": 100, **b})
         return a.get_project_detail(p, b.get("id"), limit=limit, offset=offset)
 
+    def journal_project_detail(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        limit, offset = _limit_offset(b)
+        return journal_projects.detail(s, p, _str(b, "id") or "", limit, offset)
+
     def segments(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         res = s.transcript_page(
             p, str(b.get("since", "")), str(b.get("until", "")), clamp_offset(b.get("offset", 0)),
@@ -530,6 +535,14 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/journal/timeline", journal_timeline),
         ("GET", "/journal/agents", journal_agents),
         ("GET", "/journal/project-history", project_history),
+        ("GET", "/journal/projects", lambda p, b: journal_projects.catalog(s, p)),
+        ("GET", "/journal/projects/detail", journal_project_detail),
+        ("GET", "/journal/projects/merge-preview", lambda p, b: journal_projects.preview(
+            s, p, _str(b, "source") or "", _str(b, "target") or "")),
+        ("POST", "/journal/projects/merge", lambda p, b: journal_projects.merge(
+            s, p, _str(b, "source") or "", _str(b, "target") or "")),
+        ("POST", "/journal/projects/rename", lambda p, b: journal_projects.rename(
+            s, p, _str(b, "id") or "", _str(b, "name") or "")),
         ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
             p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"))),  # fmt: skip
         ("GET", "/transcription/failures", lambda p, b: a.failed_transcriptions(p)),

@@ -16,14 +16,14 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
 from . import db_crypto
 from .connect import CLIENTS
 from .context.review import queue_voice_window, save_transcript_proposals
-from .context.schema import AGENT_SESSION_SCHEMA
+from .context.schema import AGENT_SESSION_SCHEMA, JOURNAL_PROJECT_SCHEMA
 from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .permissions import ALL_SCOPES, validate_scopes
@@ -53,7 +53,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -613,7 +613,7 @@ class Store:
             20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22, 22: _migrate_v22_to_v23,
             23: _migrate_v23_to_v24, 24: _migrate_v24_to_v25,
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
-            28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30,
+            28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30, 30: self._migrate_journal_projects,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -633,6 +633,17 @@ class Store:
         finally:
             self._conn.execute("PRAGMA foreign_keys = ON")
         return True
+
+    def _migrate_journal_projects(self, c: sqlite3.Connection) -> None:
+        from .context.project_identity import reconcile_projects
+        from .context.service import ContextService
+
+        c.executescript(JOURNAL_TABLES_SQL + JOURNAL_PROJECT_SCHEMA)
+        context = ContextService(self, UTC)
+        with self._tx() as transaction:
+            reconcile_projects(transaction, context,
+                               Principal("locket-organizer", frozenset({"owner"})), utcnow())
+            transaction.execute("PRAGMA user_version = 31")
 
     def _backup_before_migration(self) -> None:
         """升级前在数据目录的 backups/ 里留一份原样的副本,升级出问题时可以找回。"""
@@ -676,12 +687,13 @@ class Store:
             self._conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 with self._tx() as c:
+                    c.execute("DROP VIEW IF EXISTS ctx_journal_work_projects")
                     for tbl in (
                         "ctx_agent_fact_summaries", "ctx_agent_project_summaries", "ctx_agent_report_summaries", "ctx_agent_conversations",
                         "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
                         "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
-                        "ctx_aliases", "ctx_entities", "ctx_materials",
+                        "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_materials",
                     ):
                         c.execute(f"DROP TABLE IF EXISTS {tbl}")
                 self._conn.executescript(CONTEXT_SCHEMA)
@@ -3779,6 +3791,20 @@ class Store:
                 if low in aliases:
                     if not (repo_fp and row["repo_fingerprint"] and row["repo_fingerprint"] != repo_fp):
                         return row
+            from .context.repo import norm
+
+            name_key = norm(clean_proj)
+            linked = c.execute(
+                "SELECT w.*, j.entity_id FROM ctx_journal_work_projects j JOIN work_projects w ON w.id = j.work_id"
+                " JOIN ctx_entities e ON e.id = j.entity_id"
+                " JOIN ctx_work_project_links l ON l.work_id = w.id AND l.entity_id = j.entity_id"
+                " WHERE (e.norm_name = ? OR EXISTS (SELECT 1 FROM ctx_aliases a"
+                " WHERE a.entity_id = e.id AND a.norm_alias = ? AND a.confirmed = 1))"
+                " AND (? = '' OR w.repo_fingerprint IN ('', ?)) ORDER BY w.id",
+                (name_key, name_key, repo_fp, repo_fp),
+            ).fetchall()
+            if linked and len({row["entity_id"] for row in linked}) == 1:
+                return linked[0]
         elif norm_path:
             base = norm_path.rsplit("/", 1)[-1].strip()
             base_low = base.casefold()
@@ -3904,8 +3930,27 @@ class Store:
             (slug, display_name[:120], repo_fp, json.dumps(paths, ensure_ascii=False), goal[:500], now_iso, now_iso),
         )
         new_id = int(cur.lastrowid or 0)
+        if clean_proj or repo_fp:
+            self._link_new_work_project_tx(c, new_id, clean_proj, repo_fp)
         created = c.execute("SELECT * FROM work_projects WHERE id = ?", (new_id,)).fetchone()
         return self._project_dict(created)
+
+    @staticmethod
+    def _link_new_work_project_tx(c: sqlite3.Connection, work_id: int, name: str, repo: str) -> None:
+        """Apply an existing, user-confirmed project identity to a new legacy report."""
+        from .context.project_identity import entity_keys, project_entities, project_repository
+        from .context.repo import norm
+
+        key = norm(name)
+        fingerprint = project_repository(repo)
+        entities = [(e, *entity_keys(c, e)) for e in project_entities(c)]
+        by_repo = [e for e, _, repositories in entities if fingerprint and fingerprint in repositories]
+        by_name = [e for e, names, repositories in entities if key in names
+                   and (not fingerprint or not repositories or fingerprint in repositories)]
+        matches = by_repo or by_name
+        if len(matches) == 1:
+            c.execute("INSERT INTO ctx_work_project_links(work_id, entity_id) VALUES (?, ?)",
+                      (work_id, matches[0]["id"]))
 
     def resolve_or_create_project(
         self, *, project: str = "", repo: str = "", path: str = "", goal: str = "", now: datetime | None = None,

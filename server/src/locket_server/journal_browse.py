@@ -27,7 +27,14 @@ dialogues AS (
         CASE WHEN s.retry_at <> '' THEN 'failed'
              WHEN s.material_id IS NOT NULL AND s.summary = '' THEN 'pending' ELSE 'done' END AS state,
         NULL AS memory_id, m.occurred_at = m.received_at AS time_estimated, m.id AS sequence, m.body,
-        '[]' AS projects
+        (SELECT json_group_array(json_object('id', 'entity:' || linked.id, 'name', linked.canonical_name))
+         FROM (
+            SELECT DISTINCT e.id, e.canonical_name FROM ctx_evidence ev
+            JOIN ctx_facts f ON f.id = ev.fact_id JOIN ctx_fact_entities fe ON fe.fact_id = f.id
+            JOIN ctx_entities e ON e.id = fe.entity_id AND e.kind = 'project'
+            WHERE ev.material_id = m.id AND ev.role = 'supports' AND f.category = 'work'
+              AND f.state IN ('confirmed','done') AND f.sensitivity = 'normal'
+         ) linked) AS projects
     FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id AND s.session_id <> ''
     LEFT JOIN ctx_agent_conversations c ON c.material_id = m.id
     WHERE m.source_type = 'agent' AND (s.material_id IS NOT NULL OR c.material_id IS NOT NULL)
@@ -46,12 +53,12 @@ dialogues AS (
         COALESCE(s.summary, ''), CASE WHEN s.retry_at <> '' THEN 'failed'
             WHEN COALESCE(s.summary, '') = '' THEN 'pending' ELSE 'done' END,
         w.memory_id, w.occurred_at_source = 'ingested_fallback', w.id, COALESCE(m.text, w.summary),
-        CASE WHEN p.id IS NOT NULL THEN json_array(json_object(
-            'id', CAST(p.id AS TEXT), 'name', COALESCE(NULLIF(p.display_name, ''), p.name)
+        CASE WHEN p.work_id IS NOT NULL THEN json_array(json_object(
+            'id', p.project_id, 'name', p.name
         )) ELSE '[]' END
     FROM work_updates w LEFT JOIN work_agent_session_summaries s ON s.update_id = w.id
     LEFT JOIN memories m ON m.id = w.memory_id
-    LEFT JOIN work_projects p ON p.id = w.project_id
+    LEFT JOIN ctx_journal_work_projects p ON p.work_id = w.project_id
     WHERE ? AND w.source_name <> 'owner' AND w.session_id <> '' AND w.report_kind = 'turn'
 )
 """
@@ -86,20 +93,40 @@ project_links AS (
     JOIN ctx_fact_entities fe ON fe.fact_id = f.id
     JOIN ctx_entities p ON p.id = fe.entity_id AND p.kind = 'project'
     WHERE m.source_type = 'agent' AND (? OR f.sensitivity = 'normal')
-), explicit_projects AS (
-    SELECT m.id AS material_id, json_extract(ref.value, '$.name') AS project,
-        NULL AS fact_id, max(COALESCE(json_extract(report.value, '$.event_at'), m.occurred_at)) AS occurred_at
+), reported_roots(id, root, next_id) AS (
+    SELECT id, id, merged_into FROM ctx_entities WHERE kind = 'project'
+    UNION
+    SELECT r.id, e.id, e.merged_into FROM reported_roots r JOIN ctx_entities e ON e.id = r.next_id
+), explicit_refs AS (
+    SELECT m.id AS material_id, COALESCE(json_extract(report.value, '$.event_at'), m.occurred_at) AS occurred_at,
+        json_extract(ref.value, '$.id') AS ref_id, json_extract(ref.value, '$.name') AS ref_name,
+        (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(p.canonical_name) END FROM ctx_entities p
+         WHERE p.status = 'active' AND p.kind = 'project'
+           AND ((json_extract(ref.value, '$.id') IS NOT NULL AND p.id IN (
+                    SELECT root FROM reported_roots WHERE id = json_extract(ref.value, '$.id') AND next_id IS NULL))
+                OR (json_extract(ref.value, '$.id') IS NULL AND (
+                    p.canonical_name = trim(json_extract(ref.value, '$.name')) COLLATE NOCASE OR EXISTS (
+                        SELECT 1 FROM ctx_aliases a WHERE a.entity_id = p.id AND a.confirmed = 1
+                        AND a.alias = trim(json_extract(ref.value, '$.name')) COLLATE NOCASE))))
+           AND (? OR NOT EXISTS (
+                SELECT 1 FROM ctx_fact_entities fe JOIN ctx_facts f ON f.id = fe.fact_id
+                WHERE fe.entity_id = p.id GROUP BY fe.entity_id HAVING MIN(f.sensitivity = 'sensitive') = 1
+           ))) AS canonical_name
     FROM ctx_materials m JOIN json_each(m.reported_items) report
     JOIN json_each(report.value, '$.entities') ref
     WHERE m.source_type = 'agent' AND json_extract(ref.value, '$.kind') = 'project'
-        AND length(trim(json_extract(ref.value, '$.name'))) > 0
-        AND NOT EXISTS (SELECT 1 FROM project_links l WHERE l.material_id = m.id AND (
-            l.entity_id = json_extract(ref.value, '$.id')
-            OR lower(trim(l.project)) = lower(trim(json_extract(ref.value, '$.name')))
+), explicit_projects AS (
+    SELECT r.material_id, COALESCE(r.canonical_name, r.ref_name) AS project,
+        NULL AS fact_id, max(r.occurred_at) AS occurred_at
+    FROM explicit_refs r
+    WHERE length(trim(COALESCE(r.canonical_name, r.ref_name))) > 0
+        AND NOT EXISTS (SELECT 1 FROM project_links l WHERE l.material_id = r.material_id AND (
+            l.entity_id = r.ref_id
+            OR lower(trim(l.project)) = lower(trim(COALESCE(r.canonical_name, r.ref_name)))
             OR EXISTS (SELECT 1 FROM ctx_aliases a WHERE a.entity_id = l.entity_id AND a.confirmed = 1
-                AND a.alias = trim(json_extract(ref.value, '$.name')) COLLATE NOCASE)
+                AND a.alias = trim(r.ref_name) COLLATE NOCASE)
         ))
-    GROUP BY m.id, lower(trim(json_extract(ref.value, '$.name')))
+    GROUP BY r.material_id, lower(trim(COALESCE(r.canonical_name, r.ref_name)))
 ), report_projects AS (
     SELECT material_id, project, fact_id, occurred_at FROM project_links WHERE position = 1
     UNION ALL SELECT material_id, project, fact_id, occurred_at FROM explicit_projects
@@ -130,8 +157,8 @@ project_links AS (
     UNION ALL
     SELECT 'w:' || w.id, w.source_name, w.source_name,
         CASE WHEN p.id IS NOT NULL THEN 'project' ELSE 'unclassified' END,
-        COALESCE(lower(trim(p.name)), ''),
-        COALESCE(NULLIF(p.display_name, ''), p.name, ws.topic, ''),
+        COALESCE(lower(trim(CASE WHEN j.entity_id IS NOT NULL THEN j.name ELSE p.name END)), ''),
+        COALESCE(j.name, ws.topic, ''),
         w.occurred_at, w.ingested_at,
         COALESCE(ws.summary, ''),
         COALESCE(m.text, w.summary),
@@ -139,6 +166,7 @@ project_links AS (
              THEN CASE WHEN ws.retry_at <> '' THEN 'failed' ELSE 'pending' END ELSE 'done' END,
         NULL, w.memory_id, w.occurred_at_source = 'ingested_fallback'
     FROM work_updates w LEFT JOIN work_projects p ON p.id = w.project_id
+    LEFT JOIN ctx_journal_work_projects j ON j.work_id = w.project_id
     LEFT JOIN memories m ON m.id = w.memory_id
     LEFT JOIN work_agent_session_summaries ws ON ws.update_id = w.id
     WHERE ? AND w.source_name <> 'owner'
@@ -190,15 +218,23 @@ def agent_index(
     all_categories = _can_read_materials(principal)
     params = [
         sensitive, all_categories, memory and kind == "dialogue", sensitive, work and (memory or not mcp),
-        sensitive, sensitive, all_categories, sensitive,
+        sensitive, sensitive, sensitive, all_categories, sensitive,
         work and (memory or not mcp), work, memory,
     ]
-    sql = "WITH " + DIALOGUE_ROWS + ", " + AGENT_ROWS
+    sql = "WITH RECURSIVE " + DIALOGUE_ROWS + ", " + AGENT_ROWS
     conditions = []
     for name, value in (("agent", agent), ("kind", kind), ("topic", topic)):
         if value is not None and (name == "topic" or value):
-            conditions.append(f"{name} = ?")
-            params.append(value)
+            if name == "topic" and kind == "project":
+                conditions.append("""(topic = ? OR EXISTS (
+                    SELECT 1 FROM ctx_entities p JOIN ctx_aliases a ON a.entity_id = p.id
+                    WHERE p.kind = 'project' AND p.status = 'active' AND a.confirmed = 1
+                    AND lower(trim(a.alias)) = ? AND lower(trim(p.canonical_name)) = entries.topic
+                ))""")
+                params.extend((value, value))
+            else:
+                conditions.append(f"{name} = ?")
+                params.append(value)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     if topic is not None:
         if kind == "dialogue" and not agent and len(service.store._query(
@@ -274,11 +310,11 @@ SELECT CASE WHEN m.id IS NOT NULL THEN 'm:' || m.id ELSE 'w:' || w.id END AS id,
     w.occurred_at, CASE WHEN w.project_id IS NOT NULL THEN 'project' ELSE 'agent' END AS kind,
     CASE WHEN w.source_name = 'owner' THEN w.summary ELSE COALESCE(ws.summary, '') END,
     w.source_name, w.ingested_at, NULLIF(w.source_name, 'owner'),
-    CASE WHEN p.id IS NOT NULL THEN json_array(json_object(
-        'id', CAST(p.id AS TEXT), 'name', COALESCE(NULLIF(p.display_name, ''), p.name)
+    CASE WHEN p.work_id IS NOT NULL THEN json_array(json_object(
+        'id', p.project_id, 'name', p.name
     )) ELSE '[]' END, NULL
 FROM work_updates w LEFT JOIN memories m ON m.id = w.memory_id
-LEFT JOIN work_projects p ON p.id = w.project_id
+LEFT JOIN ctx_journal_work_projects p ON p.work_id = w.project_id
 LEFT JOIN work_agent_session_summaries ws ON ws.update_id = w.id WHERE ?
     AND (w.report_kind <> 'turn' OR w.session_id = '' OR w.source_name = 'owner')
 """
@@ -398,6 +434,13 @@ def timeline(
         clauses.append(f"""(
             EXISTS (SELECT 1 FROM memory_tags mt WHERE 'm:' || mt.memory_id = feed.id AND mt.type = ?
                     AND mt.value = ? COLLATE NOCASE)
+            OR (? = 'topic' AND EXISTS (
+                SELECT 1 FROM json_each(projects) project
+                WHERE json_extract(project.value, '$.name') = ? COLLATE NOCASE OR EXISTS (
+                    SELECT 1 FROM ctx_aliases a WHERE a.confirmed = 1 AND a.alias = ? COLLATE NOCASE
+                      AND 'entity:' || a.entity_id = json_extract(project.value, '$.id')
+                )
+            ))
             OR EXISTS (
                 SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
                 JOIN ctx_facts visible ON visible.id = fe.fact_id
@@ -410,7 +453,7 @@ def timeline(
                   ))
             )
         )""")
-        params.extend([tag_type, value, *filter_params, entity_kind, tag_type, value, value])
+        params.extend([tag_type, value, tag_type, value, value, *filter_params, entity_kind, tag_type, value, value])
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     rows = service.store._query(
         "WITH " + DIALOGUE_ROWS + ", feed(id, occurred_at, kind, body, source, received_at, agent, projects, dialogue) AS ("

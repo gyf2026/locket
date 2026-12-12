@@ -128,11 +128,13 @@ class ContextRepo:
 
     def entity(self, entity_id: int) -> sqlite3.Row | None:
         """跟随合并重定向,返回最终的活跃实体。"""
-        seen = 0
+        seen = set()
         row = self.one("SELECT * FROM ctx_entities WHERE id = ?", (entity_id,))
-        while row is not None and row["status"] == "merged" and row["merged_into"] and seen < 10:
+        while row is not None and row["status"] == "merged":
+            if row["id"] in seen or row["merged_into"] is None:
+                return None
+            seen.add(row["id"])
             row = self.one("SELECT * FROM ctx_entities WHERE id = ?", (row["merged_into"],))
-            seen += 1
         return row
 
     def aliases(self, entity_id: int) -> list[sqlite3.Row]:

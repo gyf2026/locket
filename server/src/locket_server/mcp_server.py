@@ -319,6 +319,7 @@ def _context_tools(
         description="提交观察。items(text)与 text 都会先写成待整理材料,由 Locket 统一经整理模型复核后才入库,**不保证立即可查**。"
         "items 是结构化提示列表,每项: type(goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note)、"
         "statement(一句话,建议≤200字、准确要素齐全、不含密钥与代码原文)、entities(涉及的人/项目/地点,字符串或{name,kind,id})、"
+        "项目实体使用 kind='project'；已知 Locket 项目 ID 时沿用 ID。已知完整版本库地址时可传 attrs.repo，重复上报使用同一地址。"
         "event_at(任务更新填实际完成时间,其他事件填真实发生时间,不得晚于现在)、due_at(约定或截止时间,可以在未来)、topic_key(同一件事的稳定标识,改期/更新时保持不变)、"
         "sensitivity(normal/sensitive)。text 为自由文本材料,不限字数。后端不校验/不拒收/不硬截断 200 字,它只是提示词软标准。"
         "单个会话的跟进用 report_kind='conversation'，按规范提供具体 session_title（有原会话标题就沿用）。"

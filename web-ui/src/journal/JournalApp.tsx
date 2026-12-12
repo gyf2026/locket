@@ -13,7 +13,8 @@ import { navigateTo, type ParsedRoute } from "../router";
 import { AgentMaterialsView } from "./AgentMaterialsView";
 import { AskView } from "./AskView";
 import { ContextView } from "./ContextView";
-import { JournalProjects, JournalTodos } from "./JournalCatalogs";
+import { JournalTodos } from "./JournalCatalogs";
+import { JournalProjects } from "./JournalProjects";
 import { JournalPeople, JournalReview } from "./JournalReview";
 import { JournalOverview } from "./JournalOverview";
 import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawer";
@@ -156,7 +157,8 @@ export function JournalApp({
       case "todos":
         return <JournalTodos refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
       case "projects":
-        return <JournalProjects key={r.hash} projectId={r.params.get("id")} refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
+        return <JournalProjects key={r.hash} projectId={r.params.get("id")} refreshSignal={combinedRefresh}
+          onOpenMemory={openMemory} onChange={onOrganized} />;
       case "conversations":
         return <JournalTimeline key={r.hash} view={r.view} params={r.params} refreshSignal={combinedRefresh}
           onInspect={handleInspect} />;

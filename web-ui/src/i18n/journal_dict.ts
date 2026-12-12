@@ -1,6 +1,23 @@
 // Mode-specific strings for Journal ("记忆仓库").
 // Wave 2 workers may add Journal-only keys here.
 export const JOURNAL_UI: Record<string, string> = {
+  "Agent 最近上报": "Latest Agent reports",
+  "暂无 Agent 上报": "No Agent reports yet",
+  "整理失败": "Organizing failed",
+  "上报于 {0}": "Reported {0}",
+  "合并项目": "Merge projects",
+  "合并到": "Merge into",
+  "选择要保留的项目": "Choose the project to keep",
+  "项目实体": "Agent project",
+  "重命名项目": "Rename project",
+  "项目名称已更新": "Project name updated",
+  "旧名称会保留为别名，Agent 继续使用旧名称上报时，也会归到这个项目。": "The old name will remain an alias. Agent reports using it will still go to this project.",
+  "历史工作项目": "Historical work project",
+  "合并详情加载失败。": "Could not load merge details.",
+  "将「{0}」合并到「{1}」。记忆仓库会在「{1}」下显示双方的历史和后续更新。": "Merge “{0}” into “{1}”. The journal will show both projects' history and future updates under “{1}”.",
+  "并入的项目": "Project to merge",
+  "保留的项目": "Project to keep",
+  "把项目拖到要保留的项目上，或点击「合并项目」。": "Drag a project onto the one you want to keep, or select Merge projects.",
   "工作交流": "Work chat",
   "会议": "Meeting",
   "闲聊": "Small talk",

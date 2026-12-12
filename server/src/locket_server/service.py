@@ -782,8 +782,11 @@ class MemoryService:
             report = self.store.get_work_update(item["report_id"])
             if not report or report["project_id"] != proj["id"] or from_iso(report["occurred_at"]) < since:
                 continue
+            journal = self.store._query(
+                "SELECT project_id, name FROM ctx_journal_work_projects WHERE work_id = ?", (proj["id"],),
+            )[0]
             items.append({
-                "project_id": proj["id"], "project": proj["display_name"] or proj["name"],
+                "project_id": proj["id"], "journal_project_id": journal["project_id"], "project": journal["name"],
                 "project_slug": proj["slug"],
                 "summary": item["summary"],
                 "occurred_at": self._local_iso(report["occurred_at"]), "source": report["source_name"],

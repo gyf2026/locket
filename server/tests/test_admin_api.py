@@ -994,6 +994,109 @@ def test_project_timeline_rows_link_to_their_agent_and_project_collections(rt: R
     assert [row["summary"] for row in legacy_project["updates"]] == ["旧版项目已交付"]
 
 
+def test_journal_project_merge_unifies_preview_history_and_future_reports(rt: Runtime) -> None:
+    from locket_server.context.organizer import ContextOrganizer
+    from locket_server.llm import ChatReply
+
+    now = utcnow()
+    ctx = rt.service.context
+    agent = Principal("antigravity-mac", frozenset({"read", "write"}))
+    rt.store.add_token(agent.name, sorted(agent.scopes), client="antigravity")
+
+    class EchoProgress:
+        def __init__(self, statement: str) -> None:
+            self.statement = statement
+
+        def chat(self, messages) -> ChatReply:
+            import json
+
+            return ChatReply(json.dumps({"items": [{
+                "type": "progress", "report_index": 0, "statement": self.statement, "snippet": self.statement,
+                "confidence": 1, "evidence_kind": "direct",
+            }]}))
+
+    def report(statement: str, entity: dict, *, organize: bool = True) -> None:
+        ctx.report(agent, client="Antigravity Mac", items=[
+            {"type": "progress", "statement": statement, "entities": [{"kind": "project", **entity}]},
+        ])
+        if organize:
+            assert ContextOrganizer(ctx, EchoProgress(statement)).run_once()["organized"] == 1
+
+    work = rt.store.add_work_update(
+        source_name="codex-win", client_type="codex", project="旧项目", summary="Windows 历史进展",
+        occurred_at=now - timedelta(minutes=1),
+    )
+    report("Mac 已确认进展", {"name": "新项目"})
+    report("Mac 最新上报，等待整理", {"name": "新项目"}, organize=False)
+    client = local(rt)
+    path = "/api/admin/journal/projects"
+    cards = client.get(path).json()["items"]
+    source = str(work["project_id"])
+    target = next(card["id"] for card in cards if card["name"] == "新项目")
+    selection = {"source": source, "target": target}
+
+    response = client.get(f"{path}/merge-preview", params=selection)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert [(r["agent"], r["client"], r["summary"]) for r in preview["source"]["clients"]] == [
+        ("codex-win", "codex", "Windows 历史进展"),
+    ]
+    assert [(r["agent"], r["client"], r["summary"], r["state"]) for r in preview["target"]["clients"]] == [
+        (agent.name, "antigravity", "Mac 最新上报，等待整理", "pending"),
+    ]
+    assert {card["id"] for card in client.get(path).json()["items"]} == {source, target}
+    assert client.post(f"{path}/merge", json=selection).status_code == 403
+    response = client.post(f"{path}/merge", json=selection, headers=W)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"id": target, "name": "新项目"}
+    assert client.post(f"{path}/merge", json=selection, headers=W).status_code == 400
+
+    # Process the queued report, then publish using the old name and the old work-report entry point.
+    assert ContextOrganizer(ctx, EchoProgress("Mac 最新上报，等待整理")).run_once()["organized"] == 1
+    report("旧项目名称的后续 MCP 上报", {"name": "旧项目"})
+    later = rt.store.add_work_update(source_name="codex-win", project="旧项目", summary="旧项目后续工作更新",
+                                     occurred_at=utcnow())
+    rt.store.add_work_update(source_name="codex-win", project="新项目", summary="新名称的旧版客户端上报",
+                             occurred_at=utcnow())
+    cards = client.get(path).json()["items"]
+    assert [(card["id"], card["name"]) for card in cards] == [(target, "新项目")]
+    history = client.get(f"{path}/detail", params={"id": source}).json()
+    assert history["id"] == target
+    assert {item["summary"] for item in history["items"]} == {
+        "Windows 历史进展", "Mac 已确认进展", "Mac 最新上报，等待整理", "旧项目名称的后续 MCP 上报",
+        "旧项目后续工作更新", "新名称的旧版客户端上报",
+    }
+    assert {item["agent"] for item in history["clients"]} == {agent.name, "codex-win"}
+    timeline = client.get("/api/admin/journal/timeline", params={"topic": "新项目"}).json()["items"]
+    assert len(timeline) == 6
+    assert later["memory_id"] in {item["id"] for item in timeline}
+    assert all(item["projects"] == [{"id": target, "name": "新项目"}] for item in timeline)
+    agents = client.get("/api/admin/journal/agents", params={"agent": "codex-win"}).json()["items"]
+    assert [(item["kind"], item["title"]) for item in agents] == [("project", "新项目")]
+    renamed = client.post(f"{path}/rename", headers=W, json={"id": target, "name": "自定义项目"})
+    assert renamed.json() == {"id": target, "name": "自定义项目"}
+    report("用改名前名称提交的更新", {"name": "新项目"}, organize=False)
+    pending = client.get("/api/admin/journal/agents", params={"agent": agent.name, "kind": "project"}).json()["items"]
+    assert {item["title"] for item in pending} == {"自定义项目"}
+    assert ContextOrganizer(ctx, EchoProgress("用改名前名称提交的更新")).run_once()["organized"] == 1
+    report("用已合并名称提交的更新", {"name": "旧项目"})
+    report("用旧项目 ID 提交的更新", {"id": int(target.split(":")[1])})
+    rt.store.add_work_update(source_name="codex-win", project="自定义项目", summary="自定义名称下的客户端上报",
+                             occurred_at=utcnow())
+    renamed_history = client.get(f"{path}/detail", params={"id": target}).json()
+    assert renamed_history["name"] == "自定义项目"
+    assert {item["agent"] for item in renamed_history["clients"]} == {agent.name, "codex-win"}
+    renamed_timeline = client.get("/api/admin/journal/timeline", params={"topic": "新项目"}).json()["items"]
+    assert len(renamed_timeline) == 10
+    assert all(item["projects"] == [{"id": target, "name": "自定义项目"}] for item in renamed_timeline)
+    review = rt.store._query("SELECT id FROM ctx_project_reviews WHERE status = 'merged'")[0]
+    assert client.post("/api/admin/context/review/project", headers=W,
+                       json={"id": review["id"], "action": "undo"}).status_code == 200
+    restored = client.get(f"{path}/detail", params={"id": source}).json()
+    assert restored["name"] == "旧项目"
+    assert {item["summary"] for item in restored["items"]} == {"Windows 历史进展", "旧项目后续工作更新"}
+
+
 def test_agent_index_limits_preview_to_latest_per_topic_and_keeps_history(rt: Runtime) -> None:
     now = utcnow()
     agent = Principal("agent-a", frozenset({"read", "write", "sensitive:write"}))

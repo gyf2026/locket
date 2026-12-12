@@ -124,7 +124,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       excerpt: item.summary,
       time: item.occurred_at,
       source: item.source,
-      open: () => navigateTo(`${PROJECTS_HASH}?id=${item.project_id}`),
+      open: () => navigateTo(`${PROJECTS_HASH}?${new URLSearchParams({ id: item.journal_project_id ?? String(item.project_id) })}`),
     })),
     ...(data.projectFacts ?? []).flatMap((item) => {
       const project = item.entities.find((entity) => entity.kind === "project");

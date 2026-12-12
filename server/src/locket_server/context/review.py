@@ -144,6 +144,7 @@ def save_transcript_proposals(c: sqlite3.Connection, proposals: list, now: datet
 
 def suggest_project(c: sqlite3.Connection, project_id: int, related_id: Any, reason: str,
                     now: datetime, *, allow_similarity: bool) -> None:
+    from .project_reports import project_name_key
     from .resolver import _jaccard
 
     project = c.execute(
@@ -158,7 +159,10 @@ def suggest_project(c: sqlite3.Connection, project_id: int, related_id: Any, rea
     for other in others:
         if type(related_id) is int and related_id == other["id"] and reason:
             explanation = reason
-        elif allow_similarity and min(len(project[0]), len(other[1])) >= 4 and _jaccard(project[0], other[1]) >= 0.65:
+        elif allow_similarity and (
+            project_name_key(project[0]) == project_name_key(other[1])
+            or min(len(project[0]), len(other[1])) >= 4 and _jaccard(project[0], other[1]) >= 0.65
+        ):
             explanation = ""
         else:
             continue
@@ -354,14 +358,18 @@ def decide_project(ctx: ContextService, p: Principal, review_id: int, action: st
 
 def merge_project_entities(ctx: ContextService, p: Principal, keep: int, drop: int) -> None:
     with ctx.store._tx() as c:
-        now = ctx._now()
-        c.execute(
-            "INSERT OR IGNORE INTO ctx_project_reviews(keep_id, drop_id, reason, created_at) VALUES (?, ?, '', ?)",
-            (keep, drop, to_iso(now)),
-        )
-        review_id = c.execute("SELECT id FROM ctx_project_reviews WHERE keep_id = ? AND drop_id = ?",
-                              (keep, drop)).fetchone()[0]
-        _apply_project_merge(c, ctx, p, review_id, keep, drop, now)
+        merge_project_entities_tx(c, ctx, p, keep, drop, ctx._now())
+
+
+def merge_project_entities_tx(c: sqlite3.Connection, ctx: ContextService, p: Principal,
+                              keep: int, drop: int, now: datetime) -> None:
+    c.execute(
+        "INSERT OR IGNORE INTO ctx_project_reviews(keep_id, drop_id, reason, created_at) VALUES (?, ?, '', ?)",
+        (keep, drop, to_iso(now)),
+    )
+    review_id = c.execute("SELECT id FROM ctx_project_reviews WHERE keep_id = ? AND drop_id = ?",
+                          (keep, drop)).fetchone()[0]
+    _apply_project_merge(c, ctx, p, review_id, keep, drop, now)
 
 
 def _apply_project_merge(c: sqlite3.Connection, ctx: ContextService, p: Principal, review_id: int,
@@ -380,21 +388,38 @@ def _apply_project_merge(c: sqlite3.Connection, ctx: ContextService, p: Principa
 
 def _merge_project(c: sqlite3.Connection, ctx: ContextService, keep: int, drop: int, now: datetime) -> dict[str, Any]:
     from ..service import InvalidInput
+    from .project_identity import project_repository
+    from .repo import norm
 
-    old_aliases = {r["norm_alias"] for r in c.execute("SELECT norm_alias FROM ctx_aliases WHERE entity_id = ?", (keep,))}
+    if keep != drop:
+        for entity in c.execute("SELECT id, attrs FROM ctx_entities WHERE id IN (?, ?) AND status = 'active'",
+                                (keep, drop)).fetchall():
+            repository = project_repository(json.loads(entity["attrs"] or "{}").get("repo"))
+            if repository:
+                ctx.repo.add_alias(c, entity["id"], repository, origin="project_repository", confirmed=True)
+    old_aliases = {r["norm_alias"]: r["confirmed"] for r in c.execute(
+        "SELECT norm_alias, confirmed FROM ctx_aliases WHERE entity_id = ?", (keep,),
+    )}
     old_links = {r[0] for r in c.execute("SELECT fact_id FROM ctx_fact_entities WHERE entity_id = ?", (keep,))}
     aliases = [dict(r) for r in c.execute(
         "SELECT alias, norm_alias, origin, confirmed FROM ctx_aliases WHERE entity_id = ?", (drop,),
     )]
     links = [r[0] for r in c.execute("SELECT fact_id FROM ctx_fact_entities WHERE entity_id = ?", (drop,))]
+    drop_name = c.execute("SELECT norm_name FROM ctx_entities WHERE id = ?", (drop,)).fetchone()
     try:
         ctx.repo.merge_entities(c, keep, drop, now, confirm_keep=False)
     except ValueError as err:
         raise InvalidInput(str(err)) from None
+    confirmed_names = {a["norm_alias"] for a in aliases if a["confirmed"]}
+    confirmed_names.add(norm(drop_name[0]))
+    promoted = sorted(name for name in confirmed_names if old_aliases.get(name) == 0)
+    c.executemany("UPDATE ctx_aliases SET confirmed = 1 WHERE entity_id = ? AND norm_alias = ?",
+                  [(keep, name) for name in promoted])
     copied = [dict(r) for r in c.execute(
         "SELECT alias, norm_alias, origin, confirmed FROM ctx_aliases WHERE entity_id = ?", (keep,),
     ) if r["norm_alias"] not in old_aliases]
-    return {"aliases": aliases, "copied": copied, "links": links, "added": sorted(set(links) - old_links)}
+    return {"aliases": aliases, "copied": copied, "promoted": promoted, "links": links,
+            "added": sorted(set(links) - old_links)}
 
 
 def _undo_project(c: sqlite3.Connection, keep: int, drop: int, snapshot: dict, now: datetime) -> None:
@@ -409,6 +434,8 @@ def _undo_project(c: sqlite3.Connection, keep: int, drop: int, snapshot: dict, n
             "DELETE FROM ctx_aliases WHERE entity_id = ? AND norm_alias = ? AND alias = ? AND origin = ? AND confirmed = ?",
             (keep, alias["norm_alias"], alias["alias"], alias["origin"], alias["confirmed"]),
         )
+    c.executemany("UPDATE ctx_aliases SET confirmed = 0 WHERE entity_id = ? AND norm_alias = ?",
+                  [(keep, name) for name in snapshot.get("promoted", [])])
     c.executemany(
         "INSERT OR IGNORE INTO ctx_aliases(entity_id, alias, norm_alias, origin, confirmed) VALUES (?, ?, ?, ?, ?)",
         [(drop, a["alias"], a["norm_alias"], a["origin"], a["confirmed"]) for a in snapshot["aliases"]],

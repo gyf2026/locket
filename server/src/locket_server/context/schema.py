@@ -25,6 +25,26 @@ FACT_TYPE_CATEGORY = {
 FACT_TYPES = tuple(FACT_TYPE_CATEGORY)
 FACT_CATEGORIES = tuple(dict.fromkeys(FACT_TYPE_CATEGORY.values()))
 
+JOURNAL_PROJECT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ctx_work_project_links (
+    work_id INTEGER PRIMARY KEY REFERENCES work_projects(id) ON DELETE CASCADE,
+    entity_id INTEGER NOT NULL REFERENCES ctx_entities(id)
+);
+CREATE VIEW IF NOT EXISTS ctx_journal_work_projects AS
+WITH RECURSIVE chain(work_id, entity_id, next_id) AS (
+    SELECT l.work_id, e.id, e.merged_into FROM ctx_work_project_links l
+    JOIN ctx_entities e ON e.id = l.entity_id
+    UNION
+    SELECT chain.work_id, e.id, e.merged_into FROM chain JOIN ctx_entities e ON e.id = chain.next_id
+)
+SELECT p.id AS work_id, e.id AS entity_id,
+    COALESCE('entity:' || e.id, CAST(p.id AS TEXT)) AS project_id,
+    COALESCE(e.canonical_name, NULLIF(p.display_name, ''), p.name) AS name
+FROM work_projects p
+LEFT JOIN chain ON chain.work_id = p.id AND chain.next_id IS NULL
+LEFT JOIN ctx_entities e ON e.id = chain.entity_id AND e.status = 'active';
+"""
+
 AGENT_SESSION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ctx_agent_report_summaries (
     material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
@@ -264,4 +284,4 @@ CREATE TABLE IF NOT EXISTS ctx_agent_conversations (
     topic TEXT NOT NULL,
     summary TEXT NOT NULL
 );
-""" + AGENT_SESSION_SCHEMA
+""" + AGENT_SESSION_SCHEMA + JOURNAL_PROJECT_SCHEMA

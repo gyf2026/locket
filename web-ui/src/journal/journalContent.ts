@@ -13,6 +13,7 @@ export interface JournalPage<T> {
 
 export interface FocusItem {
   project_id: number;
+  journal_project_id?: string;
   project: string;
   summary: string;
   occurred_at: string;

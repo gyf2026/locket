@@ -600,6 +600,8 @@ def _prompt_zh(
         lines.append("- 接入后按当前任务需要查询 Locket，只读取所需的授权数据。")
     if can_write_any:
         lines.append("- 收到 `initial_history_backfill` 时，按待办中的时间窗和范围补报。")
+    if can_work_write:
+        lines.append("- 上报项目时使用 `entities[].kind='project'`。已有 Locket 项目 ID 则沿用；已知完整仓库地址则填写 `entities[].attrs.repo`。")
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
@@ -733,6 +735,8 @@ def _prompt_en(
         lines.append("- Look up only the authorized Locket data needed for the current task.")
     if can_write_any:
         lines.append("- If you receive `initial_history_backfill`, follow the action’s time window and scope.")
+    if can_work_write:
+        lines.append("- Use `entities[].kind='project'` for project reports. Reuse the Locket project ID when known and include the full repository address in `entities[].attrs.repo` when available.")
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
