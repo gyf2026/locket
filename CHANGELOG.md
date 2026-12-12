@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.14] - 2026-12-12
+
+- Preserve the projects explicitly identified in structured Agent reports so confirmed progress appears in the journal overview.
+- Restore missing project links on existing reports when the saved evidence identifies the original report item, preserving each fact's review state.
+- Use the project's display name in the overview so renamed projects can share a single entry with their newer progress.
+
 ## [1.5.13] - 2026-12-12
 
 - Restrict transcript correction proposals to key proper nouns (people, projects, products, places, organizations, terminology) instead of prompting for ordinary typos, homophones, or colloquial wording.
