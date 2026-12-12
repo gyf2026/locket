@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
@@ -139,6 +140,56 @@ def test_organizer_receives_known_entities_and_proposes_attrs_and_aliases(svc):
     assert attrs["repo"] == "github.com/x/locket" and attrs["lang"] == "Python"
     aliases = {(a["alias"], a["origin"], a["confirmed"]) for a in svc.repo.aliases(eid)}
     assert aliases == {("LocketApp", "organizer", 0), ("小L", "organizer", 0)}
+
+
+def test_structured_report_keeps_project_when_model_downgrades_entity(svc):
+    with svc.store._tx() as c:
+        wrong = svc.repo.create_entity(c, kind="other", name="Locket", now=NOW)
+    statement = "Locket 已发布 1.5.13"
+    svc.report(A, items=[
+        {"type": "progress", "statement": statement, "entities": [{"name": "Locket项目", "kind": "project"}]},
+        {"type": "progress", "statement": "另一项目上线", "entities": [{"name": "另一项目", "kind": "project"}]},
+    ])
+    chat = FakeChat({"items": [{
+        "type": "progress", "statement": "已发布 1.5.13", "snippet": statement,
+        "confidence": 0.98, "evidence_kind": "direct",
+        "entities": [{"id": wrong, "name": "Locket", "kind": "other"},
+                     {"name": "Antigravity", "kind": "other"}],
+    }]})
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    hit, = svc.query_facts(A, types=["progress"], states=["confirmed"])["hits"]
+    assert {(ref["name"], ref["kind"]) for ref in hit["entities"]} == {
+        ("Locket项目", "project"), ("Antigravity", "other"),
+    }
+
+
+def test_v29_migration_restores_evidenced_project_without_confirming_suggestion(svc):
+    statement = "Locket 已发布 1.5.13"
+    svc.report(A, items=[
+        {"type": "progress", "statement": statement, "entities": [{"name": "Locket项目", "kind": "project"}]},
+        {"type": "progress", "statement": "另一项目上线", "entities": [{"name": "另一项目", "kind": "project"}]},
+    ])
+    chat = FakeChat({"items": [
+        {"type": "progress", "statement": "核对 1.5.13", "snippet": statement,
+         "entities": [{"name": "Locket", "kind": "other"}]},
+        {"type": "progress", "statement": "准备发布到测试环境", "snippet": "已上线",
+         "entities": [{"name": "未匹配", "kind": "other"}]},
+    ]})
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    store = svc.store
+    with store._tx() as c:
+        wrong = svc.repo.create_entity(c, kind="other", name="Locket", now=NOW)
+        c.execute("UPDATE ctx_fact_entities SET entity_id = ? WHERE fact_id = 1", (wrong,))
+        c.execute("PRAGMA user_version = 29")
+    store.close()
+    with closing(Store(store.db_path, store.audio_dir)) as upgraded:
+        fixed = ContextService(upgraded, TZ, now_fn=lambda: NOW)
+        by_id = {hit["id"]: hit for hit in fixed.query_facts(A, types=["progress"])["hits"]}
+        assert by_id[1]["state"] == "proposed"
+        assert [(ref["name"], ref["kind"]) for ref in by_id[1]["entities"]] == [("Locket项目", "project")]
+        assert [(ref["name"], ref["kind"]) for ref in by_id[2]["entities"]] == [("未匹配", "other")]
+        assert upgraded._query("PRAGMA user_version")[0][0] == 30
+        assert upgraded._query("PRAGMA foreign_key_check") == []
 
 
 def test_permission_washing_category_blocked(svc):

@@ -293,5 +293,7 @@ def test_recent_focus_validates_reports_scopes_and_expiration(store: Store) -> N
     summarizer.chat = FakeChatClient(['{"items":[{"report_id":9999,"summary":"无效"}]}'])
     assert summarizer.organize_now(NOW + timedelta(hours=1))["recent_focus"] is None
     assert service.get_recent_focus(reader, project="Locket") == result
+    store.update_project_fields(update["project_id"], display_name="Locket项目", at=NOW)
+    assert service.get_recent_focus(reader, project="Locket")["items"][0]["project"] == "Locket项目"
     expired = MemoryService(store, SH, now_fn=lambda: NOW + timedelta(days=14))
     assert expired.get_recent_focus(reader)["items"] == []

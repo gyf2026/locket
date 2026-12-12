@@ -783,7 +783,8 @@ class MemoryService:
             if not report or report["project_id"] != proj["id"] or from_iso(report["occurred_at"]) < since:
                 continue
             items.append({
-                "project_id": proj["id"], "project": proj["name"], "project_slug": proj["slug"],
+                "project_id": proj["id"], "project": proj["display_name"] or proj["name"],
+                "project_slug": proj["slug"],
                 "summary": item["summary"],
                 "occurred_at": self._local_iso(report["occurred_at"]), "source": report["source_name"],
                 "report_id": report["id"], "memory_id": report["memory_id"],

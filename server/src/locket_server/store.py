@@ -53,7 +53,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -613,7 +613,7 @@ class Store:
             20: _migrate_v20_to_v21, 21: _migrate_v21_to_v22, 22: _migrate_v22_to_v23,
             23: _migrate_v23_to_v24, 24: _migrate_v24_to_v25,
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
-            28: _migrate_v28_to_v29,
+            28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -5303,6 +5303,19 @@ def _migrate_v28_to_v29(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(journal_hidden_items)")}
     if columns and "label" not in columns:
         conn.execute("ALTER TABLE journal_hidden_items ADD COLUMN label TEXT NOT NULL DEFAULT ''")
+
+
+def _migrate_v29_to_v30(conn: sqlite3.Connection) -> None:
+    from .context.project_reports import repair_project_links
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        repair_project_links(conn)
+        conn.execute("PRAGMA user_version = 30")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def _migrate_v26_to_v27(conn: sqlite3.Connection) -> None:

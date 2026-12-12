@@ -399,7 +399,8 @@ class ContextService:
         """把上报里的对象线索绑定到实体。返回 (实体 id 或 None, 说明)。"""
         if ref["id"]:
             ent = self.repo.entity(ref["id"])
-            if ent is None or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
+            if (ent is None or (ref["kind"] == "project" and ent["kind"] != "project")
+                    or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis)):
                 return None, {"error": "entity_not_found", "entity": ref["id"]}
             return int(ent["id"]), {"id": int(ent["id"]), "name": ent["canonical_name"], "match": "id"}
         res = self.resolver.resolve(

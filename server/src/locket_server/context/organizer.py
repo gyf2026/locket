@@ -19,6 +19,8 @@ from ..sanitize import sanitize_text
 from ..store import Principal
 from ..summarize import SYSTEM_SOURCE, parse_json_object
 from ..timeutil import from_iso, to_iso
+from .project_reports import project_name_key, source_from_evidence
+from .repo import norm
 from .review import fact_feedback, suggest_project
 from .schema import ENTITY_KINDS, FACT_CATEGORIES, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
 from .service import FUTURE_SLACK, MAX_ITEMS, MAX_NAME, MAX_STATEMENT, ContextService
@@ -260,6 +262,8 @@ class ContextOrganizer:
                     raw = {**raw, **{key: source[key] for key in ("event_at", "due_at", "topic_key") if source[key]}}
                 item = self._validate(raw, len(items), occurred, now, m["sensitivity"])
                 if item is not None:
+                    if source is not None:
+                        self._restore_reported_projects(item, source)
                     quote = str(raw.get("snippet") or "").strip()
                     if not quote or quote not in batch_body:
                         source_quote = raw.get("statement")
@@ -349,13 +353,32 @@ class ContextOrganizer:
         self.ctx._index_pending()
 
     @staticmethod
+    def _restore_reported_projects(item: dict, source: dict) -> None:
+        projects = [ref for ref in source.get("entities", []) if ref["kind"] == "project"]
+        if not projects:
+            return
+        keys = {project_name_key(ref["name"]) for ref in projects if ref["name"]}
+        ids = {ref["id"] for ref in projects if ref["id"]}
+        inferred = item["entities"]
+        item["entities"] = [
+            ref for ref in inferred if ref["kind"] != "project"
+            and ref["id"] not in ids and project_name_key(ref["name"]) not in keys
+        ]
+        for project in projects:
+            # Keep the model's descriptive metadata only when it refers to the reported project.
+            match = next((ref for ref in inferred if ref["kind"] == "project"
+                          and (project["id"] and ref["id"] == project["id"] or
+                               project["name"] and norm(ref["name"]) == norm(project["name"]))), {})
+            item["entities"].append({**match, **project, "attrs": match.get("attrs", {})})
+
+    @staticmethod
     def _reported_source(raw: dict, sources: list[dict]) -> dict | None:
         index = raw.get("report_index")
         if type(index) is int and 0 <= index < len(sources) and sources[index]["type"] == raw.get("type"):
             return sources[index]
         exact = [source for source in sources if source["type"] == raw.get("type")
                  and source["statement"] == raw.get("statement")]
-        return exact[0] if len(exact) == 1 else None
+        return exact[0] if len(exact) == 1 else source_from_evidence(sources, raw.get("type"), raw.get("snippet"))
 
     @staticmethod
     def _clean_attrs(raw: Any) -> dict[str, str]:
@@ -410,8 +433,6 @@ class ContextOrganizer:
             return None
         if event_at > now + FUTURE_SLACK:
             event_at = occurred  # 模型把未来时间当作事件时间:退回材料的发生时间
-        from .repo import norm
-
         ents = []
         refs = raw.get("entities")
         for e in refs[:20] if isinstance(refs, list) else []:
