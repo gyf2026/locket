@@ -1,0 +1,457 @@
+--- a/main/boards/xingzhi-cube-1.54tft-wifi/locket_recorder.cc
++++ b/main/boards/xingzhi-cube-1.54tft-wifi/locket_recorder.cc
+@@ -170,6 +170,15 @@
+ 
+ private:
+     bool Mount();
++    void CardFailure(const char* operation) {
++        const int error = errno;
++        if (!card_error_.exchange(true))
++            ESP_LOGE(kTag, "SD failure: %s errno=%d", operation, error);
++    }
++    void RetryStorage();
++    sdmmc_card_t* card_ = nullptr;
++    std::atomic<bool> parked_{false};
++    std::atomic<bool> remounting_{false};
+     bool LoadDestination();
+     void Recover();
+     void Capture();
+@@ -198,7 +207,6 @@
+     std::atomic<bool> voice_key_held_{false};
+     std::atomic<VoiceSample> voice_sample_{VoiceSample::Idle};
+     std::atomic<bool> backend_reachable_{false};
+-    std::atomic<bool> upload_blocked_{false};
+     std::atomic<bool> card_error_{false};
+     uint32_t touch_ms_ = 0;
+     int brightness_ = 40;
+@@ -261,13 +269,58 @@
+         spi_bus_free(spi_host);
+         return false;
+     }
++    card_ = card;
++    // Exercise the same FAT operations as clip finalization, without touching recordings.
++    constexpr char probe[] = "/sdcard/LOCKREC/SDTEST.TMP";
++    constexpr char done[] = "/sdcard/LOCKREC/SDTEST.OK";
++    unlink(done);
++    FILE* file = fopen(probe, "wb");
++    if (!file) return false;
++    const uint32_t value = esp_random();
++    bool ok = fwrite(&value, sizeof(value), 1, file) == 1 &&
++              fflush(file) == 0 && fsync(fileno(file)) == 0;
++    if (fclose(file) || !ok || rename(probe, done)) return false;
++    file = fopen(done, "rb");
++    if (!file) return false;
++    uint32_t check = 0;
++    ok = fread(&check, sizeof(check), 1, file) == 1 && check == value;
++    if (fclose(file) || !ok || unlink(done)) return false;
++    ESP_LOGI(kTag, "SD self-test passed: write/sync/rename/read/delete");
+     return true;
++}
++
++// Called only between uploads, after the scanner and capture task release all files.
++void Recorder::RetryStorage() {
++    remounting_ = true;
++    if (card_) {
++        esp_vfs_fat_sdcard_unmount(kMount, card_);
++        card_ = nullptr;
++        spi_bus_free(SPI2_HOST);
++    }
++    clips_.clear();
++    local_only_.clear();
++    recovered_offsets_.clear();
++    cached_bytes_ = 0;
++    local_only_bytes_ = 0;
++    buffered_audio_bytes_ = 0;
++    if (Mount()) {
++        card_error_ = false;
++        voice_key_held_ = false;
++        voice_sample_ = access(kVoiceReady, F_OK) == 0 ? VoiceSample::Queued :
++            access(kVoiceSending, F_OK) == 0 ? VoiceSample::Uncertain : VoiceSample::Idle;
++        Recover();
++        ESP_LOGI(kTag, "SD rescan %s", card_error_ ? "failed" : "complete");
++    } else {
++        ESP_LOGW(kTag, "SD retry failed errno=%d", errno);
++    }
++    remounting_ = false;
++    WakeForButton();
+ }
+ 
+ void Recorder::Recover() {
+     DIR* dir = opendir(kDirectory);
+     if (!dir) {
+-        card_error_ = true;
++        CardFailure("open directory");
+         ESP_LOGW(kTag, "Cannot open the recording cache: errno %d", errno);
+         return;
+     }
+@@ -276,7 +329,7 @@
+         const auto* entry = readdir(dir);
+         if (!entry) {
+             if (errno != 0) {
+-                card_error_ = true;
++                CardFailure("read directory");
+                 ESP_LOGW(kTag, "Cannot read the recording cache: errno %d", errno);
+             }
+             break;
+@@ -297,7 +350,7 @@
+         next_sequence_ = std::max(next_sequence_, sequence + 1);
+         auto path = Path(sequence, suffix);
+         FILE* file = fopen(path.c_str(), "rb");
+-        if (!file) continue;
++        if (!file) { CardFailure("scan clip"); break; }
+         struct stat info{};
+         const bool size_known = fstat(fileno(file), &info) == 0;
+         const bool has_audio = size_known && info.st_size >= static_cast<off_t>(sizeof(RecordHeader) + sizeof(int16_t));
+@@ -341,6 +394,7 @@
+             utc.ptr == data + saved.size() && offset > 0) recovered_offsets_[boot] = offset;
+     }
+     if (auto anchor = recovered_offsets_.find(boot_); anchor != recovered_offsets_.end()) {
++        std::lock_guard<std::mutex> guard(clock_mutex_);
+         clock_offset_ = anchor->second;
+         clock_ready_ = true;
+     }
+@@ -391,7 +445,7 @@
+             return;
+         }
+         if (unlink(Path(oldest.sequence, "PCM").c_str()) != 0 && errno != ENOENT) {
+-            card_error_ = true;
++            CardFailure("trim");
+             return;
+         }
+         ESP_LOGW(kTag, "Offline limit reached; dropped recording %08" PRIx32, oldest.sequence);
+@@ -425,9 +479,11 @@
+ 
+ bool Recorder::Start(AudioCodec* codec, std::function<void(const LocketRecorder::Status&)> show_status) {
+     if (codec->input_channels() != 1 || codec->input_sample_rate() != kRate
+-        || !LoadDestination() || !Mount()) {
++        || !LoadDestination()) {
+         return false;
+     }
++    ESP_LOGI(kTag, "Locket SD recovery v1");
++    if (!Mount()) CardFailure("mount/self-test");
+     device_id_ = SystemInfo::GetMacAddress();
+     codec_ = codec;
+     const auto reason = esp_reset_reason();
+@@ -452,10 +508,10 @@
+     Board::GetInstance().GetBacklight()->SetBrightness(brightness_);
+     recovering_ = true;
+     PublishStatus();
+-    unlink(kVoiceTemp);
+-    if (access(kVoiceReady, F_OK) == 0) {
++    if (!card_error_) unlink(kVoiceTemp);
++    if (!card_error_ && access(kVoiceReady, F_OK) == 0) {
+         voice_sample_ = VoiceSample::Queued;
+-    } else if (access(kVoiceSending, F_OK) == 0) {
++    } else if (!card_error_ && access(kVoiceSending, F_OK) == 0) {
+         voice_sample_ = VoiceSample::Uncertain;
+     }
+     codec_->Start();
+@@ -472,7 +528,7 @@
+     if (result == pdPASS) {
+         result = xTaskCreate([](void* arg) {
+             auto* recorder = static_cast<Recorder*>(arg);
+-            recorder->Recover();
++            if (!recorder->card_error_) recorder->Recover();
+             recorder->recovering_ = false;
+             recorder->WakeForButton();
+             vTaskDelete(nullptr);
+@@ -480,7 +536,7 @@
+     }
+     if (result != pdPASS) {
+         active_ = false;
+-        card_error_ = true;
++        ESP_LOGE(kTag, "Recorder task creation failed");
+         Board::GetInstance().GetDisplay()->SetStatus("录音任务启动失败");
+     } else {
+         Ota().MarkCurrentVersionValid();
+@@ -497,7 +553,7 @@
+     int close_result = fclose(file);
+     file = nullptr;
+     if (flush_result != 0 || sync_result != 0 || close_result != 0) {
+-        card_error_ = true;
++        CardFailure("close clip");
+         return;
+     }
+     auto pending = Path(sequence, "TMP");
+@@ -507,7 +563,7 @@
+     }
+     std::lock_guard<std::mutex> lock(clips_mutex_);
+     if (rename(pending.c_str(), Path(sequence, "PCM").c_str()) != 0) {
+-        card_error_ = true;
++        CardFailure("rename clip");
+         return;
+     }
+     clips_.push_back({sequence, bytes + sizeof(RecordHeader), boot_});
+@@ -527,7 +583,7 @@
+     }
+     if (!file) {
+         if (next_sequence_ > 0xfffffff) {
+-            card_error_ = true;
++            CardFailure("sequence exhausted");
+             return;
+         }
+         sequence = next_sequence_++;
+@@ -538,7 +594,7 @@
+         file = fopen(Path(sequence, "TMP").c_str(), "wb");
+         RecordHeader header{kMagic, sequence, boot_, RecordedMs(frame_start), frame_start};
+         if (!file || fwrite(&header, sizeof(header), 1, file) != 1) {
+-            card_error_ = true;
++            CardFailure("open/header");
+             return;
+         }
+         ESP_LOGI(kTag, "Capture started clip=%" PRIu32 " clock=%s", sequence, header.recorded_ms ? "UTC" : "pending");
+@@ -547,13 +603,13 @@
+     bytes += written;
+     buffered_audio_bytes_ += written & ~size_t{1};
+     if (written != kFrameBytes) {
+-        card_error_ = true;
++        CardFailure("write audio");
+         return;
+     }
+     if (++frames_since_sync == kSyncFrames) {
+         frames_since_sync = 0;
+         if (fflush(file) != 0 || fsync(fileno(file)) != 0) {
+-            card_error_ = true;
++            CardFailure("sync audio");
+             return;
+         }
+     }
+@@ -576,8 +632,8 @@
+     }
+     auto vad = model ? nullptr : vad_create(VAD_MODE_3);
+     if (!model && !vad) {
+-        card_error_ = true;
+-        PublishStatus();
++        ESP_LOGE(kTag, "Speech detector init failed");
++        Board::GetInstance().GetDisplay()->SetStatus("VAD error");
+         codec_->EnableInput(false);
+         esp_srmodel_deinit(models);
+         vTaskDelete(nullptr);
+@@ -617,6 +673,7 @@
+                 detector_paused = true;
+                 voice_bytes = 0;
+                 voice_file = card_error_ ? nullptr : fopen(kVoiceTemp, "wb");
++                if (!voice_file) CardFailure("open voice");
+                 voice_sample_ = voice_file ? VoiceSample::Recording : VoiceSample::Error;
+                 if (voice_file) {
+                     SetQuietMode(false);
+@@ -632,13 +689,22 @@
+             PublishStatus();
+             status_at = now;
+         }
+-        if (muted_ || card_error_) {
++        if (card_error_ || remounting_ || muted_) {
++            if (voice_file) FinishVoiceSample(voice_file, voice_bytes, true);
+             Finish(file, sequence, bytes);
+             codec_->EnableInput(false);
+             speech_ = false;
+             lead_frames = 0;
+             speech_frames = 0;
+             detector_paused = true;
++            if (card_error_ || remounting_) {
++                parked_ = true;
++                while (card_error_ || remounting_) {
++                    PublishStatus();
++                    vTaskDelay(pdMS_TO_TICKS(250));
++                }
++                parked_ = false;
++            }
+             vTaskDelay(pdMS_TO_TICKS(60));
+             continue;
+         }
+@@ -672,6 +738,7 @@
+                 if (fwrite(samples.data(), 1, kFrameBytes, voice_file) == kFrameBytes) {
+                     voice_bytes += kFrameBytes;
+                 } else {
++                    CardFailure("write voice");
+                     FinishVoiceSample(voice_file, voice_bytes, true);
+                 }
+             }
+@@ -751,7 +818,7 @@
+ 
+ void Recorder::BeginVoiceSample() {
+     WakeForButton();
+-    if (muted_ || card_error_) return;
++    if (muted_ || card_error_ || remounting_) return;
+     auto current = voice_sample_.load();
+     if (current == VoiceSample::Starting || current == VoiceSample::Recording ||
+         current == VoiceSample::Queued || current == VoiceSample::Uploading) return;
+@@ -772,6 +839,7 @@
+         ESP_LOGI(kTag, "Voice sample queued (%u bytes)", unsigned(bytes));
+         voice_sample_ = VoiceSample::Queued;
+     } else {
++        if (keep) CardFailure("finish voice");
+         unlink(kVoiceTemp);
+         voice_sample_ = cancel || keep ? VoiceSample::Error : VoiceSample::TooShort;
+     }
+@@ -800,7 +868,9 @@
+     using LocketRecorder::Mode;
+     auto& board = Board::GetInstance();
+     Mode mode = Mode::Listening;
+-    if (card_error_) {
++    if (remounting_) {
++        mode = Mode::Recovering;
++    } else if (card_error_) {
+         mode = Mode::CardError;
+     } else if (muted_) {
+         mode = Mode::Muted;
+@@ -836,9 +906,8 @@
+         brightness = brightness_;
+     }
+     const auto local_only_bytes = local_only_bytes_.load();
+-    const bool connected = WifiStation::GetInstance().IsConnected() && backend_reachable_ &&
+-        !upload_blocked_ && !local_only_bytes && !card_error_;
+-    const unsigned cached_seconds = connected ? 0 : static_cast<unsigned>(
++    const bool connected = WifiStation::GetInstance().IsConnected() && backend_reachable_;
++    const unsigned cached_seconds = static_cast<unsigned>(
+         (buffered_audio_bytes_.load() + local_only_bytes + kAudioBytesPerSecond - 1) / kAudioBytesPerSecond);
+     const LocketRecorder::Status status{
+         mode, battery, charging, connected, cached_seconds, brightness, voice_sample_,
+@@ -901,7 +970,7 @@
+     std::string url = upload_url_ + "time/";
+     esp_http_client_config_t config{};
+     config.url = url.c_str();
+-    config.timeout_ms = 5000;
++    config.timeout_ms = 10000;
+     config.crt_bundle_attach = esp_crt_bundle_attach;
+     config.disable_auto_redirect = true;
+     auto http = esp_http_client_init(&config);
+@@ -931,7 +1000,7 @@
+     const auto url = upload_url_ + "settings/";
+     esp_http_client_config_t config{};
+     config.url = url.c_str();
+-    config.timeout_ms = 3000;
++    config.timeout_ms = 10000;
+     config.crt_bundle_attach = esp_crt_bundle_attach;
+     config.disable_auto_redirect = true;
+     auto http = esp_http_client_init(&config);
+@@ -952,6 +1021,7 @@
+                     minutes >= 1 && minutes <= kMaxCacheMinutes;
+         }
+     }
++    ESP_LOGI(kTag, "Settings HTTP=%d valid=%d", esp_http_client_get_status_code(http), int(valid));
+     esp_http_client_cleanup(http);
+     if (!valid || minutes == cache_minutes_) {
+         return valid;
+@@ -964,7 +1034,7 @@
+     std::lock_guard<std::mutex> lock(clips_mutex_);
+     cache_minutes_ = minutes;
+     ESP_LOGI(kTag, "Offline cache limit updated: %" PRId32 " min", cache_minutes_);
+-    Trim();
++    if (!card_error_) Trim();
+     return true;
+ }
+ 
+@@ -1073,8 +1143,13 @@
+     int64_t next_voice_attempt = 0;
+     uint32_t ota_retry_ms = 5000;
+     uint32_t retry_ms = 1000;
++    int64_t next_storage_retry = 0;
+     bool refresh_destination = true;
+     while (active_) {
++        if (card_error_ && !recovering_ && parked_ && MonotonicMs() >= next_storage_retry) {
++            RetryStorage();
++            next_storage_retry = MonotonicMs() + 15000;
++        }
+         if (!wifi.IsConnected()) {
+             refresh_destination = true;
+             next_ota_attempt = 0;
+@@ -1102,7 +1177,7 @@
+                 ota_retry_ms = std::min(ota_retry_ms * 2, uint32_t{60000});
+             }
+         }
+-        if (voice_sample_ == VoiceSample::Queued && MonotonicMs() >= next_voice_attempt) {
++        if (!card_error_ && voice_sample_ == VoiceSample::Queued && MonotonicMs() >= next_voice_attempt) {
+             voice_sample_ = VoiceSample::Uploading;
+             const auto result = UploadVoiceSample();
+             next_voice_attempt = MonotonicMs() + 3000;
+@@ -1123,14 +1198,16 @@
+             next_cache_poll = MonotonicMs() + (backend_reachable_ ? kCachePollMs : 5000);
+         }
+ 
++        if (card_error_) {
++            vTaskDelay(pdMS_TO_TICKS(500));
++            continue;
++        }
+         RecordHeader header{};
+         Clip clip{};
+         FILE* file = nullptr;
+-        bool pending = false;
+         int64_t offset = 0;
+         {
+             std::lock_guard<std::mutex> lock(clips_mutex_);
+-            pending = !clips_.empty();
+             for (const auto& candidate : clips_) {
+                 if (candidate.boot == boot_ && clock_ready_) {
+                     offset = RecordedMs(0);
+@@ -1143,7 +1220,8 @@
+                 }
+                 FILE* current = fopen(Path(candidate.sequence, "PCM").c_str(), "r+b");
+                 if (!current) {
+-                    continue;
++                    CardFailure("open queued clip");
++                    break;
+                 }
+                 const bool valid = fread(&header, sizeof(header), 1, current) == 1 &&
+                     header.magic == kMagic && header.sequence == candidate.sequence;
+@@ -1157,7 +1235,6 @@
+             }
+         }
+         if (!file) {
+-            upload_blocked_ = pending;
+             vTaskDelay(pdMS_TO_TICKS(500));
+             continue;
+         }
+@@ -1191,17 +1268,17 @@
+                     ESP_LOGI(kTag, "Upload confirmed clip=%" PRIu32 " original_ms=%s", clip.sequence,
+                              DecimalTimestamp(header.recorded_ms).c_str());
+                 } else {
+-                    card_error_ = true;
++                    CardFailure("delete uploaded clip");
+                     confirmed = false;
+                 }
+             }
+             Trim();
+         }
+-        upload_blocked_ = !confirmed;
+         if (confirmed) {
+             backend_reachable_ = true;
+             retry_ms = 1000;
+         } else {
++            if (!card_error_) next_cache_poll = 0;
+             vTaskDelay(pdMS_TO_TICKS(retry_ms));
+             retry_ms = std::min(retry_ms * 2, uint32_t{10000});
+         }
+--- a/main/boards/xingzhi-cube-1.54tft-wifi/xingzhi-cube-1.54tft-wifi.cc
++++ b/main/boards/xingzhi-cube-1.54tft-wifi/xingzhi-cube-1.54tft-wifi.cc
+@@ -66,13 +66,19 @@
+         lv_label_set_text(power_, status.charging ? "充电中" : "");
+         if (status.backend_connected) {
+             lv_label_set_text(connection_, "已正常连接后端");
+-            lv_label_set_text(queue_, "");
+         } else {
+-            lv_label_set_text(connection_, "未连接，本地缓存");
++            lv_label_set_text(connection_, "后端未连接");
++        }
++        if (status.mode == Mode::CardError) {
++            lv_label_set_text(queue_, "SD retry");
++        } else if (status.cached_seconds || !status.backend_connected) {
+             lv_label_set_text_fmt(queue_, "已缓存 %02u:%02u",
+                                   status.cached_seconds / 60, status.cached_seconds % 60);
++        } else {
++            lv_label_set_text(queue_, "");
+         }
+         const char* hint = status.mode == Mode::Muted ? "BOOT 恢复录音" : "BOOT 静音";
++        if (status.mode == Mode::CardError) hint = "REC paused";
+         if (status.mode == Mode::Recovering) hint = "Loading cache";
+         if (status.mode != Mode::Muted && status.mode != Mode::CardError) {
+             switch (status.voice_sample) {
+@@ -96,7 +102,7 @@
+             last_charging_ = status.charging;
+         }
+         if (last_backend_connected_ != status.backend_connected) {
+-            ESP_LOGI(TAG, "Recorder backend=%s", status.backend_connected ? "connected" : "local cache");
++            ESP_LOGI(TAG, "Recorder backend=%s", status.backend_connected ? "connected" : "offline");
+             last_backend_connected_ = status.backend_connected;
+         }
+     }
