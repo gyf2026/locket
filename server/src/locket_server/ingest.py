@@ -563,7 +563,7 @@ class Ingest:
         self._segmenter_cfg = segmenter_cfg or SegmenterConfig()
         self._states: dict[str, SourceState] = {}
         self._open: dict[int, SourceSession] = {}
-        self._paused: set[str] = set()  # 被暂停的来源名;服务重启后清空
+        self._paused = set(store.get_status().get("paused_sources", {}).get("value", []))
         self._lock = threading.Lock()
 
     def open(self, name: str, kind: str, *, voice_source: str | None = None) -> SourceSession:
@@ -584,7 +584,10 @@ class Ingest:
     def set_paused(self, name: str, on: bool) -> None:
         """暂停或恢复一个来源。来源还没连上也可以:连上后仍处于暂停状态。"""
         with self._lock:
-            (self._paused.add if on else self._paused.discard)(name)
+            paused = self._paused | {name} if on else self._paused - {name}
+            if paused != self._paused:
+                self.store.set_status("paused_sources", sorted(paused))
+                self._paused = paused
             sessions = [s for s in self._open.values() if s.name == name]
             state = self._states.get(name)
             if state is not None and not sessions:
@@ -594,13 +597,13 @@ class Ingest:
 
     def note_recording_contact(self, name: str) -> None:
         with self._lock:
-            state = self._states.setdefault(name, SourceState(name, "device"))
+            state = self._states.setdefault(name, SourceState(name, "device", paused=name in self._paused))
             state.last_contact_at = to_iso(utcnow())
 
     def note_recording_heartbeat(self, name: str, *, capturing: bool | None = None) -> bool:
         """记录录音客户端心跳并返回是否首次通过连接测试。"""
         with self._lock:
-            state = self._states.setdefault(name, SourceState(name, "device"))
+            state = self._states.setdefault(name, SourceState(name, "device", paused=name in self._paused))
             first_verified = state.verified_at is None
             now = utcnow()
             now_iso = to_iso(now)
@@ -614,7 +617,7 @@ class Ingest:
     def note_recording_received(self, name: str, size: int) -> None:
         """补传是一次 HTTP 上传，更新最近收音时间与心跳窗口。"""
         with self._lock:
-            state = self._states.setdefault(name, SourceState(name, "device"))
+            state = self._states.setdefault(name, SourceState(name, "device", paused=name in self._paused))
             now = utcnow()
             now_iso = to_iso(now)
             state.last_audio_at = state.last_contact_at = now_iso

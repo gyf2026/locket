@@ -3,6 +3,14 @@ import { JOURNAL_UI } from "./journal_dict";
 
 export const SHARED_UI: Record<string, string> = {
   "Agent": "Agent",
+  "上传失败，已保留 {0} 段原件": "Upload failed. {0} original clips saved locally",
+  "本机缓存自录音起保留 24 小时，请及时导出。": "Export promptly. Cached clips expire 24 hours after recording.",
+  "导出 WAV": "Export WAV",
+  "永久删除这段未上传的录音？": "Permanently delete this unuploaded clip?",
+  "无法读取本机录音缓存。": "Cannot read the recording cache.",
+  "补传或查看本机缓存": "Upload or inspect cached clips",
+  "缓存已满，请先导出并删除失败片段或完成补传。": "Cache full. Export and delete failed clips or finish uploading.",
+
   "放弃未保存的修改？": "Discard unsaved changes?",
   "关闭后这些修改不会保存。": "These changes will not be saved if you close now.",
   "放弃修改": "Discard changes",
@@ -430,7 +438,7 @@ export const SHARED_UI: Record<string, string> = {
   "全部暂停": "Pause all",
   "全部恢复": "Resume all",
   "部分暂停": "Partly paused",
-  "每个输入源可以单独暂停,其他不受影响。暂停后服务端不再接收它的音频。手机会收到通知并关闭麦克风;小智设备收不到通知,设备端继续上传但服务端直接丢弃。服务重启后恢复。": "Each input can be paused on its own without affecting the others. A paused input's audio is no longer accepted. Phones are told and turn their mic off; xiaozhi devices can't be told, so they keep uploading and the server drops it. Pauses are cleared when the service restarts.",
+  "每个输入源可以单独暂停,其他不受影响。暂停后服务端不再接收它的音频。手机会收到通知并关闭麦克风;小智设备收不到通知,设备端继续上传但服务端直接丢弃。暂停会跨服务重启保留。": "Each input can be paused on its own without affecting the others. A paused input's audio is no longer accepted. Phones are told and turn their mic off; xiaozhi devices can't be told, so they keep uploading and the server drops it. Pauses persist across service restarts.",
   "电脑上已暂停这个输入源": "Paused from the computer",
   "电脑上暂停了这个输入源,手机麦克风已关闭。在电脑上恢复后,点「继续」。": "This input was paused from the computer and your phone's mic is off. Resume it on the computer, then tap Resume.",
   "电脑已恢复,点「继续」开始录音": "Resumed on the computer. Tap Resume to record",

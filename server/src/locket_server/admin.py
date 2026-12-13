@@ -492,7 +492,7 @@ class AdminService:
 
     def pause_listening(self, p: Principal, paused: bool, source: str | None = None) -> dict[str, Any]:
         """暂停或恢复收音。source 为空时对全部输入源;为 mic 时只暂停电脑麦克风(关闭音频流,系统指示灯熄灭);
-        其他名字是手机或设备,服务端丢弃它的音频并通知它。暂停状态在服务重启后清除(需求 26)。"""
+        其他名字是手机或设备,服务端丢弃它的音频并通知它。设备接收暂停持续到手动恢复。"""
         self._admin(p)
         if self.rt.sources is None or getattr(self.rt, "ingest", None) is None:
             raise InvalidInput("暂停只能在 serve 运行时进行,请通过 HTTP 模式的 MCP 或管理后台操作")

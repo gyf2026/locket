@@ -48,6 +48,7 @@ interface MaterialsStatus {
     source_client: string;
     occurred_at: string;
     error: string;
+    retry_at?: string;
     preview: string;
   }>;
 }
@@ -805,10 +806,10 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     }
   }, []);
 
-  const handleRetryFailedMaterials = async () => {
+  const handleRetryFailedMaterials = async (id?: number) => {
     setRetryingFailed(true);
     try {
-      const res = await apiPost<{ retried: number }>("/api/admin/context/retry_failed", {});
+      const res = await apiPost<{ retried: number }>("/api/admin/context/retry_failed", id ? { id } : {});
       toast(t("已重置 {0} 条失败材料为待整理", res.retried));
       await loadMaterialsStatus();
     } catch (err) {
@@ -1478,6 +1479,22 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
           )}
         </div>
       )}
+
+      {matStatus && matStatus.failed_samples.length > 0 && <details>
+        <summary className="cursor-pointer text-sm">{t("最近整理失败的材料")}</summary>
+        {matStatus.failed_samples.map(sample => <div key={sample.id}
+          className="flex flex-wrap items-center justify-between gap-2 border-b py-3 text-sm">
+          <div className="min-w-0 flex-1 break-words">
+            <p>{sample.source_client} · {new Date(sample.occurred_at).toLocaleString()}</p>
+            <p>{sample.preview}</p>
+            <p className="text-xs text-[var(--text-muted)]">{sample.error}</p>
+            {sample.retry_at && <p>{t("预计自动重试时间：{0}", new Date(sample.retry_at).toLocaleString())}</p>}
+          </div>
+          <Button size="sm" disabled={retryingFailed} onClick={() => void handleRetryFailedMaterials(sample.id)}>
+            {t("重试")}
+          </Button>
+        </div>)}
+      </details>}
 
       {tab === "facts" && (
         <div className="space-y-3">

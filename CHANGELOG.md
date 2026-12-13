@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.5.16] - 2026-12-13
+
+- Apply confident local transcription fixes to the reading only, preserve the original, and keep uncertain cosmetic edits out of the review queue. Archive identifiable older cosmetic suggestions without treating them as human feedback.
+- Replace the global review dismissal endpoint with a versioned selection on the current page. Batch actions are limited to transcript corrections, ordinary notes and events.
+- Keep rejected phone uploads in the pairing's bounded local cache for WAV export, retry or deletion. Preserve explicit microphone and device reception pauses across restarts.
+- Show failed material counts on the overview, support individual retries, and retry transient connection or gateway errors up to three times.
+
 ## [1.5.15] - 2026-12-12
 
 - Reuse project IDs, confirmed aliases, and full repository addresses when organizing Agent reports. Reconcile existing project duplicates backed by an unambiguous work-project identity or repository, and leave name-only similarities for review.

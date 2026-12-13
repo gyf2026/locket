@@ -340,3 +340,21 @@ def test_missing_session_metadata_uses_a_grounded_match_from_the_same_agent(svc)
     row = svc.repo.one("SELECT topic_key FROM ctx_agent_conversations WHERE material_id = ?",
                        (unrelated["material_id"],))
     assert row["topic_key"] != "same-id"
+
+
+def test_transient_retry_is_bounded_and_manual_retry_is_scoped(svc):
+    svc.report(A, text="测试材料甲")
+    svc.report(A, text="测试材料乙")
+    org = ContextOrganizer(svc, FakeChat(LLMError("POST /chat/completions 返回 HTTP 503: unavailable")))
+    assert org.run_once()["failed"] == 2
+    assert org.run_once()["failed"] == 0
+    for _ in range(3):
+        with svc.store._tx() as c:
+            c.execute("UPDATE ctx_material_retries SET retry_at = '2000' WHERE retry_at IS NOT NULL")
+        assert org.run_once()["failed"] == 2
+    assert not svc.repo.q("SELECT * FROM ctx_material_retries WHERE retry_at IS NOT NULL")
+    mid = svc.material_stats(org.principal)["failed_samples"][0]["id"]
+    assert svc.retry_failed_materials(org.principal, mid)["retried"] == 1
+    org.chat = FakeChat({"items": []})
+    assert org.run_once()["organized"] == 1
+    assert svc.material_stats(org.principal)["failed"] == 1

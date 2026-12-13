@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS ctx_materials (
     granted_scopes TEXT NOT NULL DEFAULT '[]',
     reported_items TEXT NOT NULL DEFAULT '[]'
 );
+CREATE TABLE IF NOT EXISTS ctx_material_retries (
+    material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    attempts INTEGER NOT NULL,
+    retry_at TEXT
+);
 CREATE INDEX IF NOT EXISTS ctx_materials_pending ON ctx_materials(organize_state, id);
 CREATE INDEX IF NOT EXISTS ctx_materials_source_event ON ctx_materials(source_type, occurred_at);
 CREATE INDEX IF NOT EXISTS ctx_materials_source_receipt ON ctx_materials(source_type, received_at);

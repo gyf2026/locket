@@ -108,10 +108,11 @@ class SourceManager:
             changed = mic.device != self.device
             self.enabled, self.device = mic.enabled, mic.device
             if startup:
-                if mic.enabled and not mic.auto_start:
+                explicitly_paused = self.ingest.store.get_status().get("mic_paused", {}).get("value", False)
+                if mic.enabled and (not mic.auto_start or explicitly_paused):
                     self.paused = True
             elif not was_enabled and mic.enabled:
-                self.paused = False
+                self.paused = bool(self.ingest.store.get_status().get("mic_paused", {}).get("value", False))
         if self._wanted() and (changed or not self._has_task()):
             self._schedule(self._restart)
         elif not self._wanted():
@@ -128,10 +129,12 @@ class SourceManager:
             self._schedule(self._restart)
 
     def pause(self) -> None:
+        self.ingest.store.set_status("mic_paused", True)
         self.paused = True
         self._schedule(self._stop)
 
     def resume(self) -> None:
+        self.ingest.store.set_status("mic_paused", False)
         self.paused = False
         if self._wanted():
             self._schedule(self._restart)

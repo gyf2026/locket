@@ -202,6 +202,12 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
   - `sensitive:edit`：允许修改、改标敏感标记或删除敏感事实。
 - 确认/修改/删除权限：确认（`confirm`）需 `admin`（或本人）+ 对应类别 `*:read` + `*:write`；修改、删除还要求对应类别读写，敏感事实另需 `sensitive:read` + `sensitive:edit`。普通令牌上报的观察经整理后默认 `proposed`。
 
+### 网页校对与失败恢复（1.5.16）
+
+- 管理接口前缀为 \`/api/admin/context\`。旧的 \`POST /review/reject_all\` 已移除，旧页面需刷新。通过 \`GET /review\` 获取当前页，对有 \`version\` 的待处理项按类型提交 \`POST /review/reject_selected\`，例如 \`{"items":[{"kind":"transcript","id":123,"version":"从列表原样取值"}]}\`。仅支持 1–60 项，类型为 \`transcript\` 或 \`fact\`。事实仅允许无冲突、非敏感的提议笔记或事件。返回 \`total\` 和 \`skipped\`，已处理、版本不符和已隐藏的记录跳过。
+- 普通转写修正只更新阅读版，保留原始转写。自动校对出现在处理历史中。升级时可明确识别的旧轻微建议转入已忽略，不写入阅读版，也不参与人工反馈学习。
+- \`GET /materials/status?counts=1\` 只返回各状态数量。完整状态的最近失败样本含可选的 \`retry_at\`。连接错误和 HTTP 408、502、503、504 最多分别延迟 1、5、30 分钟重排三次，实际执行取决于后台整理周期。\`POST /retry_failed\` 传 \`{"id":123}\` 可重排单条，空对象重排所有失败项。\`retried\` 是重排数量，处理结果以再次查询为准。
+
 ### MCP 工具清单（上下文与读写）
 
 | MCP 工具 | 所需权限 | 契约说明 |

@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..context_rules import BASE_RULE_KEY, DEFAULT_CONTEXT_RULES
@@ -79,6 +80,14 @@ class ContextOrganizer:
     def run_once(self, limit: int = BATCH) -> dict[str, int | None | bool]:
         if self._chat is None:
             return {"organized": None, "failed": None, "busy": False}
+        # Keep backoff across restarts. A manual retry can still run immediately.
+        now = to_iso(self.ctx._now())
+        if self.ctx.repo.q("SELECT 1 FROM ctx_material_retries WHERE retry_at <= ? LIMIT 1", (now,)):
+            with self.ctx.store._tx() as c:
+                c.execute("UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
+                          " WHERE organize_state = 'failed' AND id IN"
+                          " (SELECT material_id FROM ctx_material_retries WHERE retry_at <= ?)", (now,))
+                c.execute("UPDATE ctx_material_retries SET retry_at = NULL WHERE retry_at <= ?", (now,))
         rows = self.ctx.repo.q(
             "SELECT * FROM ctx_materials WHERE organize_state = 'pending' ORDER BY id LIMIT ?", (limit,))
         done = failed = 0
@@ -90,10 +99,24 @@ class ContextOrganizer:
                 failed += 1
                 log.warning("整理材料 %s 失败: %s", m["id"], type(err).__name__)
                 with self.ctx.store._tx() as c:
-                    c.execute("UPDATE ctx_materials SET organize_state = 'failed', organize_error = ?"
+                    changed = c.execute("UPDATE ctx_materials SET organize_state = 'failed', organize_error = ?"
                               " WHERE id = ? AND organize_state = 'pending'",
                               (type(err).__name__ + (": " + str(err)[:120] if isinstance(err, LLMError) else ""),
-                               m["id"]))
+                               m["id"])).rowcount
+                    if not changed:
+                        continue
+                    transient = isinstance(err, LLMError) and re.search(
+                        r"^无法连接 |^POST \S+ 返回 HTTP (?:408|502|503|504)\b", str(err))
+                    prior = c.execute("SELECT attempts FROM ctx_material_retries WHERE material_id = ?",
+                                      (m["id"],)).fetchone()
+                    attempts = prior[0] if prior else 0
+                    delays = (60, 300, 1800)
+                    retry_at = None
+                    if transient and attempts < len(delays):
+                        retry_at = to_iso(self.ctx._now() + timedelta(seconds=delays[attempts]))
+                        attempts += 1
+                    c.execute("INSERT OR REPLACE INTO ctx_material_retries VALUES (?, ?, ?)",
+                              (m["id"], attempts, retry_at))
         return {"organized": done, "failed": failed, "busy": False}
 
     def _known_entities_block(self) -> str:
@@ -353,6 +376,7 @@ class ContextOrganizer:
                         "INSERT OR REPLACE INTO ctx_agent_conversations VALUES (?, ?, ?, ?)",
                         (m["id"], topic_key, topic, summary),
                     )
+            c.execute("DELETE FROM ctx_material_retries WHERE material_id = ?", (m["id"],))
             c.execute("UPDATE ctx_materials SET organize_state = 'done', organized_at = ?, organize_error = NULL"
                       " WHERE id = ?", (to_iso(now), m["id"]))
         if dropped:

@@ -20,6 +20,7 @@ import { factMemoryKind, memoryTone, factDisplayText } from "./journalContent";
 
 type Source = { source_type: string; source_client: string };
 type Fact = {
+  version?: string;
   id: number;
   type: string;
   statement: string;
@@ -31,6 +32,7 @@ type Fact = {
   sources?: (Source & { snippet: string })[];
 };
 type Transcript = {
+  version: string;
   id: number;
   segment_id: number;
   source: string;
@@ -231,7 +233,7 @@ function ReviewGroup({ title, children }: { title: string; children: ReactNode[]
 export function JournalReview({ history, refreshSignal, onChange }: {
   history: boolean; refreshSignal: number; onChange: () => void;
 }) {
-  const { isHidden } = useMemoryVisibility();
+  const { isHidden, entries, pending: savingVisibility, failed: visibilityFailed } = useMemoryVisibility();
   const { t } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
@@ -264,20 +266,22 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     }
   }
 
-  async function rejectAll() {
+  async function rejectSelected(kind: "transcript" | "fact", type = "") {
+    const selected = kind === "transcript" ? transcripts : facts.filter(item => item.type === type && item.version);
+    const items = selected.map(({ id, version }) => ({ kind, id, version }));
+    const label = kind === "transcript" ? t("转写校对") : type === "event" ? t("事件") : t("笔记");
     const ok = await confirm({
-      title: t("一键忽略全部未确认事项"),
-      message: t("将把所有待确认的转写校对、项目合并建议和记录建议全部标记为已忽略，可在「处理历史」中查看。确认继续？"),
-      confirmLabel: t("全部忽略"),
+      title: t("忽略本页 {0} 条{1}？", items.length, label),
+      message: t("只处理当前可见且未变更的建议。隐藏项、其他页面和新到的建议会保留。"),
+      confirmLabel: t("确认忽略"),
       danger: true,
     });
     if (!ok) return;
     setBusy(true);
     try {
-      await apiPost("/api/admin/context/review/reject_all", {});
-      setOffset(0);
+      const result = await apiPost<{ total: number; skipped: number }>("/api/admin/context/review/reject_selected", { items });
       onChange();
-      toast(t("已忽略全部未确认事项"));
+      toast(t("已忽略 {0} 条，跳过 {1} 条", result.total, result.skipped));
     } catch (err) {
       showError(err);
     } finally {
@@ -288,9 +292,11 @@ export function JournalReview({ history, refreshSignal, onChange }: {
   const facts = queue?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
   const transcripts = queue?.transcripts.filter((item) => !isHidden(`s:${item.segment_id}`)) ?? [];
   const projects = queue?.projects.filter((item) => !isHidden(projectReviewId(item))) ?? [];
-  const hasPending = Boolean(
-    !history && queue && (facts.length || transcripts.length || projects.length || queue.has_more),
-  );
+  const batches = [
+    { type: "transcript", label: t("转写校对"), count: transcripts.length },
+    ...["event", "note"].map(type => ({ type, label: type === "event" ? t("事件") : t("笔记"),
+      count: facts.filter(item => item.type === type && item.version).length })),
+  ].filter(batch => batch.count > 0);
   const groups = [
     { title: t("待办"), filter: (item: Fact) => todoTypes.has(item.type) },
     { title: t("人物"), filter: (item: Fact) => item.type === "note" && item.entities.some((e) => e.kind === "person") },
@@ -300,11 +306,6 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold">{t("需要确认")}</h1>
       <div className="flex flex-wrap items-center gap-2">
-        {hasPending && (
-          <Button size="sm" variant="danger-ghost" disabled={busy} onClick={() => void rejectAll()}>
-            {t("一键忽略全部")}
-          </Button>
-        )}
         <SegmentedControl value={history ? "history" : "pending"} ariaLabel={t("建议状态")}
           options={[{ value: "pending", label: t("待确认") }, { value: "history", label: t("处理历史") }]}
           onChange={(value) => { setOffset(0); navigateTo(`#/journal/review${value === "history" ? "?status=history" : ""}`); }} />
@@ -313,6 +314,13 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("确认记录加载失败。")}
     </Banner> : !queue ? <SkeletonList count={2} /> : <>
+      {!history && entries && !savingVisibility && !visibilityFailed && batches.length > 0 && <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-[var(--text-muted)]">{t("批量忽略本页建议")}</span>
+        {batches.map(({ type, label, count }) => <Button key={type} size="sm" variant="danger-ghost" disabled={busy}
+          onClick={() => void rejectSelected(type === "transcript" ? "transcript" : "fact", type)}>
+          {label} · {count}
+        </Button>)}
+      </div>}
       {!facts.length && !transcripts.length && !projects.length &&
         <EmptyState icon={<ClipboardCheck />} title={history ? t("暂无处理历史") : t("没有需要确认的内容")} />}
       <ReviewGroup title={t("转写校对")}>

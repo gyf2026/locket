@@ -445,3 +445,11 @@ def test_ws_paused_source_is_told_on_connect(ws_env: tuple[TestClient, Ingest, F
     with client.websocket_connect("/ws/audio?source=desk", headers={"Authorization": f"Bearer {token}"}) as ws:
         assert ws.receive_json()["type"] == "ready"
         assert ws.receive_json() == {"type": "pause", "on": True}
+
+
+def test_pause_survives_restart_until_resumed(store: Store) -> None:
+    make_ingest(store, FakeASR([])).set_paused("phone", True)
+    restarted = make_ingest(store, FakeASR([]))
+    assert restarted.is_paused("phone")
+    restarted.set_paused("phone", False)
+    assert not make_ingest(store, FakeASR([])).is_paused("phone")

@@ -40,6 +40,7 @@ export function usePhoneRecorder() {
   const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(0);
   const [lostSeconds, setLostSeconds] = useState(0);
+  const [failedClips, setFailedClips] = useState<Awaited<ReturnType<Queue["failed"]>>>([]);
   const [pending, setPending] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [remoteError, setRemoteError] = useState<RecordingError | null>(null);
@@ -181,6 +182,28 @@ export function usePhoneRecorder() {
     }
   }
 
+  async function refreshClips(session: Session, queue: Queue) {
+    const [count, failed] = await Promise.all([queue.count(), queue.failed()]);
+    if (current(session)) {
+      setPending(count);
+      setFailedClips(failed);
+    }
+  }
+
+  async function manageClip(id: string, action: "download" | "retry" | "delete") {
+    const session = sessionRef.current;
+    if (!session?.queue) return;
+    try {
+      if (action === "download") return await session.queue.download(id);
+      if (action === "delete") await session.queue.remove(id, true);
+      else await session.queue.move(id);
+      await refreshClips(session, session.queue);
+      if (action === "retry") void drain(session);
+    } catch {
+      if (current(session)) setNotice("无法读取本机录音缓存。");
+    }
+  }
+
   async function drain(session: Session) {
     const queue = session.queue;
     if (!queue || !session.ready || session.uploading || !current(session)) return;
@@ -197,9 +220,10 @@ export function usePhoneRecorder() {
             if (error instanceof RecordingError) disconnect(session, error);
             break;
           }
-          const lost = clip.pcm.byteLength / PCM_BYTES_PER_SECOND;
-          setNotice(error.message);
-          setLostSeconds((previous) => previous + lost);
+          await queue.move(clip.id, error.status);
+          await refreshClips(session, queue);
+          clip = await queue.first();
+          continue;
         }
         await queue.remove(clip.id);
         if (current(session)) setPending(await queue.count());
@@ -262,6 +286,7 @@ export function usePhoneRecorder() {
     setRemoteError(null);
     setSource("");
     setPending(0);
+    setFailedClips([]);
     setUploading(false);
     setWakeLockActive(false);
     if (capture) {
@@ -276,7 +301,7 @@ export function usePhoneRecorder() {
         return;
       }
       session.queue = queue;
-      setPending(await queue.count());
+      await refreshClips(session, queue);
       const name = await checkRecording(token, session.abort.signal);
       if (!current(session)) return;
       session.ready = true;
@@ -355,6 +380,6 @@ export function usePhoneRecorder() {
 
   return {
     phase, source, level, seconds, lostSeconds, pending, uploading, remoteError, notice, wakeLockActive,
-    begin, pause, resume, stop,
+    begin, pause, resume, stop, failedClips, manageClip,
   };
 }

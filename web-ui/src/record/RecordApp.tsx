@@ -224,6 +224,23 @@ function RecordScreen() {
                 {uploading ? t("正在补传录音") : t("待上传录音")} · {t("{0} 段", pending)}
               </p>
             )}
+            {pending + recorder.failedClips.length >= 60 && (
+              <Banner tone="warn">{t("缓存已满，请先导出并删除失败片段或完成补传。")}</Banner>
+            )}
+            {recorder.failedClips.length > 0 && <details className="rounded-lg border border-amber-500/40 p-3 text-sm">
+              <summary className="cursor-pointer">{t("上传失败，已保留 {0} 段原件", recorder.failedClips.length)}</summary>
+              <p>{t("本机缓存自录音起保留 24 小时，请及时导出。")}</p>
+              {recorder.failedClips.map(clip => <div key={clip.id} className="space-y-2 border-t py-2">
+                <p>{new Date(clip.at).toLocaleString()} · {clip.seconds.toFixed(1)}s · HTTP {clip.failure}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => void recorder.manageClip(clip.id, "download")}>{t("导出 WAV")}</Button>
+                  <Button size="sm" disabled={pending >= 60} onClick={() => void recorder.manageClip(clip.id, "retry")}>{t("重试")}</Button>
+                  <Button size="sm" variant="danger-ghost" onClick={() => {
+                    if (window.confirm(t("永久删除这段未上传的录音？"))) void recorder.manageClip(clip.id, "delete");
+                  }}>{t("删除")}</Button>
+                </div>
+              </div>)}
+            </details>}
             {lostSeconds > 0 && (
               <Banner tone="warn">{t("约 {0} 秒音频未上传。", Math.ceil(lostSeconds))}</Banner>
             )}
@@ -243,7 +260,7 @@ function RecordScreen() {
             <Button
               variant="primary"
               size="lg"
-              disabled={!isSecure || connecting}
+              disabled={!isSecure || connecting || pending + recorder.failedClips.length >= 60}
               onClick={() => begin(true)}
               className="w-full py-4 text-base font-semibold shadow-md"
             >
@@ -255,7 +272,7 @@ function RecordScreen() {
               <Button
                 variant={paused ? "primary" : "default"}
                 size="lg"
-                disabled={paused && (Boolean(remoteError) || pending >= 60)}
+                disabled={paused && (Boolean(remoteError) || pending + recorder.failedClips.length >= 60)}
                 onClick={() => paused ? void recorder.resume() : recorder.pause()}
                 className="py-4 text-base font-semibold"
               >
@@ -280,7 +297,7 @@ function RecordScreen() {
 
           {!running && !connecting && token.trim() && (
             <Button className="w-full" disabled={!isSecure || uploading} onClick={() => begin(false)}>
-              {t("补传本机缓存")}
+              {t("补传或查看本机缓存")}
             </Button>
           )}
           <p className="m-0 text-center text-xs leading-relaxed text-[var(--text-muted)]">

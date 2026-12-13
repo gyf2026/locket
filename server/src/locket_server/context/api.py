@@ -7,7 +7,7 @@ from typing import Any
 
 from ..service import InvalidInput, MemoryService
 from ..store import Principal
-from .review import decide_project, decide_transcript, people_directory, reject_all_reviews, review_queue
+from .review import decide_project, decide_transcript, people_directory, reject_selected, review_queue
 
 Handler = Callable[[Principal, dict[str, Any]], Any]
 
@@ -65,7 +65,7 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
             action=str(b.get("action") or ""), reading=b.get("reading"), expected=b.get("expected"))),
         ("POST", "/context/review/project", lambda p, b: decide_project(
             c, p, _need(b, "id"), str(b.get("action") or ""))),
-        ("POST", "/context/review/reject_all", lambda p, b: reject_all_reviews(c, p)),
+        ("POST", "/context/review/reject_selected", lambda p, b: reject_selected(c, p, b.get("items"))),
         ("GET", "/context/facts", facts),
         ("GET", "/context/fact", lambda p, b: c.get_fact(p, _need(b, "fact_id"))),
         ("POST", "/context/fact", lambda p, b: c.create_manual_fact(p, b)),
@@ -78,7 +78,7 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
             p, project=str(b.get("project") or ""), entity_id=_i(b, "entity_id"))),
         ("GET", "/context/duplicates", lambda p, b: c.duplicate_suspects(p)),
         ("GET", "/context/metrics", lambda p, b: c.metrics_summary(p, _i(b, "days", 7) or 7)),
-        ("GET", "/context/materials/status", lambda p, b: c.material_stats(p)),
+        ("GET", "/context/materials/status", lambda p, b: c.material_stats(p, counts_only=b.get("counts") == "1")),
         ("GET", "/context/merge_candidates", lambda p, b: c.list_merge_candidates(p, _i(b, "limit", 50) or 50)),
         ("GET", "/context/fact/edits", lambda p, b: c.get_fact_edits(p, _need(b, "fact_id"))),
         ("POST", "/context/confirm", lambda p, b: c.confirm_fact(
@@ -88,7 +88,7 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
             p, _need(b, "fact_id"), statement=b.get("statement"), state=b.get("state"), due_at=b.get("due_at"),
             sensitivity=b.get("sensitivity"), reason=str(b.get("reason") or ""), person_name=b.get("person_name"))),
         ("POST", "/context/fact/delete", lambda p, b: c.delete_fact(p, _need(b, "fact_id"))),
-        ("POST", "/context/retry_failed", lambda p, b: c.retry_failed_materials(p)),
+        ("POST", "/context/retry_failed", lambda p, b: c.retry_failed_materials(p, _need(b, "id") if "id" in b else None)),
         ("POST", "/context/entity/alias", lambda p, b: c.confirm_alias(p, _need(b, "entity_id"), str(b.get("alias") or ""))),
         ("POST", "/context/entity/update", lambda p, b: c.update_entity(
             p, _need(b, "entity_id"), name=b.get("name"), attrs=b.get("attrs"))),

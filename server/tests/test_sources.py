@@ -243,3 +243,15 @@ async def test_dropped_audio_is_reported_and_survives_restart(ingest: Ingest) ->
     mgr.resume()
     await settle()
     assert mgr.status()["dropped_seconds"] == 5.5
+
+
+def test_explicit_mic_pause_overrides_auto_start_until_resume(ingest: Ingest) -> None:
+    config = MicConfig(enabled=True, device="", auto_start=True)
+    SourceManager(ingest).pause()
+    restarted = SourceManager(ingest)
+    restarted.apply(config, startup=True)
+    assert restarted.paused
+    restarted.resume()
+    resumed = SourceManager(ingest)
+    resumed.apply(config, startup=True)
+    assert not resumed.paused

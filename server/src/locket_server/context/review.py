@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
+
+from pypinyin import lazy_pinyin
 
 from ..sanitize import sanitize_text
 from ..timeutil import to_iso
@@ -66,10 +71,21 @@ def fact_feedback(store: Store) -> str:
     return "用户之前的纠正和确认（仅在上下文相符时参考）：\n" + sanitize_text(payload)[0][:7000] + "\n\n"
 
 
+def retire_cosmetic_reviews(c: sqlite3.Connection) -> None:
+    """Old suggestions lack confidence, so archive only explicit cosmetic ones without rewriting text."""
+    for row in c.execute("SELECT * FROM ctx_transcript_reviews WHERE status = 'pending'").fetchall():
+        reason = row["reason"]
+        if _MINOR.search(reason) and not _IMPORTANT.search(reason) and _correction_action(
+            row["old_word"], row["new_word"], reason, "", None, False,
+        ) == "skip":
+            c.execute("UPDATE ctx_transcript_reviews SET status = 'rejected', actor = 'locket-filter' WHERE id = ?",
+                      (row["id"],))
+
+
 def transcript_feedback(store: Store, window: list[Segment]) -> tuple[set[tuple[str, str]], str]:
     rows = store._query(
         "SELECT old_word, new_word, before, proposed, after, status FROM ctx_transcript_reviews"
-        " WHERE status IN ('accepted','rejected') ORDER BY id DESC LIMIT 100", (),
+        " WHERE status IN ('accepted','rejected') AND actor <> 'locket-filter' ORDER BY id DESC LIMIT 100", (),
     )
     texts = "\n".join(seg.text for seg in window)
     approved: set[tuple[str, str]] = set()
@@ -96,6 +112,49 @@ def transcript_feedback(store: Store, window: list[Segment]) -> tuple[set[tuple[
     return approved, payload
 
 
+_IMPORTANT = re.compile(
+    r"人名|姓名|项目名|专名|专有名|地名|公司名|机构名|产品名|金额|日期|时间|数量|否定|承诺|截止|"
+    r"\b(name|person|project|amount|date|time|negation|commitment)\b", re.I,
+)
+_PROTECTED = re.compile(
+    r"[0-9零〇一二两三四五六七八九十百千万亿点元年月日时分秒%％]|不|没|无|别|否|未|勿|禁止|"
+    r"同意|取消|必须|可以|需要|承诺|答应|应该|已经|可能|今天|明天|昨天|\b(?:not|never|no|must|will|cannot)\b", re.I
+)
+_MINOR = re.compile(r"错别字|标点|口吃|重复字|通顺|语病|语气词|typo|punctuation|grammar", re.I)
+
+
+def _correction_action(old: str, new: str, reason: str, kind: str, confidence: Any, learned: bool) -> str:
+    """Uncertain cosmetic suggestions stay out of both the reading and the inbox."""
+    high = type(confidence) in (float, int) and 0.95 <= confidence <= 1
+    if learned and high:
+        return "automatic"
+    if kind == "critical" or _IMPORTANT.search(reason):
+        return "pending"
+    if _PROTECTED.findall(old.lower()) != _PROTECTED.findall(new.lower()):
+        return "pending"
+    if not (kind == "minor" or _MINOR.search(reason)):
+        return "skip"
+    if not high or max(len(old), len(new)) > 24:
+        return "skip"
+    a, b = (re.sub(r"[\s，,、。；;：:]", "", word) for word in (old, new))
+    if not a or not b:
+        return "skip"
+    changes = [(a[i:j], b[k:l]) for tag, i, j, k, l in SequenceMatcher(None, a, b).get_opcodes()
+               if tag != "equal"]
+    if not changes:
+        return "skip" if re.search(r"\d", a) else "automatic"
+    if len(changes) == 1:
+        left, right = changes[0]
+        if left and len(left) <= 3 and left * 2 in a and not right:
+            return "automatic"
+        if (len(left) == len(right) == 1 and len(a) > 1 and lazy_pinyin(left) == lazy_pinyin(right)
+                and all("\u4e00" <= ch <= "\u9fff" for ch in left + right)):
+            return "automatic"
+        if {left, right} <= {"", "的", "地", "得", "呃", "嗯"}:
+            return "automatic"
+    return "skip"
+
+
 def transcript_proposals(
     window: list[Segment], proposals: Any, approved: set[tuple[str, str]],
 ) -> list[tuple[int, str, str, str, str, str, bool]]:
@@ -106,7 +165,7 @@ def transcript_proposals(
         if not isinstance(item, dict):
             continue
         line = item.get("line")
-        if type(line) is not int or not 1 <= line <= len(window) or line in candidates:
+        if type(line) is not int or not 1 <= line <= len(window) or (line in candidates and not candidates[line][-1]):
             continue
         old, new = item.get("before"), item.get("after")
         if not isinstance(old, str) or not isinstance(new, str):
@@ -119,7 +178,10 @@ def transcript_proposals(
             continue
         reason = sanitize_text(str(item.get("reason") or ""))[0][:300]
         confidence = item.get("confidence")
-        auto = (type(confidence) in (float, int) and 0.95 <= confidence <= 1 and (old, new) in approved)
+        action = _correction_action(old, new, reason, str(item.get("kind")), confidence, (old, new) in approved)
+        if action == "skip":
+            continue
+        auto = action == "automatic"
         candidates[line] = (seg.id, seg.text, seg.text.replace(old, new, 1), old, new, reason, auto)
     return list(candidates.values())
 
@@ -216,6 +278,8 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
     fact_items = []
     for row in facts[:30]:
         item = ctx._hit(row, ctx.visibility(p))
+        if not history and _batchable(row):
+            item["version"] = _review_version(row, "fact")
         item["sources"] = [dict(ev) for ev in ctx.repo.q(
             "SELECT m.source_type, m.source_client, e.snippet FROM ctx_evidence e"
             " JOIN ctx_materials m ON m.id = e.material_id WHERE e.fact_id = ? LIMIT 3", (row["id"],),
@@ -238,7 +302,7 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
             "keep_project": paths[0], "drop_project": paths[1], "keep_evidence": [], "drop_evidence": [],
             "status": status, "reason": item.get("reason") or "", "can_undo": bool(item.get("can_undo")),
         })
-    return {"transcripts": [dict(r) for r in trans[:30]],
+    return {"transcripts": [dict(r, version=_review_version(r, "transcript")) for r in trans[:30]],
             "projects": [project_item(r) for r in projects[:30]] + legacy_items,
             "facts": fact_items, "has_more": max(len(trans), len(projects), len(facts), len(legacy) - offset) > 30}
 
@@ -450,52 +514,48 @@ def _undo_project(c: sqlite3.Connection, keep: int, drop: int, snapshot: dict, n
               (to_iso(now), drop))
 
 
-def reject_all_reviews(ctx: ContextService, p: Principal) -> dict[str, int]:
-    """一键忽略所有待确认事项（转写校对、项目合并建议、旧版合并建议、待确认事实）。"""
+def _review_version(row: sqlite3.Row, kind: str) -> str:
+    fields = ("id", "segment_id", "before", "proposed", "at") if kind == "transcript" else (
+        "id", "type", "state", "statement", "updated_at", "conflict_of", "sensitivity",
+    )
+    return hashlib.sha256(json.dumps([row[k] for k in fields]).encode()).hexdigest()
+
+
+def _batchable(row: sqlite3.Row) -> bool:
+    return (row["type"] in ("event", "note") and row["state"] == "proposed"
+            and not row["conflict_of"] and row["sensitivity"] == "normal")
+
+
+def reject_selected(ctx: ContextService, p: Principal, items: Any) -> dict[str, int]:
+    from ..service import InvalidInput
     ctx._require_admin(p)
+    if not isinstance(items, list) or not 1 <= len(items) <= 60:
+        raise InvalidInput("请选择本页要忽略的建议")
     now = ctx._now()
-    now_iso = to_iso(now)
+    total = 0
     with ctx.store._tx() as c:
-        transcripts = c.execute(
-            "UPDATE ctx_transcript_reviews SET status = 'rejected', after = NULL, actor = ?, at = ?"
-            " WHERE status = 'pending'",
-            (p.name, now_iso),
-        ).rowcount
-        projects = c.execute(
-            "UPDATE ctx_project_reviews SET status = 'rejected', decided_at = ?, decided_by = ?"
-            " WHERE status = 'pending'",
-            (now_iso, p.name),
-        ).rowcount
-        legacy_projects = c.execute(
-            "UPDATE project_merge_suggestions SET status = 'dismissed', resolved_at = ?"
-            " WHERE status = 'pending'",
-            (now_iso,),
-        ).rowcount
-        pending_facts = c.execute(
-            "SELECT id, conflict_of FROM ctx_facts WHERE state IN ('proposed', 'disputed')",
-        ).fetchall()
-        facts = 0
-        for row in pending_facts:
-            ctx.repo.transition(c, int(row["id"]), "retracted", actor=p.name, now=now, can_confirm=True, note="一键忽略")
-            facts += 1
-        for row in pending_facts:
-            old = row["conflict_of"]
-            if old:
-                o = c.execute("SELECT id, state FROM ctx_facts WHERE id = ?", (int(old),)).fetchone()
-                if o is not None and o["state"] == "disputed":
-                    others = c.execute(
-                        "SELECT 1 FROM ctx_facts WHERE conflict_of = ? AND state IN ('proposed', 'confirmed') AND id != ?",
-                        (old, row["id"]),
-                    ).fetchone()
-                    if not others:
-                        ctx.repo.transition(
-                            c, int(old), "confirmed", actor=p.name, now=now, can_confirm=True,
-                            note=f"#{row['id']} 被驳回,恢复",
-                        )
-    total = transcripts + projects + legacy_projects + facts
-    return {
-        "transcripts": transcripts,
-        "projects": projects + legacy_projects,
-        "facts": facts,
-        "total": total,
-    }
+        for item in items:
+            if (not isinstance(item, dict) or item.get("kind") not in ("fact", "transcript")
+                    or type(item.get("id")) is not int or not 0 < item["id"] < 2**63
+                    or not isinstance(item.get("version"), str)):
+                raise InvalidInput("无效的建议，请刷新")
+            kind, key = item["kind"], item["id"]
+            sql = ("SELECT * FROM ctx_transcript_reviews WHERE id = ? AND status = 'pending'"
+                   if kind == "transcript" else "SELECT * FROM ctx_facts WHERE id = ?")
+            row = c.execute(sql, (key,)).fetchone()
+            if not row or _review_version(row, kind) != item["version"]:
+                continue
+            principal = "owner" if "owner" in p.scopes else f"token:{p.name}"
+            entry = f"s:{row['segment_id']}" if kind == "transcript" else f"fact:{key}"
+            if c.execute("SELECT 1 FROM journal_hidden_items WHERE principal = ? AND item_id = ?",
+                         (principal, entry)).fetchone():
+                continue
+            if kind == "transcript":
+                c.execute("UPDATE ctx_transcript_reviews SET status = 'rejected', actor = ?, at = ? WHERE id = ?",
+                          (p.name, to_iso(now), key))
+            elif _batchable(row):
+                ctx.repo.transition(c, key, "retracted", actor=p.name, now=now, can_confirm=True, note="批量忽略")
+            else:
+                continue
+            total += 1
+    return {"total": total, "skipped": len(items) - total}

@@ -8,7 +8,7 @@ from locket_server.context.review import (
     decide_project,
     decide_transcript,
     people_directory,
-    reject_all_reviews,
+    reject_selected,
     review_queue,
 )
 from locket_server.summarize import Summarizer
@@ -109,7 +109,7 @@ def test_project_suggestion_crosses_sources_and_undo_restores_associations(svc):
     assert {e["name"] for e in svc.list_entities(owner, kind="project")["entities"]} == {"星图", "月面导航"}
 
 
-def test_reject_all_reviews_clears_all_pending_queues(svc):
+def test_reject_selected_checks_snapshot(svc):
     store = svc.store
     source = store.ensure_source("Desk", "device")
     started = NOW - timedelta(hours=1)
@@ -130,9 +130,12 @@ def test_reject_all_reviews_clears_all_pending_queues(svc):
     assert len(before["transcripts"]) == 1
     assert len(before["facts"]) >= 1
 
-    result = reject_all_reviews(svc, owner)
-    assert result["transcripts"] == 1
-    assert result["facts"] == len(before["facts"])
+    items = [{"kind": kind, "id": item["id"], "version": item["version"]}
+             for kind in ("fact", "transcript") for item in before[kind + "s"]]
+    assert reject_selected(svc, owner, [{**items[0], "version": "stale"}])["skipped"] == 1
+    result = reject_selected(svc, owner, items)
+    assert reject_selected(svc, owner, items)["total"] == 0
+    assert result["skipped"] == 0
     assert result["total"] == 1 + len(before["facts"])
 
     after = review_queue(svc, owner)
@@ -143,3 +146,85 @@ def test_reject_all_reviews_clears_all_pending_queues(svc):
     hist = review_queue(svc, owner, history=True)
     assert any(item["status"] == "rejected" for item in hist["transcripts"])
     assert any(item["state"] == "retracted" for item in hist["facts"])
+
+
+def test_minor_corrections_never_need_confirmation(svc):
+    store = svc.store
+    source = store.ensure_source("Desk", "device")
+    started = NOW - timedelta(hours=1)
+    ids = [store.add_segment(source, None, started + timedelta(seconds=5*i),
+                             started + timedelta(seconds=5*i+4), "zh", text)
+           for i, text in enumerate(["我在在开会", "今天真地好", "明天不去", "总价50元", "有个语病"])]
+    corrections = [{"line": i+1, "before": old, "after": new, "confidence": confidence, "kind": "minor"}
+                   for i, (old, new, confidence) in enumerate([
+                       ("在在", "在", .98), ("真地", "真的", .98), ("不去", "去", .99),
+                       ("50元", "500元", .99), ("语病", "错误", .70)])]
+    Summarizer(store, FakeChat({"skip": True, "transcript_corrections": corrections}), TZ).run_summary(NOW)
+    assert store.transcript_readings(ids) == {ids[0]: "我在开会", ids[1]: "今天真的好"}
+    owner = ContextOrganizer(svc, None).principal
+    assert {r["segment_id"] for r in review_queue(svc, owner)["transcripts"]} == set(ids[2:4])
+    assert store._query("SELECT text FROM segments WHERE id = ?", (ids[0],))[0][0] == "我在在开会"
+
+
+def test_batch_skips_hidden_items_and_preserves_new_suggestions(svc):
+    import pytest
+    from locket_server.service import InvalidInput
+
+    owner = ContextOrganizer(svc, None).principal
+    store = svc.store
+    source = store.ensure_source("Desk", "device")
+    started = NOW - timedelta(hours=1)
+    for i in range(3):
+        sid = store.add_segment(source, None, started, started + timedelta(seconds=2), "zh", f"落客{i}")
+        with store._tx() as c:
+            c.execute("INSERT INTO ctx_transcript_reviews(segment_id, original, before, proposed, status, actor, at)"
+                      " VALUES (?, '落客', '落客', '洛刻', 'pending', 'locket-organizer', ?)", (sid, NOW.isoformat()))
+        if i == 1:
+            selected = review_queue(svc, owner)["transcripts"]
+            store.journal_hidden_items("owner", f"s:{sid}", hidden=True)
+    items = [{"kind": "transcript", "id": r["id"], "version": r["version"]} for r in selected]
+    with pytest.raises(InvalidInput):
+        reject_selected(svc, owner, [*items, {}])
+    assert len(review_queue(svc, owner)["transcripts"]) == 3
+    assert reject_selected(svc, owner, items) == {"total": 1, "skipped": 1}
+    assert len(review_queue(svc, owner)["transcripts"]) == 2
+
+
+def test_existing_minor_review_archived_without_changing_text(svc):
+    from locket_server.store import Store
+
+    store = svc.store
+    source = store.ensure_source("Desk", "device")
+    sid = store.add_segment(source, None, NOW, NOW + timedelta(seconds=3), "zh", "今天真地好")
+    with store._tx() as c:
+        c.execute("INSERT INTO ctx_transcript_reviews(segment_id, original, before, proposed, old_word, new_word,"
+                  " reason, status, actor, at) VALUES (?, '今天真地好', '今天真地好', '今天真的好', '地', '的',"
+                  " '普通错别字', 'pending', 'locket-organizer', ?)", (sid, NOW.isoformat()))
+        c.execute("DROP TABLE ctx_material_retries")
+        c.execute("PRAGMA user_version = 31")
+    store.close()
+    upgraded = Store(store.db_path, store.audio_dir)
+    try:
+        assert upgraded.transcript_readings([sid]) == {}
+        assert upgraded._query("SELECT status FROM ctx_transcript_reviews")[0][0] == "rejected"
+        assert upgraded._query("SELECT * FROM ctx_material_retries") == []
+        assert list((store.db_path.parent / "backups").glob("before-v32-*.sqlite3"))
+    finally:
+        upgraded.close()
+
+
+def test_minor_miscategorization_cannot_rewrite_meaning_or_clutter_inbox():
+    from locket_server.context.review import _correction_action
+
+    def action(old, new, confidence=.99):
+        return _correction_action(old, new, "错别字", "minor", confidence, False)
+
+    assert action("再见面", "在见面", .6) == "skip"
+    assert action("确认", "拒绝") == "skip"
+    assert action("明天", "今天") == "pending"
+    assert action("未付款", "已付款") == "pending"
+    assert action("1,000", "1000") == "skip"
+    assert action("teh", "the") == "skip"
+    assert action("我我觉得", "我觉得") == "automatic"
+    assert action("你好啊", "你好啊。") == "automatic"
+    assert action("在次", "再次") == "automatic"

@@ -1290,11 +1290,13 @@ class ContextService:
             ],
         }
 
-    def material_stats(self, p: Principal) -> dict[str, Any]:
+    def material_stats(self, p: Principal, *, counts_only: bool = False) -> dict[str, Any]:
         self._require_admin(p)
         counts = {"pending": 0, "done": 0, "failed": 0}
         for r in self.repo.q("SELECT organize_state, COUNT(*) AS n FROM ctx_materials GROUP BY organize_state"):
             counts[str(r["organize_state"])] = int(r["n"])
+        if counts_only:
+            return counts
         failed_samples = [
             {
                 "id": int(r["id"]),
@@ -1302,10 +1304,12 @@ class ContextService:
                 "source_client": r["source_client"],
                 "occurred_at": self._ts(r["occurred_at"]),
                 "error": r["organize_error"] or "",
+                "retry_at": self._ts(r["retry_at"]) if r["retry_at"] else None,
                 "preview": (r["body"] or "")[:100],
             }
             for r in self.repo.q(
-                "SELECT id, source_type, source_client, occurred_at, organize_error, body"
+                "SELECT id, source_type, source_client, occurred_at, organize_error, body, "
+                "(SELECT retry_at FROM ctx_material_retries WHERE material_id = ctx_materials.id) AS retry_at"
                 " FROM ctx_materials WHERE organize_state = 'failed' ORDER BY id DESC LIMIT 10"
             )
         ]
@@ -1317,12 +1321,12 @@ class ContextService:
         }
         return out
 
-    def retry_failed_materials(self, p: Principal) -> dict[str, Any]:
+    def retry_failed_materials(self, p: Principal, material_id: int | None = None) -> dict[str, Any]:
         self._require_admin(p)
         with self.store._tx() as c:
             count = c.execute(
                 "UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
-                " WHERE organize_state = 'failed'").rowcount
+                " WHERE organize_state = 'failed' AND (? IS NULL OR id = ?)", (material_id, material_id)).rowcount
         return {"retried": int(count)}
 
     # ---- 确认、纠正、删除 ----

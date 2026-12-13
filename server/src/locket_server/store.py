@@ -53,7 +53,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -614,6 +614,7 @@ class Store:
             23: _migrate_v23_to_v24, 24: _migrate_v24_to_v25,
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
             28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30, 30: self._migrate_journal_projects,
+            31: self._migrate_review_policy,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -644,6 +645,14 @@ class Store:
             reconcile_projects(transaction, context,
                                Principal("locket-organizer", frozenset({"owner"})), utcnow())
             transaction.execute("PRAGMA user_version = 31")
+
+    def _migrate_review_policy(self, c: sqlite3.Connection) -> None:
+        from .context.review import retire_cosmetic_reviews
+
+        c.executescript(CONTEXT_SCHEMA)
+        with self._tx() as transaction:
+            retire_cosmetic_reviews(transaction)
+            transaction.execute("PRAGMA user_version = 32")
 
     def _backup_before_migration(self) -> None:
         """升级前在数据目录的 backups/ 里留一份原样的副本,升级出问题时可以找回。"""
@@ -693,7 +702,7 @@ class Store:
                         "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
                         "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
-                        "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_materials",
+                        "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_material_retries", "ctx_materials",
                     ):
                         c.execute(f"DROP TABLE IF EXISTS {tbl}")
                 self._conn.executescript(CONTEXT_SCHEMA)

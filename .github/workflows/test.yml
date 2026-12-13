@@ -42,6 +42,8 @@ jobs:
           cache-dependency-path: web-ui/package-lock.json
       - run: npm ci
         working-directory: web-ui
+      - run: npm test
+        working-directory: web-ui
       - run: npm run typecheck
         working-directory: web-ui
       - run: npm run build

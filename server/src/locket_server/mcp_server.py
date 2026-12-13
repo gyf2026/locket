@@ -422,7 +422,7 @@ def _admin_tools(
     @mcp.tool(
         description="暂停(paused=true)或恢复(paused=false)收音。不给 source 时是全部输入源;"
         "source 可以是 mic(电脑麦克风)或某个手机、设备的名字(见 get_settings 的 sources.inputs),只暂停那一个,其他不受影响。"
-        "暂停后服务端不再接收它的音频;重启服务后恢复。需要 admin。"
+        "设备接收暂停会跨服务重启保留，直到手动恢复。需要 admin。"
     )
     def pause_listening(ctx: Context, paused: bool, source: str | None = None) -> dict[str, Any]:
         return run(ctx, lambda p: admin.pause_listening(p, paused, source))
