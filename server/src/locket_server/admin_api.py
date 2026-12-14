@@ -39,6 +39,7 @@ from .config import (
 )
 from .errors import Utf8JSONResponse, code_for_status, json_error
 from .context.api import context_routes
+from . import journal_tasks
 from . import agent_access
 from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
 from .updater import apply_mirror
@@ -533,6 +534,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/context_rules", lambda p, b: a.save_context_rules(p, b.get("rules"))),
         ("POST", "/context_rules/reset", lambda p, b: a.reset_context_rules(p)),
         ("GET", "/journal/recent-focus", lambda p, b: s.get_recent_focus(p, _str(b, "project") or "")),
+        ("GET", "/journal/tasks", lambda p, b: journal_tasks.list_tasks(
+            s, p, *_limit_offset(b), category=_str(b, "category") or "my_todos", status=_str(b, "status") or "open")),
+        ("POST", "/journal/tasks/toggle", lambda p, b: journal_tasks.toggle(
+            s, p, _str(b, "id") or "", _bool_req(b, "done"))),
         ("GET", "/journal/hidden", lambda p, b: s.journal_hidden(p)),
         ("POST", "/journal/hidden", lambda p, b: s.journal_hidden(
             p, _str(b, "id") or "", hidden=_bool_req(b, "hidden"), label=_str(b, "label") or "")),

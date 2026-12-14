@@ -1,6 +1,18 @@
 // Mode-specific strings for Journal ("记忆仓库").
 // Wave 2 workers may add Journal-only keys here.
 export const JOURNAL_UI: Record<string, string> = {
+  "已办": "Done",
+  "移入待办": "Move to tasks",
+  "已移入待办": "Moved to tasks",
+  "记录于 {0}": "Recorded {0}",
+  "整理记录": "Organized note",
+  "已重新打开": "Reopened",
+  "已移至已完成": "Moved to completed",
+  "查看全部待办": "View all tasks",
+  "暂无已完成事项": "No completed tasks",
+  "暂无其他记录": "No other records",
+  "待处理": "Open",
+  "这些记录可能只是谈话、日常安排或已经完成的事，原文仍保留。": "These may be remarks, routine activities or completed actions. The original records are preserved.",
   "Agent 最近上报": "Latest Agent reports",
   "暂无 Agent 上报": "No Agent reports yet",
   "整理失败": "Organizing failed",

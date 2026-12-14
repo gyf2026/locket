@@ -19,6 +19,7 @@ from ..llm import ChatClient, LLMError
 from ..sanitize import sanitize_text
 from ..store import Principal
 from ..summarize import SYSTEM_SOURCE, parse_json_object
+from ..task_text import TASK_GUIDE, incidental
 from ..timeutil import from_iso, to_iso
 from .project_identity import project_repository
 from .project_reports import project_name_key, source_from_evidence
@@ -153,7 +154,7 @@ class ContextOrganizer:
         if extras:
             base = base + "\n\n整理补充规则:\n" + "\n\n".join(extras)
         return base + (
-            "\n为用户识别可执行待办（明确或隐含），区分用户、他人、建议与实际承诺。"
+            f"\n{TASK_GUIDE}"
             "只有明确由本人承担且有具体行动的用 todo；他人的承诺用 commitment。"
             "识别材料中有依据的人名及其和用户的关系，用 note 并绑定 kind=person，"
             "陈述包含姓名及关系，topic_key 使用 relationship 加姓名；身份或关系存在歧义时说明不确定性。"
@@ -288,6 +289,9 @@ class ContextOrganizer:
                     raw = {**raw, **{key: source[key] for key in ("event_at", "due_at", "topic_key") if source[key]}}
                 item = self._validate(raw, len(items), occurred, now, m["sensitivity"])
                 if item is not None:
+                    if (m["source_type"] == "voice" and item["type"] in ("todo", "commitment")
+                            and incidental(item["statement"])):
+                        continue
                     quote = str(raw.get("snippet") or "").strip()
                     if not quote or quote not in batch_body:
                         for ref in item["entities"]:

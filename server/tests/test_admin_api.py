@@ -856,6 +856,63 @@ def test_hidden_voice_task_is_shared_by_facts_and_recordings(rt: Runtime, linked
     assert memory["task_keys"]["my_todos"] == [commitment_key(text), commitment_key(other)]
     assert owner.post(endpoint, json={"id": fact_id, "hidden": False}, headers=W).json() == {"ids": []}
 
+    # Only the linked recording and fact represent one task, not the same words elsewhere.
+    tasks = "/api/admin/journal/tasks"
+    def toggle(key, done):
+        return owner.post(tasks + "/toggle", json={"id": key, "done": done}, headers=W)
+    def ids(status="open", category="my_todos"):
+        result = owner.get(tasks, params={"status": status, "category": category})
+        assert result.status_code == 200, result.text
+        return {item["id"] for item in result.json()["items"]}
+
+    other_id = f"todo:m:{mid}:my_todos:{commitment_key(other)}"
+    separate = f"todo:m:{unrelated}:my_todos:{commitment_key(text)}"
+    assert ids() == {fact_id, other_id, separate}
+    assert toggle(fact_id, True).status_code == 200
+    assert toggle(fact_id, True).status_code == 200
+    assert ids() == {other_id, separate}
+    assert ids("done") == {fact_id}
+    assert ids(category="their_commitments") == {task_id.replace("my_todos", "their_commitments")}
+    assert toggle(task_id, False).status_code == 200
+    assert repo.fact(fid)["state"] == "confirmed"
+    assert ids() == {fact_id, other_id, separate}
+    assert not ids("done")
+    assert toggle(task_id[:-16] + "0"*16, True).status_code == 400
+    assert toggle("fact:0", True).status_code == 400
+    assert toggle(fact_id, "false").status_code == 400
+    assert owner.post(tasks + "/toggle", json={"id": fact_id, "done":True}).status_code == 403
+    denied = rt.store.add_token("reader", ["admin", "commitments:read"])
+    assert owner.post(tasks + "/toggle", json={"id":fact_id,"done":True},
+                      headers={**W, "Authorization":"Bearer "+denied}).status_code == 403
+    assert repo.fact(fid)["state"] == "confirmed"
+
+
+def test_journal_tasks_demote_incidental_and_preserve_sources(rt: Runtime) -> None:
+    from locket_server.summarize import Summarizer
+
+    owner = local(rt)
+    content = [
+        "我需要向 AGY交易系统提供账户精确总权益和可用现金，以完成交易复盘闭环。",
+        "现场有人表示要在上面写退货码，推测家里正在处理某件退货，具体说话人和退换物品不明。",
+        "丰雅今晚和爸妈约好先休息5分钟，之后做10分钟阅读，读今天要读的那本书。",
+        "提醒我明天寄回退货包裹",
+    ]
+    source = rt.store.ensure_source("home", "device")
+    mid = rt.store.add_memory(source,"conversation","周末记录",details={"my_todos":content})
+    url = "/api/admin/journal/tasks"
+    result = owner.get(url).json()
+    assert result["total"] == 2
+    assert result["items"][0]["title"] == "向 AGY交易系统提供账户精确总权益和可用现金"
+    assert result["items"][1]["title"] == "明天寄回退货包裹"
+    other = owner.get(url, params={"status":"other"}).json()
+    assert [item["text"] for item in other["items"]] == content[1:3]
+    assert rt.store.get_items([f"m:{mid}"])[0].details["my_todos"] == content
+    assert owner.post(url + "/toggle", json={"id":other["items"][0]["id"],"done":False}, headers=W).is_success
+    assert owner.get(url).json()["total"] == 3
+    assert owner.get(url, params={"status":"other"}).json()["total"] == 1
+    payload = Summarizer._build_memory_payload({"summary":"周末记录","my_todos":content}, [])
+    assert payload[3]["my_todos"] == [content[0],content[3]]
+
 
 def test_console_session_can_read_journal_data_on_remote_host(rt: Runtime) -> None:
     pw_hash = hash_password("browser-fixture-password")

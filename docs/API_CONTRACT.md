@@ -236,6 +236,11 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 接入返回两版提示词：`generated_prompt` 为按客户端与权限自动生成（并拼上全局规则）；实际生效的 `prompt` 在配置了自定义提示词时为「自定义提示词 + 全局规则」，未配置时等于自动生成版。二者随 `sync_config` 一并保存，`_locket_update` 变更时下发。
 
+### 记忆仓库待办
+
+- `GET /api/admin/journal/tasks` 按 `category=my_todos|their_commitments` 和 `status=open|done|other` 查询，默认返回个人待处理事项。支持 `limit` 和 `offset` 分页。
+- `POST /api/admin/journal/tasks/toggle` 传入列表返回的 `id` 和布尔值 `done`。传入 `true` 标记已办，传入 `false` 重新打开或将其他记录移入待办。
+
 ### 管理后台上下文接口（`/api/admin/context/*`）
 
 - `GET /api/admin/context/facts`、`/entities`、`/evidence`、`/changes`、`/handoff`、`/duplicates`、`/metrics`、`/materials/status`、`/fact/edits`

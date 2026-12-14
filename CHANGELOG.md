@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-14
+
+- Mark tasks done directly from the journal overview or task list and reopen them from Completed. Show concise titles, sources and due dates.
+- Separate personal tasks from other people's commitments. Reduce speculative tasks during organization and let users move misclassified entries from Other records back to the active list.
+
 ## [1.6.1] - 2026-12-14
 
 - Add MCP management tools for live settings, organization rules, individual failed materials, legacy memory revisions, commitments and versioned access changes for ordinary Agents. Keep credential rotation and revocation limited to the creator or owner. Report when a configuration change requires a running HTTP service.

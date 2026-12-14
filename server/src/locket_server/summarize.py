@@ -19,6 +19,7 @@ from .memory_rules import DEFAULT_MEMORY_RULES
 from .phonetics import suggestions
 from .sanitize import sanitize_text
 from .store import MemoryItem, Segment, Store
+from .task_text import TASK_GUIDE, incidental
 from .timeutil import from_iso, to_iso
 
 log = logging.getLogger(__name__)
@@ -249,6 +250,11 @@ class Summarizer:
     ) -> tuple[str, str, str | None, dict[str, Any], dict[str, list[str]]]:
         body = "" if data.get("skip") else str(data.get("summary") or "").strip()
         details: dict[str, Any] = {k: values for k in DETAIL_FIELDS if (values := _str_list(data.get(k)))}
+        for field in ("my_todos", "their_commitments"):
+            if field in details:
+                details[field] = [value for value in details[field] if not incidental(value)]
+                if not details[field]:
+                    del details[field]
         seg_participants = [s.speaker_label or s.speaker for s in segs if s.speaker_label or s.speaker]
         if prev_item is not None:
             prev_participants = prev_item.details.get("participants", []) if isinstance(prev_item.details, dict) else []
@@ -459,7 +465,7 @@ class Summarizer:
     def _summary_prompt(self, is_conversation: bool, *, has_previous: bool = False, allow_split: bool = False) -> str:
         topics = [t["value"] for t in self.store.tag_counts("topic", limit=30)]
         prompt = SUMMARY_PROMPT.format(
-            task=CONVERSATION_TASK if is_conversation else SUMMARY_TASK,
+            task=(CONVERSATION_TASK if is_conversation else SUMMARY_TASK) + TASK_GUIDE,
             schema=CONVERSATION_SCHEMA if is_conversation else SUMMARY_SCHEMA,
             topics="、".join(topics) if topics else "(暂无)",
         )

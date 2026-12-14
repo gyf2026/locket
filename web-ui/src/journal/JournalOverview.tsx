@@ -1,6 +1,7 @@
+import { TaskPanel } from "./JournalCatalogs";
 import { MaterialFailures } from "./MaterialFailures";
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowRight, ClipboardCheck, FileAudio, FolderGit2, ListTodo, PenLine, Sparkles } from "lucide-react";
+import { ArrowRight, ClipboardCheck, FileAudio, FolderGit2, PenLine, Sparkles } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { Button } from "../components/Button";
@@ -8,12 +9,12 @@ import { useViewActive } from "../components/KeepAlive";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { fmtTime } from "../lib/format";
-import type { CommitmentItem, MemoryItem } from "../lib/types";
+import type { MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import {
-  commitmentEntryId, factDisplayText, factHash, FOCUS_PATH, journalEntryId, memoryPreview, memoryTone, PROJECTS_HASH, projectUpdateEntryId, recordingHeading, TODO_FACTS_PATH, TRANSCRIPT_HASH,
+  factDisplayText, factHash, FOCUS_PATH, journalEntryId, memoryPreview, memoryTone, PROJECTS_HASH, projectUpdateEntryId, recordingHeading, TRANSCRIPT_HASH,
   type FocusItem, type InspectMemory, type JournalFact, type OpenMemory,
 } from "./journalContent";
 
@@ -26,14 +27,11 @@ interface OverviewItem {
   excerpt?: string;
   time: string;
   source?: string;
-  due?: string;
   note?: { label: string; tone: BadgeTone };
   open: () => void;
 }
 
 interface OverviewData {
-  commitments: CommitmentItem[];
-  facts: (JournalFact & { due_at?: string })[];
   focus: FocusItem[];
   projectFacts: (JournalFact & { type: string; entities: { id: number; name: string; kind: string }[] })[];
   summaries: MemoryItem[];
@@ -68,9 +66,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     const signal = controller.signal;
     setLoadState("loading");
     void (async () => {
-      const [commitments, facts, focus, projectFacts, summaries, conversations] = await Promise.allSettled([
-        apiGet<{ items: CommitmentItem[] }>("/api/commitments?status=open&limit=32", signal),
-        apiGet<{ hits: OverviewData["facts"] }>(`${TODO_FACTS_PATH}&states=confirmed&limit=24`, signal),
+      const [focus, projectFacts, summaries, conversations] = await Promise.allSettled([
         apiGet<{ items: FocusItem[] }>(FOCUS_PATH, signal),
         apiGet<{ hits: OverviewData["projectFacts"] }>("/api/admin/context/facts?types=progress,decision,blocker&states=confirmed&limit=36", signal),
         apiGet<{ items: MemoryItem[] }>("/api/admin/search?kind=summary&limit=20", signal),
@@ -78,8 +74,6 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       ]);
       if (signal.aborted) return;
       setData((previous) => ({
-        commitments: commitments.status === "fulfilled" ? commitments.value.items : previous.commitments,
-        facts: facts.status === "fulfilled" ? facts.value.hits : previous.facts,
         focus: focus.status === "fulfilled" ? focus.value.items : previous.focus,
         projectFacts: projectFacts.status === "fulfilled" ? projectFacts.value.hits : previous.projectFacts,
         summaries: summaries.status === "rejected" && conversations.status === "rejected" ? previous.summaries
@@ -88,34 +82,11 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
             ...(conversations.status === "fulfilled" ? conversations.value.items : []),
           ].sort((a, b) => b.time.localeCompare(a.time)),
       }));
-      setLoadState([commitments, facts, focus, projectFacts, summaries, conversations].some((r) => r.status === "rejected") ? "failed" : "ready");
+      setLoadState([focus, projectFacts, summaries, conversations].some((r) => r.status === "rejected") ? "failed" : "ready");
     })();
     return () => controller.abort();
   }, [active, refreshSignal, refresh]);
 
-  const todoItems: OverviewItem[] = [
-    ...(data.commitments ?? []).filter((item) => item.category === "my_todos" || item.category === "their_commitments").map<OverviewItem>((item) => ({
-      id: commitmentEntryId(item),
-      kind: "todo",
-      title: item.text,
-      time: item.time,
-      source: item.source,
-      note: item.review?.status === "completed"
-        ? { label: t("核对完成状态"), tone: "warn" as const } : undefined,
-      open: () => void onOpenMemory(item.memory_id),
-    })),
-    ...(data.facts ?? []).map((item) => ({
-      id: `fact:${item.id}`,
-      kind: "todo",
-      title: factDisplayText(item, t("暂无整理后的摘要")),
-      time: item.event_at,
-      due: item.due_at,
-      open: () => navigateTo(factHash(item.id)),
-    })),
-  ].sort((a, b) => (
-    (Date.parse(a.due ?? "") || Infinity) - (Date.parse(b.due ?? "") || Infinity)
-    || b.time.localeCompare(a.time)
-  ));
   const projectItems: OverviewItem[] = [
     ...(data.focus ?? []).map((item) => ({
       id: projectUpdateEntryId(item.report_id, item.memory_id),
@@ -160,11 +131,9 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     const key = item.title.normalize("NFKC").trim().toLowerCase();
     if (!newestProjects.has(key)) newestProjects.set(key, item);
   }
-  const now = Date.now();
 
   const renderItem = (item: OverviewItem, layout: "list" | "activity" = "list") => {
     const activity = layout === "activity";
-    const overdue = item.due && Date.parse(item.due) < now;
     const title = item.recordingDevice ? `${t("录音记忆")} · ${item.recordingDevice} · ${item.title}` : item.title;
     return (
       <li className={`flex min-w-0 items-start gap-2 pr-2 ${activity
@@ -174,7 +143,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
           className={`block min-w-0 flex-1 cursor-pointer rounded-lg transition-colors hover:bg-[var(--bg-secondary)] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${activity ? "p-3" : "px-2 py-2.5"}`}>
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
             {item.kind !== "recording" && <Badge tone={memoryTone(item.kind)}>
-              {t(item.kind === "todo" ? "待办" : "项目")}
+              {t("项目")}
             </Badge>}
             <span className="min-w-0 wrap-anywhere text-sm font-medium leading-snug">
               {item.recordingDevice && <><Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge> · {item.recordingDevice} · </>}
@@ -184,11 +153,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
           </span>
           {item.excerpt && <span className="mt-1 line-clamp-2 wrap-anywhere text-sm leading-snug text-[var(--text-muted)]">{item.excerpt}</span>}
           <span className="mt-1 flex min-w-0 items-center gap-2 text-xs leading-4 text-[var(--text-muted)]">
-            {item.due
-              ? <time dateTime={item.due} title={fmtTime(item.due, lang)} className={`shrink-0 ${overdue ? "font-medium text-[var(--bad-fg)]" : ""}`}>
-                {t(overdue ? "逾期 · {0}" : "截止 · {0}", compactTime(item.due, lang))}
-              </time>
-              : <time className="shrink-0" dateTime={item.time} title={fmtTime(item.time, lang)}>{compactTime(item.time, lang)}</time>}
+            <time className="shrink-0" dateTime={item.time} title={fmtTime(item.time, lang)}>{compactTime(item.time, lang)}</time>
             {item.source && <span className="truncate" title={item.source}>{item.source}</span>}
           </span>
         </button>
@@ -236,8 +201,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       {loadState === "failed" && <Banner tone="warn"
         actions={<Button size="sm" onClick={() => setRefresh((n) => n + 1)}>{t("重试")}</Button>}>{t("部分概要内容加载失败")}</Banner>}
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
-        {section("待处理事项", <ListTodo className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />,
-          "#/journal/todos", visible(todoItems), "暂无待办")}
+        <TaskPanel preview refreshSignal={refreshSignal} onOpenMemory={onOpenMemory} />
         {section("最新项目进展", <FolderGit2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />,
           PROJECTS_HASH, [...newestProjects.values()], "暂无整理后的项目进展")}
       </div>

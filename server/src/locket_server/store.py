@@ -2102,7 +2102,7 @@ class Store:
         status: str = "all",
         source: str | None = None,
         person: str | None = None,
-        limit: int = 100,
+        limit: int | None = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
         if category and category not in COMMITMENT_CATEGORIES:
@@ -2202,7 +2202,7 @@ class Store:
                     })
         total = len(extracted)
         offset = max(0, offset)
-        limit = max(1, limit)
+        limit = total if limit is None else max(1, limit)
         page = extracted[offset : offset + limit]
         return {
             "items": page,
@@ -2254,13 +2254,7 @@ class Store:
         with self._tx() as c:
             if not c.execute("SELECT 1 FROM memories WHERE id = ?", (mid,)).fetchone():
                 raise ValueError(f"没有找到记忆 {memory_id}")
-            c.execute(
-                "INSERT INTO commitment_states(memory_id, category, item_key, done, updated_at, updated_by)"
-                " VALUES (?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT(memory_id, category, item_key) DO UPDATE SET"
-                " done=excluded.done, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
-                (mid, category, key, int(bool(done)), when, actor),
-            )
+            self.write_commitment_state(c, mid, category, key, done, when, actor)
         return {
             "memory_id": f"m:{mid}",
             "category": category,
@@ -2269,6 +2263,17 @@ class Store:
             "updated_at": when,
             "updated_by": actor,
         }
+
+    @staticmethod
+    def write_commitment_state(c: sqlite3.Connection, mid: int, category: str, key: str, done: bool,
+                               when: str, actor: str) -> None:
+        c.execute(
+            "INSERT INTO commitment_states(memory_id, category, item_key, done, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(memory_id, category, item_key) DO UPDATE SET"
+            " done=excluded.done, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+            (mid, category, key, int(bool(done)), when, actor),
+        )
 
     # ---- 删除与回收站 ----
 

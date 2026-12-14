@@ -409,3 +409,16 @@ def test_ignored_failures_do_not_hide_older_pages(svc):
     svc.set_material_ignored(owner, last["failed_samples"][0]["id"], ignored=True)
     assert svc.material_stats(owner, offset=10)["offset"] == 0
     assert len(svc.material_stats(owner)["failed_samples"]) == 10
+
+
+def test_incidental_voice_tasks_stay_in_recording(svc):
+    src = svc.store.ensure_source("home", "device")
+    remark = "现场有人表示要写退货码，具体说话人不明"
+    actual = "提醒我周五寄回包裹"
+    svc.store.add_memory(src, "summary", f"{remark}。{actual}。", created_at=NOW)
+    assert sync_voice_memories(svc) == 1
+    chat = FakeChat({"items": [{"type":"todo", "statement":text, "snippet":text}
+                                for text in [remark, actual]]})
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    assert [r["statement"] for r in svc.repo.q("SELECT statement FROM ctx_facts")] == [actual]
+    assert remark in svc.repo.one("SELECT body FROM ctx_materials")["body"]

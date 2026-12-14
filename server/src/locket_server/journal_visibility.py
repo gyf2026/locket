@@ -53,35 +53,40 @@ def related_task_ids(service: MemoryService, principal: Principal, ids: Iterable
     if not has_scope(principal, "commitments:read"):
         return resolved
 
-    visible = service.context.visibility(principal)
-    fact_scope, params = visible.clause()
     frontier = resolved.copy()
     while frontier:
-        fact_ids = [int(m[1]) for key in frontier if (m := FACT_ID.fullmatch(key))]
-        memory_ids = [int(m[1]) for key in frontier if (m := TASK_ID.fullmatch(key))]
-        if not fact_ids and not memory_ids:
-            break
-        # Filter on both IDs so the same lookup works when hiding or restoring
-        # from either list. Expand through a fact if several recordings quote it.
-        rows = service.store._query(
-            "WITH requested_facts AS (SELECT value FROM json_each(?)),"
-            " requested_memories AS (SELECT value FROM json_each(?)),"
-            f" evidence AS ({VOICE_EVIDENCE.format(fact_scope=fact_scope)}),"
-            f" recordings AS ({RECORDINGS})"
-            " SELECT DISTINCT fact_id, type, statement, snippet, memory_id, details FROM recordings",
-            [json.dumps(fact_ids), json.dumps(memory_ids), *params, visible.sensitive],
-        )
-        matched = set()
-        for row in rows:
-            fact_id = f"fact:{row['fact_id']}"
-            field = TASK_FIELDS[row["type"]]
-            for text in _matched_tasks(row["details"], field, row["statement"], row["snippet"]):
-                task_id = f"todo:m:{row['memory_id']}:{field}:{commitment_key(text)}"
-                if fact_id in frontier or task_id in frontier:
-                    matched.update((fact_id, task_id))
+        matched = {key for pair in task_pairs(service, principal, frontier) for key in pair}
         frontier = matched - resolved
         resolved.update(frontier)
     return resolved
+
+
+def task_pairs(service: MemoryService, principal: Principal, frontier: set[str]) -> set[tuple[str, str]]:
+    visible = service.context.visibility(principal)
+    fact_scope, params = visible.clause()
+    fact_ids = [int(m[1]) for key in frontier if (m := FACT_ID.fullmatch(key))]
+    memory_ids = [int(m[1]) for key in frontier if (m := TASK_ID.fullmatch(key))]
+    if not fact_ids and not memory_ids:
+        return set()
+    # Filter on both IDs so the same lookup works when hiding or restoring
+    # from either list. Expand through a fact if several recordings quote it.
+    rows = service.store._query(
+        "WITH requested_facts AS (SELECT value FROM json_each(?)),"
+        " requested_memories AS (SELECT value FROM json_each(?)),"
+        f" evidence AS ({VOICE_EVIDENCE.format(fact_scope=fact_scope)}),"
+        f" recordings AS ({RECORDINGS})"
+        " SELECT DISTINCT fact_id, type, statement, snippet, memory_id, details FROM recordings",
+        [json.dumps(fact_ids), json.dumps(memory_ids), *params, visible.sensitive],
+    )
+    pairs = set()
+    for row in rows:
+        fact_id = f"fact:{row['fact_id']}"
+        field = TASK_FIELDS[row["type"]]
+        for text in _matched_tasks(row["details"], field, row["statement"], row["snippet"]):
+            task_id = f"todo:m:{row['memory_id']}:{field}:{commitment_key(text)}"
+            if fact_id in frontier or task_id in frontier:
+                pairs.add((fact_id, task_id))
+    return pairs
 
 
 def _matched_tasks(details: str, field: str, statement: str, snippet: str) -> list[str]:
