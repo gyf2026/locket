@@ -227,8 +227,9 @@ def _group_words(
             runs[-1][1].append(word)
         else:
             runs.append([label, [word]])
-    runs = _absorb_short(runs)
-    if established is not None:
+    if established is None:
+        runs = _absorb_short(runs)
+    else:
         runs = _absorb_transient_clusters(runs, established)
     return [
         (ws[0].start, ws[-1].end, "".join(w.text for w in ws).strip(), label)
@@ -250,7 +251,9 @@ def _absorb_transient_clusters(runs: list[list[Any]], established: set[int]) -> 
             neighbors.append((words[0].start - runs[i - 1][1][-1].end, i - 1))
         if i + 1 < len(runs):
             neighbors.append((runs[i + 1][1][0].start - words[-1].end, i + 1))
-        runs[i][0] = runs[min(neighbors)[1]][0]
+        neighbor = runs[min(neighbors)[1]][0]
+        if isinstance(neighbor, int):
+            runs[i][0] = neighbor
     return _merge_same(runs)
 
 
@@ -322,6 +325,16 @@ def _speaker_identity(identity: str | int | None, clusters: SpeakerClusters, has
     return OTHER if has_me else None, None
 
 
+def _match_person(scores: dict[str, float], threshold: float) -> str | None:
+    # Compare people, not individual samples. Near ties cannot resolve identity.
+    best = max(scores, key=scores.__getitem__)
+    if scores[best] < threshold or any(
+        scores[best] - score < 0.04 for name, score in scores.items() if name != best
+    ):
+        return None
+    return best
+
+
 class SpeakerLabeler:
     """有时间戳时同时标注已知和匿名说话人。"""
 
@@ -355,26 +368,26 @@ class SpeakerLabeler:
         vectors = np.vstack([self.embedder.embed(w) for _, _, w in windows])
         scores = np.array([np.frombuffer(s.vector, dtype=np.float32) for s in samples]) @ vectors.T if samples else None
         has_me = any(sample.person == ME for sample in samples)
+        by_person = {
+            name: scores[[i for i, s in enumerate(samples) if s.person == name]].max(axis=0)
+            for name in dict.fromkeys(s.person for s in samples)
+        }
+        matches = [
+            _match_person({name: float(values[i]) for name, values in by_person.items()}, self.threshold)
+            if by_person else None for i in range(len(vectors))
+        ]
         if not transcript.words:
-            # 没有词时间戳，只能为整段匹配一个身份。
-            assert scores is not None
-            by_person = {
-                name: scores[[i for i, s in enumerate(samples) if s.person == name]].max(axis=0).mean()
-                for name in dict.fromkeys(s.person for s in samples)
-            }
-            best = max(by_person, key=by_person.__getitem__)
-            identity = best if by_person[best] >= self.threshold else None
+            # Never assign the full text to one speaker when windows identify different people.
+            identity = _match_person({k: float(v.mean()) for k, v in by_person.items()}, self.threshold)
+            if any(match is not None and match != identity for match in matches):
+                identity = None
             category, label = _speaker_identity(identity, clusters, has_me)
             return [Utterance(0.0, len(pcm) / (SAMPLE_RATE * 2), transcript.text, category, label)]
 
         identities: list[str | int | None] = []
         for index, vector in enumerate(vectors):
-            if scores is not None:
-                best = int(np.argmax(scores[:, index]))
-                if scores[best, index] >= self.threshold:
-                    identities.append(samples[best].person)
-                    continue
-            identities.append(clusters.assign(vector))
+            match = matches[index]
+            identities.append(match if match is not None else clusters.assign(vector))
         centers = np.array([(start + end) / 2 for start, end, _ in windows])
         labeled = [
             (word, identities[int(np.argmin(np.abs(centers - (word.start + word.end) / 2)))])

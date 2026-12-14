@@ -234,9 +234,11 @@ class ContextOrganizer:
         reported = json.loads(m["reported_items"])
         body = m["body"]
         voice_text = ""
+        has_summary = False
         if m["source_type"] == "voice":
             rows = self.ctx.repo.q(
-                "SELECT COALESCE(t.reading, s.text) AS reading, s.speaker_label, s.speaker"
+                "SELECT COALESCE(t.reading, s.text) AS reading, s.speaker_label, s.speaker,"
+                " EXISTS(SELECT 1 FROM summary_segments ss WHERE ss.segment_id = s.id) AS summarized"
                 " FROM ctx_voice_segments v JOIN segments s ON s.id = v.segment_id"
                 " LEFT JOIN ctx_transcript_readings t ON t.segment_id = s.id"
                 " WHERE v.material_id = ? ORDER BY s.started_at, s.id", (m["id"],),
@@ -244,6 +246,9 @@ class ContextOrganizer:
             voice_text = sanitize_text("\n".join(
                 f"[{voice_speaker(line)}] {line['reading']}" for line in rows
             ))[0][:40000]
+            has_summary = bool(rows) and all(line["summarized"] for line in rows)
+            if has_summary:
+                system_prompt += "\n该录音已单独整理待办与承诺，不再生成 todo 或 commitment。"
             if voice_text:
                 body += "\n\n录音逐句依据：\n" + voice_text
         structured_body = "\n".join(item["hint"] for item in reported)
@@ -290,7 +295,7 @@ class ContextOrganizer:
                 item = self._validate(raw, len(items), occurred, now, m["sensitivity"])
                 if item is not None:
                     if (m["source_type"] == "voice" and item["type"] in ("todo", "commitment")
-                            and incidental(item["statement"])):
+                            and (has_summary or incidental(item["statement"]))):
                         continue
                     quote = str(raw.get("snippet") or "").strip()
                     if not quote or quote not in batch_body:

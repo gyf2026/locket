@@ -214,3 +214,25 @@ def test_cli_voice_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys:
     code, out = run(["voice", "test", "--file", wav("other.wav", tone(OTHER_HZ, 3))])
     assert "判断为:他人" in out
     assert "已删除" in run(["voice", "forget"])[1]
+
+
+def test_ambiguous_voiceprints_do_not_assign_a_name(store: Store) -> None:
+    embedder = FakeEmbedder()
+    vector = enroll(tone(MY_HZ, 12), embedder)
+    for person in ("me", "me", "小李"):
+        add_voice_sample(store, vector, embedder.model_name, person=person)
+    lab = SpeakerLabeler(store, embedder, 0.7)
+    for words in [(), (Word(0.2, 1.8, "我负责"),)]:
+        result = lab.label(tone(MY_HZ, 2), Transcript("我负责", "zh", words))
+        assert result and result[0].speaker != ME
+        assert not (result[0].speaker_label or "").startswith("person:")
+
+
+def test_short_named_turn_is_not_absorbed(store: Store) -> None:
+    embedder = FakeEmbedder()
+    for hz, person in [(MY_HZ, ME), (OTHER_HZ, "小李")]:
+        add_voice_sample(store, enroll(tone(hz, 12), embedder), embedder.model_name, person=person)
+    lab = SpeakerLabeler(store, embedder, 0.7)
+    words = (Word(0.1, 1.5, "谁负责"), Word(2.8, 3.1, "我来"))
+    result = lab.label(tone(MY_HZ, 2) + tone(OTHER_HZ, 2), Transcript("谁负责我来", "zh", words))
+    assert result and [(u.text, u.speaker_label) for u in result] == [("谁负责", None), ("我来", "person:小李")]

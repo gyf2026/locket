@@ -1,6 +1,7 @@
 // Mode-specific strings for Journal ("记忆仓库").
 // Wave 2 workers may add Journal-only keys here.
 export const JOURNAL_UI: Record<string, string> = {
+  "同一录音还有 {0} 项": "{0} more from this recording",
   "已办": "Done",
   "移入待办": "Move to tasks",
   "已移入待办": "Moved to tasks",

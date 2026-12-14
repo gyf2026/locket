@@ -868,6 +868,9 @@ def test_hidden_voice_task_is_shared_by_facts_and_recordings(rt: Runtime, linked
     other_id = f"todo:m:{mid}:my_todos:{commitment_key(other)}"
     separate = f"todo:m:{unrelated}:my_todos:{commitment_key(text)}"
     assert ids() == {fact_id, other_id, separate}
+    preview = owner.get(tasks, params={"preview": 1}).json()
+    assert preview["total"] == 3 and len(preview["items"]) == 2
+    assert sum(i.get("additional", 0) for i in preview["items"]) == 1
     assert toggle(fact_id, True).status_code == 200
     assert toggle(fact_id, True).status_code == 200
     assert ids() == {other_id, separate}
@@ -885,6 +888,18 @@ def test_hidden_voice_task_is_shared_by_facts_and_recordings(rt: Runtime, linked
     assert owner.post(tasks + "/toggle", json={"id":fact_id,"done":True},
                       headers={**W, "Authorization":"Bearer "+denied}).status_code == 403
     assert repo.fact(fid)["state"] == "confirmed"
+    if linked_segments:
+        with rt.store._tx() as conn:
+            stale = repo.insert_fact(
+                conn, type="todo", statement="另一人负责的部署", topic_key="", event_at=at, due_at=None,
+                received_at=at, state="confirmed", origin="organizer_inferred", sensitivity="normal",
+                supersedes=None, conflict_of=None, owner_token="voice", source_client="office", entity_ids=[],
+                material_id=material["id"], organized=True, now=at, actor="test", snippet="安排部署",
+            )
+        assert ids() == {fact_id, other_id, separate}
+        assert ids("other") == {f"fact:{stale}"}
+        assert toggle(f"fact:{stale}", False).is_success
+        assert f"fact:{stale}" in ids()
 
 
 def test_journal_tasks_demote_incidental_and_preserve_sources(rt: Runtime) -> None:
@@ -1537,3 +1552,33 @@ def test_material_reminders_are_individually_reversible(rt: Runtime) -> None:
     assert client.post("/api/admin/context/retry_failed", json={}, headers=W).json() == {"retried": 0}
     assert client.post(path + "/restore", json={"id": mid}, headers=W).json() == {"changed": True}
     assert client.get(path + "/status").json()["failed_samples"][0]["preview"] == "保留原始材料"
+
+
+def test_correction_includes_late_confirmed_speaker_and_reading(rt: Runtime) -> None:
+    import json
+
+    start = utcnow() - timedelta(minutes=30)
+    source = rt.store.ensure_source("meeting", "device")
+    for i in range(70):
+        at = start + timedelta(seconds=i * 4)
+        sid = rt.store.add_segment(source, None, at, at + timedelta(seconds=3), "zh", f"会议记录第{i}条", "me")
+    chat = FakeChatClient([
+        '{"summary":"我负责联调","my_todos":["负责联调"]}',
+        '{"text":"小周负责联调","my_todos":[],"their_commitments":["小周负责联调"]}',
+    ])
+    rt.summarizer.chat = chat
+    assert rt.summarizer.run_summary(utcnow()) == 1
+    mid = rt.store.memories()[0].id
+    rt.store.set_segment_speaker([f"s:{sid}"], "小周")
+    with rt.store._tx() as c:
+        c.execute("INSERT INTO ctx_transcript_readings VALUES (?, '我负责联调')", (sid,))
+    client = local(rt)
+    result = client.post("/api/admin/memories/correct", headers=W,
+                         json={"id": mid, "note": "联调是小周负责，不是我"})
+    assert result.is_success, result.text
+    data = json.loads(chat.requests[-1]["messages"][1]["content"])
+    assert data["transcript"][-1] == {"text": "我负责联调", "speaker": "person:小周", "speaker_confirmed": True}
+    assert "person:小周" in data["memory"]["details"]["participants"]
+    assert "person:小周" in result.json()["details"]["participants"]
+    assert client.get("/api/admin/journal/tasks").json()["total"] == 0
+    assert client.get("/api/admin/journal/tasks?category=their_commitments").json()["total"] == 1

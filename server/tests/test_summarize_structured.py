@@ -353,3 +353,13 @@ def test_multi_scene_items_split_within_single_window(store: Store) -> None:
     assert [int(item.id[2:]) for item in store.summary_transcript(mems[0].id)] == [s1, s2]
     assert [int(item.id[2:]) for item in store.summary_transcript(mems[1].id)] == [s3, s4]
     assert int(store.get_job("summarize").cursor) >= s4
+
+
+def test_personal_tasks_require_matching_speaker_evidence(store: Store) -> None:
+    seg(store, "我来参加联调", 30, "me")
+    seg(store, "我来建仓库，安排业务侧排查问题", 29, "other")
+    data = {"summary": "联调", "my_todos": ["参加联调", "建仓库", "负责人安排排查", "开发同事（小李）：提交代码"],
+            "my_todo_lines": [1, 2, 1, 1]}
+    chat = FakeChatClient([json.dumps(data, ensure_ascii=False)])
+    assert Summarizer(store, chat, SH).run_summary(NOW) == 1
+    assert store.memories()[0].details["my_todos"] == ["参加联调"]

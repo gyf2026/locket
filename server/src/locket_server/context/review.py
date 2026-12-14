@@ -367,6 +367,8 @@ def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | Non
                 "INSERT INTO ctx_transcript_readings VALUES (?, ?) ON CONFLICT(segment_id)"
                 " DO UPDATE SET reading = excluded.reading", (segment_id, after),
             )
+            if after != before:
+                ctx.store.queue_segment_refresh(c, [segment_id])
         status = "rejected" if action == "reject" else "accepted"
         now = to_iso(ctx._now())
         if action == "edit":

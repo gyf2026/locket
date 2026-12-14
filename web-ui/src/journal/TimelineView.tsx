@@ -807,7 +807,7 @@ export function TimelineView({
         {transcriptOpen && (
           <div className="space-y-3 border-t border-[var(--border-hairline)] p-4 sm:p-5">
             {speakerSavedBanner && (
-              <Banner tone="info">{t("说话人已更正，摘要将在下一轮整理时更新。")}</Banner>
+              <Banner tone="info">{t("说话人已更正，下一轮整理将更新未手动编辑的摘要。已编辑的摘要请在纠正或修改中同步调整。")}</Banner>
             )}
 
             {labelingOpen && visibleSegments.length > 0 && (

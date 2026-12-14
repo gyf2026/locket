@@ -8,7 +8,7 @@ from typing import Any
 from .journal_visibility import FACT_ID, TASK_FIELDS, TASK_ID, task_pairs
 from .service import InvalidInput, MemoryService
 from .store import Principal, commitment_key
-from .task_text import incidental, task_title
+from .task_text import assigned_elsewhere, incidental, task_title
 from .timeutil import to_iso
 
 
@@ -20,7 +20,7 @@ def _pairs(service, p, ids):
 
 
 def list_tasks(service: MemoryService, p: Principal, limit: int, offset: int, *,
-               category: str, status: str) -> dict[str, Any]:
+               category: str, status: str, preview: bool = False) -> dict[str, Any]:
     service._require(p, "commitments:read")
     if category not in TASK_FIELDS.values() or status not in ("open", "done", "other"):
         raise InvalidInput("无效的待办筛选条件")
@@ -28,11 +28,26 @@ def list_tasks(service: MemoryService, p: Principal, limit: int, offset: int, *,
     hidden = service.journal_hidden(p)
     excluded = set(hidden["ids"]) | set(hidden.get("related_ids", []))
     items = {}
+    # Legacy automatic extractions may paraphrase a recording or even retain an old
+    # assignee. Keep unmatched copies in Other, unless a human acted on the fact.
+    inferred = {f"fact:{r[0]}" for r in service.store._query(
+        "SELECT f.id FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id=f.id AND e.role='supports'"
+        " JOIN ctx_voice_segments v ON v.material_id=e.material_id"
+        " JOIN summary_segments ss ON ss.segment_id=v.segment_id"
+        " WHERE f.origin='organizer_inferred' AND f.state='confirmed' AND f.type IN ('todo','commitment')"
+        " AND f.id NOT IN (SELECT fact_id FROM ctx_fact_edits)"
+        " AND f.id NOT IN (SELECT fact_id FROM ctx_changes WHERE from_state IS NOT NULL AND fact_id IS NOT NULL)"
+        " AND NOT EXISTS (SELECT 1 FROM ctx_evidence x WHERE x.fact_id=f.id AND x.material_id<>e.material_id)"
+        " GROUP BY f.id"
+    )} if not done else set()
     for m in service.store.list_commitments(category, "done" if done else "open", limit=None)["items"]:
         key = f"todo:{m['memory_id']}:{category}:{m['item_key']}"
         items[key] = dict(id=key, text=m["text"], at=m["at"], due=None, memory_id=m["memory_id"],
                           context=m["memory_title"] or "", origin="voice",
-                          other=not m["updated_at"] and (incidental(m["text"]) or (m["review"] or {}).get("status") == "completed"))
+                          other=not m["updated_at"] and (
+                              incidental(m["text"]) or (m["review"] or {}).get("status") == "completed"
+                              or (category == "my_todos" and m["memory_kind"] in ("summary", "conversation")
+                                  and assigned_elsewhere(m["text"], m["people"]))))
     where, args = service.context.visibility(p).clause("f")
     rows = service.store._query(
         "SELECT f.id,f.statement,f.event_at,f.due_at,f.origin,fs.summary,"
@@ -54,19 +69,33 @@ def list_tasks(service: MemoryService, p: Principal, limit: int, offset: int, *,
         for f, m in _pairs(service, p, set(items)):
             if f in items and m in items:
                 linked = items.pop(m)
+                inferred.discard(f)
+                items[f]["memory_id"] = linked["memory_id"]
                 items[f]["other"] |= linked["other"]
                 items[f]["context"] = items[f]["context"] or linked["context"]
+    for key in inferred.intersection(items):
+        items[key]["other"] = True
     visible = [v for k, v in items.items() if k not in excluded]
     selected = [v for v in visible if done or v["other"] == (status == "other")]
     selected.sort(key=lambda v: v["at"], reverse=True)
     if not done:
         selected.sort(key=lambda v: v["due"] or "9999")
+    total = len(selected)
+    if preview:
+        groups = {}
+        for item in selected:
+            key = item.get("memory_id", item["id"])
+            if key in groups:
+                groups[key]["additional"] = groups[key].get("additional", 0) + 1
+            else:
+                groups[key] = item
+        selected = list(groups.values())
     page = selected[offset:offset+limit]
     for item in page:
         item["title"] = task_title(item["text"])
         item["at"] = service._local_iso(item["at"])
         item["due"] = service._local_iso(item["due"])
-    return {"items": page, "total": len(selected), "has_more": offset+limit < len(selected)}
+    return {"items": page, "total": total, "has_more": offset+limit < len(selected)}
 
 
 def toggle(service: MemoryService, p: Principal, key: str, done: bool) -> dict[str, Any]:

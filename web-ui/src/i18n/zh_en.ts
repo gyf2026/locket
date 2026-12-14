@@ -154,7 +154,7 @@ export const SHARED_UI: Record<string, string> = {
   "录入声纹需要选中同一设备仍保留录音的片段，并包含至少 10 秒清晰的单人语音。": "Select segments from the same device with retained audio and at least 10 seconds of clear speech from one person.",
   "录入他人的声纹前必须获得对方的明确同意。请确认已获得同意，且所选片段中只有此人发言。声纹将保存在 Locket 主机，用于匹配同一设备的录音。是否录入？": "You must get the speaker’s explicit consent before enrolling their voiceprint. Confirm that you have their consent and that they are the only person speaking in the selected segments. Locket stores the voiceprint on the host and uses it to match recordings from the same device. Enroll?",
   "请输入说话人姓名并选择转写片段": "Enter a speaker name and select segments",
-  "说话人已更正，摘要将在下一轮整理时更新。": "Speaker labels were corrected. The next organization run will refresh this summary.",
+  "说话人已更正，下一轮整理将更新未手动编辑的摘要。已编辑的摘要请在纠正或修改中同步调整。": "Speaker labels saved. The next run refreshes unedited summaries. Use Correct or Edit to update a manually edited summary.",
   "录音保留时长（小时，默认 24）": "Audio retention (hours, default 24)",
   "上一页": "Previous page",
   "下一页": "Next page",

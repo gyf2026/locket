@@ -470,6 +470,7 @@ class Segment:
     text: str
     speaker: str | None = None
     speaker_label: str | None = None
+    speaker_confirmed: bool = False
 
 
 @dataclass(frozen=True)
@@ -1064,30 +1065,50 @@ class Store:
                 f"UPDATE segments SET speaker = ?, speaker_label = ?, speaker_confirmed = 1"
                 f" WHERE id IN ({changed_marks})", [speaker, label, *changed],
             )
-            c.execute(
-                "INSERT INTO summary_state(memory_id, revision)"
-                " SELECT m.id, 1 FROM memories m JOIN sources src ON src.id = m.source_id"
-                " LEFT JOIN summary_state st ON st.memory_id = m.id"
-                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation') AND m.edited_at IS NULL"
-                f" AND (EXISTS (SELECT 1 FROM summary_segments l WHERE l.memory_id = m.id AND l.segment_id IN ({changed_marks}))"
-                " OR (COALESCE(st.linked, 0) = 0 AND EXISTS (SELECT 1 FROM segments s"
-                f" WHERE s.id IN ({changed_marks}) AND s.started_at >= m.covers_from"
-                " AND s.started_at < m.covers_to)))"
-                " ON CONFLICT(memory_id) DO UPDATE SET revision = revision + 1", [*changed, *changed],
-            )
-            c.execute(
-                "INSERT OR IGNORE INTO summary_pending_segments(segment_id)"
-                " SELECT s.id FROM segments s WHERE (s.id <= (SELECT CAST(cursor AS INTEGER) FROM jobs"
-                " WHERE name = 'summarize') OR EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
-                " OR EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id))"
-                f" AND s.id IN ({changed_marks})"
-                " AND NOT EXISTS (SELECT 1 FROM summary_segments l WHERE l.segment_id = s.id)"
-                " AND NOT EXISTS (SELECT 1 FROM memories m JOIN sources src ON src.id = m.source_id"
-                " LEFT JOIN summary_state st ON st.memory_id = m.id"
-                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation') AND COALESCE(st.linked, 0) = 0"
-                " AND s.started_at >= m.covers_from AND s.started_at < m.covers_to)", changed,
-            )
+            # Participant labels are derived from the transcript. Keep them current
+            # even when a manual edit prevents automatic rewriting of the summary.
+            linked = c.execute(
+                f"SELECT DISTINCT memory_id FROM summary_segments WHERE segment_id IN ({changed_marks})", changed,
+            ).fetchall()
+            for (mid,) in linked:
+                participants = list(dict.fromkeys(r[0] for r in c.execute(
+                    "SELECT COALESCE(s.speaker_label, s.speaker) FROM summary_segments l"
+                    " JOIN segments s ON s.id=l.segment_id WHERE l.memory_id=? ORDER BY s.started_at,s.id", (mid,),
+                ) if r[0]))
+                c.execute(
+                    "UPDATE memories SET details=json_set(COALESCE(details,'{}'),'$.participants',json(?))"
+                    " WHERE id=? AND (details IS NULL OR json_valid(details))",
+                    (json.dumps(participants, ensure_ascii=False), mid),
+                )
+            self.queue_segment_refresh(c, changed)
             return len(changed)
+
+    @staticmethod
+    def queue_segment_refresh(c: sqlite3.Connection, changed: list[int]) -> None:
+        changed_marks = ",".join("?" * len(changed))
+        c.execute(
+            "INSERT INTO summary_state(memory_id, revision)"
+            " SELECT m.id, 1 FROM memories m JOIN sources src ON src.id = m.source_id"
+            " LEFT JOIN summary_state st ON st.memory_id = m.id"
+            " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation') AND m.edited_at IS NULL"
+            f" AND (EXISTS (SELECT 1 FROM summary_segments l WHERE l.memory_id = m.id AND l.segment_id IN ({changed_marks}))"
+            " OR (COALESCE(st.linked, 0) = 0 AND EXISTS (SELECT 1 FROM segments s"
+            f" WHERE s.id IN ({changed_marks}) AND s.started_at >= m.covers_from"
+            " AND s.started_at < m.covers_to)))"
+            " ON CONFLICT(memory_id) DO UPDATE SET revision = revision + 1", [*changed, *changed],
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO summary_pending_segments(segment_id)"
+            " SELECT s.id FROM segments s WHERE (s.id <= (SELECT CAST(cursor AS INTEGER) FROM jobs"
+            " WHERE name = 'summarize') OR EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
+            " OR EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id))"
+            f" AND s.id IN ({changed_marks})"
+            " AND NOT EXISTS (SELECT 1 FROM summary_segments l WHERE l.segment_id = s.id)"
+            " AND NOT EXISTS (SELECT 1 FROM memories m JOIN sources src ON src.id = m.source_id"
+            " LEFT JOIN summary_state st ON st.memory_id = m.id"
+            " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation') AND COALESCE(st.linked, 0) = 0"
+            " AND s.started_at >= m.covers_from AND s.started_at < m.covers_to)", changed,
+        )
 
     def summary_refreshes(self, limit: int = 20) -> list[tuple[int, int]]:
         return [tuple(row) for row in self._query(
@@ -1097,7 +1118,7 @@ class Store:
 
     def unorganized_corrections(self, limit: int = 500) -> list[Segment]:
         rows = self._query(
-            "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label"
+            "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label, s.speaker_confirmed"
             " FROM summary_pending_segments p JOIN segments s ON s.id = p.segment_id"
             " JOIN sources src ON src.id = s.source_id ORDER BY s.id LIMIT ?", (limit,),
         )
@@ -1186,7 +1207,7 @@ class Store:
         if not items:
             return None
         seg_rows = self._query(
-            "SELECT seg.id, s.name, seg.started_at, seg.ended_at, seg.language, seg.text, seg.speaker, seg.speaker_label"
+            "SELECT seg.id, s.name, seg.started_at, seg.ended_at, seg.language, seg.text, seg.speaker, seg.speaker_label, seg.speaker_confirmed"
             " FROM summary_segments ss"
             " JOIN segments seg ON seg.id = ss.segment_id"
             " JOIN sources s ON s.id = seg.source_id"
@@ -1697,7 +1718,7 @@ class Store:
         ) if for_summary else ""
         order = "s.started_at, s.id" if for_summary else "s.id"
         rows = self._query(
-            "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label"
+            "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label, s.speaker_confirmed"
             " FROM segments s JOIN sources src ON src.id = s.source_id"
             f" WHERE s.id > ?{pending} ORDER BY {order} LIMIT ?",
             (last_id, limit),

@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-14
+
+- Show one task per recording on the overview. Keep independent actions in the full list and move unmatched legacy automatic copies to Other records.
+- Use confirmed speakers and corrected transcript readings when organizing recordings and correcting memories. Refresh unedited summaries after transcript edits.
+- Avoid assigning near-tied voice matches to an enrolled person and preserve short speaker turns.
+
 ## [1.6.2] - 2026-12-14
 
 - Mark tasks done directly from the journal overview or task list and reopen them from Completed. Show concise titles, sources and due dates.

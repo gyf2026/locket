@@ -228,3 +228,33 @@ def test_minor_miscategorization_cannot_rewrite_meaning_or_clutter_inbox():
     assert action("我我觉得", "我觉得") == "automatic"
     assert action("你好啊", "你好啊。") == "automatic"
     assert action("在次", "再次") == "automatic"
+
+
+def test_corrected_recording_owns_tasks_and_rebuilds_in_place(svc):
+    from locket_server.context.organizer import sync_voice_memories
+
+    store = svc.store
+    source = store.ensure_source("desk", "device")
+    start = NOW - timedelta(minutes=30)
+    sid = store.add_segment(source, None, start, start + timedelta(seconds=4), "zh", "我来部署侧试环境", "me")
+    chat = FakeChat({"summary": "部署环境", "my_todos": ["部署环境", "我需要部署环境。"]})
+    runner = Summarizer(store, chat, TZ)
+    assert runner.run_summary(NOW) == 1
+    memory = store.memories()[0]
+    assert memory.details["my_todos"] == ["部署环境"]
+    assert sync_voice_memories(svc) == 0  # Already queued by save_summary.
+    organizer = ContextOrganizer(svc, FakeChat({"items": [
+        {"type": "todo", "statement": "负责部署", "snippet": "我来部署", "confidence": 0.99, "evidence_kind": "direct"},
+    ]}))
+    assert organizer.run_once()["organized"] == 1
+    assert not svc.repo.q("SELECT id FROM ctx_facts WHERE type='todo'")
+    decide_transcript(svc, organizer.principal, review_id=None, segment_id=sid, action="edit",
+                      reading="我来部署测试环境", expected="我来部署侧试环境")
+    assert store.summary_refresh_count() == 1
+    store.set_segment_speaker([f"s:{sid}"], "小周")
+    chat.payload = {"summary": "小周负责部署", "my_todos": ["部署环境"], "their_commitments": ["小周负责部署"]}
+    assert runner.run_summary(NOW) == 1
+    assert "已确认说话人）我来部署测试环境" in chat.calls[-1][1]["content"]
+    updated, = store.memories()
+    assert updated.id == memory.id and "my_todos" not in updated.details
+    assert updated.details["their_commitments"] == ["小周负责部署"]

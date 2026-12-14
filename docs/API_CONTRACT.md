@@ -238,7 +238,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 ### 记忆仓库待办
 
-- `GET /api/admin/journal/tasks` 按 `category=my_todos|their_commitments` 和 `status=open|done|other` 查询，默认返回个人待处理事项。支持 `limit` 和 `offset` 分页。
+- `GET /api/admin/journal/tasks` 按 `category=my_todos|their_commitments` 和 `status=open|done|other` 查询，默认返回个人待处理事项。支持 `limit` 和 `offset` 分页。传 `preview=1` 时按录音记忆 ID 分组后分页，每组只展示首项，`additional` 表示同组其余项数（默认 0），`total` 为分组前事项总数。
 - `POST /api/admin/journal/tasks/toggle` 传入列表返回的 `id` 和布尔值 `done`。传入 `true` 标记已办，传入 `false` 重新打开或将其他记录移入待办。
 
 ### 管理后台上下文接口（`/api/admin/context/*`）

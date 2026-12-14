@@ -18,6 +18,24 @@ _UNCERTAIN = re.compile(
 _ROUTINE = re.compile(r"(?:和|跟|与)(?:爸妈|爸爸|妈妈|父母|家长|孩子).{0,8}(?:约好|说好|商量好).{0,28}(?:休息|阅读|读书|睡觉|洗漱|吃饭)")
 
 
+_ASSIGNED = re.compile(
+    r"^(?:负责人|开发同事|其他人|对方)(?:安排|负责|承诺|将|要|会|[：:])"
+    r"|^[^：:]{1,10}[（(][^）)]{1,12}[）)]\s*[:：]"
+    r"|^[\u4e00-\u9fff]{2,4}\s*[:：]\s*(?:帮忙|负责|承诺|协助|配合|跟进)"
+)
+
+
+def assigned_elsewhere(text: str, people=()) -> bool:
+    text = text.strip()
+    prefix = re.split("[:：]", text, maxsplit=1)
+    if len(prefix) != 2:
+        return bool(_ASSIGNED.match(text))
+    name = prefix[0].strip()
+    if name in {"本人", "用户", "我", "我的待办", "提醒", "今天", "明天"}:
+        return False
+    return name in people or bool(_ASSIGNED.match(text))
+
+
 def incidental(text: str) -> bool:
     text = text.strip()
     if re.search(r"(?:提醒我|我需要|我要|我负责|请我|我得|我会|我还要|还需要)", text):

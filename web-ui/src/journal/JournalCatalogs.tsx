@@ -18,6 +18,7 @@ type Status = "open" | "done" | "other";
 type Props = { refreshSignal: number; onOpenMemory: OpenMemory };
 interface Task {
   id: string;
+  additional?: number;
   fact_id?: number;
   memory_id?: string;
   title: string;
@@ -58,6 +59,7 @@ export function TaskPanel({
     setLoading(true);
     setFailed(false);
     const query = new URLSearchParams({ category, status, limit: String(limit), offset: String(page * limit) });
+    if (preview) query.set("preview", "1");
     apiGet<TaskPage>(`/api/admin/journal/tasks?${query}`, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -71,7 +73,7 @@ export function TaskPanel({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [active, entries, category, status, page, limit, retry, refreshSignal]);
+  }, [active, entries, category, status, page, limit, preview, retry, refreshSignal]);
 
   async function toggle(item: Task, restore = false) {
     setBusy((prev) => new Set(prev).add(item.id));
@@ -215,6 +217,15 @@ export function TaskPanel({
                   </button>
                   <HideMemoryButton id={item.id} label={item.text} />
                 </div>
+                {preview && !!item.additional && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("#/journal/todos")}
+                    className="basis-full cursor-pointer text-left text-xs text-[var(--accent-fg)]"
+                  >
+                    {t("同一录音还有 {0} 项", String(item.additional))}
+                  </button>
+                )}
               </li>
             );
           })}
