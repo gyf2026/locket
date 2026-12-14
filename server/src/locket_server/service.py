@@ -13,7 +13,7 @@ from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import __version__
+from . import __version__, input_dimensions as dims
 from .connect import build_runtime_instructions
 from .context.schema import FACT_CATEGORIES
 from .corrections import Correction, contains_term, correction_pairs, unique_aliases
@@ -85,7 +85,7 @@ FUTURE_CLOCK_SKEW = timedelta(minutes=5)
 
 class Semantic(Protocol):
     def ready(self) -> bool: ...
-    def query(self, text: str, limit: int = 50) -> list[tuple[int, float]]: ...
+    def query(self, text: str, limit: int | None = 50, *, allowed: set[int] | None = None) -> list[tuple[int, float]]: ...
 
 
 class PermissionDenied(Exception):
@@ -142,6 +142,7 @@ class MemoryService:
         semantic: Semantic | None = None,
     ) -> None:
         self.store = store
+        self.feature_enabled = lambda name: True
         self.semantic = semantic  # 语义检索;为空或未就绪时只用关键词
         self.tz = tz
         self._status_fn = status_fn or (lambda: {})
@@ -341,16 +342,16 @@ class MemoryService:
 
     def search_transcript(
         self, p: Principal, query: str, since: str | None, until: str | None,
-        source: str, limit: int, offset: int,
+        source: str, limit: int, offset: int, filters: dict | None = None,
     ) -> dict[str, Any]:
         self._require(p, "transcript:read")
         if len(query.strip()) > 500:
             raise InvalidInput("查询最多 500 字")
         segments = self.store.transcript_page(
             query=query, since=self._time(since), until=self._time(until),
-            source=source, limit=limit + 1, offset=offset,
+            source=source, limit=limit + 1, offset=offset, filters=filters,
         )
-        return page(self._transcript_items(segments), limit, offset)
+        return {**page(self._transcript_items(segments), limit, offset), "available_dimensions": dims.available("segment")}
 
     def list_project_history(
         self, p: Principal, *, project_id: str | int, query: str, limit: int, offset: int,
@@ -379,11 +380,12 @@ class MemoryService:
         person: str | None = None,
         alternatives: list[str] | None = None,
         source: str | None = None,
+        filters: dict | None = None,
     ) -> list[dict[str, Any]]:
         """检索正文、标题、标签及可用的语义索引。多个改写独立检索后去重。"""
         return self.search_memory_page(
             p, query=query, since=since, until=until, limit=limit, kind=kind,
-            topic=topic, person=person, alternatives=alternatives, source=source, offset=0,
+            topic=topic, person=person, alternatives=alternatives, source=source, offset=0, filters=filters,
         )["items"]
 
     def search_memory_page(
@@ -399,6 +401,7 @@ class MemoryService:
         alternatives: list[str] | None = None,
         source: str | None = None,
         offset: int = 0,
+        filters: dict | None = None,
     ) -> dict[str, Any]:
         """分页检索，返回 items、has_more 与 offset。"""
         if not has_any_read(p):
@@ -421,23 +424,23 @@ class MemoryService:
         queries = list(dict.fromkeys(value.strip() for value in [query, *(alternatives or [])] if value.strip()))
         if any(len(value) > 500 or len(value.split()) > 12 for value in queries):
             raise InvalidInput("每个查询最多 500 字、12 个词")
-        if not queries and not (kind or topic or person or source or since or until):
+        if not queries and not (kind or topic or person or source or since or until or filters):
             raise InvalidInput("请提供查询词或时间、类型、主题、人物或来源筛选条件")
         start, end = self._time(since), self._time(until)
         limit = max(1, min(limit, MAX_LIMIT))
         offset = max(0, offset)
         if len(queries) <= 1:
             page_items, has_more = self._search_page(
-                queries[0] if queries else "", start, end, limit, kinds, topic, person, source, offset=offset,
+                queries[0] if queries else "", start, end, limit, kinds, topic, person, source, offset=offset, filters=filters,
             )
             return {
                 "items": [self._item(item) for item in page_items],
                 "has_more": has_more,
                 "next_offset": offset + len(page_items) if has_more else None,
-                "offset": offset,
+                "offset": offset, "available_dimensions": dims.available("segment", "memory"),
             }
         fetch = min(MAX_LIMIT * 2, limit + offset + 1)
-        matches = [self._search(value, start, end, fetch, kinds, topic, person, source) for value in queries]
+        matches = [self._search(value, start, end, fetch, kinds, topic, person, source, filters=filters) for value in queries]
         items, scores = {}, {}
         for match in matches:
             for rank, item in enumerate(match):
@@ -449,7 +452,7 @@ class MemoryService:
             "items": [self._item(items[key]) for key in sliced[:limit]],
             "has_more": len(sliced) > limit,
             "next_offset": offset + len(sliced[:limit]) if len(sliced) > limit else None,
-            "offset": offset,
+            "offset": offset, "available_dimensions": dims.available("segment", "memory"),
         }
 
     def _search(
@@ -462,8 +465,9 @@ class MemoryService:
         topic: str | None = None,
         person: str | None = None,
         source: str | None = None,
+        filters: dict | None = None,
     ) -> list[MemoryItem]:
-        items, _ = self._search_page(query, since, until, limit, kinds, topic, person, source, offset=0)
+        items, _ = self._search_page(query, since, until, limit, kinds, topic, person, source, offset=0, filters=filters)
         return items
 
     def _search_page(
@@ -477,27 +481,15 @@ class MemoryService:
         person: str | None = None,
         source: str | None = None,
         offset: int = 0,
+        filters: dict | None = None,
     ) -> tuple[list[MemoryItem], bool]:
         """有关键词且语义检索就绪时,两路结果按 RRF 合并;否则只用关键词,按时间从新到旧。"""
         mem_kinds = [k for k in kinds if k != "segment"] if kinds else list(MEMORY_KINDS)
         if not query.strip() or not mem_kinds or self.semantic is None or not self.semantic.ready():
-            return self.store.search_page(query, since, until, limit, kinds, topic, person, source, offset=offset)
-        fetch = limit + offset + 1
-        keyword = self.store.search(query, since, until, fetch, kinds, topic, person, source)
-        hits = self.semantic.query(query)
-        rank = {mid: i for i, (mid, _) in enumerate(hits)}
-        candidates = self.store.search("", since, until, len(hits), mem_kinds, topic, person, source, ids=list(rank))
-        semantic = sorted(candidates, key=lambda m: rank[int(m.id[2:])])
-        scores: dict[str, float] = {}
-        items: dict[str, MemoryItem] = {}
-        for ranked in (keyword, semantic):
-            for i, item in enumerate(ranked):
-                scores[item.id] = scores.get(item.id, 0.0) + 1 / (RRF_K + i)
-                items[item.id] = item
-        newest_first = sorted(items, key=lambda k: items[k].at, reverse=True)
-        order = sorted(newest_first, key=lambda k: -scores[k])  # 分数相同时新的在前(排序是稳定的)
-        sliced = order[offset:]
-        return [items[k] for k in sliced[:limit]], len(sliced) > limit
+            return self.store.search_page(query, since, until, limit, kinds, topic, person, source, offset=offset, filters=filters)
+        from .memory_search import hybrid_page
+        return hybrid_page(self.store, self.semantic, query, since, until, limit, offset, kinds, mem_kinds,
+                           topic, person, source, filters, RRF_K)
 
     def list_tags(
         self, p: Principal, tag_type: str, since: str | None = None, limit: int = 50, offset: int = 0,
@@ -1388,6 +1380,15 @@ class MemoryService:
         sync_policy = self._sync_config(sync_raw, principal=p)
         perms = describe_permissions(p, sync_policy)
         access = perms["access"]
+        if self.feature_enabled("images") and p.token_id and not p.bounded and has_scope(p, "memory:read"):
+            grants = self.store._query("SELECT g.root,g.action FROM input_grants g JOIN input_roots r"
+                                       " ON r.id=g.root WHERE g.token=? AND r.enabled ORDER BY g.root,g.action",
+                                       (p.token_id,))
+            if grants:
+                access["inputs"] = [dict(row) for row in grants]
+                perms["allowed_tools"].append("list_input_events")
+                if any(row["action"] == "original" for row in grants):
+                    perms["allowed_tools"].append("read_input_original")
         if p.projects is not None:
             access["project_names"] = {str(r["id"]): r["canonical_name"] for r in self.store._query(
                 "SELECT id,canonical_name FROM ctx_entities WHERE kind='project' AND status='active'"

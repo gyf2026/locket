@@ -15,6 +15,7 @@ from typing import Any
 
 from ..permissions import OWNER_SCOPE, can_delete_source, expand_scopes, has_scope
 from ..sanitize import sanitize_text
+from .. import input_dimensions as dims
 from ..service import InvalidInput, PermissionDenied, parse_page_cursor, parse_user_time
 from ..store import Principal, Store
 from ..timeutil import from_iso, to_iso, to_user_iso, utcnow
@@ -833,18 +834,19 @@ class ContextService:
 
     # ---- 向量(可选) ----
 
-    def _index_pending(self, limit: int = 64) -> None:
+    def _index_pending(self, limit: int = 64, *, strict: bool = False) -> int:
         if self.embedder is None:
-            return
+            return 0
         try:
             import numpy as np
 
+            model = getattr(self.embedder, "name", type(self.embedder).__qualname__)
             facts = self.repo.q(
                 "SELECT f.id, f.statement FROM ctx_facts f LEFT JOIN ctx_vectors v ON v.kind='fact' AND v.ref_id=f.id"
-                " WHERE v.ref_id IS NULL LIMIT ?", (limit,))
+                " AND v.model=? WHERE v.ref_id IS NULL LIMIT ?", (model, limit))
             ents = self.repo.q(
                 "SELECT e.id, e.canonical_name FROM ctx_entities e LEFT JOIN ctx_vectors v"
-                " ON v.kind='entity' AND v.ref_id=e.id WHERE v.ref_id IS NULL AND e.status='active' LIMIT ?", (limit,))
+                " ON v.kind='entity' AND v.ref_id=e.id AND v.model=? WHERE v.ref_id IS NULL AND e.status='active' LIMIT ?", (model, limit))
             alias_map: dict[int, list[str]] = {}
             if ents:
                 for a in self.repo.q("SELECT entity_id, alias FROM ctx_aliases WHERE confirmed = 1 ORDER BY id"):
@@ -859,11 +861,25 @@ class ContextService:
                 mat = self.embedder.embed(texts)
                 with self.store._tx() as c:
                     for r, vec in zip(rows, mat, strict=True):
+                        if kind == "fact":
+                            valid = c.execute("SELECT 1 FROM ctx_facts WHERE id=? AND statement=?", tuple(r)).fetchone()
+                        else:
+                            valid = c.execute("SELECT 1 FROM ctx_entities WHERE id=? AND canonical_name=?"
+                                              " AND status='active'", tuple(r)).fetchone()
+                            aliases = [a[0] for a in c.execute("SELECT alias FROM ctx_aliases WHERE entity_id=?"
+                                                               " AND confirmed=1 ORDER BY id", (r[0],))]
+                            if aliases != alias_map.get(int(r[0]), []):
+                                continue
+                        if not valid:
+                            continue
                         v = np.asarray(vec, dtype=np.float32)
-                        c.execute("INSERT OR REPLACE INTO ctx_vectors(kind, ref_id, dim, vec) VALUES (?,?,?,?)",
-                                  (kind, int(r[0]), int(v.shape[0]), v.tobytes()))
+                        c.execute("INSERT OR REPLACE INTO ctx_vectors(kind, ref_id, dim, vec, model) VALUES (?,?,?,?,?)",
+                                  (kind, int(r[0]), int(v.shape[0]), v.tobytes(), model))
+            return len(facts) + len(ents)
         except Exception:  # 语义索引是可选增强,失败不影响主流程
-            return
+            if strict:
+                raise
+            return 0
 
     def _vector_rank(self, kind: str, text: str, limit: int = 50, min_score: float = 0.35) -> list[int] | None:
         """返回按相似度排序的 ref_id;语义不可用返回 None(调用方据此标记降级)。"""
@@ -872,7 +888,8 @@ class ContextService:
         try:
             import numpy as np
 
-            rows = self.repo.q("SELECT ref_id, vec FROM ctx_vectors WHERE kind = ?", (kind,))
+            rows = self.repo.q("SELECT ref_id, vec FROM ctx_vectors WHERE kind = ? AND model = ?",
+                               (kind, getattr(self.embedder, "name", type(self.embedder).__qualname__)))
             if not rows:
                 return []
             q = np.asarray(self.embedder.embed([text])[0], dtype=np.float32)
@@ -975,8 +992,10 @@ class ContextService:
         limit: int = 20,
         cursor: str = "",
         client: str = "",
+        filters: dict | None = None,
     ) -> dict[str, Any]:
         vis = self._require_read(p)
+        dim_sql, dim_params = dims.conditions(filters, "fact")
         t0 = _time.perf_counter()
         limit = max(1, min(int(limit or 20), MAX_LIMIT))
         offset = parse_page_cursor(cursor)
@@ -997,7 +1016,7 @@ class ContextService:
                 out = {
                     "resolution": resolution.as_dict(), "hits": [], "leads": [],
                     "gaps": [self._gap(gap, entity, vis)], "scope": self._scope(vis, entity=entity, kind=kind),
-                    "has_more": False,
+                    "has_more": False, "available_dimensions": dims.available("fact"),
                 }
                 self._metric("query_facts", p, resolution.status, 0, out, t0, "", gap, out["scope"])
                 return out
@@ -1010,13 +1029,15 @@ class ContextService:
         )
 
         clause, params = vis.clause("f")
-        sql = ["SELECT f.* FROM ctx_facts f"]
+        sql = ["SELECT f.*, " + dims.projection("fact") + " FROM ctx_facts f"]
         args: list[Any] = []
         if entity_filter is not None:
             sql.append("JOIN ctx_fact_entities fe ON fe.fact_id = f.id AND fe.entity_id = ?")
             args.append(entity_filter)
         sql.append(f"WHERE {clause}")
         args.extend(params)
+        sql.append(dim_sql)
+        args.extend(dim_params)
         sql.append(f"AND f.state IN ({','.join('?' for _ in wanted_states)})")
         args.extend(wanted_states)
         if types:
@@ -1059,6 +1080,7 @@ class ContextService:
         used = 0
         for r in page:
             h = self._hit(r, vis)
+            h["dimensions"] = dims.values("fact", r)
             size = len(json.dumps(h, ensure_ascii=False))
             if hits and used + size > RESPONSE_BYTE_CAP:
                 break
@@ -1069,7 +1091,7 @@ class ContextService:
             "hits": hits, "leads": self._leads(hits, entity_filter, vis), "gaps": [],
             "scope": self._scope(vis, entity=entity or entity_id or "", kind=kind, types=types, states=wanted_states,
                                  text=text),
-            "has_more": has_more,
+            "has_more": has_more, "available_dimensions": dims.available("fact"),
         }
         out["next_cursor"] = f"o:{offset + len(hits)}" if has_more else None
         if resolution is not None:

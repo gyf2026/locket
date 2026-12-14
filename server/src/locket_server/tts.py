@@ -58,11 +58,17 @@ class FakeTTS:
         return "fake"
 
 
+def local_directory(models_dir: Path, url: str) -> Path:
+    if Path(url).is_absolute():
+        return Path(url)
+    return Path(models_dir) / "tts" / Path(urlparse(url).path).name.removesuffix(".tar.bz2")
+
+
 def ensure_model(models_dir: Path, url: str, *, mirror: str = "") -> Path:
     """下载并解压 sherpa-onnx 的 TTS 模型包,返回模型目录。"""
     name = Path(urlparse(url).path).name.removesuffix(".tar.bz2")
     target = Path(models_dir) / "tts" / name
-    if (target / "tokens.txt").is_file():
+    if all((target / f).is_file() for f in ("tokens.txt", "model.onnx", "lexicon.txt")):
         return target
     import httpx
 
@@ -109,7 +115,9 @@ class SherpaTTS:
         if self._tts is None:
             import sherpa_onnx as so
 
-            d = ensure_model(self.models_dir, self.url, mirror=self.mirror)
+            d = local_directory(self.models_dir, self.url)
+            if not all((d / name).is_file() for name in ("tokens.txt", "model.onnx", "lexicon.txt")):
+                raise FileNotFoundError("请先在模型与处理页面下载语音合成模型或配置本地目录")
             fsts = ",".join(str(d / f) for f in ("date.fst", "number.fst", "phone.fst") if (d / f).exists())
             vits = so.OfflineTtsVitsModelConfig(
                 model=str(d / "model.onnx"),

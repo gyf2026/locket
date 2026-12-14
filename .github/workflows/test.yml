@@ -25,9 +25,9 @@ jobs:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --group dev
       - name: Run tests
-        run: uv run pytest -q
+        run: uv run --no-sync pytest -q
         env:
           PYTHONUTF8: "1"
 

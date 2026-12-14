@@ -173,7 +173,9 @@ def encrypt_database(db_path: Path, data_dir: Path, backup_dir: Path | None = No
         try:
             enc.execute(f"PRAGMA key = {_quote_key(key)}")
             enc.execute(f"ATTACH DATABASE ? AS plaintext KEY ''", (str(db_path),))
+            version = int(enc.execute("PRAGMA plaintext.user_version").fetchone()[0])
             enc.execute("SELECT sqlcipher_export('main', 'plaintext')")
+            enc.execute(f"PRAGMA main.user_version={version}")
             enc.execute("DETACH DATABASE plaintext")
             enc.commit()
         finally:
@@ -199,3 +201,34 @@ def encrypt_database(db_path: Path, data_dir: Path, backup_dir: Path | None = No
 
 def dumps_status(data_dir: Path) -> str:
     return json.dumps(status(data_dir), ensure_ascii=False)
+
+
+def row_factory(connection):
+    return sqlite3.Row if isinstance(connection, sqlite3.Connection) else _sqlcipher.Row
+
+
+def snapshot_connection(source, db_path: Path, target: Path):
+    """Never silently turn an encrypted backup into a plaintext file."""
+    if isinstance(source, sqlite3.Connection):
+        return sqlite3.connect(target)
+    key = read_key(db_path.parent)
+    if not key:
+        raise RuntimeError("无法取得加密快照密钥")
+    conn = _sqlcipher.connect(str(target))
+    conn.execute(f"PRAGMA key = {_quote_key(key)}")
+    return conn
+
+
+def open_snapshot(path: Path, key: str | None, *, readonly=False):
+    driver = sqlite3 if key is None else _sqlcipher
+    if driver is None:
+        raise ValueError("请安装 SQLCipher 驱动再恢复加密快照")
+    conn = driver.connect(path.as_uri() + ("?mode=ro" if readonly else ""), uri=True)
+    if key:
+        try:
+            conn.execute(f"PRAGMA key = {_quote_key(key)}")
+            conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        except Exception as exc:
+            conn.close()
+            raise ValueError("加密快照无法读取，请核对原始密钥") from exc
+    return conn

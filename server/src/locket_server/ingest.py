@@ -154,23 +154,48 @@ class Pipeline:
         self._q: queue.Queue[_Job | None] = queue.Queue()
         self._counts = {"processed": 0, "failed": 0, "empty": 0, "merged": 0}
         self._last_transcribed_at: str | None = None
-        self._thread = threading.Thread(target=self._run, name="locket-asr", daemon=True)
-        self._thread.start()
+        self._thread: threading.Thread | None = None
+        self._lifecycle = threading.RLock()
+        self.enabled = True
+
+    def _ensure_worker(self):
+        with self._lifecycle:
+            if not self.enabled:
+                raise ValueError("语音转写未启用")
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="locket-asr", daemon=True)
+                self._thread.start()
+
+    def set_enabled(self, enabled):
+        with self._lifecycle:
+            if self.enabled == enabled:
+                return
+            if enabled and self._thread and self._thread.is_alive():
+                raise ValueError("旧转写任务仍在结束，请稍后重试")
+            self.enabled = enabled
+            if not enabled and self._thread and self._thread.is_alive():
+                self._q.put(None)
+            elif enabled:
+                self._thread = None
 
     def submit(
         self, source_id: int, source_name: str, segment: AudioSegment, listener: TranscriptListener | None = None,
         clusters: SpeakerClusters | None = None, voice_source: str = "",
     ) -> int:
-        filename = audio_filename(segment.started_at, source_name)
-        write_wav(self.store.audio_dir / filename, segment.pcm)
-        audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm), voice_source)
-        self._q.put(_Job(source_id, audio_id, segment, listener, source_name, clusters, voice_source))
-        return audio_id
+        with self._lifecycle:
+            self._ensure_worker()
+            filename = audio_filename(segment.started_at, source_name)
+            write_wav(self.store.audio_dir / filename, segment.pcm)
+            audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm), voice_source)
+            self._q.put(_Job(source_id, audio_id, segment, listener, source_name, clusters, voice_source))
+            return audio_id
 
     def store_recording(
         self, name: str, recording_id: str, pcm: bytes, at: datetime, *, device_at: datetime | None = None,
     ) -> bool:
         """用设备报告的录制时间识别补传，用校正后的时间入库。"""
+        if not self.enabled:
+            raise ValueError("语音转写未启用")
         source_id = self.store.ensure_source(name, "device")
         digest = hashlib.sha256(to_iso(device_at or at).encode() + pcm).hexdigest()
         with self._recording_lock:
@@ -240,11 +265,10 @@ class Pipeline:
         return path if path.is_relative_to(directory) and path.is_file() else None
 
     def retry_transcription(self, audio_id: int) -> bool:
-        with self._retry_lock:
+        with self._lifecycle, self._retry_lock:
             if audio_id in self._retrying:
                 return False
-            if not self._thread.is_alive():
-                raise ValueError("转写工作线程未运行，请重启服务")
+            self._ensure_worker()
             rows = self.store.failed_transcriptions(audio_id)
             if not rows:
                 raise ValueError("这段录音已处理或已被清理")
@@ -275,6 +299,9 @@ class Pipeline:
             try:
                 if job is None:
                     return
+                if not self.enabled:
+                    self._record_failure(job.audio_id, "recognition", ValueError("转写已停用"))
+                    continue
                 self._process(job)
             except Exception as err:
                 self._record_failure(job.audio_id, "processing", err)
@@ -397,20 +424,25 @@ class Pipeline:
         return True
 
     def close(self, timeout_s: float = 20.0) -> None:
-        if not self._thread.is_alive():
+        if self._thread is None or not self._thread.is_alive():
             return
         drained = self.drain(timeout_s)
         if not drained:
             log.warning("停止时仍有 %d 段未转写,录音已保存", self._q.qsize())
-        self._q.put(None)
+        if self.enabled:
+            self._q.put(None)
         self._thread.join(timeout=1.0 if not drained else timeout_s)
+
+    def busy(self) -> bool:
+        return self._recording_lock.locked() or bool(self._q.unfinished_tasks)
 
     def stats(self) -> dict[str, Any]:
         return {
             "asr": self.asr.describe(),
             "speaker": self.labeler.describe() if self.labeler else "off",
             "queued": self._q.qsize(),
-            "alive": self._thread.is_alive(),
+            "idle": self._thread is None or not self.enabled,
+            "alive": self._thread is not None and self._thread.is_alive(),
             "retryable": self.store.transcription_failure_count(),
             **self._counts,
             "last_transcribed_at": self._last_transcribed_at,
@@ -511,7 +543,7 @@ class SourceSession:
         self._explicit_clock = True
 
     def audio(self, pcm: bytes, at: datetime | None = None) -> None:
-        if self.state.muted or self.state.paused or self._closed:
+        if not self.ingest.pipeline.enabled or self.state.muted or self.state.paused or self._closed:
             return  # 静音或暂停期间的音频直接丢弃,不计入统计
         start = at or self._infer_start(pcm)
         self._clock = start + timedelta(seconds=duration_s(pcm))
@@ -521,6 +553,8 @@ class SourceSession:
             self._submit(seg)
 
     def _submit(self, segment: AudioSegment) -> None:
+        if not self.ingest.pipeline.enabled:
+            return
         if self._last_segment_end is not None and (
             segment.started_at - self._last_segment_end
         ).total_seconds() > 60:
@@ -764,7 +798,7 @@ class MicSource:
         try:
             import sounddevice
         except (ImportError, OSError) as err:
-            raise SourceUnavailable("麦克风输入需要可选依赖,请运行: uv sync --extra mic") from err
+            raise SourceUnavailable("麦克风输入需要可选依赖,请运行: uv sync --locked --no-dev --inexact --extra mic") from err
         self._sd = sounddevice
         self.device = device or None
         self.name = name

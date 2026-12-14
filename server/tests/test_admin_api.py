@@ -677,6 +677,8 @@ def test_admin_search_by_source_and_portable_sources_roundtrip(rt: Runtime, tmp_
     rt.store.add_memory(agent, "observation", "Claude 观察", created_at=t0 + timedelta(minutes=2))
 
     c = local(rt)
+    filtered = c.get("/api/admin/search", params={"filters": json.dumps({"language": "zh"})})
+    assert [row["id"] for row in filtered.json()["items"]] == [f"s:{seg_id}"]
     mic_res = c.get("/api/admin/search?source=mic").json()["items"]
     assert {item["kind"] for item in mic_res} == {"summary", "segment"}
     seg_only = c.get("/api/admin/search?source=mic&kind=segment").json()["items"]
@@ -1582,3 +1584,17 @@ def test_correction_includes_late_confirmed_speaker_and_reading(rt: Runtime) -> 
     assert "person:小周" in result.json()["details"]["participants"]
     assert client.get("/api/admin/journal/tasks").json()["total"] == 0
     assert client.get("/api/admin/journal/tasks?category=their_commitments").json()["total"] == 1
+
+
+def test_optional_audio_model_install_requires_owner(rt, monkeypatch):
+    calls = []
+    monkeypatch.setattr("locket_server.speaker.ensure_model", lambda path, url, mirror: calls.append(path))
+    url = "/api/admin/audio_model/download"
+    c = local(rt)
+    assert c.post(url, json={"kind": "speaker"}).status_code == 403
+    assert not calls
+    response = c.post(url, headers=W, json={"kind": "speaker"})
+    assert response.status_code == 200 and len(calls) == 1
+    assert c.post(url, headers=W, json={"kind": "other"}).status_code == 400
+    assert c.post("/api/admin/search_settings", headers=W, json={"enabled": True}).status_code == 200
+    assert not rt.semantic.downloading()

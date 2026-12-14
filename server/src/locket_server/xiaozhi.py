@@ -36,7 +36,8 @@ from .llm import ChatClient
 from .opus import FRAME_MS, TTS_RATE, OpusDecoder, encode_opus
 from .service import MemoryService, PermissionDenied
 from .store import Principal, Store
-from .tts import TTS, split_sentences
+from .narration import Narration
+from .tts import split_sentences
 
 log = logging.getLogger(__name__)
 
@@ -231,7 +232,8 @@ class DeviceConnection:
     loop: asyncio.AbstractEventLoop
     session: SourceSession
     agent: MemoryAgent | None
-    tts: TTS
+    narration: Narration
+    terminal: str
     wake_words: tuple[str, ...]
     principal: Principal | None = None
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
@@ -242,6 +244,7 @@ class DeviceConnection:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _store: Store | None = None
     _embedder_fn: Callable[[], Any] | None = None
+    voice_enabled: Callable[[], bool] = lambda: True
     _voice_sample_pcm: bytearray | None = None
     _voice_sample_too_large: bool = False
 
@@ -274,6 +277,9 @@ class DeviceConnection:
         elif kind == "abort" and self.speaking is not None:
             self.speaking.cancel()
         elif kind == "voice_sample":
+            if not self.voice_enabled():
+                self._voice_sample_pcm = None
+                return
             if state == "start":
                 self._voice_sample_pcm = bytearray()
                 self._voice_sample_too_large = False
@@ -334,7 +340,7 @@ class DeviceConnection:
                 return
 
     def _start_command(self, command: str) -> None:
-        if self.speaking is not None:
+        if self.speaking is not None or not self.session.ingest.pipeline.enabled or self.terminal not in self.narration.terminals:
             return
         self.speaking = asyncio.ensure_future(self._handle_command(command))
         self.speaking.add_done_callback(self._command_done)
@@ -381,10 +387,12 @@ class DeviceConnection:
 
     async def speak(self, text: str) -> None:
         """tts start -> 每句 sentence_start + Opus 帧 -> tts stop。被打断时也发 stop。"""
+        if self.terminal not in self.narration.terminals:
+            return
         await self._send({"type": "tts", "state": "start"})
         try:
             for sentence in split_sentences(text):
-                samples, rate = await asyncio.to_thread(self.tts.synthesize, sentence)
+                samples, rate = await asyncio.to_thread(self.narration.synthesize, self.terminal, sentence)
                 packets = await asyncio.to_thread(encode_opus, samples, rate)
                 await self._send({"type": "tts", "state": "sentence_start", "text": sentence})
                 await self._send_audio(packets)
@@ -398,6 +406,8 @@ class DeviceConnection:
             if i >= PREBUFFER_FRAMES:
                 due = start + (i - PREBUFFER_FRAMES) * FRAME_MS / 1000 * 0.9
                 await asyncio.sleep(max(0.0, due - time.monotonic()))
+            if self.terminal not in self.narration.terminals:
+                return
             async with self.send_lock:
                 await self.ws.send_bytes(p)
 
@@ -425,27 +435,22 @@ class DeviceHub:
         ingest: Ingest,
         service: MemoryService,
         chat: ChatClient | None,
-        tts_factory: Callable[[], TTS],
+        narration: Narration,
         wake_words: tuple[str, ...],
         cache_minutes: Callable[[], int],
         embedder_fn: Callable[[], Any] | None = None,
+        enabled: Callable[[str], bool] = lambda _: True,
     ) -> None:
         self.store = store
         self.ingest = ingest
         self.service = service
         self.chat = chat
-        self._tts_factory = tts_factory
-        self._tts: TTS | None = None
+        self.narration = narration
+        self.enabled = enabled
         self._cache_minutes = cache_minutes
         self.wake_words = wake_words
         self._embedder_fn = embedder_fn
         self.connections: dict[str, DeviceConnection] = {}
-
-    @property
-    def tts(self) -> TTS:
-        if self._tts is None:
-            self._tts = self._tts_factory()
-        return self._tts
 
     def set_chat(self, chat: ChatClient | None) -> None:
         """换模型:新连接和已连接的设备都用新模型,已连接设备的对话历史清空。"""
@@ -459,11 +464,6 @@ class DeviceHub:
         self.wake_words = words
         for conn in list(self.connections.values()):
             conn.wake_words = words
-
-    def reset_tts(self, factory: Callable[[], TTS]) -> None:
-        """换语音合成:下次说话时按新配置加载。"""
-        self._tts_factory = factory
-        self._tts = None
 
     def router(self) -> APIRouter:
         router = APIRouter()
@@ -490,6 +490,8 @@ class DeviceHub:
             if principal is None:
                 return Response(status_code=401)
             if not has_scope(principal, "transcript:write"):
+                return Response(status_code=403)
+            if not self.enabled("voiceprint"):
                 return Response(status_code=403)
             pcm = bytearray()
             async for chunk in request.stream():
@@ -519,6 +521,8 @@ class DeviceHub:
         return router
 
     async def _recording_principal(self, request: Request) -> Principal | None:
+        if not self.enabled("devices"):
+            return None
         headers = request.headers
         device_id = (headers.get("device-id") or "").strip().lower()
         token = bearer_token(headers.get("authorization"))
@@ -546,6 +550,9 @@ class DeviceHub:
         principal = await asyncio.to_thread(self.store.verify_token, token) if token else None
         device = await asyncio.to_thread(self.store.device, device_id) if device_id else None
         await ws.accept()
+        if not self.enabled("devices"):
+            await ws.close(code=4403)
+            return
         # 有效令牌本身就是配对的证明;只看令牌,不看 state,避免伪造请求把真设备挡在外面
         if principal is None or device is None or principal.name != device.name or not has_scope(principal, "transcript:write"):
             await ws.close(code=4401, reason="设备未配对或令牌无效")
@@ -570,8 +577,9 @@ class DeviceHub:
         can_read = has_any_read(principal)
         agent = MemoryAgent(self.service, principal, self.chat) if self.chat and can_read else None
         conn = DeviceConnection(
-            ws, asyncio.get_running_loop(), session, agent, self.tts, self.wake_words, principal,
+            ws, asyncio.get_running_loop(), session, agent, self.narration, "esp32:" + ws.headers["device-id"].strip().lower(), self.wake_words, principal,
             decoder=decoder, _store=self.store, _embedder_fn=self._embedder_fn,
+            voice_enabled=lambda: self.enabled("voiceprint"),
         )
         if can_read:
             session.listener = conn.on_transcript
@@ -584,6 +592,9 @@ class DeviceHub:
         try:
             while True:
                 msg = await ws.receive()
+                if not self.enabled("devices"):
+                    await ws.close(code=4403)
+                    break
                 if msg["type"] == "websocket.disconnect":
                     break
                 if msg.get("bytes") is not None:

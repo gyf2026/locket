@@ -49,7 +49,8 @@ def test_web_flow(env):
     fid = svc.context.repo.q(
         "SELECT f.id FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id WHERE e.material_id = ?", (mid,)
     )[0]["id"]
-    facts = routes[("GET", "/context/facts")](OWNER, {"entity": "王总", "limit": "10"})
+    assert not routes[("GET", "/context/facts")](OWNER, {"filters": '{"type":"decision"}'})["hits"]
+    facts = routes[("GET", "/context/facts")](OWNER, {"entity": "王总", "limit": "10", "filters": '{"type":"appointment"}'})
     assert facts["hits"][0]["id"] == fid and facts["hits"][0]["sensitivity"] == "sensitive"  # 网页不折叠,只带标签
     assert routes[("POST", "/context/confirm")](OWNER, {"fact_id": fid})["state"] == "confirmed"
     ev = routes[("GET", "/context/evidence")](OWNER, {"id": str(facts["hits"][0]["evidence_ids"][0])})
@@ -60,7 +61,7 @@ def test_web_flow(env):
     assert routes[("GET", "/context/facts")](OWNER, {"entity": "老王"})["resolution"]["match"] == "alias"
     routes[("POST", "/context/fact/update")](OWNER, {"fact_id": fid, "sensitivity": "normal"})
     assert "sensitivity" not in routes[("GET", "/context/facts")](OWNER, {"entity": "王总"})["hits"][0]
-    assert routes[("GET", "/context/metrics")](OWNER, {})["tools"]["query_facts"]["count"] == 3
+    assert routes[("GET", "/context/metrics")](OWNER, {})["tools"]["query_facts"]["count"] == 4
     routes[("POST", "/context/fact/delete")](OWNER, {"fact_id": fid})
     assert routes[("GET", "/context/facts")](OWNER, {"entity": "王总"})["hits"] == []
 

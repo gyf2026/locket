@@ -170,6 +170,7 @@ def desktop_recording_router(
     store: Store, ingest: Ingest, enabled: Callable[[], bool], require_token: Callable[[], bool],
     sources: SourceManager | None, embedder_fn: Callable[[], Any] | None = None,
     tz_fn: Callable[[], tzinfo] | None = None,
+    voice_enabled: Callable[[], bool] = lambda: True,
 ) -> APIRouter:
     router = APIRouter()
     tz = tz_fn or (lambda: datetime.now().astimezone().tzinfo or UTC)
@@ -274,7 +275,9 @@ def desktop_recording_router(
 
     @router.post("/api/recordings/voice-sample", include_in_schema=False)
     async def upload_voice_sample(request: Request) -> Response:
-        name = await recording_source(request)
+        name = await resolve_source(request)
+        if not voice_enabled() or ingest.is_paused(name):
+            return _recording_error(503, "recording_disabled", request.headers)
         if await asyncio.to_thread(recording_storage_full, store):
             return _recording_error(507, "recording_storage_full", request.headers)
         first_verified = ingest.note_recording_heartbeat(name)

@@ -174,6 +174,9 @@ async def test_http_organize_and_runtime_permission_loss(tmp_path):
         organized = await call(c, "organize_now")
         assert organized["summaries"] == 1 and organized["pending"] == 0
         assert (await call(c,"search_memories",kind="summary"))["items"]
+        found = await call(c, "search_memories", filters={"kind": "summary"})
+        assert found["items"][0]["dimensions"]["kind"] == "summary"
+        assert not (await call(c, "search_memories", filters={"kind": "activity"}))["items"]
         await call(c, "set_summarize_rules", focus="交付节点")
         assert runtime_instance.summarizer.focus == "交付节点"
         runtime_instance.store.update_token_scopes("assistant", ["memory:read"])

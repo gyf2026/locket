@@ -131,7 +131,10 @@ def model_label(name: str) -> str:
 def repo_id(name: str) -> str:
     if name == SENSEVOICE:
         return SENSEVOICE_REPO
-    from faster_whisper.utils import _MODELS
+    try:
+        from faster_whisper.utils import _MODELS
+    except ImportError:
+        return "Systran/faster-whisper-" + name
 
     return _MODELS.get(name, name)
 
@@ -278,6 +281,8 @@ class ModelDownloads:
         log.info("开始下载语音识别模型 %s", name)
         try:
             self._download(name, self.root, endpoint)
+            if not self.is_downloaded(name):
+                raise ValueError("下载的模型文件不完整")
         except Exception as err:  # noqa: BLE001 - 网络、磁盘、镜像的错误都显示给用户
             message = f"{type(err).__name__}: {err}"[:300]
             log.warning("下载语音识别模型 %s 失败: %s", name, type(err).__name__)
@@ -293,7 +298,10 @@ class ModelDownloads:
             try:
                 on_done(name)
             except Exception:  # noqa: BLE001 - 切换失败不影响下载结果
-                log.exception("模型 %s 下载后切换失败", name)
+                with self._lock:
+                    self._states[name].state = "error"
+                    self._states[name].error = "模型加载失败，已保留原配置"
+                log.warning("模型 %s 下载后切换失败", name)
 
     def states(self) -> dict[str, dict[str, Any]]:
         """下载进度。状态推送每两秒调一次,所以只有下载进行中才去遍历模型目录量大小。"""

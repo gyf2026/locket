@@ -1,17 +1,19 @@
 # ESP32 / Xiaozhi 声纹样本采集协议说明
 
+本协议适用于小智设备入口。声纹也可以从浏览器、桌面录音客户端或已有录音登记。声纹采集无需 TTS。
+
 本文档面向 ESP32（小智固件）与服务端联调，描述 **设备主动发起** 的长按录声纹流程（不进入 ASR / 记忆），以及后续在管理后台「待确认声纹」队列中由用户归属为 `本人` 或 `其他人(备注)` 的交互方式。
 
 ---
 
 ## 1. 鉴权要求
 
-所有 HTTP 与 WebSocket 接口均需携带已配对设备凭证：
+本页的设备上传和 WebSocket 入口需要设备凭证，管理接口另按控制台权限校验：
 
 - `Authorization: Bearer <device_token>`
 - `Device-Id: <lowercase_mac>`（格式如 `02:00:00:00:00:01`）
 
-要求设备已完成配对（`approved`）且令牌包含 `write` 权限（`principal.name == device.name`）。未通过认证返回 `401`（WebSocket 关闭码 `4401`），缺少 `write` 权限返回 `403`。
+服务端需启用设备接入与声纹组件。设备令牌必须与设备名匹配并具备有效的 `transcript:write` 权限。HTTP 上传在设备未批准、凭证无效或设备接入关闭时返回 401，在缺少写入权限或声纹组件关闭时返回 403。WebSocket 在设备接入关闭时以 4403 关闭，设备身份或写入权限校验失败时以 4401 关闭。
 
 ---
 
@@ -128,7 +130,7 @@ Content-Type: application/octet-stream
 ```
 
 - `400 Bad Request`（JSON `{"error": "..."}`）：音频为空、字节数为奇数，或有效语音不足 3 秒。
-- `401 Unauthorized` / `403 Forbidden`：设备未配对、令牌无效或缺少 `write` 权限。
+- `401 Unauthorized` / `403 Forbidden`：设备未配对、令牌无效或缺少有效的 `transcript:write` 权限或组件已停用。
 - `413 Payload Too Large`（JSON `{"error": "..."}`）：超过 `4 MiB` 上限。
 
 ---

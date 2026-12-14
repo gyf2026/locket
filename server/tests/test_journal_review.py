@@ -191,7 +191,7 @@ def test_batch_skips_hidden_items_and_preserves_new_suggestions(svc):
 
 
 def test_existing_minor_review_archived_without_changing_text(svc):
-    from locket_server.store import Store
+    from locket_server.store import Store, SCHEMA_VERSION
 
     store = svc.store
     source = store.ensure_source("Desk", "device")
@@ -208,7 +208,7 @@ def test_existing_minor_review_archived_without_changing_text(svc):
         assert upgraded.transcript_readings([sid]) == {}
         assert upgraded._query("SELECT status FROM ctx_transcript_reviews")[0][0] == "rejected"
         assert upgraded._query("SELECT * FROM ctx_material_retries") == []
-        assert list((store.db_path.parent / "backups").glob("before-v33-*.sqlite3"))
+        assert list((store.db_path.parent / "backups").glob(f"before-v{SCHEMA_VERSION}-*.sqlite3"))
     finally:
         upgraded.close()
 

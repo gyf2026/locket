@@ -210,6 +210,9 @@ class AdminService:
         self._embedder = embedder
         self._downloads = downloads
         self._autostart = autostart or (lambda: autostart_current(self.rt.cfg.server.port, self.rt.cfg.data_dir))
+        self._audio_download = threading.Lock()
+        self._feature_lock = threading.Lock()
+        self._model_lock = threading.RLock()
         self._pending_asr: dict[str, tuple[Principal, str | None]] = {}  # 下载完成后要切换的模型
 
     @property
@@ -378,7 +381,7 @@ class AdminService:
         ]
         return {
             "provider": cfg.asr.provider,
-            "model": cfg.asr.model,
+            "model": "custom" if Path(cfg.asr.model).is_absolute() else cfg.asr.model,
             "language": cfg.asr.language,
             "models": models,
             "downloads": downloads,
@@ -405,6 +408,13 @@ class AdminService:
     # ---- 修改的公共流程 ----
 
     def _patch(self, p: Principal, action: str, changes: dict[str, Any], detail: str = "") -> dict[str, Any]:
+        with self._model_lock:
+            result = self._apply_settings(p, action, changes, detail)
+            if "asr.provider" in changes or "asr.model" in changes:
+                self._pending_asr.clear()
+            return result
+
+    def _apply_settings(self, p, action, changes, detail):
         path = config_target(self.rt.cfg)
         old_text = path.read_text(encoding="utf-8") if path.exists() else None
         try:
@@ -545,6 +555,9 @@ class AdminService:
     ) -> dict[str, Any]:
         """模型已下载时立即切换;未下载时先在后台下载,完成后才切换,下载期间继续用原来的模型。"""
         self._admin(p)
+        from importlib.util import find_spec
+        if not find_spec("faster_whisper") or (model == SENSEVOICE and not find_spec("sherpa_onnx")):
+            raise InvalidInput("请先安装 asr 或 sensevoice 转写运行库")
         if model not in catalog_names():
             raise InvalidInput(f"本地模型只能是 {', '.join(catalog_names())}")
         if language is not None:
@@ -576,15 +589,16 @@ class AdminService:
 
     def _downloaded(self, model: str) -> None:
         """在下载线程里调用:用户最后一次选的就是这个模型时才切换。"""
-        pending = self._pending_asr.pop(model, None)
-        self.store.add_admin_log(pending[0].name if pending else "locket", "asr_download_done", f"model={model}")
-        if pending is not None:
-            self._switch_asr(pending[0], model, pending[1])
+        with self._model_lock:
+            pending = self._pending_asr.pop(model, None)
+            self.store.add_admin_log(pending[0].name if pending else "locket", "asr_download_done", f"model={model}")
+            if pending is not None:
+                self._switch_asr(pending[0], model, pending[1])
 
     def _download_failed(self, model: str, message: str) -> None:
         pending = self._pending_asr.pop(model, None)
         self.store.add_admin_log(pending[0].name if pending else "locket", "asr_download_failed",
-                                 f"model={model} {message[:120]}")  # fmt: skip
+                                 f"model={model}")  # fmt: skip
 
     def set_asr_mirror(self, p: Principal, mirror: str) -> dict[str, Any]:
         self._admin(p)
@@ -1710,11 +1724,13 @@ class AdminService:
 
     @property
     def embedder(self) -> Any:
+        if hasattr(self.rt, "enabled") and not self.rt.enabled("voiceprint"):
+            raise InvalidInput("请先启用声纹组件")
         if self._embedder is None:
             from .speaker import SherpaEmbedder
 
             cfg = self.rt.cfg
-            self._embedder = SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url)  # 首次使用时下载模型
+            self._embedder = SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url)
         return self._embedder
 
     def enroll_voice(self, p: Principal, pcm: bytes, label: str = "", person: str = "") -> dict[str, Any]:
@@ -1915,13 +1931,50 @@ class AdminService:
     def set_search(self, p: Principal, enabled: bool) -> dict[str, Any]:
         self._admin(p)
         result = self._patch(p, "set_search", {"search.semantic": bool(enabled)}, f"semantic={bool(enabled)}")
-        if enabled:
-            self.download_search_model(p)
+        return result
+
+    def feature_status(self, p):
+        self._owner(p)
+        from .features import runtime_report
+        return runtime_report(self.rt, self._embedder)
+
+    def set_features(self, p, scenes, enabled, narrators):
+        self._owner(p)
+        changes = {"features." + k: v for k, v in (
+            ("scenes", scenes), ("enabled", enabled), ("narrators", narrators)) if v is not None}
+        if not changes:
+            raise InvalidInput("请选择场景、功能或播报终端")
+        if narrators is not None:
+            known = {"desktop", *self.rt.cfg.features.narrators,
+                     *("esp32:" + d.device_id for d in self.store.list_devices(approved_only=True))}
+            if set(narrators) - known:
+                raise InvalidInput("请选择已配对的终端")
+        with self._feature_lock:
+            self._patch(p, "set_features", changes)
+            return self.feature_status(p)
+
+    def narrate(self, p, text):
+        self._owner(p)
+        try:
+            return self.rt.narration.desktop(text)
+        except ValueError as err:
+            raise InvalidInput(str(err)) from None
+        except Exception as err:
+            raise InvalidInput(f"播报不可用，请检查语音组件和模型（{type(err).__name__}）") from None
+
+    def audio_model_download(self, p: Principal, kind: str) -> dict[str, Any]:
+        from .local_models import download_audio
+        self._owner(p, "下载本地语音模型")
+        result = download_audio(self.rt.cfg, kind, self._audio_download)
+        self.store.add_admin_log(p.name, "download_audio_model", kind)
         return result
 
     def download_search_model(self, p: Principal) -> dict[str, Any]:
         """开始(或重试)下载语义检索模型。已下载或正在下载时什么都不做。"""
         self._admin(p)
+        from .features import installed
+        if not installed(self.rt.cfg, "semantic"):
+            raise InvalidInput("请先安装 semantic 运行库")
         sem = self._semantic()
         if sem is None:
             raise InvalidInput("当前进程不负责下载模型,请在管理后台操作")

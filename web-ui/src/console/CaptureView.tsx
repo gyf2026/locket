@@ -131,7 +131,7 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
       setRecording(false);
       setPeak(0);
       setProcessing(true);
-      setStatusText(t("正在处理…(第一次会下载约 28MB 的声纹模型)"));
+      setStatusText(t("正在处理声纹…"));
       await onRecorded(buffer, setStatusText);
     } catch (err) {
       if (abortRef.current !== controller) return;

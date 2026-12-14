@@ -10,6 +10,19 @@
 英文界面使用「English」列；新增界面文字必须同时补英文（`server/tests/test_web.py::test_every_ui_string_has_english` 会检查）。
 接口字段和错误码见 [API_CONTRACT.md](API_CONTRACT.md)。
 
+## 功能、来源与授权
+
+| 术语 | 含义 |
+|---|---|
+| 场景 | 用户要完成的任务。选择场景会推荐组件，不授予访问权限 |
+| 组件 | 可选择的处理能力，如转写、声纹识别。多个场景可共用组件 |
+| 运行库、模型与实例 | 软件依赖、模型文件或端点、运行中的处理对象。安装、配置和加载是不同状态 |
+| 输入与输出通道 | 文件、浏览器、录音客户端和设备提供输入。控制台与兼容设备可分别开启语音讲述 |
+| 来源与提交者 | 资料的原始出处和提交资料的身份。提交行为本身不能证明用户偏好 |
+| 发生时间与导入时间 | 事情发生或照片拍摄的时间，以及服务接收资料的时间。未知拍摄时间留空 |
+| 材料、事实与依据 | 材料保存上报内容，事实表示可查询陈述，依据用于核对。判断可信度时同时查看来源和状态 |
+| 授权 | 允许指定调用方对特定范围执行操作。启用组件、配对、共享摘要与共享原件分别判断 |
+
 ## 删除与恢复
 
 | 中文 | English | 含义 | 用在哪 |
@@ -78,26 +91,14 @@
 
 ## 导航名称
 
-日志页（`JOURNAL_NAV`）：
+导航项以 [nav.tsx](../web-ui/src/lib/nav.tsx) 和对应语言词典为准。
 
-| 中文 | English | 分组 |
-|---|---|---|
-| 时间线 | Timeline | 日常 |
-| 待办与决定 | Commitments & Decisions | 日常 |
-| 项目进展 | Projects | 日常 |
-| 检索 | Search | 探索 |
-| 问记忆 | Ask Locket | 探索 |
-| 主题 | Topics | 探索 |
-| 人物 | People | 探索 |
-| 来源 | Source | 探索 |
-| 长期画像 | Long-term profile | 我的 |
-
-控制台（`CONSOLE_NAV` 与 `CONSOLE_TABS`）：
-
-| 页面 | English | 页签 |
-|---|---|---|
-| 概览 | Overview | 无 |
-| 录音与设备 | Recording & Devices | 设备列表 Devices · 网络接入 Network access · 收音设置 Recording Settings |
-| 模型与处理 | Models & Processing | 记忆整理与问答 Memory Organization & Q&A · 语音转写 Transcription · 声纹 Voiceprint · 检索与播报 Search & Speech |
-| 外部Agent集成 | External Agent Integrations | 无 |
-| 系统与数据 | System & Data | 隐私与通用 Privacy & settings · 导入与导出 Import and export · 备份与回收站 Backups & Trash |
+| 任务 | 入口 |
+|---|---|
+| 接入助手和管理授权 | 控制台 → 外部Agent集成 |
+| 启用组件、语义检索和终端讲述 | 控制台 → 模型与处理 → 检索与播报 |
+| 配置转写或声纹 | 控制台 → 模型与处理 → 语音转写或声纹 |
+| 连接设备 | 控制台 → 录音与设备 |
+| 核对与管理记忆 | 记忆仓库 → 上下文与事实、需要确认、项目 |
+| 选择整理模型和规则 | 记忆仓库 → 整理设置 |
+| 备份、恢复与档案迁移 | 控制台 → 系统与数据 |

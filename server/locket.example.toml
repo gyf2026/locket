@@ -5,12 +5,18 @@
 data_dir = "data"
 timezone = ""                 # 空 = 系统时区,例如 "Asia/Shanghai"
 
+# 新安装可设 scenes = ["agent"] 仅保留核心。auto 兼容已有录音与目录设置。
+[features]
+scenes = ["auto"]             # agent、meetings、library、conversation、companion，可多选
+enabled = []                  # 手动保留 transcription、mic、devices、voiceprint、images
+narrators = []                # 默认不启用 TTS。例 ["desktop", "esp32:02:00:00:00:00:01"]
+
 [server]
 host = "127.0.0.1"            # ESP32 设备要接入时改成 0.0.0.0
 port = 8765
 
 [sources.mic]
-enabled = false               # 默认关闭电脑麦克风，按需在控制台开启(容器中自动跳过,Linux 需要 uv sync --extra mic)
+enabled = false               # 默认关闭电脑麦克风，按需在控制台开启(容器中自动跳过,需安装 mic 运行库)
 auto_start = false            # 默认不随服务启动自动监听(避免启动即占用麦克风或蓝牙听筒)，可在控制台手动开启
 device = ""                   # 空 = 系统默认输入设备
 
@@ -27,6 +33,13 @@ provider = "local"            # local = 本机转写;cloud = 你选择的云端�
 model = ""                    # 默认不自动下载本地模型;在控制台「语音转写」按需选择 SenseVoice 或 Whisper 下载
 language = ""                 # 空 = 自动识别语言。SenseVoice 支持 zh / yue / en / ja / ko
 models_dir = ""               # 空 = <data_dir>/models
+
+# model 也可填本地 faster-whisper 模型目录的绝对路径（含 model.bin、tokenizer.json 和 config.json）。
+[speaker]
+# model_url = "/absolute/path/to/speaker.onnx"  # 本地 sherpa-onnx 声纹模型，更换模型需重新登记
+
+[tts]
+# model_url = "/absolute/path/to/vits"  # 本地 sherpa-onnx VITS 目录，含 model.onnx、lexicon.txt、tokens.txt
 
 [asr.cloud]
 # 云端 ASR 会把录音发送给服务商。只有你确认接受时才把 consent 改成 true。
@@ -46,6 +59,14 @@ api_key_env = ""              # 预设的密钥变量:LOCKET_KEY_GLM、LOCKET_KE
 consent = false
 consented = []                # 你确认过隐私风险的服务商,Agent 只能在这些之间切换
 
+# 可选任务覆盖。未指定时沿用 [llm]。summary 用于摘要与画像，
+# organize 用于事实和项目整理，dimensions 用于显式单条提取。
+# [routes.organize]
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "your-model"
+# api_key_env = "LOCKET_KEY_ORGANIZER"
+# consent = false              # 远程服务需单独确认发送文字
+
 [summarize]
 interval_minutes = 10
 
@@ -53,7 +74,8 @@ interval_minutes = 10
 audio_hours = 24              # 录音原件保留时长;转写和摘要保留到你删除为止
 
 [search]
-# 语义检索:本地多语种向量模型(约 220MB,第一次运行时在后台下载),和关键词检索合并。向量在本机计算,不发送到云端。
+# 未下载模型时只用关键词检索。可在后台选择下载推荐模型，或指定本地兼容目录，重启生效。
+# model_dir = "/absolute/path/to/encoder"  # model.onnx + tokenizer.json，CPU，int64 BERT 输入，首个输出为句向量或 token 向量
 semantic = true
 min_score = 0.35              # 相似度阈值,越高越严格
 

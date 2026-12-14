@@ -161,7 +161,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 ## 4. 时间与时区
 
-- 响应里的时间一律是带时区偏移的 ISO 8601，按用户时区表示。
+- 常规时间戳使用带时区的 ISO 8601。目录事件另保留相机当地日期、时间及可用的时区依据。没有偏移时不按服务器时区推算。
 - 状态、设置和列表响应在顶层带 `timezone`。
 - 网页格式化时间统一走 `web-ui/src/lib/format.ts`，优先用服务端时区。
 
@@ -194,7 +194,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 ## 8. 跨 Agent 上下文层（MCP 工具与网页接口）
 
-设计目标与实体解析说明见 [MCP 上下文开发设计](MCP_CONTEXT_DESIGN.zh-CN.md) 与 [整体开发文档](MCP_CONTEXT_DEV_PLAN.zh-CN.md)。
+上报、检索与核对流程见[跨 Agent 上下文与证据](MCP_CONTEXT_DESIGN.zh-CN.md)。
 
 ### 权限范围补充
 
@@ -203,11 +203,11 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
   - `sensitive:write`：允许上报 `sensitivity="sensitive"` 材料与事实；未授权时整批拒绝并返回 `sensitive_not_allowed`。
   - `sensitive:read`：允许读取敏感事实、实体、变更与依据原文；未授权时对调用方表现为空/`not_found`，不泄露存在性。
   - `sensitive:edit`：允许修改、改标敏感标记或删除敏感事实。
-- 确认/修改/删除权限：确认（`confirm`）需 `admin`（或本人）+ 对应类别 `*:read` + `*:write`；修改、删除还要求对应类别读写，敏感事实另需 `sensitive:read` + `sensitive:edit`。普通令牌上报的观察经整理后默认 `proposed`。
+- 确认/修改/删除权限：确认（`confirm`）需 `review:manage` 或 `admin`（或本人）+ 对应类别 `*:read` + `*:write`；修改、删除还要求对应类别读写，敏感事实另需 `sensitive:read` + `sensitive:edit`。普通令牌上报的观察经整理后默认 `proposed`。
 
 ### 网页校对与失败恢复
 
-- 单条忽略与恢复（未发布）。管理员通过 `POST /api/admin/context/materials/ignore` 或 `POST /api/admin/context/materials/restore` 提交 `{"id":123}`。仅失败材料可以忽略，响应的 `changed` 表示状态是否改变。忽略保留原始材料和失败原因，取消计划中的重试，并排除主动重试和批量重试。恢复只重新显示提醒。状态接口的 `failed` 不含已忽略项，`ignored` 单独计数。传入 `ignored=1` 查看已忽略列表，`offset` 用于翻页，每页最多 10 条。
+- 单条忽略与恢复。管理员通过 `POST /api/admin/context/materials/ignore` 或 `POST /api/admin/context/materials/restore` 提交 `{"id":123}`。仅失败材料可以忽略，响应的 `changed` 表示状态是否改变。忽略保留原始材料和失败原因，取消计划中的重试，并排除主动重试和批量重试。恢复只重新显示提醒。状态接口的 `failed` 不含已忽略项，`ignored` 单独计数。传入 `ignored=1` 查看已忽略列表，`offset` 用于翻页，每页最多 10 条。
 
 - 管理接口前缀为 \`/api/admin/context\`。旧的 \`POST /review/reject_all\` 已移除，旧页面需刷新。通过 \`GET /review\` 获取当前页，对有 \`version\` 的待处理项按类型提交 \`POST /review/reject_selected\`，例如 \`{"items":[{"kind":"transcript","id":123,"version":"从列表原样取值"}]}\`。仅支持 1–60 项，类型为 \`transcript\` 或 \`fact\`。事实仅允许无冲突、非敏感的提议笔记或事件。返回 \`total\` 和 \`skipped\`，已处理、版本不符和已隐藏的记录跳过。
 - 普通转写修正只更新阅读版，保留原始转写。自动校对出现在处理历史中。升级时可明确识别的旧轻微建议转入已忽略，不写入阅读版，也不参与人工反馈学习。
@@ -220,7 +220,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `get_my_permissions` | 无需额外权限 | 返回细粒度权限矩阵（含 `sensitive`）、`allowed_tools`、`sync_policy`、`policy_version`、`pending_actions` 与 `instructions`。 |
 | `get_status` / `list_sources` | 分类读取、`system:read` 或 `admin` | 普通接入只返回运行标志、版本（如有），来源列表为空。 |
 | `ack_sync_status` | 首次全量读取需要 `sync:initial` 或 `admin`，并需要数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write`，撤权后仍可单独确认停用既有定时任务。 | 首次全量读取用 `initial_full_sync` 下发。历史补报用 `initial_history_backfill` 下发配置的时间窗和写入类别，完成后传 `mode="initial_history_backfill"` 单独确认。控制台创建和编辑接入可设置 `sync_policy.history_backfill_days`（默认 30，范围 1–3650）。修改天数会重新下发一次补报待办。 |
-| `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` **一律先写成待整理材料**（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。返回 `material_id` 与 `organize='pending'`（返回值，不是入参）。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。会话上报：`report_kind="conversation"` 时按规范提供 `session_title`。缺少标题仍接收，返回 `warnings[].code="missing_session_title"`。有稳定 `session_id` 时按 ID 归组；只有标题时在同一 Agent 下按标题归组；缺少会话线索时由整理模型判断是否能匹配已有会话。整理模型生成给用户看的摘要；跨会话汇总用 `report_kind="general"` 并省略会话字段。 |
+| `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` 通常先写成待整理材料（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。普通接入返回 `material_id` 与 `organize='pending'`。项目受限接入只接受符合范围的结构化条目，新接收的有效条目直接记为 `proposed`，返回 `organize='done'`。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。会话上报：`report_kind="conversation"` 时按规范提供 `session_title`。缺少标题仍接收，返回 `warnings[].code="missing_session_title"`。有稳定 `session_id` 时按 ID 归组；只有标题时在同一 Agent 下按标题归组；缺少会话线索时由整理模型判断是否能匹配已有会话。整理模型生成给用户看的摘要；跨会话汇总用 `report_kind="general"` 并省略会话字段。 |
 | `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
 | `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |
 | `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查调用方可见事实的原文片段（`snippet`）与材料元信息（`fact_ids`、`organize_state` 等）。跨类别/跨敏感的事实既不列出、也不经正文泄漏；只有该材料下全部事实都可见时才附完整 `body`，否则标 `redacted`。无权与不存在均返回 `not_found`。 |
@@ -233,7 +233,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `list_project_history` | `work:read` | 用 `query` 搜索历史工作项目，或用 `project_id`（历史项目 ID 或 slug）查看按发生时间排序的更新。 |
 | `list_agent_conversations` | `memory:read` | 列出 Agent 会话（含与项目相关的会话）的最新摘要，传 `agent` 与 `topic` 查看历史；每条带会话标题 `title` 与整理状态 `state`。混合材料按类别和敏感权限控制，历史工作库中的对话另需 `work:read`。 |
 | `get_conversation` | `memory:read` + `transcript:read` | 读取一条交谈或摘要记忆及对应原始转写和说话人。 |
-| 管理工具（19 个） | `admin` | `get_settings`、`pause_listening`、`set_mic`、`list_audio_devices`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`organize_now`、`get_connection_options`、`create_connection`、`list_connections`、`rotate_connection`、`revoke_connection`、`get_admin_log`。 |
+| 管理工具示例 | 依操作核对 `allowed_tools` 和资源范围，部分可单独委派 | `get_settings`、`pause_listening`、`set_mic`、`list_audio_devices`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`organize_now`、`get_connection_options`、`create_connection`、`list_connections`、`rotate_connection`、`revoke_connection`、`get_admin_log`。 |
 
 `create_connection` / `update_connection` 的 `scopes` 支持全部细粒度项（各 `*:read` / `*:write`、`sensitive:read` / `sensitive:write` / `sensitive:edit`、`delete:own`）。非 owner 的 Agent 只能授予不超过自身 effective scopes 的子集，且不能授予 `admin` / `delete:any`（带 `admin` 或 `delete:any` 的接入只能由用户本人在控制台创建）。
 
@@ -292,3 +292,100 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 - scopes 是完整替换，省略时保留。sync_policy 按字段更新。版本变化后重新获取并核对差异。confirm 是调用者对用户已确认的声明，不能替代独立的本人认证。
 - 目标的现有权限和拟授权限均不得超过调用者。列表排除自己、本人、设备、管理与委派令牌、跨来源删除令牌及可见更多私密事实的接入。项目限制、到期与停用状态保持不变。修改其他人创建的接入时，不能新增敏感权限、写提示词、取令牌、轮换或吊销。原有 `list_connections` 仍只列出自己创建的接入。
 - 密钥、首次云端授权、全局 Agent 指令、授予管理能力、项目访问限制及单条记忆共享保留本人控制。受限 Agent 无法读取旧汇总、旧记忆历史或原始依据。
+
+## 共享检索维度
+
+以下入口接受可选的 `filters` 对象。响应中的 `available_dimensions` 列出已注册的名称与类型，单条结果的 `dimensions` 返回有值的维度。目录和转写、旧记忆返回 `items`，结构化事实返回 `hits`。各入口沿用原有权限和分页规则。翻页时保持相同条件。
+
+| MCP 入口 | 数据 | 可直接查询的维度 |
+|---|---|---|
+| `search_transcript` | 转写片段 | `language`、`speaker`（me 或 other）、`source_kind` |
+| `search_memories` | 管理权限下的记忆与转写 | 记忆有 `kind`、`source_kind`，转写沿用上一行 |
+| `query_facts` | Agent 上报、语音整理或手工录入的可见事实 | `type`、`state`、`category`、`origin` |
+| `list_input_events` | 另行授权的图片事件 | `format`、`capture_date`、`capture_local`、`capture_offset`、`capture_basis` |
+
+- 同一请求中的多项条件取交集，最多 12 项。文本按完整值匹配，区分大小写。日期支持 YYYY-MM-DD 和含 `gte` 或 `lt` 的范围。缺少对应维度的记录不会命中。未知名称、类型错误和无效日期会报错。筛选先于分页。
+- `GET /api/admin/search` 与 `GET /api/admin/context/facts` 使用 URL 编码后的 JSON 对象作为 `filters` 参数。内置问答助手也可在记忆和事实检索中选择已登记的字段。
+- 例如调用 `search_transcript` 传入 `{"filters":{"language":"zh","speaker":"me"}}`，调用 `query_facts` 传入 `{"filters":{"category":"work","inferred_subject":"预算"}}`。筛选条件不会授予读取原件、未整理材料或其他类别事实的权限。事实状态仍受 `states` 和 `include_closed` 控制。
+
+### 模型提取的检索线索
+
+所有入口支持 `inferred_subject`（主题）和 `inferred_place`（地点）。这两项是模型推测，须核对正文。整理器在原有的材料整理请求中提取线索，保存时要求值同时出现在事实陈述和原文片段中。只处理实际经过整理器的新事实。没有匹配线索时可去掉推测条件，改用原有关键词或其他条件检索。执行维度筛选本身不调用生成式模型。
+
+本机可用 `locket infer-dimensions <segment|memory|fact|image> <ID>` 为单条记录补充线索。前三类使用数字 ID，例如 `s:42` 对应 `locket infer-dimensions segment 42`。图片使用当前有效的用户确认事件 ID。该操作将经过脱敏处理的正文前 4096 字发送给已配置的大模型，使用云端服务时文字会离开本机。自动脱敏可能遗漏个人信息。图片仅发送用户确认文字，录音仅发送转写文字，优先使用校对版本。原图、音频及本地路径不会作为附件发送。
+
+重新提取有有效结果时替换该条记录原有的模型线索。修改正文或校对转写后旧索引失效，删除原记录时关联索引一并清除。升级不会自动把历史记录批量发送给模型。
+
+## 本地目录文件与 MCP 权限
+
+以下入口处理文件格式、大小、EXIF 拍摄时间和用户确认的文字。暂不提供看图问答、图片语义检索或定时扫描。原图保留在用户目录。完整数据库快照包含路径、授权和文字记录，不包含这些原图。
+
+在运行服务的机器上使用 `locket inputs`。注册后需手动发起扫描。扫描读取文件并排队，后台提取元数据需服务运行、已选图片组件且已安装 Pillow。手动组合可在控制台勾选「图片目录索引」，然后在原生服务目录执行 `uv run --no-sync locket features --install` 并重启服务。
+
+在 `auto` 模式下，首次登记目录后启用图片组件，移除最后一个目录后取消自动选择。CLI 报告、依赖安装、服务端和 stdio 都会检查已登记目录。手动关闭后，后台处理和 MCP 目录读取停止。本机仍可查看状态、暂停、取消、撤权、纠正、遗忘和移除。登记、扫描、恢复、重新绑定、重试、新授权和图片文字推理需要启用图片组件。要暂停指定来源，请使用 `locket inputs pause <来源ID>`。
+
+服务端串行调度图片元数据子进程，单项默认限时 90 秒。音频忙时让行，超时或子进程异常会按任务重试规则处理。任务不携带 Agent 授权，读取结果时按当前令牌和目录授权检查。每次扫描递归读取普通 JPEG、PNG 文件，跳过符号链接。单文件读取上限 16 MiB。
+
+```sh
+locket inputs register "/absolute/path/to/folder"
+locket inputs list
+locket inputs scan <来源ID>
+locket inputs tasks
+locket inputs events
+locket inputs grant <来源ID> <Agent名称> summary
+locket inputs grant <来源ID> <Agent名称> none
+```
+
+- 授权级别为 `none`、`summary` 或 `original`，每次替换该来源对指定 Agent 的授权。摘要包含拍摄日期、时间、已知时区偏移和手动确认的文字。原件授权包含摘要及**整个目录下已索引文件的完整字节**，可能包含定位元数据。请只授权专用目录。撤权不会收回已交付的内容。
+- Agent 还需要有效的 `memory:read`，受项目或事实范围限制的令牌无法读取。通过 `get_my_permissions` 查看实际权限。旧的聚合读取权限单独使用不会共享目录。
+- `list_input_events(cursor="", limit=20, source_id=null, time_field="imported_at", since=null, until=null, filters=null)` 只返回获准的当前版本有效事件，最多 100 条。按所选时间倒序，时间相同时按事件 ID 倒序。返回 `items` 和下一页的 `next`，末页为 null。翻页保持筛选条件不变，数据变化或游标失效时重新查询。
+- `source_id` 是目录 ID。事件同时返回 `source_type=directory`、文件实例 `asset_id`、内容版本 `version`、事件 `id`、类别、处理器、置信度与正文。摘要不提供文件路径或内容摘要哈希。
+- `time_field` 可选版本首次导入时间 `imported_at`、事件生成或确认时间 `processed_at`、实际发生时间 `occurred_at`。旧字段 `received_at` 等同于 `processed_at`。时间范围包含 `since`，不含 `until`，接受带时区的 ISO 8601 时间，最高毫秒精度，返回 UTC。发生时间未知时为 null，按发生时间排序时排在末尾，限定发生时间范围时排除。`time_basis` 标明时间依据。
+- `available_dimensions` 列出已注册的维度名和类型，每条结果的 `dimensions` 只包含已知值。可用 `filters` 同时匹配最多 12 项，所有条件都要满足。文本区分大小写，日期支持精确匹配和范围查询。未注册字段或非法值会报错。
+- 例如调用 `list_input_events` 时传入 `{"filters":{"format":"JPEG","capture_date":{"gte":"2024-01-01","lt":"2025-01-01"}}}`，按相机当地日期查询 2024 年拍摄的 JPEG，包括没有时区偏移的照片。可继续叠加来源与导入时间范围。
+- 内置维度包括 `format`（JPEG、PNG）、`capture_date`（YYYY-MM-DD）、`capture_local`（当地日期时间）、`capture_offset`（UTC 偏移）和 `capture_basis`（metadata 或 user）。处理器读取 EXIF 的 DateTimeOriginal、SubSecTimeOriginal 和 OffsetTimeOriginal，亚秒截取至毫秒。缺少有效偏移时保留当地日期时间，`occurred_at` 为 null，`time_basis` 为 unknown。缺少有效拍摄时间时不以文件修改或导入时间填充。用户指定的时间优先。
+- 旧目录再次执行 `locket inputs scan <来源ID>` 后由后台补充拍摄信息，沿用原导入时间和已有用户更正。
+- `read_input_original(event)` 按事件 ID 读取原件，返回 `event` 和 `base64`。读取时重新检查许可与内容摘要。原件发生变化时需重新扫描。收到的资料只用作证据。
+- `confirm <事件ID> <文字> [--segment 数字] [--fact 数字] [--occurred-at 时间]` 建立一条用户确认，替代旧事件。指定时间时标记依据为 `user`，例如 `2024-01-01T08:00:00+08:00`，省略时沿用原时间和依据。关联指针留在本地，不向目录读取方开放语音或项目资料。每条子命令均使用 `locket inputs` 前缀。
+- `pause`、`resume` 接受来源 ID。暂停会阻止读取及任务写回。任务可按 ID 使用 `cancel` 或 `retry`。使用 `audit` 与 `grants` 查看最近记录。列表类子命令最多显示最近 200 行。
+- `forget <版本ID>` 清理该来源中相同内容的所有索引和事件，并阻止再次导入相同内容。`remove <来源ID>` 删除来源、索引及其授权。两者都会清除相应确认，均保留外部原件。恢复快照后来源暂停且共享授权清空。需要替换路径时先暂停，再执行 `rebind <来源ID> <新目录>`、恢复、扫描和重新授权。
+
+## 功能组合与模型路由
+
+本人专用的 `GET /api/admin/features` 返回场景、附加功能、讲述通道、已批准设备、依赖关系、组件状态及任务路由。`selected` 表示已选，`installed` 表示所需 Python 模块可发现。部分组件还返回模型配置 `configured`、实例加载 `loaded` 或转写线程状态 `worker`。选择组件不授予采集、数据访问或云端外发权限。
+
+本人可用 `POST /api/admin/features` 更新配置。以下字段按数组整体替换，省略字段保持原值，空数组清除该项。更新运行中的选择不会自动安装依赖或下载模型。
+
+```json
+{"scenes":["agent","meetings"],"enabled":["voiceprint"],"narrators":["desktop"]}
+```
+
+- `scenes` 可组合 `agent`、`companion`（核心）、`meetings`（转写）、`conversation`（设备输入和转写）和 `library`（图片目录元数据）。旧配置的 `["auto"]` 按已有配置识别输入。
+- `enabled` 可选 `transcription`、`mic`、`devices`、`voiceprint`、`images`。麦克风和设备输入依赖转写。移除某个场景仍保留其他场景或手动选择需要的组件。
+- `narrators` 默认空，支持 `desktop`（本人控制台）及设备列表返回的 `esp32:<设备ID>`。只有选择讲述通道才启用 TTS，首次请求按需加载。关闭最后一个通道释放合成实例。本人通过 `POST /api/admin/narrate` 提交 `{"text":"你好"}`，需启用 desktop，文本限 1 至 500 字，返回 `wav` 字段为 Base64 编码的 WAV。
+
+原生项目在 server 目录执行下列命令。CLI 修改后重启服务。安装使用 uv 的 --inexact 模式保留无关依赖，停用保留已安装库、模型和记忆。
+
+```sh
+uv run --no-sync locket features
+uv run --no-sync locket features --scenes agent meetings --enable voiceprint --install
+uv run --no-sync locket features --narrators desktop --install
+uv run --no-sync locket features --narrators
+uv run --no-sync locket features --semantic-runtime
+uv run --no-sync locket model-routes
+uv run --no-sync locket model-routes --probe organize
+```
+
+容器在构建时指定所需依赖，例如 `LOCKET_EXTRAS="--extra sensevoice --extra semantic" docker compose build`。可用的其他运行库包括 `asr`（Whisper）、`voice`（本地声纹和合成）、`images`（图片元数据）。服务端麦克风使用原生安装。
+
+问答 `ask` 使用 `[llm]`。摘要与画像 `[routes.summary]`、结构化整理 `[routes.organize]`、显式提取检索维度 `[routes.dimensions]` 可独立配置，未覆盖时复用默认模型。每个覆盖项填写 `base_url`、`model`，按需填写 `api_key_env`。云端任务需单独同意 `consent = true`。见 [TOML 示例](../server/locket.example.toml)。
+
+仅查看路由不会调用模型。`--probe` 对指定任务发送三次合成样例请求，分别检查文本响应、JSON 和工具调用格式。远程端点可能计费。探测不传真实记忆，不执行返回的工具调用。失败显示 `unverified`，不会自动改用其他端点。
+
+## 本地模型与数据库升级
+
+- 普通记忆语义排序先限定可读类型、来源、时间、标签和检索维度，再与关键词结果合并并分页。转写原文仅参与关键词检索。后台批量编码占用模型或编码器异常时，普通记忆查询使用关键词。
+- 语义检索开关仅控制是否使用模型。推荐模型需在控制台另行下载。指定 `[search].model_dir` 时使用本地绝对路径，目录包含独立的 `model.onnx` 和 `tokenizer.json`。CPU 编码器接收 int64 的 `input_ids`，可另接收 `attention_mask` 和 `token_type_ids`。首个输出为批量句向量或逐词元向量，后者按掩码平均。最多 256 个词元。
+- 先运行 `locket prepare-search <候选模型目录>` 验证并预建索引。该命令不会更改运行配置。修改目录并重启后切换，恢复原设置并重启可复用原索引。两个模型的索引会分别占用磁盘。配置错误时用关键词检索，模型不会自动上传或下载。
+- 本地转写可将 `[asr].model` 设置为兼容 faster-whisper 的本地目录绝对路径。声纹和语音合成可通过 `[speaker].model_url` 和 `[tts].model_url` 指定本地 sherpa-onnx 声纹文件与 VITS 目录。更换声纹模型可能需要重新登记。控制台可单独下载推荐的声纹及语音合成模型，接口为本人专用的 `POST /api/admin/audio_model/download`，参数 `kind` 为 `speaker` 或 `tts`。下载 TTS 模型需选择本地合成且已启用至少一个讲述通道。请使用可信模型并核对许可。
+- 数据库版本 34。旧程序可能无法正确识别新数据库。升级前停止其他版本的服务和本地 MCP 进程并备份。跨数据库版本回退时保留当前库，在新目录使用匹配版本的程序和升级前快照恢复。加密快照需要 SQLCipher 驱动和原始 `.dbkey`，恢复时可放在快照所在目录，或使用原数据目录下的 `backups/` 布局。密钥应单独保管。

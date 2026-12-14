@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import hashlib
 import json
 import re
@@ -20,7 +22,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
-from . import agent_access, db_crypto
+from . import agent_access, db_crypto, foundation_schema, input_dimensions as dims
 from .connect import CLIENTS
 from .context.review import queue_voice_window, save_transcript_proposals
 from .context.schema import AGENT_SESSION_SCHEMA, JOURNAL_PROJECT_SCHEMA
@@ -53,7 +55,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -230,9 +232,10 @@ CREATE TABLE IF NOT EXISTS memory_corrections (
 );
 CREATE TABLE IF NOT EXISTS memory_vectors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    memory_id INTEGER NOT NULL UNIQUE REFERENCES memories(id) ON DELETE CASCADE,
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
-    vector BLOB NOT NULL
+    vector BLOB NOT NULL,
+    UNIQUE(memory_id, model)
 );
 CREATE TABLE IF NOT EXISTS memory_tags (
     memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
@@ -428,6 +431,7 @@ class MemoryItem:
     needs_refresh: bool | None = None
     heard_by: list[str] | None = None  # 转写:还被哪些来源听到(合并重复后)
     has_audio: bool | None = None
+    dimensions: dict[str, str] | None = None
     sources: list[dict[str, str]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -551,20 +555,31 @@ class Store:
         self._lock = threading.RLock()
         # WP10(b): 若库已加密且 sqlcipher3 可用,用 PRAGMA key 打开;否则普通明文 SQLite(默认不变)。
         self._conn = db_crypto.connect(self.db_path, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
+        try:
+            version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(f"数据库由较新版本创建 (v{version}，支持至 v{SCHEMA_VERSION})，"
+                                   "请升级 Locket 或在新目录恢复匹配的快照，禁止直接降级。")
+            self._initialize()
+        except BaseException:
+            self._conn.close()
+            raise
+
+    def _initialize(self) -> None:
+        self._conn.row_factory = db_crypto.row_factory(self._conn)
         self._configure()
         check_fts_support(self._conn)
         migrated = self._migrate()
         has_mcp_bindings = self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_mcp_bindings'"
         ).fetchone()
-        self._conn.executescript(SCHEMA)
-        self._conn.executescript(CONTEXT_SCHEMA)
-        self._conn.executescript(agent_access.SCHEMA)
+        self._conn.executescript(
+            "BEGIN IMMEDIATE;\n" + SCHEMA + CONTEXT_SCHEMA + agent_access.SCHEMA + foundation_schema.SCHEMA + foundation_schema.INGEST_SCHEMA
+            + f"\nPRAGMA user_version={SCHEMA_VERSION}; COMMIT;"
+        )
         self._migrate_voiceprints()
         if migrated:
             self._conn.execute("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")
-        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         with self._tx() as c:
             c.execute(
                 "UPDATE tokens SET scopes = 'admin,delete,owner,read,write'"
@@ -615,7 +630,13 @@ class Store:
         """把旧版本数据库逐级升级到当前结构。返回是否做了迁移。"""
         version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
         has_tables = self._conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'memories'").fetchone()
-        if not has_tables or version >= SCHEMA_VERSION:
+        if version > SCHEMA_VERSION:
+            raise RuntimeError("数据库版本已变化，请升级 Locket")
+        if not has_tables:
+            if version or self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+                raise RuntimeError("数据库缺少记忆表，请恢复完整快照")
+            return False
+        if version == SCHEMA_VERSION:
             return False
         steps: dict[int, str | Callable[[sqlite3.Connection], None]] = {
             1: MIGRATE_V1_TO_V2, 2: MIGRATE_V2_TO_V3, 3: _migrate_v3_to_v4, 4: _migrate_v4_to_v5, 5: _migrate_v5_to_v6,
@@ -627,7 +648,7 @@ class Store:
             23: _migrate_v23_to_v24, 24: _migrate_v24_to_v25,
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
             28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30, 30: self._migrate_journal_projects,
-            31: self._migrate_review_policy, 32: self._migrate_agent_access,
+            31: self._migrate_review_policy, 32: self._migrate_agent_access, 33: foundation_schema.upgrade_34,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -689,12 +710,7 @@ class Store:
         from .timeutil import file_stamp
 
         target = self.db_path.parent / "backups" / f"before-v{SCHEMA_VERSION}-{file_stamp(utcnow())}.sqlite3"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        copy = sqlite3.connect(target)
-        try:
-            self._conn.backup(copy)
-        finally:
-            copy.close()
+        self.backup(target.with_name(f"{target.stem}-{secrets.token_hex(4)}.sqlite3"))
 
     def journal_mode(self) -> str:
         return str(self._query("PRAGMA journal_mode")[0][0])
@@ -708,12 +724,20 @@ class Store:
         """在线备份,服务运行中也能得到一致的副本。"""
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        target = sqlite3.connect(dest)
-        try:
-            with self._lock:
-                self._conn.backup(target)
-        finally:
-            target.close()
+        if dest.resolve() == self.db_path.resolve():
+            raise ValueError("备份目标不能是运行中的数据库")
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".snapshot-") as folder:
+            candidate = Path(folder) / "snapshot"
+            candidate.touch(mode=0o600)
+            target = db_crypto.snapshot_connection(self._conn, self.db_path, candidate)
+            try:
+                with self._lock:
+                    self._conn.backup(target)
+                if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("快照完整性校验失败")
+            finally:
+                target.close()
+            os.replace(candidate, dest)
         return dest
 
     def reset_context_tables(self) -> Path:
@@ -727,6 +751,7 @@ class Store:
             try:
                 with self._tx() as c:
                     c.execute("UPDATE agent_access SET projects='{}', revision=revision+1 WHERE projects IS NOT NULL")
+                    c.execute("DELETE FROM input_links WHERE fact IS NOT NULL")
                     c.execute("DROP VIEW IF EXISTS ctx_journal_work_projects")
                     for tbl in (
                         "ctx_agent_fact_summaries", "ctx_agent_project_summaries", "ctx_agent_report_summaries", "ctx_agent_conversations",
@@ -1559,12 +1584,13 @@ class Store:
         source: str | None = None,
         ids: list[int] | None = None,
         offset: int = 0,
+        filters: dict | None = None,
     ) -> list[MemoryItem]:
         """按词或筛选条件检索。显式查询 segment 时 person 匹配说话人，否则匹配记忆人物标签。
         ids 用于过滤语义检索候选。"""
         items, _ = self.search_page(
             query, since=since, until=until, limit=limit, kinds=kinds,
-            topic=topic, person=person, source=source, ids=ids, offset=offset,
+            topic=topic, person=person, source=source, ids=ids, offset=offset, filters=filters,
         )
         return items
 
@@ -1580,16 +1606,17 @@ class Store:
         source: str | None = None,
         ids: list[int] | None = None,
         offset: int = 0,
+        filters: dict | None = None,
     ) -> tuple[list[MemoryItem], bool]:
         """分页检索，返回 (当前页条目, 是否还有更多)。"""
         terms = query.split()
         tagged = bool(topic or person or source or ids is not None)
-        if not terms and not tagged and not kinds and not (since or until):
+        if not terms and not tagged and not kinds and not (since or until or filters):
             return [], False
         offset = max(0, offset)
         fetch = max(1, limit) + offset + 1
         want_segments = (kinds is None or "segment" in kinds) and (
-            (not tagged and bool(terms or kinds or since or until))
+            (not tagged and bool(terms or kinds or since or until or filters))
             or (
                 not topic
                 and ids is None
@@ -1602,9 +1629,9 @@ class Store:
         want_memories = mem_kinds is None or bool(mem_kinds)
         items: list[MemoryItem] = []
         if want_segments:
-            items += self._search_segments(terms, since, until, fetch, person, source)
+            items += self._search_segments(terms, since, until, fetch, person, source, filters)
         if want_memories:
-            items += self._search_memories(terms, since, until, fetch, mem_kinds, topic, person, source, ids)
+            items += self._search_memories(terms, since, until, fetch, mem_kinds, topic, person, source, ids, filters)
         items.sort(key=lambda i: i.at, reverse=True)
         sliced = items[offset:]
         return sliced[:limit], len(sliced) > limit
@@ -1809,9 +1836,10 @@ class Store:
 
     def transcript_page(
         self, *, query: str, since: datetime | None, until: datetime | None,
-        source: str, limit: int, offset: int,
+        source: str, limit: int, offset: int, filters: dict | None = None,
     ) -> list[MemoryItem]:
         clauses, params = _time_filter("s.started_at", since, until)
+        dims.constrain(clauses, params, filters, "segment")
         if source:
             clauses.append(TRANSCRIPT_SOURCE_MATCH)
             params.extend([source, f"%,{_escape_like(source.replace(',', '_'))},%"])
@@ -1821,19 +1849,13 @@ class Store:
                 AND instr(lower(r.reading), lower(?)) > 0))""")
             params.extend([term, term])
         return self._segments_where(
-            " AND ".join(clauses) or "1", params, limit, newest_first=True, offset=offset,
+            " AND ".join(clauses) or "1", params, limit, newest_first=True, offset=offset, with_dimensions=True,
         )
 
-    def _search_segments(
-        self,
-        terms: list[str],
-        since: datetime | None,
-        until: datetime | None,
-        limit: int,
-        person: str | None,
-        source: str | None = None,
-    ) -> list[MemoryItem]:
+    @staticmethod
+    def segment_conditions(terms, since, until, person, source, filters):
         where, params = _time_filter("s.started_at", since, until)
+        dims.constrain(where, params, filters, "segment", mixed=True)
         if person:
             name = person.strip()
             if name.casefold() in {"me", "我"}:
@@ -1847,26 +1869,12 @@ class Store:
         if terms:
             match_sql, match_params = _match_clause("s", "segments_fts", terms)
             where, params = [match_sql, *where], match_params + params
-        return self._segments_where(" AND ".join(where) or "1", params, limit, newest_first=True)
+        return where, params
 
-    def _search_memories(
-        self,
-        terms: list[str],
-        since: datetime | None,
-        until: datetime | None,
-        limit: int,
-        kinds: list[str] | None = None,
-        topic: str | None = None,
-        person: str | None = None,
-        source: str | None = None,
-        ids: list[int] | None = None,
-    ) -> list[MemoryItem]:
+    @staticmethod
+    def memory_conditions(terms, since, until, kinds, topic, person, source, filters):
         where, params = _time_filter(MEMORY_AT, since, until)
-        if ids is not None:
-            if not ids:
-                return []
-            where.append(f"m.id IN ({','.join('?' * len(ids))})")
-            params.extend(ids)
+        dims.constrain(where, params, filters, "memory", mixed=True)
         if source:
             where.append(
                 "(src.name = ? OR EXISTS (SELECT 1 FROM memory_sources ms JOIN sources msrc"
@@ -1891,7 +1899,41 @@ class Store:
                     "m.id IN (SELECT memory_id FROM memory_tags WHERE type = ? AND value = ? COLLATE NOCASE)"
                 )
                 params.extend([tag_type, value.strip()])
-        return self._memories_where(" AND ".join(where) or "1", params, limit, newest_first=True)
+        return where, params
+
+    def _search_segments(
+        self,
+        terms: list[str],
+        since: datetime | None,
+        until: datetime | None,
+        limit: int,
+        person: str | None,
+        source: str | None = None,
+        filters: dict | None = None,
+    ) -> list[MemoryItem]:
+        where, params = self.segment_conditions(terms, since, until, person, source, filters)
+        return self._segments_where(" AND ".join(where) or "1", params, limit, newest_first=True, with_dimensions=True)
+
+    def _search_memories(
+        self,
+        terms: list[str],
+        since: datetime | None,
+        until: datetime | None,
+        limit: int,
+        kinds: list[str] | None = None,
+        topic: str | None = None,
+        person: str | None = None,
+        source: str | None = None,
+        ids: list[int] | None = None,
+        filters: dict | None = None,
+    ) -> list[MemoryItem]:
+        if ids == []:
+            return []
+        where, params = self.memory_conditions(terms, since, until, kinds, topic, person, source, filters)
+        if ids is not None:
+            where.append(f"m.id IN ({','.join('?' * len(ids))})")
+            params.extend(ids)
+        return self._memories_where(" AND ".join(where) or "1", params, limit, newest_first=True, with_dimensions=True)
 
     def transcript_between(
         self, since: datetime, until: datetime, limit: int, offset: int, *, source: str | None = None,
@@ -1914,17 +1956,20 @@ class Store:
         return self._query("SELECT MAX(started_at) FROM segments")[0][0]
 
     def _segments_where(
-        self, where: str, params: list[Any], limit: int, newest_first: bool = False, offset: int = 0,
+        self, where: str, params: list[Any], limit: int, newest_first: bool = False, offset: int = 0, with_dimensions: bool = False,
     ) -> list[MemoryItem]:
         order = "DESC" if newest_first else "ASC"
+        extra = ", " + dims.projection("segment") if with_dimensions else ""
         rows = self._query(
             "SELECT s.id, s.text, s.started_at, s.ended_at, s.language, s.speaker, s.speaker_label, s.speaker_confirmed, s.heard_by, src.name, src.kind, a.path AS audio_path"
+            f"{extra}"
             " FROM segments s JOIN sources src ON src.id = s.source_id LEFT JOIN audio a ON s.audio_id = a.id"
             f" WHERE {where} ORDER BY s.started_at {order}, s.id {order} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         )
         return [
             MemoryItem(
+                dimensions=dims.values("segment", r) if with_dimensions else None,
                 id=f"s:{r['id']}",
                 kind="segment",
                 text=r["text"],
@@ -1943,12 +1988,14 @@ class Store:
         ]
 
     def _memories_where(
-        self, where: str, params: list[Any], limit: int, newest_first: bool = False, offset: int = 0,
+        self, where: str, params: list[Any], limit: int, newest_first: bool = False, offset: int = 0, with_dimensions: bool = False,
     ) -> list[MemoryItem]:
         order = "DESC" if newest_first else "ASC"
+        extra = ", " + dims.projection("memory") if with_dimensions else ""
         rows = self._query(
             f"SELECT m.id, m.kind, m.text, {MEMORY_AT} AS at, m.covers_to, m.confidence, m.title, m.details,"
             " m.edited_by, m.edited_at, st.revision, src.name, src.kind AS skind"
+            f"{extra}"
             " FROM memories m JOIN sources src ON src.id = m.source_id"
             " LEFT JOIN summary_state st ON st.memory_id = m.id"
             f" WHERE {where} ORDER BY at {order}, m.id {order} LIMIT ? OFFSET ?",
@@ -1958,6 +2005,7 @@ class Store:
         mem_sources = self._sources_for([r["id"] for r in rows])
         return [
             MemoryItem(
+                dimensions=dims.values("memory", r) if with_dimensions else None,
                 id=f"m:{r['id']}",
                 kind=r["kind"],
                 text=r["text"],
@@ -2723,10 +2771,10 @@ class Store:
         """还没有这个模型向量的记忆:id 和用于计算向量的文本(标题加正文)。"""
         rows = self._query(
             "SELECT m.id, COALESCE(m.title || '\n', '') || m.text FROM memories m"
-            " LEFT JOIN memory_vectors v ON v.memory_id = m.id"
-            f" WHERE m.kind IN ({','.join('?' * len(SEMANTIC_KINDS))}) AND (v.memory_id IS NULL OR v.model != ?)"
+            " LEFT JOIN memory_vectors v ON v.memory_id = m.id AND v.model = ?"
+            f" WHERE m.kind IN ({','.join('?' * len(SEMANTIC_KINDS))}) AND v.memory_id IS NULL"
             " ORDER BY m.id LIMIT ?",
-            (*SEMANTIC_KINDS, model, limit),
+            (model, *SEMANTIC_KINDS, limit),
         )
         return [(r[0], r[1]) for r in rows]
 

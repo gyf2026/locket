@@ -112,12 +112,13 @@ ModelLoader = Callable[[str, Path], Any]
 def _load_whisper(name: str, root: Path, mirror: str = "") -> Any:
     from faster_whisper import WhisperModel  # 延迟导入,启动更快
 
-    from .asr_models import download, is_downloaded
+    from .asr_models import is_downloaded
 
-    root.mkdir(parents=True, exist_ok=True)
-    if not is_downloaded(name, root):
-        log.info("首次使用,下载 faster-whisper 模型 %s 到 %s(下载源可在管理后台修改)", name, root)
-        download(name, root, mirror)
+    if Path(name).is_absolute():
+        if not all((Path(name) / part).is_file() for part in ("model.bin", "tokenizer.json", "config.json")):
+            raise FileNotFoundError("本地 Whisper 模型目录不完整")
+    elif not is_downloaded(name, root):
+        raise FileNotFoundError("请在控制台下载语音识别模型，或指定本地 Whisper 模型目录")
     # 已下载时完全离线加载,不向 Hugging Face 检查更新
     return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root), local_files_only=True)
 
@@ -169,7 +170,8 @@ class LocalWhisperASR:
         return str(language) if language else None
 
     def describe(self) -> str:
-        return f"local:faster-whisper-{self.model_name}"
+        name = "custom" if Path(self.model_name).is_absolute() else self.model_name
+        return f"local:faster-whisper-{name}"
 
 
 class LocalSenseVoiceASR:
@@ -187,13 +189,7 @@ class LocalSenseVoiceASR:
             if self._model is None:
                 import sherpa_onnx
 
-                from .asr_models import download
-
                 path = sensevoice_dir(self.models_dir)
-                if path is None:
-                    log.info("首次使用,下载 SenseVoiceSmall-int8 模型")
-                    download(SENSEVOICE, self.models_dir, self.mirror)
-                    path = sensevoice_dir(self.models_dir)
                 if path is None:
                     raise FileNotFoundError("SenseVoice 权重或词表未下载完整")
                 model, tokens = (str(path / name) for name in SENSEVOICE_FILES)
@@ -276,6 +272,15 @@ class UnconfiguredASR:
 
     def describe(self) -> str:
         return "off"
+
+
+def validate_local(candidate: ASR) -> None:
+    """Open selected weights offline before replacing a working recognizer."""
+    if isinstance(candidate, (LocalWhisperASR, LocalSenseVoiceASR)):
+        try:
+            candidate._ensure_model()
+        except Exception as exc:
+            raise ValueError(f"本地模型无法加载，请检查权重和运行库 ({type(exc).__name__})") from None
 
 
 def build_asr(cfg: Config) -> ASR:

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -837,58 +837,85 @@ wheels = [
 name = "locket-server"
 version = "1.6.4"
 source = { editable = "." }
+default-groups = []
 dependencies = [
     { name = "fastapi" },
-    { name = "fastembed" },
-    { name = "faster-whisper" },
     { name = "httpx" },
     { name = "mcp" },
     { name = "numpy" },
     { name = "pypinyin" },
+    { name = "pyyaml" },
     { name = "segno" },
-    { name = "sherpa-onnx" },
-    { name = "sounddevice", marker = "sys_platform == 'darwin' or sys_platform == 'win32'" },
     { name = "tomlkit" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.optional-dependencies]
+asr = [
+    { name = "faster-whisper" },
+]
+images = [
+    { name = "pillow" },
+]
 mic = [
     { name = "sounddevice" },
+]
+semantic = [
+    { name = "fastembed" },
+]
+sensevoice = [
+    { name = "faster-whisper" },
+    { name = "sherpa-onnx" },
+]
+voice = [
+    { name = "sherpa-onnx" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "fastembed" },
+    { name = "faster-whisper" },
     { name = "hypothesis" },
+    { name = "pillow" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "sherpa-onnx" },
+    { name = "sounddevice" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "fastembed", specifier = ">=0.9.1" },
-    { name = "faster-whisper", specifier = ">=1.2.1" },
+    { name = "fastembed", marker = "extra == 'semantic'", specifier = ">=0.9.1" },
+    { name = "faster-whisper", marker = "extra == 'asr'", specifier = ">=1.2.1" },
+    { name = "faster-whisper", marker = "extra == 'sensevoice'", specifier = ">=1.2.1" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "numpy", specifier = ">=2.5.5" },
+    { name = "pillow", marker = "extra == 'images'", specifier = ">=12" },
     { name = "pypinyin", specifier = ">=0.55,<1" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "segno", specifier = ">=1.6.6" },
-    { name = "sherpa-onnx", specifier = ">=2.0.3" },
-    { name = "sounddevice", marker = "sys_platform == 'darwin' or sys_platform == 'win32'", specifier = ">=0.5.6" },
+    { name = "sherpa-onnx", marker = "extra == 'sensevoice'", specifier = ">=2.0.3" },
+    { name = "sherpa-onnx", marker = "extra == 'voice'", specifier = ">=2.0.3" },
     { name = "sounddevice", marker = "extra == 'mic'", specifier = ">=0.5.6" },
     { name = "tomlkit", specifier = ">=0.15.3" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
-provides-extras = ["mic"]
+provides-extras = ["semantic", "asr", "sensevoice", "voice", "images", "mic"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fastembed", specifier = ">=0.9.1" },
+    { name = "faster-whisper", specifier = ">=1.2.1" },
     { name = "hypothesis", specifier = ">=6.170.27" },
+    { name = "pillow", specifier = ">=12" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
+    { name = "sherpa-onnx", specifier = ">=2.0.3" },
+    { name = "sounddevice", specifier = ">=0.5.6" },
 ]
 
 [[package]]

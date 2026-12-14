@@ -1,8 +1,12 @@
 # Locket 桌面录音客户端
 
+桌面客户端是可选的录音入口。只接入 Agent 可以直接使用 Locket 服务。上传录音前先在服务端启用转写并配置模型，登记声纹时另开声纹组件。控制台朗读在浏览器中使用，配对录音客户端不会开启语音合成。
+
 ## 安装与录音
 
-在 Locket 的 **控制台 → 录音与设备 → 添加 Mac 或添加 Windows** 选择下载入口。Mac 解压后打开 **Locket Recorder.app**。Windows 双击 **recorder-locket-windows-x64-setup.exe** 安装到当前用户的程序目录。安装时默认创建桌面快捷方式，并在开始菜单添加 **Locket Recorder**。可以在 **设置 → 应用 → 已安装的应用** 卸载。卸载会保留接入配置、待上传录音和本机模式的后端数据。
+在本机使用时，推荐先从 [GitHub 正式发行页](https://github.com/gyf2026/locket/releases/latest)安装客户端，再让客户端安装并启动本机后端。如果 Locket 部署在远程电脑或云主机，则先部署后端，再到 **控制台 → 录音与设备 → 添加 Mac 或添加 Windows** 生成客户端配对链接。两种流程见[中文快速开始](../README.zh-CN.md#快速开始不需要硬件)和 [English quick start](../README.md#quick-start-no-hardware-needed)。
+
+Mac 选择对应芯片的 ZIP，解压后打开 **Locket Recorder.app**。Windows 双击 **recorder-locket-windows-x64-setup.exe** 安装到当前用户的程序目录。安装时默认创建桌面快捷方式，并在开始菜单添加 **Locket Recorder**。可以在 **设置 → 应用 → 已安装的应用** 卸载。卸载会保留接入配置、待上传录音和本机模式的后端数据。
 
 Windows 便携版仍使用 ZIP。使用时先解压整个压缩包，再打开 **Locket Recorder.exe**。
 

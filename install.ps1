@@ -139,7 +139,19 @@ try {
 
 Set-Location $server
 Write-Host "Installing dependencies (a few minutes the first time)..."
-Invoke-Checked "uv" @("sync")
+Invoke-Checked "uv" @("sync", "--locked", "--no-dev", "--inexact")
+if (-not (Test-Path "locket.toml") -and -not (Test-Path "data/locket.toml")) {
+    $selection = @("features", "--install", "--scenes", "agent")
+    if (Ask "Transcribe meetings and recordings? [y/N]" "n") { $selection += "meetings" }
+    if (Ask "Index image directories? [y/N]" "n") { $selection += "library" }
+    $selection += "--enable"
+    if (Ask "Install microphone support? [y/N]" "n") { $selection += "mic" }
+    if (Ask "Install voiceprint support? [y/N]" "n") { $selection += "voiceprint" }
+    if (Ask "Enable ESP32 audio input? [y/N]" "n") { $selection += "devices" }
+    if (Ask "Enable console narration? [y/N]" "n") { $selection += @("--narrators", "desktop") }
+    if (Ask "Install semantic search runtime without model weights? [y/N]" "n") { $selection += "--semantic-runtime" }
+    Invoke-Checked ".venv\Scripts\locket.exe" $selection
+}
 
 # ---- Model download mirror for mainland China ----
 
@@ -163,7 +175,7 @@ Write-Host "Locket is installed in $Target"
 $shimDir = Join-Path $HOME ".local\bin"
 New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
 $shimPath = Join-Path $shimDir "locket.cmd"
-$shimContent = "@echo off`r`npushd `"$server`"`r`nif exist `"$server\.venv\Scripts\locket.exe`" (`r`n  `"$server\.venv\Scripts\locket.exe`" %*`r`n) else (`r`n  uv run locket %*`r`n)`r`nset `"EXITCODE=%ERRORLEVEL%`"`r`npopd`r`nexit /b %EXITCODE%`r`n"
+$shimContent = "@echo off`r`npushd `"$server`"`r`nif exist `"$server\.venv\Scripts\locket.exe`" (`r`n  `"$server\.venv\Scripts\locket.exe`" %*`r`n) else (`r`n  uv run --no-sync locket %*`r`n)`r`nset `"EXITCODE=%ERRORLEVEL%`"`r`npopd`r`nexit /b %EXITCODE%`r`n"
 [System.IO.File]::WriteAllText($shimPath, $shimContent, [System.Text.Encoding]::ASCII)
 if ($env:LOCKET_NO_START -ne "1" -and ($env:Path -split ";" -notcontains $shimDir)) {
     Write-Host "Note: add $shimDir to your PATH to run locket from anywhere."
@@ -180,13 +192,13 @@ function Open-Console {
 if ($env:LOCKET_NO_START -eq "1") {
     # nothing else to do
 } elseif ($wasRunning) {
-    Invoke-Checked "uv" @("run", "locket", "service", "start")
+    Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "start")
     Open-Console
 } elseif (Ask "Start Locket in the background whenever you log in? [y/N]" "n") {
-    Invoke-Checked "uv" @("run", "locket", "service", "install")
-    Invoke-Checked "uv" @("run", "locket", "service", "start")
+    Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "install")
+    Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "start")
     Open-Console
 } else {
-    Write-Host "To start it later: cd `"$server`"; uv run locket serve"
-    uv run locket serve
+    Write-Host "To start it later: cd `"$server`"; uv run --no-sync locket serve"
+    uv run --no-sync locket serve
 }

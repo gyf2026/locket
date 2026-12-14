@@ -78,6 +78,8 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         "get_conversation",
         "get_status",
         "list_sources",
+        "list_input_events",
+        "read_input_original",
         "ack_sync_status",
         "report",
         "query_facts",

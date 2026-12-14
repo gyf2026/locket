@@ -792,3 +792,40 @@ def test_update_cancel_and_rollback_admin_rest(tmp_path: Path) -> None:
     with TestClient(create_app(rt2), client=("127.0.0.1", 1), base_url="http://localhost:8765") as client:
         assert client.post("/api/admin/update/cancel", json={}, headers={"X-Locket-Admin": "1"}).status_code == 400
         assert client.post("/api/admin/update/rollback", json={}, headers={"X-Locket-Admin": "1"}).status_code == 400
+
+
+def test_rollback_blocks_unknown_or_incompatible_db_before_writing(tmp_path):
+    repo = _b27_repo(tmp_path)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()), backup_fn=lambda: tmp_path / "before.sqlite3")
+    _apply(mgr)
+    manifest = next((repo / ".locket-rollback").glob("*/manifest.json"))
+    doc = json.loads(manifest.read_text())
+    assert doc["database_backup"] == "before.sqlite3"
+    doc.pop("database_version")
+    manifest.write_text(json.dumps(doc))
+    assert not mgr.detail()["rollback"]["available"]
+    with pytest.raises(ValueError, match="before.sqlite3"):
+        mgr.rollback_last()
+    assert (repo / "skills/locket/NEW.md").is_file()
+
+
+def test_disk_full_or_interrupted_update_has_recovery_point(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    repo = _b27_repo(tmp_path)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()))
+    with monkeypatch.context() as patch:
+        patch.setattr("locket_server.updater.shutil.disk_usage", lambda _: SimpleNamespace(free=0))
+        with pytest.raises(ValueError, match="磁盘空间"):
+            _apply(mgr)
+    assert not mgr.detail()["rollback"]["available"]
+    with monkeypatch.context() as patch:
+        def interrupt(*args, **kwargs):
+            (repo / "skills/locket/SKILL.md").write_text("partial")
+            raise KeyboardInterrupt()
+        patch.setattr(mgr, "_swap_managed_files", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            _apply(mgr)
+    fresh = _b27_manager(repo, _release_transport(_b27_archive()))
+    assert fresh.detail()["rollback"]["available"]
+    fresh.rollback_last()
+    assert (repo / "skills/locket/SKILL.md").read_text() == "old-skill\n"

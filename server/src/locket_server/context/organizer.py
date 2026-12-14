@@ -13,6 +13,7 @@ import threading
 from datetime import datetime, timedelta
 from typing import Any
 
+from .. import dimension_inference
 from ..context_rules import BASE_RULE_KEY, DEFAULT_CONTEXT_RULES
 from ..journal_browse import dialogue_candidates
 from ..llm import ChatClient, LLMError
@@ -153,7 +154,7 @@ class ContextOrganizer:
                   if k != BASE_RULE_KEY and isinstance(v, str) and v.strip()]
         if extras:
             base = base + "\n\n整理补充规则:\n" + "\n\n".join(extras)
-        return base + (
+        return base + "\n" + dimension_inference.instruction() + (
             f"\n{TASK_GUIDE}"
             "只有明确由本人承担且有具体行动的用 todo；他人的承诺用 commitment。"
             "识别材料中有依据的人名及其和用户的关系，用 note 并绑定 kind=person，"
@@ -324,6 +325,8 @@ class ContextOrganizer:
                     if not item["auto_publish"] and "confidence" in raw:
                         item["requires_review"] = True
                     item["reported_topic"] = bool(source and source["topic_key"])
+                    item["dimensions"] = dimension_inference.grounded(
+                        raw.get("dimensions"), item["statement"], item.get("snippet") or "")
                     items.append(item)
             if isinstance(data.get("alias_proposals"), list):
                 alias_proposals.extend(data["alias_proposals"][:10])
@@ -346,6 +349,9 @@ class ContextOrganizer:
                     origin="organizer_inferred", lenient=True, granted_scopes=granted, snippet=it.get("snippet", ""),
                     owner_token=m["token_name"] or "",
                 )
+                if res.get("stored") and it.get("dimensions"):
+                    dimension_inference.record(c, "fact", res["fact_id"], it["dimensions"],
+                                               dimension_inference.fingerprint(self._chat))
                 for ref, info in zip(it["entities"], res.get("entities") or []):
                     if not info.get("linked", True) or not info.get("id"):
                         continue

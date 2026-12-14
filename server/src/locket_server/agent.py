@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from . import input_dimensions as dims
 from .llm import ChatClient, LLMError, Message, ToolCall
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .store import Principal
@@ -26,6 +27,7 @@ Locket 中有两层数据:
    - 问某天发生了什么、核对谁说了什么或语音原文时,用 get_day、search_memory、get_conversation;保存/删除录音和旧记忆用 keep_audio、propose_delete、propose_delete_range。
 
 规则:
+- 根据问题选择已登记的 filters。inferred_ 开头的字段是模型推测，只能作为检索线索，必须核对正文。未命中可放宽推测筛选，保留用户明确指定的限制。
 - 只根据工具返回的内容回答,不要编造。找不到就直说。如果工具返回 resolution=ambiguous,请列出候选向用户追问。
 - 回答时尽量附上来源编号:结构化事实附 [ctx:<id>],记忆/转写附 [m:<id>] 或 [s:<id>],方便用户点开查看。
 - 工具里的时间参数用 ISO 8601,可以只写日期(2026-11-24)或不带时区的本地时间(2026-11-24T15:00)。
@@ -274,6 +276,20 @@ TOOL_LABELS: dict[str, str] = {
 }
 
 
+def _search_tools():
+    # Plugins can register fields after module import. Do not mutate shared definitions.
+    targets = {"query_facts": ("fact",), "search_memory": ("segment", "memory")}
+    tools = []
+    for tool in TOOLS:
+        function = tool["function"]
+        if function["name"] in targets:
+            parameters = function["parameters"]
+            properties = {**parameters["properties"], "filters": dims.tool_schema(*targets[function["name"]])}
+            function = {**function, "parameters": {**parameters, "properties": properties}}
+        tools.append({**tool, "function": function})
+    return tools
+
+
 class MemoryAgent:
     def __init__(
         self,
@@ -304,7 +320,7 @@ class MemoryAgent:
         turn: list[Message] = [{"role": "user", "content": question}]
         for _ in range(self.max_steps):
             try:
-                reply = self.chat.chat([self._system(), *self.history, *turn], tools=TOOLS)
+                reply = self.chat.chat([self._system(), *self.history, *turn], tools=_search_tools())
             except LLMError as err:
                 return AgentResult(f"模型调用失败:{err}", error=str(err))
             if not reply.tool_calls:
@@ -331,7 +347,7 @@ class MemoryAgent:
                 if callable(stream_fn):
                     reply = None
                     streamed_any = False
-                    for kind, payload in stream_fn([self._system(), *self.history, *turn], tools=TOOLS):
+                    for kind, payload in stream_fn([self._system(), *self.history, *turn], tools=_search_tools()):
                         if kind == "delta" and isinstance(payload, str) and payload:
                             streamed_any = True
                             yield {"type": "delta", "text": payload}
@@ -340,7 +356,7 @@ class MemoryAgent:
                     if reply is None:
                         raise LLMError("模型流式响应意外中断")
                 else:
-                    reply = self.chat.chat([self._system(), *self.history, *turn], tools=TOOLS)
+                    reply = self.chat.chat([self._system(), *self.history, *turn], tools=_search_tools())
                     streamed_any = False
             except LLMError as err:
                 yield {"type": "error", "message": f"模型调用失败:{err}"}
@@ -467,6 +483,7 @@ class MemoryAgent:
                 entity_id=int(args["entity_id"]) if args.get("entity_id") is not None else None,
                 kind=str(args.get("kind") or ""),
                 with_entities=args.get("with_entities"),
+                filters=args.get("filters"),
                 types=args.get("types"),
                 states=args.get("states"),
                 since=args.get("since"),
@@ -495,7 +512,8 @@ class MemoryAgent:
         if name == "search_memory":
             return {"items": svc.search_memory(p, str(args.get("query", "")), args.get("since"), args.get("until"),
                                                int(args.get("limit", 20)), args.get("kind"), args.get("topic"),
-                                               args.get("person"), args.get("alternatives"), args.get("source"))}  # fmt: skip
+                                               args.get("person"), args.get("alternatives"), args.get("source"),
+                                               filters=args.get("filters"))}
         if name == "list_tags":
             return {"tags": svc.list_tags(p, str(args.get("type", "topic")))}
         if name == "list_sources":

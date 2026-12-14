@@ -144,12 +144,18 @@ touch "$TARGET/$MARK"
 
 cd "$TARGET/server"
 say "正在安装依赖(第一次需要几分钟)…" "Installing dependencies (a few minutes the first time)..."
-if [ "$(uname -s)" = "Linux" ]; then
-  uv sync --extra mic
-  say "提示: 用电脑麦克风还需要 PortAudio,例如 sudo apt install libportaudio2" \
-    "Note: the laptop mic also needs PortAudio, for example: sudo apt install libportaudio2"
-else
-  uv sync
+uv sync --locked --no-dev --inexact
+if [ ! -f locket.toml ] && [ ! -f data/locket.toml ]; then
+  set -- features --install --scenes agent
+  if ask "需要对话或会议转写？[y/N]" "Transcribe meetings and recordings? [y/N]" n; then set -- "$@" meetings; fi
+  if ask "需要图片目录索引？[y/N]" "Index image directories? [y/N]" n; then set -- "$@" library; fi
+  set -- "$@" --enable
+  if ask "需要电脑麦克风组件？[y/N]" "Install microphone support? [y/N]" n; then set -- "$@" mic; fi
+  if ask "需要声纹组件？[y/N]" "Install voiceprint support? [y/N]" n; then set -- "$@" voiceprint; fi
+  if ask "需要 ESP32 录音接入？[y/N]" "Enable ESP32 audio input? [y/N]" n; then set -- "$@" devices; fi
+  if ask "需要此电脑语音讲述？[y/N]" "Enable console narration? [y/N]" n; then set -- "$@" --narrators desktop; fi
+  if ask "安装语义检索运行库（不下载模型）？[y/N]" "Install semantic search runtime without model weights? [y/N]" n; then set -- "$@" --semantic-runtime; fi
+  .venv/bin/locket "$@"
 fi
 
 # ---- 国内网络:模型下载镜像 ----
@@ -176,7 +182,7 @@ cd "$TARGET/server" || exit 1
 if [ -x "$TARGET/server/.venv/bin/locket" ]; then
   exec "$TARGET/server/.venv/bin/locket" "\$@"
 fi
-exec uv run locket "\$@"
+exec uv run --no-sync locket "\$@"
 EOF
 chmod 755 "$HOME/.local/bin/locket"
 if [ "${LOCKET_NO_START:-}" != "1" ]; then
@@ -199,15 +205,15 @@ if [ "${LOCKET_NO_START:-}" = "1" ]; then
   exit 0
 fi
 if [ "$was_running" = "1" ]; then
-  uv run locket service start
+  uv run --no-sync locket service start
   open_console
   exit 0
 fi
 if ask "登录电脑后自动在后台运行 Locket?[y/N]" "Start Locket in the background whenever you log in? [y/N]" n; then
-  uv run locket service install
-  uv run locket service start
+  uv run --no-sync locket service install
+  uv run --no-sync locket service start
   open_console
 else
-  say "以后启动: cd $TARGET/server && uv run locket serve" "To start it later: cd $TARGET/server && uv run locket serve"
-  exec uv run locket serve
+  say "以后启动: cd $TARGET/server && uv run --no-sync locket serve" "To start it later: cd $TARGET/server && uv run --no-sync locket serve"
+  exec uv run --no-sync locket serve
 fi

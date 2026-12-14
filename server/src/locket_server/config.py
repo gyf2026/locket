@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from .features import Selection
 from .asr_models import SENSEVOICE, SENSEVOICE_LANGUAGES, model_label
 from .memory_rules import DEFAULT_MEMORY_RULES, rule_overrides
 from .context_rules import rule_overrides as context_rule_overrides
@@ -34,6 +35,9 @@ ESP32_CACHE_MAX_MINUTES = 360
 DEFAULTS: dict[str, Any] = {
     "data_dir": "data",
     "timezone": "",
+    "features": {"scenes": ["auto"], "enabled": [], "narrators": []},
+    "routes": {task: {"base_url": "", "model": "", "api_key_env": "", "consent": False}
+               for task in ("organize", "summary", "dimensions")},
     "server": {"host": "127.0.0.1", "port": 8765},
     "sources": {
         "mic": {"enabled": False, "auto_start": False, "device": ""},
@@ -66,7 +70,7 @@ DEFAULTS: dict[str, Any] = {
                   "model_rules": "{}", "repository_rules": "{}", "context_rules": "{}"},
     "access": {"public_url": "", "docker_lan_url": "", "require_token": False, "password_hash": ""},
     "retention": {"audio_hours": 24},
-    "search": {"semantic": True, "min_score": 0.35},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
+    "search": {"semantic": True, "min_score": 0.35, "model_dir": ""},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
     "updates": {"check_enabled": True, "repo": "gyf2026/locket", "mirror": ""},
 }
 
@@ -157,6 +161,7 @@ class XiaozhiConfig:
 class SearchConfig:
     semantic: bool = True
     min_score: float = 0.35
+    model_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -204,6 +209,8 @@ class Config:
     search: SearchConfig = field(default_factory=SearchConfig)
     merge: MergeConfig = field(default_factory=MergeConfig)
     updates: UpdateConfig = field(default_factory=UpdateConfig)
+    features: Selection = field(default_factory=Selection)
+    routes: dict[str, Endpoint] = field(default_factory=dict)
 
     @property
     def db_path(self) -> Path:
@@ -407,6 +414,8 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         merge=MergeConfig(
             enabled=bool(m["sources"]["merge"]["enabled"]), min_similarity=float(m["sources"]["merge"]["min_similarity"])
         ),
+        features=Selection.parse(m["features"]),
+        routes={task: Endpoint(**raw) for task, raw in m["routes"].items() if any(raw.values())},
         updates=UpdateConfig(
             check_enabled=bool(m["updates"]["check_enabled"]),
             repo=str(m["updates"]["repo"]).strip() or "gyf2026/locket",
@@ -450,7 +459,7 @@ def _build_search(s: dict[str, Any]) -> SearchConfig:
     score = float(s["min_score"])
     if not 0 < score < 1:
         raise ValueError("search.min_score 应在 0 到 1 之间")
-    return SearchConfig(semantic=bool(s["semantic"]), min_score=score)
+    return SearchConfig(semantic=bool(s["semantic"]), min_score=score, model_dir=str(s.get("model_dir", "")))
 
 
 def _docker_lan_url(value: str) -> str:
@@ -545,6 +554,13 @@ def check_consent(cfg: Config) -> None:
                 f"云端 TTS 会把 Agent 的回答文本(可能包含你的记忆内容)发送到 {ep.host}。确认接受这一隐私风险后,"
                 "在配置的 [tts.cloud] 中写入 consent = true。"
             )
+    for task, route in cfg.routes.items():
+        if (not all(isinstance(value, str) for value in (route.base_url, route.model, route.api_key_env))
+                or not route.configured or type(route.consent) is not bool
+                or urlparse(route.base_url).scheme not in ("http", "https") or not route.host):
+            raise ValueError(f"routes.{task} 需要完整的 base_url、model 和布尔授权")
+        if not route.is_local and not route.consent:
+            raise ConsentRequired(f"任务 {task} 将向 {route.host} 发送文本，需要单独确认 consent")
     if cfg.llm.enabled and not cfg.llm.is_local and not cfg.llm.consent:
         raise ConsentRequired(
             f"云端 LLM 会把转写文本、摘要和画像发送到 {cfg.llm.host}。确认接受这一隐私风险后,"
@@ -573,13 +589,17 @@ def describe_privacy(cfg: Config) -> list[str]:
     else:
         llm = tr(f"LLM: 云端 {cfg.llm.host} ({cfg.llm.model},转写文本会发送到该服务商)",
                  f"LLM: cloud {cfg.llm.host} ({cfg.llm.model}; transcripts are sent to this provider)")
-    if cfg.tts.provider == "local":
+    if not cfg.features.narrators:
+        tts = tr("TTS: 未启用终端播报", "TTS: terminal narration off")
+    elif cfg.tts.provider == "local":
         tts = tr("TTS: 本地 (sherpa-onnx MeloTTS)", "TTS: local (sherpa-onnx MeloTTS)")
     elif cfg.tts.cloud.is_local:
         tts = tr(f"TTS: 本地网络服务 {cfg.tts.cloud.host}", f"TTS: local network service {cfg.tts.cloud.host}")
     else:
         tts = tr(f"TTS: 云端 {cfg.tts.cloud.host} (回答文本会发送到该服务商)", f"TTS: cloud {cfg.tts.cloud.host} (answer text is sent to this provider)")
-    return [asr, llm, tts]
+    routes = [f"{task} · {ep.host} / {ep.model} · " + (tr("本地", "local") if ep.is_local else tr("云端文本处理", "cloud text processing"))
+              for task, ep in cfg.routes.items()]
+    return [asr, llm, tts, *routes]
 
 
 # ---- WP10(a) 控制台访问密码与会话(仅标准库:hashlib / hmac / secrets) ----

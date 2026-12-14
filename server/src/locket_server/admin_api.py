@@ -328,10 +328,12 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         return {**s.list_trash(p, limit, offset), "timezone": s.tz_name()}
 
     def search(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        from .input_dimensions import parse_filters
         limit, offset = _limit_offset(b)
         res = s.search_memory_page(
             p, b.get("q", ""), b.get("since"), b.get("until"), limit, b.get("kind") or None,
             b.get("topic") or None, b.get("person") or None, source=b.get("source") or None, offset=offset,
+            filters=parse_filters(b.get("filters")),
         )
         return {**res, "timezone": s.tz_name()}
 
@@ -418,6 +420,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/audio/devices", lambda p, b: a.list_audio_devices(p)),
         ("POST", "/mic", lambda p, b: a.set_mic(p, _bool(b, "enabled"), _str(b, "device"), _bool(b, "auto_start"))),
         ("POST", "/listening", lambda p, b: a.pause_listening(p, bool(_bool(b, "paused")), _str(b, "source"))),
+        ("GET", "/features", lambda p, b: a.feature_status(p)),
+        ("POST", "/features", lambda p, b: a.set_features(
+            p, _list(b, "scenes"), _list(b, "enabled"), _list(b, "narrators"))),
+        ("POST", "/narrate", lambda p, b: a.narrate(p, _str(b, "text"))),
         ("GET", "/inputs", lambda p, b: {"items": a.input_sources(p)}),
         ("POST", "/merge", lambda p, b: a.set_merge(p, _bool(b, "enabled"), b.get("min_similarity"))),
         ("POST", "/network", lambda p, b: a.set_network(p, bool(_bool(b, "enabled")))),
@@ -563,6 +569,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/autostart", lambda p, b: a.autostart_status(p)),
         ("POST", "/autostart", lambda p, b: a.set_autostart(p, bool(_bool(b, "enabled")))),
         ("POST", "/search_settings", lambda p, b: a.set_search(p, bool(_bool(b, "enabled")))),
+        ("POST", "/audio_model/download", lambda p, b: a.audio_model_download(p, _str(b, "kind") or "")),
         ("POST", "/search_settings/download", lambda p, b: a.download_search_model(p)),
         ("POST", "/organize", lambda p, b: a.organize_now(p)),
         # 备份与回收站

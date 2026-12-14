@@ -53,6 +53,10 @@ def privacy_modes(cfg: Config) -> dict[str, dict[str, str]]:
         llm = {"mode": "off", "detail": "未配置,不做总结"}
     else:
         llm = {"mode": "local" if cfg.llm.is_local else "cloud", "detail": f"{cfg.llm.host} / {cfg.llm.model}"}
+    if cfg.routes:
+        endpoints = [*cfg.routes.values(), *([cfg.llm] if cfg.llm.enabled else [])]
+        llm = {"mode": "local" if all(ep.is_local for ep in endpoints) else "cloud",
+               "detail": " / ".join(dict.fromkeys(ep.host for ep in endpoints))}
     return {"asr": asr, "llm": llm}
 
 

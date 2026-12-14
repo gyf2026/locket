@@ -110,13 +110,14 @@ def register_management(mcp: MCPServer, admin, service: MemoryService, run, run_
             return result
         return manage(ctx, "manage_failed_material", apply)
 
-    @mcp.tool(description="按关键字、时间、类型或来源查询旧记忆。m: 为记忆，s: 为只读转写。结构化记忆使用 query_facts。")
+    @mcp.tool(description="按关键字、时间、类型或来源查询旧记忆。filters 可按 available_dimensions 组合筛选。m: 为记忆，s: 为只读转写。结构化记忆使用 query_facts。")
     def search_memories(ctx: Context, query: str = "", kind: str = "", since: str = "", until: str = "",
-                        source: str = "", limit: int = 10, cursor: str = "") -> dict[str, Any]:
+                        source: str = "", limit: int = 10, cursor: str = "",
+                        filters: dict[str, Any] | None = None) -> dict[str, Any]:
         def search(p, lim, off):
             admin._admin(p)
             return service.search_memory_page(p, query, since or None, until or None, lim,
-                                              kind or None, source=source or None, offset=off)
+                                              kind or None, source=source or None, offset=off, filters=filters)
         return run_page(ctx, "search_memories", cursor, limit, search)
 
     def editable(p: Principal, memory_id: str):

@@ -229,3 +229,20 @@ def test_download_sensevoice_fetches_only_int8_and_tokenizer(monkeypatch: pytest
     for filename in real.SENSEVOICE_FILES:
         (tmp_path / filename).write_bytes(b"ready")
     real.download(SENSEVOICE, tmp_path)
+
+
+def test_old_download_cannot_override_new_selection(rt):
+    admin, hub = make(rt)
+    admin.set_asr_local(OWNER, "large-v3")
+    admin.set_asr_local(OWNER, "small")
+    hub.release.set()
+    wait_for(lambda: any(r["action"] == "asr_download_done" for r in admin.admin_log(OWNER)))
+    assert rt.cfg.asr.model == "small"
+
+
+def test_incomplete_download_never_activated(rt):
+    downloads = ModelDownloads(rt.cfg.models_dir, downloader=lambda *_: None, is_present=lambda *_: False)
+    admin = AdminService(rt.store, rt, downloads=downloads)
+    admin.set_asr_local(OWNER, "base")
+    wait_for(lambda: downloads.states()["base"]["state"] == "error")
+    assert rt.cfg.asr.model == ""

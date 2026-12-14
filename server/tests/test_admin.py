@@ -269,9 +269,9 @@ def test_semantic_search_settings(admin: AdminService, rt: Runtime, tmp_path: Pa
     assert "semantic = false" in config_text(tmp_path) and sem.enabled is False
     assert admin.search_status(AGENT)["state"] == "off"
     admin.set_search(AGENT, True)
-    assert sem.enabled is True and started == [""]
+    assert sem.enabled is True and started == []
     admin.download_search_model(AGENT)
-    assert started == ["", ""]
+    assert started == [""]
     assert admin.get_settings(AGENT)["search"]["semantic"] is True
 
 

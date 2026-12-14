@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from collections import Counter
@@ -76,6 +77,8 @@ def ensure_model(path: Path, url: str, *, mirror: str = "auto") -> Path:
                 with tmp.open("wb") as f:
                     for chunk in resp.iter_bytes(1 << 16):
                         f.write(chunk)
+            if not tmp.stat().st_size:
+                raise ValueError("模型下载为空")
             tmp.replace(path)
             return path
         except Exception as err:  # noqa: BLE001 - 网络、镜像异常时尝试一次备用端点
@@ -92,19 +95,32 @@ class SherpaEmbedder:
 
     def __init__(self, models_dir: Path, url: str, threads: int = 2, *, mirror: str = "auto") -> None:
         self.url = url
-        self.path = Path(models_dir) / "speaker" / Path(urlparse(url).path).name
+        self.local = Path(url).is_absolute()
+        self.path = Path(url) if self.local else Path(models_dir) / "speaker" / Path(urlparse(url).path).name
         self.model_name = self.path.stem
+        if self.local:
+            try:
+                self.model_name = "local:" + self._digest()
+            except OSError:
+                self.model_name = "local:missing"
         self.threads = threads
         self.mirror = mirror
         self._extractor: Any = None
         self._lock = threading.Lock()
+
+    def _digest(self) -> str:
+        with self.path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
 
     def _load(self) -> Any:
         with self._lock:
             if self._extractor is None:
                 import sherpa_onnx
 
-                ensure_model(self.path, self.url, mirror=self.mirror)
+                if not self.path.is_file():
+                    raise EnrollError("请先在模型与处理页面下载声纹模型，或指定本地模型文件")
+                if self.local and self.model_name != "local:" + self._digest():
+                    raise EnrollError("声纹模型已变化，请重启服务并按新模型登记样本")
                 cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(self.path), num_threads=self.threads)
                 self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
             return self._extractor
@@ -292,6 +308,7 @@ class SpeakerClusters:
 
     centers: list[np.ndarray] = field(default_factory=list)
     numbers: dict[int, int] = field(default_factory=dict)
+    model: str = ""
 
     def assign(self, vector: np.ndarray) -> int | None:
         if self.centers:
@@ -365,7 +382,14 @@ class SpeakerLabeler:
         if not windows:
             return None
         clusters = clusters if clusters is not None else SpeakerClusters()
+        if clusters.model and clusters.model != self.embedder.model_name:
+            clusters.centers.clear()
+            clusters.numbers.clear()
+        clusters.model = self.embedder.model_name
         vectors = np.vstack([self.embedder.embed(w) for _, _, w in windows])
+        samples = [s for s in samples if s.dim == vectors.shape[1]]
+        if not samples and not transcript.words:
+            return None
         scores = np.array([np.frombuffer(s.vector, dtype=np.float32) for s in samples]) @ vectors.T if samples else None
         has_me = any(sample.person == ME for sample in samples)
         by_person = {

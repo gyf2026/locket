@@ -7,7 +7,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,7 @@ from . import __version__
 
 from .admin import AdminService
 from .admin_api import Utf8JSONResponse, admin_router, web_router, web_static
-from .asr import ASR, build_asr
+from .asr import ASR, UnconfiguredASR, build_asr
 from .config import Config, check_consent, in_container
 from .dashboard import dashboard_router
 from .embed import SemanticSearch
@@ -38,6 +38,8 @@ from .store import RECEIPT_RETENTION_DAYS, Store
 from .summarize import Summarizer
 from .timeutil import file_stamp, to_iso, utcnow
 from .tts import TTS, build_tts
+from . import features, model_routes
+from .narration import Narration
 from .updater import UpdateManager
 from .work_organizer import WorkOrganizer
 from .context.organizer import ContextOrganizer, sync_voice_memories
@@ -58,6 +60,10 @@ class _SemanticEmbedder:
 
     def __init__(self, semantic: SemanticSearch) -> None:
         self._semantic = semantic
+
+    @property
+    def name(self):
+        return self._semantic.embedder.name
 
     def embed(self, texts: Any) -> Any:
         if not self._semantic.ready():
@@ -89,6 +95,24 @@ class Runtime:
     updater: UpdateManager | None = None
     mcp_notifier: Any = None
 
+    input_worker: bool = False
+    selected: frozenset[str] = frozenset()
+    injected_asr: ASR | None = None
+    narration: Narration | None = None
+
+    def __post_init__(self):
+        self.images_enabled = features.ImageSelection(self.cfg, self.store)
+
+    def enabled(self, feature):
+        if feature == "devices" and not self.cfg.xiaozhi.enabled:
+            return False
+        if feature == "images":
+            return self.images_enabled()
+        return feature in self.selected
+
+    def effective_mic(self):
+        return self.cfg.mic if self.enabled("mic") else replace(self.cfg.mic, enabled=False)
+
     def status(self) -> dict[str, Any]:
         """在 serve 进程里,麦克风、输入源开关和待重启项用当前的值,不等 5 秒一次的心跳。
         其他进程(stdio MCP、命令行)仍然从数据库里的心跳读取。"""
@@ -110,31 +134,65 @@ class Runtime:
     def apply(self, new: Config) -> list[str]:
         """换成新配置,只重建变化的部分。返回需要重启才能生效的项。先建好新组件再替换,失败时保持原样。"""
         old = self.cfg
-        asr = self.asr_factory(new) if new.asr != old.asr or new.models_dir != old.models_dir else None
-        chat_changed = new.llm != old.llm
-        chat = self.chat_factory(new) if chat_changed else self.chat
+        check_consent(new)
+        selected = resolve(new, self.store, self.injected_asr)
+        mic_added = "mic" in selected and not self.enabled("mic") and old.features != new.features
+        audio_changed = ("transcription" in selected) != self.enabled("transcription")
+        asr_changed = new.asr != old.asr or new.models_dir != old.models_dir
+        asr = None
+        if audio_changed or asr_changed:
+            if "transcription" not in selected:
+                asr = UnconfiguredASR()
+            elif self.injected_asr and not asr_changed:
+                asr = self.injected_asr
+            else:
+                asr = self.asr_factory(new)
+                if (not self.injected_asr and new.asr.provider == "local" and new.asr.model
+                        and (new.asr.model != old.asr.model or old.asr.provider != "local")):
+                    from .asr import validate_local
+                    validate_local(asr)
+        chat_changed = new.llm != old.llm or new.routes != old.routes
+        if chat_changed:
+            chat = self.chat_factory(new)
+            summary = model_routes.route(new, "summary", chat)
+            organizer = model_routes.route(new, "organize", chat)
+        labeler = self.ingest.pipeline.labeler
+        if new.speaker != old.speaker or selected != self.selected or new.models_dir != old.models_dir:
+            labeler = build_labeler(new, self.store) if "voiceprint" in selected else None
+        self.ingest.pipeline.set_enabled("transcription" in selected)
+        self.selected = selected
+        if self.admin and "voiceprint" not in selected:
+            self.admin._embedder = None
         if asr is not None:
-            self.ingest.pipeline.asr = asr  # 工作线程每段读一次,切换发生在两个分段之间
-        if new.speaker != old.speaker:
-            self.ingest.pipeline.labeler = build_labeler(new, self.store)
+            self.ingest.pipeline.asr = asr
+        self.ingest.pipeline.labeler = labeler
         if chat_changed:
             self.chat = chat
-            self.summarizer.chat = chat
+            self.summarizer.chat = summary
             if self.work_organizer is not None:
-                self.work_organizer.chat = chat
+                self.work_organizer.chat = organizer
             if self.context_organizer is not None:
-                self.context_organizer.chat = chat
+                self.context_organizer.chat = organizer
             if self.hub is not None:
                 self.hub.set_chat(chat)
         if self.hub is not None and new.xiaozhi.wake_words != old.xiaozhi.wake_words:
             self.hub.set_wake_words(new.xiaozhi.wake_words)
-        if self.hub is not None and new.tts != old.tts:
-            self.hub.reset_tts(lambda: build_tts(self.cfg))
+        if self.narration and (new.tts != old.tts or new.features.narrators != old.features.narrators
+                               or new.models_dir != old.models_dir):
+            if new.tts != old.tts or new.models_dir != old.models_dir:
+                self.tts_factory = lambda: build_tts(new)
+            self.narration.configure(self.tts_factory, new.features.narrators)
         if new.merge != old.merge:
             self.ingest.pipeline.merge = new.merge  # 下一段转写开始按新设置合并
         if self.semantic is not None and new.search != old.search:
             self.semantic.configure(new.search.semantic, new.search.min_score)
+        self.images_enabled = features.ImageSelection(new, self.store)
         self.cfg = new
+        if new.features != old.features and self.mcp_notifier:
+            try:
+                self.mcp_notifier.notify_changed()
+            except Exception:
+                log.warning("通知 MCP 刷新功能清单失败")
         self.summarizer.vocabulary = new.summary_vocabulary
         self.summarizer.focus = new.summary_focus
         self.summarizer.ignore = new.summary_ignore
@@ -148,7 +206,7 @@ class Runtime:
             if self.work_organizer is not None:
                 self.work_organizer.tz = tz
         if self.sources is not None:
-            self.sources.apply(new.mic)
+            self.sources.apply(self.effective_mic(), startup=mic_added)
         return self.pending_restart()
 
     def request_restart(self, mode: str = "reload") -> bool:
@@ -167,9 +225,14 @@ class Runtime:
             notes.append("监听地址和端口")
         if self.cfg.data_dir != base.data_dir:
             notes.append("数据目录")
+        if self.cfg.search.model_dir != base.search.model_dir:
+            notes.append("本地向量模型")
         if self.cfg.xiaozhi.enabled != base.xiaozhi.enabled:
             notes.append("小智设备接入开关")
         return notes
+
+
+resolve = features.resolve
 
 
 def build_runtime(
@@ -180,14 +243,19 @@ def build_runtime(
     mic_disabled_reason: str | None = None,
 ) -> Runtime:
     """asr、chat、tts 为空时按配置创建;测试里传入假实现。TTS 在第一次说话时才加载。"""
+    check_consent(cfg)
     store = Store(cfg.db_path, cfg.audio_dir)
-    asr = asr or build_asr(cfg)
+    injected = asr
+    selected = resolve(cfg, store, injected)
+    asr = (asr or build_asr(cfg)) if "transcription" in selected else UnconfiguredASR()
     chat = chat if chat is not None else build_chat_client(cfg)
     tz = cfg.tzinfo()
     rt_holder: dict[str, Runtime] = {}
     service = MemoryService(store, tz, status_fn=lambda: rt_holder["rt"].status())
-    check_consent(cfg)
-    ingest = Ingest(store, asr, labeler=build_labeler(cfg, store), merge=cfg.merge)
+    labeler = build_labeler(cfg, store) if "voiceprint" in selected else None
+    ingest = Ingest(store, asr, labeler=labeler, merge=cfg.merge)
+    ingest.pipeline.set_enabled("transcription" in selected)
+    organizer = model_routes.route(cfg, "organize", chat)
     rt = Runtime(
         cfg,
         store,
@@ -195,7 +263,7 @@ def build_runtime(
         service,
         Summarizer(
             store,
-            chat,
+            model_routes.route(cfg, "summary", chat),
             tz,
             gap=timedelta(minutes=cfg.summary_gap_minutes),
             vocabulary=cfg.summary_vocabulary,
@@ -204,15 +272,17 @@ def build_runtime(
             rules=cfg.memory_rules,
         ),
         chat,
-        started_with=cfg,
+        started_with=cfg, selected=selected, injected_asr=injected,
     )
-    rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(rt.cfg))
+    rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(cfg))
+    rt.narration = Narration(rt.tts_factory, cfg.features.narrators)
+    service.feature_enabled = rt.enabled
     if mic_disabled_reason is None and in_container():
         mic_disabled_reason = "容器中无法访问电脑麦克风,请用流式接入(设备或手机)或文件输入"
     rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)
     rt.semantic = build_semantic(cfg, store)
-    rt.work_organizer = WorkOrganizer(store, chat, tz)
-    rt.context_organizer = ContextOrganizer(service.context, chat, rules=cfg.context_rule_overrides)
+    rt.work_organizer = WorkOrganizer(store, organizer, tz)
+    rt.context_organizer = ContextOrganizer(service.context, organizer, rules=cfg.context_rule_overrides)
     if rt.semantic is not None:
         service.context.embedder = _SemanticEmbedder(rt.semantic)
 
@@ -237,12 +307,13 @@ def build_runtime(
 
 def build_semantic(cfg: Config, store: Store) -> SemanticSearch:
     """语义检索。模型放在 models 目录下;未下载时只用关键词检索。"""
-    return SemanticSearch(store, cfg.models_dir / "embed", cfg.search.semantic, cfg.search.min_score)
+    return SemanticSearch(store, cfg.models_dir / "embed", cfg.search.semantic, cfg.search.min_score,
+                          model_dir=cfg.search.model_dir)
 
 
 def build_labeler(cfg: Config, store: Store) -> SpeakerLabeler | None:
     """配置关闭时不标注。打开时,没有录入声纹也不加载模型、不下载。"""
-    if not cfg.speaker.enabled:
+    if not cfg.speaker.enabled or not features.installed(cfg, "voiceprint"):
         return None
     return SpeakerLabeler(store, SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url), cfg.speaker.threshold)
 
@@ -308,9 +379,31 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         if profiles := await asyncio.to_thread(rt.summarizer.review_tick, utcnow()):
             log.info("复核完成: 新画像 %s 条", profiles)
 
+    from .inputs import Inputs
+    from .input_worker import InputWorker
+    worker = InputWorker(Inputs(rt.store, enabled=lambda: rt.enabled("images")))
+
+    input_delay = 3.0
+
+    async def process_inputs() -> None:
+        nonlocal input_delay
+        input_delay = 3.0
+        if not await asyncio.to_thread(rt.enabled, "images") or not features.installed(rt.cfg, "images"):
+            await worker.close()
+            rt.input_worker = False
+            return
+        try:
+            for _ in range(8):
+                if not await worker.process(rt.ingest.pipeline.busy):
+                    break
+            else:
+                input_delay = 0.05
+        finally:
+            rt.input_worker = worker.child is not None and worker.child.returncode is None
+
     async def index() -> None:
-        if rt.semantic is not None and rt.semantic.ready():
-            added = await asyncio.to_thread(rt.semantic.index_pending)
+        if rt.semantic is not None and rt.semantic.ready() and not rt.ingest.pipeline.busy():
+            added = await asyncio.to_thread(rt.semantic.index_pending, 2)
             if added:
                 log.info("语义检索:新建 %d 条向量", added)
 
@@ -350,24 +443,27 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             asyncio.create_task(_every(60, review_journal, "review-journal")),
             asyncio.create_task(_every(PURGE_EVERY_S, purge, "purge")),
             asyncio.create_task(_every(PURGE_EVERY_S, auto_backup, "backup")),
+            asyncio.create_task(_every(lambda: input_delay, process_inputs, "input-metadata")),
             asyncio.create_task(_every(INDEX_EVERY_S, index, "index")),
             asyncio.create_task(_every(60, prune_pairings, "pairing-cleanup")),
             asyncio.create_task(_every(6 * 3600, check_updates, "update-check")),
         ]
-        if rt.semantic is not None and rt.cfg.search.semantic:
-            rt.semantic.start_download(rt.cfg.asr.mirror)  # 已下载时什么都不做
         sources = [asyncio.create_task(_run_local_source(rt, s)) for s in local_sources or []]
         if rt.sources is not None:
             rt.sources.bind(asyncio.get_running_loop())
             local_client = rt.store.active_local_desktop_recorder()
             if local_client:
                 rt.sources.set_local_client(local_client)
-            rt.sources.apply(rt.cfg.mic, startup=True)
+            rt.sources.apply(rt.effective_mic(), startup=True)
         async with mcp_session:
             try:
                 yield
             finally:
-                await _shutdown(rt, sources, tasks)
+                try:
+                    await _shutdown(rt, sources, tasks)
+                finally:
+                    await worker.close()
+                    rt.input_worker = False
 
     app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   default_response_class=Utf8JSONResponse)  # fmt: skip
@@ -397,22 +493,23 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             params={"field": field} if field else None,
         )
 
-    app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled))
+    app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled and rt.enabled("transcription")))
     def _embedder() -> Any:
-        if rt.admin is None:
+        if rt.admin is None or not rt.enabled("voiceprint"):
             return None
         if rt.admin._embedder is not None or not os.environ.get("PYTEST_CURRENT_TEST"):
             return rt.admin.embedder
         return None
 
     app.include_router(desktop_recording_router(
-        rt.store, rt.ingest, lambda: rt.cfg.network_enabled, app.state.require_access_token, rt.sources,
+        rt.store, rt.ingest, lambda: rt.cfg.network_enabled and rt.enabled("transcription"), app.state.require_access_token, rt.sources,
         embedder_fn=_embedder, tz_fn=lambda: rt.cfg.tzinfo(),
+        voice_enabled=lambda: rt.cfg.network_enabled and rt.enabled("voiceprint"),
     ))
     if cfg.xiaozhi.enabled:
-        hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.tts_factory or (lambda: build_tts(rt.cfg)),
+        hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.narration,
                         cfg.xiaozhi.wake_words, lambda: rt.cfg.xiaozhi.cache_minutes,
-                        embedder_fn=_embedder)  # fmt: skip
+                        embedder_fn=_embedder, enabled=rt.enabled)  # fmt: skip
         rt.hub = hub
         app.include_router(ota_router(
             rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo()),
@@ -459,13 +556,13 @@ def startup_banner(rt: Runtime, now: datetime | None = None) -> list[str]:
     mic = rt.sources.status() if rt.sources else None
     if mic and mic["state"] == "unavailable":
         lines.append(tr(f"电脑麦克风: 不使用({mic['error']})", "Laptop mic: not used"))
-    elif cfg.mic.enabled and (not cfg.mic.auto_start or (mic and mic["state"] == "paused")):
+    elif rt.effective_mic().enabled and (not cfg.mic.auto_start or (mic and mic["state"] == "paused")):
         lines.append(tr("电脑麦克风: 已启用(待命未自动监听,在管理后台手动开启)", "Laptop mic: enabled, standby until started in the admin console"))
-    elif cfg.mic.enabled:
+    elif rt.effective_mic().enabled:
         lines.append(tr("电脑麦克风: 开启,正在记录(在管理后台可以暂停)", "Laptop mic: on and recording (pause it in the admin console)"))
     else:
         lines.append(tr("电脑麦克风: 关闭(在管理后台打开)", "Laptop mic: off (turn it on in the admin console)"))
-    if cfg.network_enabled:
+    if cfg.network_enabled and rt.enabled("transcription"):
         lines.append(tr("设备接入: ", "Device streaming: ") + f"ws://<LAN IP>:{cfg.server.port}/ws/audio")
         if cfg.server.host in {"127.0.0.1", "localhost", "::1"}:
             lines.append(tr("提示: 当前只监听本机。局域网设备要接入,在管理后台「网络接入」页打开「允许局域网设备接入」",

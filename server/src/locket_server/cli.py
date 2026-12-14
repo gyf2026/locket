@@ -214,7 +214,8 @@ def _apply_source_choice(choice: str | None, cfg: Config) -> tuple[Config, str |
     if choice == "network":
         return replace(cfg, network_enabled=True), "本次用 --source network 启动,不使用电脑麦克风"
     if choice == "file":
-        return cfg, "本次用 --source file 启动,不使用电脑麦克风"
+        from .features import file_config
+        return file_config(cfg), "本次用 --source file 启动,不使用电脑麦克风"
     return cfg, None
 
 
@@ -229,7 +230,11 @@ def cmd_ingest(args: argparse.Namespace, cfg: Config) -> int:
     except SourceUnavailable as err:
         print(f"错误: {err}", file=sys.stderr)
         return 2
-    rt = build_runtime(cfg)
+    from .features import file_config
+    rt = build_runtime(file_config(cfg))
+    if not rt.enabled("transcription"):
+        rt.store.close()
+        raise ValueError("请先启用语音转写")
     before = rt.store.stats()["segments"]
     print(f"处理 {source.path.name},使用 {rt.ingest.pipeline.asr.describe()}…", file=sys.stderr)
     asyncio.run(rt.ingest.run_source(source))
@@ -262,6 +267,9 @@ def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
         print("错误: 需要有效的令牌。请在环境变量 LOCKET_TOKEN 中提供(locket token add 生成)。", file=sys.stderr)
         return 2
     service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
+    from .features import ImageSelection, resolve
+    images_enabled = ImageSelection(cfg, store)
+    service.feature_enabled = lambda name: images_enabled() if name == "images" else name in resolve(load_config(cfg.config_path), store)
     service.semantic = build_semantic(cfg, store)  # 只查询;下载模型和补索引由 serve 进程负责
     service.context.embedder = _SemanticEmbedder(service.semantic)
     admin = AdminService(store, ConfigOnlyRuntime(cfg))
@@ -679,12 +687,12 @@ def cmd_service(args: argparse.Namespace, cfg: Config) -> int:
 
 
 def cmd_profile(args: argparse.Namespace, cfg: Config) -> int:
-    from .llm import build_chat_client
+    from .model_routes import client
     from .store import Store
     from .summarize import Summarizer
     from .timeutil import utcnow
 
-    chat = build_chat_client(cfg)
+    chat = client(cfg, "summary")
     if chat is None:
         print("还没有配置 LLM。请先运行: locket llm setup", file=sys.stderr)
         return 2
@@ -888,6 +896,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="输出调试日志(不含转写内容)")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    from . import dimension_inference, features, input_cli, local_models, model_routes
+    features.configure(sub)
+    model_routes.configure(sub)
+    dimension_inference.configure(sub)
+    input_cli.configure(sub)
+    prepare = sub.add_parser("prepare-search", help="为本地 ONNX 模型预建索引，不改变运行配置")
+    prepare.add_argument("directory", type=Path)
+    prepare.set_defaults(func=local_models.prepare_search)
     sub.add_parser("init", help="创建配置文件和数据目录").set_defaults(func=cmd_init)
 
     serve = sub.add_parser("serve", help="启动服务:音频接入、整理、管理后台、MCP HTTP;启动后自动打开管理后台")

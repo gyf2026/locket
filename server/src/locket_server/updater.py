@@ -98,6 +98,13 @@ def _collect_managed_files(root: Path, scope: str = "all") -> dict[str, Path]:
     return files
 
 
+def _atomic_copy(source: Path, target: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".locket-swap-") as scratch:
+        staged = Path(scratch) / "file"
+        shutil.copy2(source, staged)
+        os.replace(staged, target)
+
+
 def _classify_rel(rel_posix: str) -> str:
     if rel_posix.startswith("skills/"):
         return "skills"
@@ -352,7 +359,7 @@ def _spawn_windows_update_helper(
     ]
     if sync_deps and uv_bin:
         script_lines.extend([
-            f"subprocess.run([{uv_bin!r}, 'sync', '--locked', '--directory', {str(server_dir)!r}], check=False)",
+            f"subprocess.run([{uv_bin!r}, 'sync', '--locked', '--no-dev', '--inexact', '--directory', {str(server_dir)!r}], check=False)",
         ])
     script_lines.append(
         f"subprocess.Popen({relaunch_argv!r}, close_fds=True, "
@@ -777,10 +784,11 @@ class UpdateManager:
             extract_root = safe_extract_archive(archive_path, tmp_dir / "extracted")
             self._raise_if_cancelled()
 
+            snapshot = None
             if self._backup_fn is not None and scope != "rules":
                 self._set_progress("running", "正在创建更新前数据备份…")
                 try:
-                    self._backup_fn()
+                    snapshot = self._backup_fn()
                 except Exception as err:  # noqa: BLE001
                     raise ValueError(f"更新前数据备份失败，已中止更新（未改动任何文件）: {err}") from err
 
@@ -792,12 +800,23 @@ class UpdateManager:
             self._set_progress("running", "正在比对并增量替换变更文件（保留数据与配置）…")
             rollback_dir = tmp_dir / "rollback"
             previous_version = self.current_version
-            diff = self._swap_managed_files(extract_root, rollback_dir, scope=scope)
+            # Persist rollback data before the first replacement, including the list of new files.
+            incoming = _collect_managed_files(extract_root, scope)
+            installed = _collect_managed_files(self.repo_root, scope)
+            entries = [{"path": rel, "existed": rel in installed}
+                       for rel in sorted(incoming.keys() | installed.keys())
+                       if rel not in installed or rel not in incoming
+                       or _file_sha256(incoming[rel]) != _file_sha256(installed[rel])]
+            required = sum(installed[e["path"]].stat().st_size for e in entries if e["existed"])
+            required += sum(incoming[e["path"]].stat().st_size for e in entries if e["path"] in incoming)
+            if shutil.disk_usage(self.repo_root).free < required:
+                raise ValueError("磁盘空间不足，已停止更新")
             self._save_rollback_snapshot(
-                rollback_dir, diff,
-                target_version=target_version, previous_version=previous_version, scope=scope,
+                self.repo_root, {"files": entries},
+                target_version=target_version, previous_version=previous_version, scope=scope, snapshot=snapshot,
             )
 
+            diff = self._swap_managed_files(extract_root, rollback_dir, scope=scope)
             if "skills" in diff["categories"] or scope == "rules":
                 self._refresh_rules()
 
@@ -827,7 +846,7 @@ class UpdateManager:
 
             if deps_changed and uv_bin:
                 self._set_progress("running", "检测到依赖变更，正在同步环境…")
-                subprocess.run([uv_bin, "sync", "--locked", "--directory", str(server_dir)], check=False)
+                subprocess.run([uv_bin, "sync", "--locked", "--no-dev", "--inexact", "--directory", str(server_dir)], check=False)
 
         changed_total = diff["updated_count"] + diff["removed_count"]
         self._set_progress(
@@ -878,7 +897,7 @@ class UpdateManager:
                     continue
                 backup_target(rel_posix, dst)
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+                _atomic_copy(src, dst)
                 updated_count += 1
                 categories.add(_classify_rel(rel_posix))
 
@@ -891,14 +910,11 @@ class UpdateManager:
                 categories.add(_classify_rel(rel_posix))
         except Exception:
             for dst, bak, existed in reversed(backups):
-                if dst.exists():
-                    if dst.is_dir():
-                        shutil.rmtree(dst, ignore_errors=True)
-                    else:
-                        dst.unlink(missing_ok=True)
-                if existed and bak.exists():
+                if not existed:
+                    dst.unlink(missing_ok=True)
+                elif not dst.exists() or _file_sha256(bak) != _file_sha256(dst):
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(bak, dst)
+                    _atomic_copy(bak, dst)
             raise
 
         restart_required = bool({"code", "deps"} & categories)
@@ -938,13 +954,19 @@ class UpdateManager:
                 found.append((str(data.get("created_at") or ""), child, data))
         return sorted(found, key=lambda item: (item[0], item[1].name))
 
+    def _compatible_snapshot(self, data):
+        from .store import SCHEMA_VERSION
+        return (data.get("scope") == "rules" or
+                data.get("database_version") == SCHEMA_VERSION)
+
     def _rollback_info(self) -> dict[str, Any]:
         snapshots = self._rollback_snapshots()
         if not snapshots:
             return {"available": False, "version": None, "target_version": None, "created_at": None}
         _created, _dir, data = snapshots[-1]
         return {
-            "available": True,
+            "available": self._compatible_snapshot(data),
+            "database_backup": data.get("database_backup"),
             "version": data.get("previous_version") or None,
             "target_version": data.get("target_version") or None,
             "created_at": data.get("created_at") or None,
@@ -969,6 +991,7 @@ class UpdateManager:
         target_version: str,
         previous_version: str,
         scope: str,
+        snapshot: Path | None = None,
     ) -> None:
         """把本次替换前的旧文件留一份在 .locket-rollback/，更新完成后仍可一键回退。"""
         entries = [e for e in (diff.get("files") or []) if isinstance(e, dict) and e.get("path")]
@@ -976,8 +999,8 @@ class UpdateManager:
             return
         now = utcnow()
         dest = self._rollback_base() / f"{file_stamp(now)}-{now.microsecond:06d}-v{target_version}"
+        dest.mkdir(parents=True, exist_ok=False)
         try:
-            dest.mkdir(parents=True, exist_ok=False)
             for entry in entries:
                 if not entry.get("existed"):
                     continue
@@ -985,20 +1008,25 @@ class UpdateManager:
                 out = _ensure_within(dest / "files", str(entry["path"]))
                 out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(bak, out)
+                entry["sha256"] = _file_sha256(bak)
+                if _file_sha256(out) != entry["sha256"]:
+                    raise ValueError("快照文件校验失败")
+            from .store import SCHEMA_VERSION
             manifest = {
+                "database_version": SCHEMA_VERSION,
+                "database_backup": Path(snapshot).name if snapshot else None,
                 "target_version": target_version,
                 "previous_version": previous_version,
                 "scope": scope,
                 "created_at": to_iso(now),
-                "files": [{"path": str(e["path"]), "existed": bool(e.get("existed"))} for e in entries],
+                "files": entries,
             }
             (dest / "manifest.json").write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8",
             )
         except Exception as err:  # noqa: BLE001
-            log.warning("保存回滚快照失败（不影响本次更新）: %s", err)
             shutil.rmtree(dest, ignore_errors=True)
-            return
+            raise ValueError("保存回滚快照失败，已停止更新") from err
         self._prune_rollback_snapshots()
 
     def rollback_last(self) -> bool:
@@ -1026,6 +1054,10 @@ class UpdateManager:
         if not snapshots:
             raise ValueError("没有可回退的版本")
         _created, snap_dir, manifest = snapshots[-1]
+        if not self._compatible_snapshot(manifest):
+            backup = manifest.get("database_backup") or "升级前的数据库快照"
+            raise ValueError(f"无法确认旧程序与当前数据库兼容，已停止回退。请保留当前数据，"
+                             f"在新目录用对应旧版本恢复 {backup}")
         previous_version = str(manifest.get("previous_version") or "")
         label = f"v{previous_version}" if previous_version else "上一版本"
 
@@ -1040,6 +1072,8 @@ class UpdateManager:
                 bak = _ensure_within(snap_dir / "files", rel)
                 if not bak.is_file():
                     raise ValueError(f"回滚快照缺少 {rel}，已中止回退（未改动任何文件）")
+                if entry.get("sha256") and _file_sha256(bak) != entry["sha256"]:
+                    raise ValueError(f"回滚快照校验失败 {rel}，未改动任何文件")
                 plan.append((dst, bak, True))
             else:
                 plan.append((dst, None, False))
@@ -1064,7 +1098,7 @@ class UpdateManager:
                         dst.unlink(missing_ok=True)
                     else:
                         dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(bak, dst)
+                        _atomic_copy(bak, dst)
             except OSError:
                 for dst in reversed(touched):
                     backup = before[dst]
@@ -1084,7 +1118,7 @@ class UpdateManager:
             uv_bin = shutil.which("uv")
             if uv_bin:
                 self._set_progress("running", "正在同步依赖…")
-                subprocess.run([uv_bin, "sync", "--locked", "--directory", str(self.repo_root / "server")], check=False)
+                subprocess.run([uv_bin, "sync", "--locked", "--no-dev", "--inexact", "--directory", str(self.repo_root / "server")], check=False)
         with self._lock:
             if previous_version:
                 self.current_version = previous_version

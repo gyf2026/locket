@@ -159,3 +159,56 @@ def test_profile_is_not_indexed(store: Store, tmp_path: Path) -> None:
     sem = semantic(store, tmp_path)
     assert sem.index_pending() == 1 and sem.status()["total"] == 1
     assert len(sem.query("hiking")) == 1
+
+
+def test_switch_off_during_inference(store: Store, tmp_path: Path, monkeypatch) -> None:
+    add(store, "summary", "周末去登山")
+    sem = semantic(store, tmp_path)
+    encode = sem.embedder.embed
+
+    def disable(texts):
+        sem.configure(False, 0.35)
+        return encode(texts)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sem.embedder, "embed", disable)
+        assert sem.index_pending() == 0
+    sem.configure(True, 0.35)
+    assert sem.index_pending() == 1
+    monkeypatch.setattr(sem.embedder, "embed", disable)
+    assert sem.query("登山") == []
+
+
+def test_scope_before_ranking_and_deep_pages(store, tmp_path):
+    for i in range(65):
+        add(store, "summary", f"经费 {i}", at=T0 + timedelta(days=1))
+    target = add(store, "summary", "经费 登山", tags={"topic": ["旅行"]})
+    sem = semantic(store, tmp_path)
+    sem.index_pending()
+    svc = MemoryService(store, ZoneInfo("UTC"), semantic=sem)
+    assert [m["id"] for m in svc.search_memory(ME, "budget", topic="旅行")] == [target]
+    assert [m["id"] for m in svc.search_memory(ME, "budget", until="2026-12-02")] == [target]
+    assert not svc.search_memory(ME, "budget", topic="其他")
+    src = store.ensure_source("project", "system")
+    extra = store.add_memory(src, "summary", "登山 经费", created_at=T0)
+    sem.index_pending()
+    assert [m["id"] for m in svc.search_memory(ME, "budget", source="project")] == [f"m:{extra}"]
+    store.delete([f"m:{extra}"])
+    pages = [svc._search_page("budget", None, None, 20, ["summary"], offset=i) for i in range(0, 80, 20)]
+    assert [more for _, more in pages] == [True, True, True, False]
+    assert len({m.id for rows, _ in pages for m in rows}) == 66
+
+
+def test_keyword_survives_invalid_or_busy_encoder(store, tmp_path, monkeypatch):
+    mid = add(store, "summary", "budget")
+    sem = semantic(store, tmp_path)
+    sem.index_pending()
+    svc = MemoryService(store, ZoneInfo("UTC"), semantic=sem)
+    with sem._indexing:
+        assert svc.search_memory(ME, "budget")[0]["id"] == mid
+    monkeypatch.setattr(sem.embedder, "embed", lambda _: [[float("nan")]])
+    assert svc.search_memory(ME, "budget")[0]["id"] == mid
+    add(store, "summary", "more")
+    with pytest.raises(ValueError):
+        sem.index_pending()
+    assert sem.status()["indexed"] == 1

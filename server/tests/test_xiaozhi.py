@@ -51,6 +51,11 @@ class Env:
         assert r.status_code == 200, r.text
         return r.json()
 
+    def narrate(self):
+        from dataclasses import replace
+        cfg = self.rt.cfg
+        self.rt.apply(replace(cfg, features=replace(cfg.features, narrators=("esp32:" + MAC,))))
+
     def pair(self, *, voice: bool = True) -> str:
         body = self.ota()
         store = Store(self.rt.cfg.db_path, self.rt.cfg.audio_dir)
@@ -468,6 +473,21 @@ def test_ws_hello_and_memory_streaming(env: Env) -> None:
     items = env.rt.store.search("交原型")
     assert len(items) == 1 and items[0].source == "xiaozhi-000001" and items[0].source_kind == "device"
     assert len(env.asr.calls) == 1
+    assert not env.rt.narration.loaded
+
+
+def test_no_narration_or_llm_on_passive_device(env):
+    token = env.pair()
+    env.rt.ingest.pipeline.asr = FakeASR(["小智,说一下今天的计划"])
+    with env.client.websocket_connect("/xiaozhi/v1/", headers={**HEADERS, "Authorization": f"Bearer {token}"}) as ws:
+        hello(ws)
+        ws.send_text(json.dumps({"type": "listen", "state": "start", "mode": "auto"}))
+        for packet in speech_packets(1.5) + silence_packets(1.2):
+            ws.send_bytes(packet)
+        ws.send_text(json.dumps({"type": "listen", "state": "stop"}))
+    assert env.rt.ingest.pipeline.drain(5)
+    assert env.rt.store.search("计划")
+    assert not env.rt.narration.loaded and not env.tts.texts and not env.chat.requests
 
 
 def collect_until_tts_stop(ws, timeout_s: float = 10) -> tuple[list[dict], int]:  # noqa: ANN001
@@ -487,6 +507,7 @@ def collect_until_tts_stop(ws, timeout_s: float = 10) -> tuple[list[dict], int]:
 
 
 def test_wake_word_command_answered_with_tts(env: Env) -> None:
+    env.narrate()
     src = env.rt.store.ensure_source("desk", "device")
     from locket_server.timeutil import utcnow
 
@@ -513,6 +534,7 @@ def test_wake_word_command_answered_with_tts(env: Env) -> None:
 
 
 def test_existing_device_with_delete_can_still_confirm_delete(env: Env) -> None:
+    env.narrate()
     from locket_server.timeutil import utcnow
 
     src = env.rt.store.ensure_source("xiaozhi-000001", "device")
@@ -541,6 +563,7 @@ def test_existing_device_with_delete_can_still_confirm_delete(env: Env) -> None:
 
 def test_no_llm_explains(tmp_path: Path) -> None:
     e = Env(["小智,你好"], [])
+    e.narrate()
     e.rt.chat = None
     e.client = TestClient(create_app(e.rt), base_url="http://192.168.1.10:8765", client=("192.168.1.25", 5000))
     with e.client:

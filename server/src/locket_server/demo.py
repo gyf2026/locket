@@ -56,7 +56,8 @@ def run_demo(
     except SourceUnavailable as err:
         say(tr("错误: ", "Error: ") + str(err))
         return 2
-    rt = build_runtime(cfg)
+    from .features import file_config
+    rt = build_runtime(file_config(cfg))
 
     say(tr("\n[1/4] 采集音频", "\n[1/4] Capture audio"))
     if mic_seconds:

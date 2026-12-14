@@ -49,11 +49,13 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
     c = service.context
 
     def facts(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        from ..input_dimensions import parse_filters
         return c.query_facts(
             p, entity=str(b.get("entity") or ""), entity_id=_i(b, "entity_id"), kind=str(b.get("kind") or ""),
             with_entities=_csv(b, "with"), types=_csv(b, "types"), states=_csv(b, "states"),
             since=b.get("since") or None, until=b.get("until") or None, text=str(b.get("q") or ""),
             include_closed=_flag(b, "include_closed"), limit=_i(b, "limit", 30) or 30, cursor=str(b.get("cursor") or ""),
+            filters=parse_filters(b.get("filters")),
         )
 
     return [

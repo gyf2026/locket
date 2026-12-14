@@ -8,7 +8,7 @@
       "matcher": "server/.*\\.py$",
       "action": {
         "type": "command",
-        "command": "cd server && uv run pytest -q -x 2>&1 | tail -n 20",
+        "command": "cd server && uv run --no-sync pytest -q -x --tb=short",
         "timeout": 120
       }
     }

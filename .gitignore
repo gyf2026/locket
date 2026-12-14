@@ -8,7 +8,7 @@ data/
 *.sqlite3
 *.wav
 .env
-# 注意:不要忽略 .kiro/ ,评审需要它
+# Kiro 工程配置与开发指引
 # 个人配置,示例见 server/locket.example.toml
 locket.toml
 *.tmp
@@ -21,6 +21,7 @@ locket.env
 xiaozhi-esp32-2.0.5/
 
 # 本地文档,不提交
+/docs/.local/
 docs/SUBMIT_CHECKLIST.zh-CN.md
 docs/DEVPOST.md
 docs/VIDEO_SCRIPT.md

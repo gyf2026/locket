@@ -17,11 +17,12 @@ WORKDIR /app
 
 # 先装依赖再拷代码,改代码时不用重新下载依赖
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+ARG LOCKET_EXTRAS=""
+RUN uv sync --frozen --no-dev --no-install-project $LOCKET_EXTRAS
 
 COPY src ./src
 COPY locket.example.toml ./
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev $LOCKET_EXTRAS
 
 RUN useradd --create-home --uid 1000 locket \
     && mkdir -p /data \

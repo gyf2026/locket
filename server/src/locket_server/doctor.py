@@ -69,7 +69,7 @@ BACKLOG_WARN = 20
 
 def _check_server(status: dict[str, Any], port_probe: PortProbe, cfg: Config) -> dict[str, Any]:
     serve = status["serve"]
-    if serve["running"] and status["pipeline"].get("alive") is False:
+    if serve["running"] and status["pipeline"].get("alive") is False and not status["pipeline"].get("idle"):
         return _check(
             "server", "服务与端口", "error", "服务仍在运行，但转写工作线程已停止。请重启服务。",
             action="console:overview", meta={"running": True, "pipeline_alive": False},

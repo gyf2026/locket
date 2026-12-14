@@ -208,7 +208,8 @@ CREATE TABLE IF NOT EXISTS ctx_vectors (
     ref_id INTEGER NOT NULL,
     dim INTEGER NOT NULL,
     vec BLOB NOT NULL,
-    PRIMARY KEY (kind, ref_id)
+    model TEXT NOT NULL,
+    PRIMARY KEY (kind, ref_id, model)
 );
 
 CREATE TABLE IF NOT EXISTS ctx_state (

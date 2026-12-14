@@ -15,11 +15,12 @@ import numpy as np
 
 from .asr_models import folder_bytes
 from .mirrors import HF_OFFICIAL, resolve_hf_endpoints
+from .foundation_schema import DEFAULT_TEXT_MODEL
 from .store import Store
 
 log = logging.getLogger(__name__)
 
-MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+MODEL_NAME = DEFAULT_TEXT_MODEL
 MODEL_REPO = "Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"
 MODEL_SIZE_BYTES = 230 * 1024 * 1024  # 约数,用于估算下载进度
 BATCH = 32
@@ -33,6 +34,14 @@ class Embedder(Protocol):
     def embed(self, texts: Sequence[str]) -> np.ndarray:
         """每行一个 L2 归一化的向量。"""
         ...
+
+
+def checked_vectors(values, count):
+    vectors = np.asarray(values, dtype=np.float32)
+    if (vectors.ndim != 2 or vectors.shape[0] != count or not 0 < vectors.shape[1] <= 65536
+            or not np.isfinite(vectors).all() or not np.any(vectors, axis=1).all()):
+        raise ValueError("编码器输出无效")
+    return vectors
 
 
 def _normalize(m: np.ndarray) -> np.ndarray:
@@ -55,7 +64,7 @@ class FastEmbedder:
             if self._model is None:
                 from fastembed import TextEmbedding
 
-                self._model = TextEmbedding(MODEL_NAME, cache_dir=str(self.root), local_files_only=True)
+                self._model = TextEmbedding(MODEL_NAME, cache_dir=str(self.root), local_files_only=True, threads=1)
             vectors = list(self._model.embed(list(texts)))
         return _normalize(np.array(vectors, dtype=np.float32))
 
@@ -109,6 +118,7 @@ class SemanticSearch:
         embedder: Embedder | None = None,
         downloader: Downloader | None = None,
         presence: Presence | None = None,
+        model_dir: str = "",
     ) -> None:
         self.store = store
         self.root = root
@@ -116,15 +126,44 @@ class SemanticSearch:
         self.min_score = min_score
         self.embedder: Embedder = embedder or FastEmbedder(root)
         self._download = downloader or download
-        self._present = presence or is_present
-        self._lock = threading.Lock()
+        from importlib.util import find_spec
+        self._present = presence or (is_present if find_spec("fastembed") else lambda _: False)
+        self._lock = threading.RLock()
+        self._indexing = threading.Lock()
         self._cache: tuple[tuple[int, int], np.ndarray, np.ndarray] | None = None
         self._thread: threading.Thread | None = None
         self._download_error = ""
         self._start_bytes = 0
+        self._local = model_dir
+        if model_dir:
+            self._present = lambda _: False
+            if enabled:
+                self._load_local()
+
+    def _load_local(self):
+        from .local_models import LocalTextEncoder
+        try:
+            candidate = LocalTextEncoder(Path(self._local).expanduser())
+        except Exception as exc:
+            self._download_error = f"本地模型无法加载 ({type(exc).__name__})，请检查模型目录和格式"
+            return
+        self.embedder = candidate
+        self._download_error = ""
+        self._present = lambda _: True
+        self._cache = None
 
     def configure(self, enabled: bool, min_score: float) -> None:
-        self.enabled, self.min_score = enabled, min_score
+        with self._lock:
+            if enabled and self._local and not self._present(self.root):
+                self._load_local()
+            self.enabled, self.min_score = enabled, min_score
+            if not enabled:
+                self._cache = None
+                if self._local:
+                    self._present = lambda _: False
+                    self.embedder = FastEmbedder(self.root)
+                elif isinstance(self.embedder, FastEmbedder):
+                    self.embedder = FastEmbedder(self.root)
 
     def ready(self) -> bool:
         return self.enabled and self._present(self.root)
@@ -135,7 +174,7 @@ class SemanticSearch:
         return self._thread is not None and self._thread.is_alive()
 
     def start_download(self, endpoint: str) -> None:
-        if self.downloading() or self._present(self.root):
+        if self._local or self.downloading() or self._present(self.root):
             return
         self._download_error = ""
         self._start_bytes = folder_bytes(self.root)
@@ -161,29 +200,53 @@ class SemanticSearch:
 
     def index_pending(self, max_batches: int = MAX_BATCHES_PER_RUN) -> int:
         """给还没有向量(或向量来自别的模型)的记忆补向量。返回这次补了几条。"""
-        if not self.ready():
+        with self._lock:
+            if not self.ready():
+                return 0
+            encoder = self.embedder
+        if not self._indexing.acquire(blocking=False):
             return 0
+        try:
+            return self._index_batches(encoder, max_batches)
+        finally:
+            self._indexing.release()
+
+    def _index_batches(self, encoder, max_batches):
         done = 0
         for _ in range(max_batches):
-            rows = self.store.vector_pending(self.embedder.name, BATCH)
+            if encoder is not self.embedder or not self.enabled:
+                break
+            rows = self.store.vector_pending(encoder.name, BATCH)
             if not rows:
                 break
-            vectors = self.embedder.embed([text for _, text in rows])
+            vectors = checked_vectors(encoder.embed([text for _, text in rows]), len(rows))
+            if encoder is not self.embedder or not self.enabled:
+                break
             self.store.put_vectors(
-                self.embedder.name, [(mid, v.tobytes()) for (mid, _), v in zip(rows, vectors)], expected=dict(rows),
+                encoder.name, [(mid, v.tobytes()) for (mid, _), v in zip(rows, vectors)], expected=dict(rows),
             )
             done += len(rows)
         return done
 
-    def query(self, text: str, limit: int = QUERY_TOP) -> list[tuple[int, float]]:
+    def query(self, text: str, limit: int | None = QUERY_TOP, *, allowed: set[int] | None = None) -> list[tuple[int, float]]:
         """相似度不低于阈值的记忆 id 和分数,从高到低。未就绪时返回空列表。"""
-        if not self.ready() or not text.strip():
-            return []
-        ids, matrix = self._vectors()
+        with self._lock:
+            if not self.ready() or self._indexing.locked() or not text.strip():
+                return []
+            encoder = self.embedder
+            if allowed is not None and not allowed:
+                return []
+            ids, matrix = self._vectors()
+        if allowed is not None and len(ids):
+            mask = np.isin(ids, np.fromiter(allowed, dtype=np.int64))
+            if not mask.all():
+                ids, matrix = ids[mask], matrix[mask]
         if len(ids) == 0:
             return []
-        scores = matrix @ self.embedder.embed([text])[0]
-        order = np.argsort(-scores)[:limit]
+        scores = matrix @ checked_vectors(encoder.embed([text]), 1)[0]
+        if encoder is not self.embedder or not self.enabled:
+            return []
+        order = np.argsort(-scores, kind="stable")[:limit]
         return [(int(ids[i]), float(scores[i])) for i in order if scores[i] >= self.min_score]
 
     def _vectors(self) -> tuple[np.ndarray, np.ndarray]:
@@ -200,7 +263,9 @@ class SemanticSearch:
 
     def status(self) -> dict[str, Any]:
         indexed, total = self.store.vector_counts(self.embedder.name)
-        out: dict[str, Any] = {"enabled": self.enabled, "model": MODEL_NAME, "indexed": indexed, "total": total}
+        out: dict[str, Any] = {"enabled": self.enabled, "model": "local" if self._local and not self.ready() else self.embedder.name, "indexed": indexed, "total": total}
+        if self._local:
+            out["custom"] = True
         if not self.enabled:
             out["state"] = "off"
         elif self.downloading():

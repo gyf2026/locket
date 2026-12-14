@@ -704,6 +704,7 @@ export interface OrganizeStatus {
 }
 
 export interface SearchSettings {
+  custom?: boolean;
   state: "off" | "ready" | "downloading" | "error" | "missing" | "unavailable" | string;
   enabled: boolean;
   indexed?: number;

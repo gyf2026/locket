@@ -8,7 +8,10 @@
 # 只有 docker compose down -v 或 docker volume rm 才会删除。
 services:
   locket:
-    build: ./server
+    build:
+      context: ./server
+      args:
+        LOCKET_EXTRAS: "${LOCKET_EXTRAS:-}"
     image: locket:latest
     container_name: locket
     restart: unless-stopped
