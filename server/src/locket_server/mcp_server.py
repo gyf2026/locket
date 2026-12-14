@@ -19,7 +19,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__, agent_access
-from .permissions import ADMIN_ONLY_TOOLS, BOUNDED_EXCLUSIONS, has_scope
+from .permissions import ADMIN_ONLY_TOOLS, BOUNDED_EXCLUSIONS, has_any_read, has_scope
 from .config import ConsentRequired
 from .ingest import bearer_token
 from .journal_browse import agent_index
@@ -189,6 +189,7 @@ def build_mcp(
     mcp: MCPServer = MCPServer(name="locket", instructions=instructions, version=__version__)
     notifier = McpNotifier()
     mcp.locket_notifier = notifier  # type: ignore[attr-defined]
+    service.context.images_enabled = lambda: service.feature_enabled("images")
 
     def run(ctx: Context, tool: str, fn: Callable[[Principal], Any], *, piggyback: bool = True, lang: str = "") -> Any:
         principal = None
@@ -207,6 +208,9 @@ def build_mcp(
         if isinstance(res, dict):
             for key in ("material_id", "fact_id", "segment_id"):
                 if isinstance(res.get(key), int):
+                    resources.append(f"{key}:{res[key]}")
+            for key in ("event_id", "link_id"):
+                if isinstance(res.get(key), str) and res[key]:
                     resources.append(f"{key}:{res[key]}")
             if isinstance(res.get("fact"), dict) and type(res["fact"].get("id")) is int:
                 resources.append(f"fact_id:{res['fact']['id']}")
@@ -326,6 +330,78 @@ def build_mcp(
             "event": event, "base64": b64encode(Inputs(service.store, enabled=lambda: service.feature_enabled("images")).original(p, event)).decode("ascii"),
         })
 
+    @mcp.tool(description="提交一张受管参考图片（JPEG/PNG base64）到隔离受管库，显式记录提交者与 source_kind（photo/screenshot/generated/reference），不自动推断为用户亲历或偏好。支持 idempotency_key 幂等去重与可选 fact_id 关联。需未限定项目的 memory:write。")
+    def submit_reference(
+        ctx: Context,
+        content_base64: str,
+        filename: str = "",
+        source_kind: str = "reference",
+        note: str = "",
+        occurred_at: str = "",
+        time_basis: str = "unknown",
+        idempotency_key: str = "",
+        fact_id: int | None = None,
+    ) -> dict[str, Any]:
+        import binascii
+        from base64 import b64decode
+        from .inputs import MAX_BYTES, Inputs
+
+        def submit(p: Principal) -> dict[str, Any]:
+            if not isinstance(content_base64, str) or not content_base64.strip():
+                raise InvalidInput("content_base64 不能为空")
+            encoded = content_base64.strip()
+            if len(encoded) > MAX_BYTES * 2:
+                raise InvalidInput("参考资料超过大小限制")
+            try:
+                raw = b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise InvalidInput("content_base64 不是有效的 Base64 编码") from exc
+            return Inputs(service.store, enabled=lambda: service.feature_enabled("images")).submit_managed_asset(
+                p,
+                data_bytes=raw,
+                filename_hint=filename,
+                source_kind=source_kind,
+                note=note,
+                occurred_at=occurred_at or None,
+                time_basis=time_basis,
+                idempotency_key=idempotency_key,
+                fact_id=fact_id,
+            )
+
+        return run(ctx, "submit_reference", submit)
+
+    @mcp.tool(description="在两条你有权访问的跨源节点之间建立关联（支持 fact/memory/segment/input_event）。需要写入权限且双方节点对当前令牌可见。")
+    def link_evidence(
+        ctx: Context,
+        src_kind: str,
+        src_id: str,
+        dst_kind: str,
+        dst_id: str,
+        relation: str = "references",
+        note: str = "",
+    ) -> dict[str, Any]:
+        from .evidence_graph import EvidenceGraph, SourceRef
+        return run(
+            ctx, "link_evidence",
+            lambda p: EvidenceGraph(service.store, images_enabled=lambda: service.feature_enabled("images")).link(
+                p, SourceRef(src_kind, src_id), SourceRef(dst_kind, dst_id),
+                relation=relation, origin="agent", state="confirmed", note=note,
+            ),
+        )
+
+    @mcp.tool(description="查询某条记录关联的跨源证据（fact/memory/segment/input_event）。仅返回当前令牌实时有权限读取的节点，无权限或已撤权来源静默过滤不泄漏。")
+    def list_linked_evidence(ctx: Context, kind: str, id: str) -> dict[str, Any]:  # noqa: A002
+        from .evidence_graph import EvidenceGraph, SourceRef
+
+        def resolve(p: Principal) -> dict[str, Any]:
+            if not has_any_read(p):
+                raise PermissionDenied(f"令牌 {p.name} 没有读取权限")
+            graph = EvidenceGraph(service.store, images_enabled=lambda: service.feature_enabled("images"))
+            items = graph.resolve_linked(p, SourceRef(kind, id))
+            return {"kind": kind, "id": str(id), "items": items}
+
+        return run(ctx, "list_linked_evidence", resolve)
+
     @mcp.tool(description="列出记忆来源。普通读取权限返回空列表，详情需 system:read 或 admin。")
     def list_sources(
         ctx: Context, since: str | None = None, limit: int = DEFAULT_LIMIT, cursor: str = "",
@@ -363,6 +439,17 @@ def build_mcp(
         )
 
     _context_tools(mcp, service, run)
+    from .insights import InsightEngine, register_insights_mcp
+    register_insights_mcp(
+        mcp,
+        lambda: InsightEngine(
+            service.store,
+            enabled=lambda: service.feature_enabled("insights"),
+            now_fn=service._now,
+            images_enabled=lambda: service.feature_enabled("images"),
+        ),
+        run,
+    )
     if admin is not None:
         from . import journal_projects
 

@@ -93,6 +93,7 @@ class Runtime:
     mcp_notifier: Any = None
 
     input_worker: bool = False
+    insights_enabled: bool = True
     selected: frozenset[str] = frozenset()
     injected_asr: ASR | None = None
     narration: Narration | None = None
@@ -281,6 +282,8 @@ def build_runtime(
     rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(cfg))
     rt.narration = Narration(rt.tts_factory, cfg.features.narrators)
     service.feature_enabled = rt.enabled
+    service.context.images_enabled = lambda: rt.enabled("images")
+    service.context.insights_enabled = lambda: rt.enabled("insights")
     if mic_disabled_reason is None and in_container():
         mic_disabled_reason = "容器中无法访问电脑麦克风,请用流式接入(设备或手机)或文件输入"
     rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)

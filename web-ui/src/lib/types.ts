@@ -988,3 +988,97 @@ export interface ProfileFact {
   created_at: string;
   updated_at: string;
 }
+
+export interface InputRootGrant {
+  token_id: number;
+  name: string;
+  actions: string[];
+}
+
+export interface InputRootItem {
+  id: string;
+  path: string;
+  enabled: boolean;
+  source_kind: "directory" | "managed" | string;
+  asset_count: number;
+  event_count: number;
+  grants: InputRootGrant[];
+}
+
+export interface InputAgentOption {
+  token_id: number;
+  name: string;
+  client: string;
+  scopes: string[];
+}
+
+export interface InputsOverviewResponse {
+  items: InputSourceStatus[];
+  roots?: InputRootItem[];
+  agents?: InputAgentOption[];
+  images_enabled?: boolean;
+}
+
+export interface InputRootEventItem {
+  id: string;
+  version: string;
+  kind: "observation" | "inference" | "confirmation" | string;
+  processor: string;
+  occurred_at: string | null;
+  time_basis: string;
+  confidence: number | null;
+  received_at: string;
+  body: string;
+  asset_id: string;
+  relative_path: string;
+  imported_at: string;
+  task_state?: string | null;
+  task_error?: string | null;
+  confirmed?: boolean;
+  needs_confirmation?: boolean;
+  dimensions?: Record<string, string>;
+}
+
+export interface InputRootPendingAsset {
+  asset_id: string;
+  relative_path: string;
+  version: string;
+  imported_at: string;
+  task_state?: string | null;
+  task_error?: string | null;
+}
+
+export interface InputRootEventsResponse {
+  root_id: string;
+  items: InputRootEventItem[];
+  pending_assets?: InputRootPendingAsset[];
+}
+
+export interface InsightEvidenceRef {
+  kind: string;
+  id: string | number;
+  digest?: string;
+}
+
+export interface InsightItem {
+  id: string;
+  kind: string;
+  topic_key: string;
+  entity_id: number | null;
+  summary: string;
+  detail: string;
+  origin: "observation" | "inference" | "user" | string;
+  state: "active" | "confirmed" | "dismissed" | "completed" | "suppressed" | string;
+  confidence: number | null;
+  evidence_json?: string | InsightEvidenceRef[];
+  evidence?: InsightEvidenceRef[];
+  reason?: string;
+  suppressed_until?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InsightsResponse {
+  items: InsightItem[];
+  available?: boolean;
+}

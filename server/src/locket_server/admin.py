@@ -15,10 +15,11 @@ import io
 import os
 import re
 import shutil
+import sqlite3
 import threading
 import wave
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import timedelta
 from functools import wraps
 from pathlib import Path
@@ -2864,8 +2865,363 @@ class AdminService:
             raise InvalidInput("找不到指定的备份文件")
         return target
 
+    # ---- 本地资料来源、跨源证据关联与主动洞察（M2 / M3 薄委派）----
+
+    def _images_enabled(self) -> bool:
+        fn = getattr(self.rt, "images_enabled", None)
+        if callable(fn):
+            return bool(fn())
+        from .features import ImageSelection
+        return bool(ImageSelection(self.rt.cfg, self.store)())
+
+    def _insights_enabled(self) -> bool:
+        reg = getattr(self.rt, "registry", None)
+        if reg is not None and reg.get("insights") is not None:
+            return bool(self.rt.enabled("insights"))
+        return True
+
+    def _make_inputs(self) -> Any:
+        from .inputs import Inputs
+        return Inputs(self.store, enabled=self._images_enabled)
+
+    def _make_evidence_graph(self) -> Any:
+        try:
+            from .evidence_graph import EvidenceGraph
+        except ImportError:
+            return None
+        return EvidenceGraph(self.store)
+
+    @staticmethod
+    def _make_source_ref(kind: str, item_id: str) -> Any:
+        try:
+            from .evidence_graph import SourceRef
+            return SourceRef(kind, item_id)
+        except ImportError:
+            return _FallbackSourceRef(kind, item_id)
+
+    def _make_insight_engine(self) -> Any:
+        try:
+            from .insights import InsightEngine
+        except ImportError:
+            return None
+        try:
+            return InsightEngine(self.store, enabled=self._insights_enabled, images_enabled=self._images_enabled)
+        except TypeError:
+            return InsightEngine(self.store)
+
+    def _agent_token_list(self, p: Principal) -> list[dict[str, Any]]:
+        devices = {d.name for d in self.store.list_devices()}
+        rows = self.store._query(
+            "SELECT id, name, scopes, client, created_by FROM tokens WHERE revoked_at IS NULL ORDER BY id"
+        )
+        agents: list[dict[str, Any]] = []
+        for row in rows:
+            scopes = [s for s in str(row["scopes"] or "").split(",") if s]
+            client = str(row["client"] or "")
+            name = str(row["name"] or "")
+            if "owner" in scopes or name in devices or client in {"macos", "windows", "phone", "desktop-console"}:
+                continue
+            if not client and name.startswith("phone") and set(scopes) == {"write"}:
+                continue
+            if "owner" not in p.scopes and str(row["created_by"] or "") != p.name:
+                continue
+            agents.append({
+                "token_id": int(row["id"]),
+                "name": name,
+                "client": client,
+                "scopes": scopes,
+            })
+        return agents
+
+    def list_input_roots(self, p: Principal) -> dict[str, Any]:
+        """返回音频输入源（items）以及本地资料目录/受管参考库（roots）与可选 Agent 令牌（agents）。"""
+        self._admin(p)
+        roots_rows = self.store._query(
+            "SELECT r.id, r.path, r.enabled, "
+            "(SELECT COUNT(*) FROM input_assets a WHERE a.root=r.id AND a.present=1) AS asset_count, "
+            "(SELECT COUNT(*) FROM input_events e "
+            " JOIN input_versions v ON v.id=e.version "
+            " JOIN input_assets a ON a.id=v.asset AND a.current_version=v.id "
+            " WHERE a.root=r.id AND a.present=1 "
+            " AND NOT EXISTS(SELECT 1 FROM input_events n WHERE n.replaces=e.id)) AS event_count "
+            "FROM input_roots r ORDER BY r.rowid DESC"
+        )
+        grant_rows = self.store._query(
+            "SELECT g.root, g.token AS token_id, t.name, g.action "
+            "FROM input_grants g JOIN tokens t ON t.id=g.token "
+            "WHERE t.revoked_at IS NULL ORDER BY g.root, t.id, g.action"
+        )
+        grants_by_root: dict[str, dict[int, dict[str, Any]]] = {}
+        for g in grant_rows:
+            rid = str(g["root"])
+            tid = int(g["token_id"])
+            entry = grants_by_root.setdefault(rid, {}).setdefault(
+                tid, {"token_id": tid, "name": str(g["name"]), "actions": []},
+            )
+            entry["actions"].append(str(g["action"]))
+        order = {"summary": 0, "original": 1}
+        roots: list[dict[str, Any]] = []
+        for r in roots_rows:
+            rid = str(r["id"])
+            root_grants = []
+            for entry in grants_by_root.get(rid, {}).values():
+                entry["actions"] = sorted(entry["actions"], key=lambda act: (order.get(act, 99), act))
+                root_grants.append(entry)
+            roots.append({
+                "id": rid,
+                "path": str(r["path"]),
+                "enabled": bool(r["enabled"]),
+                "source_kind": "managed" if rid.startswith("managed:") else "directory",
+                "asset_count": int(r["asset_count"] or 0),
+                "event_count": int(r["event_count"] or 0),
+                "grants": root_grants,
+            })
+        return {
+            "items": self._inputs(),
+            "roots": roots,
+            "agents": self._agent_token_list(p),
+            "images_enabled": self._images_enabled(),
+        }
+
+    def register_input_root(self, p: Principal, path: str) -> dict[str, Any]:
+        self._owner(p, "登记本地资料目录")
+        raw = (path or "").strip()
+        if not raw:
+            raise InvalidInput("请提供本地目录路径")
+        api = self._make_inputs()
+        if self.rt.cfg.features.scenes != ("auto",):
+            api.require_enabled()
+        try:
+            root_id = api.register(Path(raw).expanduser())
+        except (OSError, sqlite3.IntegrityError) as exc:
+            raise InvalidInput("目录不存在、不可访问或已被登记") from exc
+        self.store.add_admin_log(p.name, "register_input_root", f"root={root_id}")
+        return {"ok": True, "id": root_id}
+
+    def scan_input_root(self, p: Principal, root_id: str) -> dict[str, Any]:
+        self._owner(p, "扫描资料来源")
+        rid = (root_id or "").strip()
+        if not rid:
+            raise InvalidInput("缺少来源 id")
+        try:
+            result = self._make_inputs().scan(rid)
+        except OSError as exc:
+            raise InvalidInput(str(exc)) from exc
+        self.store.add_admin_log(p.name, "scan_input_root", f"root={rid} files={result.get('files', 0)}")
+        return {"ok": True, "id": rid, **result}
+
+    def toggle_input_root(self, p: Principal, root_id: str, enabled: bool) -> dict[str, Any]:
+        self._owner(p, "暂停或恢复资料来源")
+        rid = (root_id or "").strip()
+        if not rid:
+            raise InvalidInput("缺少来源 id")
+        self._make_inputs().enable(rid, bool(enabled))
+        self.store.add_admin_log(p.name, "toggle_input_root", f"root={rid} enabled={bool(enabled)}")
+        return {"ok": True, "id": rid, "enabled": bool(enabled)}
+
+    def grant_input_root(self, p: Principal, root_id: str, token_id: int, actions: list[str]) -> dict[str, Any]:
+        self._owner(p, "管理资料来源授权")
+        rid = (root_id or "").strip()
+        if not rid:
+            raise InvalidInput("缺少来源 id")
+        if not self.store._query("SELECT 1 FROM input_roots WHERE id=?", (rid,)):
+            raise InvalidInput("来源不存在")
+        tok = self.store._query("SELECT id, scopes FROM tokens WHERE id=? AND revoked_at IS NULL", (token_id,))
+        if not tok:
+            raise InvalidInput("Agent 令牌不存在或已吊销")
+        if "owner" in str(tok[0]["scopes"] or "").split(","):
+            raise InvalidInput("不能对 owner 令牌设置来源授权")
+        cleaned = [str(a).strip() for a in actions]
+        self._make_inputs().grant(rid, int(token_id), cleaned)
+        if getattr(self.rt, "mcp_notifier", None) is not None:
+            self.rt.mcp_notifier.notify_changed(None)
+        order = {"summary": 0, "original": 1}
+        normalized = sorted(set(cleaned), key=lambda act: (order.get(act, 99), act))
+        self.store.add_admin_log(p.name, "grant_input_root", f"root={rid} token={token_id} actions={','.join(normalized)}")
+        return {"ok": True, "root_id": rid, "token_id": int(token_id), "actions": normalized}
+
+    def remove_input_root(self, p: Principal, root_id: str) -> dict[str, Any]:
+        self._owner(p, "移除资料来源")
+        rid = (root_id or "").strip()
+        if not rid:
+            raise InvalidInput("缺少来源 id")
+        self._make_inputs().remove(rid)
+        self.store.add_admin_log(p.name, "remove_input_root", f"root={rid}")
+        return {"ok": True, "id": rid}
+
+    def list_input_root_events(self, p: Principal, root_id: str, limit: int = 50) -> dict[str, Any]:
+        self._owner(p, "查看资料来源事件")
+        rid = (root_id or "").strip()
+        if not rid:
+            raise InvalidInput("缺少来源 id")
+        if not self.store._query("SELECT 1 FROM input_roots WHERE id=?", (rid,)):
+            raise InvalidInput("来源不存在")
+        lim = max(1, min(int(limit), 100))
+        from . import input_dimensions
+
+        with self.store._tx() as c:
+            rows = c.execute(
+                "SELECT e.id, e.version, e.kind, e.processor, e.occurred_at, e.time_basis, "
+                "e.confidence, e.received_at, e.body, a.id AS asset_id, a.path AS relative_path, "
+                "v.received_at AS imported_at, t.state AS task_state, t.error AS task_error "
+                "FROM input_events e "
+                "JOIN input_versions v ON v.id=e.version "
+                "JOIN input_assets a ON a.id=v.asset AND a.current_version=v.id "
+                "LEFT JOIN input_tasks t ON t.version=v.id AND t.processor=e.processor "
+                "WHERE a.root=? AND a.present=1 "
+                "AND NOT EXISTS(SELECT 1 FROM input_events n WHERE n.replaces=e.id) "
+                "ORDER BY COALESCE(e.occurred_at, e.received_at) DESC, e.id DESC LIMIT ?",
+                (rid, lim),
+            ).fetchall()
+            items: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                item["confirmed"] = item["kind"] == "confirmation"
+                item["needs_confirmation"] = item["kind"] != "confirmation" or item["occurred_at"] is None
+                items.append(item)
+            input_dimensions.attach(c, items)
+            pending_rows = c.execute(
+                "SELECT a.id AS asset_id, a.path AS relative_path, v.id AS version, "
+                "v.received_at AS imported_at, t.state AS task_state, t.error AS task_error "
+                "FROM input_assets a "
+                "JOIN input_versions v ON v.id=a.current_version "
+                "LEFT JOIN input_tasks t ON t.version=v.id "
+                "WHERE a.root=? AND a.present=1 "
+                "AND NOT EXISTS(SELECT 1 FROM input_events e WHERE e.version=v.id) "
+                "ORDER BY v.received_at DESC LIMIT ?",
+                (rid, lim),
+            ).fetchall()
+            pending_assets = [dict(r) for r in pending_rows]
+        return {"root_id": rid, "items": items, "pending_assets": pending_assets}
+
+    def confirm_input_event(
+        self, p: Principal, event_id: str, text: str, occurred_at: str | None = None,
+    ) -> dict[str, Any]:
+        self._owner(p, "确认资料事件")
+        eid = (event_id or "").strip()
+        if not eid:
+            raise InvalidInput("缺少事件 id")
+        when = occurred_at.strip() if isinstance(occurred_at, str) and occurred_at.strip() else None
+        new_id = self._make_inputs().annotate(eid, text, occurred_at=when)
+        self.store.add_admin_log(p.name, "confirm_input_event", f"event={eid} new={new_id}")
+        return {"ok": True, "id": new_id, "replaces": eid}
+
+    def list_evidence_links(self, p: Principal, kind: str = "", item_id: str = "") -> dict[str, Any]:
+        self._admin(p)
+        k = (kind or "").strip()
+        iid = (item_id or "").strip()
+        if bool(k) != bool(iid):
+            raise InvalidInput("请同时提供 kind 和 id")
+        graph = self._make_evidence_graph()
+        if graph is None:
+            return {"items": [], "available": False}
+        if k and iid:
+            ref = self._make_source_ref(k, iid)
+            if "owner" in p.scopes and hasattr(graph, "list_links"):
+                items = graph.list_links(ref)
+            elif hasattr(graph, "resolve_linked"):
+                items = graph.resolve_linked(p, ref, images_enabled=self._images_enabled)
+            else:
+                items = graph.list_links(ref)
+            return {"items": list(items), "available": True}
+        if "owner" not in p.scopes:
+            raise InvalidInput("请提供 kind 和 id 查询参数")
+        if hasattr(graph, "list_all_links"):
+            items = graph.list_all_links()
+        else:
+            items = [dict(r) for r in self.store._query("SELECT * FROM evidence_links ORDER BY created_at DESC LIMIT 100")]
+        return {"items": list(items), "available": True}
+
+    def create_evidence_link(
+        self,
+        p: Principal,
+        src_kind: str,
+        src_id: str,
+        dst_kind: str,
+        dst_id: str,
+        relation: str = "references",
+        note: str = "",
+    ) -> dict[str, Any]:
+        self._admin(p)
+        sk, si = (src_kind or "").strip(), (src_id or "").strip()
+        dk, di = (dst_kind or "").strip(), (dst_id or "").strip()
+        if not (sk and si and dk and di):
+            raise InvalidInput("请填写完整的源节点与目标节点")
+        graph = self._make_evidence_graph()
+        if graph is None:
+            raise InvalidInput("跨源证据关联模块尚未就绪", code="module_unavailable")
+        src = self._make_source_ref(sk, si)
+        dst = self._make_source_ref(dk, di)
+        origin = "user" if "owner" in p.scopes else "agent"
+        res = graph.link(
+            p, src, dst, relation=(relation or "references").strip() or "references",
+            origin=origin, state="confirmed", note=(note or "").strip(),
+        )
+        self.store.add_admin_log(p.name, "create_evidence_link", f"{sk}:{si}->{dk}:{di}")
+        if isinstance(res, dict):
+            return {"ok": True, **res}
+        return {"ok": True, "id": res}
+
+    def delete_evidence_link(self, p: Principal, link_id: str) -> dict[str, Any]:
+        self._admin(p)
+        lid = (link_id or "").strip()
+        if not lid:
+            raise InvalidInput("缺少关联 id")
+        graph = self._make_evidence_graph()
+        if graph is None:
+            raise InvalidInput("跨源证据关联模块尚未就绪", code="module_unavailable")
+        res = graph.unlink(p, lid)
+        self.store.add_admin_log(p.name, "delete_evidence_link", lid)
+        if isinstance(res, dict):
+            return {"ok": True, **res}
+        return {"ok": True, "deleted": bool(res) if res is not None else True, "id": lid}
+
+    def list_insights(self, p: Principal, entity_id: int | None = None, limit: int = 10) -> dict[str, Any]:
+        self._admin(p)
+        lim = max(1, min(int(limit), 50))
+        engine = self._make_insight_engine()
+        if engine is None:
+            return {"items": [], "available": False}
+        res = engine.get_insights(p, entity_id=entity_id, limit=lim)
+        if isinstance(res, dict):
+            return {**res, "items": list(res.get("items", [])), "available": True}
+        return {"items": list(res), "available": True}
+
+    def respond_insight(
+        self,
+        p: Principal,
+        insight_id: str,
+        action: str,
+        reason: str = "",
+        suppressed_until: str | None = None,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        iid = (insight_id or "").strip()
+        if not iid:
+            raise InvalidInput("缺少洞察 id")
+        act = (action or "").strip()
+        if act not in {"confirm", "dismiss", "complete", "suppress"}:
+            raise InvalidInput("action 只能是 confirm、dismiss、complete 或 suppress")
+        engine = self._make_insight_engine()
+        if engine is None:
+            raise InvalidInput("主动洞察引擎尚未就绪", code="module_unavailable")
+        kwargs: dict[str, Any] = {"reason": (reason or "").strip()}
+        if suppressed_until is not None:
+            kwargs["suppressed_until"] = suppressed_until
+        res = engine.respond(p, iid, act, **kwargs)
+        self.store.add_admin_log(p.name, "respond_insight", f"id={iid} action={act}")
+        if isinstance(res, dict):
+            return {"ok": True, **res}
+        return {"ok": True, "id": iid, "action": act, "result": res}
+
 
 # ---- 小工具 ----
+
+
+@dataclass(frozen=True)
+class _FallbackSourceRef:
+    kind: str
+    id: str
 
 
 def _llm_preset(provider: str) -> Provider:

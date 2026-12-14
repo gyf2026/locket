@@ -349,6 +349,15 @@ def _build_default_registry() -> PluginRegistry:
             loaded_fn=_semantic_loaded, on_apply=_semantic_on_apply,
             background_jobs=_semantic_jobs, on_shutdown=lambda rt: release_component(rt.semantic),
         ),
+        CapabilityPlugin(
+            id="insights", group="insight", requires=(),
+            selectable=False, reason_kind="core",
+            selected_fn=lambda cfg, _active: bool(getattr(cfg, "insights_enabled", True)),
+            enabled_fn=lambda rt: bool(getattr(rt, "insights_enabled", True)),
+            configured_fn=lambda _rt: True,
+            loaded_fn=lambda rt: bool(rt.enabled("insights")),
+            worker_fn=lambda rt: bool(rt.enabled("insights")),
+        ),
     ):
         registry.register(plugin)
     return registry

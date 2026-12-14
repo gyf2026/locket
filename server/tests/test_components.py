@@ -228,7 +228,8 @@ def test_m1_pure_core_and_agent_skip_models_and_inference_libs(cfg, monkeypatch)
         res = client.get("/api/admin/features")
         assert res.status_code == 200
         components = res.json()["components"]
-        assert all(item["state"] == "off" for item in components.values())
+        assert components["insights"]["state"] == "running"
+        assert all(item["state"] == "off" for name, item in components.items() if name != "insights")
 
 
 def test_m1_core_plus_semantic_status_lazy_and_keyword_fallback(cfg, monkeypatch):
@@ -437,11 +438,13 @@ def test_m1_directory_inputs_custom_processor_registry(cfg, tmp_path):
 def test_m1_organize_and_insights_plugin_isolation(cfg):
     cfg.config_path.write_text('[features]\nscenes=["agent"]\n[search]\nsemantic=false\n')
     isolated_cfg = load_config(cfg.config_path)
-    # Unregistered plugin is rejected & disabled while core organizers work
+    # Unregistered plugin is rejected while core organizers & default insights toggle cleanly
     with pytest.raises(ValueError):
-        Selection.parse({"scenes": ["agent"], "enabled": ["insights"], "narrators": []})
+        Selection.parse({"scenes": ["agent"], "enabled": ["unregistered_plugin"], "narrators": []})
     base_rt = build_runtime(isolated_cfg)
     try:
+        assert base_rt.enabled("insights")
+        base_rt.insights_enabled = False
         assert not base_rt.enabled("insights")
         assert base_rt.summarizer and base_rt.context_organizer and base_rt.work_organizer
     finally:
@@ -451,31 +454,32 @@ def test_m1_organize_and_insights_plugin_isolation(cfg):
     reg = default_registry().clone()
     events = {"apply": [], "shutdown": 0}
     reg.register(CapabilityPlugin(
-        id="insights",
+        id="custom_insight",
         group="insight",
         requires=(),
         configured_fn=lambda _rt: True,
-        loaded_fn=lambda rt: rt.enabled("insights"),
-        worker_fn=lambda rt: rt.enabled("insights"),
-        on_apply=lambda rt, _old, _new: events["apply"].append(rt.enabled("insights")),
+        loaded_fn=lambda rt: rt.enabled("custom_insight"),
+        worker_fn=lambda rt: rt.enabled("custom_insight"),
+        on_apply=lambda rt, _old, _new: events["apply"].append(rt.enabled("custom_insight")),
         on_shutdown=lambda _rt: events.__setitem__("shutdown", events["shutdown"] + 1),
     ))
     rt = build_runtime(isolated_cfg, registry=reg)
     with TestClient(create_app(rt), base_url="http://localhost", client=("127.0.0.1", 1)):
-        assert not rt.enabled("insights")
+        assert not rt.enabled("custom_insight")
         report_off = features.runtime_report(rt)
-        assert report_off["components"]["insights"]["state"] == "off"
+        assert report_off["components"]["custom_insight"]["state"] == "off"
 
-        sel = Selection.parse({"scenes": ["agent"], "enabled": ["insights"], "narrators": []}, registry=reg)
+        sel = Selection.parse({"scenes": ["agent"], "enabled": ["custom_insight"], "narrators": []}, registry=reg)
         rt.apply(replace(isolated_cfg, features=sel))
-        assert rt.enabled("insights")
+        assert rt.enabled("custom_insight")
         report_on = features.runtime_report(rt)
-        assert report_on["components"]["insights"]["state"] == "running"
+        assert report_on["components"]["custom_insight"]["state"] == "running"
         for other in ("transcription", "mic", "devices", "voiceprint", "images", "tts", "semantic"):
             assert report_on["components"][other]["state"] == "off"
 
         rt.apply(isolated_cfg)
-        assert not rt.enabled("insights")
-        assert features.runtime_report(rt)["components"]["insights"]["state"] == "off"
+        assert not rt.enabled("custom_insight")
+        assert features.runtime_report(rt)["components"]["custom_insight"]["state"] == "off"
         assert events["apply"] == [True, False]
+    assert events["shutdown"] == 1
     assert events["shutdown"] == 1

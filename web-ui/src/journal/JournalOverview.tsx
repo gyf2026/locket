@@ -1,4 +1,5 @@
 import { TaskPanel } from "./JournalCatalogs";
+import { InsightsCard } from "./InsightsCard";
 import { MaterialFailures } from "./MaterialFailures";
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowRight, ClipboardCheck, FileAudio, FolderGit2, PenLine, Sparkles } from "lucide-react";
@@ -205,6 +206,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
         {section("最新项目进展", <FolderGit2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />,
           PROJECTS_HASH, [...newestProjects.values()], "暂无整理后的项目进展")}
       </div>
+      <InsightsCard refreshSignal={refreshSignal} />
       {section("最近活动总结", <Sparkles className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />,
         "#/journal/conversations", visible(summaryItems), "暂无整理后的活动总结", true)}
     </div>

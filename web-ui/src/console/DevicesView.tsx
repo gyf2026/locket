@@ -21,6 +21,7 @@ import { CONSOLE_TABS } from "../lib/nav";
 import { navigateTo, type ParsedRoute } from "../router";
 import { DesktopSetup } from "./DesktopSetup";
 import { CaptureView } from "./CaptureView";
+import { InputSourcesCard } from "./InputSourcesCard";
 import { inputDisplayName, inputStatusBadge, isPhoneToken, useConsoleAction, viaLabel } from "./consoleHelpers";
 
 type DevicesTab = "desktop" | "manage" | "devices" | "xiaozhi" | "esp32" | "network" | "phone";
@@ -660,6 +661,10 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           <CaptureView section="sources" live={live} visible={viewActive && activeTab === "devices"} />
         </KeepAlive>
       </section>
+
+      {activeTab === "devices" && (
+        <InputSourcesCard visible={viewActive && activeTab === "devices"} />
+      )}
 
       {activeTab === "manage" && (
         managedDevice || managedPhone || managedDesktop ? (

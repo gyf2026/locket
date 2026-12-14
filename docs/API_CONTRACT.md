@@ -223,8 +223,11 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` 通常先写成待整理材料（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。普通接入返回 `material_id` 与 `organize='pending'`。项目受限接入只接受符合范围的结构化条目，新接收的有效条目直接记为 `proposed`，返回 `organize='done'`。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。会话上报：`report_kind="conversation"` 时按规范提供 `session_title`。缺少标题仍接收，返回 `warnings[].code="missing_session_title"`。有稳定 `session_id` 时按 ID 归组；只有标题时在同一 Agent 下按标题归组；缺少会话线索时由整理模型判断是否能匹配已有会话。整理模型生成给用户看的摘要；跨会话汇总用 `report_kind="general"` 并省略会话字段。 |
 | `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
 | `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |
-| `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查调用方可见事实的原文片段（`snippet`）与材料元信息（`fact_ids`、`organize_state` 等）。跨类别/跨敏感的事实既不列出、也不经正文泄漏；只有该材料下全部事实都可见时才附完整 `body`，否则标 `redacted`。无权与不存在均返回 `not_found`。 |
-| `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复项目目标、有效决定、阻塞、下一步、近期进展、已完成与待核对冲突。有 `commitments:read` 时纳入关联待办，敏感待办另需 `sensitive:read`。 |
+| `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查调用方可见事实的原文片段（`snippet`）与材料元信息（`fact_ids`、`organize_state`、`linked_evidence` 等）。跨类别/跨敏感的事实既不列出、也不经正文泄漏；只有该材料下全部事实都可见时才附完整 `body`，否则标 `redacted`。无权与不存在均返回 `not_found`。 |
+| `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复项目目标、有效决定、阻塞、下一步、近期进展、已完成与待核对冲突；附带权限过滤后的跨源关联证据 `linked_evidence` 与项目线索 `clues`（开启 `insights` 时）。有 `commitments:read` 时纳入关联待办，敏感待办另需 `sensitive:read`。 |
+| `submit_reference` | `memory:write`（未限定项目）且启用图片组件 | 提交 JPEG/PNG base64 受管参考图到隔离受管库，按 `(actor, idempotency_key)` 幂等去重，显式记录提交者与 `source_kind`（`photo`/`screenshot`/`generated`/`reference`）并可选关联 `fact_id`，不推断为用户亲历或偏好。 |
+| `link_evidence` / `list_linked_evidence` | 写入权限 / 任意读取权限 | 在 `fact`/`memory`/`segment`/`input_event` 之间建立关联或查询关联证据；查询仅返回当前令牌实时有权限读取的节点，无权限或已撤权来源静默过滤不泄漏。 |
+| `get_insights` / `respond_insight` | 任意读取权限 / 写入、`review:manage` 或 `admin` | 获取基于当前授权可见依据的轻量主动洞察（`commitment_due`、`confirmed_preference`、`conflict_or_blocker`），或提交 `confirm`/`dismiss`/`complete`/`suppress` 核对响应；任何依据无权或撤权时整条不返回，已抑制/完成/否定项不再重复。 |
 | `list_changes` | 任意 `*:read` | 增量读取事实状态变化。处理后保存 `next_cursor`，后续用 `cursor` 续读。 |
 | `confirm_fact` | `review:manage` 或 `admin`（或本人）+ 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 确认（`confirm`）或驳回（`reject`）提议事实；确认会解决冲突的旧记录，驳回可恢复原记录。已确认事实只有本人在网页或 `admin` 可改。 |
 | `update_fact` | 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 修改 `statement`、`due_at`、`state`（`done`/`cancelled` 等）、`sensitivity`，记录到 `ctx_fact_edits`。已确认事实的内容仅本人或 `admin` 可改。 |
@@ -258,6 +261,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 - 验证连接（WP7）：`GET/POST /api/admin/connections/verify` 回显真实 `principal`、`scopes`、`effective_scopes`、`allowed_tools`、`categories`、`delete`、`admin`（POST 可传 `token` 验证任意接入）。
 - 孤儿清理（WP6）：`POST /api/admin/connections/cleanup_orphans` 清理同一 `client` + `via=local` 的重复本机接入令牌。
 - 控制台会话与密码（WP10）：`GET /api/admin/session`（返回 `can_delete_day`、`password_set`）、`POST /api/admin/session/login`、`POST /api/admin/session/logout`、`POST /api/admin/session/set-password`（首次设置仅限本机回环；设置后本机回环也需登录会话或 `admin` 令牌）。
+- 来源目录、跨源关联与洞察（M2/M3）：`GET/POST /api/admin/inputs`、`POST /api/admin/inputs/{root_id}/{scan,toggle,grant}`、`DELETE /api/admin/inputs/{root_id}`、`GET /api/admin/inputs/{root_id}/events`、`POST /api/admin/inputs/events/{event_id}/confirm`、`GET/POST /api/admin/evidence/links`、`DELETE /api/admin/evidence/links/{link_id}`、`GET /api/admin/insights`、`POST /api/admin/insights/{insight_id}/respond`（均需管理权限及写操作 `X-Locket-Admin` 请求头）。
 
 ## v1.6.0 接入授权
 
@@ -388,4 +392,4 @@ uv run --no-sync locket model-routes --probe organize
 - 语义检索开关仅控制是否使用模型。推荐模型需在控制台另行下载。指定 `[search].model_dir` 时使用本地绝对路径，目录包含独立的 `model.onnx` 和 `tokenizer.json`。CPU 编码器接收 int64 的 `input_ids`，可另接收 `attention_mask` 和 `token_type_ids`。首个输出为批量句向量或逐词元向量，后者按掩码平均。最多 256 个词元。
 - 先运行 `locket prepare-search <候选模型目录>` 验证并预建索引。该命令不会更改运行配置。修改目录并重启后切换，恢复原设置并重启可复用原索引。两个模型的索引会分别占用磁盘。配置错误时用关键词检索，模型不会自动上传或下载。
 - 本地转写可将 `[asr].model` 设置为兼容 faster-whisper 的本地目录绝对路径。声纹和语音合成可通过 `[speaker].model_url` 和 `[tts].model_url` 指定本地 sherpa-onnx 声纹文件与 VITS 目录。更换声纹模型可能需要重新登记。控制台可单独下载推荐的声纹及语音合成模型，接口为本人专用的 `POST /api/admin/audio_model/download`，参数 `kind` 为 `speaker` 或 `tts`。下载 TTS 模型需选择本地合成且已启用至少一个讲述通道。请使用可信模型并核对许可。
-- 数据库版本 34。旧程序可能无法正确识别新数据库。升级前停止其他版本的服务和本地 MCP 进程并备份。跨数据库版本回退时保留当前库，在新目录使用匹配版本的程序和升级前快照恢复。加密快照需要 SQLCipher 驱动和原始 `.dbkey`，恢复时可放在快照所在目录，或使用原数据目录下的 `backups/` 布局。密钥应单独保管。
+- 数据库版本 35。旧程序可能无法正确识别新数据库。升级前停止其他版本的服务和本地 MCP 进程并备份。跨数据库版本回退时保留当前库，在新目录使用匹配版本的程序和升级前快照恢复。加密快照需要 SQLCipher 驱动和原始 `.dbkey`，恢复时可放在快照所在目录，或使用原数据目录下的 `backups/` 布局。密钥应单独保管。

@@ -247,6 +247,39 @@ export async function apiPost<T>(
   return (data ?? {}) as T;
 }
 
+export async function apiDelete<T>(
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  const resp = await fetchWithLoopbackRecovery(path, () => {
+    const headers = authHeaders({
+      Accept: "application/json",
+      "X-Locket-Admin": "1",
+    });
+    if (payload !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    return {
+      method: "DELETE",
+      headers,
+      body: payload,
+      signal,
+      credentials: "same-origin",
+    };
+  });
+  const data = await parseJsonSafe(resp);
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw new ApiError(401, data);
+  }
+  if (!resp.ok) {
+    throw new ApiError(resp.status, data);
+  }
+  return (data ?? {}) as T;
+}
+
 export async function apiBinary<T>(path: string, buffer: ArrayBuffer | Blob): Promise<T> {
   const resp = await fetchWithLoopbackRecovery(path, () => ({
     method: "POST",

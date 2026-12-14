@@ -1598,3 +1598,274 @@ def test_optional_audio_model_install_requires_owner(rt, monkeypatch):
     assert c.post(url, headers=W, json={"kind": "other"}).status_code == 400
     assert c.post("/api/admin/search_settings", headers=W, json={"enabled": True}).status_code == 200
     assert not rt.semantic.downloading()
+
+
+def test_admin_inputs_lifecycle_grants_and_auth(rt: Runtime, tmp_path: Path) -> None:
+    from locket_server.inputs import Inputs
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    (photos / "sample.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+    bot_token = rt.store.add_token("claude-bot", ["read", "memory:read"])
+    admin_token = rt.store.add_token("remote-admin", ["read", "admin"])
+    reader_token = rt.store.add_token("reader-only", ["read"])
+    bot_id = rt.store._query("SELECT id FROM tokens WHERE name='claude-bot'")[0]["id"]
+
+    c = local(rt)
+    rc = remote(rt)
+    admin_auth = {"Authorization": f"Bearer {admin_token}", **W}
+    reader_auth = {"Authorization": f"Bearer {reader_token}", **W}
+
+    # Initial GET preserves legacy `items` and includes `roots` / `agents`.
+    overview = c.get("/api/admin/inputs")
+    assert overview.status_code == 200
+    payload = overview.json()
+    assert any(item["name"] == "mic" for item in payload["items"])
+    assert payload["roots"] == []
+    assert any(agent["name"] == "claude-bot" and agent["token_id"] == bot_id for agent in payload["agents"])
+
+    # Auth & CSRF guards on register.
+    assert c.post("/api/admin/inputs", json={"path": str(photos)}).status_code == 403
+    assert rc.post("/api/admin/inputs", json={"path": str(photos)}, headers=reader_auth).status_code == 403
+    reg_admin = rc.post("/api/admin/inputs", json={"path": str(photos)}, headers=admin_auth)
+    assert reg_admin.status_code == 403 and reg_admin.json()["owner_only"] is True
+    assert c.post("/api/admin/inputs", json={"path": str(tmp_path / "missing")}, headers=W).status_code == 400
+
+    # Register & scan.
+    reg = c.post("/api/admin/inputs", json={"path": str(photos)}, headers=W)
+    assert reg.status_code == 200, reg.text
+    root_id = reg.json()["id"]
+
+    scan = c.post(f"/api/admin/inputs/{root_id}/scan", headers=W)
+    assert scan.status_code == 200 and scan.json()["files"] == 1
+    assert Inputs(rt.store, enabled=lambda: True).process() is True
+
+    listed = c.get("/api/admin/inputs").json()
+    root_entry = next(r for r in listed["roots"] if r["id"] == root_id)
+    assert root_entry["enabled"] is True
+    assert root_entry["asset_count"] == 1
+    assert root_entry["event_count"] == 1
+    assert root_entry["grants"] == []
+
+    # Events & confirm require owner and persist annotation.
+    assert rc.get(f"/api/admin/inputs/{root_id}/events", headers=admin_auth).status_code == 403
+    events_res = c.get(f"/api/admin/inputs/{root_id}/events")
+    assert events_res.status_code == 200
+    event = events_res.json()["items"][0]
+    assert event["needs_confirmation"] is True
+    assert event["relative_path"] == "sample.png"
+
+    assert rc.post(
+        f"/api/admin/inputs/events/{event['id']}/confirm",
+        json={"text": "绕过权限"},
+        headers=admin_auth,
+    ).status_code == 403
+    confirm = c.post(
+        f"/api/admin/inputs/events/{event['id']}/confirm",
+        json={"text": "设计白板草图", "occurred_at": "2026-04-01T10:00:00+08:00"},
+        headers=W,
+    )
+    assert confirm.status_code == 200, confirm.text
+    events_after = c.get(f"/api/admin/inputs/{root_id}/events").json()["items"]
+    assert len(events_after) == 1
+    assert events_after[0]["body"] == "设计白板草图"
+    assert events_after[0]["kind"] == "confirmation"
+    assert events_after[0]["needs_confirmation"] is False
+
+    # Grant & revoke require owner; invalid action combo is rejected.
+    assert rc.post(
+        f"/api/admin/inputs/{root_id}/grant",
+        json={"token_id": bot_id, "actions": ["summary"]},
+        headers=admin_auth,
+    ).status_code == 403
+    assert c.post(
+        f"/api/admin/inputs/{root_id}/grant",
+        json={"token_id": bot_id, "actions": ["original"]},
+        headers=W,
+    ).status_code == 400
+    g1 = c.post(
+        f"/api/admin/inputs/{root_id}/grant",
+        json={"token_id": bot_id, "actions": ["summary"]},
+        headers=W,
+    )
+    assert g1.status_code == 200 and g1.json()["actions"] == ["summary"]
+    g2 = c.post(
+        f"/api/admin/inputs/{root_id}/grant",
+        json={"token_id": bot_id, "actions": ["summary", "original"]},
+        headers=W,
+    )
+    assert g2.status_code == 200 and g2.json()["actions"] == ["summary", "original"]
+
+    roots_after_grant = c.get("/api/admin/inputs").json()["roots"]
+    assert roots_after_grant[0]["grants"] == [{"token_id": bot_id, "name": "claude-bot", "actions": ["summary", "original"]}]
+
+    # Ensure granted bot token actually sees the confirmed event via Inputs.list_events.
+    bot_principal = rt.store.verify_token(bot_token)
+    assert bot_principal is not None
+    assert Inputs(rt.store, enabled=lambda: True).list_events(bot_principal)["items"][0]["body"] == "设计白板草图"
+
+    # Revoke grant.
+    g3 = c.post(f"/api/admin/inputs/{root_id}/grant", json={"token_id": bot_id, "actions": []}, headers=W)
+    assert g3.status_code == 200 and g3.json()["actions"] == []
+    assert Inputs(rt.store, enabled=lambda: True).list_events(bot_principal)["items"] == []
+
+    # Toggle pause/resume.
+    assert c.post(f"/api/admin/inputs/{root_id}/toggle", json={"enabled": False}, headers=W).json()["enabled"] is False
+    assert c.post(f"/api/admin/inputs/{root_id}/scan", headers=W).status_code == 400
+    assert c.post(f"/api/admin/inputs/{root_id}/toggle", json={"enabled": True}, headers=W).json()["enabled"] is True
+
+    # Delete requires CSRF header and owner.
+    assert c.delete(f"/api/admin/inputs/{root_id}").status_code == 403
+    assert rc.delete(f"/api/admin/inputs/{root_id}", headers=admin_auth).status_code == 403
+    assert c.delete(f"/api/admin/inputs/{root_id}", headers=W).status_code == 200
+    assert c.get("/api/admin/inputs").json()["roots"] == []
+
+
+def test_admin_evidence_links_routes_and_fallback(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = local(rt)
+    rc = remote(rt)
+    reader = rt.store.add_token("reader", ["read"])
+    admin_tok = rt.store.add_token("admin-agent", ["read", "admin"])
+    reader_auth = {"Authorization": f"Bearer {reader}", **W}
+    admin_auth = {"Authorization": f"Bearer {admin_tok}", **W}
+
+    # Graceful behavior when evidence_graph module is not yet merged.
+    assert rt.admin is not None
+    monkeypatch.setattr(rt.admin, "_make_evidence_graph", lambda: None)
+    r_empty = c.get("/api/admin/evidence/links?kind=fact&id=1")
+    assert r_empty.status_code == 200 and r_empty.json() == {"items": [], "available": False}
+    r_unavail = c.post(
+        "/api/admin/evidence/links",
+        json={"src_kind": "fact", "src_id": "1", "dst_kind": "input_event", "dst_id": "e1"},
+        headers=W,
+    )
+    assert r_unavail.status_code == 400 and r_unavail.json()["code"] == "module_unavailable"
+
+    class FakeGraph:
+        def __init__(self) -> None:
+            self.links: list[dict[str, str]] = []
+            self.resolved_calls: list[tuple[str, str, str]] = []
+
+        def list_links(self, ref: object) -> list[dict[str, str]]:
+            kind = getattr(ref, "kind", "")
+            item_id = getattr(ref, "id", "")
+            return [
+                lnk for lnk in self.links
+                if (lnk["src_kind"] == kind and lnk["src_id"] == item_id)
+                or (lnk["dst_kind"] == kind and lnk["dst_id"] == item_id)
+            ]
+
+        def resolve_linked(self, p: Principal, ref: object, **_kw: object) -> list[dict[str, str]]:
+            self.resolved_calls.append((p.name, getattr(ref, "kind", ""), getattr(ref, "id", "")))
+            return self.list_links(ref)
+
+        def link(self, p: Principal, src: object, dst: object, *, relation: str = "references",
+                 origin: str = "agent", state: str = "confirmed", note: str = "") -> dict[str, str]:
+            entry = {
+                "id": f"lnk-{len(self.links) + 1}",
+                "src_kind": getattr(src, "kind", ""),
+                "src_id": getattr(src, "id", ""),
+                "dst_kind": getattr(dst, "kind", ""),
+                "dst_id": getattr(dst, "id", ""),
+                "relation": relation,
+                "origin": origin,
+                "state": state,
+                "note": note,
+                "actor": p.name,
+            }
+            self.links.append(entry)
+            return entry
+
+        def unlink(self, _p: Principal, link_id: str) -> bool:
+            before = len(self.links)
+            self.links = [lnk for lnk in self.links if lnk["id"] != link_id]
+            return len(self.links) < before
+
+    graph = FakeGraph()
+    monkeypatch.setattr(rt.admin, "_make_evidence_graph", lambda: graph)
+
+    # Permissions & CSRF checks.
+    assert rc.get("/api/admin/evidence/links?kind=fact&id=12", headers=reader_auth).status_code == 403
+    assert c.post(
+        "/api/admin/evidence/links",
+        json={"src_kind": "fact", "src_id": "12", "dst_kind": "input_event", "dst_id": "ev-1"},
+    ).status_code == 403
+
+    created = c.post(
+        "/api/admin/evidence/links",
+        json={"src_kind": "fact", "src_id": "12", "dst_kind": "input_event", "dst_id": "ev-1", "note": "参考图"},
+        headers=W,
+    )
+    assert created.status_code == 200 and created.json()["origin"] == "user"
+    link_id = created.json()["id"]
+
+    # Non-owner admin token goes through resolve_linked.
+    listed_admin = rc.get("/api/admin/evidence/links?kind=fact&id=12", headers=admin_auth)
+    assert listed_admin.status_code == 200 and len(listed_admin.json()["items"]) == 1
+    assert graph.resolved_calls == [("admin-agent", "fact", "12")]
+
+    # Delete requires X-Locket-Admin header.
+    assert c.delete(f"/api/admin/evidence/links/{link_id}").status_code == 403
+    deleted = c.delete(f"/api/admin/evidence/links/{link_id}", headers=W)
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+    assert c.get("/api/admin/evidence/links?kind=fact&id=12").json()["items"] == []
+
+
+def test_admin_insights_routes_and_fallback(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = local(rt)
+    rc = remote(rt)
+    reader = rt.store.add_token("reader", ["read"])
+    admin_tok = rt.store.add_token("admin-agent", ["read", "admin"])
+    reader_auth = {"Authorization": f"Bearer {reader}", **W}
+    admin_auth = {"Authorization": f"Bearer {admin_tok}", **W}
+
+    # Graceful fallback when insights module is not yet merged.
+    assert rt.admin is not None
+    monkeypatch.setattr(rt.admin, "_make_insight_engine", lambda: None)
+    empty = c.get("/api/admin/insights")
+    assert empty.status_code == 200 and empty.json() == {"items": [], "available": False}
+    unavail = c.post("/api/admin/insights/ins-1/respond", json={"action": "confirm"}, headers=W)
+    assert unavail.status_code == 400 and unavail.json()["code"] == "module_unavailable"
+
+    class FakeInsights:
+        def __init__(self) -> None:
+            self.queries: list[tuple[str, int | None, int]] = []
+            self.responses: list[tuple[str, str, str, str]] = []
+
+        def get_insights(self, p: Principal, *, entity_id: int | None = None, limit: int = 10) -> list[dict[str, object]]:
+            self.queries.append((p.name, entity_id, limit))
+            return [{
+                "id": "ins-1",
+                "kind": "commitment_due",
+                "topic_key": "todo:1",
+                "entity_id": entity_id,
+                "summary": "周五前确认合同版本",
+                "detail": "来自会议承诺",
+                "origin": "observation",
+                "state": "active",
+                "evidence_json": '[{"kind":"fact","id":1}]',
+            }]
+
+        def respond(self, p: Principal, insight_id: str, action: str, reason: str = "",
+                    suppressed_until: str | None = None) -> dict[str, object]:
+            self.responses.append((p.name, insight_id, action, reason))
+            return {"id": insight_id, "state": "confirmed" if action == "confirm" else action}
+
+    engine = FakeInsights()
+    monkeypatch.setattr(rt.admin, "_make_insight_engine", lambda: engine)
+
+    assert rc.get("/api/admin/insights", headers=reader_auth).status_code == 403
+    res = rc.get("/api/admin/insights?entity_id=7&limit=5", headers=admin_auth)
+    assert res.status_code == 200 and res.json()["items"][0]["id"] == "ins-1"
+    assert engine.queries == [("admin-agent", 7, 5)]
+
+    assert c.post("/api/admin/insights/ins-1/respond", json={"action": "confirm"}).status_code == 403
+    assert c.post("/api/admin/insights/ins-1/respond", json={"action": "bad"}, headers=W).status_code == 400
+    ok = c.post(
+        "/api/admin/insights/ins-1/respond",
+        json={"action": "confirm", "reason": "确实需要跟进"},
+        headers=W,
+    )
+    assert ok.status_code == 200 and ok.json()["state"] == "confirmed"
+    assert engine.responses == [("owner", "ins-1", "confirm", "确实需要跟进")]

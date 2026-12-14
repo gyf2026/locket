@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
+from io import BytesIO
+import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -11,11 +14,20 @@ import stat
 import threading
 import time
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import uuid4
 
 from . import input_dimensions, photo_time
-from .input_access import ACTIVE, VISIBLE, Evidence, authorize, image_row
+from .input_access import (
+    ACTIVE,
+    VISIBLE,
+    Evidence,
+    authorize,
+    authorize_ref,
+    image_row,
+    verify_active_principal,
+)
+from .permissions import OWNER_SCOPE, has_scope
 from .service import InvalidInput, PermissionDenied
 from .store import Principal, Store
 from .timeutil import to_iso, utcnow
@@ -23,6 +35,10 @@ from .timeutil import to_iso, utcnow
 MAX_BYTES = 16 * 1024 * 1024
 MAX_TRIES = 3
 LEASE_SECONDS = 120
+MANAGED_ROOT_ID = "managed:references"
+MANAGED_SOURCE_KINDS = frozenset({"photo", "screenshot", "generated", "reference"})
+MANAGED_META_PREFIX = "input_asset_meta:"
+IDEM_PREFIX = "input_idem:"
 
 
 @dataclass(frozen=True)
@@ -99,8 +115,54 @@ class ProcessorRegistry:
             return tuple(self._factories.keys())
 
 
+class RapidOCRProcessor:
+    """Thin optional adapter over rapidocr_onnxruntime. Skips silently when not installed."""
+
+    key = "rapidocr:v1"
+
+    def __init__(self) -> None:
+        self._engine: Any = None
+
+    @staticmethod
+    def available() -> bool:
+        return importlib.util.find_spec("rapidocr_onnxruntime") is not None
+
+    def describe(self, data: bytes) -> Finding:
+        if self._engine is None:
+            from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
+            self._engine = RapidOCR()
+        result, _ = self._engine(data)
+        lines = [str(item[1]).strip() for item in (result or []) if len(item) >= 2 and str(item[1]).strip()]
+        text = "\n".join(lines)[:3500]
+        return Finding(f"OCR: {text}" if text else "OCR: 无可识别文字", kind="observation", time_basis="unknown")
+
+
 PROCESSOR_REGISTRY = ProcessorRegistry()
 PROCESSOR_REGISTRY.register(Metadata.key, Metadata)
+if RapidOCRProcessor.available():
+    PROCESSOR_REGISTRY.register(RapidOCRProcessor.key, RapidOCRProcessor)
+
+
+def _image_header(data: bytes, media_type: str = "") -> tuple[str, str]:
+    if data.startswith(b"\xff\xd8\xff"):
+        fmt, ext, expected_mt = "JPEG", ".jpg", {"", "image/jpeg", "image/jpg"}
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        fmt, ext, expected_mt = "PNG", ".png", {"", "image/png"}
+    else:
+        raise InvalidInput("仅支持 JPEG 或 PNG 图片")
+    if media_type and media_type.strip().lower() not in expected_mt:
+        raise InvalidInput("media_type 与图片实际格式不匹配")
+    return fmt, ext
+
+
+def _image_pixel_size(data: bytes, fmt: str) -> tuple[int, int] | None:
+    try:
+        from PIL import Image
+        with Image.open(BytesIO(data), formats=[fmt]) as img:
+            w, h = img.size
+            return (int(w), int(h)) if w > 0 and h > 0 else None
+    except Exception:
+        return None
 
 
 def register_processor(key: str, factory: Callable[[], Processor]) -> None:
@@ -440,16 +502,239 @@ class Inputs:
                 query += f" AND ({order},e.id)<(?,?)"
                 args.extend((anchor[0], after))
             rows = c.execute("SELECT e.id,e.version,e.kind,e.confidence,e.occurred_at,e.time_basis,"
-                             "e.received_at,e.body,e.processor,r.id AS source_id,'directory' AS source_type,"
+                             "e.received_at,e.body,e.processor,r.id AS source_id,"
+                             "CASE WHEN r.id LIKE 'managed:%' THEN 'managed' ELSE 'directory' END AS source_type,"
                              "a.id AS asset_id,v.received_at AS imported_at,e.received_at AS processed_at"
                              + query + f" ORDER BY {order} DESC,e.id DESC LIMIT ?",
                              (*args, limit+1)).fetchall()
             items = [dict(row) for row in rows[:limit]]
             input_dimensions.attach(c, items)
+            if items:
+                versions = tuple({item["version"] for item in items})
+                slots = ",".join("?" for _ in versions)
+                meta_by_ver = {
+                    r[0][len(MANAGED_META_PREFIX):]: json.loads(r[1])
+                    for r in c.execute(
+                        f"SELECT key,value FROM ctx_state WHERE key IN ({slots})",
+                        tuple(f"{MANAGED_META_PREFIX}{v}" for v in versions),
+                    )
+                }
+                for item in items:
+                    meta = meta_by_ver.get(item["version"])
+                    if meta:
+                        item["submitted_by"] = meta.get("submitted_by", "")
+                        item["source_kind"] = meta.get("source_kind", "")
+                        item["origin"] = "user_confirmed" if item["kind"] == "confirmation" else meta.get("origin", "agent_submitted")
             cursor = items[-1]["id"] if len(rows) > limit else None
             for item in items:
                 _audit(c, "summary", item["id"], str(p.token_id))
             return {"items": items, "next": cursor, "available_dimensions": input_dimensions.available("image")}
+
+    def submit_managed_asset(
+        self,
+        principal: Principal,
+        *,
+        data_bytes: bytes,
+        filename_hint: str = "",
+        media_type: str = "",
+        source_kind: str = "reference",
+        note: str = "",
+        occurred_at: str | datetime | None = None,
+        time_basis: str = "unknown",
+        idempotency_key: str = "",
+        fact_id: int | None = None,
+        managed_dir: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """Accept a managed multimodal reference asset isolated from user local directories."""
+        self.require_enabled()
+        _ = filename_hint  # Never embed untrusted client filenames into filesystem paths or summaries.
+        if source_kind not in MANAGED_SOURCE_KINDS:
+            raise InvalidInput(f"source_kind 只能是 {sorted(MANAGED_SOURCE_KINDS)}")
+        if not isinstance(data_bytes, (bytes, bytearray)) or not 0 < len(data_bytes) <= MAX_BYTES:
+            raise InvalidInput(f"参考资料大小须在 1 到 {MAX_BYTES} 字节之间")
+        raw = bytes(data_bytes)
+        fmt, ext = _image_header(raw, media_type)
+        clean_note = str(note or "").strip()
+        if len(clean_note) > 2000:
+            raise InvalidInput("note 最多 2000 字")
+        idem_key = str(idempotency_key or "").strip()
+        if len(idem_key) > 128:
+            raise InvalidInput("idempotency_key 最多 128 字符")
+        explicit_occ: str | None = None
+        explicit_dt: datetime | None = None
+        if occurred_at is None or occurred_at == "":
+            if time_basis not in ("unknown", ""):
+                raise InvalidInput("未知时间不能声明时间依据")
+            explicit_basis = "unknown"
+        else:
+            if isinstance(occurred_at, datetime):
+                if occurred_at.utcoffset() is None or occurred_at.microsecond % 1000:
+                    raise InvalidInput("请提供带时区的 ISO 8601 时间，精度最高为毫秒")
+                explicit_dt = occurred_at
+                explicit_occ = to_iso(occurred_at)
+            else:
+                explicit_occ = _timestamp(str(occurred_at))
+                explicit_dt = datetime.fromisoformat(explicit_occ)
+            if time_basis not in ("capture", "metadata", "user"):
+                raise InvalidInput("提供发生时间时 time_basis 只能是 capture、metadata 或 user")
+            explicit_basis = time_basis
+
+        digest = hashlib.sha256(raw).hexdigest()
+        with self.store._lock:
+            c_ro = self.store._conn
+            current = verify_active_principal(self.store, c_ro, principal)
+            if current is None or current.bounded or (OWNER_SCOPE not in current.scopes and not has_scope(current, "memory:write")):
+                raise PermissionDenied("需要未限定项目的 memory:write 权限")
+            if fact_id is not None:
+                if int(fact_id) <= 0 or authorize_ref(self.store, c_ro, current, "fact", str(int(fact_id))) is None:
+                    raise PermissionDenied("关联事实不存在或无权限", code="not_found")
+            if idem_key:
+                row = c_ro.execute("SELECT value FROM ctx_state WHERE key=?", (f"{IDEM_PREFIX}{current.name}\x00{idem_key}",)).fetchone()
+                if row:
+                    saved = json.loads(row[0])
+                    if saved["digest"] != digest:
+                        raise InvalidInput("idempotency_key 冲突：相同幂等键不能提交不同内容", code="idempotency_conflict")
+                    return {**saved["response"], "deduplicated": True}
+
+        meta_finding = (get_processor(Metadata.key) or Metadata()).describe(raw)
+        pixel_size = _image_pixel_size(raw, fmt)
+        ocr_text = ""
+        processors = [Metadata.key]
+        ocr_proc = get_processor(RapidOCRProcessor.key)
+        if ocr_proc is not None:
+            try:
+                ocr_finding = ocr_proc.describe(raw)
+                if ocr_finding.body and ocr_finding.body != "OCR: 无可识别文字":
+                    ocr_text = ocr_finding.body
+                    processors.append(RapidOCRProcessor.key)
+            except Exception:
+                pass
+
+        eff_occ = explicit_occ if explicit_occ is not None else (to_iso(meta_finding.occurred_at) if meta_finding.occurred_at else None)
+        eff_basis = explicit_basis if explicit_occ is not None else meta_finding.time_basis
+        dims_to_save = dict(meta_finding.dimensions)
+        if explicit_dt is not None:
+            dims_to_save.update(photo_time.fields(explicit_dt, explicit_basis))
+
+        base_dir = Path(managed_dir) if managed_dir is not None else (self.store.db_path.parent / "inputs" / "managed")
+        base_dir.mkdir(parents=True, exist_ok=True)
+        base_dir = base_dir.resolve(strict=True)
+        dir_stat = base_dir.stat()
+        rel_name = f"{digest}{ext}"
+        dest = base_dir / rel_name
+        if not dest.exists():
+            tmp_dest = base_dir / f".tmp-{_id()}{ext}"
+            tmp_dest.write_bytes(raw)
+            os.replace(tmp_dest, dest)
+        file_stat = dest.stat()
+        identity = f"{file_stat.st_dev}:{file_stat.st_ino}"
+
+        size_hint = f" · {pixel_size[0]}x{pixel_size[1]}" if pixel_size else ""
+        parts = [f"[{source_kind}] {meta_finding.body}{size_hint} · by {current.name} (agent_submitted)"]
+        if clean_note:
+            parts.append(clean_note)
+        if ocr_text:
+            parts.append(ocr_text)
+        body = "\n".join(parts)
+        processor_label = "+".join(processors)
+        now_iso = _now()
+
+        with self.store._tx() as c:
+            current = verify_active_principal(self.store, c, principal)
+            if current is None or current.bounded or (OWNER_SCOPE not in current.scopes and not has_scope(current, "memory:write")):
+                raise PermissionDenied("需要未限定项目的 memory:write 权限")
+            if idem_key:
+                row = c.execute("SELECT value FROM ctx_state WHERE key=?", (f"{IDEM_PREFIX}{current.name}\x00{idem_key}",)).fetchone()
+                if row:
+                    saved = json.loads(row[0])
+                    if saved["digest"] != digest:
+                        raise InvalidInput("idempotency_key 冲突：相同幂等键不能提交不同内容", code="idempotency_conflict")
+                    return {**saved["response"], "deduplicated": True}
+
+            conflict = c.execute("SELECT id FROM input_roots WHERE path=? AND id!=?", (str(base_dir), MANAGED_ROOT_ID)).fetchone()
+            if conflict:
+                raise InvalidInput("受管参考资料目录不能与本地目录重复")
+            existing_root = c.execute("SELECT * FROM input_roots WHERE id=?", (MANAGED_ROOT_ID,)).fetchone()
+            if existing_root is None:
+                c.execute(
+                    "INSERT INTO input_roots(id,path,device,inode,enabled,epoch) VALUES(?,?,?,?,1,0)",
+                    (MANAGED_ROOT_ID, str(base_dir), dir_stat.st_dev, dir_stat.st_ino),
+                )
+            elif not existing_root["enabled"]:
+                raise InvalidInput("受管参考资料库已暂停")
+
+            existing_asset = c.execute(
+                "SELECT id FROM input_assets WHERE root=? AND path=?", (MANAGED_ROOT_ID, rel_name),
+            ).fetchone()
+            asset_id = existing_asset["id"] if existing_asset else _id()
+            c.execute(
+                "INSERT INTO input_assets(id,root,path,identity,present) VALUES(?,?,?,?,1)"
+                " ON CONFLICT(id) DO UPDATE SET identity=excluded.identity,present=1",
+                (asset_id, MANAGED_ROOT_ID, rel_name, identity),
+            )
+            c.execute("INSERT OR IGNORE INTO input_versions VALUES(?,?,?,?,?)", (_id(), asset_id, digest, len(raw), now_iso))
+            version_id = c.execute("SELECT id FROM input_versions WHERE asset=? AND digest=?", (asset_id, digest)).fetchone()[0]
+            c.execute("UPDATE input_assets SET current_version=? WHERE id=?", (version_id, asset_id))
+
+            event_id = _id()
+            c.execute(
+                "INSERT INTO input_events(id,version,kind,processor,occurred_at,time_basis,confidence,received_at,body,replaces)"
+                " VALUES(?,?,?,?,?,?,?,?,?,NULL)",
+                (event_id, version_id, "observation", processor_label, eff_occ, eff_basis, None, now_iso, body),
+            )
+            input_dimensions.save(c, event_id, dims_to_save)
+            meta_payload = {
+                "submitted_by": current.name,
+                "source_kind": source_kind,
+                "origin": "agent_submitted",
+                "processor": processor_label,
+                "size": list(pixel_size) if pixel_size else None,
+            }
+            c.execute(
+                "INSERT OR REPLACE INTO ctx_state(key,value) VALUES(?,?)",
+                (f"{MANAGED_META_PREFIX}{version_id}", json.dumps(meta_payload, ensure_ascii=False)),
+            )
+            link_id = None
+            if fact_id is not None:
+                link_id = _id()
+                c.execute(
+                    "INSERT INTO evidence_links(id,src_kind,src_id,dst_kind,dst_id,relation,origin,state,note,created_at,actor)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+                    " ON CONFLICT(src_kind,src_id,dst_kind,dst_id,relation) DO UPDATE SET"
+                    " state='confirmed',note=CASE WHEN excluded.note!='' THEN excluded.note ELSE evidence_links.note END",
+                    (link_id, "fact", str(int(fact_id)), "input_event", event_id, "references", "agent", "confirmed", clean_note, now_iso, current.name),
+                )
+                link_id = c.execute(
+                    "SELECT id FROM evidence_links WHERE src_kind='fact' AND src_id=? AND dst_kind='input_event' AND dst_id=? AND relation='references'",
+                    (str(int(fact_id)), event_id),
+                ).fetchone()[0]
+            response = {
+                "source_id": MANAGED_ROOT_ID,
+                "source_type": "managed",
+                "asset_id": asset_id,
+                "version_id": version_id,
+                "event_id": event_id,
+                "digest": digest,
+                "source_kind": source_kind,
+                "submitted_by": current.name,
+                "origin": "agent_submitted",
+                "processor": processor_label,
+                "occurred_at": eff_occ,
+                "time_basis": eff_basis,
+                "body": body,
+                "dimensions": dims_to_save,
+                "deduplicated": False,
+            }
+            if fact_id is not None:
+                response["fact_id"] = int(fact_id)
+                response["link_id"] = link_id
+            if idem_key:
+                c.execute(
+                    "INSERT OR REPLACE INTO ctx_state(key,value) VALUES(?,?)",
+                    (f"{IDEM_PREFIX}{current.name}\x00{idem_key}", json.dumps({"digest": digest, "response": response}, ensure_ascii=False)),
+                )
+            _audit(c, "submit_managed", event_id, current.name)
+            return response
 
     def original(self, p, event):
         with self.store._tx() as c:
@@ -486,6 +771,19 @@ class Inputs:
             if when:
                 input_dimensions.save(c, key, photo_time.fields(datetime.fromisoformat(occurred_at), "user"))
             c.execute("INSERT INTO input_links SELECT ?,segment,fact FROM input_links WHERE event=?", (key, event))
+            for link in c.execute(
+                "SELECT src_kind,src_id,dst_kind,dst_id,relation,origin,state,note,created_at,actor FROM evidence_links"
+                " WHERE (src_kind='input_event' AND src_id=?) OR (dst_kind='input_event' AND dst_id=?)",
+                (event, event),
+            ).fetchall():
+                src_id = key if (link["src_kind"] == "input_event" and link["src_id"] == event) else link["src_id"]
+                dst_id = key if (link["dst_kind"] == "input_event" and link["dst_id"] == event) else link["dst_id"]
+                c.execute(
+                    "INSERT OR IGNORE INTO evidence_links(id,src_kind,src_id,dst_kind,dst_id,relation,origin,state,note,created_at,actor)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (_id(), link["src_kind"], src_id, link["dst_kind"], dst_id, link["relation"],
+                     link["origin"], link["state"], link["note"], link["created_at"], link["actor"]),
+                )
             if segment is not None:
                 c.execute("INSERT OR IGNORE INTO input_links(event,segment) VALUES(?,?)", (key, segment))
             if fact is not None:

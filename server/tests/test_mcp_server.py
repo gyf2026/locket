@@ -80,6 +80,9 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         "list_sources",
         "list_input_events",
         "read_input_original",
+        "submit_reference",
+        "link_evidence",
+        "list_linked_evidence",
         "ack_sync_status",
         "report",
         "query_facts",
@@ -92,6 +95,8 @@ async def test_tools_listed(service: MemoryService, store: Store) -> None:
         "confirm_fact",
         "update_fact",
         "delete_fact",
+        "get_insights",
+        "respond_insight",
     }
 
 

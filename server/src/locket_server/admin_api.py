@@ -424,7 +424,21 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/features", lambda p, b: a.set_features(
             p, _list(b, "scenes"), _list(b, "enabled"), _list(b, "narrators"))),
         ("POST", "/narrate", lambda p, b: a.narrate(p, _str(b, "text"))),
-        ("GET", "/inputs", lambda p, b: {"items": a.input_sources(p)}),
+        ("GET", "/inputs", lambda p, b: a.list_input_roots(p)),
+        ("POST", "/inputs", lambda p, b: a.register_input_root(p, _str(b, "path") or "")),
+        ("GET", "/evidence/links", lambda p, b: a.list_evidence_links(p, _str(b, "kind") or "", _str(b, "id") or "")),
+        ("POST", "/evidence/links", lambda p, b: a.create_evidence_link(
+            p,
+            _str(b, "src_kind") or "",
+            _str(b, "src_id") or "",
+            _str(b, "dst_kind") or "",
+            _str(b, "dst_id") or "",
+            relation=_str(b, "relation") or "references",
+            note=_str(b, "note") or "",
+        )),
+        ("GET", "/insights", lambda p, b: a.list_insights(
+            p, entity_id=_query_opt_int(b, "entity_id"), limit=_query_opt_int(b, "limit") or 10,
+        )),
         ("POST", "/merge", lambda p, b: a.set_merge(p, _bool(b, "enabled"), b.get("min_similarity"))),
         ("POST", "/network", lambda p, b: a.set_network(p, bool(_bool(b, "enabled")))),
         # 语音识别
@@ -671,6 +685,64 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
                          merge_candidate_confirm, methods=["POST"], include_in_schema=False)
     router.add_api_route("/api/admin/context/merge_candidates/{candidate_id}/reject",
                          merge_candidate_reject, methods=["POST"], include_in_schema=False)
+
+    @router.post("/api/admin/inputs/events/{event_id}/confirm", include_in_schema=False)
+    async def input_event_confirm(request: Request, event_id: str) -> Response:
+        return await _call(
+            request, store,
+            lambda p, b: admin.confirm_input_event(p, event_id, _str(b, "text") or "", occurred_at=_str(b, "occurred_at")),
+            True,
+        )
+
+    @router.post("/api/admin/inputs/{root_id}/scan", include_in_schema=False)
+    async def input_root_scan(request: Request, root_id: str) -> Response:
+        return await _call(request, store, lambda p, _: admin.scan_input_root(p, root_id), True)
+
+    @router.post("/api/admin/inputs/{root_id}/toggle", include_in_schema=False)
+    async def input_root_toggle(request: Request, root_id: str) -> Response:
+        return await _call(
+            request, store, lambda p, b: admin.toggle_input_root(p, root_id, _bool_req(b, "enabled")), True,
+        )
+
+    @router.post("/api/admin/inputs/{root_id}/grant", include_in_schema=False)
+    async def input_root_grant(request: Request, root_id: str) -> Response:
+        def run(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+            actions = _list(b, "actions")
+            if actions is None:
+                raise InvalidInput("actions 应为字符串列表")
+            return admin.grant_input_root(p, root_id, _int(b, "token_id"), actions)
+
+        return await _call(request, store, run, True)
+
+    @router.delete("/api/admin/inputs/{root_id}", include_in_schema=False)
+    async def input_root_remove(request: Request, root_id: str) -> Response:
+        return await _call(request, store, lambda p, _: admin.remove_input_root(p, root_id), True)
+
+    @router.get("/api/admin/inputs/{root_id}/events", include_in_schema=False)
+    async def input_root_events(request: Request, root_id: str) -> Response:
+        return await _call(
+            request, store,
+            lambda p, b: admin.list_input_root_events(p, root_id, limit=clamp_limit(b.get("limit", 50))),
+            False,
+        )
+
+    @router.delete("/api/admin/evidence/links/{link_id}", include_in_schema=False)
+    async def evidence_link_delete(request: Request, link_id: str) -> Response:
+        return await _call(request, store, lambda p, _: admin.delete_evidence_link(p, link_id), True)
+
+    @router.post("/api/admin/insights/{insight_id}/respond", include_in_schema=False)
+    async def insight_respond(request: Request, insight_id: str) -> Response:
+        return await _call(
+            request, store,
+            lambda p, b: admin.respond_insight(
+                p,
+                insight_id,
+                _str(b, "action") or "",
+                reason=_str(b, "reason") or "",
+                suppressed_until=_str(b, "suppressed_until"),
+            ),
+            True,
+        )
 
     _add_binary(router, store, "/api/admin/voice/enroll", lambda p, raw, q: admin.enroll_voice(
         p, raw, q.get("label", ""), q.get("person", "")))
@@ -1098,7 +1170,7 @@ def _add_binary(
 def _add(
     router: APIRouter, store: Store, method: str, path: str, fn: Handler, max_body: int = MAX_BODY,
 ) -> None:
-    write = method == "POST"
+    write = method != "GET"
 
     async def endpoint(request: Request) -> Response:
         return await _call(request, store, fn, write, max_body=max_body)

@@ -141,7 +141,7 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
     fact_edit = any({f"{cat}:read", f"{cat}:write"} <= eff for cat in FACT_CATEGORIES)
     tools = ["get_my_permissions"]
     if any_read or "admin" in eff:
-        tools.extend(["get_status", "list_sources"])
+        tools.extend(["get_status", "list_sources", "list_linked_evidence"])
     if fact_read:
         tools.extend(["query_facts", "resolve_entity", "get_evidence", "list_changes"])
     if is_owner or "work:read" in eff:
@@ -154,6 +154,8 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
         tools.append("get_conversation")
     if fact_write:
         tools.append("report")
+    if has_any_write(p) or is_owner:
+        tools.append("link_evidence")
     if fact_edit:
         tools.append("update_fact")
     if is_owner or any_read or has_any_write(p) or schedule_cleanup:

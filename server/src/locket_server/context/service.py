@@ -75,6 +75,8 @@ class ContextService:
         now_fn: Callable[[], datetime] = utcnow,
         embedder: Any | None = None,
         resolver_weights: dict[str, float] | None = None,
+        images_enabled: Callable[[], bool] | None = None,
+        insights_enabled: Callable[[], bool] | None = None,
     ) -> None:
         self.store = store
         self.tz = tz
@@ -84,6 +86,25 @@ class ContextService:
         self.resolver = Resolver(self.repo, now_fn, weights=resolver_weights)
         # 是否有可用的整理模型;由 ContextOrganizer 维护,供材料状态接口展示。
         self.organizer_ready: bool = False
+        self.images_enabled: Callable[[], bool] = images_enabled or (lambda: True)
+        self.insights_enabled: Callable[[], bool] = insights_enabled or (lambda: True)
+
+    def _collect_linked_evidence(self, p: Principal, fact_ids: Iterable[int]) -> list[dict[str, Any]]:
+        unique_fids = list(dict.fromkeys(int(fid) for fid in fact_ids))
+        if not unique_fids:
+            return []
+        from ..evidence_graph import EvidenceGraph, SourceRef
+        graph = EvidenceGraph(self.store, images_enabled=self.images_enabled)
+        seen: set[tuple[str, str, str]] = set()
+        items: list[dict[str, Any]] = []
+        for fid in unique_fids:
+            for item in graph.resolve_linked(p, SourceRef("fact", str(fid)), images_enabled=self.images_enabled):
+                key = (str(item["link_id"]), str(item["kind"]), str(item["id"]))
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append({**item, "fact_id": fid})
+        return items
 
     # ---- 权限 ----
 
@@ -1209,6 +1230,7 @@ class ContextService:
             out["body"] = mat["body"]
         else:
             out["redacted"] = True
+        out["linked_evidence"] = self._collect_linked_evidence(p, visible_ids)
         return out
 
     # ---- 交接 ----
@@ -1286,6 +1308,20 @@ class ContextService:
         }
         if resolution is not None:
             out["resolution"] = resolution.as_dict()
+        hit_fact_ids = [
+            int(h["id"])
+            for k in ("goal", "decisions", "blockers", "next", "recent_progress", "completed", "disputed")
+            for h in out[k]  # type: ignore[attr-defined]
+        ]
+        out["linked_evidence"] = self._collect_linked_evidence(p, hit_fact_ids)
+        if self.insights_enabled():
+            from ..insights import InsightEngine
+            out["clues"] = InsightEngine(
+                self.store,
+                enabled=self.insights_enabled,
+                now_fn=self._now,
+                images_enabled=self.images_enabled,
+            ).clues_for_handoff(p, ent_id, limit=5)
         out["gaps"] = self._gaps([h for k in ("goal", "decisions", "blockers", "next", "recent_progress")
                                   for h in out[k]], vis, project)  # type: ignore[arg-type]
         self._metric("get_handoff", p, "resolved", sum(len(v) for v in out.values() if isinstance(v, list)), out, t0,

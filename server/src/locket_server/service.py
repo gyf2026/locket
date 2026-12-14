@@ -1389,6 +1389,13 @@ class MemoryService:
                 perms["allowed_tools"].append("list_input_events")
                 if any(row["action"] == "original" for row in grants):
                     perms["allowed_tools"].append("read_input_original")
+        if self.feature_enabled("images") and not p.bounded and has_scope(p, "memory:write"):
+            perms["allowed_tools"].append("submit_reference")
+        if self.feature_enabled("insights"):
+            if has_any_read(p):
+                perms["allowed_tools"].append("get_insights")
+            if has_scope(p, "owner") or has_scope(p, "admin") or has_scope(p, "review:manage") or has_any_write(p):
+                perms["allowed_tools"].append("respond_insight")
         if p.projects is not None:
             access["project_names"] = {str(r["id"]): r["canonical_name"] for r in self.store._query(
                 "SELECT id,canonical_name FROM ctx_entities WHERE kind='project' AND status='active'"
