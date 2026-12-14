@@ -202,7 +202,9 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
   - `sensitive:edit`：允许修改、改标敏感标记或删除敏感事实。
 - 确认/修改/删除权限：确认（`confirm`）需 `admin`（或本人）+ 对应类别 `*:read` + `*:write`；修改、删除还要求对应类别读写，敏感事实另需 `sensitive:read` + `sensitive:edit`。普通令牌上报的观察经整理后默认 `proposed`。
 
-### 网页校对与失败恢复（1.5.16）
+### 网页校对与失败恢复
+
+- 单条忽略与恢复（未发布）。管理员通过 `POST /api/admin/context/materials/ignore` 或 `POST /api/admin/context/materials/restore` 提交 `{"id":123}`。仅失败材料可以忽略，响应的 `changed` 表示状态是否改变。忽略保留原始材料和失败原因，取消计划中的重试，并排除主动重试和批量重试。恢复只重新显示提醒。状态接口的 `failed` 不含已忽略项，`ignored` 单独计数。传入 `ignored=1` 查看已忽略列表，`offset` 用于翻页，每页最多 10 条。
 
 - 管理接口前缀为 \`/api/admin/context\`。旧的 \`POST /review/reject_all\` 已移除，旧页面需刷新。通过 \`GET /review\` 获取当前页，对有 \`version\` 的待处理项按类型提交 \`POST /review/reject_selected\`，例如 \`{"items":[{"kind":"transcript","id":123,"version":"从列表原样取值"}]}\`。仅支持 1–60 项，类型为 \`transcript\` 或 \`fact\`。事实仅允许无冲突、非敏感的提议笔记或事件。返回 \`total\` 和 \`skipped\`，已处理、版本不符和已隐藏的记录跳过。
 - 普通转写修正只更新阅读版，保留原始转写。自动校对出现在处理历史中。升级时可明确识别的旧轻微建议转入已忽略，不写入阅读版，也不参与人工反馈学习。
@@ -213,15 +215,15 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | MCP 工具 | 所需权限 | 契约说明 |
 |---|---|---|
 | `get_my_permissions` | 无需额外权限 | 返回细粒度权限矩阵（含 `sensitive`）、`allowed_tools`、`sync_policy`、`policy_version`、`pending_actions` 与 `instructions`。 |
-| `get_status` / `list_sources` | 任意 `*:read` 或 `admin` | 服务运行状态与记忆来源列表（offset 分页）。 |
-| `ack_sync_status` | 首次全量读取需要 `admin` 和数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write`，撤权后仍可单独确认停用既有定时任务。 | 首次全量读取用 `initial_full_sync` 下发。历史补报用 `initial_history_backfill` 下发配置的时间窗和写入类别，完成后传 `mode="initial_history_backfill"` 单独确认。控制台创建和编辑接入可设置 `sync_policy.history_backfill_days`（默认 30，范围 1–3650）。修改天数会重新下发一次补报待办。 |
+| `get_status` / `list_sources` | 分类读取、`system:read` 或 `admin` | 普通接入只返回运行标志、版本（如有），来源列表为空。 |
+| `ack_sync_status` | 首次全量读取需要 `sync:initial` 或 `admin`，并需要数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write`，撤权后仍可单独确认停用既有定时任务。 | 首次全量读取用 `initial_full_sync` 下发。历史补报用 `initial_history_backfill` 下发配置的时间窗和写入类别，完成后传 `mode="initial_history_backfill"` 单独确认。控制台创建和编辑接入可设置 `sync_policy.history_backfill_days`（默认 30，范围 1–3650）。修改天数会重新下发一次补报待办。 |
 | `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` **一律先写成待整理材料**（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。返回 `material_id` 与 `organize='pending'`（返回值，不是入参）。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。会话上报：`report_kind="conversation"` 时按规范提供 `session_title`。缺少标题仍接收，返回 `warnings[].code="missing_session_title"`。有稳定 `session_id` 时按 ID 归组；只有标题时在同一 Agent 下按标题归组；缺少会话线索时由整理模型判断是否能匹配已有会话。整理模型生成给用户看的摘要；跨会话汇总用 `report_kind="general"` 并省略会话字段。 |
 | `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
 | `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |
 | `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查调用方可见事实的原文片段（`snippet`）与材料元信息（`fact_ids`、`organize_state` 等）。跨类别/跨敏感的事实既不列出、也不经正文泄漏；只有该材料下全部事实都可见时才附完整 `body`，否则标 `redacted`。无权与不存在均返回 `not_found`。 |
 | `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复项目目标、有效决定、阻塞、下一步、近期进展、已完成与待核对冲突。有 `commitments:read` 时纳入关联待办，敏感待办另需 `sensitive:read`。 |
 | `list_changes` | 任意 `*:read` | 增量读取事实状态变化。处理后保存 `next_cursor`，后续用 `cursor` 续读。 |
-| `confirm_fact` | `admin`（或本人）+ 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 确认（`confirm`）或驳回（`reject`）提议事实；确认会解决冲突的旧记录，驳回可恢复原记录。已确认事实只有本人在网页或 `admin` 可改。 |
+| `confirm_fact` | `review:manage` 或 `admin`（或本人）+ 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 确认（`confirm`）或驳回（`reject`）提议事实；确认会解决冲突的旧记录，驳回可恢复原记录。已确认事实只有本人在网页或 `admin` 可改。 |
 | `update_fact` | 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 修改 `statement`、`due_at`、`state`（`done`/`cancelled` 等）、`sensitivity`，记录到 `ctx_fact_edits`。已确认事实的内容仅本人或 `admin` 可改。 |
 | `delete_fact` | `delete:own` 或 `admin + delete:any`，且对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 永久删除事实并清理 FTS5/向量及无引用的非 pending 材料。 |
 | `search_transcript` | `transcript:read` | 按关键词同时匹配当前校对文本与原始转写，可按来源及发生时间筛选。响应展示校对文本，并用 `original_text` 保留原文。 |
@@ -248,3 +250,12 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 - 验证连接（WP7）：`GET/POST /api/admin/connections/verify` 回显真实 `principal`、`scopes`、`effective_scopes`、`allowed_tools`、`categories`、`delete`、`admin`（POST 可传 `token` 验证任意接入）。
 - 孤儿清理（WP6）：`POST /api/admin/connections/cleanup_orphans` 清理同一 `client` + `via=local` 的重复本机接入令牌。
 - 控制台会话与密码（WP10）：`GET /api/admin/session`（返回 `can_delete_day`、`password_set`）、`POST /api/admin/session/login`、`POST /api/admin/session/logout`、`POST /api/admin/session/set-password`（首次设置仅限本机回环；设置后本机回环也需登录会话或 `admin` 令牌）。
+
+## v1.6.0 接入授权
+
+- 本人可用 `GET /api/admin/agents/access?name=...` 获取项目、接入状态、MCP 调用统计和指定接入的明细。POST 同路径时提交 `name`、`token_id` 和当前 `revision`。可分别修改 `pause`（hour、day、manual、resume）、`expires_at`（UTC 或 null）、`projects`（项目实体 ID 到 read 或 write 的映射，null 不限制，空对象不允许任何项目）。设置项目前需撤销 admin。新接入默认不限制项目，应在交付令牌前设置范围。
+- 本人可用 `GET /api/admin/agents/sharing?id=事实ID` 查看共享范围。POST 同路径提交 `id` 和 `tokens`。null 沿用分类权限与项目限制，空数组仅本人可见，其他数组为允许的令牌 ID。共享不会增加分类或敏感权限，也不会撤回客户端已有副本。
+- 项目受限或存在未共享事实时，禁止未分区原文、会话、历史汇总与全局管理接口。依据只返回授权事实 ID 与元数据。项目限制要求事实涉及的所有项目均在范围内，独立画像按分类授权。使用 `report` 时项目受限接入须传结构化 items，每项仅绑定一个可写项目实体，独立画像可省略实体。项目事实直接以 proposed 入库。
+- `sync:initial` 仅下发一次授权范围内的基线任务，完成确认后收回。它不扩展读取范围。`review:manage` 可在已有读写权限内审核事实。`project:manage` 配合项目读写权限允许 rename_project 与 merge_projects，合并需 confirm=true。`device:manage` 支持暂停或恢复收音、列出输入设备、列出和批准或移除设备。`system:read` 允许读取完整状态与来源。管理事件流仍需 admin 和分类读取权限，每轮重新鉴权。
+- 每次工具调用验证令牌。支持长连接的客户端可接收策略通知，普通调用也可携带 `_locket_update`。无状态调用按令牌记录版本。工具目录描述服务能力，实际权限见 `get_my_permissions` 的 `allowed_tools` 与 `access`。旧版 stdio 进程须重启加载升级代码。
+- 使用统计始于升级后的 MCP 调用，明细保留 30 天，最多记录 20 个结果标识，不保存调用参数或返回正文。最后使用时间独立保留。

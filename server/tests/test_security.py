@@ -185,7 +185,10 @@ def test_db_encryption_reports_capability_and_degrades_safely(tmp_path: Path) ->
 
     key = db_crypto.load_or_create_key(tmp_path)
     assert key and (tmp_path / ".dbkey").exists()
-    assert (tmp_path / ".dbkey").stat().st_mode & 0o777 == 0o600
+    assert db_crypto.load_or_create_key(tmp_path) == key
+    # Windows stat reports the read-only attribute, not POSIX owner/group/other bits.
+    if os.name == "posix":
+        assert (tmp_path / ".dbkey").stat().st_mode & 0o777 == 0o600
 
     result = db_crypto.encrypt_database(tmp_path / "empty.sqlite3", tmp_path, tmp_path / "backups")
     if not cap["available"]:

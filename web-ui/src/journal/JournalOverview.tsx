@@ -1,3 +1,4 @@
+import { MaterialFailures } from "./MaterialFailures";
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowRight, ClipboardCheck, FileAudio, FolderGit2, ListTodo, PenLine, Sparkles } from "lucide-react";
 import { Banner } from "../components/Banner";
@@ -61,20 +62,6 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
   const [data, setData] = useState<OverviewResults>({});
   const [loadState, setLoadState] = useState<"loading" | "ready" | "failed">("loading");
   const [refresh, setRefresh] = useState(0);
-  const [failedMaterials, setFailedMaterials] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    const check = async () => {
-      try {
-        const stats = await apiGet<{ failed: number }>("/api/admin/context/materials/status?counts=1", controller.signal);
-        if (!controller.signal.aborted) setFailedMaterials(stats.failed);
-      } catch { /* The next refresh can recover. */ }
-    };
-    void check();
-    const timer = window.setInterval(check, 60_000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [active, refreshSignal, refresh]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -245,10 +232,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
           {onOpenQuickNote && <Button size="sm" variant="primary" onClick={onOpenQuickNote}><PenLine className="h-4 w-4" aria-hidden="true" />{t("记一条")}</Button>}
         </div>
       </header>
-      {failedMaterials > 0 && <Banner tone="warn" actions={
-        <Button size="sm" onClick={() => navigateTo("#/journal/context?tab=facts")}>{t("查看并重试")}</Button>}>
-        {t("{0} 条材料整理失败，原始记录已保留。", failedMaterials)}
-      </Banner>}
+      <MaterialFailures refreshSignal={refreshSignal} />
       {loadState === "failed" && <Banner tone="warn"
         actions={<Button size="sm" onClick={() => setRefresh((n) => n + 1)}>{t("重试")}</Button>}>{t("部分概要内容加载失败")}</Banner>}
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">

@@ -79,7 +79,10 @@ def _reports(service: MemoryService, p: Principal) -> tuple[str, list[Any]]:
 
 
 def _require(service: MemoryService, p: Principal) -> None:
-    service._require(p, "admin")
+    if "project:manage" in p.scopes and not p.bounded:
+        service._require(p, "work:write")
+    else:
+        service._require(p, "admin")
     service._require(p, "work:read")
 
 

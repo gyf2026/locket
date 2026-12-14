@@ -544,6 +544,8 @@ def compute_policy_version(
     payload = {
         "server_version": server_version,
         "scopes": sorted(scopes),
+        "access": sync_cfg.get("access"),
+        "access_revision": sync_cfg.get("access_revision", 0),
         "sync_on_turn": bool(sync_cfg.get("sync_on_turn")),
         "sync_scheduled": bool(sync_cfg.get("sync_scheduled")),
         # Refresh agents that saw the revoked policy before it included the cleanup action.
@@ -614,7 +616,7 @@ def build_initial_sync_plan(scopes: Iterable[str]) -> dict[str, Any]:
         "write_scopes": write_scopes,
         "read_tools": list(dict.fromkeys(read_tools)),
         "baseline_read_scopes": sorted(f"{cat}:read" for cat in read_scopes),
-        "full_sync_enabled": (is_owner or "admin" in eff) and bool(read_scopes),
+        "full_sync_enabled": (is_owner or "admin" in eff or "sync:initial" in eff) and bool(read_scopes),
     }
 
 

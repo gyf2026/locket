@@ -1,3 +1,4 @@
+import { MaterialFailures } from "./MaterialFailures";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -30,27 +31,13 @@ import { useI18n } from "../i18n";
 import { ApiError, apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
+import { FactSharing } from "../console/AgentAccess";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { factDisplayText, factMemoryKind, memoryTone } from "./journalContent";
 
 export interface ContextViewProps {
   params?: URLSearchParams;
   refreshSignal?: number;
-}
-
-interface MaterialsStatus {
-  pending: number;
-  done: number;
-  failed: number;
-  failed_samples: Array<{
-    id: number;
-    source_type: string;
-    source_client: string;
-    occurred_at: string;
-    error: string;
-    retry_at?: string;
-    preview: string;
-  }>;
 }
 
 type ContextTab = "facts" | "handoff" | "entities" | "metrics";
@@ -434,9 +421,6 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const [initialUrl] = useState(() => readUrlState(params));
 
   const [tab, setTab] = useState<ContextTab>(initialUrl.tab);
-  const [matStatus, setMatStatus] = useState<MaterialsStatus | null>(null);
-  const [retryingFailed, setRetryingFailed] = useState(false);
-
   // ---- Facts tab state ----
   // 输入框里的是草稿；停手约 300ms 后才提交成 factsQuery，请求只认已提交的那份。
   const [queryText, setQueryText] = useState(initialUrl.factsQuery.q);
@@ -797,32 +781,10 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     setEntitiesReload((n) => n + 1);
   };
 
-  const loadMaterialsStatus = useCallback(async () => {
-    try {
-      const res = await apiGet<MaterialsStatus>("/api/admin/context/materials/status");
-      setMatStatus(res);
-    } catch {
-      // Optional status bar; ignore transient failure
-    }
-  }, []);
-
-  const handleRetryFailedMaterials = async (id?: number) => {
-    setRetryingFailed(true);
-    try {
-      const res = await apiPost<{ retried: number }>("/api/admin/context/retry_failed", id ? { id } : {});
-      toast(t("已重置 {0} 条失败材料为待整理", res.retried));
-      await loadMaterialsStatus();
-    } catch (err) {
-      showError(err);
-    } finally {
-      setRetryingFailed(false);
-    }
-  };
-
   // 隐藏视图不响应刷新信号：只记下欠账，切回前台再补拉一次；单纯切回前台不重拉。
   const refreshGate = useRef({ active: viewActive, signal: refreshSignal, pending: false });
 
-  // 页签级加载：材料状态、合并候选、项目列表；刷新信号变化时再静默补拉当前页签的数据。
+  // 页签级加载：合并候选、项目列表；刷新信号变化时再静默补拉当前页签的数据。
   useEffect(() => {
     const gate = refreshGate.current;
     const becameActive = viewActive && !gate.active;
@@ -840,7 +802,6 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     gate.pending = false;
     if (becameActive && !catchUp) return;
     const refreshOnly = signalChanged || catchUp;
-    void loadMaterialsStatus();
     if (tab === "facts") {
       void loadMergeCandidates();
       if (refreshOnly) void loadFacts(factsQueryRef.current, "", false, true);
@@ -856,7 +817,6 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     tab,
     refreshSignal,
     viewActive,
-    loadMaterialsStatus,
     loadMergeCandidates,
     loadFacts,
     loadProjects,
@@ -1208,6 +1168,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 {fmtTime(fact.due_at, lang)}
               </span>
             )}
+            <FactSharing id={fact.id} />
             <HideMemoryButton id={`fact:${fact.id}`} label={factDisplayText(fact, t("记忆"))} />
           </div>
         </div>
@@ -1462,39 +1423,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         />
       </div>
 
-      {matStatus && (matStatus.pending > 0 || matStatus.failed > 0) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/50 px-3.5 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2 text-[var(--text-primary)]">
-            {matStatus.pending > 0 && <Badge tone="warn">{t("待整理 {0}", matStatus.pending)}</Badge>}
-            {matStatus.failed > 0 && <Badge tone="bad">{t("整理失败 {0}", matStatus.failed)}</Badge>}
-            {matStatus.failed > 0 && matStatus.failed_samples[0]?.error && (
-              <span className="text-[var(--text-muted)]">{matStatus.failed_samples[0].error}</span>
-            )}
-          </div>
-          {matStatus.failed > 0 && (
-            <Button size="sm" disabled={retryingFailed} onClick={() => void handleRetryFailedMaterials()}>
-              <RefreshCw className={`h-3.5 w-3.5 ${retryingFailed ? "animate-spin" : ""}`} aria-hidden="true" />
-              <span>{t("重试失败材料")}</span>
-            </Button>
-          )}
-        </div>
-      )}
-
-      {matStatus && matStatus.failed_samples.length > 0 && <details>
-        <summary className="cursor-pointer text-sm">{t("最近整理失败的材料")}</summary>
-        {matStatus.failed_samples.map(sample => <div key={sample.id}
-          className="flex flex-wrap items-center justify-between gap-2 border-b py-3 text-sm">
-          <div className="min-w-0 flex-1 break-words">
-            <p>{sample.source_client} · {new Date(sample.occurred_at).toLocaleString()}</p>
-            <p>{sample.preview}</p>
-            <p className="text-xs text-[var(--text-muted)]">{sample.error}</p>
-            {sample.retry_at && <p>{t("预计自动重试时间：{0}", new Date(sample.retry_at).toLocaleString())}</p>}
-          </div>
-          <Button size="sm" disabled={retryingFailed} onClick={() => void handleRetryFailedMaterials(sample.id)}>
-            {t("重试")}
-          </Button>
-        </div>)}
-      </details>}
+      <MaterialFailures context refreshSignal={refreshSignal} />
 
       {tab === "facts" && (
         <div className="space-y-3">

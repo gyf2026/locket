@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS ctx_materials (
     granted_scopes TEXT NOT NULL DEFAULT '[]',
     reported_items TEXT NOT NULL DEFAULT '[]'
 );
+CREATE TABLE IF NOT EXISTS ctx_material_ignores (
+    material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    ignored_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ctx_material_retries (
     material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
     attempts INTEGER NOT NULL,

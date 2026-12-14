@@ -358,3 +358,54 @@ def test_transient_retry_is_bounded_and_manual_retry_is_scoped(svc):
     org.chat = FakeChat({"items": []})
     assert org.run_once()["organized"] == 1
     assert svc.material_stats(org.principal)["failed"] == 1
+
+
+def test_dismissed_failure_survives_restart_and_skips_all_retries(svc):
+    from locket_server.service import InvalidInput, PermissionDenied
+
+    first = svc.report(A, text="保留原文甲")["material_id"]
+    second = svc.report(A, text="保留原文乙")["material_id"]
+    org = ContextOrganizer(svc, FakeChat(LLMError("无法连接 example: ConnectError")))
+    owner = org.principal
+    assert not svc.set_material_ignored(owner, first, ignored=True)["changed"]
+    assert org.run_once()["failed"] == 2
+    with pytest.raises(PermissionDenied):
+        svc.set_material_ignored(A, first, ignored=True)
+    for bad in [True, None, 0, 1.5, "1"]:
+        with pytest.raises(InvalidInput):
+            svc.set_material_ignored(owner, bad, ignored=True)
+    assert svc.set_material_ignored(owner, first, ignored=True)["changed"]
+    assert not svc.set_material_ignored(owner, first, ignored=True)["changed"]
+    assert not svc.repo.q("SELECT * FROM ctx_material_retries WHERE material_id = ?", (first,))
+    db, audio = svc.store.db_path, svc.store.audio_dir
+    svc.store.close()
+    with closing(Store(db, audio)) as store:
+        ctx = ContextService(store, TZ, now_fn=lambda: NOW)
+        org = ContextOrganizer(ctx, FakeChat({"items": []}))
+        stats = ctx.material_stats(owner, counts_only=True)
+        assert stats["failed"] == 1 and stats["ignored"] == 1 and "failed_samples" not in stats
+        assert [row["id"] for row in ctx.material_stats(owner)["failed_samples"]] == [second]
+        assert ctx.material_stats(owner, ignored=True)["failed_samples"][0]["preview"] == "保留原文甲"
+        assert ctx.retry_failed_materials(owner, first)["retried"] == 0
+        assert ctx.retry_failed_materials(owner)["retried"] == 1
+        assert org.retry_failed() == 0
+        assert org.run_once()["organized"] == 1
+        assert ctx.material_stats(owner)["failed"] == 0
+        assert ctx.set_material_ignored(owner, first, ignored=False)["changed"]
+        assert ctx.material_stats(owner)["failed"] == 1
+        assert org.run_once()["organized"] == 0
+        assert ctx.retry_failed_materials(owner, first)["retried"] == 1
+        assert org.run_once()["organized"] == 1
+
+
+def test_ignored_failures_do_not_hide_older_pages(svc):
+    for i in range(11):
+        svc.report(A, text=f"材料 {i}")
+    org = ContextOrganizer(svc, FakeChat(LLMError("invalid")))
+    assert org.run_once(limit=11)["failed"] == 11
+    owner = org.principal
+    last = svc.material_stats(owner, offset=10)
+    assert len(last["failed_samples"]) == 1
+    svc.set_material_ignored(owner, last["failed_samples"][0]["id"], ignored=True)
+    assert svc.material_stats(owner, offset=10)["offset"] == 0
+    assert len(svc.material_stats(owner)["failed_samples"]) == 10

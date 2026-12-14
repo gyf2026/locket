@@ -78,7 +78,10 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
             p, project=str(b.get("project") or ""), entity_id=_i(b, "entity_id"))),
         ("GET", "/context/duplicates", lambda p, b: c.duplicate_suspects(p)),
         ("GET", "/context/metrics", lambda p, b: c.metrics_summary(p, _i(b, "days", 7) or 7)),
-        ("GET", "/context/materials/status", lambda p, b: c.material_stats(p, counts_only=b.get("counts") == "1")),
+        ("GET", "/context/materials/status", lambda p, b: c.material_stats(
+            p, counts_only=_flag(b, "counts"), ignored=_flag(b, "ignored"), offset=_i(b, "offset", 0) or 0)),
+        ("POST", "/context/materials/ignore", lambda p, b: c.set_material_ignored(p, b.get("id"), ignored=True)),
+        ("POST", "/context/materials/restore", lambda p, b: c.set_material_ignored(p, b.get("id"), ignored=False)),
         ("GET", "/context/merge_candidates", lambda p, b: c.list_merge_candidates(p, _i(b, "limit", 50) or 50)),
         ("GET", "/context/fact/edits", lambda p, b: c.get_fact_edits(p, _need(b, "fact_id"))),
         ("POST", "/context/confirm", lambda p, b: c.confirm_fact(

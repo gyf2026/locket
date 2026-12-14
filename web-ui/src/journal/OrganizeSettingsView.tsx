@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { MaterialFailures } from "./MaterialFailures";
 import { PowerOff, Sparkles } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -35,6 +36,7 @@ export function OrganizeSettingsView({ route, live, onAuthenticated }: OrganizeS
         <h1 className="m-0 text-2xl font-semibold tracking-tight">{t("整理设置")}</h1>
       </header>
       <AdminSessionGate onAuthenticated={onAuthenticated}>
+        <MaterialFailures ignored />
         <OrganizeSettings route={route} live={live} />
       </AdminSessionGate>
     </div>

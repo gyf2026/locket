@@ -28,6 +28,7 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { Drawer } from "../components/Drawer";
 import { EmptyState } from "../components/EmptyState";
+import { AgentAccess } from "./AgentAccess";
 import { Modal } from "../components/Modal";
 import { SkeletonRows } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
@@ -326,6 +327,13 @@ function PermissionGranularEditor({
       </div>
 
       <div className="space-y-1.5">
+        <div className="grid gap-2 sm:grid-cols-2">
+          {['sync:initial','review:manage','project:manage','device:manage','system:read'].map(key =>
+            <label key={key} className="flex items-center gap-2 text-xs cursor-pointer">
+              <input type="checkbox" checked={scopes.includes(key)} onChange={() => onChange(normalizeScopesAfterToggle(scopes,key))}/>
+              {scopeLabel(key,t)} <span className="text-[var(--text-muted)]">{key}</span>
+            </label>)}
+        </div>
         <div className="text-xs font-medium text-[var(--text-muted)]">{t("删除与管理权限")}</div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <label className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs cursor-pointer">
@@ -638,6 +646,9 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
   }
   if (scopes.includes("admin")) {
     pills.push({ key: "admin", label: "admin", tone: "accent" });
+  }
+  for (const key of ["sync:initial", "review:manage", "project:manage", "device:manage", "system:read"]) {
+    if (scopes.includes(key)) pills.push({ key, label: scopeLabel(key, t), tone: "warn" });
   }
   if (scopes.includes("sensitive:write")) {
     pills.push({ key: "sensitive:write", label: t("敏感:上报"), tone: "warn" });
@@ -1440,7 +1451,7 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   // WP5：高风险权限(admin / delete:any / sensitive:*)写入前二次确认。
   const confirmHighRiskScopes = async (): Promise<boolean> => {
-    const risky: string[] = [];
+    const risky = scopes.filter(s => s.endsWith(":manage") || s === "system:read" || s === "sync:initial").map(s => scopeLabel(s, t));
     if (scopes.includes("admin")) risky.push(t("管理 Locket"));
     if (scopes.includes("delete:any")) risky.push(t("删除任意来源记录"));
     if (scopes.some((s) => s.startsWith("sensitive:"))) risky.push(t("敏感数据权限"));
@@ -2218,6 +2229,7 @@ export function AgentsView({ live }: AgentsViewProps) {
           <SkeletonRows rows={3} cols={8} />
         ) : liveTokens.length > 0 ? (
           <div className="space-y-3">
+            <AgentAccess tokens={liveTokens} />
             <div className="table-wrap">
               <table>
                 <thead>

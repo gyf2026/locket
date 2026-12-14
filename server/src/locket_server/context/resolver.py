@@ -33,6 +33,12 @@ class Visibility:
 
     categories: frozenset[str]
     sensitive: bool
+    projects: tuple[int, ...] | None = None
+    token_id: int | None = None
+
+    @property
+    def bounded(self) -> bool:
+        return self.projects is not None or self.token_id is not None
 
     def clause(self, alias: str = "f") -> tuple[str, list[Any]]:
         if not self.categories:
@@ -42,6 +48,17 @@ class Visibility:
         params: list[Any] = sorted(self.categories)
         if not self.sensitive:
             sql += f" AND {alias}.sensitivity = 'normal'"
+        if self.token_id is not None:
+            sql += (f" AND NOT EXISTS (SELECT 1 FROM ctx_fact_privacy priv WHERE priv.fact_id={alias}.id"
+                    " AND NOT EXISTS (SELECT 1 FROM ctx_fact_grants g WHERE g.fact_id=priv.fact_id AND g.token_id=?))")
+            params.append(self.token_id)
+        if self.projects is not None:
+            # All associated projects must be allowed. Unassigned work and mixed raw data fail closed.
+            links = ("SELECT e.id FROM ctx_fact_entities link JOIN ctx_entities e ON e.id=link.entity_id"
+                     f" WHERE link.fact_id={alias}.id AND e.kind='project'")
+            sql += (f" AND ({alias}.category='profile' OR EXISTS ({links}))"
+                    f" AND NOT EXISTS ({links} AND (e.status!='active' OR e.id NOT IN (SELECT value FROM json_each(?))))")
+            params.append(json.dumps(self.projects))
         return f"({sql})", params
 
 
@@ -89,10 +106,10 @@ class Resolver:
             "confirmed": bool(row["confirmed"]),
         }
         attrs = json.loads(row["attrs"] or "{}")
-        if attrs:
+        if attrs and not vis.bounded:
             out["attrs"] = attrs
         aliases = [a["alias"] for a in self.repo.aliases(eid) if a["confirmed"]]
-        if aliases:
+        if aliases and not vis.bounded:
             out["aliases"] = aliases
         clause, params = vis.clause("f")
         states = "'confirmed','done'" if formal else "'proposed','confirmed','disputed','done'"
@@ -106,14 +123,16 @@ class Resolver:
         )
         if last:
             out["last_fact"] = {"id": last["id"], "statement": last["statement"][:80], "event_at": last["event_at"]}
-            if last["origin"] == "agent_reported":
+            if not vis.bounded and last["origin"] == "agent_reported":
                 out["last_fact"]["display_statement"] = (last["summary"] or "")[:80]
         return out
 
     def _has_visible_or_no_facts(self, eid: int, vis: Visibility) -> bool:
+        if vis.projects is not None and eid in vis.projects:
+            return bool(self.repo.one("SELECT 1 FROM ctx_entities WHERE id=? AND kind='project' AND status='active'", (eid,)))
         total = self.repo.one("SELECT COUNT(*) FROM ctx_fact_entities WHERE entity_id = ?", (eid,))
         if not total or total[0] == 0:
-            return True
+            return not vis.bounded
         clause, params = vis.clause("f")
         row = self.repo.one(
             "SELECT 1 FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id"

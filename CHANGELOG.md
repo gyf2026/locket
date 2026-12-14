@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-14
+
+- Delegate one-time baseline sync, fact review, project management, device management and system inspection independently. Restrict project access and individual facts, pause or expire credentials, and review MCP activity and grant changes in the console.
+- Refresh MCP policy on existing connections and enforce current grants on every call. Limit ordinary status responses, omit unpartitioned data for restricted clients and preserve existing credentials during migration.
+- Review failed materials inline on the overview. Dismiss individual failures without deleting the source or retrying them, and restore reminders in organization settings. Bulk and automatic retries skip dismissed items.
+
 ## [1.5.16] - 2026-12-13
 
 - Apply confident local transcription fixes to the reading only, preserve the original, and keep uncertain cosmetic edits out of the review queue. Archive identifiable older cosmetic suggestions without treating them as human feedback.

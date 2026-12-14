@@ -14,11 +14,12 @@ import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import AnyUrl
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import __version__
+from . import __version__, agent_access
+from .permissions import ADMIN_ONLY_TOOLS, BOUNDED_EXCLUSIONS, has_scope
 from .config import ConsentRequired
 from .ingest import bearer_token
 from .journal_browse import agent_index
@@ -34,7 +35,7 @@ Verify = Callable[[str], Principal | None]
 INSTRUCTIONS = """Locket is your personal memory and shared context hub. For English instructions and pending actions, call get_my_permissions(lang='en').
 Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取用户说话,本地转写并整理成材料与事实,同时也保存跨客户端的工作进展、偏好、约定和待办。
 每次开始新会话或权限/同步策略可能变更时,调用 get_my_permissions(可传 known_policy_version)获取最新权限矩阵(含 sensitive:read/write/edit)、sync_policy、pending_actions 与 instructions。
-仅有 admin 权限的接入会收到首次全量同步待办，其他接入按需查询。收到 initial_history_backfill 时，按待办中的时间窗和范围补报。若用户只要求验证接入，本轮只检查身份、权限和待办。
+具有 sync:initial 或 admin 权限和分类读取权限的接入会收到首次全量同步待办，其他接入按需查询。收到 initial_history_backfill 时，按待办中的时间窗和范围补报。若用户只要求验证接入，本轮只检查身份、权限和待办。
 客户端支持时优先在用户级配置 Locket，以便跨工作区使用。用户授权同步后，按 pending_actions 执行并确认。只有 sync_policy.sync_on_turn 开启且本轮有新进展时，才用 report 补录本轮进展。
 首次成功调用或规则更新后,普通工具响应可能附带 `_locket_update`。直接使用其中的 instructions、allowed_tools、sync_policy 和 pending_actions,无需再调用工具读取同一份规则。以下工具按当前令牌的实际权限使用。
 你也可以读取 MCP Resource `locket://instructions/{lang}` 或 `locket://policy/{lang}`,或调用 MCP Prompt `locket_rules`。
@@ -48,7 +49,7 @@ Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取
 - 分页用 next_cursor 作为下次的 cursor。增量跟进用 list_changes，处理完后保留返回的 next_cursor。
 上报、确认与修改:
 - 通用上报用 report:提交你的观察,由 Locket 统一整理(经整理模型复核)后再入库,**不保证立即可查**。可传结构化 items(type: goal/progress/decision/blocker/next/todo/commitment/appointment/preference/event/note;用 topic_key 稳定标识同一件事以检测冲突;event_at 为真实发生时间、不得晚于现在,未来约定用 due_at;单条 statement 建议 ≤200 字,准确、要素齐全),也可传待整理的自由文本 text(不限字数)。200 字只是给 Agent 的软标准,后端不校验、不拒收、不截断。单个会话的跟进用 report_kind='conversation'，按规范带具体 session_title，有客户端稳定 session_id 时也传。缺标题仍接收，返回 warnings，由整理模型在需要时判断会话归属。跨会话汇总用 general 并省略会话字段。
-- 整理后的事实默认是 proposed(未确认);只有用户本人或持 admin 权限的令牌可用 confirm_fact 确认或驳回(调用前先向用户确认)。与已确认旧事实冲突时只会给新事实标注 conflict_of,不会自动把旧已确认事实降级为争议。
+- 整理后的事实默认是 proposed(未确认);用户本人或持 review:manage 或 admin 权限的令牌可用 confirm_fact 确认或驳回(调用前先向用户确认)。与已确认旧事实冲突时只会给新事实标注 conflict_of,不会自动把旧已确认事实降级为争议。
 - 隐私与敏感数据由 Agent 自行判断何时标 sensitivity='sensitive'(如健康、财务、证件、亲密关系类):需令牌具备 sensitive:write 才能上报,具备 sensitive:read 才能读取,具备 sensitive:edit 才能修改/改标/删除。不要记录密钥、令牌、密码、源码或大段原文。
 - 纠正或改状态(如 done/cancelled)用 update_fact(写明 reason);删除前必须向用户确认后用 delete_fact(delete:own 仅删自己上报的,delete:any + admin 可删任意来源)。
 时间参数用 ISO 8601;不带时区时按用户时区理解。"""
@@ -94,6 +95,16 @@ def error_code(err: Exception) -> str:
     return str(getattr(err, "code", "") or "invalid_input")
 
 
+def _client_connection(ctx: Context) -> Any:
+    # SDK 2 wraps the persistent connection in a new ServerSession for each request.
+    session = getattr(ctx, "session", None)
+    connection = getattr(session, "_connection", session)
+    # Single-exchange MCP has no persistent session or outbound channel.
+    if getattr(connection, "protocol_version", None) in MODERN_PROTOCOL_VERSIONS:
+        return None
+    return connection
+
+
 class McpNotifier:
     """记录活跃的 MCP 会话并在后台配置/权限/规则变动时主动推送通知。"""
 
@@ -102,7 +113,7 @@ class McpNotifier:
         self._sessions: list[tuple[weakref.ref[Any], asyncio.AbstractEventLoop, str]] = []
 
     def register(self, ctx: Context, token_name: str) -> None:
-        session = getattr(ctx, "session", None)
+        session = _client_connection(ctx)
         if session is None:
             return
         try:
@@ -150,7 +161,7 @@ class McpNotifier:
                     pass
                 for uri in ("locket://policy/zh", "locket://instructions/zh"):
                     try:
-                        await s.send_resource_updated(AnyUrl(uri))
+                        await s.send_resource_updated(uri)
                     except Exception:  # noqa: BLE001
                         pass
 
@@ -177,25 +188,54 @@ def build_mcp(
     notifier = McpNotifier()
     mcp.locket_notifier = notifier  # type: ignore[attr-defined]
 
-    def run(ctx: Context, fn: Callable[[Principal], Any], *, piggyback: bool = True, lang: str = "") -> Any:
+    def run(ctx: Context, tool: str, fn: Callable[[Principal], Any], *, piggyback: bool = True, lang: str = "") -> Any:
+        principal = None
         try:
             principal = resolve_principal(ctx.headers, verify, default, stdio_token=stdio_token)
             notifier.register(ctx, principal.name)
+            if principal.bounded and tool in (BOUNDED_EXCLUSIONS | ADMIN_ONLY_TOOLS):
+                raise PermissionDenied("当前仅允许结构化访问，请调用 get_my_permissions 刷新策略")
             res = fn(principal)
         except (PermissionDenied, InvalidInput, ConsentRequired) as err:
-            raise ToolError(f"[{error_code(err)}] {err}") from None
+            if principal is not None:
+                denied = isinstance(err, PermissionDenied) or error_code(err) == "not_found"
+                agent_access.record(service.store, principal, tool, "denied" if denied else "invalid")
+            raise ToolError(f"[{error_code(err)}] {err} (get_my_permissions)") from None
+        resources = []
+        if isinstance(res, dict):
+            for key in ("material_id", "fact_id", "segment_id"):
+                if isinstance(res.get(key), int):
+                    resources.append(f"{key}:{res[key]}")
+            if isinstance(res.get("fact"), dict) and type(res["fact"].get("id")) is int:
+                resources.append(f"fact_id:{res['fact']['id']}")
+            for key in ("hits", "changes", "items", "recent_progress", "decisions", "goal", "next", "blockers", "completed", "disputed"):
+                for item in (res.get(key) or [])[:20] if isinstance(res.get(key), list) else []:
+                    if isinstance(item, dict):
+                        value = item.get("fact_id", item.get("id"))
+                        if type(value) is int or (isinstance(value, str) and value.startswith(("s:", "m:")) and value[2:].isdigit()):
+                            resources.append(str(value))
+        agent_access.record(service.store, principal, tool, "ok", ",".join(resources[:20]))
+        session = _client_connection(ctx)
+        seen = getattr(session, "_locket_policy", "" if principal.token_id and session is not None else None)
         if piggyback and isinstance(res, dict):
             chosen_lang = lang or request_lang(ctx.headers)
-            notice = service.check_policy_update(principal, chosen_lang)
+            notice = service.check_policy_update(principal, chosen_lang, session_seen=seen)
             if notice is not None:
                 res = {**res, "_locket_update": notice}
+                seen = notice["policy_version"]
+            elif seen is None:
+                seen = service.store.get_sync_config(principal.name).get("last_seen_policy_version")
+        elif isinstance(res, dict) and "policy_version" in res:
+            seen = res["policy_version"]
+        if session is not None and seen:
+            setattr(session, "_locket_policy", seen)
         return res
 
-    def run_wrapped(ctx: Context, key: str, fn: Callable[[Principal], Any]) -> dict[str, Any]:
-        return run(ctx, lambda p: {key: fn(p)})
+    def run_wrapped(ctx: Context, tool: str, key: str, fn: Callable[[Principal], Any]) -> dict[str, Any]:
+        return run(ctx, tool, lambda p: {key: fn(p)})
 
     def run_page(
-        ctx: Context, cursor: str, limit: int, fn: Callable[[Principal, int, int], dict[str, Any]],
+        ctx: Context, tool: str, cursor: str, limit: int, fn: Callable[[Principal, int, int], dict[str, Any]],
     ) -> dict[str, Any]:
         def read(p: Principal) -> dict[str, Any]:
             result = fn(p, clamp_limit(limit), parse_page_cursor(cursor))
@@ -204,29 +244,29 @@ def build_mcp(
             result["next_cursor"] = f"o:{offset}" if offset is not None else None
             return result
 
-        return run(ctx, read)
+        return run(ctx, tool, read)
 
     @mcp.resource("locket://instructions/{lang}", mime_type="text/markdown")
     def instructions_resource(lang: str, ctx: Context) -> str:
         """动态获取当前令牌的最新 Locket 运行时指令（zh 或 en）。"""
-        return str(run(ctx, lambda p: service.get_runtime_instructions(p, lang), piggyback=False))
+        return str(run(ctx, "instructions_resource", lambda p: service.get_runtime_instructions(p, lang), piggyback=False))
 
     @mcp.resource("locket://policy/{lang}", mime_type="application/json")
     def policy_resource(lang: str, ctx: Context) -> str:
         """动态获取当前令牌的权限、sync_policy、pending_actions 与 instructions JSON。"""
-        data = run(ctx, lambda p: service.get_runtime_policy(p, lang), piggyback=False)
+        data = run(ctx, "policy_resource", lambda p: service.get_runtime_policy(p, lang), piggyback=False)
         return json.dumps(data, ensure_ascii=False, indent=2)
 
     @mcp.prompt("locket_rules", description="获取当前 Locket 令牌最新的全局指令、权限规则与同步策略")
     def locket_rules_prompt(ctx: Context, lang: str = "zh") -> str:
-        return str(run(ctx, lambda p: service.get_runtime_instructions(p, lang), piggyback=False))
+        return str(run(ctx, "locket_rules_prompt", lambda p: service.get_runtime_instructions(p, lang), piggyback=False))
 
     @mcp.tool(
         description="查询当前令牌的细粒度权限矩阵(含 sensitive:read/write/edit)、可用工具列表、同步策略(sync_policy)、待处理同步动作(pending_actions)以及最新运行时指令(instructions)。"
         "可传 known_policy_version 做增量校验，未变更时跳过下发 instructions。无需额外权限。"
     )
     def get_my_permissions(ctx: Context, lang: str = "zh", known_policy_version: str = "") -> dict[str, Any]:
-        return run(ctx, lambda p: service.get_my_permissions(p, lang=lang, known_policy_version=known_policy_version), piggyback=False)
+        return run(ctx, "get_my_permissions", lambda p: service.get_my_permissions(p, lang=lang, known_policy_version=known_policy_version), piggyback=False)
 
     @mcp.tool(description="按关键词检索校对后与原始语音转写，展示当前校对文字，有校对时附 original_text。支持来源、ISO 8601 时间与 cursor 翻页。需要 transcript:read。")
     def search_transcript(
@@ -238,7 +278,7 @@ def build_mcp(
         cursor: str = "",
         source: str = "",
     ) -> dict[str, Any]:
-        return run_page(ctx, cursor, limit, lambda p, lim, off:
+        return run_page(ctx, "search_transcript", cursor, limit, lambda p, lim, off:
                         service.search_transcript(p, query, since, until, source, lim, off))
 
     @mcp.tool(description="查询历史工作项目。省略 project_id 时可按 query 搜索所有状态的历史项目；"
@@ -246,7 +286,7 @@ def build_mcp(
     def list_project_history(
         ctx: Context, project_id: str | int = "", query: str = "", limit: int = DEFAULT_LIMIT, cursor: str = "",
     ) -> dict[str, Any]:
-        return run_page(ctx, cursor, limit, lambda p, lim, off: service.list_project_history(
+        return run_page(ctx, "list_project_history", cursor, limit, lambda p, lim, off: service.list_project_history(
             p, project_id=project_id, query=query, limit=lim, offset=off,
         ))
 
@@ -255,27 +295,27 @@ def build_mcp(
     def list_agent_conversations(
         ctx: Context, agent: str = "", topic: str | None = None, limit: int = DEFAULT_LIMIT, cursor: str = "",
     ) -> dict[str, Any]:
-        return run_page(ctx, cursor, limit, lambda p, lim, off: with_next_offset(
+        return run_page(ctx, "list_agent_conversations", cursor, limit, lambda p, lim, off: with_next_offset(
             agent_index(service, p, lim, off, agent=agent, kind="dialogue", topic=topic, mcp=True), off,
         ))
 
     @mcp.tool(description="读取一条交谈或摘要记忆(m: 开头的 id),以及它对应的原始转写和说话人。需要 memory:read 与 transcript:read。")
     def get_conversation(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002 - 工具参数名面向 Agent
-        return run(ctx, lambda p: service.get_conversation(p, id))
+        return run(ctx, "get_conversation", lambda p: service.get_conversation(p, id))
 
-    @mcp.tool(description="读取 Locket 服务状态:设备是否在线、是否静音、ASR 和 LLM 在本地还是云端、数据量。需要任意 read 或 admin。")
+    @mcp.tool(description="普通读取权限可查运行状态。完整系统信息需 system:read 或 admin。")
     def get_status(ctx: Context) -> dict[str, Any]:
-        return run(ctx, service.get_status)
+        return run(ctx, "get_status", service.get_status)
 
-    @mcp.tool(description="列出记忆来源(设备、麦克风、文件、Agent、网页手记)及记忆数、转写数和别名备注。支持 cursor 翻页。需要任意 read 或 admin。")
+    @mcp.tool(description="列出记忆来源。普通读取权限返回空列表，详情需 system:read 或 admin。")
     def list_sources(
         ctx: Context, since: str | None = None, limit: int = DEFAULT_LIMIT, cursor: str = "",
     ) -> dict[str, Any]:
-        return run_page(ctx, cursor, limit, lambda p, lim, off:
+        return run_page(ctx, "list_sources", cursor, limit, lambda p, lim, off:
                         page(service.list_memory_sources(p, since, limit=lim + 1, offset=off), lim, off))
 
     @mcp.tool(
-        description="确认或回传客户端同步策略执行状态(有 admin 权限的接入完成首次全量基线同步后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
+        description="确认或回传客户端同步策略执行状态(有 sync:initial 或 admin 权限的接入完成首次全量基线同步后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
         "或单独传 mode='initial_history_backfill' 确认已完成待办时间窗内授权事项的一次性补报；或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。"
         "需任意 read 或 write 权限，启用或更新定时任务需 work:write。撤权后可单独传 mode='scheduled' 与 "
         "schedule_confirmed=false，确认已应用的定时任务已停用。"
@@ -290,7 +330,7 @@ def build_mcp(
         note: str = "",
     ) -> dict[str, Any]:
         return run(
-            ctx,
+            ctx, "ack_sync_status",
             lambda p: service.ack_sync_status(
                 p,
                 mode=mode,
@@ -305,6 +345,26 @@ def build_mcp(
 
     _context_tools(mcp, service, run)
     if admin is not None:
+        from . import journal_projects
+
+        def project_manager(p: Principal) -> Principal:
+            if not (has_scope(p, "project:manage") or has_scope(p, "admin")) or not has_scope(p, "work:write"):
+                raise PermissionDenied("需要 project:manage 和项目读写权限")
+            return p
+
+        @mcp.tool(description="重命名项目。需要 project:manage 和项目读写权限，使用 entity:数字 ID。")
+        def rename_project(ctx: Context, project: str, name: str) -> dict[str, Any]:
+            return run(ctx, "rename_project", lambda p: journal_projects.rename(service, project_manager(p), project, name))
+
+        @mcp.tool(description="合并项目，保留目标项目。需用户明确确认及 project:manage 和项目读写权限。")
+        def merge_projects(ctx: Context, source: str, target: str, confirm: bool = False) -> dict[str, Any]:
+            def merge(p: Principal) -> dict[str, Any]:
+                if not confirm:
+                    raise InvalidInput("请用户确认合并后传入 confirm=true")
+                return journal_projects.merge(service, project_manager(p), source, target)
+            return run(ctx, "merge_projects", merge)
+
+
         _admin_tools(mcp, admin, run, run_wrapped)
     return mcp
 
@@ -332,7 +392,7 @@ def _context_tools(
         sensitivity: str = "normal", client: str = "", session_id: str = "", session_title: str = "",
         report_kind: Literal["general", "conversation"] = "general",
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.report(
+        return run(ctx, "report", lambda p: ctx_svc.report(
             p, items=items, text=text, occurred_at=occurred_at or None, sensitivity=sensitivity, client=client,
             session_id=session_id, session_title=session_title, report_kind=report_kind))
 
@@ -348,7 +408,7 @@ def _context_tools(
         types: list[str] | None = None, states: list[str] | None = None, since: str = "", until: str = "",
         text: str = "", include_closed: bool = False, limit: int = 20, cursor: str = "", client: str = "",
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.query_facts(
+        return run(ctx, "query_facts", lambda p: ctx_svc.query_facts(
             p, entity=entity, entity_id=entity_id or None, kind=kind, with_entities=with_entities, types=types,
             states=states, since=since or None, until=until or None, text=text, include_closed=include_closed,
             limit=limit, cursor=cursor, client=client))
@@ -359,21 +419,21 @@ def _context_tools(
         ctx: Context, name: str, kind: str = "", with_entities: list[str] | None = None, since: str = "",
         until: str = "", client: str = "",
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.resolve_entity(
+        return run(ctx, "resolve_entity", lambda p: ctx_svc.resolve_entity(
             p, name, kind=kind, with_entities=with_entities, since=since or None, until=until or None, client=client))
 
     @mcp.tool(description="按 evidence_ids 里的材料 id 回查依据:返回你可读事实的原文片段(snippet)与材料元信息(已脱敏)。"
                            "跨类别/跨敏感的事实不会出现,也不会返回整段混合正文;只有该材料全部事实都对你可见时才附完整 body。"
                            "无权限与不存在一样返回 not_found。需要对应类别的 *:read,敏感事实另需 sensitive:read。")
     def get_evidence(ctx: Context, material_id: int) -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.get_evidence(p, material_id))
+        return run(ctx, "get_evidence", lambda p: ctx_svc.get_evidence(p, material_id))
 
     @mcp.tool(description="恢复某个项目:目标、有效决定、阻塞、下一步、近期进展、已完成、待核对冲突。关联待办需要 commitments:read。project/repo/entity_id 任选其一;"
                            "项目未匹配或有歧义时只返回 resolution 与 gaps。需要 work:read。")
     def get_handoff(
         ctx: Context, project: str = "", repo: str = "", entity_id: int = 0, days: int = 14, client: str = "",
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.get_handoff(
+        return run(ctx, "get_handoff", lambda p: ctx_svc.get_handoff(
             p, project=project, repo=repo, entity_id=entity_id or None, days=days, client=client))
 
     @mcp.tool(description="增量读取事实状态变化(创建、完成、取消、冲突、替代)。处理完后保留 next_cursor，"
@@ -384,13 +444,13 @@ def _context_tools(
             result["next_cursor"] = f"s:{result.pop('next_seq')}"
             return result
 
-        return run(ctx, read)
+        return run(ctx, "list_changes", read)
 
-    @mcp.tool(description="确认(confirm)或驳回(reject)一条事实;确认会解决与它冲突的旧记录。需要 admin(或用户本人)。"
+    @mcp.tool(description="确认(confirm)或驳回(reject)一条事实;确认会解决与它冲突的旧记录。需要 review:manage 或 admin(或用户本人)。"
                            "已确认事实只能由 admin/用户本人改动,低权令牌无法把它降级。"
                            "还需要对应类别读写权限,敏感事实另需 sensitive:read 与 sensitive:edit。调用前请先向用户确认。")
     def confirm_fact(ctx: Context, fact_id: int, action: str = "confirm", note: str = "") -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.confirm_fact(p, fact_id, action=action, note=note))
+        return run(ctx, "confirm_fact", lambda p: ctx_svc.confirm_fact(p, fact_id, action=action, note=note))
 
     @mcp.tool(description="纠正或更新一条事实:改 statement/due_at、把状态改为 done/cancelled(完成/取消)、改 sensitivity。"
                            "已确认事实的内容只有 admin/用户本人可改;改敏感标记需 sensitive:edit。需要对应类别读写权限,敏感事实另需 sensitive:read 与 sensitive:edit。")
@@ -398,34 +458,34 @@ def _context_tools(
         ctx: Context, fact_id: int, statement: str | None = None, state: str | None = None,
         due_at: str | None = None, sensitivity: str | None = None, reason: str = "",
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.update_fact(
+        return run(ctx, "update_fact", lambda p: ctx_svc.update_fact(
             p, fact_id, statement=statement, state=state, due_at=due_at, sensitivity=sensitivity, reason=reason))
 
     @mcp.tool(description="永久删除一条事实及其不再被引用的依据,不可恢复。调用前请向用户确认。需要 delete:own(仅删自己上报的)"
                            "或 admin + delete:any,也需要对应类别读写权限;敏感事实另需 sensitive:read 与 sensitive:edit。")
     def delete_fact(ctx: Context, fact_id: int) -> dict[str, Any]:
-        return run(ctx, lambda p: ctx_svc.delete_fact(p, fact_id))
+        return run(ctx, "delete_fact", lambda p: ctx_svc.delete_fact(p, fact_id))
 
 
 def _admin_tools(
     mcp: MCPServer,
     admin: AdminService,
-    run: Callable[[Context, Callable[[Principal], Any]], Any],
-    run_wrapped: Callable[[Context, str, Callable[[Principal], Any]], dict[str, Any]],
+    run: Callable[..., Any],
+    run_wrapped: Callable[..., dict[str, Any]],
 ) -> None:
     """管理工具,都需要 admin 范围。只做 Agent 可以做的事;本人专属的操作会返回管理后台地址。"""
 
     @mcp.tool(description="读取 Locket 各模块的配置:输入源、语音识别、记忆整理模型和可选服务商、设备、声纹。不含密钥。需要 admin。")
     def get_settings(ctx: Context) -> dict[str, Any]:
-        return run(ctx, admin.get_settings)
+        return run(ctx, "get_settings", admin.get_settings)
 
     @mcp.tool(
         description="暂停(paused=true)或恢复(paused=false)收音。不给 source 时是全部输入源;"
         "source 可以是 mic(电脑麦克风)或某个手机、设备的名字(见 get_settings 的 sources.inputs),只暂停那一个,其他不受影响。"
-        "设备接收暂停会跨服务重启保留，直到手动恢复。需要 admin。"
+        "设备接收暂停会跨服务重启保留，直到手动恢复。需要 device:manage 或 admin。"
     )
     def pause_listening(ctx: Context, paused: bool, source: str | None = None) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.pause_listening(p, paused, source))
+        return run(ctx, "pause_listening", lambda p: admin.pause_listening(p, paused, source))
 
     @mcp.tool(description="打开或关闭电脑麦克风及开机自启监听(写入配置),可以指定输入设备名称(见 list_audio_devices)。需要 admin。")
     def set_mic(
@@ -434,15 +494,15 @@ def _admin_tools(
         device: str | None = None,
         auto_start: bool | None = None,
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.set_mic(p, enabled, device, auto_start))
+        return run(ctx, "set_mic", lambda p: admin.set_mic(p, enabled, device, auto_start))
 
-    @mcp.tool(description="列出电脑上的音频输入设备。需要 admin。")
+    @mcp.tool(description="列出电脑上的音频输入设备。需要 device:manage 或 admin。")
     def list_audio_devices(ctx: Context) -> dict[str, Any]:
-        return run_wrapped(ctx, "devices", admin.list_audio_devices)
+        return run_wrapped(ctx, "list_audio_devices", "devices", admin.list_audio_devices)
 
     @mcp.tool(description="打开或关闭流式音频接入(ESP32、手机通过 /ws/audio 上传)。需要 admin。")
     def set_network(ctx: Context, enabled: bool) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.set_network(p, enabled))
+        return run(ctx, "set_network", lambda p: admin.set_network(p, enabled))
 
     @mcp.tool(
         description="切换语音识别。provider=local 时可选 sensevoice-small-int8（默认），或 Whisper 的 tiny/base/small/medium/large-v3-turbo/large-v3"
@@ -451,39 +511,39 @@ def _admin_tools(
     def set_asr(ctx: Context, provider: str, model: str | None = None, language: str | None = None) -> dict[str, Any]:
         if provider == "local" and (model or language is not None):
             cfg_model = model or admin.rt.cfg.asr.model
-            return run(ctx, lambda p: admin.set_asr_local(p, cfg_model, language))
-        return run(ctx, lambda p: admin.use_asr(p, provider))
+            return run(ctx, "set_asr", lambda p: admin.set_asr_local(p, cfg_model, language))
+        return run(ctx, "set_asr", lambda p: admin.use_asr(p, provider))
 
     @mcp.tool(
         description="切换记忆整理用的大模型服务商:glm、deepseek、openai、openrouter、ollama、custom。"
         "云端服务商必须是用户已确认隐私风险、且已有密钥的;model 不给时使用推荐模型。需要 admin。"
     )
     def use_llm(ctx: Context, provider: str, model: str | None = None) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.use_llm(p, provider, model))
+        return run(ctx, "use_llm", lambda p: admin.use_llm(p, provider, model))
 
     @mcp.tool(description="列出某个服务商可用的模型(使用已保存的密钥)。需要 admin。")
     def list_llm_models(ctx: Context, provider: str) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.list_llm_models(p, provider))
+        return run(ctx, "list_llm_models", lambda p: admin.list_llm_models(p, provider))
 
-    @mcp.tool(description="列出已接入和待确认的小智设备。需要 admin。")
+    @mcp.tool(description="列出已接入和待确认的小智设备。需要 device:manage 或 admin。")
     def list_devices(ctx: Context) -> dict[str, Any]:
-        return run_wrapped(ctx, "devices", admin.list_devices)
+        return run_wrapped(ctx, "list_devices", "devices", admin.list_devices)
 
-    @mcp.tool(description="用设备屏幕上的 6 位激活码确认一台小智设备。先向用户确认激活码。需要 admin。")
+    @mcp.tool(description="用设备屏幕上的 6 位激活码确认一台小智设备。先向用户确认激活码。需要 device:manage 或 admin。")
     def approve_device(ctx: Context, code: str) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.approve_device(p, code))
+        return run(ctx, "approve_device", lambda p: admin.approve_device(p, code))
 
-    @mcp.tool(description="移除一台小智设备并吊销它的令牌。先向用户确认。需要 admin。")
+    @mcp.tool(description="移除一台小智设备并吊销它的令牌。先向用户确认。需要 device:manage 或 admin。")
     def remove_device(ctx: Context, name: str) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.remove_device(p, name))
+        return run(ctx, "remove_device", lambda p: admin.remove_device(p, name))
 
     @mcp.tool(description="永久删除用户的声纹(之后不再区分「我」和「他人」),不可恢复。先向用户确认。需要 admin。")
     def forget_voiceprint(ctx: Context) -> dict[str, Any]:
-        return run(ctx, admin.forget_voiceprint)
+        return run(ctx, "forget_voiceprint", admin.forget_voiceprint)
 
     @mcp.tool(description="立即整理:不等定时任务,把还没整理的转写马上整理成摘要或交谈记忆,并更新今天的画像。可能需要几十秒。需要 admin。")
     def organize_now(ctx: Context) -> dict[str, Any]:
-        return run(ctx, admin.organize_now)
+        return run(ctx, "organize_now", admin.organize_now)
 
     @mcp.tool(
         description="查看给其他 Agent 接入 Locket 的方式:local(本机)、lan(局域网)、tailscale(私网)、public(公网),"
@@ -491,7 +551,7 @@ def _admin_tools(
         "antigravity、workbuddy、doubao-work、xiaodou、muse、openclaw、windsurf、trae、gemini-cli、cherry-studio 或 other。需要 admin。"
     )
     def get_connection_options(ctx: Context, client: str | None = None) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.connection_options(p, client))
+        return run(ctx, "get_connection_options", lambda p: admin.connection_options(p, client))
 
     @mcp.tool(
         description="为一个 Agent 客户端创建一份接入:scopes 可取 profile/work/commitments/memory/transcript 各自的 read/write,"
@@ -501,23 +561,23 @@ def _admin_tools(
     def create_connection(
         ctx: Context, client: str, scopes: list[str], via: str = "local", name: str = ""
     ) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.create_connection(p, client, scopes, via, name))
+        return run(ctx, "create_connection", lambda p: admin.create_connection(p, client, scopes, via, name))
 
     @mcp.tool(description="列出你创建的接入:名称、客户端、接入方式、权限。不含令牌。需要 admin。")
     def list_connections(ctx: Context) -> dict[str, Any]:
-        return run_wrapped(ctx, "connections", admin.list_connections)
+        return run_wrapped(ctx, "list_connections", "connections", admin.list_connections)
 
     @mcp.tool(description="重新获取一份你创建的接入的配置:生成新令牌,旧令牌立即失效;via 可以换接入方式。需要 admin。")
     def rotate_connection(ctx: Context, name: str, via: str | None = None) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.rotate_connection(p, name, via))
+        return run(ctx, "rotate_connection", lambda p: admin.rotate_connection(p, name, via))
 
     @mcp.tool(description="吊销一份你创建的接入,使用它的 Agent 立即失去访问权限。先向用户确认。需要 admin。")
     def revoke_connection(ctx: Context, name: str) -> dict[str, Any]:
-        return run(ctx, lambda p: admin.revoke_connection(p, name))
+        return run(ctx, "revoke_connection", lambda p: admin.revoke_connection(p, name))
 
     @mcp.tool(description="读取最近的管理操作记录:谁在什么时间改了什么。需要 admin。")
     def get_admin_log(ctx: Context, limit: int = 20) -> dict[str, Any]:
-        return run_wrapped(ctx, "log", lambda p: admin.admin_log(p, limit))
+        return run_wrapped(ctx, "get_admin_log", "log", lambda p: admin.admin_log(p, limit))
 
 
 # ---- HTTP 挂载 ----

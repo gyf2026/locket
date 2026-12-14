@@ -1,6 +1,6 @@
 ---
 name: locket
-description: Use the user's Locket memory & context hub through its MCP tools. Check permissions and sync_policy with get_my_permissions, resume projects with get_handoff, query facts across work and life with query_facts and resolve_entity, verify original materials with get_evidence, track incremental changes with list_changes, report facts or text with report, update/correct facts with update_fact, confirm with confirm_fact (admin), and check speech transcripts with search_transcript and get_conversation.
+description: Use the user's Locket memory & context hub through its MCP tools. Check permissions and sync_policy with get_my_permissions, resume projects with get_handoff, query facts across work and life with query_facts and resolve_entity, verify original materials with get_evidence, track incremental changes with list_changes, report facts or text with report, update/correct facts with update_fact, confirm with confirm_fact (review:manage or admin), and check speech transcripts with search_transcript and get_conversation.
 license: MIT
 metadata:
   homepage: https://github.com/gyf2026/locket
@@ -14,9 +14,11 @@ All tools below come from the `locket` MCP server. If they are missing, tell the
 
 ## Session start, permissions & dynamic sync
 
+Apply the latest `allowed_tools` and `access` on every policy change. For a non-null `access.projects`, use only listed IDs, report structured items with a single writable project reference in `entities` (kind `project`, numeric `id`), and respect category permissions as well. Never use a different tool to bypass redaction. Refresh permissions on denial.
+
 1. Call `get_my_permissions` (optionally passing `known_policy_version`) to inspect granted category scopes (`profile`, `work`, `commitments`, `memory`, `transcript`), sensitive scopes (`sensitive:read`, `sensitive:write`, `sensitive:edit`), `delete:own`/`delete:any`, `admin`, `sync_policy`, `policy_version`, and `pending_actions`.
 2. If any tool response carries `_locket_update`, use the `instructions`, `allowed_tools`, `sync_policy`, and `pending_actions` it contains directly — no need to call `get_my_permissions` again for the same rules.
-3. **First connection**. Query authorized data on demand. If MCP returns `initial_full_sync` for an `admin` connection, read the baseline within the listed scopes and confirm with `ack_sync_status(mode="initial_full", initial_sync_completed=True)`. Prefer loading Locket MCP at the client's global (user-level) scope where supported, so it is available across all workspaces.
+3. **First connection**. Query authorized data on demand. If MCP returns `initial_full_sync` for a connection with `sync:initial` or `admin`, read the baseline within the listed scopes and confirm with `ack_sync_status(mode="initial_full", initial_sync_completed=True)`. Prefer loading Locket MCP at the client's global (user-level) scope where supported, so it is available across all workspaces.
 4. **History backfill and scheduling**. Follow the time window, authorized scope, and confirmation steps in `pending_actions`. When a scheduled action is authorized, use the client’s own scheduler.
 
 ## Reading & verifying evidence (no LLM on read path)
@@ -26,7 +28,7 @@ Query on demand — do not dump full history at session start.
 - **Resume a project**: call `get_handoff` (`project`, `repo`, or `entity_id`). If `resolution.status` is `ambiguous` or `unmatched`, refine or ask the user rather than substituting another project.
 - **Query facts across life and work**: call `query_facts` (`entity`, `entity_id`, `kind`, `with_entities`, `types`, `states`, `since`/`until`, `text`, `include_closed`, `limit`, `cursor`).
   - Check `resolution.status`: when `ambiguous`, ask the user using the returned candidate `attrs`/`aliases`/`last_fact`; when `unmatched`, never substitute a similar entity.
-  - Note `state`: `confirmed` is verified by the user or an `admin` token; `proposed` is unconfirmed; `disputed` has unresolved conflicting evidence.
+  - Note `state`: `confirmed` is verified by the user or a delegated reviewer; `proposed` is unconfirmed; `disputed` has unresolved conflicting evidence.
   - Check `leads` (for conflicts, overdue items, superseded history) and `gaps` (for `no_match`, `pending_organize`, `unconfirmed_only`, `entity_ambiguous`, `entity_unmatched`).
   - Page long histories using `next_cursor` -> `cursor`.
 - **Resolve an entity alone**: call `resolve_entity` (pass `with_entities`, `since`/`until`, `client` to help disambiguate).
@@ -47,7 +49,7 @@ Query on demand — do not dump full history at session start.
 - **Sensitive data (`sensitive:write` / `sensitive:read` / `sensitive:edit`)**:
   - Decide by context when private health, financial, credential-adjacent personal, or intimate facts should carry `sensitivity="sensitive"`.
   - Without `sensitive:write`, sensitive reports are rejected (`sensitive_not_allowed`). Without `sensitive:read`, sensitive facts are hidden. Without `sensitive:edit`, sensitive facts cannot be edited or deleted.
-- **Confirm / reject (`admin` only)**: only `owner` or tokens with `admin` may call `confirm_fact` (`fact_id`, `action="confirm"|"reject"`) — always confirm with the user first.
+- **Confirm / reject**: only `owner` or tokens with `review:manage` or `admin` may call `confirm_fact` (`fact_id`, `action="confirm"|"reject"`) — always confirm with the user first.
 - **Update / correct**: tell the user what will change, then call `update_fact` (`fact_id`, `statement`, `state`, `due_at`, `sensitivity`, `reason`). Content of `confirmed` facts can only be modified by `admin` or the web owner.
 - **Delete**: only after the user explicitly asks and confirms the listed items, call `delete_fact` (`fact_id`). `delete:own` deletes only facts reported by this token; deleting others requires `admin` + `delete:any`.
 

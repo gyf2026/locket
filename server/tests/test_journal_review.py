@@ -208,7 +208,7 @@ def test_existing_minor_review_archived_without_changing_text(svc):
         assert upgraded.transcript_readings([sid]) == {}
         assert upgraded._query("SELECT status FROM ctx_transcript_reviews")[0][0] == "rejected"
         assert upgraded._query("SELECT * FROM ctx_material_retries") == []
-        assert list((store.db_path.parent / "backups").glob("before-v32-*.sqlite3"))
+        assert list((store.db_path.parent / "backups").glob("before-v33-*.sqlite3"))
     finally:
         upgraded.close()
 

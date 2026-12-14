@@ -519,6 +519,8 @@ def _prompt_zh(
     del_own: bool,
     del_any: bool,
     is_admin: bool,
+    can_initial: bool,
+    can_review: bool,
     sync_policy: dict[str, Any] | None,
     timezone: str | None,
     url: str | None = None,
@@ -577,7 +579,7 @@ def _prompt_zh(
         if can_sensitive_edit:
             lines.append("- `sensitive:edit` 允许调整事实的敏感标记；修改已标记的敏感事实还需要 `sensitive:read`。")
 
-    if is_admin and can_read_any:
+    if can_initial and can_read_any:
         init_parts_zh: list[str] = []
         read_cats_zh = [
             label
@@ -596,7 +598,7 @@ def _prompt_zh(
         lines.append(
             f"- **首次全量、后续增量**：首次接入 Locket MCP（`sync_policy.sync_mode == 'initial_full'` 或 `pending_actions` 含 `initial_full_sync`）时，{init_body_zh}，并调用 `ack_sync_status(mode='initial_full', initial_sync_completed=True)` 确认；之后统一按 `sync_policy`（`recommended_since`/游标、每轮同步或定时汇总）采用增量同步。"
         )
-    elif not is_admin and can_read_any:
+    elif not can_initial and can_read_any:
         lines.append("- 接入后按当前任务需要查询 Locket，只读取所需的授权数据。")
     if can_write_any:
         lines.append("- 收到 `initial_history_backfill` 时，按待办中的时间窗和范围补报。")
@@ -621,9 +623,9 @@ def _prompt_zh(
     if del_own:
         scope_note = "拥有 `admin` + `delete:any`，确认后可删除任意来源记录。" if del_any else "仅有 `delete:own`，只能删除当前令牌自己创建的记录。"
         lines.append(f"- 只有在我明确要求并确认条目后，才用 `delete_fact` 永久删除。{scope_note}仍需对应类别的读写权限，敏感事实另需 `sensitive:read` 和 `sensitive:edit`。")
+    if can_review and editable_categories:
+        lines.append("- 向我确认后，可用 `confirm_fact` 确认或驳回有相应类别读写权限的事实；敏感事实另需 `sensitive:read` 和 `sensitive:edit`。")
     if is_admin:
-        if editable_categories:
-            lines.append("- 向我确认后，可用 `confirm_fact` 确认或驳回有相应类别读写权限的事实；敏感事实另需 `sensitive:read` 和 `sensitive:edit`。")
         lines.append("- 你拥有 `admin` 权限，可用 `get_settings` 查看配置，在线服务的 HTTP MCP 支持 `pause_listening` 暂停或恢复收音。`use_llm` 可切换到本地模型或我已授权并配置好的云端模型。修改前先告诉我要改什么。")
     if can_write_any:
         lines.append("如果你的客户端支持 Agent Skills（Kiro、Claude Code、Codex 等），另外安装 Locket 仓库里的 `skills/locket`，里面有更详细的记录规则。")
@@ -654,6 +656,8 @@ def _prompt_en(
     del_own: bool,
     del_any: bool,
     is_admin: bool,
+    can_initial: bool,
+    can_review: bool,
     sync_policy: dict[str, Any] | None,
     timezone: str | None,
     url: str | None = None,
@@ -712,7 +716,7 @@ def _prompt_en(
         if can_sensitive_edit:
             lines.append("- `sensitive:edit` allows changing sensitivity labels. Editing an already sensitive fact also requires `sensitive:read`.")
 
-    if is_admin and can_read_any:
+    if can_initial and can_read_any:
         init_parts_en: list[str] = []
         read_cats_en = [
             label
@@ -731,7 +735,7 @@ def _prompt_en(
         lines.append(
             f"- **Initial full sync, then incremental**: On your first session with Locket MCP (`sync_policy.sync_mode == 'initial_full'` or `initial_full_sync` in `pending_actions`), {init_body_en}, then confirm with `ack_sync_status(mode='initial_full', initial_sync_completed=True)`. Subsequent syncs run incrementally via `sync_policy` (`recommended_since`/cursor, turn sync, and scheduled catch-ups)."
         )
-    elif not is_admin and can_read_any:
+    elif not can_initial and can_read_any:
         lines.append("- Look up only the authorized Locket data needed for the current task.")
     if can_write_any:
         lines.append("- If you receive `initial_history_backfill`, follow the action’s time window and scope.")
@@ -756,9 +760,9 @@ def _prompt_en(
     if del_own:
         scope_note = "You hold `admin` + `delete:any` and may delete records from any source once confirmed." if del_any else "You hold `delete:own` only and can delete only records created by this token."
         lines.append(f"- Use `delete_fact` only when I explicitly ask and confirm the listed items. Deletion cannot be undone. {scope_note} You still need category read and write access, plus `sensitive:read` and `sensitive:edit` for sensitive facts.")
+    if can_review and editable_categories:
+        lines.append("- After checking with me, use `confirm_fact` to confirm or reject facts in categories you can both read and write. Sensitive facts also require `sensitive:read` and `sensitive:edit`.")
     if is_admin:
-        if editable_categories:
-            lines.append("- After checking with me, use `confirm_fact` to confirm or reject facts in categories you can both read and write. Sensitive facts also require `sensitive:read` and `sensitive:edit`.")
         lines.append("- As `admin`, use `get_settings` to view config and `pause_listening` over HTTP MCP to pause or resume recording. `use_llm` can switch to a local model or a cloud provider I have approved and configured. Tell me what you will change first.")
     if can_write_any:
         lines.append("If your client supports Agent Skills (Kiro, Claude Code, Codex and others), also install `skills/locket` from the Locket repository; it has more detailed logging rules.")
@@ -848,6 +852,8 @@ def agent_prompt(
         "del_own": bool(editable_categories) and can_delete_own(type("P", (), {"scopes": eff})()),
         "del_any": can_delete_any(type("P", (), {"scopes": eff})()),
         "is_admin": is_owner or "admin" in eff,
+        "can_review": is_owner or "admin" in eff or "review:manage" in eff,
+        "can_initial": is_owner or "admin" in eff or "sync:initial" in eff,
         "sync_policy": sync_policy,
         "timezone": timezone,
         "url": url,

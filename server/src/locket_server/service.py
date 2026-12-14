@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 import re
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, tzinfo
@@ -798,13 +799,18 @@ class MemoryService:
                 "window_days": RECENT_FOCUS_WINDOW.days}
 
     def get_status(self, p: Principal) -> dict[str, Any]:
-        if not (has_any_read(p) or has_scope(p, "admin")):
+        if not (has_any_read(p) or has_scope(p, "admin") or has_scope(p, "system:read")):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
-        return self._status_fn()
+        status = self._status_fn()
+        if has_scope(p, "admin") or has_scope(p, "system:read"):
+            return status
+        return {"serve": {k: v for k, v in status.get("serve", {}).items() if k in ("running", "version")}}
 
     def list_sources(self, p: Principal) -> list[dict[str, Any]]:
-        if not (has_any_read(p) or has_scope(p, "admin")):
+        if not (has_any_read(p) or has_scope(p, "admin") or has_scope(p, "system:read")):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
+        if p.token_id is not None and not (has_scope(p, "admin") or has_scope(p, "system:read")):
+            return []
         return [
             {"name": s.name, "kind": s.kind, "items": s.items, "last": s.last_at}
             for s in self.store.list_sources()
@@ -814,8 +820,10 @@ class MemoryService:
     def list_memory_sources(
         self, p: Principal, since: str | None = None, limit: int | None = None, offset: int = 0,
     ) -> list[dict[str, Any]]:
-        if not (has_any_read(p) or has_scope(p, "admin")):
+        if not (has_any_read(p) or has_scope(p, "admin") or has_scope(p, "system:read")):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
+        if p.token_id is not None and not (has_scope(p, "admin") or has_scope(p, "system:read")):
+            return []
         rows = self.store.source_counts(self._time(since), limit=limit, offset=max(0, offset))
         return [{**r, "last": self._local_iso(r["last"])} for r in rows]
 
@@ -1371,10 +1379,15 @@ class MemoryService:
         global_inst = self.store.get_global_instructions()
         sync_policy = self._sync_config(sync_raw, principal=p)
         perms = describe_permissions(p, sync_policy)
+        access = perms["access"]
+        if p.projects is not None:
+            access["project_names"] = {str(r["id"]): r["canonical_name"] for r in self.store._query(
+                "SELECT id,canonical_name FROM ctx_entities WHERE kind='project' AND status='active'"
+                " AND id IN (SELECT CAST(key AS INTEGER) FROM json_each(?))", (json.dumps(p.projects),))}
         policy_version = compute_policy_version(
             server_version=__version__,
             scopes=expand_scopes(p.scopes),
-            sync_cfg=sync_raw,
+            sync_cfg={**sync_raw, "access": access, "access_revision": p.revision},
             global_zh=global_inst["zh"],
             global_en=global_inst["en"],
             allowed_tools=perms["allowed_tools"],
@@ -1388,6 +1401,19 @@ class MemoryService:
             custom_zh=sync_raw.get("custom_prompt_zh") or "",
             custom_en=sync_raw.get("custom_prompt_en") or "",
         )
+        if p.bounded:
+            for language, message in {
+                "zh": "仅按 allowed_tools 工作。禁止读取未分区原文和旧版汇总。项目受限时用 query_facts 和 get_handoff；上报用 items，每项仅指定一个允许写入的项目实体 {kind: project, id: 数字}，不传自由文本。项目授权仍受分类权限限制。",
+                "en": "Use allowed_tools only. No unpartitioned originals or legacy aggregates. With project limits use query_facts/get_handoff and report structured items, each with one writable project entity ID, no free text. Category grants still apply.",
+            }.items():
+                instructions[language] += "\n" + message + "\n" + json.dumps(access, ensure_ascii=False)
+        pending = compute_pending_actions(
+            sync_raw, self.tz_name(), scopes=p.scopes, lang=lang, now=self._now().astimezone(self.tz),
+        )
+        for action in pending:
+            for field in ("read_tools", "write_tools"):
+                if field in action:
+                    action[field] = [tool for tool in action[field] if tool in perms["allowed_tools"]]
         return {
             "sync_raw": sync_raw,
             "sync_policy": sync_policy,
@@ -1399,18 +1425,16 @@ class MemoryService:
                 "reporting_guidance": REPORTING_GUIDANCE if lang == "both"
                 else REPORTING_GUIDANCE["en" if is_english(lang) else "zh"],
             },
-            "pending_actions": compute_pending_actions(
-                sync_raw, self.tz_name(), scopes=p.scopes, lang=lang, now=self._now().astimezone(self.tz),
-            ),
+            "pending_actions": pending,
         }
 
-    def check_policy_update(self, p: Principal, lang: str = "zh") -> dict[str, Any] | None:
+    def check_policy_update(self, p: Principal, lang: str = "zh", *, session_seen: str | None = None) -> dict[str, Any] | None:
         """首次调用或策略变更时随工具结果下发运行时指令。"""
         bundle = self._policy_bundle(p, lang)
         sync_raw = bundle["sync_raw"]
         seen = sync_raw.get("last_seen_policy_version") or ""
         current = bundle["policy_version"]
-        if current == seen:
+        if current == (session_seen if session_seen is not None else seen):
             return None
         perms = bundle["perms"]
         en = is_english(lang)
@@ -1427,6 +1451,7 @@ class MemoryService:
             "initial_sync_required": initial_required,
             "sync_mode": sync_policy["sync_mode"],
             "scopes": perms["effective_scopes"],
+            "access": perms["access"],
             "allowed_tools": perms["allowed_tools"],
             "sync_policy": sync_policy,
             "pending_actions": pending,
@@ -1448,7 +1473,7 @@ class MemoryService:
     def get_runtime_policy(self, p: Principal, lang: str = "zh") -> dict[str, Any]:
         bundle = self._policy_bundle(p, lang)
         self.store.mark_policy_seen(p.name, bundle["policy_version"], at=self._now())
-        perms = describe_permissions(p, bundle["sync_policy"])
+        perms = bundle["perms"]
         key = "en" if str(lang).strip().lower().startswith("en") else "zh"
         return {
             **perms,
@@ -1465,7 +1490,7 @@ class MemoryService:
         bundle = self._policy_bundle(p, lang)
         ver = bundle["policy_version"]
         self.store.mark_policy_seen(p.name, ver, at=self._now())
-        out = describe_permissions(p, bundle["sync_policy"])
+        out = dict(bundle["perms"])
         out["server_version"] = __version__
         out["policy_version"] = ver
         out["pending_actions"] = bundle["pending_actions"]
@@ -1818,7 +1843,7 @@ class MemoryService:
             "initial_full", "initial_full_sync", "full",
         }
         if confirms_baseline and not plan["full_sync_enabled"]:
-            raise PermissionDenied("首次全量同步只适用于具有 admin 权限和可同步数据范围的接入")
+            raise PermissionDenied("首次全量同步需要 sync:initial 或 admin 权限和可同步数据范围")
         try:
             res = self.store.ack_sync_status(
                 p.name,
@@ -1833,6 +1858,8 @@ class MemoryService:
             )
         except ValueError as err:
             raise InvalidInput(str(err)) from None
+        if "sync:initial" in p.scopes and res.get("initial_sync_completed_at"):
+            p = replace(p, scopes=p.scopes - {"sync:initial"})
         return self._sync_config(res, principal=p)
 
     def _agent_source(self, p: Principal) -> int:

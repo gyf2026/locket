@@ -31,7 +31,8 @@ DELETE_SCOPES = frozenset({"delete:own", "delete:any"})
 # 敏感事实(健康、财务、证件等)的独立权限:上报 / 读取 / 修改。默认全关,旧版聚合权限 read/write 也不展开到这里。
 SENSITIVE_SCOPES = frozenset({"sensitive:write", "sensitive:read", "sensitive:edit"})
 LEGACY_SCOPES = frozenset({"read", "write", "delete", "admin"})
-ALL_SCOPES = LEGACY_SCOPES | CATEGORY_SCOPES | DELETE_SCOPES | SENSITIVE_SCOPES
+DELEGATED = frozenset({"sync:initial", "review:manage", "device:manage", "system:read", "project:manage"})
+ALL_SCOPES = DELEGATED | LEGACY_SCOPES | CATEGORY_SCOPES | DELETE_SCOPES | SENSITIVE_SCOPES
 OWNER_SCOPE = "owner"
 
 
@@ -50,6 +51,8 @@ def validate_scopes(scopes: Iterable[str], *, allow_owner: bool = False) -> froz
         raise ValueError("delete:any 是高度敏感权限，必须同时拥有 admin 管理权限")
     if OWNER_SCOPE in scope_set:
         scope_set |= LEGACY_SCOPES
+    if "sync:initial" in scope_set and not any(s == "read" or s.endswith(":read") and not s.startswith(("system:", "sensitive:")) for s in scope_set):
+        raise ValueError("首次同步需要至少一项分类读取权限")
     return frozenset(scope_set)
 
 
@@ -107,6 +110,14 @@ def can_delete_source(p: PrincipalLike, source_name: str) -> bool:
     return source_name == p.name and can_delete_own(p)
 
 
+BOUNDED_EXCLUSIONS = frozenset({"search_transcript", "list_project_history", "list_agent_conversations",
+                                 "get_conversation", "merge_projects", "rename_project"})
+ADMIN_ONLY_TOOLS = frozenset({"create_connection", "get_connection_options", "rotate_connection",
+                              "get_admin_log", "list_connections", "revoke_connection", "get_settings",
+                              "set_network", "set_asr", "use_llm", "list_llm_models", "set_mic",
+                              "organize_now", "forget_voiceprint"})
+
+
 def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> list[str]:
     """返回当前令牌有权调用的 MCP 工具清单。"""
     eff = expand_scopes(p.scopes)
@@ -136,7 +147,7 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
         tools.append("ack_sync_status")
     if fact_edit and (can_delete_own(p) or can_delete_any(p)):
         tools.append("delete_fact")
-    if fact_edit and "admin" in eff:
+    if fact_edit and ("admin" in eff or "review:manage" in eff):
         tools.append("confirm_fact")
     if is_owner or "admin" in eff:
         tools.extend([
@@ -146,6 +157,14 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
             "organize_now", "get_connection_options", "create_connection",
             "list_connections", "rotate_connection", "revoke_connection", "get_admin_log",
         ])
+    if "device:manage" in eff:
+        tools.extend(["pause_listening", "list_devices", "approve_device", "remove_device", "list_audio_devices"])
+    if "system:read" in eff:
+        tools.extend(["get_status", "list_sources"])
+    if ("project:manage" in eff or "admin" in eff) and (is_owner or {"work:read", "work:write"} <= eff):
+        tools.extend(["rename_project", "merge_projects"])
+    if getattr(p, "bounded", False):
+        tools = [t for t in tools if t not in BOUNDED_EXCLUSIONS and t not in ADMIN_ONLY_TOOLS]
     return list(dict.fromkeys(tools))
 
 
@@ -180,6 +199,8 @@ def describe_permissions(
     }
     if compact:
         return summary
+    summary["access"] = {"projects": getattr(p, "projects", None), "expires_at": getattr(p, "expires_at", None),
+                         "protected_facts": getattr(p, "filtered", False), "structured_only": getattr(p, "bounded", False)}
     summary["raw_scopes"] = sorted(p.scopes)
     summary["effective_scopes"] = sorted(eff)
     schedule_cleanup = bool(

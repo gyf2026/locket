@@ -1462,3 +1462,21 @@ async def test_mcp_http_matches_journal_and_keeps_read_scopes() -> None:
             "report_kind": "conversation", "session_title": "发布前检查", "text": "收到新的回复",
         })
         assert result["material_id"] and result["organize"] == "pending"
+
+
+def test_material_reminders_are_individually_reversible(rt: Runtime) -> None:
+    client = local(rt)
+    path = "/api/admin/context/materials"
+    owner = Principal("owner", frozenset({"owner"}))
+    mid = rt.service.context.report(owner, text="保留原始材料")["material_id"]
+    with rt.store._tx() as c:
+        c.execute("UPDATE ctx_materials SET organize_state='failed' WHERE id=?", (mid,))
+    assert client.post(path + "/ignore", json={"id": mid}).status_code == 403
+    assert client.post(path + "/ignore", json={}, headers=W).status_code == 400
+    assert client.post(path + "/ignore", json={"id": mid}, headers=W).json() == {"changed": True}
+    counts = client.get(path + "/status?counts=1").json()
+    assert counts["failed"] == 0 and counts["ignored"] == 1
+    assert client.get(path + "/status?ignored=1").json()["failed_samples"][0]["id"] == mid
+    assert client.post("/api/admin/context/retry_failed", json={}, headers=W).json() == {"retried": 0}
+    assert client.post(path + "/restore", json={"id": mid}, headers=W).json() == {"changed": True}
+    assert client.get(path + "/status").json()["failed_samples"][0]["preview"] == "保留原始材料"

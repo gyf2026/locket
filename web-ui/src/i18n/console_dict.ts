@@ -1,6 +1,18 @@
 // Mode-specific strings for Console ("控制台").
 // Wave 2 workers may add Console-only keys here.
 export const CONSOLE_UI: Record<string, string> = {
+  "一次性基线同步": "One-time baseline sync",
+  "审核记忆": "Review facts",
+  "项目改名与合并": "Rename and merge projects",
+  "读取系统详情": "Read system details",
+  "编程助手": "Coding",
+  "只读画像，读写项目进展": "Read profile and collaborate on projects",
+  "项目协作": "Project team",
+  "读写项目与待办": "Manage project progress and commitments",
+  "私人助理": "Personal assistant",
+  "读写画像、日常和待办，只读项目": "Manage profile, memories and to-dos, read projects",
+  "记忆整理": "Organizer",
+  "审核日常记忆与待办": "Review daily memories and commitments",
   "有未保存的修改": "Unsaved changes",
   "转写失败": "Transcription failures",
   "已处理 {0}": "Processed {0}",

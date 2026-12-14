@@ -75,7 +75,7 @@ class ContextOrganizer:
         with self.ctx.store._tx() as c:
             return c.execute(
                 "UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
-                " WHERE organize_state = 'failed'").rowcount
+                " WHERE organize_state = 'failed' AND id NOT IN (SELECT material_id FROM ctx_material_ignores)").rowcount
 
     def run_once(self, limit: int = BATCH) -> dict[str, int | None | bool]:
         if self._chat is None:
@@ -85,7 +85,8 @@ class ContextOrganizer:
         if self.ctx.repo.q("SELECT 1 FROM ctx_material_retries WHERE retry_at <= ? LIMIT 1", (now,)):
             with self.ctx.store._tx() as c:
                 c.execute("UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
-                          " WHERE organize_state = 'failed' AND id IN"
+                          " WHERE organize_state = 'failed' AND id NOT IN (SELECT material_id FROM ctx_material_ignores)"
+                          " AND id IN"
                           " (SELECT material_id FROM ctx_material_retries WHERE retry_at <= ?)", (now,))
                 c.execute("UPDATE ctx_material_retries SET retry_at = NULL WHERE retry_at <= ?", (now,))
         rows = self.ctx.repo.q(

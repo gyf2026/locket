@@ -93,7 +93,9 @@ class ContextService:
     @staticmethod
     def visibility(p: Principal) -> Visibility:
         cats = frozenset(c for c in FACT_CATEGORIES if has_scope(p, f"{c}:read"))
-        return Visibility(cats, has_scope(p, "sensitive:read"))
+        return Visibility(cats, has_scope(p, "sensitive:read"),
+                          tuple(map(int, p.projects)) if p.projects is not None else None,
+                          p.token_id if p.filtered else None)
 
     def _require_read(self, p: Principal) -> Visibility:
         vis = self.visibility(p)
@@ -104,6 +106,16 @@ class ContextService:
     def _authorize_fact(self, p: Principal, row: sqlite3.Row, need: str) -> None:
         """need: read | write | edit。无权时一律表现为不存在,不泄露记录是否存在。"""
         cat = row["category"]
+        if p.bounded:
+            vis = self.visibility(p)
+            clause, args = vis.clause("f")
+            if not self.repo.one(f"SELECT 1 FROM ctx_facts f WHERE f.id=? AND {clause}", [row["id"], *args]):
+                raise NotFound()
+            if need != "read" and p.projects is not None:
+                projects = self.repo.q("SELECT e.id FROM ctx_entities e JOIN ctx_fact_entities fe ON fe.entity_id=e.id"
+                                       " WHERE e.kind='project' AND fe.fact_id=?", (row["id"],))
+                if any(p.projects.get(str(r[0])) != "write" for r in projects):
+                    raise PermissionDenied("项目只读")
         if not has_scope(p, f"{cat}:read"):
             raise NotFound()
         sensitive = row["sensitivity"] == "sensitive"
@@ -206,6 +218,25 @@ class ContextService:
                 f"令牌 {p.name} 没有 sensitive:write 权限,不能上报敏感内容", "sensitive_not_allowed"
             )
 
+        if p.projects is not None:
+            if text.strip() or is_conversation:
+                raise PermissionDenied("项目受限接入请用结构化 items 上报，并提供授权项目 ID")
+            for it in parsed:
+                refs = it["entities"]
+                if not refs and FACT_TYPE_CATEGORY[it["type"]] == "profile":
+                    continue
+                if len(refs) != 1 or refs[0]["kind"] != "project" or not refs[0]["id"]:
+                    raise PermissionDenied("每项需要一个明确的项目实体 ID")
+                ref = refs[0]
+                project = self.repo.entity(ref["id"])
+                if (not project or project["kind"] != "project" or project["status"] != "active"
+                        or p.projects.get(str(ref["id"])) != "write"):
+                    raise PermissionDenied("项目未授予写入权限")
+                ref["name"] = project["canonical_name"]
+                ref["repository"] = ""
+                ref["attrs"] = {}
+        if p.bounded and any(it["supersedes"] for it in parsed):
+            raise PermissionDenied("受限接入不能跨记录替代，使用 update_fact")
         # 关卡①(续):显式实体 id / 名称歧义 / supersedes 仍按上报令牌自身可见范围校验。
         # 越权或歧义作为该条错误返回(不静默绑定),但不在此处入库事实(事实由整理器生成)。
         vis = self.visibility(p)
@@ -253,12 +284,14 @@ class ContextService:
         if source_type == "agent" and occurred_at is None and not text.strip() and all(it["event_at"] for it in accepted):
             occurred = max(it["event_at"] for it in accepted)
             dedup_extra = historical_report_signature(mat_sens, granted_scopes, reported_items)
+        if p.projects is not None:
+            dedup_extra = "project-bound:" + dedup_extra
         if is_conversation:
             dedup_extra = json.dumps([session_id, dedup_extra], ensure_ascii=False)
         with self.store._tx() as c:
             mid, created = self.repo.insert_material(
                 c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
-                received_at=now, sensitivity=mat_sens, body=body, organize_pending=True,
+                received_at=now, sensitivity=mat_sens, body=body, organize_pending=p.projects is None,
                 dedup_extra=dedup_extra, granted_scopes=granted_scopes,
                 reported_items=reported_items,
             )
@@ -267,10 +300,24 @@ class ContextService:
                     "material_id": mid,
                     "duplicate": True,
                     "received_at": self._ts(to_iso(now)),
-                    "organize": "pending",
+                    "organize": "done" if p.projects is not None else "pending",
                     "items": items_out,
                     **feedback,
                 }
+            if p.projects is not None:
+                # Anchor each proposal directly. Model inference cannot attach it to an unauthorized project.
+                for it, result in zip(accepted, (v for v in items_out if "error" not in v), strict=True):
+                    ids = [ref["id"] for ref in it["entities"]]
+                    if ids and not c.execute("SELECT 1 FROM ctx_entities WHERE id=? AND kind='project' AND status='active'",
+                                             (ids[0],)).fetchone():
+                        raise PermissionDenied("项目已变化，请刷新授权")
+                    fid = self.repo.insert_fact(
+                        c, type=it["type"], statement=it["statement"], topic_key=it["topic_key"],
+                        event_at=it["event_at"] or occurred, due_at=it["due_at"], received_at=now, state="proposed",
+                        origin="agent_reported", sensitivity=it["sensitivity"], supersedes=None, conflict_of=None,
+                        owner_token=p.name, source_client=client, entity_ids=ids, material_id=mid, organized=True,
+                        now=now, actor=p.name, snippet=it["statement"])
+                    result.update(fact_id=fid, organize="done", state="proposed")
             if source_type == "agent":
                 self.store._touch_sync_report_tx(c, p.name, to_iso(now))
                 c.execute(
@@ -283,7 +330,7 @@ class ContextService:
             "material_id": mid,
             "duplicate": False,
             "received_at": self._ts(to_iso(now)),
-            "organize": "pending",
+            "organize": "done" if p.projects is not None else "pending",
             "items": items_out,
             **feedback,
         }
@@ -898,6 +945,9 @@ class ContextService:
             out["due_at"] = self._ts(row["due_at"])
         if row["sensitivity"] == "sensitive":
             out["sensitivity"] = "sensitive"
+        if vis.bounded:
+            out.pop("display_statement", None)
+            return out
         if row["supersedes"]:
             out["supersedes"] = row["supersedes"]
         if row["conflict_of"]:
@@ -1098,7 +1148,7 @@ class ContextService:
             gaps.append({"type": "no_match", "detail": "在当前授权范围和筛选条件下没有找到相关记录(不代表没发生过)"})
         pending = self.repo.one("SELECT COUNT(*) FROM ctx_materials WHERE organize_state = 'pending'"
                                 + ("" if vis.sensitive else " AND sensitivity = 'normal'"))
-        if pending and pending[0]:
+        if not vis.bounded and pending and pending[0]:
             gaps.append({"type": "pending_organize", "detail": f"有 {pending[0]} 条材料等待后台整理,结果可能不是最新"})
         if hits and all(h["state"] == "proposed" for h in hits):
             gaps.append({"type": "unconfirmed_only", "detail": "命中的记录全部是未确认的提议"})
@@ -1128,10 +1178,12 @@ class ContextService:
             "occurred_at": self._ts(mat["occurred_at"]), "received_at": self._ts(mat["received_at"]),
             "organize_state": mat["organize_state"], "sensitivity": mat["sensitivity"],
             "fact_ids": visible_ids,
-            "snippets": [{"fact_id": int(r["id"]), "snippet": r["snippet"] or ""} for r in visible],
+            "snippets": [] if vis.bounded else [
+                {"fact_id": int(r["id"]), "snippet": r["snippet"] or ""} for r in visible
+            ],
         }
         # 只有全部事实都可见时才回完整 body;否则绝不回整段混合正文。
-        if len(visible_ids) == len(all_ids):
+        if not vis.bounded and len(visible_ids) == len(all_ids):
             out["body"] = mat["body"]
         else:
             out["redacted"] = True
@@ -1148,7 +1200,8 @@ class ContextService:
         categories = {"work"}
         if has_scope(p, "commitments:read"):
             categories.add("commitments")
-        vis = Visibility(frozenset(categories), has_scope(p, "sensitive:read"))
+        base = self.visibility(p)
+        vis = Visibility(frozenset(categories), base.sensitive, base.projects, base.token_id)
         t0 = _time.perf_counter()
         resolution: Resolution | None = None
         ent_id: int | None = None
@@ -1199,7 +1252,7 @@ class ContextService:
 
         open_states = list(OPEN_STATES)
         out = {
-            "project": {"id": ent_id, "name": ent["canonical_name"], "attrs": json.loads(ent["attrs"] or "{}")},
+            "project": {"id": ent_id, "name": ent["canonical_name"], "attrs": {} if vis.bounded else json.loads(ent["attrs"] or "{}")},
             "goal": pick(["goal"], open_states, False, 1),
             "decisions": pick(["decision"], open_states, False, 10),
             "blockers": pick(["blocker"], open_states, False, 10),
@@ -1228,6 +1281,8 @@ class ContextService:
         vis_params: list[Any] = sorted(vis.categories)
         if not vis.sensitive:
             vis_sql += " AND COALESCE(f.sensitivity, ch.sensitivity, 'normal') = 'normal'"
+        if vis.bounded:
+            vis_sql, vis_params = vis.clause("f")
         rows = self.repo.q(
             "SELECT ch.seq, ch.fact_id, ch.from_state, ch.to_state, ch.at, ch.actor, ch.note,"
             " COALESCE(f.type, ch.fact_type) AS type, COALESCE(f.statement, ch.statement) AS statement,"
@@ -1238,7 +1293,7 @@ class ContextService:
         rows = rows[:limit]
         changes = [{
             "seq": r["seq"], "fact_id": r["fact_id"], "from": r["from_state"], "to": r["to_state"],
-            "at": self._ts(r["at"]), "actor": r["actor"], "note": r["note"], "type": r["type"],
+            "at": self._ts(r["at"]), "actor": r["actor"], "note": "" if vis.bounded else r["note"], "type": r["type"],
             "statement": r["statement"][:120], **({"due_at": self._ts(r["due_at"])} if r["due_at"] else {}),
         } for r in rows]
         dups = 0
@@ -1290,13 +1345,19 @@ class ContextService:
             ],
         }
 
-    def material_stats(self, p: Principal, *, counts_only: bool = False) -> dict[str, Any]:
+    def material_stats(self, p: Principal, *, counts_only: bool = False, ignored: bool = False,
+                       offset: int = 0) -> dict[str, Any]:
         self._require_admin(p)
-        counts = {"pending": 0, "done": 0, "failed": 0}
-        for r in self.repo.q("SELECT organize_state, COUNT(*) AS n FROM ctx_materials GROUP BY organize_state"):
-            counts[str(r["organize_state"])] = int(r["n"])
+        counts = {"pending": 0, "done": 0, "failed": 0, "ignored": 0}
+        for r in self.repo.q(
+            "SELECT CASE WHEN i.material_id IS NULL THEN m.organize_state ELSE 'ignored' END AS state,"
+            " COUNT(*) AS n FROM ctx_materials m LEFT JOIN ctx_material_ignores i ON m.id = i.material_id GROUP BY 1"
+        ):
+            counts[r["state"]] = int(r["n"])
         if counts_only:
             return counts
+        total = counts["ignored" if ignored else "failed"]
+        offset = min(max(0, offset), max(0, (total - 1) // 10 * 10))
         failed_samples = [
             {
                 "id": int(r["id"]),
@@ -1310,7 +1371,9 @@ class ContextService:
             for r in self.repo.q(
                 "SELECT id, source_type, source_client, occurred_at, organize_error, body, "
                 "(SELECT retry_at FROM ctx_material_retries WHERE material_id = ctx_materials.id) AS retry_at"
-                " FROM ctx_materials WHERE organize_state = 'failed' ORDER BY id DESC LIMIT 10"
+                " FROM ctx_materials WHERE organize_state = 'failed'"
+                " AND (id IN (SELECT material_id FROM ctx_material_ignores)) = ? ORDER BY id DESC LIMIT 10 OFFSET ?",
+                (int(ignored), offset),
             )
         ]
         out: dict[str, Any] = {
@@ -1318,15 +1381,35 @@ class ContextService:
             "organizer_ready": bool(self.organizer_ready),
             "last_failed_error": failed_samples[0]["error"] if failed_samples else "",
             "failed_samples": failed_samples,
+            "offset": offset,
         }
         return out
+
+    def set_material_ignored(self, p: Principal, material_id: int, *, ignored: bool) -> dict[str, bool]:
+        self._require_admin(p)
+        if type(material_id) is not int or not 0 < material_id < 2**63:
+            raise InvalidInput("无效的材料编号")
+        with self.store._tx() as c:
+            if ignored:
+                changed = c.execute(
+                    "INSERT OR IGNORE INTO ctx_material_ignores(material_id, ignored_at)"
+                    " SELECT id, ? FROM ctx_materials WHERE id = ? AND organize_state = 'failed'",
+                    (to_iso(self._now()), material_id),
+                ).rowcount
+                if changed:
+                    c.execute("DELETE FROM ctx_material_retries WHERE material_id = ?", (material_id,))
+            else:
+                # Restoring a reminder never schedules a model request.
+                changed = c.execute("DELETE FROM ctx_material_ignores WHERE material_id = ?", (material_id,)).rowcount
+        return {"changed": bool(changed)}
 
     def retry_failed_materials(self, p: Principal, material_id: int | None = None) -> dict[str, Any]:
         self._require_admin(p)
         with self.store._tx() as c:
             count = c.execute(
                 "UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
-                " WHERE organize_state = 'failed' AND (? IS NULL OR id = ?)", (material_id, material_id)).rowcount
+                " WHERE organize_state = 'failed' AND id NOT IN (SELECT material_id FROM ctx_material_ignores)"
+                " AND (? IS NULL OR id = ?)", (material_id, material_id)).rowcount
         return {"retried": int(count)}
 
     # ---- 确认、纠正、删除 ----
@@ -1362,12 +1445,18 @@ class ContextService:
             raise InvalidInput("statement 应为文本")
         if action not in ("confirm", "reject"):
             raise InvalidInput("action 只能是 confirm 或 reject")
-        if not self.can_confirm(p):
-            raise PermissionDenied("确认事实需要 admin 权限(或用户本人)", "confirm_denied")
+        if not self.can_confirm(p) and not has_scope(p, "review:manage"):
+            raise PermissionDenied("确认事实需要 review:manage 或 admin 权限", "confirm_denied")
         row = self.repo.fact(int(fact_id))
         if row is None:
             raise NotFound()
         self._authorize_fact(p, row, "edit")
+        if not self.can_confirm(p) and row["state"] not in ("proposed", "disputed"):
+            raise PermissionDenied("审核权限仅可处理待确认的事实")
+        if (p.bounded or not self.can_confirm(p)) and (
+            person_name is not None or row["conflict_of"] or self._open_conflicts(row)
+        ):
+            raise PermissionDenied("关联冲突或人物需由本人处理")
         now = self._now()
         with self.store._tx() as c:
             try:
@@ -1489,12 +1578,15 @@ class ContextService:
             raise PermissionDenied("没有删除权限:需要 delete:own(仅自己上报的)或 admin + delete:any")
         mats = [int(r[0]) for r in self.repo.q("SELECT material_id FROM ctx_evidence WHERE fact_id = ?", (int(fact_id),))]
         with self.store._tx() as c:
+            private = c.execute("SELECT 1 FROM ctx_fact_privacy WHERE fact_id=?", (fact_id,)).fetchone()
+            if private:
+                c.execute("DELETE FROM ctx_changes WHERE fact_id=?", (fact_id,))
             self.repo.delete_fact(c, int(fact_id))
             c.execute(
                 "INSERT INTO ctx_changes(fact_id, from_state, to_state, at, actor, note, category, sensitivity,"
                 " fact_type, statement) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (int(fact_id), row["state"], "deleted", to_iso(self._now()), p.name, "deleted",
-                 row["category"], row["sensitivity"], row["type"], row["statement"]),
+                 row["category"], row["sensitivity"], row["type"], "" if private else row["statement"]),
             )
             for m in mats:  # 不再被任何事实引用、且无需整理的材料一并清除
                 left = c.execute("SELECT 1 FROM ctx_evidence WHERE material_id = ? LIMIT 1", (m,)).fetchone()

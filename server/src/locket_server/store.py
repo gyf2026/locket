@@ -15,12 +15,12 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
-from . import db_crypto
+from . import agent_access, db_crypto
 from .connect import CLIENTS
 from .context.review import queue_voice_window, save_transcript_proposals
 from .context.schema import AGENT_SESSION_SCHEMA, JOURNAL_PROJECT_SCHEMA
@@ -53,7 +53,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -486,6 +486,15 @@ class Principal:
 
     name: str
     scopes: frozenset[str]
+    token_id: int | None = field(default=None, compare=False)
+    projects: dict[str, str] | None = field(default=None, hash=False)
+    filtered: bool = False
+    expires_at: str | None = None
+    revision: int = 0
+
+    @property
+    def bounded(self) -> bool:
+        return self.projects is not None or self.filtered
 
 
 @dataclass(frozen=True)
@@ -550,6 +559,7 @@ class Store:
         ).fetchone()
         self._conn.executescript(SCHEMA)
         self._conn.executescript(CONTEXT_SCHEMA)
+        self._conn.executescript(agent_access.SCHEMA)
         self._migrate_voiceprints()
         if migrated:
             self._conn.execute("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")
@@ -614,7 +624,7 @@ class Store:
             23: _migrate_v23_to_v24, 24: _migrate_v24_to_v25,
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
             28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30, 30: self._migrate_journal_projects,
-            31: self._migrate_review_policy,
+            31: self._migrate_review_policy, 32: self._migrate_agent_access,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -653,6 +663,23 @@ class Store:
         with self._tx() as transaction:
             retire_cosmetic_reviews(transaction)
             transaction.execute("PRAGMA user_version = 32")
+
+    def _migrate_agent_access(self, c: sqlite3.Connection) -> None:
+        # Early stores used name as the primary key. Keep the original rowid and token hash.
+        columns = {r[1] for r in c.execute("PRAGMA table_info(tokens)")}
+        if columns and "id" not in columns:
+            with self._tx() as tx:
+                tx.execute("CREATE TABLE tokens_v33(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,"
+                           " hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, created_at TEXT NOT NULL,"
+                           " revoked_at TEXT, client TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '',"
+                           " created_by TEXT NOT NULL DEFAULT '', secret TEXT)")
+                fields = [key for key in ("name", "hash", "scopes", "created_at", "revoked_at", "client", "via",
+                                          "created_by", "secret") if key in columns]
+                names = ",".join(fields)
+                tx.execute(f"INSERT INTO tokens_v33(id,{names}) SELECT rowid,{names} FROM tokens")
+                tx.execute("DROP TABLE tokens")
+                tx.execute("ALTER TABLE tokens_v33 RENAME TO tokens")
+        # Access tables and triggers are installed after the base schema, including for legacy stores without tokens.
 
     def _backup_before_migration(self) -> None:
         """升级前在数据目录的 backups/ 里留一份原样的副本,升级出问题时可以找回。"""
@@ -696,16 +723,19 @@ class Store:
             self._conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 with self._tx() as c:
+                    c.execute("UPDATE agent_access SET projects='{}', revision=revision+1 WHERE projects IS NOT NULL")
                     c.execute("DROP VIEW IF EXISTS ctx_journal_work_projects")
                     for tbl in (
                         "ctx_agent_fact_summaries", "ctx_agent_project_summaries", "ctx_agent_report_summaries", "ctx_agent_conversations",
-                        "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
+                        "ctx_fact_grants", "ctx_fact_privacy", "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
                         "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
-                        "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_material_retries", "ctx_materials",
+                        "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_material_retries",
+                        "ctx_material_ignores", "ctx_materials",
                     ):
                         c.execute(f"DROP TABLE IF EXISTS {tbl}")
                 self._conn.executescript(CONTEXT_SCHEMA)
+                self._conn.executescript(agent_access.SCHEMA)
             finally:
                 self._conn.execute("PRAGMA foreign_keys = ON")
         return target
@@ -2726,12 +2756,7 @@ class Store:
         return token
 
     def verify_token(self, token: str) -> Principal | None:
-        rows = self._query(
-            "SELECT name, scopes FROM tokens WHERE hash = ? AND revoked_at IS NULL", (_hash_token(token),)
-        )
-        if not rows:
-            return None
-        return Principal(rows[0]["name"], frozenset(rows[0]["scopes"].split(",")))
+        return agent_access.read_principal(self, _hash_token(token))
 
     def token_client_type(self, name: str) -> str:
         rows = self._query("SELECT client FROM tokens WHERE name = ?", (name,))
@@ -2826,6 +2851,11 @@ class Store:
             row = c.execute("SELECT scopes FROM tokens WHERE name = ? AND revoked_at IS NULL", (name,)).fetchone()
             if not row or "owner" in row["scopes"].split(","):
                 raise ValueError(f"没有找到可以修改的令牌 {name}")
+            if scopes and "admin" in scopes and c.execute(
+                "SELECT 1 FROM agent_access a JOIN tokens t ON a.token_id=t.id WHERE t.name=? AND a.projects IS NOT NULL",
+                (name,),
+            ).fetchone():
+                raise ValueError("请先解除项目限制再授予全局管理权限")
             if new_name != name:
                 self._rename_mcp_connection_tx(c, name, new_name)
             if scopes is not None:
@@ -2944,6 +2974,11 @@ class Store:
     def update_token_scopes(self, name: str, scopes: Iterable[str]) -> None:
         scope_set = validate_scopes(scopes, allow_owner=False)
         with self._tx() as c:
+            if "admin" in scope_set and c.execute(
+                "SELECT 1 FROM tokens t JOIN agent_access a ON a.token_id=t.id WHERE t.name=? AND a.projects IS NOT NULL",
+                (name,),
+            ).fetchone():
+                raise ValueError("请先移除项目范围限制")
             done = c.execute(
                 "UPDATE tokens SET scopes = ? WHERE name = ? AND revoked_at IS NULL AND scopes NOT LIKE '%owner%'",
                 (",".join(sorted(scope_set)), name),
@@ -5161,6 +5196,11 @@ class Store:
                     now_iso,
                 ),
             )
+            if init_flag is True:
+                token = c.execute("SELECT scopes FROM tokens WHERE name=?", (token_name,)).fetchone()
+                if token and "sync:initial" in token[0].split(","):
+                    remaining = sorted(set(token[0].split(",")) - {"sync:initial"})
+                    c.execute("UPDATE tokens SET scopes=? WHERE name=?", (",".join(remaining), token_name))
             row = c.execute("SELECT * FROM agent_sync_configs WHERE token_name = ?", (token_name,)).fetchone()
             return self._sync_dict(row)
 

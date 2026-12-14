@@ -36,14 +36,16 @@ def dashboard_router(
             if is_local_request(request.client.host if request.client else None, request.headers):
                 return OWNER
         found = store.verify_token(given) if given else None
-        if found is None or not has_any_read(found):
+        if found is not None and found.bounded and request.url.path != "/api/status":
+            raise HTTPException(403, "请通过 MCP 查询授权范围内的结构化事实")
+        if found is None or not (has_any_read(found) or ("system:read" in found.scopes and request.url.path == "/api/status")):
             raise HTTPException(401, "从其他设备访问看板需要带 read 权限的令牌:在地址后加 ?token=...")
         return found
 
     @router.get("/api/status")
     def api_status(request: Request, token: str | None = Query(default=None)) -> dict[str, Any]:
-        principal(request, token)
-        return status_fn()
+        p = principal(request, token)
+        return status_fn() if p is OWNER or "owner" in p.scopes else service.get_status(p)
 
     @router.get("/api/memories")
     def api_memories(

@@ -39,6 +39,7 @@ from .config import (
 )
 from .errors import Utf8JSONResponse, code_for_status, json_error
 from .context.api import context_routes
+from . import agent_access
 from .pagination import DEFAULT_LIMIT, clamp_limit, clamp_offset, page
 from .updater import apply_mirror
 from .ingest import bearer_token
@@ -113,7 +114,7 @@ def resolve_admin(request: Request, store: Store) -> Principal:
         found = store.verify_token(token)
         if found is None:
             raise ApiError(401, "令牌无效或已吊销", "token_required", need_token=True)
-        if "admin" not in found.scopes:
+        if found.bounded or "admin" not in found.scopes:
             raise ApiError(403, f"令牌 {found.name} 没有 admin 权限", "permission_denied", params={"scope": "admin"})
         return found
     if pw_hash:
@@ -399,6 +400,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         return {"deleted": s.delete_range(p, str(b.get("since", "")), str(b.get("until", "")))}
 
     return context_routes(s) + [
+        ("GET", "/agents/access", lambda p, b: agent_access.controls(a, p, b)),
+        ("POST", "/agents/access", lambda p, b: agent_access.controls(a, p, b, write=True)),
+        ("GET", "/agents/sharing", lambda p, b: agent_access.sharing(a, p, b)),
+        ("POST", "/agents/sharing", lambda p, b: agent_access.sharing(a, p, b, write=True)),
         ("GET", "/session", lambda p, b: {
             "can_delete_day": {"owner", "delete"} <= p.scopes,
             "can_set_password": "owner" in p.scopes,

@@ -493,7 +493,8 @@ class AdminService:
     def pause_listening(self, p: Principal, paused: bool, source: str | None = None) -> dict[str, Any]:
         """暂停或恢复收音。source 为空时对全部输入源;为 mic 时只暂停电脑麦克风(关闭音频流,系统指示灯熄灭);
         其他名字是手机或设备,服务端丢弃它的音频并通知它。设备接收暂停持续到手动恢复。"""
-        self._admin(p)
+        if "device:manage" not in p.scopes:
+            self._admin(p)
         if self.rt.sources is None or getattr(self.rt, "ingest", None) is None:
             raise InvalidInput("暂停只能在 serve 运行时进行,请通过 HTTP 模式的 MCP 或管理后台操作")
         inputs = [i["name"] for i in self._inputs()]
@@ -533,7 +534,8 @@ class AdminService:
         return self._patch(p, "set_network", {"sources.network.enabled": bool(enabled)}, f"enabled={bool(enabled)}")
 
     def list_audio_devices(self, p: Principal) -> list[dict[str, Any]]:
-        self._admin(p)
+        if "device:manage" not in p.scopes:
+            self._admin(p)
         return self.rt.sources.list_devices() if self.rt.sources else []
 
     # ---- 语音识别 ----
@@ -857,7 +859,7 @@ class AdminService:
             raise InvalidInput(str(err)) from None
         if "owner" in p.scopes:
             return scope_set
-        if "admin" in scope_set or "delete:any" in scope_set:
+        if "admin" in scope_set or "delete:any" in scope_set or scope_set.intersection({"device:manage", "project:manage", "review:manage", "system:read", "sync:initial"}):
             raise OwnerOnly("创建带管理或跨来源删除权限的接入只能由用户本人在管理后台完成")
         if not expand_scopes(scope_set) <= expand_scopes(p.scopes):
             raise PermissionDenied(f"不能授予超过你自己的权限({', '.join(sorted(p.scopes))})")
@@ -1076,6 +1078,8 @@ class AdminService:
         reset_initial_sync = plan["full_sync_enabled"] and bool(
             added.intersection(plan["baseline_read_scopes"])
         )
+        if "sync:initial" in added:
+            reset_initial_sync = True
         if plan["full_sync_enabled"] and "admin" in added:
             synced = self.store.get_sync_config(name)["initial_sync_scopes"]
             reset_initial_sync = reset_initial_sync or not set(plan["baseline_read_scopes"]).issubset(synced)
@@ -1436,7 +1440,8 @@ class AdminService:
     # ---- 设备 ----
 
     def list_devices(self, p: Principal) -> list[dict[str, Any]]:
-        self._admin(p)
+        if "device:manage" not in p.scopes:
+            self._admin(p)
         recording_uploads = self.store.recording_upload_sources()
         return [asdict(d) | {"recording_http": d.name in recording_uploads} for d in self.store.list_devices()]
 
@@ -1457,7 +1462,8 @@ class AdminService:
         return {"url": f"{base}/xiaozhi/setup/{secret}/ota/"}
 
     def approve_device(self, p: Principal, code: str, *, voice: bool = False) -> dict[str, Any]:
-        self._admin(p)
+        if "device:manage" not in p.scopes:
+            self._admin(p)
         code = (code or "").strip()
         if not re.fullmatch(r"\d{6}", code):
             raise InvalidInput("激活码是设备屏幕上显示的 6 位数字")
@@ -1468,7 +1474,8 @@ class AdminService:
         return {"ok": True, "device": asdict(device)}
 
     def remove_device(self, p: Principal, name: str) -> dict[str, Any]:
-        self._admin(p)
+        if "device:manage" not in p.scopes:
+            self._admin(p)
         if not self.store.remove_device(name):
             raise InvalidInput(f"没有找到设备 {name}")
         self.store.add_admin_log(p.name, "remove_device", f"name={name}")
