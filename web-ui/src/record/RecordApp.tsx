@@ -47,7 +47,7 @@ function RecordScreen() {
   const running = phase === "recording" || phase === "paused";
   const paused = phase === "paused";
   const serverPaused = remoteError?.code === "recording_paused" || remoteError?.code === "recording_disabled";
-  const offline = remoteError?.code === "recording_unavailable";
+  const offline = remoteError?.code === "recording_unavailable" || remoteError?.code === "recording_storage_full";
   const isSecure = Boolean(window.isSecureContext && navigator.mediaDevices && window.AudioWorkletNode);
 
   useEffect(() => {

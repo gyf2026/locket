@@ -615,3 +615,39 @@ test("the recorder splits clips by connection, caps the offline cache and uses t
   assert.ok(queueSource.includes("Device-Now-Ms"));
   assert.ok(queueSource.includes("setMaxBytes"));
 });
+
+test("disk full is distinct from offline and pending clips drain with original IDs after recovery", async t => {
+  const root = await mkdtemp(join(tmpdir(), "locket-storage-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const full = { status: 507, headers: new Headers({ "X-Locket-Error": "recording_storage_full" }) };
+  assert.equal(await probe(async () => full, remote.server), "storage");
+  let snapshot;
+  const ids = [];
+  const queue = new UploadQueue(root, remote, async (_, options) => {
+    ids.push(options.headers["Recording-Id"]);
+    if (ids.length === 1) return full;
+    if (ids.length === 2) return { status: 503, headers: new Headers({ "X-Locket-Error": "recording_unavailable" }) };
+    return { status: 204 };
+  }, value => { snapshot = value; });
+  await queue.initialize();
+  const at = Date.now() - 60000;
+  await queue.enqueue(new ArrayBuffer(960000), at, "a".repeat(24));
+  await queue.enqueue(new ArrayBuffer(960000), at + 30000, "b".repeat(24));
+  queue.start();
+  await queue.pump();
+  assert.equal(snapshot.pending, 2);
+  assert.equal(snapshot.failed, 0);
+  assert.equal(snapshot.errorCode, "recording_storage_full");
+  assert.match(snapshot.error, /磁盘空间不足/);
+  await queue.pump();
+  assert.equal(ids.length, 1);
+  queue.start();
+  await queue.pump();
+  assert.equal(snapshot.errorCode, "recording_save_failed");
+  assert.equal(snapshot.pending, 2);
+  queue.start();
+  await queue.pump();
+  assert.deepEqual(ids, ["a", "a", "a", "b"].map(c => c.repeat(24)));
+  assert.equal(snapshot.pending, 0);
+  assert.equal(snapshot.error, "");
+});

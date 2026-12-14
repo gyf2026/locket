@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-14
+
+- Report insufficient server disk space during recorder health checks and uploads. Keep recordings queued locally and resume delivery when storage recovers.
+- Distinguish upload failures from connectivity on desktop, including failed saves reported by older servers. Preserve SQLite errors and roll back failed commits safely.
+
 ## [1.6.3] - 2026-12-14
 
 - Show one task per recording on the overview. Keep independent actions in the full list and move unmatched legacy automatic copies to Other records.

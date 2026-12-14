@@ -155,6 +155,7 @@ export const ERROR_CODES: Record<string, { zh: string; en: string }> = {
   recording_forbidden: { zh: "当前令牌没有录音权限，请重新配对。", en: "This token cannot upload recordings. Pair the device again." },
   recording_paused: { zh: "服务端已暂停接收，请在控制台恢复。", en: "The server paused recording uploads. Resume reception in the console." },
   recording_disabled: { zh: "服务端已关闭录音接入，请在控制台开启。", en: "Recording uploads are disabled. Enable them in the console." },
+  recording_storage_full: { zh: "后端磁盘空间不足，请释放空间，录音将自动补传。", en: "Free disk space on the server. Uploads will retry automatically." },
   recording_unavailable: { zh: "暂时无法连接录音服务，将自动重试。", en: "The recording service is temporarily unavailable. Retrying automatically." },
   invalid_recording: { zh: "录音片段格式或时间无效。", en: "The clip format or recording time is invalid." },
   recording_too_large: { zh: "录音片段超过大小限制。", en: "The recording clip exceeds the size limit." },

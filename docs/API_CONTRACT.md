@@ -102,6 +102,8 @@
 
 就绪时返回 200；暂停或关闭时仍返回 503（旧客户端靠状态码），响应体同上并带 `error`、`code`、`retry: false`。响应带 `Cache-Control: no-store`。可选查询参数 `capture=on|off` 表示客户端是否正在录音。
 
+录音目录或数据库空间不足时，状态接口返回 507、`ready: false`、`code: recording_storage_full` 和 `retry: true`。空间恢复后可继续补传。
+
 ### `POST /api/recordings`
 
 上传一段录音。请求体是原始 PCM（16 kHz、16 bit、单声道，字节数为偶数）。
@@ -121,6 +123,7 @@
 | `recording_unauthorized` / `recording_forbidden` | 401 / 403 | 停止上传并提示重新授权 |
 | `recording_paused` / `recording_disabled` | 503 | 停止上传并提示服务端已暂停 |
 | `recording_unavailable` | 503 | 保留片段，稍后重试 |
+| `recording_storage_full` | 507 | 提示释放后端磁盘空间，保留原件和原始 ID，恢复后自动重试 |
 
 同一来源重复上传相同片段 ID、原始录制时间和 PCM 时仍返回 204。时间校正只影响首次入库使用的时间。
 

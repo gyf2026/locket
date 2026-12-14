@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import re
+import sqlite3
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -17,7 +19,7 @@ from fastapi.responses import JSONResponse
 from . import __version__
 from .audio import BYTES_PER_SECOND, duration_s, write_wav
 from .errors import ERROR_HEADER, PAUSE_REASONS, RECORDING_MESSAGES, json_error, recording_message
-from .ingest import Ingest, RecordingConflict, audio_filename, bearer_token
+from .ingest import Ingest, RecordingConflict, audio_filename, bearer_token, recording_storage_full
 from .network import LOOPBACK, is_local_request
 from .permissions import has_scope
 from .sources import SourceManager
@@ -152,6 +154,11 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
     except RecordingConflict:
         return _recording_error(409, "recording_conflict", headers)
     except Exception as err:  # The device retains the clip and retries on a non-204 response.
+        if (getattr(err, "errno", None) in {errno.ENOSPC, getattr(errno, "EDQUOT", -1)}
+                or getattr(err, "winerror", None) in {39, 112}
+                or getattr(err, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL):
+            log.warning("录音存储空间不足，客户端保留原件等待重试")
+            return _recording_error(507, "recording_storage_full", headers)
         log.error("录音保存失败: %s", type(err).__name__)
         return _recording_error(503, "recording_unavailable", headers)
     if saved:
@@ -215,6 +222,8 @@ def desktop_recording_router(
         """
         name = await resolve_source(request)
         reason = pause_reason(name)
+        if reason is None and await asyncio.to_thread(recording_storage_full, store, MAX_RECORDING_BYTES):
+            reason = "recording_storage_full"
         if reason is None:
             capturing = {"on": True, "off": False}.get(request.query_params.get("capture") or "")
             first_verified = ingest.note_recording_heartbeat(name, capturing=capturing)
@@ -238,7 +247,7 @@ def desktop_recording_router(
         headers = {"Cache-Control": "no-store"}
         if reason is not None:
             return json_error(
-                503, reason, recording_message(reason, request.headers),
+                507 if reason == "recording_storage_full" else 503, reason, recording_message(reason, request.headers),
                 headers={**headers, ERROR_HEADER: reason}, extra=data,
             )
         return JSONResponse(data, headers=headers)
@@ -246,6 +255,10 @@ def desktop_recording_router(
     @router.post("/api/recordings", include_in_schema=False)
     async def desktop_recording(request: Request) -> Response:
         name = await recording_source(request)
+        if await asyncio.to_thread(recording_storage_full, store):
+            # Do not write heartbeat metadata on a full volume. The pipeline can
+            # still acknowledge an existing receipt without saving another WAV.
+            return await save_recording_request(request, ingest, name)
         first_verified = ingest.note_recording_heartbeat(name)
         if first_verified:
             await asyncio.to_thread(store.note_recorder_verified, name)
@@ -262,6 +275,8 @@ def desktop_recording_router(
     @router.post("/api/recordings/voice-sample", include_in_schema=False)
     async def upload_voice_sample(request: Request) -> Response:
         name = await recording_source(request)
+        if await asyncio.to_thread(recording_storage_full, store):
+            return _recording_error(507, "recording_storage_full", request.headers)
         first_verified = ingest.note_recording_heartbeat(name)
         if first_verified:
             await asyncio.to_thread(store.note_recorder_verified, name)
@@ -274,6 +289,8 @@ def desktop_recording_router(
             pcm.extend(chunk)
         if not pcm or len(pcm) % 2:
             return json_error(400, "invalid_input", "音频应为 16kHz、16bit 单声道 PCM")
+        if await asyncio.to_thread(recording_storage_full, store, len(pcm)):
+            return _recording_error(507, "recording_storage_full", request.headers)
         device_kind = (await asyncio.to_thread(store.token_client_type, name)) or "desktop"
         try:
             result = await asyncio.to_thread(

@@ -159,7 +159,7 @@ class UploadQueue {
           "Device-Now-Ms": String(Date.now()),
         };
         if (this.config.recording_token) headers.Authorization = `Bearer ${this.config.recording_token}`;
-        await this.status();
+        await this.status(error);
         const res = await this.send(this.config.server + "/api/recordings", {
           method: "POST", headers, body: await fs.readFile(file), redirect: "error",
           credentials: "omit", signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
@@ -179,10 +179,14 @@ class UploadQueue {
             error = messages[this.errorCode];
             break;
           }
-          this.errorCode = code || (res.status === 503 ? "recording_paused" : "recording_unavailable");
-          error = messages[this.errorCode];
+          // Older servers report failed disk writes as 503 recording_unavailable.
+          this.errorCode = res.status === 507 ? "recording_storage_full"
+            : res.status === 503 && code === "recording_unavailable" ? "recording_save_failed"
+            : code || "recording_unavailable";
+          error = (code || res.status === 507) && messages[this.errorCode]
+            || `后端暂未接收录音（HTTP ${res.status}），已保留待上传录音。`;
           if (["recording_paused", "recording_disabled"].includes(this.errorCode)) this.active = false;
-          this.retryAt = Date.now() + 5_000;
+          this.retryAt = Date.now() + (res.status === 507 ? 30_000 : 5_000);
           break;
         }
         await fs.unlink(file);

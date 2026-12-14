@@ -6,13 +6,15 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import errno
 import hashlib
+import json
 import logging
 import math
 import os
 import queue
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -46,6 +48,18 @@ CLOCK_TOLERANCE_S = 2.0
 
 class SourceUnavailable(Exception):
     """音频来源在当前环境下不可用。"""
+
+
+def recording_storage_full(store: Store, size: int = 0) -> bool:
+    # Leave room for a WAV header and a database/WAL write, even on separate volumes.
+    reserve = 1024 * 1024
+    for path, needed in ((store.audio_dir, size + 44 + reserve), (store.db_path.parent, reserve)):
+        try:
+            if shutil.disk_usage(path).free < needed:
+                return True
+        except OSError:
+            continue  # The real write remains authoritative.
+    return False
 
 
 class RecordingConflict(Exception):
@@ -165,6 +179,8 @@ class Pipeline:
                 if receipt != digest:
                     raise RecordingConflict
                 return False
+            if recording_storage_full(self.store, len(pcm)):
+                raise OSError(errno.ENOSPC, "Insufficient recording storage")
             seconds = duration_s(pcm)
             segment = AudioSegment(pcm, at, at + timedelta(seconds=seconds))
             voice_only = self.store.is_voice_capture(name, segment.started_at, segment.ended_at)

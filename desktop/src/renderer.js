@@ -116,9 +116,11 @@ function render(status = current) {
   const isConnected = Boolean(current?.connected);
   const canOpenConsole = Boolean(config?.console && (isConnected || current?.paused));
   const receivePaused = !isConnected && current?.paused;
-  ui["status-pill"].textContent = t(isConnected ? "已连接" : connecting ? "正在连接…"
+  const storageFull = current?.storageFull || current?.upload?.errorCode === "recording_storage_full";
+  const uploadError = storageFull || (isConnected && current?.upload?.pending && current?.upload?.errorCode);
+  ui["status-pill"].textContent = t(storageFull ? "后端空间不足" : uploadError ? "上传受阻" : isConnected ? "已连接" : connecting ? "正在连接…"
     : receivePaused ? "后端暂停接收" : "未连接");
-  ui["status-pill"].className = `status-pill ${isConnected ? "is-connected" : receivePaused ? "is-paused" : "is-disconnected"}`;
+  ui["status-pill"].className = `status-pill ${uploadError ? "is-paused" : isConnected ? "is-connected" : receivePaused ? "is-paused" : "is-disconnected"}`;
   ui["server-summary"].textContent = config ? `${viaLabel(config)} · ${config.server}` : "";
   const detail = !isConnected ? (current?.connectionDetail || "") : "";
   ui["connection-detail"].hidden = !detail;
@@ -200,8 +202,8 @@ function render(status = current) {
     allSent ? "已全部传到后端" : "",
     pending ? (sending ? `正在向后端发送，剩余 ${pending} 段` : `本机有 ${pending} 段待发送到后端`) : "",
     failed ? `发送失败 ${failed} 段（原件留在本机）` : "",
-    queueFull() ? "录音缓存已满，请恢复连接后再录音。" : percent >= 80 ? `离线缓存已用 ${percent}%` : "",
-    error,
+    queueFull() ? "本机缓存已满，补传腾出空间后可继续录音。" : percent >= 80 ? `离线缓存已用 ${percent}%` : "",
+    error === detail ? "" : error,
   ].filter(Boolean).map(t).join(" · ");
   ui.queue.hidden = !ui.queue.textContent;
   ui["offline-minutes"].value = offlineMinutes;

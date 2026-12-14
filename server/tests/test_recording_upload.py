@@ -116,3 +116,51 @@ def test_retry_with_clock_correction_uses_original_timestamp_for_deduplication(
     assert _last_started_at(rt) == saved
     assert len(rt.store._query("SELECT id FROM segments")) == 1
     assert _upload(c, **(clip | {"at": recorded - timedelta(seconds=1)})).status_code == 409
+
+
+def test_disk_full_status_and_upload_recover_without_duplicate(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    client = _client(rt)
+    clip = dict(recording_id="2" * 24, at=utcnow() - timedelta(seconds=30), pcm=bytes(960000))
+    status = "/api/recordings/status"
+    with monkeypatch.context() as patch:
+        patch.setattr("locket_server.ingest.shutil.disk_usage", lambda path: SimpleNamespace(free=0))
+        result = client.get(status)
+        assert result.json()["ready"] is False
+        assert result.headers["cache-control"] == "no-store"
+        for response in [result, _upload(client, **clip)]:
+            assert response.status_code == 507
+            assert response.headers["X-Locket-Error"] == "recording_storage_full"
+            assert response.json()["retry"] is True
+        assert not rt.store._query("SELECT id FROM audio")
+        assert not rt.store._query("SELECT * FROM recording_receipts")
+    assert client.get(status).json()["ready"] is True
+    assert _upload(client, **clip).status_code == 204
+    assert _upload(client, **clip).status_code == 204
+    with monkeypatch.context() as patch:
+        patch.setattr("locket_server.ingest.shutil.disk_usage", lambda path: SimpleNamespace(free=0))
+        assert _upload(client, **clip).status_code == 204
+    assert len(rt.store._query("SELECT id FROM audio")) == 1
+
+
+@pytest.mark.parametrize("stage", ["wav", "sqlite"])
+def test_disk_fills_during_upload(rt: Runtime, monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    import errno
+    import sqlite3
+
+    def fail(*args, **kwargs):
+        if stage == "wav":
+            raise OSError(errno.ENOSPC, "disk full")
+        err = sqlite3.OperationalError("database or disk is full")
+        err.sqlite_errorcode = sqlite3.SQLITE_FULL
+        raise err
+
+    if stage == "wav":
+        monkeypatch.setattr("locket_server.ingest.write_wav", fail)
+    else:
+        monkeypatch.setattr(rt.store, "save_recording", fail)
+    response = _upload(_client(rt), recording_id="3" * 24, at=utcnow(), pcm=bytes(3200))
+    assert response.status_code == 507
+    assert response.json()["code"] == "recording_storage_full"
+    assert not list(rt.store.audio_dir.glob("*.wav"))

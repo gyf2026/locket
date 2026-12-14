@@ -96,7 +96,8 @@ function status() {
   return {
     config: connectionStatus(config),
     connected,
-    paused: lastProbe === "paused" || lastProbe === "disabled",
+    storageFull: lastProbe === "storage",
+    paused: ["paused", "disabled", "storage"].includes(lastProbe),
     uploadBlocked: ["paused", "disabled", "protected"].includes(lastProbe),
     connectionDetail,
     upload,
@@ -111,7 +112,7 @@ function updateTrayMenu() {
   if (!tray) return;
   try {
     const visible = Boolean(window && !window.isDestroyed() && window.isVisible() && !window.isMinimized());
-    const canConsole = Boolean((config?.console || config?.console_token) && (connected || lastProbe === "paused" || lastProbe === "disabled"));
+    const canConsole = Boolean((config?.console || config?.console_token) && (connected || ["paused", "disabled", "storage"].includes(lastProbe)));
     const canRecord = Boolean((recording || (connected && !clientUpdateInFlight)) && !voiceSampleActive && queue);
     const menu = Menu.buildFromTemplate([
       {
@@ -141,7 +142,7 @@ function updateTrayMenu() {
         label: translateRecorder("打开管理后台", trayLanguage),
         enabled: canConsole,
         click: () => {
-          if (config && (config.console || config.console_token) && (connected || lastProbe === "paused" || lastProbe === "disabled")) {
+          if (config && (config.console || config.console_token) && (connected || ["paused", "disabled", "storage"].includes(lastProbe))) {
             void shell.openExternal(consoleUrl(config, "/console/overview"));
           }
         },
@@ -193,6 +194,7 @@ function detailForProbe(result) {
     ready: "",
     protected: recordingMessages.recording_unauthorized,
     paused: recordingMessages.recording_paused,
+    storage: recordingMessages.recording_storage_full,
     disabled: recordingMessages.recording_disabled,
     unsupported: "后端版本不支持桌面录音，请先更新服务",
     offline: recordingMessages.recording_unavailable,
@@ -262,6 +264,7 @@ async function connect() {
           const messages = {
             protected: recordingMessages.recording_unauthorized,
             paused: recordingMessages.recording_paused,
+            storage: recordingMessages.recording_storage_full,
             disabled: recordingMessages.recording_disabled,
             unsupported: "后端版本不支持桌面录音，请先更新服务。",
             offline: "无法连接后端，请检查服务器地址和网络。",
@@ -270,7 +273,7 @@ async function connect() {
         }
       } else {
         const pre = await probe(send, current.server, current.recording_token);
-        if (pre === "paused" || pre === "disabled" || pre === "protected" || pre === "unsupported") {
+        if (pre === "storage" || pre === "paused" || pre === "disabled" || pre === "protected" || pre === "unsupported") {
           lastProbe = pre;
           connected = false;
           connectionDetail = detailForProbe(pre);
@@ -278,6 +281,7 @@ async function connect() {
           const messages = {
             protected: "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。",
             paused: recordingMessages.recording_paused,
+            storage: recordingMessages.recording_storage_full,
             disabled: recordingMessages.recording_disabled,
             unsupported: "后端版本不支持桌面录音，请先更新服务。",
           };
@@ -313,7 +317,11 @@ async function checkHealth() {
       connectionDetail = nextDetail;
       emitStatus();
     }
-    if (nextConnected && queue && !queue.active) queue.start();
+    if (result === "storage" && queue) queue.active = false;
+    if (nextConnected && queue && !queue.active) {
+      queue.start();
+      void queue.pump().catch(() => {});
+    }
   } finally {
     checkingHealth = false;
   }
@@ -379,7 +387,7 @@ async function finishLocalProbe(probeState) {
   if (probeState === "protected") {
     return { state: "protected", consoleUrl: LOCAL_SERVER };
   }
-  if (probeState === "paused" || probeState === "disabled") {
+  if (probeState === "storage" || probeState === "paused" || probeState === "disabled") {
     await applyConfig(createLocalConfig());
     lastProbe = probeState;
     connected = false;
@@ -491,7 +499,7 @@ function registerIpc() {
   });
   handle("open-console", async (targetPath = "/console/overview") => {
     if (!(config?.console || config?.console_token)) throw new Error("此配置没有控制台权限。");
-    if (!connected && lastProbe !== "paused" && lastProbe !== "disabled") throw new Error("请先连接 Locket 服务。");
+    if (!connected && !["paused", "disabled", "storage"].includes(lastProbe)) throw new Error("请先连接 Locket 服务。");
     const safePath = typeof targetPath === "string" && targetPath.startsWith("/") ? targetPath : "/console/overview";
     await shell.openExternal(consoleUrl(config, safePath));
   });

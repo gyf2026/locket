@@ -77,6 +77,7 @@ async function probe(send, server, token, capturing) {
       headers, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(3_000),
     });
     if (reply.ok && (await reply.json()).ready === true) return "ready";
+    if (reply.status === 507 && errorCode(reply) === "recording_storage_full") return "storage";
     if ([401, 403].includes(reply.status)) return "protected";
     if (reply.status === 503) {
       const code = errorCode(reply);
@@ -262,7 +263,7 @@ async function startLocalBackend(send, server, storage, backend, onProgress, tok
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     while (!failure && Date.now() < deadline) {
       const result = await probe(send, server, token);
-      if (result === "ready" || result === "protected" || result === "paused" || result === "disabled") return result;
+      if (result === "ready" || result === "protected" || result === "paused" || result === "disabled" || result === "storage") return result;
       if (result === "unsupported") {
         child.kill();
         throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
@@ -286,6 +287,7 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
   if (status === "protected") {
     throw new Error(token ? "录音授权已失效，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
   }
+  if (status === "storage") throw new Error(messages.recording_storage_full);
   if (status === "paused" || status === "disabled") throw new Error(messages[status === "paused" ? "recording_paused" : "recording_disabled"]);
   if (status === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
   if (server !== "http://127.0.0.1:8765") throw new Error("此地址未运行后端，请确认已有服务的端口。");
@@ -301,6 +303,7 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
   if (started === "protected") {
     throw new Error(token ? "录音授权已失效，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
   }
+  if (started === "storage") throw new Error(messages.recording_storage_full);
   if (started === "paused" || started === "disabled") {
     throw new Error(messages[started === "paused" ? "recording_paused" : "recording_disabled"]);
   }
