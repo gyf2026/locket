@@ -255,7 +255,32 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 - 本人可用 `GET /api/admin/agents/access?name=...` 获取项目、接入状态、MCP 调用统计和指定接入的明细。POST 同路径时提交 `name`、`token_id` 和当前 `revision`。可分别修改 `pause`（hour、day、manual、resume）、`expires_at`（UTC 或 null）、`projects`（项目实体 ID 到 read 或 write 的映射，null 不限制，空对象不允许任何项目）。设置项目前需撤销 admin。新接入默认不限制项目，应在交付令牌前设置范围。
 - 本人可用 `GET /api/admin/agents/sharing?id=事实ID` 查看共享范围。POST 同路径提交 `id` 和 `tokens`。null 沿用分类权限与项目限制，空数组仅本人可见，其他数组为允许的令牌 ID。共享不会增加分类或敏感权限，也不会撤回客户端已有副本。
-- 项目受限或存在未共享事实时，禁止未分区原文、会话、历史汇总与全局管理接口。依据只返回授权事实 ID 与元数据。项目限制要求事实涉及的所有项目均在范围内，独立画像按分类授权。使用 `report` 时项目受限接入须传结构化 items，每项仅绑定一个可写项目实体，独立画像可省略实体。项目事实直接以 proposed 入库。
+- 项目受限或存在未共享事实时，禁止未分区原文、会话、历史汇总和可能泄露私密内容的管理操作。基础配置和符合权限条件的授权操作仍可通过 MCP 使用。依据只返回授权事实 ID 与元数据。项目限制要求事实涉及的所有项目均在范围内，独立画像按分类授权。使用 `report` 时项目受限接入须传结构化 items，每项仅绑定一个可写项目实体，独立画像可省略实体。项目事实直接以 proposed 入库。
 - `sync:initial` 仅下发一次授权范围内的基线任务，完成确认后收回。它不扩展读取范围。`review:manage` 可在已有读写权限内审核事实。`project:manage` 配合项目读写权限允许 rename_project 与 merge_projects，合并需 confirm=true。`device:manage` 支持暂停或恢复收音、列出输入设备、列出和批准或移除设备。`system:read` 允许读取完整状态与来源。管理事件流仍需 admin 和分类读取权限，每轮重新鉴权。
 - 每次工具调用验证令牌。支持长连接的客户端可接收策略通知，普通调用也可携带 `_locket_update`。无状态调用按令牌记录版本。工具目录描述服务能力，实际权限见 `get_my_permissions` 的 `allowed_tools` 与 `access`。旧版 stdio 进程须重启加载升级代码。
 - 使用统计始于升级后的 MCP 调用，明细保留 30 天，最多记录 20 个结果标识，不保存调用参数或返回正文。最后使用时间独立保留。
+
+## 管理 Agent 的 MCP 操作
+
+先调用 `get_my_permissions`，按 `allowed_tools` 操作。管理 Agent 可以直接使用这些工具，不需要服务器文件权限、SSH 或修改运行代码。管理权限不会自动授予任何类别的记忆读写、敏感信息访问或删除权限。
+
+| 任务 | 调用顺序与边界 |
+|---|---|
+| 检查运行方式 | `get_settings` 查看 `runtime.mode`。在线 HTTP MCP 为 serve，修改后检查 restart_needed 和设置回读。独立 stdio 为 config_only，配置写入文件，运行中服务需重启才能应用。 |
+| 更改设置 | 用 `set_general` 设置整理周期、保留时长、时区。缩短保留时长需确认。用 `set_merge`、`set_search`、`set_speaker` 管理多源去重、语义检索和说话人识别。 |
+| 整理规则 | `set_summarize_rules` 调整词表、关注点、忽略范围及分段间隔。用 `get_organization_rules` 查看 memory 或 context 的现有规则，确认后用 `save_organization_rules` 提交变更的键。 |
+| 立即整理 | `get_organize_status` 查看队列和运行方式，在线服务调用 `organize_now`，然后复查计数。使用 `list_failed_materials` 查看编号，`manage_failed_material` 每次只操作一个 material_id。ignore 和 restore 都不会重试，retry 仅将未忽略的失败材料排回队列。 |
+| 管理记忆 | 结构化事实沿用 `query_facts`、`confirm_fact`、`update_fact`、`delete_fact`。旧记录用 `search_memories` 按类型、时间或关键词查询。对 m: 前缀的摘要、会话、观察、活动可调用 `update_memory`、`memory_history`、`revert_memory`、`delete_memory`。回退和单条删除需确认，不可修改原始转写。 |
+| 管理事项 | 用 `list_commitments` 获取 memory_id、category、item_key，传给 `set_commitment_done` 完成或重开。 |
+| 创建接入 | `get_connection_options` 查看可用路径，`create_connection` 可同时传 scopes、sync_policy、custom_prompt。结果包含新凭据，只交付给指定接入。 |
+| 调整存量授权 | `list_agent_grants` 查看具备管理条件的普通 MCP 接入、权限、同步策略和版本，包括其他人创建的普通接入。向本人说明差异并确认，再调用 `update_connection`。令牌不变，目标下次调用重新鉴权。 |
+
+例如已确认给名为 writer 的接入增加项目写入，同时保留原项目读取和画像读取权限，可以提交以下参数。version 取刚刚查询的结果。
+
+```json
+{"name":"writer","version":"<version>","confirm":true,"scopes":["profile:read","work:read","work:write"],"sync_policy":{"sync_on_turn":true}}
+```
+
+- scopes 是完整替换，省略时保留。sync_policy 按字段更新。版本变化后重新获取并核对差异。confirm 是调用者对用户已确认的声明，不能替代独立的本人认证。
+- 目标的现有权限和拟授权限均不得超过调用者。列表排除自己、本人、设备、管理与委派令牌、跨来源删除令牌及可见更多私密事实的接入。项目限制、到期与停用状态保持不变。修改其他人创建的接入时，不能新增敏感权限、写提示词、取令牌、轮换或吊销。原有 `list_connections` 仍只列出自己创建的接入。
+- 密钥、首次云端授权、全局 Agent 指令、授予管理能力、项目访问限制及单条记忆共享保留本人控制。受限 Agent 无法读取旧汇总、旧记忆历史或原始依据。

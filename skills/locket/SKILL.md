@@ -58,3 +58,11 @@ Query on demand — do not dump full history at session start.
 - API keys, tokens, passwords, or URLs with embedded credentials;
 - Source code, file contents, or verbatim chat transcripts;
 - Anything the user asked you not to record.
+
+## Admin operations
+
+Use the server's current allowed_tools. Inspect get_settings and get_organize_status first. When runtime.mode is config_only, settings are persisted for restart. Live organization requires the running HTTP MCP service. Use set_general and set_summarize_rules for routine changes. Read back settings and report restart_needed. Handle failures one material_id at a time with manage_failed_material. Ignoring never retries.
+
+For m: entries, use search_memories, update_memory with a reason, and memory_history. Confirm the exact target before revert_memory or delete_memory. Keep structured facts on the fact tools.
+
+For existing ordinary Agents, use list_agent_grants. Show the scope difference and obtain confirmation, then pass name, version, confirm=true and the complete desired scopes to update_connection. Omit scopes for a sync-only edit. Recheck on a stale version. Never rotate credentials to change permissions. Use get_connection_options and create_connection for a new client. Keep all returned credentials private.

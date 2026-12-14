@@ -93,7 +93,7 @@ from .providers import (
     llm_provider,
     provider_base_url,
 )
-from .permissions import INFO_CATEGORIES, describe_permissions, expand_scopes, has_any_read, validate_scopes
+from .permissions import DELEGATED, INFO_CATEGORIES, describe_permissions, expand_scopes, has_any_read, validate_scopes
 from .recording_api import VOICE_SAMPLE_TEXT
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .settings import (
@@ -859,7 +859,7 @@ class AdminService:
             raise InvalidInput(str(err)) from None
         if "owner" in p.scopes:
             return scope_set
-        if "admin" in scope_set or "delete:any" in scope_set or scope_set.intersection({"device:manage", "project:manage", "review:manage", "system:read", "sync:initial"}):
+        if "admin" in scope_set or "delete:any" in scope_set or scope_set.intersection(DELEGATED):
             raise OwnerOnly("创建带管理或跨来源删除权限的接入只能由用户本人在管理后台完成")
         if not expand_scopes(scope_set) <= expand_scopes(p.scopes):
             raise PermissionDenied(f"不能授予超过你自己的权限({', '.join(sorted(p.scopes))})")
@@ -1053,6 +1053,40 @@ class AdminService:
             "llm_is_cloud": bool(self.rt.cfg.llm.enabled and not self.rt.cfg.llm.is_local),
         }
 
+    def _manageable_grants(self, p: Principal):
+        """Only ordinary MCP targets. Never expose tokens, prompts or private sync notes."""
+        self._admin(p)
+        if p.projects is not None:
+            raise PermissionDenied("项目受限接入不能委派权限")
+        devices = {d.name for d in self.store.list_devices()}
+        ceiling = expand_scopes(p.scopes)
+        for row in self.store._query(
+            "SELECT id,name,client,created_by,created_at,scopes,coalesce(a.revision,0) AS revision,"
+            " a.expires_at,a.paused_until,a.projects FROM tokens LEFT JOIN agent_access a ON a.token_id=tokens.id"
+            " WHERE revoked_at IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM ctx_fact_grants g WHERE g.token_id=tokens.id"
+            " AND NOT EXISTS (SELECT 1 FROM ctx_fact_grants mine WHERE mine.fact_id=g.fact_id AND mine.token_id=?))"
+            " ORDER BY name", (p.token_id,)
+        ):
+            scopes = row["scopes"].split(",")
+            if (row["name"] == p.name or row["name"] in devices or row["client"] not in CLIENTS
+                    or set(scopes) & (DELEGATED | {"admin", "owner", "delete:any"})
+                    or not expand_scopes(scopes) <= ceiling):
+                continue
+            sync = self.store.get_sync_config(row["name"])
+            identity = (row["id"], row["created_at"], row["scopes"], row["revision"], sync.get("updated_at"))
+            policy = {k: sync.get(k) for k in (
+                "sync_on_turn", "sync_scheduled", "sync_profile_auto", "schedule_times", "history_backfill_days",
+            )}
+            version = hashlib.sha256(json.dumps([identity, policy]).encode()).hexdigest()[:24]
+            yield {"name": row["name"], "client": row["client"], "scopes": scopes,
+                   "created_by_me": row["created_by"] == p.name, "sync_policy": policy, "version": version,
+                   "expires_at": row["expires_at"], "paused_until": row["paused_until"],
+                   "project_restricted": row["projects"] is not None}, identity
+
+    def list_agent_grants(self, p: Principal) -> dict[str, Any]:
+        return {"items": [item for item, _ in self._manageable_grants(p)]}
+
     @_serialize_connection_changes
     def update_connection(
         self,
@@ -1062,9 +1096,28 @@ class AdminService:
         sync_policy: dict[str, Any] | None = None,
         custom_prompt: dict[str, Any] | None = None,
         new_name: str | None = None,
+        *, grant_version: str | None = None,
     ) -> dict[str, Any]:
         self._admin(p)
-        info = self._mine(p, name)
+        expected = None
+        if grant_version is not None:
+            found = next(((item, key) for item, key in self._manageable_grants(p) if item["name"] == name), None)
+            if not found or found[0]["version"] != grant_version:
+                raise PermissionDenied("目标不可管理或版本已变化，请重新调用 list_agent_grants")
+            item, expected = found
+            if new_name is not None or (custom_prompt is not None and not item["created_by_me"]):
+                raise PermissionDenied("不能重命名或改写其他人创建的接入提示词")
+            if not item["created_by_me"] and scopes and any(
+                s.strip().startswith("sensitive:") and s.strip() not in item["scopes"] for s in scopes
+            ):
+                raise PermissionDenied("向其他人创建的接入增加敏感权限需本人操作")
+            if not (scopes is not None or sync_policy or custom_prompt):
+                raise InvalidInput("请指定要调整的授权或同步策略")
+            info = next((t for t in self.store.list_tokens() if t.name == name and not t.revoked_at), None)
+            if not info:
+                raise InvalidInput("接入已失效，请刷新")
+        else:
+            info = self._mine(p, name)
         target_name = name if new_name is None else new_name.strip()
         if target_name != name and not TOKEN_NAME.fullmatch(target_name):
             raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
@@ -1085,15 +1138,15 @@ class AdminService:
             reset_initial_sync = reset_initial_sync or not set(plan["baseline_read_scopes"]).issubset(synced)
         policy_args = _parse_sync_policy(sync_policy)
         prompt_args = _parse_custom_prompt(custom_prompt)
-        url, stdio = self._resolve_mcp_target(p, info.client, info.via)
+        if grant_version is None:
+            url, stdio = self._resolve_mcp_target(p, info.client, info.via)
         try:
             sync = self.store.update_mcp_connection(
                 name, target_name, scope_set, reset_initial_sync=reset_initial_sync,
-                sync_changes={**policy_args, **prompt_args},
+                sync_changes={**policy_args, **prompt_args}, expected_grant=expected,
             )
         except ValueError as err:
             raise InvalidInput(str(err)) from None
-        generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio, name=target_name)
         detail = f"name={name}"
         if target_name != name:
             detail += f" new_name={target_name}"
@@ -1102,6 +1155,10 @@ class AdminService:
             self.rt.mcp_notifier.notify_changed(name)
             if target_name != name:
                 self.rt.mcp_notifier.notify_changed(target_name)
+        if grant_version is not None:
+            return {"ok": True, "name": target_name, "scopes": sorted(effective_scopes),
+                    "sync_policy": {k: sync.get(k) for k in item["sync_policy"]}, "scopes_expanded": scopes_expanded}
+        generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio, name=target_name)
         return {
             "ok": True,
             "name": target_name,
@@ -2057,7 +2114,7 @@ class AdminService:
         self._admin(p)
         summarizer = getattr(self.rt, "summarizer", None)
         if summarizer is None:
-            raise InvalidInput("立即整理只能在 serve 运行时进行")
+            raise InvalidInput("立即整理只能在 serve 运行时进行，请使用在线服务的 HTTP MCP 接入")
         if summarizer.chat is None:
             raise InvalidInput("还没有配置记忆整理模型,请先在「记忆整理」页配置")
         now = utcnow()

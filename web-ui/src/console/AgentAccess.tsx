@@ -393,8 +393,8 @@ export function FactSharing({ id }: { id: number }) {
               <>
                 <p>
                   {l(
-                    "不选即仅本人。选中的接入仍需分类和项目权限。未获共享的接入将无法调用未分区原文、旧汇总和全局管理接口。",
-                    "Leave empty for owner only. Selected agents still need category and project grants. Excluded agents lose unpartitioned originals, legacy summaries and global administration.",
+                    "不选即仅本人。选中的接入仍需分类和项目权限。未获共享的接入无法读取未分区原文和旧汇总。管理 Agent 仍可调整基础设置和普通授权。",
+                    "Leave empty for owner only. Selected agents still need category and project grants. Excluded agents lose access to unpartitioned originals and legacy summaries. Admins retain basic settings and ordinary grants.",
                   )}
                 </p>
                 {state.agents.map((a) => (

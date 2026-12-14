@@ -1228,8 +1228,8 @@ class MemoryService:
         return self._item(self._memory(memory_id))
 
     def memory_history(self, p: Principal, memory_id: str) -> list[dict[str, Any]]:
-        self._require(p, "memory:read")
-        self._memory(memory_id)
+        item = self._memory(memory_id)
+        self._require(p, KIND_READ_SCOPE[item.kind])
         return [{**h, "at": self._local_iso(h["at"])} for h in self.store.memory_history(memory_id)]
 
     def revert_memory(self, p: Principal, memory_id: str, edit_id: int, *, user_edit: bool = False) -> dict[str, Any]:
@@ -1401,6 +1401,19 @@ class MemoryService:
             custom_zh=sync_raw.get("custom_prompt_zh") or "",
             custom_en=sync_raw.get("custom_prompt_en") or "",
         )
+        if perms["admin"]:
+            instructions["zh"] += (
+                "\n只用当前 allowed_tools 内的 MCP 工具管理 Locket，无需编辑代码。先查看 get_settings、"
+                "get_organize_status，按需调用 set_general、set_summarize_rules 或 organize_now。"
+                "结构化事实用 query_facts，旧记忆用 search_memories。给其他 Agent 调整授权前，用 list_agent_grants"
+                " 读取 version，向用户确认差异后用 update_connection。保留现有令牌和客户端配置。"
+            )
+            instructions["en"] += (
+                "\nManage Locket through allowed_tools without editing code. Inspect get_settings and get_organize_status "
+                "before set_general, set_summarize_rules or organize_now. Use query_facts for facts and search_memories "
+                "for legacy entries. For grants, use list_agent_grants, confirm the difference with the user, then "
+                "pass version to update_connection. Keep the existing token and client configuration."
+            )
         if p.bounded:
             for language, message in {
                 "zh": "仅按 allowed_tools 工作。禁止读取未分区原文和旧版汇总。项目受限时用 query_facts 和 get_handoff；上报用 items，每项仅指定一个允许写入的项目实体 {kind: project, id: 数字}，不传自由文本。项目授权仍受分类权限限制。",

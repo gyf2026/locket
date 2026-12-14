@@ -110,12 +110,25 @@ def can_delete_source(p: PrincipalLike, source_name: str) -> bool:
     return source_name == p.name and can_delete_own(p)
 
 
+# MCP administration that reads only configuration or counters, never raw memories.
+ADMIN_CONFIG_TOOLS = (
+    "get_settings", "set_general", "set_summarize_rules", "set_merge", "set_search", "set_speaker",
+    "organize_now", "get_organize_status",
+)
+ADMIN_MEMORY_TOOLS = frozenset({
+    "search_memories", "update_memory", "memory_history", "revert_memory", "delete_memory",
+    "list_commitments", "set_commitment_done",
+})
+ADMIN_MANAGEMENT_TOOLS = (
+    "get_organization_rules", "save_organization_rules",
+    "list_failed_materials", "manage_failed_material",
+)
 BOUNDED_EXCLUSIONS = frozenset({"search_transcript", "list_project_history", "list_agent_conversations",
                                  "get_conversation", "merge_projects", "rename_project"})
-ADMIN_ONLY_TOOLS = frozenset({"create_connection", "get_connection_options", "rotate_connection",
-                              "get_admin_log", "list_connections", "revoke_connection", "get_settings",
+ADMIN_ONLY_TOOLS = ADMIN_MEMORY_TOOLS | frozenset(ADMIN_MANAGEMENT_TOOLS) | frozenset({"rotate_connection",
+                              "get_admin_log", "list_connections", "revoke_connection",
                               "set_network", "set_asr", "use_llm", "list_llm_models", "set_mic",
-                              "organize_now", "forget_voiceprint"})
+                              "forget_voiceprint"})
 
 
 def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> list[str]:
@@ -151,12 +164,24 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
         tools.append("confirm_fact")
     if is_owner or "admin" in eff:
         tools.extend([
-            "get_settings", "pause_listening", "set_mic", "list_audio_devices",
+            *ADMIN_CONFIG_TOOLS, *ADMIN_MANAGEMENT_TOOLS, "pause_listening", "set_mic", "list_audio_devices",
             "set_network", "set_asr", "use_llm", "list_llm_models",
             "list_devices", "approve_device", "remove_device", "forget_voiceprint",
-            "organize_now", "get_connection_options", "create_connection",
+            "get_connection_options", "create_connection", "list_agent_grants", "update_connection",
             "list_connections", "rotate_connection", "revoke_connection", "get_admin_log",
         ])
+        if any(f"{k}:read" in eff for k in ("work", "memory", "profile", "transcript")):
+            tools.append("search_memories")
+        if {"memory:read", "work:read"} & eff:
+            tools.append("memory_history")
+        if "commitments:read" in eff:
+            tools.append("list_commitments")
+            if "commitments:write" in eff:
+                tools.append("set_commitment_done")
+        if any({cat + ":read", cat + ":write"} <= eff for cat in ("memory", "work")):
+            tools.extend(["update_memory", "revert_memory"])
+            if can_delete_own(p):
+                tools.append("delete_memory")
     if "device:manage" in eff:
         tools.extend(["pause_listening", "list_devices", "approve_device", "remove_device", "list_audio_devices"])
     if "system:read" in eff:

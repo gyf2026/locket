@@ -57,6 +57,8 @@ Locket 是用户的个人记忆与跨 Agent 上下文中心。设备持续听取
 ADMIN_INSTRUCTIONS = """
 令牌带 admin 范围时,可用 confirm_fact(在用户确认后)确认或驳回提议事实,并可管理 Locket:get_settings 查看模块配置(不含密钥);pause_listening 暂停或恢复收音;
 set_mic、set_network 开关输入源;set_asr 切换语音识别;use_llm 切换记忆整理模型;approve_device 确认小智设备激活码。修改前先向用户说明要改什么。
+管理时先查 get_my_permissions 和 get_settings。用 get_organize_status 查看整理进度，search_memories 管理旧记忆，query_facts 管理结构化事实。
+先用 list_agent_grants 查看可管理接入，用户确认后用 update_connection 原地调整授权，不要轮换令牌或要求重发提示词。
 给其他 Agent 接入 Locket:get_connection_options 查看接入方式,create_connection 创建一份接入(不能超过自己的权限,也不能带 admin 或 delete:any)。令牌是密钥,只交给用户或要接入的客户端。
 填写密钥、首次启用云端服务、创建带 admin/delete:any 的接入只能由用户本人在管理后台完成。"""
 
@@ -365,7 +367,9 @@ def build_mcp(
             return run(ctx, "merge_projects", merge)
 
 
+        from .mcp_management import register_management
         _admin_tools(mcp, admin, run, run_wrapped)
+        register_management(mcp, admin, service, run, run_page)
     return mcp
 
 
@@ -477,7 +481,15 @@ def _admin_tools(
 
     @mcp.tool(description="读取 Locket 各模块的配置:输入源、语音识别、记忆整理模型和可选服务商、设备、声纹。不含密钥。需要 admin。")
     def get_settings(ctx: Context) -> dict[str, Any]:
-        return run(ctx, "get_settings", admin.get_settings)
+        def settings(p):
+            from .admin import ConfigOnlyRuntime
+
+            live = not isinstance(admin.rt, ConfigOnlyRuntime)
+            return {**admin.get_settings(p), "runtime": {
+                "live": live, "mode": "serve" if live else "config_only",
+                "hint": "" if live else "stdio 仅写入配置文件。实时应用设置与立即整理请使用运行中服务的 HTTP MCP。",
+            }}
+        return run(ctx, "get_settings", settings)
 
     @mcp.tool(
         description="暂停(paused=true)或恢复(paused=false)收音。不给 source 时是全部输入源;"
@@ -559,9 +571,11 @@ def _admin_tools(
         "via 是接入方式。返回令牌、这个客户端的安装链接或命令(setup)、推荐提示词(prompt,中英文)。令牌创建后可在管理后台查看。需要 admin。"
     )
     def create_connection(
-        ctx: Context, client: str, scopes: list[str], via: str = "local", name: str = ""
+        ctx: Context, client: str, scopes: list[str], via: str = "local", name: str = "",
+        sync_policy: dict[str, Any] | None = None, custom_prompt: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        return run(ctx, "create_connection", lambda p: admin.create_connection(p, client, scopes, via, name))
+        return run(ctx, "create_connection", lambda p: admin.create_connection(
+            p, client, scopes, via, name, sync_policy=sync_policy, custom_prompt=custom_prompt))
 
     @mcp.tool(description="列出你创建的接入:名称、客户端、接入方式、权限。不含令牌。需要 admin。")
     def list_connections(ctx: Context) -> dict[str, Any]:

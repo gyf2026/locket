@@ -2846,9 +2846,16 @@ class Store:
     def update_mcp_connection(
         self, name: str, new_name: str, scopes: Iterable[str] | None, *,
         reset_initial_sync: bool, sync_changes: dict[str, Any],
+        expected_grant: tuple[int, str, str, int, str | None] | None = None,
     ) -> dict[str, Any]:
         with self._tx() as c:
-            row = c.execute("SELECT scopes FROM tokens WHERE name = ? AND revoked_at IS NULL", (name,)).fetchone()
+            row = c.execute(
+                "SELECT t.id,t.created_at,t.scopes,coalesce(a.revision,0),s.updated_at FROM tokens t"
+                " LEFT JOIN agent_access a ON a.token_id=t.id LEFT JOIN agent_sync_configs s ON s.token_name=t.name"
+                " WHERE t.name=? AND t.revoked_at IS NULL", (name,),
+            ).fetchone()
+            if expected_grant is not None and (not row or tuple(row) != expected_grant):
+                raise ValueError("接入或权限已变更，请重新查看授权")
             if not row or "owner" in row["scopes"].split(","):
                 raise ValueError(f"没有找到可以修改的令牌 {name}")
             if scopes and "admin" in scopes and c.execute(

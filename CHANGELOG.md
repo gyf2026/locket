@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-14
+
+- Add MCP management tools for live settings, organization rules, individual failed materials, legacy memory revisions, commitments and versioned access changes for ordinary Agents. Keep credential rotation and revocation limited to the creator or owner. Report when a configuration change requires a running HTTP service.
+
 ## [1.6.0] - 2026-12-14
 
 - Delegate one-time baseline sync, fact review, project management, device management and system inspection independently. Restrict project access and individual facts, pause or expire credentials, and review MCP activity and grant changes in the console.
