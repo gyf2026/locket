@@ -55,7 +55,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -574,7 +574,8 @@ class Store:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_mcp_bindings'"
         ).fetchone()
         self._conn.executescript(
-            "BEGIN IMMEDIATE;\n" + SCHEMA + CONTEXT_SCHEMA + agent_access.SCHEMA + foundation_schema.SCHEMA + foundation_schema.INGEST_SCHEMA
+            "BEGIN IMMEDIATE;\n" + SCHEMA + CONTEXT_SCHEMA + agent_access.SCHEMA
+            + foundation_schema.SCHEMA + foundation_schema.INGEST_SCHEMA + foundation_schema.EVIDENCE_INSIGHT_SCHEMA
             + f"\nPRAGMA user_version={SCHEMA_VERSION}; COMMIT;"
         )
         self._migrate_voiceprints()
@@ -649,6 +650,7 @@ class Store:
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
             28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30, 30: self._migrate_journal_projects,
             31: self._migrate_review_policy, 32: self._migrate_agent_access, 33: foundation_schema.upgrade_34,
+            34: foundation_schema.upgrade_35,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")

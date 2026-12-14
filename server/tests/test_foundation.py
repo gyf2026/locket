@@ -173,3 +173,23 @@ def test_local_insert_times_are_independent_and_follow_deletion(tmp_path):
                 assert stamp > to_iso(past) and stamp == to_iso(datetime.fromisoformat(stamp))
                 c.execute(f"DELETE FROM {table} WHERE id=?", (key,))
                 assert not c.execute(f"SELECT * FROM {table}_ingest").fetchall()
+
+
+def test_migration_34_to_35_and_future_guard(tmp_path):
+    db = tmp_path / "db34.sqlite3"
+    with closing(Store(db, tmp_path / "audio")) as store:
+        store._conn.executescript("""
+        DROP TABLE IF EXISTS evidence_links;
+        DROP TABLE IF EXISTS evidence_dependencies;
+        DROP TABLE IF EXISTS insight_items;
+        PRAGMA user_version=34;
+        """)
+    with closing(Store(db, tmp_path / "audio")) as migrated:
+        assert migrated._query("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 35
+        tables = {r[0] for r in migrated._query("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"evidence_links", "evidence_dependencies", "insight_items"} <= tables
+        migrated._conn.execute("PRAGMA user_version=36")
+    with pytest.raises(RuntimeError, match="较新"):
+        Store(db, tmp_path / "audio")
+    with closing(sqlite3.connect(db)) as raw:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 36

@@ -100,6 +100,76 @@ def upgrade_34(c):
         raise
 
 
+EVIDENCE_INSIGHT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS evidence_links(
+ id TEXT PRIMARY KEY,
+ src_kind TEXT NOT NULL,
+ src_id TEXT NOT NULL,
+ dst_kind TEXT NOT NULL,
+ dst_id TEXT NOT NULL,
+ relation TEXT NOT NULL DEFAULT 'references',
+ origin TEXT NOT NULL CHECK(origin IN ('user','agent','inference')),
+ state TEXT NOT NULL CHECK(state IN ('confirmed','proposed','dismissed')) DEFAULT 'confirmed',
+ note TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ UNIQUE(src_kind, src_id, dst_kind, dst_id, relation)
+);
+CREATE INDEX IF NOT EXISTS evidence_links_src ON evidence_links(src_kind, src_id, state);
+CREATE INDEX IF NOT EXISTS evidence_links_dst ON evidence_links(dst_kind, dst_id, state);
+CREATE TABLE IF NOT EXISTS evidence_dependencies(
+ derived_kind TEXT NOT NULL,
+ derived_id TEXT NOT NULL,
+ dep_kind TEXT NOT NULL,
+ dep_id TEXT NOT NULL,
+ dep_digest TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ PRIMARY KEY(derived_kind, derived_id, dep_kind, dep_id)
+);
+CREATE INDEX IF NOT EXISTS evidence_deps_dep ON evidence_dependencies(dep_kind, dep_id);
+CREATE TABLE IF NOT EXISTS insight_items(
+ id TEXT PRIMARY KEY,
+ kind TEXT NOT NULL,
+ topic_key TEXT NOT NULL DEFAULT '',
+ entity_id INTEGER,
+ summary TEXT NOT NULL,
+ detail TEXT NOT NULL DEFAULT '',
+ origin TEXT NOT NULL CHECK(origin IN ('observation','inference','user')),
+ state TEXT NOT NULL CHECK(state IN ('active','confirmed','dismissed','completed','suppressed')) NOT NULL DEFAULT 'active',
+ confidence REAL,
+ evidence_json TEXT NOT NULL,
+ reason TEXT NOT NULL DEFAULT '',
+ suppressed_until TEXT,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS insight_items_entity ON insight_items(entity_id, state);
+CREATE INDEX IF NOT EXISTS insight_items_topic ON insight_items(topic_key, state);
+"""
+
+
+def upgrade_35(c):
+    """Add cross-source evidence graph and insight tables."""
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        if c.execute("PRAGMA user_version").fetchone()[0] != 34:
+            raise RuntimeError("数据库版本已变化，请重新启动")
+        sql = ""
+        for line in EVIDENCE_INSIGHT_SCHEMA.splitlines(True):
+            sql += line
+            if sqlite3.complete_statement(sql):
+                c.execute(sql)
+                sql = ""
+        if c.execute("PRAGMA foreign_key_check").fetchone():
+            raise RuntimeError("数据库迁移后外键检查失败")
+        c.execute("PRAGMA user_version=35")
+        c.execute("COMMIT")
+    except BaseException:
+        if c.in_transaction:
+            c.execute("ROLLBACK")
+        raise
+
+
 # Install after the core tables exist. No backfill: an upgrade is not an import.
 # A restored or re-imported row gets its own local insertion time.
 INGEST_SCHEMA = "".join(f"""
