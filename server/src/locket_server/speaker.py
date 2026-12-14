@@ -15,6 +15,7 @@ import numpy as np
 
 from .asr import Transcript, Word
 from .audio import SAMPLE_RATE, rms, to_float32
+from .lifecycle import LazyResource
 from .store import Store, VoiceSample
 
 log = logging.getLogger(__name__)
@@ -105,32 +106,42 @@ class SherpaEmbedder:
                 self.model_name = "local:missing"
         self.threads = threads
         self.mirror = mirror
-        self._extractor: Any = None
-        self._lock = threading.Lock()
+        self._resource: LazyResource[Any] = LazyResource(self._create_extractor)
 
     def _digest(self) -> str:
         with self.path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
-    def _load(self) -> Any:
-        with self._lock:
-            if self._extractor is None:
-                import sherpa_onnx
+    @property
+    def loaded(self) -> bool:
+        return self._resource.loaded
 
-                if not self.path.is_file():
-                    raise EnrollError("请先在模型与处理页面下载声纹模型，或指定本地模型文件")
-                if self.local and self.model_name != "local:" + self._digest():
-                    raise EnrollError("声纹模型已变化，请重启服务并按新模型登记样本")
-                cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(self.path), num_threads=self.threads)
-                self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
-            return self._extractor
+    @property
+    def _extractor(self) -> Any:
+        return self._resource.current
+
+    def _create_extractor(self) -> Any:
+        import sherpa_onnx
+
+        if not self.path.is_file():
+            raise EnrollError("请先在模型与处理页面下载声纹模型，或指定本地模型文件")
+        if self.local and self.model_name != "local:" + self._digest():
+            raise EnrollError("声纹模型已变化，请重启服务并按新模型登记样本")
+        cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(self.path), num_threads=self.threads)
+        return sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+
+    def _load(self) -> Any:
+        return self._resource.acquire()
+
+    def release(self) -> None:
+        self._resource.release()
 
     def embed(self, samples: np.ndarray) -> np.ndarray:
-        extractor = self._load()
-        stream = extractor.create_stream()
-        stream.accept_waveform(SAMPLE_RATE, samples)
-        stream.input_finished()
-        return _unit(np.asarray(extractor.compute(stream), dtype=np.float32))
+        with self._resource.use() as extractor:
+            stream = extractor.create_stream()
+            stream.accept_waveform(SAMPLE_RATE, samples)
+            stream.input_finished()
+            return _unit(np.asarray(extractor.compute(stream), dtype=np.float32))
 
 
 class FakeEmbedder:

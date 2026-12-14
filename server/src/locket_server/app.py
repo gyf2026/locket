@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import logging
-import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+import inspect
+import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -17,19 +18,20 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__
-
+from . import __version__, features, model_routes
 from .admin import AdminService
 from .admin_api import Utf8JSONResponse, admin_router, web_router, web_static
 from .asr import ASR, UnconfiguredASR, build_asr
 from .config import Config, check_consent, in_container
+from .context.organizer import ContextOrganizer, sync_voice_memories
 from .dashboard import dashboard_router
 from .embed import SemanticSearch
 from .errors import ERROR_HEADER, RECORDING_MESSAGES, code_for_status, json_error, recording_message
-from .ingest import AudioSource, Ingest, SourceUnavailable, audio_router
+from .ingest import AudioSource, Ingest, SourceUnavailable
 from .llm import ChatClient, build_chat_client
 from .mcp_server import build_mcp, http_routes
-from .recording_api import desktop_recording_router
+from .narration import Narration
+from .plugins import BackgroundJob, PluginRegistry, default_registry, release_component
 from .service import MemoryService
 from .sources import SourceManager
 from .speaker import SherpaEmbedder, SpeakerLabeler
@@ -38,19 +40,14 @@ from .store import RECEIPT_RETENTION_DAYS, Store
 from .summarize import Summarizer
 from .timeutil import file_stamp, to_iso, utcnow
 from .tts import TTS, build_tts
-from . import features, model_routes
-from .narration import Narration
 from .updater import UpdateManager
 from .work_organizer import WorkOrganizer
-from .context.organizer import ContextOrganizer, sync_voice_memories
-from .xiaozhi import DeviceHub, ota_router, tz_offset_minutes
 
 log = logging.getLogger(__name__)
 
 PURGE_EVERY_S = 3600
 INDEX_EVERY_S = 30
 SHUTDOWN_TIMEOUT_S = 20.0
-
 
 RESTART_FIELDS = ("server", "data_dir")
 
@@ -81,7 +78,7 @@ class Runtime:
     chat: ChatClient | None = None
     tts_factory: Callable[[], TTS] | None = None
     sources: SourceManager | None = None
-    hub: DeviceHub | None = None
+    hub: Any = None
     admin: AdminService | None = None
     asr_factory: Callable[[Config], ASR] = build_asr
     chat_factory: Callable[[Config], ChatClient | None] = build_chat_client
@@ -99,15 +96,17 @@ class Runtime:
     selected: frozenset[str] = frozenset()
     injected_asr: ASR | None = None
     narration: Narration | None = None
+    registry: PluginRegistry = field(default_factory=default_registry)
 
     def __post_init__(self):
         self.images_enabled = features.ImageSelection(self.cfg, self.store)
 
-    def enabled(self, feature):
-        if feature == "devices" and not self.cfg.xiaozhi.enabled:
+    def enabled(self, feature: str) -> bool:
+        plugin = self.registry.get(feature)
+        if plugin is None:
             return False
-        if feature == "images":
-            return self.images_enabled()
+        if plugin.enabled_fn is not None:
+            return bool(plugin.enabled_fn(self))
         return feature in self.selected
 
     def effective_mic(self):
@@ -135,7 +134,7 @@ class Runtime:
         """换成新配置,只重建变化的部分。返回需要重启才能生效的项。先建好新组件再替换,失败时保持原样。"""
         old = self.cfg
         check_consent(new)
-        selected = resolve(new, self.store, self.injected_asr)
+        selected = features.resolve(new, self.store, self.injected_asr, registry=self.registry)
         mic_added = "mic" in selected and not self.enabled("mic") and old.features != new.features
         audio_changed = ("transcription" in selected) != self.enabled("transcription")
         asr_changed = new.asr != old.asr or new.models_dir != old.models_dir
@@ -159,13 +158,22 @@ class Runtime:
         labeler = self.ingest.pipeline.labeler
         if new.speaker != old.speaker or selected != self.selected or new.models_dir != old.models_dir:
             labeler = build_labeler(new, self.store) if "voiceprint" in selected else None
+        old_asr = self.ingest.pipeline.asr
+        old_labeler = self.ingest.pipeline.labeler
         self.ingest.pipeline.set_enabled("transcription" in selected)
         self.selected = selected
         if self.admin and "voiceprint" not in selected:
+            release_component(self.admin._embedder)
             self.admin._embedder = None
         if asr is not None:
             self.ingest.pipeline.asr = asr
+            if old_asr is not asr:
+                release_component(old_asr)
+        elif "transcription" not in selected:
+            release_component(old_asr)
         self.ingest.pipeline.labeler = labeler
+        if old_labeler is not labeler and old_labeler is not None:
+            release_component(getattr(old_labeler, "embedder", None))
         if chat_changed:
             self.chat = chat
             self.summarizer.chat = summary
@@ -175,19 +183,12 @@ class Runtime:
                 self.context_organizer.chat = organizer
             if self.hub is not None:
                 self.hub.set_chat(chat)
-        if self.hub is not None and new.xiaozhi.wake_words != old.xiaozhi.wake_words:
-            self.hub.set_wake_words(new.xiaozhi.wake_words)
-        if self.narration and (new.tts != old.tts or new.features.narrators != old.features.narrators
-                               or new.models_dir != old.models_dir):
-            if new.tts != old.tts or new.models_dir != old.models_dir:
-                self.tts_factory = lambda: build_tts(new)
-            self.narration.configure(self.tts_factory, new.features.narrators)
         if new.merge != old.merge:
             self.ingest.pipeline.merge = new.merge  # 下一段转写开始按新设置合并
-        if self.semantic is not None and new.search != old.search:
-            self.semantic.configure(new.search.semantic, new.search.min_score)
-        self.images_enabled = features.ImageSelection(new, self.store)
         self.cfg = new
+        for plugin in self.registry.all():
+            if plugin.on_apply is not None:
+                plugin.on_apply(self, old, new)
         if new.features != old.features and self.mcp_notifier:
             try:
                 self.mcp_notifier.notify_changed()
@@ -241,12 +242,15 @@ def build_runtime(
     chat: ChatClient | None = None,
     tts: TTS | None = None,
     mic_disabled_reason: str | None = None,
+    *,
+    registry: PluginRegistry | None = None,
 ) -> Runtime:
     """asr、chat、tts 为空时按配置创建;测试里传入假实现。TTS 在第一次说话时才加载。"""
     check_consent(cfg)
     store = Store(cfg.db_path, cfg.audio_dir)
+    reg = registry or default_registry()
     injected = asr
-    selected = resolve(cfg, store, injected)
+    selected = features.resolve(cfg, store, injected, registry=reg)
     asr = (asr or build_asr(cfg)) if "transcription" in selected else UnconfiguredASR()
     chat = chat if chat is not None else build_chat_client(cfg)
     tz = cfg.tzinfo()
@@ -272,7 +276,7 @@ def build_runtime(
             rules=cfg.memory_rules,
         ),
         chat,
-        started_with=cfg, selected=selected, injected_asr=injected,
+        started_with=cfg, selected=selected, injected_asr=injected, registry=reg,
     )
     rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(cfg))
     rt.narration = Narration(rt.tts_factory, cfg.features.narrators)
@@ -341,6 +345,9 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     started_at = to_iso(utcnow())
     rt.admin = rt.admin or AdminService(rt.store, rt)
     mcp = build_mcp(rt.service, rt.store.verify_token, default=None, admin=rt.admin)
+    for plugin in rt.registry.all():
+        if plugin.register_mcp is not None:
+            plugin.register_mcp(mcp, rt)
     rt.mcp_notifier = getattr(mcp, "locket_notifier", None)
     mcp_routes, mcp_session = http_routes(mcp, rt.store.verify_token, host=cfg.server.host)
 
@@ -379,34 +386,6 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         if profiles := await asyncio.to_thread(rt.summarizer.review_tick, utcnow()):
             log.info("复核完成: 新画像 %s 条", profiles)
 
-    from .inputs import Inputs
-    from .input_worker import InputWorker
-    worker = InputWorker(Inputs(rt.store, enabled=lambda: rt.enabled("images")))
-
-    input_delay = 3.0
-
-    async def process_inputs() -> None:
-        nonlocal input_delay
-        input_delay = 3.0
-        if not await asyncio.to_thread(rt.enabled, "images") or not features.installed(rt.cfg, "images"):
-            await worker.close()
-            rt.input_worker = False
-            return
-        try:
-            for _ in range(8):
-                if not await worker.process(rt.ingest.pipeline.busy):
-                    break
-            else:
-                input_delay = 0.05
-        finally:
-            rt.input_worker = worker.child is not None and worker.child.returncode is None
-
-    async def index() -> None:
-        if rt.semantic is not None and rt.semantic.ready() and not rt.ingest.pipeline.busy():
-            added = await asyncio.to_thread(rt.semantic.index_pending, 2)
-            if added:
-                log.info("语义检索:新建 %d 条向量", added)
-
     async def prune_pairings() -> None:
         await asyncio.to_thread(rt.store.prune_pairing_requests)
 
@@ -435,6 +414,11 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         if rt.updater is not None and rt.cfg.updates.check_enabled and not os.environ.get("PYTEST_CURRENT_TEST"):
             await asyncio.to_thread(rt.updater.check_now)
 
+    plugin_jobs: list[BackgroundJob] = []
+    for plugin in rt.registry.all():
+        if plugin.background_jobs is not None:
+            plugin_jobs.extend(plugin.background_jobs(rt))
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         tasks = [
@@ -443,10 +427,9 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             asyncio.create_task(_every(60, review_journal, "review-journal")),
             asyncio.create_task(_every(PURGE_EVERY_S, purge, "purge")),
             asyncio.create_task(_every(PURGE_EVERY_S, auto_backup, "backup")),
-            asyncio.create_task(_every(lambda: input_delay, process_inputs, "input-metadata")),
-            asyncio.create_task(_every(INDEX_EVERY_S, index, "index")),
             asyncio.create_task(_every(60, prune_pairings, "pairing-cleanup")),
             asyncio.create_task(_every(6 * 3600, check_updates, "update-check")),
+            *(asyncio.create_task(_every(job.interval, job.fn, job.name)) for job in plugin_jobs),
         ]
         sources = [asyncio.create_task(_run_local_source(rt, s)) for s in local_sources or []]
         if rt.sources is not None:
@@ -462,8 +445,14 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
                 try:
                     await _shutdown(rt, sources, tasks)
                 finally:
-                    await worker.close()
-                    rt.input_worker = False
+                    for plugin in rt.registry.all():
+                        if plugin.on_shutdown is not None:
+                            try:
+                                res = plugin.on_shutdown(rt)
+                                if inspect.isawaitable(res):
+                                    await res
+                            except Exception:
+                                log.exception("插件 %s 关闭失败", plugin.id)
 
     app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   default_response_class=Utf8JSONResponse)  # fmt: skip
@@ -493,29 +482,9 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             params={"field": field} if field else None,
         )
 
-    app.include_router(audio_router(rt.ingest, rt.store, enabled=lambda: rt.cfg.network_enabled and rt.enabled("transcription")))
-    def _embedder() -> Any:
-        if rt.admin is None or not rt.enabled("voiceprint"):
-            return None
-        if rt.admin._embedder is not None or not os.environ.get("PYTEST_CURRENT_TEST"):
-            return rt.admin.embedder
-        return None
-
-    app.include_router(desktop_recording_router(
-        rt.store, rt.ingest, lambda: rt.cfg.network_enabled and rt.enabled("transcription"), app.state.require_access_token, rt.sources,
-        embedder_fn=_embedder, tz_fn=lambda: rt.cfg.tzinfo(),
-        voice_enabled=lambda: rt.cfg.network_enabled and rt.enabled("voiceprint"),
-    ))
-    if cfg.xiaozhi.enabled:
-        hub = DeviceHub(rt.store, rt.ingest, rt.service, rt.chat, rt.narration,
-                        cfg.xiaozhi.wake_words, lambda: rt.cfg.xiaozhi.cache_minutes,
-                        embedder_fn=_embedder, enabled=rt.enabled)  # fmt: skip
-        rt.hub = hub
-        app.include_router(ota_router(
-            rt.store, cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo()),
-            app.state.require_access_token,
-        ))
-        app.include_router(hub.router())
+    for plugin in rt.registry.all():
+        if plugin.register_routes is not None:
+            plugin.register_routes(app, rt)
     app.include_router(admin_router(rt.admin, rt.store, rt.service))
     app.include_router(web_router(lambda: rt.cfg.updates))
     app.mount("/web", web_static(), name="web")

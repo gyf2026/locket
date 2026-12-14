@@ -7,23 +7,33 @@ import os
 import sys
 import time
 
-from .inputs import ACTIVE, LEASE_SECONDS, Finding, Inputs, Metadata, _read
+from .inputs import ACTIVE, LEASE_SECONDS, Finding, Inputs, Processor, _read, get_processor, registered_processors
+
+
+def run_job(job: dict, cache: dict[str, Processor] | None = None) -> dict:
+    """Execute one job using only processors registered in ProcessorRegistry."""
+    key = job["processor"]
+    processor = cache.get(key) if cache is not None else None
+    if processor is None:
+        processor = get_processor(key)
+        if processor is None or getattr(processor, "key", None) != key:
+            raise ValueError(f"unregistered processor: {key}")
+        if cache is not None:
+            cache[key] = processor
+    data, digest, _ = _read(job, job["relative"])
+    if digest != job["digest"]:
+        raise ValueError("digest mismatch")
+    result = asdict(processor.describe(data))
+    del data
+    return {"result": result}
 
 
 def serve():
-    # Only built-in processors. Never import a module named by a queue entry.
-    processor = Metadata()
+    # Only registered trusted processors. Never import a module named by a queue entry.
+    cache: dict[str, Processor] = {}
     for line in sys.stdin.buffer:
         try:
-            job = json.loads(line)
-            if job["processor"] != processor.key:
-                raise ValueError
-            data, digest, _ = _read(job, job["relative"])
-            if digest != job["digest"]:
-                raise ValueError
-            result = asdict(processor.describe(data))
-            del data
-            response = {"result": result}
+            response = run_job(json.loads(line), cache)
         except Exception as exc:
             response = {"error": type(exc).__name__}
         print(json.dumps(response, default=datetime.isoformat), flush=True)
@@ -40,9 +50,10 @@ async def database(fn, *args, **kwargs):
 
 
 class InputWorker:
-    def __init__(self, inputs: Inputs, *, timeout=90):
+    def __init__(self, inputs: Inputs, *, timeout=90, processors: tuple[str, ...] | None = None):
         self.inputs = inputs
         self.timeout = min(timeout, LEASE_SECONDS - 5)
+        self.processors = tuple(processors) if processors is not None else None
         self.child = None
 
     async def close(self):
@@ -80,7 +91,8 @@ class InputWorker:
     async def process(self, busy=lambda: False):
         if busy():
             return False
-        claim = asyncio.create_task(asyncio.to_thread(self.inputs.claim, Metadata.key))
+        processors = self.processors if self.processors is not None else registered_processors()
+        claim = asyncio.create_task(asyncio.to_thread(self.inputs.claim, processors))
         try:
             job = await asyncio.shield(claim)
         except asyncio.CancelledError:

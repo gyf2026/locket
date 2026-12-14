@@ -8,6 +8,20 @@ from pathlib import Path
 import numpy as np
 
 
+def local_encoder_fingerprint(directory: Path) -> str:
+    """Validate local model directory layout and compute a stable fingerprint without loading weights."""
+    if not directory.is_absolute():
+        raise ValueError("模型目录必须为绝对路径")
+    model_path = directory / "model.onnx"
+    tok_path = directory / "tokenizer.json"
+    if not model_path.is_file() or not tok_path.is_file():
+        raise FileNotFoundError("本地模型目录缺少 model.onnx 或 tokenizer.json")
+    with model_path.open("rb") as mf, tok_path.open("rb") as tf:
+        sha_raw = hashlib.file_digest(mf, "sha256").hexdigest()
+        sha_tok = hashlib.file_digest(tf, "sha256").hexdigest()
+    return f"onnx:mean256-v1:{sha_raw}:{sha_tok}"
+
+
 class LocalTextEncoder:
     """BERT-style int64 inputs, [batch, dim] or masked mean of token embeddings."""
 
@@ -15,8 +29,7 @@ class LocalTextEncoder:
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
-        if not directory.is_absolute():
-            raise ValueError("模型目录必须为绝对路径")
+        self.name = local_encoder_fingerprint(directory)
         raw = (directory / "model.onnx").read_bytes()
         tokens = (directory / "tokenizer.json").read_bytes()
         self._tokenizer = Tokenizer.from_str(tokens.decode("utf-8"))
@@ -32,11 +45,11 @@ class LocalTextEncoder:
             raise ValueError("不支持的文本编码器输入")
         self._lock = threading.Lock()
         self.dim = self.embed(["Locket", "本地模型测试"]).shape[1]
-        self.name = (f"onnx:mean256-v1:{self.dim}:{hashlib.sha256(raw).hexdigest()}:"
-                     f"{hashlib.sha256(tokens).hexdigest()}")
 
     def embed(self, texts):
         with self._lock:
+            if self._session is None or self._tokenizer is None:
+                raise RuntimeError("本地文本编码器已释放")
             encoded = self._tokenizer.encode_batch(list(texts))
             data = {k: np.asarray([getattr(item, attr) for item in encoded], dtype=np.int64)
                     for k, attr in (("input_ids", "ids"), ("attention_mask", "attention_mask"),
@@ -54,6 +67,11 @@ class LocalTextEncoder:
             raise ValueError("无效的文本向量")
         return x / norm
 
+    def release(self) -> None:
+        with self._lock:
+            self._session = None
+            self._tokenizer = None
+
 
 def prepare_search(args, cfg):
     """Build an inactive index alongside the live model. Safe to interrupt and repeat."""
@@ -67,7 +85,7 @@ def prepare_search(args, cfg):
     with closing(Store(cfg.db_path, cfg.audio_dir)) as store:
         search = SemanticSearch(store, cfg.models_dir / "embed", True, cfg.search.min_score,
                                 model_dir=str(args.directory.resolve()))
-        if not search.ready():
+        if not search.validate():
             raise ValueError(search.status()["error"])
         context = ContextService(store, cfg.tzinfo(), embedder=search.embedder)
         while True:

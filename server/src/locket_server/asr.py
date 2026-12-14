@@ -11,12 +11,12 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Lock
 from typing import Any, Protocol
 
 from .asr_models import SENSEVOICE, SENSEVOICE_FILES, sensevoice_dir
 from .audio import SAMPLE_RATE, to_float32, wav_bytes
 from .config import Config, Endpoint, check_consent
+from .lifecycle import LazyResource
 
 log = logging.getLogger(__name__)
 
@@ -131,29 +131,38 @@ class LocalWhisperASR:
         self.models_dir = Path(models_dir)
         self.language = language or None
         self._loader = loader
-        self._model: Any = None
+        self._resource: LazyResource[Any] = LazyResource(lambda: self._loader(self.model_name, self.models_dir))
+
+    @property
+    def loaded(self) -> bool:
+        return self._resource.loaded
+
+    @property
+    def _model(self) -> Any:
+        return self._resource.current
 
     def _ensure_model(self) -> Any:
-        if self._model is None:
-            self._model = self._loader(self.model_name, self.models_dir)
-        return self._model
+        return self._resource.acquire()
+
+    def release(self) -> None:
+        self._resource.release()
 
     def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
         _require_rate(sample_rate)
-        model = self._ensure_model()
         audio = to_float32(pcm)
-        language = self.language or self._detect(model, audio)
-        # vad_filter 使用 faster-whisper 自带的 Silero VAD(随包附带,不联网),过滤切段器放进来的持续噪声。
-        # 中文加简体提示词,否则 Whisper 经常输出繁体。
-        segments, info = model.transcribe(
-            audio,
-            language=language,
-            beam_size=5,
-            vad_filter=True,
-            initial_prompt=ZH_PROMPT if language == "zh" else None,
-            word_timestamps=True,
-        )
-        kept = [s for s in segments if not _looks_like_no_speech(s)]
+        with self._resource.use() as model:
+            language = self.language or self._detect(model, audio)
+            # vad_filter 使用 faster-whisper 自带的 Silero VAD(随包附带,不联网),过滤切段器放进来的持续噪声。
+            # 中文加简体提示词,否则 Whisper 经常输出繁体。
+            segments, info = model.transcribe(
+                audio,
+                language=language,
+                beam_size=5,
+                vad_filter=True,
+                initial_prompt=ZH_PROMPT if language == "zh" else None,
+                word_timestamps=True,
+            )
+            kept = [s for s in segments if not _looks_like_no_speech(s)]
         text = clean_transcript("".join(s.text for s in kept).strip())
         words = tuple(
             Word(float(w.start), float(w.end), str(w.word)) for s in kept for w in (getattr(s, "words", None) or [])
@@ -181,22 +190,32 @@ class LocalSenseVoiceASR:
         self.models_dir = models_dir
         self.language = language.strip().lower() or "auto"
         self.mirror = mirror
-        self._model: Any = None
-        self._lock = Lock()
+        self._resource: LazyResource[Any] = LazyResource(self._create_model)
+
+    @property
+    def loaded(self) -> bool:
+        return self._resource.loaded
+
+    @property
+    def _model(self) -> Any:
+        return self._resource.current
+
+    def _create_model(self) -> Any:
+        import sherpa_onnx
+
+        path = sensevoice_dir(self.models_dir)
+        if path is None:
+            raise FileNotFoundError("SenseVoice 权重或词表未下载完整")
+        model, tokens = (str(path / name) for name in SENSEVOICE_FILES)
+        return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            model=model, tokens=tokens, num_threads=4, provider="cpu", language=self.language, use_itn=True,
+        )
 
     def _ensure_model(self) -> Any:
-        with self._lock:
-            if self._model is None:
-                import sherpa_onnx
+        return self._resource.acquire()
 
-                path = sensevoice_dir(self.models_dir)
-                if path is None:
-                    raise FileNotFoundError("SenseVoice 权重或词表未下载完整")
-                model, tokens = (str(path / name) for name in SENSEVOICE_FILES)
-                self._model = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-                    model=model, tokens=tokens, num_threads=4, provider="cpu", language=self.language, use_itn=True,
-                )
-            return self._model
+    def release(self) -> None:
+        self._resource.release()
 
     def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
         _require_rate(sample_rate)
@@ -206,11 +225,11 @@ class LocalSenseVoiceASR:
         # 只用 VAD 判断有没有语音，保留原始时间轴供声纹窗口对齐。
         if not len(audio) or not get_speech_timestamps(audio):
             return Transcript("", None)
-        model = self._ensure_model()
-        stream = model.create_stream()
-        stream.accept_waveform(sample_rate, audio)
-        model.decode_stream(stream)
-        result = stream.result
+        with self._resource.use() as model:
+            stream = model.create_stream()
+            stream.accept_waveform(sample_rate, audio)
+            model.decode_stream(stream)
+            result = stream.result
         text = clean_transcript(result.text.strip())
         lang = normalize_language(result.lang.removeprefix("<|").removesuffix("|>"))
         words = self._words(text, result.tokens, result.timestamps, len(audio) / sample_rate)

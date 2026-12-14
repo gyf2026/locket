@@ -14,6 +14,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from .asr_models import folder_bytes
+from .lifecycle import LazyResource, ResourceUnavailable
 from .mirrors import HF_OFFICIAL, resolve_hf_endpoints
 from .foundation_schema import DEFAULT_TEXT_MODEL
 from .store import Store
@@ -56,16 +57,27 @@ class FastEmbedder:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self._model: Any = None
-        self._lock = threading.Lock()
+        self._resource: LazyResource[Any] = LazyResource(self._create_model)
+
+    def _create_model(self) -> Any:
+        from fastembed import TextEmbedding
+
+        return TextEmbedding(MODEL_NAME, cache_dir=str(self.root), local_files_only=True, threads=1)
+
+    @property
+    def loaded(self) -> bool:
+        return self._resource.loaded
+
+    @property
+    def _model(self) -> Any:
+        return self._resource.current
+
+    def release(self) -> None:
+        self._resource.release()
 
     def embed(self, texts: Sequence[str]) -> np.ndarray:
-        with self._lock:
-            if self._model is None:
-                from fastembed import TextEmbedding
-
-                self._model = TextEmbedding(MODEL_NAME, cache_dir=str(self.root), local_files_only=True, threads=1)
-            vectors = list(self._model.embed(list(texts)))
+        with self._resource.use() as model:
+            vectors = list(model.embed(list(texts)))
         return _normalize(np.array(vectors, dtype=np.float32))
 
 
@@ -108,6 +120,29 @@ Downloader = Callable[[Path, str], None]
 Presence = Callable[[Path], bool]
 
 
+class _LocalLoadError(RuntimeError):
+    """Sentinel for lazy local ONNX encoder load failure."""
+
+
+class _LocalLazyEmbedder:
+    """Lightweight proxy exposing stable local fingerprint without loading ONNX weights."""
+
+    def __init__(self, owner: SemanticSearch) -> None:
+        self._owner = owner
+
+    @property
+    def name(self) -> str:
+        return self._owner._local_name
+
+    @property
+    def _model(self) -> Any:
+        return self._owner._resource.current
+
+    def embed(self, texts: Sequence[str]) -> np.ndarray:
+        with self._owner._resource.use() as encoder:
+            return encoder.embed(texts)
+
+
 class SemanticSearch:
     def __init__(
         self,
@@ -124,10 +159,7 @@ class SemanticSearch:
         self.root = root
         self.enabled = enabled
         self.min_score = min_score
-        self.embedder: Embedder = embedder or FastEmbedder(root)
         self._download = downloader or download
-        from importlib.util import find_spec
-        self._present = presence or (is_present if find_spec("fastembed") else lambda _: False)
         self._lock = threading.RLock()
         self._indexing = threading.Lock()
         self._cache: tuple[tuple[int, int], np.ndarray, np.ndarray] | None = None
@@ -135,35 +167,126 @@ class SemanticSearch:
         self._download_error = ""
         self._start_bytes = 0
         self._local = model_dir
+        self._local_ready = False
+        self._local_name = "local"
+        self._injected = embedder
+        self._fast: FastEmbedder | None = None
+        self._local_proxy: _LocalLazyEmbedder | None = None
         if model_dir:
-            self._present = lambda _: False
-            if enabled:
-                self._load_local()
+            self._refresh_local_meta()
+            self._resource: LazyResource[Any] = LazyResource(self._load_local_encoder, enabled=enabled)
+            self._local_proxy = _LocalLazyEmbedder(self)
+            self._present = lambda _: self._local_ready and not self._download_error
+        else:
+            if presence is not None:
+                self._present = presence
+            else:
+                from importlib.util import find_spec
+                self._present = is_present if find_spec("fastembed") else lambda _: False
+            if embedder is not None:
+                self._resource = LazyResource(lambda: embedder, enabled=enabled)
+            else:
+                self._fast = FastEmbedder(root)
+                self._resource = self._fast._resource
+                self._resource.configure(self._fast._create_model, enabled=enabled)
 
-    def _load_local(self):
+    @property
+    def embedder(self) -> Embedder:
+        if self._local_proxy is not None:
+            return self._local_proxy
+        if self._injected is not None:
+            return self._injected
+        assert self._fast is not None
+        return self._fast
+
+    @embedder.setter
+    def embedder(self, value: Embedder) -> None:
+        with self._lock:
+            self._injected = value
+            self._local_proxy = None
+            self._cache = None
+            self._resource.configure(lambda: value, enabled=self.enabled)
+
+    @property
+    def loaded(self) -> bool:
+        return self._resource.loaded
+
+    def _resource_factory(self) -> Callable[[], Any]:
+        if self._local:
+            return self._load_local_encoder
+        if self._injected is not None:
+            injected = self._injected
+            return lambda: injected
+        assert self._fast is not None
+        return self._fast._create_model
+
+    def _refresh_local_meta(self) -> None:
+        from .local_models import local_encoder_fingerprint
+
+        try:
+            fp = local_encoder_fingerprint(Path(self._local).expanduser())
+        except Exception as exc:
+            self._download_error = f"本地模型无法加载 ({type(exc).__name__})，请检查模型目录和格式"
+            self._local_ready = False
+            self._local_name = "local"
+            return
+        self._local_name = fp
+        self._local_ready = True
+        self._download_error = ""
+
+    def _load_local_encoder(self) -> Any:
         from .local_models import LocalTextEncoder
+
         try:
             candidate = LocalTextEncoder(Path(self._local).expanduser())
         except Exception as exc:
-            self._download_error = f"本地模型无法加载 ({type(exc).__name__})，请检查模型目录和格式"
-            return
-        self.embedder = candidate
-        self._download_error = ""
-        self._present = lambda _: True
-        self._cache = None
+            with self._lock:
+                self._download_error = f"本地模型无法加载 ({type(exc).__name__})，请检查模型目录和格式"
+                self._local_ready = False
+            raise _LocalLoadError(self._download_error) from exc
+        with self._lock:
+            self._download_error = ""
+            self._local_ready = True
+            self._local_name = candidate.name
+            self._cache = None
+        return candidate
 
     def configure(self, enabled: bool, min_score: float) -> None:
         with self._lock:
-            if enabled and self._local and not self._present(self.root):
-                self._load_local()
+            was_enabled = self.enabled
             self.enabled, self.min_score = enabled, min_score
             if not enabled:
                 self._cache = None
-                if self._local:
-                    self._present = lambda _: False
-                    self.embedder = FastEmbedder(self.root)
-                elif isinstance(self.embedder, FastEmbedder):
-                    self.embedder = FastEmbedder(self.root)
+                self._resource.configure(self._resource_factory(), enabled=False)
+                return
+            if self._local:
+                prev_name = self._local_name
+                self._refresh_local_meta()
+                if self._local_name != prev_name or not was_enabled:
+                    self._cache = None
+                    self._resource.configure(self._load_local_encoder, enabled=True)
+            elif not was_enabled:
+                self._resource.configure(self._resource_factory(), enabled=True)
+
+    def release(self) -> None:
+        with self._lock:
+            self._cache = None
+            self._resource.release()
+
+    def validate(self) -> bool:
+        with self._lock:
+            if not self.ready():
+                return False
+        try:
+            with self._resource.use():
+                return True
+        except (_LocalLoadError, ResourceUnavailable):
+            return False
+
+    def embed(self, texts: Sequence[str]) -> np.ndarray:
+        if not self.ready():
+            raise RuntimeError("语义检索未就绪")
+        return checked_vectors(self.embedder.embed(texts), len(texts))
 
     def ready(self) -> bool:
         return self.enabled and self._present(self.root)
@@ -211,19 +334,32 @@ class SemanticSearch:
         finally:
             self._indexing.release()
 
-    def _index_batches(self, encoder, max_batches):
+    def _index_batches(self, encoder: Embedder, max_batches: int) -> int:
         done = 0
         for _ in range(max_batches):
             if encoder is not self.embedder or not self.enabled:
                 break
-            rows = self.store.vector_pending(encoder.name, BATCH)
+            model_name = encoder.name
+            rows = self.store.vector_pending(model_name, BATCH)
             if not rows:
                 break
-            vectors = checked_vectors(encoder.embed([text for _, text in rows]), len(rows))
-            if encoder is not self.embedder or not self.enabled:
+            texts = [text for _, text in rows]
+            try:
+                gen = self._resource.generation
+                if self._local:
+                    with self._resource.use() as local_enc:
+                        vectors = checked_vectors(local_enc.embed(texts), len(rows))
+                elif self._fast is not None:
+                    vectors = checked_vectors(self._fast.embed(texts), len(rows))
+                else:
+                    with self._resource.use() as active_enc:
+                        vectors = checked_vectors(active_enc.embed(texts), len(rows))
+            except (_LocalLoadError, ResourceUnavailable):
+                break
+            if self._resource.generation != gen or encoder is not self.embedder or not self.enabled:
                 break
             self.store.put_vectors(
-                encoder.name, [(mid, v.tobytes()) for (mid, _), v in zip(rows, vectors)], expected=dict(rows),
+                model_name, [(mid, v.tobytes()) for (mid, _), v in zip(rows, vectors)], expected=dict(rows),
             )
             done += len(rows)
         return done
@@ -237,15 +373,31 @@ class SemanticSearch:
             if allowed is not None and not allowed:
                 return []
             ids, matrix = self._vectors()
+        if not self._local and len(ids) == 0:
+            return []
         if allowed is not None and len(ids):
             mask = np.isin(ids, np.fromiter(allowed, dtype=np.int64))
             if not mask.all():
                 ids, matrix = ids[mask], matrix[mask]
-        if len(ids) == 0:
+        if not self._local and len(ids) == 0:
             return []
-        scores = matrix @ checked_vectors(encoder.embed([text]), 1)[0]
-        if encoder is not self.embedder or not self.enabled:
+        try:
+            gen = self._resource.generation
+            if self._local:
+                with self._resource.use() as local_enc:
+                    if len(ids) == 0:
+                        return []
+                    vec = checked_vectors(local_enc.embed([text]), 1)[0]
+            elif self._fast is not None:
+                vec = checked_vectors(self._fast.embed([text]), 1)[0]
+            else:
+                with self._resource.use() as active_enc:
+                    vec = checked_vectors(active_enc.embed([text]), 1)[0]
+        except (_LocalLoadError, ResourceUnavailable):
             return []
+        if self._resource.generation != gen or encoder is not self.embedder or not self.enabled:
+            return []
+        scores = matrix @ vec
         order = np.argsort(-scores, kind="stable")[:limit]
         return [(int(ids[i]), float(scores[i])) for i in order if scores[i] >= self.min_score]
 

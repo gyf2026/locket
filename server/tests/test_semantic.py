@@ -212,3 +212,247 @@ def test_keyword_survives_invalid_or_busy_encoder(store, tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         sem.index_pending()
     assert sem.status()["indexed"] == 1
+
+
+def _write_tiny_onnx_dir(directory: Path) -> bytes:
+    from tokenizers import Tokenizer, models
+
+    def field(n: int, payload: int | bytes) -> bytes:
+        if isinstance(payload, int):
+            return bytes([8 * n, payload])
+        return bytes([8 * n + 2, len(payload)]) + payload
+
+    def info(name: bytes, dtype: int) -> bytes:
+        shape = field(1, field(2, b"batch")) + field(1, field(1, 1))
+        return field(1, name) + field(2, field(1, field(1, dtype) + field(2, shape)))
+
+    cast = field(1, b"input_ids") + field(2, b"y") + field(4, b"Cast")
+    cast += field(5, field(1, b"to") + field(3, 1) + bytes([160, 1, 2]))
+    graph = field(1, cast) + field(2, b"g") + field(11, info(b"input_ids", 7)) + field(12, info(b"y", 1))
+    proto = field(1, 8) + field(7, graph) + field(8, field(2, 13))
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "model.onnx").write_bytes(proto)
+    tok = Tokenizer(models.WordLevel({"[PAD]": 0, "[UNK]": 1}, unk_token="[UNK]"))
+    tok.save(str(directory / "tokenizer.json"))
+    return proto
+
+
+def test_lazy_resource_single_flight_and_deferred_release() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from locket_server.lifecycle import LazyResource, ResourceUnavailable
+
+    created = 0
+    closed: list[int] = []
+
+    class Dummy:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+
+        def close(self) -> None:
+            closed.append(self.idx)
+
+    def make() -> Dummy:
+        nonlocal created
+        created += 1
+        return Dummy(created)
+
+    res: LazyResource[Dummy] = LazyResource(make)
+    assert not res.loaded and res.current is None
+
+    barrier = threading.Barrier(8)
+
+    def worker() -> int:
+        barrier.wait(timeout=5)
+        with res.use() as inst:
+            return inst.idx
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: worker(), range(8)))
+    assert results == [1] * 8 and created == 1 and res.loaded
+
+    entered = threading.Event()
+    proceed = threading.Event()
+
+    def inflight() -> None:
+        with res.use() as inst:
+            assert inst.idx == 1
+            entered.set()
+            assert proceed.wait(timeout=5)
+
+    t = threading.Thread(target=inflight)
+    t.start()
+    assert entered.wait(timeout=5)
+    res.configure(make, enabled=False)
+    assert not res.loaded and closed == []  # 活跃使用者未退出前不释放实例
+    with pytest.raises(ResourceUnavailable):
+        res.acquire()
+    proceed.set()
+    t.join(timeout=5)
+    assert closed == [1]
+
+    res.configure(make, enabled=True)
+    assert not res.loaded and created == 1
+    with res.use() as inst:
+        assert inst.idx == 2
+    assert created == 2 and res.loaded
+    res.release()
+    assert not res.loaded and closed == [1, 2]
+
+
+def test_default_and_custom_encoder_lazy_lifecycle(store: Store, tmp_path: Path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    import fastembed
+    import onnxruntime as ort
+
+    # 1) 默认编码器(FastEmbedder)初始化计数、并发首次查询、后台索引、停用释放、再启用重新加载
+    fast_inits = 0
+    fast_gate = threading.Event()
+    fast_gate.set()
+
+    class FakeTextEmbedding:
+        def __init__(self, *args, **kwargs) -> None:
+            nonlocal fast_inits
+            fast_gate.wait(timeout=5)
+            fast_inits += 1
+
+        def embed(self, texts):
+            return [np.array([1.0, 0.2], dtype=np.float32) for _ in texts]
+
+    monkeypatch.setattr(fastembed, "TextEmbedding", FakeTextEmbedding)
+
+    add(store, "summary", "周末去登山")
+    default_sem = SemanticSearch(store, tmp_path / "embed", enabled=True, min_score=0.35, presence=lambda _: True)
+    assert not default_sem.loaded
+    assert default_sem.status()["state"] == "ready"
+    assert fast_inits == 0
+
+    assert default_sem.index_pending() == 1
+    assert fast_inits == 1 and default_sem.loaded and default_sem.embedder._model is not None
+    default_sem.configure(False, 0.35)
+    assert not default_sem.loaded and default_sem.embedder._model is None and default_sem.status()["state"] == "off"
+    default_sem.configure(True, 0.35)
+    assert not default_sem.loaded and fast_inits == 1
+
+    fast_gate.clear()
+    barrier = threading.Barrier(6)
+
+    def run_default_query() -> list[tuple[int, float]]:
+        barrier.wait(timeout=5)
+        return default_sem.query("登山")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [pool.submit(run_default_query) for _ in range(6)]
+        fast_gate.set()
+        all_hits = [f.result(timeout=5) for f in futures]
+    assert fast_inits == 2 and default_sem.loaded
+    assert all(len(h) == 1 for h in all_hits)
+
+    # 2) 自定义 model_dir：启动/status 不创建 InferenceSession，并发首次查询只加载一次，停用释放、再启用重载
+    model_dir = tmp_path / "custom-onnx"
+    _write_tiny_onnx_dir(model_dir)
+    ort_inits = 0
+    ort_gate = threading.Event()
+    ort_gate.set()
+    real_session = ort.InferenceSession
+
+    def counting_session(*args, **kwargs):
+        nonlocal ort_inits
+        ort_gate.wait(timeout=5)
+        ort_inits += 1
+        return real_session(*args, **kwargs)
+
+    monkeypatch.setattr(ort, "InferenceSession", counting_session)
+
+    custom_sem = SemanticSearch(store, tmp_path / "embed", enabled=True, min_score=0.1, model_dir=str(model_dir))
+    assert not custom_sem.loaded and ort_inits == 0
+    status_before = custom_sem.status()
+    assert status_before["state"] == "ready"
+    assert status_before["model"].startswith("onnx:mean256-v1:")
+    assert status_before["indexed"] == 0 and status_before["total"] == 1
+    assert not custom_sem.loaded and ort_inits == 0
+
+    assert custom_sem.index_pending() == 1
+    assert ort_inits == 1 and custom_sem.loaded
+    assert custom_sem.status()["indexed"] == 1
+
+    custom_sem.configure(False, 0.1)
+    assert not custom_sem.loaded and custom_sem.status()["state"] == "off"
+    custom_sem.configure(True, 0.1)
+    assert not custom_sem.loaded and ort_inits == 1
+
+    ort_gate.clear()
+    c_barrier = threading.Barrier(6)
+
+    def run_custom_query() -> list[tuple[int, float]]:
+        c_barrier.wait(timeout=5)
+        return custom_sem.query("test")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        c_futures = [pool.submit(run_custom_query) for _ in range(6)]
+        ort_gate.set()
+        custom_hits = [f.result(timeout=5) for f in c_futures]
+    assert ort_inits == 2 and custom_sem.loaded
+    assert all(len(h) == 1 for h in custom_hits)
+
+
+def test_bad_local_model_lazy_fallback_preserves_keyword_search(store: Store, tmp_path: Path) -> None:
+    model_dir = tmp_path / "bad-onnx"
+    _write_tiny_onnx_dir(model_dir)
+    (model_dir / "model.onnx").write_bytes(b"bad")
+    mid = add(store, "summary", "budget plan")
+
+    sem = SemanticSearch(store, tmp_path / "embed", enabled=True, min_score=0.35, model_dir=str(model_dir))
+    assert not sem.loaded
+    assert sem.query("budget") == []
+    st = sem.status()
+    assert st["state"] == "error" and "error" in st and not sem.loaded
+
+    svc = MemoryService(store, ZoneInfo("UTC"), semantic=sem)
+    assert [item["id"] for item in svc.search_memory(ME, "budget")] == [mid]
+
+
+def test_heavy_resources_loaded_and_release(tmp_path: Path) -> None:
+    from locket_server.asr import LocalSenseVoiceASR, LocalWhisperASR
+    from locket_server.narration import Narration
+    from locket_server.speaker import SherpaEmbedder
+
+    whisper = LocalWhisperASR("small", tmp_path, loader=lambda n, r: object())
+    assert not whisper.loaded and whisper._model is None
+    whisper._ensure_model()
+    assert whisper.loaded and whisper._model is not None
+    whisper.release()
+    assert not whisper.loaded and whisper._model is None
+
+    sv = LocalSenseVoiceASR(tmp_path)
+    assert not sv.loaded and sv._model is None
+    sv._resource.configure(lambda: object(), enabled=True)
+    sv._ensure_model()
+    assert sv.loaded and sv._model is not None
+    sv.release()
+    assert not sv.loaded and sv._model is None
+
+    spk = SherpaEmbedder(tmp_path, "https://example.org/demo.onnx")
+    assert not spk.loaded and spk._extractor is None
+    spk._resource.configure(lambda: object(), enabled=True)
+    spk._load()
+    assert spk.loaded and spk._extractor is not None
+    spk.release()
+    assert not spk.loaded and spk._extractor is None
+
+    released: list[str] = []
+
+    class FakeNarrationEngine:
+        def synthesize(self, text: str):
+            return np.zeros(8, dtype=np.float32), 16000
+
+        def close(self) -> None:
+            released.append("closed")
+
+    nar = Narration(FakeNarrationEngine, ["desktop"])
+    assert not nar.loaded
+    nar.synthesize("desktop", "你好")
+    assert nar.loaded
+    nar.configure(FakeNarrationEngine, [])
+    assert not nar.loaded and released == ["closed"]

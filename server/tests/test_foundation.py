@@ -70,16 +70,20 @@ def test_offline_encoder(tmp_path):
     cfg = replace(load_config(config), data_dir=tmp_path)
     with closing(Store(cfg.db_path, tmp_path / "audio")) as store:
         sem = build_semantic(cfg, store)
+        assert not sem.loaded
         assert sem.ready(), sem.status()
         mid = store.add_memory(store.ensure_source("test", "system"), "summary", "test", created_at=utcnow())
         store.put_vectors("old", [(mid, b"old-index")])
         assert prepare_search(Namespace(directory=tmp_path), cfg) == 0
         assert store.load_vectors("old") == [(mid, b"old-index")]
         assert sem.index_pending() == 0 and sem.query("test")[0][0] == mid
+        assert sem.loaded
         (tmp_path / "model.onnx").write_bytes(b"bad")
         bad = build_semantic(load_config(config), store)
         bad.start_download("")
-        assert not bad.downloading() and bad.status()["state"] == "error"
+        assert not bad.downloading() and not bad.loaded
+        assert not bad.validate() and bad.query("test") == []
+        assert bad.status()["state"] == "error"
         assert sem.query("test")[0][0] == mid
         (tmp_path / "model.onnx").write_bytes(proto)
         assert build_semantic(load_config(config), store).index_pending() == 0

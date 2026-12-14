@@ -3,14 +3,13 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 import re
 
+from .plugins import PACKAGES, PluginRegistry, default_registry
+
 SCENES = {
     "agent": (), "meetings": ("transcription",), "library": ("images",),
     "conversation": ("transcription", "devices"), "companion": (),
 }
-REQUIRES = {"transcription": (), "mic": ("transcription",), "devices": ("transcription",),
-            "voiceprint": (), "images": ()}
-PACKAGES = {"mic": ("sounddevice",), "asr": ("faster_whisper",), "voice": ("sherpa_onnx",),
-            "sensevoice": ("faster_whisper", "sherpa_onnx"), "semantic": ("fastembed",), "images": ("PIL",)}
+REQUIRES = default_registry().requires_map()
 
 
 @dataclass(frozen=True)
@@ -20,7 +19,7 @@ class Selection:
     narrators: tuple[str, ...] = ()
 
     @classmethod
-    def parse(cls, raw):
+    def parse(cls, raw, registry: PluginRegistry | None = None):
         def names(field):
             values = raw[field]
             if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
@@ -29,13 +28,15 @@ class Selection:
         chosen = cls(names("scenes"), names("enabled"), names("narrators"))
         if chosen.scenes != ("auto",) and set(chosen.scenes) - SCENES.keys():
             raise ValueError("未知场景")
-        if set(chosen.enabled) - REQUIRES.keys():
+        known = (registry or default_registry()).requires_map()
+        if set(chosen.enabled) - known.keys():
             raise ValueError("未知功能，播报请为指定终端开启")
         if any(not re.fullmatch(r"desktop|esp32:[a-z0-9_.:-]{1,100}", v) for v in chosen.narrators):
             raise ValueError("播报终端应为 desktop 或 esp32:设备ID")
         return chosen
 
-    def resolve(self, cfg, *, injected=False, existing_images=False):
+    def resolve(self, cfg, *, injected=False, existing_images=False, registry: PluginRegistry | None = None):
+        known = (registry or default_registry()).requires_map()
         active = set(self.enabled)
         if self.scenes == ("auto",):
             # Legacy installations keep configured inputs. TTS is never inferred.
@@ -48,28 +49,28 @@ class Selection:
         for scene in self.scenes:
             active.update(SCENES.get(scene, ()))
         for feature in list(active):
-            active.update(REQUIRES[feature])
+            active.update(known.get(feature, ()))
         if self.narrators:
             active.add("tts")
         return frozenset(active)
 
 
-def resolve(cfg, store, injected=None):
+def resolve(cfg, store, injected=None, registry: PluginRegistry | None = None):
     existing = cfg.features.scenes == ("auto",) and bool(store._query("SELECT 1 FROM input_roots LIMIT 1"))
-    return cfg.features.resolve(cfg, injected=injected is not None, existing_images=existing)
+    return cfg.features.resolve(cfg, injected=injected is not None, existing_images=existing, registry=registry)
 
 
-def configured(cfg):
+def configured(cfg, registry: PluginRegistry | None = None):
     from contextlib import closing
     from . import db_crypto
     if cfg.features.scenes != ("auto",) or not cfg.db_path.is_file():
-        return cfg.features.resolve(cfg)
+        return cfg.features.resolve(cfg, registry=registry)
     path = cfg.db_path.resolve()
     key = None if db_crypto.is_plaintext_db(path) else db_crypto.read_key(path.parent)
     with closing(db_crypto.open_snapshot(path, key, readonly=True)) as db:
         table = db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='input_roots'").fetchone()
         existing = bool(table and db.execute("SELECT 1 FROM input_roots LIMIT 1").fetchone())
-        return cfg.features.resolve(cfg, existing_images=existing)
+        return cfg.features.resolve(cfg, existing_images=existing, registry=registry)
 
 
 class ImageSelection:
@@ -106,49 +107,48 @@ class ImageSelection:
         return cfg is not None and "images" in resolve(cfg, self.store)
 
 
-def runtime_report(rt, fallback):
+class _FallbackAdmin:
+    def __init__(self, embedder):
+        self._embedder = embedder
+
+
+class _RuntimeView:
+    def __init__(self, base, fallback):
+        self._base = base
+        self.admin = _FallbackAdmin(fallback)
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+
+def runtime_report(rt, fallback=None):
     from . import model_routes
+    reg = getattr(rt, "registry", None) or default_registry()
     cfg = rt.cfg
-    active = {key for key in (*REQUIRES, "tts") if rt.enabled(key)}
     desired = rt.images_enabled.current()
-    report = describe(desired or cfg, resolve(desired or cfg, rt.store, rt.injected_asr))
+    report = describe(desired or cfg, resolve(desired or cfg, rt.store, rt.injected_asr, registry=reg), registry=reg)
     report["restart_required"] = desired is None or desired.features != cfg.features
     report["devices"] = [{"id": "esp32:" + d.device_id, "name": d.name}
                          for d in rt.store.list_devices(approved_only=True)]
     report["routes"] = model_routes.describe(cfg)
-    from .tts import local_directory
-    directory = local_directory(cfg.models_dir, cfg.tts.model_url)
-    report["components"]["tts"]["configured"] = (cfg.tts.cloud.configured if cfg.tts.provider == "cloud"
-        else all((directory / file).is_file() for file in ("tokens.txt", "model.onnx", "lexicon.txt")))
-    report["components"]["semantic"]["configured"] = bool(rt.semantic and rt.semantic.ready())
-    labeler = rt.ingest.pipeline.labeler
-    extractor = getattr(labeler, "embedder", None) or fallback
-    report["components"]["voiceprint"].update(
-        loaded=getattr(extractor, "_extractor", None) is not None,
-        configured=bool(extractor and getattr(extractor, "path", None) and extractor.path.is_file()))
-    report["components"]["semantic"]["loaded"] = bool(rt.semantic and (
-        getattr(rt.semantic.embedder, "_model", None) is not None or
-        (cfg.search.model_dir and rt.semantic.ready())))
-    report["components"]["tts"].update(loaded=rt.narration.loaded, provider=cfg.tts.provider,
-                                        host=cfg.tts.cloud.host if cfg.tts.provider == "cloud" else "")
-    pipeline = rt.ingest.pipeline
-    report["components"]["transcription"].update(loaded=getattr(pipeline.asr, "_model", None) is not None,
-        configured=bool(cfg.asr.model or cfg.asr.provider == "cloud"), worker=pipeline.stats()["alive"])
-    images = report["components"]["images"]
-    images.update(worker=getattr(rt, "input_worker", False),
-                  configured=bool(rt.store._query("SELECT 1 FROM input_roots WHERE enabled LIMIT 1")))
-    from .input_access import ACTIVE
-    failed = rt.store._query("SELECT t.error" + ACTIVE + " JOIN input_tasks t ON t.version=v.id"
-                             " WHERE t.state='failed' ORDER BY t.deadline DESC LIMIT 1")
-    if failed:
-        images.update(last_error="processing_failed", recovery="locket inputs tasks")
-    for name, item in report["components"].items():
-        item["enabled"] = name in active or name == "semantic" and cfg.search.semantic
+    view = _RuntimeView(rt, fallback) if (
+        fallback is not None and getattr(getattr(rt, "admin", None), "_embedder", None) is None
+    ) else rt
+    for plugin in reg.all():
+        item = report["components"][plugin.id]
+        if (configured_val := plugin.configured_fn(view)) is not None:
+            item["configured"] = bool(configured_val)
+        if (loaded_val := plugin.loaded_fn(view)) is not None:
+            item["loaded"] = bool(loaded_val)
+        if (worker_val := plugin.worker_fn(view)) is not None:
+            item["worker"] = bool(worker_val)
+        if plugin.report_fn is not None:
+            plugin.report_fn(view, item)
+        item["enabled"] = rt.enabled(plugin.id)
         if not item["enabled"]:
             item["state"] = "off"
         elif not item["installed"]:
-            item.update(state="missing_runtime", recovery="locket features --semantic-runtime" if name == "semantic"
-                        else "locket features --install")
+            item.update(state="missing_runtime", recovery=plugin.recovery or "locket features --install")
         elif item.get("configured") is False:
             item["state"] = "unconfigured"
         else:
@@ -163,46 +163,52 @@ def file_config(cfg):
     return cfg
 
 
-def extra(cfg, feature):
-    from .asr_models import SENSEVOICE
-    if feature == "transcription":
-        if cfg.asr.provider == "cloud":
-            return ""
-        return "sensevoice" if cfg.asr.model in ("", SENSEVOICE) else "asr"
-    if feature in ("voiceprint", "tts"):
-        return "" if feature == "tts" and cfg.tts.provider == "cloud" else "voice"
-    return feature if feature in PACKAGES else ""
+def extra(cfg, feature, registry: PluginRegistry | None = None):
+    plugin = (registry or default_registry()).get(feature)
+    return plugin.extra_fn(cfg) if plugin is not None else ""
 
 
-def installed(cfg, feature):
-    return all(find_spec(module) is not None for module in PACKAGES.get(extra(cfg, feature), ()))
+def installed(cfg, feature, registry: PluginRegistry | None = None):
+    reg = registry or default_registry()
+    plugin = reg.get(feature)
+    if plugin is None:
+        return False
+    modules = plugin.packages or PACKAGES.get(extra(cfg, feature, registry=reg), ())
+    return all(find_spec(module) is not None for module in modules)
 
 
-def describe(cfg, active):
+def describe(cfg, active, registry: PluginRegistry | None = None):
+    reg = registry or default_registry()
     selection = cfg.features
+    requires_map = reg.requires_map()
     components = {}
-    for name in (*REQUIRES, "tts", "semantic"):
-        selected = name in active or name == "semantic" and cfg.search.semantic
+    for plugin in reg.all():
+        name = plugin.id
+        selected = plugin.is_selected(cfg, active)
         if not selected:
             reason = "off"
         elif name in selection.enabled:
             reason = "explicit"
-        elif name in ("tts", "semantic"):
-            reason = "channel" if name == "tts" else "search"
+        elif plugin.reason_kind:
+            reason = plugin.reason_kind
         elif selection.scenes == ("auto",):
             reason = "auto"
         else:
             reason = "scene" if any(name in SCENES[s] for s in selection.scenes) else "dependency"
-        components[name] = {"selected": selected, "reason": reason, "installed": installed(cfg, name),
-                            "extra": extra(cfg, name)}
+        components[name] = {
+            "selected": selected,
+            "reason": reason,
+            "installed": installed(cfg, name, registry=reg),
+            "extra": extra(cfg, name, registry=reg),
+        }
     return {"scenes": selection.scenes, "enabled": selection.enabled, "narrators": selection.narrators,
-            "recommended": SCENES, "requires": REQUIRES, "components": components}
+            "recommended": SCENES, "requires": requires_map, "components": components}
 
 
 def configure(sub):
     parser = sub.add_parser("features", help="查看或替换场景、附加功能和播报终端")
     parser.add_argument("--scenes", nargs="*", choices=list(SCENES))
-    parser.add_argument("--enable", nargs="*", choices=list(REQUIRES))
+    parser.add_argument("--enable", nargs="*", choices=list(default_registry().requires_map()))
     parser.add_argument("--narrators", nargs="*", help="desktop 或 esp32:设备ID，留空关闭所有播报")
     parser.add_argument("--semantic-runtime", action="store_true", help="同时安装内置语义检索的可选运行库")
     parser.add_argument("--install", action="store_true", help="安装所选组件的运行库，不下载模型")

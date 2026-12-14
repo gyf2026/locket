@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
 import os
 import stat
+import threading
 import time
 from pathlib import Path
 from typing import Protocol
@@ -66,6 +68,55 @@ class Metadata:
                 return Finding(f"{name} · {len(data)} bytes", occurred_at=instant,
                                time_basis="metadata" if instant else "unknown", dimensions=values)
         raise ValueError("unsupported header")
+
+
+class ProcessorRegistry:
+    """Thread-safe registry of trusted built-in/registered input processors."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._factories: dict[str, Callable[[], Processor]] = {}
+
+    def register(self, key: str, factory: Callable[[], Processor]) -> None:
+        if not key or not isinstance(key, str):
+            raise ValueError("处理器 key 不能为空")
+        if not callable(factory):
+            raise ValueError("处理器工厂必须可调用")
+        with self._lock:
+            self._factories[key] = factory
+
+    def unregister(self, key: str) -> None:
+        with self._lock:
+            self._factories.pop(key, None)
+
+    def get(self, key: str) -> Processor | None:
+        with self._lock:
+            factory = self._factories.get(key)
+        return factory() if factory is not None else None
+
+    def keys(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._factories.keys())
+
+
+PROCESSOR_REGISTRY = ProcessorRegistry()
+PROCESSOR_REGISTRY.register(Metadata.key, Metadata)
+
+
+def register_processor(key: str, factory: Callable[[], Processor]) -> None:
+    PROCESSOR_REGISTRY.register(key, factory)
+
+
+def unregister_processor(key: str) -> None:
+    PROCESSOR_REGISTRY.unregister(key)
+
+
+def get_processor(key: str) -> Processor | None:
+    return PROCESSOR_REGISTRY.get(key)
+
+
+def registered_processors() -> tuple[str, ...]:
+    return PROCESSOR_REGISTRY.keys()
 
 
 def _id():
@@ -243,18 +294,25 @@ class Inputs:
             time.sleep(0.002)
         return {"files": len(found), "errors": len(errors)}
 
-    def claim(self, processor, now=None):
+    def claim(self, processor: str | Iterable[str] | None = None, now=None):
         now = time.time() if now is None else now
-        if not self.enabled() or not self.store._query("SELECT 1" + ACTIVE + " JOIN input_tasks t ON t.version=v.id WHERE t.processor=?"
-                                 " AND t.state IN ('queued','running') AND t.deadline<=? LIMIT 1", (processor, now)):
+        if isinstance(processor, str):
+            processors = (processor,)
+        else:
+            processors = tuple(processor) if processor is not None else registered_processors()
+        if not processors or not self.enabled():
+            return None
+        placeholders = ",".join("?" for _ in processors)
+        if not self.store._query("SELECT 1" + ACTIVE + f" JOIN input_tasks t ON t.version=v.id WHERE t.processor IN ({placeholders})"
+                                 " AND t.state IN ('queued','running') AND t.deadline<=? LIMIT 1", (*processors, now)):
             return None
         with self.store._tx() as c:
             c.execute("UPDATE input_tasks SET state='failed',error='timeout',lease=NULL"
                       " WHERE state='running' AND deadline<=? AND attempts>=?", (now, MAX_TRIES))
             row = c.execute("SELECT r.*,a.path AS relative,v.digest,t.id AS job,t.version,t.processor" + ACTIVE +
-                            " JOIN input_tasks t ON t.version=v.id WHERE t.processor=?"
+                            f" JOIN input_tasks t ON t.version=v.id WHERE t.processor IN ({placeholders})"
                             " AND t.state IN ('queued','running') AND t.deadline<=? AND t.attempts<?"
-                            " ORDER BY t.state,t.deadline,t.rowid LIMIT 1", (processor, now, MAX_TRIES)).fetchone()
+                            " ORDER BY t.state,t.deadline,t.rowid LIMIT 1", (*processors, now, MAX_TRIES)).fetchone()
             if not row:
                 return None
             lease = _id()
@@ -314,8 +372,14 @@ class Inputs:
                 input_dimensions.save(c, key, values)
             return True
 
-    def process(self, processor: Processor | None = None):
-        processor = processor or Metadata()
+    def process(self, processor: Processor | str | None = None):
+        if processor is None:
+            processor = get_processor(Metadata.key) or Metadata()
+        elif isinstance(processor, str):
+            resolved = get_processor(processor)
+            if resolved is None:
+                raise InvalidInput(f"未注册的处理器: {processor}")
+            processor = resolved
         job = self.claim(processor.key)
         if not job:
             return False
