@@ -204,10 +204,16 @@ def _audit(c, action, resource, actor="local"):
               (_now(), actor, action, resource))
 
 
+def _directory_id(info):
+    # Windows file IDs can exceed 64 bits. Keep large values as prefixed text
+    # so SQLite INTEGER affinity cannot round them to floating point.
+    return tuple(n if -(1 << 63) <= n < (1 << 63) else hex(n) for n in (info.st_dev, info.st_ino))
+
+
 def _directory(row):
     path = Path(row["path"])
     info = path.stat()
-    if (path.resolve(strict=True) != path or (info.st_dev, info.st_ino) != (row["device"], row["inode"])):
+    if (path.resolve(strict=True) != path or _directory_id(info) != (row["device"], row["inode"])):
         raise OSError("目录身份已变化，请确认挂载点")
     return path
 
@@ -246,7 +252,7 @@ class Inputs:
         key = _id()
         with self.store._tx() as c:
             c.execute("INSERT INTO input_roots(id,path,device,inode) VALUES(?,?,?,?)",
-                      (key, str(path), st.st_dev, st.st_ino))
+                      (key, str(path), *_directory_id(st)))
             _audit(c, "register", key)
         return key
 
@@ -671,10 +677,10 @@ class Inputs:
             if existing_root is None:
                 c.execute(
                     "INSERT INTO input_roots(id,path,device,inode,enabled,epoch) VALUES(?,?,?,?,1,0)",
-                    (MANAGED_ROOT_ID, str(base_dir), dir_stat.st_dev, dir_stat.st_ino),
+                    (MANAGED_ROOT_ID, str(base_dir), *_directory_id(dir_stat)),
                 )
             elif (existing_root["path"] != str(base_dir) or
-                  (existing_root["device"], existing_root["inode"]) != (dir_stat.st_dev, dir_stat.st_ino)):
+                  (existing_root["device"], existing_root["inode"]) != _directory_id(dir_stat)):
                 raise InvalidInput("受管目录已变化，请先核对来源")
             elif not existing_root["enabled"]:
                 raise InvalidInput("受管参考资料库已暂停")
@@ -880,7 +886,7 @@ class Inputs:
         st = path.stat()
         with self.store._tx() as c:
             if not c.execute("UPDATE input_roots SET path=?,device=?,inode=?,epoch=epoch+1 WHERE id=? AND NOT enabled",
-                             (str(path), st.st_dev, st.st_ino, root)).rowcount:
+                             (str(path), *_directory_id(st), root)).rowcount:
                 raise InvalidInput("请先暂停来源")
             c.execute("DELETE FROM input_grants WHERE root=?", (root,))
             c.execute("UPDATE input_assets SET present=0 WHERE root=?", (root,))

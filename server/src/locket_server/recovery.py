@@ -112,7 +112,7 @@ def backup_managed(db) -> None:
 
 def restore_managed(c, staging, target):
     import hashlib
-    from .inputs import MANAGED_ROOT_ID, MAX_BYTES
+    from .inputs import MANAGED_ROOT_ID, MAX_BYTES, _directory_id
     if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='update_assets'").fetchone():
         return
     folder = staging / "inputs" / "managed"
@@ -132,5 +132,5 @@ def restore_managed(c, staging, target):
         c.execute("UPDATE input_assets SET identity=? WHERE id=?", (f"{st.st_dev}:{st.st_ino}", row["id"]))
     st = folder.stat()
     c.execute("UPDATE input_roots SET path=?,device=?,inode=? WHERE id=?",
-              (str(target.resolve() / "inputs" / "managed"), st.st_dev, st.st_ino, MANAGED_ROOT_ID))
+              (str(target.resolve() / "inputs" / "managed"), *_directory_id(st), MANAGED_ROOT_ID))
     c.execute("DROP TABLE update_assets")

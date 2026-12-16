@@ -109,7 +109,9 @@ try {
             }
         }
     }
-    Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp "src")
+    # Windows PowerShell 5.1 may load a framework without the overwrite overload.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $tmp "src"))
     $src = Get-ChildItem (Join-Path $tmp "src") -Directory | Select-Object -First 1
     if (-not $src -or -not (Test-Path (Join-Path $src.FullName "server\pyproject.toml"))) { Fail "the archive does not contain Locket" }
 

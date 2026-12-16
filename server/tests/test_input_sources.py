@@ -460,3 +460,16 @@ def test_revoke_and_regrant_during_original_read(inputs, monkeypatch):
     monkeypatch.setattr(module, "_read", change)
     with pytest.raises(PermissionDenied):
         x.original(x.alice, item["id"])
+
+
+def test_large_directory_ids_are_lossless(inputs):
+    from types import SimpleNamespace
+    from locket_server.inputs import _directory_id
+
+    info = SimpleNamespace(st_dev=2**63, st_ino=2**120 + 1)
+    with inputs.store._tx() as c:
+        c.execute("UPDATE input_roots SET device=?,inode=? WHERE id=?", (*_directory_id(info), inputs.root))
+        saved = tuple(c.execute("SELECT device,inode FROM input_roots WHERE id=?", (inputs.root,)).fetchone())
+    assert saved == _directory_id(info)
+    info.st_ino += 1
+    assert saved != _directory_id(info)
