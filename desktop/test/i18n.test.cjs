@@ -94,8 +94,8 @@ test("the recorder can switch languages without losing live connection and uploa
   assert.equal(translateRecorder("退出", "en"), "Quit");
   assert.equal(translateRecorder("安装目录：/tmp/locket/backend", "en"), "Install folder: /tmp/locket/backend");
   assert.equal(
-    translateRecorder("本机服务已开启令牌保护，请前往控制台（http://127.0.0.1:8765）生成一次性配对链接并粘贴到下方。", "en"),
-    "The local server requires a token. Open the console (http://127.0.0.1:8765), generate a one-time pairing link, and paste it below.",
+    translateRecorder("本机服务已开启令牌保护，请前往控制台（http://127.0.0.1:8765）生成一次性授权链接并粘贴到下方。", "en"),
+    "The local server requires a token. Open the console (http://127.0.0.1:8765), generate a one-time authorization link, and paste it below.",
   );
   assert.equal(translateRecorder("版本与更新", "en"), "Version & updates");
   assert.equal(translateRecorder("检查客户端更新", "en"), "Check client update");

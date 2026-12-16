@@ -91,13 +91,17 @@ def ensure_model(path: Path, url: str, *, mirror: str = "auto") -> Path:
     raise last_err
 
 
+def model_path(models_dir: Path, url: str) -> Path:
+    return Path(url) if Path(url).is_absolute() else Path(models_dir) / "speaker" / Path(urlparse(url).path).name
+
+
 class SherpaEmbedder:
     """sherpa-onnx + 3D-Speaker CAM++ 中英文模型,192 维。模型在第一次使用时加载。"""
 
     def __init__(self, models_dir: Path, url: str, threads: int = 2, *, mirror: str = "auto") -> None:
         self.url = url
         self.local = Path(url).is_absolute()
-        self.path = Path(url) if self.local else Path(models_dir) / "speaker" / Path(urlparse(url).path).name
+        self.path = model_path(models_dir, url)
         self.model_name = self.path.stem
         if self.local:
             try:
@@ -124,7 +128,7 @@ class SherpaEmbedder:
         import sherpa_onnx
 
         if not self.path.is_file():
-            raise EnrollError("请先在模型与处理页面下载声纹模型，或指定本地模型文件")
+            raise EnrollError("声纹模型尚未就绪，请在收音设置中查看声纹管理")
         if self.local and self.model_name != "local:" + self._digest():
             raise EnrollError("声纹模型已变化，请重启服务并按新模型登记样本")
         cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(self.path), num_threads=self.threads)
@@ -387,7 +391,7 @@ class SpeakerLabeler:
         self, pcm: bytes, transcript: Transcript, *, source: str = "", clusters: SpeakerClusters | None = None,
     ) -> list[Utterance] | None:
         samples = self._samples(None, source)
-        if not transcript.text or (not samples and not transcript.words):
+        if not transcript.text:
             return None
         windows = voiced_windows(pcm)
         if not windows:
@@ -399,8 +403,6 @@ class SpeakerLabeler:
         clusters.model = self.embedder.model_name
         vectors = np.vstack([self.embedder.embed(w) for _, _, w in windows])
         samples = [s for s in samples if s.dim == vectors.shape[1]]
-        if not samples and not transcript.words:
-            return None
         scores = np.array([np.frombuffer(s.vector, dtype=np.float32) for s in samples]) @ vectors.T if samples else None
         has_me = any(sample.person == ME for sample in samples)
         by_person = {
@@ -411,18 +413,16 @@ class SpeakerLabeler:
             _match_person({name: float(values[i]) for name, values in by_person.items()}, self.threshold)
             if by_person else None for i in range(len(vectors))
         ]
-        if not transcript.words:
-            # Never assign the full text to one speaker when windows identify different people.
-            identity = _match_person({k: float(v.mean()) for k, v in by_person.items()}, self.threshold)
-            if any(match is not None and match != identity for match in matches):
-                identity = None
-            category, label = _speaker_identity(identity, clusters, has_me)
-            return [Utterance(0.0, len(pcm) / (SAMPLE_RATE * 2), transcript.text, category, label)]
-
         identities: list[str | int | None] = []
         for index, vector in enumerate(vectors):
             match = matches[index]
             identities.append(match if match is not None else clusters.assign(vector))
+        if not transcript.words:
+            # Without word alignment, never assign a mixed turn to one person.
+            if len(set(identities)) != 1:
+                return None
+            category, label = _speaker_identity(identities[0], clusters, has_me)
+            return [Utterance(0.0, len(pcm) / (SAMPLE_RATE * 2), transcript.text, category, label)]
         centers = np.array([(start + end) / 2 for start, end, _ in windows])
         labeled = [
             (word, identities[int(np.argmin(np.abs(centers - (word.start + word.end) / 2)))])

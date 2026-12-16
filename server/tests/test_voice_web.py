@@ -98,8 +98,8 @@ def test_speaker_settings(rt: Runtime, tmp_path: Path) -> None:
     assert tomllib.loads((tmp_path / "data" / "locket.toml").read_text(encoding="utf-8"))["speaker"]["threshold"] == 0.62
     with pytest.raises(InvalidInput):
         rt.admin.set_speaker(AGENT, threshold=0.99)
-    rt.admin.set_speaker(AGENT, enabled=False)
-    assert rt.ingest.pipeline.labeler is None
+    with pytest.raises(InvalidInput, match="语音转写"):
+        rt.admin.set_speaker(AGENT, enabled=False)
 
 
 # ---- 自动打开管理后台 ----
@@ -230,3 +230,65 @@ def test_device_enrollment_lists_clips_per_source(rt: Runtime) -> None:
     assert enrolled.status_code == 200, enrolled.text
     assert enrolled.json()["samples"][0]["source"] == "esp32-a"
     assert c.post(endpoint, json={"audio_id": other_id}, headers=headers).status_code == 200
+
+
+def test_voice_activation_prepares_once_and_reuses_model(rt, monkeypatch):
+    import threading
+    owner = OWNER
+    calls = []
+    started, release = threading.Event(), threading.Event()
+
+    def download(path, url, mirror):
+        calls.append(path)
+        started.set()
+        assert release.wait(5)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test model")
+
+    monkeypatch.setattr("locket_server.speaker.ensure_model", download)
+    rt.admin.set_features(owner, ["agent"], [], [])
+    assert not calls
+    rt.admin.set_features(owner, ["meetings"], [], [])
+    assert started.wait(5)
+    try:
+        assert rt.admin.feature_status(owner)["components"]["voiceprint"]["model_state"] == "downloading"
+        rt.admin.audio_model_download(owner, "speaker", background=True)
+    finally:
+        release.set()
+        rt.admin._speaker_job.join(5)
+    assert rt.admin.feature_status(owner)["components"]["voiceprint"]["model_state"] == "ready"
+    rt.admin.set_speaker(owner, enabled=True)
+    assert len(calls) == 1
+
+
+def test_voice_activation_failure_keeps_transcription_and_allows_retry(rt, monkeypatch):
+    owner = OWNER
+    rt.admin.set_features(owner, ["meetings"], [], [])
+    calls = []
+
+    def download(path, url, mirror):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test model")
+
+    monkeypatch.setattr("locket_server.speaker.ensure_model", download)
+    rt.admin.set_speaker(AGENT, enabled=True)
+    assert not calls
+    rt.admin.set_speaker(owner, enabled=True)
+    rt.admin._speaker_job.join(5)
+    assert rt.enabled("transcription")
+    assert rt.admin.feature_status(owner)["components"]["voiceprint"]["model_state"] == "failed"
+    rt.admin.audio_model_download(owner, "speaker")
+    assert rt.admin._speaker_state() == "ready"
+
+def test_voice_activation_respects_local_path(rt, tmp_path, monkeypatch):
+    from dataclasses import replace
+    path = tmp_path / "custom.onnx"
+    rt.cfg = replace(rt.cfg, speaker=replace(rt.cfg.speaker, model_url=str(path)))
+    monkeypatch.setattr("locket_server.speaker.ensure_model", lambda *_a, **_kw: pytest.fail("unexpected download"))
+    assert rt.admin.audio_model_download(OWNER, "speaker", background=True)["model_state"] == "local_missing"
+    path.write_bytes(b"existing model")
+    assert rt.admin.audio_model_download(OWNER, "speaker", background=True)["model_state"] == "ready"
+    assert rt.admin._speaker_job is None

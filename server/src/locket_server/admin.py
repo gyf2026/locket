@@ -144,6 +144,7 @@ class RuntimeControl(Protocol):
     cfg: Config
     sources: SourceManager | None
 
+    def enabled(self, feature: str) -> bool: ...
     def apply(self, new: Config) -> list[str]: ...
     def pending_restart(self) -> list[str]: ...
     def request_restart(self, mode: str = "reload") -> bool: ...
@@ -155,6 +156,9 @@ class ConfigOnlyRuntime:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.sources: SourceManager | None = None
+
+    def enabled(self, feature: str) -> bool:
+        return feature in self.cfg.features.resolve(self.cfg)
 
     def apply(self, new: Config) -> list[str]:
         self.cfg = new
@@ -212,6 +216,8 @@ class AdminService:
         self._downloads = downloads
         self._autostart = autostart or (lambda: autostart_current(self.rt.cfg.server.port, self.rt.cfg.data_dir))
         self._audio_download = threading.Lock()
+        self._speaker_job: threading.Thread | None = None
+        self._speaker_failed = False
         from .preparation import Preparation
         self.preparation = Preparation(self)
         self._feature_lock = threading.Lock()
@@ -416,7 +422,11 @@ class AdminService:
 
     def _patch(self, p: Principal, action: str, changes: dict[str, Any], detail: str = "") -> dict[str, Any]:
         with self._model_lock:
+            had_voice = self.rt.enabled("voiceprint")
             result = self._apply_settings(p, action, changes, detail)
+            added_voice = not had_voice and self.rt.enabled("voiceprint")
+            if action != "prepare_features" and "owner" in p.scopes and (added_voice or changes.get("speaker.enabled") is True):
+                self._prepare_speaker(p)
             if "asr.provider" in changes or "asr.model" in changes:
                 self._pending_asr.clear()
             return result
@@ -1950,7 +1960,12 @@ class AdminService:
             changes["speaker.enabled"] = bool(enabled)
         if not changes:
             raise InvalidInput("没有要修改的项")
-        return self._patch(p, "set_speaker", changes, _detail(changes))
+        with self._feature_lock:
+            if enabled is not None and not enabled and self.rt.enabled("transcription"):
+                raise InvalidInput("语音转写需要自动区分说话人，无法单独关闭声纹处理")
+            if enabled and "owner" in p.scopes and not self.rt.enabled("voiceprint"):
+                changes["features.enabled"] = [*self.rt.cfg.features.enabled, "voiceprint"]
+            return self._patch(p, "set_speaker", changes, _detail(changes))
 
     # ---- 语义检索(需求 23) ----
 
@@ -1992,6 +2007,12 @@ class AdminService:
         from .features import runtime_report
         report = runtime_report(self.rt, self._embedder)
         report["preparation"] = dict(self.preparation.job)
+        voice = report["components"].get("voiceprint")
+        if voice and voice["selected"]:
+            voice["model_state"] = self._speaker_state()
+            voice["configured"] = voice["model_state"] == "ready"
+            if voice["state"] in ("unconfigured", "standby"):
+                voice["state"] = "standby" if voice["configured"] else "unconfigured"
         return report
 
     def set_features(self, p, scenes, enabled, narrators, insights=None):
@@ -2018,9 +2039,43 @@ class AdminService:
         except Exception as err:
             raise InvalidInput(f"播报不可用，请检查语音组件和模型（{type(err).__name__}）") from None
 
-    def audio_model_download(self, p: Principal, kind: str) -> dict[str, Any]:
+    def _speaker_state(self) -> str:
+        from .speaker import model_path
+        cfg = self.rt.cfg
+        path = model_path(cfg.models_dir, cfg.speaker.model_url)
+        if path.is_file() and path.stat().st_size:
+            return "ready"
+        if Path(cfg.speaker.model_url).is_absolute():
+            return "local_missing"
+        if self._speaker_job and self._speaker_job.is_alive():
+            return "downloading"
+        return "failed" if self._speaker_failed else "missing"
+
+    def _prepare_speaker(self, p: Principal) -> None:
+        """Only an explicit owner action may start an outbound model download."""
+        self._owner(p)
+        with self._model_lock:
+            if not self.rt.enabled("voiceprint") or self._speaker_state() != "missing":
+                return
+            cfg = self.rt.cfg
+
+            def run():
+                from .local_models import download_audio
+                try:
+                    download_audio(cfg, "speaker", self._audio_download)
+                    self.store.add_admin_log(p.name, "download_audio_model", "speaker")
+                except (InvalidInput, OSError, sqlite3.Error):
+                    self._speaker_failed = True
+
+            self._speaker_job = threading.Thread(target=run, name="speaker-model", daemon=True)
+            self._speaker_job.start()
+
+    def audio_model_download(self, p: Principal, kind: str, *, background: bool = False) -> dict[str, Any]:
         from .local_models import download_audio
         self._owner(p, "下载本地语音模型")
+        if background and kind == "speaker":
+            self._prepare_speaker(p)
+            return {"ok": True, "model_state": self._speaker_state()}
         result = download_audio(self.rt.cfg, kind, self._audio_download)
         self.store.add_admin_log(p.name, "download_audio_model", kind)
         return result

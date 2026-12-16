@@ -5,7 +5,6 @@ import { Badge, type BadgeTone } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
-import { CheckboxRow } from "../components/CheckboxRow";
 import { useConfirm } from "../components/ConfirmDialog";
 import { KeepAlive, useViewActive } from "../components/KeepAlive";
 import { SkeletonCard } from "../components/Skeleton";
@@ -14,7 +13,7 @@ import { useToast } from "../components/Toast";
 import { UnderlineTabs } from "../components/UnderlineTabs";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost, isVersionConflict } from "../lib/api";
-import { fmtBytes, parseNumber, splitTags } from "../lib/format";
+import { parseNumber, splitTags } from "../lib/format";
 import { CONSOLE_TABS } from "../lib/nav";
 import type {
   FeaturePrepareJob,
@@ -91,7 +90,7 @@ const COMPONENT_LINKS: Record<string, string> = {
 
 function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean }) {
   const { t } = useI18n();
-  const { isOwner, announce } = useConsole();
+  const { isOwner } = useConsole();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const act = useConsoleAction(live);
@@ -103,8 +102,9 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
   const [filter, setFilter] = useState<ComponentFilter>("all");
 
   const [draft, setDraft] = useState<string[] | null>(null);
-  const [prepSemantic, setPrepSemantic] = useState(false);
-  const [prepPlan, setPrepPlan] = useState<FeaturePreparePlan | null>(null);
+  const [autoApply, setAutoApply] = useState(false);
+  const [manualSteps, setManualSteps] = useState<{ agents: { configured: number }; sources: { configured: number }; voiceprints: { people: number } } | null>(null);
+  const [containerHelp, setContainerHelp] = useState("");
   const [prepJob, setPrepJob] = useState<FeaturePrepareJob | null>(null);
   const [progressError, setProgressError] = useState(false);
   const [prepBusy, setPrepBusy] = useState(false);
@@ -117,9 +117,12 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
     }
     setLoading(true);
     try {
-      const next = await apiGet<FeatureState>("/api/admin/features");
+      const [next, overview] = await Promise.all([
+        apiGet<FeatureState>("/api/admin/features"),
+        apiGet<NonNullable<typeof manualSteps>>("/api/admin/overview").catch(() => null),
+      ]);
+      setManualSteps(overview);
       setFeatures(next);
-      setPrepPlan(null);
       if (next.preparation?.operation_id) {
         setPrepJob(next.preparation);
       }
@@ -161,6 +164,14 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
     return () => window.clearInterval(timer);
   }, [active, isOwner, jobActive, prepJob?.operation_id, loadFeatures, live]);
 
+  useEffect(() => {
+    if (!active || features?.components.voiceprint?.model_state !== "downloading") return;
+    const timer = window.setInterval(() => {
+      void apiGet<FeatureState>("/api/admin/features").then(setFeatures).catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [active, features?.components.voiceprint?.model_state]);
+
   const saveFeatures = async (update: Partial<FeatureState>, msg?: string) => {
     setSaving(true);
     try {
@@ -168,7 +179,6 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
       if (next) {
         setFeatures(next);
         if (update.scenes) setDraft(null);
-        setPrepPlan(null);
       }
     } finally {
       setSaving(false);
@@ -193,61 +203,44 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
     await saveFeatures({ scenes: ["agent"], enabled: [], narrators: [] }, t("已切换为仅保留核心"));
   };
 
-  const handlePreviewPrep = async () => {
+  const updateBusy = live.status?.update?.state === "running" || live.status?.update?.state === "restarting";
+  const prepareScenes = useCallback(async (scenes: string[], enabled?: string[]) => {
     if (!features) return;
+    setAutoApply(false);
     setPrepBusy(true);
+    setContainerHelp("");
+    const args = { scenes, enabled, recommended: true };
     try {
-      const plan = await apiPost<FeaturePreparePlan>("/api/admin/features/prepare", {
-        action: "preview",
-        scenes: draft ?? features.scenes,
-        enabled: features.enabled,
-        semantic: prepSemantic,
-      });
-      setPrepPlan(plan);
-    } catch (err) {
-      showError(err);
-    } finally {
-      setPrepBusy(false);
-    }
-  };
-
-  const handleStartPrep = async () => {
-    if (!prepPlan || !features) return;
-    const ok = await confirm({
-      title: t("开始准备组件"),
-      message: t("已选择的场景") + " · " + ((draft ?? features.scenes).map(key => scenes[key] ?? t("沿用已有配置")).join("、") || t("无")) +
-        (prepPlan.removed?.length ? "\n" + t("将停用") + " · " + prepPlan.removed.map(k => names[k] ?? k).join("、") : "") +
-        "\n" + t(
-        "按当前预览计划安装运行依赖（{0}）？不会自动下载模型、开启录音或授权共享。",
-        prepPlan.extras.length > 0 ? prepPlan.extras.join(", ") : t("无需下载新依赖"),
-      ),
-      confirmLabel: t("开始准备"),
-    });
-    if (!ok) return;
-    setPrepBusy(true);
-    try {
+      const plan = await apiPost<FeaturePreparePlan>("/api/admin/features/prepare", { ...args, action: "preview" });
+      if (features.settings_version && plan.settings_version !== features.settings_version) {
+        await loadFeatures();
+        toast(t("配置已变化，请核对场景后重试。"));
+        return;
+      }
+      if (plan.docker && plan.extras.length) {
+        setContainerHelp(plan.instructions || t("缺少运行库"));
+        return;
+      }
       const job = await apiPost<FeaturePrepareJob>("/api/admin/features/prepare", {
-        action: "start",
-        version: prepPlan.version,
-        scenes: draft ?? features.scenes,
-        enabled: features.enabled,
-        semantic: prepPlan.semantic,
+        ...args, action: "start", version: plan.version,
       });
       setPrepJob(job);
-      if (job.state === "completed") void loadFeatures();
-      setPrepPlan(null);
       setDraft(null);
-      toast(t("已提交组件准备任务"));
-      announce(t("已提交组件准备任务"));
+      if (job.state === "completed") await loadFeatures();
     } catch (err) {
-      if (isVersionConflict(err)) {
-        setPrepPlan(null);
-      }
       showError(err);
+      if (isVersionConflict(err)) await loadFeatures();
     } finally {
       setPrepBusy(false);
     }
-  };
+  }, [features, loadFeatures, showError, toast, t]);
+
+  // Coalesce adjacent clicks. Only user changes arm the timer, never loading or polling.
+  useEffect(() => {
+    if (!autoApply || !draft || prepBusy || jobActive || updateBusy || loading || saving) return;
+    const timer = window.setTimeout(() => void prepareScenes(draft), 1100);
+    return () => window.clearTimeout(timer);
+  }, [autoApply, draft, prepBusy, jobActive, updateBusy, loading, saving, prepareScenes]);
 
   const handleCancelPrep = async () => {
     if (!prepJob?.operation_id) return;
@@ -260,27 +253,6 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
       setPrepJob(job);
       toast(t("已发送取消请求，等待当前步骤结束"));
     } catch (err) {
-      showError(err);
-    } finally {
-      setPrepBusy(false);
-    }
-  };
-
-  const handleResumePrep = async () => {
-    if (!prepJob?.operation_id || !prepJob.version) return;
-    setPrepBusy(true);
-    try {
-      const job = await apiPost<FeaturePrepareJob>("/api/admin/features/prepare", {
-        action: "resume",
-        operation_id: prepJob.operation_id,
-        version: prepJob.version,
-      });
-      setPrepJob(job);
-      toast(t("已续办组件准备任务"));
-    } catch (err) {
-      if (isVersionConflict(err)) {
-        setPrepPlan(null);
-      }
       showError(err);
     } finally {
       setPrepBusy(false);
@@ -304,7 +276,8 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
     conversation: t("设备语音接入"),
     companion: t("日常跟进"),
   };
-  const choices = draft ?? features.scenes;
+  const applied = (jobActive && prepJob?.args?.scenes) || features.scenes;
+  const choices = draft ?? applied;
   const sceneHints: Record<string, [string, string, string]> = {
     agent: ["🤝", t("让不同助手接着聊"), "#/console/agents"],
     meetings: ["🎙️", t("把会议录音变成文字"), "#/console/models?tab=asr"],
@@ -342,10 +315,20 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
     dependency: t("其他组件依赖"),
   };
 
-  const updateBusy =
-    live.status?.update?.state === "running" || live.status?.update?.state === "restarting";
   const allComponents = Object.entries(features.components);
-  const remaining = allComponents.filter(([, c]) => c.selected && !["running", "standby"].includes(c.state ?? ""));
+  const steps: Array<[string, string]> = [];
+  if (choices.includes("agent") && manualSteps && !manualSteps.agents.configured) steps.push([t("接入 Agent"), sceneHints.agent[2]]);
+  if ((choices.includes("conversation") || choices.includes("meetings")) && manualSteps && !manualSteps.sources.configured) steps.push([t("添加设备"), sceneHints.conversation[2]]);
+  if (choices.includes("companion") && !features.routes.organize?.configured) steps.push([t("配置整理模型"), sceneHints.companion[2]]);
+  if (features.components.images?.selected && !features.components.images.configured) steps.push([t("添加资料目录"), COMPONENT_LINKS.images]);
+  const problems = allComponents.filter(([key, c]) => c.selected && c.model_state !== "downloading" &&
+    !["running", "standby"].includes(c.state ?? "") && !(key === "images" && c.state === "unconfigured"));
+  const automatic = new Set(problems.filter(([key, c]) =>
+    c.state === "missing_runtime" || (c.state === "unconfigured" &&
+      ["semantic", "transcription", "voiceprint"].includes(key) && c.model_state !== "local_missing")
+  ).map(([key]) => key));
+  const modelLabel = (id: string) => id === "speaker" ? t("声纹识别") : id === "semantic" ? t("语义检索")
+    : id === "sensevoice-small-int8" ? "SenseVoice Small" : "Whisper " + id;
   const visibleComponents = allComponents.filter(([, comp]) => {
     if (filter === "selected") return comp.selected;
     if (filter === "unselected") return !comp.selected;
@@ -353,27 +336,30 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
   });
 
   const canCancel = prepJob?.state === "queued" || prepJob?.state === "preparing";
-  const canResume =
-    prepJob?.state === "interrupted" || prepJob?.state === "cancelled" || prepJob?.state === "failed";
+  const canResume = prepJob && ["interrupted", "cancelled", "failed"].includes(prepJob.state ?? "")
+    && (prepJob.applied_version ?? prepJob.settings_version) === features.settings_version;
 
   return (
     <div className="space-y-4">
       <Card
         title={<span className="flex items-center gap-2"><LocketLogo className="h-10 w-10" />{t("想让小松鼠帮你做什么？")}</span>}
-        subtitle={t("可多选。先预览，再应用。录音、共享、云端服务仍需单独授权。")}
-        actions={<Button size="sm" variant="ghost" disabled={saving || prepBusy || jobActive} onClick={() => void handleCoreOnly()}>{t("仅保留核心")}</Button>}
+        subtitle={t("可多选，选好后自动保存并安装缺少的运行库和推荐模型。首次准备可能下载数百 MB。不会自动录音、共享资料或开通云服务。")}
+        actions={<Button size="sm" variant="ghost" disabled={saving || prepBusy || jobActive || !!draft} onClick={() => void handleCoreOnly()}>{t("仅保留核心")}</Button>}
       >
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {Object.entries(scenes).map(([id, label]) => {
             const selected = choices.includes(id);
             const [icon, hint] = sceneHints[id];
             return (
-              <button key={id} type="button" disabled={saving || prepBusy || jobActive}
+              <button key={id} type="button" disabled={saving || prepBusy || updateBusy}
                 aria-pressed={selected}
                 className={`cursor-pointer rounded-xl border p-3 text-left transition-colors hover:border-[var(--accent)] disabled:opacity-60 ${selected ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border-hairline)]"}`}
                 onClick={() => {
-                  setDraft(toggleItem(choices.filter(key => key !== "auto"), id));
-                  setPrepPlan(null);
+                  const next = toggleItem(choices.filter(key => key !== "auto"), id);
+                  const changed = next.length !== applied.length || next.some(k => !applied.includes(k));
+                  setDraft(changed ? next : null);
+                  setAutoApply(changed);
+                  setContainerHelp("");
                 }}>
                 <span className="flex items-center gap-2 text-sm font-semibold">
                   <span aria-hidden>{icon}</span>{label}
@@ -385,156 +371,65 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
           })}
         </div>
         <p className="mt-3 flex flex-wrap items-center gap-2 text-sm" aria-live="polite">
-          {jobActive ? t("当前设置尚未生效，完成后会自动刷新。") : draft ? t("已选 {0} 个场景，尚未应用", draft.length) : choices.includes("auto") ? t("沿用已有配置") : t("已应用 {0} 个场景", choices.length)}
-          {draft && <Button size="sm" variant="ghost" disabled={prepBusy} onClick={() => { setDraft(null); setPrepPlan(null); }}>{t("撤销选择")}</Button>}
+          {draft ? t("已选 {0} 个场景，尚未应用", draft.length) : jobActive ? t("正在应用推荐配置") :
+            choices.includes("auto") ? t("沿用已有配置") : t("已应用 {0} 个场景", choices.length)}
+          {draft && <Button size="sm" variant="ghost" disabled={prepBusy} onClick={() => {
+            setDraft(null); setAutoApply(false); setContainerHelp("");
+          }}>{t("撤销选择")}</Button>}
+          {draft && !autoApply && !prepBusy && !jobActive &&
+            <Button size="sm" disabled={updateBusy} onClick={() => void prepareScenes(draft)}>{t("重试")}</Button>}
         </p>
-        {!draft && !jobActive && <div className="flex flex-wrap items-center gap-2">
-          {choices.some(key => sceneHints[key]) && <span className="text-xs text-[var(--text-muted)]">{t("接下来可以")}</span>}
-          {choices.filter(key => sceneHints[key]).map(key => (
-            <Button key={key} size="sm" onClick={() => navigateTo(sceneHints[key][2])}>{scenes[key]} →</Button>
-          ))}
-        </div>}
+        {(choices.includes("meetings") || choices.includes("conversation") || (!draft && features.components.transcription?.selected)) && (
+          <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
+            {t("转写会自动区分说话人。未登记或未匹配时，同一段录音中按「说话人1」「说话人2」标注。录入声纹后可显示姓名，声纹仅保存在本机。")}
+            {!draft && !jobActive && features.components.voiceprint?.configured && !manualSteps?.voiceprints.people &&
+              <Button variant="ghost" size="sm" onClick={() => navigateTo(COMPONENT_LINKS.voiceprint)}>{t("录入声纹（可选）")} →</Button>}
+          </p>
+        )}
+        {containerHelp && <Banner tone="warn">{containerHelp}</Banner>}
+        {updateBusy && <Banner tone="info">{t("程序更新进行中，暂不可启动组件准备。")}</Banner>}
+        {jobActive && progressError && <Banner tone="warn">{t("暂时无法刷新进度，正在重试。")}</Banner>}
+        {jobActive && prepJob && (
+          <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            {prepJob.cancel_requested ? t("正在取消…") : prepJob.state === "applying" ? t("应用中") :
+              prepJob.current_model ? t("正在下载模型") + " · " + modelLabel(prepJob.current_model) : t("准备依赖中")}
+            {canCancel && <Button size="sm" disabled={prepBusy || prepJob.cancel_requested} onClick={() => void handleCancelPrep()}>
+              <Square className="h-3 w-3" aria-hidden="true" />{t("取消任务")}
+            </Button>}
+          </div>
+        )}
+        {canResume && !draft && prepJob && <Banner tone="warn" actions={
+          <Button size="sm" disabled={prepBusy || updateBusy} onClick={() => void prepareScenes(prepJob.args?.scenes ?? features.scenes, prepJob.args?.enabled)}>
+            <Play className="h-3 w-3" aria-hidden="true" />{t("重试")}
+          </Button>
+        }>{prepJob.failed_models?.length ? t("模型下载失败") + " · " + prepJob.failed_models.map(modelLabel).join("、")
+          : prepJob.state === "cancelled" ? t("已取消") : t("自动配置未完成，请检查网络及运行环境。")}</Banner>}
+        {prepJob?.state === "completed" && !draft && prepJob.applied_version === features.settings_version && (
+          <details className="mt-2 text-xs text-[var(--text-muted)]">
+            <summary className="cursor-pointer">{t("查看上次自动配置结果")}</summary>
+            <p>{t("已安装运行库")} · {prepJob.extras?.join(", ") || t("无")}</p>
+            <p>{t("已准备模型")} · {prepJob.models?.map(modelLabel).join("、") || t("无")}</p>
+            {!!prepJob.removed?.length && <p>{t("已停用")} · {prepJob.removed.map(k => names[k] ?? k).join("、")}</p>}
+          </details>
+        )}
       </Card>
-
-      <Card
-        title={t("准备所需组件")}
-        subtitle={t("查看新增和停用的组件。模型文件可稍后在对应设置中下载。")}
-      >
-        <div className="space-y-3">
-          <CheckboxRow
-            checked={prepSemantic}
-            disabled={prepBusy || jobActive}
-            onChange={v => { setPrepSemantic(v); setPrepPlan(null); }}
-            label={t("同时准备内置语义检索运行库")}
-          />
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant={prepPlan ? "default" : "primary"} disabled={prepBusy || saving || jobActive} onClick={() => void handlePreviewPrep()}>
-              {prepBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-              <span>{t("预览准备计划")}</span>
-            </Button>
-            {updateBusy && (
-              <span className="text-xs text-[var(--warn-fg)]">
-                {t("程序更新进行中，暂不可启动组件准备。")}
-              </span>
-            )}
-          </div>
-
-          {prepPlan && (
-            <div role="status" className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-xs space-y-1.5">
-              {prepPlan.selected && <p className="text-sm">{t("将使用")} · {prepPlan.selected.map(k => names[k] ?? k).join("、") || t("仅保留核心")}</p>}
-              {!!prepPlan.removed?.length && <Banner tone="warn">{t("将停用")} · {prepPlan.removed.map(k => names[k] ?? k).join("、")}</Banner>}
-              <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-[var(--text-muted)]">{t("待安装运行库")}</span>
-                <span className="font-mono">{prepPlan.extras.length ? prepPlan.extras.join(", ") : t("无")}</span>
-              </div>
-              <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-[var(--text-muted)]">{t("预计下载量")}</span>
-                <span>{prepPlan.download_bytes === null ? t("未知") : fmtBytes(prepPlan.download_bytes)}</span>
-              </div>
-              <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-[var(--text-muted)]">{t("可用磁盘空间")}</span>
-                <span>{fmtBytes(prepPlan.free_bytes)}</span>
-              </div>
-              <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-[var(--text-muted)]">{t("外部来源")}</span>
-                <span>{prepPlan.outbound.length ? prepPlan.outbound.join(", ") : t("无")}</span>
-              </div>
-              <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-[var(--text-muted)]">{t("重启影响")}</span>
-                <span>{prepPlan.restart.length ? prepPlan.restart.join(", ") : t("无需重启")}</span>
-              </div>
-              {prepPlan.docker && prepPlan.instructions && (
-                <Banner tone="info">{prepPlan.instructions}</Banner>
-              )}
-            </div>
-          )}
-
-          <div className="flex flex-wrap gap-2">
-            {prepPlan && (!prepPlan.docker || !prepPlan.extras.length) && (
-              <Button
-                variant="primary"
-                disabled={prepBusy || jobActive || updateBusy || saving}
-                onClick={() => void handleStartPrep()}
-              >
-                <span>{t("保存场景并准备组件")}</span>
-              </Button>
-            )}
-            {draft && prepPlan && prepPlan.extras.length > 0 && (
-              <Button disabled={prepBusy || saving || jobActive || updateBusy}
-                onClick={() => void saveFeatures({ scenes: draft }, t("已保存场景"))}>
-                {t("只保存场景，稍后安装")}
-              </Button>
-            )}
-          </div>
-          {jobActive && progressError && <Banner tone="warn">{t("暂时无法刷新进度，正在重试。")}</Banner>}
-          {prepJob?.operation_id && (
-            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/40 p-3 text-xs space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono">
-                  {t("准备任务")} #{prepJob.operation_id.slice(0, 8)}
-                </span>
-                <Badge
-                  tone={
-                    prepJob.state === "completed"
-                      ? "ok"
-                      : prepJob.state === "failed" || prepJob.state === "interrupted"
-                        ? "bad"
-                        : prepJob.state === "cancelled"
-                          ? "warn"
-                          : "accent"
-                  }
-                >
-                  {prepJob.cancel_requested && jobActive
-                    ? t("正在取消…")
-                    : prepJob.state === "queued"
-                      ? t("排队中")
-                      : prepJob.state === "preparing"
-                        ? t("准备依赖中")
-                        : prepJob.state === "applying"
-                          ? t("应用中")
-                          : prepJob.state === "completed"
-                            ? t("已完成")
-                            : prepJob.state === "cancelled"
-                              ? t("已取消")
-                              : prepJob.state === "interrupted"
-                                ? t("已中断")
-                                : prepJob.state === "failed"
-                                  ? t("失败")
-                                  : prepJob.state}
-                </Badge>
-              </div>
-              {prepJob.reason && (
-                <p className="m-0 text-[var(--bad-fg)]">
-                  {t("原因")}：{prepJob.reason}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                {canCancel && (
-                  <Button size="sm" disabled={prepBusy || prepJob.cancel_requested} onClick={() => void handleCancelPrep()}>
-                    <Square className="h-3 w-3" aria-hidden="true" />
-                    <span>{prepJob.cancel_requested ? t("取消已请求") : t("取消任务")}</span>
-                  </Button>
-                )}
-                {canResume && !draft && (
-                  <Button size="sm" variant="primary" disabled={prepBusy || updateBusy} onClick={() => void handleResumePrep()}>
-                    <Play className="h-3 w-3" aria-hidden="true" />
-                    <span>{t("续办准备")}</span>
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
+      {!draft && !jobActive && steps.length > 0 && <Card title={t("需要你完成")}>
+        <div className="flex flex-wrap gap-2">
+          {steps.map(([label, href]) => <Button key={href} onClick={() => navigateTo(href)}>{label} →</Button>)}
         </div>
-      </Card>
-      {!draft && !jobActive && remaining.length > 0 && (
-        <Card title={t("还差这几步")}>
-          {remaining.map(([key, c]) => (
+      </Card>}
+      {!draft && !jobActive && !canResume && problems.length > 0 && (
+        <Card title={t("需要处理")}>
+          {problems.map(([key, c]) => (
             <div key={key} className="flex flex-wrap items-center gap-2 py-1 text-sm">
               {names[key] ?? key}<Badge tone="warn">{stateLabels[c.state ?? ""]?.label ?? t("未知")}</Badge>
-              {COMPONENT_LINKS[key] && <Button className="ml-auto" size="sm" onClick={() => navigateTo(COMPONENT_LINKS[key])}>{t("查看设置")} →</Button>}
+              {!automatic.has(key) && COMPONENT_LINKS[key] &&
+                <Button className="ml-auto" size="sm" onClick={() => navigateTo(COMPONENT_LINKS[key])}>{t("查看设置")} →</Button>}
             </div>
           ))}
+          {automatic.size > 0 && <Button size="sm" disabled={prepBusy || updateBusy}
+            onClick={() => void prepareScenes(features.scenes)}>{t("应用推荐配置")}</Button>}
         </Card>
       )}
       <details className="lk-details">
@@ -564,9 +459,10 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
       >
         <div className="divide-y divide-[var(--border-hairline)]">
           {visibleComponents.map(([key, comp]) => {
-            const st = stateLabels[comp.state ?? ""] ?? { label: comp.state || t("未知"), tone: "neutral" as BadgeTone };
+            const st = comp.model_state === "downloading" ? { label: t("正在下载模型"), tone: "neutral" as BadgeTone } : stateLabels[comp.state ?? ""] ?? { label: comp.state || t("未知"), tone: "neutral" as BadgeTone };
             const manual = features.enabled.includes(key);
-            const canToggleManual = ["transcription", "mic", "devices", "voiceprint", "images"].includes(key);
+            const canToggleManual = ["transcription", "mic", "devices", "voiceprint", "images"].includes(key)
+              && !(key === "voiceprint" && features.components.transcription?.selected && !manual);
             const settingsHref = COMPONENT_LINKS[key];
             return (
               <div key={key} className="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -584,6 +480,7 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
                   </div>
                   <p className="m-0 text-xs text-[var(--text-muted)]">
                     {reasonLabels[comp.reason ?? ""] ?? comp.reason ?? ""}
+                    {key === "voiceprint" && !comp.selected && " · " + t("语音转写会自动启用声纹处理并准备模型（约 28 MB）。登记姓名可选。")}
                     {comp.last_error ? ` · ${comp.last_error}` : ""}
                   </p>
                 </div>
@@ -594,7 +491,11 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
                       size="sm"
                       disabled={saving || prepBusy || jobActive || !!draft}
                       variant={manual ? "primary" : "default"}
-                      onClick={() => void saveFeatures({ enabled: toggleItem(features.enabled, key) })}
+                      onClick={() => {
+                        const enabled = toggleItem(features.enabled, key);
+                        if (!manual) void prepareScenes(features.scenes, enabled);
+                        else void saveFeatures({ enabled });
+                      }}
                     >
                       {manual ? t("取消手动保留") : t("手动保留")}
                     </Button>
@@ -869,6 +770,25 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
     void loadData();
   }, [active, loadData]);
 
+  const voice = features?.components.voiceprint;
+  const voiceState = voice?.model_state;
+  useEffect(() => {
+    if (!active || !isOwner || section !== "speaker" || !voice?.selected ||
+        (voiceState !== "missing" && voiceState !== "downloading")) return;
+    let cancelled = false;
+    // Previously enabled installations can lack the model. The server deduplicates requests.
+    const refresh = async () => {
+      const next = await apiGet<FeatureState>("/api/admin/features");
+      if (!cancelled) setFeatures(next);
+    };
+    if (voiceState === "missing") {
+      void apiPost("/api/admin/audio_model/download", { kind: "speaker", background: true })
+        .then(refresh).catch(() => { if (!cancelled) setLoadFailed(true); });
+    }
+    const timer = window.setInterval(() => void refresh().catch(() => {}), 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [active, isOwner, section, voice?.selected, voiceState]);
+
   const search = live.searchSettings ?? fetchedSearch;
 
   useEffect(() => {
@@ -986,6 +906,7 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
     setAudioDownload(kind);
     try {
       await act(() => apiPost("/api/admin/audio_model/download", { kind }), t("模型已就绪"));
+      await loadData();
     } finally {
       setAudioDownload(null);
     }
@@ -1155,31 +1076,38 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
         )}
       </Card>}
 
-      {section !== "search" && <Card
-        title={t("可选语音模型")}
-        subtitle={t("仅在需要时下载。已有兼容模型可在服务端配置本地路径。")}
-      >
-        <div className="flex flex-wrap gap-2">
-          {[section].map((kind) => (
-            <Button
-              key={kind}
-              disabled={
-                !isOwner ||
-                audioDownload !== null ||
-                (kind === "tts" && (!features?.narrators.length || settings.tts.provider !== "local"))
-              }
-              onClick={() => void downloadAudio(kind)}
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              {audioDownload === kind
-                ? t("正在下载模型")
-                : kind === "speaker"
-                  ? t("下载声纹模型（约 28 MB）")
-                  : t("下载语音合成模型（约 170 MB）")}
+      {isOwner && section === "speaker" && features && (
+        !voice?.selected ? <Card title={t("声纹识别")} subtitle={t("语音转写会自动启用声纹处理并准备模型（约 28 MB）。登记姓名可选。")}>
+          <Button disabled={saving} onClick={async () => {
+            setSaving(true);
+            try {
+              const result = await act(() => apiPost("/api/admin/speaker", { enabled: true }));
+              if (result) await loadData();
+            } finally {
+              setSaving(false);
+            }
+          }}>{t("启用声纹识别")}</Button>
+        </Card> : <>
+          {voiceState === "local_missing" && <Banner tone="warn">{t("找不到指定的声纹模型，请检查服务端配置的文件路径。")}</Banner>}
+          {(voiceState === "missing" || voiceState === "downloading") && <Banner tone="info">{t("正在自动准备声纹模型，完成后即可确认声纹。")}</Banner>}
+          {voiceState === "failed" && <Banner tone="warn" actions={
+            <Button disabled={!!audioDownload} onClick={() => void downloadAudio("speaker")}>
+              {audioDownload ? t("正在下载模型") : t("重试下载")}
             </Button>
-          ))}
-        </div>
-      </Card>}
+          }>{t("声纹模型下载失败，请检查服务端网络。")}</Banner>}
+          {!voice.installed && <Banner tone="warn" actions={
+            <Button onClick={() => navigateTo("#/console/models")}>{t("准备所需组件")}</Button>
+          }>{t("缺少运行库")}</Banner>}
+        </>
+      )}
+      {isOwner && section === "tts" && !!features?.narrators.length && settings.tts.provider === "local" && !features.components.tts?.configured && (
+        <Card title={t("语音讲述")} subtitle={t("仅在使用本地语音合成朗读文字时需要。")}>
+          <Button disabled={!!audioDownload} onClick={() => void downloadAudio("tts")}>
+            <Download className="h-4 w-4" aria-hidden="true" />
+            {audioDownload ? t("正在下载模型") : t("下载语音合成模型（约 170 MB）")}
+          </Button>
+        </Card>
+      )}
     </div>
   );
 }

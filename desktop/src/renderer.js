@@ -146,7 +146,7 @@ function render(status = current) {
     : "";
   ui["local-protected-hint"].hidden = !localProtectedConsoleUrl;
   ui["local-protected-text"].textContent = localProtectedConsoleUrl
-    ? t(`本机服务已开启令牌保护，请前往控制台（${localProtectedConsoleUrl}）生成一次性配对链接并粘贴到下方。`)
+    ? t(`本机服务已开启令牌保护，请前往控制台（${localProtectedConsoleUrl}）生成一次性授权链接并粘贴到下方。`)
     : "";
   ui["local-progress"].hidden = !(showSetup && progressMessage);
   ui["local-progress"].textContent = progressMessage ? t(progressMessage) : "";
@@ -193,8 +193,8 @@ function render(status = current) {
   ui["voice-open-console"].hidden = !voiceDoneResult || !config?.console;
   ui["voice-open-console"].disabled = busy || !canOpenConsole || voiceBusy;
 
-  ui.admin.disabled = busy || !canOpenConsole;
-  ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken;
+  ui.admin.disabled = busy || !(canOpenConsole || current?.localBrowser);
+  ui["console-tip"].hidden = ui["copy-token"].hidden = !config?.needsConsoleToken || !canOpenConsole;
   ui["console-tip"].textContent = t(tokenCopied ? "令牌已复制，请粘贴到网页控制台的登录框。" : consoleTip);
   const { pending, failed, uploading, error, pendingBytes = 0, maxBytes = 0 } = current?.upload || {};
   const percent = maxBytes ? Math.floor((pendingBytes / maxBytes) * 100) : 0;
@@ -861,7 +861,7 @@ ui["voice-retry-text"].onclick = () => { void loadVoiceSampleText(); };
 ui["voice-start"].onclick = () => { void startVoiceSample(); };
 ui["voice-stop"].onclick = () => { void stopAndUploadVoiceSample(); };
 ui["voice-cancel"].onclick = () => { void cancelVoiceSample(); };
-ui["voice-open-console"].onclick = () => task(() => api.openConsole("/console/models?tab=voice"));
+ui["voice-open-console"].onclick = () => task(() => api.openConsole("/console/devices?tab=voice"));
 ui["check-client-update"].onclick = () => {
   if (busy || clientUpdateBusy || backendUpdateBusy) return;
   clientUpdateBusy = true;

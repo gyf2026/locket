@@ -93,7 +93,7 @@ function readPairingUrl(rawInput) {
   try {
     url = new URL(text);
   } catch {
-    throw new Error("请输入控制台生成的一次性配对链接。");
+    throw new Error("请输入控制台生成的一次性授权链接。");
   }
   const loopback = LOOPBACK.has(url.hostname);
   if (
@@ -102,7 +102,7 @@ function readPairingUrl(rawInput) {
     || (url.protocol === "http:" && !loopback && !privateLan(url.hostname))
     || !/^\/api\/recordings\/pair\/[A-Za-z0-9_-]{20,80}$/.test(url.pathname)
   ) {
-    throw new Error("配对链接格式无效，请粘贴控制台完整的一次性配对链接。");
+    throw new Error("授权链接格式无效，请粘贴控制台完整的一次性授权链接。");
   }
   return { url: url.origin + url.pathname, server: url.origin };
 }

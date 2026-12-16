@@ -7,6 +7,7 @@ const { pathToFileURL } = require("node:url");
 const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection } = require("./connection.cjs");
 const { ensureLocalBackend, findLocalBackend, installLatest, probe, startLocalBackend } = require("./backend.cjs");
 const { legacyUpgrade, reinstall } = require("./reinstall.cjs");
+const { pairManaged } = require("./managed-pairing.cjs");
 const { UploadQueue } = require("./queue.cjs");
 const { errorCode: recordingErrorCode, messages: recordingMessages } = require("./recording-errors.cjs");
 const { acceptLanguage, translateRecorder } = require("./i18n.js");
@@ -116,6 +117,8 @@ function status() {
   return {
     config: connectionStatus(config),
     localControls: isDefaultLocal(config),
+    localBrowser: config?.mode === "local" && isDefaultLocal(config)
+      && ["ready", "paused", "disabled", "storage", "protected"].includes(lastProbe),
     localRunning: ["ready", "paused", "disabled", "storage", "protected"].includes(lastProbe),
     connected,
     storageFull: lastProbe === "storage",
@@ -287,7 +290,9 @@ async function loadSaved() {
   try {
     const encrypted = await fs.readFile(configPath());
     const { result } = await safeStorage.decryptStringAsync(encrypted);
-    config = readConnection(JSON.parse(result));
+    const saved = JSON.parse(result);
+    config = readConnection(saved);
+    if (saved.managedLocal && config.mode === "local" && config.server === LOCAL_SERVER) config.managedLocal = true;
     queue = new UploadQueue(path.join(storage(), "recordings"), config, send, updateQueue, { maxBytes: offlineBytes() });
     await queue.initialize();
   } catch (error) {
@@ -299,45 +304,37 @@ async function loadSaved() {
 
 async function connect() {
   if (localSetupInFlight) throw new Error("正在退出或更新，请稍后再试。");
-  if (!config) throw new Error("请先选择本机服务，或粘贴配对链接完成授权。");
+  if (!config) throw new Error("请先选择本机服务，或粘贴授权链接完成授权。");
   if (!connection) {
     const current = config;
     connection = (async () => {
-      if (current.recording_token || current.mode !== "local") {
-        const result = await probe(send, current.server, current.recording_token);
+      let result = await probe(send, current.server, current.recording_token);
+      if (current.mode === "local" && result === "offline") {
+        if (current.recording_token && current.server === LOCAL_SERVER) {
+          result = await startLocalBackend(send, current.server, storage(), null, progress, current.recording_token);
+        } else if (!current.recording_token) {
+          result = await ensureLocalBackend(send, current.server, storage(), resources(), progress);
+        }
+      }
+      if (result === "protected" && canAuthorizeLocal(current)) {
+        result = await authorizeLocal() || result;
+      }
+      if (result !== "ready") {
         lastProbe = result;
         observeHealth();
-        if (result !== "ready") {
-          connected = false;
-          connectionDetail = detailForProbe(result);
-          emitStatus();
-          const messages = {
-            protected: recordingMessages.recording_unauthorized,
-            paused: recordingMessages.recording_paused,
-            storage: recordingMessages.recording_storage_full,
-            disabled: recordingMessages.recording_disabled,
-            unsupported: "后端版本不支持桌面录音，请先更新服务。",
-            offline: "无法连接后端，请检查服务器地址和网络。",
-          };
-          throw new Error(messages[result]);
-        }
-      } else {
-        const pre = await probe(send, current.server, current.recording_token);
-        if (pre === "storage" || pre === "paused" || pre === "disabled" || pre === "protected" || pre === "unsupported") {
-          lastProbe = pre;
-          connected = false;
-          connectionDetail = detailForProbe(pre);
-          emitStatus();
-          const messages = {
-            protected: "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。",
-            paused: recordingMessages.recording_paused,
-            storage: recordingMessages.recording_storage_full,
-            disabled: recordingMessages.recording_disabled,
-            unsupported: "后端版本不支持桌面录音，请先更新服务。",
-          };
-          throw new Error(messages[pre]);
-        }
-        await ensureLocalBackend(send, current.server, storage(), resources(), progress, current.recording_token);
+        connected = false;
+        connectionDetail = detailForProbe(result);
+        emitStatus();
+        const messages = {
+          protected: current.recording_token ? recordingMessages.recording_unauthorized
+            : "本机服务已开启令牌保护，请从控制台生成一次性授权链接并粘贴完成授权。",
+          paused: recordingMessages.recording_paused,
+          storage: recordingMessages.recording_storage_full,
+          disabled: recordingMessages.recording_disabled,
+          unsupported: "后端版本不支持桌面录音，请先更新服务。",
+          offline: "无法连接后端，请检查服务器地址和网络。",
+        };
+        throw new Error(messages[result]);
       }
       lastProbe = "ready";
       connected = true;
@@ -351,13 +348,29 @@ async function connect() {
   return connection;
 }
 
+function canAuthorizeLocal(target) {
+  return target.mode === "local" && target.server === LOCAL_SERVER && target.console
+    && !target.recording_token && !target.console_token && !recording && !voiceSampleActive;
+}
+
+let attemptedLocalAuth;
 async function checkHealth() {
   if (!config || connection || localSetupInFlight || checkingHealth) return;
   checkingHealth = true;
   const target = config;
   try {
-    const result = await probe(send, target.server, target.recording_token, recording);
-    if (target !== config || localSetupInFlight) return;
+    let result = await probe(send, target.server, target.recording_token, recording);
+    if (target !== config || localSetupInFlight || connection) return;
+    if (result !== "protected") attemptedLocalAuth = undefined;
+    if (result === "protected" && canAuthorizeLocal(target) && attemptedLocalAuth !== target) {
+      attemptedLocalAuth = target;
+      localSetupInFlight = true;
+      try {
+        result = await authorizeLocal().catch(() => null) || result;
+      } finally {
+        localSetupInFlight = false;
+      }
+    }
     const prevPaused = lastProbe === "paused";
     lastProbe = result;
     observeHealth();
@@ -425,11 +438,30 @@ function createLocalConfig() {
   });
 }
 
+async function authorizeLocal() {
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
+  const next = await pairManaged(send, storage()).catch(() => null);
+  if (!next) return null;
+  const state = await probe(send, LOCAL_SERVER, next.recording_token);
+  if (!["ready", "paused", "disabled", "storage"].includes(state)) return null;
+  await applyConfig(next);
+  return state;
+}
+
 async function finishLocalProbe(probeState) {
-  if (probeState === "ready") {
+  if (probeState === "protected") {
+    if (config?.server === LOCAL_SERVER && config.mode === "local" && config.recording_token) {
+      probeState = await probe(send, LOCAL_SERVER, config.recording_token);
+    } else {
+      probeState = await authorizeLocal() || "protected";
+    }
+  } else if (["ready", "storage", "paused", "disabled"].includes(probeState)) {
     await applyConfig(createLocalConfig());
+  }
+  if (probeState === "ready") {
     lastProbe = "ready";
     connected = true;
+    queue?.start();
     connectionDetail = "";
     emitStatus();
     progress("已连接");
@@ -439,7 +471,6 @@ async function finishLocalProbe(probeState) {
     return { state: "protected", consoleUrl: LOCAL_SERVER };
   }
   if (probeState === "storage" || probeState === "paused" || probeState === "disabled") {
-    await applyConfig(createLocalConfig());
     lastProbe = probeState;
     connected = false;
     connectionDetail = detailForProbe(probeState);
@@ -616,13 +647,19 @@ function registerIpc() {
     await queue.pump();
   });
   handle("open-console", async (targetPath = "/console/overview") => {
+    if (config?.mode === "local" && isDefaultLocal(config)
+        && (lastProbe === "protected" || (!config.console && !config.console_token))) {
+      await shell.openExternal(`${LOCAL_SERVER}/#/console/overview`);
+      return;
+    }
     if (!(config?.console || config?.console_token)) throw new Error("此配置没有控制台权限。");
     if (!connected && !["paused", "disabled", "storage"].includes(lastProbe)) throw new Error("请先连接 Locket 服务。");
     const safePath = typeof targetPath === "string" && targetPath.startsWith("/") ? targetPath : "/console/overview";
     await shell.openExternal(consoleUrl(config, safePath));
   });
   handle("open-local-console", async () => {
-    await shell.openExternal(`${LOCAL_SERVER}/#/console/devices`);
+    const platform = process.platform === "win32" ? "windows" : "macos";
+    await shell.openExternal(`${LOCAL_SERVER}/#/console/devices?tab=desktop&platform=${platform}`);
   });
   handle("copy-console-token", () => {
     if (!config?.console_token) throw new Error("此配置不包含控制台令牌。");

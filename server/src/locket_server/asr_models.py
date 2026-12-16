@@ -262,6 +262,7 @@ class ModelDownloads:
         self._download = downloader or download
         self._present = is_present or is_downloaded
         self._states: dict[str, _State] = {}
+        self._threads: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
 
     def is_downloaded(self, name: str) -> bool:
@@ -274,8 +275,16 @@ class ModelDownloads:
             if current is not None and current.state == "downloading":
                 return
             self._states[name] = _State("downloading", folder_bytes(self.root), (info.size_mb if info else 0) * 1024 * 1024)
-        threading.Thread(target=self._run, args=(name, endpoint, on_done, on_error), name=f"locket-download-{name}",
-                         daemon=True).start()  # fmt: skip
+            worker = threading.Thread(target=self._run, args=(name, endpoint, on_done, on_error),
+                                      name=f"locket-download-{name}", daemon=True)
+            self._threads[name] = worker
+            worker.start()
+
+    def wait(self, name: str) -> None:
+        with self._lock:
+            worker = self._threads.get(name)
+        if worker:
+            worker.join()
 
     def _run(self, name: str, endpoint: str, on_done: OnDone | None, on_error: OnDone | None) -> None:
         log.info("开始下载语音识别模型 %s", name)

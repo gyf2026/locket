@@ -165,7 +165,7 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
     from .config import load_config
     from .settings import config_target
 
-    _open_console_later(cfg.server.port, interactive=sys.stderr.isatty(), in_container=in_container(),
+    _open_console_later(cfg.server.port, interactive=bool(sys.stderr and sys.stderr.isatty()), in_container=in_container(),
                         disabled=bool(getattr(args, "no_browser", False)))  # fmt: skip
     while True:
         rt = _start_runtime(build_runtime, cfg, mic_off)
@@ -205,8 +205,10 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
             print("正在完整重启服务进程…", file=sys.stderr)
             argv = [sys.executable, "-m", "locket_server", *sys.argv[1:]]
             if os.name == "nt":
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-                subprocess.Popen(argv, close_fds=True, creationflags=flags)
+                # pythonw has no console. Wait for the old process to release the
+                # listener and pass working stdio handles to the replacement.
+                from .updater import _spawn_windows_update_helper
+                _spawn_windows_update_helper(os.getpid(), SERVER_DIR, False, argv)
                 return 0
             if rt.updater:
                 op = rt.updater.summary()["operation"]
@@ -574,7 +576,7 @@ def cmd_voice(args: argparse.Namespace, cfg: Config) -> int:
             print(f"说话人标注: {'开启' if cfg.speaker.enabled else '关闭'},阈值 {cfg.speaker.threshold}")
             return 0
         if args.voice_command == "forget":
-            print("已删除声纹。之后的转写不再区分说话人。" if store.delete_voiceprint(ME) else "没有已录入的声纹。")
+            print("已删除本人的声纹。未匹配的声音将按说话人编号标注。" if store.delete_voiceprint(ME) else "没有已录入的声纹。")
             return 0
         if args.voice_command == "enroll":
             pcm = _record_or_load(args, cfg, "请用平常的语气连续说话 {seconds:.0f} 秒(读一段文字也可以)…")

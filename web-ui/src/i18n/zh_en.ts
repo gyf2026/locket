@@ -158,7 +158,7 @@ export const SHARED_UI: Record<string, string> = {
   "录音保留时长（小时，默认 24）": "Audio retention (hours, default 24)",
   "上一页": "Previous page",
   "下一页": "Next page",
-  "说话人 {0}": "Speaker {0}",
+  "说话人{0}": "Speaker {0}",
   "留空录入「我」": "Leave blank to enroll yourself",
   "请先在「录音与设备」中确认 ESP32 已配对，再点刷新。": "Check that your ESP32 is paired under Recording & devices, then refresh.",
   "选择录音设备": "Select a recording device",

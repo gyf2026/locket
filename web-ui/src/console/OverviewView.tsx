@@ -512,7 +512,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
 
       <Card title={t("接入设备状态")} actions={<Button size="sm" onClick={() => navigateTo("#/console/devices?tab=add")}>{t("添加设备")}</Button>}>
         {live.status?.sources?.length ? live.status.sources.map(source => (
-          <button key={source.name} type="button" onClick={() => navigateTo("#/console/devices")}
+          <button key={source.name} type="button" onClick={() => navigateTo(source.kind === "mic" ? "#/console/devices?tab=capture" : "#/console/devices")}
             className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 py-2 text-sm hover:text-[var(--accent-fg)]">
             <span className="break-all">{source.kind === "mic" ? t("服务端麦克风") : source.name}</span>
             <Badge>{source.paused ? t("服务端已暂停接收") : !source.online ? t("无实时连接") :

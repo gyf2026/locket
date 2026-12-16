@@ -20,6 +20,7 @@ import time
 import uuid
 import wave
 from collections.abc import AsyncIterator, Callable
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -149,6 +150,7 @@ class Pipeline:
         self.merge = merge  # 为空或 enabled=False 时不合并;可以在运行时替换
         self._asr_lock = threading.Lock()
         self._recording_lock = threading.Lock()
+        self._upload_clusters: dict[int, tuple[datetime, SpeakerClusters]] = {}
         self._retry_lock = threading.Lock()
         self._retrying: set[int] = set()
         self._q: queue.Queue[_Job | None] = queue.Queue()
@@ -173,6 +175,8 @@ class Pipeline:
             if enabled and self._thread and self._thread.is_alive():
                 raise ValueError("旧转写任务仍在结束，请稍后重试")
             self.enabled = enabled
+            if not enabled:
+                self._upload_clusters.clear()
             if not enabled and self._thread and self._thread.is_alive():
                 self._q.put(None)
             elif enabled:
@@ -221,7 +225,14 @@ class Pipeline:
                     log.warning("设备转写失败,正在保存录音 错误类型=%s", type(err).__name__)
                 else:
                     if result.text.strip():
-                        utterances = self._utterances(segment, result, name)
+                        clusters = SpeakerClusters()
+                        cached = self._upload_clusters.get(source_id)
+                        if self.labeler is not None and cached:
+                            end, previous = cached
+                            if -1 <= (at - end).total_seconds() <= 60:
+                                # Commit the updated identities only after saving the audio.
+                                clusters = deepcopy(previous)
+                        utterances = self._utterances(segment, result, name, clusters)
             filename = audio_filename(at, name)
             path = self.store.audio_dir / filename
             try:
@@ -244,6 +255,11 @@ class Pipeline:
             if failure:
                 self._counts["failed"] += 1
             elif utterances:
+                if self.enabled and self.labeler is not None and clusters.centers:
+                    self._upload_clusters.pop(source_id, None)
+                    if len(self._upload_clusters) >= 32:
+                        self._upload_clusters.pop(next(iter(self._upload_clusters)))
+                    self._upload_clusters[source_id] = segment.ended_at, clusters
                 self._counts["processed"] += 1
                 self._last_transcribed_at = to_iso(utcnow())
             elif not voice_only:
@@ -424,6 +440,7 @@ class Pipeline:
         return True
 
     def close(self, timeout_s: float = 20.0) -> None:
+        self._upload_clusters.clear()
         if self._thread is None or not self._thread.is_alive():
             return
         drained = self.drain(timeout_s)

@@ -419,7 +419,6 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   const [micState, setMicState] = useOptimistic(live.status?.mic?.state ?? settings?.sources.mic.status?.state);
   const [micEnabled, setMicEnabled] = useOptimistic(Boolean(settings?.sources.mic.enabled));
   const [micAutoStart, setMicAutoStart] = useOptimistic(Boolean(settings?.sources.mic.auto_start));
-  const [speakerEnabled, setSpeakerEnabled] = useOptimistic(Boolean(voice?.enabled));
 
   if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
@@ -615,13 +614,6 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
     }
     setSavedThreshold(value);
     return true;
-  };
-
-  const handleToggleSpeakerLabeling = async (enabled: boolean) => {
-    setSpeakerEnabled(enabled);
-    const res = await act(() => apiPost("/api/admin/speaker", { enabled }));
-    if (res === null) setSpeakerEnabled(null);
-    else await loadData();
   };
 
   const handleEnrollFromRecording = async () => {
@@ -1556,7 +1548,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                           </div>
                         ) : (
                           <div>
-                            <Button size="sm" onClick={() => navigateTo("#/console/devices")}>
+                            <Button size="sm" onClick={() => navigateTo("#/console/devices?tab=add")}>
                               <span>{t("前往接入设备")}</span>
                               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                             </Button>
@@ -1596,7 +1588,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                           </div>
                         ) : (
                           <div>
-                            <Button size="sm" onClick={() => navigateTo("#/console/devices")}>
+                            <Button size="sm" onClick={() => navigateTo("#/console/devices?tab=add")}>
                               <span>{t("前往接入设备")}</span>
                               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                             </Button>
@@ -2086,13 +2078,8 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                 <Card title={t("说话人识别与阈值")}>
                   <div className="space-y-4">
                     <div className="space-y-1.5">
-                      <Switch
-                        checked={speakerEnabled}
-                        onChange={handleToggleSpeakerLabeling}
-                        label={t("标注说话人")}
-                      />
                       <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                        {t("已录入的人按姓名标注，其他人按录音内的说话人编号标注。声纹只保存在本机。")}
+                        {t("转写会自动区分说话人。未登记或未匹配时，同一段录音中按「说话人1」「说话人2」标注。录入声纹后可显示姓名，声纹仅保存在本机。")}
                       </p>
                     </div>
 

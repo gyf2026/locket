@@ -7,7 +7,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { legacyUpgrade, managedDirectory, replaceManaged, runningServer, stopManaged, reinstall } = require("../src/reinstall.cjs");
+const { verifyManagedListener, legacyUpgrade, managedDirectory, replaceManaged, runningServer, stopManaged, reinstall } = require("../src/reinstall.cjs");
 
 const config = { mode: "local", server: "http://127.0.0.1:8765", console: true };
 const info = { current_version: "1.6.4", latest_version: "1.7.1", available: true, can_auto_update: true };
@@ -103,6 +103,8 @@ test("stop only the verified local listener, using an isolated test process", { 
   const [buf] = await once(child.stdout, "data");
   const port = Number(buf.toString().trim());
   assert.ok(port > 0);
+  await verifyManagedListener({ ...previous, command: process.execPath }, port);
+  assert.equal(child.exitCode, null);
   await assert.rejects(stopManaged({ ...previous, cwd: tmpdir() }, child.pid, port));
   assert.equal(child.exitCode, null);
   await stopManaged({ ...previous, command: process.execPath }, child.pid, port);

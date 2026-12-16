@@ -65,8 +65,7 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
   const lanBases = access.desktop_bases.filter(item => item.via === "lan");
   const tailscaleBases = access.desktop_bases.filter(item => item.via === "tailscale");
   const publicBases = access.desktop_bases.filter(item => item.via === "public" || item.via === "custom");
-  const previewLanUrls = access.lan_urls.map(entry => entry.base || `http://${entry.ip}:${access.port}`);
-  const ts = access.tailscale;
+  const availableModes = [!access.in_container && localBase, lanBases.length, tailscaleBases.length, publicBases.length].filter(Boolean).length;
 
   const [mode, setMode] = useState<DesktopMode>(() => pickInitialMode(access));
   const [selectedLanUrl, setSelectedLanUrl] = useState(lanBases[0]?.url ?? "");
@@ -93,14 +92,6 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
     }
   }, [publicBases, selectedPublicUrl]);
 
-  useEffect(() => {
-    if (mode === "local" && (access.in_container || !localBase)) {
-      setMode(pickInitialMode(access));
-    } else if (mode === "tailscale" && tailscaleBases.length === 0) {
-      setMode(pickInitialMode(access));
-    }
-  }, [access, localBase, mode, tailscaleBases.length]);
-
   const Icon = platform === "macos" ? Laptop : Monitor;
 
   const readyBase = mode === "local"
@@ -111,12 +102,19 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
         ? (tailscaleBases[0]?.url ?? "")
         : (publicBases.find(item => item.url === selectedPublicUrl)?.url ?? publicBases[0]?.url ?? "");
 
+  useEffect(() => {
+    if (!readyBase && pickInitialMode(access) !== mode) {
+      setMode(pickInitialMode(access));
+      setConsoleAccess(false);
+    }
+  }, [access, mode, readyBase]);
+
   const request = useRef(0);
   useEffect(() => {
     setPairingUrl("");
     setCreating(false);
     return () => { request.current += 1; };
-  }, [platform, mode, readyBase, consoleAccess, isOwner]);
+  }, [platform, mode, readyBase, name, consoleAccess, isOwner]);
 
   const handleCreatePairing = async () => {
     if (!isOwner || creating || !readyBase) return;
@@ -152,11 +150,6 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
         blocker = {
           tone: "info",
           text: t("监听地址被环境变量 LOCKET_SERVER_HOST 固定，无法通过页面开启局域网接入。"),
-        };
-      } else if (previewLanUrls.length === 0) {
-        blocker = {
-          tone: "warn",
-          text: t("当前未检测到本机局域网 IP，无法生成局域网配置；可切换上方接入方式为「公网（含 Funnel）」。"),
         };
       } else {
         blocker = {
@@ -211,7 +204,7 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
             </div>
 
             <p className="m-0 text-sm text-[var(--text-muted)]">
-              {t("同一台电脑可直接在桌面客户端选择「使用本机服务」，无需粘贴链接（若已开启令牌鉴权，则仍需生成授权链接）。连接其他电脑时，在下方生成一次性授权链接并粘贴进客户端即可。")}
+              {t("由桌面客户端安装的本机服务可自动授权。连接其他电脑或自动授权失败时，请生成一次性授权链接。")}
             </p>
           </>
         )}
@@ -234,39 +227,21 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
                   </select>
                 </label>
               )}
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium">{t("客户端接入地址")}</span>
-                <select
-                  className="lk-input block w-full text-sm"
-                  value={mode}
-                  onChange={event => {
-                    const nextMode = event.target.value as DesktopMode;
-                    setMode(nextMode);
-                    setConsoleAccess(false);
-                  }}
-                >
-                  {!access.in_container && localBase && (
-                    <option value="local">{t("本机")} · {localBase}</option>
-                  )}
-                  <option value="lan">
-                    {lanBases.length > 0
-                      ? `${t("局域网")} · ${lanBases[0].url}`
-                      : access.in_container
-                        ? `${t("局域网")}（${t("未配置")}）`
-                        : `${t("局域网")}（${t("未开启")}）`}
-                  </option>
-                  {tailscaleBases.length > 0 && (
-                    <option value="tailscale">{t("Tailscale（仅 Tailnet）")} · {tailscaleBases[0].url}</option>
-                  )}
-                  <option value="public">
-                    {publicBases.length > 0
-                      ? `${t("公网")} · ${publicBases[0].url}`
-                      : (access.public_url || ts.mode === "funnel") && !access.require_access_token
-                        ? `${t("公网（含 Funnel）")}（${t("需启用令牌鉴权")}）`
-                        : `${t("公网（含 Funnel）")}（${t("未配置")}）`}
-                  </option>
-                </select>
-              </label>
+              {availableModes > 1 && (
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-medium">{t("连接方式")}</span>
+                  <select className="lk-input block w-full text-sm" value={mode}
+                    onChange={event => {
+                      setMode(event.target.value as DesktopMode);
+                      setConsoleAccess(false);
+                    }}>
+                    {!access.in_container && localBase && <option value="local">{t("本机")}</option>}
+                    {lanBases.length > 0 && <option value="lan">{t("局域网")}</option>}
+                    {tailscaleBases.length > 0 && <option value="tailscale">{t("Tailscale（仅 Tailnet）")}</option>}
+                    {publicBases.length > 0 && <option value="public">{t("公网")}</option>}
+                  </select>
+                </label>
+              )}
 
               {blocker && (
                 <Banner
@@ -355,9 +330,7 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
 
                   <p className="m-0 text-xs text-[var(--text-muted)]">
                     {mode === "local"
-                      ? access.require_access_token
-                        ? t("当前已开启令牌鉴权，本机客户端也需使用一次性授权链接；配对成功后将自动关闭后台内置麦克风（显示「已启用本地客户端」），默认使用桌面客户端录音。此地址仅限本机使用（127.0.0.1）。")
-                        : t("同一台电脑可直接在桌面客户端选择「使用本机服务」，无需粘贴链接。若需要重新绑定，也可生成本机一次性授权链接（127.0.0.1）。")
+                      ? t("此链接仅限本机使用。连接其他电脑请先在网络管理中配置接入方式。")
                       : t("一次性授权链接包含接入凭据，请只提供给你管理的客户端。")}
                     {mode === "lan" && (" " + t("局域网 HTTP 会明文传输令牌，请仅在可信网络使用。"))}
                     {!access.network_enabled && (" " + t("当前已暂停网络录音，请在收音设置中恢复。"))}
@@ -368,9 +341,9 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
                       <Link2 className="h-4 w-4" aria-hidden="true" />
                       {creating ? t("正在生成授权链接…") : t("生成一次性授权链接")}
                     </Button>
-                    {fixedPlatform && mode === "public" && (
+                    {fixedPlatform && (
                       <Button type="button" size="sm" variant="ghost" onClick={onOpenNetwork}>
-                        {t("管理公网与 Tailscale 设置")}
+                        {t("网络管理")}
                       </Button>
                     )}
                   </div>

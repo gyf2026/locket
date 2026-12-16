@@ -138,10 +138,11 @@ def _voiceprint_extractor(rt: Any) -> Any:
 
 
 def _transcription_extra(cfg: Any) -> str:
-    from .asr_models import SENSEVOICE
+    from .asr_models import SENSEVOICE, recommend_models
     if cfg.asr.provider == "cloud":
         return ""
-    return "sensevoice" if cfg.asr.model in ("", SENSEVOICE) else "asr"
+    model = cfg.asr.model or recommend_models(cfg.asr.language)["primary"]
+    return "sensevoice" if model == SENSEVOICE else "asr"
 
 
 def _transcription_loaded(rt: Any) -> bool:
@@ -320,7 +321,7 @@ def _build_default_registry() -> PluginRegistry:
     registry = PluginRegistry()
     for plugin in (
         CapabilityPlugin(
-            id="transcription", group="recognition", extra_fn=_transcription_extra,
+            id="transcription", group="recognition", requires=("voiceprint",), extra_fn=_transcription_extra,
             configured_fn=lambda rt: bool(rt.cfg.asr.model or rt.cfg.asr.provider == "cloud"),
             loaded_fn=_transcription_loaded, worker_fn=lambda rt: bool(rt.ingest.pipeline.stats()["alive"]),
             register_routes=_transcription_routes,

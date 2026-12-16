@@ -259,3 +259,13 @@ def test_fixed_language_skips_detection(tmp_path: Path) -> None:
     model = DetectingModel("en")
     LocalWhisperASR("small", tmp_path, language="zh", loader=lambda n, r: model).transcribe(tone(), SAMPLE_RATE)
     assert model.detected == 0 and model.kwargs["language"] == "zh"
+
+
+def test_cloud_timing_preserves_text_and_rejects_incomplete_alignment():
+    rows = [{"start": 0, "end": 2, "word": "你好"}, {"start": 2, "end": 4, "word": "再见"}]
+    text = "你好， 再见！"
+    words = asr_mod._cloud_words(text, {"words": rows}, 4)
+    assert words == (Word(0, 2, "你好， "), Word(2, 4, "再见！"))
+    assert not asr_mod._cloud_words(text, {"words": rows[:1]}, 4)
+    assert not asr_mod._cloud_words(text, {"words": rows}, 2)
+    assert not asr_mod._cloud_words(text, {"words": [None]}, 4)

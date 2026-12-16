@@ -464,7 +464,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/features", lambda p, b: a.feature_status(p)),
         ("POST", "/features/prepare", lambda p, b: a.preparation.request(
             p, _str(b, "action") or "preview", _str(b, "version") or "", _str(b, "operation_id") or "",
-            scenes=_list(b, "scenes"), enabled=_list(b, "enabled"), semantic=bool(_bool(b, "semantic")))),
+            scenes=_list(b, "scenes"), enabled=_list(b, "enabled"), semantic=bool(_bool(b, "semantic")),
+            recommended=bool(_bool(b, "recommended")))),
         ("POST", "/features", lambda p, b: a.set_features(
             p, _list(b, "scenes"), _list(b, "enabled"), _list(b, "narrators"), _bool(b, "insights"))),
         ("POST", "/narrate", lambda p, b: a.narrate(p, _str(b, "text"))),
@@ -634,7 +635,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/autostart", lambda p, b: a.autostart_status(p)),
         ("POST", "/autostart", lambda p, b: a.set_autostart(p, bool(_bool(b, "enabled")))),
         ("POST", "/search_settings", lambda p, b: a.set_search(p, bool(_bool(b, "enabled")))),
-        ("POST", "/audio_model/download", lambda p, b: a.audio_model_download(p, _str(b, "kind") or "")),
+        ("POST", "/audio_model/download", lambda p, b: a.audio_model_download(
+            p, _str(b, "kind") or "", background=bool(_bool(b, "background")))),
         ("POST", "/search_settings/download", lambda p, b: a.download_search_model(p)),
         ("POST", "/organize", lambda p, b: a.organize_now(p)),
         # 备份与回收站

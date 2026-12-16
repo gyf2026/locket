@@ -148,7 +148,10 @@ def test_owner_preparation_and_idle_release(rt, monkeypatch):
     assert plan["models"] == [] and not plan["extras"]
     job = prep.request(OWNER, "start", version=plan["version"], scenes=["library"])
     prep.thread.join(5)
-    assert prep.request(OWNER, "status", operation_id=job["operation_id"])["state"] == "completed"
+    result = prep.request(OWNER, "status", operation_id=job["operation_id"])
+    assert result["state"] == "completed"
+    assert result["extras"] == plan["extras"] == []
+    assert result["removed"] == plan["removed"]
     assert rt.enabled("images")
     r = LazyResource(object)
     with r.use():
@@ -289,3 +292,124 @@ def test_owner_without_token_id_can_respond_and_retry(rt, monkeypatch):
     assert first["state"] == "queued" and first["replayed"] is False
     second = health.retry(store, OWNER, "owner-op-1", material, failure["version"])
     assert second["state"] == "queued" and second["replayed"] is True
+
+
+@pytest.mark.parametrize("language,model", [("zh", "sensevoice-small-int8"), ("en", "small")])
+def test_recommended_scene_download_and_reuse(rt, monkeypatch, language, model):
+    from locket_server.asr_models import ModelDownloads
+    from locket_server.asr import FakeASR
+    from locket_server.embed import SemanticSearch
+    from test_admin_api import W, local
+
+    admin = rt.admin
+    admin._patch(OWNER, "setup", {"asr.language": language, "features.scenes": ["agent"]})
+    monkeypatch.setattr("locket_server.preparation.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.features.installed", lambda *a, **k: True)
+    rt.asr_factory = lambda c: FakeASR()
+    calls = []
+    admin._downloads = ModelDownloads(rt.cfg.models_dir, downloader=lambda name, *_: calls.append(name),
+                                      is_present=lambda name, _: name in calls)
+    rt.semantic = SemanticSearch(rt.store, rt.cfg.models_dir / "embed", True, 0.3,
+                                 downloader=lambda *_: calls.append("semantic"), presence=lambda _: "semantic" in calls)
+
+    def speaker(path, url, mirror):
+        calls.append("speaker")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"existing")
+
+    monkeypatch.setattr("locket_server.speaker.ensure_model", speaker)
+    web = local(rt)
+    args = {"scenes": ["meetings", "conversation"], "recommended": True}
+    route = "/api/admin/features/prepare"
+    plan = web.post(route, headers=W, json={**args, "action": "preview"}).json()
+    assert not calls and plan["models"] == [model, "speaker", "semantic"]
+    response = web.post(route, headers=W, json={**args, "action": "start", "version": plan["version"]})
+    assert response.status_code == 200
+    admin.preparation.thread.join(5)
+    assert admin.preparation.job["state"] == "completed", admin.preparation.job
+    assert rt.cfg.asr.model == model and rt.cfg.asr.language == language and not rt.cfg.mic.enabled
+    assert calls == plan["models"]
+    assert web.post(route, headers=W, json={**args, "action": "preview"}).json()["models"] == []
+
+
+def test_recommended_scene_honors_disabled_and_custom_settings(rt, monkeypatch):
+    from locket_server.asr_models import ModelDownloads
+    admin = rt.admin
+    monkeypatch.setattr("locket_server.features.installed", lambda *a, **k: True)
+    admin._patch(OWNER, "setup", {"speaker.enabled": False, "search.semantic": False,
+                                  "features.scenes": ["agent"], "asr.model": "/models/custom"})
+    admin._downloads = ModelDownloads(rt.cfg.models_dir, is_present=lambda *_: pytest.fail("should keep custom model"))
+    plan = admin.preparation.request(OWNER, "preview", scenes=["meetings"], recommended=True)
+    assert "voiceprint" in plan["selected"] and plan["changes"]["speaker.enabled"]
+    assert plan["models"] == ["speaker"] and "asr.model" not in plan["changes"]
+
+
+def test_recommended_scene_failed_asr_retries_only_missing_files(rt, monkeypatch):
+    from locket_server.asr_models import ModelDownloads, SENSEVOICE
+    from locket_server.asr import FakeASR
+    monkeypatch.setattr("locket_server.preparation.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.features.installed", lambda *a, **k: True)
+    admin = rt.admin
+    admin._patch(OWNER, "setup", {"features.scenes": ["agent"], "search.semantic": False})
+    rt.asr_factory = lambda c: FakeASR()
+    calls = []
+
+    def asr(name, *_):
+        calls.append(name)
+        if calls.count(name) == 1:
+            raise OSError("offline")
+
+    def speaker(path, url, mirror):
+        calls.append("speaker")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"voice")
+
+    monkeypatch.setattr("locket_server.speaker.ensure_model", speaker)
+    admin._downloads = ModelDownloads(rt.cfg.models_dir, downloader=asr,
+                                      is_present=lambda name, _: calls.count(name) > 1)
+    setup = admin.preparation
+    for attempt in (1, 2):
+        args = {"scenes": ["meetings"], "recommended": True}
+        plan = setup.request(OWNER, "preview", **args)
+        setup.request(OWNER, "start", version=plan["version"], **args)
+        setup.thread.join(5)
+        if attempt == 1:
+            assert setup.job["state"] == "failed" and setup.job["failed_models"] == [SENSEVOICE]
+            assert not rt.cfg.asr.model and rt.cfg.features.scenes == ("meetings",)
+        else:
+            assert setup.job["state"] == "completed" and rt.cfg.asr.model == SENSEVOICE
+    assert calls == [SENSEVOICE, "speaker", SENSEVOICE]
+
+
+def test_new_transcription_waits_for_speaker_model(rt, monkeypatch):
+    from locket_server.asr_models import ModelDownloads
+    from locket_server.asr import FakeASR
+    monkeypatch.setattr("locket_server.preparation.in_container", lambda: False)
+    monkeypatch.setattr("locket_server.features.installed", lambda *a, **k: True)
+    admin = rt.admin
+    admin._patch(OWNER, "setup", {"features.scenes": ["agent"], "search.semantic": False})
+    rt.asr_factory = lambda c: FakeASR()
+    admin._downloads = ModelDownloads(rt.cfg.models_dir, is_present=lambda *_: True)
+    attempts = []
+
+    def speaker(path, url, mirror):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise OSError("offline")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"voice")
+
+    monkeypatch.setattr("locket_server.speaker.ensure_model", speaker)
+    setup = admin.preparation
+    for attempt in (1, 2):
+        args = {"scenes": ["meetings"], "recommended": True}
+        plan = setup.request(OWNER, "preview", **args)
+        assert plan["models"] == ["speaker"]
+        setup.request(OWNER, "start", version=plan["version"], **args)
+        setup.thread.join(5)
+        if attempt == 1:
+            assert setup.job["failed_models"] == ["speaker"] and not rt.enabled("transcription")
+            assert rt.cfg.features.scenes == ("agent",)
+        else:
+            assert setup.job["state"] == "completed" and rt.enabled("transcription")
+            assert rt.ingest.pipeline.labeler is not None

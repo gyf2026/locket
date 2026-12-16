@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.8] - 2026-12-17
+
+- Fix background restarts after Windows server updates. The recorder can authorize itself after verifying the local server it manages. Revoked devices still need manual pairing.
+- Selecting a scenario in Quick setup now installs dependencies and downloads recommended models automatically. Existing cloud settings and custom model paths are preserved.
+- Transcription now requires voiceprint processing. Number unmatched speakers within a recording and keep the original text when timing is too uncertain to assign speakers.
+
 ## [1.7.7] - 2026-12-16
 
 - Start with Quick setup in the console. Preview the components used or removed by selected scenarios before applying changes.

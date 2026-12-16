@@ -273,7 +273,7 @@ def test_windows_helper_waits_without_signalling_service(
 ) -> None:
     script: list[str] = []
     monkeypatch.setattr("locket_server.updater.shutil.which", lambda _: "uv.exe")
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: script.append(argv[2]))
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: script.append(argv[-1]))
     _spawn_windows_update_helper(1234, tmp_path, True, ["python.exe", "-m", "locket_server", "serve"])
     calls = []
     monkeypatch.setitem(sys.modules, "_winapi", SimpleNamespace(
@@ -998,3 +998,19 @@ sys.exit(cli._guard_update(rt.updater, argv, timeout=20))
         process.wait(timeout=35)
     with socket.socket() as sock:
         assert sock.connect_ex(("127.0.0.1", port)) != 0
+
+
+def test_windows_pythonw_restart_without_dependency_change(tmp_path, monkeypatch):
+    calls = []
+    python = str(tmp_path / "pythonw.exe")
+    monkeypatch.setattr(sys, "executable", python)
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: calls.append((argv, kwargs)))
+    _spawn_windows_update_helper(123, tmp_path, False, [python, "-m", "locket_server", "serve"])
+    argv, options = calls[0]
+    assert argv[0] == str(tmp_path / "python.exe")
+    assert options["stdin"] == subprocess.DEVNULL
+    assert options["stderr"] == subprocess.STDOUT
+    script = argv[-1]
+    assert "pythonw.exe" not in script and "subprocess.run" not in script
+    assert "stdout=sys.stdout" in script
+    assert script.index("WaitForSingleObject") < script.index("subprocess.Popen")

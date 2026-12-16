@@ -30,7 +30,7 @@
 | **运行平台与部署** | **macOS**（Apple Silicon / Intel 原生）、**Windows 11**（原生后台任务，无终端弹窗）、**Linux**（systemd 用户服务）、**Docker**（三平台通用容器部署） |
 | **正式发版与在线更新** | GitHub Releases（`v1.0.0` 起）。原生部署支持控制台顶栏与「系统」页**一键检查并更新**（SHA-256 校验、升级前备份与回退快照，保留 `data/`、`locket.toml`、`.env`、`.venv/` 与本地模型，支持配置镜像前缀）；Docker 部署在界面提示对应 `docker compose` 升级命令 |
 | **音频输入源** | 电脑麦克风（`sources.mic.auto_start` 默认关闭，按需开启）、手机浏览器（HTTPS 二维码扫码录音）、小智官方固件设备与 ESP32-S3 方盒固件、自定义 PCM WebSocket（`/ws/audio`）、离线音频文件导入；支持多端并发收音、**分输入源单独暂停**与**重叠语音自动去重合并**（`heard_by`） |
-| **语音识别与声纹** | 本地 ASR 按需在「模型与处理 → 语音转写」页下载：**SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）或 **Faster Whisper** 多语种模型，也支持用户明确确认后的云端 ASR；本地 **CAM++** 声纹识别支持通用样本与设备专用样本 |
+| **语音识别与声纹** | 转写场景自动准备本地 ASR 和声纹处理。支持 **SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）或 **Faster Whisper** 多语种模型，也支持用户明确确认后的云端 ASR；本地 **CAM++** 声纹识别支持通用样本与设备专用样本 |
 | **模型与检索** | 支持本地或云端兼容模型，按任务指定端点。关键词检索可独立使用，语义检索可用推荐编码器或兼容的本地 ONNX 目录。 |
 | **MCP 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、豆包工作台、小豆（Xiaodou）、Muse、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**，以及**通用 Streamable HTTP / stdio** 标准配置说明 |
 | **跨客户端同步与治理** | 5 类信息读写细粒度权限 + `delete:own` / `admin` + `delete:any`；项目指纹归一、严禁未来时间的事件时间重放；服务端入库前密钥/源码片段自动脱敏；控制台下发**全局规则 / 单 Agent 提示词 / 同步策略**并通过 `_locket_update` 自动发现；**按需读取**，具有 `sync:initial` 或 `admin` 的接入支持首次基线同步 |
@@ -43,7 +43,7 @@
 - **首次接入按需读取**。普通 Agent 只查询当前任务需要的数据。有可上报数据类别写权限的接入会收到单独的待办，一次性补报时间窗内已完成且未上报的本地事项（默认最近 30 天）。首次基线可授予 `sync:initial`，完成确认后自动收回，原有 `admin` 仍兼容。
 - **跨客户端接续项目**。`get_handoff` 可按仓库指纹解析项目，读取过程无需调用大模型。在控制台逐条核对要求后，交接会区分当前要求和待核对记录。重试曾失败的方案前，先检查适用条件。详见[交接字段](docs/API_CONTRACT.md#开发项目交接)。
 - **材料、事实与依据**。普通上报先进入待整理队列，项目受限接入提交的有效结构化条目直接形成提议。通过来源和证据核对事实，区分模型整理结果和本人确认。详见[跨 Agent 上下文](docs/API_CONTRACT.md#上报与取证)。
-- **按需启用输入和输出**。录音、声纹识别、目录元数据处理和语音讲述可以分别选择。讲述默认关闭，录音设备配对不会启用语音回答。
+- **按需启用输入和输出**。转写自动区分说话人。未登记或未匹配姓名时按录音标为「说话人1」「说话人2」等。录音、目录元数据处理和语音讲述可以分别选择。讲述默认关闭，录音设备配对不会启用语音回答。
 
 ## 功能详解
 
@@ -90,13 +90,13 @@
 
 1. 从 [GitHub 正式发行页](https://github.com/gyf2026/locket/releases/latest) 下载 **Locket Recorder**。macOS 选择 Apple Silicon（`arm64`）或 Intel（`x64`）对应的 ZIP，解压后打开 **Locket Recorder.app**。Windows 运行 `recorder-locket-windows-x64-setup.exe`。
 2. 点击「启动并连接本地后端」。如果本机已运行 Locket，客户端会直接连接。否则点击「立即安装并启动」，客户端会下载对应系统的正式后端包、校验文件并启动本机服务，地址为 `127.0.0.1:8765`。
-3. 打开[本机控制台](http://localhost:8765/)配置转写、整理模型或 Agent 接入。要用客户端录音，点击「开始录音并上传」，按提示授予麦克风权限。控制台的「检查更新」也能获取较新的后端单独发行版。
+3. 在客户端点击「打开管理后台」配置转写、整理模型或 Agent 接入。开启 Funnel 后，客户端可自动授权连接自己安装的本机服务，已设置网页密码时仍需登录。要用客户端录音，点击「开始录音并上传」，按提示授予麦克风权限。控制台的「检查更新」也能获取较新的后端单独发行版。
 
 ### 远程和云端部署
 
 1. 在目标主机上安装并启动后端。可用下方的原生安装脚本，也可按 [Docker 说明](#docker)部署。
 2. 通过设备可达的地址打开控制台。远程接入可配置 Tailscale 或 HTTPS 反向代理。向公网开放前，先启用[公网访问保护](#公网访问保护)。
-3. 如需桌面端录音，在后端网页打开「控制台 → 功能设置 → 终端接入管理 → 添加设备 → 添加 Mac」或「添加 Windows」，选择设备可达的地址并生成一次性授权链接。在 Locket Recorder 的「连接其他终端」中粘贴链接。只使用 Agent 时，可直接[通过 MCP 接入](#接入-agentmcp)。
+3. 如需桌面端录音，在后端网页打开「控制台 → 功能设置 → 终端接入管理 → 添加设备 → 添加 Mac」或「添加 Windows」，生成一次性授权链接，有多种连接方式时选择设备可用的一种。在 Locket Recorder 的「连接其他终端」中粘贴链接。只使用 Agent 时，可直接[通过 MCP 接入](#接入-agentmcp)。
 
 ### 后端一键安装脚本
 
@@ -118,7 +118,7 @@ Windows，在 PowerShell 里运行：
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
 
-脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，后台启动完成后即可关闭终端。到「功能设置 → 模型设置 → 快速设置」选择场景并预览组件，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
+脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，后台启动完成后即可关闭终端。到「功能设置 → 模型设置 → 快速设置」选择场景，系统会安装缺少的运行库并准备推荐模型，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
 
 **桌面入口**。Windows 和 macOS 安装核心后，双击桌面松鼠图标 **Locket** 即可在浏览器打开控制台。若服务未运行，快捷方式会先在后台启动它。关闭录音客户端窗口后，录音和上传继续。要完全退出，请从 Windows 托盘或 Mac 菜单栏的松鼠菜单选择「退出」。
 
@@ -168,7 +168,7 @@ uv run --no-sync locket serve
 
 ### 按需安装功能
 
-以上命令安装核心服务。需要会议转写时，在 `server` 目录运行 `uv run --no-sync locket features --scenes agent meetings --install`，重启服务后选择本地模型或配置云端转写。电脑麦克风另加 `--enable mic`，Linux 还需安装 `libportaudio2`。加 `--semantic-runtime` 可安装语义检索运行库。安装运行库不会下载模型。
+以上命令安装核心服务。需要会议转写时，在 `server` 目录运行 `uv run --no-sync locket features --scenes agent meetings --install`，重启服务后选择本地模型或配置云端转写。电脑麦克风另加 `--enable mic`，Linux 还需安装 `libportaudio2`。加 `--semantic-runtime` 可安装语义检索运行库。这条 CLI 安装命令只准备运行库。可在控制台应用推荐配置补齐模型。
 
 语音讲述默认关闭。在「模型与处理 → 检索与播报 → 终端语音讲述」为控制台或每台已批准的 ESP32 分别启用。电脑朗读可独立使用，录音、声纹和设备配对都不会开启讲述。用 `uv run --no-sync locket features` 查看当前选择，详见[组件与模型路由](docs/API_CONTRACT.md#功能组合与模型路由)。
 

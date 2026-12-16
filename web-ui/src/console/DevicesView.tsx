@@ -814,9 +814,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     const backTab = route.params.get("from");
     return (
       <div className="space-y-4">
-        {backTab && ["esp32", "phone", "xiaozhi", "desktop"].includes(backTab) &&
+        {backTab && ["esp32", "phone", "xiaozhi", "desktop", "capture"].includes(backTab) &&
           <Button onClick={() => navigateTo("#/console/devices?tab=" + backTab + (route.params.get("platform") === "windows" ? "&platform=windows" : ""))}>
-            ← {t("返回添加设备")}
+            ← {backTab === "capture" ? t("收音设置") : t("返回添加设备")}
           </Button>}
         <Card title={t("本机访问")} subtitle={t("仅在服务端电脑上使用此地址")}>
           <CopyBox text={`http://127.0.0.1:${access.port}`} />
@@ -1245,8 +1245,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         </Button>
       )}
       {activeTab === "voice" && <>
-        <CaptureView section="voice" live={live} visible={viewActive} />
         <MediaPanel section="speaker" live={live} active={viewActive} />
+        <CaptureView section="voice" live={live} visible={viewActive} />
       </>}
       {activeTab === "playback" && <MediaPanel section="tts" live={live} active={viewActive} />}
       {activeTab === "desktop" && viewActive && (
@@ -1620,7 +1620,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 label={t("允许接收网络录音")}
               />
               <div>
-                <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/devices?tab=network")}>
+                <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/devices?tab=network&from=capture")}>
                   {t("网络管理")}
                 </Button>
               </div>

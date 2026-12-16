@@ -12,12 +12,17 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release-mode:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.mode.outputs.tag }}
+      sha: ${{ steps.mode.outputs.sha }}
+      backend_tested: ${{ steps.ci.outputs.backend }}
+      desktop_tested: ${{ steps.ci.outputs.desktop }}
+      web_tested: ${{ steps.ci.outputs.web }}
       backend_only: ${{ steps.mode.outputs.backend_only }}
     steps:
       - uses: actions/checkout@v7
@@ -27,11 +32,31 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          [[ "$RELEASE_TAG" == v* ]]
+          sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           if git tag --list --format='%(contents)' -- "$RELEASE_TAG" | grep -Fxq 'Release-Target: backend'; then
             echo "backend_only=true" >> "$GITHUB_OUTPUT"
           else
             echo "backend_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: ci
+        name: Reuse successful main checks for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.mode.outputs.sha }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/workflows/test.yml/runs?branch=main&event=push&head_sha=$SHA&per_page=1" --jq '.workflow_runs[0] | select(.conclusion == "success") | .id') || exit 0
+          if [[ -z "$run" ]]; then exit 0; fi
+          jobs=$(gh api "$api/runs/$run/jobs" --jq '.jobs[] | select(.conclusion == "success") | .name') || exit 0
+          if grep -Fxq 'pytest (ubuntu-latest)' <<< "$jobs"; then echo backend=true >> "$GITHUB_OUTPUT"; fi
+          if grep -Fxq web <<< "$jobs"; then echo web=true >> "$GITHUB_OUTPUT"; fi
+          if [[ $(grep -Ec '^desktop \((ubuntu|macos|windows)-latest\)$' <<< "$jobs") == 3 ]]; then
+            echo desktop=true >> "$GITHUB_OUTPUT"
           fi
 
   desktop:
@@ -47,6 +72,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-mode.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -67,7 +94,8 @@ jobs:
           }
           "ISCC_PATH=$compiler" >> $env:GITHUB_ENV
       - run: npm --prefix desktop ci
-      - run: npm --prefix desktop test
+      - if: needs.release-mode.outputs.desktop_tested != 'true'
+        run: npm --prefix desktop test
       - run: npm --prefix desktop run package -- ${{ matrix.platform }} ${{ matrix.arch }}
       - name: Verify macOS updater with packaged Electron
         if: runner.os == 'macOS'
@@ -121,29 +149,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-mode.outputs.sha }}
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: web-ui/package-lock.json
 
-      - name: Build web-ui
-        run: |
-          npm --prefix web-ui ci
-          npm --prefix web-ui run typecheck
-          npm --prefix web-ui run build
+      - run: npm --prefix web-ui ci
+      - if: needs.release-mode.outputs.web_tested != 'true'
+        run: npm --prefix web-ui run typecheck
+      - run: npm --prefix web-ui run build
 
       - uses: astral-sh/setup-uv@v10.4.2
+        if: needs.release-mode.outputs.backend_tested != 'true'
         with:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
 
       - name: Run test suite
+        if: needs.release-mode.outputs.backend_tested != 'true'
         working-directory: server
         run: |
           uv sync --locked --group dev
-          uv run --no-sync pytest -q
+          uv run --no-sync pytest -q --durations=15
         env:
           PYTHONUTF8: "1"
 

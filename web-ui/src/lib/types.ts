@@ -1188,6 +1188,7 @@ export interface OrganizeRetryResponse {
 }
 
 export interface FeatureComponentState {
+  model_state?: "ready" | "downloading" | "failed" | "local_missing" | "missing";
   selected: boolean;
   reason?: "off" | "explicit" | "auto" | "scene" | "dependency" | string;
   installed: boolean;
@@ -1220,6 +1221,11 @@ export interface FeaturePreparePlan {
 }
 
 export interface FeaturePrepareJob {
+  current_model?: string;
+  failed_models?: string[];
+  models?: string[];
+  extras?: string[];
+  removed?: string[];
   operation_id?: string;
   version?: string;
   settings_version?: string;

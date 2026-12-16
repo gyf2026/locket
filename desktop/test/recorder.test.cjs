@@ -757,3 +757,36 @@ test("saved credentials use Electron async storage and read the decrypted result
   await context.loadSaved();
   assert.equal(context.config.token, "saved");
 });
+
+test("managed local authorization verifies the listener, keeps the offline queue and separates credentials", async () => {
+  const { pairManaged } = require("../src/managed-pairing.cjs");
+  const server = "http://127.0.0.1:8765";
+  const base = { format: 1, mode: "local", server };
+  const token = "lk_" + "a".repeat(43);
+  const consoleToken = "lk_" + "b".repeat(43);
+  const steps = [];
+  const options = {
+    directory: async () => ({ command: "pythonw.exe", cwd: "/managed/server" }),
+    verify: async () => steps.push("verified"),
+    run: async (command, args, opts) => {
+      assert.equal(command, "python.exe");
+      assert.equal(opts.cwd, "/managed/server");
+      steps.push("issued");
+      return { stdout: "x".repeat(32) };
+    },
+  };
+  const next = await pairManaged(async (url, opts) => {
+    assert.equal(url, server + "/api/recordings/pair/" + "x".repeat(32));
+    assert.equal(opts.redirect, "error");
+    steps.push("claimed");
+    return { ok: true, json: async () => ({ ...base, recording_token: token, console_token: consoleToken }) };
+  }, "storage", options);
+  assert.deepEqual(steps, ["verified", "issued", "claimed"]);
+  assert.equal(new UploadQueue("queue", next).dir, new UploadQueue("queue", base).dir);
+  assert.equal(consoleUrl(next), server + "/#/console/overview?token=" + consoleToken);
+  assert.ok(!JSON.stringify(connectionStatus(next)).includes("lk_"));
+  await assert.rejects(pairManaged(assert.fail, "storage", {
+    ...options, verify: async () => { throw Error("listener mismatch"); },
+  }), /listener mismatch/);
+  assert.equal(steps.length, 3);
+});

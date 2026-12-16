@@ -15,7 +15,7 @@ import re
 import secrets
 import time
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
@@ -369,7 +369,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
     model, language = str(asr["model"]), str(asr["language"])
     if model == SENSEVOICE and language.strip().lower() not in SENSEVOICE_LANGUAGES:
         model = "small"  # 保留已有配置中 SenseVoice 不支持的指定语言。
-    return Config(
+    cfg = Config(
         data_dir=Path(m["data_dir"]).resolve(),
         timezone=str(m["timezone"]),
         server=ServerConfig(host=str(m["server"]["host"]), port=int(m["server"]["port"])),
@@ -428,6 +428,10 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             mirror=str(m["updates"]["mirror"]).strip().rstrip("/"),
         ),
     )
+    # Older configurations allowed disabling speaker processing during transcription.
+    if not cfg.speaker.enabled and "transcription" in cfg.features.resolve(cfg):
+        cfg = replace(cfg, speaker=replace(cfg.speaker, enabled=True))
+    return cfg
 
 
 def summary_vocabulary(values: Any) -> tuple[str, ...]:

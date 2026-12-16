@@ -46,16 +46,18 @@ class Selection:
             # Legacy installations keep configured inputs. TTS is never inferred.
             if injected or cfg.asr.model or cfg.asr.provider == "cloud" or cfg.mic.enabled:
                 active.update(("transcription", "mic", "devices"))
-                if cfg.speaker.enabled or injected:
-                    active.add("voiceprint")
             if existing_images:
                 active.add("images")
         for scene in self.scenes:
             active.update(SCENES.get(scene, ()))
-        for feature in list(active):
-            active.update(known.get(feature, ()))
         if self.narrators:
             active.add("tts")
+        pending = list(active)
+        while pending:
+            for dependency in known.get(pending.pop(), ()):
+                if dependency not in active:
+                    active.add(dependency)
+                    pending.append(dependency)
         return frozenset(active)
 
 

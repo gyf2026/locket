@@ -6,7 +6,7 @@ const { constants } = require("node:fs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { errorCode, messages } = require("./recording-errors.cjs");
+const { errorCode } = require("./recording-errors.cjs");
 
 const REPO = "gyf2026/locket";
 const STARTUP_TIMEOUT_MS = 120_000;
@@ -286,15 +286,7 @@ async function startLocalBackend(send, server, storage, backend, onProgress, tok
   throw new Error(`本机后端尚未就绪${detail}，请查看 ${path.join(storage, "backend.log")}。`);
 }
 
-async function ensureLocalBackend(send, server, storage, resources, onProgress, token) {
-  const status = await probe(send, server, token);
-  if (status === "ready") return;
-  if (status === "protected") {
-    throw new Error(token ? "录音授权已失效，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
-  }
-  if (status === "storage") throw new Error(messages.recording_storage_full);
-  if (status === "paused" || status === "disabled") throw new Error(messages[status === "paused" ? "recording_paused" : "recording_disabled"]);
-  if (status === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
+async function ensureLocalBackend(send, server, storage, resources, onProgress) {
   if (server !== "http://127.0.0.1:8765") throw new Error("此地址未运行后端，请确认已有服务的端口。");
 
   let backend = await findLocalBackend(storage);
@@ -304,14 +296,7 @@ async function ensureLocalBackend(send, server, storage, resources, onProgress, 
     await fs.writeFile(path.join(destination, ".locket-recorder-ready"), "", { mode: 0o600 });
     backend = await findLocalBackend(storage);
   }
-  const started = await startLocalBackend(send, server, storage, backend, onProgress, token);
-  if (started === "protected") {
-    throw new Error(token ? "录音授权已失效，请点击右上角「重新授权」。" : "本机服务已开启令牌保护，请从控制台生成一次性配对链接并粘贴完成授权。");
-  }
-  if (started === "storage") throw new Error(messages.recording_storage_full);
-  if (started === "paused" || started === "disabled") {
-    throw new Error(messages[started === "paused" ? "recording_paused" : "recording_disabled"]);
-  }
+  return startLocalBackend(send, server, storage, backend, onProgress);
 }
 
 module.exports = {

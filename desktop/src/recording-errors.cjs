@@ -15,8 +15,8 @@ const messages = {
   invalid_recording: "录音片段格式或时间无效。",
   recording_too_large: "录音片段超过大小限制。",
   recording_conflict: "录音片段编号冲突。",
-  pairing_expired: "配对链接无效、已过期或已被使用，请在控制台重新生成。",
-  pairing_conflict: "配对未完成，请在控制台生成新的配对链接。",
+  pairing_expired: "授权链接无效、已过期或已被使用，请在控制台重新生成。",
+  pairing_conflict: "配对未完成，请在控制台生成新的授权链接。",
 };
 
 module.exports = { errorCode, messages };

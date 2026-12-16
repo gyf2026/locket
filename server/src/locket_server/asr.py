@@ -252,6 +252,40 @@ class LocalSenseVoiceASR:
         return f"local:{SENSEVOICE}"
 
 
+def _cloud_words(text: str, body: dict, duration: float) -> tuple[Word, ...]:
+    """Use only complete alignments. Preserve punctuation and spacing from the transcript."""
+    for field, key in (("words", "word"), ("segments", "text")):
+        rows = body.get(field)
+        if not isinstance(rows, list) or not rows:
+            continue
+        aligned: list[Word] = []
+        cursor = 0
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get(key), str):
+                break
+            try:
+                start, end = float(row["start"]), float(row["end"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                break
+            token = row[key].strip()
+            offset = text.find(token, cursor)
+            if (not token or offset < 0 or re.search(r"\w", text[cursor:offset])
+                    or not 0 <= start < end <= duration + 0.1 or start >= duration
+                    or (aligned and start < aligned[-1].start)):
+                break
+            if aligned and offset > cursor:
+                prev = aligned[-1]
+                aligned[-1] = Word(prev.start, prev.end, prev.text + text[cursor:offset])
+            aligned.append(Word(start, min(end, duration), token if cursor else text[:offset] + token))
+            cursor = offset + len(token)
+        else:
+            if not re.search(r"\w", text[cursor:]):
+                last = aligned[-1]
+                aligned[-1] = Word(last.start, last.end, last.text + text[cursor:])
+                return tuple(aligned)
+    return ()
+
+
 class CloudASR:
     """OpenAI 兼容的 /audio/transcriptions 接口。"""
 
@@ -275,7 +309,9 @@ class CloudASR:
         )
         resp.raise_for_status()
         body = resp.json()
-        return Transcript(str(body.get("text", "")).strip(), normalize_language(body.get("language")))
+        text = str(body.get("text", "")).strip()
+        words = _cloud_words(text, body, len(pcm) / (sample_rate * 2))
+        return Transcript(text, normalize_language(body.get("language")), words)
 
     def describe(self) -> str:
         scope = "local" if self.endpoint.is_local else "cloud"

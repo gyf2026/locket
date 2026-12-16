@@ -400,9 +400,12 @@ def _spawn_windows_update_helper(
     wait_pid: int, server_dir: Path, sync_deps: bool, relaunch_argv: list[str], *, extras=(),
 ) -> None:
     """Windows 上依赖变更需要等主进程退出释放 .pyd/.dll 文件锁后再 uv sync 并拉起新进程。"""
-    uv_bin = shutil.which("uv")
+    python = Path(sys.executable)
+    if python.name.lower() == "pythonw.exe":
+        python = python.with_name("python.exe")
+        relaunch_argv = [str(python), *relaunch_argv[1:]]
     script_lines = [
-        "import _winapi, subprocess",
+        "import _winapi, subprocess, sys",
         "synchronize = 0x00100000",
         "try:",
         f"    process = _winapi.OpenProcess(synchronize, False, {wait_pid})",
@@ -416,6 +419,7 @@ def _spawn_windows_update_helper(
         "    finally:",
         "        _winapi.CloseHandle(process)",
     ]
+    uv_bin = shutil.which("uv") if sync_deps else None
     if sync_deps and not uv_bin:
         raise ValueError("Windows 更新助手缺少 uv")
     if sync_deps and uv_bin:
@@ -425,14 +429,16 @@ def _spawn_windows_update_helper(
         script_lines.extend(["import os", f"os.environ['UV_PROJECT_ENVIRONMENT'] = {str(server_dir / '.venv')!r}",
                              f"subprocess.run({cmd!r}, check=True, timeout=900)"])
     script_lines.append(
-        f"subprocess.Popen({relaunch_argv!r}, close_fds=True, "
+        f"subprocess.Popen({relaunch_argv!r}, close_fds=True, stdin=subprocess.DEVNULL, "
+        "stdout=sys.stdout, stderr=subprocess.STDOUT, "
         "creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0))"
     )
     code = "\n".join(script_lines)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     with (server_dir / ".locket-update.log").open("ab") as output:
         subprocess.Popen(
-            [sys.executable, "-c", code],
+            [str(python), "-I", "-S", "-c", code],
+            stdin=subprocess.DEVNULL,
             close_fds=True,
             creationflags=flags,
             stdout=output,

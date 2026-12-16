@@ -319,7 +319,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 - `subscribe=true` 在支持的会话上尝试订阅 `locket://health/current`，`false` 取消。服务心跳只尝试通知最近明确订阅的会话，15 分钟后过期。客户端仍需主动查询。工具结果可附 `_locket_health`。投递尝试按令牌、版本与渠道去重，`visible_at=null` 表示可见时间未知。
 - `respond_health(alert_id, version, action, seconds=3600)` 支持 `ack` 和 `snooze`（1～604800 秒），只影响当前接入。版本过期时重新查询。个人确认不会关闭故障。
 - 管理员用 `get_organize_status` 查等待原因，从 `list_failed_materials` 取版本，再用 `retry_material(operation_id, material_id, version)` 重排单条材料。操作编号由调用者生成，仅传同一编号可复查。授权变化或编号冲突会被拒绝。`set_general` 可带 `get_settings` 返回的 `settings_version` 作为 `expected_version`，核对 `desired` 和 `effective`。独立 stdio 的 `config_only` 返回 `effective=null`。
-- 管理员用 `plan_components(scenes, enabled, semantic)` 预览。本人用 `POST /api/admin/features/prepare`，默认 `action=preview`，用相同参数及返回的 `version` 请求 `start`。按最近一次的 `operation_id` 请求 `status`、`cancel` 或 `resume`，续办还需计划版本。下载量未知为 null。仅准备运行依赖，取消在步骤之间生效。Docker 缺依赖时按提示在宿主机重建。
+- 管理员用 `plan_components(scenes, enabled, semantic)` 预览。本人用 `POST /api/admin/features/prepare`，默认 `action=preview`，用相同参数及返回的 `version` 请求 `start`。按最近一次的 `operation_id` 请求 `status`、`cancel` 或 `resume`，续办还需计划版本。下载量未知为 null。控制台选场景时自动预览并启动，传 recommended=true，按语言补齐本地转写、声纹及已启用的语义检索模型，保留已有路径和云端选择。models 列出待下载项，current_model 和 failed_models 表示当前下载和失败项。未传 recommended 时主要准备运行依赖，新增声纹依赖时也会准备 speaker。取消在步骤之间生效。Docker 缺依赖时按提示在宿主机重建。
 - 本人通过 `POST /api/admin/features/search-model` 提交本地模型目录绝对路径 `directory` 和 `GET /api/admin/features` 返回的 `settings_version`（请求字段 `version`）。候选检索索引完成后再切换。
 
 ## 本地后端关闭
@@ -339,7 +339,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `GET /organize/failures?offset=0`、`POST /organize/retry` | 每页最多 10 条，不返回材料正文或错误原文。提交 operation_id、material_id 和 version，复查时只传 operation_id。与 MCP 共用操作记录。 |
 | `GET /settings`、`POST /general` | 修改常规设置可传 expected_version，取自 settings_version。过期返回 400。核对 desired、effective、mode 和 restart_needed。 |
 | `GET /connections/grants`、`POST /connections/update` | 仅列可管理的普通接入。把 version 作为 grant_version，提交 name 及完整 scopes 或同步策略。过期重新查询。 |
-| `POST /features/prepare` | 管理员可用 preview。selected 和 removed 分别列出场景解析后的组件与将移除的组件，预览不写入配置。实际安装、取消及续办由本人执行。管理 Agent 可从健康接口查看最近任务、备份时间和更新状态。 |
+| `POST /features/prepare` | 管理员可用 preview。selected 和 removed 分别列出场景解析后的组件与将移除的组件，预览不写入配置。任务保存 extras、removed 和 models，完成后可核对运行库安装及停用项。实际安装、取消及续办由本人执行。管理 Agent 可从健康接口查看最近任务、备份时间和更新状态。 |
 | `POST /devices/setup`、`POST /devices/setup/status` | 仅 owner。前者提交 base、可选 voice，返回含凭据的 url 与仅供查询的 setup_id。后者请求体仅传 setup_id，返回 state（waiting 附 expires_at、expired、unavailable 或 paired）。配对后返回 name、approved_at、online、audio_received。音频状态取当前进程中配对后收到的音频，不代表转写成功。 |
 | `GET /update`、`POST /update/check` | 查询状态、检查发行版。安装及回退由本人执行。重连后核对 operation.operation_id、target、state 与 current_version。 |
 
@@ -486,7 +486,7 @@ uv run --no-sync locket model-routes --probe organize
 ## 本地模型与数据库升级
 
 - 普通记忆语义排序先限定可读类型、来源、时间、标签和检索维度，再与关键词结果合并并分页。转写原文仅参与关键词检索。后台批量编码占用模型或编码器异常时，普通记忆查询使用关键词。
-- 语义检索开关仅控制是否使用模型。推荐模型需在控制台另行下载。指定 `[search].model_dir` 时使用本地绝对路径，目录包含独立的 `model.onnx` 和 `tokenizer.json`。CPU 编码器接收 int64 的 `input_ids`，可另接收 `attention_mask` 和 `token_type_ids`。首个输出为批量句向量或逐词元向量，后者按掩码平均。最多 256 个词元。
+- 语义检索开关仅控制是否使用模型。控制台应用推荐配置时会准备已启用的检索模型。指定 `[search].model_dir` 时使用本地绝对路径，目录包含独立的 `model.onnx` 和 `tokenizer.json`。CPU 编码器接收 int64 的 `input_ids`，可另接收 `attention_mask` 和 `token_type_ids`。首个输出为批量句向量或逐词元向量，后者按掩码平均。最多 256 个词元。
 - 先运行 `locket prepare-search <候选模型目录>` 验证并预建索引。该命令不会更改运行配置。修改目录并重启后切换，恢复原设置并重启可复用原索引。两个模型的索引会分别占用磁盘。配置错误时用关键词检索，模型不会自动上传或下载。
-- 本地转写可将 `[asr].model` 设置为兼容 faster-whisper 的本地目录绝对路径。声纹和语音合成可通过 `[speaker].model_url` 和 `[tts].model_url` 指定本地 sherpa-onnx 声纹文件与 VITS 目录。更换声纹模型可能需要重新登记。控制台可单独下载推荐的声纹及语音合成模型，接口为本人专用的 `POST /api/admin/audio_model/download`，参数 `kind` 为 `speaker` 或 `tts`。下载 TTS 模型需选择本地合成且已启用至少一个讲述通道。请使用可信模型并核对许可。
+- 本地转写可将 `[asr].model` 设置为兼容 faster-whisper 的本地目录绝对路径。声纹和语音合成可通过 `[speaker].model_url` 和 `[tts].model_url` 指定本地 sherpa-onnx 声纹文件与 VITS 目录。更换声纹模型可能需要重新登记。transcription 依赖 voiceprint，包含 mic、devices 间接选择的转写。转写启用期间 POST /api/admin/speaker 不接受 enabled=false。本人启用声纹组件时在后台准备所需模型。已有文件会复用，指定的本地路径缺失时不自动替换。GET /api/admin/features 的 components.voiceprint.model_state 为 missing、downloading、ready、local_missing 或 failed。本人可对已启用的 speaker 传 background=true 补齐缺失模型，下载失败可同步重试。接口为本人专用的 `POST /api/admin/audio_model/download`，参数 `kind` 为 `speaker` 或 `tts`。下载 TTS 模型需选择本地合成且已启用至少一个讲述通道。请使用可信模型并核对许可。
 - 数据库版本 36。旧程序可能无法正确识别新数据库。升级前停止其他版本的服务和本地 MCP 进程并备份。跨数据库版本回退时保留当前库，在新目录使用匹配版本的程序和升级前快照恢复。加密快照需要 SQLCipher 驱动和原始 `.dbkey`，恢复时可放在快照所在目录，或使用原数据目录下的 `backups/` 布局。密钥应单独保管。

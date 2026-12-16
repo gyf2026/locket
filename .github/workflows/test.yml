@@ -4,12 +4,69 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 19 * * *'  # 03:17 Asia/Shanghai
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.scope.outputs.backend }}
+      full: ${{ steps.scope.outputs.full }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+      web: ${{ steps.scope.outputs.web }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          backend=false full=false desktop=false web=false
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/paths"
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                docs/*.md|README*.md|CHANGELOG.md|.kiro/*.md|LICENSE|NOTICE) ;;
+                web-ui/public/locket-squirrel.png) web=true desktop=true ;;
+                web-ui/*|server/src/locket_server/web/*) web=true ;;
+                desktop/*) desktop=true ;;
+                install-recorder.*) desktop=true backend=true ;;
+                server/pyproject.toml|server/uv.lock)
+                  backend=true
+                  # A release version bump alone does not change dependencies.
+                  if ! git diff --quiet -I '^version = "[0-9]+\.[0-9]+\.[0-9]+"$' "$BASE" HEAD -- "$path"; then
+                    full=true
+                  fi ;;
+                server/.python-version|server/tests/conftest.py|*/app.py|*/config.py|*/store.py|*/updater.py|*/network.py) full=true ;;
+                server/*|skills/*|install.*|docker-compose.yml|locket.env.example) backend=true ;;
+                *) full=true ;;
+              esac
+            done < "$RUNNER_TEMP/paths"
+          else
+            full=true
+          fi
+          if $full; then backend=true desktop=true web=true; fi
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+          echo "web=$web" >> "$GITHUB_OUTPUT"
+      - name: Check release documentation
+        run: |
+          test -s README.md && test -s README.zh-CN.md
+          for file in README.md README.zh-CN.md; do
+            grep -Fq 'gyf2026/locket/main/install.sh | sh' "$file"
+            grep -Fq 'gyf2026/locket/main/install.ps1 | iex' "$file"
+          done
+
   pytest:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -27,11 +84,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --group dev
       - name: Run tests
-        run: uv run --no-sync pytest -q
+        shell: bash
+        run: |
+          tests=()
+          if [[ "$RUNNER_OS" != Linux && "${{ needs.changes.outputs.full }}" != true ]]; then
+            tests=(tests/test_{access,autostart,client_detect,config,install_scripts,network,runtime,updater}.py)
+          fi
+          uv run --no-sync pytest -q --durations=15 "${tests[@]}"
         env:
           PYTHONUTF8: "1"
 
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -48,8 +113,19 @@ jobs:
         working-directory: web-ui
       - run: npm run build
         working-directory: web-ui
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - name: Check built pages and API contracts
+        working-directory: server
+        run: |
+          uv sync --locked --group dev
+          uv run --no-sync pytest -q tests/test_web.py tests/test_error_contract.py tests/test_pagination_contract.py
 
   desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       matrix:

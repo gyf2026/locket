@@ -95,7 +95,7 @@ export function kindLabel(kind: string, t: TranslateFn): string {
 
 export function speakerName(item: Pick<MemoryItem, "speaker" | "speaker_label">, t: TranslateFn): string {
   const label = item.speaker_label || "";
-  if (label.startsWith("speaker:")) return t("说话人 {0}", label.slice(8));
+  if (label.startsWith("speaker:")) return t("说话人{0}", label.slice(8));
   if (label.startsWith("person:")) return label.slice(7);
   if (item.speaker === "me") return t("我");
   if (item.speaker === "other") return t("他人");

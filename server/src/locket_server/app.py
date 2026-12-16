@@ -156,7 +156,8 @@ class Runtime:
             summary = model_routes.route(new, "summary", chat)
             organizer = model_routes.route(new, "organize", chat)
         labeler = self.ingest.pipeline.labeler
-        if new.speaker != old.speaker or selected != self.selected or new.models_dir != old.models_dir:
+        if (new.speaker != old.speaker or selected != self.selected or new.models_dir != old.models_dir
+                or (labeler is None and "voiceprint" in selected)):
             labeler = build_labeler(new, self.store) if "voiceprint" in selected else None
         candidate = None
         if new.search.model_dir != old.search.model_dir:
@@ -342,8 +343,8 @@ def build_semantic(cfg: Config, store: Store) -> SemanticSearch:
 
 
 def build_labeler(cfg: Config, store: Store) -> SpeakerLabeler | None:
-    """配置关闭时不标注。打开时,没有录入声纹也不加载模型、不下载。"""
-    if not cfg.speaker.enabled or not features.installed(cfg, "voiceprint"):
+    """转写需要说话人区分，未登记声纹时使用临时编号。"""
+    if not features.installed(cfg, "voiceprint"):
         return None
     return SpeakerLabeler(store, SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url), cfg.speaker.threshold)
 

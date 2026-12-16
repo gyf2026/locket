@@ -113,7 +113,7 @@ def download_audio(cfg, kind, lock):
         raise InvalidInput("已有语音模型正在下载")
     try:
         if kind == "speaker":
-            target = speaker.SherpaEmbedder(cfg.models_dir, url).path
+            target = speaker.model_path(cfg.models_dir, url)
             speaker.ensure_model(target, url, mirror=cfg.asr.mirror)
         else:
             target = tts.ensure_model(cfg.models_dir, url, mirror=cfg.updates.mirror)

@@ -47,12 +47,21 @@ async function runningServer(send, config, backend, version) {
 }
 
 // Never stop a process based on a PID reported over HTTP alone.
-async function stopManaged(backend, pid, port = 8765) {
+async function checkListener(backend, port, stopPid = null) {
+  const stop = stopPid !== null;
+  let pid = stopPid;
   const opts = { windowsHide: true, timeout: 20000 };
   if (process.platform === "win32") {
     const script = `
       $ErrorActionPreference = 'Stop'
       $id = [int]$env:LOCKET_STOP_PID
+      if (!$id) {
+        $owners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$env:LOCKET_STOP_PORT) |
+          Where-Object { $_.LocalAddress -in @('127.0.0.1','0.0.0.0','::') } |
+          Select-Object -ExpandProperty OwningProcess -Unique)
+        if ($owners.Count -ne 1) { throw 'No unique Locket listener' }
+        $id = $owners[0]
+      }
       $proc = Get-Process -Id $id
       $listener = Get-NetTCPConnection -State Listen -LocalPort ([int]$env:LOCKET_STOP_PORT) -OwningProcess $id
       $child = Get-CimInstance Win32_Process -Filter "ProcessId = $id"
@@ -66,21 +75,36 @@ async function stopManaged(backend, pid, port = 8765) {
           ($child.ExecutablePath -notin $allowed -and $parent.ExecutablePath -notin $allowed)) {
         throw 'Unexpected Locket server process'
       }
-      $proc.Kill()
-      if (!$proc.WaitForExit(10000)) { throw 'Server did not stop' }
+      ${stop ? `$proc.Kill()
+      if (!$proc.WaitForExit(10000)) { throw 'Server did not stop' }` : ""}
     `;
     await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-      ...opts, env: { ...process.env, LOCKET_STOP_PID: String(pid), LOCKET_STOP_PORT: String(port), LOCKET_STOP_EXE: backend.command },
+      ...opts, env: { ...process.env, LOCKET_STOP_PID: String(pid ?? 0), LOCKET_STOP_PORT: String(port), LOCKET_STOP_EXE: backend.command },
     });
   } else if (process.platform === "darwin") {
+    if (!stop) {
+      const { stdout } = await exec("/usr/sbin/lsof", ["-nP", "-iTCP:" + port, "-sTCP:LISTEN", "-t"], opts);
+      const owners = [...new Set(stdout.trim().split("\n"))];
+      if (owners.length !== 1 || !/^[1-9]\d+$/.test(owners[0])) throw new Error(notManaged);
+      pid = Number(owners[0]);
+    }
     const inspect = async args => (await exec("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), ...args], opts)).stdout;
     const cwd = await inspect(["-d", "cwd", "-Fn"]);
     const listener = await inspect(["-iTCP:" + port, "-sTCP:LISTEN", "-Fp"]);
     const cmd = await exec("/bin/ps", ["-ww", "-p", String(pid), "-o", "command="], opts);
     if (!cwd.split("\n").includes("n" + await fs.realpath(backend.cwd)) || !listener.includes("p" + pid)
         || !cmd.stdout.includes("-m locket_server serve --no-browser")) throw new Error(notManaged);
-    process.kill(pid, "SIGTERM");
+    if (stop) process.kill(pid, "SIGTERM");
   } else throw new Error(notManaged);
+}
+
+async function verifyManagedListener(backend, port = 8765) {
+  await checkListener(backend, port);
+}
+
+async function stopManaged(backend, pid, port = 8765) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(notManaged);
+  await checkListener(backend, port, pid);
   for (let i = 0; i < 150; i++) {
     try { process.kill(pid, 0); } catch (e) { if (e.code === "ESRCH") return; throw e; }
     await sleep(200);
@@ -142,4 +166,4 @@ async function reinstall({ send, config, storage, resources, info, confirm, prog
   return { reinstalled: true, state };
 }
 
-module.exports = { legacyUpgrade, managedDirectory, replaceManaged, runningServer, stopManaged, reinstall };
+module.exports = { verifyManagedListener, legacyUpgrade, managedDirectory, replaceManaged, runningServer, stopManaged, reinstall };

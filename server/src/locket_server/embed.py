@@ -182,7 +182,7 @@ class SemanticSearch:
                 self._present = presence
             else:
                 from importlib.util import find_spec
-                self._present = is_present if find_spec("fastembed") else lambda _: False
+                self._present = lambda root: find_spec("fastembed") is not None and is_present(root)
             if embedder is not None:
                 self._resource = LazyResource(lambda: embedder, enabled=enabled)
             else:

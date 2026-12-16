@@ -30,7 +30,7 @@ For example, after one assistant reports a design decision and Locket organizes 
 | **OS & Deployment** | **macOS** (Apple Silicon / Intel native), **Windows 11** (native logon background service without console window), **Linux** (systemd user service), **Docker** (cross-platform compose deployment) |
 | **Releases & Auto-Update** | Official GitHub Releases starting at **`v1.0.0`**. Native deployments check GitHub every 6h and support **one-click update** in the TopBar / **System** page (SHA-256 verification, pre-update backup, retained rollback snapshots; preserves `data/`, `locket.toml`, `.env`, `.venv/`, local models; optional mirror prefix). Docker deployments display the `docker compose` upgrade command. |
 | **Audio Inputs** | Laptop mic (`sources.mic.auto_start` defaults to `false`, opt-in), phone browser (QR code over HTTPS), xiaozhi official firmware & ESP32-S3 Cube recording firmware, custom PCM WebSocket (`/ws/audio`), audio file ingestion; supports simultaneous sources, **per-input pause**, and **automatic overlap deduplication** (`heard_by`) |
-| **Speech & Voiceprint** | On-demand local ASR from the Speech Recognition page: **SenseVoiceSmall-int8** (Mandarin/Cantonese/English/Japanese/Korean) or **Faster Whisper** models, plus opt-in cloud ASR; local **CAM++** speaker recognition with both general and device-specific voice samples |
+| **Speech & Voiceprint** | Transcription scenarios automatically prepare local ASR and speaker labeling. Options include **SenseVoiceSmall-int8** (Mandarin/Cantonese/English/Japanese/Korean) or **Faster Whisper** models, plus opt-in cloud ASR; local **CAM++** speaker recognition with both general and device-specific voice samples |
 | **Models & search** | Use compatible local or cloud language models by task. Keyword search works independently. Semantic search accepts the recommended encoder or a compatible local ONNX directory. |
 | **Supported MCP Clients** | Guided setup for **Kiro, Claude Code, Cursor, VS Code, Codex, Antigravity, WorkBuddy, Doubao Work, Xiaodou, Muse, OpenClaw, DeepSeek Harness, Hermes, Windsurf, Trae, Gemini CLI, Cherry Studio**, plus **universal Streamable HTTP & stdio** MCP instructions |
 | **Cross-Client Sync & Safety** | Granular per-category read/write scopes + `delete:own` vs. `admin` + `delete:any`; repository fingerprint normalization & event-time replay (`occurred_at`); pre-storage redaction of secrets/tokens/code blocks; live push of **global instructions / per-agent prompts / sync rules** via `_locket_update`; **on-demand reads** and an initial baseline for connections with `sync:initial` or `admin` |
@@ -43,7 +43,7 @@ For example, after one assistant reports a design decision and Locket organizes 
 - **On-demand reads on first connection.** Agents without baseline access query only what the current task needs. Connections with write scopes get a separate one-time task to report missing local items completed within the connection’s backfill window (30 days by default). Grant `sync:initial` for one baseline. The server removes it on acknowledgement. Existing `admin` grants still work.
 - **Resume a project.** `get_handoff` resolves repository fingerprints without calling a language model. Review one requirement at a time in the console. Handoffs distinguish owner-reviewed current requirements from items awaiting review. Check conditions before retrying a previously failed approach. See [handoff fields](docs/API_CONTRACT.md#开发项目交接).
 - **Check facts against their sources.** Ordinary reports enter the organization queue. Accepted structured items from project-restricted connections become proposals directly. Check the origin and evidence before treating a fact as personally confirmed.
-- **Choose inputs and outputs independently.** Recording, speaker identification, directory metadata and narration are separate options. Pairing a recorder leaves narration off.
+- **Choose inputs and outputs independently.** Transcription always includes speaker labeling. Unmatched voices get numbers within each recording. Voice enrollment, recording, directory metadata and narration remain separate choices. Pairing a recorder leaves narration off.
 
 ## What It Does
 
@@ -90,13 +90,13 @@ In the material rules editor, customize **Project organization and consolidation
 
 1. Download **Locket Recorder** from [GitHub Releases](https://github.com/gyf2026/locket/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
 2. Select **Start and connect to local server**. If Locket is already running locally, the recorder connects to it. Otherwise select **Install & start**. The recorder downloads the official backend for your system, verifies its checksum, and starts it on `127.0.0.1:8765`.
-3. Open the local console at [localhost:8765](http://localhost:8765/) to configure transcription, organization, or Agent connections. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
+3. Open the console from the recorder to configure transcription, organization, or Agent connections. When Funnel is enabled, the recorder can pair automatically with the local server it installed. If a console password is set, sign in through the browser. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
 
 ### Remote and cloud deployment
 
 1. Install and start the backend on the host. Use the native backend installer below, or follow the [Docker instructions](#docker).
 2. Open the console through an address reachable from your devices. For remote access, configure Tailscale or an HTTPS reverse proxy. Before exposing the service publicly, enable [Public Access Protection](#public-access-protection).
-3. To connect a desktop recorder, go to **Console → Features → Terminals → Add device → Add Mac** or **Add Windows**, select the reachable address, and generate a one-time authorization link. Paste it into **Connect to another device** in Locket Recorder. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
+3. To connect a desktop recorder, go to **Console → Features → Terminals → Add device → Add Mac** or **Add Windows**, and generate a one-time authorization link. If several connection methods appear, choose one the device can reach. Paste it into **Connect to another device** in Locket Recorder. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
 
 ### Native backend installer
 
@@ -168,7 +168,7 @@ uv run --no-sync locket serve
 
 ### Optional components
 
-The commands above install the core service. For meeting transcription, run `uv run --no-sync locket features --scenes agent meetings --install` in `server`, restart the service, then select a local model or configure cloud transcription. Add `--enable mic` for a host microphone (Linux also needs `libportaudio2`). Add `--semantic-runtime` for semantic search. Model downloads are separate.
+The commands above install the core service. For meeting transcription, run `uv run --no-sync locket features --scenes agent meetings --install` in `server`, restart the service, then select a local model or configure cloud transcription. Add `--enable mic` for a host microphone (Linux also needs `libportaudio2`). Add `--semantic-runtime` for semantic search. This CLI command installs runtimes only. Apply the recommended settings in the console to prepare missing models.
 
 Narration defaults to off. Enable the console or individual approved ESP32 devices separately. Console playback works independently of recording and voiceprints. Pairing a device leaves narration off. Inspect selections with `uv run --no-sync locket features` and task endpoints with `uv run --no-sync locket model-routes`.
 

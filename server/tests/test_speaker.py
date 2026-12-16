@@ -93,7 +93,8 @@ def test_short_utterance_absorbed() -> None:
 
 def test_labeler_without_voiceprint(store: Store) -> None:
     lab = SpeakerLabeler(store, FakeEmbedder(), 0.7)
-    assert lab.label(tone(MY_HZ, 2), Transcript("你好", "zh")) is None
+    assert lab.label(tone(MY_HZ, 2), Transcript("你好", "zh"))[0].speaker_label == "speaker:1"
+    assert lab.label(tone(MY_HZ, 2) + tone(OTHER_HZ, 2), Transcript("多人", "zh")) is None
     assert lab.describe() == "on"
 
 
@@ -236,3 +237,16 @@ def test_short_named_turn_is_not_absorbed(store: Store) -> None:
     words = (Word(0.1, 1.5, "谁负责"), Word(2.8, 3.1, "我来"))
     result = lab.label(tone(MY_HZ, 2) + tone(OTHER_HZ, 2), Transcript("谁负责我来", "zh", words))
     assert result and [(u.text, u.speaker_label) for u in result] == [("谁负责", None), ("我来", "person:小李")]
+
+
+def test_uploaded_turns_keep_numbers_per_device_and_session(store: Store) -> None:
+    from locket_server.summarize import Summarizer
+    ingest = Ingest(store, FakeASR("甲乙丙丁戊"), labeler=SpeakerLabeler(store, FakeEmbedder(), 0.7))
+    for offset, source, hz in [(0, "a", MY_HZ), (3, "a", OTHER_HZ), (6, "a", MY_HZ),
+                               (9, "b", OTHER_HZ), (90, "a", OTHER_HZ)]:
+        ingest.pipeline.store_recording(source, str(offset), tone(hz, 2), T0 + timedelta(seconds=offset))
+    ingest.shutdown()
+    items = store.recent(120, now=T0 + timedelta(seconds=120))
+    assert [i.speaker_label for i in items] == ["speaker:1", "speaker:2", "speaker:1", "speaker:1", "speaker:1"]
+    prompt = Summarizer(store, None, UTC)._format_segments(store.segments_after(0, for_summary=True))
+    assert "说话人1] 甲" in prompt and "说话人2] 乙" in prompt

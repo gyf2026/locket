@@ -57,8 +57,9 @@ def test_core_and_selection(cfg, monkeypatch):
         assert not rt.ingest.pipeline.enabled
         assert client.post("/api/admin/narrate", json={"text": "hi"}, headers={"X-Locket-Admin": "1"}).status_code == 400
     chosen = Selection(("meetings", "conversation"), ("transcription",))
-    assert chosen.resolve(cfg) == {"transcription", "devices"}
-    assert replace(chosen, scenes=()).resolve(cfg) == {"transcription"}
+    assert chosen.resolve(cfg) == {"transcription", "devices", "voiceprint"}
+    assert chosen.resolve(replace(cfg, speaker=replace(cfg.speaker, enabled=False))) == {"transcription", "devices", "voiceprint"}
+    assert replace(chosen, scenes=()).resolve(cfg) == {"transcription", "voiceprint"}
     assert Selection(("library",)).resolve(cfg) == {"images"}
     assert Selection((), (), ("desktop",)).resolve(cfg) == {"tts"}
 
@@ -291,7 +292,7 @@ def test_m1_core_plus_semantic_status_lazy_and_keyword_fallback(cfg, monkeypatch
         rt.store.close()
 
 
-def test_m1_transcription_mic_voiceprint_independent_combinations(cfg, monkeypatch):
+def test_transcription_requires_voiceprint_even_via_mic(cfg, monkeypatch):
     class ReleaseASR(FakeASR):
         def __init__(self):
             super().__init__(["ok"])
@@ -328,15 +329,15 @@ def test_m1_transcription_mic_voiceprint_independent_combinations(cfg, monkeypat
     base = load_config(cfg.config_path)
     rt = build_runtime(base, asr=asr_instance)
     try:
-        # 1) Transcription only (no mic, no voiceprint)
+        # 1) Transcription includes speaker processing without enabling capture
         rt.apply(replace(base, features=Selection((), ("transcription",))))
-        assert rt.enabled("transcription") and not rt.enabled("mic") and not rt.enabled("voiceprint")
-        assert rt.ingest.pipeline.enabled and rt.ingest.pipeline.labeler is None
+        assert rt.enabled("transcription") and not rt.enabled("mic") and rt.enabled("voiceprint")
+        assert rt.ingest.pipeline.enabled and rt.ingest.pipeline.labeler is not None
         assert not rt.effective_mic().enabled
 
-        # 2) Mic independently adds transcription requirement, without voiceprint
+        # 2) Mic brings both dependencies
         rt.apply(replace(base, features=Selection((), ("mic",))))
-        assert rt.enabled("transcription") and rt.enabled("mic") and not rt.enabled("voiceprint")
+        assert rt.enabled("transcription") and rt.enabled("mic") and rt.enabled("voiceprint")
         assert rt.effective_mic().enabled
 
         # 3) Voiceprint independently without transcription or mic
@@ -345,14 +346,16 @@ def test_m1_transcription_mic_voiceprint_independent_combinations(cfg, monkeypat
         assert not rt.ingest.pipeline.enabled and rt.ingest.pipeline.labeler is not None
         assert asr_instance.released is True
 
-        # 4) Transcription + voiceprint, then drop voiceprint -> embedder released cleanly
+        # 4) Transcription + voiceprint, then drop both -> embedder released cleanly
         asr_instance.released = False
         rt.apply(replace(base, features=Selection((), ("transcription", "voiceprint"))))
         assert rt.enabled("transcription") and rt.enabled("voiceprint") and rt.ingest.pipeline.labeler is not None
         rt.apply(replace(base, features=Selection((), ("transcription",))))
+        assert rt.enabled("voiceprint") and rt.ingest.pipeline.labeler is not None
+        assert rt.enabled("transcription") and asr_instance.released is False
+        rt.apply(replace(base, features=Selection((), ())))
         assert not rt.enabled("voiceprint") and rt.ingest.pipeline.labeler is None
         assert embedder.released is True
-        assert rt.enabled("transcription") and asr_instance.released is False
     finally:
         rt.ingest.shutdown()
         rt.store.close()

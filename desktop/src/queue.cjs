@@ -17,7 +17,9 @@ function partition(root, server, identity) {
 
 class UploadQueue {
   constructor(root, config, send, onStatus, options = {}) {
-    const identity = config.recording_token && config.name ? `device:${config.name}` : `token:${config.recording_token || "local"}`;
+    // Enabling Funnel changes credentials while the existing local queue stays on this machine.
+    const identity = config.managedLocal ? "token:local"
+      : config.recording_token && config.name ? `device:${config.name}` : `token:${config.recording_token || "local"}`;
     this.dir = partition(root, config.server, identity);
     this.legacyDir = partition(root, config.server, config.recording_token || "local");
     this.failedDir = path.join(this.dir, "failed");
