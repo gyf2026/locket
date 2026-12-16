@@ -672,7 +672,16 @@ test("desktop launches leave host and microphone settings to the backend", () =>
 test("Windows taskbar and shortcuts share the recorder identity", async () => {
   const main = await readFile(join(__dirname, "../src/main.cjs"), "utf8");
   const installer = await readFile(join(__dirname, "../windows-installer.iss"), "utf8");
-  assert.ok(main.includes('app.setAppUserModelId("com.locket.recorder")'));
+  const { appId, setTaskbarIcon } = require("../src/windows-icons.cjs");
+  assert.equal(appId, "com.locket.recorder");
+  assert.ok(main.includes("app.setAppUserModelId(windowsIcons.appId)"));
+  const calls = [];
+  const icon = "C:\\Test Folder\\locket-taskbar-v2.ico";
+  setTaskbarIcon({
+    setAppDetails: details => calls.push([details.appId, details.appIconPath]),
+    setIcon: value => calls.push(value),
+  }, icon, "C:\\Test Folder\\Locket Recorder.exe");
+  assert.deepEqual(calls, [[appId, icon], icon]);
   assert.equal(installer.match(/AppUserModelID: "com\.locket\.recorder"/g)?.length, 2);
   assert.ok(main.includes('shell.openExternal("ms-settings:appsfeatures")'));
 });

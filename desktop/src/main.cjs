@@ -31,7 +31,8 @@ const SCHEME = "locket-recorder";
 const HOME = `${SCHEME}://app/index.html`;
 const LOCAL_SERVER = "http://127.0.0.1:8765";
 const FILES = new Set(["/index.html", "/locket.png", "/style.css", "/i18n.js", "/clip-time.js", "/renderer.js", "/pcm.js"]);
-if (process.platform === "win32") app.setAppUserModelId("com.locket.recorder");
+const windowsIcons = process.platform === "win32" ? require("./windows-icons.cjs") : null;
+if (windowsIcons) app.setAppUserModelId(windowsIcons.appId);
 const ICON = path.join(__dirname, "locket.png");
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
@@ -834,18 +835,26 @@ async function initialize() {
 
   await loadSaved();
   registerIpc();
+  const taskbarIcon = windowsIcons && app.isPackaged
+    ? await windowsIcons.prepareWindowsIcon({
+      app, shell, execPath: process.execPath, installed: !isWindowsPortableInstall(process.execPath),
+    }).catch(error => console.warn("Could not prepare Windows icon:", error.message))
+    : null;
   window = new BrowserWindow({
+    show: !taskbarIcon,
     width: 580, height: 560, minWidth: 470, minHeight: 430,
-    title: "Locket 录音客户端", icon: ICON,
+    title: "Locket 录音客户端", icon: taskbarIcon || ICON,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
     },
   });
-  if (process.platform === "win32" && app.isPackaged) {
-    await require("./windows-icons.cjs").configureWindowsIcons({
-      app, shell, window, execPath: process.execPath, installed: !isWindowsPortableInstall(process.execPath),
-    }).catch(error => console.warn("Could not update Windows icons:", error.message));
+  if (taskbarIcon) {
+    try {
+      windowsIcons.setTaskbarIcon(window, taskbarIcon, process.execPath);
+    } catch (error) {
+      console.warn("Could not update Windows taskbar icon:", error.message);
+    }
   }
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", event => event.preventDefault());
@@ -871,6 +880,7 @@ async function initialize() {
     });
   });
   createTray();
+  if (taskbarIcon) window.show();
   await window.loadURL(HOME);
   setInterval(() => { if (queue) void queue.pump().catch(() => {}); }, 2_000).unref();
   setInterval(() => { void checkHealth(); }, HEALTH_CHECK_MS).unref();

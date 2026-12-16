@@ -57,11 +57,54 @@ function Wait-RecorderWindow([System.Diagnostics.Process]$App, [bool]$Visible) {
     throw "Recorder window visibility did not become $Visible (handle $($App.MainWindowHandle))"
 }
 
+# Read the actual window's large icon. Checking the .lnk alone misses a stale taskbar icon.
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class LocketWindowIcons {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr SendMessage(IntPtr window, int message, IntPtr key, IntPtr data);
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr LoadImage(IntPtr module, string file, int type, int width, int height, int flags);
+    [DllImport("user32.dll")]
+    public static extern bool DestroyIcon(IntPtr icon);
+}
+'@
+function Assert-RecorderTaskbarIcon([System.Diagnostics.Process]$App) {
+    $App.Refresh()
+    $handle = [LocketWindowIcons]::SendMessage($App.MainWindowHandle, 0x007F, [IntPtr]1, [IntPtr]::Zero)
+    if ($handle -eq [IntPtr]::Zero) { throw 'Missing WM_GETICON ICON_BIG' }
+    $size = [LocketWindowIcons]::GetSystemMetrics(11)
+    $file = (Resolve-Path (Join-Path $PSScriptRoot '..\icons\locket.ico')).Path
+    $reference = [LocketWindowIcons]::LoadImage([IntPtr]::Zero, $file, 1, $size, $size, 0x10)
+    if ($reference -eq [IntPtr]::Zero) { throw 'Failed to load reference squirrel icon' }
+    $actual = [Drawing.Icon]::FromHandle($handle).ToBitmap()
+    $expected = [Drawing.Icon]::FromHandle($reference).ToBitmap()
+    try {
+        if ($actual.Width -ne $size -or $actual.Height -ne $size) { throw "Unexpected taskbar icon size: $($actual.Size)" }
+        for ($x = 0; $x -lt $size; $x++) {
+            for ($y = 0; $y -lt $size; $y++) {
+                if ($actual.GetPixel($x, $y).ToArgb() -ne $expected.GetPixel($x, $y).ToArgb()) {
+                    throw "Unexpected taskbar icon pixel at $x,$y"
+                }
+            }
+        }
+    } finally {
+        $expected.Dispose()
+        $actual.Dispose()
+        [void][LocketWindowIcons]::DestroyIcon($reference)
+    }
+}
+
 # Simulate an existing installation missing the desktop shortcut before an ASAR update.
 Remove-Item -LiteralPath $desktopLink
 $app = Start-Process -FilePath $binary -PassThru
 try {
     Wait-RecorderWindow $app $true
+    Assert-RecorderTaskbarIcon $app
     for ($i = 0; $i -lt 50 -and !(Test-Path -LiteralPath $desktopLink); $i++) { Start-Sleep -Milliseconds 100 }
     foreach ($link in @($desktopLink, $startLink)) {
         $shortcut = $shell.CreateShortcut($link)
@@ -75,6 +118,7 @@ try {
     Wait-RecorderWindow $app $false
     Start-Process -FilePath $binary | Out-Null
     Wait-RecorderWindow $app $true
+    Assert-RecorderTaskbarIcon $app
     Write-Output 'Verified tray close and second launch restored the same recorder process.'
 
     # Exercise the terminal update with the packaged installer and no network.
