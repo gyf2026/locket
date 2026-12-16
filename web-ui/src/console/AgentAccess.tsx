@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "../components/Button";
+import { CheckboxRow } from "../components/CheckboxRow";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
@@ -252,22 +253,13 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
                 </select>
               </label>
             </div>
-            <label className="flex gap-2 font-medium">
-              <input
-                type="checkbox"
-                disabled={admin(edit)}
-                checked={edit.projects !== null}
-                onChange={(e) =>
-                  setEdit({ ...edit, projects: e.target.checked ? {} : null })
-                }
-              />
-              {admin(edit)
-                ? l(
-                    "限制项目前请先移除 admin",
-                    "Remove admin before restricting projects",
-                  )
-                : l("仅允许指定项目", "Restrict to selected projects")}
-            </label>
+            <CheckboxRow
+              checked={edit.projects !== null}
+              disabled={Boolean(admin(edit))}
+              disabledReason={admin(edit) ? l("限制项目前请先移除 admin", "Remove admin before restricting projects") : undefined}
+              onChange={(checked) => setEdit({ ...edit, projects: checked ? {} : null })}
+              label={l("仅允许指定项目", "Restrict to selected projects")}
+            />
             {edit.projects !== null && (
               <>
                 <p>
@@ -277,6 +269,10 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
                   )}
                 </p>
                 <div className="max-h-64 overflow-auto">
+                  {data.projects.length === 0 && (
+                    <p>{l("暂无项目。可在「新增事实」中填写项目名称，保存后回来授权。",
+                      "No projects yet. Enter a project name in Add fact, save it, then return to grant access.")}</p>
+                  )}
                   {data.projects.map((p) => (
                     <label
                       key={p.id}
@@ -376,19 +372,14 @@ export function FactSharing({ id }: { id: number }) {
           }
         >
           <div className="space-y-3 text-sm">
-            <label className="flex gap-2">
-              <input
-                type="checkbox"
-                checked={state.tokens === null}
-                onChange={(e) =>
-                  set({ ...state, tokens: e.target.checked ? null : [] })
-                }
-              />
-              {l(
+            <CheckboxRow
+              checked={state.tokens === null}
+              onChange={(checked) => set({ ...state, tokens: checked ? null : [] })}
+              label={l(
                 "沿用分类和项目权限",
                 "Follow category and project permissions",
               )}
-            </label>
+            />
             {state.tokens !== null && (
               <>
                 <p>
@@ -398,21 +389,19 @@ export function FactSharing({ id }: { id: number }) {
                   )}
                 </p>
                 {state.agents.map((a) => (
-                  <label key={a.id} className="flex gap-2">
-                    <input
-                      type="checkbox"
-                      checked={state.tokens?.includes(a.id)}
-                      onChange={(e) =>
-                        set({
-                          ...state,
-                          tokens: e.target.checked
-                            ? [...(state.tokens || []), a.id]
-                            : (state.tokens || []).filter((i) => i !== a.id),
-                        })
-                      }
-                    />
-                    {a.name}
-                  </label>
+                  <CheckboxRow
+                    key={a.id}
+                    checked={Boolean(state.tokens?.includes(a.id))}
+                    onChange={(checked) =>
+                      set({
+                        ...state,
+                        tokens: checked
+                          ? [...(state.tokens || []), a.id]
+                          : (state.tokens || []).filter((i) => i !== a.id),
+                      })
+                    }
+                    label={a.name}
+                  />
                 ))}
               </>
             )}

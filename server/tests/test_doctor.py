@@ -195,3 +195,22 @@ def test_cli_doctor_and_init_message(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     code, out = run_cli(["doctor"])
     assert code == 0 and "体检结果:" in out
+
+
+def test_agent_only_skips_unrelated_checks(tmp_path):
+    path = tmp_path / "locket.toml"
+    path.write_text('[features]\nscenes=["agent"]\n')
+    cfg = load_config(path)
+    store = Store(cfg.db_path, cfg.audio_dir)
+    calls = []
+    try:
+        def devices():
+            calls.append(True)
+            return []
+        report = run_doctor(cfg, store, device_lister=devices)
+        assert not calls and not report["summary"]["warn"]
+        assert not {"mic", "asr", "search", "llm"} & {i["id"] for i in report["checks"]}
+        run_doctor(cfg, store, device_lister=devices, full=True)
+        assert calls == [True]
+    finally:
+        store.close()

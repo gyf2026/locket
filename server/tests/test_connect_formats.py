@@ -82,7 +82,7 @@ def test_claude_desktop_stdio_keeps_uv() -> None:
     entry = _json(s)["mcpServers"]["locket"]
     assert entry == {
         "command": "uv",
-        "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
+        "args": ["run", "--no-sync", "--directory", str(SERVER_DIR), "locket", "mcp"],
         "env": {"LOCKET_TOKEN": TOKEN},
     }
 
@@ -94,7 +94,7 @@ def test_codex_local_stdio_toml_has_command_args_env() -> None:
         "mcp_servers": {
             "locket": {
                 "command": "uv",
-                "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
+                "args": ["run", "--no-sync", "--directory", str(SERVER_DIR), "locket", "mcp"],
                 "env": {"LOCKET_TOKEN": TOKEN},
             }
         }

@@ -12,6 +12,14 @@ CREATE TABLE IF NOT EXISTS agent_access (
  token_id INTEGER PRIMARY KEY REFERENCES tokens(id) ON DELETE CASCADE,
  paused_until TEXT, expires_at TEXT, projects TEXT, revision INTEGER NOT NULL DEFAULT 0, last_used TEXT
 );
+CREATE TABLE IF NOT EXISTS agent_verified (
+ token INTEGER PRIMARY KEY REFERENCES tokens(id) ON DELETE CASCADE, revision INTEGER,
+ first_at TEXT, policy TEXT, tools TEXT);
+CREATE TRIGGER IF NOT EXISTS agent_rotated AFTER UPDATE OF hash ON tokens WHEN OLD.hash<>NEW.hash BEGIN
+ DELETE FROM agent_verified WHERE token=NEW.id;
+ INSERT INTO agent_access(token_id,revision) VALUES(NEW.id,1)
+ ON CONFLICT(token_id) DO UPDATE SET revision=revision+1;
+END;
 CREATE TABLE IF NOT EXISTS agent_calls (
  id INTEGER PRIMARY KEY, token_id INTEGER NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
  at TEXT NOT NULL, tool TEXT NOT NULL, outcome TEXT NOT NULL, resource TEXT NOT NULL DEFAULT ''
@@ -58,7 +66,7 @@ def read_principal(store, digest):
                      expires_at=r["expires_at"], revision=r["revision"] or 0)
 
 
-def record(store, p, tool, outcome, resource=""):
+def record(store, p, tool, outcome, resource="", policy=None):
     if p.token_id is None:
         return
     now = utcnow()
@@ -68,6 +76,16 @@ def record(store, p, tool, outcome, resource=""):
                   (to_iso(now), tool, outcome, resource, p.token_id, p.name))
         c.execute("INSERT INTO agent_access(token_id,last_used) SELECT id,? FROM tokens WHERE id=? AND name=?"
                   " ON CONFLICT(token_id) DO UPDATE SET last_used=excluded.last_used", (to_iso(now), p.token_id, p.name))
+        if outcome == "ok" and c.execute(
+                "SELECT 1 FROM tokens t JOIN agent_access a ON a.token_id=t.id WHERE t.id=? AND t.name=?"
+                " AND t.revoked_at IS NULL AND a.revision=?", (p.token_id, p.name, p.revision)).fetchone():
+            row = c.execute("SELECT * FROM agent_verified WHERE token=? AND revision=?", (p.token_id, p.revision)).fetchone()
+            tools = set(json.loads(row["tools"])) if row else set()
+            if tool not in ("get_my_permissions", "policy_resource", "instructions_resource"):
+                tools.add(tool)
+            c.execute("INSERT OR REPLACE INTO agent_verified VALUES(?,?,?,?,?)",
+                      (p.token_id, p.revision, row["first_at"] if row else to_iso(now),
+                       policy or (row["policy"] if row else None), json.dumps(sorted(tools))))
         c.execute("DELETE FROM agent_calls WHERE at < ?", (to_iso(now - timedelta(days=30)),))
 
 
@@ -106,13 +124,7 @@ def controls(admin, p, body, *, write=False):
             if "projects" in body:
                 projects = body["projects"]
                 if projects is not None:
-                    if "admin" in row["scopes"].split(","):
-                        raise InvalidInput("请先取消全局管理权限")
-                    if not isinstance(projects, dict) or len(projects) > 500:
-                        raise InvalidInput("项目范围无效")
-                    valid = {str(r[0]) for r in c.execute("SELECT id FROM ctx_entities WHERE kind='project' AND status='active'")}
-                    if any(k not in valid or v not in ("read", "write") for k, v in projects.items()):
-                        raise InvalidInput("项目已变更，请刷新")
+                    validate_projects(c, row["scopes"].split(","), projects)
                 new["projects"] = None if projects is None else json.dumps(projects, sort_keys=True)
             if new != old:
                 c.execute("INSERT INTO agent_access(token_id,paused_until,expires_at,projects,revision) VALUES(?,?,?,?,1) ON CONFLICT(token_id) DO UPDATE SET"
@@ -189,3 +201,35 @@ def sharing(admin, p, body, *, write=False):
     return {"tokens": [r[0] for r in store._query("SELECT token_id FROM ctx_fact_grants WHERE fact_id=?", (fid,))]
             if restricted else None, "agents": [dict(r) for r in store._query(
                 "SELECT id,name FROM tokens WHERE revoked_at IS NULL AND ','||scopes||',' NOT LIKE '%,owner,%'")]}
+
+
+def verification(store, name):
+    """Bindings and successful calls are separate evidence, scoped to the current credential."""
+    row = store._query(
+        "SELECT t.hash,t.id,t.client,b.config_token_hash=t.hash AS configured,v.first_at,v.policy,v.tools,"
+        " v.revision,coalesce(a.revision,0) AS current_revision FROM tokens t"
+        " LEFT JOIN local_mcp_bindings b ON b.token_id=t.id LEFT JOIN agent_access a ON a.token_id=t.id"
+        " LEFT JOIN agent_verified v ON v.token=t.id WHERE t.name=?", (name,))
+    if not row:
+        return {"active": False}
+    r = row[0]
+    active = read_principal(store, r["hash"]) is not None
+    current = active and r["revision"] == r["current_revision"]
+    tools = json.loads(r["tools"]) if current else []
+    return {"active": active, "local_config_written": bool(r["configured"]),
+            "client": r["client"], "reload_hint": "reload_stdio_or_reconnect_http" if active and not current else None,
+            "first_success": r["first_at"] if current else None,
+            "capabilities": tools, "confirmed_policy": r["policy"] if current else None,
+            "next": "check_access" if not active else "reload_client" if not current else
+                    "confirm_policy" if not r["policy"] else "test_required_tool" if not tools else None}
+
+
+def validate_projects(c, scopes, projects):
+    from .service import InvalidInput
+    if "admin" in scopes or "owner" in scopes:
+        raise InvalidInput("请先取消全局管理权限")
+    if not isinstance(projects, dict) or len(projects) > 500:
+        raise InvalidInput("项目范围无效")
+    valid = {str(r[0]) for r in c.execute("SELECT id FROM ctx_entities WHERE kind='project' AND status='active'")}
+    if any(k not in valid or v not in ("read", "write") for k, v in projects.items()):
+        raise InvalidInput("项目已变更，请刷新")

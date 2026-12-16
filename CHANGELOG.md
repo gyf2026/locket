@@ -4,6 +4,19 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-16
+
+- **Reconfiguration required for v1.6.4.** Follow the [fresh installation steps](docs/REINSTALL-1.7.0.md) to retain the old installation separately.
+- Include current managed images in manual, scheduled and pre-update snapshots. Validate images before publishing a backup and on restore.
+- Verify the running version and update operation after restarting. Distinguish Skill updates from organizer rules and MCP guidance in the redesigned console.
+
+- Add an explicit manager preset and a separate HTTPS administration skill. Check alerts, retry individual failed materials and verify settings changes across REST and MCP.
+- Guard native POSIX update restarts. Restore program files after failed startup only when the live schema, database check, operation and installed files match.
+
+- Group tagged project requirements, failed attempts and verification records in handoffs. Page through requirements and resolve revisions by owner-verified time and condition.
+- Show project failure reminders and search authorized image descriptions, notes and OCR text. Database schema 36 stores requirement reviews.
+- Apply the insights switch across HTTP and stdio, including existing connections.
+
 ## [1.6.4] - 2026-12-14
 
 - Report insufficient server disk space during recorder health checks and uploads. Keep recordings queued locally and resume delivery when storage recovers.
@@ -409,7 +422,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.5.10...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/gyf2026/locket/compare/v1.6.4...v1.7.0
 [1.5.10]: https://github.com/gyf2026/locket/compare/v1.5.9...v1.5.10
 [1.5.9]: https://github.com/gyf2026/locket/compare/v1.5.8...v1.5.9
 [1.5.8]: https://github.com/gyf2026/locket/compare/v1.5.7...v1.5.8

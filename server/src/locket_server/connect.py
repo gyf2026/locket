@@ -193,7 +193,7 @@ def _http_entry(token: str, url: str) -> dict[str, Any]:
 def _stdio_entry(token: str, server_dir: Path) -> dict[str, Any]:
     return {
         "command": "uv",
-        "args": ["run", "--directory", str(server_dir), "locket", "mcp"],
+        "args": ["run", "--no-sync", "--directory", str(server_dir), "locket", "mcp"],
         "env": {TOKEN_ENV: token},
     }
 
@@ -325,15 +325,16 @@ def _hermes(token: str, url: str) -> dict[str, str]:
 def _codex(token: str, url: str, server_dir: Path, stdio: bool, token_env: str = TOKEN_ENV) -> dict[str, str]:
     path = "~/.codex/config.toml (Windows: %USERPROFILE%\\.codex\\config.toml, override: CODEX_HOME/config.toml)"
     if stdio:  # 本机:提供直接 TOML 与 stdio CLI 两种方式
+        entry = _stdio_entry(token, server_dir)
         toml = (
             f"[mcp_servers.{SERVER_NAME}]\n"
             f'command = "uv"\n'
-            f"args = {json.dumps(['run', '--directory', str(server_dir), 'locket', 'mcp'])}\n"
+            f"args = {json.dumps(entry['args'])}\n"
             f"\n[mcp_servers.{SERVER_NAME}.env]\n"
             f"{TOKEN_ENV} = {json.dumps(token)}\n"
         )
         args = ["codex", "mcp", "add", SERVER_NAME, "--env", f"{TOKEN_ENV}={token}", "--",
-                "uv", "run", "--directory", str(server_dir), "locket", "mcp"]  # fmt: skip
+                entry["command"], *entry["args"]]
         return {"toml": toml, "path": path, "command": shlex.join(args)}
     # 远程:优先提供免 CLI、免环境变量的 config.toml 片段，命令行作为可选项
     toml = (
@@ -410,8 +411,9 @@ def _universal_fields(token: str, server_dir: Path, stdio: bool, token_env: str 
     """所有客户端通用的认证头与本机 stdio 接入参数(stdio 仅在本机且非容器时提供)。"""
     extra = {"auth_header": f"Bearer {token}", "token_env": token_env}
     if stdio:
-        extra["stdio"] = _dumps({"mcpServers": {SERVER_NAME: _stdio_entry(token, server_dir)}})
-        extra["stdio_command"] = shlex.join(["uv", "run", "--directory", str(server_dir), "locket", "mcp"])
+        entry = _stdio_entry(token, server_dir)
+        extra["stdio"] = _dumps({"mcpServers": {SERVER_NAME: entry}})
+        extra["stdio_command"] = shlex.join([entry["command"], *entry["args"]])
         extra["stdio_env"] = f"{TOKEN_ENV}={token}"
     return extra
 
@@ -457,7 +459,7 @@ def _mcp_connection_lines_zh(
     env_var = token_env_name(name)
     http_desc = f"Streamable HTTP 地址 `{url}`" if url else "Streamable HTTP"
     stdio_desc = (
-        f"；本机也支持 stdio：`uv run --directory {shlex.quote(str(server_dir))} locket mcp`"
+        f"；本机也支持 stdio：`uv run --no-sync --directory {shlex.quote(str(server_dir))} locket mcp`"
         f"（环境变量 `{TOKEN_ENV}=<{env_var}>`）"
         if stdio and server_dir is not None
         else ""
@@ -480,7 +482,7 @@ def _mcp_connection_lines_en(
     env_var = token_env_name(name)
     http_desc = f"Streamable HTTP at `{url}`" if url else "Streamable HTTP"
     stdio_desc = (
-        f"; local stdio is also available: `uv run --directory {shlex.quote(str(server_dir))} locket mcp`"
+        f"; local stdio is also available: `uv run --no-sync --directory {shlex.quote(str(server_dir))} locket mcp`"
         f" (env `{TOKEN_ENV}=<{env_var}>`)"
         if stdio and server_dir is not None
         else ""
@@ -499,6 +501,8 @@ def _mcp_connection_lines_en(
 
 def _prompt_zh(
     *,
+    bounded: bool,
+    project_limited: bool,
     can_read_any: bool,
     can_write_any: bool,
     can_read_facts: bool,
@@ -529,6 +533,8 @@ def _prompt_zh(
     include_mcp_setup: bool = True,
     name: str | None = None,
     global_instructions: str = "",
+    work_guidance: str = "",
+    handoff_guidance: str = "",
 ) -> str:
     tz_note = f"（用户时区：{timezone}）" if timezone else ""
     lines = [
@@ -545,7 +551,7 @@ def _prompt_zh(
     ]
     if can_read_facts:
         if can_work_read:
-            lines.append("- 继续之前的工作或切换到已有项目时，按需调用 `get_handoff`（传 `project`/`repo`/`entity_id`）。需查历史工作项目或其进展时，用 `list_project_history`。已有足够依据时，不必再查。")
+            lines.append(handoff_guidance)
         lines.append(
             "- 在有读取权限的类别内，用 `query_facts` 查事实（支持 `entity`、`with_entities`、`types`、`states`、`since`/`until`、`text`）。"
             "若只确认对象指向，用 `resolve_entity`；遇到 `ambiguous` 或 `unmatched` 时不要代入相似对象，请向我追问。"
@@ -553,19 +559,22 @@ def _prompt_zh(
         lines.append("- 需要核对某条事实的原始材料依据时，用 `get_evidence(material_id)`；按游标增量追踪状态变化用 `list_changes(cursor)`。")
         if can_sensitive_read:
             lines.append("- 你拥有 `sensitive:read` 权限，可在已有类别读取权限的范围内查阅敏感事实与依据。")
-    if can_memory_read:
+    if can_memory_read and not bounded:
         lines.append("- 用 `list_agent_conversations` 查 Agent 会话（含与项目相关的会话）的最新摘要与历史。")
-    if can_transcript_read:
+    if can_transcript_read and not bounded:
         conv_note = "；读取某条交谈或摘要对应的原话与说话人用 `get_conversation`" if can_memory_read else ""
         lines.append(f"- 用 `search_transcript` 搜索原始或校对后的语音转写{conv_note}。")
 
     if can_write_any:
         lines.append(
-            f"- 用 `report` 上报结构化 `items`，本令牌可写的 `type` 为 {', '.join(writable_types)}。填写 `statement`、`entities`、真实发生时间 `event_at`（不得晚于现在，未来约定写 `due_at`）和稳定标识 `topic_key`。上报结果默认为 `proposed`（未确认）。"
+            f"- 用 `report` 上报结构化 `items`，本令牌可写的 `type` 为 {', '.join(writable_types)}。填写 `statement`、`entities`、真实发生时间 `event_at`（不得晚于现在，未来约定写 `due_at`）和稳定标识 `topic_key`。逐项检查结果。organizer_model 是最近一次整理模型状态，failed 或 not_configured 时简告用户，已收件不用重发，已有事实仍可查。普通上报 pending 表示待整理，项目受限的新条目直接成为 `proposed`（未确认）。"
         )
-        if can_memory_write:
+        if can_memory_write and not project_limited:
             lines.append("- 有 `memory:write` 时，也可用 `report(text=...)` 提交待后台整理的摘要。")
-        lines.append("- 跟进单个会话时，用 `report_kind='conversation'` 并按规范带具体的 `session_title`；有客户端提供的稳定 `session_id` 时也一并传。缺标题仍接收并返回 `warnings`，后续补齐即可，无需重发。跨会话汇总用 `report_kind='general'` 并省略会话字段。")
+        if project_limited:
+            lines.append("- 只用 general，项目条目各绑定一个可写项目 {kind: project, id: 数字}，独立画像可省略实体。不传 text 和会话字段。")
+        else:
+            lines.append("- 跟进单个会话时，用 `report_kind='conversation'` 并按规范带具体的 `session_title`；有客户端提供的稳定 `session_id` 时也一并传。缺标题仍接收并返回 `warnings`，后续补齐即可，无需重发。跨会话汇总用 `report_kind='general'` 并省略会话字段。")
         if can_sensitive_write:
             lines.append("- 你拥有 `sensitive:write` 权限：涉及健康、财务、证件等隐私数据时，由你自行判断是否标记 `sensitivity='sensitive'` 上报。")
         else:
@@ -604,11 +613,12 @@ def _prompt_zh(
         lines.append("- 收到 `initial_history_backfill` 时，按待办中的时间窗和范围补报。")
     if can_work_write:
         lines.append("- 上报项目时使用 `entities[].kind='project'`。已有 Locket 项目 ID 则沿用；已知完整仓库地址则填写 `entities[].attrs.repo`。")
+        lines.append(work_guidance)
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
             sync_notes.append(
-                "仅当 `sync_policy.sync_on_turn` 开启且本轮有新工作进展时，在回复前调用 `report`。用结构化 `items` 提交 `type='progress'` 等授权工作类型，填写真实 `event_at` 和稳定 `topic_key`，只写新增进展的简短摘要。"
+                "仅当 `sync_policy.sync_on_turn` 开启且本轮有新要求、纠正或进展时，在回复前调用 `report`。用结构化 `items` 提交 `type='progress'` 等授权工作类型，填写真实 `event_at` 和稳定 `topic_key`，只写发生变化的条目。"
             )
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
@@ -636,6 +646,8 @@ def _prompt_zh(
 
 def _prompt_en(
     *,
+    bounded: bool,
+    project_limited: bool,
     can_read_any: bool,
     can_write_any: bool,
     can_read_facts: bool,
@@ -666,6 +678,8 @@ def _prompt_en(
     include_mcp_setup: bool = True,
     name: str | None = None,
     global_instructions: str = "",
+    work_guidance: str = "",
+    handoff_guidance: str = "",
 ) -> str:
     tz_note = f" (User timezone: {timezone})" if timezone else ""
     lines = [
@@ -682,7 +696,7 @@ def _prompt_en(
     ]
     if can_read_facts:
         if can_work_read:
-            lines.append("- When resuming earlier work or switching to an existing project, use `get_handoff` as needed (pass `project`/`repo`/`entity_id`). Use `list_project_history` for historical work projects and their updates. Stop looking up context once you have enough evidence.")
+            lines.append(handoff_guidance)
         lines.append(
             "- Use `query_facts` in categories you can read (filter by `entity`, `with_entities`, `types`, `states`, `since`/`until`, `text`). "
             "Use `resolve_entity` when disambiguating an entity; if `ambiguous` or `unmatched`, ask me rather than substituting a similar entity."
@@ -690,19 +704,22 @@ def _prompt_en(
         lines.append("- Use `get_evidence(material_id)` to verify original source material, and `list_changes(cursor)` for incremental change tracking.")
         if can_sensitive_read:
             lines.append("- With `sensitive:read`, you may read sensitive facts and evidence in categories you can read.")
-    if can_memory_read:
+    if can_memory_read and not bounded:
         lines.append("- Use `list_agent_conversations` to browse Agent conversations (including project-related ones), with their latest summaries and history.")
-    if can_transcript_read:
+    if can_transcript_read and not bounded:
         conv_hint = " Use `get_conversation` to verify conversation quotes and speakers." if can_memory_read else ""
         lines.append(f"- Use `search_transcript` to search original and corrected speech transcripts.{conv_hint}")
 
     if can_write_any:
         lines.append(
-            f"- Use `report` with structured `items`. This token may write these `type` values: {', '.join(writable_types)}. Supply `statement`, `entities`, the actual `event_at` (never in the future), optional `due_at` for future commitments, and a stable `topic_key`. Reported items start as `proposed`."
+            f"- Use `report` with structured `items`. This token may write these `type` values: {', '.join(writable_types)}. Supply `statement`, `entities`, the actual `event_at` (never in the future), optional `due_at` for future commitments, and a stable `topic_key`. Check each result. If organizer_model.status is failed or not_configured, briefly inform the user. Keep reading existing facts and do not resend accepted items. Ordinary submissions are pending organization. New project-restricted items become unconfirmed `proposed` facts."
         )
-        if can_memory_write:
+        if can_memory_write and not project_limited:
             lines.append("- With `memory:write`, you can also submit summaries using `report(text=...)` for background organization.")
-        lines.append("- For a follow-up from one chat, set `report_kind='conversation'` and include its specific `session_title` and stable `session_id` when available. A missing title is accepted with `warnings`; include it on future reports without resubmitting. For cross-chat digests use `report_kind='general'` and omit both session fields.")
+        if project_limited:
+            lines.append("- Use general only, with one writable project ID per project item. Standalone profile items may omit entities. Omit text and session fields.")
+        else:
+            lines.append("- For a follow-up from one chat, set `report_kind='conversation'` and include its specific `session_title` and stable `session_id` when available. A missing title is accepted with `warnings`; include it on future reports without resubmitting. For cross-chat digests use `report_kind='general'` and omit both session fields.")
         if can_sensitive_write:
             lines.append("- You hold `sensitive:write`: decide when private/health/financial facts should be reported with `sensitivity='sensitive'`.")
         else:
@@ -741,11 +758,12 @@ def _prompt_en(
         lines.append("- If you receive `initial_history_backfill`, follow the action’s time window and scope.")
     if can_work_write:
         lines.append("- Use `entities[].kind='project'` for project reports. Reuse the Locket project ID when known and include the full repository address in `entities[].attrs.repo` when available.")
+        lines.append(work_guidance)
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
             sync_notes.append(
-                "When `sync_policy.sync_on_turn` is enabled and the turn produced new work progress, call `report` before replying. Use structured `items` with `type='progress'` or another authorized work type, the actual `event_at`, and a stable `topic_key`. Send only a brief summary of new progress."
+                "When `sync_policy.sync_on_turn` is enabled and requirements or progress changed, call `report` before replying. Use structured `items` with `type='progress'` or another authorized work type, the actual `event_at`, and a stable `topic_key`. Send only changed items."
             )
         if sync_policy.get("sync_scheduled") and can_work_write:
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
@@ -787,12 +805,12 @@ def connection_prompt(
     configured = ", ".join(f"`{scope}`" for scope in sorted(selected))
     effective = expand_scopes(selected)
     stdio = (
-        f" `uv run --directory {shlex.quote(str(server_dir))} locket mcp` (`{TOKEN_ENV}=<{env_var}>`)."
+        f" `uv run --no-sync --directory {shlex.quote(str(server_dir))} locket mcp` (`{TOKEN_ENV}=<{env_var}>`)."
         if server_dir is not None else ""
     )
     policy = sync_policy or {}
     sync_options = (
-        ("sync_on_turn", "work:write", "每轮进展", "turn progress"),
+        ("sync_on_turn", "work:write", "每轮要求与进展", "turn requirements and progress"),
         ("sync_scheduled", "work:write", "定时汇总", "scheduled summaries"),
         ("sync_profile_auto", "profile:write", "偏好自动同步", "automatic preference sync"),
     )
@@ -825,13 +843,19 @@ def agent_prompt(
     name: str | None = None,
     global_zh: str = "",
     global_en: str = "",
+    bounded: bool = False,
+    project_limited: bool = False,
+    rules: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """按细粒度权限与同步策略生成中英文推荐提示词。"""
+    from .context_rules import DEFAULT_MCP_RULES
+    rules = rules or DEFAULT_MCP_RULES
     eff = expand_scopes(scopes)
     is_owner = "owner" in eff
     writable_types = tuple(kind for kind, cat in FACT_TYPE_CATEGORY.items() if f"{cat}:write" in eff)
     editable_categories = tuple(cat for cat in FACT_CATEGORIES if {f"{cat}:read", f"{cat}:write"} <= eff)
     common_flags = {
+        "bounded": bounded, "project_limited": project_limited,
         "can_read_any": is_owner or any(f"{cat}:read" in eff for cat in INFO_CATEGORIES),
         "can_write_any": bool(writable_types),
         "can_read_facts": any(f"{cat}:read" in eff for cat in FACT_CATEGORIES),
@@ -863,8 +887,10 @@ def agent_prompt(
         "name": name,
     }
     return {
-        "zh": _prompt_zh(**common_flags, global_instructions=global_zh),
-        "en": _prompt_en(**common_flags, global_instructions=global_en),
+        "zh": _prompt_zh(**common_flags, global_instructions=global_zh, work_guidance=rules["work"]["zh"],
+                         handoff_guidance=rules["handoff"]["zh"]),
+        "en": _prompt_en(**common_flags, global_instructions=global_en, work_guidance=rules["work"]["en"],
+                         handoff_guidance=rules["handoff"]["en"]),
     }
 
 
@@ -877,13 +903,17 @@ def build_runtime_instructions(
     global_en: str = "",
     custom_zh: str = "",
     custom_en: str = "",
+    bounded: bool = False,
+    project_limited: bool = False,
+    rules: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """为已连接 MCP 的 Agent 动态合成精简的运行时指令（含全局指令与自定义提示词）。"""
     generated = agent_prompt(
         scopes,
         sync_policy=sync_policy,
         timezone=timezone,
-        include_mcp_setup=False,
+        include_mcp_setup=False, rules=rules,
+        bounded=bounded, project_limited=project_limited,
         global_zh=global_zh,
         global_en=global_en,
     )

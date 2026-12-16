@@ -236,17 +236,24 @@ def _images_report(rt: Any, item: dict[str, Any]) -> None:
         item.update(last_error="processing_failed", recovery="locket inputs tasks")
 
 
-def _images_on_apply(rt: Any, _old: Any, new: Any) -> None:
-    from .features import ImageSelection
-    rt.images_enabled = ImageSelection(new, rt.store)
-
-
 def _images_jobs(rt: Any) -> list[BackgroundJob]:
     from .features import installed
-    from .inputs import Inputs
-    from .input_worker import InputWorker
+    from .inputs import Inputs, RapidOCRProcessor, get_processor
+    from .input_worker import InputWorker, database
+    from .lifecycle import LazyResource
+    inputs = Inputs(rt.store, enabled=lambda: rt.enabled("images"))
+    worker = InputWorker(inputs)
+    rt.ocr = LazyResource(lambda: get_processor(RapidOCRProcessor.key))
 
-    worker = InputWorker(Inputs(rt.store, enabled=lambda: rt.enabled("images")))
+    async def process_ocr():
+        if not rt.enabled("images"):
+            if rt.ocr.loaded:
+                rt.ocr.release()
+            return
+        for _ in range(4):
+            if rt.ingest.pipeline.busy() or not await database(inputs.process_ocr, rt.ocr):
+                break
+
     rt._input_worker_handle = worker
     delay = 3.0
 
@@ -266,10 +273,12 @@ def _images_jobs(rt: Any) -> list[BackgroundJob]:
         finally:
             rt.input_worker = worker.child is not None and worker.child.returncode is None
 
-    return [BackgroundJob(lambda: delay, process_inputs, "input-metadata")]
+    return [BackgroundJob(lambda: delay, process_inputs, "input-metadata"), BackgroundJob(3, process_ocr, "image-ocr")]
 
 
 async def _images_shutdown(rt: Any) -> None:
+    if getattr(rt, "ocr", None):
+        rt.ocr.release()
     worker = getattr(rt, "_input_worker_handle", None)
     if worker is not None:
         await worker.close()
@@ -290,7 +299,7 @@ def _semantic_loaded(rt: Any) -> bool:
 def _semantic_on_apply(rt: Any, old: Any, new: Any) -> None:
     if rt.semantic is None:
         return
-    if new.search != old.search:
+    if new.search != old.search and new.search.model_dir == old.search.model_dir:
         rt.semantic.configure(new.search.semantic, new.search.min_score)
     if not new.search.semantic:
         release_component(rt.semantic)
@@ -298,8 +307,9 @@ def _semantic_on_apply(rt: Any, old: Any, new: Any) -> None:
 
 def _semantic_jobs(rt: Any) -> list[BackgroundJob]:
     async def index() -> None:
+        from .input_worker import database
         if rt.semantic is not None and rt.semantic.ready() and not rt.ingest.pipeline.busy():
-            added = await asyncio.to_thread(rt.semantic.index_pending, 2)
+            added = await database(rt.semantic.index_pending, 2)
             if added:
                 log.info("语义检索:新建 %d 条向量", added)
 
@@ -330,8 +340,8 @@ def _build_default_registry() -> PluginRegistry:
             id="images", group="capture", extra_fn=lambda _c: "images",
             configured_fn=lambda rt: bool(rt.store._query("SELECT 1 FROM input_roots WHERE enabled LIMIT 1")),
             worker_fn=lambda rt: bool(getattr(rt, "input_worker", False)),
-            enabled_fn=lambda rt: bool(rt.images_enabled()), report_fn=_images_report,
-            on_apply=_images_on_apply, background_jobs=_images_jobs, on_shutdown=_images_shutdown,
+            enabled_fn=lambda rt: rt.live_features.enabled("images"), report_fn=_images_report,
+            background_jobs=_images_jobs, on_shutdown=_images_shutdown,
         ),
         CapabilityPlugin(
             id="tts", group="output", selectable=False, reason_kind="channel",
@@ -352,8 +362,8 @@ def _build_default_registry() -> PluginRegistry:
         CapabilityPlugin(
             id="insights", group="insight", requires=(),
             selectable=False, reason_kind="core",
-            selected_fn=lambda cfg, _active: bool(getattr(cfg, "insights_enabled", True)),
-            enabled_fn=lambda rt: bool(getattr(rt, "insights_enabled", True)),
+            selected_fn=lambda cfg, _active: cfg.features.insights,
+            enabled_fn=lambda rt: rt.insights_enabled and rt.live_features.enabled("insights"),
             configured_fn=lambda _rt: True,
             loaded_fn=lambda rt: bool(rt.enabled("insights")),
             worker_fn=lambda rt: bool(rt.enabled("insights")),

@@ -202,7 +202,7 @@ const english = new Map(Object.entries({
   "后端正在重启以应用新版本，请稍候…": "Backend is restarting to apply the update…",
   "后端正在重启中，正在等待重新上线…": "Backend is restarting; waiting for it to come back online…",
   "等待后端重启超时，请稍后重新检查后端版本。": "Timed out waiting for backend restart. Check the backend version again shortly.",
-  "后端更新失败，已保留原版本。": "Backend update failed; the previous version was kept.",
+  "后端更新失败，请检查当前版本和恢复点。": "Backend update failed. Check the active version and recovery point.",
   "此客户端没有后端管理权限，无法更新后端。": "This client does not have backend admin permission to update the server.",
   "当前系统暂未提供自动更新包，请前往 GitHub Releases 手动下载。": "Automatic updates are not available for this platform. Download from GitHub Releases.",
   "当前为源码开发模式，请通过 git pull 更新或下载正式安装包。": "Running from source. Update with git pull or download an official installer.",

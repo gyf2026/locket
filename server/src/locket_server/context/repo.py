@@ -245,6 +245,7 @@ class ContextRepo:
         c.execute("UPDATE ctx_facts SET duplicate_of = NULL WHERE duplicate_of = ?", (fact_id,))
         c.execute("DELETE FROM ctx_fact_entities WHERE fact_id = ?", (fact_id,))
         c.execute("DELETE FROM ctx_evidence WHERE fact_id = ?", (fact_id,))
+        c.execute("DELETE FROM ctx_fact_edits WHERE fact_id = ?", (fact_id,))
         c.execute("DELETE FROM ctx_facts WHERE id = ?", (fact_id,))
 
     def update_statement(self, c: sqlite3.Connection, fact_id: int, statement: str) -> None:

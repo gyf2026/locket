@@ -122,11 +122,11 @@ def test_codex_local_uses_stdio() -> None:
     s = setups()["codex"]
     args = shlex.split(s["command"])
     assert args == ["codex", "mcp", "add", "locket", "--env", f"LOCKET_TOKEN={TOKEN}", "--",
-                    "uv", "run", "--directory", str(SERVER_DIR), "locket", "mcp"]  # fmt: skip
+                    "uv", "run", "--no-sync", "--directory", str(SERVER_DIR), "locket", "mcp"]  # fmt: skip
     parsed = tomllib.loads(s["toml"])
     assert parsed == {"mcp_servers": {"locket": {
         "command": "uv",
-        "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
+        "args": ["run", "--no-sync", "--directory", str(SERVER_DIR), "locket", "mcp"],
         "env": {"LOCKET_TOKEN": TOKEN},
     }}}
     assert "~/.codex/config.toml" in s["path"]
@@ -147,7 +147,7 @@ def test_other_gives_http_and_stdio_only_when_local() -> None:
     stdio = json.loads(s["other"]["stdio"])["mcpServers"]["locket"]
     assert stdio["command"] == "uv" and stdio["env"] == {"LOCKET_TOKEN": TOKEN}
     assert s["other"]["auth_header"] == f"Bearer {TOKEN}"
-    assert "uv run --directory" in s["other"]["stdio_command"]
+    assert "uv run --no-sync --directory" in s["other"]["stdio_command"]
     assert s["other"]["stdio_env"] == f"LOCKET_TOKEN={TOKEN}"
     remote = setups(REMOTE, stdio=False)["other"]
     assert "stdio" not in remote and "stdio_command" not in remote and "stdio_env" not in remote  # 远程和容器里没有本机 stdio
@@ -271,14 +271,14 @@ def test_prompt_includes_mcp_info_without_token() -> None:
         assert URL in text
         assert "Authorization: Bearer <LOCKET_TOKEN>" in text
         assert "LOCKET_TOKEN" in text
-        assert "uv run --directory" in text
+        assert "uv run --no-sync --directory" in text
         assert "lk_" not in text
     assert "安全输入" in local["zh"] and "直接输入令牌" in local["zh"]
     assert "secure input" in local["en"] and "enter/paste the token directly" in local["en"]
 
     remote = agent_prompt(["work:read"], url=REMOTE, stdio=False)
     assert REMOTE in remote["zh"] and REMOTE in remote["en"]
-    assert "uv run --directory" not in remote["zh"] and "uv run --directory" not in remote["en"]
+    assert "uv run --no-sync --directory" not in remote["zh"] and "uv run --no-sync --directory" not in remote["en"]
 
     bare = agent_prompt(["read"])
     assert "locket" in bare["zh"] and "LOCKET_TOKEN" in bare["en"]

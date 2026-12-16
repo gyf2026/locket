@@ -82,9 +82,19 @@ CREATE TABLE IF NOT EXISTS ctx_agent_fact_summaries (
 );
 """
 
+REQUIREMENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ctx_requirement_reviews (
+    fact_id INTEGER PRIMARY KEY REFERENCES ctx_facts(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES ctx_entities(id) ON DELETE CASCADE,
+    condition TEXT NOT NULL,
+    expressed_at TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+"""
+
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS ctx_materials (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_type TEXT NOT NULL CHECK (source_type IN {SOURCE_TYPES}),
     source_client TEXT NOT NULL DEFAULT '',
     token_name TEXT NOT NULL DEFAULT '',
@@ -113,7 +123,7 @@ CREATE INDEX IF NOT EXISTS ctx_materials_source_event ON ctx_materials(source_ty
 CREATE INDEX IF NOT EXISTS ctx_materials_source_receipt ON ctx_materials(source_type, received_at);
 
 CREATE TABLE IF NOT EXISTS ctx_entities (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK (kind IN {ENTITY_KINDS}),
     canonical_name TEXT NOT NULL,
     norm_name TEXT NOT NULL,
@@ -138,7 +148,7 @@ CREATE TABLE IF NOT EXISTS ctx_aliases (
 CREATE INDEX IF NOT EXISTS ctx_aliases_norm ON ctx_aliases(norm_alias);
 
 CREATE TABLE IF NOT EXISTS ctx_facts (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     type TEXT NOT NULL CHECK (type IN {FACT_TYPES}),
     category TEXT NOT NULL,
     statement TEXT NOT NULL,
@@ -157,6 +167,7 @@ CREATE TABLE IF NOT EXISTS ctx_facts (
     source_client TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+{REQUIREMENT_SCHEMA}
 CREATE INDEX IF NOT EXISTS ctx_facts_state ON ctx_facts(state, event_at);
 CREATE INDEX IF NOT EXISTS ctx_facts_topic ON ctx_facts(topic_key);
 CREATE VIRTUAL TABLE IF NOT EXISTS ctx_facts_fts USING fts5(statement, tokenize='trigram');

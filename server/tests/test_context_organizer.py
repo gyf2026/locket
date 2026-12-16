@@ -422,3 +422,49 @@ def test_incidental_voice_tasks_stay_in_recording(svc):
     assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
     assert [r["statement"] for r in svc.repo.q("SELECT statement FROM ctx_facts")] == [actual]
     assert remark in svc.repo.one("SELECT body FROM ctx_materials")["body"]
+
+
+@pytest.mark.parametrize("restricted,other_repo", [(False, False), (True, False), (False, True)])
+def test_organizer_project_update_and_consolidation(svc, restricted, other_repo):
+    repo = "github.com/acme/photos"
+    with svc.store._tx() as c:
+        a, b = [svc.repo.create_entity(c, kind="project", name=name, now=NOW, attrs={"repo": fingerprint, "stage": "立项"})
+                for name, fingerprint in [("相册", repo), ("Photos", "github.com/other/photos" if other_repo else repo)]]
+    if restricted:
+        svc.store.add_token("reader", ["work:read"], projects={str(a): "read"})
+    for pid, text in [(a, "进入测试"), (b, "开始联调")]:
+        author = Principal(f"writer-{pid}", A.scopes)
+        svc.report(author, client=str(pid), text=text, occurred_at=f"2026-12-09T{10 if pid == a else 11}:00")
+        project = {"kind": "project", "id": pid, "attrs": {"stage": text}}
+        if pid == b:
+            project.update(related_project_id=a, merge_reason="相同的仓库")
+        chat = FakeChat({"items": [{"type": "progress", "statement": text, "snippet": text, "entities": [project]}]})
+        assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    merged = not restricted and not other_repo
+    assert json.loads(svc.repo.entity(a)["attrs"])["stage"] == ("开始联调" if merged else "进入测试")
+    assert (svc.repo.one("SELECT status FROM ctx_entities WHERE id=?", (b,))[0] == "merged") == merged
+    assert len(svc.get_handoff(A, entity_id=a)["recent_progress"]) == (2 if merged else 1)
+    if merged:
+        from locket_server.context.review import decide_project
+        review = svc.repo.one("SELECT * FROM ctx_project_reviews WHERE status='merged'")
+        assert review["decided_by"] == "locket-organizer"
+        decide_project(svc, Principal("owner", frozenset({"owner"})), review["id"], "undo")
+        assert len(svc.get_handoff(A, entity_id=a)["recent_progress"]) == 1
+        assert json.loads(svc.repo.entity(a)["attrs"])["stage"] == "进入测试"
+        svc.report(A, text="再次检查项目")
+        chat.payload["items"][0].update(statement="再次检查项目", snippet="再次检查项目")
+        assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+        assert svc.repo.entity(b)["id"] == b
+
+
+def test_new_project_pending_wakes_once_and_missing_heartbeat_is_actionable(svc):
+    first = svc.report(A, text="准备开始")
+    assert first["waiting_for"] == "serve"
+    calls = []
+    svc.organizer_ready = True
+    svc.wake_organizer = lambda: calls.append(True)
+    item = {"type": "progress", "statement": "完成初稿", "entities": [{"kind": "project", "name": "新项目"}]}
+    for _ in range(2):
+        svc.report(A, items=[item])
+    assert calls == [True]
+    assert "pending_organize" in {g["type"] for g in svc.get_handoff(A, project="新项目")["gaps"]}

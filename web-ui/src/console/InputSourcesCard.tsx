@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, Loader2, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { Badge } from "../components/Badge";
+import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
@@ -44,6 +45,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
   const [registering, setRegistering] = useState(false);
   const [busyRoot, setBusyRoot] = useState<string | null>(null);
   const [busyGrantKey, setBusyGrantKey] = useState<string | null>(null);
+  const [scanWarning, setScanWarning] = useState<{ path: string; files: number; errors: number } | null>(null);
 
   const [expandedRoot, setExpandedRoot] = useState<string | null>(null);
   const [eventsLoading, setEventsLoading] = useState(false);
@@ -107,12 +109,20 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
 
   const handleScan = async (root: InputRootItem) => {
     setBusyRoot(root.id);
+    setScanWarning(null);
     try {
       const res = await apiPost<{ files?: number; errors?: number }>(
         `/api/admin/inputs/${encodeURIComponent(root.id)}/scan`,
         {},
       );
-      toast(t("扫描完成：发现 {0} 个文件", res.files ?? 0));
+      const files = res.files ?? 0;
+      const errors = res.errors ?? 0;
+      if (errors > 0) {
+        setScanWarning({ path: root.path, files, errors });
+        toast(t("扫描完成：发现 {0} 个文件，{1} 个失败", files, errors), true);
+      } else {
+        toast(t("扫描完成：发现 {0} 个文件", files));
+      }
       await loadOverview();
       if (expandedRoot === root.id) {
         await loadRootEvents(root.id);
@@ -142,7 +152,10 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
   const handleRemove = async (root: InputRootItem) => {
     const ok = await confirm({
       title: t("移除资料来源"),
-      message: t("确定移除「{0}」及其索引记录？本机磁盘中的原文件不会被删除。", root.path),
+      message: t(
+        "确定移除「{0}」？仅移除索引和授权记录，本机磁盘中的外部原文件将保留，不会被删除。",
+        root.path,
+      ),
       confirmLabel: t("移除"),
       danger: true,
     });
@@ -151,6 +164,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
     try {
       await apiDelete(`/api/admin/inputs/${encodeURIComponent(root.id)}`);
       if (expandedRoot === root.id) setExpandedRoot(null);
+      if (scanWarning?.path === root.path) setScanWarning(null);
       toast(t("已移除资料来源"));
       await loadOverview();
     } catch (err) {
@@ -228,31 +242,18 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
       subtitle={t("登记本机图片或资料目录，并按 Agent 单独授予仅摘要或含原件访问权限。未授权目录对 Agent 完全不可见。")}
     >
       <div className="space-y-4">
-        <form
-          className="flex flex-wrap items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleRegister();
-          }}
-        >
-          <input
-            type="text"
-            className="lk-input min-w-56 flex-1 font-mono text-xs"
-            value={pathInput}
-            placeholder={t("输入本机目录绝对路径，如 /Users/me/Photos")}
-            aria-label={t("本地资料目录路径")}
-            disabled={registering}
-            onChange={(e) => setPathInput(e.target.value)}
-          />
-          <Button type="submit" variant="primary" size="sm" disabled={registering || !pathInput.trim()}>
-            {registering ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>{t("登记目录")}</span>
-          </Button>
-        </form>
+        {scanWarning && (
+          <Banner
+            tone="warn"
+            actions={
+              <Button size="sm" variant="ghost" onClick={() => setScanWarning(null)}>
+                {t("关闭提示")}
+              </Button>
+            }
+          >
+            {t("扫描完成：发现 {0} 个文件，{1} 个失败", scanWarning.files, scanWarning.errors)}
+          </Banner>
+        )}
 
         {loading ? (
           <p className="m-0 text-xs text-[var(--text-muted)]">{t("读取中…")}</p>
@@ -316,7 +317,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
                   <div className="border-t border-[var(--border-hairline)] pt-2">
                     {agents.length === 0 ? (
                       <span className="text-xs text-[var(--text-muted)]">
-                        {t("暂无已接入的 Agent，可先在「外部Agent集成」创建接入。")}
+                        {t("暂无已接入的 Agent，可先在「Agent 与授权」创建接入。")}
                       </span>
                     ) : (
                       <div className="flex flex-wrap items-center gap-2">
@@ -470,6 +471,37 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
               );
             })}
           </div>
+        )}
+
+        {!loading && (
+          <form
+            className="space-y-2 rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-secondary)]/20 p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleRegister();
+            }}
+          >
+            <div className="text-xs font-medium text-[var(--text-primary)]">{t("＋ 添加目录")}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                className="lk-input min-w-56 flex-1 font-mono text-xs"
+                value={pathInput}
+                placeholder={t("输入本机目录绝对路径，如 /Users/me/Photos")}
+                aria-label={t("本地资料目录路径")}
+                disabled={registering}
+                onChange={(e) => setPathInput(e.target.value)}
+              />
+              <Button type="submit" variant="primary" size="sm" disabled={registering || !pathInput.trim()}>
+                {registering ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{t("登记目录")}</span>
+              </Button>
+            </div>
+          </form>
         )}
       </div>
     </Card>

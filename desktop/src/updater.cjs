@@ -793,6 +793,7 @@ async function readBackendError(res, fallback) {
 
 function normalizeBackendUpdate(data) {
   return {
+    operation: data?.operation || null,
     current_version: data?.current_version || "",
     latest_version: data?.latest_version || null,
     available: Boolean(data?.available),

@@ -255,3 +255,36 @@ def test_explicit_mic_pause_overrides_auto_start_until_resume(ingest: Ingest) ->
     resumed = SourceManager(ingest)
     resumed.apply(config, startup=True)
     assert not resumed.paused
+
+
+async def test_retry_only_while_same_selected_mic_is_authorized(ingest):
+    calls = []
+    def broken(device):
+        calls.append(device)
+        raise SourceUnavailable("offline")
+    manager = SourceManager(ingest, mic_factory=broken)
+    manager.bind(asyncio.get_running_loop())
+    manager.apply(MicConfig(True, "USB"))
+    await settle()
+    assert manager._retry is not None and calls == ["USB"]
+    manager.pause()
+    await settle()
+    assert manager._retry is None and manager.status()["state"] == "paused"
+    manager.resume()
+    await settle()
+    manager.set_local_client("desktop")
+    await settle()
+    assert manager._retry is None and calls == ["USB","USB"]
+    await manager.shutdown()
+
+
+async def test_mic_permission_denial_requires_manual_action(ingest):
+    def denied(device):
+        raise PermissionError("microphone permission revoked")
+
+    manager = SourceManager(ingest, mic_factory=denied)
+    manager.bind(asyncio.get_running_loop())
+    manager.apply(MicConfig(True, "USB"))
+    await settle()
+    assert manager._retry is None and "revoked" in manager.error
+    await manager.shutdown()

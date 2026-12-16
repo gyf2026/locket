@@ -10,11 +10,16 @@ import type { LiveStatusState } from "../lib/useLiveStatus";
 
 const RESTART_TIMEOUT_SECONDS = 60;
 
+export interface RestartOptions {
+  previousVersion?: string;
+  targetVersion?: string;
+}
+
 export interface RestartController {
   restarting: boolean;
   restartMode: "reload" | "process";
   elapsedSeconds: number;
-  triggerRestart: (mode?: "reload" | "process") => Promise<void>;
+  triggerRestart: (mode?: "reload" | "process", options?: RestartOptions) => Promise<void>;
 }
 
 export function useRestartServer(
@@ -36,7 +41,7 @@ export function useRestartServer(
     };
   }, []);
 
-  const triggerRestart = useCallback(async (mode: "reload" | "process" = "reload") => {
+  const triggerRestart = useCallback(async (mode: "reload" | "process" = "reload", options?: RestartOptions) => {
     if (restarting) return;
     const isProcess = mode === "process";
     const accepted = await confirm({
@@ -49,6 +54,7 @@ export function useRestartServer(
     if (!accepted) return;
 
     const beforeStarted = live.status?.serve.started ?? null;
+    const beforePid = live.status?.serve.pid ?? null;
     try {
       await apiPost("/api/admin/restart", { mode });
     } catch (err) {
@@ -66,9 +72,31 @@ export function useRestartServer(
       setElapsedSeconds(sec);
       try {
         const nextStatus = await apiGet<StatusResponse>("/api/status");
-        if (nextStatus.serve.running && nextStatus.serve.started !== beforeStarted) {
+        const reconnected =
+          nextStatus.serve.running &&
+          (nextStatus.serve.started !== beforeStarted ||
+            (isProcess && beforePid !== null && nextStatus.serve.pid !== beforePid));
+        if (reconnected) {
+          if (options?.previousVersion || options?.targetVersion) {
+            const nextVersion = nextStatus.serve.version;
+            const prevVersion = options.previousVersion;
+            const targetVersion = options.targetVersion;
+            const targetDiffersFromPrev = Boolean(targetVersion && prevVersion && targetVersion !== prevVersion);
+            const versionOk =
+              (Boolean(prevVersion) && Boolean(nextVersion) && nextVersion !== prevVersion) ||
+              (Boolean(targetVersion) && nextVersion === targetVersion && (!prevVersion || targetDiffersFromPrev));
+            if (!versionOk) {
+              setRestarting(false);
+              toast(
+                t("服务已恢复，但仍在运行旧版本 v{0}，更新未生效。", nextVersion || prevVersion || "?"),
+                true,
+              );
+              await live.refreshNow();
+              return;
+            }
+          }
           setRestarting(false);
-          toast(t("服务已重启"));
+          toast(isProcess ? t("服务已重启") : t("服务已重载"));
           await live.refreshNow();
           onRestarted?.();
           return;

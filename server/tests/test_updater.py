@@ -288,6 +288,17 @@ def test_windows_helper_waits_without_signalling_service(
     if wait_result == 0:
         exec(script[0], {})
         assert [call[0] for call in calls] == ["open", "wait", "close", "sync", "restart"]
+        calls.clear()
+
+        def fail_sync(argv, **kwargs):
+            assert kwargs["check"] is True
+            calls.append(("sync", argv))
+            raise subprocess.CalledProcessError(1, argv)
+
+        monkeypatch.setattr(subprocess, "run", fail_sync)
+        with pytest.raises(subprocess.CalledProcessError):
+            exec(script[0], {})
+        assert [call[0] for call in calls] == ["open", "wait", "close", "sync"]
     else:
         with pytest.raises(TimeoutError):
             exec(script[0], {})
@@ -563,7 +574,8 @@ def test_runtime_updater_backs_up_the_live_database_before_replacing_files(
             return swap(src_root, rollback_dir, scope=scope)
 
         monkeypatch.setattr(mgr, "_swap_managed_files", swap_after_backup)
-        assert _apply(mgr) is True
+        assert _apply(mgr) is False
+        assert mgr.summary()["state"] == "error" and "手动重启" in mgr.summary()["message"]
     finally:
         rt.store.close()
 
@@ -829,3 +841,160 @@ def test_disk_full_or_interrupted_update_has_recovery_point(tmp_path, monkeypatc
     assert fresh.detail()["rollback"]["available"]
     fresh.rollback_last()
     assert (repo / "skills/locket/SKILL.md").read_text() == "old-skill\n"
+
+
+@pytest.mark.parametrize("failure", ["missing", "sync", "activation"])
+def test_dependency_failure_preserves_source(tmp_path, monkeypatch, failure):
+    repo = _b27_repo(tmp_path)
+    original = b'[project]\nversion="1.0.0"\ndependencies=["httpx"]\n'
+    manifest = repo / "server/pyproject.toml"
+    manifest.write_bytes(original)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()))
+    monkeypatch.setattr("locket_server.updater.shutil.which", lambda _: None if failure == "missing" else "uv")
+    def run(argv, **kw):
+        assert kw["check"]
+        if failure == "sync" or (failure == "activation" and "--inexact" in argv and "--no-install-project" not in argv
+                                       and manifest.read_bytes() != original):
+            raise subprocess.CalledProcessError(1, argv)
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(ValueError, match="依赖"):
+        _apply(mgr)
+    assert manifest.read_bytes() == original
+    assert mgr.current_version == "1.0.0"
+    assert not (repo / "skills/locket/NEW.md").exists()
+
+
+def test_candidate_smoke_probe_never_writes_user_data(tmp_path, monkeypatch):
+    from locket_server import __version__
+    from locket_server.updater import _probe_release
+    monkeypatch.setenv("LOCKET_DATA_DIR", str(tmp_path / "user"))
+    server = Path(__file__).resolve().parents[1]
+    _probe_release(server, Path(sys.executable), __version__)
+    with pytest.raises(ValueError, match="候选程序"):
+        _probe_release(server, Path(sys.executable), "0.0.0")
+    assert not (tmp_path / "user").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX launcher")
+@pytest.mark.parametrize("case", ["crash", "timeout", "missing", "migration", "edited", "ready"])
+def test_guarded_restart(tmp_path, monkeypatch, case):
+    from locket_server import cli
+    from locket_server.store import Store
+
+    repo = _b27_repo(tmp_path)
+    db = tmp_path / "state.sqlite3"
+    monkeypatch.setattr("locket_server.updater.refresh_installed_skills", lambda **kw: None)
+    mgr = _b27_manager(repo, _release_transport(_b27_archive()), restart_fn=lambda mode: True)
+    with closing(Store(db, tmp_path / "audio")) as store:
+        mgr._store = store
+        mgr._begin_operation("all", "1.1.0")
+        assert _apply(mgr)
+        # Writes made after the snapshot must survive failed startup.
+        store.set_status("new_data", {"value": 99})
+    op = mgr.summary()["operation"]["operation_id"]
+    code = repo / "server/src/locket_server/__init__.py"
+    if case == "edited":
+        code.write_text("local edits")
+    commands = {
+        "migration": f"import sqlite3; sqlite3.connect({str(db)!r}).execute('PRAGMA user_version=999')",
+        "timeout": "import time; time.sleep(30)",
+        "ready": f"import os,time; os.write(int(os.environ['LOCKET_UPDATE_READY_FD']), b'{op}'); time.sleep(.2)",
+    }
+    argv = [sys.executable, "-c", commands.get(case, "raise SystemExit(1)")]
+    if case == "missing":
+        argv[0] = str(tmp_path / "missing")
+    restarts = []
+    monkeypatch.setattr(cli.os, "execv", lambda exe, args: restarts.append(args))
+    result = cli._guard_update(mgr, argv, timeout=.1 if case == "timeout" else 5)
+    with closing(sqlite3.connect(db)) as conn:
+        values = {k: json.loads(v) for k,v in conn.execute("SELECT key,value_json FROM runtime_status")}
+    assert values["new_data"] == {"value": 99}
+    assert values["update_operation"]["operation_id"] == op
+    if case == "ready":
+        assert result == 0 and "1.1.0" in code.read_text()
+        assert len(restarts) == 1 and restarts[0][-2].endswith("_update_wait.py")
+    elif case in ("migration", "edited"):
+        assert result == 2 and not restarts
+        assert ("local edits" if case == "edited" else "1.1.0") in code.read_text()
+        assert mgr._rollback_snapshots()
+    else:
+        assert restarts == [argv] and "1.0.0" in code.read_text()
+        assert not (repo / "skills/locket/NEW.md").exists()
+        assert values["update_operation"]["recovery"] == "files_restored"
+        assert values["update_operation"]["state"] == "error"
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX launcher")
+@pytest.mark.parametrize("crash", [False, True])
+def test_guarded_live_service(tmp_path, crash):
+    """Run an actual launcher and serve child against an isolated agent-only database."""
+    import os
+    import socket
+    from locket_server import __version__
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    config = tmp_path / "locket.toml"
+    config.write_text(f'[server]\nhost="127.0.0.1"\nport={port}\n[features]\nscenes=["agent"]\n'
+                      '[updates]\ncheck_enabled=false\n')
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LOCKET_")}
+    env.update(LOCKET_CONFIG=str(config), LOCKET_DATA_DIR=str(tmp_path / "data"),
+               PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), HOME=str(tmp_path))
+    script = """
+import sys
+from locket_server import __version__, cli
+from locket_server.app import build_runtime
+from locket_server.config import load_config
+rt = build_runtime(load_config(), chat=None)
+rt.updater.repo_root = rt.store.db_path.parent
+crash = sys.argv[1] == "crash"
+target = "99.0.0" if crash else __version__
+rt.updater._begin_operation("all", target)
+argv = [sys.executable, "-m", "locket_server", "serve", "--no-browser"]
+if crash:
+    import hashlib
+    root = rt.updater.repo_root
+    rel = "server/src/locket_server/__main__.py"
+    entry = root / rel
+    entry.parent.mkdir(parents=True)
+    entry.write_text("from locket_server.cli import main; main()")
+    broken = b"raise SystemExit(7)"
+    files = [{"path": rel, "existed": True, "installed_sha256": hashlib.sha256(broken).hexdigest()}]
+    rt.updater._save_rollback_snapshot(root, {"files": files}, target_version=target,
+                                       previous_version=__version__, scope="all")
+    entry.write_bytes(broken)
+    argv = [sys.executable, str(entry), "serve", "--no-browser"]
+rt.updater._set_progress("restarting", "test")
+rt.store.close()
+sys.exit(cli._guard_update(rt.updater, argv, timeout=20))
+"""
+    process = subprocess.Popen([sys.executable, "-c", script, "crash" if crash else "normal"],
+                               cwd=tmp_path, env=env)
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=2) as client:
+            for _ in range(150):
+                assert process.poll() is None
+                try:
+                    result = client.get("/api/admin/update").raise_for_status().json()
+                except httpx.ConnectError:
+                    time.sleep(.1)
+                    continue
+                if crash:
+                    assert result["operation"]["state"] == "error"
+                    assert result["operation"]["recovery"] == "files_restored"
+                    assert result["operation"]["target"] == "99.0.0"
+                else:
+                    assert result["operation"]["state"] == "verified"
+                assert result["current_version"] == __version__
+                assert client.get("/api/admin/health").json()["update_operation"] == result["operation"]
+                break
+            else:
+                pytest.fail("service did not bind")
+        time.sleep(.2)  # Let the launcher release the old runtime before testing signal forwarding.
+    finally:
+        process.terminate()
+        process.wait(timeout=35)
+    with socket.socket() as sock:
+        assert sock.connect_ex(("127.0.0.1", port)) != 0

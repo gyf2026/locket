@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ class LazyResource(Generic[T]):
 
     def __init__(self, factory: Callable[[], T] | None = None, *, enabled: bool = True) -> None:
         self._cond = threading.Condition(threading.RLock())
+        self._last_use = time.monotonic()
         self._factory = factory
         self._enabled = bool(enabled)
         self._instance: T | None = None
@@ -81,6 +83,16 @@ class LazyResource(Generic[T]):
             self._cond.notify_all()
         if to_dispose is not None:
             _dispose(to_dispose)
+
+    def release_idle(self, seconds: float = 600) -> bool:
+        with self._cond:
+            if (self._active or self._inflight or self._instance is None
+                    or time.monotonic() - self._last_use < seconds):
+                return False
+            old = self._retire_locked()
+        if old is not None:
+            _dispose(old)
+        return True
 
     def release(self) -> None:
         with self._cond:
@@ -150,6 +162,7 @@ class LazyResource(Generic[T]):
     def acquire(self) -> T:
         with self._cond:
             inst, _ = self._ensure_locked()
+            self._last_use = time.monotonic()
             return inst
 
     @contextmanager
@@ -162,6 +175,7 @@ class LazyResource(Generic[T]):
         finally:
             to_dispose: T | None = None
             with self._cond:
+                self._last_use = time.monotonic()
                 left = self._active.get(gen, 0) - 1
                 if left <= 0:
                     self._active.pop(gen, None)

@@ -3,7 +3,7 @@ import { ArrowRight, PenLine, Search, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { fmtTime } from "../lib/format";
-import { CONSOLE_NAV, CONSOLE_TABS, JOURNAL_NAV } from "../lib/nav";
+import { CONSOLE_FEATURE_MODULES, CONSOLE_NAV, CONSOLE_TABS, JOURNAL_NAV } from "../lib/nav";
 import { useFocusTrap } from "../lib/focusTrap";
 import { useBackdropClose, useOverlayLayer, useScrollLock } from "../lib/overlay";
 import { navigateTo } from "../router";
@@ -52,24 +52,51 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
         keywords: item.keywords,
         icon: item.icon,
       })),
-      ...CONSOLE_NAV.flatMap((item) => [
+      ...CONSOLE_NAV.map((item) => ({
+        id: `console-root-${item.view}`,
+        label: t(item.label),
+        subtitle: t(item.group),
+        hash: item.hash,
+        keywords: item.keywords,
+        icon: item.icon,
+      })),
+      ...CONSOLE_FEATURE_MODULES.flatMap((mod) => [
         {
-          id: `console-${item.view}`,
-          label: t(item.label),
-          subtitle: t(item.group),
-          hash: item.hash,
-          keywords: item.keywords,
-          icon: item.icon,
+          id: `console-mod-${mod.key}`,
+          label: t(mod.label),
+          subtitle: t("场景与功能"),
+          hash: mod.hash,
+          keywords: mod.keywords,
+          icon: mod.icon,
         },
-        ...(CONSOLE_TABS[item.view] ?? []).map((tab) => ({
-          id: `console-${item.view}-${tab.tab}`,
-          label: t(tab.label),
-          subtitle: t(item.label),
-          hash: tab.hash,
-          keywords: `${tab.keywords} ${item.keywords}`,
-          icon: item.icon,
-        })),
+        ...(mod.key === "models"
+          ? CONSOLE_TABS.models.map((tab) => ({
+              id: `console-models-${tab.tab}`,
+              label: t(tab.label),
+              subtitle: t(mod.label),
+              hash: tab.hash,
+              keywords: `${tab.keywords} ${mod.keywords}`,
+              icon: mod.icon,
+            }))
+          : mod.key === "network"
+            ? CONSOLE_TABS.network.map((tab) => ({
+                id: `console-network-${tab.tab}`,
+                label: t(tab.label),
+                subtitle: t(mod.label),
+                hash: tab.hash,
+                keywords: `${tab.keywords} ${mod.keywords}`,
+                icon: mod.icon,
+              }))
+            : []),
       ]),
+      ...CONSOLE_TABS.system.map((tab) => ({
+        id: `console-system-${tab.tab}`,
+        label: t(tab.label),
+        subtitle: t("系统与数据"),
+        hash: tab.hash,
+        keywords: tab.keywords,
+        icon: CONSOLE_NAV[2].icon,
+      })),
     ],
     [t],
   );

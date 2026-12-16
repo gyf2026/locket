@@ -9,7 +9,7 @@ import { I18nProvider, useI18n } from "./i18n";
 import { HiddenMemoriesButton, MemoryVisibilityProvider } from "./journal/MemoryVisibility";
 import { JournalApp } from "./journal/JournalApp";
 import { QuickNoteModal } from "./journal/QuickNoteModal";
-import { bootstrapTokenFromHash, clearAdminToken, onUnauthorized } from "./lib/api";
+import { bootstrapTokenFromHash, clearAdminToken, apiPost, onUnauthorized } from "./lib/api";
 import { clearAskHistory, clearLegacyAskHistory } from "./lib/askHistory";
 import { useTheme } from "./lib/theme";
 import { useLiveStatus } from "./lib/useLiveStatus";
@@ -73,6 +73,8 @@ function AppShell() {
   const handleSignOut = () => {
     clearAskHistory();
     clearAdminToken();
+    void apiPost("/api/admin/session/logout", {}).catch(() => {});
+    setNeedsToken(false);
     setTokenRevision((n) => n + 1);
   };
 

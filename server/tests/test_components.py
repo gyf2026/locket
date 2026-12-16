@@ -184,6 +184,27 @@ def test_auto_directory_lifecycle_and_disabled_cli(cfg, tmp_path, capsys):
         rt.store.close()
 
 
+def test_live_insights_cli_and_restart(cfg, capsys):
+    import json
+
+    rt = build_runtime(cfg)
+    try:
+        for flag, enabled in (("--no-insights", False), ("--insights", True)):
+            args = build_parser().parse_args(["features", flag])
+            assert args.func(args, load_config(cfg.config_path)) == 0
+            status = json.loads(capsys.readouterr().out)
+            assert status["insights"] == enabled and not status["restart_required"]
+            assert rt.enabled("insights") == enabled and not rt.semantic.loaded
+            assert not features.runtime_report(rt)["restart_required"]
+            restarted = build_runtime(load_config(cfg.config_path))
+            try:
+                assert restarted.enabled("insights") == enabled
+            finally:
+                restarted.store.close()
+    finally:
+        rt.store.close()
+
+
 def test_running_service_observes_cli_disable(cfg, tmp_path):
     cfg.config_path.write_text('[features]\nscenes=["library"]\n')
     rt = build_runtime(load_config(cfg.config_path))
@@ -483,3 +504,48 @@ def test_m1_organize_and_insights_plugin_isolation(cfg):
         assert events["apply"] == [True, False]
     assert events["shutdown"] == 1
     assert events["shutdown"] == 1
+
+
+def test_narration_keeps_live_channels_until_last_release():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from locket_server.narration import Narration
+
+    started, finish = threading.Event(), threading.Event()
+    opened, closed = [], []
+
+    class Engine:
+        def __init__(self):
+            opened.append(self)
+
+        def synthesize(self, text):
+            started.set()
+            assert finish.wait(5)
+            return [0.1], 16000
+
+        def close(self):
+            closed.append(self)
+
+    output = Narration(Engine, ["desktop", "esp32:test"])
+    with ThreadPoolExecutor() as pool:
+        job = pool.submit(output.synthesize, "desktop", "test")
+        try:
+            assert started.wait(5)
+            output.configure(Engine, ["desktop"])
+            assert output.loaded and not closed
+        finally:
+            finish.set()
+        assert job.result()[1] == 16000
+        output.configure(Engine, ["desktop", "esp32:test"])
+        started.clear()
+        finish.clear()
+        job = pool.submit(output.synthesize, "esp32:test", "last")
+        try:
+            assert started.wait(5)
+            output.configure(Engine, [])
+            assert not output.loaded and not closed
+        finally:
+            finish.set()
+        with pytest.raises(ValueError, match="设置已变化"):
+            job.result()
+    assert len(opened) == 1 and closed == opened

@@ -71,33 +71,11 @@ def error_text(result) -> str:  # noqa: ANN001
 async def test_tools_listed(service: MemoryService, store: Store) -> None:
     mcp = build_mcp(service, store.verify_token, Principal("t", frozenset({"read"})))
     async with Client(mcp) as client:
-        tools = {t.name for t in (await client.list_tools()).tools}
-    assert tools == {
-        "get_my_permissions",
-        "search_transcript",
-        "get_conversation",
-        "get_status",
-        "list_sources",
-        "list_input_events",
-        "read_input_original",
-        "submit_reference",
-        "link_evidence",
-        "list_linked_evidence",
-        "ack_sync_status",
-        "report",
-        "query_facts",
-        "resolve_entity",
-        "get_evidence",
-        "get_handoff",
-        "list_project_history",
-        "list_agent_conversations",
-        "list_changes",
-        "confirm_fact",
-        "update_fact",
-        "delete_fact",
-        "get_insights",
-        "respond_insight",
-    }
+        tools = [t.name for t in (await client.list_tools()).tools]
+        policy = payload(await client.call_tool("get_my_permissions", {}))
+        assert set(tools) == set(policy["allowed_tools"])
+        assert tools[:3] == ["get_my_permissions", "get_handoff", "query_facts"]
+        assert not {"get_health", "report", "confirm_fact", "delete_fact"} & set(tools)
 
 
 async def test_handoff_is_advertised_only_for_work_read(service: MemoryService, store: Store) -> None:

@@ -116,7 +116,7 @@ class ProcessorRegistry:
 
 
 class RapidOCRProcessor:
-    """Thin optional adapter over rapidocr_onnxruntime. Skips silently when not installed."""
+    """Optional adapter over rapidocr_onnxruntime, loaded by the background worker."""
 
     key = "rapidocr:v1"
 
@@ -258,6 +258,9 @@ class Inputs:
                              (int(enabled), root)).rowcount:
                 raise InvalidInput("来源不存在")
             if not enabled:
+                c.execute("UPDATE managed_ocr SET state='cancelled' WHERE state='pending' AND event IN"
+                          " (SELECT e.id FROM input_events e JOIN input_versions v ON e.version=v.id"
+                          " JOIN input_assets a ON v.asset=a.id WHERE a.root=?)", (root,))
                 c.execute("UPDATE input_tasks SET state='queued',deadline=0,lease=NULL,attempts=attempts-1"
                           " WHERE state='running' AND version IN (SELECT v.id FROM input_versions v"
                           " JOIN input_assets a ON a.id=v.asset WHERE a.root=?)", (root,))
@@ -281,6 +284,8 @@ class Inputs:
                 raise InvalidInput("版本不存在")
             c.execute("INSERT OR IGNORE INTO input_ignored VALUES(?,?)", tuple(row))
             c.execute("UPDATE input_roots SET epoch=epoch+1 WHERE id=?", (row[0],))
+            if row[0] == MANAGED_ROOT_ID:
+                c.execute("UPDATE managed_ocr SET epoch=epoch+1 WHERE state='pending'")
             c.execute("DELETE FROM input_versions WHERE digest=? AND asset IN"
                       " (SELECT id FROM input_assets WHERE root=?)", (row[1], row[0]))
             c.execute("UPDATE input_assets SET current_version=NULL WHERE root=? AND current_version"
@@ -467,11 +472,11 @@ class Inputs:
             _audit(c, state, key)
 
     def list_events(self, p, after="", limit=20, *, source_id=None, time_field="imported_at",
-                    since=None, until=None, filters=None):
+                    since=None, until=None, filters=None, text=""):
         if not 1 <= limit <= 100:
             raise InvalidInput("分页参数无效")
         column = {"imported_at": "v.received_at", "occurred_at": "e.occurred_at",
-                  "processed_at": "e.received_at"}.get(time_field)
+                  "processed_at": "coalesce((SELECT processed_at FROM managed_ocr WHERE event=e.id),e.received_at)"}.get(time_field)
         if not column:
             raise InvalidInput("时间字段无效")
         start = _timestamp(since) if since is not None else None
@@ -482,6 +487,11 @@ class Inputs:
         clause, params = input_dimensions.conditions(filters)
         query += clause
         args = [p.token_id, "summary", *params]
+        if len(text) > 200:
+            raise InvalidInput("检索文本不能超过 200 个字符")
+        if text.strip():
+            query += " AND instr(lower(e.body),lower(?))>0"
+            args.append(text.strip())
         if source_id is not None:
             query += " AND r.id=?"
             args.append(source_id)
@@ -519,8 +529,17 @@ class Inputs:
                         tuple(f"{MANAGED_META_PREFIX}{v}" for v in versions),
                     )
                 }
+                submissions = {r["event"]: json.loads(r["metadata"]) for r in c.execute(
+                    "SELECT event,metadata FROM managed_submissions WHERE event IN (" + ",".join("?" for _ in items) + ")",
+                    tuple(item["id"] for item in items))}
+                jobs = {r["event"]: r for r in c.execute(
+                    "SELECT event,state,processed_at FROM managed_ocr WHERE event IN (" + ",".join("?" for _ in items) + ")",
+                    tuple(item["id"] for item in items))}
                 for item in items:
-                    meta = meta_by_ver.get(item["version"])
+                    if job := jobs.get(item["id"]):
+                        item["ocr_state"] = job["state"]
+                        item["processed_at"] = job["processed_at"] or item["processed_at"]
+                    meta = submissions.get(item["id"]) or meta_by_ver.get(item["version"])
                     if meta:
                         item["submitted_by"] = meta.get("submitted_by", "")
                         item["source_kind"] = meta.get("source_kind", "")
@@ -598,17 +617,8 @@ class Inputs:
 
         meta_finding = (get_processor(Metadata.key) or Metadata()).describe(raw)
         pixel_size = _image_pixel_size(raw, fmt)
-        ocr_text = ""
+        ocr_state = "pending" if RapidOCRProcessor.key in registered_processors() else "not_installed"
         processors = [Metadata.key]
-        ocr_proc = get_processor(RapidOCRProcessor.key)
-        if ocr_proc is not None:
-            try:
-                ocr_finding = ocr_proc.describe(raw)
-                if ocr_finding.body and ocr_finding.body != "OCR: 无可识别文字":
-                    ocr_text = ocr_finding.body
-                    processors.append(RapidOCRProcessor.key)
-            except Exception:
-                pass
 
         eff_occ = explicit_occ if explicit_occ is not None else (to_iso(meta_finding.occurred_at) if meta_finding.occurred_at else None)
         eff_basis = explicit_basis if explicit_occ is not None else meta_finding.time_basis
@@ -622,6 +632,9 @@ class Inputs:
         dir_stat = base_dir.stat()
         rel_name = f"{digest}{ext}"
         dest = base_dir / rel_name
+        if dest.is_symlink() or (dest.exists() and (
+                not dest.is_file() or dest.stat().st_size != len(raw) or hashlib.sha256(dest.read_bytes()).hexdigest() != digest)):
+            raise InvalidInput("受管文件与原内容不符，请核对来源")
         if not dest.exists():
             tmp_dest = base_dir / f".tmp-{_id()}{ext}"
             tmp_dest.write_bytes(raw)
@@ -633,8 +646,6 @@ class Inputs:
         parts = [f"[{source_kind}] {meta_finding.body}{size_hint} · by {current.name} (agent_submitted)"]
         if clean_note:
             parts.append(clean_note)
-        if ocr_text:
-            parts.append(ocr_text)
         body = "\n".join(parts)
         processor_label = "+".join(processors)
         now_iso = _now()
@@ -651,6 +662,8 @@ class Inputs:
                         raise InvalidInput("idempotency_key 冲突：相同幂等键不能提交不同内容", code="idempotency_conflict")
                     return {**saved["response"], "deduplicated": True}
 
+            if fact_id is not None and authorize_ref(self.store, c, current, "fact", str(int(fact_id))) is None:
+                raise PermissionDenied("关联事实不存在或无权限", code="not_found")
             conflict = c.execute("SELECT id FROM input_roots WHERE path=? AND id!=?", (str(base_dir), MANAGED_ROOT_ID)).fetchone()
             if conflict:
                 raise InvalidInput("受管参考资料目录不能与本地目录重复")
@@ -660,6 +673,9 @@ class Inputs:
                     "INSERT INTO input_roots(id,path,device,inode,enabled,epoch) VALUES(?,?,?,?,1,0)",
                     (MANAGED_ROOT_ID, str(base_dir), dir_stat.st_dev, dir_stat.st_ino),
                 )
+            elif (existing_root["path"] != str(base_dir) or
+                  (existing_root["device"], existing_root["inode"]) != (dir_stat.st_dev, dir_stat.st_ino)):
+                raise InvalidInput("受管目录已变化，请先核对来源")
             elif not existing_root["enabled"]:
                 raise InvalidInput("受管参考资料库已暂停")
 
@@ -683,6 +699,9 @@ class Inputs:
                 (event_id, version_id, "observation", processor_label, eff_occ, eff_basis, None, now_iso, body),
             )
             input_dimensions.save(c, event_id, dims_to_save)
+            c.execute("INSERT INTO managed_ocr(event,token,revision,epoch,state)"
+                      " SELECT ?,?,?,epoch,? FROM input_roots WHERE id=?",
+                      (event_id, current.token_id, current.revision, ocr_state, MANAGED_ROOT_ID))
             meta_payload = {
                 "submitted_by": current.name,
                 "source_kind": source_kind,
@@ -691,8 +710,8 @@ class Inputs:
                 "size": list(pixel_size) if pixel_size else None,
             }
             c.execute(
-                "INSERT OR REPLACE INTO ctx_state(key,value) VALUES(?,?)",
-                (f"{MANAGED_META_PREFIX}{version_id}", json.dumps(meta_payload, ensure_ascii=False)),
+                "INSERT INTO managed_submissions VALUES(?,?)",
+                (event_id, json.dumps(meta_payload, ensure_ascii=False)),
             )
             link_id = None
             if fact_id is not None:
@@ -719,6 +738,7 @@ class Inputs:
                 "submitted_by": current.name,
                 "origin": "agent_submitted",
                 "processor": processor_label,
+                "ocr_state": ocr_state,
                 "occurred_at": eff_occ,
                 "time_basis": eff_basis,
                 "body": body,
@@ -735,6 +755,65 @@ class Inputs:
                 )
             _audit(c, "submit_managed", event_id, current.name)
             return response
+
+    def process_ocr(self, resource=None):
+        """One leased job. Verify source, credential and correction again after slow inference."""
+        from . import agent_access
+        if not self.enabled():
+            return False
+        now = time.time()
+        query = ("SELECT r.*,a.path AS relative,v.digest,e.id AS event,j.token,j.revision,j.lease"
+                 + ACTIVE + " JOIN input_events e ON e.version=v.id JOIN managed_ocr j ON j.event=e.id"
+                 " WHERE r.id=? AND j.epoch=r.epoch AND j.state='pending'"
+                 " AND NOT EXISTS(SELECT 1 FROM input_events n WHERE n.replaces=e.id)")
+
+        def authorized(c, row):
+            if row["token"] is None:
+                return True
+            token = c.execute("SELECT hash FROM tokens WHERE id=?", (row["token"],)).fetchone()
+            p = agent_access.read_principal(self.store, token[0]) if token else None
+            return p and p.revision == row["revision"] and not p.bounded and has_scope(p, "memory:write")
+
+        with self.store._tx() as c:
+            row = c.execute(query + " AND j.lease<=? ORDER BY j.rowid LIMIT 1", (MANAGED_ROOT_ID, now)).fetchone()
+            if not row:
+                return False
+            event = row["event"]
+            if not authorized(c, row):
+                c.execute("UPDATE managed_ocr SET state='cancelled' WHERE event=?", (event,))
+                return True
+            lease = now + LEASE_SECONDS
+            c.execute("UPDATE managed_ocr SET lease=? WHERE event=?", (lease, event))
+        text = ""
+        try:
+            raw, digest, _ = _read(row, row["relative"])
+            if digest != row["digest"]:
+                raise OSError("图片内容已变化")
+            if resource is None:
+                processor = get_processor(RapidOCRProcessor.key)
+                text = processor.describe(raw).body if processor else ""
+            else:
+                with resource.use() as processor:
+                    text = processor.describe(raw).body if processor else ""
+            if not processor:
+                state = "not_installed"
+            elif not text or text == "OCR: 无可识别文字":
+                state = "empty"
+            else:
+                state = "done"
+        except Exception:
+            state = "failed"
+            if resource is not None:
+                resource.release()
+        with self.store._tx() as c:
+            live = c.execute(query + " AND e.id=? AND j.lease=?", (MANAGED_ROOT_ID, event, lease)).fetchone()
+            if not live or not self.enabled() or not authorized(c, live):
+                state = "cancelled"
+            if state == "done":
+                c.execute("UPDATE input_events SET body=body||char(10)||?,processor=processor||? WHERE id=?",
+                          (text, "+" + RapidOCRProcessor.key, event))
+            c.execute("UPDATE managed_ocr SET state=?,processed_at=? WHERE event=? AND lease=?", (state, _now(), event, lease))
+        return True
 
     def original(self, p, event):
         with self.store._tx() as c:
@@ -764,6 +843,9 @@ class Inputs:
                              " WHERE id=? AND NOT EXISTS(SELECT 1 FROM input_events WHERE replaces=e.id)",
                              (key, when, when, _now(), text.strip(), event)).rowcount:
                 raise InvalidInput("记录不存在或已被更正")
+            c.execute("INSERT INTO managed_submissions SELECT ?,metadata FROM managed_submissions WHERE event=?",
+                      (key, event))
+            c.execute("UPDATE managed_ocr SET state='cancelled' WHERE event=? AND state='pending'", (event,))
             c.execute("INSERT INTO input_dimensions SELECT ?,name,value FROM input_dimensions WHERE event=?",
                       (key, event))
             for name in (*input_dimensions.INFERRED, "_inference"):

@@ -39,6 +39,7 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
   const active = useViewActive();
 
   const [items, setItems] = useState<InsightItem[]>([]);
+  const [available, setAvailable] = useState(true);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -51,6 +52,7 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
       try {
         const res = await apiGet<InsightsResponse>("/api/admin/insights?limit=10", signal);
         if (signal?.aborted) return;
+        setAvailable(res.available !== false);
         setItems(res.items ?? []);
       } catch {
         if (signal?.aborted) return;
@@ -91,6 +93,8 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
     }
   };
 
+  if (!available && !failed) return null;
+
   return (
     <section className="lk-card min-w-0 px-3 sm:px-4">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-2 py-2.5">
@@ -128,6 +132,7 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
               <li key={item.id} className="flex flex-col gap-2 px-2 py-2.5 sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {item.kind === "past_failure" && <Badge tone="warn">{t("历史失败，请核对当前条件")}</Badge>}
                     <Badge tone={origin.tone}>{origin.label}</Badge>
                     <span className="text-xs text-[var(--text-muted)]">
                       {t("{0} 条依据", evidenceCount)}

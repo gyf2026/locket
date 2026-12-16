@@ -33,7 +33,7 @@ import httpx
 
 from .agent import MemoryAgent
 from .memory_rules import fetch_repository_rules, rule_overrides
-from .context_rules import DEFAULT_CONTEXT_RULES, merged_rules as merged_context_rules
+from .context_rules import merged_rules as merged_context_rules
 from .context_rules import rule_overrides as context_rule_overrides
 from .context_rules import fetch_repository_rules as fetch_context_repository_rules
 from .config import (
@@ -94,7 +94,7 @@ from .providers import (
     llm_provider,
     provider_base_url,
 )
-from .permissions import DELEGATED, INFO_CATEGORIES, describe_permissions, expand_scopes, has_any_read, validate_scopes
+from .permissions import DELEGATED, INFO_CATEGORIES, expand_scopes, has_any_read, validate_scopes
 from .recording_api import VOICE_SAMPLE_TEXT
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .settings import (
@@ -212,6 +212,8 @@ class AdminService:
         self._downloads = downloads
         self._autostart = autostart or (lambda: autostart_current(self.rt.cfg.server.port, self.rt.cfg.data_dir))
         self._audio_download = threading.Lock()
+        from .preparation import Preparation
+        self.preparation = Preparation(self)
         self._feature_lock = threading.Lock()
         self._model_lock = threading.RLock()
         self._pending_asr: dict[str, tuple[Principal, str | None]] = {}  # 下载完成后要切换的模型
@@ -407,6 +409,10 @@ class AdminService:
         return self.store.admin_log(max(1, min(limit, 200)), max(0, offset))
 
     # ---- 修改的公共流程 ----
+
+    def settings_version(self):
+        path = config_target(self.rt.cfg)
+        return hashlib.sha256(path.read_bytes() if path.is_file() else b"").hexdigest()
 
     def _patch(self, p: Principal, action: str, changes: dict[str, Any], detail: str = "") -> dict[str, Any]:
         with self._model_lock:
@@ -981,8 +987,13 @@ class AdminService:
         confirm: bool = False,
         sync_policy: dict[str, Any] | None = None,
         custom_prompt: dict[str, Any] | None = None,
+        projects: dict | None = None, new_project: str = "",
     ) -> dict[str, Any]:
         self._admin(p)
+        if projects is not None or new_project:
+            self._owner(p, "设置项目范围")
+            if projects is None:
+                raise InvalidInput("请先限定项目范围")
         if client not in CLIENTS:
             raise InvalidInput(f"客户端只能是 {'、'.join(CLIENTS)}")
         scope_set = self._check_grant(p, scopes)
@@ -995,7 +1006,8 @@ class AdminService:
         policy_args = _parse_sync_policy(sync_policy)
         prompt_args = _parse_custom_prompt(custom_prompt)
         name = self.store.free_token_name(name, mcp=True)
-        token = self.store.add_token(name, scope_set, client=client, via=via, created_by=p.name)
+        token = self.store.add_token(name, scope_set, client=client, via=via, created_by=p.name,
+                                     projects=projects, new_project=new_project.strip())
         if policy_args or prompt_args:
             sync_config = self.store.upsert_sync_config(name, **policy_args, **prompt_args)
         else:
@@ -1050,12 +1062,14 @@ class AdminService:
     def get_connection_detail(self, p: Principal, name: str) -> dict[str, Any]:
         """读取单个接入的权限、同步策略与提示词,无需旋转令牌。"""
         self._admin(p)
+        from .agent_access import verification
         info = self._mine(p, name)
         sync = self._connection_sync_status(self.store.get_sync_config(info.name), info.scopes)
         url, stdio = self._resolve_mcp_target(p, info.client, info.via)
         generated, effective = self._build_prompts(info.scopes, sync, url=url, stdio=stdio, name=info.name)
         return {
             "name": info.name,
+            "verification": verification(self.store, info.name),
             "client": info.client,
             "via": info.via,
             "url": url,
@@ -1277,11 +1291,12 @@ class AdminService:
             principal = found
         else:
             principal = p
-        perms = describe_permissions(principal)
+        perms = self.rt.service.mcp_permissions(principal)
         return {
             "ok": True,
             "principal": principal.name,
             "scopes": sorted(principal.scopes),
+            "access": perms["access"],
             "effective_scopes": perms["effective_scopes"],
             "allowed_tools": perms["allowed_tools"],
             "categories": perms["categories"],
@@ -1359,6 +1374,7 @@ class AdminService:
         install_skill: bool = True,
         via: str = "local",
         confirm: bool = False,
+        projects: dict | None = None, new_project: str = "",
     ) -> dict[str, Any]:
         """为本机 AI 客户端创建接入、安全合并 MCP 配置并可选安装 Skill。"""
         self._owner(p, "本机一键配置 AI 客户端")
@@ -1397,6 +1413,8 @@ class AdminService:
         )
         target = existing if existing_secret else reused
         replacement = None
+        if target is not None and (projects is not None or new_project):
+            raise InvalidInput("已有接入，请在授权管理中修改项目范围后再重新配置")
         if target is not None:
             token = existing_secret or new_access_token()
             if not existing_secret:
@@ -1405,6 +1423,7 @@ class AdminService:
         else:
             conn = self.create_connection(
                 p, client, target_scopes, via=via, name=name, confirm=confirm, sync_policy=sync_policy,
+                projects=projects, new_project=new_project,
             )
         written: dict[str, Any] | None = None
         try:
@@ -1929,20 +1948,42 @@ class AdminService:
         sem = self._semantic()
         return sem.status() if sem is not None else {"state": "unavailable", "enabled": self.rt.cfg.search.semantic}
 
+    def switch_search_model(self, p, directory, version):
+        self._owner(p, "切换本地向量模型")
+        with self._model_lock:
+            if version != self.settings_version():
+                raise InvalidInput("请重新读取配置版本")
+            if not directory or not Path(directory).is_absolute() or not self.rt.cfg.search.semantic:
+                raise InvalidInput("请先启用语义检索并指定本地模型绝对路径")
+            result = self._patch(p, "switch_search_model", {"search.model_dir": directory})
+            return {**result, "settings_version": self.settings_version(), "effective": self.rt.semantic.status()}
+
     def set_search(self, p: Principal, enabled: bool) -> dict[str, Any]:
         self._admin(p)
         result = self._patch(p, "set_search", {"search.semantic": bool(enabled)}, f"semantic={bool(enabled)}")
         return result
 
+    def failed_materials(self, service, p, ignored=False, offset=0):
+        self._admin(p)
+        result = service.context.material_stats(p, ignored=ignored, offset=offset)
+        result.pop("last_failed_error", None)
+        result["failed_samples"] = [
+            {k: row[k] for k in ("id", "source_type", "occurred_at", "retry_at", "version")}
+            for row in result["failed_samples"]
+        ]
+        return result
+
     def feature_status(self, p):
         self._owner(p)
         from .features import runtime_report
-        return runtime_report(self.rt, self._embedder)
+        report = runtime_report(self.rt, self._embedder)
+        report["preparation"] = dict(self.preparation.job)
+        return report
 
-    def set_features(self, p, scenes, enabled, narrators):
+    def set_features(self, p, scenes, enabled, narrators, insights=None):
         self._owner(p)
         changes = {"features." + k: v for k, v in (
-            ("scenes", scenes), ("enabled", enabled), ("narrators", narrators)) if v is not None}
+            ("scenes", scenes), ("enabled", enabled), ("narrators", narrators), ("insights", insights)) if v is not None}
         if not changes:
             raise InvalidInput("请选择场景、功能或播报终端")
         if narrators is not None:
@@ -2158,7 +2199,7 @@ class AdminService:
             "refresh_pending": self.store.summary_refresh_count(),
             "busy": bool(summarizer and summarizer.lock.locked())
             or bool(context_organizer and context_organizer.lock.locked()),
-            "enabled": self.rt.cfg.llm.enabled,
+            "enabled": bool(summarizer.chat) if summarizer else self.rt.cfg.llm.enabled or "summary" in self.rt.cfg.routes,
         }
 
     def organize_now(self, p: Principal) -> dict[str, Any]:
@@ -2521,7 +2562,10 @@ class AdminService:
         self._owner(p, "在线更新 Locket")
         updater = self._require_updater()
         try:
-            detail = updater.start_update(scope=scope or "all")
+            with self.preparation.lock:
+                if self.preparation.thread and self.preparation.thread.is_alive():
+                    raise InvalidInput("正在准备组件，暂不能升级")
+                detail = updater.start_update(scope=scope or "all")
         except ValueError as err:
             raise InvalidInput(str(err)) from None
         self.store.add_admin_log(p.name, "apply_update", f"target={detail.get('latest_version') or ''} scope={scope}")
@@ -2539,7 +2583,10 @@ class AdminService:
         self._owner(p, "回退 Locket 版本")
         updater = self._require_updater()
         try:
-            updater.rollback_last()
+            with self.preparation.lock:
+                if self.preparation.thread and self.preparation.thread.is_alive():
+                    raise InvalidInput("正在准备组件，暂不能回退")
+                updater.rollback_last()
         except ValueError as err:
             raise InvalidInput(str(err)) from None
         self.store.add_admin_log(p.name, "rollback_update", "")
@@ -2712,6 +2759,16 @@ class AdminService:
 
     # ---- 通用 ----
 
+    def change_general(self, p, interval, hours, timezone, expected_version=None):
+        with self._model_lock:
+            if expected_version is not None and expected_version != self.settings_version():
+                raise InvalidInput("配置已变化，请重新读取 get_settings")
+            result = self.set_general(p, interval, hours, timezone)
+            live = not isinstance(self.rt, ConfigOnlyRuntime)
+            general = self.get_settings(p)["general"]
+            return {**result, "settings_version": self.settings_version(), "desired": general,
+                    "effective": general if live else None, "mode": "serve" if live else "config_only"}
+
     def set_general(
         self,
         p: Principal,
@@ -2767,7 +2824,10 @@ class AdminService:
     def context_rules(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         overrides = dict(self.rt.cfg.context_rule_overrides)
-        return {"rules": merged_context_rules(overrides), "custom": list(overrides), "defaults": dict(DEFAULT_CONTEXT_RULES)}
+        from .context_rules import current_mcp_rules
+        defaults = merged_context_rules(self.rt.cfg.context_repository)
+        return {"rules": defaults | overrides, "custom": list(overrides), "defaults": defaults,
+                "mcp_version": current_mcp_rules(self.store)[1]}
 
     def save_context_rules(self, p: Principal, rules: object) -> dict[str, Any]:
         self._admin(p)
@@ -2777,19 +2837,38 @@ class AdminService:
             raise InvalidInput(str(err)) from None
         saved = dict(self.rt.cfg.context_rule_overrides) | overrides
         self._patch(p, "save_context_rules", {"summarize.context_rules": json.dumps(saved, ensure_ascii=False)})
-        self.store.set_context_rules_signature(_rules_signature(dict(self.rt.cfg.context_rule_overrides)))
+        self.store.set_context_rules_signature(_rules_signature(self.rt.cfg.context_repository | self.rt.cfg.context_rule_overrides))
         if getattr(self.rt, "mcp_notifier", None) is not None:
             self.rt.mcp_notifier.notify_changed()
         return self.context_rules(p)
 
-    def reset_context_rules(self, p: Principal) -> dict[str, Any]:
+    def refresh_mcp_rules(self, p: Principal) -> dict[str, Any]:
+        from .context_rules import fetch_mcp_rules
+        from .timeutil import to_iso
+        self._owner(p, "更新 MCP 规则")
+        try:
+            rules, version = fetch_mcp_rules()
+        except (ValueError, httpx.HTTPError):
+            raise InvalidInput("无法获取兼容的 MCP 规则，已保留当前版本。") from None
+        with self.store._tx() as c:
+            c.execute("INSERT OR REPLACE INTO app_kv(key,value,updated_at) VALUES('mcp_rules',?,?)",
+                      (json.dumps(rules, ensure_ascii=False), to_iso(utcnow())))
+        self.store.add_admin_log(p.name, "refresh_mcp_rules", version)
+        if getattr(self.rt, "mcp_notifier", None):
+            self.rt.mcp_notifier.notify_changed()
+        return self.context_rules(p)
+
+    def reset_context_rules(self, p: Principal, *, keep_custom: bool = False) -> dict[str, Any]:
         self._admin(p)
         try:
             rules = fetch_context_repository_rules()
         except (ValueError, httpx.HTTPError):
             raise InvalidInput("无法获取仓库最新规则，请稍后重试。") from None
-        self._patch(p, "reset_context_rules", {"summarize.context_rules": json.dumps(rules, ensure_ascii=False)})
-        self.store.set_context_rules_signature(_rules_signature(dict(self.rt.cfg.context_rule_overrides)))
+        changes = {"summarize.context_repository": json.dumps(rules, ensure_ascii=False)}
+        if not keep_custom:
+            changes["summarize.context_rules"] = "{}"
+        self._patch(p, "refresh_context_rules" if keep_custom else "reset_context_rules", changes)
+        self.store.set_context_rules_signature(_rules_signature(self.rt.cfg.context_repository | self.rt.cfg.context_rule_overrides))
         if getattr(self.rt, "mcp_notifier", None) is not None:
             self.rt.mcp_notifier.notify_changed()
         return self.context_rules(p)
@@ -2878,7 +2957,8 @@ class AdminService:
         reg = getattr(self.rt, "registry", None)
         if reg is not None and reg.get("insights") is not None:
             return bool(self.rt.enabled("insights"))
-        return True
+        from .features import LiveSelection
+        return LiveSelection(self.rt.cfg, self.store).enabled("insights")
 
     def _make_inputs(self) -> Any:
         from .inputs import Inputs
@@ -3180,7 +3260,7 @@ class AdminService:
         self._admin(p)
         lim = max(1, min(int(limit), 50))
         engine = self._make_insight_engine()
-        if engine is None:
+        if engine is None or not self._insights_enabled():
             return {"items": [], "available": False}
         res = engine.get_insights(p, entity_id=entity_id, limit=lim)
         if isinstance(res, dict):

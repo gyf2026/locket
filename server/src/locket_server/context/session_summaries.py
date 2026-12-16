@@ -45,10 +45,10 @@ def summary_text(value: str) -> str:
     return trimmed.rstrip(" ，、,;") + "…"
 
 
-def _write_summary(chat: ChatClient, title: str, report: str, now: datetime) -> tuple[str, str, str]:
+def _write_summary(chat: ChatClient, title: str, report: str, now: datetime, guidance: str = "") -> tuple[str, str, str]:
     try:
         reply = chat.chat([
-            {"role": "system", "content": PROMPT},
+            {"role": "system", "content": PROMPT + ("\n" + guidance if guidance else "")},
             {"role": "user", "content": json.dumps({
                 "title": sanitize_text(title)[0], "report": sanitize_text(report[:12000])[0],
             }, ensure_ascii=False)},
@@ -146,7 +146,7 @@ def organize_session_summaries(store: Store, chat: ChatClient, now: datetime) ->
                 )
 
 
-def organize_project_summaries(store: Store, chat: ChatClient, now: datetime) -> None:
+def organize_project_summaries(store: Store, chat: ChatClient, now: datetime, guidance: str = "") -> None:
     """Summarize only the statements explicitly associated with each project."""
     rows = store._query(
         """
@@ -167,7 +167,7 @@ def organize_project_summaries(store: Store, chat: ChatClient, now: datetime) ->
         (to_iso(now),),
     )
     for row in rows:
-        _, summary, retry_at = _write_summary(chat, row["project"], row["report"], now)
+        _, summary, retry_at = _write_summary(chat, row["project"], row["report"], now, guidance)
         with store._tx() as conn:
             conn.execute(
                 "INSERT INTO ctx_agent_project_summaries(material_id, project_key, summary, retry_at)"

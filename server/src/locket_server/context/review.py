@@ -440,7 +440,23 @@ def merge_project_entities_tx(c: sqlite3.Connection, ctx: ContextService, p: Pri
 
 def _apply_project_merge(c: sqlite3.Connection, ctx: ContextService, p: Principal, review_id: int,
                          keep: int, drop: int, now: datetime) -> None:
+    # Prefer newer project details while preserving a user-confirmed project's fields.
+    details = c.execute(
+        "SELECT e.id,e.attrs,e.confirmed,COALESCE(MAX(f.event_at),'') AS latest FROM ctx_entities e"
+        " LEFT JOIN ctx_fact_entities fe ON fe.entity_id=e.id LEFT JOIN ctx_facts f ON f.id=fe.fact_id"
+        " AND f.category='work' AND f.state<>'retracted' WHERE e.id IN (?,?) GROUP BY e.id", (keep, drop)
+    ).fetchall()
     snapshot = _merge_project(c, ctx, keep, drop, now)
+    if p.name == "locket-organizer":
+        dst, src = sorted(details, key=lambda row: row["id"] != keep)
+        before, incoming = json.loads(dst["attrs"]), json.loads(src["attrs"])
+        after = dict(before)
+        for key in ("goal", "stage", "description"):
+            if incoming.get(key) and (key not in before or not dst["confirmed"] and src["latest"] > dst["latest"]):
+                after[key] = incoming[key]
+        if before != after:
+            snapshot["metadata"] = {"before": before, "after": after}
+            c.execute("UPDATE ctx_entities SET attrs=? WHERE id=?", (json.dumps(after, ensure_ascii=False), keep))
     snapshot["prior_merges"] = [r[0] for r in c.execute(
         "SELECT id FROM ctx_project_reviews WHERE status = 'merged'"
         " AND (keep_id IN (?, ?) OR drop_id IN (?, ?))", (keep, drop, keep, drop),
@@ -495,6 +511,15 @@ def _undo_project(c: sqlite3.Connection, keep: int, drop: int, snapshot: dict, n
     states = {r["id"]: (r["status"], r["merged_into"]) for r in pair}
     if states != {keep: ("active", None), drop: ("merged", keep)}:
         raise InvalidInput("项目已参与其他合并，请先撤销后续合并。")
+    if metadata := snapshot.get("metadata"):
+        attrs = json.loads(c.execute("SELECT attrs FROM ctx_entities WHERE id=?", (keep,)).fetchone()[0])
+        for key, value in metadata["after"].items():
+            if attrs.get(key) == value:
+                if key in metadata["before"]:
+                    attrs[key] = metadata["before"][key]
+                else:
+                    attrs.pop(key, None)
+        c.execute("UPDATE ctx_entities SET attrs=? WHERE id=?", (json.dumps(attrs, ensure_ascii=False), keep))
     for alias in snapshot["copied"]:
         c.execute(
             "DELETE FROM ctx_aliases WHERE entity_id = ? AND norm_alias = ? AND alias = ? AND origin = ? AND confirmed = ?",

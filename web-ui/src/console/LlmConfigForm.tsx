@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { ExternalLink, KeyRound, Play, RefreshCw, Save } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
+import { CheckboxRow } from "../components/CheckboxRow";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiPost, getAdminToken } from "../lib/api";
+import { apiPost, getAdminToken, makeRequestGuard } from "../lib/api";
 import type { LlmPreset, SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { useConsoleAction } from "./consoleHelpers";
@@ -56,6 +57,7 @@ export function LlmConfigForm({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
+  const [reqGuard] = useState(() => makeRequestGuard());
 
   // 每次渲染都读一次：令牌可能在登录后变化，不能只算一次。
   const isLocalHostNoToken = (() => {
@@ -66,6 +68,7 @@ export function LlmConfigForm({
 
   useEffect(() => {
     if (!currentPreset) return;
+    reqGuard.abort();
     setApiKeyInput("");
     setBaseUrlInput(currentPreset.id === settings.llm.provider ? settings.llm.base_url : "");
     const nextModel =
@@ -78,15 +81,20 @@ export function LlmConfigForm({
     setStatusMessage("");
 
     if (!currentPreset.local) return;
-    let cancelled = false;
+    const { signal, isCurrent } = reqGuard.next();
     setLoadingModels(true);
-    apiPost<{ models: string[]; suggested?: string }>("/api/admin/llm/models", {
-      provider: currentPreset.id,
-      base_url: null,
-      api_key: null,
-    })
+    apiPost<{ models: string[]; suggested?: string }>(
+      "/api/admin/llm/models",
+      {
+        provider: currentPreset.id,
+        base_url: null,
+        api_key: null,
+      },
+      undefined,
+      signal,
+    )
       .then((res) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         const list = res.models ?? [];
         setAvailableModels(list);
         const target = res.suggested || (nextModel && list.includes(nextModel) ? nextModel : "");
@@ -105,17 +113,17 @@ export function LlmConfigForm({
         }
       })
       .catch(() => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         setStatusMessage(t("未检测到本机 Ollama 服务，请先启动 Ollama 后点「读取模型列表」"));
       })
       .finally(() => {
-        if (!cancelled) setLoadingModels(false);
+        if (isCurrent()) setLoadingModels(false);
       });
 
     return () => {
-      cancelled = true;
+      reqGuard.abort();
     };
-  }, [currentPreset, settings.llm.provider, settings.llm.base_url, settings.llm.model, t]);
+  }, [currentPreset, reqGuard, settings.llm.provider, settings.llm.base_url, settings.llm.model, t]);
 
   if (!currentPreset) return null;
 
@@ -126,13 +134,17 @@ export function LlmConfigForm({
   });
 
   const handleLoadModels = async (quiet = false) => {
+    const { signal, isCurrent } = reqGuard.next();
     setLoadingModels(true);
     setStatusMessage(t("读取中…"));
     try {
       const res = await apiPost<{ models: string[]; suggested?: string }>(
         "/api/admin/llm/models",
         buildPayloadBase(),
+        undefined,
+        signal,
       );
+      if (!isCurrent()) return;
       const list = res.models ?? [];
       setAvailableModels(list);
       const target = res.suggested || (modelValue && list.includes(modelValue) ? modelValue : "");
@@ -145,29 +157,42 @@ export function LlmConfigForm({
         t("找到 {0} 个模型", list.length) + (res.suggested ? t(",推荐 {0}", res.suggested) : ""),
       );
     } catch (err) {
+      if (!isCurrent()) return;
       setStatusMessage("");
       if (!quiet) {
         showError(err);
       }
     } finally {
-      setLoadingModels(false);
+      if (isCurrent()) setLoadingModels(false);
     }
   };
 
   const handleTest = async () => {
+    if (!currentPreset.local && !consentChecked) {
+      setStatusMessage(t("请先勾选允许向该服务端点发送测试样例"));
+      return;
+    }
+    const { signal, isCurrent } = reqGuard.next();
     setTesting(true);
     setStatusMessage(t("测试中…"));
     try {
-      const res = await apiPost<{ reply: string }>("/api/admin/llm/test", {
-        ...buildPayloadBase(),
-        model: modelValue.trim(),
-      });
+      const res = await apiPost<{ reply: string }>(
+        "/api/admin/llm/test",
+        {
+          ...buildPayloadBase(),
+          model: modelValue.trim(),
+        },
+        undefined,
+        signal,
+      );
+      if (!isCurrent()) return;
       setStatusMessage(t("测试成功,模型回复:") + (res.reply ?? ""));
     } catch (err) {
+      if (!isCurrent()) return;
       setStatusMessage("");
       showError(err);
     } finally {
-      setTesting(false);
+      if (isCurrent()) setTesting(false);
     }
   };
 
@@ -382,21 +407,15 @@ export function LlmConfigForm({
         </div>
 
         {!currentPreset.local && (
-          <label className="flex items-start gap-2 text-xs leading-relaxed text-[var(--text-primary)] cursor-pointer">
-            <input
-              type="checkbox"
-              className="mt-0.5 shrink-0"
-              checked={consentChecked}
-              onChange={(e) => setConsentChecked(e.target.checked)}
-            />
-            <span>
-              {t(
-                "我了解:启用后,转写文本、摘要和画像会发送到 {0}({1}),用于整理记忆和回答问题。录音本身不会发送。",
-                tb(currentPreset.name),
-                currentPreset.base_url || t("你填写的地址"),
-              )}
-            </span>
-          </label>
+          <CheckboxRow
+            checked={consentChecked}
+            onChange={setConsentChecked}
+            label={t(
+              "我了解:启用后,转写文本、摘要和画像会发送到 {0}({1}),用于整理记忆和回答问题。录音本身不会发送。",
+              tb(currentPreset.name),
+              currentPreset.base_url || t("你填写的地址"),
+            )}
+          />
         )}
 
         <div className="flex flex-wrap items-center gap-2.5 pt-1">

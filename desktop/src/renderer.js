@@ -52,6 +52,8 @@ let backendUpdateStatusText = "";
 let backendUpdateBusy = false;
 let backendPollTimer = null;
 let backendRestartPreviousVersion = "";
+let backendOperation = null;
+let backendTarget = "";
 let backendPollStartedAt = 0;
 const BACKEND_POLL_TIMEOUT_MS = 180_000;
 // 在线 30 秒一段、离线 60 秒一段:离线时没必要切那么碎,在线时让记忆延迟别超过半分钟。
@@ -597,6 +599,8 @@ function stopBackendPolling() {
     backendPollTimer = null;
   }
   backendRestartPreviousVersion = "";
+  backendOperation = null;
+  backendTarget = "";
   backendPollStartedAt = 0;
 }
 
@@ -618,7 +622,7 @@ function formatBackendStatus(info) {
     return "后端正在重启以应用新版本，请稍候…";
   }
   if (applyState === "error") {
-    return info.apply?.message || "后端更新失败，已保留原版本。";
+    return info.apply?.message || "后端更新失败，请检查当前版本和恢复点。";
   }
   if (info.available && info.latest_version) {
     if (!info.can_auto_update) {
@@ -646,7 +650,9 @@ async function pollBackendUpdate() {
     const info = await api.pollBackendUpdate();
     backendUpdateInfo = info;
     const state = info?.apply?.state;
-    if (state === "running" || state === "restarting") {
+    const sameOperation = !backendOperation || backendOperation === info.operation?.operation_id;
+    if (sameOperation && (state === "running" || state === "restarting"
+        || (state !== "error" && info.operation?.state === "restarting"))) {
       backendUpdateStatusText = formatBackendStatus(info);
       render();
       scheduleBackendPoll();
@@ -662,7 +668,9 @@ async function pollBackendUpdate() {
     if (
       backendRestartPreviousVersion
       && info.current_version
+      && sameOperation && info.current_version === backendTarget
       && info.current_version !== backendRestartPreviousVersion
+      && (!info.operation?.operation_id || ["verified", "completed"].includes(info.operation.state))
     ) {
       stopBackendPolling();
       backendUpdateBusy = false;
@@ -671,7 +679,7 @@ async function pollBackendUpdate() {
       try { await connect(); } catch { /* health check will sync */ }
       return;
     }
-    if (backendRestartPreviousVersion && state === "idle") {
+    if (backendRestartPreviousVersion && (!sameOperation || state === "idle")) {
       stopBackendPolling();
       backendUpdateBusy = false;
       backendUpdateStatusText = `后端已恢复运行（当前 v${info.current_version}），请检查更新结果。`;
@@ -928,6 +936,8 @@ ui["check-backend-update"].onclick = () => {
     backendUpdateStatusText = formatBackendStatus(info);
     if (info?.apply?.state === "running" || info?.apply?.state === "restarting") {
       backendRestartPreviousVersion = info.current_version || "";
+      backendOperation = info.operation?.operation_id;
+      backendTarget = info.operation?.target || info.latest_version;
       backendPollStartedAt = Date.now();
       scheduleBackendPoll();
       return;
@@ -944,6 +954,7 @@ ui["apply-backend-update"].onclick = () => {
   if (busy || clientUpdateBusy || backendUpdateBusy || backendPollTimer) return;
   backendUpdateBusy = true;
   backendRestartPreviousVersion = backendUpdateInfo?.current_version || "";
+  backendTarget = backendUpdateInfo?.latest_version;
   backendPollStartedAt = Date.now();
   backendUpdateStatusText = "正在触发后端更新…";
   message("");
@@ -951,6 +962,8 @@ ui["apply-backend-update"].onclick = () => {
   void api.applyBackendUpdate().then(res => {
     if (res?.status) {
       backendUpdateInfo = res.status;
+      backendOperation = res.status.operation?.operation_id;
+      backendTarget = res.status.operation?.target || backendTarget;
       backendUpdateStatusText = formatBackendStatus(res.status);
     } else {
       backendUpdateStatusText = "后端正在重启中，正在等待重新上线…";

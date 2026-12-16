@@ -22,13 +22,13 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
-from . import agent_access, db_crypto, foundation_schema, input_dimensions as dims
+from . import agent_access, health, db_crypto, foundation_schema, input_dimensions as dims
 from .connect import CLIENTS
 from .context.review import queue_voice_window, save_transcript_proposals
 from .context.schema import AGENT_SESSION_SCHEMA, JOURNAL_PROJECT_SCHEMA
 from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
-from .permissions import ALL_SCOPES, validate_scopes
+from .permissions import ALL_SCOPES, expand_scopes, validate_scopes
 from .timeutil import from_iso, to_iso, utcnow
 from .work_store import (
     DEFAULT_HISTORY_BACKFILL_DAYS,
@@ -55,7 +55,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -548,6 +548,8 @@ def _segment_values(row: SegmentInput, language: str | None) -> tuple[str, str, 
 
 class Store:
     def __init__(self, db_path: Path, audio_dir: Path) -> None:
+        self.write_failure = None
+        self.last_dropped = 0.0
         self.db_path = Path(db_path)
         self.audio_dir = Path(audio_dir)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -574,7 +576,7 @@ class Store:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_mcp_bindings'"
         ).fetchone()
         self._conn.executescript(
-            "BEGIN IMMEDIATE;\n" + SCHEMA + CONTEXT_SCHEMA + agent_access.SCHEMA
+            "BEGIN IMMEDIATE;\n" + SCHEMA + CONTEXT_SCHEMA + agent_access.SCHEMA + health.SCHEMA
             + foundation_schema.SCHEMA + foundation_schema.INGEST_SCHEMA + foundation_schema.EVIDENCE_INSIGHT_SCHEMA
             + f"\nPRAGMA user_version={SCHEMA_VERSION}; COMMIT;"
         )
@@ -613,13 +615,17 @@ class Store:
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._begin_immediate()
+            started = False
             try:
+                self._begin_immediate()
+                started = True
                 yield self._conn
                 self._conn.execute("COMMIT")
-            except BaseException:
+            except BaseException as exc:
+                if getattr(exc, "sqlite_errorname", "").startswith(("SQLITE_FULL", "SQLITE_IOERR", "SQLITE_READONLY")):
+                    self.write_failure = self.write_failure or time.time()
                 # SQLITE_FULL may already have rolled back the transaction.
-                if self._conn.in_transaction:
+                if started and self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
                 raise
 
@@ -650,7 +656,7 @@ class Store:
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
             28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30, 30: self._migrate_journal_projects,
             31: self._migrate_review_policy, 32: self._migrate_agent_access, 33: foundation_schema.upgrade_34,
-            34: foundation_schema.upgrade_35,
+            34: foundation_schema.upgrade_35, 35: foundation_schema.upgrade_36,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -735,6 +741,8 @@ class Store:
             try:
                 with self._lock:
                     self._conn.backup(target)
+                from .recovery import backup_managed
+                backup_managed(target)
                 if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                     raise RuntimeError("快照完整性校验失败")
             finally:
@@ -753,19 +761,21 @@ class Store:
             try:
                 with self._tx() as c:
                     c.execute("UPDATE agent_access SET projects='{}', revision=revision+1 WHERE projects IS NOT NULL")
+                    c.execute("DELETE FROM health_operation")
+                    c.execute("DELETE FROM health_generation")
                     c.execute("DELETE FROM input_links WHERE fact IS NOT NULL")
                     c.execute("DROP VIEW IF EXISTS ctx_journal_work_projects")
                     for tbl in (
                         "ctx_agent_fact_summaries", "ctx_agent_project_summaries", "ctx_agent_report_summaries", "ctx_agent_conversations",
                         "ctx_fact_grants", "ctx_fact_privacy", "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
-                        "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
+                        "ctx_requirement_reviews", "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
                         "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_material_retries",
                         "ctx_material_ignores", "ctx_materials",
                     ):
                         c.execute(f"DROP TABLE IF EXISTS {tbl}")
                 self._conn.executescript(CONTEXT_SCHEMA)
-                self._conn.executescript(agent_access.SCHEMA)
+                self._conn.executescript(agent_access.SCHEMA + health.SCHEMA)
             finally:
                 self._conn.execute("PRAGMA foreign_keys = ON")
         return target
@@ -2817,18 +2827,36 @@ class Store:
         client: str = "",
         via: str = "",
         created_by: str = "",
+        projects: dict | None = None, new_project: str = "",
     ) -> str:
         """创建令牌,返回明文。明文只在这里出现一次,数据库只存哈希。owner 令牌自动带上全部范围。"""
         scope_set = validate_scopes(scopes, allow_owner=allow_owner)
         token = new_access_token()
         try:
             with self._tx() as c:
-                c.execute(
+                inserted = c.execute(
                     "INSERT INTO tokens(name, hash, scopes, created_at, client, via, created_by, secret)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (name, _hash_token(token), ",".join(sorted(scope_set)), to_iso(utcnow()), client, via,
                      created_by, token),
                 )
+                if projects is not None:
+                    agent_access.validate_projects(c, scope_set, projects)
+                    if new_project:
+                        from .context.repo import norm
+                        from .service import InvalidInput
+                        key = norm(new_project)
+                        if (not key or len(new_project) > 120 or len(projects) >= 500 or c.execute(
+                                "SELECT 1 FROM ctx_entities e WHERE kind='project' AND status='active' AND"
+                                " (norm_name=? OR EXISTS (SELECT 1 FROM ctx_aliases WHERE entity_id=e.id"
+                                " AND confirmed=1 AND norm_alias=?))", (key, key)).fetchone()):
+                            raise InvalidInput("请使用有效且不重复的项目名称")
+                        at = to_iso(utcnow())
+                        pid = c.execute("INSERT INTO ctx_entities(kind,canonical_name,norm_name,confirmed,created_at,updated_at)"
+                                        " VALUES('project',?,?,1,?,?)", (new_project, key, at, at)).lastrowid
+                        projects = {**projects, str(pid): "write" if "work:write" in expand_scopes(scope_set) else "read"}
+                    c.execute("INSERT INTO agent_access(token_id,projects,revision) VALUES(?,?,1)",
+                              (inserted.lastrowid, json.dumps(projects, sort_keys=True)))
         except sqlite3.IntegrityError as err:
             raise ValueError(f"令牌名称 {name} 已存在") from err
         return token

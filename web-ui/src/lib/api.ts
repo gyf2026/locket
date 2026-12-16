@@ -29,6 +29,58 @@ export class ApiError extends Error {
   }
 }
 
+export function isSessionRequired(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401 && err.code === "session_required";
+}
+
+export function isTokenRequired(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401 && err.code === "token_required";
+}
+
+export function isConsentRequired(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 400 && err.code === "consent_required";
+}
+
+export function isPermissionDenied(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 403;
+}
+
+export function isUpstreamFailure(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 502;
+}
+
+export function isVersionConflict(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 409) return true;
+  const msg = `${err.code} ${err.message}`;
+  return /version|版本|变化|冲突|conflict|stale/i.test(msg);
+}
+
+/**
+ * 请求代次守卫：切换筛选、客户端或服务商时中止前序请求，并丢弃过期响应。
+ */
+export function makeRequestGuard() {
+  let gen = 0;
+  let controller: AbortController | null = null;
+  return {
+    next(): { signal: AbortSignal; isCurrent: () => boolean } {
+      gen += 1;
+      const myGen = gen;
+      controller?.abort();
+      controller = new AbortController();
+      return {
+        signal: controller.signal,
+        isCurrent: () => myGen === gen && !controller?.signal.aborted,
+      };
+    },
+    abort() {
+      gen += 1;
+      controller?.abort();
+      controller = null;
+    },
+  };
+}
+
 type UnauthorizedListener = () => void;
 const unauthorizedListeners = new Set<UnauthorizedListener>();
 

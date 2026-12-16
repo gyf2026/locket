@@ -127,6 +127,9 @@ def test_disk_full_status_and_upload_recover_without_duplicate(rt: Runtime, monk
     with monkeypatch.context() as patch:
         patch.setattr("locket_server.ingest.shutil.disk_usage", lambda path: SimpleNamespace(free=0))
         result = client.get(status)
+        from locket_server import health
+        health.sample(rt.store, {})
+        assert any(a["code"] == "recording_storage" for a in health.snapshot(rt.store)["alerts"])
         assert result.json()["ready"] is False
         assert result.headers["cache-control"] == "no-store"
         for response in [result, _upload(client, **clip)]:
@@ -135,6 +138,8 @@ def test_disk_full_status_and_upload_recover_without_duplicate(rt: Runtime, monk
             assert response.json()["retry"] is True
         assert not rt.store._query("SELECT id FROM audio")
         assert not rt.store._query("SELECT * FROM recording_receipts")
+    health.sample(rt.store, {})
+    assert not health.snapshot(rt.store)["alerts"]
     assert client.get(status).json()["ready"] is True
     assert _upload(client, **clip).status_code == 204
     assert _upload(client, **clip).status_code == 204

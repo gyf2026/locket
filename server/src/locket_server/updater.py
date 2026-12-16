@@ -16,6 +16,7 @@ import tempfile
 import threading
 import tomllib
 import zipfile
+import uuid
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -337,8 +338,66 @@ def _deps_fingerprint(root: Path) -> str:
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def _probe_release(server: Path, python: Path, expected: str) -> None:
+    """Run candidate imports and a new-store read/write check away from the live data directory."""
+    probe = """
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(source))
+import locket_server
+if Path(locket_server.__file__).resolve().parent != source / 'locket_server' or locket_server.__version__ != sys.argv[2]:
+    raise RuntimeError('version')
+from locket_server.app import build_runtime, create_app
+from locket_server.config import load_config
+path = Path.cwd() / 'locket.toml'
+path.write_text('[features]\\nscenes=["agent"]\\n[updates]\\ncheck_enabled=false\\n')
+rt = build_runtime(load_config(path))
+try:
+    create_app(rt)
+    rt.store.set_status('update_probe', True)
+    if not rt.store.get_status()['update_probe']['value']:
+        raise RuntimeError('database')
+finally:
+    rt.store.close()
+"""
+    with tempfile.TemporaryDirectory(prefix="locket-probe-") as scratch:
+        env = {k:v for k,v in os.environ.items() if k in ("PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "LANG")}
+        env.update(HOME=scratch, USERPROFILE=scratch, LOCKET_DATA_DIR=scratch, TEMP=scratch, TMP=scratch)
+        try:
+            subprocess.run([str(python), "-I", "-B", "-c", probe, str((server / "src").resolve()), expected],
+                           cwd=scratch, env=env, capture_output=True, check=True, timeout=90)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("候选程序启动或数据库读写验证失败，已停止切换") from exc
+
+
+def _sync_dependencies(server: Path, extras=(), *, candidate: Path | None = None) -> None:
+    uv = shutil.which("uv")
+    if not uv or not all((server / name).is_file() for name in ("uv.lock", "pyproject.toml")):
+        raise ValueError("依赖同步需要 uv、uv.lock 和 pyproject.toml，已停止切换")
+    cmd = [uv, "sync", "--locked", "--no-dev", "--inexact", "--directory", str(server)]
+    for extra in sorted(set(extras)):
+        cmd.extend(["--extra", extra])
+    env = os.environ.copy()
+    env.pop("VIRTUAL_ENV", None)
+    env["UV_PROJECT_ENVIRONMENT"] = str(candidate or server / ".venv")
+    if candidate:
+        cmd.extend(["--no-install-project", "--python", sys.executable])
+    try:
+        subprocess.run(cmd, env=env, check=True, timeout=900)
+        if candidate:
+            python = candidate / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            from .plugins import PACKAGES
+            modules = sorted({module for extra in extras for module in PACKAGES[extra]})
+            probe = ("import importlib.util,sys; sys.path.insert(0, 'src'); import locket_server; "
+                     f"sys.exit(any(importlib.util.find_spec(m) is None for m in {modules!r}))")
+            subprocess.run([str(python), "-I", "-c", probe], cwd=server, check=True, timeout=90)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("依赖同步或候选环境验证失败，请检查网络、空间和运行库") from exc
+
+
 def _spawn_windows_update_helper(
-    wait_pid: int, server_dir: Path, sync_deps: bool, relaunch_argv: list[str],
+    wait_pid: int, server_dir: Path, sync_deps: bool, relaunch_argv: list[str], *, extras=(),
 ) -> None:
     """Windows 上依赖变更需要等主进程退出释放 .pyd/.dll 文件锁后再 uv sync 并拉起新进程。"""
     uv_bin = shutil.which("uv")
@@ -357,10 +416,14 @@ def _spawn_windows_update_helper(
         "    finally:",
         "        _winapi.CloseHandle(process)",
     ]
+    if sync_deps and not uv_bin:
+        raise ValueError("Windows 更新助手缺少 uv")
     if sync_deps and uv_bin:
-        script_lines.extend([
-            f"subprocess.run([{uv_bin!r}, 'sync', '--locked', '--no-dev', '--inexact', '--directory', {str(server_dir)!r}], check=False)",
-        ])
+        cmd = [uv_bin, "sync", "--locked", "--no-dev", "--inexact", "--directory", str(server_dir)]
+        for extra in extras:
+            cmd.extend(["--extra", extra])
+        script_lines.extend(["import os", f"os.environ['UV_PROJECT_ENVIRONMENT'] = {str(server_dir / '.venv')!r}",
+                             f"subprocess.run({cmd!r}, check=True, timeout=900)"])
     script_lines.append(
         f"subprocess.Popen({relaunch_argv!r}, close_fds=True, "
         "creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0))"
@@ -391,6 +454,8 @@ class UpdateManager:
         restart_fn: Callable[[str], bool] | None = None,
         http_client_factory: Callable[[], httpx.Client] | None = None,
         windows_helper_fn: Callable[[int, Path, bool, list[str]], None] | None = None,
+        store=None,
+        extras_fn: Callable[[], tuple[str, ...]] = tuple,
         on_rules_updated: Callable[[], Any] | None = None,
     ) -> None:
         self.repo_root = repo_root
@@ -403,6 +468,7 @@ class UpdateManager:
             lambda: httpx.Client(timeout=20.0, follow_redirects=True, headers={"User-Agent": f"locket/{current_version}"})
         )
         self._windows_helper_fn = windows_helper_fn or _spawn_windows_update_helper
+        self._extras = extras_fn
         self._on_rules_updated = on_rules_updated
         self._lock = threading.Lock()
         self._last_checked_at: datetime | None = None
@@ -425,6 +491,39 @@ class UpdateManager:
         self._total_bytes: int = 0
         self._cancel = threading.Event()
         self._cancellable = False
+        self._store = store
+        self._operation = store.get_status().get("update_operation", {}).get("value", {}) if store else {}
+        self._verify_start = self._operation.get("state") in ("running", "restarting")
+        if self._operation.get("state") in ("interrupted", "error"):
+            self._apply_state = "error"
+            self._apply_message = "上次更新未成功，请检查版本和恢复点"
+
+    def _checkpoint(self, state):
+        if not self._operation or self._operation.get("state") == state:
+            return
+        next_op = {**self._operation, "state": state, "updated_at": to_iso(utcnow())}
+        if self._store:
+            self._store.set_status("update_operation", next_op)
+        self._operation = next_op
+
+    def _begin_operation(self, kind, target):
+        self._operation = {"operation_id": uuid.uuid4().hex, "kind": kind, "target": target}
+        self._verify_start = False
+        self._checkpoint("running")
+
+    def verify_startup(self):
+        # Only the newly started service can attest to a successful DB write and version.
+        if not self._verify_start or self._store is None:
+            return
+        with self._lock:
+            expected = self._operation["target"]
+            ok = (self._operation["state"] == "restarting" and expected == self.current_version
+                  and self._store._query("PRAGMA quick_check")[0][0] == "ok")
+            self._checkpoint("verified" if ok else "interrupted")
+            if not ok:
+                self._apply_state = "error"
+                self._apply_message = "上次更新未通过启动复查，请检查版本与恢复点"
+            self._verify_start = False
 
     def set_on_rules_updated(self, fn: Callable[[], Any] | None) -> None:
         self._on_rules_updated = fn
@@ -446,6 +545,7 @@ class UpdateManager:
                 "latest_version": self._latest_version,
                 "available": self._available,
                 "release_url": self._release_url,
+                "operation": dict(self._operation),
                 "state": self._apply_state,
                 "message": self._apply_message,
                 "can_auto_update": can_auto,
@@ -467,6 +567,7 @@ class UpdateManager:
                 "asset_name": self._asset_name or None,
                 "checked_at": to_iso(self._last_checked_at) if self._last_checked_at else None,
                 "check_error": self._check_error,
+                "operation": dict(self._operation),
                 "apply": {
                     "state": self._apply_state,
                     "message": self._apply_message,
@@ -605,11 +706,12 @@ class UpdateManager:
                 raise ValueError("更新正在进行中，请勿重复点击")
             if not self._available or not self._asset_url:
                 raise ValueError("当前已是最新版本，或未发现可用的发行包")
+            self._begin_operation(scope, self._latest_version)
             self._cancel.clear()
             self._cancellable = True
             self._last_diff = None
             self._apply_state = "running"
-            label = {"core": "核心代码增量", "rules": "规则与 Skill 热"}.get(scope, "增量")
+            label = {"core": "核心代码增量", "rules": "Skill 热"}.get(scope, "增量")
             self._apply_message = f"正在准备{label}更新到 v{self._latest_version}…"
             self._downloaded_bytes = 0
             self._total_bytes = 0
@@ -646,6 +748,7 @@ class UpdateManager:
         with self._lock:
             self._apply_state = state
             self._apply_message = message
+            self._checkpoint(("cancelled" if self._cancel.is_set() else "completed") if state == "idle" else state)
             if done is not None:
                 self._downloaded_bytes = done
             if total is not None:
@@ -674,7 +777,7 @@ class UpdateManager:
             self._set_progress("idle", "已取消更新，已保留原版本（已下载的部分会在下次继续）")
         except Exception as err:  # noqa: BLE001
             log.exception("自动更新失败")
-            self._set_progress("error", f"自动更新失败（已保持原版本）: {err}")
+            self._set_progress("error", f"自动更新失败，请核对当前版本和恢复点: {err}")
 
     def _download_with_fallback(
         self, client: httpx.Client, urls: list[str], dest: Path, target_version: str,
@@ -760,6 +863,12 @@ class UpdateManager:
         """同步执行下载、SHA-256 校验、备份、增量文件替换（失败自动回滚）与依赖同步/重启。"""
         if scope not in UPDATE_SCOPES:
             raise ValueError(f"无效的更新范围: {scope}")
+        if not parse_semver(target_version):
+            raise ValueError("发行版本号无效")
+        if not sums_url:
+            raise ValueError("缺少 SHA-256 校验清单，已停止更新")
+        if not asset_name or Path(asset_name).name != asset_name or "\\" in asset_name:
+            raise ValueError("无效的发行包名称")
         download_urls = resolve_github_urls(asset_url, mirror)
         sums_urls = resolve_github_urls(sums_url, mirror) if sums_url else []
 
@@ -792,7 +901,18 @@ class UpdateManager:
                 except Exception as err:  # noqa: BLE001
                     raise ValueError(f"更新前数据备份失败，已中止更新（未改动任何文件）: {err}") from err
 
-            deps_changed = scope == "all" and _deps_fingerprint(self.repo_root) != _deps_fingerprint(extract_root)
+            deps_changed = _deps_fingerprint(self.repo_root) != _deps_fingerprint(extract_root)
+            if scope == "core" and deps_changed:
+                raise ValueError("依赖已变化，请使用完整更新")
+            deps_changed = scope == "all" and deps_changed
+            extras = self._extras() if deps_changed else ()
+            if deps_changed:
+                self._set_progress("running", "正在验证隔离候选环境…")
+                _sync_dependencies(extract_root / "server", extras, candidate=tmp_dir / "candidate")
+
+            if scope != "rules" and (self.repo_root / "server/src/locket_server/app.py").is_file():
+                python = tmp_dir / "candidate" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                _probe_release(extract_root / "server", python if deps_changed else Path(sys.executable), target_version)
 
             with self._lock:
                 self._raise_if_cancelled()
@@ -803,7 +923,8 @@ class UpdateManager:
             # Persist rollback data before the first replacement, including the list of new files.
             incoming = _collect_managed_files(extract_root, scope)
             installed = _collect_managed_files(self.repo_root, scope)
-            entries = [{"path": rel, "existed": rel in installed}
+            entries = [{"path": rel, "existed": rel in installed,
+                        "installed_sha256": _file_sha256(incoming[rel]) if rel in incoming else None}
                        for rel in sorted(incoming.keys() | installed.keys())
                        if rel not in installed or rel not in incoming
                        or _file_sha256(incoming[rel]) != _file_sha256(installed[rel])]
@@ -817,6 +938,28 @@ class UpdateManager:
             )
 
             diff = self._swap_managed_files(extract_root, rollback_dir, scope=scope)
+            if deps_changed:
+                try:
+                    if os.name == "nt" and self._restart_fn is not None:
+                        self._set_progress("restarting", "正在移交 Windows 更新助手同步依赖并重启服务…")
+                        relaunch = [sys.executable, "-m", "locket_server", *sys.argv[1:]]
+                        options = {"extras": extras} if self._windows_helper_fn is _spawn_windows_update_helper else {}
+                        self._windows_helper_fn(os.getpid(), self.repo_root / "server", True, relaunch, **options)
+                        if not self._restart_fn("exit"):
+                            raise ValueError("无法请求服务退出")
+                        return True
+                    self._set_progress("running", "正在同步依赖…")
+                    _sync_dependencies(self.repo_root / "server", extras)
+                except Exception:
+                    for entry in reversed(diff["files"]):
+                        target = self.repo_root / entry["path"]
+                        if entry["existed"]:
+                            _atomic_copy(rollback_dir / entry["path"], target)
+                        else:
+                            target.unlink(missing_ok=True)
+                    if os.name != "nt":
+                        _sync_dependencies(self.repo_root / "server", extras)
+                    raise
             if "skills" in diff["categories"] or scope == "rules":
                 self._refresh_rules()
 
@@ -835,26 +978,14 @@ class UpdateManager:
                 )
                 return True
 
-            server_dir = self.repo_root / "server"
-            uv_bin = shutil.which("uv")
-            if os.name == "nt" and deps_changed and uv_bin and self._restart_fn is not None:
-                self._set_progress("restarting", "正在移交 Windows 更新助手同步依赖并重启服务…")
-                relaunch = [sys.executable, "-m", "locket_server", *sys.argv[1:]]
-                self._windows_helper_fn(os.getpid(), server_dir, True, relaunch)
-                self._restart_fn("exit")
-                return True
-
-            if deps_changed and uv_bin:
-                self._set_progress("running", "检测到依赖变更，正在同步环境…")
-                subprocess.run([uv_bin, "sync", "--locked", "--no-dev", "--inexact", "--directory", str(server_dir)], check=False)
-
         changed_total = diff["updated_count"] + diff["removed_count"]
         self._set_progress(
             "restarting",
             f"已增量更新到 v{target_version}（变更 {changed_total} 个文件，跳过 {diff['unchanged_count']} 个），正在重启 Locket 服务…",
         )
-        if self._restart_fn is not None:
-            self._restart_fn("process")
+        if self._restart_fn is not None and not self._restart_fn("process"):
+            self._set_progress("error", "文件已替换，自动重启不可用，请手动重启后核对版本")
+            return False
         return True
 
     def _refresh_rules(self) -> None:
@@ -1013,6 +1144,7 @@ class UpdateManager:
                     raise ValueError("快照文件校验失败")
             from .store import SCHEMA_VERSION
             manifest = {
+                "operation_id": self._operation.get("operation_id"),
                 "database_version": SCHEMA_VERSION,
                 "database_backup": Path(snapshot).name if snapshot else None,
                 "target_version": target_version,
@@ -1049,7 +1181,35 @@ class UpdateManager:
             self._set_progress("error", f"回退失败: {err}")
             raise
 
-    def _restore_rollback_snapshot(self) -> bool:
+    def recover_failed_start(self, reason: str) -> None:
+        """Called by the old launcher after the child has exited and serve has closed its store."""
+        from contextlib import closing
+        from . import db_crypto
+        from .store import SCHEMA_VERSION
+
+        path = self._store.db_path
+        if not path.is_file():
+            raise ValueError("无法找到当前数据库，已停止自动回退")
+        with closing(db_crypto.connect(path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if (db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
+                    or db.execute("PRAGMA quick_check").fetchone()[0] != "ok"):
+                raise ValueError("数据库版本已改变或校验失败，请保留现库并在空目录验证升级前备份")
+            row = db.execute("SELECT value_json FROM runtime_status WHERE key='update_operation'").fetchone()
+            op = json.loads(row[0]) if row else {}
+            if (op.get("operation_id") != self._operation["operation_id"]
+                    or op.get("state") not in ("restarting", "interrupted", "verified")):
+                raise ValueError("更新操作已变化，已停止自动回退")
+            op.update(state="error", reason=reason, updated_at=to_iso(utcnow()), recovery="blocked")
+            try:
+                self._restore_rollback_snapshot(automatic=True)
+                op["recovery"] = "files_restored"
+            finally:
+                db.execute("UPDATE runtime_status SET value_json=?,updated_at=? WHERE key='update_operation'",
+                           (json.dumps(op), op["updated_at"]))
+                db.commit()
+
+    def _restore_rollback_snapshot(self, *, automatic=False) -> bool:
         snapshots = self._rollback_snapshots()
         if not snapshots:
             raise ValueError("没有可回退的版本")
@@ -1059,6 +1219,15 @@ class UpdateManager:
             raise ValueError(f"无法确认旧程序与当前数据库兼容，已停止回退。请保留当前数据，"
                              f"在新目录用对应旧版本恢复 {backup}")
         previous_version = str(manifest.get("previous_version") or "")
+        if automatic:
+            if (manifest.get("operation_id") != self._operation["operation_id"]
+                    or manifest["target_version"] != self._operation["target"]
+                    or previous_version != self.current_version):
+                raise ValueError("恢复点与本次更新不一致")
+        else:
+            with self._lock:
+                self._cancel.clear()
+                self._begin_operation("rollback", previous_version)
         label = f"v{previous_version}" if previous_version else "上一版本"
 
         # 先确认快照完整，再动任何文件
@@ -1068,6 +1237,12 @@ class UpdateManager:
             if not rel:
                 continue
             dst = _ensure_within(self.repo_root, rel)
+            if automatic:
+                expected = entry["installed_sha256"]
+                if (dst != self.repo_root.resolve() / rel or
+                        (expected is None and dst.exists()) or
+                        (expected is not None and (not dst.is_file() or _file_sha256(dst) != expected))):
+                    raise ValueError("安装文件已变化，已停止自动回退")
             if entry.get("existed"):
                 bak = _ensure_within(snap_dir / "files", rel)
                 if not bak.is_file():
@@ -1078,7 +1253,8 @@ class UpdateManager:
             else:
                 plan.append((dst, None, False))
 
-        self._set_progress("running", f"正在回退到 {label}…")
+        if not automatic:
+            self._set_progress("running", f"正在回退到 {label}…")
         with tempfile.TemporaryDirectory(prefix="locket-undo-rollback-") as undo_dir:
             before: dict[Path, Path | None] = {}
             for dst, _, _ in plan:
@@ -1090,6 +1266,27 @@ class UpdateManager:
                     shutil.copy2(dst, backup)
                 before[dst] = backup
 
+            # Stage the target manifests first. A version-only change needs no dependency sync.
+            staged = Path(undo_dir) / "target" / "server"
+            staged.mkdir(parents=True)
+            for name in ("pyproject.toml", "uv.lock"):
+                live = self.repo_root / "server" / name
+                source = next((bak for dst, bak, _ in plan if dst == live), live)
+                if source and source.exists():
+                    shutil.copy2(source, staged / name)
+            dependencies = _deps_fingerprint(staged.parent) != _deps_fingerprint(self.repo_root)
+            extras = self._extras() if dependencies else ()
+            if dependencies:
+                shutil.copytree(self.repo_root / "server" / "src", staged / "src")
+                for dst, bak, _ in plan:
+                    if dst.is_relative_to(self.repo_root / "server" / "src"):
+                        temp = staged / dst.relative_to(self.repo_root / "server")
+                        if bak:
+                            temp.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(bak, temp)
+                        else:
+                            temp.unlink(missing_ok=True)
+                _sync_dependencies(staged, extras, candidate=Path(undo_dir) / "candidate")
             touched: list[Path] = []
             try:
                 for dst, bak, _ in plan:
@@ -1099,14 +1296,23 @@ class UpdateManager:
                     else:
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         _atomic_copy(bak, dst)
-            except OSError:
+                if dependencies:
+                    _sync_dependencies(self.repo_root / "server", extras)
+            except Exception:
                 for dst in reversed(touched):
                     backup = before[dst]
                     if backup is None:
                         dst.unlink(missing_ok=True)
                     else:
                         shutil.copy2(backup, dst)
+                if dependencies:
+                    _sync_dependencies(self.repo_root / "server", extras)
                 raise
+        if automatic:
+            # Keep the snapshot until the owner has checked the recovered service.
+            if any(_classify_rel(entry["path"]) == "skills" for entry in manifest["files"]):
+                self._refresh_rules()
+            return True
         shutil.rmtree(snap_dir, ignore_errors=True)
         self._prune_rollback_snapshots()
 
@@ -1114,11 +1320,6 @@ class UpdateManager:
         categories = {_classify_rel(rel) for rel in restored}
         if "skills" in categories:
             self._refresh_rules()
-        if any(_classify_rel(rel) == "deps" for rel in restored):
-            uv_bin = shutil.which("uv")
-            if uv_bin:
-                self._set_progress("running", "正在同步依赖…")
-                subprocess.run([uv_bin, "sync", "--locked", "--no-dev", "--inexact", "--directory", str(self.repo_root / "server")], check=False)
         with self._lock:
             if previous_version:
                 self.current_version = previous_version
@@ -1134,8 +1335,9 @@ class UpdateManager:
             }
         if {"code", "deps"} & categories:
             self._set_progress("restarting", f"已回退到 {label}，正在重启 Locket 服务…")
-            if self._restart_fn is not None:
-                self._restart_fn("process")
+            if self._restart_fn is not None and not self._restart_fn("process"):
+                self._set_progress("error", "已还原文件，请手动重启并核对实际版本")
+                return False
         else:
             self._set_progress("idle", f"已回退到 {label}（无需重启）")
         return True

@@ -33,6 +33,8 @@ SENSITIVE_SCOPES = frozenset({"sensitive:write", "sensitive:read", "sensitive:ed
 LEGACY_SCOPES = frozenset({"read", "write", "delete", "admin"})
 DELEGATED = frozenset({"sync:initial", "review:manage", "device:manage", "system:read", "project:manage"})
 ALL_SCOPES = DELEGATED | LEGACY_SCOPES | CATEGORY_SCOPES | DELETE_SCOPES | SENSITIVE_SCOPES
+# Explicit provisioning preset only. Never expand existing admin tokens on read.
+MANAGER_SCOPES = (ALL_SCOPES - LEGACY_SCOPES) | {"admin"}
 OWNER_SCOPE = "owner"
 
 
@@ -121,7 +123,7 @@ ADMIN_MEMORY_TOOLS = frozenset({
 })
 ADMIN_MANAGEMENT_TOOLS = (
     "get_organization_rules", "save_organization_rules",
-    "list_failed_materials", "manage_failed_material",
+    "list_failed_materials", "manage_failed_material", "retry_material", "plan_components",
 )
 BOUNDED_EXCLUSIONS = frozenset({"search_transcript", "list_project_history", "list_agent_conversations",
                                  "get_conversation", "merge_projects", "rename_project"})
@@ -186,6 +188,8 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
                 tools.append("delete_memory")
     if "device:manage" in eff:
         tools.extend(["pause_listening", "list_devices", "approve_device", "remove_device", "list_audio_devices"])
+    if ("system:read" in eff or "admin" in eff) and not getattr(p, "bounded", False):
+        tools.extend(["get_health", "respond_health"])
     if "system:read" in eff:
         tools.extend(["get_status", "list_sources"])
     if ("project:manage" in eff or "admin" in eff) and (is_owner or {"work:read", "work:write"} <= eff):

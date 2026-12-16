@@ -18,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, features, model_routes
+from . import __version__, features, health, model_routes
 from .admin import AdminService
 from .admin_api import Utf8JSONResponse, admin_router, web_router, web_static
 from .asr import ASR, UnconfiguredASR, build_asr
@@ -28,6 +28,7 @@ from .dashboard import dashboard_router
 from .embed import SemanticSearch
 from .errors import ERROR_HEADER, RECORDING_MESSAGES, code_for_status, json_error, recording_message
 from .ingest import AudioSource, Ingest, SourceUnavailable
+from .input_worker import database
 from .llm import ChatClient, build_chat_client
 from .mcp_server import build_mcp, http_routes
 from .narration import Narration
@@ -63,9 +64,7 @@ class _SemanticEmbedder:
         return self._semantic.embedder.name
 
     def embed(self, texts: Any) -> Any:
-        if not self._semantic.ready():
-            raise RuntimeError("语义检索未就绪")
-        return self._semantic.embedder.embed(texts)
+        return self._semantic.embed(texts)
 
 
 @dataclass
@@ -100,7 +99,7 @@ class Runtime:
     registry: PluginRegistry = field(default_factory=default_registry)
 
     def __post_init__(self):
-        self.images_enabled = features.ImageSelection(self.cfg, self.store)
+        self.live_features = features.LiveSelection(self.cfg, self.store)
 
     def enabled(self, feature: str) -> bool:
         plugin = self.registry.get(feature)
@@ -159,6 +158,23 @@ class Runtime:
         labeler = self.ingest.pipeline.labeler
         if new.speaker != old.speaker or selected != self.selected or new.models_dir != old.models_dir:
             labeler = build_labeler(new, self.store) if "voiceprint" in selected else None
+        candidate = None
+        if new.search.model_dir != old.search.model_dir:
+            candidate = build_semantic(new, self.store)
+            if new.search.semantic:
+                from .context.service import ContextService
+                try:
+                    if not candidate.validate():
+                        raise ValueError("向量模型未就绪")
+                    # Both indexes are keyed by model fingerprint. Keep serving the old one while preparing.
+                    ctx = ContextService(self.store, new.tzinfo(), embedder=candidate.embedder)
+                    while candidate.index_pending(max_batches=1) or ctx._index_pending(limit=32, strict=True):
+                        pass
+                    if not candidate.ready() or self.store.vector_pending(candidate.embedder.name, 1):
+                        raise ValueError("新索引尚未就绪")
+                except Exception:
+                    candidate.release()
+                    raise
         old_asr = self.ingest.pipeline.asr
         old_labeler = self.ingest.pipeline.labeler
         self.ingest.pipeline.set_enabled("transcription" in selected)
@@ -186,7 +202,13 @@ class Runtime:
                 self.hub.set_chat(chat)
         if new.merge != old.merge:
             self.ingest.pipeline.merge = new.merge  # 下一段转写开始按新设置合并
+        if candidate is not None:
+            previous = self.semantic
+            self.semantic = self.service.semantic = candidate
+            self.service.context.embedder = _SemanticEmbedder(candidate)
+            release_component(previous)
         self.cfg = new
+        self.live_features = features.LiveSelection(new, self.store)
         for plugin in self.registry.all():
             if plugin.on_apply is not None:
                 plugin.on_apply(self, old, new)
@@ -201,7 +223,9 @@ class Runtime:
         self.summarizer.rules = new.memory_rules
         self.summarizer.gap = timedelta(minutes=new.summary_gap_minutes)
         if self.context_organizer is not None:
-            self.context_organizer.rules = dict(new.context_rule_overrides)
+            self.context_organizer.rules = new.context_repository | new.context_rule_overrides
+        if self.work_organizer is not None:
+            self.work_organizer.project_guidance = "\n" + new.project_guidance
         if old.timezone != new.timezone:
             tz = new.tzinfo()
             self.summarizer.tz = self.service.tz = tz
@@ -227,8 +251,6 @@ class Runtime:
             notes.append("监听地址和端口")
         if self.cfg.data_dir != base.data_dir:
             notes.append("数据目录")
-        if self.cfg.search.model_dir != base.search.model_dir:
-            notes.append("本地向量模型")
         if self.cfg.xiaozhi.enabled != base.xiaozhi.enabled:
             notes.append("小智设备接入开关")
         return notes
@@ -282,14 +304,13 @@ def build_runtime(
     rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(cfg))
     rt.narration = Narration(rt.tts_factory, cfg.features.narrators)
     service.feature_enabled = rt.enabled
-    service.context.images_enabled = lambda: rt.enabled("images")
-    service.context.insights_enabled = lambda: rt.enabled("insights")
     if mic_disabled_reason is None and in_container():
         mic_disabled_reason = "容器中无法访问电脑麦克风,请用流式接入(设备或手机)或文件输入"
     rt.sources = SourceManager(ingest, disabled_reason=mic_disabled_reason)
     rt.semantic = build_semantic(cfg, store)
     rt.work_organizer = WorkOrganizer(store, organizer, tz)
-    rt.context_organizer = ContextOrganizer(service.context, organizer, rules=cfg.context_rule_overrides)
+    rt.work_organizer.project_guidance = "\n" + cfg.project_guidance
+    rt.context_organizer = ContextOrganizer(service.context, organizer, rules=cfg.context_repository | cfg.context_rule_overrides)
     if rt.semantic is not None:
         service.context.embedder = _SemanticEmbedder(rt.semantic)
 
@@ -303,7 +324,9 @@ def build_runtime(
         current_version=__version__,
         config_fn=lambda: rt.cfg.updates,
         in_container_fn=in_container,
+        store=store,
         backup_fn=backup_before_update,
+        extras_fn=lambda: features.runtime_extras(rt.cfg, rt.selected),
         restart_fn=lambda mode="process": rt.request_restart(mode),
         on_rules_updated=lambda: rt.mcp_notifier.notify_changed() if rt.mcp_notifier else None,
     )
@@ -325,14 +348,29 @@ def build_labeler(cfg: Config, store: Store) -> SpeakerLabeler | None:
     return SpeakerLabeler(store, SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url), cfg.speaker.threshold)
 
 
-async def _every(seconds: float | Callable[[], float], fn: Callable[[], Awaitable[None]], name: str) -> None:
-    """seconds 可以是函数,每轮重新读取,改配置后下一轮生效。"""
+async def _every(seconds, fn, name, store=None, wake=None):
     while True:
+        if wake:
+            wake.clear()
         try:
             await fn()
-        except Exception:  # noqa: BLE001 - 定时任务出错不能让服务退出
+            ok = True
+        except Exception:
+            ok = False
             log.exception("定时任务 %s 出错", name)
-        await asyncio.sleep(seconds() if callable(seconds) else seconds)
+        delay = seconds() if callable(seconds) else seconds
+        if store and name != "heartbeat":
+            try:
+                await database(health.task, store, name, ok, delay)
+            except Exception:
+                log.exception("无法保存任务状态 %s", name)
+        if wake:
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+        else:
+            await asyncio.sleep(delay)
 
 
 async def _run_local_source(rt: Runtime, source: AudioSource) -> None:
@@ -354,7 +392,11 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     rt.mcp_notifier = getattr(mcp, "locket_notifier", None)
     mcp_routes, mcp_session = http_routes(mcp, rt.store.verify_token, host=cfg.server.host)
 
+    context_wake = asyncio.Event()
+    last_pending = None
+
     async def beat() -> None:
+        nonlocal last_pending
         runtime = {
             "started_at": started_at,
             "listen": f"{cfg.server.host}:{cfg.server.port}",
@@ -364,20 +406,45 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             "update": rt.updater.summary() if rt.updater else None,
             "network_enabled": rt.cfg.network_enabled,
             "restart_needed": rt.pending_restart(),
+            "organizer_ready": rt.service.context.organizer_ready,
+            "audio_enabled": rt.enabled("transcription"),
+            "preparation": rt.admin.preparation.job.get("state"),
         }
-        await asyncio.to_thread(heartbeat, rt.store, runtime)
+        def persist():
+            try:
+                heartbeat(rt.store, runtime)
+                runtime["summary_error"] = bool(rt.store.get_status().get("organize_health", {}).get("value", {}).get("error"))
+                health.sample(rt.store, runtime)
+            finally:
+                if rt.mcp_notifier:
+                    rt.mcp_notifier.notify_health(rt.store)
+            if not rt.service.context.organizer_ready:
+                return None
+            return tuple(rt.store._query(
+                "SELECT min(id),max(id),count(*) FROM ctx_materials WHERE organize_state='pending' OR"
+                " (organize_state='failed' AND id IN (SELECT material_id FROM ctx_material_retries WHERE retry_at<=?)"
+                " AND id NOT IN (SELECT material_id FROM ctx_material_ignores))", (to_iso(utcnow()),))[0])
+
+        pending = await database(persist)
+        if pending and pending[0] and pending != last_pending:
+            context_wake.set()
+        last_pending = pending
 
     async def summarize() -> None:
-        result = await asyncio.to_thread(rt.summarizer.tick, utcnow(), run_reviews=False)
+        result = await database(rt.summarizer.tick, utcnow(), run_reviews=False)
         if result["summaries"]:
             log.info("整理完成: 新摘要 %s 条", result["summaries"])
+
+    async def organize_context() -> None:
         if rt.context_organizer is not None:
-            await asyncio.to_thread(sync_voice_memories, rt.service.context)
-            ctx_res = await asyncio.to_thread(rt.context_organizer.tick, utcnow())
+            await database(sync_voice_memories, rt.service.context)
+            ctx_res = await database(rt.context_organizer.tick, utcnow())
             if ctx_res.get("organized"):
                 log.info("上下文整理完成: %s 条材料", ctx_res["organized"])
+
+    async def organize_work() -> None:
         if rt.work_organizer is not None:
-            work_res = await asyncio.to_thread(rt.work_organizer.tick, utcnow())
+            work_res = await database(rt.work_organizer.tick, utcnow())
             if work_res.get("organized") or work_res.get("suggestions"):
                 log.info(
                     "工作项目整理完成: 更新 %s 个项目, 新合并建议 %s 条",
@@ -386,36 +453,46 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
                 )
 
     async def review_journal() -> None:
-        if profiles := await asyncio.to_thread(rt.summarizer.review_tick, utcnow()):
+        if profiles := await database(rt.summarizer.review_tick, utcnow()):
             log.info("复核完成: 新画像 %s 条", profiles)
 
     async def prune_pairings() -> None:
-        await asyncio.to_thread(rt.store.prune_pairing_requests)
+        await database(rt.store.prune_pairing_requests)
 
     async def purge() -> None:
         hours = rt.cfg.audio_hours
-        removed = await asyncio.to_thread(rt.store.purge_audio, utcnow(), hours)
+        removed = await database(rt.store.purge_audio, utcnow(), hours)
         if removed:
             log.info("已删除 %d 段超过 %d 小时的录音", removed, hours)
-        trash_removed = await asyncio.to_thread(rt.store.purge_trash, None, utcnow() - timedelta(days=30))
+        trash_removed = await database(rt.store.purge_trash, None, utcnow() - timedelta(days=30))
         if trash_removed:
             log.info("已清理 %d 条超过 30 天的回收站记录", trash_removed)
-        receipts = await asyncio.to_thread(
+        receipts = await database(
             rt.store.purge_receipts, utcnow() - timedelta(days=RECEIPT_RETENTION_DAYS)
         )
         if receipts:
             log.info("已清理 %d 条超过 %d 天的录音上传回执", receipts, RECEIPT_RETENTION_DAYS)
 
+    async def release_idle() -> None:
+        pipeline = rt.ingest.pipeline
+        for obj in (pipeline.asr, getattr(pipeline.labeler, "embedder", None), rt.semantic, rt.narration):
+            resource = getattr(obj, "_resource", None)
+            if resource:
+                await database(resource.release_idle)
+        if getattr(rt, "ocr", None):
+            await database(rt.ocr.release_idle, 120)
+
     async def auto_backup() -> None:
-        created = await asyncio.to_thread(
+        created = await database(
             rt.store.auto_backup, rt.cfg.backups_dir, 7, utcnow(), rt.cfg.tzinfo(),
         )
         if created is not None:
+            await database(rt.store.set_status, "last_backup", to_iso(utcnow()))
             log.info("已创建 12 小时自动快照备份: %s", created.name)
 
     async def check_updates() -> None:
         if rt.updater is not None and rt.cfg.updates.check_enabled and not os.environ.get("PYTEST_CURRENT_TEST"):
-            await asyncio.to_thread(rt.updater.check_now)
+            await database(rt.updater.check_now)
 
     plugin_jobs: list[BackgroundJob] = []
     for plugin in rt.registry.all():
@@ -424,15 +501,27 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        rt.admin.preparation.recover_startup()
+        loop = asyncio.get_running_loop()
+        rt.service.context.wake_organizer = lambda: loop.call_soon_threadsafe(context_wake.set)
+        def periodic(seconds, fn, name, wake=None):
+            return asyncio.create_task(_every(seconds, fn, name, rt.store, wake))
+
+        def interval():
+            return rt.cfg.summarize_interval_minutes * 60
+
         tasks = [
-            asyncio.create_task(_every(HEARTBEAT_S, beat, "heartbeat")),
-            asyncio.create_task(_every(lambda: rt.cfg.summarize_interval_minutes * 60, summarize, "summarize")),
-            asyncio.create_task(_every(60, review_journal, "review-journal")),
-            asyncio.create_task(_every(PURGE_EVERY_S, purge, "purge")),
-            asyncio.create_task(_every(PURGE_EVERY_S, auto_backup, "backup")),
-            asyncio.create_task(_every(60, prune_pairings, "pairing-cleanup")),
-            asyncio.create_task(_every(6 * 3600, check_updates, "update-check")),
-            *(asyncio.create_task(_every(job.interval, job.fn, job.name)) for job in plugin_jobs),
+            periodic(HEARTBEAT_S, beat, "heartbeat"),
+            periodic(interval, summarize, "summarize"),
+            periodic(interval, organize_context, "context", context_wake),
+            periodic(interval, organize_work, "work"),
+            periodic(60, release_idle, "release-idle"),
+            periodic(60, review_journal, "review-journal"),
+            periodic(PURGE_EVERY_S, purge, "purge"),
+            periodic(PURGE_EVERY_S, auto_backup, "backup"),
+            periodic(60, prune_pairings, "pairing-cleanup"),
+            periodic(6 * 3600, check_updates, "update-check"),
+            *(periodic(job.interval, job.fn, job.name) for job in plugin_jobs),
         ]
         sources = [asyncio.create_task(_run_local_source(rt, s)) for s in local_sources or []]
         if rt.sources is not None:
@@ -446,6 +535,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
                 yield
             finally:
                 try:
+                    rt.service.context.wake_organizer = None
                     await _shutdown(rt, sources, tasks)
                 finally:
                     for plugin in rt.registry.all():
@@ -504,6 +594,10 @@ async def _shutdown(rt: Runtime, sources: list[asyncio.Task[None]], tasks: list[
     await asyncio.gather(*sources, *tasks, return_exceptions=True)
     if rt.sources is not None:
         await rt.sources.shutdown()
+    prep = getattr(rt.admin, "preparation", None)
+    if prep and prep.thread and prep.thread.is_alive():
+        prep.cancel.set()
+        await asyncio.to_thread(prep.thread.join)
     await asyncio.to_thread(rt.ingest.shutdown, SHUTDOWN_TIMEOUT_S)
     await asyncio.to_thread(mark_stopped, rt.store)
     rt.store.close()

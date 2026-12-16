@@ -25,9 +25,9 @@ INSIGHT_ORIGINS = ("observation", "inference", "user")
 INSIGHT_STATES = ("active", "confirmed", "dismissed", "completed", "suppressed")
 ACTIONS = ("confirm", "dismiss", "complete", "suppress")
 DEFAULT_DUE_WINDOW = timedelta(days=7)
-_INVALID_FACT_STATES = frozenset({"cancelled", "retracted", "superseded", "merged"})
+_INVALID_FACT_STATES = frozenset({"cancelled", "retracted", "superseded", "merged", "done"})
 _ORIGIN_RANK = {"user": 0, "observation": 1, "inference": 2}
-_KIND_RANK = {"conflict_or_blocker": 0, "commitment_due": 1, "confirmed_preference": 2}
+_KIND_RANK = {"conflict_or_blocker": 0, "commitment_due": 1, "past_failure": 2, "confirmed_preference": 3}
 
 
 class InsightExtractor(Protocol):
@@ -202,7 +202,9 @@ class InsightEngine:
     def _all_evidence_visible(
         self, c: sqlite3.Connection, current: Principal, orig_p: Principal, evidence: list[dict[str, Any]],
     ) -> bool:
-        return bool(evidence) and all(self._evidence_visible(c, current, orig_p, item) for item in evidence)
+        return bool(evidence) and all(
+            self._evidence_visible(c, current, orig_p, item)
+            and self._ref_digest(c, item["kind"], item["id"]) == item.get("digest") for item in evidence)
 
     def _collect_candidates(
         self, c: sqlite3.Connection, now: datetime, entity_id: int | None,
@@ -265,6 +267,20 @@ class InsightEngine:
             ent = pick_entity(fid)
             ev = build_fact_evidence(row)
             if not ev:
+                continue
+            # Requirements have their own owner review path. Never advertise a
+            # proposal as a preference, even after automatic organization.
+            if row["type"] == "decision" and tkey_base.startswith("requirement:"):
+                continue
+            if row["type"] == "progress" and tkey_base.startswith("failure:") and tkey_base[8:]:
+                projects = [eid for eid, kind in ent_map.get(fid, []) if kind == "project"]
+                if len(projects) == 1 and row["state"] == "confirmed":
+                    candidates.append({
+                        "kind": "past_failure", "topic_key": f"past_failure:{projects[0]}:{fid}",
+                        "entity_id": projects[0], "summary": row["statement"], "detail": "",
+                        "origin": "inference" if row["origin"] == "organizer_inferred" else "observation",
+                        "confidence": 0.8, "evidence": ev,
+                    })
                 continue
             due_raw = (row["due_at"] or "").strip()
             if row["state"] in ("proposed", "confirmed") and (
@@ -390,6 +406,8 @@ class InsightEngine:
             for row in c.execute("SELECT * FROM insight_items WHERE state IN ('active', 'confirmed')").fetchall():
                 ev = _parse_evidence(row["evidence_json"])
                 stale = not ev or any(self._ref_digest(c, str(it["kind"]), it["id"]) is None for it in ev)
+                if row["kind"] == "past_failure" or row["topic_key"].startswith("confirmed_preference:requirement:"):
+                    stale = stale or row["topic_key"] not in by_topic
                 if not stale and row["origin"] == "inference":
                     if any(str(it["kind"]) == "fact" and int(it["id"]) in edited_ids for it in ev):
                         stale = row["topic_key"] not in by_topic
@@ -578,20 +596,11 @@ class InsightEngine:
 
 
 def build_insights_plugin() -> CapabilityPlugin:
-    from .plugins import CapabilityPlugin
+    from .plugins import default_registry
 
-    return CapabilityPlugin(
-        id=FEATURE_ID,
-        group="insight",
-        requires=(),
-        selectable=False,
-        reason_kind="core",
-        selected_fn=lambda cfg, _active: bool(getattr(cfg, "insights_enabled", True)),
-        enabled_fn=lambda rt: bool(getattr(rt, "insights_enabled", True)),
-        configured_fn=lambda _rt: True,
-        loaded_fn=lambda rt: bool(rt.enabled(FEATURE_ID)),
-        worker_fn=lambda rt: bool(rt.enabled(FEATURE_ID)),
-    )
+    plugin = default_registry().get(FEATURE_ID)
+    assert plugin is not None
+    return plugin
 
 
 def register_insights_mcp(
@@ -606,7 +615,7 @@ def register_insights_mcp(
         return engine
 
     @mcp.tool(
-        description="获取基于当前授权可见依据的轻量主动洞察与待核对线索（临期承诺、确认偏好、冲突/阻塞）。"
+        description="获取基于当前授权可见依据的轻量主动洞察与待核对线索（临期承诺、确认偏好、冲突/阻塞、已确认的项目失败记录 past_failure（重试前核对条件））。"
                     "任何依据无权限或已撤权时整条线索不返回。",
     )
     def get_insights(

@@ -184,6 +184,8 @@ async def test_e2e_managed_reference_handoff_grant_revoke_and_correction(env) ->
 
     # Unbounded Assistant B2 now sees BOTH the decision and the managed reference provenance.
     async with Client(build_mcp(svc, store.verify_token, p_b_read)) as c_b2:
+        matched = _payload(await c_b2.call_tool("list_input_events", {"text": "浅色木纹"}))
+        assert [r["id"] for r in matched["items"]] == [sub["event_id"]]
         handoff2 = _payload(await c_b2.call_tool("get_handoff", {"project": "客厅改造"}))
         assert handoff2["decisions"][0]["id"] == decision_fid
         assert len(handoff2["linked_evidence"]) == 1
@@ -207,6 +209,7 @@ async def test_e2e_managed_reference_handoff_grant_revoke_and_correction(env) ->
     # 4. Revoke grant from Assistant B2 -> reference disappears immediately.
     inputs_api.grant(MANAGED_ROOT_ID, p_b_read.token_id, [])
     async with Client(build_mcp(svc, store.verify_token, p_b_read)) as c_b2:
+        assert not _payload(await c_b2.call_tool("list_input_events", {"text": "浅色木纹"}))["items"]
         handoff3 = _payload(await c_b2.call_tool("get_handoff", {"project": "客厅改造"}))
         assert handoff3["linked_evidence"] == []
         listed3 = _payload(await c_b2.call_tool("list_linked_evidence", {"kind": "fact", "id": str(decision_fid)}))
@@ -268,8 +271,16 @@ def test_idempotency_conflict_and_ocr_graceful_skip(env) -> None:
     register_processor(RapidOCRProcessor.key, _StubOCR)
     try:
         with_ocr = inputs_api.submit_managed_asset(p_a, data_bytes=_jpeg_bytes(), idempotency_key="ocr-key")
-        assert "OCR: 尺寸 3600mm" in with_ocr["body"]
-        assert RapidOCRProcessor.key in with_ocr["processor"]
+        assert with_ocr["ocr_state"] == "pending" and "3600mm" not in with_ocr["body"]
+        assert inputs_api.process_ocr()
+        assert not inputs_api.process_ocr()
+        reader = store.verify_token(store.add_token("ocr-reader", ["memory:read"]))
+        inputs_api.grant(MANAGED_ROOT_ID, reader.token_id, ["summary"])
+        assert inputs_api.list_events(reader, text="3600MM")["items"][0]["id"] == with_ocr["event_id"]
+        assert not inputs_api.list_events(reader, text="%")["items"]
+        inputs_api.annotate(with_ocr["event_id"], "尺寸已更正为 3400mm")
+        assert not inputs_api.list_events(reader, text="3600")["items"]
+        assert inputs_api.list_events(reader, text="3400")["items"]
     finally:
         unregister_processor(RapidOCRProcessor.key)
 
@@ -406,3 +417,73 @@ def test_mixed_dependencies_invalidation(env) -> None:
     assert graph.validate_dependencies(p_reader, "insight", "missing") is False
     store.revoke_token("reader")
     assert graph.validate_dependencies(p_reader, "insight", "ins-3") is False
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_managed_snapshot_is_portable_and_checked(env, automatic):
+    from locket_server.recovery import restore_snapshot
+    from contextlib import closing
+    import sqlite3
+    store, _, inputs_api, root = env
+    data = _jpeg_bytes()
+    p = store.verify_token(store.add_token("uploader", ["memory:write"]))
+    saved = inputs_api.submit_managed_asset(p, data_bytes=data)
+    snapshot = store.auto_backup(root / "backups") if automatic else store.backup(root / "manual.sqlite3")
+    assert snapshot
+    original = snapshot.read_bytes()
+    next((root / "inputs/managed").glob("*.jpg")).write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="受管图片"):
+        store.backup(snapshot)
+    assert snapshot.read_bytes() == original
+    target = root / "restore"
+    restore_snapshot(snapshot, target)
+    assert next((target / "inputs/managed").glob("*.jpg")).read_bytes() == data
+    with closing(sqlite3.connect(target / "locket.sqlite3")) as db:
+        assert db.execute("SELECT enabled FROM input_roots").fetchone()[0] == 0
+        assert db.execute("SELECT version FROM input_events").fetchone()[0] == saved["version_id"]
+    with closing(Store(target / "locket.sqlite3", target / "audio")) as restored:
+        inputs = Inputs(restored)
+        inputs.enable(MANAGED_ROOT_ID, True)
+        assert inputs.submit_managed_asset(OWNER, data_bytes=_png_bytes())["version_id"]
+    with closing(sqlite3.connect(snapshot)) as db:
+        db.execute("UPDATE update_assets SET payload=x'00'")
+        db.commit()
+    with pytest.raises(ValueError, match="受管图片"):
+        restore_snapshot(snapshot, root / "bad")
+    assert not (root / "bad").exists()
+
+
+@pytest.mark.parametrize("outcome", ["failed", "empty", "corrected", "revoked"])
+def test_managed_ocr_late_result(env, outcome):
+    store, _, inputs_api, _ = env
+    p = store.verify_token(store.add_token("uploader", ["memory:write"]))
+    class Processor:
+        def describe(self, data):
+            if outcome == "failed":
+                raise ValueError("PRIVATE")
+            if outcome == "corrected":
+                inputs_api.annotate(item["event_id"], "已更正")
+            if outcome == "revoked":
+                store.revoke_token("uploader")
+            return Finding("OCR: 无可识别文字" if outcome == "empty" else "PRIVATE")
+    register_processor(RapidOCRProcessor.key, Processor)
+    try:
+        item = inputs_api.submit_managed_asset(p, data_bytes=_jpeg_bytes())
+        assert item["ocr_state"] == "pending" and inputs_api.process_ocr()
+        row = store._query("SELECT state,body FROM managed_ocr j JOIN input_events e ON j.event=e.id")[0]
+        assert row["state"] == (outcome if outcome in ("failed","empty") else "cancelled")
+        assert "PRIVATE" not in row["body"]
+    finally:
+        unregister_processor(RapidOCRProcessor.key)
+
+
+def test_same_photo_keeps_each_submitter_after_correction(env):
+    store, _, api, _ = env
+    a, b = [store.verify_token(store.add_token(name, ["memory:write","memory:read"])) for name in ("alice","bob")]
+    first = api.submit_managed_asset(a, data_bytes=_jpeg_bytes())
+    second = api.submit_managed_asset(b, data_bytes=_jpeg_bytes())
+    assert first["version_id"] == second["version_id"]
+    corrected = api.annotate(first["event_id"], "已核对")
+    api.grant(MANAGED_ROOT_ID, a.token_id, ["summary"])
+    assert {i["id"]:i["submitted_by"] for i in api.list_events(a)["items"]} == {
+        corrected:"alice", second["event_id"]:"bob"}

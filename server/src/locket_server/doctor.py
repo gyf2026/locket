@@ -288,7 +288,15 @@ def _check_search(cfg: Config) -> dict[str, Any]:
             action="#/models/search",
             meta={"enabled": False, "ready": False},
         )
-    ready = embed.is_present(cfg.models_dir / "embed")
+    if cfg.search.model_dir:
+        from .local_models import local_encoder_fingerprint
+        try:
+            local_encoder_fingerprint(Path(cfg.search.model_dir))
+            ready = True
+        except (OSError, ValueError):
+            ready = False
+    else:
+        ready = embed.is_present(cfg.models_dir / "embed")
     if ready:
         return _check(
             "search",
@@ -583,6 +591,7 @@ def run_doctor(
     cfg: Config,
     store: Store,
     *,
+    full: bool = False,
     probe_llm: bool = False,
     probe_tailscale: bool = False,
     port_probe: PortProbe | None = None,
@@ -592,20 +601,22 @@ def run_doctor(
 ) -> dict[str, Any]:
     """执行一次按需环境体检并返回结构化诊断结果（绝不在后台周期性执行）。"""
     status = build_status(store, cfg)
+    active = status["selected"]
+    full = full or probe_llm or cfg.features.scenes == ("auto",)
     mic = status["mic"]
     checks = [
         _check_server(status, port_probe or _default_port_in_use, cfg),
         _check_storage(cfg),
-        _check_mic(cfg, device_lister, float(mic.get("dropped_seconds") or 0)),
-        _check_asr(cfg),
-        _check_search(cfg),
-        _check_llm(cfg, probe_llm=probe_llm, llm_probe=llm_probe),
+        *([_check_mic(cfg, device_lister, float(mic.get("dropped_seconds") or 0))] if full or "mic" in active else []),
+        *([_check_asr(cfg)] if full or "transcription" in active else []),
+        *([_check_search(cfg)] if full or cfg.search.semantic and cfg.search.model_dir else []),
+        *([_check_llm(cfg, probe_llm=probe_llm, llm_probe=llm_probe)] if full or cfg.llm.enabled else []),
         _check_tailscale(cfg, probe_tailscale=probe_tailscale, tailscale_finder=tailscale_finder),
         _check_connections(store),
         _check_config(cfg),
         _check_backlog(status),
         _check_updates(status),
-        _check_voice_pending(store),
+        *([_check_voice_pending(store)] if full or "voiceprint" in active else []),
     ]
     counts = {"ok": 0, "warn": 0, "error": 0, "info": 0}
     for item in checks:

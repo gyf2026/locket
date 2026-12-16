@@ -241,13 +241,16 @@ async def test_stdio_policy_uses_current_scopes_and_rejects_revoked_token(store:
         initial = _payload(await client.call_tool("get_my_permissions", {}))
         assert "report" in initial["allowed_tools"]
 
+        assert "report" in {t.name for t in (await client.list_tools()).tools}
         store.update_token_scopes("stdio-agent", ["work:read"])
+        assert "report" not in {t.name for t in (await client.list_tools()).tools}
         updated = _payload(await client.call_tool("query_facts", {}))["_locket_update"]
         assert "report" not in updated["allowed_tools"]
         report = await client.call_tool("report", {"items": [{"type": "progress", "statement": "Blocked"}]})
         assert report.is_error
 
         assert store.revoke_token("stdio-agent")
+        assert not (await client.list_tools()).tools
         revoked = await client.call_tool("get_my_permissions", {})
         assert revoked.is_error and "token_invalid" in revoked.content[0].text
 

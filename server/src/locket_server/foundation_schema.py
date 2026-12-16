@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS input_events(
  processor TEXT NOT NULL, occurred_at TEXT, time_basis TEXT NOT NULL, confidence REAL,
  received_at TEXT NOT NULL, body TEXT NOT NULL, replaces TEXT REFERENCES input_events ON DELETE SET NULL
 );
+CREATE TABLE IF NOT EXISTS managed_submissions(
+ event TEXT PRIMARY KEY REFERENCES input_events ON DELETE CASCADE, metadata TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS managed_ocr(
+ event TEXT PRIMARY KEY REFERENCES input_events ON DELETE CASCADE, token INTEGER REFERENCES tokens ON DELETE CASCADE,
+ revision INTEGER, epoch INTEGER, state TEXT NOT NULL, lease REAL DEFAULT 0, processed_at TEXT);
+CREATE INDEX IF NOT EXISTS ocr_queue ON managed_ocr(state,lease);
 CREATE INDEX IF NOT EXISTS input_replaces ON input_events(replaces);
 CREATE INDEX IF NOT EXISTS input_events_version ON input_events(version);
 CREATE INDEX IF NOT EXISTS input_imported ON input_versions(received_at);
@@ -150,19 +156,30 @@ CREATE INDEX IF NOT EXISTS insight_items_topic ON insight_items(topic_key, state
 
 def upgrade_35(c):
     """Add cross-source evidence graph and insight tables."""
+    _upgrade_tables(c, 34, EVIDENCE_INSIGHT_SCHEMA)
+
+
+def upgrade_36(c):
+    from .context.schema import REQUIREMENT_SCHEMA
+    _upgrade_tables(c, 35, REQUIREMENT_SCHEMA)
+
+
+def _upgrade_tables(c, previous: int, schema: str):
     c.execute("BEGIN IMMEDIATE")
     try:
-        if c.execute("PRAGMA user_version").fetchone()[0] != 34:
+        if c.execute("PRAGMA user_version").fetchone()[0] != previous:
             raise RuntimeError("数据库版本已变化，请重新启动")
         sql = ""
-        for line in EVIDENCE_INSIGHT_SCHEMA.splitlines(True):
+        for line in schema.splitlines(True):
             sql += line
             if sqlite3.complete_statement(sql):
                 c.execute(sql)
                 sql = ""
+        if sql.strip():
+            raise RuntimeError("数据库迁移语句不完整")
         if c.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("数据库迁移后外键检查失败")
-        c.execute("PRAGMA user_version=35")
+        c.execute(f"PRAGMA user_version={previous + 1}")
         c.execute("COMMIT")
     except BaseException:
         if c.in_transaction:

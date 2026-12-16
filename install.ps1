@@ -4,6 +4,7 @@
 #
 # Environment variables:
 #   LOCKET_HOME      install folder (default %USERPROFILE%\Locket)
+#   LOCKET_FRESH     set to 1 to archive a previous install and start with new data
 #   LOCKET_REF       branch or tag to install (default main)
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://ghfast.top)
 #   LOCKET_ARCHIVE   use this local .zip instead of downloading (for testing)
@@ -66,17 +67,15 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Fail "uv was not inst
 $server = Join-Path $Target "server"
 $venvPython = Join-Path $server ".venv\Scripts\python.exe"
 $wasRunning = $false
-if (Test-Path $venvPython) {
-    Push-Location $server
-    try {
-        $status = & $venvPython -m locket_server service status 2>$null | Out-String
-        if ($status -match '"running": true') {
-            $wasRunning = $true
-            Write-Host "Stopping the background Locket service..."
-            & $venvPython -m locket_server service stop | Out-Null
-        }
-    } catch { }
-    Pop-Location
+$fresh = $env:LOCKET_FRESH -eq "1"
+if ($fresh) {
+    Write-Host "Reconfiguration required. The previous installation will be kept separately. Close foreground servers and stdio clients first."
+    if ($env:LOCKET_CONFIG -or $env:LOCKET_DATA_DIR -or $env:LOCKET_ENV_FILE -or $env:UV_PROJECT_ENVIRONMENT) {
+        Fail "Unset custom configuration, data and virtual environment paths first"
+    }
+    if ((Test-Path $Target) -and (((Get-Item -LiteralPath $Target).Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Test-Path (Join-Path $Target ".git")))) {
+        Fail "Use a regular installer-managed directory"
+    }
 }
 
 # ---- Download and unpack ----
@@ -114,12 +113,39 @@ try {
     $src = Get-ChildItem (Join-Path $tmp "src") -Directory | Select-Object -First 1
     if (-not $src -or -not (Test-Path (Join-Path $src.FullName "server\pyproject.toml"))) { Fail "the archive does not contain Locket" }
 
+    if (Test-Path $venvPython) {
+        Push-Location $server
+        try {
+            $status = (Invoke-Checked $venvPython @("-m", "locket_server", "service", "status") | Out-String) | ConvertFrom-Json
+            $wasRunning = $status.running
+            if ($wasRunning) {
+                Invoke-Checked $venvPython @("-m", "locket_server", "service", "stop")
+                $status = (Invoke-Checked $venvPython @("-m", "locket_server", "service", "status") | Out-String) | ConvertFrom-Json
+                if ($status.running -ne $false) { Fail "Previous service still running" }
+            }
+            if ($fresh -and $status.installed) {
+                Invoke-Checked $venvPython @("-m", "locket_server", "service", "uninstall")
+                $after = (Invoke-Checked $venvPython @("-m", "locket_server", "service", "status") | Out-String) | ConvertFrom-Json
+                if ($after.installed -ne $false) { Fail "Stop the previous service first" }
+            }
+        } finally { Pop-Location }
+    }
+    if ($fresh -and (Test-Path -LiteralPath (Join-Path $Target $Mark) -PathType Leaf)) {
+        $previous = (Get-Item -LiteralPath $Target).FullName + ".previous." + [guid]::NewGuid()
+        [IO.Directory]::Move((Get-Item -LiteralPath $Target).FullName, $previous)
+        Write-Host "Previous installation saved in $previous"
+    }
+
     # ---- Replace the code; keep data, config, keys and the virtual environment ----
 
     New-Item -ItemType Directory -Force -Path $Target | Out-Null
-    Get-ChildItem $Target -Force | Where-Object { $_.Name -notin @("server", $Mark) } | Remove-Item -Recurse -Force
-    if (Test-Path $server) {
-        Get-ChildItem $server -Force | Where-Object { $_.Name -notin $Keep } | Remove-Item -Recurse -Force
+    if ($fresh) {
+        if (Get-ChildItem -LiteralPath $Target -Force | Select-Object -First 1) { Fail "Fresh install requires an empty directory" }
+    } else {
+        Get-ChildItem $Target -Force | Where-Object { $_.Name -notin @("server", $Mark) } | Remove-Item -Recurse -Force
+        if (Test-Path $server) {
+            Get-ChildItem $server -Force | Where-Object { $_.Name -notin $Keep } | Remove-Item -Recurse -Force
+        }
     }
     foreach ($item in Get-ChildItem $src.FullName -Force) {
         if ($item.Name -eq "server") {
@@ -192,6 +218,7 @@ function Open-Console {
 if ($env:LOCKET_NO_START -eq "1") {
     # nothing else to do
 } elseif ($wasRunning) {
+    if ($fresh) { Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "install") }
     Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "start")
     Open-Console
 } elseif (Ask "Start Locket in the background whenever you log in? [y/N]" "n") {

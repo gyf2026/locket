@@ -5,6 +5,7 @@
 #
 # Environment variables:
 #   LOCKET_HOME      install folder (default ~/Locket)
+#   LOCKET_FRESH     set to 1 to archive a previous install and start with new data
 #   LOCKET_REF       branch or tag to install (default main)
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://ghfast.top)
 #   LOCKET_ARCHIVE   use this local .tar.gz instead of downloading (for testing)
@@ -84,17 +85,6 @@ fi
 command -v uv >/dev/null 2>&1 || fail "uv 安装失败,请看上面的输出" "uv was not installed, see the output above"
 export PATH
 
-# ---- 已在后台运行时(升级)先停下 ----
-
-was_running=0
-if [ -x "$TARGET/server/.venv/bin/python" ]; then
-  if (cd "$TARGET/server" && .venv/bin/python -m locket_server service status 2>/dev/null) | grep -q '"running": true'; then
-    was_running=1
-    say "正在停止后台运行的 Locket…" "Stopping the background Locket service..."
-    (cd "$TARGET/server" && .venv/bin/python -m locket_server service stop) || true
-  fi
-fi
-
 # ---- 下载并解压 ----
 
 tmp="$(mktemp -d)"
@@ -130,12 +120,50 @@ tar -xzf "$tmp/locket.tar.gz" -C "$tmp/src"
 src="$(find "$tmp/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
 [ -f "$src/server/pyproject.toml" ] || fail "压缩包里没有 Locket" "the archive does not contain Locket"
 
+fresh="${LOCKET_FRESH:-0}"
+if [ "$fresh" = 1 ]; then
+  say "本次更新将需要重新配置。旧安装将单独保留，不自动迁移。请先关闭前台服务和 stdio 客户端。" \
+      "Reconfiguration required. The previous installation will be kept separately. Close foreground servers and stdio clients first."
+  [ -z "${LOCKET_CONFIG:-}${LOCKET_DATA_DIR:-}${LOCKET_ENV_FILE:-}${UV_PROJECT_ENVIRONMENT:-}" ] ||
+    fail "请先取消自定义配置、数据和虚拟环境路径" "Unset custom configuration, data and virtual environment paths first"
+  TARGET=${TARGET%/}
+  [ -n "$TARGET" ] && [ ! -L "$TARGET" ] && [ ! -d "$TARGET/.git" ] ||
+    fail "请指定原生安装目录" "Use a regular installer-managed directory"
+fi
+
+# Only stop an existing service once the archive is ready.
+was_running=0
+if [ -x "$TARGET/server/.venv/bin/python" ]; then
+  service_action() { (cd "$TARGET/server" && .venv/bin/python -m locket_server service "$1"); }
+  status=$(service_action status) || fail "无法检查后台服务" "Cannot check service status"
+  if printf '%s' "$status" | grep -q '"running": true'; then
+    was_running=1
+    service_action stop
+    status=$(service_action status)
+    printf '%s' "$status" | grep -q '"running": false' || fail "旧服务仍在运行" "Previous service still running"
+  fi
+  if [ "$fresh" = 1 ] && printf '%s' "$status" | grep -q '"installed": true'; then
+    service_action uninstall
+    status=$(service_action status)
+    printf '%s' "$status" | grep -q '"installed": false' || fail "请先关闭旧服务" "Stop the previous service first"
+  fi
+fi
+if [ "$fresh" = 1 ] && [ -f "$TARGET/$MARK" ]; then
+  previous=$(mktemp -d "$TARGET.previous.XXXXXXXX")
+  mv "$TARGET" "$previous/install"
+  say "旧安装保留在 $previous/install" "Previous installation saved in $previous/install"
+fi
+
 # ---- 替换代码,保留数据、配置、密钥和虚拟环境 ----
 
 mkdir -p "$TARGET"
-find "$TARGET" -mindepth 1 -maxdepth 1 ! -name server ! -name "$MARK" -exec rm -rf {} +
-if [ -d "$TARGET/server" ]; then
-  find "$TARGET/server" -mindepth 1 -maxdepth 1 ! -name data ! -name locket.toml ! -name .env ! -name .venv -exec rm -rf {} +
+if [ "$fresh" = 1 ]; then
+  [ -z "$(ls -A "$TARGET")" ] || fail "重装目标目录非空" "Fresh install requires an empty directory"
+else
+  find "$TARGET" -mindepth 1 -maxdepth 1 ! -name server ! -name "$MARK" -exec rm -rf {} +
+  if [ -d "$TARGET/server" ]; then
+    find "$TARGET/server" -mindepth 1 -maxdepth 1 ! -name data ! -name locket.toml ! -name .env ! -name .venv -exec rm -rf {} +
+  fi
 fi
 cp -R "$src/." "$TARGET/"
 touch "$TARGET/$MARK"
@@ -205,6 +233,7 @@ if [ "${LOCKET_NO_START:-}" = "1" ]; then
   exit 0
 fi
 if [ "$was_running" = "1" ]; then
+  if [ "$fresh" = 1 ]; then uv run --no-sync locket service install; fi
   uv run --no-sync locket service start
   open_console
   exit 0

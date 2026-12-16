@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "guidance": {
+    "zh": "单会话用 report_kind=conversation 和具体 session_title，有稳定 session_id 时也传。缺标题仍接收并提醒，无需重发。跨会话用 general，省略会话字段。 优先分条记录用户要求和实际进展。已知项目时沿用项目 ID 或名称，能确定时附 attrs.repo 完整仓库地址，省略凭据。",
+    "en": "For one chat use report_kind=conversation with session_title and a stable session_id if available. Missing titles are accepted with a warning. For digests use general without session fields. Prefer separate items for user requirements and progress. Reuse project IDs or names and supply the full credential-free repository in attrs.repo when known."
+  },
+  "project": {
+    "zh": "仅用 general 和 items，项目条目各绑定一个可写项目 ID，省略 text 和会话字段。",
+    "en": "Use general and items only. Give each project item one writable project ID. Omit text and session fields."
+  },
+  "handoff": {
+    "zh": "- 继续之前的工作或切换到已有项目时，按需调用 `get_handoff`（传 `project`/`repo`/`entity_id`）。已有足够依据时，不必再查。开发接手时核对 requirements、failed_attempts、verification 与当前分支、工作区及测试。按 requirement_status=current 读取已核对要求，review 待核对，按需将 next_requirement_offset 传入 requirement_offset。核对失败条件，区分转述、推测、已测范围和用户验收。 遇到 pending_organize 时，告知还有材料待整理，稍后复查。",
+    "en": "- When resuming earlier work or switching to an existing project, use `get_handoff` as needed (pass `project`/`repo`/`entity_id`). Stop looking up context once you have enough evidence. For development, compare requirements, failed_attempts and verification with the current branch, workspace and tests. Use requirement_status=current for reviewed requirements. Check pending review items and past failure conditions. Pass next_requirement_offset as requirement_offset for more. Distinguish secondhand accounts, inferences, test coverage and user acceptance. If pending_organize is present, explain the delay and check again later."
+  },
+  "work": {
+    "zh": "- 获准同步时，优先用同一次 report 的 items 分条记录：用户输入用 decision + requirement:主题 保留要求、纠正和出处，标明原话或转述；Agent 实际进展用 progress，写清做到哪一步。只传变化，未知不补。失败条件用 failure:主题，验证范围用 verification:主题，待办用 next。重试沿用原时间和内容。",
+    "en": "- When authorized, send changed items in one report. Separate user input (decision + requirement:subject, source, quote or paraphrase) from actual Agent progress (progress). Include failure:subject, verification:subject or next only when relevant. Preserve event times and content on retry."
+  },
+  "topic_aliases": {
+    "user_requirement": "requirement",
+    "failed_attempt": "failure",
+    "test_result": "verification"
+  }
+}

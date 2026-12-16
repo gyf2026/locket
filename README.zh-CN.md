@@ -9,7 +9,7 @@
 
 [安装服务](#后端一键安装脚本)后即可[接入 Agent](#接入-agentmcp)。不需要录音客户端、麦克风或专用设备。需要记录对话时，再选择[桌面录音](#可选的桌面录音客户端)、浏览器、已有音频文件或兼容设备。
 
-[English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [跨 Agent 上下文](docs/MCP_CONTEXT_DESIGN.zh-CN.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [更新日志](CHANGELOG.md)
+[English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [更新日志](CHANGELOG.md)
 
 | 首次配置 | 一天的记忆 |
 |---|---|
@@ -28,7 +28,7 @@
 | 维度 | 支持情况说明 |
 |---|---|
 | **运行平台与部署** | **macOS**（Apple Silicon / Intel 原生）、**Windows 11**（原生后台任务，无终端弹窗）、**Linux**（systemd 用户服务）、**Docker**（三平台通用容器部署） |
-| **正式发版与在线更新** | GitHub Releases（`v1.0.0` 起）。原生部署支持控制台顶栏与「系统」页**一键检查并更新**（SHA-256 校验、自动备份与失败回滚，保留 `data/`、`locket.toml`、`.env`、`.venv/` 与本地模型，支持配置镜像前缀）；Docker 部署在界面提示对应 `docker compose` 升级命令 |
+| **正式发版与在线更新** | GitHub Releases（`v1.0.0` 起）。原生部署支持控制台顶栏与「系统」页**一键检查并更新**（SHA-256 校验、升级前备份与回退快照，保留 `data/`、`locket.toml`、`.env`、`.venv/` 与本地模型，支持配置镜像前缀）；Docker 部署在界面提示对应 `docker compose` 升级命令 |
 | **音频输入源** | 电脑麦克风（`sources.mic.auto_start` 默认关闭，按需开启）、手机浏览器（HTTPS 二维码扫码录音）、小智官方固件设备与 ESP32-S3 方盒固件、自定义 PCM WebSocket（`/ws/audio`）、离线音频文件导入；支持多端并发收音、**分输入源单独暂停**与**重叠语音自动去重合并**（`heard_by`） |
 | **语音识别与声纹** | 本地 ASR 按需在「模型与处理 → 语音转写」页下载：**SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）或 **Faster Whisper** 多语种模型，也支持用户明确确认后的云端 ASR；本地 **CAM++** 声纹识别支持通用样本与设备专用样本 |
 | **模型与检索** | 支持本地或云端兼容模型，按任务指定端点。关键词检索可独立使用，语义检索可用推荐编码器或兼容的本地 ONNX 目录。 |
@@ -39,10 +39,10 @@
 
 - **按任务取证**。助手可按项目、人物和时间查找事实，再按需读取允许访问的依据。已有记录可通过关键词检索，整理新材料和问答需配置大模型。
 - **控制数据流向**。语音可在服务端本地转写，录音默认保留 24 小时，已保存或转写失败等片段例外。云端转写、整理和语音合成需分别确认。使用远程服务时，上传的录音会离开采集端。
-- **一套 MCP，全客户端热同步**：每个 Agent 使用独立令牌与最小权限。你在管理后台修改**全局 Agent 指令**、**单个 Agent 自定义提示词**或**同步策略**后，接入的客户端会在新会话或下次调用 MCP 工具时通过 `_locket_update`、`policy_version` 和 `pending_actions` 自动感知并更新，无需逐个重新复制提示词。
+- **接入策略更新**。每个 Agent 使用独立令牌。控制台修改规则、提示词或同步策略后，服务端通过 `_locket_update` 通知接入方。客户端可核对 `policy_version` 与 `pending_actions`，无需重建接入。
 - **首次接入按需读取**。普通 Agent 只查询当前任务需要的数据。有可上报数据类别写权限的接入会收到单独的待办，一次性补报时间窗内已完成且未上报的本地事项（默认最近 30 天）。首次基线可授予 `sync:initial`，完成确认后自动收回，原有 `admin` 仍兼容。
-- **跨客户端接着上次做**：`get_handoff` 按仓库规范化指纹解析项目，上下文层按事件时间 `event_at` 与 `due_at` 排序，旧事补录不会覆盖最新已确认决定；读取路径不调用大模型，确定性实体解析在歧义时返回候选而不盲猜。
-- **材料、事实与依据**。普通上报先进入待整理队列，项目受限接入提交的有效结构化条目直接形成提议。通过来源和证据核对事实，区分模型整理结果和本人确认。详见[跨 Agent 上下文](docs/MCP_CONTEXT_DESIGN.zh-CN.md)。
+- **跨客户端接续项目**。`get_handoff` 可按仓库指纹解析项目，读取过程无需调用大模型。在控制台逐条核对要求后，交接会区分当前要求和待核对记录。重试曾失败的方案前，先检查适用条件。详见[交接字段](docs/API_CONTRACT.md#开发项目交接)。
+- **材料、事实与依据**。普通上报先进入待整理队列，项目受限接入提交的有效结构化条目直接形成提议。通过来源和证据核对事实，区分模型整理结果和本人确认。详见[跨 Agent 上下文](docs/API_CONTRACT.md#上报与取证)。
 - **按需启用输入和输出**。录音、声纹识别、目录元数据处理和语音讲述可以分别选择。讲述默认关闭，录音设备配对不会启用语音回答。
 
 ## 功能详解
@@ -53,7 +53,7 @@
 - **控制台**。配置录音设备、网络接入、转写、声纹、整理模型与规则、Agent 接入、备份和更新。网页支持中英文。
 - **细粒度 MCP 权限模型**：
   - 信息分类独立控制 `read` / `write`：`profile`（用户画像与偏好）、`work`（跨客户端项目与工作进展）、`commitments`（待办、承诺与决定核销）、`memory`（日常摘要、交谈与观察）、`transcript`（原始语音转写与录音）。
-  - 敏感数据独立权限：`sensitive:write`（上报）、`sensitive:read`（读取）、`sensitive:edit`（修改），默认全关；网页由用户本人查看，敏感事实不折叠仅加标签。
+  - 敏感数据独立权限：`sensitive:write`（上报）、`sensitive:read`（读取）、`sensitive:edit`（修改），普通接入默认全关。网页由用户本人查看，敏感事实不折叠仅加标签。
   - 在「授权与访问记录」可限制 Agent 能访问的项目和单条事实、暂停令牌或设置有效期，并查看 MCP 调用与授权变更。事实复核、项目管理、设备管理等能力可独立授予。
   - 删除权限两级分离：`delete:own`（仅删当前令牌创建的记录）与 `admin` + `delete:any`（确认后删除任意来源）。
   - 服务端会在写入入库前自动拦截并脱敏常见 Token、API Key、带凭证 URL、私钥与长代码块。
@@ -63,15 +63,28 @@
   - **管理工具**覆盖设置、整理规则、设备、单条失败材料、记忆版本、待办和 Agent 授权。可用工具取决于接入当前拥有的权限。令牌轮换与吊销仅限接入创建者或 owner。
 - **档案跨平台导入与导出**：在「系统 → 导入与导出」可按模块或日期导出 UTF-8 JSON 档案，在 macOS、Windows 与 Linux 之间迁移记忆、声纹样本和系统配置（不含目录事件、密钥、令牌和原始录音）。
 
-实时采集支持音频。图片入口支持手动扫描已登记目录中的 JPEG、PNG 元数据。尚不支持 MCP 上传图片、内容识别或视频采集。
+### 把参考资料交给下一个助手
+
+比如，一个助手记录了客户的设计决定，另一个助手需要核对参考图。你可以选择两种方式提供资料。
+
+- **保留原文件位置**。在服务端登记目录并手动扫描。助手按授权查阅图片事件，只有获得原件权限才能读取图片。
+- **提交一份副本**。启用图片组件后，符合条件的助手可用 `submit_reference` 提交 JPEG 或 PNG，注明来源并关联可见事实。服务端保存副本。已安装可选 OCR 时，后台提取文字并补入摘要。可通过 `list_input_events` 的 `ocr_state` 核对结果。提交权限与读取权限分开管理。
+
+项目交接会单列按约定标记的要求与纠正、失败原因和验证记录。可在控制台「场景与组件」切换主动洞察，也可运行 `locket features --no-insights` 关闭或 `locket features --insights` 恢复，HTTP 与 stdio 同步生效。
+
+助手可以在项目交接时核对获准的关联证据，也能查询临期承诺、偏好与冲突等线索。洞察可供核对，执行外部操作仍需用户授权。详见[上报与取证](docs/API_CONTRACT.md#上报与取证)。目前不支持看图问答、图片语义检索或实时拍摄。
 
 ## 快速开始（不需要硬件）
 
 ### 只接入 Agent
 
-1. 用下方安装脚本安装核心服务，或按[源码安装说明](#从源码安装后端git)启动。可跳过录音组件和模型下载。
-2. 在控制台创建接入，只授予任务需要的权限。先用 `get_my_permissions` 核对，再用 `get_handoff` 接续已有项目。
-3. 需要把新上报材料整理成事实时，配置本地或已确认的云端大模型。收到 `pending` 表示材料已接收。
+1. 用下方安装脚本或按[源码安装说明](#从源码安装后端git)启动后端，配置本地或已获授权的云端推理模型，用于记忆整理和归纳。可跳过录音组件。
+2. 为每个 Agent 单独授权。工具列表随权限变化，常用工具排在前面。用 `get_my_permissions` 核对身份和同步策略，接续项目时按需调用 `get_handoff`。
+3. 获准同步时，用 `report` 分条提交用户要求和实际进展。`pending` 表示已收待整理，`organizer_model` 返回最近的整理模型状态。模型调用失败时仍可查询已整理的事实。
+
+创建接入时，本人可以直接选定或新建项目。编辑接入时可查看当前授权下的首次成功调用和已实测工具。独立 stdio 上报返回 `waiting_for=serve` 时，请检查后台服务，无需重传。
+
+在「材料整理规则」中编辑「项目整理与归并」，或单独点击「更新整理规则」和「更新 MCP 指引」。更新从 Locket 仓库 main 分支读取 JSON，保留本地自定义规则。只有「恢复仓库规则」会清除材料整理的自定义内容。MCP 上报、交接指引和兼容主题别名随策略刷新，新增工具或底层协议变更仍需升级后端。
 
 ### 可选的桌面录音客户端
 
@@ -86,6 +99,8 @@
 3. 如需桌面端录音，在后端网页打开「控制台 → 录音与设备 → 添加 Mac」或「添加 Windows」，选择设备可达的地址并生成一次性配对链接。在 Locket Recorder 的「连接其他终端」中粘贴链接。只使用 Agent 时，可直接[通过 MCP 接入](#接入-agentmcp)。
 
 ### 后端一键安装脚本
+
+**从 v1.6.4 更新需要重新配置。请跳过旧控制台的增量更新，按[全新安装说明](docs/REINSTALL-1.7.0.md)保留旧目录并重装。**
 
 适用于独立服务器、Linux 桌面或需要用命令行安装的场景。
 
@@ -161,6 +176,12 @@ uv run --no-sync locket serve
 - **跨 Agent 事实与依据层**：读取路径不调用大模型，Agent 用 `query_facts` / `get_handoff` / `get_evidence` 取证，用 `report` 上报结构化事实或自由文本。
 - 在「记忆仓库 → 整理设置 → 大模型整理规则」编辑摘要、长期画像、近期关注和待办复核的内置规则。保存后下一次整理使用新规则。点击「恢复仓库规则」会从官方仓库的 `main` 拉取最新规则，获取失败时继续使用已保存的规则。
 
+## 体检与组件准备
+
+显式选择场景后，`locket doctor` 按场景检查，`locket doctor --full` 可做完整检查。具有 `system:read` 或 `admin` 且无范围限制的助手可用 `get_health` 查故障，逐条确认或暂缓提醒。桌面通知需在本次会话中主动开启。
+
+管理员可通过 `plan_components` 预览运行依赖。本人可用[管理接口](docs/API_CONTRACT.md)启动安装。原生更新在切换前校验发行包并试运行候选版本。重启后请核对操作编号和运行版本，启动失败时可能需要手动恢复。
+
 ## 版本更新与在线升级
 
 - **更新检测范围**：每 6 小时自动检测 GitHub 官方正式发行版（仅跳过预发布/草稿），只发出公开只读请求，**不上传任何个人、设备或使用数据**。
@@ -169,6 +190,8 @@ uv run --no-sync locket serve
 - **Docker 实例**。使用预构建镜像时拉取对应镜像并重建服务。使用本仓库的 Compose 文件时，更新检出的代码后运行 `docker compose up -d --build`。
 
 ## 接入 Agent（MCP）
+
+指定可信管理 Agent 时，选择「管理」预设或执行 `locket connect add codex --manager`。预设包含全部可委派权限，包括敏感数据和跨来源删除。网页保存前可逐项取消，已有令牌保持原授权。远程管理使用独立的[管理 Skill](skills/locket-admin/SKILL.md)、本人配置的 HTTPS 地址和专用管理令牌。无需 SSH，创建接入不会开启公网访问。
 
 ### 一键接入与通用配置
 
@@ -186,7 +209,7 @@ uv run --no-sync locket serve
 1. **首次接入**。普通接入按需查询。具有 `sync:initial` 或 `admin` 权限的接入收到 `initial_full_sync` 待办后，可在授权范围内全量读取基线数据。
 2. **确认并切换增量模式**：首次全量同步完成后，调用 `ack_sync_status(mode="initial_full", initial_sync_completed=True)`，服务端记录 `initial_sync_completed_at`、`initial_sync_scopes` 与基线游标 `last_sync_cursor`，并在控制台展示「增量同步中」。
 3. **本地历史补报**。独立的 `initial_history_backfill` 待办列出补报时间窗和授权写入类别。创建或编辑接入时可设置补报天数，默认 30 天。核查这段时间内本地已完成的事项，补报未上报的非涉密摘要后，调用 `ack_sync_status(mode="initial_history_backfill")` 确认。
-4. **后续增量与配置热更新**：之后 Agent 按 `sync_policy` 运行增量同步（使用 `recommended_since` 窗口、每轮结束摘要 `turn` 同步、定时 `digest` 补漏或自动画像补充）。你在控制台修改全局规则、单 Agent 提示词或同步时间后，已接入的客户端会在下次调用任意工具时收到 `_locket_update`，自动拉取最新 `instructions` 与 `pending_actions`（如 `configure_schedule`、`update_schedule`、`disable_schedule`）。
+4. **后续增量与配置更新**。遵循 `sync_policy` 和 `recommended_since` 窗口。工具返回 `_locket_update` 后，接入方应刷新 `instructions` 与 `pending_actions`。定时任务由客户端配置、更新或停用，完成后再确认。
 
 ### 令牌生命周期、控制台密码、备份与加密
 
@@ -236,7 +259,7 @@ uv run --no-sync locket backup --restore "./backup.sqlite3" --into "./locket-res
 LOCKET_DATA_DIR="./locket-restored" uv run --no-sync locket serve --no-browser
 ```
 
-Windows PowerShell 启动前运行 `$env:LOCKET_DATA_DIR = "./locket-restored"`。旧服务使用同一端口时，先停止旧服务再启动。数据库快照包含转写、记忆和项目数据。原始音频、服务配置和模型文件需单独迁移。
+Windows PowerShell 启动前运行 `$env:LOCKET_DATA_DIR = "./locket-restored"`。旧服务使用同一端口时，先停止旧服务再启动。从 v1.7.0 起，数据库快照包含转写、记忆、项目和当前已索引的受管图片。原始音频、外部原图、密钥、服务配置和模型文件需另行保管。恢复后核对路径，重新启用来源并授权。
 
 ## Docker
 

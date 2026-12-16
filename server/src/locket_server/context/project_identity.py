@@ -189,3 +189,23 @@ def reconcile_projects(c: sqlite3.Connection, ctx: ContextService, actor: Princi
         keep = (chosen or candidates)[0]
         for candidate in candidates:
             _merge_unambiguous(c, ctx, actor, keep["id"], candidate["id"], now)
+
+
+def reconcile_reported_project(c, ctx, actor, eid, related, now):
+    """Only fold a proven pair. A merge must never change project-scoped visibility."""
+    if type(related) is not int or not 0 < related < 2**63 or related == eid:
+        return
+    pair = c.execute("SELECT * FROM ctx_entities WHERE kind='project' AND status='active' AND id IN (?,?)"
+                     " ORDER BY confirmed DESC,id", (eid, related)).fetchall()
+    if len(pair) != 2 or pair[1]["confirmed"]:
+        return
+    keep, drop = pair
+    if c.execute("SELECT 1 FROM ctx_requirement_reviews WHERE project_id=? LIMIT 1", (drop["id"],)).fetchone():
+        return
+    repos = entity_keys(c, keep)[1]
+    if len(repos) != 1 or repos != entity_keys(c, drop)[1]:
+        return
+    if c.execute("SELECT 1 FROM agent_access a,json_each(a.projects) j WHERE j.key IN (?,?) LIMIT 1",
+                 (str(eid), str(related))).fetchone():
+        return
+    _merge_unambiguous(c, ctx, actor, keep["id"], drop["id"], now)

@@ -14,7 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .config import Config, ConsentRequired, in_container, load_config
-from .connect import CLIENTS
+from .connect import CLIENTS, _stdio_entry
 
 log = logging.getLogger("locket")
 
@@ -133,6 +133,22 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     return _serve_loop(args, cfg, mic_off, sources)
 
 
+def _start_runtime(build, cfg, mic_off):
+    import sqlite3
+    import time
+    for delay in (1, 3, None):
+        try:
+            return build(cfg, mic_disabled_reason=mic_off)
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            if delay is None:
+                print("数据库仍被占用，请检查其它 Locket 进程后重启。", file=sys.stderr)
+                return None
+            print(f"数据库暂时被占用，{delay} 秒后重试启动。", file=sys.stderr)
+            time.sleep(delay)
+
+
 def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sources: list) -> int:  # noqa: ANN401
     """运行 serve。管理后台请求重启时,在同一进程内重新加载配置、重建组件,再次监听。"""
     import threading
@@ -146,16 +162,35 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
     _open_console_later(cfg.server.port, interactive=sys.stderr.isatty(), in_container=in_container(),
                         disabled=bool(getattr(args, "no_browser", False)))  # fmt: skip
     while True:
-        rt = build_runtime(cfg, mic_disabled_reason=mic_off)
+        rt = _start_runtime(build_runtime, cfg, mic_off)
+        if rt is None:
+            return 2
         for line in startup_banner(rt):
             print(line, file=sys.stderr)
-        server = uvicorn.Server(uvicorn.Config(
+        class ServiceServer(uvicorn.Server):
+            async def startup(self, sockets=None):
+                await super().startup(sockets)
+                if self.started and rt.updater:
+                    rt.updater.verify_startup()
+                    fd = os.environ.pop("LOCKET_UPDATE_READY_FD", None)
+                    if fd is not None:
+                        op = rt.updater.summary()["operation"]
+                        with os.fdopen(int(fd), "wb") as ready:
+                            if op.get("state") == "verified":
+                                ready.write(op["operation_id"].encode())
+                            else:
+                                self.should_exit = True
+
+        server = ServiceServer(uvicorn.Config(
             create_app(rt, sources), host=cfg.server.host, port=cfg.server.port,
             log_level="warning", timeout_graceful_shutdown=25,
         ))  # fmt: skip
         # 先让接口把响应发出去,再让 uvicorn 优雅退出
         rt.restart_hook = lambda srv=server: threading.Timer(0.5, setattr, (srv, "should_exit", True)).start()
         server.run()
+        if not server.started:
+            print("服务启动未完成，请检查上方启动日志后重试。", file=sys.stderr)
+            return 2
         if not rt.restart_requested:
             return 0
         if rt.restart_mode == "exit":
@@ -167,12 +202,84 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
                 subprocess.Popen(argv, close_fds=True, creationflags=flags)
                 return 0
+            if rt.updater:
+                op = rt.updater.summary()["operation"]
+                if op.get("state") == "restarting" and op.get("kind") in ("all", "core"):
+                    return _guard_update(rt.updater, argv)
             os.execv(sys.executable, argv)
         print("正在重载服务…", file=sys.stderr)
         cfg, mic_off = _apply_source_choice(args.source, load_config(config_target(cfg)))
         if in_container():
             mic_off = None
         sources = []  # 文件来源只在第一轮处理一次
+
+
+def _guard_update(updater, argv, *, timeout=120):
+    """Keep the previous release in memory until the child binds and verifies its own operation."""
+    import selectors
+    import signal
+
+    operation = updater.summary()["operation"]["operation_id"]
+    reader, writer = os.pipe()
+    child = None
+    stopping = False
+
+    def stop(signum, frame):
+        nonlocal stopping
+        stopping = True
+        if child is not None:
+            child.send_signal(signum)
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        reason = "launch_failed"
+        with os.fdopen(reader, "rb") as pipe:
+            try:
+                child = subprocess.Popen(argv, pass_fds=(writer,),
+                                         env={**os.environ, "LOCKET_UPDATE_READY_FD": str(writer)})
+            except OSError:
+                log.exception("无法启动新版本")
+            finally:
+                os.close(writer)
+            if child is not None:
+                if stopping:
+                    child.terminate()
+                with selectors.DefaultSelector() as selector:
+                    selector.register(pipe, selectors.EVENT_READ)
+                    readable = selector.select(timeout)
+                if readable and os.read(reader, 128) == operation.encode() and child.poll() is None:
+                    # Preserve the launcher's PID and stop signals without keeping old models loaded.
+                    relay = Path(__file__).with_name("_update_wait.py")
+                    if relay.is_file():
+                        try:
+                            os.execv(sys.executable, [sys.executable, "-I", "-S", str(relay), str(child.pid)])
+                        except OSError:
+                            log.warning("未能释放旧进程，将继续转发停止信号")
+                    return child.wait()
+                reason = "startup_failed" if readable else "startup_timeout"
+                if child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
+        if stopping:
+            return 0
+        try:
+            updater.recover_failed_start(reason)
+        except Exception:
+            log.exception("无法安全自动回退，请保留当前数据并检查 .locket-rollback 恢复点")
+            return 2
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    log.error("更新启动失败，已恢复程序文件，正在重新启动旧版本")
+    try:
+        os.execv(argv[0], argv)
+    except OSError:
+        log.exception("旧版本启动失败，请检查解释器与依赖并手动启动")
+        return 2
 
 
 def _service_ready(port: int) -> bool:
@@ -267,9 +374,8 @@ def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
         print("错误: 需要有效的令牌。请在环境变量 LOCKET_TOKEN 中提供(locket token add 生成)。", file=sys.stderr)
         return 2
     service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
-    from .features import ImageSelection, resolve
-    images_enabled = ImageSelection(cfg, store)
-    service.feature_enabled = lambda name: images_enabled() if name == "images" else name in resolve(load_config(cfg.config_path), store)
+    from .features import LiveSelection
+    service.feature_enabled = LiveSelection(cfg, store).enabled
     service.semantic = build_semantic(cfg, store)  # 只查询;下载模型和补索引由 serve 进程负责
     service.context.embedder = _SemanticEmbedder(service.semantic)
     admin = AdminService(store, ConfigOnlyRuntime(cfg))
@@ -298,6 +404,8 @@ def cmd_ask(args: argparse.Namespace, cfg: Config) -> int:
         return 2
     store = Store(cfg.db_path, cfg.audio_dir)
     service = MemoryService(store, cfg.tzinfo(), status_fn=lambda: build_status(store, cfg))
+    from .features import LiveSelection
+    service.feature_enabled = LiveSelection(cfg, store).enabled
     agent = MemoryAgent(service, Principal("locket-ask", frozenset({"read", "write", "delete", "owner"})), chat)  # 删除前会让用户确认
     try:
         if args.question:
@@ -558,15 +666,7 @@ def _token_add(store: object, cfg: Config, name: str, scope: str) -> int:
         print(f"错误: {err}", file=sys.stderr)
         return 2
     print(f"令牌 {name}({scope}),只显示这一次,请妥善保存:\n\n  {token}\n")
-    stdio = {
-        "mcpServers": {
-            "locket": {
-                "command": "uv",
-                "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
-                "env": {"LOCKET_TOKEN": token},
-            }
-        }
-    }
+    stdio = {"mcpServers": {"locket": _stdio_entry(token, SERVER_DIR)}}
     print("本机 Agent(stdio)的 MCP 配置示例:")
     print(json.dumps(stdio, ensure_ascii=False, indent=2))
     print(f"\n远程或容器(HTTP): http://<主机>:{cfg.server.port}/mcp,请求头 Authorization: Bearer <令牌>")
@@ -598,7 +698,9 @@ def cmd_connect(args: argparse.Namespace, cfg: Config) -> int:
             print(f"已吊销 {args.name}。")
             return 0
         if cmd == "add":
-            scopes = [s.strip() for s in args.scope.split(",") if s.strip()]
+            from .permissions import MANAGER_SCOPES
+            scopes = (sorted(MANAGER_SCOPES) if args.manager else
+                      [s.strip() for s in args.scope.split(",") if s.strip()])
             info = admin.create_connection(OWNER, args.client, scopes, args.via, args.name, confirm=args.yes)
         else:
             info = admin.rotate_connection(OWNER, args.name, args.via)
@@ -835,6 +937,8 @@ def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
         print(f"转写失败: {retryable} 段，可在控制台概览查看并重试")
     if s["organize_health"].get("error"):
         print("上次记忆整理失败，可在控制台检查整理状态并重试")
+    for alert in s.get("health", {}).get("alerts", []):
+        print(f"提醒 #{alert['id']} {alert['code']} · {alert['impact']}")
     if s["storage"]["warning"]:
         print("警告: " + s["storage"]["warning"])
     return 0
@@ -846,7 +950,7 @@ def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
 
     store = Store(cfg.db_path, cfg.audio_dir)
     try:
-        report = run_doctor(cfg, store, probe_llm=bool(getattr(args, "probe", False)), probe_tailscale=bool(getattr(args, "probe", False)))
+        report = run_doctor(cfg, store, full=getattr(args, "full", False), probe_llm=bool(getattr(args, "probe", False)), probe_tailscale=bool(getattr(args, "probe", False)))
     finally:
         store.close()
     if args.json:
@@ -919,7 +1023,9 @@ def build_parser() -> argparse.ArgumentParser:
     cadd = connect.add_parser("add", help="创建一份接入")
     cadd.add_argument("client", choices=list(CLIENTS))
     cadd.add_argument("--name", default="", help="名称,默认用客户端名")
-    cadd.add_argument("--scope", default="read,write", help="read、write、delete、admin 的组合,默认 read,write")
+    grants = cadd.add_mutually_exclusive_group()
+    grants.add_argument("--scope", default="read,write", help="明确列出权限，默认 read,write")
+    grants.add_argument("--manager", action="store_true", help="全部可委派权限，含敏感信息和跨来源删除，不含 owner")
     cadd.add_argument("--via", default="local", choices=["local", "lan", "tailscale", "public", "custom"], help="接入方式")
     cadd.add_argument("--yes", action="store_true", help="公网接入带管理权限时确认风险")
     crot = connect.add_parser("rotate", help="重新获取接入信息:生成新令牌,旧令牌立即失效")
@@ -1019,6 +1125,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="检查本地环境、存储、模型、网络与配置健康状态")
     doctor.add_argument("--json", action="store_true", help="以 JSON 输出")
+    doctor.add_argument("--full", action="store_true", help="包括未选场景的完整体检")
     doctor.add_argument("--probe", action="store_true", help="同时检测已配置 LLM 与 Tailscale 的在线状态")
     doctor.set_defaults(func=cmd_doctor)
 

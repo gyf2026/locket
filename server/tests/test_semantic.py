@@ -456,3 +456,42 @@ def test_heavy_resources_loaded_and_release(tmp_path: Path) -> None:
     assert nar.loaded
     nar.configure(FakeNarrationEngine, [])
     assert not nar.loaded and released == ["closed"]
+
+
+def test_foreground_query_during_background_index(store, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from locket_server.embed import FastEmbedder
+
+    started, finish = threading.Event(), threading.Event()
+    opened, closed = [], []
+
+    class Model:
+        def __init__(self):
+            opened.append(self)
+
+        def embed(self, texts):
+            if texts == ["new"]:
+                started.set()
+                assert finish.wait(5)
+            return [[1.0, 0.0] for _ in texts]
+
+        def close(self):
+            closed.append(self)
+
+    monkeypatch.setattr(FastEmbedder, "_create_model", lambda self: Model())
+    sem = SemanticSearch(store, tmp_path, True, 0.5, presence=lambda _: True)
+    add(store, "summary", "budget")
+    assert sem.index_pending() == 1
+    sem.release()
+    add(store, "summary", "new")
+    with ThreadPoolExecutor() as pool:
+        index = pool.submit(sem.index_pending)
+        try:
+            assert started.wait(5)
+            assert sem.query("budget")
+            sem.configure(False, 0.5)
+            assert len(opened) == 2 and closed == opened[:1]
+        finally:
+            finish.set()
+        assert index.result() == 0
+    assert closed == opened

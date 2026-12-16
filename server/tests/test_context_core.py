@@ -512,3 +512,95 @@ def test_material_stats_reports_counts_and_samples(svc):
     assert stats["failed_samples"][0]["error"] == "TimeoutError"
     assert stats["last_failed_error"] == "TimeoutError"
     assert stats["organizer_ready"] is False
+
+
+def test_owner_requirement_survives_later_inference_and_snapshot(svc, tmp_path):
+    from contextlib import closing
+    from locket_server.recovery import restore_snapshot
+
+    owner = P("console", "owner")
+    agent = P("agent", "admin")
+    with svc.store._tx() as c:
+        pid = svc.repo.create_entity(c, kind="project", name="Album", now=NOW, confirmed=True)
+    def submit(text):
+        return report_one(svc, agent, type="decision", topic_key="requirement:title",
+                          statement=text, entities=[{"kind": "project", "id": pid}])["fact_id"]
+
+    fid = submit("缺标题接收并提醒")
+    assert svc.get_fact(agent, fid)["fact"]["requirement_status"] == "review"
+    args = dict(project_id=pid, expected="缺标题接收并提醒", condition="普通会话",
+                expressed_at="2026-12-01T11:00:00+08:00", reason="用户核对")
+    with pytest.raises(PermissionDenied):
+        svc.review_requirement(agent, fid, **args)
+    for bad in ({"expected": "旧内容"}, {"expressed_at": ""}, {"expressed_at": "2026-12-01"},
+                {"project_id": pid + 1}, {"condition": " "}, {"condition": "a"*101}):
+        with pytest.raises(InvalidInput):
+            svc.review_requirement(owner, fid, **{**args, **bad})
+    svc.review_requirement(owner, fid, **args)
+    with pytest.raises(PermissionDenied):
+        svc.update_fact(agent, fid, state="cancelled")
+    opposite = submit("缺标题拒收")
+    svc.confirm_fact(agent, opposite)
+    h = svc.get_handoff(agent, entity_id=pid)
+    assert [(x["id"], x["requirement_status"]) for x in h["requirements"]] == [(fid, "current"), (opposite, "review")]
+    assert not h["decisions"] and not h["clues"]
+    db = restore_snapshot(svc.store.backup(tmp_path / "backup"), tmp_path / "restored")
+    with closing(Store(db, db.parent / "audio")) as restored:
+        reopened = ContextService(restored, TZ, now_fn=lambda: NOW)
+        assert reopened.get_handoff(owner, entity_id=pid)["requirements"] == h["requirements"]
+        reopened.update_fact(owner, fid, statement="已修改，需重核")
+        assert reopened.get_fact(owner, fid)["fact"]["requirement_status"] == "review"
+
+
+def test_deletion_does_not_reassign_evidence_or_edit_history(svc):
+    a = P("agent", "delete:own")
+    fid = report_one(svc, a, statement="待删除")["fact_id"]
+    old_material = svc.get_fact(a, fid)["fact"]["evidence_ids"][0]
+    svc.update_fact(a, fid, statement="已修订", reason="私有修订记录")
+    svc.delete_fact(a, fid)
+    new_id = report_one(svc, a, statement="另一记录")["fact_id"]
+    assert new_id != fid
+    assert not svc.get_fact_edits(a, new_id)["edits"]
+    assert old_material not in svc.get_fact(a, new_id)["fact"]["evidence_ids"]
+    with pytest.raises(NotFound):
+        svc.get_evidence(a, old_material)
+
+
+def test_report_model_feedback_and_existing_handoff(svc):
+    from locket_server.llm import LLMError
+
+    a = P("agent")
+    with svc.store._tx() as c:
+        pid = svc.repo.create_entity(c, kind="project", name="Demo", now=NOW)
+    items = [
+        dict(type="decision", statement="用户要求保留标题", topic_key="requirement:title"),
+        dict(type="progress", statement="已保存标题", topic_key="progress:title"),
+    ]
+    for item in items:
+        item["entities"] = [{"kind": "project", "id": pid}]
+    chat = EchoChat({"已保存标题": items})
+    organizer = ContextOrganizer(svc, chat)
+    first = svc.report(a, items=items)
+    assert first["organizer_model"] == {"status": "unknown"} and not chat.calls
+    assert organizer.run_once()["organized"] == 1
+    again = svc.report(a, items=items)
+    assert again["duplicate"] and again["organizer_model"]["status"] == "ok"
+    assert len(chat.calls) == 1
+
+    class Offline:
+        def chat(self, messages):
+            raise LLMError("private endpoint")
+
+    organizer.chat = Offline()
+    svc.report(a, text="另一条记录")
+    assert organizer.run_once()["failed"] == 1
+    result = svc.report(a, text="继续上报")
+    assert result["organize"] == "pending"
+    assert result["organizer_model"]["status"] == "failed"
+    assert "private endpoint" not in str(result)
+    handoff = svc.get_handoff(a, entity_id=pid)
+    assert handoff["requirements"][0]["statement"] == items[0]["statement"]
+    assert handoff["recent_progress"][0]["statement"] == items[1]["statement"]
+    organizer.chat = chat
+    organizer.run_once()
+    assert svc.report(a, text="恢复后")["organizer_model"]["status"] == "ok"

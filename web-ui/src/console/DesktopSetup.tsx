@@ -3,11 +3,13 @@ import { Download, Laptop, Link2, Monitor } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { CheckboxRow } from "../components/CheckboxRow";
 import { CopyBox } from "../components/CopyBox";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
 import type { AccessStatus } from "../lib/types";
+import { useConsole } from "./ConsoleContext";
 import { viaLabel } from "./consoleHelpers";
 
 export type DesktopPlatform = "macos" | "windows";
@@ -53,6 +55,7 @@ export function DesktopSetup({ platform, access, onCreated, onOpenNetwork, onRes
   onRestart: () => Promise<void>;
 }) {
   const { t } = useI18n();
+  const { isOwner } = useConsole();
   const { toast, showError } = useToast();
 
   const localBase = access.desktop_bases.find(item => item.via === "local")?.url ?? "";
@@ -100,6 +103,13 @@ export function DesktopSetup({ platform, access, onCreated, onOpenNetwork, onRes
     setPairingUrl("");
   }, [mode, selectedLanUrl, selectedPublicUrl, consoleAccess]);
 
+  // 非 owner 无权查看或生成一次性配对链接。
+  useEffect(() => {
+    if (!isOwner && pairingUrl) {
+      setPairingUrl("");
+    }
+  }, [isOwner, pairingUrl]);
+
   const Icon = platform === "macos" ? Laptop : Monitor;
 
   const readyBase = mode === "local"
@@ -111,7 +121,7 @@ export function DesktopSetup({ platform, access, onCreated, onOpenNetwork, onRes
         : (publicBases.find(item => item.url === selectedPublicUrl)?.url ?? publicBases[0]?.url ?? "");
 
   const handleCreatePairing = async () => {
-    if (creating || !readyBase) return;
+    if (!isOwner || creating || !readyBase) return;
     setCreating(true);
     try {
       const res = await apiPost<{ url: string }>("/api/admin/desktop/pair", {
@@ -211,158 +221,176 @@ export function DesktopSetup({ platform, access, onCreated, onOpenNetwork, onRes
           {t("同一台电脑可直接在桌面客户端选择「使用本机服务」，无需粘贴链接（若已开启令牌鉴权，则仍需生成配对链接）。连接其他电脑时，在下方生成一次性配对链接并粘贴进客户端即可。")}
         </p>
 
-        {/* Step 2: Connection / pairing */}
+        {/* Step 2: Connection / pairing (owner-only) */}
         <div className="space-y-4 border-t border-[var(--border-hairline)] pt-4">
-          <label className="block space-y-1.5">
-            <span className="text-sm font-medium">{t("客户端接入地址")}</span>
-            <select
-              className="lk-input block w-full text-sm"
-              value={mode}
-              onChange={event => {
-                const nextMode = event.target.value as DesktopMode;
-                setMode(nextMode);
-                setConsoleAccess(nextMode === "local");
-              }}
-            >
-              {!access.in_container && localBase && (
-                <option value="local">{t("本机")} · {localBase}</option>
-              )}
-              <option value="lan">
-                {lanBases.length > 0
-                  ? `${t("局域网")} · ${lanBases[0].url}`
-                  : access.in_container
-                    ? `${t("局域网")}（${t("未配置")}）`
-                    : `${t("局域网")}（${t("未开启")}）`}
-              </option>
-              {tailscaleBases.length > 0 && (
-                <option value="tailscale">{t("Tailscale（仅 Tailnet）")} · {tailscaleBases[0].url}</option>
-              )}
-              <option value="public">
-                {publicBases.length > 0
-                  ? `${t("公网")} · ${publicBases[0].url}`
-                  : (access.public_url || ts.mode === "funnel") && !access.require_access_token
-                    ? `${t("公网（含 Funnel）")}（${t("需启用令牌鉴权")}）`
-                    : `${t("公网（含 Funnel）")}（${t("未配置")}）`}
-              </option>
-            </select>
-          </label>
-
-          {blocker && (
-            <Banner
-              tone={blocker.tone}
-              actions={
-                <Button type="button" size="sm" variant="primary" onClick={onOpenNetwork}>
-                  {t("去网络接入设置")}
-                </Button>
-              }
-            >
-              {blocker.text}
+          {!isOwner ? (
+            <Banner tone="warn">
+              {t("仅本人（owner）可生成桌面端一次性配对链接。请联系系统所有者生成配对链接后再在客户端配对。")}
             </Banner>
-          )}
+          ) : (
+            <>
+              <label className="block space-y-1.5">
+                <span className="text-sm font-medium">{t("客户端接入地址")}</span>
+                <select
+                  className="lk-input block w-full text-sm"
+                  value={mode}
+                  onChange={event => {
+                    const nextMode = event.target.value as DesktopMode;
+                    setMode(nextMode);
+                    setConsoleAccess(nextMode === "local");
+                  }}
+                >
+                  {!access.in_container && localBase && (
+                    <option value="local">{t("本机")} · {localBase}</option>
+                  )}
+                  <option value="lan">
+                    {lanBases.length > 0
+                      ? `${t("局域网")} · ${lanBases[0].url}`
+                      : access.in_container
+                        ? `${t("局域网")}（${t("未配置")}）`
+                        : `${t("局域网")}（${t("未开启")}）`}
+                  </option>
+                  {tailscaleBases.length > 0 && (
+                    <option value="tailscale">{t("Tailscale（仅 Tailnet）")} · {tailscaleBases[0].url}</option>
+                  )}
+                  <option value="public">
+                    {publicBases.length > 0
+                      ? `${t("公网")} · ${publicBases[0].url}`
+                      : (access.public_url || ts.mode === "funnel") && !access.require_access_token
+                        ? `${t("公网（含 Funnel）")}（${t("需启用令牌鉴权")}）`
+                        : `${t("公网（含 Funnel）")}（${t("未配置")}）`}
+                  </option>
+                </select>
+              </label>
 
-          {readyBase && (
-            <form
-              className="space-y-3"
-              onSubmit={event => {
-                event.preventDefault();
-                void handleCreatePairing();
-              }}
-            >
-              {mode === "lan" && access.restart_needed.length > 0 && (
-                <Banner tone="warn" actions={
-                  <Button type="button" size="sm" variant="primary" onClick={() => void onRestart()}>{t("重启服务")}</Button>
-                }>
-                  {t("刚开启局域网接入，请先重启 Locket 服务后再从其他电脑连接。")}
+              {blocker && (
+                <Banner
+                  tone={blocker.tone}
+                  actions={
+                    <Button type="button" size="sm" variant="primary" onClick={onOpenNetwork}>
+                      {t("去网络接入设置")}
+                    </Button>
+                  }
+                >
+                  {blocker.text}
                 </Banner>
               )}
 
-              {mode === "lan" && lanBases.length > 1 && (
-                <label className="block space-y-1.5">
-                  <span className="text-sm font-medium">{t("选择局域网地址")}</span>
-                  <select
-                    className="lk-input block w-full text-sm"
-                    value={readyBase}
-                    onChange={event => setSelectedLanUrl(event.target.value)}
-                  >
-                    {lanBases.map(item => (
-                      <option key={item.url} value={item.url}>{item.url}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
+              {readyBase && (
+                <form
+                  className="space-y-3"
+                  onSubmit={event => {
+                    event.preventDefault();
+                    void handleCreatePairing();
+                  }}
+                >
+                  {mode === "lan" && access.restart_needed.length > 0 && (
+                    <Banner tone="warn" actions={
+                      <Button type="button" size="sm" variant="primary" onClick={() => void onRestart()}>{t("重启服务")}</Button>
+                    }>
+                      {t("刚开启局域网接入，请先重启 Locket 服务后再从其他电脑连接。")}
+                    </Banner>
+                  )}
 
-              {mode === "public" && publicBases.length > 1 && (
-                <label className="block space-y-1.5">
-                  <span className="text-sm font-medium">{t("选择公网接入地址")}</span>
-                  <select
-                    className="lk-input block w-full text-sm"
-                    value={readyBase}
-                    onChange={event => setSelectedPublicUrl(event.target.value)}
-                  >
-                    {publicBases.map(item => (
-                      <option key={item.url} value={item.url}>{viaLabel(item.via, t)} · {item.url}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
+                  {mode === "lan" && lanBases.length > 1 && (
+                    <label className="block space-y-1.5">
+                      <span className="text-sm font-medium">{t("选择局域网地址")}</span>
+                      <select
+                        className="lk-input block w-full text-sm"
+                        value={readyBase}
+                        onChange={event => setSelectedLanUrl(event.target.value)}
+                      >
+                        {lanBases.map(item => (
+                          <option key={item.url} value={item.url}>{item.url}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
 
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium">{t("设备名称（选填）")}</span>
-                <input
-                  className="lk-input block w-full text-sm"
-                  value={name}
-                  pattern="[A-Za-z0-9_-]{1,24}"
-                  placeholder={platform === "macos" ? "macbook" : "work-pc"}
-                  onChange={event => setName(event.target.value)}
-                  maxLength={24}
-                />
-              </label>
+                  {mode === "public" && publicBases.length > 1 && (
+                    <label className="block space-y-1.5">
+                      <span className="text-sm font-medium">{t("选择公网接入地址")}</span>
+                      <select
+                        className="lk-input block w-full text-sm"
+                        value={readyBase}
+                        onChange={event => setSelectedPublicUrl(event.target.value)}
+                      >
+                        {publicBases.map(item => (
+                          <option key={item.url} value={item.url}>{viaLabel(item.via, t)} · {item.url}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
 
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked disabled />
-                <span>{t("上传录音（必选）")}</span>
-              </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-sm font-medium">{t("设备名称（选填）")}</span>
+                    <input
+                      className="lk-input block w-full text-sm"
+                      value={name}
+                      pattern="[A-Za-z0-9_-]{1,24}"
+                      placeholder={platform === "macos" ? "macbook" : "work-pc"}
+                      onChange={event => setName(event.target.value)}
+                      maxLength={24}
+                    />
+                  </label>
 
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={consoleAccess}
-                  onChange={event => setConsoleAccess(event.target.checked)}
-                />
-                <span>{t("访问管理后台（可选）")}</span>
-              </label>
+                  <div className="space-y-2">
+                    <CheckboxRow
+                      checked
+                      disabled
+                      onChange={() => {}}
+                      label={t("上传录音（必选）")}
+                    />
+                    <CheckboxRow
+                      checked={consoleAccess}
+                      onChange={setConsoleAccess}
+                      label={t("访问管理后台（可选）")}
+                    />
+                  </div>
 
-              <p className="m-0 text-xs text-[var(--text-muted)]">
-                {mode === "local"
-                  ? access.require_access_token
-                    ? t("当前已开启令牌鉴权，本机客户端也需通过一次性配对链接授权；配对成功后将自动关闭后台内置麦克风（显示「已启用本地客户端」），默认使用桌面客户端录音。此地址仅限本机使用（127.0.0.1）。")
-                    : t("同一台电脑可直接在桌面客户端选择「使用本机服务」，无需粘贴链接。若需要重新绑定，也可生成本机一次性配对链接（127.0.0.1）。")
-                  : t("一次性配对链接包含接入凭据，请只提供给你管理的客户端。")}
-                {mode === "lan" && (" " + t("局域网 HTTP 会明文传输令牌，请仅在可信网络使用。"))}
-                {!access.network_enabled && (" " + t("当前已暂停网络录音，请在收音设置中恢复。"))}
-              </p>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button type="submit" variant="primary" disabled={creating}>
-                  <Link2 className="h-4 w-4" aria-hidden="true" />
-                  {creating ? t("正在生成配对链接…") : t("生成一次性配对链接")}
-                </Button>
-                {mode === "public" && (
-                  <Button type="button" size="sm" variant="ghost" onClick={onOpenNetwork}>
-                    {t("管理公网与 Tailscale 设置")}
-                  </Button>
-                )}
-              </div>
-
-              {pairingUrl && (
-                <div aria-live="polite" className="space-y-2 rounded-lg border border-[var(--ok-border,var(--border-hairline))] bg-[var(--bg-canvas)] p-3.5">
-                  <CopyBox text={pairingUrl} />
                   <p className="m-0 text-xs text-[var(--text-muted)]">
-                    {t("打开目标电脑上的 Locket 录音客户端，粘贴此配对链接并点击「配对并连接」。链接 10 分钟内有效，使用一次后立即失效。")}
+                    {mode === "local"
+                      ? access.require_access_token
+                        ? t("当前已开启令牌鉴权，本机客户端也需通过一次性配对链接授权；配对成功后将自动关闭后台内置麦克风（显示「已启用本地客户端」），默认使用桌面客户端录音。此地址仅限本机使用（127.0.0.1）。")
+                        : t("同一台电脑可直接在桌面客户端选择「使用本机服务」，无需粘贴链接。若需要重新绑定，也可生成本机一次性配对链接（127.0.0.1）。")
+                      : t("一次性配对链接包含接入凭据，请只提供给你管理的客户端。")}
+                    {mode === "lan" && (" " + t("局域网 HTTP 会明文传输令牌，请仅在可信网络使用。"))}
+                    {!access.network_enabled && (" " + t("当前已暂停网络录音，请在收音设置中恢复。"))}
                   </p>
-                </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="submit" variant="primary" disabled={creating}>
+                      <Link2 className="h-4 w-4" aria-hidden="true" />
+                      {creating ? t("正在生成配对链接…") : t("生成一次性配对链接")}
+                    </Button>
+                    {mode === "public" && (
+                      <Button type="button" size="sm" variant="ghost" onClick={onOpenNetwork}>
+                        {t("管理公网与 Tailscale 设置")}
+                      </Button>
+                    )}
+                  </div>
+
+                  {pairingUrl && (
+                    <div aria-live="polite" className="space-y-2 rounded-lg border border-[var(--ok-border,var(--border-hairline))] bg-[var(--bg-canvas)] p-3.5">
+                      <Banner tone="info">
+                        {t("当前仅签发一次性配对链接，客户端尚未配对或上传音频。")}
+                      </Banner>
+                      <CopyBox text={pairingUrl} />
+                      <p className="m-0 text-xs text-[var(--text-muted)]">
+                        {t("打开目标电脑上的 Locket 录音客户端，粘贴此配对链接并点击「配对并连接」。链接 10 分钟内有效，使用一次后立即失效。")}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-muted)] space-y-1">
+                    <div className="font-semibold text-[var(--text-primary)]">{t("配对与验证步骤")}</div>
+                    <div>{t("1. 生成一次性配对链接：仅表示已签发配对凭据，客户端尚未接入。")}</div>
+                    <div>{t("2. 客户端完成配对：在目标桌面客户端粘贴链接并配对后，设备才会出现在录音设备列表中。")}</div>
+                    <div>{t("3. 首次上传音频：客户端开始录音并上传第一段音频后，状态才会显示「测试通过」。")}</div>
+                  </div>
+                </form>
               )}
-            </form>
+            </>
           )}
         </div>
       </div>

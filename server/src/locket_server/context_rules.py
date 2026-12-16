@@ -7,7 +7,9 @@ organizer itself.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -38,15 +40,57 @@ def merged_rules(overrides: dict[str, str] | None = None) -> dict[str, str]:
     return merged
 
 
-def fetch_repository_rules() -> dict[str, str]:
-    with httpx.stream("GET", RULES_URL, timeout=5, headers={"Cache-Control": "no-cache"}) as response:
+def _download(url: str) -> object:
+    with httpx.stream("GET", url, timeout=5, headers={"Cache-Control": "no-cache"}) as response:
         response.raise_for_status()
         content = bytearray()
         for chunk in response.iter_bytes():
             content.extend(chunk)
             if len(content) > 256_000:
                 raise ValueError("仓库规则文件过大")
-    rules = rule_overrides(json.loads(content))
+    return json.loads(content)
+
+
+def fetch_repository_rules() -> dict[str, str]:
+    rules = rule_overrides(_download(RULES_URL))
+    rules.setdefault("project_guidance", DEFAULT_CONTEXT_RULES["project_guidance"])
     if rules.keys() != DEFAULT_CONTEXT_RULES.keys():
         raise ValueError("仓库规则与当前版本不兼容")
     return rules
+
+
+def mcp_rules(value):
+    if (not isinstance(value, dict) or set(value) != {"schema", "guidance", "project", "handoff", "work", "topic_aliases"}
+            or type(value["schema"]) is not int or value["schema"] != 1):
+        raise ValueError("不兼容的 MCP 规则")
+    aliases = value["topic_aliases"]
+    canonical = ("requirement", "failure", "verification")
+    if (not isinstance(aliases, dict) or len(aliases) > 32 or any(
+            not re.fullmatch("[a-z][a-z0-9_-]{0,39}", k) or k in canonical or v not in canonical
+            for k, v in aliases.items())):
+        raise ValueError("MCP 主题别名无效")
+    for key in ("guidance", "project", "handoff", "work"):
+        pair = value[key]
+        if (not isinstance(pair, dict) or set(pair) != {"zh", "en"}
+                or any(not isinstance(v, str) or not v.strip() or len(v) > 4000 for v in pair.values())):
+            raise ValueError("MCP 规则缺失或过长")
+    version = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
+    return value, version
+
+
+DEFAULT_MCP_RULES, DEFAULT_MCP_VERSION = mcp_rules(json.loads(
+    RULES_PATH.with_name("mcp_rules.json").read_text(encoding="utf-8")))
+
+
+def fetch_mcp_rules():
+    return mcp_rules(_download(RULES_URL.replace("context_rules.json", "mcp_rules.json")))
+
+
+def current_mcp_rules(store):
+    rows = store._query("SELECT value FROM app_kv WHERE key='mcp_rules'")
+    if rows:
+        try:
+            return mcp_rules(json.loads(rows[0][0]))
+        except ValueError:
+            pass
+    return DEFAULT_MCP_RULES, DEFAULT_MCP_VERSION

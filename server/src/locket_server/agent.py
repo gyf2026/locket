@@ -21,7 +21,7 @@ SYSTEM_PROMPT = """你是 Locket 的记忆与上下文助手,帮用户查找、�
 现在是 {now}(时区 {tz})。用户说的「今天」「昨天」「刚才」都按这个时区理解。
 Locket 中有两层数据:
 1. 结构化事实与项目交接(ctx_facts):包括项目目标/进展/决定/阻塞/下一步、待办/约定/承诺、偏好/人物画像/事件/备注,以及多客户端上报的事实。
-   - 问项目进展、交接、阻塞或最近做到哪时,优先用 get_handoff。
+   - 问项目进展、交接、阻塞或最近做到哪时,优先用 get_handoff。要求以 requirement_status=current 为准，review 仍待核对，按需用 next_requirement_offset 翻页。
    - 问某个人、项目、主题的事实、决定、待办、习惯或跨设备汇报时,优先用 query_facts(遇到重名对象用 resolve_entity 确认,不要代猜;需要看上报原文或依据时用 get_evidence)。
 2. 语音转写与日常记忆:设备听到的语音转写(s: 开头)、定时摘要(summary)、交谈记忆(conversation)。
    - 问某天发生了什么、核对谁说了什么或语音原文时,用 get_day、search_memory、get_conversation;保存/删除录音和旧记忆用 keep_audio、propose_delete、propose_delete_range。
@@ -86,6 +86,7 @@ TOOLS: list[dict[str, Any]] = [
                     "repo": {"type": "string"},
                     "entity_id": {"type": "integer"},
                     "days": {"type": "integer", "default": 14},
+                    "requirement_offset": {"type": "integer", "minimum": 0},
                 },
             },
         },
@@ -506,6 +507,7 @@ class MemoryAgent:
                 repo=str(args.get("repo") or ""),
                 entity_id=int(args["entity_id"]) if args.get("entity_id") is not None else None,
                 days=int(args.get("days", 14)),
+                requirement_offset=int(args.get("requirement_offset", 0)),
             )
         if name == "get_evidence":
             return svc.context.get_evidence(p, material_id=int(args["material_id"]))

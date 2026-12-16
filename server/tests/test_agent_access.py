@@ -1,4 +1,5 @@
 """End-to-end checks with real credentials, the console API and a live MCP session."""
+from contextlib import closing
 import json
 from datetime import timedelta
 
@@ -98,6 +99,7 @@ async def test_projects_and_privacy(rt):
     web = local(rt)
     change(web, projects={str(a):"write", str(b):"write"})
     async with Client(mcp) as client:
+        assert "report" in {t.name for t in (await client.list_tools()).tools}
         for pid, text in ((a,"alpha-only"), (b,"beta-only")):
             report = _payload(await client.call_tool("report", item(pid,text)))
             fid = report["items"][0]["fact_id"]
@@ -106,8 +108,12 @@ async def test_projects_and_privacy(rt):
             _payload(await client.call_tool("confirm_fact", {"fact_id":fid}))
             assert (await client.call_tool("confirm_fact", {"fact_id":fid,"action":"reject"})).is_error
         change(web, projects={str(a):"read"})
+        tools = {t.name for t in (await client.list_tools()).tools}
+        assert not tools & {"report", "update_fact", "confirm_fact", "list_project_history"}
         visible = _payload(await client.call_tool("query_facts", {}))
         assert "alpha-only" in str(visible) and "beta-only" not in str(visible)
+        assert tools == set(visible["_locket_update"]["allowed_tools"])
+        assert not visible["_locket_update"]["sync_policy"]["authorized_sync_scopes"]["write"]
         assert visible["_locket_update"]["access"]["project_names"] == {str(a):"Alpha"}
         for tool, args in [("list_changes",{}), ("get_handoff", {"entity_id":b}), ("query_facts",{"entity_id":b})]:
             result = await client.call_tool(tool, args)
@@ -170,3 +176,74 @@ async def test_delegated_tools_and_retention(rt, monkeypatch):
         monkeypatch.setattr("locket_server.agent_access.utcnow", lambda: future)
         old = details(web)
         assert not old["calls30"] and old["last_used"] == used
+
+
+def test_manual_project_is_available_for_grants(rt):
+    web = local(rt)
+    result = web.post("/api/admin/context/fact", headers=W, json={
+        "type": "goal", "statement": "保留标题", "entities": [{"kind": "project", "name": "Demo"}],
+    })
+    assert result.status_code == 200
+    assert any(p["name"] == "Demo" for p in web.get(ACCESS).json()["projects"])
+
+
+def test_create_scoped_and_verify_actual_tools(rt):
+    web = local(rt)
+    path = "/api/admin/connections"
+    body = dict(client="kiro", name="agent", scopes=["work:read", "work:write"], via="local")
+    assert web.post(path, headers=W, json={**body, "projects": {"9999": "read"}}).status_code == 400
+    assert not any(t.name == "agent" for t in rt.store.list_tokens())
+    r = web.post(path, headers=W, json={**body, "projects": {}, "new_project": "Album"})
+    assert r.status_code == 200, r.text
+    token = r.json()["token"]
+    p = rt.store.verify_token(token)
+    assert len(p.projects) == 1 and list(p.projects.values()) == ["write"]
+    pid = next(iter(p.projects))
+    change(web, projects={pid: "read"})
+    result = web.post(path + "/verify", headers=W, json={"token": token}).json()
+    assert result["allowed_tools"] == rt.service.mcp_permissions(rt.store.verify_token(token))["allowed_tools"]
+    assert "report" not in result["allowed_tools"]
+    assert result["access"]["project_names"][pid] == "Album"
+
+
+def test_repository_refresh_retains_custom_and_propagates(rt, monkeypatch):
+    from locket_server import context_rules as rules
+    from locket_server.config import load_config
+    from locket_server.service import MemoryService
+    from locket_server.store import Store
+    web = local(rt)
+    path = "/api/admin/context_rules"
+    secret = rt.store.add_token("agent", ["work:read", "work:write"])
+    p = rt.store.verify_token(secret)
+    assert web.post(path, headers=W, json={"rules": {"project_guidance": "优先保留阶段依据"}}).status_code == 200
+    remote = {**rules.DEFAULT_CONTEXT_RULES, "snippet_guidance": "取原话"}
+    monkeypatch.setattr(rules, "_download", lambda url: remote)
+    r = web.post(path + "/refresh", headers=W, json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["custom"] == ["project_guidance"]
+    assert load_config().project_guidance == "优先保留阶段依据"
+    assert "优先保留阶段依据" in rt.work_organizer.project_guidance
+    assert "取原话" in rt.context_organizer._system_prompt()
+    old = rt.service.get_my_permissions(p)["policy_version"]
+    remote = {**rules.DEFAULT_MCP_RULES, "handoff": {"zh": "get_handoff 新指引", "en": "get_handoff updated"},
+              "topic_aliases": {"check": "verification"}, "guidance": {"zh": "优先记录进展", "en": "Prefer progress"}}
+    with closing(Store(rt.cfg.db_path, rt.cfg.audio_dir)) as store:
+        second = MemoryService(store, rt.cfg.tzinfo())
+        r = web.post(path + "/mcp", headers=W, json={})
+        assert r.status_code == 200, r.text
+        update = second.check_policy_update(p, session_seen=old)
+        assert update["reporting_guidance"] == "优先记录进展"
+        assert "get_handoff 新指引" in update["instructions"]
+        pid = project(rt, "Test")
+        change(web, projects={str(pid): "write"})
+        scoped = store.verify_token(secret)
+        for topic in ("check:sample", "other:sample"):
+            second.context.report(scoped, items=[{**item(pid, topic)["items"][0], "topic_key": topic}])
+        handoff = second.context.get_handoff(scoped, entity_id=pid)
+        assert [v["statement"] for v in handoff["verification"]] == ["check:sample"]
+        assert "other:sample" in str(handoff["recent_progress"])
+        remote = {"schema": 2}
+        for route in ("/mcp", "/refresh"):
+            assert web.post(path + route, headers=W, json={}).status_code == 400
+        assert second.check_policy_update(p, session_seen=update["policy_version"]) is None
+        assert "取原话" in rt.context_organizer._system_prompt()

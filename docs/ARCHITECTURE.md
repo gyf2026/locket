@@ -4,6 +4,10 @@ Locket runs a local Python service with a shared SQLite database. The HTTP serve
 
 See the [capabilities guide](CAPABILITIES.zh-CN.md) for user workflows and the [API contract](API_CONTRACT.md) for commands, scopes and response formats.
 
+The service runs summary, context and work jobs independently. `health.py` shares task state, alerts, per-token receipts and retry results through SQLite. The service heartbeat samples failures and drives MCP resource notifications. The desktop recorder checks connectivity and local queue capacity independently.
+
+`preparation.py` persists the latest owner-approved dependency job. Managed images enter a leased OCR queue with authorization and correction checks before publishing text. Native updates validate a candidate in a subprocess and persist the operation for startup verification. A failed startup can require manual intervention.
+
 ```mermaid
 flowchart LR
   subgraph Inputs
@@ -16,6 +20,8 @@ flowchart LR
   end
 
   subgraph Locket["Local service and data directory"]
+    REF[Managed reference copies]
+    GRAPH[Evidence links and insights]
     META[Directory scan and metadata tasks]
     ACCESS[Source grants and event access]
     CTX[ContextService<br/>materials, facts, evidence]
@@ -39,6 +45,8 @@ flowchart LR
   FILE --> SEG
   DIR -->|local CLI| META --> DB
   DB --- ACCESS
+  REF --> DB
+  DB --- GRAPH --- CTX
   SVC --- CTX --- DB
   SEG --> ASR --> DB
   ASR -->|optional| SPK --> DB
@@ -56,12 +64,13 @@ flowchart LR
   WEB --> SVC
   ADM -->|console narration| TTS
   TTS -->|WAV| WEB
-  AGENTS <-->|MCP directory tools| ACCESS
+  AGENTS <-->|MCP input tools| ACCESS
+  ACCESS -->|authorized submission| REF
 ```
 
 ## Components and model selection
 
-Scene recommendations and explicit selections in [features.py](../server/src/locket_server/features.py) determine which components run. Component selection, installed libraries, available model files and authorization are separate checks. The native installer and CLI can install optional libraries without fetching weights. Container builds select extras at build time.
+The [component registry](../server/src/locket_server/plugins.py) describes dependencies and status. [LazyResource](../server/src/locket_server/lifecycle.py) coordinates loading and releasing resources for speech recognition, speaker identification, text encoders and narration. Scene recommendations and explicit selections in [features.py](../server/src/locket_server/features.py) determine which components run. Component selection, installed libraries, available model files and authorization are separate checks. The native installer and CLI can install optional libraries without fetching weights. Container builds select extras at build time.
 
 Narration defaults to off. The owner can enable the console channel or individual approved ESP32 devices. The [narration service](../server/src/locket_server/narration.py) creates a shared synthesizer on demand and discards it when reconfigured. Recording and speaker identification can operate without narration.
 
@@ -79,6 +88,14 @@ Questions use the default language model. Summary, organization and explicit dim
 
 Agents read and write through `MemoryService` and its cross-agent context layer (`ContextService`: Materials → Facts → Evidence, plus deterministic entity resolution without LLMs on the read path). Agents report structured items or freeform text (`report`); ordinary reports enter a pending material queue with their upload-time scope snapshot. Project-restricted connections submit structured items only. Accepted items on that path become proposals directly, without model assignment to another project. Check both origin and state before attributing a decision to a user. Agents query facts (`query_facts`, `get_handoff`, `resolve_entity`), inspect per-fact evidence snippets (`get_evidence`), track state changes (`list_changes`), and correct or delete facts (`update_fact`, `delete_fact`, plus `confirm_fact` for authorized reviewers with category permissions). Every edit keeps history in `ctx_fact_edits` (and `memory_edits` for journal items), and sensitive facts require explicit `sensitive:write` / `sensitive:read` / `sensitive:edit` token scopes (read+write category scopes are always required too).
 
+[Project handoffs](API_CONTRACT.md#开发项目交接) use separate, bounded queries for tagged requirements, failed attempts and verification records. Requirements are paginated. The owner reviews one clause at a time. Within the same project, topic, condition and sensitivity, the latest verified statement supersedes older alternatives. Conflicting statements with equal times remain disputed. Clients check provenance, scope and evidence before acting on a correction. The service does not inspect the working tree.
+
+## Managed references, evidence and insights
+
+An authorized agent can submit JPEG or PNG bytes over MCP. The service stores a copy under `inputs/managed/` relative to the database directory. It records the submitting identity separately from the declared source kind. Optional RapidOCR can add extracted text to the event. The upload response includes metadata and the resulting text. Later access to events and original files requires source grants.
+
+[Evidence links](../server/src/locket_server/evidence_graph.py) connect facts, memories, transcript segments and input events. Reads check current access to the linked records. [Insights](../server/src/locket_server/insights.py) derive reviewable clues from commitments, confirmed preferences, blockers, conflicts and confirmed project failures without a generative model. A handoff can include visible links and clues. Feedback on a clue does not authorize execution of a task.
+
 ## Directory inputs and retrieval dimensions
 
 The local operator registers a directory and starts a scan. [Inputs](../server/src/locket_server/inputs.py) tracks each source, file, content version and event separately. The service processes queued JPEG and PNG metadata tasks when image processing and its runtime are available. The server dispatches metadata jobs one at a time to a subprocess, yields to active audio processing and enforces a default 90-second timeout. A lease limits when a worker can commit a result. A user correction supersedes the previous event. Original files stay outside the database.
@@ -89,7 +106,9 @@ MCP directory tools require an eligible memory reader and a separate grant on th
 
 ## Configuration at runtime
 
-`AdminService` is shared by the web console (REST under `/api/admin/`) and MCP admin tools. The service validates changes including cloud consent, preserves comments in `locket.toml` with `tomlkit`, then calls `Runtime.apply` to update affected components. Only the owner can change feature selections through the console. Restart the service after using the CLI to change selections or install dependencies. If applying fails, the file is restored. Settings that need a new socket (listen address, port) trigger an in-process restart from the console.
+`AdminService` is shared by the web console (REST under `/api/admin/`) and MCP admin tools. The service validates changes including cloud consent, preserves comments in `locket.toml` with `tomlkit`, then calls `Runtime.apply` to update affected components. The owner can provision a manager using explicit granular grants. REST and MCP share health receipts, material retries and general settings version checks. Only the owner can change feature selections through the console. Restart the service after using the CLI to change selections or install dependencies. If applying fails, the file is restored. Settings that need a new socket (listen address, port) trigger an in-process restart from the console.
+
+For a native POSIX code update, the previous launcher waits for its child to bind and verify the operation against the live database. On success it releases the old runtime and relays stop signals. On startup failure it checks the live schema, SQLite integrity, operation identity and installed file hashes before attempting a program-only rollback. It never replaces the live database with an earlier snapshot.
 
 ## Identity and access
 
@@ -104,15 +123,15 @@ Owner-only actions include entering keys, first-time cloud consent, OpenRouter l
 
 ## Storage
 
-Each data directory uses a SQLite database in WAL mode. Tables include `sources`, `audio`, `segments` (+FTS5 trigram index for Chinese substring search), `memories` (summaries, conversations, observations, profiles, activities; +FTS5), `memory_tags`, `memory_edits` (previous versions), `memory_vectors`, `ctx_*` cross-agent context tables (`ctx_materials`, `ctx_entities`, `ctx_aliases`, `ctx_facts` + FTS5 trigram, `ctx_fact_entities`, `ctx_evidence`, `ctx_changes`, `ctx_fact_edits`, `ctx_vectors`, `ctx_state`, `ctx_metrics`), `tokens` (SHA-256 hash + reversible `secret` for owner reveal), `devices`, `voice_samples`, `admin_log`, `runtime_status` (heartbeat read by the stdio MCP process and the CLI). Schema upgrades run automatically (currently [schema version 34](../server/src/locket_server/store.py)) after creating a backup snapshot in `backups/`. The database can optionally be migrated to an encrypted SQLCipher file (`locket db encrypt`, requires `sqlcipher3-binary`); otherwise it remains plaintext SQLite. Raw audio lives in `data/audio/`. The default retention is 24 hours. Clips kept by the owner and failed transcriptions are retained beyond that window.
+Each data directory uses a SQLite database in WAL mode. Tables include `sources`, `audio`, `segments` (+FTS5 trigram index for Chinese substring search), `memories` (summaries, conversations, observations, profiles, activities; +FTS5), `memory_tags`, `memory_edits` (previous versions), `memory_vectors`, `ctx_*` cross-agent context tables (`ctx_materials`, `ctx_entities`, `ctx_aliases`, `ctx_facts` + FTS5 trigram, `ctx_fact_entities`, `ctx_evidence`, `ctx_changes`, `ctx_fact_edits`, `ctx_requirement_reviews`, `ctx_vectors`, `ctx_state`, `ctx_metrics`), `tokens` (SHA-256 hash + reversible `secret` for owner reveal), `devices`, `voice_samples`, `admin_log`, `runtime_status` (heartbeat read by the stdio MCP process and the CLI). Schema upgrades run automatically (currently [schema version 36](../server/src/locket_server/store.py)) after creating a backup snapshot in `backups/`. The database can optionally be migrated to an encrypted SQLCipher file (`locket db encrypt`, requires `sqlcipher3-binary`); otherwise it remains plaintext SQLite. Raw audio lives in `data/audio/`. The default retention is 24 hours. Clips kept by the owner and failed transcriptions are retained beyond that window.
 
-The [input tables](../server/src/locket_server/foundation_schema.py) include grants, task leases, version history and audit events. A database snapshot includes directory paths and grants. The snapshot restore command pauses restored sources and removes their grants. Keep external originals, model files and encryption keys separately. The portable JSON export omits directory records.
+The [input tables](../server/src/locket_server/foundation_schema.py) include grants, task leases, version history and audit events. A database snapshot includes directory paths and grants. The snapshot restore command pauses restored sources and removes their grants. Snapshots embed current managed images and check their digests on restore. Keep external originals, audio files, models and encryption keys separately. The portable JSON export omits directory records.
 
 ## Platforms
 
-| | macOS / Windows | Docker |
+| | Native service on macOS, Windows or Linux | Docker |
 |---|---|---|
-| Inputs | mic, phone, ESP32, files | phone, ESP32, files |
+| Inputs | Agent reports, image references, directories, files, mic, network recorders | Agent reports, image references, mounted directories, files, network recorders |
 | MCP | stdio or HTTP | HTTP |
 | Local LLM address | `localhost:11434` | `host.docker.internal:11434` (filled in automatically) |
 | Data | `server/data/` | named volume `locket-data` (startup warns if not mounted) |
@@ -121,3 +140,24 @@ The [input tables](../server/src/locket_server/foundation_schema.py) include gra
 ## Tech
 
 Python 3.12+, uv, FastAPI/uvicorn, official `mcp` SDK, httpx, tomlkit and segno. Optional runtimes include Pillow (photo metadata), faster-whisper (CTranslate2), PyAV (decode, Opus), sherpa-onnx (SenseVoice transcription, CAM++ speaker embedding, MeloTTS), fastembed (multilingual embeddings on ONNX Runtime). No PyTorch. The admin console, journal and phone recorder use React and TypeScript. Vite builds the local assets served by the backend.
+
+
+## Code map
+
+服务端代码在 `server/src/locket_server/`，测试在 `server/tests/`。
+
+| 要检查的行为 | 主要入口 |
+|---|---|
+| 服务组装、配置、组件选择 | `app.py`、`config.py`、`settings.py`、`features.py`、`plugins.py`、`lifecycle.py`、`cli.py` |
+| HTTP 控制台与 MCP | `admin_api.py`、`admin.py`、`mcp_server.py`、`service.py` |
+| 身份与授权 | `permissions.py`、`agent_access.py`、`input_access.py` |
+| 接入提示、项目交接分组与回归 | `connect.py`、`context/service.py`、`context/organizer.py`、[HTTP 与 stdio 交接测试](../server/tests/test_handoff_transports.py) |
+| 材料、事实、证据与项目接续 | `context/`、`work_store.py`、`evidence_graph.py`、`insights.py` |
+| 录音、转写、声纹 | `recording_api.py`、`sources.py`、`ingest.py`、`asr.py`、`speaker.py` |
+| 设备接入与讲述 | `xiaozhi.py`、`narration.py`、`tts.py` |
+| 整理、模型端点和检索 | `summarize.py`、`llm.py`、`model_routes.py`、`memory_search.py`、`embed.py` |
+| 维度与推断 | `input_dimensions.py`、`dimension_inference.py` |
+| 目录、元数据和任务 | `input_cli.py`、`inputs.py`、`input_worker.py`、`photo_time.py` |
+| 存储、恢复与更新 | `store.py`、`foundation_schema.py`、`recovery.py`、`portable.py`、`updater.py` |
+
+`web-ui/` 是控制台与浏览器录音页源码，构建产物由服务端 `web/` 提供。`desktop/` 是独立录音客户端，`firmware/` 包含特定设备资料，`skills/locket/` 是面向 MCP 客户端的使用指引。

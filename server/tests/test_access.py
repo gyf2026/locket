@@ -272,3 +272,27 @@ def test_serve_restarts_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     server_stop()  # 不带重启标记:循环结束
     thread.join(10)
     assert result == [0]
+
+
+def test_startup_retries_only_database_contention(monkeypatch):
+    import sqlite3
+    from locket_server.cli import _start_runtime
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+
+    def build(cfg, **kwargs):
+        if len(waits) < 2:
+            err = sqlite3.OperationalError("busy")
+            err.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise err
+        return cfg
+
+    assert _start_runtime(build, "ready", None) == "ready"
+    assert waits == [1, 3]
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("broken")
+
+    with pytest.raises(sqlite3.OperationalError):
+        _start_runtime(broken, None, None)
+    assert waits == [1, 3]

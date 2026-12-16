@@ -263,7 +263,7 @@ def test_apply_client_specific_schemas(tmp_path: Path) -> None:
     )
     assert cd["mcpServers"]["locket"] == {
         "command": "uv",
-        "args": ["run", "--directory", str(SERVER_DIR), "locket", "mcp"],
+        "args": ["run", "--no-sync", "--directory", str(SERVER_DIR), "locket", "mcp"],
         "env": {"LOCKET_TOKEN": TOKEN},
     }
 

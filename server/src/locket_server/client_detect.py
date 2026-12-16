@@ -658,7 +658,7 @@ def _build_merged_content(
             # 本地 stdio：与 connect._codex 的 stdio 输出一致（command/args/env）
             entry["command"] = "uv"
             args = tomlkit.array()
-            args.extend(["run", "--directory", str(server_dir), "locket", "mcp"])
+            args.extend(_stdio_entry(token, server_dir)["args"])
             entry["args"] = args
             env = tomlkit.table()
             env["LOCKET_TOKEN"] = token

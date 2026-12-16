@@ -76,7 +76,9 @@ def _format_peer(c: sqlite3.Connection, kind: str, row: sqlite3.Row) -> tuple[st
         "received_at": ev["received_at"], "body": row["body"],
     }
     input_dimensions.attach(c, [item])
-    meta_row = c.execute("SELECT value FROM ctx_state WHERE key=?", (f"input_asset_meta:{row['version']}",)).fetchone()
+    meta_row = c.execute("SELECT metadata FROM managed_submissions WHERE event=?", (event_id,)).fetchone()
+    if not meta_row:
+        meta_row = c.execute("SELECT value FROM ctx_state WHERE key=?", (f"input_asset_meta:{row['version']}",)).fetchone()
     if meta_row:
         meta = json.loads(meta_row[0])
         item["submitted_by"] = meta.get("submitted_by", "")

@@ -8,6 +8,7 @@ import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 
 interface ContextRulesResponse {
+  mcp_version: string;
   rules: Record<string, string>;
   custom: string[];
   defaults: Record<string, string>;
@@ -16,6 +17,7 @@ interface ContextRulesResponse {
 const endpoint = "/api/admin/context_rules";
 
 const SECTION_LABELS: Record<string, string> = {
+  project_guidance: "项目整理与归并",
   fact_extraction: "事实抽取规则",
   conflict_guidance: "冲突识别指引",
   snippet_guidance: "证据片段指引",
@@ -26,7 +28,8 @@ const SECTION_LABELS: Record<string, string> = {
  * 读写 /api/admin/context_rules。保存后立即生效。
  */
 export function ContextRulesEditor() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const label = (zh: string, en: string) => lang === "en" ? en : zh;
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const [state, setState] = useState<ContextRulesResponse | null>(null);
@@ -77,6 +80,20 @@ export function ContextRulesEditor() {
       setState(res);
       setDrafts({});
       toast(t("材料整理规则已保存并立即生效"));
+    } catch (error) {
+      showError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refresh(kind: "refresh" | "mcp") {
+    setBusy(true);
+    try {
+      const res = await apiPost<ContextRulesResponse>(endpoint + "/" + kind, {});
+      setState(res);
+      setDrafts({});
+      toast(label("已从仓库更新，保留自定义规则", "Updated from repository. Local overrides kept."));
     } catch (error) {
       showError(error);
     } finally {
@@ -152,7 +169,16 @@ export function ContextRulesEditor() {
             value={draft}
             onChange={(event) => setDrafts({ ...drafts, [current]: event.target.value })}
           />
+          <p className="text-xs text-[var(--text-muted)]">
+            {label("从 Locket 仓库更新会保留自定义规则。MCP 上报和交接指引版本", "Repository updates keep local overrides. MCP reporting and handoff guidance")} · {state.mcp_version}
+          </p>
           <div className="flex flex-wrap gap-2">
+            <Button disabled={busy || !!changed} onClick={() => void refresh("refresh")}>
+              {label("更新整理规则", "Update organizer rules")}
+            </Button>
+            <Button disabled={busy || !!changed} onClick={() => void refresh("mcp")}>
+              {label("更新 MCP 指引", "Update MCP guidance")}
+            </Button>
             <Button variant="primary" disabled={busy || !changed} onClick={() => void save()}>
               {t("保存整理规则")}
             </Button>

@@ -101,7 +101,7 @@ def has_console_session(request: Request) -> bool:
 def resolve_admin(request: Request, store: Store) -> Principal:
     """解析管理后台身份(WP10a)。
 
-    优先接受控制台登录会话(签名 Cookie);其次接受带 admin 范围的 Bearer 令牌。
+    显式凭据优先，禁止无效令牌回退到控制台会话或本机本人身份。
     设过控制台密码后,本机回环也不再免密直接 owner(但 CLI/服务端直连不受影响);
     未设密码时允许本机回环直接作为 owner 完成首次初始化,避免锁死。
     """
@@ -109,8 +109,8 @@ def resolve_admin(request: Request, store: Store) -> Principal:
     token = bearer_token(request.headers.get("authorization"))
     require_token = getattr(request.app.state, "require_access_token", lambda: False)()
     pw_hash = _current_password_hash(request)
-    if has_console_session(request):
-        return OWNER
+    if "authorization" in request.headers and not token:
+        raise ApiError(401, "需要有效的 Bearer 令牌", "token_required", need_token=True)
     if token:
         found = store.verify_token(token)
         if found is None:
@@ -118,6 +118,8 @@ def resolve_admin(request: Request, store: Store) -> Principal:
         if found.bounded or "admin" not in found.scopes:
             raise ApiError(403, f"令牌 {found.name} 没有 admin 权限", "permission_denied", params={"scope": "admin"})
         return found
+    if has_console_session(request):
+        return OWNER
     if pw_hash:
         raise ApiError(401, "请先登录控制台或使用 admin 令牌", "session_required", need_login=True)
     if not require_token and is_local_request(client, request.headers):
@@ -317,7 +319,26 @@ def _require_owner(p: Principal, what: str) -> None:
 
 def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str, str, Handler]]:
     """(方法, 路径, 处理函数)。GET 的参数来自查询字符串,POST 来自 JSON。"""
+    from . import health
+    from .permissions import MANAGER_SCOPES
+
     a, s = admin, service
+
+    def creation_scopes(p, b):
+        scopes = _list(b, "scopes")
+        if "preset" not in b:
+            return scopes or []
+        if b["preset"] != "manager":
+            raise InvalidInput("未知权限预设")
+        a._owner(p, "指定管理 Agent")
+        if "scopes" in b:
+            raise InvalidInput("权限预设和自定义权限不能同时传入")
+        return sorted(MANAGER_SCOPES)
+
+    def settings(p, _):
+        with a._model_lock:
+            return {**a.get_settings(p), "settings_version": a.settings_version()}
+
 
     def log(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         limit, offset = _limit_offset(b)
@@ -412,7 +433,21 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             "can_set_password": "owner" in p.scopes,
             "password_set": bool(getattr(a.rt.cfg, "password_hash", "")),
         }),
-        ("GET", "/settings", lambda p, b: a.get_settings(p)),
+        ("GET", "/settings", settings),
+        ("GET", "/management", lambda p, b: {
+            "name": p.name, "scopes": sorted(p.scopes), "owner": "owner" in p.scopes,
+            "mode": "serve", "restart_needed": a.rt.pending_restart(),
+            "manager_scopes": sorted(MANAGER_SCOPES),
+        }),
+        ("GET", "/health", lambda p, b: health.read(
+            a.store, p, int(b["after"]) if "after" in b else None, int(b.get("limit", 30)))),
+        ("POST", "/health/respond", lambda p, b: health.respond(
+            a.store, p, _int(b, "id"), _int(b, "version"), _str(b, "action"),
+            _int(b, "seconds") if "seconds" in b else 3600)),
+        ("GET", "/organize/failures", lambda p, b: a.failed_materials(s, p, offset=clamp_offset(b.get("offset", 0)))),
+        ("POST", "/organize/retry", lambda p, b: health.retry(
+            a.store, p, _str(b, "operation_id") or "", _opt_int(b, "material_id"), _opt_int(b, "version"))),
+        ("GET", "/connections/grants", lambda p, b: a.list_agent_grants(p)),
         ("GET", "/overview", lambda p, b: a.console_overview(p)),
         ("GET", "/doctor", lambda p, b: a.doctor(p, probe=str(b.get("probe", "")).lower() in {"1", "true", "yes"})),
         ("GET", "/log", log),
@@ -420,9 +455,14 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/audio/devices", lambda p, b: a.list_audio_devices(p)),
         ("POST", "/mic", lambda p, b: a.set_mic(p, _bool(b, "enabled"), _str(b, "device"), _bool(b, "auto_start"))),
         ("POST", "/listening", lambda p, b: a.pause_listening(p, bool(_bool(b, "paused")), _str(b, "source"))),
+        ("POST", "/features/search-model", lambda p, b: a.switch_search_model(
+            p, _str(b, "directory"), _str(b, "version"))),
         ("GET", "/features", lambda p, b: a.feature_status(p)),
+        ("POST", "/features/prepare", lambda p, b: a.preparation.request(
+            p, _str(b, "action") or "preview", _str(b, "version") or "", _str(b, "operation_id") or "",
+            scenes=_list(b, "scenes"), enabled=_list(b, "enabled"), semantic=bool(_bool(b, "semantic")))),
         ("POST", "/features", lambda p, b: a.set_features(
-            p, _list(b, "scenes"), _list(b, "enabled"), _list(b, "narrators"))),
+            p, _list(b, "scenes"), _list(b, "enabled"), _list(b, "narrators"), _bool(b, "insights"))),
         ("POST", "/narrate", lambda p, b: a.narrate(p, _str(b, "text"))),
         ("GET", "/inputs", lambda p, b: a.list_input_roots(p)),
         ("POST", "/inputs", lambda p, b: a.register_input_root(p, _str(b, "path") or "")),
@@ -472,6 +512,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             name=_str(b, "name") or "",
             scopes=_list(b, "scopes"),
             sync_policy=b.get("sync_policy"),
+            projects=b.get("projects"), new_project=_str(b, "new_project") or "",
             install_skill=_bool(b, "install_skill") is not False,
             via=_str(b, "via") or "local",
             confirm=bool(_bool(b, "confirm")),
@@ -486,11 +527,13 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/agents/global_instructions", lambda p, b: a.set_global_instructions(p, _str(b, "zh"), _str(b, "en"))),
         ("GET", "/connections/detail", lambda p, b: a.get_connection_detail(p, _str(b, "name") or "")),
         ("POST", "/connections", lambda p, b: a.create_connection(
-            p, str(b.get("client", "")), _list(b, "scopes") or [], str(b.get("via") or "local"), _str(b, "name") or "",
-            bool(_bool(b, "confirm")), sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"))),  # fmt: skip
+            p, str(b.get("client", "")), creation_scopes(p, b), str(b.get("via") or "local"), _str(b, "name") or "",
+            bool(_bool(b, "confirm")), sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"),
+            projects=b.get("projects"), new_project=_str(b, "new_project") or "")),  # fmt: skip
         ("POST", "/connections/update", lambda p, b: a.update_connection(
             p, str(b.get("name", "")), _list(b, "scopes"),
-            sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"), new_name=_str(b, "new_name"))),  # fmt: skip
+            sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"), new_name=_str(b, "new_name"),
+            grant_version=_str(b, "grant_version"))),  # fmt: skip
         ("POST", "/connections/preview_prompt", lambda p, b: a.preview_connection_prompt(
             p, _list(b, "scopes") or [], sync_policy=b.get("sync_policy"),
             client=_str(b, "client"), via=_str(b, "via"), name=_str(b, "name"))),  # fmt: skip
@@ -545,13 +588,16 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/voice/forget", lambda p, b: a.forget_voiceprint(p)),
         ("POST", "/voice/samples/delete", lambda p, b: a.delete_voice_sample(p, b.get("id"))),
         ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
-        ("POST", "/general", lambda p, b: a.set_general(
-            p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"))),  # fmt: skip
+        ("POST", "/general", lambda p, b: a.change_general(
+            p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"),
+            _str(b, "expected_version"))),  # fmt: skip
         ("GET", "/memory_rules", lambda p, b: a.model_rules(p)),
         ("POST", "/memory_rules", lambda p, b: a.save_model_rules(p, b.get("rules"))),
         ("POST", "/memory_rules/reset", lambda p, b: a.reset_model_rules(p)),
         ("GET", "/context_rules", lambda p, b: a.context_rules(p)),
         ("POST", "/context_rules", lambda p, b: a.save_context_rules(p, b.get("rules"))),
+        ("POST", "/context_rules/refresh", lambda p, b: a.reset_context_rules(p, keep_custom=True)),
+        ("POST", "/context_rules/mcp", lambda p, b: a.refresh_mcp_rules(p)),
         ("POST", "/context_rules/reset", lambda p, b: a.reset_context_rules(p)),
         ("GET", "/journal/recent-focus", lambda p, b: s.get_recent_focus(p, _str(b, "project") or "")),
         ("GET", "/journal/tasks", lambda p, b: journal_tasks.list_tasks(

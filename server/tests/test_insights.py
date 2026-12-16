@@ -600,3 +600,25 @@ async def test_register_insights_mcp_end_to_end(store):
         enabled_flag[0] = False
         disabled = await client.call_tool("get_insights", {})
         assert disabled.is_error and "feature_disabled" in disabled.content[0].text
+
+
+def test_failure_clues_require_project_confirmation_and_live_evidence(store):
+    a, b = _create_entity(store, "A"), _create_entity(store, "B")
+    engine = InsightEngine(store)
+    svc = ContextService(store, SH)
+    def failure(project, text):
+        return _insert_fact(store, ftype="progress", topic_key="failure:import:offline",
+                            statement=text, entity_ids=[project])
+
+    first = failure(a, "离线时下载失败")
+    second = failure(b, "另一项目的失败")
+    assert not engine.get_insights(OWNER)["items"]
+    for fid in (first, second):
+        svc.confirm_fact(OWNER, fid)
+    clue, = engine.get_insights(OWNER, entity_id=a)["items"]
+    assert clue["kind"] == "past_failure" and clue["summary"] == "离线时下载失败"
+    engine.respond(OWNER, clue["id"], "dismiss")
+    assert not engine.get_insights(OWNER, entity_id=a)["items"]
+    assert len(engine.get_insights(OWNER, entity_id=b)["items"]) == 1
+    svc.update_fact(OWNER, second, state="done")
+    assert not engine.get_insights(OWNER)["items"]

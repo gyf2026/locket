@@ -19,6 +19,12 @@ def register_management(mcp: MCPServer, admin, service: MemoryService, run, run_
             return fn(p)
         return run(ctx, tool, invoke)
 
+    @mcp.tool(description="只读预览场景所缺组件、下载和重启范围。安装需本人授权，不改变采集开关。")
+    def plan_components(ctx: Context, scenes: list[str] | None = None, enabled: list[str] | None = None,
+                        semantic: bool = False) -> dict[str, Any]:
+        from .preparation import preview
+        return manage(ctx, "plan_components", lambda p: preview(admin, scenes, enabled, semantic))
+
     @mcp.tool(description="查看可调整的普通 Agent、当前 scopes、同步策略和更新所需 version。不会返回凭据或提示词。")
     def list_agent_grants(ctx: Context) -> dict[str, Any]:
         return manage(ctx, "list_agent_grants", admin.list_agent_grants)
@@ -38,11 +44,11 @@ def register_management(mcp: MCPServer, admin, service: MemoryService, run, run_
 
     @mcp.tool(description="修改整理周期(1–1440分钟)、原始音频保留小时数、时区。缩短保留时长会清理过期音频，需确认。")
     def set_general(ctx: Context, summarize_interval_minutes: int | None = None, audio_hours: int | None = None,
-                    timezone: str | None = None, confirm: bool = False) -> dict[str, Any]:
+                    timezone: str | None = None, confirm: bool = False, expected_version: str | None = None) -> dict[str, Any]:
         def change(p):
             if audio_hours is not None and audio_hours < admin.rt.cfg.audio_hours and not confirm:
                 raise InvalidInput("缩短保留时间可能清除音频，先向用户确认，再传 confirm=true")
-            return admin.set_general(p, summarize_interval_minutes, audio_hours, timezone)
+            return admin.change_general(p, summarize_interval_minutes, audio_hours, timezone, expected_version)
         return manage(ctx, "set_general", change)
 
     @mcp.tool(description="修改摘要词表、关注点、忽略内容、静默分段间隔(5–120分钟)。仅提交要修改的字段。")
@@ -80,7 +86,12 @@ def register_management(mcp: MCPServer, admin, service: MemoryService, run, run_
     def get_organize_status(ctx: Context) -> dict[str, Any]:
         def status(p):
             result = admin.organize_status(p)
-            result.pop("error", None)
+            failed = result.pop("error", None)
+            result["summary_state"] = ("running" if result["busy"] else "failed" if failed else
+                                       "missing_model" if not result["enabled"] else
+                                       "waiting" if result["pending"] or result["refresh_pending"] else "idle")
+            result["next_action"] = {"failed":"check_model", "missing_model":"configure_summary_model",
+                                     "waiting":"organize_now"}.get(result["summary_state"])
             result["runtime_available"] = getattr(admin.rt, "summarizer", None) is not None
             result["materials"] = service.context.material_stats(p, counts_only=True)
             return result
@@ -88,15 +99,13 @@ def register_management(mcp: MCPServer, admin, service: MemoryService, run, run_
 
     @mcp.tool(description="分页查看整理失败或已忽略的材料编号与时间，每页10条，不返回原文。")
     def list_failed_materials(ctx: Context, ignored: bool = False, offset: int = 0) -> dict[str, Any]:
-        def read(p):
-            result = service.context.material_stats(p, ignored=ignored, offset=offset)
-            result.pop("last_failed_error", None)
-            result["failed_samples"] = [
-                {k: row[k] for k in ("id", "source_type", "occurred_at", "retry_at")}
-                for row in result["failed_samples"]
-            ]
-            return result
-        return manage(ctx, "list_failed_materials", read)
+        return manage(ctx, "list_failed_materials", lambda p: admin.failed_materials(service, p, ignored, offset))
+
+    @mcp.tool(description="按 list_failed_materials 的编号和版本重试单条。用同一 operation_id 单独查询实际状态。")
+    def retry_material(ctx: Context, operation_id: str, material_id: int | None = None,
+                       version: int | None = None) -> dict[str, Any]:
+        from .health import retry
+        return manage(ctx, "retry_material", lambda p: retry(admin.store, p, operation_id, material_id, version))
 
     @mcp.tool(description="按指定材料 ID 单条重试、忽略或恢复提醒。忽略和恢复均不重试，不删除原始材料。")
     def manage_failed_material(ctx: Context, material_id: int, action: Literal["retry", "ignore", "restore"]) -> dict[str, Any]:

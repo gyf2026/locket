@@ -2,8 +2,32 @@ import { useEffect, useRef, useState } from "react";
 
 export type AppMode = "journal" | "console";
 
-export type JournalView = "overview" | "context" | "ask" | "timeline" | "agents" | "todos" | "projects" | "conversations" | "dialogues" | "people" | "review" | "settings";
-export type ConsoleView = "overview" | "models" | "capture" | "agents" | "devices" | "system";
+export type JournalView =
+  | "overview"
+  | "context"
+  | "ask"
+  | "timeline"
+  | "agents"
+  | "todos"
+  | "projects"
+  | "conversations"
+  | "dialogues"
+  | "people"
+  | "review"
+  | "settings";
+
+export type ConsoleView =
+  | "overview"
+  | "models"
+  | "agents"
+  | "sources"
+  | "all"
+  | "devices"
+  | "system"
+  | "capture";
+
+export type ConsoleNavRoot = "overview" | "features" | "system";
+export type ConsoleFeatureModule = "models" | "agents" | "sources" | "network" | "all" | "devices";
 
 export interface ParsedRoute {
   mode: AppMode;
@@ -12,8 +36,30 @@ export interface ParsedRoute {
   hash: string;
 }
 
-const JOURNAL_VIEWS = new Set<string>(["overview", "context", "ask", "timeline", "agents", "todos", "projects", "conversations", "dialogues", "people", "review", "settings"]);
-const CONSOLE_VIEWS = new Set<string>(["overview", "models", "capture", "agents", "devices", "system"]);
+const JOURNAL_VIEWS = new Set<string>([
+  "overview",
+  "context",
+  "ask",
+  "timeline",
+  "agents",
+  "todos",
+  "projects",
+  "conversations",
+  "dialogues",
+  "people",
+  "review",
+  "settings",
+]);
+
+const CONSOLE_VIEWS = new Set<string>([
+  "overview",
+  "models",
+  "agents",
+  "sources",
+  "all",
+  "devices",
+  "system",
+]);
 
 function buildHash(path: string, params?: URLSearchParams): string {
   const qs = params ? params.toString() : "";
@@ -21,12 +67,13 @@ function buildHash(path: string, params?: URLSearchParams): string {
 }
 
 function captureDestination(params: URLSearchParams): string {
-  if (params.get("tab") === "asr" || params.get("tab") === "voice") {
+  const tab = params.get("tab");
+  if (tab === "asr" || tab === "voice") {
     return buildHash("/console/models", params);
   }
-  params.set("tab", "devices");
-  params.set("section", "capture");
-  return buildHash("/console/devices", params);
+  const next = new URLSearchParams(params);
+  next.set("tab", "capture");
+  return buildHash("/console/devices", next);
 }
 
 /**
@@ -49,7 +96,6 @@ export function resolveLegacyHash(rawHash: string): string | null {
     return "#/journal/overview";
   }
 
-  // Already canonical?
   const parts = rawPath.split("/").filter(Boolean);
   if (parts[0] === "journal") {
     const v = parts[1] || "overview";
@@ -58,12 +104,6 @@ export function resolveLegacyHash(rawHash: string): string | null {
       const selected = params.get("selected") ?? "";
       if (/^\d+$/.test(selected)) next.set("entity_id", selected);
       else if (selected) next.set("entity", selected);
-      return buildHash("/journal/context", next);
-    }
-    if (v === "projects" && params.has("selected") && !params.has("id")) {
-      const selected = params.get("selected");
-      const next = new URLSearchParams({ tab: "handoff" });
-      if (selected) next.set(/^\d+$/.test(selected) ? "entity_id" : "entity", selected);
       return buildHash("/journal/context", next);
     }
     if (JOURNAL_VIEWS.has(v)) return null;
@@ -92,18 +132,28 @@ export function resolveLegacyHash(rawHash: string): string | null {
     if (v === "profile") return buildHash("/journal/context", new URLSearchParams({ tab: "facts" }));
     return buildHash("/journal/context", params);
   }
+
   if (parts[0] === "console") {
     const v = parts[1] || "overview";
     if (v === "capture") return captureDestination(params);
-    if (v === "devices" && params.get("tab") === "capture") return captureDestination(params);
+    if (v === "features") return buildHash("/console/models", params);
+    if (v === "vision") return buildHash("/console/sources", params);
+    if (v === "network") {
+      if (!params.get("tab")) params.set("tab", "network");
+      return buildHash("/console/devices", params);
+    }
     if (v === "models" && (params.get("tab") === "llm" || parts[2] === "llm")) {
-      params.delete("tab");
-      return buildHash("/journal/settings", params);
+      params.set("tab", "organize");
+      return buildHash("/console/models", params);
+    }
+    if (v === "models" && parts[2] && ["scenes", "organize", "media", "asr", "voice"].includes(parts[2])) {
+      params.set("tab", parts[2]);
+      return buildHash("/console/models", params);
     }
     return CONSOLE_VIEWS.has(v) ? null : buildHash("/console/overview", params);
   }
 
-  // Legacy route mappings
+  // Legacy un-prefixed route mappings
   switch (parts[0]) {
     case "memories": {
       if (params.get("q") || params.get("topic") || params.get("person")) {
@@ -120,27 +170,34 @@ export function resolveLegacyHash(rawHash: string): string | null {
     }
     case "overview":
       return buildHash("/console/overview", params);
+    case "features":
+      return buildHash("/console/models", params);
     case "llm":
       return buildHash("/journal/settings", params);
     case "models":
       if (parts[1] === "llm" || params.get("tab") === "llm") {
-        params.delete("tab");
-        return buildHash("/journal/settings", params);
+        params.set("tab", "organize");
+      } else if (parts[1]) {
+        params.set("tab", parts[1]);
       }
-      if (parts[1]) params.set("tab", parts[1]);
       return buildHash("/console/models", params);
-    case "sources":
     case "asr":
     case "voice":
       params.set("tab", parts[0]);
-      return captureDestination(params);
+      return buildHash("/console/models", params);
+    case "sources":
+    case "vision":
+      return buildHash("/console/sources", params);
+    case "all":
+      return buildHash("/console/all", params);
     case "agents":
       return buildHash("/console/agents", params);
     case "devices": {
       if (!params.get("tab")) params.set("tab", "devices");
       return buildHash("/console/devices", params);
     }
-    case "access": {
+    case "access":
+    case "network": {
       params.set("tab", "network");
       return buildHash("/console/devices", params);
     }
@@ -150,6 +207,10 @@ export function resolveLegacyHash(rawHash: string): string | null {
     }
     case "transfer": {
       params.set("tab", "transfer");
+      return buildHash("/console/system", params);
+    }
+    case "recovery": {
+      params.set("tab", "recovery");
       return buildHash("/console/system", params);
     }
     default:
@@ -166,14 +227,33 @@ export function parseHash(rawHash: string): ParsedRoute {
   const query = qIndex >= 0 ? withoutHash.slice(qIndex + 1) : "";
   const parts = path.split("/").filter(Boolean);
   const mode: AppMode = parts[0] === "console" ? "console" : "journal";
-  const defaultView = "overview";
-  const view = parts[1] || defaultView;
+  const view = parts[1] || "overview";
   return {
     mode,
     view,
     params: new URLSearchParams(query),
     hash: canonical,
   };
+}
+
+/** 控制台一级导航归属：运行概览 / 场景与功能 / 系统与数据 */
+export function consoleNavRoot(route: ParsedRoute): ConsoleNavRoot {
+  if (route.view === "overview") return "overview";
+  if (route.view === "system") return "system";
+  return "features";
+}
+
+/** 控制台「场景与功能」内部六大模块定位 */
+export function consoleFeatureModule(route: ParsedRoute): ConsoleFeatureModule {
+  if (route.view === "agents") return "agents";
+  if (route.view === "sources") return "sources";
+  if (route.view === "all") return "all";
+  if (route.view === "devices") {
+    const tab = route.params.get("tab");
+    if (tab === "network" || tab === "public") return "network";
+    return "devices";
+  }
+  return "models";
 }
 
 export function navigateTo(hash: string): void {

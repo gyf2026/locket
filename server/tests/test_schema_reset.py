@@ -35,7 +35,7 @@ def test_v18_upgrades_to_current_with_backup_and_preserves_tokens(tmp_path: Path
     with old._tx() as c:
         c.execute("DROP TABLE IF EXISTS ctx_facts_fts")
         for tbl in (
-            "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
+            "ctx_requirement_reviews", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
             "ctx_evidence", "ctx_fact_entities", "ctx_facts", "ctx_aliases", "ctx_entities", "ctx_materials",
         ):
             c.execute(f"DROP TABLE IF EXISTS {tbl}")

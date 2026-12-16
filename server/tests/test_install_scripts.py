@@ -58,3 +58,76 @@ def test_readme_one_liners() -> None:
         text = (ROOT / readme).read_text(encoding="utf-8")
         assert f"curl -LsSf {RAW}install.sh | sh" in text, readme
         assert f'powershell -ExecutionPolicy ByPass -c "irm {RAW}install.ps1 | iex"' in text, readme
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX installer")
+@pytest.mark.parametrize("fail_sync", [False, True])
+def test_fresh_install_preserves_previous_environment(tmp_path, fail_sync):
+    import os
+    import tarfile
+
+    target = tmp_path / "Old install"
+    target.mkdir()
+    (target / ".locket-install").touch()
+    files = ["data/locket.sqlite3", ".env", "locket.toml", ".venv/marker"]
+    for name in files:
+        old = target / "server" / name
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("old")
+    python = target / "server/.venv/bin/python"
+    python.parent.mkdir()
+    python.write_text("""#!/bin/sh
+case "$4" in
+  status) if [ -f removed ]; then echo '{"running": false, "installed": false}'
+          elif [ -f stopped ]; then echo '{"running": false, "installed": true}'
+          else echo '{"running": true, "installed": true}'; fi ;;
+  stop) touch stopped ;;
+  uninstall) test -f stopped && touch removed ;;
+  *) exit 1 ;;
+esac
+""")
+    python.chmod(0o755)
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "pyproject.toml").touch()
+    archive = tmp_path / "source.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(package, "locket/server")
+    uv = tmp_path / "uv"
+    uv.write_text("#!/bin/sh\n" + ("exit 1\n" if fail_sync else
+                  "mkdir -p .venv/bin && ln -s /usr/bin/true .venv/bin/locket\n"))
+    uv.chmod(0o755)
+    env = dict(PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], HOME=str(tmp_path),
+               LOCKET_HOME=str(target), LOCKET_ARCHIVE=str(archive), LOCKET_NO_START="1",
+               LOCKET_DEFAULTS="1", LOCKET_FRESH="1")
+    result = subprocess.run(["sh", str(SH)], env=env, cwd=tmp_path)
+    assert (result.returncode != 0) == fail_sync
+    previous, = tmp_path.glob("Old install.previous.*/install")
+    assert (previous / "server/removed").exists()
+    for name in files:
+        assert (previous / "server" / name).read_text() == "old"
+        assert not (target / "server" / name).exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows installer")
+def test_windows_fresh_install_keeps_old_data_on_sync_failure(tmp_path):
+    import os
+    import zipfile
+
+    target = tmp_path / "Old install"
+    (target / "server/data").mkdir(parents=True)
+    (target / ".locket-install").touch()
+    (target / "server/data/locket.sqlite3").write_bytes(b"old")
+    archive = tmp_path / "source.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("locket/server/pyproject.toml", "")
+    (tmp_path / "uv.cmd").write_text("@echo off\necho sync > sync-attempt\nexit /b 1\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LOCKET_", "UV_"))}
+    env.update(PATH=str(tmp_path) + os.pathsep + env["PATH"], LOCKET_HOME=str(target),
+               LOCKET_ARCHIVE=str(archive), LOCKET_NO_START="1", LOCKET_DEFAULTS="1", LOCKET_FRESH="1")
+    result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PS1)],
+                            env=env, cwd=tmp_path)
+    assert result.returncode and (target / "server/sync-attempt").is_file()
+    previous, = tmp_path.glob("Old install.previous.*")
+    assert (previous / "server/data/locket.sqlite3").read_bytes() == b"old"
+    assert not (target / "server/data").exists()

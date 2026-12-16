@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, protocol, safeStorage, session, shell, Tray } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, net, protocol, safeStorage, session, shell, Tray } = require("electron");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -35,6 +35,21 @@ protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
 } }]);
 
 let window;
+const { RecorderHealth, labels } = require("./health.cjs");
+const monitor = new RecorderHealth();
+let notifyFailures = false;
+
+function observeHealth() {
+  const change = monitor.observe(lastProbe, upload);
+  if (change === null) return;
+  updateTrayMenu();
+  if (change && notifyFailures && Notification.isSupported()) {
+    try {
+      new Notification({ title: "Locket", body: labels[change][trayLanguage === "en" ? 1 : 0] }).show();
+    } catch { /* Tray remains available when system notifications are disabled. */ }
+  }
+}
+
 let tray;
 let trayLanguage = "zh";
 let config;
@@ -89,6 +104,7 @@ function clientUpdateProgress(message, savingRecording = false) {
 
 function updateQueue(status) {
   upload = status;
+  observeHealth();
   if (window && !window.isDestroyed()) window.webContents.send("recorder:queue", status);
 }
 
@@ -115,6 +131,12 @@ function updateTrayMenu() {
     const canConsole = Boolean((config?.console || config?.console_token) && (connected || ["paused", "disabled", "storage"].includes(lastProbe)));
     const canRecord = Boolean((recording || (connected && !clientUpdateInFlight)) && !voiceSampleActive && queue);
     const menu = Menu.buildFromTemplate([
+      ...(monitor.current ? [{ label: labels[monitor.current][trayLanguage === "en" ? 1 : 0], enabled: false }] : []),
+      {
+        label: trayLanguage === "en" ? "Notify on recorder failures this session" : "本次运行提醒录音和连接故障",
+        type: "checkbox", checked: notifyFailures,
+        click: item => { notifyFailures = item.checked; },
+      },
       {
         label: translateRecorder(visible ? "隐藏窗口" : "显示窗口", trayLanguage),
         click: () => {
@@ -204,6 +226,7 @@ function detailForProbe(result) {
 
 async function applyConfig(next) {
   if (!safeStorage.isEncryptionAvailable()) throw new Error("系统凭据加密不可用，无法保存配置。");
+  monitor.reset();
   const previous = queue;
   const replacement = new UploadQueue(path.join(storage(), "recordings"), next, send, updateQueue, { maxBytes: offlineBytes() });
   const target = configPath();
@@ -257,6 +280,7 @@ async function connect() {
       if (current.recording_token || current.mode !== "local") {
         const result = await probe(send, current.server, current.recording_token);
         lastProbe = result;
+        observeHealth();
         if (result !== "ready") {
           connected = false;
           connectionDetail = detailForProbe(result);
@@ -310,6 +334,7 @@ async function checkHealth() {
     if (target !== config) return;
     const prevPaused = lastProbe === "paused";
     lastProbe = result;
+    observeHealth();
     const nextConnected = result === "ready";
     const nextDetail = detailForProbe(result);
     if (nextConnected !== connected || nextDetail !== connectionDetail || prevPaused !== (result === "paused")) {
@@ -586,7 +611,9 @@ function registerIpc() {
   handle("apply-backend-update", async () => {
     if (!config) throw new Error("请先连接 Locket 服务。");
     if (!canManageBackend(config)) throw new Error("此客户端没有后端管理权限，无法更新后端。");
-    return applyBackendUpdate(send, config);
+    const result = await applyBackendUpdate(send, config);
+    monitor.maintenanceUntil = Date.now() + 90000;
+    return result;
   });
   handle("poll-backend-update", async () => {
     if (!config) throw new Error("请先连接 Locket 服务。");

@@ -1869,3 +1869,25 @@ def test_admin_insights_routes_and_fallback(rt: Runtime, monkeypatch: pytest.Mon
     )
     assert ok.status_code == 200 and ok.json()["state"] == "confirmed"
     assert engine.responses == [("owner", "ins-1", "confirm", "确实需要跟进")]
+
+
+def test_journal_tasks_contract_boundaries(rt: Runtime) -> None:
+    c = local(rt)
+    source = rt.store.ensure_source("desk", "device")
+    mid = rt.store.add_memory(source, "conversation", "例会", details={"my_todos": ["提交测试报告"]})
+    # Reject unsupported status such as "cancelled"
+    assert c.get("/api/admin/journal/tasks", params={"status": "cancelled"}).status_code == 400
+    assert c.get("/api/admin/journal/tasks", params={"status": "other"}).status_code == 200
+
+    res = c.get("/api/admin/journal/tasks", params={"status": "open"})
+    assert res.status_code == 200
+    item, = res.json()["items"]
+    assert item["due"] is None  # Do not fabricate a due date when missing
+
+    # Toggle done then uncheck returns to open (not cancelled)
+    assert c.post("/api/admin/journal/tasks/toggle", json={"id": item["id"], "done": True}, headers=W).status_code == 200
+    assert c.get("/api/admin/journal/tasks", params={"status": "done"}).json()["total"] == 1
+    assert c.post("/api/admin/journal/tasks/toggle", json={"id": item["id"], "done": False}, headers=W).status_code == 200
+    assert c.get("/api/admin/journal/tasks", params={"status": "open"}).json()["total"] == 1
+    assert c.get("/api/admin/journal/tasks", params={"status": "done"}).json()["total"] == 0
+    assert mid > 0

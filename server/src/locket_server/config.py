@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from .features import Selection
 from .asr_models import SENSEVOICE, SENSEVOICE_LANGUAGES, model_label
 from .memory_rules import DEFAULT_MEMORY_RULES, rule_overrides
-from .context_rules import rule_overrides as context_rule_overrides
+from .context_rules import DEFAULT_CONTEXT_RULES, rule_overrides as context_rule_overrides
 from .overlap import MergeConfig
 from .providers import ASR_PROVIDERS, infer_provider
 
@@ -35,7 +35,7 @@ ESP32_CACHE_MAX_MINUTES = 360
 DEFAULTS: dict[str, Any] = {
     "data_dir": "data",
     "timezone": "",
-    "features": {"scenes": ["auto"], "enabled": [], "narrators": []},
+    "features": {"scenes": ["auto"], "enabled": [], "narrators": [], "insights": True},
     "routes": {task: {"base_url": "", "model": "", "api_key_env": "", "consent": False}
                for task in ("organize", "summary", "dimensions")},
     "server": {"host": "127.0.0.1", "port": 8765},
@@ -67,7 +67,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": "", "cache_minutes": 180},
     "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15,
-                  "model_rules": "{}", "repository_rules": "{}", "context_rules": "{}"},
+                  "model_rules": "{}", "repository_rules": "{}", "context_rules": "{}", "context_repository": "{}"},
     "access": {"public_url": "", "docker_lan_url": "", "require_token": False, "password_hash": ""},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35, "model_dir": ""},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
@@ -204,6 +204,7 @@ class Config:
     summary_gap_minutes: int = 15
     memory_rules: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MEMORY_RULES))
     custom_memory_rules: dict[str, str] = field(default_factory=dict)
+    context_repository: dict[str, str] = field(default_factory=dict)
     context_rule_overrides: dict[str, str] = field(default_factory=dict)  # WP2 上下文整理规则的用户覆盖
     password_hash: str = ""  # WP10(a) 控制台访问密码(加盐 PBKDF2),空 = 尚未设置(允许本机初始化)
     search: SearchConfig = field(default_factory=SearchConfig)
@@ -211,6 +212,10 @@ class Config:
     updates: UpdateConfig = field(default_factory=UpdateConfig)
     features: Selection = field(default_factory=Selection)
     routes: dict[str, Endpoint] = field(default_factory=dict)
+
+    @property
+    def project_guidance(self) -> str:
+        return (DEFAULT_CONTEXT_RULES | self.context_repository | self.context_rule_overrides)["project_guidance"]
 
     @property
     def db_path(self) -> Path:
@@ -407,6 +412,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         memory_rules=DEFAULT_MEMORY_RULES | rule_overrides(json.loads(m["summarize"]["repository_rules"]))
         | rule_overrides(json.loads(m["summarize"]["model_rules"])),
         custom_memory_rules=rule_overrides(json.loads(m["summarize"]["model_rules"])),
+        context_repository=context_rule_overrides(json.loads(m["summarize"]["context_repository"])),
         context_rule_overrides=context_rule_overrides(json.loads(m["summarize"].get("context_rules") or "{}")),
         password_hash=str(m["access"].get("password_hash") or ""),
         summary_gap_minutes=_summary_gap_minutes(m["summarize"].get("window_gap_minutes", 15)),

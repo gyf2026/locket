@@ -1,15 +1,27 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { KeyRound, Loader2, LockKeyhole, RefreshCw, ShieldCheck, WifiOff } from "lucide-react";
+import { KeyRound, Loader2, LockKeyhole, RefreshCw, ShieldAlert, ShieldCheck, WifiOff } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useI18n } from "../i18n";
-import { ApiError, apiGetSilent, apiPost, clearAdminToken, onUnauthorized, setAdminToken } from "../lib/api";
+import {
+  ApiError,
+  apiGetSilent,
+  apiPost,
+  clearAdminToken,
+  isPermissionDenied,
+  isSessionRequired,
+  isTokenRequired,
+  onUnauthorized,
+  setAdminToken,
+} from "../lib/api";
+import type { ManagementInfo, SessionInfo } from "../lib/types";
+import { ConsoleProvider } from "./ConsoleContext";
 
-type AuthPhase = "checking" | "login" | "token" | "unreachable" | "ready";
+type AuthPhase = "checking" | "login" | "token" | "denied" | "unreachable" | "ready";
 
 /**
- * 授权后才挂载管理视图，控制台和整理设置共用同一会话。
+ * 授权后才挂载管理视图，控制台和整理设置共用同一会话与身份边界。
  */
 export function AdminSessionGate({ children, onAuthenticated }: {
   children: ReactNode;
@@ -18,26 +30,43 @@ export function AdminSessionGate({ children, onAuthenticated }: {
   const { t } = useI18n();
   const [phase, setPhase] = useState<AuthPhase>("checking");
   const [probeAttempt, setProbeAttempt] = useState(0);
+  const [deniedMessage, setDeniedMessage] = useState("");
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [management, setManagement] = useState<ManagementInfo | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setPhase("checking");
+    setDeniedMessage("");
     (async () => {
       try {
-        await apiGetSilent(
-          "/api/admin/session",
-          AbortSignal.timeout(8000),
-        );
+        const [sess, mgmt] = await Promise.all([
+          apiGetSilent<SessionInfo>("/api/admin/session", AbortSignal.timeout(8000)),
+          apiGetSilent<ManagementInfo>("/api/admin/management", AbortSignal.timeout(8000)).catch(() => null),
+        ]);
         if (cancelled) return;
+        setSession(sess);
+        setManagement(mgmt);
         setPhase("ready");
       } catch (err) {
         if (cancelled) return;
-        if (err instanceof ApiError && err.status === 401) {
-          setPhase(err.code === "token_required" ? "token" : "login");
-        } else if (err instanceof ApiError && err.status === 403 && err.code === "permission_denied") {
+        setSession(null);
+        setManagement(null);
+        if (isTokenRequired(err)) {
           setPhase("token");
+        } else if (isSessionRequired(err) || (err instanceof ApiError && err.status === 401)) {
+          setPhase("login");
+        } else if (isPermissionDenied(err)) {
+          const scope = err instanceof ApiError && typeof err.params.scope === "string" ? err.params.scope : "";
+          setDeniedMessage(
+            scope
+              ? t("当前身份缺少所需权限（{0}），或请求来源受限。", scope)
+              : err instanceof ApiError
+                ? err.message
+                : t("当前身份无权访问管理后台。"),
+          );
+          setPhase("denied");
         } else {
-          // 探测本身失败（断网、超时、5xx）：不能直接进外壳，否则每个视图都只报「无法加载此页面」。
           setPhase("unreachable");
         }
       }
@@ -45,9 +74,17 @@ export function AdminSessionGate({ children, onAuthenticated }: {
     return () => {
       cancelled = true;
     };
-  }, [probeAttempt]);
+  }, [probeAttempt, t]);
 
-  useEffect(() => onUnauthorized(() => setPhase("login")), []);
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        setSession(null);
+        setManagement(null);
+        setPhase("login");
+      }),
+    [],
+  );
 
   if (phase === "checking") {
     return (
@@ -87,19 +124,61 @@ export function AdminSessionGate({ children, onAuthenticated }: {
     );
   }
 
+  if (phase === "denied") {
+    return (
+      <div className="mx-auto w-full max-w-md px-4 py-10">
+        <Card>
+          <div className="space-y-4">
+            <div className="flex items-center gap-2">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bad-bg)] text-[var(--bad-fg)]">
+                <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <div>
+                <h1 className="m-0 text-base font-semibold">{t("权限不足")}</h1>
+                <p className="m-0 mt-0.5 text-xs text-[var(--text-muted)]">
+                  {deniedMessage}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="primary"
+                onClick={() => {
+                  clearAdminToken();
+                  setPhase("token");
+                }}
+              >
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("更换令牌")}</span>
+              </Button>
+              <Button onClick={() => setProbeAttempt((n) => n + 1)}>
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("重试")}</span>
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   if (phase === "login" || phase === "token") {
     return (
       <AdminAuthScreen
         initialTokenMode={phase === "token"}
         onDone={() => {
-          setPhase("ready");
+          setProbeAttempt((n) => n + 1);
           onAuthenticated?.();
         }}
       />
     );
   }
 
-  return children;
+  return (
+    <ConsoleProvider session={session} management={management}>
+      {children}
+    </ConsoleProvider>
+  );
 }
 
 function AdminAuthScreen({
@@ -152,9 +231,13 @@ function AdminAuthScreen({
     try {
       await apiGetSilent("/api/admin/session", AbortSignal.timeout(8000));
       onDone();
-    } catch {
+    } catch (err) {
       clearAdminToken();
-      setError(t("令牌无效或没有 admin 权限"));
+      if (isPermissionDenied(err)) {
+        setError(t("该令牌没有 admin 权限"));
+      } else {
+        setError(t("令牌无效或没有 admin 权限"));
+      }
     } finally {
       setBusy(false);
     }

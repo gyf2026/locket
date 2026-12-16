@@ -38,7 +38,7 @@ from .summarize import (
 from .timeutil import to_iso, from_iso, utcnow
 from .pagination import page, with_next_offset
 from .work_store import (
-    REPORTING_GUIDANCE, REPORTING_RULES_VERSION, build_initial_sync_plan, compute_pending_actions,
+    build_initial_sync_plan, compute_pending_actions,
     compute_policy_version, initial_sync_status, is_english,
 )
 
@@ -149,7 +149,11 @@ class MemoryService:
         self._now = now_fn
         from .context import ContextService  # 延迟导入,避免与上下文层互相依赖
 
-        self.context = ContextService(store, tz, now_fn=now_fn)  # 跨 Agent 上下文层(材料→事实→依据)
+        self.context = ContextService(
+            store, tz, now_fn=now_fn,
+            images_enabled=lambda: self.feature_enabled("images"),
+            insights_enabled=lambda: self.feature_enabled("insights"),
+        )
 
     # ---- 辅助 ----
 
@@ -795,7 +799,7 @@ class MemoryService:
         if not (has_any_read(p) or has_scope(p, "admin") or has_scope(p, "system:read")):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 权限")
         status = self._status_fn()
-        if has_scope(p, "admin") or has_scope(p, "system:read"):
+        if not p.bounded and (has_scope(p, "admin") or has_scope(p, "system:read")):
             return status
         return {"serve": {k: v for k, v in status.get("serve", {}).items() if k in ("running", "version")}}
 
@@ -1374,11 +1378,16 @@ class MemoryService:
 
     # ---- v11: 权限自省、跨客户端项目交接、结构化画像与同步确认 ----
 
-    def _policy_bundle(self, p: Principal, lang: str = "zh") -> dict[str, Any]:
-        sync_raw = self.store.get_sync_config(p.name)
-        global_inst = self.store.get_global_instructions()
-        sync_policy = self._sync_config(sync_raw, principal=p)
-        perms = describe_permissions(p, sync_policy)
+    def mcp_permissions(self, p: Principal, sync_raw: dict[str, Any] | None = None) -> dict[str, Any]:
+        if sync_raw is None:
+            sync_raw = self.store.get_sync_config(p.name)
+        raw_scopes = p.scopes
+        if p.projects is not None and "write" not in p.projects.values():
+            # Restricted submissions require a writable project, except standalone profile items.
+            p = replace(p, scopes=expand_scopes(p.scopes) - {"write", "work:write", "memory:write",
+                                                           "commitments:write", "transcript:write"})
+        perms = describe_permissions(p, self._sync_config(sync_raw, principal=p))
+        perms["raw_scopes"] = sorted(raw_scopes)
         access = perms["access"]
         if self.feature_enabled("images") and p.token_id and not p.bounded and has_scope(p, "memory:read"):
             grants = self.store._query("SELECT g.root,g.action FROM input_grants g JOIN input_roots r"
@@ -1400,7 +1409,19 @@ class MemoryService:
             access["project_names"] = {str(r["id"]): r["canonical_name"] for r in self.store._query(
                 "SELECT id,canonical_name FROM ctx_entities WHERE kind='project' AND status='active'"
                 " AND id IN (SELECT CAST(key AS INTEGER) FROM json_each(?))", (json.dumps(p.projects),))}
+        return perms
+
+    def _policy_bundle(self, p: Principal, lang: str = "zh") -> dict[str, Any]:
+        sync_raw = self.store.get_sync_config(p.name)
+        global_inst = self.store.get_global_instructions()
+        perms = self.mcp_permissions(p, sync_raw)
+        sync_policy = perms["sync_policy"]
+        scopes = perms["effective_scopes"]
+        access = perms["access"]
+        from .context_rules import current_mcp_rules
+        rules, version = current_mcp_rules(self.store)
         policy_version = compute_policy_version(
+            reporting_guidance_version=version,
             server_version=__version__,
             scopes=expand_scopes(p.scopes),
             sync_cfg={**sync_raw, "access": access, "access_revision": p.revision},
@@ -1409,22 +1430,37 @@ class MemoryService:
             allowed_tools=perms["allowed_tools"],
         )
         instructions = build_runtime_instructions(
-            p.scopes,
-            sync_policy=sync_raw,
+            scopes,
+            sync_policy=sync_policy,
+            bounded=p.bounded, project_limited=p.projects is not None, rules=rules,
             timezone=self.tz_name(),
             global_zh=global_inst["zh"],
             global_en=global_inst["en"],
             custom_zh=sync_raw.get("custom_prompt_zh") or "",
             custom_en=sync_raw.get("custom_prompt_en") or "",
         )
-        if perms["admin"]:
+        if "get_health" in perms["allowed_tools"]:
             instructions["zh"] += (
+                "\n遇到 _locket_health 时简述影响，用 get_health 核对详情。定时任务不订阅。"
+                "只有用户明确要求才用 respond_health 确认或暂缓。投递尝试不能证明用户已看到。"
+            )
+            instructions["en"] += (
+                "\nExplain the impact of _locket_health and check get_health for details. Scheduled jobs must not "
+                "subscribe. Use respond_health only on explicit request. Delivery attempts do not prove visibility."
+            )
+        if perms["admin"] and not p.bounded:
+            instructions["zh"] += (
+                "\n用 list_failed_materials 的版本和唯一操作编号调用 retry_material，沿用编号复查。"
+                "plan_components 仅预览，安装需本人操作。set_general 传 expected_version 并核对实际生效值。"
                 "\n只用当前 allowed_tools 内的 MCP 工具管理 Locket，无需编辑代码。先查看 get_settings、"
                 "get_organize_status，按需调用 set_general、set_summarize_rules 或 organize_now。"
                 "结构化事实用 query_facts，旧记忆用 search_memories。给其他 Agent 调整授权前，用 list_agent_grants"
                 " 读取 version，向用户确认差异后用 update_connection。保留现有令牌和客户端配置。"
             )
             instructions["en"] += (
+                "\nUse the list_failed_materials version and a unique operation ID with retry_material. Poll by ID. "
+                "plan_components only previews installation. The owner must start it. Pass expected_version to "
+                "set_general and verify effective values."
                 "\nManage Locket through allowed_tools without editing code. Inspect get_settings and get_organize_status "
                 "before set_general, set_summarize_rules or organize_now. Use query_facts for facts and search_memories "
                 "for legacy entries. For grants, use list_agent_grants, confirm the difference with the user, then "
@@ -1432,12 +1468,13 @@ class MemoryService:
             )
         if p.bounded:
             for language, message in {
-                "zh": "仅按 allowed_tools 工作。禁止读取未分区原文和旧版汇总。项目受限时用 query_facts 和 get_handoff；上报用 items，每项仅指定一个允许写入的项目实体 {kind: project, id: 数字}，不传自由文本。项目授权仍受分类权限限制。",
-                "en": "Use allowed_tools only. No unpartitioned originals or legacy aggregates. With project limits use query_facts/get_handoff and report structured items, each with one writable project entity ID, no free text. Category grants still apply.",
+                "zh": "仅按 allowed_tools 工作。禁止读取未分区原文和旧版汇总。项目授权仍受分类权限限制。",
+                "en": "Use allowed_tools only. No unpartitioned originals or legacy aggregates. Category grants still apply.",
             }.items():
                 instructions[language] += "\n" + message + "\n" + json.dumps(access, ensure_ascii=False)
+        guidance = rules["project" if p.projects is not None else "guidance"]
         pending = compute_pending_actions(
-            sync_raw, self.tz_name(), scopes=p.scopes, lang=lang, now=self._now().astimezone(self.tz),
+            sync_raw, self.tz_name(), scopes=scopes, lang=lang, now=self._now().astimezone(self.tz),
         )
         for action in pending:
             for field in ("read_tools", "write_tools"):
@@ -1450,10 +1487,10 @@ class MemoryService:
             "policy_version": policy_version,
             "instructions": instructions,
             "reporting": {
-                "reporting_rules_version": REPORTING_RULES_VERSION,
-                "reporting_guidance": REPORTING_GUIDANCE if lang == "both"
-                else REPORTING_GUIDANCE["en" if is_english(lang) else "zh"],
-            },
+                "reporting_rules_version": version,
+                "reporting_guidance": guidance if lang == "both"
+                else guidance["en" if is_english(lang) else "zh"],
+            } if "report" in perms["allowed_tools"] else {},
             "pending_actions": pending,
         }
 

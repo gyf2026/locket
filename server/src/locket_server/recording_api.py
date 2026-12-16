@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
@@ -157,6 +158,7 @@ async def save_recording_request(request: Request, ingest: Ingest, name: str) ->
         if (getattr(err, "errno", None) in {errno.ENOSPC, getattr(errno, "EDQUOT", -1)}
                 or getattr(err, "winerror", None) in {39, 112}
                 or getattr(err, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL):
+            ingest.pipeline.store.write_failure = ingest.pipeline.store.write_failure or time.time()
             log.warning("录音存储空间不足，客户端保留原件等待重试")
             return _recording_error(507, "recording_storage_full", headers)
         log.error("录音保存失败: %s", type(err).__name__)

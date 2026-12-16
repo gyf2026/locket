@@ -152,6 +152,7 @@ jobs:
         env:
           TAG: ${{ needs.release-mode.outputs.tag }}
         run: |
+          test "$TAG" = "v$(sed -n 's/^__version__ = "\(.*\)"/\1/p' server/src/locket_server/__init__.py)"
           STAGE="dist/locket-${TAG}"
           rm -rf dist dist-assets && mkdir -p "${STAGE}/server/src" dist-assets
           cp -R server/src/locket_server "${STAGE}/server/src/"
@@ -160,6 +161,8 @@ jobs:
           cp server/pyproject.toml server/uv.lock server/locket.example.toml "${STAGE}/server/"
           if [ -d skills ]; then cp -R skills "${STAGE}/"; fi
           if [ -f README.md ]; then cp README.md "${STAGE}/"; fi
+          mkdir -p "${STAGE}/docs"
+          cp docs/REINSTALL-1.7.0.md "${STAGE}/docs/"
           cp LICENSE NOTICE "${STAGE}/"
 
           tar -czf "dist-assets/locket-${TAG}.tar.gz" -C dist "locket-${TAG}"
@@ -200,7 +203,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-mode.outputs.tag }}
         run: |
-          gh release create "$TAG" dist-assets/* --verify-tag --title "Locket $TAG · Backend" --generate-notes --latest=false
+          notes=()
+          if [ "$TAG" = v1.7.0 ]; then notes=(--notes-file docs/REINSTALL-1.7.0.md); fi
+          gh release create "$TAG" dist-assets/* "${notes[@]}" --verify-tag --title "Locket $TAG · Backend" --generate-notes --latest=false
 
       - name: Publish combined release
         if: needs.release-mode.outputs.backend_only == 'false'
@@ -209,6 +214,7 @@ jobs:
           tag_name: ${{ needs.release-mode.outputs.tag }}
           name: "Locket ${{ needs.release-mode.outputs.tag }}"
           prerelease: false
+          body_path: ${{ needs.release-mode.outputs.tag == 'v1.7.0' && 'docs/REINSTALL-1.7.0.md' || '' }}
           generate_release_notes: true
           files: |
             dist-assets/locket-${{ needs.release-mode.outputs.tag }}.tar.gz

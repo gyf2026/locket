@@ -91,6 +91,8 @@ class SourceManager:
         self.running = False
         self._source: AudioSource | None = None
         self._dropped_seconds = 0.0
+        self._retry = None
+        self._attempts = 0
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -221,15 +223,33 @@ class SourceManager:
             return  # 还没启动服务:lifespan 里会按配置打开
         self._loop.call_soon_threadsafe(fn)
 
-    def _restart(self) -> None:
+    def _retry_device(self) -> None:
+        # A default device could now point at a different microphone.
+        if not self.active or not self._wanted() or not self.device or self._attempts >= 3:
+            return
+        device = self.device
+
+        def retry():
+            self._retry = None
+            if self.active and self._wanted() and self.device == device and not self._has_task():
+                self._restart(recovering=True)
+
+        self._retry = asyncio.get_running_loop().call_later((2, 10, 30)[self._attempts], retry)
+        self._attempts += 1
+
+    def _restart(self, *, recovering=False) -> None:
         self._stop()
+        if not recovering:
+            self._attempts = 0
         if not self._wanted():
             return
         factory = self._factory or default_mic_factory
         try:
             source = factory(self.device)
-        except SourceUnavailable as err:
-            self.error = str(err)
+        except (SourceUnavailable, PermissionError) as err:
+            self.error = str(err) or type(err).__name__
+            if not isinstance(err, PermissionError) and not isinstance(err.__cause__, (ImportError, PermissionError)):
+                self._retry_device()
             log.warning("麦克风不可用: %s", err)
             return
         self.error = None
@@ -237,6 +257,9 @@ class SourceManager:
         self._task = asyncio.get_running_loop().create_task(self._run(source))
 
     def _stop(self) -> None:
+        if self._retry is not None:
+            self._retry.cancel()
+            self._retry = None
         self._dropped_seconds += _dropped_seconds(self._source)
         self._source = None
         if self._task is not None and not self._task.done():
@@ -259,6 +282,9 @@ class SourceManager:
             raise
         except Exception as err:  # noqa: BLE001 - 设备被拔掉、没有权限等,记录后等待用户处理
             self.error = f"{type(err).__name__}: {err}"[:200]
+            if source is self._source and not isinstance(err, PermissionError):
+                self._retry_device()
             log.warning("麦克风停止: %s", type(err).__name__)
         finally:
-            self.running = False
+            if source is self._source:
+                self.running = False

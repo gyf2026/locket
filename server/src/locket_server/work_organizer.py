@@ -51,6 +51,7 @@ class WorkOrganizer:
     """定时或手动整理工作项目摘要与合并建议。"""
 
     def __init__(self, store: Store, chat: ChatClient | None, tz: tzinfo) -> None:
+        self.project_guidance = ""
         self.store = store
         self.chat = chat
         self.tz = tz
@@ -95,7 +96,7 @@ class WorkOrganizer:
                 continue
             try:
                 reply = self.chat.chat([
-                    {"role": "system", "content": PROJECT_ORGANIZE_PROMPT},
+                    {"role": "system", "content": PROJECT_ORGANIZE_PROMPT + self.project_guidance},
                     {"role": "user", "content": self._format_project_input(proj, updates)},
                 ])
             except LLMError as err:
@@ -148,7 +149,7 @@ class WorkOrganizer:
         ]
         try:
             reply = self.chat.chat([
-                {"role": "system", "content": MERGE_SUGGEST_PROMPT},
+                {"role": "system", "content": MERGE_SUGGEST_PROMPT + self.project_guidance},
                 {"role": "user", "content": json.dumps({"projects": cards}, ensure_ascii=False)},
             ])
         except LLMError as err:

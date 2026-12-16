@@ -120,6 +120,12 @@ export interface UpdateSummary {
 }
 
 export interface UpdateStatusResponse {
+  operation?: {
+    operation_id?: string;
+    kind?: string;
+    target?: string;
+    state?: string;
+  };
   current_version: string;
   latest_version: string | null;
   available: boolean;
@@ -283,6 +289,7 @@ export interface SettingsResponse {
   restart_needed: string[];
   in_container: boolean;
   admin_url: string;
+  settings_version?: string;
 }
 
 export type MemoryKind = "conversation" | "summary" | "observation" | "profile" | "segment" | "activity";
@@ -573,6 +580,7 @@ export interface ConnectionResult {
 }
 
 export interface ConnectionDetailResponse {
+  verification?: { active: boolean; local_config_written: boolean; first_success: string | null; capabilities: string[] };
   name: string;
   client: string;
   via: string;
@@ -1081,4 +1089,178 @@ export interface InsightItem {
 export interface InsightsResponse {
   items: InsightItem[];
   available?: boolean;
+}
+
+export interface SessionInfo {
+  can_delete_day: boolean;
+  can_set_password: boolean;
+  password_set: boolean;
+}
+
+export interface ManagementInfo {
+  name: string;
+  scopes: string[];
+  owner: boolean;
+  mode: string;
+  restart_needed: string[];
+  manager_scopes: string[];
+}
+
+export interface HealthAlertDelivery {
+  channel: string;
+  attempted_at: number | null;
+  received_at: number | null;
+  visible_at: number | null;
+}
+
+export interface HealthAlert {
+  id: number;
+  code: string;
+  level: number;
+  first_at: number;
+  last_at: number;
+  recovered_at: number | null;
+  version: number;
+  action?: string | null;
+  until_at?: number | null;
+  impact: string;
+  delivery?: HealthAlertDelivery[];
+}
+
+export interface HealthTask {
+  name: string;
+  success_at: number | null;
+  failures: number;
+  next_at: number | null;
+}
+
+export interface HealthResponse {
+  alerts: HealthAlert[];
+  more: boolean;
+  cursor: number | null;
+  storage?: string;
+  preparation?: {
+    operation_id?: string;
+    state?: string;
+    reason?: string;
+    restart?: string[];
+  };
+  update_operation?: UpdateStatusResponse["operation"] | null;
+  backup_at?: string | null;
+  tasks?: HealthTask[];
+  summary?: {
+    last_attempt_at?: string | null;
+    last_success_at?: string | null;
+    pending?: number;
+  };
+  materials?: {
+    waiting: number;
+    oldest: string | null;
+    retry_at: string | null;
+    blocked_by?: string;
+  };
+}
+
+export interface FailedMaterialSample {
+  id: number;
+  source_type: string;
+  occurred_at: string | null;
+  retry_at: string | null;
+  version: number;
+}
+
+export interface FailedMaterialsResponse {
+  pending: number;
+  done: number;
+  failed: number;
+  ignored: number;
+  failed_samples: FailedMaterialSample[];
+}
+
+export interface OrganizeRetryResponse {
+  operation_id: string;
+  material_id: number;
+  state: "queued" | "running" | "completed" | "failed" | "unavailable" | string;
+  replayed: boolean;
+}
+
+export interface FeatureComponentState {
+  selected: boolean;
+  reason?: "off" | "explicit" | "auto" | "scene" | "dependency" | string;
+  installed: boolean;
+  extra: string;
+  state?: "off" | "missing_runtime" | "unconfigured" | "standby" | "running" | "degraded" | "error" | string;
+  last_error?: string;
+  recovery?: string;
+  configured?: boolean;
+  loaded?: boolean;
+  worker?: boolean;
+  enabled?: boolean;
+}
+
+export interface FeaturePreparePlan {
+  changes: Record<string, unknown>;
+  semantic: boolean;
+  missing: string[];
+  extras: string[];
+  download_bytes: number | null;
+  free_bytes: number;
+  outbound: string[];
+  restart: string[];
+  models: string[];
+  docker: boolean;
+  instructions?: string;
+  settings_version: string;
+  version: string;
+}
+
+export interface FeaturePrepareJob {
+  operation_id?: string;
+  version?: string;
+  settings_version?: string;
+  args?: { scenes?: string[]; enabled?: string[]; semantic?: boolean };
+  restart?: string[];
+  state?: "queued" | "preparing" | "applying" | "completed" | "cancelled" | "interrupted" | "failed" | string;
+  reason?: string;
+  restart_needed?: string[];
+  applied_version?: string;
+  cancel_requested?: boolean;
+}
+
+export interface FeatureState {
+  scenes: string[];
+  enabled: string[];
+  narrators: string[];
+  insights: boolean;
+  recommended?: Record<string, string[]>;
+  requires?: Record<string, string[]>;
+  devices: Array<{ id: string; name: string }>;
+  components: Record<string, FeatureComponentState>;
+  routes: Record<string, { configured: boolean; local: boolean; host: string; model: string }>;
+  desired_routes?: Record<string, { configured: boolean; local: boolean; host: string; model: string }>;
+  effective_scenes?: string[];
+  restart_required?: boolean;
+  settings_version?: string;
+  preparation?: FeaturePrepareJob;
+}
+
+export interface AgentGrantItem {
+  name: string;
+  client: string;
+  scopes: string[];
+  created_by_me: boolean;
+  sync_policy: SyncPolicy;
+  version: string;
+  expires_at: string | null;
+  paused_until: string | null;
+  project_restricted: boolean;
+}
+
+export interface GeneralUpdateResponse {
+  ok?: boolean;
+  restart_needed?: string[];
+  settings_version: string;
+  desired: SettingsResponse["general"];
+  effective: SettingsResponse["general"] | null;
+  mode: "serve" | "config_only" | string;
 }

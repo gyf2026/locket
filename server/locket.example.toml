@@ -7,6 +7,7 @@ timezone = ""                 # 空 = 系统时区,例如 "Asia/Shanghai"
 
 # 新安装可设 scenes = ["agent"] 仅保留核心。auto 兼容已有录音与目录设置。
 [features]
+insights = true               # 主动洞察，关闭后停用洞察工具和项目交接线索
 scenes = ["auto"]             # agent、meetings、library、conversation、companion，可多选
 enabled = []                  # 手动保留 transcription、mic、devices、voiceprint、images
 narrators = []                # 默认不启用 TTS。例 ["desktop", "esp32:02:00:00:00:00:01"]

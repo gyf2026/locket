@@ -1,4 +1,4 @@
-"""跨 Agent 上下文层:材料 → 事实 → 依据,外加实体与对象解析。设计见 docs/MCP_CONTEXT_DESIGN.zh-CN.md。"""
+"""跨 Agent 上下文层:材料 → 事实 → 依据,外加实体与对象解析。接口见 docs/API_CONTRACT.md 第 8 节。"""
 
 from __future__ import annotations
 

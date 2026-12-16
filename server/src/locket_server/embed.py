@@ -286,6 +286,9 @@ class SemanticSearch:
     def embed(self, texts: Sequence[str]) -> np.ndarray:
         if not self.ready():
             raise RuntimeError("语义检索未就绪")
+        if self._injected is not None and self._local_proxy is None:
+            with self._resource.use() as encoder:
+                return checked_vectors(encoder.embed(texts), len(texts))
         return checked_vectors(self.embedder.embed(texts), len(texts))
 
     def ready(self) -> bool:
@@ -367,7 +370,7 @@ class SemanticSearch:
     def query(self, text: str, limit: int | None = QUERY_TOP, *, allowed: set[int] | None = None) -> list[tuple[int, float]]:
         """相似度不低于阈值的记忆 id 和分数,从高到低。未就绪时返回空列表。"""
         with self._lock:
-            if not self.ready() or self._indexing.locked() or not text.strip():
+            if not self.ready() or not text.strip():
                 return []
             encoder = self.embedder
             if allowed is not None and not allowed:

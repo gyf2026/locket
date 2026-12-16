@@ -85,6 +85,10 @@ interface FactHit {
   conflict_of?: number;
   duplicate_of?: number;
   topic_key?: string;
+  requirement_status?: "current" | "historical" | "review";
+  condition?: string;
+  expressed_at?: string;
+  review_reason?: string;
   entities: EntityRef[];
   evidence_ids: number[];
 }
@@ -146,6 +150,10 @@ interface HandoffResponse {
   gaps?: Array<{ type: string; detail: string }>;
   goal?: FactHit[];
   decisions?: FactHit[];
+  requirements?: FactHit[];
+  next_requirement_offset?: number | null;
+  failed_attempts?: FactHit[];
+  verification?: FactHit[];
   blockers?: FactHit[];
   next?: FactHit[];
   recent_progress?: FactHit[];
@@ -449,6 +457,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const [showAdd, setShowAdd] = useState(false);
   const [newType, setNewType] = useState<string>("note");
   const [newStatement, setNewStatement] = useState("");
+  const [newProject, setNewProject] = useState("");
   const [newEntities, setNewEntities] = useState("");
   const [newDueAt, setNewDueAt] = useState("");
   const [newSensitive, setNewSensitive] = useState(false);
@@ -595,19 +604,25 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   }, [showError]);
 
   const loadHandoff = useCallback(
-    async (pid: number | null, silent = false) => {
+    async (pid: number | null, silent = false, offset = 0) => {
+      const request = ++handoffRequest.current;
       if (!pid) {
         setHandoff(null);
+        setHandoffLoading(false);
         return;
       }
-      const request = ++handoffRequest.current;
       if (!silent) setHandoffLoading(true);
       try {
-        const res = await apiGet<HandoffResponse>(`/api/admin/context/handoff?entity_id=${pid}`);
+        const res = await apiGet<HandoffResponse>(`/api/admin/context/handoff?entity_id=${pid}&requirement_offset=${offset}`);
         if (request !== handoffRequest.current) return;
-        setHandoff(res);
+        setHandoff(prev => {
+          if (!offset || prev?.project?.id !== res.project?.id) return res;
+          const combined = [...(prev?.requirements ?? []), ...(res.requirements ?? [])];
+          return { ...res, requirements: Array.from(new Map(combined.map(f => [f.id, f])).values()) };
+        });
       } catch (err) {
         if (request !== handoffRequest.current) return;
+        setHandoff(null);
         showError(err);
       } finally {
         if (request === handoffRequest.current) setHandoffLoading(false);
@@ -1044,11 +1059,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       const { fact_id } = await apiPost<{ fact_id: number }>("/api/admin/context/fact", {
         type: newType,
         statement: newStatement.trim(),
-        entities: ents,
+        entities: newProject.trim() ? [{ kind: "project", name: newProject.trim() }, ...ents] : ents,
         due_at: newDueAt.trim() || undefined,
         sensitivity: newSensitive ? "sensitive" : "normal",
       });
       setNewStatement("");
+      setNewProject("");
       setNewEntities("");
       setNewDueAt("");
       setNewSensitive(false);
@@ -1229,8 +1245,43 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
           </div>
         ) : (
           <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
-            {factDisplayText(fact, t("暂无整理后的摘要"))}
+            {fact.requirement_status ? fact.statement : factDisplayText(fact, t("暂无整理后的摘要"))}
           </p>
+        )}
+
+        {!isEditing && fact.requirement_status && (
+          <div className="space-y-2 text-xs text-[var(--text-muted)]">
+            <Badge tone={fact.requirement_status === "review" ? "warn" : "neutral"}>
+              {fact.requirement_status === "current" ? t("当前要求") :
+                fact.requirement_status === "historical" ? t("历史要求") : t("要求待核对")}
+            </Badge>
+            <span className="ml-2 break-all">{fact.topic_key}</span>
+            {fact.expressed_at && <p>{fact.condition} · {t("原话时间")} {fmtTime(fact.expressed_at, lang)} · {fact.review_reason}</p>}
+            {fact.requirement_status === "review" && ["proposed", "confirmed", "disputed"].includes(fact.state) &&
+              <details>
+                <summary className="cursor-pointer text-[var(--accent)]">{t("核对原话与适用条件")}</summary>
+                <form className="mt-2 grid gap-2" onSubmit={async e => {
+                  e.preventDefault();
+                  const data = new FormData(e.currentTarget);
+                  try {
+                    await apiPost("/api/admin/context/requirement/review", {
+                      fact_id: fact.id, project_id: fact.entities.find(e => e.kind === "project")?.id,
+                      expected: fact.statement, condition: data.get("condition"),
+                      expressed_at: new Date(String(data.get("time"))).toISOString(), reason: data.get("reason"),
+                    });
+                    invalidateFactCache(fact.id);
+                    if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId, true);
+                    else await loadFacts(factsQueryRef.current, "", false, true);
+                  } catch (err) { showError(err); }
+                }}>
+                  <p>{t("只核对一条要求。相同项目、主题和条件下，较新的原话将替代旧要求。兼容条款请分开填写。")}</p>
+                  <label>{t("原话时间（本机时区）")}<input name="time" type="datetime-local" step="0.001" required className="lk-input mt-1 w-full" /></label>
+                  <label>{t("适用条件")}<input name="condition" maxLength={100} required defaultValue={fact.condition} className="lk-input mt-1 w-full" /></label>
+                  <label>{t("核对依据或变更原因（随事实共享）")}<input name="reason" maxLength={500} required className="lk-input mt-1 w-full" /></label>
+                  <Button type="submit" size="sm" variant="primary">{t("保存核对结果")}</Button>
+                </form>
+              </details>}
+          </div>
         )}
 
         {fact.state === "merged" && (
@@ -1269,10 +1320,10 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             </Button>
             {(fact.state === "proposed" || fact.state === "disputed") && (
               <>
-                <Button size="sm" variant="primary" onClick={() => void handleConfirmFact(fact.id, "confirm")}>
+                {!fact.requirement_status && <Button size="sm" variant="primary" onClick={() => void handleConfirmFact(fact.id, "confirm")}>
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("确认")}</span>
-                </Button>
+                </Button>}
                 <Button size="sm" onClick={() => void handleConfirmFact(fact.id, "reject")}>
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("驳回")}</span>
@@ -1546,6 +1597,13 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                     onChange={(e) => setNewDueAt(e.target.value)}
                   />
                 </div>
+                <input
+                  className="lk-input w-full text-xs"
+                  aria-label={t("项目名称（可选，可填新项目）")}
+                  placeholder={t("项目名称（可选，可填新项目）")}
+                  value={newProject}
+                  onChange={(e) => setNewProject(e.target.value)}
+                />
                 <textarea
                   className="lk-input w-full min-h-[64px] text-sm"
                   placeholder={t("一句话记录事实（默认以用户本人确认状态保存）")}
@@ -1791,6 +1849,9 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               {(
                 [
                   ["goal", t("目标")],
+                  ["requirements", t("要求与纠正")],
+                  ["failed_attempts", t("失败与否定原因")],
+                  ["verification", t("验证记录")],
                   ["blockers", t("阻塞")],
                   ["next", t("下一步")],
                   ["decisions", t("有效决定")],
@@ -1799,7 +1860,9 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                   ["completed", t("近期完成")],
                 ] as const
               ).map(([key, title]) => {
-                const list = handoff[key] || [];
+                const highlighted = key === "decisions" || key === "disputed" ? handoff.requirements
+                  : key === "recent_progress" ? [...(handoff.failed_attempts ?? []), ...(handoff.verification ?? [])] : [];
+                const list = (handoff[key] ?? []).filter(fact => !highlighted?.some(h => h.id === fact.id));
                 if (list.length === 0) return null;
                 return (
                   <div key={key} className="space-y-2">
@@ -1807,6 +1870,10 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                       {title} ({list.length})
                     </h2>
                     <div className="space-y-2">{list.filter((fact) => !isHidden(`fact:${fact.id}`)).map(renderFactCard)}</div>
+                    {key === "requirements" && handoff.next_requirement_offset != null &&
+                      <Button size="sm" onClick={() => void loadHandoff(selectedProjectId, true, handoff.next_requirement_offset ?? 0)}>
+                        {t("加载更多要求")}
+                      </Button>}
                   </div>
                 );
               })}

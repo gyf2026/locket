@@ -28,7 +28,7 @@ For example, after one assistant reports a design decision and Locket organizes 
 | Area | Current Support |
 |---|---|
 | **OS & Deployment** | **macOS** (Apple Silicon / Intel native), **Windows 11** (native logon background service without console window), **Linux** (systemd user service), **Docker** (cross-platform compose deployment) |
-| **Releases & Auto-Update** | Official GitHub Releases starting at **`v1.0.0`**. Native deployments check GitHub every 6h and support **one-click update** in the TopBar / **System** page (SHA-256 verification, automatic DB backup, rollback on failure; preserves `data/`, `locket.toml`, `.env`, `.venv/`, local models; optional mirror prefix). Docker deployments display the `docker compose` upgrade command. |
+| **Releases & Auto-Update** | Official GitHub Releases starting at **`v1.0.0`**. Native deployments check GitHub every 6h and support **one-click update** in the TopBar / **System** page (SHA-256 verification, pre-update backup, retained rollback snapshots; preserves `data/`, `locket.toml`, `.env`, `.venv/`, local models; optional mirror prefix). Docker deployments display the `docker compose` upgrade command. |
 | **Audio Inputs** | Laptop mic (`sources.mic.auto_start` defaults to `false`, opt-in), phone browser (QR code over HTTPS), xiaozhi official firmware & ESP32-S3 Cube recording firmware, custom PCM WebSocket (`/ws/audio`), audio file ingestion; supports simultaneous sources, **per-input pause**, and **automatic overlap deduplication** (`heard_by`) |
 | **Speech & Voiceprint** | On-demand local ASR from the Speech Recognition page: **SenseVoiceSmall-int8** (Mandarin/Cantonese/English/Japanese/Korean) or **Faster Whisper** models, plus opt-in cloud ASR; local **CAM++** speaker recognition with both general and device-specific voice samples |
 | **Models & search** | Use compatible local or cloud language models by task. Keyword search works independently. Semantic search accepts the recommended encoder or a compatible local ONNX directory. |
@@ -39,9 +39,9 @@ For example, after one assistant reports a design decision and Locket organizes 
 
 - **Check evidence on demand.** Search existing facts by project, person or date. Keyword lookup works independently. Organizing new material and answering questions require a configured language model.
 - **Choose where data goes.** Local transcription runs on the server. Uploading recordings to a remote server transfers audio off the recording device. Cloud transcription, language processing and narration require consent. Raw audio defaults to 24 hours of retention, with exceptions for saved and failed clips.
-- **One MCP, live configuration sync.** Each agent has its own scoped token. When you update **Global Agent Instructions**, per-agent prompts, or sync policies in the console, connected clients automatically discover the update via `_locket_update`, `policy_version`, and `pending_actions` on their next session or tool call—no re-pasting prompts required.
+- **Live policy updates.** Each Agent has a scoped token. The server signals changes through `_locket_update`. Clients can check `policy_version` and `pending_actions` without recreating the connection.
 - **On-demand reads on first connection.** Agents without baseline access query only what the current task needs. Connections with write scopes get a separate one-time task to report missing local items completed within the connection’s backfill window (30 days by default). Grant `sync:initial` for one baseline. The server removes it on acknowledgement. Existing `admin` grants still work.
-- **Pick up where you left off.** `get_handoff` resolves repository fingerprints, and the context layer enforces `event_at` vs. `due_at` ordering so backfills never overwrite newer decisions and resolves entities deterministically without LLMs on the read path (`ambiguous` / `unmatched` candidates instead of guessing).
+- **Resume a project.** `get_handoff` resolves repository fingerprints without calling a language model. Review one requirement at a time in the console. Handoffs distinguish owner-reviewed current requirements from items awaiting review. Check conditions before retrying a previously failed approach. See [handoff fields](docs/API_CONTRACT.md#开发项目交接).
 - **Check facts against their sources.** Ordinary reports enter the organization queue. Accepted structured items from project-restricted connections become proposals directly. Check the origin and evidence before treating a fact as personally confirmed.
 - **Choose inputs and outputs independently.** Recording, speaker identification, directory metadata and narration are separate options. Pairing a recorder leaves narration off.
 
@@ -53,7 +53,7 @@ For example, after one assistant reports a design decision and Locket organizes 
 - **Console.** Configure recording devices, network access, transcription, voiceprints, organization models and rules, Agent connections, backups, and updates. The web interface supports English and Chinese.
 - **Granular MCP Permission Model**:
   - Independent `read` / `write` scopes across `profile`, `work`, `commitments`, `memory`, and `transcript`.
-  - Independent sensitive data scopes (`sensitive:write`, `sensitive:read`, `sensitive:edit`, all off by default); sensitive facts are never hidden from the owner in the web UI (tagged only).
+  - Independent sensitive data scopes (`sensitive:write`, `sensitive:read`, `sensitive:edit`, off by default for ordinary connections); sensitive facts are never hidden from the owner in the web UI (tagged only).
   - **Access & activity** lets you limit an Agent to selected projects, restrict individual facts, pause or expire credentials, and review MCP activity and grant changes. Capabilities such as fact review, project management, and device management can be delegated separately.
   - Split deletion safety: `delete:own` (records created by the token) vs. `admin` + `delete:any` (records from any source, after explicit user confirmation).
   - Automatic server-side redaction scrubs API keys, Bearer tokens, credentialed URLs, private keys, and long code blocks before writing MCP records.
@@ -63,15 +63,28 @@ For example, after one assistant reports a design decision and Locket organizes 
   - **Management tools** cover settings, organization rules, devices, individual failed materials, memory revisions, commitments, and Agent grants. The available tools depend on the connection's current grants. Credential rotation and revocation are limited to the creator or owner.
 - **Cross-Platform Export & Import**: Migrate memories, transcripts, voiceprint samples, and system settings as UTF-8 JSON archives between macOS, Windows, and Linux via **System → Import & Export**.
 
-Live capture supports audio. Directory indexing reads JPEG and PNG metadata. MCP image uploads, visual content recognition and video capture are unavailable.
+### Share a reference with the next assistant
+
+For example, a second assistant can check the design reference behind a client decision. Choose how the service receives the image.
+
+- **Keep the file in place.** Register a directory and scan it manually. Grant access to events and, when needed, originals.
+- **Submit a copy.** With image processing enabled, eligible agents can use `submit_reference` to store a JPEG or PNG, describe its origin and link a visible fact. Optional OCR runs in the background. Check `ocr_state` in `list_input_events` for the result. Submission and read access are separate.
+
+Project handoffs group explicitly tagged requirements, failed attempts and verification records separately from recent updates. Use `locket features --no-insights` to turn off proactive clues across HTTP and stdio, and `locket features --insights` to restore them.
+
+Project handoffs can include authorized evidence and clues about commitments, preferences or conflicts. Reviewing a clue does not authorize an external action. See the [API contract](docs/API_CONTRACT.md). Visual Q&A, semantic image search and live camera capture are unavailable.
 
 ## Quick Start (No Hardware Needed)
 
 ### Connect an agent without recording
 
-1. Install the core service with the [native installer](#native-backend-installer) or [from source](#backend-install-from-source-git). Skip recording components and model downloads if you do not need them.
-2. Create a connection with the permissions needed for the task. Check `get_my_permissions`, then use `get_handoff` to resume an existing project.
-3. To turn new reports into facts, configure a local or approved cloud language model. A `pending` response confirms receipt only.
+1. Install the core service with the [native installer](#native-backend-installer) or [from source](#backend-install-from-source-git). Configure a local or approved cloud language model for memory organization and summaries. Recording components are optional.
+2. Grant each agent its own permissions. The tool list follows current grants and puts common tools first. Check identity and sync policy with `get_my_permissions`. Use `get_handoff` when resuming a project.
+3. When authorized, use separate `report` items for user requirements and actual progress. `pending` confirms receipt. `organizer_model` reports the latest extraction status. Existing facts remain readable if inference fails.
+
+Owners can select or create a project when creating a connection. Edit a connection to check successful calls under the current grant. If a stdio report returns `waiting_for=serve`, check the background service before doing anything else. The report is already stored.
+
+In the material rules editor, customize **Project organization and consolidation** or choose **Update organizer rules** and **Update MCP guidance** independently. Updates fetch JSON from Locket’s main branch and keep local overrides. Restoring repository defaults clears material rule overrides. Reporting and handoff guidance and supported topic aliases refresh with policy. New tools or transport changes still require backend support.
 
 ### Local use with Locket Recorder
 
@@ -86,6 +99,8 @@ Live capture supports audio. Directory indexing reads JPEG and PNG metadata. MCP
 3. To connect a desktop recorder, go to **Console → Recording & Devices → Add Mac** or **Add Windows**, select the reachable address, and generate a one-time pairing link. Paste it into **Connect to another device** in Locket Recorder. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
 
 ### Native backend installer
+
+**Coming from v1.6.4? Skip the old console update and follow the [fresh installation instructions](docs/REINSTALL-1.7.0.md). You will need to configure Locket again.**
 
 Use this route for a standalone server, a Linux desktop, or a command-line installation.
 
@@ -161,6 +176,12 @@ Narration defaults to off. Enable the console or individual approved ESP32 devic
 - **Facts & evidence layer** uses `query_facts` and `get_handoff` without calling an LLM on the read path; `report` submits structured facts or freeform text for background organization.
 - In **Journal → Organization settings → Memory model rules**, edit the built-in guidance for summaries, profiles, recent focus, and commitment review. Saving takes effect on the next run. **Restore repository rules** fetches the latest rules on the official `main` branch. A failed fetch preserves the saved rules.
 
+## Health and component setup
+
+With explicit scenes, `locket doctor` checks the selected features. Use `locket doctor --full` for wider diagnostics. Unrestricted agents with `system:read` or `admin` can inspect `get_health` and acknowledge or snooze individual alerts. Desktop notifications require opt-in for the session.
+
+Administrators can preview runtime dependencies with `plan_components`. The owner starts installation through the [management API](docs/API_CONTRACT.md). Native updates verify the package checksum and test the candidate before switching. After a restart, check the operation ID and running version. Startup failures may need manual recovery.
+
 ## Releases & Online Updates
 
 - **Official release channel**: Checks GitHub Releases every 6 hours (skipping drafts and pre-releases). Sends only read-only public requests with zero personal, device, or usage telemetry.
@@ -169,6 +190,8 @@ Narration defaults to off. Enable the console or individual approved ESP32 devic
 - **Docker.** If you deploy a prebuilt image, pull that image and recreate the service. If you use this repository's Compose file, update your checkout and run `docker compose up -d --build`.
 
 ## Connect an Agent (MCP)
+
+For a trusted administrator, select the management preset or use `locket connect add codex --manager`. This selects all delegable scopes, including sensitive records and deletion across sources. Review the scope list before saving. Existing tokens retain their grants. Use the separate [administration skill](skills/locket-admin/SKILL.md) with the owner's configured HTTPS endpoint and a dedicated admin token. This does not enable public access or require SSH.
 
 ### One-click & universal setup
 
@@ -186,7 +209,7 @@ Without a browser (e.g., Docker), manage connections via CLI (`docker compose ex
 1. **First connection.** Agents read on demand by default. If a connection has `sync:initial` or `admin` and receives an `initial_full_sync` action, the Agent pulls baseline data within its granted read scopes.
 2. **Confirm transition**: Once finished, the Agent calls `ack_sync_status(mode="initial_full", initial_sync_completed=True)` so Locket records `initial_sync_completed_at`, `initial_sync_scopes`, and baseline `last_sync_cursor` (shown as **Incremental sync** in the console).
 3. **Local history backfill.** The separate `initial_history_backfill` action lists the configured time window and authorized write categories. Set the number of days when creating or editing the connection (default 30). Review locally completed items and report missing non-sensitive summaries. Confirm completion with `ack_sync_status(mode="initial_history_backfill")`.
-4. **Ongoing incremental sync & live config discovery**: Subsequent runs operate incrementally via `sync_policy` (`recommended_since` lookback window, per-turn `turn` updates, scheduled `digest` catch-ups, or automatic profile observations). Whenever console global rules, agent prompts, or sync rules change, connected clients receive `_locket_update` on their next tool call and refresh `instructions` + `pending_actions` automatically.
+4. **Incremental sync.** Follow `sync_policy` and its `recommended_since` window. When a tool returns `_locket_update`, refresh `instructions` and `pending_actions`. The connected client handles scheduling and acknowledges completed actions.
 
 ### Token lifecycle, console password, backups & encryption
 
@@ -236,7 +259,7 @@ uv run --no-sync locket backup --restore "./backup.sqlite3" --into "./locket-res
 LOCKET_DATA_DIR="./locket-restored" uv run --no-sync locket serve --no-browser
 ```
 
-On Windows PowerShell, set `$env:LOCKET_DATA_DIR = "./locket-restored"` before starting. Stop any old instance using the same port. The snapshot includes transcripts, memories and projects. Move original audio, service configuration and model files separately.
+On Windows PowerShell, set `$env:LOCKET_DATA_DIR = "./locket-restored"` before starting. Stop any old instance using the same port. Starting in v1.7.0 snapshots include transcripts, memories, projects and currently indexed managed images. Back up audio, external originals, encryption keys, configuration and models separately. Check paths, re-enable sources and grant access again after restoring.
 
 ## Docker
 

@@ -125,6 +125,12 @@ export const SENSITIVE_SCOPES = [
   "sensitive:edit",
 ] as const;
 
+export const DELEGATED_SCOPES = ["sync:initial", "review:manage", "project:manage", "device:manage", "system:read"];
+export const MANAGER_SCOPES = [
+  ...INFO_CATEGORIES.flatMap(category => [category + ":read", category + ":write"]),
+  ...SENSITIVE_SCOPES, ...DELEGATED_SCOPES, "delete:own", "delete:any", "admin",
+];
+
 export interface PermissionPreset {
   id: string;
   label: string;
@@ -162,19 +168,8 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
   {
     id: "admin",
     label: "管理",
-    description: "完整读写并可管理 Locket 设置与接入（删除他人记录需额外勾选高敏权限）",
-    scopes: [
-      "profile:read",
-      "profile:write",
-      "work:read",
-      "work:write",
-      "commitments:read",
-      "commitments:write",
-      "memory:read",
-      "memory:write",
-      "delete:own",
-      "admin",
-    ],
+    description: "默认授予全部可委派权限，含敏感数据和跨来源删除，可逐项取消",
+    scopes: MANAGER_SCOPES,
   },
 ];
 

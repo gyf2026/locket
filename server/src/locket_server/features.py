@@ -1,5 +1,5 @@
 """First-party feature graph. A selection never grants capture, sharing or cloud consent."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.util import find_spec
 import re
 
@@ -17,6 +17,7 @@ class Selection:
     scenes: tuple[str, ...] = ("auto",)
     enabled: tuple[str, ...] = ()
     narrators: tuple[str, ...] = ()
+    insights: bool = True
 
     @classmethod
     def parse(cls, raw, registry: PluginRegistry | None = None):
@@ -25,7 +26,10 @@ class Selection:
             if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
                 raise ValueError(f"features.{field} 需要字符串列表")
             return tuple(dict.fromkeys(values))
-        chosen = cls(names("scenes"), names("enabled"), names("narrators"))
+        insights = raw.get("insights", True)
+        if not isinstance(insights, bool):
+            raise ValueError("features.insights 需要布尔值")
+        chosen = cls(names("scenes"), names("enabled"), names("narrators"), insights)
         if chosen.scenes != ("auto",) and set(chosen.scenes) - SCENES.keys():
             raise ValueError("未知场景")
         known = (registry or default_registry()).requires_map()
@@ -73,7 +77,7 @@ def configured(cfg, registry: PluginRegistry | None = None):
         return cfg.features.resolve(cfg, existing_images=existing, registry=registry)
 
 
-class ImageSelection:
+class LiveSelection:
     """Refresh disk changes without reloading unrelated running components."""
     def __init__(self, cfg, store):
         from .settings import config_target
@@ -102,9 +106,19 @@ class ImageSelection:
         except (OSError, ValueError, TypeError):
             return None
 
-    def __call__(self):
+    def enabled(self, name):
         cfg = self.current()
-        return cfg is not None and "images" in resolve(cfg, self.store)
+        if cfg is None:
+            return False
+        if name == "insights":
+            return cfg.features.insights
+        return name in resolve(cfg, self.store)
+
+    def __call__(self):
+        return self.enabled("images")
+
+
+ImageSelection = LiveSelection
 
 
 class _FallbackAdmin:
@@ -125,12 +139,18 @@ def runtime_report(rt, fallback=None):
     from . import model_routes
     reg = getattr(rt, "registry", None) or default_registry()
     cfg = rt.cfg
-    desired = rt.images_enabled.current()
+    desired = rt.live_features.current()
     report = describe(desired or cfg, resolve(desired or cfg, rt.store, rt.injected_asr, registry=reg), registry=reg)
-    report["restart_required"] = desired is None or desired.features != cfg.features
+    report["restart_required"] = desired is None or replace(
+        desired.features, insights=cfg.features.insights
+    ) != cfg.features
     report["devices"] = [{"id": "esp32:" + d.device_id, "name": d.name}
                          for d in rt.store.list_devices(approved_only=True)]
     report["routes"] = model_routes.describe(cfg)
+    if getattr(rt, "admin", None) and hasattr(rt.admin, "settings_version"):
+        report["settings_version"] = rt.admin.settings_version()
+    report["effective_scenes"] = list(cfg.features.scenes)
+    report["desired_routes"] = model_routes.describe(desired or cfg)
     view = _RuntimeView(rt, fallback) if (
         fallback is not None and getattr(getattr(rt, "admin", None), "_embedder", None) is None
     ) else rt
@@ -149,6 +169,8 @@ def runtime_report(rt, fallback=None):
             item["state"] = "off"
         elif not item["installed"]:
             item.update(state="missing_runtime", recovery=plugin.recovery or "locket features --install")
+        elif item.get("last_error"):
+            item["state"] = "degraded" if item.get("worker") or item.get("loaded") else "error"
         elif item.get("configured") is False:
             item["state"] = "unconfigured"
         else:
@@ -157,7 +179,6 @@ def runtime_report(rt, fallback=None):
 
 
 def file_config(cfg):
-    from dataclasses import replace
     if cfg.features.scenes == ("auto",):
         return replace(cfg, features=replace(cfg.features, enabled=(*cfg.features.enabled, "transcription")))
     return cfg
@@ -202,11 +223,13 @@ def describe(cfg, active, registry: PluginRegistry | None = None):
             "extra": extra(cfg, name, registry=reg),
         }
     return {"scenes": selection.scenes, "enabled": selection.enabled, "narrators": selection.narrators,
-            "recommended": SCENES, "requires": requires_map, "components": components}
+            "insights": selection.insights, "recommended": SCENES, "requires": requires_map, "components": components}
 
 
 def configure(sub):
+    from argparse import BooleanOptionalAction
     parser = sub.add_parser("features", help="查看或替换场景、附加功能和播报终端")
+    parser.add_argument("--insights", action=BooleanOptionalAction, help="启停主动洞察")
     parser.add_argument("--scenes", nargs="*", choices=list(SCENES))
     parser.add_argument("--enable", nargs="*", choices=list(default_registry().requires_map()))
     parser.add_argument("--narrators", nargs="*", help="desktop 或 esp32:设备ID，留空关闭所有播报")
@@ -219,7 +242,8 @@ def run(args, cfg):
     import json
     from .settings import config_target, patch_config
     changes = {"features." + key: value for key, value in (
-        ("scenes", args.scenes), ("enabled", args.enable), ("narrators", args.narrators)
+        ("scenes", args.scenes), ("enabled", args.enable), ("narrators", args.narrators),
+        ("insights", args.insights),
     ) if value is not None}
     path = config_target(cfg)
     if args.install or args.semantic_runtime:
@@ -230,25 +254,29 @@ def run(args, cfg):
     from .model_routes import describe as routes
     report = describe(cfg, configured(cfg))
     report["routes"] = routes(cfg)
-    report["restart_required"] = bool(changes or args.install or args.semantic_runtime)
+    report["restart_required"] = bool(changes.keys() - {"features.insights"} or args.install or args.semantic_runtime)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 
-def install(cfg, *, semantic=False):
-    """Called only from explicit local CLI. Preserve unrelated packages and shared runtimes."""
+def runtime_extras(cfg, active, *, semantic=False):
+    extras = {extra(cfg, name) for name in active} - {""}
+    if semantic:
+        extras.add("semantic")
+    if "sensevoice" in extras:
+        extras.difference_update({"voice", "asr"})
+    return tuple(sorted(extras))
+
+
+def install(cfg, *, semantic=False, extras=None, cancel=None):
+    """Install only after local CLI selection or owner approval, preserving unrelated runtimes."""
     import shutil
     import subprocess
     import sys
     from pathlib import Path
 
-    active = configured(cfg)
-    extras = {extra(cfg, name) for name in active} - {""}
-
-    if semantic:
-        extras.add("semantic")
-    if "sensevoice" in extras:
-        extras.discard("voice")
+    if extras is None:
+        extras = runtime_extras(cfg, configured(cfg), semantic=semantic)
     if not extras:
         return
     uv = shutil.which("uv")
@@ -260,5 +288,15 @@ def install(cfg, *, semantic=False):
         command.extend(["--extra", item])
     # Verify resolution before touching the environment.
     for flags in (["--dry-run"], []):
-        if subprocess.run([*command, *flags], check=False).returncode:
-            raise ValueError("依赖安装失败，未写入新配置")
+        if cancel is not None and cancel.is_set():
+            return
+        try:
+            import os
+            env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(root / ".venv")}
+            subprocess.run([*command, *flags], env=env, check=True, timeout=900)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("依赖安装失败，未写入新配置") from exc
+    from importlib import invalidate_caches
+    invalidate_caches()
+    if any(find_spec(module) is None for item in extras for module in PACKAGES[item]):
+        raise ValueError("组件依赖仍不可用，未写入新配置")

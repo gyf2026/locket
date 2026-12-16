@@ -239,6 +239,7 @@ test("backend update supports local loopback and remote console_token, rejects m
       ok: true,
       status: 200,
       json: async () => ({
+        operation: { operation_id: "job", state: "verified" },
         current_version: "1.0.19",
         latest_version: "1.0.19",
         available: false,
@@ -248,6 +249,7 @@ test("backend update supports local loopback and remote console_token, rejects m
     };
   }, remoteWithConsole);
   assert.equal(pollRes.current_version, "1.0.19");
+  assert.equal(pollRes.operation.operation_id, "job");
 });
 
 test("desktop main and health check keep zero background update probes", () => {

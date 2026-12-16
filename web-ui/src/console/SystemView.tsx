@@ -1,5 +1,6 @@
+import { updateResult, type UpdateAttempt } from "../lib/updateResult";
 import { ConsoleLoadError } from "./ConsoleLoadError";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArrowRight,
@@ -19,17 +20,18 @@ import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { CheckboxRow } from "../components/CheckboxRow";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { usePasswordPrompt } from "../components/PasswordPrompt";
 import { useViewActive } from "../components/KeepAlive";
-import { SegmentedControl } from "../components/SegmentedControl";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { Switch } from "../components/Switch";
 import { EmptyState } from "../components/EmptyState";
+import { UnderlineTabs } from "../components/UnderlineTabs";
 import { useI18n } from "../i18n";
-import { apiDownloadBlob, apiGet, apiPost, archiveRequest, isLoopbackOrigin } from "../lib/api";
+import { apiDownloadBlob, apiGet, apiPost, archiveRequest, isLoopbackOrigin, isVersionConflict } from "../lib/api";
 import { fmtBytes, fmtTime, kindLabel, parseNumber, todayStr } from "../lib/format";
 import type {
   ArchiveImportResult,
@@ -38,7 +40,10 @@ import type {
   BackupItem,
   DoctorCheckItem,
   DoctorReport,
+  GeneralUpdateResponse,
+  HealthResponse,
   SettingsResponse,
+  StatusResponse,
   TrashItem,
   TrashResponse,
   UpdateStatusResponse,
@@ -46,6 +51,7 @@ import type {
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { CONSOLE_TABS } from "../lib/nav";
 import { navigateTo, resolveLegacyHash, type ParsedRoute } from "../router";
+import { useConsole } from "./ConsoleContext";
 import { useConsoleAction } from "./consoleHelpers";
 
 type SystemTab = "general" | "transfer" | "recovery";
@@ -56,11 +62,7 @@ const ALL_ARCHIVE_SCOPES: ArchiveScope[] = ["memories", "voiceprints", "settings
 const UPDATE_PROGRESS_POLL_MS = 1_200;
 const UPDATE_RESTART_POLL_MS = 5_000;
 const UPDATE_LONG_WAIT_MS = 60_000;
-
-interface UpdateAttempt {
-  previousVersion: string;
-  scope: "all" | "core" | "rules";
-}
+const PREP_ACTIVE_STATES = new Set(["queued", "preparing", "applying"]);
 
 interface UpdateWait {
   startedAt: number;
@@ -79,6 +81,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const { toast, showError } = useToast();
   const pwd = usePasswordPrompt();
   const act = useConsoleAction(live);
+  const { isOwner, session: consoleSession } = useConsole();
   // 保活视图隐藏时不轮询，也不会替用户刷新整页；切回前台后立即补查一次。
   const viewActive = useViewActive();
 
@@ -91,6 +94,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
+  const [healthInfo, setHealthInfo] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -99,6 +103,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [audioHours, setAudioHours] = useState("24");
   const [busyGeneral, setBusyGeneral] = useState(false);
   const [timezone, setTimezone] = useState("");
+  const [generalResult, setGeneralResult] = useState<GeneralUpdateResponse | null>(null);
+  const [generalConflict, setGeneralConflict] = useState(false);
   const [accessSession, setAccessSession] = useState<{ password_set: boolean; can_set_password: boolean }>();
   const [newPassword, setNewPassword] = useState("");
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
@@ -112,7 +118,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     return () => controller.abort();
   }, []);
 
+  const effectiveSession = accessSession ?? consoleSession;
+  const canSetPassword = Boolean(effectiveSession?.can_set_password);
+
   const enablePassword = async () => {
+    if (!isOwner || !canSetPassword) return;
     if (newPassword !== passwordConfirmation) {
       toast(t("两次输入的密码不一致"), true);
       return;
@@ -143,6 +153,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [updateMirror, setUpdateMirror] = useState("");
   const [savingUpdateSettings, setSavingUpdateSettings] = useState(false);
   const [cancelRequested, setCancelRequested] = useState(false);
+  const cancelRequestedRef = useRef(false);
+  const [updateOutcomeError, setUpdateOutcomeError] = useState("");
 
   // Export state
   const [exportScopes, setExportScopes] = useState<ArchiveScope[]>(["memories"]);
@@ -182,6 +194,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     const autostartRequest = apiGet<AutostartStatus>("/api/admin/autostart", AbortSignal.timeout(8_000))
       .then(setAutostart)
       .catch(() => {});
+    const healthRequest = apiGet<HealthResponse>("/api/admin/health?limit=1", AbortSignal.timeout(8_000))
+      .then(setHealthInfo)
+      .catch(() => {});
     const updateRequest = apiGet<UpdateStatusResponse>("/api/admin/update", AbortSignal.timeout(8_000))
       .then((upd) => {
         setUpdateInfo(upd);
@@ -196,27 +211,33 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       setIntervalMin(String(s.general.summarize_interval_minutes));
       setAudioHours(String(s.general.audio_hours));
       setTimezone(s.general.timezone || "");
+      setGeneralConflict(false);
       setLoadFailed(false);
     } catch {
       setLoadFailed(true);
     } finally {
       setLoading(false);
     }
-    await Promise.all([autostartRequest, updateRequest]);
+    await Promise.all([autostartRequest, healthRequest, updateRequest]);
   }, []);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
+  const livePrepState = (live.status as (StatusResponse & { health?: HealthResponse }) | null)?.health?.preparation?.state;
+  const prepState = livePrepState !== undefined ? livePrepState : (healthInfo?.preparation?.state ?? "");
+  const isPreparingComponents = PREP_ACTIVE_STATES.has(prepState);
+
   const updateState = updateInfo?.apply.state;
   const currentVersion = updateInfo?.current_version;
+  const operation = updateInfo?.operation;
   useEffect(() => {
-    if (!applyingUpdate && !cancelRequested && currentVersion && (updateState === "running" || updateState === "restarting")) {
+    if (!applyingUpdate && !cancelRequestedRef.current && currentVersion && (updateState === "running" || updateState === "restarting")) {
       setApplyingUpdate(true);
-      setUpdateAttempt({ previousVersion: currentVersion, scope: "all" });
+      setUpdateAttempt({ operationId: operation?.operation_id, targetVersion: operation?.target, kind: operation?.kind });
     }
-  }, [applyingUpdate, cancelRequested, currentVersion, updateState]);
+  }, [applyingUpdate, currentVersion, updateState, operation]);
 
   useEffect(() => {
     if (updateWait === null || !viewActive) return;
@@ -237,6 +258,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       setUpdateAttempt(null);
       setUpdateWait(null);
       setApplyingUpdate(false);
+      cancelRequestedRef.current = false;
       setCancelRequested(false);
     };
 
@@ -258,33 +280,40 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       controller = new AbortController();
       const requestTimeout = window.setTimeout(() => controller?.abort(), UPDATE_RESTART_POLL_MS);
       try {
-        const next = await apiGet<UpdateStatusResponse>("/api/admin/update", controller.signal);
+        const [nextStatus, next] = await Promise.all([
+          apiGet<StatusResponse>("/api/status", controller.signal),
+          apiGet<UpdateStatusResponse>("/api/admin/update", controller.signal),
+        ]);
         if (disposed) return;
-        if (!next.current_version || !next.apply) {
+        if (!next.current_version || !next.apply || !nextStatus.serve?.running) {
           schedule(true);
           return;
         }
         setUpdateInfo(next);
+        const result = updateResult(updateAttempt, next, nextStatus.serve.version);
         if (next.apply.state === "running" || next.apply.state === "restarting") {
           schedule(next.apply.state === "restarting");
         } else if (next.apply.state === "error") {
           finish();
-        } else if (next.apply.state === "idle" && cancelRequested && !next.last_diff) {
+          setUpdateOutcomeError(next.apply.message ? tb(next.apply.message) : t("更新失败，请检查日志或回退版本。"));
+        } else if (next.apply.state === "idle" && cancelRequestedRef.current && !next.last_diff) {
           finish();
           if (next.apply.message) toast(tb(next.apply.message));
-        } else if (next.apply.state === "idle" && next.last_diff && !next.last_diff.restart_required) {
+        } else if (next.apply.state === "idle" && result === "hot") {
           finish();
           toast(next.apply.message || t("已完成增量热更新（无需重启）"));
           void live.refreshNow();
-          if (next.last_diff.categories?.includes("web")) {
+          if (next.last_diff?.categories?.includes("web")) {
             window.location.reload();
           }
-        } else if (next.apply.state === "idle" && next.current_version !== updateAttempt.previousVersion) {
-          // This reply is from the new server. A hard reload can now fetch the new frontend.
+        } else if (result === "restarted") {
           window.location.reload();
         } else {
           finish();
-          toast(t("服务已恢复，仍在运行 v{0}。请检查更新结果。", next.current_version), true);
+          void live.refreshNow();
+          const message = t("未能核实本次更新或回退。当前版本 v{0}，目标版本 v{1}。请检查更新记录。", nextStatus.serve.version, updateAttempt.targetVersion || "?");
+          setUpdateOutcomeError(message);
+          toast(message, true);
         }
       } catch {
         if (!disposed) schedule(true);
@@ -300,12 +329,17 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       window.clearTimeout(timer);
       controller?.abort();
     };
-  }, [updateAttempt, cancelRequested, viewActive, t, tb, toast]);
+  }, [updateAttempt, viewActive, live, t, tb, toast]);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
+    setUpdateOutcomeError("");
     try {
-      const res = await apiPost<UpdateStatusResponse>("/api/admin/update/check", {});
+      const [res, hl] = await Promise.all([
+        apiPost<UpdateStatusResponse>("/api/admin/update/check", {}),
+        apiGet<HealthResponse>("/api/admin/health?limit=1").catch(() => null),
+      ]);
+      if (hl) setHealthInfo(hl);
       setUpdateInfo(res);
       if (!updateInfo) {
         setUpdateCheckEnabled(res.settings.check_enabled);
@@ -327,38 +361,42 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   };
 
   const handleApplyUpdate = async (scope: "all" | "core" | "rules" = "all") => {
-    if (!updateInfo?.latest_version) return;
-    const previousVersion = updateInfo.current_version;
+    if (!isOwner || isPreparingComponents || !updateInfo?.latest_version) return;
+    const previousId = updateInfo.operation?.operation_id;
+    const targetVersion = updateInfo.latest_version;
     const title =
       scope === "rules"
-        ? t("仅热更新规则与 Skill 到 v{0}", updateInfo.latest_version)
+        ? t("仅热更新 Skill 到 v{0}", targetVersion)
         : scope === "core"
-          ? t("仅更新核心代码到 v{0}", updateInfo.latest_version)
-          : t("一键增量更新到 v{0}", updateInfo.latest_version);
+          ? t("仅更新核心代码到 v{0}", targetVersion)
+          : t("一键增量更新到 v{0}", targetVersion);
     const message =
       scope === "rules"
-        ? t("仅比对并更新规则、Skill 文件（自动刷新本机已接入平台的 Skill 并通知活跃 Agent），无需重启服务。确认继续？")
+        ? t("仅更新 Skill 文件，无需重启。整理规则和 MCP 指引请在规则编辑器中单独更新。确认继续？")
         : scope === "core"
           ? t("仅比对并更新发生变更的核心代码与前端界面（跳过依赖同步），需要重启服务时将在约 {0} 秒/次检查后自动刷新。确认继续？", UPDATE_RESTART_POLL_MS / 1_000)
-          : t("即将增量更新 Locket（跳过未变更文件；仅规则/界面变动时免重启）。如需重启，页面每 {0} 秒检查一次并自动刷新。", UPDATE_RESTART_POLL_MS / 1_000);
+          : t("即将增量更新 Locket（跳过未变更文件；仅 Skill/界面变动时免重启）。如需重启，页面每 {0} 秒检查一次并自动刷新。", UPDATE_RESTART_POLL_MS / 1_000);
     const ok = await confirm({
       title,
       message,
       confirmLabel: scope === "rules" ? t("确认热更新") : t("确认增量更新"),
     });
     if (!ok) return;
+    setUpdateOutcomeError("");
+    cancelRequestedRef.current = false;
+    setCancelRequested(false);
     setApplyingUpdate(true);
     try {
       const res = await apiPost<UpdateStatusResponse>("/api/admin/update/apply", { scope });
       setUpdateInfo(res);
-      setUpdateAttempt({ previousVersion, scope });
+      setUpdateAttempt({ operationId: res.operation?.operation_id, targetVersion, kind: scope });
     } catch (err) {
       if (err instanceof TypeError) {
         // The server may have accepted the update before the response was interrupted.
         const now = Date.now();
         setClock(now);
         setUpdateWait({ startedAt: now, nextCheckAt: now + UPDATE_RESTART_POLL_MS });
-        setUpdateAttempt({ previousVersion, scope });
+        setUpdateAttempt({ previousId, targetVersion, kind: scope });
       } else {
         setApplyingUpdate(false);
         showError(err);
@@ -367,18 +405,22 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   };
 
   const handleCancelUpdate = async () => {
+    if (!isOwner) return;
+    cancelRequestedRef.current = true;
     setCancelRequested(true);
     try {
       const res = await apiPost<UpdateStatusResponse>("/api/admin/update/cancel", {});
       setUpdateInfo(res);
       toast(t("已请求取消更新"));
     } catch (err) {
+      cancelRequestedRef.current = false;
       setCancelRequested(false);
       showError(err);
     }
   };
 
   const handleRollbackUpdate = async () => {
+    if (!isOwner || isPreparingComponents) return;
     const target = updateInfo?.rollback?.version || "?";
     const ok = await confirm({
       title: t("回退到上一版本"),
@@ -387,9 +429,14 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       danger: true,
     });
     if (!ok) return;
-    const previousVersion = updateInfo?.current_version ?? "";
+    let operationId: string | undefined;
+    const targetVersion = updateInfo?.rollback?.version ?? null;
+    setUpdateOutcomeError("");
+    cancelRequestedRef.current = false;
+    setCancelRequested(false);
     try {
       const res = await apiPost<UpdateStatusResponse>("/api/admin/update/rollback", {});
+      operationId = res.operation?.operation_id;
       setUpdateInfo(res);
     } catch (err) {
       if (!(err instanceof TypeError)) {
@@ -401,11 +448,12 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     const now = Date.now();
     setClock(now);
     setUpdateWait({ startedAt: now, nextCheckAt: now + UPDATE_RESTART_POLL_MS });
-    setUpdateAttempt({ previousVersion, scope: "all" });
+    setUpdateAttempt({ operationId, previousId: updateInfo?.operation?.operation_id, targetVersion, kind: "rollback" });
     setApplyingUpdate(true);
   };
 
   const handleSaveUpdateSettings = async () => {
+    if (!isOwner) return;
     setSavingUpdateSettings(true);
     try {
       await act(
@@ -426,7 +474,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     setLoadingRecovery(true);
     try {
       const [bk, tr] = await Promise.all([
-        apiGet<{ items: BackupItem[] }>("/api/admin/backups").catch(() => ({ items: [] })),
+        isOwner
+          ? apiGet<{ items: BackupItem[] }>("/api/admin/backups").catch(() => ({ items: [] }))
+          : Promise.resolve({ items: [] }),
         apiGet<TrashResponse>("/api/admin/trash?limit=30&offset=0").catch(() => ({
           items: [],
           total: 0,
@@ -440,7 +490,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     } finally {
       setLoadingRecovery(false);
     }
-  }, []);
+  }, [isOwner]);
 
   useEffect(() => {
     if (activeTab === "recovery") {
@@ -449,7 +499,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   }, [activeTab, loadRecovery]);
 
   const handleCreateBackup = async () => {
-    if (creatingBackup) return;
+    if (!isOwner || creatingBackup) return;
     setCreatingBackup(true);
     try {
       const res = await apiPost<{ ok: boolean; name: string; items: BackupItem[] }>(
@@ -466,7 +516,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   };
 
   const handleDownloadBackup = async (name: string) => {
-    if (downloadingName) return;
+    if (!isOwner || downloadingName) return;
     setDownloadingName(name);
     try {
       const blob = await apiDownloadBlob(
@@ -557,31 +607,89 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   };
 
   const handleSaveGeneral = async () => {
-    if (busyGeneral) return;
+    if (busyGeneral || !settings) return;
     const interval = parseNumber(intervalMin);
     const hours = parseNumber(audioHours);
     if (interval === null || hours === null) {
       toast(t("请输入有效的数字"), true);
       return;
     }
+    const trimmedTimezone = timezone.trim();
+    const payload: {
+      expected_version?: string;
+      summarize_interval_minutes?: number;
+      audio_hours?: number;
+      timezone?: string;
+    } = {};
+    if (settings.settings_version) {
+      payload.expected_version = settings.settings_version;
+    }
+    if (interval !== settings.general.summarize_interval_minutes) {
+      payload.summarize_interval_minutes = interval;
+    }
+    if (hours !== settings.general.audio_hours) {
+      payload.audio_hours = hours;
+    }
+    if (trimmedTimezone !== (settings.general.timezone || "")) {
+      payload.timezone = trimmedTimezone;
+    }
+    if (
+      payload.summarize_interval_minutes === undefined &&
+      payload.audio_hours === undefined &&
+      payload.timezone === undefined
+    ) {
+      toast(t("没有需要保存的修改"));
+      return;
+    }
     setBusyGeneral(true);
     try {
-      await act(
-        () =>
-          apiPost("/api/admin/general", {
-            summarize_interval_minutes: interval,
-            audio_hours: hours,
-            timezone: timezone.trim(),
-          }),
-        t("已保存"),
+      const res = await apiPost<GeneralUpdateResponse>("/api/admin/general", payload);
+      setGeneralResult(res);
+      setGeneralConflict(false);
+      setSettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              general: res.desired,
+              settings_version: res.settings_version,
+              restart_needed: res.restart_needed ?? prev.restart_needed,
+            }
+          : prev,
       );
-      await loadData();
+      setIntervalMin(String(res.desired.summarize_interval_minutes));
+      setAudioHours(String(res.desired.audio_hours));
+      setTimezone(res.desired.timezone || "");
+      if (!live.connected) await live.refreshNow();
+      if (res.restart_needed && res.restart_needed.length > 0) {
+        toast(
+          t("已保存。以下项需要重启服务才会生效:") +
+            res.restart_needed.map((item) => tb(item)).join(t("、")),
+        );
+      } else if (res.mode === "config_only") {
+        toast(t("已写入配置文件，将在下次启动服务时生效"));
+      } else {
+        toast(t("已保存"));
+      }
+    } catch (err) {
+      if (isVersionConflict(err)) {
+        try {
+          const fresh = await apiGet<SettingsResponse>("/api/admin/settings", AbortSignal.timeout(8_000));
+          setSettings(fresh);
+        } catch {
+          // 刷新配置版本失败时仍保留当前草稿并提示冲突
+        }
+        setGeneralConflict(true);
+        toast(t("配置版本已更新，已保留你的未保存修改。请核对后重新提交。"), true);
+      } else {
+        showError(err);
+      }
     } finally {
       setBusyGeneral(false);
     }
   };
 
   const handleToggleAutostart = async (enabled: boolean) => {
+    if (!isOwner) return;
     await act(
       () => apiPost("/api/admin/autostart", { enabled }),
       enabled ? t("已设为登录后自动运行") : t("已取消开机自动运行"),
@@ -594,7 +702,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     setRunningDoctor(true);
     setDoctorError("");
     try {
-      const report = await apiGet<DoctorReport>("/api/admin/doctor");
+      const report = await apiGet<DoctorReport>("/api/admin/doctor?probe=1");
       setDoctorReport(report);
     } catch (err) {
       setDoctorError(te(err));
@@ -631,6 +739,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   };
 
   const handleExport = async () => {
+    if (!isOwner) return;
     if (exportScopes.length === 0) {
       toast(t("请先选择迁移范围"), true);
       return;
@@ -677,7 +786,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   };
 
   const handleImportSubmit = async () => {
-    if (!importFile || importing) return;
+    if (!isOwner || !importFile || importing) return;
     if (importScopes.length === 0) {
       toast(t("请先选择迁移范围"), true);
       return;
@@ -713,18 +822,15 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   // 页签栏独立成块：加载失败时也保留，用户才能切到别的页签。
   const tabHeader = (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
-      <h1 className="m-0 text-xl font-semibold tracking-tight">{t("系统与数据")}</h1>
-      <SegmentedControl<SystemTab>
-        value={activeTab}
-        onChange={setTab}
-        ariaLabel={t("系统与数据")}
-        options={(CONSOLE_TABS.system ?? []).map((tab) => ({
-          value: tab.tab as SystemTab,
-          label: t(tab.label),
-        }))}
-      />
-    </div>
+    <UnderlineTabs<SystemTab>
+      value={activeTab}
+      onChange={setTab}
+      ariaLabel={t("系统与数据")}
+      options={(CONSOLE_TABS.system ?? []).map((tab) => ({
+        value: tab.tab as SystemTab,
+        label: t(tab.label),
+      }))}
+    />
   );
 
   if (loadFailed) {
@@ -750,6 +856,12 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   if (!settings) return null;
 
   const g = settings.general;
+  const parsedInterval = parseNumber(intervalMin);
+  const parsedHours = parseNumber(audioHours);
+  const hasGeneralChanges =
+    parsedInterval !== g.summarize_interval_minutes ||
+    parsedHours !== g.audio_hours ||
+    timezone.trim() !== (g.timezone || "");
   const asrLine =
     settings.asr.provider === "local"
       ? t("本地转写，录音不离开电脑")
@@ -788,7 +900,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               </Button>
             }>
               <p className="m-0 text-sm text-[var(--text-muted)]">
-                {t(loadingUpdateInfo ? "正在读取更新状态…" : "暂时无法读取更新状态。请点击检查更新重试。")}
+                {loadingUpdateInfo ? t("正在读取更新状态…") : t("暂时无法读取更新状态。请点击检查更新重试。")}
               </p>
             </Card>
           )}
@@ -830,6 +942,24 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   )}
                 </div>
 
+                {!isOwner && (
+                  <Banner tone="info" className="text-xs">
+                    {t("在线更新、回退与更新设置仅限本人（owner）操作。你当前可查看版本信息并检查更新。")}
+                  </Banner>
+                )}
+
+                {isPreparingComponents && (
+                  <Banner tone="warn" className="text-xs">
+                    {t("后台正在准备组件，完成前暂不能执行在线更新或回退。")}
+                  </Banner>
+                )}
+
+                {updateOutcomeError && (
+                  <Banner tone="bad" className="text-xs">
+                    {updateOutcomeError}
+                  </Banner>
+                )}
+
                 {applyingUpdate && (
                   <Banner tone="warn">
                     <div className="space-y-1">
@@ -868,7 +998,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                         </span>
                       )}
                       {(updateInfo.apply.cancellable ?? updateInfo.apply.state === "running") && (
-                        <Button size="sm" disabled={cancelRequested} onClick={() => void handleCancelUpdate()}>
+                        <Button size="sm" disabled={!isOwner || cancelRequested} onClick={() => void handleCancelUpdate()}>
                           <span>{t("取消更新")}</span>
                         </Button>
                       )}
@@ -893,7 +1023,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                       <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
                         <Badge tone={updateInfo.change_summary.rules_only ? "ok" : "accent"}>
                           {updateInfo.change_summary.rules_only
-                            ? t("仅规则/界面变更（免重启）")
+                            ? t("仅 Skill/界面变更（免重启）")
                             : t("增量预览：仅 {0} 个文件变更", updateInfo.change_summary.total_changed)}
                         </Badge>
                         {!updateInfo.change_summary.deps_changed && (
@@ -908,6 +1038,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                           <Button
                             variant="primary"
                             disabled={
+                              !isOwner ||
+                              isPreparingComponents ||
                               applyingUpdate ||
                               updateInfo.apply.state === "running" ||
                               updateInfo.apply.state === "restarting"
@@ -924,6 +1056,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                           <Button
                             size="sm"
                             disabled={
+                              !isOwner ||
+                              isPreparingComponents ||
                               applyingUpdate ||
                               updateInfo.apply.state === "running" ||
                               updateInfo.apply.state === "restarting"
@@ -935,13 +1069,15 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                           <Button
                             size="sm"
                             disabled={
+                              !isOwner ||
+                              isPreparingComponents ||
                               applyingUpdate ||
                               updateInfo.apply.state === "running" ||
                               updateInfo.apply.state === "restarting"
                             }
                             onClick={() => void handleApplyUpdate("rules")}
                           >
-                            <span>{t("仅热更新规则与 Skill（免重启）")}</span>
+                            <span>{t("仅热更新 Skill（免重启）")}</span>
                           </Button>
                         </>
                       ) : updateInfo.in_container ? (
@@ -976,7 +1112,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
                 {updateInfo.rollback?.available && updateInfo.apply.state !== "running" && (
                   <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-3">
-                    <Button size="sm" disabled={applyingUpdate} onClick={() => void handleRollbackUpdate()}>
+                    <Button
+                      size="sm"
+                      disabled={!isOwner || isPreparingComponents || applyingUpdate}
+                      onClick={() => void handleRollbackUpdate()}
+                    >
                       <span>{t("回退到上一版本 v{0}", updateInfo.rollback.version || "?")}</span>
                     </Button>
                     <span className="text-xs text-[var(--text-muted)]">
@@ -988,6 +1128,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
                   <Switch
                     checked={updateCheckEnabled}
+                    disabled={!isOwner}
                     onChange={setUpdateCheckEnabled}
                     label={t("自动检查 GitHub 正式版更新（仅发公开只读请求，不上传任何个人或设备数据）")}
                   />
@@ -995,12 +1136,13 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="url"
+                      disabled={!isOwner}
                       className="lk-input min-w-64 flex-1 text-xs"
                       placeholder={t("GitHub 下载镜像前缀（可选，如 https://gh-proxy.com）")}
                       value={updateMirror}
                       onChange={(e) => setUpdateMirror(e.target.value)}
                     />
-                    <Button size="sm" disabled={savingUpdateSettings} onClick={handleSaveUpdateSettings}>
+                    <Button size="sm" disabled={!isOwner || savingUpdateSettings} onClick={handleSaveUpdateSettings}>
                       {savingUpdateSettings ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                       ) : (
@@ -1013,32 +1155,79 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             </Card>
           )}
 
-          {accessSession?.can_set_password && isLoopbackOrigin() && (
+          {isLoopbackOrigin() && effectiveSession && (
             <Card title={t("控制台访问密码")}>
-              {accessSession.password_set ? <Badge tone="ok">{t("已开启")}</Badge> : (
-                <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => {
-                  e.preventDefault();
-                  void enablePassword();
-                }}>
-                  <label className="flex flex-col gap-1 text-xs">
-                    {t("访问密码")}
-                    <input className="lk-input" type="password" autoComplete="new-password" minLength={6}
-                      maxLength={200} required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs">
-                    {t("确认密码")}
-                    <input className="lk-input" type="password" autoComplete="new-password" minLength={6}
-                      maxLength={200} required value={passwordConfirmation}
-                      onChange={(e) => setPasswordConfirmation(e.target.value)} />
-                  </label>
-                  <Button type="submit" disabled={savingPassword}>{t("开启密码认证")}</Button>
-                </form>
+              {isOwner && canSetPassword ? (
+                effectiveSession.password_set ? (
+                  <Badge tone="ok">{t("已开启")}</Badge>
+                ) : (
+                  <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => {
+                    e.preventDefault();
+                    void enablePassword();
+                  }}>
+                    <label className="flex flex-col gap-1 text-xs">
+                      {t("访问密码")}
+                      <input className="lk-input" type="password" autoComplete="new-password" minLength={6}
+                        maxLength={200} required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      {t("确认密码")}
+                      <input className="lk-input" type="password" autoComplete="new-password" minLength={6}
+                        maxLength={200} required value={passwordConfirmation}
+                        onChange={(e) => setPasswordConfirmation(e.target.value)} />
+                    </label>
+                    <Button type="submit" disabled={savingPassword}>{t("开启密码认证")}</Button>
+                  </form>
+                )
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={effectiveSession.password_set ? "ok" : "neutral"}>
+                    {effectiveSession.password_set ? t("已开启") : t("未开启")}
+                  </Badge>
+                  <span className="text-xs text-[var(--text-muted)]">
+                    {t("控制台访问密码仅限本人（owner）在电脑本地设置或修改。")}
+                  </span>
+                </div>
               )}
             </Card>
           )}
 
           <Card title={t("通用")}>
             <div className="space-y-3">
+              {generalConflict && (
+                <Banner
+                  tone="warn"
+                  className="text-xs"
+                  actions={
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setIntervalMin(String(g.summarize_interval_minutes));
+                        setAudioHours(String(g.audio_hours));
+                        setTimezone(g.timezone || "");
+                        setGeneralConflict(false);
+                      }}
+                    >
+                      {t("放弃草稿并使用服务端值")}
+                    </Button>
+                  }
+                >
+                  <div className="space-y-1">
+                    <div>
+                      {t("配置版本已发生变化，已刷新最新配置并保留你的草稿。请核对后重新点击保存。")}
+                    </div>
+                    <div className="text-[var(--text-muted)]">
+                      {t(
+                        "服务端当前值：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
+                        g.summarize_interval_minutes,
+                        g.audio_hours,
+                        g.timezone || t("系统默认"),
+                      )}
+                    </div>
+                  </div>
+                </Banner>
+              )}
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="flex flex-col justify-between gap-1.5">
                   <span className="text-xs font-medium text-[var(--text-muted)]">
@@ -1080,11 +1269,77 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 </label>
               </div>
 
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
                 <Button variant="primary" disabled={busyGeneral} onClick={handleSaveGeneral}>
                   {t("保存")}
                 </Button>
+                {hasGeneralChanges && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyGeneral}
+                    onClick={() => {
+                      setIntervalMin(String(g.summarize_interval_minutes));
+                      setAudioHours(String(g.audio_hours));
+                      setTimezone(g.timezone || "");
+                      setGeneralConflict(false);
+                    }}
+                  >
+                    {t("放弃修改")}
+                  </Button>
+                )}
               </div>
+
+              {generalResult && (
+                <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone={generalResult.mode === "config_only" ? "warn" : "ok"}>
+                      {generalResult.mode === "config_only" ? t("仅配置模式") : t("运行中热应用")}
+                    </Badge>
+                    <span className="text-[var(--text-muted)]">
+                      {t("配置版本：{0}", generalResult.settings_version)}
+                    </span>
+                  </div>
+                  <div className="text-[var(--text-primary)]">
+                    {t(
+                      "目标配置：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
+                      generalResult.desired.summarize_interval_minutes,
+                      generalResult.desired.audio_hours,
+                      generalResult.desired.timezone || t("系统默认"),
+                    )}
+                  </div>
+                  {generalResult.effective ? (
+                    <div className="text-[var(--text-muted)]">
+                      {t(
+                        "当前生效：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
+                        generalResult.effective.summarize_interval_minutes,
+                        generalResult.effective.audio_hours,
+                        generalResult.effective.timezone || t("系统默认"),
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-[var(--warn-fg)]">
+                      {t("当前生效：未连接运行中服务（config_only），配置已写入文件，将在下次启动服务时生效。")}
+                    </div>
+                  )}
+                  {generalResult.restart_needed && generalResult.restart_needed.length > 0 && (
+                    <Banner
+                      tone="warn"
+                      className="text-xs"
+                      actions={
+                        isOwner ? (
+                          <Button size="sm" variant="primary" onClick={() => void onRestart("reload")}>
+                            {t("重载服务")}
+                          </Button>
+                        ) : undefined
+                      }
+                    >
+                      {t("以下修改需要重启服务才会生效:")}
+                      {generalResult.restart_needed.map((item) => tb(item)).join(t("、"))}
+                    </Banner>
+                  )}
+                </div>
+              )}
             </div>
           </Card>
 
@@ -1182,9 +1437,16 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               <div className="space-y-3">
                 <Switch
                   checked={autostart.installed}
+                  disabled={!isOwner}
                   onChange={handleToggleAutostart}
                   label={t("登录后自动运行 Locket")}
                 />
+
+                {!isOwner && (
+                  <p className="m-0 text-xs text-[var(--text-muted)]">
+                    {t("开机自动运行仅限本人（owner）修改。")}
+                  </p>
+                )}
 
                 {autostart.installed && (
                   <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -1316,15 +1578,20 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 </dl>
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" onClick={() => void onRestart("reload")}>
+                <Button size="sm" disabled={!isOwner} onClick={() => void onRestart("reload")}>
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("重载服务（应用配置）")}</span>
                 </Button>
-                <Button size="sm" variant="primary" onClick={() => void onRestart("process")}>
+                <Button size="sm" variant="primary" disabled={!isOwner} onClick={() => void onRestart("process")}>
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("完整重启进程")}</span>
                 </Button>
               </div>
+              {!isOwner && (
+                <p className="m-0 text-xs text-[var(--text-muted)]">
+                  {t("服务重载与重启仅限本人（owner）操作。")}
+                </p>
+              )}
             </div>
           </Card>
         </div>
@@ -1337,27 +1604,31 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             {t("迁移档案可在 Windows、macOS 和 Linux 间使用。档案可能包含私密内容，请妥善保管。")}
           </p>
 
+          {!isOwner && (
+            <Banner tone="info" className="text-xs">
+              {t("导入与导出迁移档案仅限本人（owner）操作。")}
+            </Banner>
+          )}
+
           <Card title={t("导出")}>
             <div className="space-y-4">
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 {ALL_ARCHIVE_SCOPES.map((scope) => (
-                  <label
+                  <CheckboxRow
                     key={scope}
-                    className="flex items-center gap-2 text-sm cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={exportScopes.includes(scope)}
-                      onChange={() =>
-                        setExportScopes((prev) =>
-                          prev.includes(scope)
-                            ? prev.filter((item) => item !== scope)
-                            : [...prev, scope],
-                        )
-                      }
-                    />
-                    <span>{archiveScopeLabel(scope)}</span>
-                  </label>
+                    checked={exportScopes.includes(scope)}
+                    disabled={!isOwner}
+                    onChange={(checked) =>
+                      setExportScopes((prev) =>
+                        checked
+                          ? prev.includes(scope)
+                            ? prev
+                            : [...prev, scope]
+                          : prev.filter((item) => item !== scope),
+                      )
+                    }
+                    label={archiveScopeLabel(scope)}
+                  />
                 ))}
               </div>
 
@@ -1372,6 +1643,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     </span>
                     <input
                       type="date"
+                      disabled={!isOwner}
                       className="lk-input w-full text-sm"
                       value={exportStart}
                       onChange={(e) => setExportStart(e.target.value)}
@@ -1383,6 +1655,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     </span>
                     <input
                       type="date"
+                      disabled={!isOwner}
                       className="lk-input w-full text-sm"
                       value={exportEnd}
                       onChange={(e) => setExportEnd(e.target.value)}
@@ -1396,7 +1669,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               </p>
 
               <div>
-                <Button variant="primary" disabled={exporting} onClick={handleExport}>
+                <Button variant="primary" disabled={!isOwner || exporting} onClick={handleExport}>
                   <Download className="h-4 w-4" aria-hidden="true" />
                   <span>{t("导出所选内容")}</span>
                 </Button>
@@ -1413,7 +1686,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 <input
                   type="file"
                   accept=".json,application/json"
-                  disabled={importing}
+                  disabled={!isOwner || importing}
                   className="block text-sm"
                   onChange={(e) => void handleSelectImportFile(e.target.files?.[0] ?? null)}
                 />
@@ -1432,25 +1705,23 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     )}
                   </p>
 
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     {availableImportScopes.map((scope) => (
-                      <label
+                      <CheckboxRow
                         key={scope}
-                        className="flex items-center gap-2 text-sm cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={importScopes.includes(scope)}
-                          onChange={() =>
-                            setImportScopes((prev) =>
-                              prev.includes(scope)
-                                ? prev.filter((item) => item !== scope)
-                                : [...prev, scope],
-                            )
-                          }
-                        />
-                        <span>{archiveScopeLabel(scope)}</span>
-                      </label>
+                        checked={importScopes.includes(scope)}
+                        disabled={!isOwner}
+                        onChange={(checked) =>
+                          setImportScopes((prev) =>
+                            checked
+                              ? prev.includes(scope)
+                                ? prev
+                                : [...prev, scope]
+                              : prev.filter((item) => item !== scope),
+                          )
+                        }
+                        label={archiveScopeLabel(scope)}
+                      />
                     ))}
                   </div>
 
@@ -1477,36 +1748,28 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   )}
 
                   {importPreview.scopes.includes("voiceprints") && (
-                    <label className="flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
-                      <input
-                        type="checkbox"
-                        className="mt-0.5 shrink-0"
-                        checked={consentVoice}
-                        onChange={(e) => setConsentVoice(e.target.checked)}
-                      />
-                      <span>{t("如包含他人声纹，我已获得对方同意。")}</span>
-                    </label>
+                    <CheckboxRow
+                      checked={consentVoice}
+                      disabled={!isOwner}
+                      onChange={setConsentVoice}
+                      label={t("如包含他人声纹，我已获得对方同意。")}
+                    />
                   )}
 
                   {importPreview.cloud.length > 0 && (
-                    <label className="flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
-                      <input
-                        type="checkbox"
-                        className="mt-0.5 shrink-0"
-                        checked={confirmCloud}
-                        onChange={(e) => setConfirmCloud(e.target.checked)}
-                      />
-                      <span>
-                        {t("我同意导入后相应数据可发送到这些云端地址。")}{" "}
-                        {importPreview.cloud.join(" · ")}
-                      </span>
-                    </label>
+                    <CheckboxRow
+                      checked={confirmCloud}
+                      disabled={!isOwner}
+                      onChange={setConfirmCloud}
+                      label={t("我同意导入后相应数据可发送到这些云端地址。")}
+                      description={importPreview.cloud.join(" · ")}
+                    />
                   )}
 
                   <div>
                     <Button
                       variant="primary"
-                      disabled={availableImportScopes.length === 0 || importing}
+                      disabled={!isOwner || availableImportScopes.length === 0 || importing}
                       onClick={handleImportSubmit}
                     >
                       <Upload className="h-4 w-4" aria-hidden="true" />
@@ -1536,9 +1799,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     <Banner
                       tone="warn"
                       actions={
-                        <Button size="sm" variant="primary" onClick={() => void onRestart("reload")}>
-                          {t("重启服务")}
-                        </Button>
+                        isOwner ? (
+                          <Button size="sm" variant="primary" onClick={() => void onRestart("reload")}>
+                            {t("重启服务")}
+                          </Button>
+                        ) : undefined
                       }
                     >
                       {t("应用部分配置需要重启。")}
@@ -1561,15 +1826,19 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 <span>{t("自动快照备份")}</span>
               </span>
             }
-            subtitle={t("服务运行期间每天自动备份一份 SQLite 快照（保留最近 7 天），也可手动立即备份并下载。")}
+            subtitle={t("每半天最多自动备份一次，保留最近 7 份。快照包含数据库和受管图片，不含外部目录原件、录音文件或加密密钥。")}
             actions={
-              <Button size="sm" variant="primary" disabled={creatingBackup} onClick={() => void handleCreateBackup()}>
+              <Button size="sm" variant="primary" disabled={!isOwner || creatingBackup} onClick={() => void handleCreateBackup()}>
                 {creatingBackup && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                 <span>{t("立即备份")}</span>
               </Button>
             }
           >
-            {loadingRecovery && backups.length === 0 ? (
+            {!isOwner ? (
+              <Banner tone="info" className="text-xs">
+                {t("查看、创建和下载数据库备份仅限本人（owner）操作。")}
+              </Banner>
+            ) : loadingRecovery && backups.length === 0 ? (
               <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
             ) : backups.length === 0 ? (
               <EmptyState title={t("还没有生成备份文件。")} className="py-6" />
@@ -1614,6 +1883,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               <p className="m-0">{t("下载 SQLite 快照，在新电脑或本机的新目录执行下面的命令。快照包括转写、记忆和项目数据。原始录音和服务配置需另行迁移。")}</p>
               <CopyBox text={'locket backup --restore "backup.sqlite3" --into "locket-restored"'} />
               <p className="m-0">{t("恢复成功后，将 LOCKET_DATA_DIR 指向新目录，再启动 Locket。")}</p>
+              <CopyBox text={'LOCKET_DATA_DIR="locket-restored" locket serve'} />
             </div>
           </Card>
 
