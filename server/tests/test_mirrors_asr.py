@@ -7,7 +7,7 @@ import importlib
 import io
 import os
 import tarfile
-import time
+import threading
 from pathlib import Path
 
 import httpx
@@ -60,16 +60,17 @@ def test_resolve_hf_endpoints_concurrent_probe(monkeypatch: pytest.MonkeyPatch) 
     assert resolve_hf_endpoints("auto", probe_fn=official_down) == [HF_MIRROR, HF_OFFICIAL]
     assert resolve_hf_endpoints("auto", probe_fn=lambda _u, _t: None) == [HF_OFFICIAL, HF_MIRROR]
 
-    # Verify probes execute concurrently rather than sequentially.
-    def slow_both(url: str, _timeout: float) -> float | None:
-        time.sleep(0.12)
+    # Both probes must reach the barrier before either can return. A serial
+    # implementation breaks the barrier even if the probe exceptions are caught.
+    both_started = threading.Barrier(2, timeout=5)
+
+    def concurrent_probe(url: str, _timeout: float) -> float:
+        both_started.wait()
         return 0.12 if url == HF_MIRROR else 0.20
 
-    t0 = time.monotonic()
-    res = resolve_hf_endpoints("auto", probe_fn=slow_both, timeout_s=1.0)
-    elapsed = time.monotonic() - t0
+    res = resolve_hf_endpoints("auto", probe_fn=concurrent_probe, timeout_s=6.0)
+    assert not both_started.broken
     assert res == [HF_MIRROR, HF_OFFICIAL]
-    assert elapsed < 0.22
 
 
 def test_rewrite_hf_url_and_resolve_github_urls() -> None:
