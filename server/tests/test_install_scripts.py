@@ -35,9 +35,12 @@ def test_install_ps1_is_ascii() -> None:
 
 
 @pytest.mark.skipif(shutil.which("powershell") is None and shutil.which("pwsh") is None, reason="没有 PowerShell")
-def test_install_ps1_parses() -> None:
+def test_install_ps1_parses(tmp_path) -> None:
     shell = shutil.which("powershell") or shutil.which("pwsh")
-    for ps_path in (PS1, REC_PS1):
+    from locket_server.windows_install import _STOP
+    stop = tmp_path / "stop.ps1"
+    stop.write_text(_STOP, encoding="ascii")
+    for ps_path in (PS1, REC_PS1, stop):
         check = (
             "$e=$null; [System.Management.Automation.Language.Parser]::ParseFile("
             f"'{ps_path}', [ref]$null, [ref]$e) | Out-Null; if ($e) {{ $e; exit 1 }}"
@@ -131,3 +134,130 @@ def test_windows_fresh_install_keeps_old_data_on_sync_failure(tmp_path):
     previous, = tmp_path.glob("Old install.previous.*")
     assert (previous / "server/data/locket.sqlite3").read_bytes() == b"old"
     assert not (target / "server/data").exists()
+
+
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="needs PowerShell")
+def test_windows_busy_port_before_replacing_install(tmp_path):
+    import os
+    import socket
+    import zipfile
+
+    target = tmp_path / "Locket"
+    target.mkdir()
+    (target / ".locket-install").touch()
+    original = target / "old.txt"
+    original.write_text("unchanged")
+    archive = tmp_path / "source.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("locket/server/pyproject.toml", "")
+    uv = tmp_path / ("uv.cmd" if sys.platform == "win32" else "uv")
+    uv.write_text("@exit /b 1" if sys.platform == "win32" else "#!/bin/sh\nexit 1\n")
+    uv.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LOCKET_", "UV_"))}
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = str(listener.getsockname()[1])
+        env.update(PATH=str(tmp_path) + os.pathsep + env["PATH"], LOCKET_HOME=str(target),
+                   LOCKET_ARCHIVE=str(archive), LOCKET_SERVER_PORT=port, LOCKET_FRESH="1", LOCKET_DEFAULTS="1")
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PS1)],
+                                env=env, cwd=tmp_path, capture_output=True, timeout=45)
+    assert result.returncode and f"Port {port} is still in use".encode() in result.stderr, result.stderr
+    assert original.read_text() == "unchanged"
+    assert not list(tmp_path.glob("Locket.previous.*"))
+
+
+def test_windows_installs_only_core_without_questions():
+    script = PS1.read_text(encoding="ascii")
+    assert "Read-Host" not in script and "Ask " not in script
+    assert "HF_ENDPOINT" not in script and '"--extra"' not in script
+    assert '@("features", "--scenes")' in script
+    assert 'Test-Path "data/locket.toml"' in script
+    assert "locket_server.windows_install" in script
+
+
+def test_windows_uninstall_scopes_program_and_preserves_user_files(tmp_path):
+    from locket_server.windows_install import key_name, remove_program
+
+    root = tmp_path.resolve() / "Locket Test"
+    server = root / "server"
+    shim = tmp_path / "locket.cmd"
+    shim.write_bytes(b'pushd "other"\r\n')
+    keep = ["data/locket.sqlite3", "data/locket.toml", "locket.toml", ".env", "models/weights", "notes"]
+    for name in [*keep, "src/locket_server/windows_install.py", ".venv/Scripts/python.exe", "pyproject.toml"]:
+        path = server / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"keep")
+    with pytest.raises(ValueError):
+        remove_program(server, shim)
+    (root / ".locket-install").touch()
+    (root / ".locket-recorder-ready").touch()
+    assert key_name(server) != key_name(tmp_path / "server")
+    from locket_server.autostart import WindowsAutostart
+    task = WindowsAutostart(server / "python.exe", server, 8765, server / "data",
+                            run=lambda args: subprocess.CompletedProcess(args, 1))
+    assert task.status()["windows_install"] == str(root)
+    remove_program(server, shim)
+    assert all((server / name).read_bytes() == b"keep" for name in keep)
+    assert shim.is_file() and not (root / ".locket-recorder-ready").exists()
+    assert not (server / ".venv").exists() and not (server / "src/locket_server").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows registration")
+def test_windows_register_uninstaller(tmp_path, monkeypatch):
+    import winreg
+    from locket_server import windows_install as module
+
+    server = tmp_path / "Test Server" / "server"
+    package = server / "src/locket_server"
+    package.mkdir(parents=True)
+    (package / "windows_install.py").touch()
+    (server.parent / ".locket-install").touch()
+    monkeypatch.setattr(module, "SERVER", server)
+    monkeypatch.setattr(module, "__file__", str(package / "windows_install.py"))
+    key = module.key_name(server)
+    try:
+        module.register()
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as entry:
+            assert winreg.QueryValueEx(entry, "InstallLocation")[0] == str(server.parent)
+            command = winreg.QueryValueEx(entry, "UninstallString")[0]
+            assert command.endswith(" --uninstall")
+            assert f'"{package / "windows_install.py"}"' in command
+    finally:
+        if module.managed(server):
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+            except FileNotFoundError:
+                pass
+
+
+def test_desktop_launcher_preserves_existing_shortcut(tmp_path):
+    import plistlib
+    from locket_server import desktop_launch
+
+    server = tmp_path / "Locket '测试'"
+    desktop_launch.install_mac(tmp_path, server)
+    bundle = tmp_path / "Locket.app/Contents"
+    info = plistlib.loads((bundle / "Info.plist").read_bytes())
+    assert info["CFBundleName"] == "Locket"
+    assert (bundle / "Resources/Locket.icns").read_bytes().endswith(desktop_launch.LOGO.read_bytes())
+    launcher = bundle / "MacOS/Locket"
+    initial = launcher.read_bytes()
+    desktop_launch.install_mac(tmp_path, tmp_path / "other")
+    assert initial == launcher.read_bytes()
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_desktop_opens_console_after_ready(monkeypatch, tmp_path, running):
+    from locket_server import desktop_launch
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LOCKET_SERVER_PORT", "17863")
+    checks = iter([running, True])
+    calls = []
+    monkeypatch.setattr(desktop_launch, "ready", lambda port: next(checks))
+    monkeypatch.setattr(desktop_launch.subprocess, "Popen", lambda *a, **kw: calls.append("start"))
+    monkeypatch.setattr(desktop_launch.time, "sleep", lambda _: None)
+    monkeypatch.setattr(desktop_launch.webbrowser, "open", calls.append)
+    desktop_launch.launch()
+    assert calls == ([] if running else ["start"]) + ["http://127.0.0.1:17863/#/console/overview"]

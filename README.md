@@ -118,9 +118,15 @@ Windows (PowerShell):
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
 
-The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies, optionally configures the background logon service, and opens the console. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
+The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies and opens the console. On Windows the first install starts only the core in the foreground. Keep the terminal open and use the console to select features, models, download mirrors and startup at login. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
+
+**Desktop shortcut**. On Windows and macOS, double-click the Locket squirrel on the desktop to open the web console. It starts the local server if needed. Closing the recorder window keeps recording and uploading. Choose Quit from the Windows tray or Mac menu bar to exit.
+
+**Uninstall on Windows**. Open Installed apps from the recorder’s Uninstall recorder button or the local console under System & Data → Privacy & General → Uninstall Windows server. Back up first, check pending uploads, quit the recorder, and close foreground and MCP sessions. Select Locket Recorder or verify the folder and select Locket Server. Removing the server keeps data, settings and models.
 
 Background service management: `uv run --no-sync locket service install`, `start`, `stop`, `status`, `uninstall` (or toggle in **Privacy & General**).
+
+If Windows reports port 8765 in use, identify the listener in PowerShell with `Get-NetTCPConnection -LocalPort 8765 -State Listen | Select-Object LocalAddress, OwningProcess`. Avoid killing a process by port. Stop a foreground Locket with Ctrl+C in its own terminal. Update a recorder-managed backend from the recorder. If the logon task was registered and only startup failed, free the port and run `uv run --no-sync locket service start` in the intended installation’s `server` directory. You do not need another fresh install.
 
 ### Backend install from source (git)
 

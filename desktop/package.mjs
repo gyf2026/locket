@@ -38,6 +38,8 @@ try {
   await cp(path.join(directory, "package.json"), path.join(src, "package.json"));
   const electronVersionFile = path.join(staging, "electron-version.txt");
   const electronVersion = String(pkg.devDependencies.electron).trim();
+  const shellRevision = path.join(staging, "locket-shell-v3.txt");
+  await writeFile(shellRevision, "3");
   await writeFile(electronVersionFile, `${electronVersion}\n`, "utf8");
   const [result] = await packager({
     dir: src, platform, arch, out: path.join(staging, "packed"),
@@ -48,6 +50,7 @@ try {
     extraResource: [
       ...["LICENSE", "NOTICE", platform === "win32" ? "install.ps1" : "install.sh"].map(file => path.join(root, file)),
       electronVersionFile,
+      shellRevision,
     ],
     usageDescription: { Microphone: "Locket records only while you have explicitly enabled recording." },
   });
@@ -60,11 +63,11 @@ try {
   await writeFile(
     pendingManifest,
     JSON.stringify({
-      format: 2,
+      format: 3,
       version: pkg.version,
       // Older clients fall back to the full package when no matching runtime is advertised.
-      // 1.7.1 also replaces native icons and the installer outside app.asar.
-      ...(pkg.version === "1.7.1" ? { fullUpdateRequired: true } : { runtimeVersion: electronVersion }),
+      // Windows shortcuts and the bundled backend installer require a full update.
+      runtimeVersion: electronVersion,
       asarAsset: asarName,
       asarSha256,
       asarSize: asarBytes.length,

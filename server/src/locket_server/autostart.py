@@ -80,7 +80,7 @@ class Autostart:
         if self._running():
             return
         if not self.port_free(self.port):
-            raise AutostartError(f"端口 {self.port} 已被占用:先停止正在运行的 Locket(在运行它的终端按 Ctrl+C),再启动后台服务")
+            raise AutostartError(f"端口 {self.port} 无法绑定。请检查占用程序，确认是前台 Locket 后才在原终端按 Ctrl+C。客户端管理的后端请在客户端内更新。")
         self._start()
 
     def stop(self) -> None:
@@ -158,6 +158,14 @@ class WindowsAutostart(Autostart):
         super().__init__(python, workdir, port, data_dir / "logs" / "locket.log", run, port_free)
         self.xml_path = data_dir / "logs" / "locket-task.xml"
         self.user = user
+
+    def status(self) -> dict[str, Any]:
+        from .windows_install import managed
+
+        status = super().status()
+        if managed(self.workdir):
+            status["windows_install"] = str(self.workdir.parent)
+        return status
 
     def _pythonw(self) -> PureWindowsPath:
         return PureWindowsPath(str(self.python)).with_name("pythonw.exe")  # 没有控制台窗口

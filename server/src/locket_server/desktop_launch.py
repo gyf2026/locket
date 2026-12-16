@@ -1,0 +1,101 @@
+"""Installer-created shortcuts for the local web console."""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import shlex
+import struct
+import subprocess
+import sys
+import time
+import webbrowser
+from pathlib import Path
+
+SERVER = Path(__file__).resolve().parents[2]
+LOGO = Path(__file__).with_name("web") / "locket-squirrel.png"
+
+
+def install_mac(desktop: Path, server: Path) -> None:
+    app = desktop / "Locket.app"
+    if app.exists() or app.is_symlink():
+        return
+    contents = app / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleExecutable": "Locket", "CFBundleIconFile": "Locket.icns",
+        "CFBundleIdentifier": "com.locket.console", "CFBundleName": "Locket",
+        "CFBundlePackageType": "APPL", "LSUIElement": True,
+    }))
+    png = LOGO.read_bytes()
+    icon = struct.pack(">4sI4sI", b"icns", len(png) + 16, b"ic07", len(png) + 8) + png
+    (contents / "Resources/Locket.icns").write_bytes(icon)
+    script = contents / "MacOS/Locket"
+    script.write_text(f"#!/bin/sh\ncd {shlex.quote(str(server))} || exit 1\n"
+                      "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\n"
+                      "exec .venv/bin/python -m locket_server.desktop_launch\n")
+    script.chmod(0o755)
+
+
+def install() -> None:
+    if sys.platform == "darwin":
+        desktop = Path.home() / "Desktop"
+        if desktop.is_dir():
+            install_mac(desktop, SERVER)
+    elif sys.platform == "win32":
+        png = LOGO.read_bytes()
+        icon = struct.pack("<HHHBBBBHHII", 0, 1, 1, 128, 128, 0, 0, 1, 32, len(png), 22)
+        (SERVER / ".venv/locket.ico").write_bytes(icon + png)
+
+
+def ready(port: int) -> bool:
+    import httpx
+
+    try:
+        response = httpx.get(f"http://127.0.0.1:{port}/", trust_env=False, timeout=1)
+    except httpx.ConnectError:
+        return False
+    if response.status_code != 200 or "<title>Locket</title>" not in response.text:
+        raise RuntimeError(f"Port {port} is in use. / 端口 {port} 已被其他服务占用。")
+    return True
+
+
+def launch() -> None:
+    from .config import load_config
+
+    port = load_config().server.port
+    if not ready(port):
+        windows = sys.platform == "win32"
+        flags = subprocess.CREATE_NO_WINDOW if windows else 0
+        child = subprocess.Popen(
+            [str(Path(sys.executable).with_name("python.exe")) if windows else sys.executable, "-m", "locket_server", "serve", "--no-browser"],
+            cwd=SERVER, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=not windows, creationflags=flags,
+        )
+        for _ in range(120):
+            time.sleep(0.5)
+            if ready(port):
+                break
+            if child.poll() is not None:
+                raise RuntimeError("Locket failed to start. / 后端启动失败，请检查配置和端口。")
+        else:
+            raise RuntimeError("Locket startup timed out. / 后端启动超时。")
+    webbrowser.open(f"http://127.0.0.1:{port}/#/console/overview")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--install"]:
+        install()
+    else:
+        try:
+            launch()
+        except Exception as exc:
+            if sys.platform == "win32":
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(None, str(exc), "Locket", 16)
+            elif sys.platform == "darwin":
+                subprocess.run(["/usr/bin/osascript", "-e", "on run argv", "-e",
+                                'display alert "Locket" message (item 1 of argv)', "-e", "end run", str(exc)])
+            else:
+                raise

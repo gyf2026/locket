@@ -197,6 +197,30 @@ function Get-ExpectedSha256 {
     return $null
 }
 
+function Close-InstalledRecorder {
+    param([string]$Binary)
+    $running = Get-Process -Name "Locket Recorder" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $Binary }
+    if (-not $running) { return }
+
+    Write-Host "Waiting for Locket Recorder to exit..."
+    if (Test-Path -LiteralPath (Join-Path (Split-Path $Binary) "resources\locket-shell-v3.txt")) {
+        Start-Process -FilePath $Binary -ArgumentList "--quit-for-update" | Out-Null
+    } else {
+        foreach ($process in $running) {
+            if (-not $process.HasExited -and $process.MainWindowHandle) {
+                [void]$process.CloseMainWindow()
+            }
+        }
+    }
+    for ($i = 0; $i -lt 20; $i++) {
+        if (-not (Get-Process -Name "Locket Recorder" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq $Binary })) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw [System.OperationCanceledException]::new("Locket Recorder is still running. Stop recording, wait for uploads, quit from the system tray and retry.")
+}
+
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("locket-recorder-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -Path $TempDir -ItemType Directory -Force | Out-Null
 
@@ -204,6 +228,12 @@ try {
     $SumsPath = Join-Path $TempDir "SHA256SUMS.txt"
     $ManifestPath = Join-Path $TempDir $ManifestAsset
     $InstalledDir = Join-Path $env:LOCALAPPDATA "Programs\Locket Recorder"
+    # Inno Setup remembers the previous installation directory.
+    $UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocketRecorder_is1"
+    $PreviousDir = Get-ItemPropertyValue -LiteralPath $UninstallKey -Name InstallLocation -ErrorAction SilentlyContinue
+    if ($PreviousDir -and (Test-Path -LiteralPath (Join-Path $PreviousDir "Locket Recorder.exe") -PathType Leaf)) {
+        $InstalledDir = $PreviousDir
+    }
     $Binary = Join-Path $InstalledDir "Locket Recorder.exe"
     $InstalledAsar = Join-Path $InstalledDir "resources\app.asar"
     $InstalledElectronFile = Join-Path $InstalledDir "resources\electron-version.txt"
@@ -217,7 +247,7 @@ try {
                 Invoke-AssetDownload -FileName $ManifestAsset -DestPath $ManifestPath -ShowProgress $false -Direct
                 Invoke-AssetDownload -FileName "SHA256SUMS.txt" -DestPath $SumsPath -ShowProgress $false -Direct
                 $Manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
-                $RemoteElectron = if ($Manifest.format -eq 2) { $Manifest.runtimeVersion } else { $Manifest.electronVersion }
+                $RemoteElectron = if ($Manifest.format -eq 2 -or ($Manifest.format -eq 3 -and (Test-Path -LiteralPath (Join-Path $InstalledDir "resources\locket-shell-v3.txt")))) { $Manifest.runtimeVersion } else { $Manifest.electronVersion }
                 if ($RemoteElectron -and ($RemoteElectron.Trim() -eq $LocalElectron)) {
                     Write-Host "Runtime matches ($LocalElectron); downloading incremental code update (~150 KB)..."
                     $AsarTmp = Join-Path $TempDir $AsarAsset
@@ -230,14 +260,7 @@ try {
                         throw "Manifest checksum mismatch for $AsarAsset."
                     }
 
-                    Get-Process -Name "Locket Recorder" -ErrorAction SilentlyContinue | ForEach-Object {
-                        $null = $_.CloseMainWindow()
-                    }
-                    for ($w = 0; $w -lt 10; $w++) {
-                        if (-not (Get-Process -Name "Locket Recorder" -ErrorAction SilentlyContinue)) { break }
-                        Start-Sleep -Milliseconds 500
-                    }
-                    Get-Process -Name "Locket Recorder" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                    Close-InstalledRecorder -Binary $Binary
 
                     $StageAsar = Join-Path $InstalledDir "resources\.app.asar.new"
                     $OldAsar = Join-Path $InstalledDir "resources\.app.asar.old"
@@ -261,6 +284,8 @@ try {
                     }
                     return
                 }
+            } catch [System.OperationCanceledException] {
+                throw
             } catch {
                 Write-Host "Falling back to full installer: $($_.Exception.Message)"
             }
@@ -284,11 +309,16 @@ try {
 
     Unblock-File -LiteralPath $SetupPath -ErrorAction SilentlyContinue
 
+    Close-InstalledRecorder -Binary $Binary
     Write-Host "Installing Locket Recorder..."
-    $Proc = Start-Process -FilePath $SetupPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" -Wait -PassThru
+    $LogPath = "$TempDir.log"
+    $SetupArgs = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=`"$LogPath`""
+    $Proc = Start-Process -FilePath $SetupPath -ArgumentList $SetupArgs -Wait -PassThru
     if ($Proc.ExitCode -ne 0) {
-        throw "Installer exited with code $($Proc.ExitCode)."
+        $Hint = if ($Proc.ExitCode -eq 5) { " Quit Locket Recorder from the system tray and retry." } else { "" }
+        throw "Installer exited with code $($Proc.ExitCode).$Hint Setup log: $LogPath"
     }
+    Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue
 
     Write-Host "Locket Recorder is installed (Desktop & Start menu shortcuts created)."
 

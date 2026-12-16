@@ -9,7 +9,6 @@
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://ghfast.top)
 #   LOCKET_ARCHIVE   use this local .zip instead of downloading (for testing)
 #   LOCKET_NO_START  set to 1 to skip starting Locket at the end
-#   LOCKET_DEFAULTS  set to 1 to answer every question with its default (no prompts)
 #
 # This file is ASCII only so that it works both through "irm | iex" and when saved and run directly.
 
@@ -21,7 +20,7 @@ $DefaultMirror = "https://ghfast.top"
 $Ref = if ($env:LOCKET_REF) { $env:LOCKET_REF } else { "main" }
 $Target = if ($env:LOCKET_HOME) { $env:LOCKET_HOME } else { Join-Path $HOME "Locket" }
 $Mark = ".locket-install"
-$Port = 8765
+$Port = if ($env:LOCKET_SERVER_PORT) { [int]$env:LOCKET_SERVER_PORT } else { 8765 }
 $Keep = @("data", "locket.toml", ".env", ".venv")
 
 function Fail($message) {
@@ -29,17 +28,33 @@ function Fail($message) {
     throw "Error: $message"
 }
 
-function Ask($question, $default) {
-    if ($env:LOCKET_DEFAULTS -eq "1") { return $default -eq "y" }
-    try { $answer = Read-Host $question } catch { $answer = "" }
-    if (-not $answer) { $answer = $default }
-    return $answer -match "^(y|yes)$"
-}
-
 function Invoke-Checked {
     param([string]$File, [string[]]$Arguments)
     & $File @Arguments
     if ($LASTEXITCODE -ne 0) { Fail "$File $($Arguments -join ' ') failed (exit code $LASTEXITCODE)" }
+}
+
+function Wait-LocketPort([int]$Port) {
+    # A client-launched server is not tracked by the Windows scheduled task.
+    # Match the service's IPv4 loopback bind check without starting a listener.
+    $endpoint = [Net.IPEndPoint]::new([Net.IPAddress]::Loopback, $Port)
+    for ($i = 0; $i -le 20; $i++) {
+        $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+        try {
+            $socket.Bind($endpoint)
+            return
+        } catch [Net.Sockets.SocketException] {
+            if ($_.Exception.SocketErrorCode -ne "AddressAlreadyInUse") { throw }
+        } finally { $socket.Dispose() }
+        if ($i -lt 20) { Start-Sleep -Milliseconds 250 }
+    }
+    $owner = ""
+    if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
+        $ids = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty OwningProcess -Unique
+        if ($ids) { $owner = " (PID $($ids -join ', '))" }
+    }
+    Fail "Port $Port is still in use$owner. Check the listener before retrying. Stop a foreground Locket with Ctrl+C in its own terminal. For a recorder-managed backend, use the recorder's backend update. No installation files were replaced."
 }
 
 # ---- Check the install folder ----
@@ -119,18 +134,24 @@ try {
         Push-Location $server
         try {
             $status = (Invoke-Checked $venvPython @("-m", "locket_server", "service", "status") | Out-String) | ConvertFrom-Json
+            if (-not $fresh -and $env:LOCKET_NO_START -ne "1") {
+                $Port = [int](Invoke-Checked $venvPython @("-c", "from locket_server.config import load_config; print(load_config().server.port)"))
+            }
             $wasRunning = $status.running
             if ($wasRunning) {
                 Invoke-Checked $venvPython @("-m", "locket_server", "service", "stop")
                 $status = (Invoke-Checked $venvPython @("-m", "locket_server", "service", "status") | Out-String) | ConvertFrom-Json
                 if ($status.running -ne $false) { Fail "Previous service still running" }
             }
+            if ($env:LOCKET_NO_START -ne "1") { Wait-LocketPort $Port }
             if ($fresh -and $status.installed) {
                 Invoke-Checked $venvPython @("-m", "locket_server", "service", "uninstall")
                 $after = (Invoke-Checked $venvPython @("-m", "locket_server", "service", "status") | Out-String) | ConvertFrom-Json
                 if ($after.installed -ne $false) { Fail "Stop the previous service first" }
             }
         } finally { Pop-Location }
+    } elseif ($env:LOCKET_NO_START -ne "1") {
+        Wait-LocketPort $Port
     }
     if ($fresh -and (Test-Path -LiteralPath (Join-Path $Target $Mark) -PathType Leaf)) {
         $previous = (Get-Item -LiteralPath $Target).FullName + ".previous." + [guid]::NewGuid()
@@ -168,34 +189,31 @@ try {
 Set-Location $server
 Write-Host "Installing dependencies (a few minutes the first time)..."
 Invoke-Checked "uv" @("sync", "--locked", "--no-dev", "--inexact")
-if (-not (Test-Path "locket.toml") -and -not (Test-Path "data/locket.toml")) {
-    $selection = @("features", "--install", "--scenes", "agent")
-    if (Ask "Transcribe meetings and recordings? [y/N]" "n") { $selection += "meetings" }
-    if (Ask "Index image directories? [y/N]" "n") { $selection += "library" }
-    $selection += "--enable"
-    if (Ask "Install microphone support? [y/N]" "n") { $selection += "mic" }
-    if (Ask "Install voiceprint support? [y/N]" "n") { $selection += "voiceprint" }
-    if (Ask "Enable ESP32 audio input? [y/N]" "n") { $selection += "devices" }
-    if (Ask "Enable console narration? [y/N]" "n") { $selection += @("--narrators", "desktop") }
-    if (Ask "Install semantic search runtime without model weights? [y/N]" "n") { $selection += "--semantic-runtime" }
-    Invoke-Checked ".venv\Scripts\locket.exe" $selection
+if (-not $env:LOCKET_CONFIG -and -not $env:LOCKET_DATA_DIR -and -not (Test-Path "locket.toml") -and -not (Test-Path "data/locket.toml")) {
+    # Explicit empty selection avoids legacy automatic scene detection.
+    Invoke-Checked ".venv\Scripts\locket.exe" @("features", "--scenes") | Out-Null
 }
-
-# ---- Model download mirror for mainland China ----
-
-$envFile = Join-Path $server ".env"
-$hasMirror = (Test-Path $envFile) -and (Select-String -Path $envFile -Pattern "^HF_ENDPOINT=" -Quiet)
-if ((Get-Culture).Name -like "zh*" -and -not $hasMirror) {
-    if (Ask "Download models from the hf-mirror.com mirror (recommended in mainland China)? [Y/n]" "y") {
-        # UTF-8 without BOM: Windows PowerShell's Add-Content -Encoding utf8 would add a BOM to a new file
-        [System.IO.File]::AppendAllText($envFile, "HF_ENDPOINT=https://hf-mirror.com`n")
-        $hasMirror = $true
-    }
+if (Test-Path -LiteralPath "src\locket_server\windows_install.py") {
+    Invoke-Checked $venvPython @("-m", "locket_server.windows_install")
 }
-if ($hasMirror) {
-    $env:HF_ENDPOINT = ((Select-String -Path $envFile -Pattern "^HF_ENDPOINT=(.*)$").Matches[0].Groups[1].Value).Trim()
+if (Test-Path -LiteralPath "src\locket_server\desktop_launch.py") {
+    try {
+        Invoke-Checked $venvPython @("-m", "locket_server.desktop_launch", "--install")
+        $desktopPath = [Environment]::GetFolderPath("DesktopDirectory")
+        $link = Join-Path $desktopPath "Locket.lnk"
+        $launcher = Join-Path $server ".venv\Scripts\pythonw.exe"
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+        if (!(Test-Path -LiteralPath $link) -or ($shortcut.TargetPath -eq $launcher -and $shortcut.Arguments -eq "-m locket_server.desktop_launch")) {
+            $shortcut.TargetPath = $launcher
+            $shortcut.Arguments = "-m locket_server.desktop_launch"
+            $shortcut.WorkingDirectory = $server
+            $shortcut.Description = "Locket"
+            $shortcut.IconLocation = (Join-Path $server ".venv\locket.ico") + ",0"
+            $shortcut.Save()
+        }
+    } catch { Write-Warning "Could not create Locket desktop shortcut: $_" }
 }
-
+Write-Host "Choose features, models and login startup in the web console."
 Write-Host "Locket is installed in $Target"
 
 # ---- Global CLI shim (%USERPROFILE%\.local\bin\locket.cmd) ----
@@ -223,11 +241,8 @@ if ($env:LOCKET_NO_START -eq "1") {
     if ($fresh) { Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "install") }
     Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "start")
     Open-Console
-} elseif (Ask "Start Locket in the background whenever you log in? [y/N]" "n") {
-    Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "install")
-    Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "start")
-    Open-Console
 } else {
+    Write-Host "Admin console: http://localhost:$Port/ (keep this terminal open)"
     Write-Host "To start it later: cd `"$server`"; uv run --no-sync locket serve"
     uv run --no-sync locket serve
 }

@@ -6,6 +6,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 root, archive = map(Path, sys.argv[1:])
+logo = Path(__file__).with_name("src").joinpath("locket.png").read_bytes()
+if logo not in (root / "Locket Recorder.exe").read_bytes():
+    raise RuntimeError("Windows executable is missing the squirrel icon")
+
 with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=9, allowZip64=False) as output:
     for file in sorted(root.rglob("*")):
         if file.is_file():

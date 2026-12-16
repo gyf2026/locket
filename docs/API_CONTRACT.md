@@ -340,6 +340,8 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 系统更新的 scope=rules 只更新 Skill 文件。整理规则与 MCP 指引使用独立的 context_rules 接口。重启后核对 operation.operation_id、operation.target、operation.state=verified 和实际运行版本，免重启操作以 completed 和 last_diff.restart_required=false 为准。
 
+Windows 安装目录中，`GET /api/admin/autostart` 可额外返回 `windows_install`（安装根目录），供所有者核对系统卸载项。网页只跳转本机系统设置，不提供远程卸载接口。
+
 原生 POSIX 的完整及核心程序更新需要重启时，启动器等待新服务监听、版本匹配和数据库复查回写，超时为 120 秒。启动失败后仅在同一操作、数据库版本兼容、完整性与文件校验通过时回退程序文件。原更新状态为 error，recovery 为 files_restored 表示已还原文件，仍需核对旧服务是否在线。回退受阻时保留恢复点及现有数据库。Windows 依赖更新使用独立助手，Docker 由宿主机更新镜像。
 
 ## 管理 Agent 的 MCP 操作

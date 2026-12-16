@@ -307,6 +307,13 @@ test("checkClientUpdate chooses incremental asar update when electronVersion mat
   assert.equal(asarCheck.kernelUpdateRequired, false);
   assert.equal(asarCheck.assetName, asarName);
 
+  manifest.format = 3;
+  const shellCheck = () => checkClientUpdate(mockSend, "1.0.20", "win32", "x64", {
+    electronVersion: "45.6.1", resourcesPath: resDir,
+  });
+  assert.equal((await shellCheck()).updateMode, "full");
+  await writeFile(join(resDir, "locket-shell-v3.txt"), "3");
+  assert.equal((await shellCheck()).updateMode, "asar");
   delete manifest.runtimeVersion;
   manifest.fullUpdateRequired = true;
   for (const [os, arch] of [["darwin","arm64"], ["win32","x64"]]) {
@@ -466,7 +473,7 @@ for (const [platform, failure] of [["darwin", null], ["win32", null], ["darwin",
       },
     };
     const electron = {
-      app: { getPath: () => root, isPackaged: true, requestSingleInstanceLock: () => false, quit() {} },
+      app: { setAppUserModelId: id => assert.equal(id, "com.locket.recorder"), getPath: () => root, isPackaged: true, requestSingleInstanceLock: () => false, quit() {} },
       ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
       protocol: { registerSchemesAsPrivileged() {} },
     };

@@ -30,6 +30,7 @@ const SCHEME = "locket-recorder";
 const HOME = `${SCHEME}://app/index.html`;
 const LOCAL_SERVER = "http://127.0.0.1:8765";
 const FILES = new Set(["/index.html", "/locket.png", "/style.css", "/i18n.js", "/clip-time.js", "/renderer.js", "/pcm.js"]);
+if (process.platform === "win32") app.setAppUserModelId("com.locket.recorder");
 const ICON = path.join(__dirname, "locket.png");
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
@@ -123,6 +124,24 @@ function status() {
     clientUpdateScript: app.isPackaged ? clientUpdateScript() : null,
     clientUpdateInterrupted,
   };
+}
+
+function showRecorder() {
+  if (!window || window.isDestroyed() || quitting) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+function closeRecorder(event) {
+  if (quitting) return;
+  if (["win32", "darwin"].includes(process.platform) && tray && !tray.isDestroyed()) {
+    event.preventDefault();
+    window.hide();
+  } else if (recording || voiceSampleActive || clientUpdateInFlight || localSetupInFlight) {
+    event.preventDefault();
+    window.minimize();
+  }
 }
 
 function updateTrayMenu() {
@@ -510,6 +529,20 @@ function registerIpc() {
     queue?.setMaxBytes(offlineBytes());
     return offlineMinutes;
   });
+  handle("uninstall", async () => {
+    if (process.platform !== "win32") return;
+    const t = text => translateRecorder(text, trayLanguage);
+    const portable = isWindowsPortableInstall(process.execPath);
+    const { response } = await dialog.showMessageBox({
+      type: "info", defaultId: 0, cancelId: 0,
+      buttons: [t("取消"), t(portable ? "打开程序目录" : "打开已安装的应用")],
+      message: t(portable ? "便携版请退出客户端后删除解压目录。请先确认录音已上传。"
+        : "请先确认录音已上传并退出客户端，再在已安装的应用中卸载 Locket Recorder。本机后端单独卸载。"),
+    });
+    if (response !== 1) return;
+    if (portable) shell.showItemInFolder(process.execPath);
+    else await shell.openExternal("ms-settings:appsfeatures");
+  });
   handle("open-logs", async () => {
     const error = await shell.openPath(storage());
     if (error) throw new Error("无法打开日志目录。");
@@ -754,12 +787,7 @@ async function initialize() {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", event => event.preventDefault());
-  window.on("close", event => {
-    if ((recording || voiceSampleActive || clientUpdateInFlight) && !quitting) {
-      event.preventDefault();
-      window.minimize();
-    }
-  });
+  window.on("close", closeRecorder);
   window.on("show", updateTrayMenu);
   window.on("hide", updateTrayMenu);
   window.on("minimize", updateTrayMenu);
@@ -780,16 +808,24 @@ async function initialize() {
       }
     });
   });
-  await window.loadURL(HOME);
   createTray();
+  await window.loadURL(HOME);
   setInterval(() => { if (queue) void queue.pump().catch(() => {}); }, 2_000).unref();
   setInterval(() => { void checkHealth(); }, HEALTH_CHECK_MS).unref();
 }
 
-if (!app.requestSingleInstanceLock()) {
+if (!app.requestSingleInstanceLock() || process.argv.includes("--quit-for-update")) {
   app.quit();
 } else {
-  app.on("second-instance", () => { if (window && !window.isDestroyed()) { window.restore(); window.focus(); } });
+  app.on("activate", showRecorder);
+  app.on("second-instance", (_event, argv) => {
+    if (process.platform === "win32" && argv.includes("--quit-for-update")
+        && argv[0]?.toLowerCase() === process.execPath.toLowerCase()) {
+      app.quit();
+      return;
+    }
+    showRecorder();
+  });
   app.on("before-quit", event => {
     if (voiceSampleActive || localSetupInFlight || (clientUpdateInFlight && !quitting)) {
       event.preventDefault();

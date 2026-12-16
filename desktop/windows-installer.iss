@@ -31,8 +31,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"; AppUserModelID: "com.locket.recorder"
+Name: "{autodesktop}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"; AppUserModelID: "com.locket.recorder"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Locket Recorder.exe"; Description: "{cm:LaunchProgram,Locket Recorder}"; Flags: nowait postinstall skipifsilent

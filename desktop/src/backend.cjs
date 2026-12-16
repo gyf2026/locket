@@ -99,11 +99,11 @@ async function probe(send, server, token, capturing) {
 }
 
 function localEnvironment(extra = {}) {
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LOCKET_")));
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("LOCKET_")));
   if (process.platform === "darwin") {
     environment.PATH = ["/opt/homebrew/bin", "/usr/local/bin", environment.PATH].filter(Boolean).join(":");
   }
-  return { ...environment, LOCKET_SERVER_HOST: "127.0.0.1", LOCKET_SOURCES_MIC_ENABLED: "false", ...extra };
+  return { ...environment, ...extra };
 }
 
 async function runInstaller(command, args, environment, logFile) {
@@ -316,6 +316,7 @@ module.exports = {
   fetchWithMirrorFallback,
   findLocalBackend,
   installLatest,
+  localEnvironment,
   probe,
   resolveMirrorPrefix,
   selectRelease,

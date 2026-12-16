@@ -1155,6 +1155,18 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             </Card>
           )}
 
+          {isOwner && autostart?.windows_install && (
+            <Card title={t("卸载 Windows 后端")}>
+              <p className="text-sm break-all">Locket Server ({autostart.windows_install})</p>
+              <p className="my-3 text-sm">
+                {t("先备份并退出录音客户端，关闭前台服务和 MCP。到服务器的「已安装的应用」中核对目录并卸载 Locket Server。保留数据、配置和模型。录音客户端可单独卸载。")}
+              </p>
+              {isLoopbackOrigin() && /Windows/i.test(navigator.userAgent) && (
+                <a className="text-sm underline" href="ms-settings:appsfeatures">{t("打开已安装的应用")}</a>
+              )}
+            </Card>
+          )}
+
           {isLoopbackOrigin() && effectiveSession && (
             <Card title={t("控制台访问密码")}>
               {isOwner && canSetPassword ? (

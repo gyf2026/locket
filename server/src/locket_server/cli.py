@@ -130,6 +130,12 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     except SourceUnavailable as err:
         print(f"错误: {err}", file=sys.stderr)
         return 2
+    if sys.platform == "win32":
+        from .windows_install import register
+        try:
+            register()
+        except OSError:
+            log.warning("无法登记 Windows 卸载入口", exc_info=True)
     return _serve_loop(args, cfg, mic_off, sources)
 
 
@@ -765,8 +771,8 @@ def cmd_service(args: argparse.Namespace, cfg: Config) -> int:
         if args.action == "install":
             auto.install()
             print(tr("已设为登录后自动运行。日志: ", "Locket will start when you log in. Log: ") + str(auto.log_file))
-            print(tr("要现在就在后台运行:先停止正在运行的 Locket(Ctrl+C),再运行 locket service start",
-                     "To run it in the background now: stop the running Locket (Ctrl+C), then run: locket service start"))  # fmt: skip
+            print(tr("手动启动后台服务可运行 locket service start。",
+                     "To start the background service manually, run locket service start."))  # fmt: skip
         elif args.action == "uninstall":
             auto.uninstall()
             print(tr("已取消开机自动运行,后台服务已停止。", "Autostart removed and the background service stopped."))

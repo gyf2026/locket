@@ -118,9 +118,15 @@ Windows，在 PowerShell 里运行：
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
 
-脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，询问是否安装登录后后台自启服务，然后启动并打开管理后台。国内网络可选国内模型镜像。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
+脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，默认在前台运行。请保持终端开启，到「场景与功能」选择组件，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
+
+**桌面入口**。Windows 和 macOS 安装核心后，双击桌面松鼠图标 **Locket** 即可在浏览器打开控制台。若服务未运行，快捷方式会先在后台启动它。关闭录音客户端窗口后，录音和上传继续。要完全退出，请从 Windows 托盘或 Mac 菜单栏的松鼠菜单选择「退出」。
+
+**Windows 卸载**。录音客户端的「管理后台 → 卸载客户端」和本机控制台的「系统与数据 → 隐私与通用 → 卸载 Windows 后端」可打开系统的「已安装的应用」。先备份、确认录音已上传并退出客户端，关闭前台服务与 MCP。分别选择 Locket Recorder 或核对目录后选择 Locket Server。卸载后端保留数据、配置与模型。
 
 后台服务管理命令：`uv run --no-sync locket service install`、`start`、`stop`、`status`、`uninstall`（也可在「隐私与通用」中直接开关）。
+
+Windows 更新时若提示端口 8765 被占用，先用 PowerShell 查看监听进程 `Get-NetTCPConnection -LocalPort 8765 -State Listen | Select-Object LocalAddress, OwningProcess`。请勿按端口强制结束进程。前台启动的 Locket 可在原终端按 Ctrl+C 停止。客户端托管的后端请在客户端内更新。如果已登记登录任务，仅最后启动失败，端口释放后在目标安装的 `server` 目录运行 `uv run --no-sync locket service start`，无需重复全新安装。
 
 ### 从源码安装后端（git）
 

@@ -656,3 +656,38 @@ test("disk full is distinct from offline and pending clips drain with original I
   assert.equal(snapshot.pending, 0);
   assert.equal(snapshot.error, "");
 });
+
+test("desktop launches leave host and microphone settings to the backend", () => {
+  const { localEnvironment } = require("../src/backend.cjs");
+  const env = localEnvironment({ LOCKET_NO_START: "1" });
+  assert.equal(env.LOCKET_SERVER_HOST, undefined);
+  assert.equal(env.LOCKET_SOURCES_MIC_ENABLED, undefined);
+  assert.equal(env.LOCKET_NO_START, "1");
+});
+
+test("Windows taskbar and shortcuts share the recorder identity", async () => {
+  const main = await readFile(join(__dirname, "../src/main.cjs"), "utf8");
+  const installer = await readFile(join(__dirname, "../windows-installer.iss"), "utf8");
+  assert.ok(main.includes('app.setAppUserModelId("com.locket.recorder")'));
+  assert.equal(installer.match(/AppUserModelID: "com\.locket\.recorder"/g)?.length, 2);
+  assert.ok(main.includes('shell.openExternal("ms-settings:appsfeatures")'));
+});
+
+for (const platform of ["darwin", "win32"]) {
+  test(platform + " close hides idle and recording windows, reopen restores, explicit quit closes", async () => {
+    const source = await readFile(join(__dirname, "../src/main.cjs"), "utf8");
+    const calls = [];
+    const context = {
+      process: { platform }, tray: { isDestroyed: () => false },
+      window: {
+        isDestroyed: () => false, isMinimized: () => false,
+        hide: () => calls.push("hide"), show: () => calls.push("show"), focus: () => calls.push("focus"),
+      },
+      event: { preventDefault: () => calls.push("prevent") },
+      quitting: false, recording: false,
+    };
+    runInNewContext(source.slice(source.indexOf("function showRecorder()"), source.indexOf("function updateTrayMenu()"))
+      + "closeRecorder(event); showRecorder(); recording = true; closeRecorder(event); quitting = true; closeRecorder(event);", context);
+    assert.deepEqual(calls, ["prevent", "hide", "show", "focus", "prevent", "hide"]);
+  });
+}

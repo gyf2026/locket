@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("locket", {
   setOfflineMinutes: call("set-offline-minutes"),
   retry: call("retry"),
   openFailedRecordings: call("open-failed-recordings"),
+  windows: process.platform === "win32",
+  uninstall: call("uninstall"),
   openLogs: call("open-logs"),
   openConsole: call("open-console"),
   openLocalConsole: call("open-local-console"),

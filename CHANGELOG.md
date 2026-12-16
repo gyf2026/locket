@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-16
+
+- Install only the core on Windows and configure features from the console. Respect saved microphone and network settings when the recorder starts a local server.
+- Open the console with the Locket desktop shortcut on Windows and macOS. Close the recorder window to keep recording and uploading from the tray or menu bar. Choose Quit to exit.
+- Share the Windows taskbar identity with installed shortcuts and verify the embedded squirrel icon. Uninstall the Windows recorder and server separately while retaining data.
+- Check for occupied ports before replacing a running Windows installation and request a clean recorder exit during terminal updates.
+
 ## [1.7.1] - 2026-12-16
 
 - Update the Windows and macOS recorder with the shared squirrel icon and current installer scripts using a full client package.
@@ -427,7 +434,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/gyf2026/locket/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/gyf2026/locket/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/gyf2026/locket/compare/v1.6.4...v1.7.0
 [1.5.10]: https://github.com/gyf2026/locket/compare/v1.5.9...v1.5.10

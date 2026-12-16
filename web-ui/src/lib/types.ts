@@ -723,6 +723,7 @@ export interface SearchSettings {
 }
 
 export interface AutostartStatus {
+  windows_install?: string;
   supported: boolean;
   installed: boolean;
   running: boolean;

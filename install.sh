@@ -199,6 +199,10 @@ if grep -q '^HF_ENDPOINT=' .env 2>/dev/null; then
   export HF_ENDPOINT # 后台服务登记时会带上它
 fi
 
+if [ "$(uname -s)" = Darwin ] && [ -f src/locket_server/desktop_launch.py ]; then
+  .venv/bin/python -m locket_server.desktop_launch --install || say "无法创建桌面快捷方式" "Could not create desktop shortcut"
+fi
+
 say "Locket 已安装到 $TARGET" "Locket is installed in $TARGET"
 
 # ---- 全局命令入口 (~/.local/bin/locket) ----

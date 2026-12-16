@@ -796,6 +796,8 @@ ui.retry.onclick = async () => {
   }
 };
 ui["open-failed-recordings"].onclick = () => task(api.openFailedRecordings);
+ui["uninstall"].hidden = !api.windows;
+ui["uninstall"].onclick = () => task(api.uninstall);
 ui["open-logs"].onclick = () => task(api.openLogs);
 ui.admin.onclick = () => task(() => api.openConsole("/console/overview"));
 ui["open-local-console"].onclick = () => task(api.openLocalConsole);

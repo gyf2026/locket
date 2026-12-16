@@ -58,3 +58,9 @@ def no_real_embed_model(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("测试中不应真的下载语义检索模型")
 
     monkeypatch.setattr("locket_server.embed.download", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_lan_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """管理接口测试不依赖运行机的路由和主机名解析。接入测试可显式传入 lan。"""
+    monkeypatch.setattr("locket_server.admin.lan_addresses", lambda: [])

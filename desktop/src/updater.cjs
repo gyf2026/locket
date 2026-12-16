@@ -203,9 +203,11 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
       const manifestRes = await send(info.manifestUrl, { signal: AbortSignal.timeout(15_000) });
       if (manifestRes?.ok) {
         const manifest = await manifestRes.json();
-        const runtimeVersion = manifest?.format === 2 ? manifest.runtimeVersion : manifest?.electronVersion;
+        const runtimeVersion = [2, 3].includes(manifest?.format) ? manifest.runtimeVersion : manifest?.electronVersion;
         const manifestElectron = typeof runtimeVersion === "string" ? runtimeVersion.trim() : "";
-        if (!manifest.fullUpdateRequired && manifestElectron && semverEqual(manifest?.version, info.version)) {
+        const needsShell = manifest.format === 3
+          && !exists(path.join(resourcesPath, "locket-shell-v3.txt"));
+        if (!needsShell && !manifest.fullUpdateRequired && manifestElectron && semverEqual(manifest?.version, info.version)) {
           targetElectronVersion = manifestElectron;
           if (manifestElectron === currentElectron) {
             updateMode = "asar";

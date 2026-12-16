@@ -154,3 +154,15 @@ def test_public_url_must_be_https(tmp_path, monkeypatch) -> None:  # noqa: ANN00
     (tmp_path / "locket.toml").write_text('[access]\npublic_url = "http://x.example.com"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="https"):
         load_config()
+
+
+def test_lan_addresses_when_hostname_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    from locket_server import network
+
+    socket = MagicMock()
+    socket.socket.return_value.__enter__.return_value.getsockname.return_value = ("192.168.1.20", 1234)
+    socket.getaddrinfo.side_effect = OSError("hostname unavailable")
+    monkeypatch.setattr(network, "socket", socket)
+    assert network.lan_addresses() == ["192.168.1.20"]
