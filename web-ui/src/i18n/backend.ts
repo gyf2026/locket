@@ -160,8 +160,8 @@ export const ERROR_CODES: Record<string, { zh: string; en: string }> = {
   invalid_recording: { zh: "录音片段格式或时间无效。", en: "The clip format or recording time is invalid." },
   recording_too_large: { zh: "录音片段超过大小限制。", en: "The recording clip exceeds the size limit." },
   recording_conflict: { zh: "录音片段编号冲突。", en: "The clip ID conflicts with another recording." },
-  pairing_expired: { zh: "配对链接无效、已过期或已被使用，请在控制台重新生成。", en: "The pairing link is invalid, expired, or already used. Generate a new one in the console." },
-  pairing_conflict: { zh: "配对未完成，请在控制台生成新的配对链接。", en: "Pairing did not complete. Generate a new pairing link in the console." },
+  pairing_expired: { zh: "授权链接无效、已过期或已被使用，请在控制台重新生成。", en: "The authorization link is invalid, expired, or already used. Generate a new one in the console." },
+  pairing_conflict: { zh: "配对未完成，请在控制台生成新的授权链接。", en: "Pairing did not complete. Generate a new authorization link in the console." },
   unsupported: { zh: "当前服务版本不支持手机录音补传，请更新后端。", en: "This server version does not support mobile audio uploads. Update the backend." },
 };
 

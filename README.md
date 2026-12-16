@@ -96,7 +96,7 @@ In the material rules editor, customize **Project organization and consolidation
 
 1. Install and start the backend on the host. Use the native backend installer below, or follow the [Docker instructions](#docker).
 2. Open the console through an address reachable from your devices. For remote access, configure Tailscale or an HTTPS reverse proxy. Before exposing the service publicly, enable [Public Access Protection](#public-access-protection).
-3. To connect a desktop recorder, go to **Console → Recording & Devices → Add Mac** or **Add Windows**, select the reachable address, and generate a one-time pairing link. Paste it into **Connect to another device** in Locket Recorder. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
+3. To connect a desktop recorder, go to **Console → Recording & Devices → Add Mac** or **Add Windows**, select the reachable address, and generate a one-time authorization link. You can also create one under **Public access → Desktop recorder authorization link**. Paste it into **Connect to another device** in Locket Recorder. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
 
 ### Native backend installer
 

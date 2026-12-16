@@ -782,6 +782,19 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   // ============================================================================
   // MODULE 1: 网络接入 (tab=network | tab=public)
   // ============================================================================
+  const ownerBackup = generatedOwnerToken && (
+    <div className="mb-3 space-y-2">
+      <Banner tone="ok">
+        {t("已开启访问保护，当前浏览器已登录。离开前请备份管理员令牌，仅显示一次。请勿粘贴到录音客户端。")}
+      </Banner>
+      <details className="lk-details">
+        <summary>{t("查看并备份管理员令牌（仅用于网页登录）")}</summary>
+        <CopyBox text={generatedOwnerToken} />
+        <Button size="sm" onClick={() => setGeneratedOwnerToken("")}>{t("我已保存")}</Button>
+      </details>
+    </div>
+  );
+
   if (isNetworkModule) {
     const netTab: NetworkSubTab = activeTab === "public" ? "public" : "network";
     return (
@@ -1135,22 +1148,10 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 )
               }
             >
-              {generatedOwnerToken && (
-                <div className="mb-3 space-y-2">
-                  <Banner tone="ok">
-                    {t(
-                      "已自动生成管理员令牌并开启公网访问保护（当前浏览器已自动登录），请妥善保存此令牌（仅显示一次）：",
-                    )}
-                  </Banner>
-                  <CopyBox text={generatedOwnerToken} />
-                  <Button size="sm" onClick={() => setGeneratedOwnerToken("")}>
-                    {t("我已保存")}
-                  </Button>
-                </div>
-              )}
+              {ownerBackup}
               {access.require_access_token ? (
                 <p className="m-0 text-sm text-[var(--text-muted)]">
-                  {t("看板和控制台在本机也要求令牌。公网设备使用一次性地址配对。")}
+                  {t("看板和控制台在本机也需要登录。录音客户端请使用下方的一次性授权链接。")}
                 </p>
               ) : (
                 <div className="space-y-3">
@@ -1201,6 +1202,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </div>
               )}
             </Card>
+
+            <DesktopSetup
+              access={access}
+              onCreated={loadData}
+              onOpenNetwork={() => navigateTo("#/console/devices?tab=network")}
+              onRestart={onRestart}
+            />
 
             <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
               {/* Custom HTTPS URL */}
@@ -2129,19 +2137,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               </div>
             ) : (
               <div className="space-y-3">
-                {generatedOwnerToken && (
-                  <div className="space-y-2">
-                    <Banner tone="ok">
-                      {t(
-                        "已自动生成管理员令牌并开启公网访问保护（当前浏览器已自动登录），请妥善保存此令牌（仅显示一次）：",
-                      )}
-                    </Banner>
-                    <CopyBox text={generatedOwnerToken} />
-                    <Button size="sm" onClick={() => setGeneratedOwnerToken("")}>
-                      {t("我已保存")}
-                    </Button>
-                  </div>
-                )}
+                {ownerBackup}
                 <Banner
                   tone="warn"
                   actions={

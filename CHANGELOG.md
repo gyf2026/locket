@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.6] - 2026-12-16
+
+- Generate a one-time desktop authorization link directly on the Public access page. Paste it into the existing Windows or Mac recorder within 10 minutes.
+- Keep the admin token backup separate from recorder setup. Desktop links allow recording uploads by default, with optional console access.
+
 ## [1.7.5] - 2026-12-16
 
 - Set the Windows recorder’s multi-size squirrel icon before showing the window. Verify the large window icon on startup and after restoring from the tray.
@@ -445,7 +450,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.5...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.6...HEAD
+[1.7.6]: https://github.com/gyf2026/locket/compare/v1.7.5...v1.7.6
 [1.7.5]: https://github.com/gyf2026/locket/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/gyf2026/locket/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/gyf2026/locket/compare/v1.7.1...v1.7.3

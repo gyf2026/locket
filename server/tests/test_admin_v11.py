@@ -664,6 +664,28 @@ def test_desktop_one_time_pairing_link_lifecycle(rt: Runtime) -> None:
     assert r.get("/api/recordings/status", headers={"Authorization": f"Bearer {console_token}"}).status_code == 403
 
 
+@pytest.mark.parametrize("platform", ["windows", "macos"])
+def test_protected_local_desktop_link_without_console_access(rt: Runtime, platform: str) -> None:
+    c = local(rt)
+    owner = c.post("/api/admin/access/enable_protection", headers=W).json()["token"]
+    headers = W | {"Authorization": f"Bearer {owner}"}
+    access = c.get("/api/admin/access", headers=headers).json()
+    base = next(item["url"] for item in access["desktop_bases"] if item["via"] == "local")
+    link = c.post("/api/admin/desktop/pair", headers=headers, json={
+        "platform": platform, "base": base, "name": "", "console": False,
+    }).json()
+    assert link["expires_in_minutes"] == 10
+    assert link["url"].startswith(f"{base}/api/recordings/pair/")
+    assert owner not in link["url"]
+    path = link["url"].removeprefix(base)
+    config = c.post(path, headers={"X-Locket-Recorder": "1"}).json()
+    assert config["mode"] == "local" and config["server"] == base
+    assert "console_token" not in config
+    principal = rt.store.verify_token(config["recording_token"])
+    assert principal and principal.scopes == frozenset({"transcript:write"})
+    assert c.post(path).status_code in {404, 409}
+
+
 def test_local_desktop_pairing_registers_token_heartbeat_and_yields_mic(rt: Runtime) -> None:
     rt.sources.enabled = True
     c = local(rt)
