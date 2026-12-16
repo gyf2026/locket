@@ -12,6 +12,7 @@ import {
   RotateCw,
   Server,
 } from "lucide-react";
+import { LocketLogo } from "../components/LocketLogo";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -24,6 +25,7 @@ import { apiGet, apiPost, isPermissionDenied } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import type {
   AccessStatus,
+  BackupItem,
   FailedMaterialsResponse,
   HealthAlert,
   HealthResponse,
@@ -50,7 +52,8 @@ interface RetryOpState {
 export function OverviewView({ live }: { live: LiveStatusState }) {
   const { t, lang } = useI18n();
   const { toast, showError } = useToast();
-  const { announce } = useConsole();
+  const { announce, isOwner } = useConsole();
+  const [latest, setLatest] = useState<BackupItem>();
   const active = useViewActive();
 
   const [stats, setStats] = useState<OverviewStats | null>(null);
@@ -79,15 +82,17 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
   }, []);
 
   const refreshAll = useCallback(async (signal?: AbortSignal) => {
-    const [ovRes, hlRes, failRes, setRes, accRes] = await Promise.allSettled([
+    const [ovRes, hlRes, failRes, setRes, accRes, backups] = await Promise.allSettled([
       apiGet<OverviewStats>("/api/admin/overview", signal),
       loadHealth(undefined, signal),
       apiGet<FailedMaterialsResponse>("/api/admin/organize/failures", signal),
       apiGet<SettingsResponse>("/api/admin/settings", signal),
       apiGet<AccessStatus>("/api/admin/access", signal),
+      isOwner ? apiGet<{ items: BackupItem[] }>("/api/admin/backups", signal) : null,
     ]);
     if (signal?.aborted) return;
 
+    setLatest(backups.status === "fulfilled" ? backups.value?.items[0] : undefined);
     if (ovRes.status === "fulfilled") {
       setStats(ovRes.value);
       setStatsFailed(false);
@@ -116,7 +121,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
     if (accRes.status === "fulfilled") {
       setAccess(accRes.value);
     }
-  }, [loadHealth]);
+  }, [loadHealth, isOwner]);
 
   useEffect(() => {
     if (!active) return;
@@ -249,7 +254,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
       href: "#/console/agents",
       icon: Bot,
       metrics: [
-        { label: "已配置来源", value: stats?.agents.configured },
+        { label: "外部 Agent", value: stats?.agents.configured },
         { label: "近 24 小时同步次数", value: stats?.agents.syncs_24h, detail: "按已保存的 Agent 同步批次统计" },
       ],
     },
@@ -274,7 +279,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
     },
     {
       title: "声纹数量",
-      href: "#/console/models?tab=voice",
+      href: "#/console/devices?tab=voice",
       icon: Fingerprint,
       metrics: [{ label: "已录入人数", value: stats?.voiceprints.people }],
     },
@@ -294,12 +299,91 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
         : t("转写模型未配置")
     : live.status?.privacy.asr.detail || t("状态未知");
   const remoteSummary = access
-    ? `${access.lan_enabled ? t("局域网已开启") : t("局域网已关闭")} · Tailscale ${access.tailscale.mode}`
+    ? `${access.lan_enabled ? t("局域网已开启") : t("局域网已关闭")} · Tailscale ${access.tailscale.mode === "off" ? t("未开启") : access.tailscale.mode === "serve" ? "Serve" : access.tailscale.mode === "funnel" ? "Funnel" : t("未知")}`
     : t("远程连接状态未知");
   const publicConfigured = Boolean(access && (access.tailscale.mode === "funnel" || access.public_url));
 
   return (
     <div className="space-y-4">
+      {isOwner && stats && !stats.agents.configured && !stats.sources.configured && (
+        <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-[var(--accent-soft)] p-5">
+          <LocketLogo className="h-16 w-16" />
+          <div className="min-w-40 flex-1">
+            <h2 className="text-lg font-semibold">{t("从第一条记忆开始")}</h2>
+            <p className="text-sm">{t("选一个日常场景，小松鼠会帮你列出需要的组件。")}</p>
+          </div>
+          <Button variant="primary" onClick={() => navigateTo("#/console/models")}>{t("快速设置")} →</Button>
+        </div>
+      )}
+      <Card
+        title={
+          <span className="flex items-center gap-2">
+            <Server className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
+            <span>{t("服务运行状态")}</span>
+          </span>
+        }
+      >
+        <div className="divide-y divide-[var(--border-hairline)] text-sm">
+          <button
+            type="button"
+            onClick={() => navigateTo("#/console/models")}
+            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
+          >
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">{t("模型运行")}</div>
+              <div className="text-xs text-[var(--text-muted)]">
+                {llmSummary} · {asrSummary}
+              </div>
+            </div>
+            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("查看模型")} →</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo("#/console/devices?tab=network")}
+            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
+          >
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">{t("远程连接")}</div>
+              <div className="text-xs text-[var(--text-muted)]">{remoteSummary}{publicConfigured && " · " + t("外网可达性未验证")}</div>
+            </div>
+            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("管理网络")} →</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo("#/console/system?tab=recovery")}
+            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
+          >
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">
+                {live.status?.serve.running
+                  ? t("服务运行中 · v{0}", live.status.serve.version)
+                  : live.status ? t("服务未运行") : t("服务状态未知")}
+              </div>
+              <div className="text-xs text-[var(--text-muted)]">
+                {health?.backup_at
+                  ? `${t("最近自动快照")} ${fmtTime(health.backup_at, lang)}`
+                  : t("暂无自动快照时间")}
+                {latest && <div>{t("最新备份")} · {latest.kind === "migration" ? t("升级前备份") : latest.kind === "auto" ? t("自动快照") : t("手动备份")} · {fmtTime(latest.modified_at, lang)}</div>}
+              </div>
+            </div>
+            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("备份与回收站")} →</span>
+          </button>
+        </div>
+      </Card>
+      <h2 className="text-base font-semibold">{t("待处理事项")}</h2>
+      {live.status && !live.status.serve.running && <Button onClick={() => navigateTo("#/console/system?tab=maintenance")}>{t("系统维护")} →</Button>}
+      {!!stats?.transcripts.failed && <Button onClick={() => navigateTo("#/console/models?tab=asr")}>{t("转写失败")} · {stats.transcripts.failed} →</Button>}
+      {stats && stats.sources.configured > 0 && settings && (settings.asr.provider === "cloud" ? !settings.asr.cloud.configured : !settings.asr.model) && (
+        <Banner tone="warn" actions={<Button onClick={() => navigateTo("#/console/models?tab=asr")}>{t("语音转写设置")} →</Button>}>
+          {t("已接入声音来源，尚未配置转写模型。")}
+        </Banner>
+      )}
+      {health && !healthFailed && !healthForbidden && !activeAlerts.length && !health.storage && !health.materials?.blocked_by &&
+        !failures?.failed && !stats?.transcripts.failed && !statsFailed && live.status?.serve.running && stats && settings && (!stats.sources.configured ||
+        (settings.asr.provider === "cloud" ? settings.asr.cloud.configured : settings.asr.model)) &&
+        <p className="text-sm text-[var(--text-muted)]">{t("暂无待处理提醒")}</p>}
       {statsFailed && (
         <Banner
           tone={stats ? "warn" : "bad"}
@@ -426,6 +510,17 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
         </p>
       )}
 
+      <Card title={t("接入设备状态")} actions={<Button size="sm" onClick={() => navigateTo("#/console/devices?tab=add")}>{t("添加设备")}</Button>}>
+        {live.status?.sources?.length ? live.status.sources.map(source => (
+          <button key={source.name} type="button" onClick={() => navigateTo("#/console/devices")}
+            className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 py-2 text-sm hover:text-[var(--accent-fg)]">
+            <span className="break-all">{source.kind === "mic" ? t("服务端麦克风") : source.name}</span>
+            <Badge>{source.paused ? t("服务端已暂停接收") : !source.online ? t("无实时连接") :
+              source.muted || source.mode === "mic_off" ? t("麦克风已关闭") : source.mode === "listening" ? t("正在收音") : t("已连接")}</Badge>
+          </button>
+        )) : <span className="text-sm text-[var(--text-muted)]">{t("当前没有活跃输入源")}</span>}
+      </Card>
+      <h2 className="text-base font-semibold">{t("最近运行情况")}</h2>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {!stats && !statsFailed
           ? Array.from({ length: 4 }, (_, index) => <SkeletonCard key={index} lines={2} />)
@@ -513,78 +608,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
         </Card>
       )}
 
-      <Card
-        title={
-          <span className="flex items-center gap-2">
-            <Server className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
-            <span>{t("服务与连接")}</span>
-          </span>
-        }
-      >
-        <div className="divide-y divide-[var(--border-hairline)] text-sm">
-          <button
-            type="button"
-            onClick={() => navigateTo("#/console/models")}
-            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
-          >
-            <div>
-              <div className="font-medium text-[var(--text-primary)]">{t("模型运行")}</div>
-              <div className="text-xs text-[var(--text-muted)]">
-                {llmSummary} · {asrSummary}
-              </div>
-            </div>
-            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("查看模型")} →</span>
-          </button>
 
-          <button
-            type="button"
-            onClick={() => navigateTo("#/console/devices?tab=network")}
-            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
-          >
-            <div>
-              <div className="font-medium text-[var(--text-primary)]">{t("远程连接")}</div>
-              <div className="text-xs text-[var(--text-muted)]">{remoteSummary}</div>
-            </div>
-            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("管理网络")} →</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigateTo("#/console/devices?tab=public")}
-            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
-          >
-            <div>
-              <div className="font-medium text-[var(--text-primary)]">{t("公网访问")}</div>
-              <div className="text-xs text-[var(--text-muted)]">
-                {access
-                  ? `${publicConfigured ? t("已配置地址") : t("未配置")} · ${t("外网可达性未验证")}`
-                  : t("公网状态未知")}
-              </div>
-            </div>
-            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("公网设置")} →</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigateTo("#/console/system")}
-            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
-          >
-            <div>
-              <div className="font-medium text-[var(--text-primary)]">
-                {live.status?.serve.running
-                  ? t("服务运行中 · v{0}", live.status.serve.version)
-                  : t("服务状态未知")}
-              </div>
-              <div className="text-xs text-[var(--text-muted)]">
-                {health?.backup_at
-                  ? `${t("最近备份")} ${fmtTime(health.backup_at, lang)}`
-                  : t("最近备份时间未知")}
-              </div>
-            </div>
-            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("系统与数据")} →</span>
-          </button>
-        </div>
-      </Card>
     </div>
   );
 }

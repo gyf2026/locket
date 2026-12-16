@@ -127,3 +127,23 @@ def test_skill_routes_are_registered(rt):
     documented = set(re.findall(r"`(GET|POST) (/[^ `]+)`", skill))
     actual = {(method, path) for method, path, _ in admin_routes(rt.admin, rt.service)}
     assert documented and not documented - actual
+
+
+def test_console_setup_preview_is_read_only(rt):
+    web = local(rt)
+    identity = web.get(ROOT + "management").json()
+    assert identity["server"]["name"] and identity["server"]["platform"]
+    before = web.get(ROOT + "features").json()
+    plan = web.post(ROOT + "features/prepare", headers=W, json={
+        "action": "preview", "scenes": ["meetings", "conversation"], "enabled": ["images"],
+    }).json()
+    assert {"images", "transcription", "devices"} <= set(plan["selected"])
+    assert not set(plan["selected"]).intersection(plan["removed"])
+    changed = web.post(ROOT + "features/prepare", headers=W, json={
+        "action": "start", "version": plan["version"], "scenes": ["agent"], "enabled": [],
+    })
+    assert changed.status_code == 400
+    assert web.get(ROOT + "features").json()["scenes"] == before["scenes"]
+    assert web.get(ROOT + "features").json()["enabled"] == before["enabled"]
+    manager = rt.store.add_token("preview-test", MANAGER_SCOPES)
+    assert "server" not in remote(rt).get(ROOT + "management", headers=auth(manager)).json()

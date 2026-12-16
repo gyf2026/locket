@@ -22,10 +22,12 @@ def preview(admin, scenes=None, enabled=None, semantic=False):
         except SettingsError as exc:
             raise InvalidInput(str(exc)) from None
     active = features.resolve(cfg, admin.store)
+    previous = features.resolve(admin.rt.cfg, admin.store)
     missing = sorted(name for name in active if not features.installed(cfg, name))
     extras = features.runtime_extras(cfg, missing, semantic=semantic and not features.installed(cfg, "semantic"))
     container = in_container()
-    plan = {"changes": changes, "semantic": semantic, "missing": missing, "extras": list(extras),
+    plan = {"selected": sorted(active), "removed": sorted(previous - active),
+            "changes": changes, "semantic": semantic, "missing": missing, "extras": list(extras),
             "download_bytes": None if extras else 0, "free_bytes": shutil.disk_usage(admin.store.db_path.parent).free,
             "outbound": ["uv configured package indexes"] if extras else [],
             "restart": ["server"] if extras else [], "models": [], "docker": container,

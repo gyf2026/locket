@@ -11,7 +11,6 @@ import type { LiveStatusState } from "../lib/useLiveStatus";
 import { consoleFeatureModule, consoleNavRoot, navigateTo, type ParsedRoute } from "../router";
 import { AdminSessionGate } from "./AdminSessionGate";
 import { AgentsView } from "./AgentsView";
-import { AllModulesView } from "./AllModulesView";
 import { useConsole } from "./ConsoleContext";
 import { DevicesView } from "./DevicesView";
 import { ModelsView } from "./ModelsView";
@@ -27,7 +26,7 @@ export interface ConsoleAppProps {
   onAuthenticated?: () => void;
 }
 
-const DEVICES_CHILD_TABS = new Set(["capture", "desktop", "phone", "xiaozhi", "esp32", "manage"]);
+const DEVICES_CHILD_TABS = new Set(["voice", "desktop", "phone", "xiaozhi", "esp32", "manage"]);
 
 export function ConsoleApp({ route, live, onAuthenticated }: ConsoleAppProps) {
   return (
@@ -39,7 +38,7 @@ export function ConsoleApp({ route, live, onAuthenticated }: ConsoleAppProps) {
 
 function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusState }) {
   const { t, tb } = useI18n();
-  const { confirmLeaveIfDirty, hasDirty, announcement } = useConsole();
+  const { management, confirmLeaveIfDirty, hasDirty, announcement } = useConsole();
   const restart = useRestartServer(live);
 
   const navRoot = consoleNavRoot(route);
@@ -76,6 +75,7 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
   const routeFor = (view: string): ParsedRoute =>
     view === route.view ? route : (viewRoutes[view] ?? route);
 
+  const server = management?.server;
   const status = live.status;
 
   const navigateWithGuard = (hash: string) => {
@@ -91,8 +91,6 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
         return <AgentsView live={live} />;
       case "sources":
         return <SourcesView />;
-      case "all":
-        return <AllModulesView />;
       case "devices":
         return <DevicesView route={r} live={live} onRestart={restart.triggerRestart} />;
       case "system":
@@ -103,7 +101,7 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
     }
   };
 
-  const knownViews = ["overview", "models", "agents", "sources", "all", "devices", "system"];
+  const knownViews = ["overview", "models", "agents", "sources", "devices", "system"];
   const visitedViews = [
     ...knownViews.filter((view) => visited.includes(view)),
     ...visited.filter((view) => !knownViews.includes(view)),
@@ -116,13 +114,13 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
         ? t("系统与数据")
         : inDevicesChild
           ? null
-          : t("场景与功能");
+          : t("功能设置");
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-      <div className="flex flex-col gap-6 md:flex-row">
-        {/* V7 一级侧栏固定 3 项，桌面端 205px 宽，窄屏吸顶横向排布 */}
-        <div className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] bg-[var(--bg-canvas)] md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-[205px] md:shrink-0 md:self-start md:bg-transparent">
+    <div className="mx-auto max-w-7xl px-4 py-2 sm:px-6 sm:py-6">
+      <div className="flex flex-col gap-2 md:flex-row md:gap-6">
+        {/* V7 一级侧栏固定 3 项，桌面端 176px 宽，窄屏吸顶横向排布 */}
+        <div className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] bg-[var(--bg-canvas)] md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-[176px] md:shrink-0 md:self-start md:bg-transparent">
           <NavList
             label={t("控制台")}
             groups={[
@@ -140,11 +138,15 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
           />
         </div>
 
-        <main className="min-w-0 flex-1 space-y-4">
+        <main className="lk-console min-w-0 flex-1 space-y-2 sm:space-y-4">
           <div className="sr-only" aria-live="polite" role="status">
             {announcement}
           </div>
 
+          <div className="flex items-center gap-2 break-all text-xs text-[var(--text-muted)]">
+            <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent-fg)]" />
+            {t("正在管理服务端")} · {server ? server.name + " · " + (server.platform === "Darwin" ? "macOS" : server.platform) : window.location.hostname}
+          </div>
           {status && !status.storage.persistent && status.storage.warning && (
             <Banner tone="bad">{tb(status.storage.warning)}</Banner>
           )}
@@ -177,11 +179,11 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
 
           {pageHeading && (
             <div className="space-y-3">
-              <h1 className="m-0 text-2xl font-semibold tracking-tight">{pageHeading}</h1>
+              <h1 className="sr-only sm:not-sr-only sm:m-0 sm:text-2xl sm:font-semibold sm:tracking-tight">{pageHeading}</h1>
               {navRoot === "features" && (
                 <ModuleBar
                   active={featureModule}
-                  ariaLabel={t("场景与功能模块")}
+                  ariaLabel={t("功能设置模块")}
                   items={moduleItems.map((m) => ({ key: m.key, label: m.label }))}
                   onSelect={(modKey) => {
                     const target = moduleItems.find((m) => m.key === modKey);

@@ -1550,7 +1550,21 @@ class AdminService:
             raise InvalidInput("请从已启用的局域网或公网接入地址中选择")
         secret = self.store.create_device_setup_link(voice=voice)
         self.store.add_admin_log(p.name, "create_device_setup")
-        return {"url": f"{base}/xiaozhi/setup/{secret}/ota/"}
+        return {"url": f"{base}/xiaozhi/setup/{secret}/ota/", "setup_id": hashlib.sha256(secret.encode()).hexdigest()}
+
+    def device_setup_status(self, p: Principal, setup_id: str) -> dict[str, Any]:
+        self._owner(p, "查看配网进度")
+        if not re.fullmatch(r"[0-9a-f]{64}", setup_id):
+            raise InvalidInput("配网编号无效")
+        result = self.store.device_setup_status(setup_id)
+        if result["state"] != "paired":
+            return result
+        ingest = getattr(self.rt, "ingest", None)
+        sources = ingest.sources_status() if ingest else []
+        current = next((s for s in sources if s["name"] == result["name"]), {})
+        audio = current.get("last_audio_at")
+        return {**result, "online": bool(current.get("online")),
+                "audio_received": bool(audio and audio >= result["approved_at"])}
 
     def approve_device(self, p: Principal, code: str, *, voice: bool = False) -> dict[str, Any]:
         if "device:manage" not in p.scopes:
@@ -2511,6 +2525,7 @@ class AdminService:
             "https_url": https,
             "desktop_bases": list({item["url"]: item for item in desktop_bases}.values()),
             "phone_url": f"{https}/record" if https else None,
+            "xiaozhi_enabled": cfg.xiaozhi.enabled,
             "xiaozhi_setup_bases": list(dict.fromkeys(setup_bases)) if cfg.xiaozhi.enabled else [],
             "esp32_cache_minutes": cfg.xiaozhi.cache_minutes,
             "esp32_cache_max_minutes": ESP32_CACHE_MAX_MINUTES,

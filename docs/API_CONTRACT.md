@@ -334,12 +334,13 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 | 接口 | 行为 |
 |---|---|
-| `GET /management`、`GET /connections/verify` | 前者返回身份、当前 scopes、owner、运行模式、待重启项及预设 manager_scopes。后者核对实际 MCP 工具。 |
+| `GET /management`、`GET /connections/verify` | 前者返回身份、当前 scopes、owner、运行模式、待重启项及预设 manager_scopes。仅 owner 额外收到 server.name 和 server.platform，分别为服务端主机名和操作系统。后者核对实际 MCP 工具。 |
 | `GET /health`、`POST /health/respond` | 分页与 MCP 健康查询一致。提交 id、version、action 及可选 seconds。回执仅影响当前令牌。 |
 | `GET /organize/failures?offset=0`、`POST /organize/retry` | 每页最多 10 条，不返回材料正文或错误原文。提交 operation_id、material_id 和 version，复查时只传 operation_id。与 MCP 共用操作记录。 |
 | `GET /settings`、`POST /general` | 修改常规设置可传 expected_version，取自 settings_version。过期返回 400。核对 desired、effective、mode 和 restart_needed。 |
 | `GET /connections/grants`、`POST /connections/update` | 仅列可管理的普通接入。把 version 作为 grant_version，提交 name 及完整 scopes 或同步策略。过期重新查询。 |
-| `POST /features/prepare` | 管理员可用 preview。实际安装、取消及续办由本人执行。管理 Agent 可从健康接口查看最近任务、备份时间和更新状态。 |
+| `POST /features/prepare` | 管理员可用 preview。selected 和 removed 分别列出场景解析后的组件与将移除的组件，预览不写入配置。实际安装、取消及续办由本人执行。管理 Agent 可从健康接口查看最近任务、备份时间和更新状态。 |
+| `POST /devices/setup`、`POST /devices/setup/status` | 仅 owner。前者提交 base、可选 voice，返回含凭据的 url 与仅供查询的 setup_id。后者请求体仅传 setup_id，返回 state（waiting 附 expires_at、expired、unavailable 或 paired）。配对后返回 name、approved_at、online、audio_received。音频状态取当前进程中配对后收到的音频，不代表转写成功。 |
 | `GET /update`、`POST /update/check` | 查询状态、检查发行版。安装及回退由本人执行。重连后核对 operation.operation_id、target、state 与 current_version。 |
 
 系统更新的 scope=rules 只更新 Skill 文件。整理规则与 MCP 指引使用独立的 context_rules 接口。重启后核对 operation.operation_id、operation.target、operation.state=verified 和实际运行版本，免重启操作以 completed 和 last_diff.restart_required=false 为准。

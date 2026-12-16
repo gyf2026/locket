@@ -45,7 +45,7 @@ function pickInitialMode(access: AccessStatus): DesktopMode {
 
 /**
  * 桌面录音客户端接入引导。
- * 网络接入（局域网 / 令牌鉴权 / 公网 / Tailscale）统一在「网络接入」页签设置，
+ * 网络接入（局域网 / 令牌鉴权 / 公网 / Tailscale）统一在「网络管理」页签设置，
  * 这里只负责选地址、生成一次性授权链接；地址没准备好时给一句说明和跳转按钮。
  */
 export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpenNetwork, onRestart }: {
@@ -146,7 +146,7 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
       if (access.in_container) {
         blocker = {
           tone: "info",
-          text: t("当前为容器部署，尚未设置宿主机局域网地址。请到「网络接入」填写 Docker 宿主机 IP 与映射端口。"),
+          text: t("当前为容器部署，尚未设置宿主机局域网地址。请到「网络管理」填写 Docker 宿主机 IP 与映射端口。"),
         };
       } else if (access.host_locked) {
         blocker = {
@@ -161,18 +161,18 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
       } else {
         blocker = {
           tone: "info",
-          text: t("当前尚未开启局域网接入。请到「网络接入」开启并重启 Locket 服务后再回来生成授权链接。"),
+          text: t("当前尚未开启局域网接入。请到「网络管理」开启并重启 Locket 服务后再回来生成授权链接。"),
         };
       }
     } else if (mode === "public") {
       blocker = {
         tone: "warn",
-        text: t("公网接入尚未配置。请到「网络接入」启用令牌鉴权，并开启 Tailscale Funnel 或填写公网 HTTPS 地址。"),
+        text: t("公网接入尚未配置。请到「网络管理」启用令牌鉴权，并开启 Tailscale Funnel 或填写公网 HTTPS 地址。"),
       };
     } else {
       blocker = {
         tone: "info",
-        text: t("当前接入方式还没有可用地址，请到「网络接入」完成配置。"),
+        text: t("当前接入方式还没有可用地址，请到「网络管理」完成配置。"),
       };
     }
   }
@@ -189,19 +189,6 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
           <>
             {/* Step 1: Install desktop client (CLI primary, direct download secondary) */}
             <div className="space-y-2.5">
-              <div className="space-y-1">
-                <h3 className="m-0 text-sm font-semibold">{t("推荐：命令行一键安装（免系统安全拦截）")}</h3>
-                <p className="m-0 text-xs text-[var(--text-muted)]">
-                  {t(platform === "macos"
-                    ? "在目标 Mac 的终端粘贴执行（支持多线程加速与增量秒级升级），自动安装到「应用程序」并保留已有配置与录音队列。"
-                    : "在目标 Windows 的 PowerShell 粘贴执行（支持多线程加速与增量秒级升级），自动静默安装并保留已有配置与录音队列。")}
-                </p>
-              </div>
-              <CopyBox text={CLI_INSTALL_COMMANDS[platform]} />
-              <details className="lk-details">
-                <summary>
-                  {t("或者直接下载安装包（浏览器下载可能触发系统安全提示）")}
-                </summary>
                 <div className="mt-2.5 space-y-2">
                   <div className="flex flex-wrap gap-2">
                     {DOWNLOADS[platform].map(item => (
@@ -212,10 +199,14 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
                   </div>
                   <p className="m-0 text-xs text-[var(--text-muted)]">
                     {t(platform === "macos"
-                      ? "未签名包经浏览器下载后会带有隔离标记，首次打开可能被 macOS「无法验证开发者」拦截；优先推荐使用上方命令行安装。"
-                      : "未签名安装包经浏览器下载后，首次运行可能弹出 Windows SmartScreen 安全提示；优先推荐使用上方 PowerShell 命令安装。")}
+                      ? "未签名包经浏览器下载后会带有隔离标记，首次打开可能被 macOS「无法验证开发者」拦截。"
+                      : "未签名安装包经浏览器下载后，首次运行可能弹出 Windows SmartScreen 安全提示。")}
                   </p>
                 </div>
+              <details className="lk-details">
+                <summary>{t("也可以用命令行安装")}</summary>
+                <p>{platform === "macos" ? t("在目标 Mac 的终端执行") : t("在目标 Windows 的 PowerShell 执行")}</p>
+                <CopyBox text={CLI_INSTALL_COMMANDS[platform]} />
               </details>
             </div>
 
@@ -282,7 +273,7 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
                   tone={blocker.tone}
                   actions={
                     <Button type="button" size="sm" variant="primary" onClick={onOpenNetwork}>
-                      {t("去网络接入设置")}
+                      {t("前往网络管理")}
                     </Button>
                   }
                 >
@@ -400,7 +391,7 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
                     <div className="font-semibold text-[var(--text-primary)]">{t("配对与验证步骤")}</div>
                     <div>{t("1. 生成一次性授权链接：仅表示已签发配对凭据，客户端尚未接入。")}</div>
                     <div>{t("2. 客户端完成配对：在目标桌面客户端粘贴链接并配对后，设备才会出现在录音设备列表中。")}</div>
-                    <div>{t("3. 首次上传音频：客户端开始录音并上传第一段音频后，状态才会显示「测试通过」。")}</div>
+                    <div>{t("3. 首次上传音频：开始录音后，在已接入设备中查看音频接收状态。")}</div>
                   </div>
                 </form>
               )}

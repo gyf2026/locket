@@ -7,7 +7,7 @@ import {
   resolveLegacyHash,
 } from "../src/router.ts";
 
-test("V7 canonical console hashes remain canonical and resolve roots/modules", () => {
+test("Current canonical console hashes remain canonical and resolve roots/modules", () => {
   const canonicalCases = [
     ["#/console/overview", "overview", "overview", "models"],
     ["#/console/models", "models", "features", "models"],
@@ -15,10 +15,12 @@ test("V7 canonical console hashes remain canonical and resolve roots/modules", (
     ["#/console/models?tab=organize", "models", "features", "models"],
     ["#/console/models?tab=media", "models", "features", "models"],
     ["#/console/models?tab=asr", "models", "features", "models"],
-    ["#/console/models?tab=voice", "models", "features", "models"],
+    ["#/console/devices?tab=voice", "devices", "features", "devices"],
+    ["#/console/devices?tab=playback", "devices", "features", "devices"],
+    ["#/console/devices?tab=add", "devices", "features", "devices"],
+    ["#/console/system?tab=maintenance", "system", "system", "models"],
     ["#/console/agents", "agents", "features", "agents"],
     ["#/console/sources", "sources", "features", "sources"],
-    ["#/console/all", "all", "features", "all"],
     ["#/console/devices", "devices", "features", "devices"],
     ["#/console/devices?tab=capture", "devices", "features", "devices"],
     ["#/console/devices?tab=phone", "devices", "features", "devices"],
@@ -44,7 +46,7 @@ test("V7 canonical console hashes remain canonical and resolve roots/modules", (
   }
 });
 
-test("legacy hashes round-trip to expected V7 destinations without losing voice/asr/network tabs", () => {
+test("legacy hashes round-trip to current destinations without losing voice/asr/network tabs", () => {
   const redirects = [
     ["#/overview", "#/console/overview"],
     ["#/console/features", "#/console/models"],
@@ -52,12 +54,14 @@ test("legacy hashes round-trip to expected V7 destinations without losing voice/
     ["#/console/models?tab=llm", "#/console/models?tab=organize"],
     ["#/console/models/llm", "#/console/models?tab=organize"],
     ["#/models/asr", "#/console/models?tab=asr"],
-    ["#/models/voice", "#/console/models?tab=voice"],
+    ["#/console/all", "#/console/models"],
+    ["#/console/models?tab=voice", "#/console/devices?tab=voice"],
+    ["#/models/voice", "#/console/devices?tab=voice"],
     ["#/models/media", "#/console/models?tab=media"],
     ["#/asr", "#/console/models?tab=asr"],
-    ["#/voice", "#/console/models?tab=voice"],
+    ["#/voice", "#/console/devices?tab=voice"],
     ["#/console/capture?tab=asr", "#/console/models?tab=asr"],
-    ["#/console/capture?tab=voice", "#/console/models?tab=voice"],
+    ["#/console/capture?tab=voice", "#/console/devices?tab=voice"],
     ["#/console/capture", "#/console/devices?tab=capture"],
     ["#/sources", "#/console/sources"],
     ["#/console/vision", "#/console/sources"],
@@ -75,4 +79,16 @@ test("legacy hashes round-trip to expected V7 destinations without losing voice/
     assert.equal(resolved, to, `${from} -> ${to}`);
     assert.equal(resolveLegacyHash(resolved), null, `redirect target must be canonical: ${resolved}`);
   }
+});
+
+
+test("pairing return context and existing voice links retain query parameters", () => {
+  const route = parseHash("#/console/devices?tab=network&from=desktop&platform=windows");
+  assert.equal(consoleFeatureModule(route), "network");
+  assert.equal(route.params.get("from"), "desktop");
+  assert.equal(route.params.get("platform"), "windows");
+  const voice = parseHash("#/console/models/voice?device=desk");
+  assert.equal(voice.view, "devices");
+  assert.equal(voice.params.get("tab"), "voice");
+  assert.equal(voice.params.get("device"), "desk");
 });

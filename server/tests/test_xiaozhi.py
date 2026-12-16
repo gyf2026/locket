@@ -233,6 +233,13 @@ def test_hotspot_setup_authorizes_first_boot_and_reuses_address(env: Env, monkey
     assert setup.headers["Cache-Control"] == "no-store"
     path = setup.json()["url"].removeprefix(base)
     assert len(setup.json()["url"]) < 256
+    progress = endpoint + "/status"
+    query = {"setup_id": setup.json()["setup_id"]}
+    assert query["setup_id"] not in path
+    assert env.client.post(progress, json=query, headers=admin_headers).json()["state"] == "waiting"
+    assert env.client.post(progress, json=query, headers={
+        **admin_headers, "Authorization": f"Bearer {admin_token}",
+    }).status_code == 403
 
     headers = {**HEADERS, "X-Forwarded-Proto": "https", "X-Forwarded-Host": "locket.example.ts.net:8443"}
     first = env.client.post(path, json=SYSINFO, headers=headers)
@@ -245,6 +252,10 @@ def test_hotspot_setup_authorizes_first_boot_and_reuses_address(env: Env, monkey
     principal = env.rt.store.verify_token(token)
     assert principal is not None and principal.scopes == {"write"}
     assert env.rt.store.device(MAC).approved
+
+    status = env.client.post(progress, json=query, headers=admin_headers).json()
+    assert status["state"] == "paired" and status["name"] == principal.name
+    assert not status["audio_received"] and token not in str(status)
 
     for changed in ({"Device-Id": "02:00:00:00:00:02"}, {"Client-Id": "different-client"}):
         assert env.client.post(path, json=SYSINFO, headers={**headers, **changed}).status_code == 404
@@ -266,12 +277,17 @@ def test_hotspot_setup_authorizes_first_boot_and_reuses_address(env: Env, monkey
     env.rt.ingest.pipeline.drain(5)
     assert [item.source for item in env.rt.store.search("热点配网")] == [principal.name]
 
+    assert env.client.post(progress, json=query, headers=admin_headers).json()["audio_received"]
     assert env.rt.store.remove_device(principal.name)
+    assert env.client.post(progress, json=query, headers=admin_headers).json()["state"] == "unavailable"
     assert env.client.post(path, json=SYSINFO, headers=headers).status_code == 404
 
 
 def test_expired_hotspot_setup_does_not_create_device(env: Env) -> None:
+    import hashlib
+
     secret = env.rt.store.create_device_setup_link(ttl_minutes=-1)
+    assert env.rt.store.device_setup_status(hashlib.sha256(secret.encode()).hexdigest()) == {"state": "expired"}
     response = env.client.post(f"/xiaozhi/setup/{secret}/ota/", json=SYSINFO, headers=HEADERS)
     assert response.status_code == 404
     assert env.rt.store.device(MAC) is None

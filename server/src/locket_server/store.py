@@ -3155,6 +3155,20 @@ class Store:
             )
         return secret
 
+    def device_setup_status(self, setup_id: str) -> dict[str, str]:
+        rows = self._query(
+            "SELECT l.expires_at, d.name, d.approved_at FROM device_setup_links l"
+            " LEFT JOIN devices d ON d.device_id = l.device_id WHERE l.hash = ?", (setup_id,),
+        )
+        if not rows:
+            return {"state": "unavailable"}
+        row = rows[0]
+        if row["name"]:
+            return {"state": "paired", "name": row["name"], "approved_at": row["approved_at"]}
+        if row["expires_at"] <= to_iso(utcnow()):
+            return {"state": "expired"}
+        return {"state": "waiting", "expires_at": row["expires_at"]}
+
     def redeem_device_setup_link(self, secret: str, device_id: str, client_id: str) -> tuple[bool, str | None]:
         """首次配对时下发令牌。同一设备随后用这个地址获取配置，但无法再次取出令牌。"""
         now = to_iso(utcnow())

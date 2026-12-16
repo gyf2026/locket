@@ -70,7 +70,7 @@
 - **保留原文件位置**。在服务端登记目录并手动扫描。助手按授权查阅图片事件，只有获得原件权限才能读取图片。
 - **提交一份副本**。启用图片组件后，符合条件的助手可用 `submit_reference` 提交 JPEG 或 PNG，注明来源并关联可见事实。服务端保存副本。已安装可选 OCR 时，后台提取文字并补入摘要。可通过 `list_input_events` 的 `ocr_state` 核对结果。提交权限与读取权限分开管理。
 
-项目交接会单列按约定标记的要求与纠正、失败原因和验证记录。可在控制台「场景与组件」切换主动洞察，也可运行 `locket features --no-insights` 关闭或 `locket features --insights` 恢复，HTTP 与 stdio 同步生效。
+项目交接会单列按约定标记的要求与纠正、失败原因和验证记录。可在控制台「功能设置 → 模型设置 → 记忆整理设置」切换主动洞察，也可运行 `locket features --no-insights` 关闭或 `locket features --insights` 恢复，HTTP 与 stdio 同步生效。
 
 助手可以在项目交接时核对获准的关联证据，也能查询临期承诺、偏好与冲突等线索。洞察可供核对，执行外部操作仍需用户授权。详见[上报与取证](docs/API_CONTRACT.md#上报与取证)。目前不支持看图问答、图片语义检索或实时拍摄。
 
@@ -96,7 +96,7 @@
 
 1. 在目标主机上安装并启动后端。可用下方的原生安装脚本，也可按 [Docker 说明](#docker)部署。
 2. 通过设备可达的地址打开控制台。远程接入可配置 Tailscale 或 HTTPS 反向代理。向公网开放前，先启用[公网访问保护](#公网访问保护)。
-3. 如需桌面端录音，在后端网页打开「控制台 → 录音与设备 → 添加 Mac」或「添加 Windows」，选择设备可达的地址并生成一次性授权链接。也可在「公网访问 → 桌面客户端授权链接」生成。在 Locket Recorder 的「连接其他终端」中粘贴链接。只使用 Agent 时，可直接[通过 MCP 接入](#接入-agentmcp)。
+3. 如需桌面端录音，在后端网页打开「控制台 → 功能设置 → 终端接入管理 → 添加设备 → 添加 Mac」或「添加 Windows」，选择设备可达的地址并生成一次性授权链接。在 Locket Recorder 的「连接其他终端」中粘贴链接。只使用 Agent 时，可直接[通过 MCP 接入](#接入-agentmcp)。
 
 ### 后端一键安装脚本
 
@@ -118,13 +118,13 @@ Windows，在 PowerShell 里运行：
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
 
-脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，后台启动完成后即可关闭终端。到「场景与功能」选择组件，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
+脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，后台启动完成后即可关闭终端。到「功能设置 → 模型设置 → 快速设置」选择场景并预览组件，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
 
 **桌面入口**。Windows 和 macOS 安装核心后，双击桌面松鼠图标 **Locket** 即可在浏览器打开控制台。若服务未运行，快捷方式会先在后台启动它。关闭录音客户端窗口后，录音和上传继续。要完全退出，请从 Windows 托盘或 Mac 菜单栏的松鼠菜单选择「退出」。
 
-**Windows 卸载**。录音客户端的「管理后台 → 卸载客户端」和本机控制台的「系统与数据 → 隐私与通用 → 卸载 Windows 后端」可打开系统的「已安装的应用」。先备份、确认录音已上传并退出客户端，关闭前台服务与 MCP。分别选择 Locket Recorder 或核对目录后选择 Locket Server。卸载后端保留数据、配置与模型。
+**Windows 卸载**。录音客户端的「管理后台 → 卸载客户端」和本机控制台的「系统与数据 → 系统维护 → 卸载 Windows 后端」可打开系统的「已安装的应用」。先备份、确认录音已上传并退出客户端，关闭前台服务与 MCP。分别选择 Locket Recorder 或核对目录后选择 Locket Server。卸载后端保留数据、配置与模型。
 
-后台服务管理命令：`uv run --no-sync locket service install`、`start`、`stop`、`status`、`uninstall`（也可在「隐私与通用」中直接开关）。
+后台服务管理命令：`uv run --no-sync locket service install`、`start`、`stop`、`status`、`uninstall`（也可在「通用与隐私」中直接开关）。
 
 Windows 更新时若提示端口 8765 被占用，先用 PowerShell 查看监听进程 `Get-NetTCPConnection -LocalPort 8765 -State Listen | Select-Object LocalAddress, OwningProcess`。请勿按端口强制结束进程。前台启动的 Locket 可在原终端按 Ctrl+C 停止。客户端托管的后端请在客户端内更新。如果已登记登录任务，仅最后启动失败，端口释放后在目标安装的 `server` 目录运行 `uv run --no-sync locket service start`，无需重复全新安装。
 
@@ -193,7 +193,7 @@ uv run --no-sync locket serve
 ## 版本更新与在线升级
 
 - **更新检测范围**：每 6 小时自动检测 GitHub 官方正式发行版（仅跳过预发布/草稿），只发出公开只读请求，**不上传任何个人、设备或使用数据**。
-- **一键更新（原生 Windows / macOS / Linux）**：检测到新版本后，控制台右上角显示 `vX.Y.Z 可更新` 提示；在「系统与数据 → 隐私与通用」可查看更新日志并一键升级。更新器会校验发行包并在替换程序文件前备份数据库，保留用户数据、配置与本地模型。下载中断后可续传，替换文件前可取消，也可用保留的快照回退到最近版本。
+- **一键更新（原生 Windows / macOS / Linux）**：检测到新版本后，控制台右上角显示 `vX.Y.Z 可更新` 提示；在「系统与数据 → 系统维护」可查看更新日志并一键升级。更新器会校验发行包并在替换程序文件前备份数据库，保留用户数据、配置与本地模型。下载中断后可续传，替换文件前可取消，也可用保留的快照回退到最近版本。
 - **镜像与关闭开关**：支持在「系统」页（或 `[updates]` 配置段）填写 GitHub 下载镜像前缀，也可关闭自动检查。
 - **Docker 实例**。使用预构建镜像时拉取对应镜像并重建服务。使用本仓库的 Compose 文件时，更新检出的代码后运行 `docker compose up -d --build`。
 
@@ -222,7 +222,7 @@ uv run --no-sync locket serve
 ### 令牌生命周期、控制台密码、备份与加密
 
 - **删除即吊销**：删除一份接入会吊销其令牌，设备或 Agent 无法再连接，已上报的记录仍然保留，需重新生成令牌才能再接入。控制台可在本机回环的 owner 身份下查看令牌明文以便复制或恢复；令牌不会出现在日志或 JSON 导出里。
-- **控制台访问密码**：默认关闭，可在「系统 → 隐私与通用」设置（或运行 `locket access set-password`）。设置后，本机 `localhost` 打开控制台也需密码登录，一次批量删除超过 10 条时会再次要求输入。MCP 管理工具不提供范围或批量删除。
+- **控制台访问密码**：默认关闭，可在「系统与数据 → 通用与隐私」设置（或运行 `locket access set-password`）。设置后，本机 `localhost` 打开控制台也需密码登录，一次批量删除超过 10 条时会再次要求输入。MCP 管理工具不提供范围或批量删除。
 - **自动备份**：每 12 小时自动在 `backups/` 写入一份快照并保留最近几份。快照包含令牌表（含可用令牌），请按机密对待，切勿外传。
 - **数据库加密**：运行 `locket db encrypt` 可把 SQLite 数据库迁移为加密的 SQLCipher 文件（密钥存 `data/.dbkey`，权限 0600）。这需要可选依赖 `sqlcipher3-binary`；未安装时 Locket 继续以**明文** SQLite 运行，控制台与诊断会明确提示加密不可用。迁移前请先备份。
 
@@ -238,7 +238,7 @@ uv run --no-sync locket serve
 
 ## 手机、小智和 ESP32
 
-打开控制台的 **「录音与设备」**：
+打开控制台的 **「功能设置 → 终端接入管理」**：
 
 - **添加手机**：配置 HTTPS 接入后生成扫码录音二维码，在手机浏览器中安全录音并随暂停状态联动关闭麦克风。
 - **添加小智**：支持在自定义 OTA 中填入 10 分钟内有效的一次性配网地址，也支持同局域网六位激活码配对；启用设备输入后可上传录音。语音回答还需要相应读取权限、问答模型和该设备的讲述开关。
@@ -247,7 +247,7 @@ uv run --no-sync locket serve
 
 ### 公网访问保护
 
-在主机执行 `locket token add console-owner --scope owner` 创建本人令牌，并在「录音与设备 → 网络接入 → 公网访问保护」启用鉴权（或设置 `[access].require_token = true` / `LOCKET_ACCESS_REQUIRE_TOKEN=true`）后再对外开放 Funnel 或反代。开启令牌鉴权后，本机回环请求也必须携带具备相应权限的令牌。
+在主机执行 `locket token add console-owner --scope owner` 创建本人令牌，并在「功能设置 → 网络管理 → 公网访问保护」启用鉴权（或设置 `[access].require_token = true` / `LOCKET_ACCESS_REQUIRE_TOKEN=true`）后再对外开放 Funnel 或反代。开启令牌鉴权后，本机回环请求也必须携带具备相应权限的令牌。
 
 ### 常用命令
 
@@ -287,7 +287,7 @@ docker compose exec locket locket token add 我 --scope owner
 ### Docker 网络与设备配网
 
 - **控制台**：默认发布 `8765` 端口；若映射为其他宿主机端口，浏览器、设备和隧道均使用映射后的端口。
-- **局域网配网**：在「录音与设备 → 网络接入 → 局域网接入」填写设备可达的宿主机地址（如 `http://192.168.1.20:8765`），随后即可在「添加小智 / ESP32」生成同局域网一次性配网地址。
+- **局域网配网**：在「功能设置 → 网络管理 → 局域网接入」填写设备可达的宿主机地址（如 `http://192.168.1.20:8765`），随后即可在「添加小智 / ESP32」生成同局域网一次性配网地址。
 - **公网配网**：先启用「公网访问保护」或设置 `LOCKET_ACCESS_REQUIRE_TOKEN=true`，在宿主机配置 Tailscale Funnel（例如 `tailscale funnel --bg --https=8443 http://127.0.0.1:8765`）或 HTTPS 反代并保存公网地址后，手机扫码与远程设备均可使用同一入口。
 - **持久化**：控制台保存的地址写入 `/data/locket.toml` 即时生效；也可通过 `locket.env` 中的 `LOCKET_ACCESS_DOCKER_LAN_URL` 与 `LOCKET_ACCESS_PUBLIC_URL` 覆盖。
 

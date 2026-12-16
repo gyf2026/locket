@@ -1,3 +1,4 @@
+import { useConsole } from "./ConsoleContext";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, Loader2, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { Badge } from "../components/Badge";
@@ -34,6 +35,7 @@ function actionsForLevel(level: GrantLevel): string[] {
 }
 
 export function InputSourcesCard({ visible }: { visible: boolean }) {
+  const { management } = useConsole();
   const { t, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
@@ -239,7 +241,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
           <span>{t("资料来源与授权")}</span>
         </span>
       }
-      subtitle={t("登记本机图片或资料目录，并按 Agent 单独授予仅摘要或含原件访问权限。未授权目录对 Agent 完全不可见。")}
+      subtitle={t("登记服务端图片或资料目录，并按 Agent 单独授予仅摘要或含原件访问权限。未授权目录对 Agent 完全不可见。")}
     >
       <div className="space-y-4">
         {scanWarning && (
@@ -317,7 +319,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
                   <div className="border-t border-[var(--border-hairline)] pt-2">
                     {agents.length === 0 ? (
                       <span className="text-xs text-[var(--text-muted)]">
-                        {t("暂无已接入的 Agent，可先在「Agent 与授权」创建接入。")}
+                        {t("暂无已接入的 Agent，可先在「Agent 接入管理」创建接入。")}
                       </span>
                     ) : (
                       <div className="flex flex-wrap items-center gap-2">
@@ -487,8 +489,8 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
                 type="text"
                 className="lk-input min-w-56 flex-1 font-mono text-xs"
                 value={pathInput}
-                placeholder={t("输入本机目录绝对路径，如 /Users/me/Photos")}
-                aria-label={t("本地资料目录路径")}
+                placeholder={management?.server?.platform === "Windows" ? "C:\\Users\\me\\Pictures" : "/Users/me/Photos"}
+                aria-label={t("服务端资料目录路径")}
                 disabled={registering}
                 onChange={(e) => setPathInput(e.target.value)}
               />

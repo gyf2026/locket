@@ -14,7 +14,7 @@ export interface ModuleBarProps<T extends string> {
 }
 
 /**
- * V7「场景与功能」顶部 6 模块切换条；窄屏自动收成 3 列网格。
+ * 「功能设置」顶部 5 模块切换条；窄屏自动收成 3 列网格。
  */
 export function ModuleBar<T extends string>({
   active,

@@ -506,7 +506,7 @@ def _check_voice_pending(store: Store) -> dict[str, Any]:
     if pending:
         return _check(
             "voice_pending", "待确认声纹", "warn", f"有 {pending} 条声纹样本待确认归属",
-            detail="设备录入的声纹要本人确认归属后才会生效", action="#/console/models?tab=voice",
+            detail="设备录入的声纹要本人确认归属后才会生效", action="#/console/devices?tab=voice",
             meta={"pending": pending},
         )
     return _check("voice_pending", "待确认声纹", "ok", "没有待确认的声纹样本", meta={"pending": 0})

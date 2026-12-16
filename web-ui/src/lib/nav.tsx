@@ -60,7 +60,7 @@ export const JOURNAL_NAV: NavItem<JournalView>[] = [
   { view: "ask", label: "问记忆", group: "记忆仓库", keywords: "ask ai chat qa 问答 问记忆", icon: icon(MessageSquare), hash: "#/journal/ask" },
 ];
 
-/** V7 控制台一级固定为三项：运行概览、场景与功能、系统与数据 */
+/** V7 控制台一级固定为三项：运行概览、功能设置、系统与数据 */
 export const CONSOLE_NAV: NavItem<ConsoleNavRoot>[] = [
   {
     view: "overview",
@@ -72,7 +72,7 @@ export const CONSOLE_NAV: NavItem<ConsoleNavRoot>[] = [
   },
   {
     view: "features",
-    label: "场景与功能",
+    label: "功能设置",
     group: "控制台",
     keywords: "features scenes models agents sources network devices 场景 功能 模型 授权 设备",
     icon: icon(LayoutGrid),
@@ -88,7 +88,7 @@ export const CONSOLE_NAV: NavItem<ConsoleNavRoot>[] = [
   },
 ];
 
-/** V7「场景与功能」顶部六个模块，顺序从左至右固定 */
+/** 「功能设置」顶部五个模块，顺序从左至右固定 */
 export const CONSOLE_FEATURE_MODULES: Array<{
   key: ConsoleFeatureModule;
   view: ConsoleView;
@@ -100,68 +100,62 @@ export const CONSOLE_FEATURE_MODULES: Array<{
   {
     key: "models",
     view: "models",
-    label: "模型与任务",
-    keywords: "models scenes components llm organize search tts asr voiceprint 模型 任务 场景 组件 整理 检索 播报 转写 声纹",
+    label: "模型设置",
+    keywords: "models scenes components llm organize search tts asr voiceprint 模型 任务 场景 组件 整理 检索 转写",
     icon: icon(Cpu),
     hash: "#/console/models",
   },
   {
     key: "agents",
     view: "agents",
-    label: "Agent 与授权",
+    label: "Agent 接入管理",
     keywords: "agents tokens mcp cursor claude kiro codex permissions 授权 接入 令牌",
     icon: icon(Bot),
     hash: "#/console/agents",
   },
   {
-    key: "sources",
-    view: "sources",
-    label: "资料目录",
-    keywords: "sources folders images vision ocr input roots 资料 目录 图片 视觉 索引",
-    icon: icon(FolderOpen),
-    hash: "#/console/sources",
+    key: "devices",
+    view: "devices",
+    label: "终端接入管理",
+    keywords: "devices capture mic phone windows mac 设备 采集 录音 手机 桌面 麦克风",
+    icon: icon(Mic),
+    hash: "#/console/devices",
   },
   {
     key: "network",
     view: "devices",
-    label: "网络接入",
+    label: "网络管理",
     keywords: "network lan tailscale funnel public https remote 网络 接入 局域网 公网",
     icon: icon(Globe),
     hash: "#/console/devices?tab=network",
   },
   {
-    key: "all",
-    view: "all",
-    label: "全部功能",
-    keywords: "all modules features enabled status 全部 功能 模块 状态",
-    icon: icon(LayoutGrid),
-    hash: "#/console/all",
-  },
-  {
-    key: "devices",
-    view: "devices",
-    label: "设备与采集",
-    keywords: "devices capture mic xiaozhi esp32 phone windows mac 设备 采集 录音 手机 桌面 麦克风",
-    icon: icon(Mic),
-    hash: "#/console/devices",
+    key: "sources",
+    view: "sources",
+    label: "资料管理",
+    keywords: "sources folders images vision ocr input roots 资料 目录 图片 视觉 索引",
+    icon: icon(FolderOpen),
+    hash: "#/console/sources",
   },
 ];
 
 /** V7 控制台各页面下的页签 */
-export const CONSOLE_TABS: Record<"models" | "network" | "system", NavTab[]> = {
+export const CONSOLE_TABS: Record<"models" | "devices" | "system", NavTab[]> = {
   models: [
-    { tab: "scenes", label: "场景与组件", keywords: "scenes components features prepare 场景 组件 准备", hash: "#/console/models?tab=scenes" },
-    { tab: "organize", label: "记忆整理", keywords: "llm organizer rules routes 模型 记忆整理 规则", hash: "#/console/models?tab=organize" },
-    { tab: "media", label: "检索与播报", keywords: "semantic search tts narrate 检索 播报", hash: "#/console/models?tab=media" },
-    { tab: "asr", label: "语音转写", keywords: "asr speech recognition whisper sensevoice 语音识别 转写", hash: "#/console/models?tab=asr" },
-    { tab: "voice", label: "声纹管理", keywords: "voiceprint speaker enroll pending 声纹 说话人", hash: "#/console/models?tab=voice" },
+    { tab: "scenes", label: "快速设置", keywords: "scenes components features prepare 场景 组件 准备", hash: "#/console/models?tab=scenes" },
+    { tab: "organize", label: "记忆整理设置", keywords: "llm organizer rules routes 模型 记忆整理 规则", hash: "#/console/models?tab=organize" },
+    { tab: "media", label: "检索设置", keywords: "semantic search 检索", hash: "#/console/models?tab=media" },
+    { tab: "asr", label: "语音转写设置", keywords: "asr speech recognition whisper sensevoice 语音识别 转写", hash: "#/console/models?tab=asr" },
   ],
-  network: [
-    { tab: "network", label: "局域网与 Tailscale", keywords: "lan tailscale serve funnel 局域网 私网", hash: "#/console/devices?tab=network" },
-    { tab: "public", label: "公网访问", keywords: "public url https token protection 公网 访问 保护", hash: "#/console/devices?tab=public" },
+  devices: [
+    { tab: "devices", label: "已接入设备", keywords: "clients devices 连接", hash: "#/console/devices" },
+    { tab: "add", label: "添加设备", keywords: "pair 配网 配对 添加终端", hash: "#/console/devices?tab=add" },
+    { tab: "capture", label: "收音设置", keywords: "mic 录音 麦克风 缓存 合并 上传", hash: "#/console/devices?tab=capture" },
+    { tab: "playback", label: "播报设置", keywords: "tts narrate 朗读 语音合成", hash: "#/console/devices?tab=playback" },
   ],
   system: [
-    { tab: "general", label: "隐私与通用", keywords: "privacy general autostart doctor update 隐私 通用 诊断 更新", hash: "#/console/system?tab=general" },
+    { tab: "general", label: "通用与隐私", keywords: "privacy general autostart 隐私 通用", hash: "#/console/system?tab=general" },
+    { tab: "maintenance", label: "系统维护", keywords: "doctor update restart 诊断 体检 重启 更新 卸载", hash: "#/console/system?tab=maintenance" },
     { tab: "transfer", label: "导入与导出", keywords: "transfer export import archive 导入 导出 迁移", hash: "#/console/system?tab=transfer" },
     { tab: "recovery", label: "备份与回收站", keywords: "backup restore trash 备份 恢复 回收站", hash: "#/console/system?tab=recovery" },
   ],

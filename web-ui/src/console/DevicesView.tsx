@@ -1,3 +1,4 @@
+import { PairingProgress } from "./PairingProgress";
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -13,7 +14,6 @@ import {
   Play,
   QrCode,
   Radio,
-  Settings2,
   Smartphone,
   Trash2,
   Upload,
@@ -26,7 +26,7 @@ import { Card } from "../components/Card";
 import { CheckboxRow } from "../components/CheckboxRow";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
-import { KeepAlive, useViewActive } from "../components/KeepAlive";
+import { useViewActive } from "../components/KeepAlive";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { Switch } from "../components/Switch";
 import { useToast } from "../components/Toast";
@@ -49,11 +49,16 @@ import type {
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { useOptimistic } from "../lib/useOptimistic";
 import { navigateTo, type ParsedRoute } from "../router";
+import { CaptureView } from "./CaptureView";
+import { MediaPanel } from "./ModelsView";
 import { DesktopSetup } from "./DesktopSetup";
 import { inputDisplayName, inputStatusBadge, isPhoneToken, micStateTone, useConsoleAction, viaLabel } from "./consoleHelpers";
 
 type DevicesTab =
   | "devices"
+  | "add"
+  | "voice"
+  | "playback"
   | "capture"
   | "desktop"
   | "phone"
@@ -63,9 +68,8 @@ type DevicesTab =
   | "network"
   | "public";
 
-type NetworkSubTab = "network" | "public";
 
-const CHILD_TABS = new Set<DevicesTab>(["capture", "desktop", "phone", "xiaozhi", "esp32", "manage"]);
+const CHILD_TABS = new Set<DevicesTab>(["voice", "desktop", "phone", "xiaozhi", "esp32", "manage"]);
 const FIRMWARE_URL = "https://github.com/gyf2026/locket/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
 
 export interface DevicesViewProps {
@@ -77,6 +81,9 @@ export interface DevicesViewProps {
 function resolveTab(route: ParsedRoute): DevicesTab {
   const rawTab = route.params.get("tab");
   if (
+    rawTab === "add" ||
+    rawTab === "voice" ||
+    rawTab === "playback" ||
     rawTab === "network" ||
     rawTab === "public" ||
     rawTab === "capture" ||
@@ -107,7 +114,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const isChildPage = CHILD_TABS.has(activeTab);
   const managedName = route.params.get("device") || "";
 
-  // 记住设备主页滚动位置，从子页面返回「设备与采集」主页时通过 requestAnimationFrame 恢复。
+  // 记住设备主页滚动位置，从子页面返回「终端接入管理」主页时通过 requestAnimationFrame 恢复。
   const savedScrollYRef = useRef(0);
   const shouldRestoreScrollRef = useRef(false);
   const prevTabRef = useRef<DevicesTab>(activeTab);
@@ -184,9 +191,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   // Xiaozhi / ESP32 state
   const [setupBase, setSetupBase] = useState("");
-  const [setupUrl, setSetupUrl] = useState("");
+  const [setup, setSetup] = useState<{ url: string; setup_id?: string }>();
   const [generatingSetup, setGeneratingSetup] = useState(false);
   const setupRequest = useRef(0);
+  const publicSection = useRef<HTMLDivElement>(null);
+  const accessReady = Boolean(access);
+  useEffect(() => {
+    if (viewActive && activeTab === "public" && accessReady) publicSection.current?.scrollIntoView();
+  }, [viewActive, activeTab, accessReady]);
   const [approveVoice, setApproveVoice] = useState(false);
   const [approvalCode, setApprovalCode] = useState("");
   const [cacheMinutes, setCacheMinutes] = useState("");
@@ -275,15 +287,15 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   }, []);
 
   useEffect(() => {
-    void loadData();
-  }, [activeTab, loadData]);
+    if (viewActive) void loadData();
+  }, [activeTab, loadData, viewActive]);
 
   // 只在输入源连接状态变化时重拉；状态对象每 2 秒可能变一次（最近音频时间），不能整对象当依赖，
   // 否则隐藏的视图也会跟着反复发请求。
   const sourcesKey = useMemo(() => {
     const s = live.status;
     if (!s) return "init";
-    return (s.sources ?? []).map((x) => [x.name, x.online, x.paused, x.muted, x.mode].join(":")).join("|");
+    return (s.sources ?? []).map((x) => [x.name, x.online, x.paused, x.muted, x.mode, !!x.last_audio_at].join(":")).join("|");
   }, [live.status]);
 
   useEffect(() => {
@@ -302,19 +314,20 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     return () => {
       current = false;
     };
-  }, [sourcesKey, loadData, viewActive]);
+  }, [sourcesKey, loadData, viewActive, activeTab]);
 
   useEffect(() => {
     setupRequest.current += 1;
     setGeneratingSetup(false);
-    setSetupUrl("");
+    setFunnelConfirm(false);
+    setSetup(undefined);
     setVoice(false);
     setApproveVoice(false);
     setApprovalCode("");
     // 「仅显示一次」的 owner 令牌和手机二维码离开页签即销毁。
     setGeneratedOwnerToken("");
     setPhoneResult(null);
-  }, [activeTab]);
+  }, [activeTab, viewActive]);
 
   // Optimistic mic controls for capture & summary cards
   const [micState, setMicState] = useOptimistic(live.status?.mic?.state ?? settings?.sources.mic.status?.state);
@@ -326,13 +339,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     if (!setupBase) return;
     const request = ++setupRequest.current;
     setGeneratingSetup(true);
-    setSetupUrl("");
+    setSetup(undefined);
     try {
       const res = await act(() =>
-        apiPost<{ url: string }>("/api/admin/devices/setup", { base: setupBase, voice: activeTab === "xiaozhi" && voice }),
+        apiPost<{ url: string; setup_id?: string }>("/api/admin/devices/setup", { base: setupBase, voice: activeTab === "xiaozhi" && voice }),
       );
       if (res?.url && request === setupRequest.current) {
-        setSetupUrl(res.url);
+        setSetup(res);
       }
     } finally {
       if (request === setupRequest.current) setGeneratingSetup(false);
@@ -400,6 +413,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     navigateTo(`#/journal/timeline?${new URLSearchParams({ section: "transcript", source: name })}`);
 
   const handleSaveCacheMinutes = async (minutes: number) => {
+    if (minutes < (access?.esp32_cache_minutes ?? 0) && !(await confirm({
+      title: t("缩短所有 ESP32 的缓存上限？"),
+      message: t("最早的待传录音可能被清除，无法确定受影响的文件数量。"),
+      confirmLabel: t("缩短上限"), danger: true,
+    }))) return;
     setSavingCache(true);
     try {
       if (await act(() => apiPost("/api/admin/devices/esp32_cache", { minutes }), t("已保存"))) {
@@ -488,6 +506,12 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   };
 
   const handleSetTailscale = async (mode: "off" | "serve" | "funnel", confirmFlag = false) => {
+    if (access?.tailscale.mode && access.tailscale.mode !== "off" && !(await confirm({
+      title: t("更改当前网络入口？"),
+      message: t("当前连接和使用此地址的设备可能断开。请先确认能从服务端电脑打开控制台。"),
+      confirmLabel: t("继续"), danger: true,
+    }))) return;
+    setFunnelConfirm(false);
     await act(
       () => apiPost("/api/admin/access/tailscale", { mode, confirm: confirmFlag }),
       mode === "off" ? t("已关闭") : t("已开启"),
@@ -600,13 +624,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const remoteBases = Array.from(
     new Set([ts?.url, access.public_url].filter((u): u is string => Boolean(u && u.startsWith("https://")))),
   );
-  const publicConfiguredBases = Array.from(
-    new Set(
-      [ts?.mode === "funnel" ? ts.url : null, access.public_url].filter(
-        (u): u is string => Boolean(u && u.startsWith("https://")),
-      ),
-    ),
-  );
   const lanUrls = access.lan_enabled ? access.lan_urls : [];
   const micStatus = live.status?.mic ?? settings?.sources.mic.status ?? null;
   const micInput = inputs.find((entry) => entry.name === "mic");
@@ -643,9 +660,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     if (opts.approved === false) {
       return <Badge tone="warn">{t("待确认")}</Badge>;
     }
-    const passed = Boolean(
-      input?.verified || input?.verified_at || input?.last_contact_at || input?.last_audio_at || opts.seen,
-    );
+    const passed = Boolean(input?.last_audio_at);
     return (
       <>
         {opts.via && <Badge tone={opts.via === "local" ? "local" : "neutral"}>{viaLabel(opts.via, t)}</Badge>}
@@ -656,7 +671,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         ) : (
           <Badge>{t("未连接")}</Badge>
         )}
-        {passed ? <Badge tone="ok">{t("测试通过")}</Badge> : <Badge tone="warn">{t("待连接测试")}</Badge>}
+        {passed ? <Badge tone="ok">{t("曾上传音频")}</Badge> : <Badge tone="warn">{t("暂无上传记录")}</Badge>}
       </>
     );
   };
@@ -796,28 +811,24 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   );
 
   if (isNetworkModule) {
-    const netTab: NetworkSubTab = activeTab === "public" ? "public" : "network";
+    const backTab = route.params.get("from");
     return (
       <div className="space-y-4">
-        <UnderlineTabs<NetworkSubTab>
-          value={netTab}
-          ariaLabel={t("网络接入")}
-          onChange={(tab) => navigateTo(`#/console/devices?tab=${tab}`)}
-          options={CONSOLE_TABS.network.map((tab) => ({
-            value: tab.tab as NetworkSubTab,
-            label: t(tab.label),
-          }))}
-        />
-
+        {backTab && ["esp32", "phone", "xiaozhi", "desktop"].includes(backTab) &&
+          <Button onClick={() => navigateTo("#/console/devices?tab=" + backTab + (route.params.get("platform") === "windows" ? "&platform=windows" : ""))}>
+            ← {t("返回添加设备")}
+          </Button>}
+        <Card title={t("本机访问")} subtitle={t("仅在服务端电脑上使用此地址")}>
+          <CopyBox text={`http://127.0.0.1:${access.port}`} />
+        </Card>
         {restartBanner}
 
-        {netTab === "network" && (
           <div className="space-y-4">
             <p className="m-0 text-sm text-[var(--text-muted)]">
               {t("配置 Locket 的局域网和 HTTPS 访问。请在添加小智或 ESP32 时生成设备配网地址。")}
             </p>
 
-            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+            <div className="space-y-4">
               {/* LAN Access */}
               <Card
                 title={
@@ -942,11 +953,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   {access.in_container ? (
                     <div className="space-y-2.5">
                       <p className="m-0 text-sm text-[var(--text-muted)]">
-                        {t("容器部署请在宿主机配置 Tailscale Serve 或 Funnel，再在「公网访问」页签填写转发后的 HTTPS 地址。")}
+                        {t("容器部署请在宿主机配置 Tailscale Serve 或 Funnel，再在下方填写转发后的 HTTPS 地址。")}
                       </p>
-                      <Button size="sm" onClick={() => setTab("public")}>
-                        {t("公网访问")}
-                      </Button>
                     </div>
                   ) : !ts?.installed ? (
                     <p className="m-0 text-xs text-[var(--text-muted)]">
@@ -985,28 +993,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                             {ts.mode === "serve"
                               ? t("已开启(只有你的 tailnet 设备能访问)")
                               : ts.mode === "funnel"
-                                ? t("已开启 Funnel(公网可以访问)")
+                                ? t("Funnel 已开启")
                                 : t("未开启")}
                           </Badge>
-                          {ts.mode === "funnel" && <Badge tone="warn">{t("外网可达性未验证")}</Badge>}
-                        </dd>
-                        <dt className="text-[var(--text-muted)]">{t("地址")}</dt>
-                        <dd className="m-0 font-mono break-all">
-                          {ts.url ? (
-                            <a
-                              href={ts.url}
-                              target="_blank"
-                              rel="noopener"
-                              className="text-[var(--accent-fg)] hover:underline"
-                            >
-                              {ts.url}
-                            </a>
-                          ) : (
-                            "—"
-                          )}
                         </dd>
                       </dl>
-
                       {ts.url && (
                         <CopyBox
                           label={ts.mode === "serve" ? t("仅 Tailnet") : t("公网")}
@@ -1051,7 +1042,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                         )}
                       </p>
 
-                      <div className="space-y-2 border-t border-[var(--border-hairline)] pt-2.5">
+                      {ts.mode !== "funnel" && <div className="space-y-2 border-t border-[var(--border-hairline)] pt-2.5">
                         <h4 className="m-0 text-xs font-semibold">{t("公网访问(Funnel)")}</h4>
                         {ts.funnel_allowed ? (
                           <div className="space-y-2">
@@ -1066,21 +1057,14 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                               </p>
                             )}
                             {!access.require_access_token && (
-                              <Banner
-                                tone="warn"
-                                actions={
-                                  <Button size="sm" onClick={() => setTab("public")}>
-                                    {t("公网访问")}
-                                  </Button>
-                                }
-                              >
+                              <Banner tone="warn">
                                 {t("开放 Funnel 或其他公网转发前，请启用令牌鉴权。裸 TCP 转发连到本机控制端口时，无法分辨远端和本机请求。")}
                               </Banner>
                             )}
                             <div>
                               <Button
                                 size="sm"
-                                disabled={ts.mode === "funnel" || !funnelFree || !access.require_access_token}
+                                disabled={!funnelConfirm || !funnelFree || !access.require_access_token}
                                 onClick={() => {
                                   if (!funnelConfirm) {
                                     toast(t("请先勾选确认"), true);
@@ -1098,44 +1082,18 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                             {t("这台设备没有 Funnel 权限。需要时在 Tailscale 管理后台的访问策略里允许 funnel。")}
                           </p>
                         )}
-                      </div>
+                      </div>}
                     </div>
                   )}
                 </div>
               </Card>
             </div>
           </div>
-        )}
-
-        {netTab === "public" && (
-          <div className="space-y-4">
-            {/* Reachability distinction summary */}
-            <Card
-              title={t("配置与可达性说明")}
-              actions={
-                <Badge tone={publicConfiguredBases.length > 0 ? "warn" : "neutral"}>
-                  {publicConfiguredBases.length > 0
-                    ? t("已配置 · 外网可达性未验证")
-                    : t("未配置")}
-                </Badge>
-              }
-            >
-              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
-                <dt className="text-[var(--text-muted)]">{t("已配置公网地址")}</dt>
-                <dd className="m-0 min-w-0 break-all font-mono">
-                  {publicConfiguredBases.length > 0 ? publicConfiguredBases.join(" · ") : t("未配置")}
-                </dd>
-                <dt className="text-[var(--text-muted)]">{t("本机可访问性")}</dt>
-                <dd className="m-0">{t("本机服务监听于 {0}。", `http://127.0.0.1:${access.port}`)}</dd>
-                <dt className="text-[var(--text-muted)]">{t("外网可达性")}</dt>
-                <dd className="m-0 flex flex-wrap items-center gap-2">
-                  <Badge tone="warn">{t("外网可达性未验证")}</Badge>
-                  <span className="text-[var(--text-muted)]">
-                    {t("页面不会自动从外部网络探测公网地址，请在外部设备实际访问确认。")}
-                  </span>
-                </dd>
-              </dl>
-            </Card>
+          <details className="lk-card p-4 text-sm">
+            <summary className="cursor-pointer font-medium">{t("如何验证公网访问？")}</summary>
+            <p>{t("手机关闭 Wi-Fi 和私网连接，使用移动数据打开公网地址。能看到登录页说明该网络可达，设备上传仍需单独确认。")}</p>
+          </details>
+          <div ref={publicSection} id="public-access" className="space-y-4 scroll-mt-32">
 
             {/* Token protection */}
             <Card
@@ -1203,14 +1161,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               )}
             </Card>
 
-            <DesktopSetup
-              access={access}
-              onCreated={loadData}
-              onOpenNetwork={() => navigateTo("#/console/devices?tab=network")}
-              onRestart={onRestart}
-            />
-
-            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+            <div>
               {/* Custom HTTPS URL */}
               <Card
                 title={t("配置自定义公网 HTTPS 地址")}
@@ -1237,46 +1188,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </div>
               </Card>
 
-              {/* Tailscale Funnel quick status/link */}
-              <Card
-                title={t("Tailscale Funnel 快捷状态")}
-                actions={
-                  access.in_container ? (
-                    <Badge tone="neutral">{t("容器部署")}</Badge>
-                  ) : ts?.mode === "funnel" ? (
-                    <Badge tone="warn">{t("外网可达性未验证")}</Badge>
-                  ) : ts?.mode === "serve" ? (
-                    <Badge tone="local">{t("仅 Tailnet")}</Badge>
-                  ) : (
-                    <Badge tone="neutral">{t("未开启")}</Badge>
-                  )
-                }
-              >
-                <div className="space-y-3 text-sm">
-                  <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                    {access.in_container
-                      ? t("容器部署请在宿主机配置 Tailscale Serve 或 Funnel，再在「公网访问」页签填写转发后的 HTTPS 地址。")
-                      : ts?.mode === "funnel"
-                        ? t("当前已配置 Tailscale Funnel；Serve 与 Funnel 互斥，外网实际连通性需在外部网络确认。")
-                        : ts?.mode === "serve"
-                          ? t("当前为 Tailscale Serve（仅 Tailnet 设备可访问），未暴露到公网。")
-                          : t("尚未开启 Tailscale Funnel。可在「局域网与 Tailscale」页签配置。")}
-                  </p>
-                  {ts?.mode === "funnel" && ts.url && (
-                    <CopyBox label={t("Tailscale Funnel（公网）")} text={ts.url} />
-                  )}
-                  <div className="flex flex-wrap gap-2">
-                    <Button size="sm" onClick={() => setTab("network")}>
-                      {t("局域网与 Tailscale")}
-                    </Button>
-                    {!access.in_container && ts?.mode === "funnel" && (
-                      <Button size="sm" variant="danger" onClick={() => void handleSetTailscale("off", false)}>
-                        {t("关闭 Funnel")}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </Card>
             </div>
 
             {/* Global network recording & custom audio */}
@@ -1289,11 +1200,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               }
             >
               <div className="space-y-3">
-                <Switch
-                  checked={access.network_enabled}
-                  onChange={handleToggleNetworkEnabled}
-                  label={t("接受手机和自定义音频连接")}
-                />
+                <Button size="sm" onClick={openCaptureSettings}>{t("收音设置")}</Button>
                 <p className="m-0 text-xs text-[var(--text-muted)]">
                   {t("自定义客户端向 /ws/audio 发送 16 kHz、16 位单声道 PCM，并使用仅写入令牌。")}
                 </p>
@@ -1308,40 +1215,50 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   />
                 ))}
                 <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>
-                  {t("在外部Agent集成中创建仅写入令牌")}
+                  {t("Agent 接入管理")}
                 </Button>
               </div>
             </Card>
           </div>
-        )}
       </div>
     );
   }
 
   // ============================================================================
-  // MODULE 2: 设备与采集 (devices | capture | desktop | phone | xiaozhi | esp32 | manage)
+  // MODULE 2: 终端接入管理 (devices | capture | desktop | phone | xiaozhi | esp32 | manage)
   // ============================================================================
   return (
     <div className="space-y-4">
-      {isChildPage && (
-        <div className="flex flex-wrap items-center gap-3">
-          <Button variant="ghost" onClick={goBackToDevices}>
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>{t("设备与采集")}</span>
-          </Button>
-        </div>
+      {!isChildPage && (
+        <UnderlineTabs
+          value={activeTab}
+          ariaLabel={t("终端接入管理")}
+          options={CONSOLE_TABS.devices.map(tab => ({ value: tab.tab as DevicesTab, label: t(tab.label) }))}
+          onChange={setTab}
+        />
       )}
-
-      <KeepAlive active={activeTab === "desktop"}>
+      {isChildPage && (
+        <Button variant="ghost" onClick={() => activeTab === "voice" ? openCaptureSettings()
+          : activeTab === "manage" ? goBackToDevices() : setTab("add")}>
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          {activeTab === "voice" ? t("收音设置") : activeTab === "manage" ? t("已接入设备") : t("添加设备")}
+        </Button>
+      )}
+      {activeTab === "voice" && <>
+        <CaptureView section="voice" live={live} visible={viewActive} />
+        <MediaPanel section="speaker" live={live} active={viewActive} />
+      </>}
+      {activeTab === "playback" && <MediaPanel section="tts" live={live} active={viewActive} />}
+      {activeTab === "desktop" && viewActive && (
         <DesktopSetup
           key={route.params.get("platform")}
           platform={route.params.get("platform") === "windows" ? "windows" : "macos"}
           access={access}
           onCreated={loadData}
-          onOpenNetwork={() => navigateTo("#/console/devices?tab=network")}
+          onOpenNetwork={() => navigateTo("#/console/devices?tab=network&from=desktop&platform=" + (route.params.get("platform") === "windows" ? "windows" : "macos"))}
           onRestart={onRestart}
         />
-      </KeepAlive>
+      )}
 
       {/* Main devices overview */}
       {activeTab === "devices" && (
@@ -1361,12 +1278,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
           <Card
             title={t("录音设备")}
-            actions={
-              <Button size="sm" variant="ghost" onClick={openCaptureSettings}>
-                <Settings2 className="h-4 w-4" aria-hidden="true" />
-                {t("收音设置")}
-              </Button>
-            }
           >
             {devices.length > 0 && (
               <p className="mb-3 mt-0 text-sm text-[var(--text-muted)]">
@@ -1531,7 +1442,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             </div>
           </Card>
 
-          <Card title={t("添加设备")}>
+          <Button variant="primary" onClick={() => setTab("add")}>{t("添加设备")}</Button>
+        </>
+      )}
+      {activeTab === "add" && (
+          <Card title={t("你想接入哪种设备？")} subtitle={t("选择目标设备，按提示完成配对。录音由设备端启动。")}>
             <div className="grid gap-3 sm:grid-cols-3">
               {([
                 { tab: "desktop", platform: "windows", title: "添加 Windows", note: "下载客户端并接入录音", icon: Monitor },
@@ -1564,72 +1479,16 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               })}
             </div>
           </Card>
-
-          {/* Summary Card: 收音设置 & 音频文件上传 */}
-          <Card
-            title={t("收音设置")}
-            subtitle={t("管理电脑内置麦克风、全局网络录音、ESP32 离线缓存与重复合并。")}
-            actions={
-              <Button size="sm" onClick={openCaptureSettings}>
-                <span>{t("收音设置")}</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Button>
-            }
-          >
-            <div className="space-y-4">
-              {micStatus?.state === "local_client" ? (
-                <Banner
-                  tone="info"
-                  actions={
-                    localClientManageable && localClientName ? (
-                      <Button size="sm" onClick={() => openDevice(localClientName)}>
-                        {t("管理设备")}
-                      </Button>
-                    ) : undefined
-                  }
-                >
-                  {t(
-                    "已启用本地客户端（{0}），后台内置麦克风已自动关闭，默认使用桌面客户端录音。如需恢复后台内置麦克风，请在「设备列表」移除本地客户端。",
-                    micStatus.local_client || "",
-                  )}
-                </Banner>
-              ) : (
-                <div className="flex flex-wrap items-center gap-3 text-sm">
-                  <span className="text-[var(--text-muted)]">{t("电脑麦克风")}</span>
-                  {micStatus?.state ? (
-                    <Badge tone={micStateTone(micState ?? micStatus.state)}>
-                      {micStateLabel(micState ?? micStatus.state, t)}
-                    </Badge>
-                  ) : (
-                    <Badge>{t("暂无实时状态")}</Badge>
-                  )}
-                  <Badge tone={access.network_enabled ? "ok" : "warn"}>
-                    {access.network_enabled ? t("正常接收网络录音") : t("已暂停接收网络录音")}
-                  </Badge>
-                </div>
-              )}
-
-              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-                <div className="flex items-center gap-1.5 text-sm font-medium">
-                  <FileAudio className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-                  <span>{t("上传音频文件")}</span>
-                </div>
-                <p className="m-0 text-xs text-[var(--text-muted)]">
-                  {t("支持 .wav、.mp3、.m4a、.ogg、.flac、.webm、.mp4、.aac，最大 50 MB。")}
-                </p>
-                {audioUploadControls}
-              </div>
-            </div>
-          </Card>
-        </>
       )}
 
       {/* Capture sub-page */}
       {activeTab === "capture" && (
         <div className="space-y-4">
-          {/* 1. Built-in server mic card */}
+          <Card title={t("声纹管理")} subtitle={t("让 Locket 认出说话人。可用已有录音，也可以现场录制。")}>
+            <Button onClick={() => setTab("voice")}>{t("录入与确认")}</Button>
+          </Card>
           <Card
-            title={t("电脑麦克风(主要输入)")}
+            title={t("服务端麦克风")}
             actions={
               micState === "listening" ? (
                 <Button size="sm" onClick={() => void handleToggleMicPause(true)}>
@@ -1699,7 +1558,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 disabled={micState === "local_client"}
                 checked={micState === "local_client" ? false : micEnabled}
                 onChange={handleToggleMic}
-                label={t("启用电脑麦克风(写入配置,下次启动仍然有效)")}
+                label={t("启用服务端麦克风（重启后保留）")}
               />
 
               <Switch
@@ -1758,11 +1617,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               <Switch
                 checked={access.network_enabled}
                 onChange={handleToggleNetworkEnabled}
-                label={t("接受手机和自定义音频连接")}
+                label={t("允许接收网络录音")}
               />
               <div>
                 <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/devices?tab=network")}>
-                  {t("网络接入")}
+                  {t("网络管理")}
                 </Button>
               </div>
             </div>
@@ -1781,9 +1640,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             <div className="space-y-3">
               <Switch
                 checked={mergeEnabled}
-                onChange={(checked) => {
-                  setMergeEnabled(checked);
-                  void handleSaveMerge(checked);
+                onChange={async (checked) => {
+                  if (checked && !(await confirm({
+                    title: t("开启重复录音合并？"),
+                    message: t("多个来源的重复转写和录音原件会被删除。"),
+                    confirmLabel: t("开启合并"), danger: true,
+                  }))) return;
+                  await handleSaveMerge(checked);
                 }}
                 label={t("合并重复的转写")}
               />
@@ -1899,7 +1762,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </div>
               </div>
             </Card>
-            {managedDevice && (managedInput?.last_contact_at || managedDevice.recording_http) && cacheSettings}
           </>
         ) : (
           <Card title={t("设备不存在或已移除")}>{null}</Card>
@@ -1909,7 +1771,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       {/* Xiaozhi & ESP32 sub-pages */}
       {(activeTab === "xiaozhi" || activeTab === "esp32") && (
         <>
+          <ol className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+            {[t("选择网络"), t("生成配网地址"), t("等待设备上线"), t("接收音频")].map((label, i) =>
+              <li key={label} className="rounded-lg bg-[var(--accent-soft)] p-2 text-[var(--accent-fg)]">{i + 1} · {label}</li>)}
+          </ol>
           {activeTab === "esp32" && (
+            <details className="lk-card p-4">
+              <summary className="cursor-pointer font-medium">{t("首次使用？查看刷机说明，已刷机可跳过")}</summary>
             <Card
               title={t("Locket 录音固件")}
               subtitle={t("适用于 16 MB Flash 的小智方盒 1.54 英寸 Wi-Fi ESP32-S3。支持自动人声录音、microSD 离线缓存和补传。")}
@@ -1930,6 +1798,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </p>
               </div>
             </Card>
+            </details>
           )}
           <Card
             title={activeTab === "xiaozhi" ? t("小智热点配网") : t("刷机后配网")}
@@ -1939,7 +1808,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 : t("插入 FAT32 microSD 卡。连接设备热点，在高级选项中填入生成的自定义 OTA 地址。")
             }
           >
-            {bases.length ? (
+            {access.xiaozhi_enabled === false ? (
+              <Banner tone="warn">{t("服务端已关闭小智接入，请先在服务端启用。")}</Banner>
+            ) : bases.length ? (
               <div className="space-y-3">
                 <label className="block space-y-1.5">
                   <span className="block text-sm font-medium">{t("设备将使用的网络")}</span>
@@ -1949,7 +1820,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     disabled={generatingSetup}
                     onChange={(e) => {
                       setSetupBase(e.target.value);
-                      setSetupUrl("");
+                      setSetup(undefined);
                     }}
                   >
                     {bases.map((base) => (
@@ -1959,28 +1830,24 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     ))}
                   </select>
                 </label>
+                {setupBase.startsWith("https://") && <span className="block text-xs text-[var(--text-muted)]">{t("外网可达性未验证")}</span>}
                 {activeTab === "xiaozhi" && (
                   <CheckboxRow
                     checked={voice}
                     disabled={generatingSetup}
                     onChange={(checked) => {
                       setVoice(checked);
-                      setSetupUrl("");
+                      setSetup(undefined);
                     }}
                     label={t("允许语音查询记忆（额外授予读取权限）")}
                   />
                 )}
-                <Button variant="primary" disabled={generatingSetup || !setupBase} onClick={handleGenerateSetup}>
-                  {t("生成一次性配网地址")}
-                </Button>
-                {setupUrl && (
-                  <div aria-live="polite" className="space-y-2">
-                    <CopyBox text={setupUrl} />
-                    <p className="m-0 text-sm text-[var(--text-muted)]">
-                      {t("连接设备热点，打开「高级选项」，粘贴到「自定义 OTA 地址」并保存 Wi-Fi。10 分钟内由第一台设备使用后自动配对。")}
-                    </p>
-                  </div>
-                )}
+                {setup && viewActive
+                  ? <PairingProgress setup={setup} onDevices={goBackToDevices} />
+                  : <Button variant="primary" disabled={generatingSetup || !setupBase} onClick={handleGenerateSetup}>
+                      {t("生成一次性配网地址")}
+                    </Button>}
+                {setup && <Button size="sm" variant="ghost" onClick={() => setSetup(undefined)}>{t("收起配网信息")}</Button>}
                 <Banner tone="warn">
                   {t("一次性配网地址含配对凭证，请勿转发或公开截图。设备丢失或怀疑令牌泄露时，请在「设备列表」及时移除该设备，吊销旧令牌。")}
                 </Banner>
@@ -1991,25 +1858,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   tone="warn"
                   actions={
                     <div className="flex flex-wrap items-center gap-2">
-                      {!access.in_container && !access.host_locked && !access.lan_enabled && (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={async () => {
-                            await handleToggleLan(true);
-                            await onRestart();
-                          }}
-                        >
-                          {t("一键开启局域网接入")}
-                        </Button>
-                      )}
-                      {access.lan_enabled && access.restart_needed.length > 0 && (
-                        <Button size="sm" variant="primary" onClick={() => void onRestart()}>
-                          {t("重启服务")}
-                        </Button>
-                      )}
-                      <Button size="sm" onClick={() => navigateTo("#/console/devices?tab=network")}>
-                        {t("网络接入")}
+                      <Button size="sm" variant="primary" onClick={() => navigateTo("#/console/devices?tab=network&from=" + activeTab)}>
+                        {t("前往网络管理")}
                       </Button>
                     </div>
                   }
@@ -2023,7 +1873,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               </div>
             )}
           </Card>
-          {activeTab === "esp32" && cacheSettings}
           {activeTab === "xiaozhi" && (
             <details className="lk-details">
               <summary>{t("设备已显示六位激活码")}</summary>
@@ -2137,40 +1986,12 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               </div>
             ) : (
               <div className="space-y-3">
-                {ownerBackup}
-                <Banner
-                  tone="warn"
-                  actions={
-                    <div className="flex flex-wrap items-center gap-2">
-                      {!access.require_access_token && (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={protecting}
-                          onClick={() => void handleEnableProtection()}
-                        >
-                          {protecting ? t("正在开启…") : t("一键生成管理员令牌并开启鉴权")}
-                        </Button>
-                      )}
-                      {!access.in_container && ts?.installed && ts?.running && ts?.mode === "off" && (
-                        <Button
-                          size="sm"
-                          variant={access.require_access_token ? "primary" : "default"}
-                          onClick={() => void handleSetTailscale("serve", false)}
-                        >
-                          {t("一键开启 Tailscale Serve")}
-                        </Button>
-                      )}
-                      <Button size="sm" onClick={() => navigateTo("#/console/devices?tab=network")}>
-                        {t("局域网与 Tailscale")}
-                      </Button>
-                      <Button size="sm" onClick={() => navigateTo("#/console/devices?tab=public")}>
-                        {t("公网访问")}
-                      </Button>
-                    </div>
-                  }
-                >
-                  {t("未检测到可用 HTTPS 地址。请先在「网络接入」开启 Tailscale，或在「公网访问」配置自定义 HTTPS 地址。")}
+                <Banner tone="warn" actions={
+                  <Button size="sm" onClick={() => navigateTo("#/console/devices?tab=network&from=phone")}>
+                    {t("前往网络管理")}
+                  </Button>
+                }>
+                  {t("未检测到可用 HTTPS 地址。请先在「网络管理」开启 Tailscale，或配置自定义 HTTPS 地址。")}
                 </Banner>
               </div>
             )}

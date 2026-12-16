@@ -35,7 +35,7 @@ export function SourcesView() {
           tone="warn"
           actions={
             <Button size="sm" onClick={() => navigateTo("#/console/models?tab=scenes")}>
-              <span>{t("前往场景与组件")}</span>
+              <span>{t("前往快速设置")}</span>
             </Button>
           }
         >

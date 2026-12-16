@@ -21,13 +21,12 @@ export type ConsoleView =
   | "models"
   | "agents"
   | "sources"
-  | "all"
   | "devices"
   | "system"
   | "capture";
 
 export type ConsoleNavRoot = "overview" | "features" | "system";
-export type ConsoleFeatureModule = "models" | "agents" | "sources" | "network" | "all" | "devices";
+export type ConsoleFeatureModule = "models" | "agents" | "sources" | "network" | "devices";
 
 export interface ParsedRoute {
   mode: AppMode;
@@ -56,7 +55,6 @@ const CONSOLE_VIEWS = new Set<string>([
   "models",
   "agents",
   "sources",
-  "all",
   "devices",
   "system",
 ]);
@@ -66,10 +64,14 @@ function buildHash(path: string, params?: URLSearchParams): string {
   return `#${path}${qs ? `?${qs}` : ""}`;
 }
 
+function modelDestination(params: URLSearchParams): string {
+  return buildHash(params.get("tab") === "voice" ? "/console/devices" : "/console/models", params);
+}
+
 function captureDestination(params: URLSearchParams): string {
   const tab = params.get("tab");
   if (tab === "asr" || tab === "voice") {
-    return buildHash("/console/models", params);
+    return modelDestination(params);
   }
   const next = new URLSearchParams(params);
   next.set("tab", "capture");
@@ -135,8 +137,10 @@ export function resolveLegacyHash(rawHash: string): string | null {
 
   if (parts[0] === "console") {
     const v = parts[1] || "overview";
+    if (v === "all") return buildHash("/console/models", params);
+    if (v === "models" && params.get("tab") === "voice") return modelDestination(params);
     if (v === "capture") return captureDestination(params);
-    if (v === "features") return buildHash("/console/models", params);
+    if (v === "features") return modelDestination(params);
     if (v === "vision") return buildHash("/console/sources", params);
     if (v === "network") {
       if (!params.get("tab")) params.set("tab", "network");
@@ -144,11 +148,11 @@ export function resolveLegacyHash(rawHash: string): string | null {
     }
     if (v === "models" && (params.get("tab") === "llm" || parts[2] === "llm")) {
       params.set("tab", "organize");
-      return buildHash("/console/models", params);
+      return modelDestination(params);
     }
     if (v === "models" && parts[2] && ["scenes", "organize", "media", "asr", "voice"].includes(parts[2])) {
       params.set("tab", parts[2]);
-      return buildHash("/console/models", params);
+      return modelDestination(params);
     }
     return CONSOLE_VIEWS.has(v) ? null : buildHash("/console/overview", params);
   }
@@ -171,7 +175,7 @@ export function resolveLegacyHash(rawHash: string): string | null {
     case "overview":
       return buildHash("/console/overview", params);
     case "features":
-      return buildHash("/console/models", params);
+      return modelDestination(params);
     case "llm":
       return buildHash("/journal/settings", params);
     case "models":
@@ -180,16 +184,16 @@ export function resolveLegacyHash(rawHash: string): string | null {
       } else if (parts[1]) {
         params.set("tab", parts[1]);
       }
-      return buildHash("/console/models", params);
+      return modelDestination(params);
     case "asr":
     case "voice":
       params.set("tab", parts[0]);
-      return buildHash("/console/models", params);
+      return modelDestination(params);
     case "sources":
     case "vision":
       return buildHash("/console/sources", params);
     case "all":
-      return buildHash("/console/all", params);
+      return modelDestination(params);
     case "agents":
       return buildHash("/console/agents", params);
     case "devices": {
@@ -236,18 +240,17 @@ export function parseHash(rawHash: string): ParsedRoute {
   };
 }
 
-/** 控制台一级导航归属：运行概览 / 场景与功能 / 系统与数据 */
+/** 控制台一级导航归属：运行概览 / 功能设置 / 系统与数据 */
 export function consoleNavRoot(route: ParsedRoute): ConsoleNavRoot {
   if (route.view === "overview") return "overview";
   if (route.view === "system") return "system";
   return "features";
 }
 
-/** 控制台「场景与功能」内部六大模块定位 */
+/** 控制台「功能设置」内部五大模块定位 */
 export function consoleFeatureModule(route: ParsedRoute): ConsoleFeatureModule {
   if (route.view === "agents") return "agents";
   if (route.view === "sources") return "sources";
-  if (route.view === "all") return "all";
   if (route.view === "devices") {
     const tab = route.params.get("tab");
     if (tab === "network" || tab === "public") return "network";

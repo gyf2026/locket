@@ -760,7 +760,7 @@ meter.lk-meter::-webkit-meter-even-less-good-value {
     max-width: 680px;
   }
 
-  /* V7 6-module bar inside 「场景与功能」 */
+  /* Module bar inside 「功能设置」 */
   .lk-module-bar {
     display: inline-flex;
     flex-wrap: wrap;
@@ -876,6 +876,15 @@ meter.lk-meter::-webkit-meter-even-less-good-value {
       border-radius: 0.4375rem;
       white-space: normal;
       text-align: center;
+    }
+
+    .lk-console .lk-nav-tabs:has(> :nth-child(4):last-child) {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .lk-console .lk-nav-tab {
+      padding-inline: 0.125rem;
+      overflow-wrap: anywhere;
     }
 
     .lk-nav-tab[aria-selected="true"] {

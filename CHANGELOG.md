@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.7] - 2026-12-16
+
+- Start with Quick setup in the console. Preview the components used or removed by selected scenarios before applying changes.
+- Manage agents, terminals, network access and directory permissions from Features. Move desktop authorization links to Terminals → Add device, voiceprints to audio capture settings, and updates to Maintenance.
+- Track Xiaozhi and ESP32 pairing, connection and audio reception separately. Confirm changes that could disconnect devices or discard recordings.
+- Show the server identity to owners and distinguish the newest backup from the last automatic snapshot.
+
 ## [1.7.6] - 2026-12-16
 
 - Generate a one-time desktop authorization link directly on the Public access page. Paste it into the existing Windows or Mac recorder within 10 minutes.
@@ -450,7 +457,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.6...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.7...HEAD
+[1.7.7]: https://github.com/gyf2026/locket/compare/v1.7.6...v1.7.7
 [1.7.6]: https://github.com/gyf2026/locket/compare/v1.7.5...v1.7.6
 [1.7.5]: https://github.com/gyf2026/locket/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/gyf2026/locket/compare/v1.7.3...v1.7.4

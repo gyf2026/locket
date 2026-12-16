@@ -96,7 +96,7 @@ In the material rules editor, customize **Project organization and consolidation
 
 1. Install and start the backend on the host. Use the native backend installer below, or follow the [Docker instructions](#docker).
 2. Open the console through an address reachable from your devices. For remote access, configure Tailscale or an HTTPS reverse proxy. Before exposing the service publicly, enable [Public Access Protection](#public-access-protection).
-3. To connect a desktop recorder, go to **Console → Recording & Devices → Add Mac** or **Add Windows**, select the reachable address, and generate a one-time authorization link. You can also create one under **Public access → Desktop recorder authorization link**. Paste it into **Connect to another device** in Locket Recorder. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
+3. To connect a desktop recorder, go to **Console → Features → Terminals → Add device → Add Mac** or **Add Windows**, select the reachable address, and generate a one-time authorization link. Paste it into **Connect to another device** in Locket Recorder. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
 
 ### Native backend installer
 
@@ -122,9 +122,9 @@ The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12
 
 **Desktop shortcut**. On Windows and macOS, double-click the Locket squirrel on the desktop to open the web console. It starts the local server if needed. Closing the recorder window keeps recording and uploading. Choose Quit from the Windows tray or Mac menu bar to exit.
 
-**Uninstall on Windows**. Open Installed apps from the recorder’s Uninstall recorder button or the local console under System & Data → Privacy & General → Uninstall Windows server. Back up first, check pending uploads, quit the recorder, and close foreground and MCP sessions. Select Locket Recorder or verify the folder and select Locket Server. Removing the server keeps data, settings and models.
+**Uninstall on Windows**. Open Installed apps from the recorder’s Uninstall recorder button or the local console under System & Data → Maintenance → Uninstall Windows server. Back up first, check pending uploads, quit the recorder, and close foreground and MCP sessions. Select Locket Recorder or verify the folder and select Locket Server. Removing the server keeps data, settings and models.
 
-Background service management: `uv run --no-sync locket service install`, `start`, `stop`, `status`, `uninstall` (or toggle in **Privacy & General**).
+Background service management: `uv run --no-sync locket service install`, `start`, `stop`, `status`, `uninstall` (or toggle in **General & privacy**).
 
 If Windows reports port 8765 in use, identify the listener in PowerShell with `Get-NetTCPConnection -LocalPort 8765 -State Listen | Select-Object LocalAddress, OwningProcess`. Avoid killing a process by port. Stop a foreground Locket with Ctrl+C in its own terminal. Update a recorder-managed backend from the recorder. If the logon task was registered and only startup failed, free the port and run `uv run --no-sync locket service start` in the intended installation’s `server` directory. You do not need another fresh install.
 
@@ -193,7 +193,7 @@ Administrators can preview runtime dependencies with `plan_components`. The owne
 ## Releases & Online Updates
 
 - **Official release channel**: Checks GitHub Releases every 6 hours (skipping drafts and pre-releases). Sends only read-only public requests with zero personal, device, or usage telemetry.
-- **One-click auto-update (Windows, macOS, Linux native)**: When a newer official release exists, a clickable update badge appears in the console header. Under **System & Data → Privacy & General**, you can view release notes and start an update. The updater verifies the release checksum, backs up the database before replacing program files, and preserves data, configuration, and local models. It can resume interrupted downloads, accept cancellation before file replacement, and restore a recent version from a saved snapshot.
+- **One-click auto-update (Windows, macOS, Linux native)**: When a newer official release exists, a clickable update badge appears in the console header. Under **System & Data → Maintenance**, you can view release notes and start an update. The updater verifies the release checksum, backs up the database before replacing program files, and preserves data, configuration, and local models. It can resume interrupted downloads, accept cancellation before file replacement, and restore a recent version from a saved snapshot.
 - **Mirror & opt-out**: Configure an optional GitHub download mirror prefix or disable automatic checks in **System** (or `[updates]` in `locket.toml`).
 - **Docker.** If you deploy a prebuilt image, pull that image and recreate the service. If you use this repository's Compose file, update your checkout and run `docker compose up -d --build`.
 
@@ -222,7 +222,7 @@ Without a browser (e.g., Docker), manage connections via CLI (`docker compose ex
 ### Token lifecycle, console password, backups & encryption
 
 - **Delete = revoke.** Deleting a connection revokes its token: the device or agent can no longer connect, records it already reported are kept, and you must generate a new token to reconnect. The console can reveal a connection's plaintext token (loopback owner only) for copy or recovery; tokens never appear in logs or JSON exports.
-- **Console access password.** Off by default. Set one under **System → Privacy & General** (or run `locket access set-password`). Once set, the console requires a password login even on `localhost`, and deleting more than 10 records in one batch asks for it again. Admin MCP tools never expose range or bulk deletion.
+- **Console access password.** Off by default. Set one under **System & Data → General & privacy** (or run `locket access set-password`). Once set, the console requires a password login even on `localhost`, and deleting more than 10 records in one batch asks for it again. Admin MCP tools never expose range or bulk deletion.
 - **Automatic backups.** Locket writes an automatic snapshot every 12 hours into `backups/` and keeps the latest few. Snapshots include the tokens table (with usable secrets), so treat backup files as secrets and never share them.
 - **Database encryption.** Run `locket db encrypt` to migrate the SQLite database to an encrypted SQLCipher file (`data/.dbkey`, mode 0600). This requires the optional `sqlcipher3-binary` package; if it is not installed, Locket keeps running on a **plaintext** SQLite database and the console/diagnostics report that encryption is unavailable. Always back up before migrating.
 
@@ -238,9 +238,9 @@ Without a browser (e.g., Docker), manage connections via CLI (`docker compose ex
 
 ## Phone, Xiaozhi, and ESP32
 
-Open **Recording & Devices** in the console:
+Open **Features → Terminals** in the console:
 
-- **Add Phone**: configure HTTPS access, scan the QR code in a mobile browser, and let Locket pause/resume the mobile mic automatically.
+- **Add Phone**: configure HTTPS access, scan the QR code in a mobile browser, and start and stop recording on the phone.
 - **Add Xiaozhi.** Enable device input and pair via the setup URL or LAN activation code. Spoken answers require read access, a configured Q&A model and narration enabled for that device.
 - **Add ESP32**: flash the [Xiaozhi Cube ESP32-S3 16 MB recording firmware](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/), monitor connection status and segment upload state in the console, and configure device offline cache limits (`ESP32_CACHE_MAX_MINUTES`).
 - **Custom Audio**: stream 16 kHz, 16-bit mono PCM to `/ws/audio` with a write-scoped token.

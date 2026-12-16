@@ -115,9 +115,6 @@ export function TopBar({
     if (!status.serve.running) {
       return { label: t("服务未运行"), tone: "bad", recording: false };
     }
-    if (status.pipeline?.alive === false) {
-      return { label: t("转写已停止"), tone: "bad", recording: false };
-    }
     const mic = status.mic;
     const activeInputs = [
       ...(mic && (mic.state === "listening" || mic.state === "paused")
@@ -236,7 +233,7 @@ export function TopBar({
           {status?.update?.available && status.update.latest_version && (
             <button
               type="button"
-              onClick={() => navigateTo("#/console/system?tab=general")}
+              onClick={() => navigateTo("#/console/system?tab=maintenance")}
               className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-85"
               title={t("发现正式新版本 v{0}，点击前往更新", status.update.latest_version)}
             >
@@ -275,6 +272,11 @@ export function TopBar({
                   </Badge>
                 </div>
 
+                {status?.pipeline?.alive === false && (
+                  <Button size="sm" onClick={() => { setPopoverOpen(false); navigateTo("#/console/models?tab=asr"); }}>
+                    {t("转写已停止")} · {t("语音转写设置")} →
+                  </Button>
+                )}
                 {statusUpdatedAt !== null && (
                   <p className="mb-2 text-xs text-[var(--text-muted)]">
                     {t("状态更新于 {0}", new Date(statusUpdatedAt).toLocaleTimeString(lang))}
@@ -290,7 +292,7 @@ export function TopBar({
                 ) : (
                   <div className="space-y-2">
                     {inputs.map((item) => {
-                      const label = item.name === "mic" ? t("电脑麦克风") : item.name;
+                      const label = item.name === "mic" ? t("服务端麦克风") : item.name;
                       const isMicDisabled = item.kind === "mic" && !item.enabled;
                       const showEnableMic =
                         isMicDisabled &&
@@ -391,7 +393,7 @@ export function TopBar({
             title={t("快速跳转或搜索")}
             aria-label={t("快速跳转或搜索")}
           >
-            <Command className="h-3.5 w-3.5" aria-hidden="true" />
+            {/Mac|iPhone|iPad/.test(navigator.platform) ? <Command className="h-3.5 w-3.5" aria-hidden="true" /> : "Ctrl +"}
             <span className="hidden sm:inline">K</span>
           </Button>
 

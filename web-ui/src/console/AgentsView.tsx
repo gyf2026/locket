@@ -1097,6 +1097,8 @@ export function AgentsView({ live }: AgentsViewProps) {
   const { isOwner, managerScopes, registerDirty } = useConsole();
   const effectiveManagerScopes = managerScopes.length > 0 ? managerScopes : MANAGER_SCOPES;
 
+  const [agentLocation, setLocation] = useState<"local" | "remote" | "online">("local");
+  const picker = useRef<HTMLDivElement>(null);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [grantsMap, setGrantsMap] = useState<Record<string, AgentGrantItem>>({});
   const [logItems, setLogItems] = useState<AdminLogEntry[]>([]);
@@ -2159,10 +2161,6 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">{t("Agent 与授权")}</h1>
-      </div>
-
       {/* Card 1: Active Connections */}
       <Card
         title={t("已有接入")}
@@ -2299,7 +2297,7 @@ export function AgentsView({ live }: AgentsViewProps) {
               </table>
             </div>
             <div className="flex justify-end pt-1">
-              <Button variant="primary" onClick={() => openCreateModal("kiro", "remote")}>
+              <Button variant="primary" onClick={() => { picker.current?.scrollIntoView({ block: "start" }); picker.current?.focus(); }}>
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>{t("添加接入")}</span>
               </Button>
@@ -2309,9 +2307,9 @@ export function AgentsView({ live }: AgentsViewProps) {
           <EmptyState
             icon={<Plug className="h-5 w-5" aria-hidden="true" />}
             title={t("还没有接入。")}
-            description={t("可一键写入本机 AI 客户端配置，或创建接入生成配置发给其他终端与个人 Agent。")}
+            description={t("选择 Agent 所在位置，再按提示完成接入。")}
             action={
-              <Button variant="primary" onClick={() => openCreateModal("kiro", "remote")}>
+              <Button variant="primary" onClick={() => { picker.current?.scrollIntoView({ block: "start" }); picker.current?.focus(); }}>
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>{t("添加接入")}</span>
               </Button>
@@ -2320,15 +2318,24 @@ export function AgentsView({ live }: AgentsViewProps) {
         )}
       </Card>
 
-      {/* Card 2: Local AI Platform Detection & One-Click Apply */}
+      <div ref={picker} tabIndex={-1} className="scroll-mt-32 space-y-3">
+        <h2 className="font-semibold">{t("你的 Agent 在哪里运行？")}</h2>
+        <div className="flex flex-wrap gap-2">
+          {(["local", "remote", "online"] as const).map(key =>
+            <Button key={key} aria-pressed={agentLocation === key} variant={agentLocation === key ? "primary" : "default"} onClick={() => setLocation(key)}>
+              {key === "local" ? t("服务端电脑") : key === "remote" ? t("其他电脑或容器") : t("云端个人 Agent")}
+            </Button>)}
+        </div>
+      </div>
+      {agentLocation === "local" && (
       <Card
         title={
           <span className="inline-flex items-center gap-2">
             <Laptop className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
-            <span>{t("本机 AI 平台接入")}</span>
+            <span>{t("服务端 AI 平台接入")}</span>
           </span>
         }
-        subtitle={t("自动探测本机已安装的 AI 客户端并写入 Locket MCP 配置；移除本机配置与撤销令牌相互独立。")}
+        subtitle={t("选择客户端后将写入服务端电脑的配置。移除配置与撤销令牌分别操作。")}
         actions={
           <Button
             size="sm"
@@ -2530,12 +2537,13 @@ export function AgentsView({ live }: AgentsViewProps) {
         </div>
       </Card>
 
-      {/* Card 3: Other Remote & Online Agents */}
+      )}
+      {agentLocation !== "local" && (
       <Card
         title={t("其他接入方式")}
         subtitle={t("为其他设备上的终端 AI 或云端个人 Agent 生成配置文件、连接命令与自配引导提示词。")}
       >
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {agentLocation === "remote" ? (
           <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
             <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
               <ExternalLink className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
@@ -2558,7 +2566,7 @@ export function AgentsView({ live }: AgentsViewProps) {
               ))}
             </div>
           </div>
-
+        ) : (
           <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
             <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
               <Globe className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
@@ -2584,9 +2592,10 @@ export function AgentsView({ live }: AgentsViewProps) {
               ))}
             </div>
           </div>
-        </div>
+        )}
       </Card>
 
+      )}
       {/* Card 4: Connection Verification */}
       <Card
         title={t("验证接入与令牌")}

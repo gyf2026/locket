@@ -54,7 +54,7 @@ import { navigateTo, resolveLegacyHash, type ParsedRoute } from "../router";
 import { useConsole } from "./ConsoleContext";
 import { useConsoleAction } from "./consoleHelpers";
 
-type SystemTab = "general" | "transfer" | "recovery";
+type SystemTab = "maintenance" | "general" | "transfer" | "recovery";
 type ArchiveScope = "memories" | "voiceprints" | "settings";
 
 const ALL_ARCHIVE_SCOPES: ArchiveScope[] = ["memories", "voiceprints", "settings"];
@@ -87,7 +87,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
   const rawTab = route.params.get("tab");
   const activeTab: SystemTab =
-    rawTab === "transfer" ? "transfer" : rawTab === "recovery" ? "recovery" : "general";
+    rawTab === "maintenance" ? "maintenance" : rawTab === "transfer" ? "transfer" : rawTab === "recovery" ? "recovery" : "general";
   const setTab = (next: SystemTab) => {
     navigateTo(`#/console/system?tab=${next}`);
   };
@@ -893,280 +893,6 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             </Banner>
           )}
 
-          {!updateInfo && (
-            <Card title={t("版本与在线更新")} actions={
-              <Button size="sm" disabled={checkingUpdate || loadingUpdateInfo} onClick={handleCheckUpdate}>
-                {t("检查更新")}
-              </Button>
-            }>
-              <p className="m-0 text-sm text-[var(--text-muted)]">
-                {loadingUpdateInfo ? t("正在读取更新状态…") : t("暂时无法读取更新状态。请点击检查更新重试。")}
-              </p>
-            </Card>
-          )}
-          {updateInfo && (
-            <Card
-              title={
-                <span className="flex items-center gap-1.5">
-                  <ArrowUpCircle className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
-                  <span>{t("版本与在线更新")}</span>
-                </span>
-              }
-              subtitle={t(
-                "仅从 GitHub 官方正式发行版检测（跳过预发布），自动更新会保留 data/、locket.toml、.env 与本地模型。",
-              )}
-              actions={
-                <Button size="sm" disabled={checkingUpdate || applyingUpdate || loadingUpdateInfo} onClick={handleCheckUpdate}>
-                  {checkingUpdate ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  <span>{t("检查更新")}</span>
-                </Button>
-              }
-            >
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="text-[var(--text-muted)]">{t("当前版本：")}</span>
-                  <span className="font-mono font-semibold">v{updateInfo.current_version}</span>
-                  {updateInfo.available && updateInfo.latest_version ? (
-                    <Badge tone="accent">{t("发现新版本 v{0}", updateInfo.latest_version)}</Badge>
-                  ) : (
-                    <Badge tone="ok">{t("已是最新")}</Badge>
-                  )}
-                  {updateInfo.checked_at && (
-                    <span className="text-xs text-[var(--text-muted)]">
-                      {t("上次检查：{0}", fmtTime(updateInfo.checked_at, lang))}
-                    </span>
-                  )}
-                </div>
-
-                {!isOwner && (
-                  <Banner tone="info" className="text-xs">
-                    {t("在线更新、回退与更新设置仅限本人（owner）操作。你当前可查看版本信息并检查更新。")}
-                  </Banner>
-                )}
-
-                {isPreparingComponents && (
-                  <Banner tone="warn" className="text-xs">
-                    {t("后台正在准备组件，完成前暂不能执行在线更新或回退。")}
-                  </Banner>
-                )}
-
-                {updateOutcomeError && (
-                  <Banner tone="bad" className="text-xs">
-                    {updateOutcomeError}
-                  </Banner>
-                )}
-
-                {applyingUpdate && (
-                  <Banner tone="warn">
-                    <div className="space-y-1">
-                      <div className="font-medium">
-                        {updateWait ? t("正在等待 Locket 服务恢复") : t("Locket 即将更新并重启")}
-                      </div>
-                      <div>{t("请保留此页面，确认新版本可访问后会自动刷新。")}</div>
-                      {updateWait && (
-                        <div>
-                          {t("{0} 秒后再次检查服务是否恢复。", Math.max(0, Math.ceil((updateWait.nextCheckAt - clock) / 1_000)))}
-                          {clock - updateWait.startedAt >= UPDATE_LONG_WAIT_MS && (
-                            <div>{t("已等待超过 60 秒，服务可能还在同步依赖或启动。页面会继续检查。")}</div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </Banner>
-                )}
-
-                {updateInfo.check_error && (
-                  <Banner tone="warn" className="text-xs">
-                    {tb(updateInfo.check_error)}
-                  </Banner>
-                )}
-
-                {updateInfo.apply.state !== "idle" && updateInfo.apply.message && (
-                  <Banner
-                    tone={updateInfo.apply.state === "error" ? "bad" : "info"}
-                    className="text-xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>{updateInfo.apply.message}</span>
-                      {updateInfo.apply.total_bytes > 0 && updateInfo.apply.state === "running" && (
-                        <span className="font-mono tabular-nums">
-                          {Math.round((updateInfo.apply.downloaded_bytes / updateInfo.apply.total_bytes) * 100)}%
-                        </span>
-                      )}
-                      {(updateInfo.apply.cancellable ?? updateInfo.apply.state === "running") && (
-                        <Button size="sm" disabled={!isOwner || cancelRequested} onClick={() => void handleCancelUpdate()}>
-                          <span>{t("取消更新")}</span>
-                        </Button>
-                      )}
-                    </div>
-                  </Banner>
-                )}
-
-                {updateInfo.available && updateInfo.latest_version && (
-                  <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3">
-                    {updateInfo.release_notes && (
-                      <details className="lk-details">
-                        <summary>
-                          {t("查看 v{0} 更新说明", updateInfo.latest_version)}
-                        </summary>
-                        <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 font-sans text-xs text-[var(--text-primary)]">
-                          {updateInfo.release_notes}
-                        </pre>
-                      </details>
-                    )}
-
-                    {updateInfo.change_summary && updateInfo.change_summary.total_changed > 0 && (
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
-                        <Badge tone={updateInfo.change_summary.rules_only ? "ok" : "accent"}>
-                          {updateInfo.change_summary.rules_only
-                            ? t("仅 Skill/界面变更（免重启）")
-                            : t("增量预览：仅 {0} 个文件变更", updateInfo.change_summary.total_changed)}
-                        </Badge>
-                        {!updateInfo.change_summary.deps_changed && (
-                          <span>{t("无需重装依赖")}</span>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {updateInfo.can_auto_update ? (
-                        <>
-                          <Button
-                            variant="primary"
-                            disabled={
-                              !isOwner ||
-                              isPreparingComponents ||
-                              applyingUpdate ||
-                              updateInfo.apply.state === "running" ||
-                              updateInfo.apply.state === "restarting"
-                            }
-                            onClick={() => void handleApplyUpdate("all")}
-                          >
-                            {applyingUpdate || updateInfo.apply.state === "running" ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                            <span>{t("一键增量更新到 v{0}", updateInfo.latest_version)}</span>
-                          </Button>
-                          <Button
-                            size="sm"
-                            disabled={
-                              !isOwner ||
-                              isPreparingComponents ||
-                              applyingUpdate ||
-                              updateInfo.apply.state === "running" ||
-                              updateInfo.apply.state === "restarting"
-                            }
-                            onClick={() => void handleApplyUpdate("core")}
-                          >
-                            <span>{t("仅更新核心代码")}</span>
-                          </Button>
-                          <Button
-                            size="sm"
-                            disabled={
-                              !isOwner ||
-                              isPreparingComponents ||
-                              applyingUpdate ||
-                              updateInfo.apply.state === "running" ||
-                              updateInfo.apply.state === "restarting"
-                            }
-                            onClick={() => void handleApplyUpdate("rules")}
-                          >
-                            <span>{t("仅热更新 Skill（免重启）")}</span>
-                          </Button>
-                        </>
-                      ) : updateInfo.in_container ? (
-                        <div className="w-full space-y-2">
-                          <CopyBox
-                            text="docker compose pull && docker compose up -d"
-                            label={t("Docker 容器部署请使用以下升级命令：")}
-                          />
-                        </div>
-                      ) : (
-                        updateInfo.auto_update_reason && (
-                          <span className="text-xs text-[var(--text-muted)]">
-                            {tb(updateInfo.auto_update_reason)}
-                          </span>
-                        )
-                      )}
-
-                      {updateInfo.release_url && (
-                        <a
-                          href={updateInfo.release_url}
-                          target="_blank"
-                          rel="noopener"
-                          className="lk-btn px-3 py-1.5 text-xs no-underline"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{t("GitHub Release 页面")}</span>
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {updateInfo.rollback?.available && updateInfo.apply.state !== "running" && (
-                  <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-3">
-                    <Button
-                      size="sm"
-                      disabled={!isOwner || isPreparingComponents || applyingUpdate}
-                      onClick={() => void handleRollbackUpdate()}
-                    >
-                      <span>{t("回退到上一版本 v{0}", updateInfo.rollback.version || "?")}</span>
-                    </Button>
-                    <span className="text-xs text-[var(--text-muted)]">
-                      {t("把文件恢复到上次更新前，保留你的数据与配置。")}
-                    </span>
-                  </div>
-                )}
-
-                <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-                  <Switch
-                    checked={updateCheckEnabled}
-                    disabled={!isOwner}
-                    onChange={setUpdateCheckEnabled}
-                    label={t("自动检查 GitHub 正式版更新（仅发公开只读请求，不上传任何个人或设备数据）")}
-                  />
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="url"
-                      disabled={!isOwner}
-                      className="lk-input min-w-64 flex-1 text-xs"
-                      placeholder={t("GitHub 下载镜像前缀（可选，如 https://gh-proxy.com）")}
-                      value={updateMirror}
-                      onChange={(e) => setUpdateMirror(e.target.value)}
-                    />
-                    <Button size="sm" disabled={!isOwner || savingUpdateSettings} onClick={handleSaveUpdateSettings}>
-                      {savingUpdateSettings ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <span>{t("保存更新设置")}</span>
-                      )}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </Card>
-          )}
-
-          {isOwner && autostart?.windows_install && (
-            <Card title={t("卸载 Windows 后端")}>
-              <p className="text-sm break-all">Locket Server ({autostart.windows_install})</p>
-              <p className="my-3 text-sm">
-                {t("先备份并退出录音客户端，关闭前台服务和 MCP。到服务器的「已安装的应用」中核对目录并卸载 Locket Server。保留数据、配置和模型。录音客户端可单独卸载。")}
-              </p>
-              {isLoopbackOrigin() && /Windows/i.test(navigator.userAgent) && (
-                <a className="text-sm underline" href="ms-settings:appsfeatures">{t("打开已安装的应用")}</a>
-              )}
-            </Card>
-          )}
-
           {isLoopbackOrigin() && effectiveSession && (
             <Card title={t("控制台访问密码")}>
               {isOwner && canSetPassword ? (
@@ -1477,6 +1203,285 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   </dl>
                 )}
               </div>
+            </Card>
+          )}
+
+        </div>
+      )}
+
+      {activeTab === "maintenance" && (
+        <div className="space-y-4">
+          {!updateInfo && (
+            <Card title={t("版本与在线更新")} actions={
+              <Button size="sm" disabled={checkingUpdate || loadingUpdateInfo} onClick={handleCheckUpdate}>
+                {t("检查更新")}
+              </Button>
+            }>
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {loadingUpdateInfo ? t("正在读取更新状态…") : t("暂时无法读取更新状态。请点击检查更新重试。")}
+              </p>
+            </Card>
+          )}
+          {updateInfo && (
+            <Card
+              title={
+                <span className="flex items-center gap-1.5">
+                  <ArrowUpCircle className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
+                  <span>{t("版本与在线更新")}</span>
+                </span>
+              }
+              subtitle={t(
+                "仅从 GitHub 官方正式发行版检测（跳过预发布），自动更新会保留 data/、locket.toml、.env 与本地模型。",
+              )}
+              actions={
+                <Button size="sm" disabled={checkingUpdate || applyingUpdate || loadingUpdateInfo} onClick={handleCheckUpdate}>
+                  {checkingUpdate ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{t("检查更新")}</span>
+                </Button>
+              }
+            >
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-[var(--text-muted)]">{t("当前版本：")}</span>
+                  <span className="font-mono font-semibold">v{updateInfo.current_version}</span>
+                  {updateInfo.available && updateInfo.latest_version ? (
+                    <Badge tone="accent">{t("发现新版本 v{0}", updateInfo.latest_version)}</Badge>
+                  ) : (
+                    <Badge tone="ok">{t("已是最新")}</Badge>
+                  )}
+                  {updateInfo.checked_at && (
+                    <span className="text-xs text-[var(--text-muted)]">
+                      {t("上次检查：{0}", fmtTime(updateInfo.checked_at, lang))}
+                    </span>
+                  )}
+                </div>
+
+                {!isOwner && (
+                  <Banner tone="info" className="text-xs">
+                    {t("在线更新、回退与更新设置仅限本人（owner）操作。你当前可查看版本信息并检查更新。")}
+                  </Banner>
+                )}
+
+                {isPreparingComponents && (
+                  <Banner tone="warn" className="text-xs">
+                    {t("后台正在准备组件，完成前暂不能执行在线更新或回退。")}
+                  </Banner>
+                )}
+
+                {updateOutcomeError && (
+                  <Banner tone="bad" className="text-xs">
+                    {updateOutcomeError}
+                  </Banner>
+                )}
+
+                {applyingUpdate && (
+                  <Banner tone="warn">
+                    <div className="space-y-1">
+                      <div className="font-medium">
+                        {updateWait ? t("正在等待 Locket 服务恢复") : t("Locket 即将更新并重启")}
+                      </div>
+                      <div>{t("请保留此页面，确认新版本可访问后会自动刷新。")}</div>
+                      {updateWait && (
+                        <div>
+                          {t("{0} 秒后再次检查服务是否恢复。", Math.max(0, Math.ceil((updateWait.nextCheckAt - clock) / 1_000)))}
+                          {clock - updateWait.startedAt >= UPDATE_LONG_WAIT_MS && (
+                            <div>{t("已等待超过 60 秒，服务可能还在同步依赖或启动。页面会继续检查。")}</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </Banner>
+                )}
+
+                {updateInfo.check_error && (
+                  <Banner tone="warn" className="text-xs">
+                    {tb(updateInfo.check_error)}
+                  </Banner>
+                )}
+
+                {updateInfo.apply.state !== "idle" && updateInfo.apply.message && (
+                  <Banner
+                    tone={updateInfo.apply.state === "error" ? "bad" : "info"}
+                    className="text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{updateInfo.apply.message}</span>
+                      {updateInfo.apply.total_bytes > 0 && updateInfo.apply.state === "running" && (
+                        <span className="font-mono tabular-nums">
+                          {Math.round((updateInfo.apply.downloaded_bytes / updateInfo.apply.total_bytes) * 100)}%
+                        </span>
+                      )}
+                      {(updateInfo.apply.cancellable ?? updateInfo.apply.state === "running") && (
+                        <Button size="sm" disabled={!isOwner || cancelRequested} onClick={() => void handleCancelUpdate()}>
+                          <span>{t("取消更新")}</span>
+                        </Button>
+                      )}
+                    </div>
+                  </Banner>
+                )}
+
+                {updateInfo.available && updateInfo.latest_version && (
+                  <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3">
+                    {updateInfo.release_notes && (
+                      <details className="lk-details">
+                        <summary>
+                          {t("查看 v{0} 更新说明", updateInfo.latest_version)}
+                        </summary>
+                        <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 font-sans text-xs text-[var(--text-primary)]">
+                          {updateInfo.release_notes}
+                        </pre>
+                      </details>
+                    )}
+
+                    {updateInfo.change_summary && updateInfo.change_summary.total_changed > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                        <Badge tone={updateInfo.change_summary.rules_only ? "ok" : "accent"}>
+                          {updateInfo.change_summary.rules_only
+                            ? t("仅 Skill/界面变更（免重启）")
+                            : t("增量预览：仅 {0} 个文件变更", updateInfo.change_summary.total_changed)}
+                        </Badge>
+                        {!updateInfo.change_summary.deps_changed && (
+                          <span>{t("无需重装依赖")}</span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {updateInfo.can_auto_update ? (
+                        <>
+                          <Button
+                            variant="primary"
+                            disabled={
+                              !isOwner ||
+                              isPreparingComponents ||
+                              applyingUpdate ||
+                              updateInfo.apply.state === "running" ||
+                              updateInfo.apply.state === "restarting"
+                            }
+                            onClick={() => void handleApplyUpdate("all")}
+                          >
+                            {applyingUpdate || updateInfo.apply.state === "running" ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>{t("一键增量更新到 v{0}", updateInfo.latest_version)}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={
+                              !isOwner ||
+                              isPreparingComponents ||
+                              applyingUpdate ||
+                              updateInfo.apply.state === "running" ||
+                              updateInfo.apply.state === "restarting"
+                            }
+                            onClick={() => void handleApplyUpdate("core")}
+                          >
+                            <span>{t("仅更新核心代码")}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={
+                              !isOwner ||
+                              isPreparingComponents ||
+                              applyingUpdate ||
+                              updateInfo.apply.state === "running" ||
+                              updateInfo.apply.state === "restarting"
+                            }
+                            onClick={() => void handleApplyUpdate("rules")}
+                          >
+                            <span>{t("仅热更新 Skill（免重启）")}</span>
+                          </Button>
+                        </>
+                      ) : updateInfo.in_container ? (
+                        <div className="w-full space-y-2">
+                          <CopyBox
+                            text="docker compose pull && docker compose up -d"
+                            label={t("Docker 容器部署请使用以下升级命令：")}
+                          />
+                        </div>
+                      ) : (
+                        updateInfo.auto_update_reason && (
+                          <span className="text-xs text-[var(--text-muted)]">
+                            {tb(updateInfo.auto_update_reason)}
+                          </span>
+                        )
+                      )}
+
+                      {updateInfo.release_url && (
+                        <a
+                          href={updateInfo.release_url}
+                          target="_blank"
+                          rel="noopener"
+                          className="lk-btn px-3 py-1.5 text-xs no-underline"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t("GitHub Release 页面")}</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {updateInfo.rollback?.available && updateInfo.apply.state !== "running" && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-3">
+                    <Button
+                      size="sm"
+                      disabled={!isOwner || isPreparingComponents || applyingUpdate}
+                      onClick={() => void handleRollbackUpdate()}
+                    >
+                      <span>{t("回退到上一版本 v{0}", updateInfo.rollback.version || "?")}</span>
+                    </Button>
+                    <span className="text-xs text-[var(--text-muted)]">
+                      {t("把文件恢复到上次更新前，保留你的数据与配置。")}
+                    </span>
+                  </div>
+                )}
+
+                <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                  <Switch
+                    checked={updateCheckEnabled}
+                    disabled={!isOwner}
+                    onChange={setUpdateCheckEnabled}
+                    label={t("自动检查 GitHub 正式版更新（仅发公开只读请求，不上传任何个人或设备数据）")}
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="url"
+                      disabled={!isOwner}
+                      className="lk-input min-w-64 flex-1 text-xs"
+                      placeholder={t("GitHub 下载镜像前缀（可选，如 https://gh-proxy.com）")}
+                      value={updateMirror}
+                      onChange={(e) => setUpdateMirror(e.target.value)}
+                    />
+                    <Button size="sm" disabled={!isOwner || savingUpdateSettings} onClick={handleSaveUpdateSettings}>
+                      {savingUpdateSettings ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <span>{t("保存更新设置")}</span>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {isOwner && autostart?.windows_install && (
+            <Card title={t("卸载 Windows 后端")}>
+              <p className="text-sm break-all">Locket Server ({autostart.windows_install})</p>
+              <p className="my-3 text-sm">
+                {t("先备份并退出录音客户端，关闭前台服务和 MCP。到服务器的「已安装的应用」中核对目录并卸载 Locket Server。保留数据、配置和模型。录音客户端可单独卸载。")}
+              </p>
+              {isLoopbackOrigin() && /Windows/i.test(navigator.userAgent) && (
+                <a className="text-sm underline" href="ms-settings:appsfeatures">{t("打开已安装的应用")}</a>
+              )}
             </Card>
           )}
 
@@ -1895,6 +1900,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               <p className="m-0">{t("下载 SQLite 快照，在新电脑或本机的新目录执行下面的命令。快照包括转写、记忆和项目数据。原始录音和服务配置需另行迁移。")}</p>
               <CopyBox text={'locket backup --restore "backup.sqlite3" --into "locket-restored"'} />
               <p className="m-0">{t("恢复成功后，将 LOCKET_DATA_DIR 指向新目录，再启动 Locket。")}</p>
+              <p>Windows · PowerShell</p>
+              <CopyBox text={'$env:LOCKET_DATA_DIR="locket-restored"\nlocket serve'} />
+              <p>macOS / Linux</p>
               <CopyBox text={'LOCKET_DATA_DIR="locket-restored" locket serve'} />
             </div>
           </Card>

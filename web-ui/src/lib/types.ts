@@ -642,6 +642,7 @@ export interface AccessStatus {
   require_access_token: boolean;
   https_url: string | null;
   phone_url: string | null;
+  xiaozhi_enabled?: boolean;
   xiaozhi_setup_bases: string[];
   esp32_cache_minutes: number;
   esp32_cache_max_minutes: number;
@@ -1099,6 +1100,7 @@ export interface SessionInfo {
 }
 
 export interface ManagementInfo {
+  server?: { name: string; platform: string };
   name: string;
   scopes: string[];
   owner: boolean;
@@ -1200,6 +1202,8 @@ export interface FeatureComponentState {
 }
 
 export interface FeaturePreparePlan {
+  selected?: string[];
+  removed?: string[];
   changes: Record<string, unknown>;
   semantic: boolean;
   missing: string[];

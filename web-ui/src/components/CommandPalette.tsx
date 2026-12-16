@@ -33,6 +33,7 @@ interface NavCommand {
 
 export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps) {
   const { t, lang } = useI18n();
+  const consoleMode = window.location.hash.startsWith("#/console/");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<PaletteHit[]>([]);
   const [searching, setSearching] = useState(false);
@@ -64,7 +65,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
         {
           id: `console-mod-${mod.key}`,
           label: t(mod.label),
-          subtitle: t("场景与功能"),
+          subtitle: t("功能设置"),
           hash: mod.hash,
           keywords: mod.keywords,
           icon: mod.icon,
@@ -75,20 +76,29 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
               label: t(tab.label),
               subtitle: t(mod.label),
               hash: tab.hash,
-              keywords: `${tab.keywords} ${mod.keywords}`,
+              keywords: `${tab.keywords}`,
               icon: mod.icon,
             }))
-          : mod.key === "network"
-            ? CONSOLE_TABS.network.map((tab) => ({
-                id: `console-network-${tab.tab}`,
+          : mod.key === "devices"
+            ? CONSOLE_TABS.devices.map((tab) => ({
+                id: `console-devices-${tab.tab}`,
                 label: t(tab.label),
                 subtitle: t(mod.label),
                 hash: tab.hash,
-                keywords: `${tab.keywords} ${mod.keywords}`,
+                keywords: `${tab.keywords}`,
                 icon: mod.icon,
               }))
             : []),
       ]),
+      ...[
+        ["voice", "声纹管理", "voiceprint speaker 声纹 说话人"],
+        ["esp32", "添加 ESP32", "esp32 配网 固件"],
+        ["xiaozhi", "添加其他小智机器人", "xiaozhi 小智 配网"],
+        ["phone", "添加手机", "phone 手机 二维码"],
+      ].map(([tab, label, keywords]) => ({
+        id: "terminal-" + tab, label: t(label), subtitle: t("终端接入管理"), keywords,
+        hash: "#/console/devices?tab=" + tab, icon: CONSOLE_FEATURE_MODULES.find(m => m.key === "devices")?.icon,
+      })),
       ...CONSOLE_TABS.system.map((tab) => ({
         id: `console-system-${tab.tab}`,
         label: t(tab.label),
@@ -117,7 +127,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
-    if (trimmed.length < 2) {
+    if (consoleMode || trimmed.length < 2) {
       setHits([]);
       setSearching(false);
       return;
@@ -140,18 +150,19 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query]);
+  }, [open, query, consoleMode]);
 
   const filteredCommands = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter(
+    const pages = consoleMode ? commands.filter(c => c.hash.startsWith("#/console/")) : commands;
+    if (!q) return pages;
+    return pages.filter(
       (cmd) =>
         cmd.label.toLowerCase().includes(q) ||
         cmd.subtitle.toLowerCase().includes(q) ||
         cmd.keywords.toLowerCase().includes(q),
     );
-  }, [commands, query]);
+  }, [commands, query, consoleMode]);
 
   if (!open) return null;
 
@@ -163,7 +174,9 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
-    if (trimmed) {
+    if (consoleMode) {
+      if (trimmed && filteredCommands[0]) go(filteredCommands[0].hash);
+    } else if (trimmed) {
       go(`#/journal/context?${new URLSearchParams({ tab: "facts", q: trimmed })}`);
     } else if (filteredCommands[0]) {
       go(filteredCommands[0].hash);
@@ -190,7 +203,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("输入页面名称或关键词搜索记忆…")}
+            placeholder={consoleMode ? t("查找设置，例如配网、声纹、备份…") : t("输入页面名称或关键词搜索记忆…")}
             className="min-w-0 flex-1 border-0 bg-transparent text-sm outline-none"
           />
           <button
@@ -204,7 +217,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
         </form>
 
         <div className="max-h-[60vh] overflow-y-auto p-2 space-y-3">
-          {onNewNote && (
+          {!consoleMode && onNewNote && (
             <button
               type="button"
               onClick={() => {
@@ -220,7 +233,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
               <span className="text-xs text-[var(--text-muted)]">{t("网页手记")}</span>
             </button>
           )}
-          {query.trim() && (
+          {!consoleMode && query.trim() && (
             <button
               type="button"
               onClick={() => go(`#/journal/context?${new URLSearchParams({ tab: "facts", q: query.trim() })}`)}

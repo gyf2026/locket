@@ -12,8 +12,10 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import platform
 import re
 import secrets
+import socket
 import tempfile
 import time
 from pathlib import Path
@@ -438,6 +440,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             "name": p.name, "scopes": sorted(p.scopes), "owner": "owner" in p.scopes,
             "mode": "serve", "restart_needed": a.rt.pending_restart(),
             "manager_scopes": sorted(MANAGER_SCOPES),
+            **({"server": {"name": socket.gethostname(), "platform": platform.system()}}
+               if "owner" in p.scopes else {}),
         }),
         ("GET", "/health", lambda p, b: health.read(
             a.store, p, int(b["after"]) if "after" in b else None, int(b.get("limit", 30)))),
@@ -572,6 +576,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, _int(b, "conflict_id"), str(b.get("action", "")))),  # fmt: skip
         ("POST", "/profile/facts/delete", lambda p, b: a.delete_profile_fact(p, _int(b, "id"))),
         ("GET", "/devices", lambda p, b: a.list_devices(p)),
+        ("POST", "/devices/setup/status", lambda p, b: a.device_setup_status(p, _str(b, "setup_id") or "")),
         ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")), voice=bool(_bool(b, "voice")))),
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
