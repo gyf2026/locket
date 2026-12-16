@@ -307,6 +307,17 @@ test("checkClientUpdate chooses incremental asar update when electronVersion mat
   assert.equal(asarCheck.kernelUpdateRequired, false);
   assert.equal(asarCheck.assetName, asarName);
 
+  delete manifest.runtimeVersion;
+  manifest.fullUpdateRequired = true;
+  for (const [os, arch] of [["darwin","arm64"], ["win32","x64"]]) {
+    const full = await checkClientUpdate(mockSend, "1.0.20", os, arch, {
+      electronVersion: "45.6.1", resourcesPath: resDir,
+    });
+    assert.equal(full.updateMode, "full");
+    assert.match(full.assetName, /\.(exe|zip)$/);
+  }
+  manifest.runtimeVersion = "45.6.1";
+  delete manifest.fullUpdateRequired;
   const downloaded = await downloadRecorderAsset(mockSend, asarCheck, "none");
   t.after(() => rm(downloaded.tempDir, { recursive: true, force: true }));
   assert.equal(downloaded.updateMode, "asar");

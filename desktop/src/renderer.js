@@ -148,7 +148,7 @@ function render(status = current) {
   ui["local-progress"].textContent = progressMessage ? t(progressMessage) : "";
 
   ui.record.disabled = busy || Boolean(stopping) || isVoiceActive || showSetup
-    || (!capture && (!isConnected || queueFull() || clientUpdateApplying));
+    || (!capture && (!isConnected || queueFull() || clientUpdateApplying || backendUpdateBusy));
   ui.record.textContent = t(capture ? "停止录音" : locallyPaused ? "继续录音" : "开始录音");
   ui.record.setAttribute("aria-pressed", String(Boolean(capture)));
   ui["recording-status"].textContent = t(voiceRecording ? "麦克风正用于录制声纹"
@@ -156,7 +156,7 @@ function render(status = current) {
     : capture ? isConnected ? "正在录音" : "正在本机录音并缓存"
     : starting ? "正在打开麦克风…" : "麦克风已关闭");
 
-  ui["voice-open"].disabled = !isConnected || busy || isVoiceActive || showSetup || clientUpdateApplying;
+  ui["voice-open"].disabled = !isConnected || busy || isVoiceActive || showSetup || clientUpdateApplying || backendUpdateBusy;
   ui["voice-open"].setAttribute("aria-expanded", String(voicePanelOpen));
   ui["voice-panel"].hidden = !voicePanelOpen;
   ui["voice-live-badge"].hidden = !voiceRecording;
@@ -255,7 +255,7 @@ function render(status = current) {
     const showBackendRelease = Boolean(backendUpdateInfo?.available && !backendUpdateInfo?.can_auto_update && backendUpdateInfo?.release_url);
     ui["apply-backend-update"].hidden = !showBackendApply;
     ui["apply-backend-update"].disabled = busy || clientUpdateBusy || backendActive || !canOpenConsole;
-    ui["apply-backend-update"].textContent = backendUpdateInfo?.latest_version
+    ui["apply-backend-update"].textContent = backendUpdateInfo?.reinstall ? t("清除并重新安装") : backendUpdateInfo?.latest_version
       ? t(`一键更新后端到 v${backendUpdateInfo.latest_version}`)
       : t("一键更新后端");
     ui["open-backend-release"].hidden = !showBackendRelease;
@@ -960,6 +960,14 @@ ui["apply-backend-update"].onclick = () => {
   message("");
   render();
   void api.applyBackendUpdate().then(res => {
+    if (res?.cancelled || res?.reinstalled) {
+      backendUpdateBusy = false;
+      progressMessage = "";
+      backendUpdateStatusText = res.cancelled ? t("已取消重装，原数据保留。") : t("已重装并清除旧后端。请打开控制台重新配置功能和接入。");
+      if (res.reinstalled) backendUpdateInfo = { current_version: backendTarget };
+      render();
+      return;
+    }
     if (res?.status) {
       backendUpdateInfo = res.status;
       backendOperation = res.status.operation?.operation_id;
@@ -980,6 +988,7 @@ ui["open-backend-release"].onclick = () => {
   if (backendUpdateInfo?.release_url) void api.openReleaseUrl(backendUpdateInfo.release_url);
 };
 api.onProgress(text => {
+  if (backendUpdateBusy && backendUpdateInfo?.reinstall) backendUpdateStatusText = text;
   progressMessage = text === "已连接" ? "" : (text || "");
   if (current && text === "已连接" && !current.connected) {
     render({ ...current, connected: true, paused: false, connectionDetail: "" });

@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-16
+
+- Update the Windows and macOS recorder with the shared squirrel icon and current installer scripts using a full client package.
+- Add a confirmed [clean reinstall](docs/REINSTALL-1.7.1.md) for recorder-managed local servers older than 1.7.0. Verify the release and running replacement before removing old data. Preserve external folders and the desktop upload queue.
+
 ## [1.7.0] - 2026-12-16
 
 - **Reconfiguration required for v1.6.4.** Follow the [fresh installation steps](docs/REINSTALL-1.7.0.md) to retain the old installation separately.
@@ -422,7 +427,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/gyf2026/locket/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/gyf2026/locket/compare/v1.6.4...v1.7.0
 [1.5.10]: https://github.com/gyf2026/locket/compare/v1.5.9...v1.5.10
 [1.5.9]: https://github.com/gyf2026/locket/compare/v1.5.8...v1.5.9

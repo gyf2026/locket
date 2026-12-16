@@ -52,6 +52,9 @@ def test_pages_and_assets(client: TestClient) -> None:
         assert res.status_code == 200, asset_path
         assert res.headers["cache-control"] == "no-cache", asset_path
 
+    icon = "/web/locket-squirrel.png"
+    assert icon in r.text and icon in record.text
+    assert client.get(icon).content.startswith(b"\x89PNG")
     worklet = client.get("/web/pcm-worklet.js")
     assert worklet.status_code == 200 and worklet.headers["cache-control"] == "no-cache"
     assert client.get("/web/../admin.py").status_code == 404
@@ -68,8 +71,8 @@ def test_no_external_resources() -> None:
     if WEB_UI_SRC.is_dir():
         files.extend(p for p in WEB_UI_SRC.rglob("*") if p.is_file())
     for f in files:
-        text = f.read_text(encoding="utf-8")
-        assert "cdn." not in text and "googleapis" not in text and "unpkg" not in text, f
+        data = f.read_bytes()
+        assert b"cdn." not in data and b"googleapis" not in data and b"unpkg" not in data, f
 
 
 def test_script_never_uses_inner_html() -> None:

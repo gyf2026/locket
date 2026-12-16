@@ -220,7 +220,7 @@ async function downloadReleaseArchive(send, platform, onProgress, mirrorEnv) {
 
 async function installLatest(send, storage, destination, resources, onProgress, options = {}) {
   const platform = options.platform || process.platform;
-  const { archive, bytes } = await downloadReleaseArchive(send, platform, onProgress, options.mirror);
+  const { archive, bytes } = options.verifiedArchive || await downloadReleaseArchive(send, platform, onProgress, options.mirror);
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "locket-recorder-"));
   try {
     const file = path.join(temp, archive);

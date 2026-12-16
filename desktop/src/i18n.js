@@ -1,6 +1,17 @@
 "use strict";
 
 const english = new Map(Object.entries({
+  "本次更新需要重新安装本机后端": "This update requires a fresh local backend",
+  "将永久删除此目录内的旧程序、配置、历史记忆、录音、模型和备份。外部目录和客户端录音缓存保留。请先备份需要的资料，安装后重新配置。": "The old program, settings, memories, recordings, models and backups in this folder will be permanently deleted. External folders and the recorder queue are kept. Back up what you need first and configure the new server after installation.",
+  "我确认清除此目录内的全部数据，且无法撤销": "I understand that deleting all data in this folder cannot be undone",
+  "清除并重新安装": "Erase and reinstall",
+  "已取消重装，原数据保留。": "Reinstallation cancelled. Original data retained.",
+  "已重装并清除旧后端。请打开控制台重新配置功能和接入。": "Reinstalled and removed the previous backend. Open the console to configure features and connections.",
+  "请等待录音全部上传后再重装。": "Wait for recording uploads to finish before reinstalling.",
+  "正在停止旧服务并重新安装…": "Stopping the previous server and reinstalling…",
+  "旧服务未退出，已停止重装。": "Reinstallation stopped because the previous server is still running.",
+  "无法确认这是客户端管理的本机后端。请使用发布页的安装说明。": "Cannot verify a recorder-managed local backend. Follow the installation instructions on the release page.",
+  "安装或版本已变化，请重新检查后端更新。": "The installation or version changed. Check for backend updates again.",
   "麦克风已关闭": "Microphone off",
   "正在打开麦克风…": "Opening the microphone…",
   "正在本机录音并缓存": "Recording and saving on this device",

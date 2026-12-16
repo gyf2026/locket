@@ -481,7 +481,12 @@ test("desktop client removes JSON config import and exposes dual-mode + install-
   assert.ok(main.includes("globalThis.fetch(url, withLanguage(options))"));
   assert.ok(main.includes("net.fetch(url, withLanguage(options))"));
   assert.ok(main.includes("new Tray("));
-  assert.ok(main.includes("nativeImage.createFromDataURL"));
+  assert.ok(main.includes("nativeImage.createFromPath(ICON)"));
+  const logo = await readFile(join(srcDir, "locket.png"));
+  assert.deepEqual(logo, await readFile(join(srcDir, "../../web-ui/public/locket-squirrel.png")));
+  assert.ok((await readFile(join(srcDir, "../icons/locket.ico"))).includes(logo));
+  assert.equal((await readFile(join(srcDir, "../icons/locket.icns"))).subarray(0, 4).toString(), "icns");
+  assert.equal((await readFile(join(srcDir, "../icons/locket.ico"))).readUInt16LE(2), 1);
   assert.ok(main.includes("lastProbe"));
   assert.ok(main.includes('handle("voice-sample-text"'));
   assert.ok(main.includes('headers.set("Accept-Language", acceptLanguage(trayLanguage))'));

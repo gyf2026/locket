@@ -162,7 +162,7 @@ jobs:
           if [ -d skills ]; then cp -R skills "${STAGE}/"; fi
           if [ -f README.md ]; then cp README.md "${STAGE}/"; fi
           mkdir -p "${STAGE}/docs"
-          cp docs/REINSTALL-1.7.0.md "${STAGE}/docs/"
+          cp docs/REINSTALL-1.7.*.md "${STAGE}/docs/"
           cp LICENSE NOTICE "${STAGE}/"
 
           tar -czf "dist-assets/locket-${TAG}.tar.gz" -C dist "locket-${TAG}"
@@ -204,7 +204,7 @@ jobs:
           TAG: ${{ needs.release-mode.outputs.tag }}
         run: |
           notes=()
-          if [ "$TAG" = v1.7.0 ]; then notes=(--notes-file docs/REINSTALL-1.7.0.md); fi
+          if [ -f "docs/REINSTALL-${TAG#v}.md" ]; then notes=(--notes-file "docs/REINSTALL-${TAG#v}.md"); fi
           gh release create "$TAG" dist-assets/* "${notes[@]}" --verify-tag --title "Locket $TAG · Backend" --generate-notes --latest=false
 
       - name: Publish combined release
@@ -214,7 +214,7 @@ jobs:
           tag_name: ${{ needs.release-mode.outputs.tag }}
           name: "Locket ${{ needs.release-mode.outputs.tag }}"
           prerelease: false
-          body_path: ${{ needs.release-mode.outputs.tag == 'v1.7.0' && 'docs/REINSTALL-1.7.0.md' || '' }}
+          body_path: ${{ needs.release-mode.outputs.tag == 'v1.7.1' && 'docs/REINSTALL-1.7.1.md' || '' }}
           generate_release_notes: true
           files: |
             dist-assets/locket-${{ needs.release-mode.outputs.tag }}.tar.gz

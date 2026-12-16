@@ -205,7 +205,7 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
         const manifest = await manifestRes.json();
         const runtimeVersion = manifest?.format === 2 ? manifest.runtimeVersion : manifest?.electronVersion;
         const manifestElectron = typeof runtimeVersion === "string" ? runtimeVersion.trim() : "";
-        if (manifestElectron && semverEqual(manifest?.version, info.version)) {
+        if (!manifest.fullUpdateRequired && manifestElectron && semverEqual(manifest?.version, info.version)) {
           targetElectronVersion = manifestElectron;
           if (manifestElectron === currentElectron) {
             updateMode = "asar";

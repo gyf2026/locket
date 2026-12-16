@@ -1,4 +1,5 @@
 [Setup]
+SetupIconFile=icons\locket.ico
 AppId=LocketRecorder
 AppName=Locket Recorder
 AppVersion={#AppVersion}

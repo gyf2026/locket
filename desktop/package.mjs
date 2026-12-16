@@ -44,6 +44,7 @@ try {
     name: "Locket Recorder", executableName: platform === "linux" ? "locket-recorder" : "Locket Recorder",
     appBundleId: "com.locket.recorder", appVersion: pkg.version,
     electronVersion, asar: true,
+    icon: path.join(directory, "icons", "locket"),
     extraResource: [
       ...["LICENSE", "NOTICE", platform === "win32" ? "install.ps1" : "install.sh"].map(file => path.join(root, file)),
       electronVersionFile,
@@ -61,8 +62,9 @@ try {
     JSON.stringify({
       format: 2,
       version: pkg.version,
-      // Older recorders only understand electronVersion and safely choose a full update.
-      runtimeVersion: electronVersion,
+      // Older clients fall back to the full package when no matching runtime is advertised.
+      // 1.7.1 also replaces native icons and the installer outside app.asar.
+      ...(pkg.version === "1.7.1" ? { fullUpdateRequired: true } : { runtimeVersion: electronVersion }),
       asarAsset: asarName,
       asarSha256,
       asarSize: asarBytes.length,

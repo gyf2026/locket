@@ -100,6 +100,8 @@ In the material rules editor, customize **Project organization and consolidation
 
 ### Native backend installer
 
+**Windows and macOS recorder users** can [update the client and reinstall a managed local server](docs/REINSTALL-1.7.1.md). Back up any data you need before confirming deletion.
+
 **Coming from v1.6.4? Skip the old console update and follow the [fresh installation instructions](docs/REINSTALL-1.7.0.md). You will need to configure Locket again.**
 
 Use this route for a standalone server, a Linux desktop, or a command-line installation.

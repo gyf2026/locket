@@ -6,6 +6,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection } = require("./connection.cjs");
 const { ensureLocalBackend, findLocalBackend, installLatest, probe, startLocalBackend } = require("./backend.cjs");
+const { legacyUpgrade, reinstall } = require("./reinstall.cjs");
 const { UploadQueue } = require("./queue.cjs");
 const { errorCode: recordingErrorCode, messages: recordingMessages } = require("./recording-errors.cjs");
 const { acceptLanguage, translateRecorder } = require("./i18n.js");
@@ -28,8 +29,8 @@ const { version: APP_VERSION } = require("../package.json");
 const SCHEME = "locket-recorder";
 const HOME = `${SCHEME}://app/index.html`;
 const LOCAL_SERVER = "http://127.0.0.1:8765";
-const FILES = new Set(["/index.html", "/style.css", "/i18n.js", "/clip-time.js", "/renderer.js", "/pcm.js"]);
-const TRAY_ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAPUlEQVR4nGNgoBVQSXD9j4zJ1kiSQYQ04zWEWM04DaHIAGwK0AFeQ4aBAQMfC1RJSMQaglczPoOI1kgqAACcJirwwuFpFgAAAABJRU5ErkJggg==";
+const FILES = new Set(["/index.html", "/locket.png", "/style.css", "/i18n.js", "/clip-time.js", "/renderer.js", "/pcm.js"]);
+const ICON = path.join(__dirname, "locket.png");
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
 } }]);
@@ -184,7 +185,7 @@ function updateTrayMenu() {
 
 function createTray() {
   try {
-    const icon = nativeImage.createFromDataURL(TRAY_ICON_DATA_URL);
+    const icon = nativeImage.createFromPath(ICON).resize({ width: process.platform === "darwin" ? 18 : 24 });
     tray = new Tray(icon);
     tray.setToolTip(translateRecorder("Locket 录音客户端", trayLanguage));
     if (process.platform !== "darwin") {
@@ -273,6 +274,7 @@ async function loadSaved() {
 }
 
 async function connect() {
+  if (localSetupInFlight) throw new Error("正在退出或更新，请稍后再试。");
   if (!config) throw new Error("请先选择本机服务，或粘贴配对链接完成授权。");
   if (!connection) {
     const current = config;
@@ -480,7 +482,7 @@ function registerIpc() {
   });
   handle("recording", async value => {
     if (value === true) {
-      if (quitting || quitInFlight || clientUpdateInFlight) throw new Error("正在退出或更新，请稍后再试。");
+      if (quitting || quitInFlight || clientUpdateInFlight || localSetupInFlight) throw new Error("正在退出或更新，请稍后再试。");
       if (voiceSampleActive) throw new Error("正在录制声纹，请先完成或取消。");
       if (!connected || !queue) throw new Error("请先连接 Locket 服务。");
       if (recording) return;
@@ -606,11 +608,44 @@ function registerIpc() {
   handle("check-backend-update", async (force = true) => {
     if (!config) throw new Error("请先连接 Locket 服务。");
     if (!canManageBackend(config)) throw new Error("此客户端没有后端管理权限，无法更新后端。");
-    return checkBackendUpdate(send, config, { force: Boolean(force) });
+    const info = await checkBackendUpdate(send, config, { force: Boolean(force) });
+    return { ...info, reinstall: config.mode === "local" && legacyUpgrade(info) };
   });
   handle("apply-backend-update", async () => {
     if (!config) throw new Error("请先连接 Locket 服务。");
     if (!canManageBackend(config)) throw new Error("此客户端没有后端管理权限，无法更新后端。");
+    if (config.mode === "local") {
+      if (localSetupInFlight || recording || voiceSampleActive || connection || clientUpdateInFlight || quitting || quitInFlight) {
+        throw new Error("请先停止录音或等待连接完成。");
+      }
+      localSetupInFlight = true;
+      try {
+        const info = await checkBackendUpdate(send, config, { force: false });
+        if (legacyUpgrade(info)) {
+          await queue?.status();
+          if (upload.pending || upload.uploading) throw new Error("请等待录音全部上传后再重装。");
+          const result = await reinstall({
+            config, send, storage: storage(), resources: resources(), info, progress,
+            confirm: async root => {
+              const t = text => translateRecorder(text, trayLanguage);
+              const choice = await dialog.showMessageBox(window, {
+                type: "warning", title: "Locket", message: t("本次更新需要重新安装本机后端"),
+                detail: "v" + info.current_version + " → v" + info.latest_version + "\n" + root + "\n\n" +
+                  t("将永久删除此目录内的旧程序、配置、历史记忆、录音、模型和备份。外部目录和客户端录音缓存保留。请先备份需要的资料，安装后重新配置。"),
+                buttons: [t("取消"), t("清除并重新安装")], defaultId: 0, cancelId: 0,
+                checkboxLabel: t("我确认清除此目录内的全部数据，且无法撤销"), checkboxChecked: false,
+              });
+              return choice.response === 1 && choice.checkboxChecked;
+            },
+          });
+          if (result.reinstalled) await finishLocalProbe(result.state);
+          return result;
+        }
+        if (isNewerVersion("1.7.0", info.current_version)) throw new Error("安装或版本已变化，请重新检查后端更新。");
+      } finally {
+        localSetupInFlight = false;
+      }
+    }
     const result = await applyBackendUpdate(send, config);
     monitor.maintenanceUntil = Date.now() + 90000;
     return result;
@@ -628,7 +663,7 @@ function registerIpc() {
   });
   handle("voice-sample-active", async active => {
     if (active === true) {
-      if (quitting || quitInFlight || clientUpdateInFlight) throw new Error("正在退出或更新，请稍后再试。");
+      if (quitting || quitInFlight || clientUpdateInFlight || localSetupInFlight) throw new Error("正在退出或更新，请稍后再试。");
       if (!connected) throw new Error("请先连接 Locket 服务。");
       voiceSampleActive = true;
       if (recording) {
@@ -711,7 +746,7 @@ async function initialize() {
   registerIpc();
   window = new BrowserWindow({
     width: 580, height: 560, minWidth: 470, minHeight: 430,
-    title: "Locket 录音客户端",
+    title: "Locket 录音客户端", icon: ICON,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
@@ -756,7 +791,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => { if (window && !window.isDestroyed()) { window.restore(); window.focus(); } });
   app.on("before-quit", event => {
-    if (voiceSampleActive || (clientUpdateInFlight && !quitting)) {
+    if (voiceSampleActive || localSetupInFlight || (clientUpdateInFlight && !quitting)) {
       event.preventDefault();
       window?.show();
       dialog.showErrorBox("Locket", translateRecorder(voiceSampleActive
