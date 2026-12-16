@@ -57,9 +57,20 @@ function Wait-RecorderWindow([System.Diagnostics.Process]$App, [bool]$Visible) {
     throw "Recorder window visibility did not become $Visible (handle $($App.MainWindowHandle))"
 }
 
+# Simulate an existing installation missing the desktop shortcut before an ASAR update.
+Remove-Item -LiteralPath $desktopLink
 $app = Start-Process -FilePath $binary -PassThru
 try {
     Wait-RecorderWindow $app $true
+    for ($i = 0; $i -lt 50 -and !(Test-Path -LiteralPath $desktopLink); $i++) { Start-Sleep -Milliseconds 100 }
+    foreach ($link in @($desktopLink, $startLink)) {
+        $shortcut = $shell.CreateShortcut($link)
+        $icon = ($shortcut.IconLocation -replace ',\s*0$', '').Trim('"')
+        if ($shortcut.TargetPath -ne $binary -or !(Test-Path -LiteralPath $icon -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $icon).Hash -ne (Get-FileHash (Join-Path $PSScriptRoot '..\icons\locket.ico')).Hash) {
+            throw "Recorder did not restore its squirrel icon: $link"
+        }
+    }
     if (!$app.CloseMainWindow()) { throw 'Could not send WM_CLOSE to the recorder window' }
     Wait-RecorderWindow $app $false
     Start-Process -FilePath $binary | Out-Null

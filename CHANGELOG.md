@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-16
+
+- Prefer verified recorder code updates and offer the official script when the incremental update fails. Wait for PowerShell to load before quitting and retry temporary Windows file locks.
+- Restore missing Windows recorder shortcuts, use a dedicated squirrel icon for the taskbar and switch saved connections to Electron’s asynchronous encryption API.
+- Run the Windows server in the background after installation. Start and stop the local server from the recorder with confirmation and owner authorization for shutdown.
+
 ## [1.7.3] - 2026-12-16
 
 - Install only the core on Windows and configure features from the console. Respect saved microphone and network settings when the recorder starts a local server.
@@ -434,7 +440,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.3...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.4...HEAD
+[1.7.4]: https://github.com/gyf2026/locket/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/gyf2026/locket/compare/v1.7.1...v1.7.3
 [1.7.1]: https://github.com/gyf2026/locket/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/gyf2026/locket/compare/v1.6.4...v1.7.0

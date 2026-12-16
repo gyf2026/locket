@@ -36,6 +36,8 @@ try {
   await mkdir(out, { recursive: true });
   await cp(path.join(directory, "src"), path.join(src, "src"), { recursive: true });
   await cp(path.join(directory, "package.json"), path.join(src, "package.json"));
+  // The shared incremental asset is built on macOS, including Windows shell resources.
+  await cp(path.join(directory, "icons", "locket.ico"), path.join(src, "src", "locket.ico"));
   const electronVersionFile = path.join(staging, "electron-version.txt");
   const electronVersion = String(pkg.devDependencies.electron).trim();
   const shellRevision = path.join(staging, "locket-shell-v3.txt");

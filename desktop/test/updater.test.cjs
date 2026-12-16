@@ -314,6 +314,9 @@ test("checkClientUpdate chooses incremental asar update when electronVersion mat
   assert.equal((await shellCheck()).updateMode, "full");
   await writeFile(join(resDir, "locket-shell-v3.txt"), "3");
   assert.equal((await shellCheck()).updateMode, "asar");
+  manifest.version = "1.0.19";
+  await assert.rejects(shellCheck(), /增量更新清单/);
+  manifest.version = "1.0.21";
   delete manifest.runtimeVersion;
   manifest.fullUpdateRequired = true;
   for (const [os, arch] of [["darwin","arm64"], ["win32","x64"]]) {

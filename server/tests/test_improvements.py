@@ -366,3 +366,19 @@ def test_source_meta_restart_mode_and_summarize_rules(rt: Runtime) -> None:
     assert rt.summarizer.gap == timedelta(minutes=30)
     prompt = rt.summarizer._summary_prompt(False)
     assert "重点关注：会议结论" in prompt and "忽略不整理：天气寒暄" in prompt
+
+
+def test_shutdown_requires_local_owner_and_write_header(rt: Runtime, monkeypatch) -> None:
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: False)
+    c = local(rt)
+    route = "/api/admin/desktop/shutdown"
+    modes = []
+    rt.restart_hook = lambda: modes.append(rt.restart_mode)
+    assert c.post(route).status_code == 403
+    assert c.post(route, headers={**W, "Host": "remote.example"}).status_code == 403
+    assert c.post(route, headers={**W, "Authorization": "Bearer invalid"}).status_code == 401
+    remote = TestClient(create_app(rt), base_url="http://localhost:8765", client=("192.0.2.1", 1))
+    assert remote.post(route, headers=W).status_code == 403
+    assert not modes
+    assert c.post(route, headers=W).json() == {"stopping": True}
+    assert modes == ["exit"]

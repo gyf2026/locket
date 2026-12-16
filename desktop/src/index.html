@@ -24,6 +24,10 @@
           <span id="status-pill" class="status-pill is-disconnected" role="status">未连接</span>
           <span id="server-summary" class="server-summary"></span>
         </div>
+        <div class="actions" id="local-controls" hidden>
+          <button type="button" id="start-local" data-i18n>启动本地后端</button>
+          <button type="button" id="stop-local" data-i18n>关闭本地后端</button>
+        </div>
         <p id="connection-detail" class="muted" hidden></p>
       </div>
       <div id="setup-panel">
@@ -31,7 +35,7 @@
           <h3 data-i18n>使用本机服务（推荐）</h3>
           <p class="muted" data-i18n>连接本机已运行或已安装的 Locket 后端（http://127.0.0.1:8765）。</p>
           <div class="actions setup-actions">
-            <button id="use-local" type="button" class="primary" data-i18n>使用本机服务</button>
+            <button id="use-local" type="button" class="primary" data-i18n>启动并连接本地后端</button>
           </div>
           <p id="local-progress" class="muted" hidden></p>
           <div id="local-protected-hint" class="install-confirm" hidden>

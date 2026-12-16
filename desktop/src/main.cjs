@@ -15,6 +15,7 @@ const { fetchSampleText } = require("./voice-sample.cjs");
 const {
   applyBackendUpdate,
   applyClientUpdate,
+  backendAdminHeaders,
   canManageBackend,
   checkBackendUpdate,
   checkClientUpdate,
@@ -113,6 +114,8 @@ function updateQueue(status) {
 function status() {
   return {
     config: connectionStatus(config),
+    localControls: isDefaultLocal(config),
+    localRunning: ["ready", "paused", "disabled", "storage", "protected"].includes(lastProbe),
     connected,
     storageFull: lastProbe === "storage",
     paused: ["paused", "disabled", "storage"].includes(lastProbe),
@@ -245,13 +248,13 @@ function detailForProbe(result) {
 }
 
 async function applyConfig(next) {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error("系统凭据加密不可用，无法保存配置。");
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error("系统凭据加密不可用，无法保存配置。");
   monitor.reset();
   const previous = queue;
   const replacement = new UploadQueue(path.join(storage(), "recordings"), next, send, updateQueue, { maxBytes: offlineBytes() });
   const target = configPath();
   const temp = target + ".tmp";
-  await fs.writeFile(temp, safeStorage.encryptString(JSON.stringify(next)), { mode: 0o600 });
+  await fs.writeFile(temp, await safeStorage.encryptStringAsync(JSON.stringify(next)), { mode: 0o600 });
   try {
     await previous?.deactivate();
     await replacement.initialize();
@@ -282,7 +285,8 @@ async function selectConfig(next) {
 async function loadSaved() {
   try {
     const encrypted = await fs.readFile(configPath());
-    config = readConnection(JSON.parse(safeStorage.decryptString(encrypted)));
+    const { result } = await safeStorage.decryptStringAsync(encrypted);
+    config = readConnection(JSON.parse(result));
     queue = new UploadQueue(path.join(storage(), "recordings"), config, send, updateQueue, { maxBytes: offlineBytes() });
     await queue.initialize();
   } catch (error) {
@@ -352,7 +356,7 @@ async function checkHealth() {
   const target = config;
   try {
     const result = await probe(send, target.server, target.recording_token, recording);
-    if (target !== config) return;
+    if (target !== config || localSetupInFlight) return;
     const prevPaused = lastProbe === "paused";
     lastProbe = result;
     observeHealth();
@@ -444,7 +448,60 @@ async function finishLocalProbe(probeState) {
   throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
 }
 
+function isDefaultLocal(target) {
+  return [LOCAL_SERVER, "http://localhost:8765"].includes(target?.server);
+}
+
+async function controlLocal(action) {
+  if (!isDefaultLocal(config) || !["start", "stop"].includes(action)) throw new Error("仅支持本地后端。");
+  if (recording || voiceSampleActive || connection || localSetupInFlight || clientUpdateInFlight || quitting || quitInFlight) {
+    throw new Error("请先停止录音或等待连接完成。");
+  }
+  localSetupInFlight = true;
+  try {
+    const { server, recording_token: token } = config;
+    if (action === "start") {
+      const state = await probe(send, server, token);
+      if (state === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
+      if (state === "offline") {
+        await startLocalBackend(send, server, storage(), null, progress, token);
+      }
+    } else {
+      const { response } = await dialog.showMessageBox(window, {
+        type: "question", buttons: [translateRecorder("取消", trayLanguage), translateRecorder("关闭本地后端", trayLanguage)],
+        cancelId: 0, defaultId: 0, message: translateRecorder("关闭后，本机服务及其他设备的连接将中断。", trayLanguage),
+      });
+      if (response !== 1) return status();
+      const res = await send(server + "/api/admin/desktop/shutdown", {
+        method: "POST", headers: backendAdminHeaders(config, true), body: "{}",
+        redirect: "error", signal: AbortSignal.timeout(8000),
+      });
+      if (res.status === 404 || res.status === 405) throw new Error("请先将本地后端更新到 1.7.4 或更高版本。");
+      if (!res.ok || !(await res.json()).stopping) throw new Error("无法关闭本地后端，请检查管理权限及更新状态。");
+      await queue?.deactivate();
+      await waitForLocalExit(server);
+    }
+  } finally {
+    localSetupInFlight = false;
+    await checkHealth();
+  }
+  return status();
+}
+
+async function waitForLocalExit(server) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    try {
+      await send(server + "/", { redirect: "manual", signal: AbortSignal.timeout(1000) });
+    } catch (error) {
+      if (error.cause?.code === "ECONNREFUSED") return;
+    }
+  }
+  throw new Error("本地后端尚未确认退出，请稍后查看连接状态。");
+}
+
 function registerIpc() {
+  handle("control-local", controlLocal);
   handle("status", status);
   handle("language", lang => {
     if (lang === "zh" || lang === "en") {
@@ -785,6 +842,11 @@ async function initialize() {
       sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
     },
   });
+  if (process.platform === "win32" && app.isPackaged) {
+    await require("./windows-icons.cjs").configureWindowsIcons({
+      app, shell, window, execPath: process.execPath, installed: !isWindowsPortableInstall(process.execPath),
+    }).catch(error => console.warn("Could not update Windows icons:", error.message));
+  }
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", event => event.preventDefault());
   window.on("close", closeRecorder);

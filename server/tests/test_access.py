@@ -266,10 +266,10 @@ def test_serve_restarts_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert r.status_code == 200 and r.json()["restarting"]
     assert wait_up(p2).status_code == 200
     assert len(runtimes) == 2
-    runtimes[1].restart_requested = False
-    server_stop = runtimes[1].restart_hook
-    assert server_stop is not None
-    server_stop()  # 不带重启标记:循环结束
+    monkeypatch.setattr("locket_server.admin.in_container", lambda: False)
+    stopped = httpx.post(f"http://127.0.0.1:{p2}/api/admin/desktop/shutdown",
+                         headers={"X-Locket-Admin": "1"}, timeout=5, trust_env=False)
+    assert stopped.status_code == 200 and stopped.json()["stopping"]
     thread.join(10)
     assert result == [0]
 

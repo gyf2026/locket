@@ -89,7 +89,7 @@
 ### 可选的桌面录音客户端
 
 1. 从 [GitHub 正式发行页](https://github.com/gyf2026/locket/releases/latest) 下载 **Locket Recorder**。macOS 选择 Apple Silicon（`arm64`）或 Intel（`x64`）对应的 ZIP，解压后打开 **Locket Recorder.app**。Windows 运行 `recorder-locket-windows-x64-setup.exe`。
-2. 点击「使用本机服务」。如果本机已运行 Locket，客户端会直接连接。否则点击「立即安装并启动」，客户端会下载对应系统的正式后端包、校验文件并启动本机服务，地址为 `127.0.0.1:8765`。
+2. 点击「启动并连接本地后端」。如果本机已运行 Locket，客户端会直接连接。否则点击「立即安装并启动」，客户端会下载对应系统的正式后端包、校验文件并启动本机服务，地址为 `127.0.0.1:8765`。
 3. 打开[本机控制台](http://localhost:8765/)配置转写、整理模型或 Agent 接入。要用客户端录音，点击「开始录音并上传」，按提示授予麦克风权限。控制台的「检查更新」也能获取较新的后端单独发行版。
 
 ### 远程和云端部署
@@ -118,7 +118,7 @@ Windows，在 PowerShell 里运行：
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
 
-脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，默认在前台运行。请保持终端开启，到「场景与功能」选择组件，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
+脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，后台启动完成后即可关闭终端。到「场景与功能」选择组件，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
 
 **桌面入口**。Windows 和 macOS 安装核心后，双击桌面松鼠图标 **Locket** 即可在浏览器打开控制台。若服务未运行，快捷方式会先在后台启动它。关闭录音客户端窗口后，录音和上传继续。要完全退出，请从 Windows 托盘或 Mac 菜单栏的松鼠菜单选择「退出」。
 

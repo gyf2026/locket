@@ -89,7 +89,7 @@ In the material rules editor, customize **Project organization and consolidation
 ### Local use with Locket Recorder
 
 1. Download **Locket Recorder** from [GitHub Releases](https://github.com/gyf2026/locket/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
-2. Select **Use local server**. If Locket is already running locally, the recorder connects to it. Otherwise select **Install & start**. The recorder downloads the official backend for your system, verifies its checksum, and starts it on `127.0.0.1:8765`.
+2. Select **Start and connect to local server**. If Locket is already running locally, the recorder connects to it. Otherwise select **Install & start**. The recorder downloads the official backend for your system, verifies its checksum, and starts it on `127.0.0.1:8765`.
 3. Open the local console at [localhost:8765](http://localhost:8765/) to configure transcription, organization, or Agent connections. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
 
 ### Remote and cloud deployment
@@ -118,7 +118,7 @@ Windows (PowerShell):
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
 
-The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies and opens the console. On Windows the first install starts only the core in the foreground. Keep the terminal open and use the console to select features, models, download mirrors and startup at login. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
+The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies and opens the console. On Windows the first install starts only the core in the background. You can close the terminal once startup completes. Use the console to select features, models, download mirrors and startup at login. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
 
 **Desktop shortcut**. On Windows and macOS, double-click the Locket squirrel on the desktop to open the web console. It starts the local server if needed. Closing the recorder window keeps recording and uploading. Choose Quit from the Windows tray or Mac menu bar to exit.
 

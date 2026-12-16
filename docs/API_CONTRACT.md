@@ -322,6 +322,10 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 - 管理员用 `plan_components(scenes, enabled, semantic)` 预览。本人用 `POST /api/admin/features/prepare`，默认 `action=preview`，用相同参数及返回的 `version` 请求 `start`。按最近一次的 `operation_id` 请求 `status`、`cancel` 或 `resume`，续办还需计划版本。下载量未知为 null。仅准备运行依赖，取消在步骤之间生效。Docker 缺依赖时按提示在宿主机重建。
 - 本人通过 `POST /api/admin/features/search-model` 提交本地模型目录绝对路径 `directory` 和 `GET /api/admin/features` 返回的 `settings_version`（请求字段 `version`）。候选检索索引完成后再切换。
 
+## 本地后端关闭
+
+`POST /api/admin/desktop/shutdown` 仅接受本机回环请求与本机 Host，要求本人管理权限、`X-Locket-Admin: 1` 和 JSON 请求体 `{}`。容器和正在更新的服务拒绝关闭。返回 `{"stopping":true}` 表示已请求正常退出，调用方仍需确认服务停止监听。
+
 ## 远程管理 API
 
 [管理 Skill](../skills/locket-admin/SKILL.md) 使用本人已配置的 HTTPS 服务，以下路径相对 `/api/admin`。每次携带 `Authorization: Bearer <token>`，写操作另需 `X-Locket-Admin: 1` 和 JSON。显式凭据优先于控制台会话与本机免密。令牌失效返回 401，普通或项目受限接入返回 403。本人操作返回 `403 owner_only`，不能通过 `confirm=true` 代替本人登录。

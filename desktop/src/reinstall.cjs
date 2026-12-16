@@ -57,8 +57,13 @@ async function stopManaged(backend, pid, port = 8765) {
       $listener = Get-NetTCPConnection -State Listen -LocalPort ([int]$env:LOCKET_STOP_PORT) -OwningProcess $id
       $child = Get-CimInstance Win32_Process -Filter "ProcessId = $id"
       $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($child.ParentProcessId)"
+      # Older recorder versions used python.exe from the same managed environment.
+      $allowed = @($env:LOCKET_STOP_EXE)
+      if ((Split-Path $env:LOCKET_STOP_EXE -Leaf) -eq 'pythonw.exe') {
+        $allowed += Join-Path (Split-Path $env:LOCKET_STOP_EXE) 'python.exe'
+      }
       if (!$listener -or $child.CommandLine -notlike '*-m locket_server serve --no-browser*' -or
-          ($child.ExecutablePath -ne $env:LOCKET_STOP_EXE -and $parent.ExecutablePath -ne $env:LOCKET_STOP_EXE)) {
+          ($child.ExecutablePath -notin $allowed -and $parent.ExecutablePath -notin $allowed)) {
         throw 'Unexpected Locket server process'
       }
       $proc.Kill()

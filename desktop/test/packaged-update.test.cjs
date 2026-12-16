@@ -41,11 +41,31 @@ test("Packaged Electron stages and applies an ASAR in a Unicode path", {
   t.after(() => rm(downloaded.tempDir, { recursive: true, force: true }));
   assert.equal(extname(downloaded.assetPath), ".download");
 
-  const result = await applyClientUpdate({
-    ...downloaded, resourcesPath, execPath, pid: 2147483647,
-    launchHelper: (command, args) => promisify(execFile)(command, args, { timeout: 40_000 }),
-  });
-  assert.equal(result.relaunching, true);
+  const options = { ...downloaded, resourcesPath, execPath };
+  if (onMac) {
+    const result = await applyClientUpdate({
+      ...options, pid: 2147483647,
+      launchHelper: (command, args) => promisify(execFile)(command, args, { timeout: 40_000 }),
+    });
+    assert.equal(result.relaunching, true);
+  } else {
+    // The process that spawns the helper must actually exit. A fake PID
+    // misses Windows terminating child processes with the recorder's job.
+    const run = `
+      const opts = JSON.parse(process.argv[1]);
+      require(process.argv[2]).applyClientUpdate(opts).then(result => {
+        const ready = require("node:path").join(opts.tempDir, "apply-asar-update.ps1.ready");
+        if (!result.relaunching || !require("node:fs").existsSync(ready)) process.exit(1);
+        process.exit(0);
+      }).catch(error => { console.error(error); process.exit(1); });
+    `;
+    await promisify(execFile)(process.execPath, ["-e", run, JSON.stringify(options), require.resolve("../src/updater.cjs")], {
+      windowsHide: true, timeout: 30_000, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    });
+    for (let i = 0; i < 200 && existsSync(downloaded.tempDir); i++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
   assert.equal(existsSync(downloaded.tempDir), false, "The update helper should finish and clean up");
   assert.deepEqual(await readFile(installed), bytes);
 });

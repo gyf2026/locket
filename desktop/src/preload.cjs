@@ -8,6 +8,7 @@ const on = channel => listener => {
 
 contextBridge.exposeInMainWorld("locket", {
   status: call("status"),
+  controlLocal: call("control-local"),
   checkLocal: call("check-local"),
   installLocal: call("install-local"),
   pairWithUrl: call("pair"),

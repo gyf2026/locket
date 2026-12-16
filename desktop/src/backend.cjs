@@ -121,7 +121,11 @@ async function runInstaller(command, args, environment, logFile) {
   }
 }
 
-function venvPythonPath(serverDir, platform = process.platform) {
+async function venvPythonPath(serverDir, platform, canAccess) {
+  if (platform === "win32") {
+    const hidden = path.join(serverDir, ".venv", "Scripts", "pythonw.exe");
+    if (await canAccess(hidden, constants.F_OK)) return hidden;
+  }
   return path.join(serverDir, ...(
     platform === "win32" ? [".venv", "Scripts", "python.exe"] : [".venv", "bin", "python"]
   ));
@@ -137,7 +141,7 @@ async function findLocalBackend(storage, options = {}) {
   if (storage) {
     const managedRoot = path.join(storage, "backend");
     const managedServer = path.join(managedRoot, "server");
-    const managedPython = venvPythonPath(managedServer, platform);
+    const managedPython = await venvPythonPath(managedServer, platform, canAccess);
     if (
       await canAccess(path.join(managedRoot, ".locket-recorder-ready"), constants.R_OK)
       && await canAccess(managedPython, constants.F_OK)
@@ -155,7 +159,7 @@ async function findLocalBackend(storage, options = {}) {
   if (home) {
     const homeRoot = path.join(home, "Locket");
     const homeServer = path.join(homeRoot, "server");
-    const homePython = venvPythonPath(homeServer, platform);
+    const homePython = await venvPythonPath(homeServer, platform, canAccess);
     if (
       await canAccess(homePython, constants.F_OK)
       && await canAccess(path.join(homeServer, "pyproject.toml"), constants.F_OK)
@@ -254,6 +258,7 @@ async function startLocalBackend(send, server, storage, backend, onProgress, tok
   const spawnArgs = isWinCmd ? ["/d", "/c", target.command, ...target.args] : target.args;
   try {
     const child = spawn(spawnCmd, spawnArgs, {
+      // Use pythonw for Windows venvs and keep the server outside the recorder's process job.
       cwd: target.cwd, env: localEnvironment(), detached: true, windowsHide: true,
       stdio: ["ignore", output.fd, output.fd],
     });

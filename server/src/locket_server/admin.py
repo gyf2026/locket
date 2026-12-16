@@ -2533,6 +2533,17 @@ class AdminService:
             raise InvalidInput("宿主机地址由 LOCKET_ACCESS_DOCKER_LAN_URL 固定")
         return self._patch(p, "set_docker_lan_url", {"access.docker_lan_url": url})
 
+    def shutdown_local(self, p: Principal) -> dict[str, bool]:
+        self._owner(p, "关闭本地后端")
+        if in_container():
+            raise InvalidInput("请通过容器管理工具关闭服务")
+        if self.rt.updater and self.rt.updater.summary()["state"] in {"running", "restarting"}:
+            raise InvalidInput("正在更新，请稍后再试")
+        if not self.rt.request_restart("exit"):
+            raise InvalidInput("当前进程不支持自动关闭")
+        self.store.add_admin_log(p.name, "shutdown_local", "desktop")
+        return {"stopping": True}
+
     def restart(self, p: Principal, mode: str = "reload") -> dict[str, Any]:
         self._owner(p, "重启服务")
         clean_mode = (mode or "reload").strip()

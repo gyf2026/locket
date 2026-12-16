@@ -1064,6 +1064,13 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @router.post("/api/admin/desktop/shutdown", include_in_schema=False)
+    async def shutdown_local(request: Request) -> Response:
+        client = request.client.host if request.client else None
+        if not is_local_request(client, request.headers) or host_name(request.headers.get("host", "")) not in LOOPBACK_NAMES:
+            return _error(403, "仅允许在本机关闭服务", "local_only")
+        return await _call(request, store, lambda p, _: admin.shutdown_local(p), True)
+
     @router.post("/api/admin/access/enable_protection", include_in_schema=False)
     async def enable_access_protection(request: Request) -> Response:
         client = request.client.host if request.client else None

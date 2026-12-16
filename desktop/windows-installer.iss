@@ -28,11 +28,12 @@ Name: "chinese"; MessagesFile: "{#ChineseMessages}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
+Source: "icons\locket.ico"; DestDir: "{app}\resources"; DestName: "locket-squirrel-v1.ico"; Flags: ignoreversion
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"; AppUserModelID: "com.locket.recorder"
-Name: "{autodesktop}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"; AppUserModelID: "com.locket.recorder"; Tasks: desktopicon
+Name: "{autoprograms}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"; IconFilename: "{app}\resources\locket-squirrel-v1.ico"; AppUserModelID: "com.locket.recorder"
+Name: "{autodesktop}\Locket Recorder"; Filename: "{app}\Locket Recorder.exe"; WorkingDir: "{app}"; IconFilename: "{app}\resources\locket-squirrel-v1.ico"; AppUserModelID: "com.locket.recorder"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Locket Recorder.exe"; Description: "{cm:LaunchProgram,Locket Recorder}"; Flags: nowait postinstall skipifsilent

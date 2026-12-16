@@ -175,6 +175,8 @@ def test_windows_installs_only_core_without_questions():
     assert '@("features", "--scenes")' in script
     assert 'Test-Path "data/locket.toml"' in script
     assert "locket_server.windows_install" in script
+    assert "from locket_server.desktop_launch import launch; launch()" in script
+    assert "uv run --no-sync locket serve" not in script
 
 
 def test_windows_uninstall_scopes_program_and_preserves_user_files(tmp_path):

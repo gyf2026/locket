@@ -378,6 +378,10 @@ test("findLocalBackend detects managed, user-home, and PATH backends without dow
   const foundHome = await findLocalBackend(emptyStorage, { home: homeWithInstall, pathEnv: "", platform: "win32" });
   assert.equal(foundHome.kind, "user-home");
   assert.equal(foundHome.command, homePython);
+  const pythonw = homePython.replace(/python\.exe$/, "pythonw.exe");
+  await writeFile(pythonw, "");
+  const hidden = await findLocalBackend(emptyStorage, { home: homeWithInstall, pathEnv: "", platform: "win32" });
+  assert.equal(hidden.command, pythonw);
 
   const binDir = join(root, "bin");
   await mkdir(binDir, { recursive: true });
@@ -691,3 +695,56 @@ for (const platform of ["darwin", "win32"]) {
     assert.deepEqual(calls, ["prevent", "hide", "show", "focus", "prevent", "hide"]);
   });
 }
+
+test("local controls preserve pairing, confirm shutdown and reject remote or recording sessions", async () => {
+  const source = await readFile(join(__dirname, "../src/main.cjs"), "utf8");
+  const calls = [];
+  const context = {
+    LOCAL_SERVER: "http://127.0.0.1:8765", config: { server: "https://example.org" },
+    recording: false, voiceSampleActive: false, connection: null, localSetupInFlight: false,
+    clientUpdateInFlight: false, quitting: false, quitInFlight: false, window: {}, trayLanguage: "zh",
+    translateRecorder: text => text, storage: () => ".", progress() {}, status() {},
+    dialog: { showMessageBox: async () => ({ response: 0 }) },
+    probe: async () => "offline", checkHealth: async () => {},
+    startLocalBackend: async (...args) => calls.push(args.at(-1)),
+    backendAdminHeaders: require("../src/updater.cjs").backendAdminHeaders,
+    queue: { deactivate: async () => calls.push("deactivated") }, AbortSignal,
+    waitForLocalExit: async () => calls.push("wait"),
+    send: async (url, options) => {
+      assert.equal(url, "http://127.0.0.1:8765/api/admin/desktop/shutdown");
+      assert.equal(options.headers.Authorization, "Bearer console");
+      assert.equal(options.redirect, "error");
+      calls.push("shutdown");
+      return { ok: true, json: async () => ({ stopping: true }) };
+    },
+  };
+  runInNewContext(source.slice(source.indexOf("function isDefaultLocal"), source.indexOf("async function waitForLocalExit")), context);
+  await assert.rejects(context.controlLocal("stop"), /本地/);
+  context.config = { server: context.LOCAL_SERVER, recording_token: "paired", console_token: "console" };
+  await context.controlLocal("start");
+  await context.controlLocal("stop");
+  assert.deepEqual(calls, ["paired"]);
+  context.dialog.showMessageBox = async () => ({ response: 1 });
+  context.recording = true;
+  await assert.rejects(context.controlLocal("stop"), /录音/);
+  context.recording = false;
+  await context.controlLocal("stop");
+  assert.deepEqual(calls, ["paired", "shutdown", "deactivated", "wait"]);
+  assert.equal(context.localSetupInFlight, false);
+});
+
+test("saved credentials use Electron async storage and read the decrypted result", async () => {
+  const source = await readFile(join(__dirname, "../src/main.cjs"), "utf8");
+  assert.doesNotMatch(source, /safeStorage\.(?:encryptString|decryptString|isEncryptionAvailable)\(/);
+  const context = {
+    config: null, queue: null, configPath: () => "connection.bin", send() {}, updateQueue() {},
+    path: require("node:path"), storage: () => ".", offlineBytes: () => 0,
+    fs: { readFile: async () => Buffer.from("saved") },
+    safeStorage: { decryptStringAsync: async bytes => ({ result: JSON.stringify({ token: bytes.toString() }) }) },
+    readConnection: value => value, UploadQueue: class { async initialize() {} },
+    progress: assert.fail,
+  };
+  runInNewContext(source.slice(source.indexOf("async function loadSaved"), source.indexOf("async function connect()")), context);
+  await context.loadSaved();
+  assert.equal(context.config.token, "saved");
+});

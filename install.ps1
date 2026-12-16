@@ -242,7 +242,7 @@ if ($env:LOCKET_NO_START -eq "1") {
     Invoke-Checked "uv" @("run", "--no-sync", "locket", "service", "start")
     Open-Console
 } else {
-    Write-Host "Admin console: http://localhost:$Port/ (keep this terminal open)"
-    Write-Host "To start it later: cd `"$server`"; uv run --no-sync locket serve"
-    uv run --no-sync locket serve
+    Write-Host "Starting Locket in the background..."
+    Invoke-Checked $venvPython @("-c", "from locket_server.desktop_launch import launch; launch()")
+    Write-Host "Locket is running in the background. You may close this terminal."
 }

@@ -129,6 +129,10 @@ function render(status = current) {
   ui["connection-detail"].textContent = t(detail);
 
   const setupDisabled = busy || Boolean(capture) || isVoiceActive || clientUpdateApplying;
+  ui["local-controls"].hidden = !current?.localControls;
+  ui["start-local"].hidden = Boolean(current?.localRunning);
+  ui["stop-local"].hidden = !current?.localRunning;
+  ui["start-local"].disabled = ui["stop-local"].disabled = setupDisabled || connecting || backendUpdateBusy;
   ui["use-local"].disabled = setupDisabled;
   ui["open-local-console"].disabled = setupDisabled;
   ui["install-confirm-yes"].disabled = setupDisabled;
@@ -720,6 +724,11 @@ ui["cancel-reauth"].onclick = () => {
   message("");
   render();
 };
+for (const action of ["start", "stop"]) {
+  ui[action + "-local"].onclick = () => task(async () => {
+    render(await api.controlLocal(action));
+  });
+}
 ui["use-local"].onclick = () => task(async () => {
   localInstallPrompt = null;
   localProtectedConsoleUrl = "";
@@ -858,6 +867,7 @@ ui["check-client-update"].onclick = () => {
   clientUpdateBusy = true;
   clientUpdateFailed = false;
   clientUpdateScriptCopied = false;
+  clientUpdateInfo = null;
   clientUpdateStatusText = "正在检查客户端更新…";
   message("");
   render();

@@ -196,31 +196,26 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
     canAutoUpdate
     && hasAsarFile
     && currentElectron
-    && info.asarDownloadUrl
-    && info.manifestUrl
   ) {
-    try {
-      const manifestRes = await send(info.manifestUrl, { signal: AbortSignal.timeout(15_000) });
-      if (manifestRes?.ok) {
-        const manifest = await manifestRes.json();
-        const runtimeVersion = [2, 3].includes(manifest?.format) ? manifest.runtimeVersion : manifest?.electronVersion;
-        const manifestElectron = typeof runtimeVersion === "string" ? runtimeVersion.trim() : "";
-        const needsShell = manifest.format === 3
-          && !exists(path.join(resourcesPath, "locket-shell-v3.txt"));
-        if (!needsShell && !manifest.fullUpdateRequired && manifestElectron && semverEqual(manifest?.version, info.version)) {
-          targetElectronVersion = manifestElectron;
-          if (manifestElectron === currentElectron) {
-            updateMode = "asar";
-            assetName = info.asarAssetName;
-            downloadUrl = info.asarDownloadUrl;
-            assetSize = Number(info.asarSize || manifest?.asarSize || 0);
-          } else {
-            kernelUpdateRequired = true;
-          }
-        }
+    if (!info.asarDownloadUrl || !info.manifestUrl) throw new Error("无法验证增量更新清单，请重试。");
+    const manifest = await send(info.manifestUrl, { signal: AbortSignal.timeout(15_000) })
+      .then(res => res?.ok ? res.json() : null).catch(() => null);
+    const runtimeVersion = [2, 3].includes(manifest?.format) ? manifest.runtimeVersion : manifest?.electronVersion;
+    const manifestElectron = typeof runtimeVersion === "string" ? runtimeVersion.trim() : "";
+    if (!semverEqual(manifest?.version, info.version) || (!manifestElectron && !manifest?.fullUpdateRequired)) {
+      throw new Error("无法验证增量更新清单，请重试。");
+    }
+    const needsShell = manifest.format === 3 && !exists(path.join(resourcesPath, "locket-shell-v3.txt"));
+    if (!needsShell && !manifest.fullUpdateRequired) {
+      targetElectronVersion = manifestElectron;
+      if (manifestElectron === currentElectron) {
+        updateMode = "asar";
+        assetName = info.asarAssetName;
+        downloadUrl = info.asarDownloadUrl;
+        assetSize = Number(info.asarSize || manifest.asarSize || 0);
+      } else {
+        kernelUpdateRequired = true;
       }
-    } catch {
-      // Fallback safely to full installer/archive if manifest cannot be read.
     }
   }
 
@@ -455,17 +450,43 @@ function psSingleQuote(value) {
 
 function writePowerShellScript(scriptPath, script, execPath) {
   // Windows PowerShell 5.1 uses the system code page for UTF-8 files without a BOM.
-  const restartAfterError = `trap { Write-Error -ErrorRecord $_ -ErrorAction Continue; Start-Process -FilePath ${psSingleQuote(execPath)} -ErrorAction SilentlyContinue; exit 1 }`;
-  return fs.writeFile(scriptPath, "\uFEFF" + restartAfterError + "\r\n" + script, "utf8");
+  const restartAfterError = `trap { $_ | Out-File -LiteralPath ($PSCommandPath + '.log') -Encoding utf8 -ErrorAction SilentlyContinue; Start-Process -FilePath ${psSingleQuote(execPath)} -ErrorAction SilentlyContinue; exit 1 }`;
+  const ready = "[IO.File]::WriteAllText(($PSCommandPath + '.ready'), '1')";
+  return fs.writeFile(scriptPath, "\uFEFF" + restartAfterError + "\r\n" + ready + "\r\n" + script, "utf8");
 }
 
-function spawnDetached(command, args) {
-  const child = spawn(command, args, {
+async function spawnDetached(command, args) {
+  // Windows PowerShell 5 can exit successfully without executing -File when
+  // detached directly. A non-detached child dies with Electron's process job.
+  // Keep the command fixed and pass the path as a quoted environment variable.
+  const windows = command === "powershell.exe";
+  const system = windows && path.join(process.env.SystemRoot, "System32");
+  const child = spawn(windows ? path.join(system, "cmd.exe") : command, windows ? [
+    "/d", "/v:off", "/s", "/c",
+    '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "%LOCKET_UPDATE_SCRIPT%""',
+  ] : args, {
     detached: true,
     windowsHide: true,
     stdio: "ignore",
+    ...(windows && {
+      cwd: system, windowsVerbatimArguments: true,
+      env: { ...process.env, LOCKET_UPDATE_SCRIPT: args.at(-1) },
+    }),
+  });
+  await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("spawn", resolve);
   });
   child.unref();
+  if (!windows) return;
+  // A process can start yet fail to load the script. Keep the recorder open until PowerShell acknowledges it.
+  for (let i = 0; i < 150; i++) {
+    if (child.exitCode !== null || child.signalCode !== null) break;
+    if (existsSync(args.at(-1) + ".ready")) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  child.kill();
+  throw new Error("无法启动更新脚本，请重试。");
 }
 
 async function applyAsarUpdate({
@@ -537,15 +558,16 @@ async function applyAsarUpdate({
       "Remove-Item -LiteralPath $stageAsar -Force -ErrorAction SilentlyContinue",
       "Remove-Item -LiteralPath $oldAsar -Force -ErrorAction SilentlyContinue",
       "Copy-Item -LiteralPath $newAsar -Destination $stageAsar -Force",
-      "try {",
-      "  if (Test-Path -LiteralPath $targetAsar -PathType Leaf) { Move-Item -LiteralPath $targetAsar -Destination $oldAsar -Force }",
-      "  Move-Item -LiteralPath $stageAsar -Destination $targetAsar -Force",
-      "  Remove-Item -LiteralPath $oldAsar -Force -ErrorAction SilentlyContinue",
-      "} catch {",
-      "  if ((Test-Path -LiteralPath $oldAsar -PathType Leaf) -and -not (Test-Path -LiteralPath $targetAsar -PathType Leaf)) { Move-Item -LiteralPath $oldAsar -Destination $targetAsar -Force -ErrorAction SilentlyContinue }",
-      "  Remove-Item -LiteralPath $stageAsar -Force -ErrorAction SilentlyContinue",
-      "  throw",
+      // Antivirus or a renderer may briefly hold the archive after the main process exits.
+      "for ($i = 0; ; $i++) {",
+      "  try { [IO.File]::Replace($stageAsar, $targetAsar, $oldAsar); break }",
+      "  catch {",
+      "    if (-not [IO.File]::Exists($targetAsar) -and [IO.File]::Exists($oldAsar)) { [IO.File]::Move($oldAsar, $targetAsar) }",
+      "    if ($i -ge 39 -or -not [IO.File]::Exists($stageAsar)) { Remove-Item -LiteralPath $stageAsar -Force -ErrorAction SilentlyContinue; throw }",
+      "    Start-Sleep -Milliseconds 250",
+      "  }",
       "}",
+      "Remove-Item -LiteralPath $oldAsar -Force -ErrorAction SilentlyContinue",
       `Start-Process -FilePath ${psSingleQuote(execPath)} | Out-Null`,
       `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
       "",
@@ -579,7 +601,7 @@ async function applyAsarUpdate({
       "",
     ].join("\n");
     await fs.writeFile(scriptPath, script, { mode: 0o700 });
-    spawnDetached("/bin/sh", [scriptPath]);
+    await spawnDetached("/bin/sh", [scriptPath]);
     return { relaunching: true, updateMode: "asar" };
   }
 
@@ -649,7 +671,7 @@ async function applyClientUpdate({
       "",
     ].join("\n");
     await fs.writeFile(scriptPath, script, { mode: 0o700 });
-    spawnDetached("/bin/sh", [scriptPath]);
+    await spawnDetached("/bin/sh", [scriptPath]);
     return { relaunching: true };
   }
 
@@ -663,14 +685,14 @@ async function applyClientUpdate({
         "$ErrorActionPreference = 'Stop'",
         `$targetPid = ${Number(pid)}`,
         "for ($i = 0; $i -lt 60; $i++) { if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }",
-        `$proc = Start-Process -FilePath ${psSingleQuote(assetPath)} -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -Wait -PassThru`,
+        `$proc = Start-Process -FilePath ${psSingleQuote(assetPath)} -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS=desktopicon' -Wait -PassThru`,
         'if ($proc.ExitCode -ne 0) { throw "Installer exited with code $($proc.ExitCode)" }',
         `if (Test-Path -LiteralPath ${psSingleQuote(installedExe)}) { Start-Process -FilePath ${psSingleQuote(installedExe)} | Out-Null }`,
         `Remove-Item -LiteralPath ${psSingleQuote(tempDir)} -Recurse -Force -ErrorAction SilentlyContinue`,
         "",
       ].join("\r\n");
       await writePowerShellScript(scriptPath, ps, installedExe);
-      spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
+      await spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
       return { relaunching: true };
     }
 
@@ -710,7 +732,7 @@ async function applyClientUpdate({
       "",
     ].join("\r\n");
     await writePowerShellScript(scriptPath, ps, execPath);
-    spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
+    await spawnDetached("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]);
     return { relaunching: true };
   }
 
@@ -754,7 +776,7 @@ async function applyClientUpdate({
       "",
     ].join("\n");
     await fs.writeFile(scriptPath, script, { mode: 0o700 });
-    spawnDetached("/bin/sh", [scriptPath]);
+    await spawnDetached("/bin/sh", [scriptPath]);
     return { relaunching: true };
   }
 

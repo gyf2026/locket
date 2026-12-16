@@ -248,8 +248,8 @@ try {
                 Invoke-AssetDownload -FileName "SHA256SUMS.txt" -DestPath $SumsPath -ShowProgress $false -Direct
                 $Manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
                 $RemoteElectron = if ($Manifest.format -eq 2 -or ($Manifest.format -eq 3 -and (Test-Path -LiteralPath (Join-Path $InstalledDir "resources\locket-shell-v3.txt")))) { $Manifest.runtimeVersion } else { $Manifest.electronVersion }
-                if ($RemoteElectron -and ($RemoteElectron.Trim() -eq $LocalElectron)) {
-                    Write-Host "Runtime matches ($LocalElectron); downloading incremental code update (~150 KB)..."
+                if (-not $Manifest.fullUpdateRequired -and $RemoteElectron -and ($RemoteElectron.Trim() -eq $LocalElectron)) {
+                    Write-Host "Runtime matches ($LocalElectron); downloading incremental code update..."
                     $AsarTmp = Join-Path $TempDir $AsarAsset
                     Invoke-AssetDownload -FileName $AsarAsset -DestPath $AsarTmp -ShowProgress $true
                     $ExpectedAsar = Get-ExpectedSha256 -SumsPath $SumsPath -TargetName $AsarAsset
@@ -312,7 +312,7 @@ try {
     Close-InstalledRecorder -Binary $Binary
     Write-Host "Installing Locket Recorder..."
     $LogPath = "$TempDir.log"
-    $SetupArgs = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=`"$LogPath`""
+    $SetupArgs = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS=desktopicon /LOG=`"$LogPath`""
     $Proc = Start-Process -FilePath $SetupPath -ArgumentList $SetupArgs -Wait -PassThru
     if ($Proc.ExitCode -ne 0) {
         $Hint = if ($Proc.ExitCode -eq 5) { " Quit Locket Recorder from the system tray and retry." } else { "" }
