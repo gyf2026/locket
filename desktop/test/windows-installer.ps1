@@ -45,26 +45,26 @@ New-Item -Path $data -ItemType Directory -Force | Out-Null
 $marker = Join-Path $data 'installer-test-keep.txt'
 Set-Content -LiteralPath $marker -Value 'Keep this application data across installs.'
 
-$app = Start-Process -FilePath $binary -PassThru
-try {
+# IntPtr.Zero is truthy in PowerShell. Compare handles explicitly and allow for asynchronous WM_CLOSE.
+function Wait-RecorderWindow([System.Diagnostics.Process]$App, [bool]$Visible) {
     $until = (Get-Date).AddSeconds(30)
     do {
         Start-Sleep -Milliseconds 200
-        $app.Refresh()
-    } while (!$app.HasExited -and !$app.MainWindowHandle -and (Get-Date) -lt $until)
-    if ($app.HasExited -or !$app.MainWindowHandle) { throw 'Installed recorder did not open a window' }
+        $App.Refresh()
+        if ($App.HasExited) { throw "Recorder exited unexpectedly: $($App.ExitCode)" }
+        if (($App.MainWindowHandle -ne [IntPtr]::Zero) -eq $Visible) { return }
+    } while ((Get-Date) -lt $until)
+    throw "Recorder window visibility did not become $Visible (handle $($App.MainWindowHandle))"
+}
 
-    [void]$app.CloseMainWindow()
-    Start-Sleep -Seconds 1
-    $app.Refresh()
-    if ($app.HasExited -or $app.MainWindowHandle) { throw 'Close did not hide the recorder to the tray' }
+$app = Start-Process -FilePath $binary -PassThru
+try {
+    Wait-RecorderWindow $app $true
+    if (!$app.CloseMainWindow()) { throw 'Could not send WM_CLOSE to the recorder window' }
+    Wait-RecorderWindow $app $false
     Start-Process -FilePath $binary | Out-Null
-    $until = (Get-Date).AddSeconds(15)
-    do {
-        Start-Sleep -Milliseconds 200
-        $app.Refresh()
-    } while (!$app.HasExited -and !$app.MainWindowHandle -and (Get-Date) -lt $until)
-    if ($app.HasExited -or !$app.MainWindowHandle) { throw 'Second launch did not restore the tray window' }
+    Wait-RecorderWindow $app $true
+    Write-Output 'Verified tray close and second launch restored the same recorder process.'
 
     # Exercise the terminal update with the packaged installer and no network.
     & {

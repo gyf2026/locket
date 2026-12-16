@@ -208,7 +208,7 @@ function Close-InstalledRecorder {
         Start-Process -FilePath $Binary -ArgumentList "--quit-for-update" | Out-Null
     } else {
         foreach ($process in $running) {
-            if (-not $process.HasExited -and $process.MainWindowHandle) {
+            if (-not $process.HasExited -and $process.MainWindowHandle -ne [IntPtr]::Zero) {
                 [void]$process.CloseMainWindow()
             }
         }
