@@ -913,7 +913,6 @@ ui["check-client-update"].onclick = () => {
       clientUpdateStatusText = info.reason || `发现新版本 v${info.latestVersion}，请前往 GitHub 下载更新。`;
     }
   }).catch(err => {
-    clientUpdateFailed = true;
     clientUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
   }).finally(() => {
     clientUpdateBusy = false;

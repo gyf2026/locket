@@ -102,6 +102,8 @@
 
 Windows 和 macOS 录音客户端用户可[先更新客户端，再重装客户端管理的旧后端](docs/REINSTALL-1.7.1.md)。确认清除前请另行备份。
 
+从 v1.7.13 起，录音客户端读取最新联合版清单。客户端安装后端和后端在线更新读取独立的[后端版本文件](https://raw.githubusercontent.com/gyf2026/locket/updates/backend.json)，入口不可达时再查询发行列表。常规检查无需 GitHub Token，也不占用 REST API 额度。
+
 **从 v1.6.4 更新需要重新配置。请跳过旧控制台的增量更新，按[全新安装说明](docs/REINSTALL-1.7.0.md)保留旧目录并重装。**
 
 适用于独立服务器、Linux 桌面或需要用命令行安装的场景。

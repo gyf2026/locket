@@ -258,10 +258,10 @@ def test_updater_falls_back_to_direct_github_on_mirror_failure(tmp_path: Path) -
         seen.append(url)
         if req.url.host == "gh-proxy.com":
             return httpx.Response(502)
-        if url.endswith("/releases/latest"):
+        if url.endswith("/releases?per_page=10"):
             return httpx.Response(
                 200,
-                json={
+                json=[{
                     "tag_name": "v1.1.0",
                     "draft": False,
                     "prerelease": False,
@@ -276,7 +276,7 @@ def test_updater_falls_back_to_direct_github_on_mirror_failure(tmp_path: Path) -
                             "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
                         },
                     ],
-                },
+                }],
             )
         if url.endswith("SHA256SUMS.txt"):
             return httpx.Response(200, text=f"{sha}  locket-v1.1.0.tar.gz\n")

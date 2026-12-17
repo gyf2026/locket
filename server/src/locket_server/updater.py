@@ -308,7 +308,7 @@ def _latest_packaged_backend(releases: list[Any]) -> dict[str, Any] | None:
         if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
             continue
         tag = str(release.get("tag_name") or "")
-        version = parse_semver(tag)
+        version = parse_semver(tag) if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) else None
         if version is None or version <= latest_version:
             continue
         asset, _, sums_url = _select_release_assets(release, prefer_zip=(os.name == "nt"))
@@ -507,6 +507,9 @@ class UpdateManager:
         self._extras = extras_fn
         self._on_rules_updated = on_rules_updated
         self._lock = threading.Lock()
+        self._check_lock = threading.Lock()
+        self._checked_repo = ""
+        self._retry_at = 0.0
         self._last_checked_at: datetime | None = None
         self._available = False
         self._latest_version: str | None = None
@@ -640,72 +643,92 @@ class UpdateManager:
                 },
             }
 
-    @staticmethod
-    def _fetch_release_metadata(client: httpx.Client, cfg: UpdateConfig, url: str, expected_type: type) -> Any:
-        urls = resolve_github_urls(url, cfg.mirror)
-        for idx, candidate in enumerate(urls):
+    def _discover_backend(self, client: httpx.Client, cfg: UpdateConfig) -> dict[str, Any]:
+        # Only the official project publishes an independent backend pointer.
+        base = f"https://github.com/{cfg.repo}/releases"
+        if cfg.repo == "gyf2026/locket":
             try:
-                resp = client.get(
-                    candidate, headers={"Accept": "application/vnd.github+json"}, timeout=_CHECK_REQUEST_TIMEOUT,
-                )
-                if resp.status_code == 404:
-                    if idx + 1 < len(urls):
-                        continue
-                    return None
-                resp.raise_for_status()
-                parsed = resp.json()
-                if not isinstance(parsed, expected_type):
-                    raise ValueError("unexpected GitHub release payload")
-                return parsed
-            except Exception as err:  # noqa: BLE001
-                if idx + 1 == len(urls):
-                    raise
-                log.warning("通过镜像检查更新失败 (%s)，回退到 GitHub 直连", err)
-        return None
+                index = client.get(f"https://raw.githubusercontent.com/{cfg.repo}/updates/backend.json", timeout=6)
+                index.raise_for_status()
+            except httpx.HTTPError as err:
+                log.debug("后端版本入口不可用，查询正式发行列表: %s", err)
+            else:
+                data = index.json()
+                if (not isinstance(data, dict) or data.get("component") != "backend" or data.get("format") != 1
+                        or not isinstance(data.get("version"), str)
+                        or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", data["version"])):
+                    raise ValueError("后端版本清单无效")
+                tag = "v" + data["version"]
+                names = [f"locket-{tag}.zip", f"locket-{tag}.tar.gz", f"locket-{tag}-manifest.json", "SHA256SUMS.txt"]
+                return {
+                    "tag_name": tag, "html_url": f"{base}/tag/{tag}",
+                    "body": data.get("body"), "published_at": data.get("published_at"),
+                    "assets": [{"name": name, "browser_download_url": f"{base}/download/{tag}/{name}"}
+                               for name in names],
+                }
+
+        # Latest omits backend-only releases. Never substitute it for a failed list.
+        now = utcnow().timestamp()
+        if now >= self._retry_at:
+            response = client.get(f"https://api.github.com/repos/{cfg.repo}/releases?per_page=10",
+                                  timeout=_CHECK_REQUEST_TIMEOUT)
+            delay = response.headers.get("retry-after", "")
+            if response.status_code == 429 or (response.status_code == 403 and (
+                response.headers.get("x-ratelimit-remaining") == "0" or delay
+            )):
+                reset = response.headers.get("x-ratelimit-reset", "")
+                self._retry_at = max(float(reset) if reset.isdecimal() else 0,
+                                     now + int(delay) if delay.isdecimal() else 0)
+                if self._retry_at <= now:
+                    self._retry_at = now + 60
+            else:
+                response.raise_for_status()
+                releases = response.json()
+                release = _latest_packaged_backend(releases) if isinstance(releases, list) else None
+                if not release:
+                    raise ValueError("未找到可校验的后端正式版")
+                for asset in release["assets"]:
+                    if isinstance(asset, dict) and asset.get("name") in {
+                        f"locket-{release['tag_name']}{ext}" for ext in (".tar.gz", ".zip", "-manifest.json")
+                    } | {"SHA256SUMS.txt"}:
+                        expected = f"{base}/download/{release['tag_name']}/{asset['name']}"
+                        if asset.get("browser_download_url") != expected:
+                            raise ValueError("后端附件来源与仓库或版本不符")
+                return release
+        retry = datetime.fromtimestamp(self._retry_at).astimezone().isoformat(timespec="seconds")
+        raise ValueError(f"GitHub API 限流，请在 {retry} 后重试")
 
     def check_now(self, *, force: bool = False) -> dict[str, Any]:
+        if not self._check_lock.acquire(blocking=False):
+            with self._check_lock:
+                return self.detail()
+        try:
+            return self._check_once(force)
+        finally:
+            self._check_lock.release()
+
+    def _check_once(self, force: bool) -> dict[str, Any]:
         now = utcnow()
         cfg = self._config_fn()
         with self._lock:
             recently_checked = (
-                self._last_checked_at is not None
+                self._checked_repo == cfg.repo and not self._check_error and self._last_checked_at is not None
                 and (now - self._last_checked_at).total_seconds() < _CHECK_TTL_SECONDS
             )
         if not force and (not cfg.check_enabled or recently_checked):
             return self.detail()
 
-        base_url = f"https://api.github.com/repos/{cfg.repo}/releases"
-        release: dict[str, Any] | None = None
         try:
             with self._client_factory() as client:
-                # The latest pointer is reserved for releases carrying recorder packages.
-                try:
-                    releases = self._fetch_release_metadata(client, cfg, f"{base_url}?per_page=10", list)
-                    release = _latest_packaged_backend(releases or [])
-                except Exception as err:  # noqa: BLE001
-                    log.debug("无法读取服务端发布列表，检查 Latest 发布: %s", err)
-                if release is None:
-                    release = self._fetch_release_metadata(client, cfg, f"{base_url}/latest", dict)
+                release = self._discover_backend(client, cfg)
+            tag = release["tag_name"]
+            parsed_latest = parse_semver(tag)
+            if not parsed_latest:
+                raise ValueError("后端版本号无效")
         except Exception as err:  # noqa: BLE001
             with self._lock:
-                self._last_checked_at = now
+                self._available = False
                 self._check_error = f"检查更新失败: {err}"
-            return self.detail()
-
-        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
-            with self._lock:
-                self._last_checked_at = now
-                self._available = False
-                self._check_error = None
-            return self.detail()
-
-        tag = str(release.get("tag_name") or "").strip()
-        parsed_latest = parse_semver(tag)
-        if parsed_latest is None:
-            with self._lock:
-                self._last_checked_at = now
-                self._available = False
-                self._check_error = None
             return self.detail()
 
         latest_norm = f"{parsed_latest[0]}.{parsed_latest[1]}.{parsed_latest[2]}"
@@ -714,24 +737,33 @@ class UpdateManager:
         manifest_url = _select_manifest_url(release)
         change_summary: dict[str, Any] | None = None
         if available and manifest_url:
+            # A missing preview need not block a verified archive. Reject inconsistent metadata.
             try:
-                manifest_urls = resolve_github_urls(manifest_url, cfg.mirror)
                 with self._client_factory() as client:
-                    for candidate in manifest_urls:
+                    for candidate in resolve_github_urls(manifest_url, cfg.mirror):
                         try:
-                            m_resp = client.get(candidate, timeout=_CHECK_REQUEST_TIMEOUT)
-                            m_resp.raise_for_status()
-                            parsed_manifest = m_resp.json()
-                            files_map = parsed_manifest.get("files") if isinstance(parsed_manifest, dict) else None
-                            if isinstance(files_map, dict):
-                                change_summary = _compute_change_summary(files_map, self.repo_root)
-                            break
-                        except Exception:  # noqa: BLE001
+                            response = client.get(candidate, timeout=_CHECK_REQUEST_TIMEOUT)
+                            response.raise_for_status()
+                        except httpx.HTTPError:
                             continue
-            except Exception:  # noqa: BLE001
-                change_summary = None
+                        manifest = response.json()
+                        files = manifest.get("files") if isinstance(manifest, dict) else None
+                        if (not isinstance(files, dict) or not files or manifest.get("format") != 1
+                                or manifest.get("version") != latest_norm
+                                or any(Path(name).anchor or ".." in Path(name).parts or "\\" in name
+                                       or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
+                                       for name, digest in files.items())):
+                            raise ValueError("后端增量更新清单无效")
+                        change_summary = _compute_change_summary(files, self.repo_root)
+                        break
+            except (ValueError, OSError) as err:
+                with self._lock:
+                    self._available = False
+                    self._check_error = f"检查更新失败: {err}"
+                return self.detail()
 
         with self._lock:
+            self._checked_repo = cfg.repo
             self._last_checked_at = now
             self._latest_version = latest_norm
             self._available = available

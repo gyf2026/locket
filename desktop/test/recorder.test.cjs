@@ -848,3 +848,26 @@ test("managed local authorization verifies the listener, keeps the offline queue
   }), /listener mismatch/);
   assert.equal(steps.length, 3);
 });
+
+test("backend-only index bypasses quota and stays usable during API backoff", async () => {
+  const bytes = Buffer.from("verified backend");
+  const hash = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+  let online = false;
+  let apiCalls = 0;
+  const send = async url => {
+    if (url === "https://raw.githubusercontent.com/gyf2026/locket/updates/backend.json") {
+      return { ok: online, json: async () => ({ format: 1, component: "backend", version: "1.7.13" }) };
+    }
+    if (url.startsWith("https://api.github.com/")) {
+      apiCalls++;
+      return { status: 429, headers: new Headers({ "Retry-After": "60" }) };
+    }
+    assert.ok(url.startsWith("https://github.com/gyf2026/locket/releases/download/v1.7.13/"));
+    if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, text: async () => hash + "  locket-v1.7.13.zip" };
+    return { ok: true, arrayBuffer: async () => bytes };
+  };
+  for (let i = 0; i < 2; i++) await assert.rejects(downloadReleaseArchive(send, "win32"), /限流/);
+  online = true;
+  assert.equal((await downloadReleaseArchive(send, "win32")).archive, "locket-v1.7.13.zip");
+  assert.equal(apiCalls, 1);
+});

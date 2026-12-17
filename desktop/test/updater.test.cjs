@@ -121,12 +121,12 @@ test("checkClientUpdate and downloadRecorderAsset verify SHA-256 and support mir
   const payloadBytes = Buffer.from("signed-zip-bytes");
   const digest = createHash("sha256").update(payloadBytes).digest("hex");
   const sumsText = `${digest}  ${assetName}\n`;
-  const release = makeRelease("v1.0.20", [assetName, "SHA256SUMS.txt"]);
+
 
   const seenUrls = [];
   const mockSend = async url => {
     seenUrls.push(url);
-    if (url.startsWith("https://api.github.com/")) return { ok: true, json: async () => release };
+    if (url.endsWith("/recorder-locket-manifest.json")) return { ok: true, json: async () => ({format: 3, version: "1.0.20"}) };
     if (url.startsWith("https://github.com/") && url.endsWith("/SHA256SUMS.txt")) {
       return { ok: true, text: async () => sumsText };
     }
@@ -277,7 +277,7 @@ test("checkClientUpdate chooses incremental asar update when electronVersion mat
   ]);
   const asarBytes = Buffer.from("incremental-asar-payload");
   const digest = createHash("sha256").update(asarBytes).digest("hex");
-  const sumsText = `${digest}  ${asarName}\n`;
+  const sumsText = release.assets.filter(a => a.name !== "SHA256SUMS.txt").map(a => `${digest}  ${a.name}`).join("\n");
   const manifest = {
     format: 2,
     version: "1.0.21",
@@ -288,7 +288,7 @@ test("checkClientUpdate chooses incremental asar update when electronVersion mat
   };
 
   const mockSend = async url => {
-    if (url.endsWith("/releases/latest")) return { ok: true, json: async () => release };
+    if (url.includes("/latest/download/")) return { ok: true, json: async () => ({ ...manifest, version: "1.0.21" }) };
     if (url.endsWith(`/${manifestName}`)) return { ok: true, json: async () => manifest };
     if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, text: async () => sumsText };
     if (url.endsWith(`/${asarName}`)) return { ok: true, arrayBuffer: async () => asarBytes };
@@ -530,3 +530,49 @@ for (const [platform, failure] of [["darwin", null], ["win32", null], ["darwin",
     }
   });
 }
+
+test("GitHub quota fallback pins both desktop platforms to the official release and keeps incremental updates", async () => {
+  const base = "https://github.com/gyf2026/locket/releases";
+  const files = ["recorder-locket-macos-arm64.zip", "recorder-locket-windows-x64-setup.exe",
+    "recorder-locket-app.asar", "recorder-locket-manifest.json", "locket-v1.7.12.zip"];
+  const sums = files.map(name => "c".repeat(64) + "  " + name).join("\n");
+  for (const platform of ["darwin", "win32"]) {
+    const send = async (url, opts) => {
+      if (url.includes("/latest/download/")) return { status: platform === "darwin" ? 403 : 429 };
+      if (url === base + "/latest" && opts.method === "HEAD") return { ok: true, url: base + "/tag/v1.7.12" };
+      if (url === base + "/download/v1.7.12/SHA256SUMS.txt") return { ok: true, text: async () => sums };
+      if (url === base + "/download/v1.7.12/recorder-locket-manifest.json") {
+        return { ok: true, json: async () => ({ version: "1.7.12", format: 3, runtimeVersion: "45.6.1", asarSize: 123, asarAsset: files[2], asarSha256: "c".repeat(64) }) };
+      }
+      throw new Error(url);
+    };
+    const info = await checkClientUpdate(send, "1.7.8", platform, platform === "darwin" ? "arm64" : "x64",
+      { electronVersion: "45.6.1", resourcesPath: "/test", exists: () => true });
+    assert.equal(info.canAutoUpdate, true);
+    assert.equal(info.updateMode, "asar");
+    assert.equal(info.downloadUrl, base + "/download/v1.7.12/recorder-locket-app.asar");
+    assert.equal(info.checksumsUrl, base + "/download/v1.7.12/SHA256SUMS.txt");
+  }
+});
+
+test("quota fallback rejects other repositories, prereleases and malformed checksums", async () => {
+  for (const target of ["other/repo/releases/tag/v1.7.12", "gyf2026/locket/releases/tag/v1.7.12-beta",
+    "gyf2026/locket/releases/tag/v1.7.12"]) {
+    const send = async url => {
+      if (url.includes("/latest/download/")) return { status: 403 };
+      if (url.endsWith("/latest")) return { ok: true, url: "https://github.com/" + target };
+      return { ok: true, text: async () => "invalid checksum" };
+    };
+    await assert.rejects(checkClientUpdate(send, "1.7.8", "win32", "x64"), /GitHub 上没有/);
+  }
+});
+
+test("an up-to-date recorder needs only the public Latest manifest", async () => {
+  const calls = [];
+  const info = await checkClientUpdate(async url => {
+    calls.push(url);
+    return { ok: true, json: async () => ({ format: 3, version: "1.7.12" }) };
+  }, "1.7.12", "darwin", "arm64");
+  assert.equal(info.available, false);
+  assert.deepEqual(calls, ["https://github.com/gyf2026/locket/releases/latest/download/recorder-locket-manifest.json"]);
+});

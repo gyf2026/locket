@@ -61,10 +61,10 @@ function selectRelease(release, platform) {
   return { archive, downloadUrl: asset(archive), checksumsUrl: asset("SHA256SUMS.txt") };
 }
 
-function verifyArchive(name, bytes, sums) {
+function verifyArchive(name, bytes, sums, pinnedHash) {
   const expected = sums.split(/\r?\n/).map(line => line.match(/^([a-f0-9]{64}) [ *](.+)$/))
     .find(line => line?.[2] === name)?.[1];
-  if (!expected || createHash("sha256").update(bytes).digest("hex") !== expected) {
+  if (!expected || (pinnedHash && pinnedHash !== expected) || createHash("sha256").update(bytes).digest("hex") !== expected) {
     throw new Error("后端发布包的 SHA-256 校验失败。");
   }
 }
@@ -205,16 +205,77 @@ async function findLocalBackend(storage, options = {}) {
   return null;
 }
 
+const releasesBase = `https://github.com/${REPO}/releases`;
+const invalidRelease = "GitHub 上没有可用的 Locket 正式版。";
+let retryAt = 0;
+
+function pinnedRelease(tag, names) {
+  const assets = names.map(name => ({ name, browser_download_url: `${releasesBase}/download/${tag}/${name}` }));
+  return { tag_name: tag, assets };
+}
+
+async function backendReleases(send) {
+  const index = await send(`https://raw.githubusercontent.com/${REPO}/updates/backend.json`,
+    { signal: AbortSignal.timeout(6000) }).catch(() => null);
+  if (index?.ok) {
+    const data = await index.json();
+    if (data?.component !== "backend" || data.format !== 1 || typeof data.version !== "string"
+        || !/^\d+\.\d+\.\d+$/.test(data.version)) throw new Error(invalidRelease);
+    const tag = "v" + data.version;
+    return [pinnedRelease(tag, [`locket-${tag}.zip`, `locket-${tag}.tar.gz`, "SHA256SUMS.txt"])];
+  }
+  // Latest only tracks combined releases. Only the list can replace the backend index.
+  const limited = () => new Error(`GitHub API 限流，请在 ${new Date(retryAt).toLocaleString()} 后重试。`);
+  if (Date.now() < retryAt) throw limited();
+  const response = await send(`https://api.github.com/repos/${REPO}/releases?per_page=10`,
+    { signal: AbortSignal.timeout(15000) }).catch(() => null);
+  if (response?.ok) return response.json();
+  const header = name => response?.headers?.get(name);
+  const delay = header("retry-after");
+  if (response?.status === 429 || (response?.status === 403 && (header("x-ratelimit-remaining") === "0" || delay))) {
+    const after = /^\d+$/.test(delay) ? Date.now() + Number(delay) * 1000 : Date.parse(delay);
+    retryAt = Math.max(after || 0, Number(header("x-ratelimit-reset")) * 1000 || 0);
+    if (retryAt <= Date.now()) retryAt = Date.now() + 60000;
+    throw limited();
+  }
+  throw new Error("无法读取 GitHub 正式版，请检查网络连接。");
+}
+
+async function recorderRelease(send, needsUpdate) {
+  const latest = releasesBase + "/latest";
+  const response = await send(latest + "/download/recorder-locket-manifest.json",
+    { signal: AbortSignal.timeout(15000) }).catch(() => null);
+  let tag;
+  if (response?.ok) {
+    const manifest = await response.json();
+    if (![2, 3].includes(manifest?.format) || typeof manifest.version !== "string"
+        || !/^\d+\.\d+\.\d+$/.test(manifest.version)) throw new Error(invalidRelease);
+    tag = "v" + manifest.version;
+  } else {
+    const page = await send(latest, { method: "HEAD", redirect: "follow", signal: AbortSignal.timeout(15000) });
+    const prefix = releasesBase + "/tag/";
+    if (!page?.ok || !page.url?.startsWith(prefix)) throw new Error(invalidRelease);
+    tag = page.url.slice(prefix.length);
+    if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error(invalidRelease);
+  }
+  if (!needsUpdate(tag)) return pinnedRelease(tag, []);
+  const sums = await send(`${releasesBase}/download/${tag}/SHA256SUMS.txt`, { signal: AbortSignal.timeout(15000) });
+  if (!sums?.ok) throw new Error("无法下载客户端更新包或校验文件。");
+  const hashes = new Map();
+  for (const line of (await sums.text()).trim().split(/\r?\n/)) {
+    const match = line.match(/^([a-f0-9]{64}) [ *]([a-zA-Z0-9._-]+)$/);
+    if (!match || hashes.has(match[2])) throw new Error(invalidRelease);
+    hashes.set(match[2], match[1]);
+  }
+  return { ...pinnedRelease(tag, [...hashes.keys(), "SHA256SUMS.txt"]), hashes };
+}
+
 async function downloadReleaseArchive(send, platform, onProgress, mirrorEnv) {
   onProgress?.("正在获取 GitHub 最新正式版…");
   const mirrorPrefix = resolveMirrorPrefix(mirrorEnv);
   const request = (url, timeoutMs) => fetchWithMirrorFallback(send, url, timeoutMs, mirrorPrefix);
-  const response = await send(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!response?.ok) throw new Error("无法读取 GitHub 正式版，请检查网络连接。");
-  // GitHub's Latest pointer is reserved for combined recorder releases.
-  const releases = await response.json();
+  // The API also lists backend-only releases, which do not move the Latest pointer.
+  const releases = await backendReleases(send);
   const candidates = releases.filter(item => !item.draft && !item.prerelease && /^v\d+\.\d+\.\d+$/.test(item.tag_name))
     .sort((a, b) => b.tag_name.localeCompare(a.tag_name, "en", { numeric: true }));
   const release = candidates.find(item => item.assets?.some(asset =>
@@ -310,6 +371,7 @@ async function inspectLocalBackend(send, storage, options) {
 
 module.exports = {
   REPO,
+  recorderRelease,
   downloadReleaseArchive,
   inspectLocalBackend,
   fetchWithMirrorFallback,

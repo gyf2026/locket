@@ -8,6 +8,7 @@ const path = require("node:path");
 const { promisify } = require("node:util");
 const {
   REPO,
+  recorderRelease,
   resolveMirrorPrefix,
   verifyArchive,
 } = require("./backend.cjs");
@@ -153,12 +154,6 @@ function selectRecorderRelease(release, platform, arch, { portable = false } = {
   };
 }
 
-function semverEqual(a, b) {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  return Boolean(pa && pb && pa[0] === pb[0] && pa[1] === pb[1] && pa[2] === pb[2]);
-}
-
 async function checkClientUpdate(send, currentVersion, platform, arch, options = {}) {
   const {
     portable = false,
@@ -167,17 +162,11 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
     resourcesPath = process.resourcesPath,
     exists = existsSync,
   } = options;
-  const response = await send(`https://api.github.com/repos/${REPO}/releases/latest`, {
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response?.ok) {
-    throw new Error("无法检查客户端更新，请检查网络连接。");
-  }
-  const release = await response.json();
+  const release = await recorderRelease(send, tag => isNewerVersion(tag, currentVersion));
   const info = selectRecorderRelease(release, platform, arch, { portable });
   const available = isNewerVersion(info.version, currentVersion);
   let canAutoUpdate = available && info.canAutoUpdate;
-  let reason = info.reason;
+  let reason = available ? info.reason : "";
   if (available && !isPackaged) {
     canAutoUpdate = false;
     reason = "当前为源码开发模式，请通过 git pull 更新或下载正式安装包。";
@@ -202,7 +191,9 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
       .then(res => res?.ok ? res.json() : null).catch(() => null);
     const runtimeVersion = [2, 3].includes(manifest?.format) ? manifest.runtimeVersion : manifest?.electronVersion;
     const manifestElectron = typeof runtimeVersion === "string" ? runtimeVersion.trim() : "";
-    if (!semverEqual(manifest?.version, info.version) || (!manifestElectron && !manifest?.fullUpdateRequired)) {
+    if (manifest?.version !== info.version || ![2, 3].includes(manifest?.format)
+        || manifest.asarAsset !== ASAR_ASSET_NAME || manifest.asarSha256 !== release.hashes.get(ASAR_ASSET_NAME)
+        || (!manifestElectron && !manifest?.fullUpdateRequired)) {
       throw new Error("无法验证增量更新清单，请重试。");
     }
     const needsShell = manifest.format === 3 && !exists(path.join(resourcesPath, "locket-shell-v3.txt"));
@@ -234,6 +225,7 @@ async function checkClientUpdate(send, currentVersion, platform, arch, options =
     assetName,
     downloadUrl,
     assetSize,
+    expectedHash: release.hashes?.get(assetName),
     fullAssetName: info.assetName,
     fullDownloadUrl: info.downloadUrl,
     checksumsUrl: info.checksumsUrl,
@@ -423,7 +415,7 @@ async function downloadRecorderAsset(send, info, mirrorEnv, onProgress) {
     expectedTotal: info.assetSize || 0,
     onProgress,
   });
-  verifyArchive(info.assetName, bytes, await checksums.text());
+  verifyArchive(info.assetName, bytes, await checksums.text(), info.expectedHash);
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "locket-client-update-"));
   // Electron's fs interprets .asar paths as archives, even when writing a new download.

@@ -256,3 +256,18 @@ jobs:
             dist-assets/recorder-locket-app.asar
             dist-assets/recorder-locket-manifest.json
             dist-assets/SHA256SUMS.txt
+
+  update-index:
+    needs: [release-mode, build-and-release]
+    if: ${{ !cancelled() && needs.build-and-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-mode.outputs.sha }}
+      - name: Verify published assets and advance backend index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-mode.outputs.tag }}
+          BACKEND_ONLY: ${{ needs.release-mode.outputs.backend_only }}
+        run: python3 .github/publish_backend.py "$TAG" "$BACKEND_ONLY"

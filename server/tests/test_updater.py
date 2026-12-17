@@ -172,8 +172,8 @@ def test_check_and_apply_update_with_sha256_and_rollback(tmp_path: Path) -> None
 
     def handler(request: httpx.Request) -> httpx.Response:
         u = str(request.url)
-        if u.endswith("/releases/latest"):
-            return httpx.Response(200, json=release_payload)
+        if u.endswith("/releases?per_page=10"):
+            return httpx.Response(200, json=[release_payload])
         if u.endswith("SHA256SUMS.txt"):
             digest = "f" * 64 if bad_sha["corrupt"] else sha
             return httpx.Response(
@@ -242,15 +242,9 @@ def test_update_admin_rest_and_container_guard(tmp_path: Path) -> None:
     cfg = cfg.__class__(**{**cfg.__dict__, "data_dir": tmp_path / "data", "config_path": cfg_path})
     rt = build_runtime(cfg, chat=None)
     assert rt.updater is not None
-    release_payload = {
-        "tag_name": "v2.0.0",
-        "draft": False,
-        "prerelease": False,
-        "html_url": "https://github.com/gyf2026/locket/releases/tag/v2.0.0",
-        "body": "Major update",
-        "assets": [{"name": "locket-v2.0.0.tar.gz", "browser_download_url": "https://example.com/v2.tar.gz"}],
-    }
-    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=release_payload))
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json={
+        "format": 1, "component": "backend", "version": "2.0.0", "body": "Major update",
+    }) if req.url.host == "raw.githubusercontent.com" else httpx.Response(404))
     rt.updater = UpdateManager(
         repo_root=_fake_repo(tmp_path),
         current_version="1.0.0",
@@ -386,8 +380,8 @@ def test_incremental_diff_rules_hot_update_and_manifest_preview(
 
     def handler(request: httpx.Request) -> httpx.Response:
         u = str(request.url)
-        if u.endswith("/releases/latest"):
-            return httpx.Response(200, json=release_payload)
+        if u.endswith("/releases?per_page=10"):
+            return httpx.Response(200, json=[release_payload])
         if u.endswith("locket-v1.0.1-manifest.json"):
             return httpx.Response(200, json=manifest_payload)
         if u.endswith("SHA256SUMS.txt"):
@@ -493,7 +487,7 @@ def test_skipped_background_check_does_not_block_update_status(tmp_path: Path, c
     threading.Thread(target=run, daemon=True).start()
     assert done.wait(2), "The skipped update check must release the status lock"
     assert result[0]["checked_at"] == checked["checked_at"] == result[1]["checked_at"]
-    assert len(requests) == 2
+    assert len(requests) == 3
 
 
 def _release_transport(archive_bytes: bytes) -> httpx.MockTransport:
@@ -502,10 +496,10 @@ def _release_transport(archive_bytes: bytes) -> httpx.MockTransport:
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.endswith("/releases/latest"):
+        if url.endswith("/releases?per_page=10"):
             return httpx.Response(
                 200,
-                json={
+                json=[{
                     "tag_name": "v1.1.0",
                     "draft": False,
                     "prerelease": False,
@@ -513,7 +507,7 @@ def _release_transport(archive_bytes: bytes) -> httpx.MockTransport:
                         {"name": _ASSET, "browser_download_url": _ASSET_URL},
                         {"name": "SHA256SUMS.txt", "browser_download_url": _SUMS_URL},
                     ],
-                },
+                }],
             )
         if url.endswith("SHA256SUMS.txt"):
             return httpx.Response(200, text=f"{sha}  {_ASSET}\n")
@@ -1120,3 +1114,35 @@ def test_legacy_acl_repair_only_matches_unchanged_release_files(tmp_path):
     assert set(candidates(tmp_path)) == {str(tmp_path.resolve() / entries[i]["path"]) for i in (0, 2)}
     (tmp_path / ".git").mkdir()
     assert not list(candidates(tmp_path))
+
+
+@pytest.mark.parametrize("status,headers", [(403, {"X-RateLimit-Remaining": "0"}), (429, {"Retry-After": "90"})])
+def test_backend_index_survives_api_backoff(tmp_path, status, headers):
+    calls = []
+    index = {"format": 1, "component": "backend", "version": "1.7.10"}
+
+    def handler(req):
+        calls.append(str(req.url))
+        if req.url.host == "raw.githubusercontent.com":
+            return httpx.Response(200, json=index) if index else httpx.Response(503)
+        if req.url.host == "api.github.com":
+            return httpx.Response(status, headers=headers)
+        return httpx.Response(404)
+
+    mgr = UpdateManager(repo_root=_fake_repo(tmp_path), current_version="1.7.9",
+                        config_fn=lambda: UpdateConfig(mirror=""), in_container_fn=lambda: False,
+                        http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+    good = mgr.check_now(force=True)
+    assert good["available"] and good["latest_version"] == "1.7.10"
+    assert calls == ["https://raw.githubusercontent.com/gyf2026/locket/updates/backend.json",
+                     "https://github.com/gyf2026/locket/releases/download/v1.7.10/locket-v1.7.10-manifest.json"]
+    index["version"] = "1.7.11-beta"
+    assert mgr.check_now(force=True)["check_error"]
+    index.clear()
+    for _ in range(2):
+        failed = mgr.check_now(force=True)
+        assert not failed["available"] and "限流" in failed["check_error"]
+        assert failed["checked_at"] == good["checked_at"]
+    assert sum("api.github.com" in url for url in calls) == 1
+    index.update(format=1, component="backend", version="1.7.11")
+    assert mgr.check_now()["latest_version"] == "1.7.11"

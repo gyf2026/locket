@@ -102,6 +102,8 @@ In the material rules editor, customize **Project organization and consolidation
 
 **Windows and macOS recorder users** can [update the client and reinstall a managed local server](docs/REINSTALL-1.7.1.md). Back up any data you need before confirming deletion.
 
+From v1.7.13, the recorder checks the latest combined release manifest. Backend installation and online updates use a separate [backend version file](https://raw.githubusercontent.com/gyf2026/locket/updates/backend.json), with the release list as a fallback. Routine checks need no GitHub token or REST API quota.
+
 **Coming from v1.6.4? Skip the old console update and follow the [fresh installation instructions](docs/REINSTALL-1.7.0.md). You will need to configure Locket again.**
 
 Use this route for a standalone server, a Linux desktop, or a command-line installation.

@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.13] - 2026-12-17
+
+- Discover recorder and backend releases without consuming GitHub REST quota during routine checks. Backend-only releases advance a separate verified index.
+- Pin recorder downloads to the selected version and checksum. A failed check no longer prompts a full reinstall.
+
 ## [1.7.12] - 2026-12-17
 
 - Retry slow desktop shortcut probes and check whether the local port is free before starting the backend after a connection timeout.
