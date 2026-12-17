@@ -552,3 +552,21 @@ def test_narration_keeps_live_channels_until_last_release():
         with pytest.raises(ValueError, match="设置已变化"):
             job.result()
     assert len(opened) == 1 and closed == opened
+
+
+def test_component_switches_override_scene_defaults(cfg):
+    rt = build_runtime(cfg)
+    headers = {"X-Locket-Admin": "1"}
+    url = "/api/admin/features"
+    with TestClient(create_app(rt), base_url="http://localhost", client=("127.0.0.1", 1)) as client:
+        changes = {"scenes": ["library", "meetings"], "disabled": ["images", "transcription"]}
+        plan = client.post(url + "/prepare", json=changes, headers=headers).json()
+        assert plan["selected"] == []
+        assert load_config().features == cfg.features
+        state = client.post(url, json=changes, headers=headers).json()
+        assert state["disabled"] == changes["disabled"]
+        assert not state["components"]["images"]["selected"]
+        assert load_config().features.resolve(cfg) == set()
+        assert client.post(url, json={"disabled": ["unknown"]}, headers=headers).status_code == 400
+        assert Selection(("conversation",), disabled=("transcription",)).resolve(cfg) == {
+            "devices", "transcription", "voiceprint"}

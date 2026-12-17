@@ -35,7 +35,7 @@ ESP32_CACHE_MAX_MINUTES = 360
 DEFAULTS: dict[str, Any] = {
     "data_dir": "data",
     "timezone": "",
-    "features": {"scenes": ["auto"], "enabled": [], "narrators": [], "insights": True},
+    "features": {"scenes": ["auto"], "enabled": [], "disabled": [], "narrators": [], "insights": True},
     "routes": {task: {"base_url": "", "model": "", "api_key_env": "", "consent": False}
                for task in ("organize", "summary", "dimensions")},
     "server": {"host": "127.0.0.1", "port": 8765},

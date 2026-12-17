@@ -18,6 +18,7 @@ class Selection:
     enabled: tuple[str, ...] = ()
     narrators: tuple[str, ...] = ()
     insights: bool = True
+    disabled: tuple[str, ...] = ()
 
     @classmethod
     def parse(cls, raw, registry: PluginRegistry | None = None):
@@ -29,11 +30,12 @@ class Selection:
         insights = raw.get("insights", True)
         if not isinstance(insights, bool):
             raise ValueError("features.insights 需要布尔值")
-        chosen = cls(names("scenes"), names("enabled"), names("narrators"), insights)
+        chosen = cls(names("scenes"), names("enabled"), names("narrators"), insights,
+                     names("disabled") if "disabled" in raw else ())
         if chosen.scenes != ("auto",) and set(chosen.scenes) - SCENES.keys():
             raise ValueError("未知场景")
         known = (registry or default_registry()).requires_map()
-        if set(chosen.enabled) - known.keys():
+        if (set(chosen.enabled) | set(chosen.disabled)) - known.keys():
             raise ValueError("未知功能，播报请为指定终端开启")
         if any(not re.fullmatch(r"desktop|esp32:[a-z0-9_.:-]{1,100}", v) for v in chosen.narrators):
             raise ValueError("播报终端应为 desktop 或 esp32:设备ID")
@@ -41,7 +43,7 @@ class Selection:
 
     def resolve(self, cfg, *, injected=False, existing_images=False, registry: PluginRegistry | None = None):
         known = (registry or default_registry()).requires_map()
-        active = set(self.enabled)
+        active = set()
         if self.scenes == ("auto",):
             # Legacy installations keep configured inputs. TTS is never inferred.
             if injected or cfg.asr.model or cfg.asr.provider == "cloud" or cfg.mic.enabled:
@@ -50,6 +52,9 @@ class Selection:
                 active.add("images")
         for scene in self.scenes:
             active.update(SCENES.get(scene, ()))
+        # Explicit switches override scene defaults. Required dependencies still apply.
+        active.difference_update(self.disabled)
+        active.update(self.enabled)
         if self.narrators:
             active.add("tts")
         pending = list(active)
@@ -224,7 +229,7 @@ def describe(cfg, active, registry: PluginRegistry | None = None):
             "installed": installed(cfg, name, registry=reg),
             "extra": extra(cfg, name, registry=reg),
         }
-    return {"scenes": selection.scenes, "enabled": selection.enabled, "narrators": selection.narrators,
+    return {"scenes": selection.scenes, "enabled": selection.enabled, "disabled": selection.disabled, "narrators": selection.narrators,
             "insights": selection.insights, "recommended": SCENES, "requires": requires_map, "components": components}
 
 

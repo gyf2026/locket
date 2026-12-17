@@ -1231,7 +1231,7 @@ export interface FeaturePrepareJob {
   operation_id?: string;
   version?: string;
   settings_version?: string;
-  args?: { scenes?: string[]; enabled?: string[]; semantic?: boolean };
+  args?: { scenes?: string[]; enabled?: string[]; disabled?: string[]; semantic?: boolean };
   restart?: string[];
   state?: "queued" | "preparing" | "applying" | "completed" | "cancelled" | "interrupted" | "failed" | string;
   reason?: string;
@@ -1243,6 +1243,7 @@ export interface FeaturePrepareJob {
 export interface FeatureState {
   scenes: string[];
   enabled: string[];
+  disabled?: string[];
   narrators: string[];
   insights: boolean;
   recommended?: Record<string, string[]>;

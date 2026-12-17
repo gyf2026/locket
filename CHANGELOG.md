@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.20] - 2026-12-17
+
+- Component switches show whether each feature is enabled and which features the selected scenarios recommend. Turning off transcription asks for confirmation when it would also disable audio inputs.
+
 ## [1.7.19] - 2026-12-17
 
 - Owners can check the MCP guidance version and update it at the top of **Agents**. The material rules editor now focuses on organizing stored content.

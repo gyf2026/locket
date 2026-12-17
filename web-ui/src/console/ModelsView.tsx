@@ -1,3 +1,4 @@
+import { disabledAfterSceneChange, recommendations, switchChanges } from "./componentSwitches";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Loader2, Play, RefreshCw, Search, Square } from "lucide-react";
 import { LocketLogo } from "../components/LocketLogo";
@@ -200,16 +201,19 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
       danger: true,
     });
     if (!ok) return;
-    await saveFeatures({ scenes: ["agent"], enabled: [], narrators: [] }, t("已切换为仅保留核心"));
+    await saveFeatures({ scenes: ["agent"], enabled: [], disabled: [], narrators: [] }, t("已切换为仅保留核心"));
   };
 
   const updateBusy = live.status?.update?.state === "running" || live.status?.update?.state === "restarting";
-  const prepareScenes = useCallback(async (scenes: string[], enabled?: string[]) => {
+  const prepareScenes = useCallback(async (scenes: string[], enabled?: string[], disabled?: string[]) => {
     if (!features) return;
     setAutoApply(false);
     setPrepBusy(true);
     setContainerHelp("");
-    const args = { scenes, enabled, recommended: true };
+    const args = {
+      scenes, enabled, recommended: true,
+      disabled: disabled ?? disabledAfterSceneChange(features, scenes),
+    };
     try {
       const plan = await apiPost<FeaturePreparePlan>("/api/admin/features/prepare", { ...args, action: "preview" });
       if (features.settings_version && plan.settings_version !== features.settings_version) {
@@ -296,7 +300,7 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
     tts: t("语音讲述"),
   };
   const stateLabels: Record<string, { label: string; tone: BadgeTone }> = {
-    off: { label: t("未选"), tone: "neutral" },
+    off: { label: t("未启用"), tone: "neutral" },
     missing_runtime: { label: t("缺少运行库"), tone: "warn" },
     unconfigured: { label: t("缺配置"), tone: "warn" },
     standby: { label: t("待命"), tone: "neutral" },
@@ -308,17 +312,24 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
     core: t("核心功能"),
     channel: t("由播报终端决定"),
     search: t("由检索设置决定"),
-    off: t("当前场景不需要"),
-    explicit: t("手动保留"),
-    auto: t("沿用已有配置"),
-    scene: t("所选场景需要"),
-    dependency: t("其他组件依赖"),
+  };
+  const suggested = recommendations(features, features.scenes);
+  const changeComponent = async (key: string, on: boolean) => {
+    const { enabled, disabled, dependents } = switchChanges(features, key, on);
+    if (dependents.length && !await confirm({
+      title: t("关闭{0}", names[key]),
+      message: t("以下功能也会一起关闭：{0}。", dependents.map(id => names[id] ?? id).join(t("、"))),
+      confirmLabel: t("一起关闭"),
+      danger: true,
+    })) return;
+    if (on) await prepareScenes(features.scenes, enabled, disabled);
+    else await saveFeatures({ enabled, disabled });
   };
 
   const allComponents = Object.entries(features.components);
   const steps: Array<[string, string]> = [];
   if (choices.includes("agent") && manualSteps && !manualSteps.agents.configured) steps.push([t("接入 Agent"), sceneHints.agent[2]]);
-  if ((choices.includes("conversation") || choices.includes("meetings")) && manualSteps && !manualSteps.sources.configured) steps.push([t("添加设备"), sceneHints.conversation[2]]);
+  if (features.components.devices?.selected && manualSteps && !manualSteps.sources.configured) steps.push([t("添加设备"), sceneHints.conversation[2]]);
   if (choices.includes("companion") && !features.routes.organize?.configured) steps.push([t("配置整理模型"), sceneHints.companion[2]]);
   if (features.components.images?.selected && !features.components.images.configured) steps.push([t("添加资料目录"), COMPONENT_LINKS.images]);
   const problems = allComponents.filter(([key, c]) => c.selected && c.model_state !== "downloading" &&
@@ -379,7 +390,7 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
           {draft && !autoApply && !prepBusy && !jobActive &&
             <Button size="sm" disabled={updateBusy} onClick={() => void prepareScenes(draft)}>{t("重试")}</Button>}
         </p>
-        {(choices.includes("meetings") || choices.includes("conversation") || (!draft && features.components.transcription?.selected)) && (
+        {(!draft && features.components.transcription?.selected) && (
           <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
             {t("转写会自动区分说话人。未登记或未匹配时，同一段录音中按「说话人1」「说话人2」标注。录入声纹后可显示姓名，声纹仅保存在本机。")}
             {!draft && !jobActive && features.components.voiceprint?.configured && !manualSteps?.voiceprints.people &&
@@ -400,7 +411,7 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
           </div>
         )}
         {canResume && !draft && prepJob && <Banner tone="warn" actions={
-          <Button size="sm" disabled={prepBusy || updateBusy} onClick={() => void prepareScenes(prepJob.args?.scenes ?? features.scenes, prepJob.args?.enabled)}>
+          <Button size="sm" disabled={prepBusy || updateBusy} onClick={() => void prepareScenes(prepJob.args?.scenes ?? features.scenes, prepJob.args?.enabled, prepJob.args?.disabled)}>
             <Play className="h-3 w-3" aria-hidden="true" />{t("重试")}
           </Button>
         }>{prepJob.failed_models?.length ? t("模型下载失败") + " · " + prepJob.failed_models.map(modelLabel).join("、")
@@ -433,7 +444,7 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
         </Card>
       )}
       <details className="lk-details">
-        <summary className="cursor-pointer">{t("高级设置 · 当前组件与手动选择")}</summary>
+        <summary className="cursor-pointer">{t("高级设置 · 组件开关")}</summary>
         <Card
         title={t("组件与运行状态")}
         actions={
@@ -441,8 +452,8 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
             {(
               [
                 ["all", t("全部")],
-                ["selected", t("已选择")],
-                ["unselected", t("未选择")],
+                ["selected", t("已启用")],
+                ["unselected", t("未启用")],
               ] as Array<[ComponentFilter, string]>
             ).map(([k, lbl]) => (
               <Button
@@ -460,9 +471,10 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
         <div className="divide-y divide-[var(--border-hairline)]">
           {visibleComponents.map(([key, comp]) => {
             const st = comp.model_state === "downloading" ? { label: t("正在下载模型"), tone: "neutral" as BadgeTone } : stateLabels[comp.state ?? ""] ?? { label: comp.state || t("未知"), tone: "neutral" as BadgeTone };
-            const manual = features.enabled.includes(key);
-            const canToggleManual = ["transcription", "mic", "devices", "voiceprint", "images"].includes(key)
-              && !(key === "voiceprint" && features.components.transcription?.selected && !manual);
+            const canToggle = ["transcription", "mic", "devices", "voiceprint", "images"].includes(key);
+            const locked = key === "voiceprint" && features.components.transcription?.selected;
+            const hint = locked ? t("语音转写需要声纹处理，请先关闭语音转写。")
+              : canToggle ? "" : reasonLabels[comp.reason ?? ""];
             const settingsHref = COMPONENT_LINKS[key];
             return (
               <div key={key} className="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -471,34 +483,32 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
                     <span className="text-sm font-semibold text-[var(--text-primary)]">
                       {names[key] ?? key}
                     </span>
-                    <Badge tone={st.tone}>{st.label}</Badge>
+                    {(comp.state !== "off" || !canToggle) && <Badge tone={st.tone}>{st.label}</Badge>}
                     {!comp.installed && comp.extra && (
                       <span className="font-mono text-xs text-[var(--warn-fg)]">
                         extra: {comp.extra}
                       </span>
                     )}
                   </div>
-                  <p className="m-0 text-xs text-[var(--text-muted)]">
-                    {reasonLabels[comp.reason ?? ""] ?? comp.reason ?? ""}
-                    {key === "voiceprint" && !comp.selected && " · " + t("语音转写会自动启用声纹处理并准备模型（约 28 MB）。登记姓名可选。")}
-                    {comp.last_error ? ` · ${comp.last_error}` : ""}
-                  </p>
+                  {(hint || comp.last_error) && (
+                    <p className="m-0 text-xs text-[var(--text-muted)]">
+                      {[hint, comp.last_error].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {canToggleManual && (
-                    <Button
-                      size="sm"
-                      disabled={saving || prepBusy || jobActive || !!draft}
-                      variant={manual ? "primary" : "default"}
-                      onClick={() => {
-                        const enabled = toggleItem(features.enabled, key);
-                        if (!manual) void prepareScenes(features.scenes, enabled);
-                        else void saveFeatures({ enabled });
-                      }}
-                    >
-                      {manual ? t("取消手动保留") : t("手动保留")}
-                    </Button>
+                  {canToggle && (
+                    <Switch
+                      checked={comp.selected}
+                      disabled={locked || saving || prepBusy || jobActive || updateBusy || !!draft}
+                      onChange={on => void changeComponent(key, on)}
+                      label={<span className="inline-block sm:min-w-36">
+                        <span className="sr-only">{names[key]} </span>
+                        {comp.selected ? t("启用") : t("未启用")}
+                        {suggested.has(key) && <span className="text-xs text-[var(--text-muted)]">{t("（建议启用）")}</span>}
+                      </span>}
+                    />
                   )}
                   {settingsHref && (
                     <Button size="sm" variant="ghost" onClick={() => navigateTo(settingsHref)}>

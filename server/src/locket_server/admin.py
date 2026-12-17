@@ -2068,10 +2068,10 @@ class AdminService:
                 voice["state"] = "standby" if voice["configured"] else "unconfigured"
         return report
 
-    def set_features(self, p, scenes, enabled, narrators, insights=None):
+    def set_features(self, p, scenes, enabled, narrators, insights=None, disabled=None):
         self._owner(p)
         changes = {"features." + k: v for k, v in (
-            ("scenes", scenes), ("enabled", enabled), ("narrators", narrators), ("insights", insights)) if v is not None}
+            ("scenes", scenes), ("enabled", enabled), ("disabled", disabled), ("narrators", narrators), ("insights", insights)) if v is not None}
         if not changes:
             raise InvalidInput("请选择场景、功能或播报终端")
         if narrators is not None:

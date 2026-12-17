@@ -463,6 +463,7 @@ locket inputs grant <来源ID> <Agent名称> none
 ```
 
 - `scenes` 可组合 `agent`、`companion`（核心）、`meetings`（转写）、`conversation`（设备输入和转写）和 `library`（图片目录元数据）。旧配置的 `["auto"]` 按已有配置识别输入。
+- `disabled` 在 `/features` 和 `/features/prepare` 中排除场景或 auto 默认项，取值范围同 `enabled`。显式启用和必要依赖优先。控制台新选场景会移除对应推荐项的关闭记录。
 - `enabled` 可选 `transcription`、`mic`、`devices`、`voiceprint`、`images`。麦克风和设备输入依赖转写。移除某个场景仍保留其他场景或手动选择需要的组件。
 - 记忆仓库使用 `GET /api/admin/context/facts?view=projects` 在分页前筛选项目事实，排除仅来自会话的未确认操作类项目。`GET /api/admin/insights?view=overview` 在依据鉴权后筛选、去重，再按 limit 截取，detail 为可读提示。省略 view 保留原查询行为。
 - `insights` 为独立布尔开关，旧配置默认开启。关闭时 HTTP 和 stdio 的工具列表及 `allowed_tools` 移除洞察工具，已有连接再次调用返回 `feature_disabled`，交接省略 `clues`。管理端查询洞察返回 `available=false` 和空列表。重新开启后按当前授权读取，保留原反馈。仅切换洞察无需重启。

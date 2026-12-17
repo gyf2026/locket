@@ -13,9 +13,9 @@ from .service import InvalidInput
 from .settings import SettingsError, config_target, prepare_config
 
 
-def preview(admin, scenes=None, enabled=None, semantic=False, recommended=False):
+def preview(admin, scenes=None, enabled=None, semantic=False, recommended=False, disabled=None):
     cfg = admin.rt.cfg
-    changes = {"features."+key: value for key, value in (("scenes", scenes), ("enabled", enabled)) if value is not None}
+    changes = {"features."+key: value for key, value in (("scenes", scenes), ("enabled", enabled), ("disabled", disabled)) if value is not None}
     if changes:
         try:
             _, cfg = prepare_config(config_target(cfg), changes)

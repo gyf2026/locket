@@ -464,10 +464,10 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/features", lambda p, b: a.feature_status(p)),
         ("POST", "/features/prepare", lambda p, b: a.preparation.request(
             p, _str(b, "action") or "preview", _str(b, "version") or "", _str(b, "operation_id") or "",
-            scenes=_list(b, "scenes"), enabled=_list(b, "enabled"), semantic=bool(_bool(b, "semantic")),
+            scenes=_list(b, "scenes"), enabled=_list(b, "enabled"), disabled=_list(b, "disabled"), semantic=bool(_bool(b, "semantic")),
             recommended=bool(_bool(b, "recommended")))),
         ("POST", "/features", lambda p, b: a.set_features(
-            p, _list(b, "scenes"), _list(b, "enabled"), _list(b, "narrators"), _bool(b, "insights"))),
+            p, _list(b, "scenes"), _list(b, "enabled"), _list(b, "narrators"), _bool(b, "insights"), _list(b, "disabled"))),
         ("POST", "/narrate", lambda p, b: a.narrate(p, _str(b, "text"))),
         ("GET", "/inputs", lambda p, b: a.list_input_roots(p)),
         ("POST", "/inputs", lambda p, b: a.register_input_root(p, _str(b, "path") or "")),
