@@ -68,11 +68,29 @@ class ContextOrganizer:
             if self._chat is not None:
                 at = now or self.ctx._now()
                 organize_session_summaries(self.ctx.store, self._chat, at)
-                organize_project_summaries(self.ctx.store, self._chat, at, self.rules.get(
-                    "project_guidance", DEFAULT_CONTEXT_RULES["project_guidance"]))
+                guidance = self.rules.get("project_guidance", DEFAULT_CONTEXT_RULES["project_guidance"])
+                if organize_project_summaries(self.ctx.store, self._chat, at, guidance) and self.ctx.wake_organizer:
+                    self.ctx.wake_organizer()
             return result
         finally:
             self.lock.release()
+
+    def queue_rule_history(self, *, projects: bool) -> None:
+        with self.ctx.store._tx() as c:
+            # Direct writes and project-scoped reports never passed through the organizer.
+            c.execute("""
+                UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL
+                WHERE (organize_state = 'failed' OR (organize_state = 'done' AND organized_at IS NOT NULL))
+                  AND id NOT IN (SELECT material_id FROM ctx_material_ignores)
+            """)
+            c.execute("DELETE FROM ctx_material_retries WHERE material_id IN"
+                      " (SELECT id FROM ctx_materials WHERE organize_state = 'pending')")
+            if projects:
+                c.execute("UPDATE ctx_agent_project_summaries SET retry_at = ? WHERE material_id IN"
+                          " (SELECT id FROM ctx_materials WHERE organize_state = 'pending')",
+                          (to_iso(self.ctx._now()),))
+        if self.ctx.wake_organizer:
+            self.ctx.wake_organizer()
 
     def retry_failed(self) -> int:
         with self.ctx.store._tx() as c:
@@ -233,6 +251,7 @@ class ContextOrganizer:
         return data
 
     def _organize(self, m: Any) -> None:
+        rules = self.rules
         system_prompt = self._system_prompt()
         known_block = self._known_entities_block()
         infer_session = explicit_conversation = False
@@ -360,6 +379,8 @@ class ContextOrganizer:
         pairs = set()
         dropped = 0
         with self.ctx.store._tx() as c:
+            if rules != self.rules:
+                return
             if not c.execute("SELECT 1 FROM ctx_materials WHERE id = ? AND organize_state = 'pending'",
                              (m["id"],)).fetchone():
                 return
@@ -375,6 +396,12 @@ class ContextOrganizer:
                         ref["attrs"] = {}
                         ref["repository"] = ""
                         ref["merge_reason"] = ""
+                if m["organized_at"] and c.execute(
+                    "SELECT 1 FROM ctx_evidence e JOIN ctx_facts f ON f.id = e.fact_id"
+                    " WHERE e.material_id = ? AND f.type = ? AND f.statement = ?",
+                    (m["id"], it["type"], it["statement"]),
+                ).fetchone():
+                    continue
                 res = self.ctx._store_item(
                     c, self.principal, it, int(m["id"]), now, m["source_client"], vis,
                     origin="organizer_inferred", lenient=True, granted_scopes=granted, snippet=it.get("snippet", ""),

@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.17] - 2026-12-17
+
+- Choose whether saved organization rules apply only to future runs or also reprocess history in batches. Manually edited summaries and ignored materials are preserved.
+- Filter journal reminders and project insights to reduce noise from session-only updates.
+
 ## [1.7.16] - 2026-12-17
 
 - Guide users through trusting and enabling Locket in WorkBuddy and other MCP clients. Local setup now offers manual configuration if the client cannot load the settings.

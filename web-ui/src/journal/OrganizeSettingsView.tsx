@@ -1,3 +1,4 @@
+import { SaveRulesButton } from "../console/SaveRulesButton";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { MaterialFailures } from "./MaterialFailures";
 import { PowerOff, Sparkles } from "lucide-react";
@@ -138,7 +139,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
     );
   }, [settings, vocabText, focusText, ignoreText, gapMinutes]);
 
-  const handleSaveRules = async () => {
+  const handleSaveRules = async (history: boolean) => {
     const gap = parseNumber(gapMinutes);
     if (gap === null) {
       toast(t("请输入有效的数字"), true);
@@ -151,11 +152,12 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
         () =>
           apiPost("/api/admin/summarize_rules", {
             vocabulary: vocab,
+            reorganize_history: history,
             focus: focusText.trim(),
             ignore: ignoreText.trim(),
             window_gap_minutes: gap,
           }),
-        t("整理规则已保存并立即生效"),
+        t(history ? "规则已保存，已安排分批整理历史材料" : "整理规则已保存并立即生效"),
       );
       await loadData();
     } finally {
@@ -344,13 +346,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
           </label>
 
           <div className="flex flex-wrap items-center gap-3">
-            <Button
-              variant="primary"
-              disabled={savingRules || !rulesDirty}
-              onClick={() => void handleSaveRules()}
-            >
-              {t("保存整理规则")}
-            </Button>
+            <SaveRulesButton disabled={savingRules || !rulesDirty} onSave={handleSaveRules} />
             {rulesDirty && (
               <span className="text-xs text-[var(--text-muted)]">{t("有未保存的修改")}</span>
             )}

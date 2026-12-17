@@ -290,6 +290,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 - `GET /api/admin/context/facts`、`/entities`、`/evidence`、`/changes`、`/handoff`、`/duplicates`、`/metrics`、`/materials/status`、`/fact/edits`
 - `POST /api/admin/context/confirm`、`/fact/update`、`/fact/delete`、`/entity/alias`、`/entity/update`、`/entity/merge`、`/feedback`、`/report`、`/retry_failed`
 - 网页端已切换至新版视图（`#/journal/context`、`#/journal/ask`、`#/journal/timeline`），旧版 `projects`/`commitments`/`search` 等路由自动重定向至 `#/journal/context`，快捷手记弹窗（`QuickNoteModal`）直接通过 `POST /api/admin/context/report` 入库；敏感事实**不折叠显示**（仅带「敏感」标签），项目合并可由本人核对，也可由整理器在仓库身份一致且无授权冲突时归并。
+- `POST /api/admin/memory_rules`、`/api/admin/context_rules`、`/api/admin/summarize_rules` 保存时可传布尔值 `reorganize_history`，默认 false。true 会在返回前安排相应历史材料的分批处理，返回成功表示已安排，完成时间取决于模型和队列。
 - 模型整理规则仍通过 `GET/POST /api/admin/memory_rules` 与 `POST /api/admin/memory_rules/reset` 维护，同时作用于传统整理与 `ContextOrganizer`。
 - `GET/POST /api/admin/context_rules` 读取与修改材料规则，`project_guidance` 用于项目提取、项目摘要和工作整理。POST 子路径 `/refresh` 更新仓库默认值并保留覆盖，`/reset` 从仓库恢复并清除覆盖。本人 POST `/mcp` 更新同一仓库 main 分支的 `server/src/locket_server/mcp_rules.json`，以内容摘要标识版本。失败保留旧值。
 - MCP 规则 schema 1 包含中英文 guidance、project、work、handoff 及 topic_aliases。仅在 Agent 上报时对 decision 的 requirement 和 progress 的 failure、verification 兼容前缀做归一，未知主题照常接收。HTTP 与 stdio 下次读取策略时生效，工具权限、参数类型与传输实现仍由服务端控制。未检测到有效 serve 心跳时，普通 stdio 上报可返回 `waiting_for=serve` 与 `organizer_model.status=heartbeat_missing`，材料已收待整理。

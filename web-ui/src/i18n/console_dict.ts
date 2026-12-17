@@ -1,6 +1,12 @@
 // Mode-specific strings for Console ("控制台").
 // Wave 2 workers may add Console-only keys here.
 export const CONSOLE_UI: Record<string, string> = {
+  "选择整理规则的应用范围": "Where should these rules apply?",
+  "仅应用于后续的整理": "Apply only to future organization",
+  "重新整理历史材料，并应用于后续材料整理": "Reorganize past materials and apply to future organization",
+  "可能需要时间，材料较多时会分批整理": "This may take time. Large collections are processed in batches.",
+  "保存时可选择是否重新整理历史材料。": "When saving, you can choose to reorganize past materials.",
+  "规则已保存，已安排分批整理历史材料": "Rules saved. Past materials scheduled for processing in batches.",
   "仅上报": "Report only",
   "仅查询": "Query only",
   "双向读写": "Read and write",

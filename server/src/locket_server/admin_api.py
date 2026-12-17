@@ -603,10 +603,12 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"),
             _str(b, "expected_version"))),  # fmt: skip
         ("GET", "/memory_rules", lambda p, b: a.model_rules(p)),
-        ("POST", "/memory_rules", lambda p, b: a.save_model_rules(p, b.get("rules"))),
+        ("POST", "/memory_rules", lambda p, b: a.save_model_rules(
+            p, b.get("rules"), reorganize_history=bool(_bool(b, "reorganize_history")))),
         ("POST", "/memory_rules/reset", lambda p, b: a.reset_model_rules(p)),
         ("GET", "/context_rules", lambda p, b: a.context_rules(p)),
-        ("POST", "/context_rules", lambda p, b: a.save_context_rules(p, b.get("rules"))),
+        ("POST", "/context_rules", lambda p, b: a.save_context_rules(
+            p, b.get("rules"), reorganize_history=bool(_bool(b, "reorganize_history")))),
         ("POST", "/context_rules/refresh", lambda p, b: a.reset_context_rules(p, keep_custom=True)),
         ("POST", "/context_rules/mcp", lambda p, b: a.refresh_mcp_rules(p)),
         ("POST", "/context_rules/reset", lambda p, b: a.reset_context_rules(p)),
@@ -632,7 +634,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/journal/projects/rename", lambda p, b: journal_projects.rename(
             s, p, _str(b, "id") or "", _str(b, "name") or "")),
         ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
-            p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"))),  # fmt: skip
+            p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"),
+            reorganize_history=bool(_bool(b, "reorganize_history")))),
         ("GET", "/transcription/failures", lambda p, b: a.failed_transcriptions(p)),
         ("POST", "/transcription/retry", lambda p, b: a.retry_transcription(p, _int(b, "audio_id"))),
         ("GET", "/organize", lambda p, b: a.organize_status(p)),

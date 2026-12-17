@@ -1,3 +1,4 @@
+import { SaveRulesButton } from "../console/SaveRulesButton";
 import { useState } from "react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
@@ -61,7 +62,7 @@ export function ContextRulesEditor() {
       ([key, text]) => (text ?? "").trim() !== (state.rules[key] ?? "").trim(),
     );
 
-  async function save() {
+  async function save(history: boolean) {
     if (!state) return;
     const touched = Object.keys(drafts);
     if (touched.some((key) => !drafts[key]?.trim())) {
@@ -76,10 +77,10 @@ export function ContextRulesEditor() {
     }
     setBusy(true);
     try {
-      const res = await apiPost<ContextRulesResponse>(endpoint, { rules });
+      const res = await apiPost<ContextRulesResponse>(endpoint, { rules, reorganize_history: history });
       setState(res);
       setDrafts({});
-      toast(t("材料整理规则已保存并立即生效"));
+      toast(t(history ? "规则已保存，已安排分批整理历史材料" : "整理规则已保存并立即生效"));
     } catch (error) {
       showError(error);
     } finally {
@@ -138,7 +139,7 @@ export function ContextRulesEditor() {
       ) : (
         <div className="space-y-3">
           <p className="m-0 text-sm text-[var(--text-muted)]">
-            {t("保存后在下一次整理材料时使用。如需恢复官方默认，可点「恢复仓库规则」。")}
+            {t("保存时可选择是否重新整理历史材料。")}
           </p>
           <label className="block space-y-1">
             <span className="text-sm">{t("规则类型")}</span>
@@ -179,9 +180,7 @@ export function ContextRulesEditor() {
             <Button disabled={busy || !!changed} onClick={() => void refresh("mcp")}>
               {label("更新 MCP 指引", "Update MCP guidance")}
             </Button>
-            <Button variant="primary" disabled={busy || !changed} onClick={() => void save()}>
-              {t("保存整理规则")}
-            </Button>
+            <SaveRulesButton disabled={busy || !changed} onSave={save} />
             <Button disabled={busy} onClick={() => void reset()}>
               {t("恢复仓库规则")}
             </Button>

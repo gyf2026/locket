@@ -10,7 +10,7 @@ import logging
 import re
 import threading
 from datetime import date, datetime, time, timedelta, tzinfo
-from typing import Any
+from typing import Any, Callable
 
 from .context.review import fact_feedback, transcript_feedback, transcript_proposals
 from .corrections import contains_term, normalized, unique_aliases
@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 SYSTEM_SOURCE = "locket"
 SUMMARY_JOB = "summarize"
 PROFILE_JOB = "profile"
+HISTORY_START = "1970-01-01T00:00:00+00:00"
 PROFILE_REVIEW_JOB = "profile_review"
 COMMITMENT_REVIEW_JOB = "commitment_review"
 RECENT_FOCUS_JOB = "recent_focus"
@@ -137,6 +138,33 @@ class Summarizer:
         self.ignore = ignore
         self.rules = rules if rules is not None else DEFAULT_MEMORY_RULES
         self.lock = threading.Lock()  # 定时整理和「立即整理」不同时调用模型
+        self.wake_history: Callable[[], None] | None = None
+
+    def queue_rule_history(self, sections: set[str]) -> None:
+        jobs = {"profile": PROFILE_REVIEW_JOB, "recent_focus": RECENT_FOCUS_JOB,
+                "commitments": COMMITMENT_REVIEW_JOB}
+        with self.store._tx() as c:
+            if "summary" in sections:
+                c.execute("""
+                    INSERT INTO summary_state(memory_id, revision)
+                    SELECT m.id, 1 FROM memories m JOIN sources src ON src.id = m.source_id
+                    LEFT JOIN summary_state st ON st.memory_id = m.id
+                    WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation')
+                      AND m.edited_at IS NULL AND (
+                        EXISTS (SELECT 1 FROM summary_segments l WHERE l.memory_id = m.id)
+                        OR (COALESCE(st.linked, 0) = 0 AND EXISTS (
+                            SELECT 1 FROM segments s WHERE s.started_at >= m.covers_from AND s.started_at < m.covers_to)))
+                    ON CONFLICT(memory_id) DO UPDATE SET revision = revision + 1
+                """)
+            for section in sections & jobs.keys():
+                # Keep the last successful result visible until the next review succeeds.
+                c.execute(
+                    "INSERT INTO jobs(name, last_run_at) VALUES (?, ?)"
+                    " ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at",
+                    (jobs[section], HISTORY_START),
+                )
+        if self.wake_history:
+            self.wake_history()
 
     def tick(self, now: datetime, *, run_reviews: bool = True) -> dict[str, int | None | bool]:
         """定时任务。正在手动整理时本轮跳过。"""
@@ -600,7 +628,7 @@ class Summarizer:
         self, start: datetime, now: datetime, material: list[MemoryItem],
         corrections: list[tuple[MemoryItem, str]],
     ) -> int | None:
-        result = self._write_profile(now, start, material, corrections)
+        result = self._write_profile(now, start, material, corrections, force=start == from_iso(HISTORY_START))
         if result is not None:
             self.store.set_job(PROFILE_REVIEW_JOB, now, "split-v1")
         return result

@@ -146,7 +146,7 @@ def organize_session_summaries(store: Store, chat: ChatClient, now: datetime) ->
                 )
 
 
-def organize_project_summaries(store: Store, chat: ChatClient, now: datetime, guidance: str = "") -> None:
+def organize_project_summaries(store: Store, chat: ChatClient, now: datetime, guidance: str = "") -> bool:
     """Summarize only the statements explicitly associated with each project."""
     rows = store._query(
         """
@@ -161,7 +161,8 @@ def organize_project_summaries(store: Store, chat: ChatClient, now: datetime, gu
         SELECT p.id, p.project_key, min(p.project) AS project, group_concat(p.statement, char(10)) AS report
         FROM project_items p LEFT JOIN ctx_agent_project_summaries summary
           ON summary.material_id = p.id AND summary.project_key = p.project_key
-        WHERE COALESCE(summary.summary, '') = '' AND COALESCE(summary.retry_at, '') <= ?
+        WHERE (COALESCE(summary.summary, '') = '' OR summary.retry_at <> '')
+          AND COALESCE(summary.retry_at, '') <= ?
         GROUP BY p.id, p.project_key ORDER BY max(p.occurred_at) DESC, p.id DESC, p.project_key LIMIT 2
         """,
         (to_iso(now),),
@@ -171,8 +172,10 @@ def organize_project_summaries(store: Store, chat: ChatClient, now: datetime, gu
         with store._tx() as conn:
             conn.execute(
                 "INSERT INTO ctx_agent_project_summaries(material_id, project_key, summary, retry_at)"
-                " SELECT id, ?, ?, ? FROM ctx_materials WHERE id = ?"
-                " ON CONFLICT(material_id, project_key) DO UPDATE SET summary = excluded.summary,"
-                " retry_at = excluded.retry_at WHERE ctx_agent_project_summaries.summary = ''",
+                " SELECT id, ?, ?, ? FROM ctx_materials WHERE id = ? AND organize_state = 'done'"
+                " ON CONFLICT(material_id, project_key) DO UPDATE SET"
+                " summary = COALESCE(NULLIF(excluded.summary, ''), ctx_agent_project_summaries.summary),"
+                " retry_at = excluded.retry_at",
                 (row["project_key"], summary, retry_at, row["id"]),
             )
+    return len(rows) == 2

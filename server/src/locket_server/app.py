@@ -394,6 +394,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     mcp_routes, mcp_session = http_routes(mcp, rt.store.verify_token, host=cfg.server.host)
 
     context_wake = asyncio.Event()
+    summary_wake = asyncio.Event()
+    review_wake = asyncio.Event()
     last_pending = None
 
     async def beat() -> None:
@@ -433,6 +435,10 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
 
     async def summarize() -> None:
         result = await database(rt.summarizer.tick, utcnow(), run_reviews=False)
+        if result["summaries"] and await database(rt.store.summary_refresh_count):
+            summary_wake.set()
+        else:
+            review_wake.set()
         if result["summaries"]:
             log.info("整理完成: 新摘要 %s 条", result["summaries"])
 
@@ -440,6 +446,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         if rt.context_organizer is not None:
             await database(sync_voice_memories, rt.service.context)
             ctx_res = await database(rt.context_organizer.tick, utcnow())
+            if ctx_res.get("organized") or ctx_res.get("failed"):
+                context_wake.set()
             if ctx_res.get("organized"):
                 log.info("上下文整理完成: %s 条材料", ctx_res["organized"])
 
@@ -505,6 +513,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         rt.admin.preparation.recover_startup()
         loop = asyncio.get_running_loop()
         rt.service.context.wake_organizer = lambda: loop.call_soon_threadsafe(context_wake.set)
+        rt.summarizer.wake_history = lambda: loop.call_soon_threadsafe(summary_wake.set)
+
         def periodic(seconds, fn, name, wake=None):
             return asyncio.create_task(_every(seconds, fn, name, rt.store, wake))
 
@@ -513,11 +523,11 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
 
         tasks = [
             periodic(HEARTBEAT_S, beat, "heartbeat"),
-            periodic(interval, summarize, "summarize"),
+            periodic(interval, summarize, "summarize", summary_wake),
             periodic(interval, organize_context, "context", context_wake),
             periodic(interval, organize_work, "work"),
             periodic(60, release_idle, "release-idle"),
-            periodic(60, review_journal, "review-journal"),
+            periodic(60, review_journal, "review-journal", review_wake),
             periodic(PURGE_EVERY_S, purge, "purge"),
             periodic(PURGE_EVERY_S, auto_backup, "backup"),
             periodic(60, prune_pairings, "pairing-cleanup"),

@@ -2933,7 +2933,7 @@ class AdminService:
         self._admin(p)
         return {"rules": self.rt.cfg.memory_rules, "custom": list(self.rt.cfg.custom_memory_rules)}
 
-    def save_model_rules(self, p: Principal, rules: object) -> dict[str, Any]:
+    def save_model_rules(self, p: Principal, rules: object, *, reorganize_history: bool = False) -> dict[str, Any]:
         self._admin(p)
         try:
             overrides = rule_overrides(rules)
@@ -2941,6 +2941,8 @@ class AdminService:
             raise InvalidInput(str(err)) from None
         saved = self.rt.cfg.custom_memory_rules | overrides
         self._patch(p, "save_model_rules", {"summarize.model_rules": json.dumps(saved, ensure_ascii=False)})
+        if reorganize_history:
+            self.rt.summarizer.queue_rule_history(set(overrides))
         return self.model_rules(p)
 
     def reset_model_rules(self, p: Principal) -> dict[str, Any]:
@@ -2965,7 +2967,7 @@ class AdminService:
         return {"rules": defaults | overrides, "custom": list(overrides), "defaults": defaults,
                 "mcp_version": current_mcp_rules(self.store)[1]}
 
-    def save_context_rules(self, p: Principal, rules: object) -> dict[str, Any]:
+    def save_context_rules(self, p: Principal, rules: object, *, reorganize_history: bool = False) -> dict[str, Any]:
         self._admin(p)
         try:
             overrides = context_rule_overrides(rules)
@@ -2976,6 +2978,8 @@ class AdminService:
         self.store.set_context_rules_signature(_rules_signature(self.rt.cfg.context_repository | self.rt.cfg.context_rule_overrides))
         if getattr(self.rt, "mcp_notifier", None) is not None:
             self.rt.mcp_notifier.notify_changed()
+        if reorganize_history:
+            self.rt.context_organizer.queue_rule_history(projects="project_guidance" in overrides)
         return self.context_rules(p)
 
     def refresh_mcp_rules(self, p: Principal) -> dict[str, Any]:
@@ -3030,6 +3034,7 @@ class AdminService:
         focus: str | None = None,
         ignore: str | None = None,
         window_gap_minutes: int | None = None,
+        *, reorganize_history: bool = False,
     ) -> dict[str, Any]:
         self._admin(p)
         changes: dict[str, Any] = {}
@@ -3052,7 +3057,10 @@ class AdminService:
             changes["summarize.window_gap_minutes"] = _int_in(window_gap_minutes, 5, 120, "分段静默间隔(分钟)")
         if not changes:
             raise InvalidInput("没有要修改的项")
-        return self._patch(p, "set_summarize_rules", changes, _detail(changes))
+        result = self._patch(p, "set_summarize_rules", changes, _detail(changes))
+        if reorganize_history:
+            self.rt.summarizer.queue_rule_history({"summary"})
+        return result
 
     # ---- 快照备份 ----
 

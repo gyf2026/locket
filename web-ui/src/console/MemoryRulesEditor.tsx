@@ -1,3 +1,4 @@
+import { SaveRulesButton } from "../console/SaveRulesButton";
 import { useState } from "react";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -41,7 +42,7 @@ export function MemoryRulesEditor() {
   const draft = state ? (drafts[section] ?? state.rules[section]) : "";
   const changed = state && Object.entries(drafts).some(([key, text]) => text.trim() !== state.rules[key as RuleKey]);
 
-  async function save() {
+  async function save(history: boolean) {
     if (!state) return;
     const touched = Object.keys(drafts) as RuleKey[];
     if (touched.some((key) => !drafts[key]?.trim())) {
@@ -52,9 +53,9 @@ export function MemoryRulesEditor() {
     const rules = Object.fromEntries(edited.map((key) => [key, drafts[key]?.trim()]));
     setBusy(true);
     try {
-      setState(await apiPost<RuleSettings>(endpoint, { rules }));
+      setState(await apiPost<RuleSettings>(endpoint, { rules, reorganize_history: history }));
       setDrafts({});
-      toast(t("整理规则已保存并立即生效"));
+      toast(t(history ? "规则已保存，已安排分批整理历史材料" : "整理规则已保存并立即生效"));
     } catch (error) {
       showError(error);
     } finally {
@@ -91,7 +92,7 @@ export function MemoryRulesEditor() {
       ) : (
         <div className="space-y-3">
           <p className="m-0 text-sm text-[var(--text-muted)]">
-            {t("保存后在下一次整理时使用。需要重整现有画像或近期关注时，可点击「立即整理」。")}
+            {t("保存时可选择是否重新整理历史材料。")}
           </p>
           <label className="block space-y-1">
             <span className="text-sm">{t("整理类型")}</span>
@@ -109,7 +110,7 @@ export function MemoryRulesEditor() {
             onChange={(event) => setDrafts({ ...drafts, [section]: event.target.value })}
           />
           <div className="flex flex-wrap gap-2">
-            <Button variant="primary" disabled={busy || !changed} onClick={() => void save()}>{t("保存整理规则")}</Button>
+            <SaveRulesButton disabled={busy || !changed} onSave={save} />
             <Button disabled={busy} onClick={() => void reset()}>{t("恢复仓库规则")}</Button>
           </div>
         </div>
