@@ -27,15 +27,15 @@ REPORT_KINDS = ("checkpoint", "turn", "digest", "handoff")
 SYNC_STATES = ("unconfigured", "awaiting_client", "active", "error")
 DEFAULT_HISTORY_BACKFILL_DAYS = 30
 MAX_HISTORY_BACKFILL_DAYS = 3650
-INSTRUCTIONS_VERSION = 4
+INSTRUCTIONS_VERSION = 5
 
 LOCAL_HISTORY_GUIDANCE = {
     "zh": "仅检查当前客户端已打开或记录且获授权的工作区与会话，包括其他盘符上的这些工作区。"
-          "只查看会话摘要和 git log --no-patch 的提交标题与时间。"
-          "用 report 提交简短的非涉密记录，event_at 填真实发生时间，沿用已有 topic_key。",
+          "按 instructions 核对可用的授权会话材料，Git 只看 git log --no-patch 提交标题与时间。"
+          "用 report 提交非涉密记录，轮次用 occurred_at，结构化事项用 event_at，沿用已有 topic_key。时间未知时勿编造。",
     "en": "Review only authorized workspaces and sessions opened or recorded by this client, including its workspaces on other drives. "
-          "Read session summaries and commit titles and times from git log --no-patch. "
-          "Use report for brief non-sensitive records, with the actual event time as event_at and any existing topic_key.",
+          "Check authorized chat evidence per instructions. Limit Git to commit titles and times from git log --no-patch. "
+          "Use report for non-sensitive records. Use occurred_at for turns and event_at for items when known. Reuse existing topic_key values.",
 }
 
 REPORTING_RULES_VERSION = DEFAULT_MCP_VERSION
@@ -680,10 +680,15 @@ def compute_pending_actions(
             )
         else:
             history = (
-                "Review each conversation. Report concise authorized facts per chat with report_kind=conversation, "
+                "Review each conversation. Report authorized material per chat with report_kind=conversation, "
                 "session_title and a stable session_id when available. "
-                if en else "逐个检查对话，按会话补报授权范围内的摘要，report_kind=conversation，"
+                if en else "逐个检查对话，按会话补报授权材料，report_kind=conversation，"
                 "附 session_title 和可用的稳定 session_id。"
+            )
+        if not project_restricted and "memory" in write_scopes:
+            history += (
+                "Follow instructions for each available turn. Label compressed or session summaries when originals are lost. "
+                if en else "按 instructions 逐轮补报，可追溯的用户输入按长度处理，原文丢失时标明压缩或会话摘要来源。"
             )
         if not project_restricted and "memory" not in write_scopes:
             history += (
@@ -698,8 +703,8 @@ def compute_pending_actions(
                 "将用户要求与已验证进展分条记录，与会话去重。"
             )
         history += (
-            "Use reporting_guidance. Never upload transcripts, secrets or source code. Check each result. "
-            if en else "遵循 reporting_guidance，禁止上传对话原文、密钥和源码，逐条检查结果。"
+            "Use reporting_guidance. Never upload entire transcripts, secrets or source code. Check each result. "
+            if en else "遵循 reporting_guidance，禁止上传包含双方发言的完整对话原文、密钥和源码，逐条检查结果。"
         )
         actions.append(
             {
@@ -729,7 +734,9 @@ def compute_pending_actions(
             }
         )
 
-    can_schedule = effective_scopes is None or "work:write" in effective_scopes
+    can_schedule = effective_scopes is None or "work" in plan["write_scopes"] or (
+        not project_restricted and "memory" in plan["write_scopes"]
+    )
     want_sched = can_schedule and bool(sync_cfg.get("sync_scheduled"))
     times = list(sync_cfg.get("schedule_times") or ["12:00", "18:00"])
     confirmed_at = sync_cfg.get("schedule_confirmed_at")
@@ -738,13 +745,13 @@ def compute_pending_actions(
     schedule_instructions = (
         "If onboarding already authorized sync, configure the task using this client's scheduler. Otherwise ask for authorization. "
         "On each run, call get_my_permissions to verify the principal and check that scheduled sync remains authorized. "
-        f"Backfill missing authorized work progress since sync_policy.recommended_since. {LOCAL_HISTORY_GUIDANCE['en']} "
+        f"Follow instructions to backfill missing authorized turns or work progress since sync_policy.recommended_since. {LOCAL_HISTORY_GUIDANCE['en']} "
         "Call ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) only after the task is saved. "
         "If the client has no scheduler, leave this action pending and report the limitation."
         if en else
         "如果用户已在接入消息中授权执行已开启的同步策略，就用客户端自己的调度功能配置任务；否则先征得授权。"
         "每次运行先调用 get_my_permissions，核对身份并确认定时同步仍开启且有权限。"
-        f"按 sync_policy.recommended_since 补报遗漏的授权进展。{LOCAL_HISTORY_GUIDANCE['zh']}"
+        f"从 sync_policy.recommended_since 起，按 instructions 补报遗漏的授权轮次或进展。{LOCAL_HISTORY_GUIDANCE['zh']}"
         "确认任务已保存后，才调用 ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...)。"
         "如果客户端不支持定时任务，保留此待办并说明原因。"
     )
@@ -783,8 +790,8 @@ def compute_pending_actions(
             reason = "Locket has turned off scheduled summary sync. " if en else "Locket 后台已关闭定时汇总同步。"
         else:
             reason = (
-                "This connection no longer has work:write for scheduled summary sync. "
-                if en else "此接入已失去定时汇总所需的 work:write 权限。"
+                "This connection no longer has work:write or unrestricted memory:write for scheduled sync. "
+                if en else "此接入已失去定时同步所需的 work:write 或不限项目的 memory:write 权限。"
             )
         actions.append(
             {

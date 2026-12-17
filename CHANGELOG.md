@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.18] - 2026-12-17
+
+- Report chat and task turns through MCP. With memory write access and no project restriction, original user messages up to 500 characters can be stored and sent to the configured organizer. Longer messages use structured summaries. Agent replies are summarized in up to 200 characters.
+- Mark compressed or session-only history, deduplicate retries by session and message ID, and support incremental turn and scheduled reporting for memory-only connections.
+
 ## [1.7.17] - 2026-12-17
 
 - Choose whether saved organization rules apply only to future runs or also reprocess history in batches. Manually edited summaries and ignored materials are preserved.

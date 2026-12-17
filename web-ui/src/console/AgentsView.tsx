@@ -168,13 +168,13 @@ function isHighRiskScope(scope: string): boolean {
 }
 
 function clampSyncPolicyWithScopes(policy: SyncPolicy, scopes: string[]): SyncPolicy {
-  const canWorkWrite = scopes.includes("work:write") || scopes.includes("write") || scopes.includes("owner");
+  const canSync = scopes.includes("memory:write") || scopes.includes("work:write") || scopes.includes("write") || scopes.includes("owner");
   const canProfileWrite =
     scopes.includes("profile:write") || scopes.includes("write") || scopes.includes("owner");
   return {
     ...policy,
-    sync_on_turn: canWorkWrite ? policy.sync_on_turn : false,
-    sync_scheduled: canWorkWrite ? policy.sync_scheduled : false,
+    sync_on_turn: canSync ? policy.sync_on_turn : false,
+    sync_scheduled: canSync ? policy.sync_scheduled : false,
     sync_profile_auto: canProfileWrite ? policy.sync_profile_auto : false,
     schedule_times: policy.schedule_times.length > 0 ? policy.schedule_times : ["12:00", "18:00"],
   };
@@ -263,12 +263,14 @@ function AgentPermissions({ scopes, managerScopes, onChange }: {
 
 function SyncPolicyEditor({
   scopes,
+  projectLimited,
   policy,
   isCloudLlm,
   onChange,
 }: {
   scopes: string[];
   policy: SyncPolicy;
+  projectLimited: boolean;
   isCloudLlm: boolean;
   onChange: (next: SyncPolicy) => void;
 }) {
@@ -277,6 +279,7 @@ function SyncPolicyEditor({
 
   const hasWorkWrite =
     scopes.includes("work:write") || scopes.includes("write") || scopes.includes("owner");
+  const canSync = hasWorkWrite || (!projectLimited && scopes.includes("memory:write"));
   const hasProfileWrite =
     scopes.includes("profile:write") || scopes.includes("write") || scopes.includes("owner");
   const canBackfill = hasWorkWrite || hasProfileWrite ||
@@ -311,6 +314,11 @@ function SyncPolicyEditor({
       </div>
 
       <div className="space-y-2">
+        {!projectLimited && (scopes.includes("memory:write") || scopes.includes("write")) && (
+          <p className="m-0 text-xs text-[var(--text-muted)]">
+            {t("每轮用户输入不超过 500 字时上报原文，超过时分项整理。Agent 回复概括到 200 字以内。历史原文不可用时只报可追溯的摘要。")}
+          </p>
+        )}
         {canBackfill && (
           <label className="flex items-center gap-2 text-xs">
             <span>{t("本地历史补报天数")}</span>
@@ -337,23 +345,23 @@ function SyncPolicyEditor({
           </label>
         )}
         <CheckboxRow
-          disabled={!hasWorkWrite}
-          disabledReason={t("需先勾选 work:write")}
-          checked={hasWorkWrite && policy.sync_on_turn}
+          disabled={!canSync}
+          disabledReason={t("需开启项目上报或不限项目的会话上报")}
+          checked={canSync && policy.sync_on_turn}
           onChange={(checked) => onChange({ ...policy, sync_on_turn: checked })}
-          label={t("每轮结束时分条记录新增的用户要求和实际进展（需 work:write）")}
+          label={t("每轮结束时按授权上报本轮对话或新增项目进展")}
         />
 
         <div className="space-y-1.5">
           <CheckboxRow
-            disabled={!hasWorkWrite}
-            disabledReason={t("需先勾选 work:write")}
-            checked={hasWorkWrite && policy.sync_scheduled}
+            disabled={!canSync}
+            disabledReason={t("需开启项目上报或不限项目的会话上报")}
+            checked={canSync && policy.sync_scheduled}
             onChange={(checked) => onChange({ ...policy, sync_scheduled: checked })}
-            label={t("定时汇总补漏（默认 12:00, 18:00，可编辑时间列表，需 work:write）")}
+            label={t("定时补报遗漏的对话或进展（默认 12:00、18:00，可编辑）")}
           />
 
-          {hasWorkWrite && policy.sync_scheduled && (
+          {canSync && policy.sync_scheduled && (
             <div className="ml-5 flex flex-wrap items-center gap-1.5">
               {policy.schedule_times.map((tm) => (
                 <span
@@ -406,7 +414,7 @@ function SyncPolicyEditor({
       {isCloudLlm && (
         <Banner tone="warn" className="text-xs">
           {t(
-            "云端整理模型会收到待整理的用户要求、纠正和 Agent 进展。请勿上报敏感原文。",
+            "云端整理模型会收到待整理的材料，可能包含用户输入原文。请勿上报敏感原文。",
           )}
         </Banner>
       )}
@@ -423,7 +431,7 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
     profile: t("画像"),
     work: t("项目"),
     commitments: t("待办"),
-    memory: t("会话摘要与日常记忆"),
+    memory: t("会话与日常记忆"),
     transcript: t("原始转写"),
   };
   const hasLegacyRead = scopes.includes("read");
@@ -907,12 +915,12 @@ export function AgentsView({ live }: AgentsViewProps) {
         : projectId
         ? label(`首次同步仅补报最近 ${historyDays} 天的授权项目事项，不传会话摘要或标题。`, `Initial sync covers authorized project facts from the last ${historyDays} days without chat summaries or titles.`)
         : canReportWork && scopes.includes("memory:write")
-        ? label(`首次同步将按授权补报最近 ${historyDays} 天的对话摘要和有实际进展的项目，包括进行中的项目。与已有记录去重，不上传对话原文。`,
-          `Initial sync covers authorized chat summaries and project progress from the last ${historyDays} days, including ongoing work. Skip duplicates and raw transcripts.`)
+        ? label(`首次同步将按授权补报最近 ${historyDays} 天的对话轮次和有实际进展的项目，包括进行中的项目。后续只补报缺失内容。`,
+          `Initial sync covers authorized chat turns and project progress from the last ${historyDays} days, including ongoing work. Skip duplicates.`)
         : canReportWork
         ? label(`首次同步补报最近 ${historyDays} 天的项目进展和授权事项，可带会话标题，不传自由文本摘要。`, `Initial sync covers project progress and authorized facts from the last ${historyDays} days. Chat titles may be included, but no free-text summaries.`)
         : scopes.includes("memory:write")
-        ? label(`首次同步补报最近 ${historyDays} 天的会话摘要和授权事项，不含项目进展或对话原文。`, `Initial sync covers chat summaries and authorized facts from the last ${historyDays} days without project progress or raw chats.`)
+        ? label(`首次同步补报最近 ${historyDays} 天的对话轮次和授权事项，不含项目进展。`, `Initial sync covers chat turns and authorized facts from the last ${historyDays} days without project progress.`)
         : label(`首次同步只补报最近 ${historyDays} 天对话中的授权事项。项目进展需要项目写入权限。`,
           `Only authorized facts from the last ${historyDays} days of chats are backfilled. Project progress requires work write access.`)}
       {projectId && (scopes.includes("profile:write") || scopes.includes("write")) &&
@@ -962,6 +970,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       )}
       <SyncPolicyEditor
         scopes={scopes}
+        projectLimited={!!projectId}
         policy={syncPolicy}
         isCloudLlm={isCloudLlm}
         onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
@@ -2339,6 +2348,7 @@ export function AgentsView({ live }: AgentsViewProps) {
             )}
             <SyncPolicyEditor
               scopes={editingScopes}
+              projectLimited={editAccess?.projects != null}
               policy={editingSyncPolicy}
               isCloudLlm={Boolean(editingDetail?.llm_is_cloud ?? isCloudLlm)}
               onChange={(next) => {

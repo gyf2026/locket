@@ -482,3 +482,15 @@ def test_voice_dedup_is_per_input_and_organizer_gets_distinct_ids(svc):
     metadata = [json.loads(call[1]["content"].split("来源: ")[-1].splitlines()[0]) for call in chat.calls]
     assert {m["label"] for m in metadata} == {"windows-desk", "phone-home"}
     assert len({m["id"] for m in metadata}) == 2
+
+
+def test_turn_with_work_fact_keeps_user_input_private_from_work_only_reader(svc):
+    result = svc.report(A, report_kind="conversation", session_title="进度核对",
+                        turn={"source": "original", "user": "请核对进度，晚饭后再联系我", "reply": "结果：发布完成"},
+                        items=[{"type": "progress", "statement": "发布完成"}])
+    chat = FakeChat({"items": [{"type": "progress", "statement": "发布完成", "snippet": "发布完成"}]})
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    reader = Principal("work-reader", frozenset({"work:read"}))
+    evidence = svc.get_evidence(reader, result["material_id"])
+    assert evidence["redacted"] and not evidence["snippets"] and "body" not in evidence
+    assert "晚饭后" in svc.get_evidence(A, result["material_id"])["body"]

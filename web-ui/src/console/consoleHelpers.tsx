@@ -176,8 +176,8 @@ export function scopeLabel(id: string, t: TranslateFn): string {
     "work:write": t("项目进展:写"),
     "commitments:read": t("待办决定:读"),
     "commitments:write": t("待办决定:写"),
-    "memory:read": t("会话摘要与日常记忆:查询"),
-    "memory:write": t("会话摘要与日常记忆:上报"),
+    "memory:read": t("会话与日常记忆:查询"),
+    "memory:write": t("会话与日常记忆:上报"),
     "transcript:read": t("原始转写:读"),
     "transcript:write": t("原始转写:写"),
     "delete:own": t("仅删自己创建的记录"),
@@ -194,7 +194,7 @@ export function categoryLabel(cat: InfoCategory, t: TranslateFn): { title: strin
     profile: { title: t("画像与偏好"), hint: t("长期画像、技术栈、工作流偏好") },
     work: { title: t("项目与工作进展"), hint: t("读取近期关注和项目进展，或上报工作记录") },
     commitments: { title: t("待办与决定"), hint: t("待办事项、承诺与决定核销") },
-    memory: { title: t("会话摘要与日常记忆"), hint: t("整理摘要、交谈记忆与观察笔记") },
+    memory: { title: t("会话与日常记忆"), hint: t("会话上报可含用户原文，另含日常记忆与观察笔记") },
     transcript: { title: t("原始转写"), hint: t("查询原始转写") },
   };
   return map[cat];

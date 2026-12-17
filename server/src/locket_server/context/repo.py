@@ -76,7 +76,7 @@ class ContextRepo:
     def insert_material(
         c: sqlite3.Connection, *, source_type: str, source_client: str, token_name: str,
         occurred_at: datetime, received_at: datetime, sensitivity: str, body: str, organize_pending: bool,
-        dedup_extra: str = "", granted_scopes: str = "[]", reported_items: str = "[]",
+        dedup_extra: str = "", granted_scopes: str = "[]", reported_items: str = "[]", turn_key: str = "",
     ) -> tuple[int, bool]:
         """返回 (id, 是否新建)。相同令牌、事件时间、正文视为重复上报,返回已有 id。"""
         occ = to_iso(occurred_at)
@@ -85,8 +85,11 @@ class ContextRepo:
         c.execute("INSERT OR IGNORE INTO ctx_sources(kind,source_key) VALUES (?,?)", (source_type, key))
         source_id = c.execute("SELECT id FROM ctx_sources WHERE kind=? AND source_key=?",
                               (source_type, key)).fetchone()[0]
-        h = content_hash(f"source:{source_id}", occ, body, dedup_extra)
-        legacy = content_hash(token_name, occ, body, dedup_extra)
+        if turn_key:
+            h = legacy = content_hash(f"turn:{source_id}", "", turn_key)
+        else:
+            h = content_hash(f"source:{source_id}", occ, body, dedup_extra)
+            legacy = content_hash(token_name, occ, body, dedup_extra)
         row = c.execute(
             "SELECT id FROM ctx_materials WHERE content_hash IN (?,?) AND source_type=?"
             " AND token_name=? AND (? != 'voice' OR source_client=?)",

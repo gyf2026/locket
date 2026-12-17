@@ -525,3 +525,55 @@ def test_first_backfill_describes_chats_progress_and_project_boundaries(store: S
     reader = replace(writer, scopes=frozenset({"work:read"}))
     policy = service.get_my_permissions(reader)
     assert not policy["pending_actions"] and "report" not in policy["allowed_tools"]
+
+
+async def test_turn_reporting_and_memory_only_catchup(store: Store) -> None:
+    token = store.add_token("turn-agent", ["memory:write"], client="codex")
+    store.upsert_sync_config("turn-agent", sync_scheduled=True, sync_on_turn=True)
+    service = MemoryService(store, SH, now_fn=lambda: NOW)
+    async with Client(build_mcp(service, store.verify_token, stdio_token=token)) as client:
+        policy = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
+        assert policy["sync_policy"]["sync_on_turn"] and policy["sync_policy"]["sync_scheduled"]
+        assert all(k in policy["instructions"] for k in ("500", "200", "turn.id", "compressed", "建议本地"))
+        actions = {a["type"]: a for a in policy["pending_actions"]}
+        assert "configure_schedule" in actions
+        assert "逐轮补报" in actions["initial_history_backfill"]["message"]
+        assert "只查看会话摘要" not in str(actions)
+        receipt = _payload(await client.call_tool("ack_sync_status", {
+            "mode": "scheduled", "schedule_confirmed": True, "applied_schedule_times": ["12:00", "18:00"],
+        }))
+        assert receipt["applied_sync_scheduled"]
+        base = dict(report_kind="conversation", session_id="chat-a", session_title="发布计划")
+        turn = dict(source="original", id="m1", user="好" * 500, reply="结" * 200)
+        first = _payload(await client.call_tool("report", dict(base, turn=turn)))
+        assert not first["duplicate"]
+        retry = _payload(await client.call_tool("report", dict(base, turn=turn, occurred_at=T0.isoformat())))
+        assert retry["duplicate"] and retry["material_id"] == first["material_id"]
+        assert not _payload(await client.call_tool("report", dict(base, turn=turn, session_id="chat-b")))["duplicate"]
+        for invalid in (dict(turn, user="新消息"), dict(turn, id="m2", user="字" * 501),
+                        dict(turn, id="m3", reply="字" * 201), dict(turn, source="session"),
+                        dict(source="fake", user="无来源")):
+            assert (await client.call_tool("report", dict(base, turn=invalid))).is_error
+        assert (await client.call_tool("report", dict(base, turn=turn, text="重复"))).is_error
+        for content in (dict(source="structured", user="要求：保留证据。条件：已授权。", reply="结果：已验证"),
+                        dict(source="compressed", summary="只能核对压缩后的历史"),
+                        dict(source="session", summary="只有会话摘要")):
+            result = _payload(await client.call_tool("report", dict(base, turn=content)))
+            row = store._query("SELECT body FROM ctx_materials WHERE id=?", (result["material_id"],))[0]
+            assert json.loads(row[0]) == {"turn": content}
+        secret = dict(source="original", user="Bearer abcdefghijklmnopqrstuvwxyz0123456789")
+        result = _payload(await client.call_tool("report", dict(base, turn=secret)))
+        body = store._query("SELECT body FROM ctx_materials WHERE id=?", (result["material_id"],))[0][0]
+        assert "abcdefghijk" not in body and "REDACTED" in body
+
+
+def test_turn_policy_is_permission_scoped(store: Store) -> None:
+    from locket_server.service import PermissionDenied
+
+    service = MemoryService(store, SH, now_fn=lambda: NOW)
+    p = Principal("writer", frozenset({"memory:write"}))
+    assert "turn.source=original" in service.get_my_permissions(p, lang="en")["instructions"]
+    for limited in (replace(p, projects={"1": "write"}), replace(p, scopes=frozenset({"work:write"}))):
+        assert "turn.source=original" not in service.get_my_permissions(limited, lang="en")["instructions"]
+        with pytest.raises(PermissionDenied):
+            service.context.report(limited, report_kind="conversation", turn={"source": "original", "user": "你好"})

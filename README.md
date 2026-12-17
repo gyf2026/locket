@@ -79,7 +79,7 @@ Project handoffs can include authorized evidence and clues about commitments, pr
 ### Connect an agent without recording
 
 1. Install the core service with the [native installer](#native-backend-installer) or [from source](#backend-install-from-source-git). Configure a local or approved cloud language model for memory organization and summaries. Recording components are optional.
-2. Grant each agent its own permissions. The console defaults to report-only for new connections. Chat summaries and daily memories share one grant, separate from project progress. The tool list follows current grants and puts common tools first. Check identity and sync policy with `get_my_permissions`. Use `get_handoff` when resuming a project.
+2. Grant each agent its own permissions. The console defaults to report-only for new connections. Chat turns and daily memories share a grant separate from project progress. Reports may include original user messages. The tool list follows current grants and puts common tools first. Check identity and sync policy with `get_my_permissions`. Use `get_handoff` when resuming a project.
 3. When authorized, use separate `report` items for user requirements and actual progress. `pending` confirms receipt. `organizer_model` reports the latest extraction status. Existing facts remain readable if inference fails.
 
 Owners can select or create a project when creating a connection. Edit a connection to check successful calls under the current grant. If a stdio report returns `waiting_for=serve`, check the background service before doing anything else. The report is already stored.
@@ -220,7 +220,7 @@ Without a browser (e.g., Docker), manage connections via CLI (`docker compose ex
 
 1. **First connection.** Agents read on demand by default. If a connection has `sync:initial` or `admin` and receives an `initial_full_sync` action, the Agent pulls baseline data within its granted read scopes.
 2. **Confirm transition**: Once finished, the Agent calls `ack_sync_status(mode="initial_full", initial_sync_completed=True)` so Locket records `initial_sync_completed_at`, `initial_sync_scopes`, and baseline `last_sync_cursor` (shown as **Incremental sync** in the console).
-3. **Local history backfill.** The separate `initial_history_backfill` action lists the configured time window and authorized write categories. Set the number of days when creating or editing the connection (default 30). Review locally completed items and report missing non-sensitive summaries. Confirm completion with `ack_sync_status(mode="initial_history_backfill")`.
+3. **Local history backfill.** The separate `initial_history_backfill` action lists the configured time window and authorized write categories. Set the number of days when creating or editing the connection (default 30). With unrestricted `memory:write`, report missing turns. Preserve original user messages up to 500 characters, structure longer inputs and summarize Agent replies in up to 200 characters. Label compressed context and session summaries when originals are unavailable. Confirm completion with `ack_sync_status(mode="initial_history_backfill")`.
 4. **Incremental sync.** Follow `sync_policy` and its `recommended_since` window. When a tool returns `_locket_update`, refresh `instructions` and `pending_actions`. The connected client handles scheduling and acknowledges completed actions.
 
 ### Token lifecycle, console password, backups & encryption

@@ -40,6 +40,32 @@ STATUS_TYPES = frozenset({"goal", "progress", "decision", "blocker", "next", "to
 _TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
 
 
+def _turn_body(turn: dict[str, Any]) -> tuple[str, str]:
+    """Keep provenance in the material itself, including when only a digest survives."""
+    if not isinstance(turn, dict):
+        raise InvalidInput("turn 必须是对象")
+    source = turn.get("source")
+    if source not in ("original", "structured", "compressed", "session"):
+        raise InvalidInput("turn.source 必须是 original、structured、compressed 或 session")
+    digest = source in ("compressed", "session")
+    key = "summary" if digest else "user"
+    allowed = {"source", "id", key} if digest else {"source", "id", key, "reply"}
+    if turn.keys() - allowed or any(not isinstance(v, str) for v in turn.values()):
+        raise InvalidInput("turn 字段无效，请按来源提交字符串字段")
+    content = turn.get(key, "")
+    if not content.strip():
+        raise InvalidInput(f"turn.{key} 不能为空")
+    if source == "original" and len(content) > 500:
+        raise InvalidInput("超过 500 字的用户输入请结构化整理后用 structured 提交")
+    if len(turn.get("reply", "")) > 200:
+        raise InvalidInput("turn.reply 请结构化概括到 200 字以内")
+    mid = turn.get("id", "").strip()
+    if len(mid) > 200:
+        raise InvalidInput("turn.id 最多 200 个字符")
+    data = {k: sanitize_text(v)[0] for k, v in turn.items() if k != "id"}
+    return json.dumps({"turn": data}, ensure_ascii=False, sort_keys=True), mid
+
+
 def _similarity(a: str, b: str) -> float:
     """max(difflib 归一化相似度, token Jaccard)。"""
     na, nb = norm(a), norm(b)
@@ -209,11 +235,19 @@ class ContextService:
         session_id: str = "",
         session_title: str = "",
         report_kind: str = "general",
+        turn: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """普通上报待整理，项目受限的结构化上报直接写为提议。
 
         上报时记录该令牌此刻的 effective scopes 快照(granted_scopes),作为整理阶段的写上限。
         """
+        turn_id = ""
+        if turn is not None:
+            if p.projects is not None or not has_scope(p, "memory:write"):
+                raise PermissionDenied("逐轮上报需要不限项目的 memory:write 权限")
+            if text.strip() or source_type != "agent" or report_kind != "conversation":
+                raise InvalidInput("turn 仅用于 conversation，不能同时传 text")
+            text, turn_id = _turn_body(turn)
         items = items or []
         if not items and not text.strip():
             raise InvalidInput("items 和 text 至少提供一个")
@@ -323,7 +357,7 @@ class ContextService:
         # items 以 "[type] statement"(附实体线索)形式拼入材料正文,作为整理模型的强提示。
         body_parts = [self._item_hint(it) for it in accepted]
         if text.strip():
-            clean_text, _ = sanitize_text(text.strip())
+            clean_text = text if turn is not None else sanitize_text(text.strip())[0]
             body_parts.append(clean_text)
         body = "\n".join(body_parts)
         mat_sens = "sensitive" if sensitivity == "sensitive" or any(
@@ -346,17 +380,25 @@ class ContextService:
             dedup_extra = "project-bound:" + dedup_extra
         if is_conversation:
             dedup_extra = json.dumps([session_id, dedup_extra], ensure_ascii=False)
+        # Stable client message IDs survive retries even when the original timestamp is unavailable.
+        turn_key = ""
+        if turn_id and session_id:
+            turn_key = json.dumps([session_id, turn_id], ensure_ascii=False)
         with self.store._tx() as c:
             mid, created = self.repo.insert_material(
                 c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
                 received_at=now, sensitivity=mat_sens, body=body, organize_pending=p.projects is None,
                 dedup_extra=dedup_extra, granted_scopes=granted_scopes,
-                reported_items=reported_items,
+                reported_items=reported_items, turn_key=turn_key,
             )
             if not created:
                 saved = c.execute(
-                    "SELECT received_at, organize_state FROM ctx_materials WHERE id=?", (mid,)
+                    "SELECT received_at, organize_state, body, reported_items, sensitivity FROM ctx_materials WHERE id=?", (mid,)
                 ).fetchone()
+                if turn_key and (saved["body"], saved["reported_items"], saved["sensitivity"]) != (
+                    body, reported_items, mat_sens,
+                ):
+                    raise InvalidInput("该会话的 turn.id 已用于不同内容，请核对上报记录，勿覆盖历史")
                 if saved["organize_state"] != "pending":
                     feedback.pop("waiting_for", None)
                 for result in items_out:
@@ -1294,17 +1336,20 @@ class ContextService:
         if not all_ids or not visible:
             raise NotFound("没有找到可见的依据")
         visible_ids = [int(r["id"]) for r in visible]
+        # A work fact alone must never grant access to its attached chat turn.
+        is_turn = mat["source_type"] == "agent" and mat["body"].rsplit("\n", 1)[-1].startswith('{"turn":')
+        hide_source = vis.bounded or (is_turn and "memory" not in vis.categories)
         out: dict[str, Any] = {
             "material_id": int(mat["id"]), "source_type": mat["source_type"], "source_client": mat["source_client"],
             "occurred_at": self._ts(mat["occurred_at"]), "received_at": self._ts(mat["received_at"]),
             "organize_state": mat["organize_state"], "sensitivity": mat["sensitivity"],
             "fact_ids": visible_ids,
-            "snippets": [] if vis.bounded else [
+            "snippets": [] if hide_source else [
                 {"fact_id": int(r["id"]), "snippet": r["snippet"] or ""} for r in visible
             ],
         }
         # 只有全部事实都可见时才回完整 body;否则绝不回整段混合正文。
-        if not vis.bounded and len(visible_ids) == len(all_ids):
+        if not hide_source and len(visible_ids) == len(all_ids):
             out["body"] = mat["body"]
         else:
             out["redacted"] = True

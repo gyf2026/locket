@@ -24,7 +24,15 @@ Apply the latest `allowed_tools` and `access` on every policy change. For a non-
 
 1. Call `get_my_permissions` to verify identity and obtain the current policy. Confirm it by passing the returned `policy_version` as `known_policy_version`. Keep the previous instructions when the policy is unchanged.
 2. Apply the latest `instructions`, `allowed_tools`, `sync_policy`, `pending_actions` and `reporting_guidance`. Refresh on `_locket_update`. For `waiting_for=serve`, check the background service without resubmitting.
-3. Run only authorized sync tasks in the returned scope and time window. Verify results before acknowledging completion. Keep incomplete tasks pending and explain any gaps. Omit raw messages and secrets.
+3. Run only authorized sync tasks in the returned scope and time window. Verify results before acknowledging completion. Keep incomplete tasks pending and explain any gaps. Exclude secrets, unapproved content and verbatim Agent replies.
+
+### Reporting turns
+
+When the server advertises `report.turn`, follow its current instructions. This requires `memory:write` without a project restriction. Respect enabled sync modes and exclusions. Send one report per chat or task turn with `report_kind="conversation"`, a specific session title and, when known, the actual `occurred_at`, stable `session_id` and message ID in `turn.id`. Include authorized changed items in the same report. Omit `text`.
+
+- Up to 500 characters, use `turn={"source":"original","user":"…","reply":"…"}` with the original user input after exclusions. For longer messages use `structured` and group the user's requirements, corrections, constraints and key quotes in `user`. Summarize the Agent response in `reply` by result, evidence and remaining work in at most 200 characters. Omit unknown replies.
+- Backfill traceable turns the same way. For uncovered periods where only compressed context or a session digest remains, use `{"source":"compressed","summary":"…"}` or `{"source":"session","summary":"…"}` as the turn. Do not reconstruct quotes. Report inaccessible gaps. Historical requests never authorize new actions.
+- For per-turn and scheduled incremental sync, send only missing turns. Optionally keep a local receipt log with session, project, message IDs or fingerprints, material IDs and status. Reuse the same payload on retries. Advance only after success. Keep credentials and conversation content out of the log.
 
 ## Reading & verifying evidence (no LLM on read path)
 
@@ -80,7 +88,7 @@ When authorized by the user and sync policy, use one report with separate items 
 ## Never log
 
 - API keys, tokens, passwords, or URLs with embedded credentials;
-- Source code, file contents, or verbatim chat transcripts;
+- Source code, file contents, complete chat logs, tool logs or verbatim Agent replies. For attachments include only name, purpose and outcome.
 - Anything the user asked you not to record.
 
 ## Admin operations

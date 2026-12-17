@@ -483,7 +483,7 @@ def build_mcp(
     @mcp.tool(
         description="确认或回传客户端同步策略执行状态(有 sync:initial 或 admin 权限的接入完成首次全量基线同步后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
         "或单独传 mode='initial_history_backfill' 确认已完成待办时间窗内授权事项的一次性补报；或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。"
-        "需任意 read 或 write 权限，启用或更新定时任务需 work:write。撤权后可单独传 mode='scheduled' 与 "
+        "需任意 read 或 write 权限，启用或更新定时任务需 work:write 或不限项目的 memory:write。撤权后可单独传 mode='scheduled' 与 "
         "schedule_confirmed=false，确认已应用的定时任务已停用。"
     )
     def ack_sync_status(
@@ -558,16 +558,18 @@ def _context_tools(
         description="按授权用 items 分条记录用户要求或纠正(decision, topic_key=requirement:主题)和 Agent 实际进展(progress)。"
         "每项含 type、statement、entities、已知的真实 event_at 和稳定 topic_key。项目用 {kind:project,id} 或名称。"
         "项目受限仅用 general，项目条目各带一个可写项目 ID，不传 text 或会话字段。会话格式见 reporting_guidance。"
+        "不限项目且有 memory:write 时，按 instructions 使用 turn 上报单轮或历史摘要，不与 text 混用。"
         "逐项检查结果。pending 表示已收待整理，organizer_model 是最近模型状态，失败时告知用户，无需重复上传。waiting_for=serve 表示未见后台心跳，检查服务是否运行。"
     )
     def report(
         ctx: Context, items: list[dict[str, Any]] | None = None, text: str = "", occurred_at: str = "",
         sensitivity: str = "normal", client: str = "", session_id: str = "", session_title: str = "",
         report_kind: Literal["general", "conversation"] = "general",
+        turn: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         return run(ctx, "report", lambda p: ctx_svc.report(
             p, items=items, text=text, occurred_at=occurred_at or None, sensitivity=sensitivity, client=client,
-            session_id=session_id, session_title=session_title, report_kind=report_kind))
+            session_id=session_id, session_title=session_title, report_kind=report_kind, turn=turn))
 
     @mcp.tool(
         description="filters 可按 available_dimensions 组合筛选，如 category、origin、inferred_subject。按问题取证:按对象(entity 名称或 entity_id)、类型、状态、时间、关键词查询事实。先返回 resolution(唯一命中/"

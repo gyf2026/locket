@@ -579,7 +579,18 @@ def _prompt_zh(
             f"- 用 `report` 上报结构化 `items`，本令牌可写的 `type` 为 {', '.join(writable_types)}。填写 `statement`、`entities`、真实发生时间 `event_at`（不得晚于现在，未来约定写 `due_at`）和稳定标识 `topic_key`。逐项检查结果。organizer_model 是最近一次整理模型状态，failed 或 not_configured 时简告用户，已收件不用重发，已有事实仍可查。普通上报 pending 表示待整理，项目受限的新条目直接成为 `proposed`（未确认）。"
         )
         if can_memory_write and not project_limited:
-            lines.append("- 有 `memory:write` 时，也可用 `report(text=...)` 提交待后台整理的摘要。")
+            lines.append(
+                "- 每个对话或任务按轮调用 report(report_kind='conversation', turn=...)，能确定时传真实 occurred_at、"
+                "稳定 session_id 和 turn.id（消息 ID）。turn.source=original 时 user 填不超过 500 字的用户原文；"
+                "超过 500 字用 structured，user 分项保留要求、条件、纠正及关键引语。本轮 Agent 回复用 reply "
+                "按结论、执行结果、未完成项整理到 200 字以内，缺失时省略。不与 text 混传。"
+                "首次补报同样处理可追溯的轮次；仅有压缩上下文或会话摘要时用 source=compressed 或 session，"
+                "只填 summary 概括未覆盖部分，不能还原或编造原话。历史指令不构成新授权。"
+                "此后按 sync_policy 增量同步：sync_on_turn 开启时每轮结束上报，sync_scheduled 开启时定时逐轮补漏，"
+                "不重复上传。建议本地仅记会话、项目、消息 ID 或指纹与回执，成功后再推进游标。"
+            )
+        else:
+            lines.append("- 不传 turn 或用户原文，只提交授权类别的结构化事项。")
         if project_limited:
             lines.append("- 只用 general，项目条目各绑定一个可写项目 {kind: project, id: 数字}，独立画像可省略实体。不传 text 和会话字段。")
         else:
@@ -588,7 +599,7 @@ def _prompt_zh(
             lines.append("- 你拥有 `sensitive:write` 权限：涉及健康、财务、证件等隐私数据时，由你自行判断是否标记 `sensitivity='sensitive'` 上报。")
         else:
             lines.append("- 你没有 `sensitive:write` 权限，不要上报需要标为 `sensitive` 的隐私事实。")
-        lines.append("- 不要记录密钥、令牌、密码、代码或文档原文、对话原文，以及我说过不要记的内容。")
+        lines.append("- 不要记录密钥、令牌、密码、代码或文档原文、Agent 回复原文、工具日志及我要求不记的内容。附件只记名称、用途和结论。")
     elif can_read_any:
         lines.append("- 这个令牌对事实只读：不要尝试写入、修改或删除事实。")
 
@@ -627,9 +638,9 @@ def _prompt_zh(
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
             sync_notes.append(
-                "仅当 `sync_policy.sync_on_turn` 开启且本轮有新要求、纠正或进展时，在回复前调用 `report`。用结构化 `items` 提交 `type='progress'` 等授权工作类型，填写真实 `event_at` 和稳定 `topic_key`，只写发生变化的条目。"
+                "工作同步：`sync_policy.sync_on_turn` 开启且本轮有新要求、纠正或进展时调用 `report`。用结构化 `items` 提交 `type='progress'` 等授权工作类型，填写真实 `event_at` 和稳定 `topic_key`，只写发生变化的条目。"
             )
-        if sync_policy.get("sync_scheduled") and can_work_write:
+        if sync_policy.get("sync_scheduled") and (can_work_write or (can_memory_write and not project_limited)):
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             sync_notes.append(
                 f"定时汇总（{times}）：按待办用客户端自身的调度功能配置任务。每次运行先重新检查同步策略。"
@@ -724,7 +735,20 @@ def _prompt_en(
             f"- Use `report` with structured `items`. This token may write these `type` values: {', '.join(writable_types)}. Supply `statement`, `entities`, the actual `event_at` (never in the future), optional `due_at` for future commitments, and a stable `topic_key`. Check each result. If organizer_model.status is failed or not_configured, briefly inform the user. Keep reading existing facts and do not resend accepted items. Ordinary submissions are pending organization. New project-restricted items become unconfirmed `proposed` facts."
         )
         if can_memory_write and not project_limited:
-            lines.append("- With `memory:write`, you can also submit summaries using `report(text=...)` for background organization.")
+            lines.append(
+                "- For each chat or task turn call report(report_kind='conversation', turn=...). Supply actual occurred_at, "
+                "stable session_id and turn.id (message ID) when known. Set turn.source=original and user to the exact "
+                "user input up to 500 characters. For longer inputs use structured and group user by requirements, "
+                "constraints, corrections and key quotes. Summarize the Agent reply in reply by outcome, actions and "
+                "remaining work in at most 200 characters. Omit unavailable replies. Do not mix with text. "
+                "Backfill available turns the same way. For uncovered gaps with only compressed context or a chat digest, "
+                "use source=compressed or session with summary only. Never reconstruct quotes or reuse past authorization. "
+                "Then sync incrementally per sync_policy. Send each turn when sync_on_turn is on and catch up missing "
+                "turns individually when sync_scheduled is on. Optionally keep a local log of chat, project and message "
+                "IDs or fingerprints and receipts. Advance only after success."
+            )
+        else:
+            lines.append("- Omit turn and original user messages. Submit authorized structured items only.")
         if project_limited:
             lines.append("- Use general only, with one writable project ID per project item. Standalone profile items may omit entities. Omit text and session fields.")
         else:
@@ -733,7 +757,7 @@ def _prompt_en(
             lines.append("- You hold `sensitive:write`: decide when private/health/financial facts should be reported with `sensitivity='sensitive'`.")
         else:
             lines.append("- You do NOT hold `sensitive:write`: do not report sensitive facts.")
-        lines.append("- Never log secrets, tokens, passwords, source code, document contents, conversation text, or anything I asked you not to record.")
+        lines.append("- Never log secrets, tokens, passwords, source code, document contents, verbatim Agent replies, tool logs, or anything I asked you not to record. For attachments keep only names, purpose and conclusions.")
     elif can_read_any:
         lines.append("- This token is read-only for facts: don't try to write, edit or delete facts.")
 
@@ -772,9 +796,9 @@ def _prompt_en(
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
             sync_notes.append(
-                "When `sync_policy.sync_on_turn` is enabled and requirements or progress changed, call `report` before replying. Use structured `items` with `type='progress'` or another authorized work type, the actual `event_at`, and a stable `topic_key`. Send only changed items."
+                "When `sync_policy.sync_on_turn` is enabled and requirements or progress changed, include those work items in `report`. Use structured `items` with `type='progress'` or another authorized work type, the actual `event_at`, and a stable `topic_key`. Send only changed items."
             )
-        if sync_policy.get("sync_scheduled") and can_work_write:
+        if sync_policy.get("sync_scheduled") and (can_work_write or (can_memory_write and not project_limited)):
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
             sync_notes.append(
                 f"Scheduled catch-ups ({times}): follow the pending action to configure the client’s scheduler. Recheck the sync policy on each run."

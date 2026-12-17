@@ -199,7 +199,8 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 ### 上报与取证
 
 1. 用 `get_my_permissions` 核对范围和策略。按需读取，首次基线、历史补报和增量同步分别处理。用 `list_changes` 的游标跟进变化。
-2. 授权同步时，优先在同一次 `report` 中用独立的 `items` 记录用户输入和 Agent 实际进展。返回材料 ID 后检查逐项结果。普通材料待整理，项目受限的有效结构化上报直接形成提议。
+2. 不限项目且有 `memory:write` 时，`report_kind="conversation"` 支持单轮 `turn` 对象，不能同时传 `text`。例如 `{"source":"original","user":"请核对进度","reply":"结果：已发布","id":"msg-5"}`。用户原文最多 500 字，更长时用 `source="structured"`，在 `user` 分项整理。可选的 Agent 回复摘要 `reply` 最多 200 字。只有历史摘要时用 `{"source":"compressed","summary":"压缩上下文摘要"}` 或 `{"source":"session","summary":"会话摘要"}`。沿用真实 `occurred_at` 和会话标识。同一接入和会话内可选的稳定 `turn.id` 用于重试去重，内容冲突会报错。建议客户端仅在成功后记录回执并推进游标。
+   授权同步时，优先在同一次 `report` 中用独立的 `items` 记录用户输入和 Agent 实际进展。返回材料 ID 后检查逐项结果。普通材料待整理，项目受限的有效结构化上报直接形成提议。
 3. 接手时用 `get_handoff` 或 `query_facts`，重名先用 `resolve_entity` 核对。按权限用 `get_evidence` 查出处，区分用户表达、助手转述和整理器推断。
 4. 详见[开发项目交接](#开发项目交接)、[参考图](#通过-mcp-保存参考图)及[隐私说明](PRIVACY.zh-CN.md)。
 
@@ -226,7 +227,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 |---|---|---|
 | `get_my_permissions` | 无需额外权限 | 返回细粒度权限矩阵（含 `sensitive`）、`allowed_tools`、`sync_policy`、`policy_version`、`pending_actions` 与 `instructions`。 |
 | `get_status` / `list_sources` | 分类读取、`system:read` 或 `admin` | 普通接入只返回运行标志、版本（如有），来源列表为空。 |
-| `ack_sync_status` | 首次全量读取需要 `sync:initial` 或 `admin`，并需要数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write`，撤权后仍可单独确认停用既有定时任务。 | 首次全量读取用 `initial_full_sync` 下发。历史补报用 `initial_history_backfill` 下发时间窗（`since`、`until`、`history_backfill_days`）、`write_scopes`、`report_kind` 和 `include_project_progress`。按会话补报授权摘要，项目受限时只用 `general` 提交可写项目内的结构化事项，省略会话字段。有工作写入权时纳入进行中的项目进展。历史不可核查或提交失败时保留待办，完成后传 `mode="initial_history_backfill"` 单独确认。控制台创建和编辑接入可设置 `sync_policy.history_backfill_days`（默认 30，范围 1–3650）。修改天数会重新下发一次补报待办。 |
+| `ack_sync_status` | 首次全量读取需要 `sync:initial` 或 `admin`，并需要数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write` 或不限项目的 `memory:write`，撤权后仍可单独确认停用既有定时任务。 | 首次全量读取用 `initial_full_sync` 下发。历史补报用 `initial_history_backfill` 下发时间窗（`since`、`until`、`history_backfill_days`）、`write_scopes`、`report_kind` 和 `include_project_progress`。按可追溯轮次补报授权材料，项目受限时只用 `general` 提交可写项目内的结构化事项，省略会话字段。有工作写入权时纳入进行中的项目进展。历史不可核查或提交失败时保留待办，完成后传 `mode="initial_history_backfill"` 单独确认。控制台创建和编辑接入可设置 `sync_policy.history_backfill_days`（默认 30，范围 1–3650）。修改天数会重新下发一次补报待办。 |
 | `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` 通常先写成待整理材料（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。普通接入返回 `material_id` 与 `organize='pending'`。项目受限接入只接受符合范围的结构化条目，新接收的有效条目直接记为 `proposed`，返回 `organize='done'`。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。会话上报：`report_kind="conversation"` 时按规范提供 `session_title`。缺少标题仍接收，返回 `warnings[].code="missing_session_title"`。有稳定 `session_id` 时按 ID 归组；只有标题时在同一 Agent 下按标题归组；缺少会话线索时由整理模型判断是否能匹配已有会话。整理模型生成给用户看的摘要；跨会话汇总用 `report_kind="general"` 并省略会话字段。 |
 | `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
 | `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |

@@ -79,7 +79,7 @@
 ### 只接入 Agent
 
 1. 用下方安装脚本或按[源码安装说明](#从源码安装后端git)启动后端，配置本地或已获授权的云端推理模型，用于记忆整理和归纳。可跳过录音组件。
-2. 为每个 Agent 单独授权。控制台新接入默认仅上报。会话摘要与日常记忆共用一项权限，可与项目进展分开勾选。工具列表随权限变化，常用工具排在前面。用 `get_my_permissions` 核对身份和同步策略，接续项目时按需调用 `get_handoff`。
+2. 为每个 Agent 单独授权。控制台新接入默认仅上报。会话与日常记忆共用一项权限，允许上报时可包含用户原文，可与项目进展分开勾选。工具列表随权限变化，常用工具排在前面。用 `get_my_permissions` 核对身份和同步策略，接续项目时按需调用 `get_handoff`。
 3. 获准同步时，用 `report` 分条提交用户要求和实际进展。`pending` 表示已收待整理，`organizer_model` 返回最近的整理模型状态。模型调用失败时仍可查询已整理的事实。
 
 创建接入时，本人可以直接选定或新建项目。编辑接入时可查看当前授权下的首次成功调用和已实测工具。独立 stdio 上报返回 `waiting_for=serve` 时，请检查后台服务，无需重传。
@@ -220,7 +220,7 @@ uv run --no-sync locket serve
 
 1. **首次接入**。普通接入按需查询。具有 `sync:initial` 或 `admin` 权限的接入收到 `initial_full_sync` 待办后，可在授权范围内全量读取基线数据。
 2. **确认并切换增量模式**：首次全量同步完成后，调用 `ack_sync_status(mode="initial_full", initial_sync_completed=True)`，服务端记录 `initial_sync_completed_at`、`initial_sync_scopes` 与基线游标 `last_sync_cursor`，并在控制台展示「增量同步中」。
-3. **本地历史补报**。独立的 `initial_history_backfill` 待办列出补报时间窗和授权写入类别。创建或编辑接入时可设置补报天数，默认 30 天。核查这段时间内本地已完成的事项，补报未上报的非涉密摘要后，调用 `ack_sync_status(mode="initial_history_backfill")` 确认。
+3. **本地历史补报**。独立的 `initial_history_backfill` 待办列出补报时间窗和授权写入类别。创建或编辑接入时可设置补报天数，默认 30 天。不限项目且有 `memory:write` 时按轮补报，用户输入不超过 500 字保留原文，较长输入分项整理，Agent 回复概括到 200 字以内。缺原文时标明压缩上下文或会话摘要来源。核对授权范围并成功补报后，调用 `ack_sync_status(mode="initial_history_backfill")` 确认。
 4. **后续增量与配置更新**。遵循 `sync_policy` 和 `recommended_since` 窗口。工具返回 `_locket_update` 后，接入方应刷新 `instructions` 与 `pending_actions`。定时任务由客户端配置、更新或停用，完成后再确认。
 
 ### 令牌生命周期、控制台密码、备份与加密

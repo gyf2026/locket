@@ -264,8 +264,9 @@ class MemoryService:
         out.update(initial_sync_status(cfg, plan))
         out["initial_sync_scopes"] = list(cfg.get("initial_sync_scopes") or [])
         out["authorized_sync_scopes"] = {"read": plan["read_scopes"], "write": plan["write_scopes"]}
-        out["sync_on_turn"] = bool(cfg.get("sync_on_turn")) and "work" in plan["write_scopes"]
-        out["sync_scheduled"] = bool(cfg.get("sync_scheduled")) and "work" in plan["write_scopes"]
+        can_sync = "work" in plan["write_scopes"] or (principal.projects is None and "memory" in plan["write_scopes"])
+        out["sync_on_turn"] = bool(cfg.get("sync_on_turn")) and can_sync
+        out["sync_scheduled"] = bool(cfg.get("sync_scheduled")) and can_sync
         out["sync_profile_auto"] = bool(cfg.get("sync_profile_auto")) and "profile" in plan["write_scopes"]
         anchor_raw = (
             cfg.get("last_report_at") or cfg.get("initial_history_backfill_completed_at")
@@ -1899,7 +1900,7 @@ class MemoryService:
                 raise InvalidInput("请单独确认首次历史补报")
             receipt = self.store.ack_initial_history_backfill(p.name, at=self._now())
             return self._sync_config(receipt, principal=p)
-        can_schedule = has_scope(p, "work:write")
+        can_schedule = has_scope(p, "work:write") or (p.projects is None and has_scope(p, "memory:write"))
         if not can_schedule and (schedule_confirmed is not None or applied_schedule_times is not None):
             # A revoked writer can acknowledge removing its own task, but cannot change other sync state.
             if (
@@ -1910,7 +1911,7 @@ class MemoryService:
                 disabled = self.store.ack_schedule_disabled(p.name, at=self._now())
                 if disabled is not None:
                     return self._sync_config(disabled, principal=p)
-            raise PermissionDenied(f"令牌 {p.name} 没有 work:write 权限，只能确认已应用的定时同步任务已停用")
+            raise PermissionDenied(f"令牌 {p.name} 没有定时同步写入权限，只能确认已应用的定时同步任务已停用")
         if not (has_any_read(p) or has_any_write(p)):
             raise PermissionDenied(f"令牌 {p.name} 没有 read 或 write 权限")
         confirms_baseline = initial_sync_completed is not None or clean_mode in {
