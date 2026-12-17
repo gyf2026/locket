@@ -109,6 +109,17 @@ CREATE TABLE IF NOT EXISTS ctx_materials (
     granted_scopes TEXT NOT NULL DEFAULT '[]',
     reported_items TEXT NOT NULL DEFAULT '[]'
 );
+CREATE TABLE IF NOT EXISTS ctx_sources (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    UNIQUE(kind, source_key)
+);
+CREATE TABLE IF NOT EXISTS ctx_material_sources (
+    material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    source_id INTEGER NOT NULL REFERENCES ctx_sources(id),
+    label TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ctx_material_ignores (
     material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
     ignored_at TEXT NOT NULL

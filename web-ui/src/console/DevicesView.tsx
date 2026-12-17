@@ -1,3 +1,4 @@
+import { nameConflictMessage, nameTaken } from "./sourceNames";
 import { PairingProgress } from "./PairingProgress";
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -159,6 +160,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [inputs, setInputs] = useState<InputSourceStatus[]>([]);
+  const [sourceNames, setSourceNames] = useState<Array<{ name: string; display_name?: string }>>([]);
   const [phones, setPhones] = useState<TokenInfo[]>([]);
   const [desktops, setDesktops] = useState<TokenInfo[]>([]);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
@@ -216,6 +218,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [phoneName, setPhoneName] = useState("");
   const [phoneBase, setPhoneBase] = useState("");
   const [busyPhone, setBusyPhone] = useState(false);
+  const phoneConflict = nameTaken(phoneName, sourceNames);
   const [phoneResult, setPhoneResult] = useState<PhoneAddResult | null>(null);
 
   // Capture settings & upload state
@@ -248,6 +251,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       ]);
       setDevices(devRes.items ?? []);
       const activeTokens = (tokenRes.items ?? []).filter((token) => !token.revoked);
+      setSourceNames([...activeTokens, ...(devRes.items ?? [])]);
       const nextPhones = activeTokens.filter(isPhoneToken);
       const nextDesktops = activeTokens.filter((token) => token.client === "macos" || token.client === "windows");
       setPhones(nextPhones);
@@ -589,11 +593,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   // Handlers: Phone
   const handleGeneratePhoneQr = async () => {
-    if (busyPhone) return;
+    if (busyPhone || phoneConflict) return;
     setBusyPhone(true);
     try {
       const res = await act(() =>
-        apiPost<PhoneAddResult>("/api/admin/phone", { name: phoneName.trim() || "phone", base: phoneBase }),
+        apiPost<PhoneAddResult>("/api/admin/phone", { name: phoneName.trim(), base: phoneBase }),
       );
       if (res) {
         setPhoneResult(res);
@@ -1256,6 +1260,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       {activeTab === "playback" && <MediaPanel section="tts" live={live} active={viewActive} />}
       {activeTab === "desktop" && viewActive && (
         <DesktopSetup
+          sourceNames={sourceNames}
           key={route.params.get("platform")}
           platform={route.params.get("platform") === "windows" ? "windows" : "macos"}
           access={access}
@@ -1377,7 +1382,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                             className="cursor-pointer break-all text-left font-medium text-[var(--accent-fg)] hover:underline"
                             onClick={() => openDevice(row.name)}
                           >
-                            {inputDisplayName(row.name, t)}
+                            {sourceNames.find(entry => entry.name === row.name)?.display_name || inputDisplayName(row.name, t)}
                           </button>
                         ) : (
                           <span className="break-all font-medium">{inputDisplayName(row.name, t)}</span>
@@ -1962,7 +1967,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   </label>
                 </details>
                 <div>
-                  <Button variant="primary" disabled={busyPhone} onClick={handleGeneratePhoneQr}>
+                  {phoneConflict && !phoneResult && <p role="alert" className="text-xs">{nameConflictMessage(lang)}</p>}
+                  <Button variant="primary" disabled={busyPhone || phoneConflict} onClick={handleGeneratePhoneQr}>
                     <QrCode className="h-4 w-4" aria-hidden="true" />
                     <span>{t("生成二维码")}</span>
                   </Button>

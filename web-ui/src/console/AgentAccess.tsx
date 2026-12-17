@@ -61,6 +61,11 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
       active = false;
     };
   }, [key, refresh]);
+  function agentLabel(name: string) {
+    const display = tokens.find(t => t.name === name)?.display_name;
+    return display && display !== name ? `${display} (${name})` : name;
+  }
+
   async function open(name: string) {
     setBusy(true);
     try {
@@ -149,7 +154,7 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
             {rows.map((a) => (
               <tr key={a.id}>
                 <td>
-                  {a.name}{" "}
+                  {agentLabel(a.name)}{" "}
                   {admin(a) && (
                     <strong className="text-amber-700">admin</strong>
                   )}{" "}
@@ -189,7 +194,7 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
       {edit && (
         <Modal
           open
-          title={edit.name}
+          title={agentLabel(edit.name)}
           onClose={() => setEdit(undefined)}
           maxWidthClass="max-w-3xl"
           footer={

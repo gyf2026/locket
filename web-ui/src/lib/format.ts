@@ -164,7 +164,7 @@ const CLIENT_KEY_ALIASES: Record<string, string> = {
   "vs-code": "VS Code",
   codex: "Codex",
   antigravity: "Antigravity",
-  workbuddy: "Workbuddy",
+  workbuddy: "WorkBuddy",
   "deepseek-harness": "DeepSeek Harness",
   hermes: "Hermes",
   muse: "Muse",

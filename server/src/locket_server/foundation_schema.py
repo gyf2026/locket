@@ -164,6 +164,12 @@ def upgrade_36(c):
     _upgrade_tables(c, 35, REQUIREMENT_SCHEMA)
 
 
+def upgrade_37(c):
+    columns = {row[1] for row in c.execute("PRAGMA table_info(tokens)")}
+    sql = "ALTER TABLE tokens ADD COLUMN display_name TEXT NOT NULL DEFAULT '';"
+    _upgrade_tables(c, 36, sql if columns and "display_name" not in columns else "")
+
+
 def _upgrade_tables(c, previous: int, schema: str):
     c.execute("BEGIN IMMEDIATE")
     try:

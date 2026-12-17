@@ -468,3 +468,17 @@ def test_new_project_pending_wakes_once_and_missing_heartbeat_is_actionable(svc)
         svc.report(A, items=[item])
     assert calls == [True]
     assert "pending_organize" in {g["type"] for g in svc.get_handoff(A, project="新项目")["gaps"]}
+
+
+def test_voice_dedup_is_per_input_and_organizer_gets_distinct_ids(svc):
+    for name in ("windows-desk", "phone-home", "phone-home"):
+        src = svc.store.ensure_source(name, "device")
+        with svc.store._tx() as c:
+            c.execute("INSERT INTO memories(source_id, created_at, kind, text) VALUES (?, ?, 'summary', ?)",
+                      (src, "2026-12-09T02:00:00.000+00:00", "完成周报"))
+    assert sync_voice_memories(svc) == 2
+    chat = FakeChat({"items": []})
+    ContextOrganizer(svc, chat).run_once()
+    metadata = [json.loads(call[1]["content"].split("来源: ")[-1].splitlines()[0]) for call in chat.calls]
+    assert {m["label"] for m in metadata} == {"windows-desk", "phone-home"}
+    assert len({m["id"] for m in metadata}) == 2

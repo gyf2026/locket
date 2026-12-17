@@ -1,3 +1,4 @@
+import { nameConflictMessage, nameTaken } from "./sourceNames";
 import { useEffect, useRef, useState } from "react";
 import { Download, Laptop, Link2, Monitor } from "lucide-react";
 import { Banner } from "../components/Banner";
@@ -48,14 +49,15 @@ function pickInitialMode(access: AccessStatus): DesktopMode {
  * 网络接入（局域网 / 令牌鉴权 / 公网 / Tailscale）统一在「网络管理」页签设置，
  * 这里只负责选地址、生成一次性授权链接；地址没准备好时给一句说明和跳转按钮。
  */
-export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpenNetwork, onRestart }: {
+export function DesktopSetup({ sourceNames, platform: fixedPlatform, access, onCreated, onOpenNetwork, onRestart }: {
+  sourceNames: Array<{ name: string; display_name?: string }>;
   platform?: DesktopPlatform;
   access: AccessStatus;
   onCreated: () => Promise<void>;
   onOpenNetwork: () => void;
   onRestart: () => Promise<void>;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { isOwner } = useConsole();
   const { toast, showError } = useToast();
 
@@ -71,6 +73,7 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
   const [selectedLanUrl, setSelectedLanUrl] = useState(lanBases[0]?.url ?? "");
   const [selectedPublicUrl, setSelectedPublicUrl] = useState(publicBases[0]?.url ?? "");
   const [name, setName] = useState("");
+  const conflict = nameTaken(name, sourceNames);
   const [consoleAccess, setConsoleAccess] = useState(false);
   const [creating, setCreating] = useState(false);
   const [pairingUrl, setPairingUrl] = useState("");
@@ -117,7 +120,7 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
   }, [platform, mode, readyBase, name, consoleAccess, isOwner]);
 
   const handleCreatePairing = async () => {
-    if (!isOwner || creating || !readyBase) return;
+    if (!isOwner || creating || conflict || !readyBase) return;
     const id = ++request.current;
     setCreating(true);
     try {
@@ -335,7 +338,8 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
                   </p>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button type="submit" variant="primary" disabled={creating}>
+                    {conflict && <p role="alert" className="text-xs">{nameConflictMessage(lang)}</p>}
+                    <Button type="submit" variant="primary" disabled={creating || conflict}>
                       <Link2 className="h-4 w-4" aria-hidden="true" />
                       {creating ? t("正在生成授权链接…") : t("生成一次性授权链接")}
                     </Button>

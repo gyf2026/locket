@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.16] - 2026-12-17
+
+- Guide users through trusting and enabling Locket in WorkBuddy and other MCP clients. Local setup now offers manual configuration if the client cannot load the settings.
+- Owners can change an Agent’s display name without changing its MCP identity, token, permissions or sync instructions. The server upgrades its database to schema 37.
+- Prevent duplicate custom names across active Agents and recording clients. Deleted names can be reused. Memory organization tracks source IDs and labels at ingestion, so identical summaries from separate recording inputs remain distinct.
+
 ## [1.7.15] - 2026-12-17
 
 - Show connection settings and available sync options directly in the Agent setup form. Local setup also shows the configuration path and backup notice before writing. Permission defaults are unchanged.

@@ -311,3 +311,68 @@ def test_history_backfill_days_on_create_and_edit(rt: Runtime) -> None:
     assert c.post("/api/admin/connections/update", headers=W, json={
         "name": "kiro", "sync_policy": {"history_backfill_days": True},
     }).status_code == 400
+
+
+def test_owner_display_name_keeps_mcp_identity_and_policy(rt):
+    admin = make_admin(rt)
+    conn = admin.create_connection(OWNER, "workbuddy", ["work:write"], "local")
+    name = conn["name"]
+    before = rt.store.verify_token(conn["token"])
+    sync = rt.store.get_sync_config(name)
+    grant = next(g for g in admin.list_agent_grants(OWNER)["items"] if g["name"] == name)
+    admin.update_connection(OWNER, name, display_name=" 办公电脑 ", grant_version=grant["version"])
+    item = next(t for t in admin.list_tokens(OWNER) if t["name"] == name)
+    assert item["display_name"] == "办公电脑"
+    after = rt.store.verify_token(conn["token"])
+    assert after == before and after.token_id == before.token_id
+    assert rt.store.get_sync_config(name) == sync
+    assert admin.get_connection_detail(OWNER, name)["generated_prompt"] == conn["generated_prompt"]
+    with pytest.raises(OwnerOnly):
+        admin.update_connection(Principal("manager", frozenset({"admin"})), name, display_name="test")
+    for invalid in ("   ", "x" * 41, "a\nb"):
+        with pytest.raises(InvalidInput):
+            admin.update_connection(OWNER, name, display_name=invalid)
+    admin.update_connection(OWNER, name, display_name="家用电脑", scopes=["memory:write"])
+    assert rt.store.verify_token(conn["token"]).scopes == frozenset({"memory:write"})
+    assert next(t for t in admin.list_tokens(OWNER) if t["name"] == name)["display_name"] == "家用电脑"
+
+
+def test_display_names_reusable_after_deletion_without_reusing_history(rt):
+    admin = make_admin(rt)
+    args = (OWNER, "other", ["work:write"])
+    first = admin.create_connection(*args, name="desk", display_name="办公室 A")
+    for bad in ("办公室 a", " 办公室 Ａ ", "ＬＯＣＫＥＴ", "web", "mic", "voice", "DESK"):
+        with pytest.raises(InvalidInput):
+            admin.create_connection(*args, name="another", display_name=bad)
+    second = admin.create_connection(*args, name="other-device", display_name="家用")
+    with pytest.raises(InvalidInput):
+        admin.update_connection(OWNER, second["name"], display_name="办公室 A", scopes=["read"])
+    assert rt.store.verify_token(second["token"]).scopes == {"work:write"}
+    with pytest.raises(InvalidInput):
+        rt.store.issue_desktop_recorder_config(platform="windows", name="DESK", via="local", base="",
+                                                console=False, require_token=True, created_by="owner")
+    items = [{"type": "progress", "statement": "完成设计", "event_at": "2026-01-01"}]
+
+    def report(conn):
+        return rt.service.context.report(rt.store.verify_token(conn["token"]), items=items)["material_id"]
+
+    mid = report(first)
+    admin.update_connection(OWNER, "desk", display_name="工位")
+    assert report(first) == mid
+    admin.revoke_connection(OWNER, "desk")
+    new = admin.create_connection(*args, name="desk", display_name="工位")
+    assert new["name"] != first["name"] and rt.store.verify_token(first["token"]) is None
+    new_mid = report(new)
+    assert new_mid != mid
+    rows = rt.store._query("SELECT source_id,label FROM ctx_material_sources ORDER BY material_id")
+    assert len(rows) == 2 and rows[0]["source_id"] != rows[1]["source_id"]
+    assert [r["label"] for r in rows] == ["办公室 A", "工位"]
+
+
+def test_builtin_names_and_incompatible_sources(rt):
+    for key in ("web", "locket", "mic", "voice", "owner", "recorder-local-macos"):
+        assert rt.store.free_token_name(key, mcp=True) != key
+    src = rt.store.ensure_source("web", "system")
+    with pytest.raises(InvalidInput):
+        rt.store.ensure_source("web", "agent")
+    assert rt.store.ensure_source("web", "system") == src

@@ -40,3 +40,14 @@ test("editing preserves legacy grants and removes baseline sync with the last re
   assert.deepEqual(toggleAgentScope(scopes, "memory:read"), ["sensitive:read", "transcript:write", "review:manage"]);
   assert.deepEqual(toggleAgentScope(["admin", "delete:any", "delete:own"], "delete:any"), ["admin", "delete:own"]);
 });
+
+import { nameTaken } from "../src/console/sourceNames.ts";
+
+test("active labels, IDs and built-in names are reserved, deleted labels can be reused", () => {
+  const rows = [{ name: "desk", display_name: "电脑 A" }, { name: "phone-old", display_name: "旧手机", revoked: true }];
+  assert(nameTaken(" 电脑 Ａ ", rows));
+  assert(nameTaken("DESK", rows));
+  assert(nameTaken("Ｗｅｂ", rows));
+  assert(!nameTaken("电脑 A", rows, "desk"));
+  assert(!nameTaken("旧手机", rows));
+});

@@ -80,8 +80,18 @@ class ContextRepo:
     ) -> tuple[int, bool]:
         """返回 (id, 是否新建)。相同令牌、事件时间、正文视为重复上报,返回已有 id。"""
         occ = to_iso(occurred_at)
-        h = content_hash(token_name, occ, body, dedup_extra)
-        row = c.execute("SELECT id FROM ctx_materials WHERE content_hash = ?", (h,)).fetchone()
+        # Recording summaries share the voice principal, but belong to independent inputs.
+        key = source_client if source_type == "voice" else token_name
+        c.execute("INSERT OR IGNORE INTO ctx_sources(kind,source_key) VALUES (?,?)", (source_type, key))
+        source_id = c.execute("SELECT id FROM ctx_sources WHERE kind=? AND source_key=?",
+                              (source_type, key)).fetchone()[0]
+        h = content_hash(f"source:{source_id}", occ, body, dedup_extra)
+        legacy = content_hash(token_name, occ, body, dedup_extra)
+        row = c.execute(
+            "SELECT id FROM ctx_materials WHERE content_hash IN (?,?) AND source_type=?"
+            " AND token_name=? AND (? != 'voice' OR source_client=?)",
+            (h, legacy, source_type, token_name, source_type, source_client),
+        ).fetchone()
         if row:
             return int(row[0]), False
         cur = c.execute(
@@ -91,7 +101,12 @@ class ContextRepo:
             (source_type, source_client, token_name, occ, to_iso(received_at), sensitivity, body, h,
              "pending" if organize_pending else "done", granted_scopes, reported_items),
         )
-        return int(cur.lastrowid or 0), True
+        mid = int(cur.lastrowid or 0)
+        token = c.execute("SELECT display_name FROM tokens WHERE name=?", (key,)).fetchone()
+        label = (token and token[0]) or key or source_client
+        c.execute("INSERT INTO ctx_material_sources(material_id,source_id,label) VALUES (?,?,?)",
+                  (mid, source_id, label))
+        return mid, True
 
     def material(self, material_id: int) -> sqlite3.Row | None:
         return self.one("SELECT * FROM ctx_materials WHERE id = ?", (int(material_id),))

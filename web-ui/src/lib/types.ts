@@ -439,6 +439,7 @@ export interface AgentSyncConfig extends SyncPolicy {
 
 export interface TokenInfo {
   name: string;
+  display_name?: string;
   scopes: string[];
   created_at: string;
   revoked: boolean;

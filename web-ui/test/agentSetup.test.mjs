@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { setupGuide, tokenSlot } from "../src/console/agentSetup.ts";
+import { activationSteps, setupGuide, tokenSlot } from "../src/console/agentSetup.ts";
 
 const token = "lk_test_private_345abc";
 const url = "https://example.invalid/mcp";
@@ -27,3 +27,25 @@ for (const [client, kind] of [["codex","toml"], ["gemini-cli","json"], ["deepsee
     }
   });
 }
+
+test("activation steps distinguish WorkBuddy trust and tool status from generic MCP setup", () => {
+  assert.match(activationSteps("workbuddy", "zh").join(" "), /自定义连接器.*MCP 服务管理.*信任.*开关.*绿点.*工具已启用/);
+  assert.match(activationSteps("workbuddy", "en").join(" "), /Custom Connectors.*Trust.*green dot/);
+  for (const client of ["cursor", undefined]) {
+    assert.doesNotMatch(activationSteps(client, "zh").join(" "), /WorkBuddy|绿点/);
+    assert.match(activationSteps(client, "en").join(" "), /reload MCP.*enabled/);
+  }
+});
+
+test("local WorkBuddy manual JSON keeps the assigned endpoint and masks the credential", () => {
+  const endpoint = "http://127.0.0.1:19001/mcp";
+  const entry = { type: "streamableHttp", url: endpoint, headers: { Authorization: "Bearer " + token } };
+  const res = { client: "workbuddy", name: "custom-name", via: "local", token, url: endpoint,
+    setup: { json: JSON.stringify({ mcpServers: { locket: entry } }) } };
+  for (const lang of ["zh", "en"]) {
+    const guide = setupGuide(res, lang, "WorkBuddy");
+    assert.deepEqual(JSON.parse(guide.config).mcpServers.locket,
+      { ...entry, headers: { Authorization: "Bearer " + tokenSlot } });
+    assert(!JSON.stringify(guide).includes(token));
+  }
+});

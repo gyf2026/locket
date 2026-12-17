@@ -518,6 +518,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             scopes=_list(b, "scopes"),
             sync_policy=b.get("sync_policy"),
             projects=b.get("projects"), new_project=_str(b, "new_project") or "",
+            display_name=_str(b, "display_name"),
             install_skill=_bool(b, "install_skill") is not False,
             via=_str(b, "via") or "local",
             confirm=bool(_bool(b, "confirm")),
@@ -535,10 +536,12 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/connections", lambda p, b: a.create_connection(
             p, str(b.get("client", "")), creation_scopes(p, b), str(b.get("via") or "local"), _str(b, "name") or "",
             bool(_bool(b, "confirm")), sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"),
-            projects=b.get("projects"), new_project=_str(b, "new_project") or "")),  # fmt: skip
+            projects=b.get("projects"), new_project=_str(b, "new_project") or "",
+            display_name=_str(b, "display_name"))),  # fmt: skip
         ("POST", "/connections/update", lambda p, b: a.update_connection(
             p, str(b.get("name", "")), _list(b, "scopes"),
             sync_policy=b.get("sync_policy"), custom_prompt=b.get("custom_prompt"), new_name=_str(b, "new_name"),
+            display_name=_str(b, "display_name"),
             grant_version=_str(b, "grant_version"))),  # fmt: skip
         ("POST", "/connections/preview_prompt", lambda p, b: a.preview_connection_prompt(
             p, _list(b, "scopes") or [], sync_policy=b.get("sync_policy"),

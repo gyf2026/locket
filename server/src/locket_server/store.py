@@ -14,6 +14,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import unicodedata
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -55,7 +56,32 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
+BUILTIN_NAMES = frozenset({
+    "owner", "voice", "web", "locket", "mic", "服务端麦克风", "server microphone",
+    "recorder-local-macos", "recorder-local-windows", "recorder-local-desktop",
+})
+
+
+def name_key(value: str) -> str:
+    return unicodedata.normalize("NFKC", value).strip().casefold()
+
+
+def _occupied_names(c: sqlite3.Connection, exclude: str = "") -> set[str]:
+    rows = c.execute(
+        "SELECT name,display_name FROM tokens WHERE revoked_at IS NULL AND name<>?"
+        " UNION ALL SELECT name,'' FROM devices", (exclude,),
+    )
+    return BUILTIN_NAMES.union(name_key(v) for row in rows for v in row if v)
+
+
+def check_display_name(c: sqlite3.Connection, value: str, exclude: str = "") -> None:
+    from .service import InvalidInput
+    if not value or len(value) > 40 or not value.isprintable():
+        raise InvalidInput("显示名称需为 1 到 40 个可打印字符")
+    if name_key(value) in _occupied_names(c, exclude):
+        raise InvalidInput("名称已被使用或由系统保留，请换一个名称")
+
 # 录音上传回执的保留天数:超过后定时清理,避免这张表只增不减。
 RECEIPT_RETENTION_DAYS = 30
 WRITE_LOCK_RETRIES = 3  # 写锁被别的进程占着时再试几次(退避 0.3 / 0.6 / 1.2 秒)
@@ -307,7 +333,8 @@ CREATE TABLE IF NOT EXISTS tokens (
     client TEXT NOT NULL DEFAULT '',
     via TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT '',
-    secret TEXT
+    secret TEXT,
+    display_name TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS local_mcp_bindings (
     token_id INTEGER PRIMARY KEY REFERENCES tokens(id) ON DELETE CASCADE,
@@ -511,6 +538,7 @@ class TokenInfo:
     client: str = ""
     via: str = ""
     created_by: str = ""
+    display_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -584,6 +612,13 @@ class Store:
         if migrated:
             self._conn.execute("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")
         with self._tx() as c:
+            if migrated:
+                c.execute("INSERT OR IGNORE INTO ctx_sources(kind,source_key)"
+                          " SELECT DISTINCT source_type, CASE WHEN source_type='voice' THEN source_client ELSE token_name END"
+                          " FROM ctx_materials")
+                c.execute("INSERT OR IGNORE INTO ctx_material_sources(material_id,source_id,label)"
+                          " SELECT m.id,s.id,s.source_key FROM ctx_materials m JOIN ctx_sources s ON s.kind=m.source_type"
+                          " AND s.source_key=CASE WHEN m.source_type='voice' THEN m.source_client ELSE m.token_name END")
             c.execute(
                 "UPDATE tokens SET scopes = 'admin,delete,owner,read,write'"
                 " WHERE client = 'desktop-console' AND revoked_at IS NULL AND scopes NOT LIKE '%owner%'"
@@ -656,7 +691,7 @@ class Store:
             25: AGENT_SESSION_SCHEMA, 26: _migrate_v26_to_v27, 27: AGENT_SESSION_SCHEMA,
             28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30, 30: self._migrate_journal_projects,
             31: self._migrate_review_policy, 32: self._migrate_agent_access, 33: foundation_schema.upgrade_34,
-            34: foundation_schema.upgrade_35, 35: foundation_schema.upgrade_36,
+            34: foundation_schema.upgrade_35, 35: foundation_schema.upgrade_36, 36: foundation_schema.upgrade_37,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -825,7 +860,11 @@ class Store:
     def ensure_source(self, name: str, kind: str) -> int:
         with self._tx() as c:
             c.execute("INSERT OR IGNORE INTO sources(name, kind) VALUES (?, ?)", (name, kind))
-            return int(c.execute("SELECT id FROM sources WHERE name = ?", (name,)).fetchone()[0])
+            row = c.execute("SELECT id, kind FROM sources WHERE name = ?", (name,)).fetchone()
+            if row["kind"] != kind:
+                from .service import InvalidInput
+                raise InvalidInput("来源名称已被其他类型占用，请核对来源标识")
+            return int(row["id"])
 
     def list_sources(self) -> list[SourceInfo]:
         rows = self._query(
@@ -2827,18 +2866,21 @@ class Store:
         client: str = "",
         via: str = "",
         created_by: str = "",
-        projects: dict | None = None, new_project: str = "",
+        projects: dict | None = None, new_project: str = "", display_name: str | None = None,
     ) -> str:
         """创建令牌,返回明文。明文只在这里出现一次,数据库只存哈希。owner 令牌自动带上全部范围。"""
         scope_set = validate_scopes(scopes, allow_owner=allow_owner)
         token = new_access_token()
         try:
             with self._tx() as c:
+                if display_name is not None:
+                    display_name = display_name.strip()
+                    check_display_name(c, display_name)
                 inserted = c.execute(
-                    "INSERT INTO tokens(name, hash, scopes, created_at, client, via, created_by, secret)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO tokens(name, hash, scopes, created_at, client, via, created_by, secret, display_name)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (name, _hash_token(token), ",".join(sorted(scope_set)), to_iso(utcnow()), client, via,
-                     created_by, token),
+                     created_by, token, display_name or ""),
                 )
                 if projects is not None:
                     agent_access.validate_projects(c, scope_set, projects)
@@ -2893,6 +2935,8 @@ class Store:
 
     @classmethod
     def _has_mcp_name_references(cls, c: sqlite3.Connection, name: str) -> bool:
+        if c.execute("SELECT 1 FROM ctx_sources WHERE source_key=?", (name,)).fetchone():
+            return True
         return any(
             c.execute(f"SELECT 1 FROM {table} WHERE {column} = ? LIMIT 1", (name,)).fetchone()
             for table, column in (*cls._MCP_NAME_REFERENCES, ("devices", "name"))
@@ -2902,7 +2946,7 @@ class Store:
         from .context.repo import content_hash as material_content_hash
         from .context.repo import historical_report_signature
 
-        if new_name in {"owner", "voice"} or (
+        if name_key(new_name) in _occupied_names(c, name) or (
             c.execute("SELECT 1 FROM tokens WHERE name = ?", (new_name,)).fetchone()
             or c.execute("SELECT 1 FROM agent_sync_configs WHERE token_name = ?", (new_name,)).fetchone()
             or self._has_mcp_name_references(c, new_name)
@@ -2916,6 +2960,8 @@ class Store:
             raise ValueError(f"{name} 是系统或录音来源，无法在此修改标志")
 
         c.execute("UPDATE tokens SET name = ? WHERE name = ?", (new_name, name))
+        c.execute("UPDATE ctx_sources SET source_key=? WHERE source_key=? AND kind IN ('agent','web')",
+                  (new_name, name))
         for table, column in self._MCP_NAME_REFERENCES:
             c.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (new_name, name))
         c.execute("UPDATE agent_sync_configs SET token_name = ? WHERE token_name = ?", (new_name, name))
@@ -2951,7 +2997,7 @@ class Store:
 
     def update_mcp_connection(
         self, name: str, new_name: str, scopes: Iterable[str] | None, *,
-        reset_initial_sync: bool, sync_changes: dict[str, Any],
+        reset_initial_sync: bool, sync_changes: dict[str, Any], display_name: str | None = None,
         expected_grant: tuple[int, str, str, int, str | None] | None = None,
     ) -> dict[str, Any]:
         with self._tx() as c:
@@ -2971,6 +3017,9 @@ class Store:
                 raise ValueError("请先解除项目限制再授予全局管理权限")
             if new_name != name:
                 self._rename_mcp_connection_tx(c, name, new_name)
+            if display_name is not None:
+                check_display_name(c, display_name, new_name)
+                c.execute("UPDATE tokens SET display_name=? WHERE name=?", (display_name, new_name))
             if scopes is not None:
                 c.execute("UPDATE tokens SET scopes = ? WHERE name = ?", (",".join(sorted(scopes)), new_name))
             if reset_initial_sync:
@@ -3039,9 +3088,9 @@ class Store:
 
     def list_tokens(self) -> list[TokenInfo]:
         rows = self._query(
-            "SELECT name, scopes, created_at, revoked_at, client, via, created_by FROM tokens ORDER BY name"
+            "SELECT name, scopes, created_at, revoked_at, client, via, created_by, display_name FROM tokens ORDER BY name"
         )
-        return [TokenInfo(r[0], r[1].split(","), r[2], r[3], r[4], r[5], r[6]) for r in rows]
+        return [TokenInfo(r[0], r[1].split(","), r[2], r[3], r[4], r[5], r[6], r[7]) for r in rows]
 
     def set_token_secret(self, name: str, secret: str) -> None:
         """保存/更新令牌明文(可逆,本地存储;受整库加密保护)。"""
@@ -3207,11 +3256,11 @@ class Store:
         """名称在表里唯一(含已吊销的令牌),被占用时依次加 -2、-3……。"""
         with self._lock:
             taken = {t.name for t in self.list_tokens()}
-            if mcp:
-                taken.update(("owner", "voice"))
+            occupied = _occupied_names(self._conn)
             n = 1
             name = base
-            while name in taken or (mcp and self._has_mcp_name_references(self._conn, name)):
+            while (name in taken or name_key(name) in occupied
+                   or self._has_mcp_name_references(self._conn, name)):
                 n += 1
                 suffix = f"-{n}"
                 stem = base[:40 - len(suffix)] if mcp else base
@@ -3232,6 +3281,8 @@ class Store:
         secret = secrets.token_urlsafe(24)
         now = utcnow()
         with self._tx() as c:
+            if name:
+                check_display_name(c, name)
             c.execute("DELETE FROM desktop_pairing_links WHERE expires_at <= ?", (to_iso(now),))
             c.execute(
                 "INSERT INTO desktop_pairing_links(hash, expires_at, platform, name, base, via, console, created_by)"
@@ -3280,7 +3331,8 @@ class Store:
         created_by: str,
     ) -> dict[str, Any]:
         token_name = self.free_token_name(f"{platform}-{name}" if name else platform)
-        token = self.add_token(token_name, ["transcript:write"], client=platform, via=via, created_by=created_by)
+        token = self.add_token(token_name, ["transcript:write"], client=platform, via=via, created_by=created_by,
+                               display_name=name or None)
         try:
             need_console_token = bool(console and (require_token or via != "local"))
             admin_token = self.add_token(
@@ -3373,8 +3425,10 @@ class Store:
     def _new_setup_device_name(c: sqlite3.Connection, device_id: str) -> str:
         base = "xiaozhi-" + device_id.replace(":", "")
         name = base
-        while c.execute("SELECT name FROM tokens WHERE name = ? UNION SELECT name FROM devices WHERE name = ?",
-                        (name, name)).fetchone():
+        occupied = _occupied_names(c)
+        while name_key(name) in occupied or c.execute("SELECT 1 FROM tokens WHERE name=?", (name,)).fetchone() or (
+            c.execute("SELECT 1 FROM sources WHERE name=? AND kind!='device'", (name,)).fetchone()
+        ):
             name = f"{base}-{secrets.token_hex(3)}"
         return name
 
@@ -3397,9 +3451,9 @@ class Store:
             if code is None:
                 return None
             name = existing["name"] if existing else "xiaozhi-" + device_id.replace(":", "")[-6:]
-            if not existing and c.execute(
-                "SELECT 1 FROM tokens WHERE name = ? UNION SELECT 1 FROM devices WHERE name = ?", (name, name),
-            ).fetchone():
+            if not existing and (name_key(name) in _occupied_names(c) or c.execute(
+                "SELECT 1 FROM tokens WHERE name = ? UNION SELECT 1 FROM sources WHERE name = ? AND kind!='device'", (name, name),
+            ).fetchone()):
                 name = self._new_setup_device_name(c, device_id)
             c.execute(
                 "INSERT INTO devices(device_id, client_id, name, state, created_at) VALUES (?, ?, ?, 'pending', ?)"

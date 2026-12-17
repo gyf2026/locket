@@ -10,8 +10,8 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { copyText } from "../lib/copyText";
-import type { ConnectionResult } from "../lib/types";
-import { firstMcpCallPrompt, setupGuide, tokenSlot } from "./agentSetup";
+import type { ConnectionOptionsResponse, ConnectionResult } from "../lib/types";
+import { activationSteps, firstMcpCallPrompt, setupGuide, tokenSlot } from "./agentSetup";
 import { clientLabel } from "./consoleHelpers";
 
 function useText() {
@@ -91,7 +91,54 @@ function CopyAction({ text, label }: { text: string; label: string }) {
   </Button>;
 }
 
-export function AgentSetupGuide({ name, result }: { name: string; result?: ConnectionResult }) {
+function McpFields({ url, token }: { url: string; token: string }) {
+  return <div className="space-y-2">
+    <CopyBox label="Streamable HTTP · locket" text={url} />
+    <CopyBox label="Authorization" text={"Bearer " + token} />
+  </div>;
+}
+
+export function LocalManualSetup({ connection, copyToken }: {
+  connection?: ConnectionResult;
+  copyToken: () => void;
+}) {
+  const l = useText();
+  const { lang } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || connection) return;
+    const controller = new AbortController();
+    setUrl(null);
+    apiGet<ConnectionOptionsResponse>("/api/admin/connections/options?client=other", controller.signal)
+      .then(res => {
+        if (!controller.signal.aborted) setUrl(res.options.find(o => o.via === "local" && o.available)?.url || "");
+      })
+      .catch(() => { if (!controller.signal.aborted) setUrl(""); });
+    return () => controller.abort();
+  }, [open, connection]);
+  const address = connection?.url || url;
+  const guide = open && connection && setupGuide(connection, lang, connection.client);
+  return <details className="lk-details" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{l("手动添加自定义 MCP 服务", "Add a custom MCP server manually")}</summary>
+    {open && <div className="space-y-3 text-sm">
+      <p>{l("在本机客户端选择「添加 MCP」，名称填 locket，类型选 Streamable HTTP。已有 locket 时请编辑原条目，保留其他服务。", "On this computer, choose Add MCP, name it locket and select Streamable HTTP. Edit an existing locket entry in place and keep other servers.")}</p>
+      {address ? <>
+        <McpFields url={address} token={tokenSlot} />
+        {guide && guide.config && <details className="lk-details">
+          <summary>{l(`或使用客户端配置片段（${guide.format}）`, `Or use the client configuration snippet (${guide.format})`)}</summary>
+          <CopyBox text={guide.config} />
+        </details>}
+        <p className="text-xs">{l("将 <LOCKET_TOKEN> 替换为下方复制的令牌，保留一个 Bearer 前缀。保存后按上方步骤启用并同步。", "Replace <LOCKET_TOKEN> with the token copied below. Keep one Bearer prefix. Save, then follow the steps above to enable and sync.")}</p>
+        {connection
+          ? <CopyAction text={connection.token} label={l("单独复制令牌", "Copy token separately")} />
+          : <Button size="sm" onClick={copyToken}>{l("单独复制令牌（仅限本机本人）", "Copy token separately (local owner only)")}</Button>}
+      </> : <p role="status">{address === null ? l("正在读取本机地址…", "Loading local address…") : l("无法读取本机地址，请收起后重试。", "Local address unavailable. Collapse and reopen to retry.")}</p>}
+    </div>}
+  </details>;
+}
+
+export function AgentSetupGuide({ name, result, clientId }: { name: string; result?: ConnectionResult; clientId?: string }) {
   const { t, lang, tb } = useI18n();
   const l = useText();
   const [language, setLanguage] = useState(lang);
@@ -101,20 +148,25 @@ export function AgentSetupGuide({ name, result }: { name: string; result?: Conne
   const guide = result && setupGuide(result, language, client, include);
   const sync = firstMcpCallPrompt(name, language);
   const warning = l("完整令牌会出现在提示词和配置中，可能留存在聊天记录。持有者可使用此接入的全部权限。请仅交给可信 Agent。", "The full token will be in the prompt and configuration, and may remain in chat history. Anyone with it can exercise this connection’s permissions. Share only with a trusted agent.");
-  const fields = result && <div className="space-y-2">
-    <CopyBox label="Streamable HTTP · locket" text={result.url} />
-    <CopyBox label="Authorization" text={"Bearer " + (include ? result.token : tokenSlot)} />
-  </div>;
+  const fields = result && <McpFields url={result.url} token={include ? result.token : tokenSlot} />;
+  const showFields = guide?.fields || result?.via === "local";
   const prompt = guide?.prompt ?? sync;
   const directLink = result?.setup.link;
   return <div className="space-y-4">
     <ConnectionProgress name={name} />
     {result?.notes?.map(note => <Banner key={note} tone="warn">{tb(note)}</Banner>)}
-    <p className="text-sm">{!result
-      ? l("请向已配置的 Agent 发送以下指令。若刚写入配置，请先重载 MCP 或重新打开客户端。", "Send this instruction to the configured agent. If settings just changed, reload MCP or reopen the client first.")
-      : guide?.fields
-        ? l("在客户端添加 MCP 服务，填入下方地址和认证信息。若 Agent 支持自行配置，也可直接发送配置提示词。", "Add an MCP server with the address and credentials below. If the agent can configure itself, send the setup prompt directly.")
-        : l(`在目标电脑上将提示词发给 ${client}。如果它不能修改设置，请展开手动配置。`, `Send the prompt to ${client} on the target computer. If it cannot edit settings, open manual setup.`)}</p>
+    {result && <p className="text-sm">{guide?.fields
+      ? l("在客户端添加 MCP 服务，填入下方地址和认证信息。若 Agent 支持自行配置，也可直接发送配置提示词。", "Add an MCP server with the address and credentials below. If the agent can configure itself, send the setup prompt directly.")
+      : l(`在目标电脑上将提示词发给 ${client}。如果它不能修改设置，请展开手动配置。`, `Send the prompt to ${client} on the target computer. If it cannot edit settings, open manual setup.`)}</p>}
+    <section className="space-y-2 text-sm leading-relaxed">
+      <h3 className="font-medium">{l("配置保存后，在客户端启用 locket", "After saving, enable locket in the client")}</h3>
+      <ol className="list-decimal space-y-1 pl-5">
+        {activationSteps(result?.client ?? clientId, lang).map(step => <li key={step}>{step}</li>)}
+        <li>{result
+          ? l("若还未同步，展开下方「单独开始首次同步」，复制指令发给 Agent。", "If sync hasn’t started, open “Run initial sync” below and send the instruction to your agent.")
+          : l("复制下方首次同步指令，发给 Agent，再回到这里查看进度。", "Send the initial sync instructions below to your agent, then return here to check progress.")}</li>
+      </ol>
+    </section>
     {result && <CheckboxRow checked={include} label={l("包含令牌", "Include token")}
       onChange={async checked => {
         if (!checked) { setInclude(false); return; }
@@ -122,7 +174,7 @@ export function AgentSetupGuide({ name, result }: { name: string; result?: Conne
           confirmLabel: l("确认包含", "Include token"), danger: true })) setInclude(true);
       }} />}
     {include && <Banner tone="warn">{warning}</Banner>}
-    {guide?.fields && fields}
+    {showFields && fields}
     <div className="flex flex-wrap items-center gap-2">
       <CopyAction key={language + String(include)} text={prompt} label={result ? l("复制配置提示词", "Copy setup prompt") : l("复制首次同步指令", "Copy initial sync instructions")} />
       <Button size="sm" variant="ghost" onClick={() => setLanguage(language === "zh" ? "en" : "zh")}>
@@ -144,7 +196,7 @@ export function AgentSetupGuide({ name, result }: { name: string; result?: Conne
       <details className="lk-details">
         <summary>{l("手动配置与其他接入方式", "Manual setup and alternatives")}</summary>
         <div className="space-y-3">
-          {!guide.fields && fields}
+          {!showFields && fields}
           {guide.where && <p className="break-all text-xs">{guide.where}</p>}
           {guide.config && <CopyBox label={guide.format} text={guide.config} />}
           {guide.command && <details className="lk-details">

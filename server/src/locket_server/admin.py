@@ -999,6 +999,7 @@ class AdminService:
         sync_policy: dict[str, Any] | None = None,
         custom_prompt: dict[str, Any] | None = None,
         projects: dict | None = None, new_project: str = "",
+        display_name: str | None = None,
     ) -> dict[str, Any]:
         self._admin(p)
         if projects is not None or new_project:
@@ -1018,7 +1019,7 @@ class AdminService:
         prompt_args = _parse_custom_prompt(custom_prompt)
         name = self.store.free_token_name(name, mcp=True)
         token = self.store.add_token(name, scope_set, client=client, via=via, created_by=p.name,
-                                     projects=projects, new_project=new_project.strip())
+                                     projects=projects, new_project=new_project.strip(), display_name=display_name)
         if policy_args or prompt_args:
             sync_config = self.store.upsert_sync_config(name, **policy_args, **prompt_args)
         else:
@@ -1061,7 +1062,8 @@ class AdminService:
         devices = {d.name for d in self.store.list_devices()}
         sync_map = self.store.list_sync_configs()
         return [
-            {"name": t.name, "scopes": t.scopes, "client": t.client, "via": t.via, "created_by": t.created_by,
+            {"name": t.name, "display_name": t.display_name or t.name, "scopes": t.scopes,
+             "client": t.client, "via": t.via, "created_by": t.created_by,
              "created_at": t.created_at, "revoked": bool(t.revoked_at), "device": t.name in devices,
              "sync_config": self._connection_sync_status(
                  sync_map.get(t.name, self.store._default_sync_config(t.name)), t.scopes,
@@ -1155,9 +1157,14 @@ class AdminService:
         sync_policy: dict[str, Any] | None = None,
         custom_prompt: dict[str, Any] | None = None,
         new_name: str | None = None,
-        *, grant_version: str | None = None,
+        *, grant_version: str | None = None, display_name: str | None = None,
     ) -> dict[str, Any]:
         self._admin(p)
+        if display_name is not None:
+            self._owner(p, "修改接入显示名称")
+            display_name = display_name.strip()
+            if not display_name or len(display_name) > 40 or not display_name.isprintable():
+                raise InvalidInput("显示名称需为 1 到 40 个可打印字符")
         expected = None
         if grant_version is not None:
             found = next(((item, key) for item, key in self._manageable_grants(p) if item["name"] == name), None)
@@ -1170,13 +1177,17 @@ class AdminService:
                 s.strip().startswith("sensitive:") and s.strip() not in item["scopes"] for s in scopes
             ):
                 raise PermissionDenied("向其他人创建的接入增加敏感权限需本人操作")
-            if not (scopes is not None or sync_policy or custom_prompt):
+            if not (scopes is not None or sync_policy or custom_prompt or display_name is not None):
                 raise InvalidInput("请指定要调整的授权或同步策略")
             info = next((t for t in self.store.list_tokens() if t.name == name and not t.revoked_at), None)
             if not info:
                 raise InvalidInput("接入已失效，请刷新")
         else:
             info = self._mine(p, name)
+        if display_name is not None and info.client not in CLIENTS:
+            raise InvalidInput("仅支持修改 Agent 接入显示名称")
+        display_only = (display_name is not None and new_name is None and scopes is None
+                        and sync_policy is None and custom_prompt is None)
         target_name = name if new_name is None else new_name.strip()
         if target_name != name and not TOKEN_NAME.fullmatch(target_name):
             raise InvalidInput("名称只能包含字母、数字、点、下划线和短横线,最多 40 个字符")
@@ -1197,15 +1208,18 @@ class AdminService:
             reset_initial_sync = reset_initial_sync or not set(plan["baseline_read_scopes"]).issubset(synced)
         policy_args = _parse_sync_policy(sync_policy)
         prompt_args = _parse_custom_prompt(custom_prompt)
-        if grant_version is None:
+        if grant_version is None and not display_only:
             url, stdio = self._resolve_mcp_target(p, info.client, info.via)
         try:
             sync = self.store.update_mcp_connection(
                 name, target_name, scope_set, reset_initial_sync=reset_initial_sync,
-                sync_changes={**policy_args, **prompt_args}, expected_grant=expected,
+                sync_changes={**policy_args, **prompt_args}, expected_grant=expected, display_name=display_name,
             )
         except ValueError as err:
             raise InvalidInput(str(err)) from None
+        if display_only:
+            self.store.add_admin_log(p.name, "update_connection_display_name", f"name={name}")
+            return {"ok": True, "name": name, "display_name": display_name}
         detail = f"name={name}"
         if target_name != name:
             detail += f" new_name={target_name}"
@@ -1405,6 +1419,7 @@ class AdminService:
         via: str = "local",
         confirm: bool = False,
         projects: dict | None = None, new_project: str = "",
+        display_name: str | None = None,
     ) -> dict[str, Any]:
         """为本机 AI 客户端创建接入、安全合并 MCP 配置并可选安装 Skill。"""
         self._owner(p, "本机一键配置 AI 客户端")
@@ -1453,7 +1468,7 @@ class AdminService:
         else:
             conn = self.create_connection(
                 p, client, target_scopes, via=via, name=name, confirm=confirm, sync_policy=sync_policy,
-                projects=projects, new_project=new_project,
+                projects=projects, new_project=new_project, display_name=display_name,
             )
         written: dict[str, Any] | None = None
         try:
@@ -1477,9 +1492,11 @@ class AdminService:
             if not written["auto_written"]:
                 raise InvalidInput(written.get("note") or "无法自动写入该客户端，请手动导入配置")
             skill_path = install_skill_for_client(client) if install_skill else None
-            target_name = name.strip() or conn["name"]
-            if target is not None and (scopes is not None or sync_policy is not None or target_name != target.name):
-                self.update_connection(p, target.name, scopes, sync_policy=sync_policy, new_name=target_name)
+            target_name = conn["name"] if display_name is not None else (name.strip() or conn["name"])
+            if target is not None and (scopes is not None or sync_policy is not None
+                                       or target_name != target.name or display_name is not None):
+                self.update_connection(p, target.name, scopes, sync_policy=sync_policy, new_name=target_name,
+                                       display_name=display_name)
                 info = self._mine(p, target_name)
                 conn = self._connection_info(info.name, conn["token"], client, via, info.scopes, opt)
             self.store.remember_local_mcp_binding(conn["name"])
@@ -2796,11 +2813,13 @@ class AdminService:
             raise InvalidInput("请选择已启用的 HTTPS 接入地址")
         if not https:
             raise InvalidInput("手机浏览器只能在 HTTPS 下录音。请先开启 Tailscale 访问,或填写其他隧道的公网地址。")
-        name = (name or "phone").strip()
+        custom_name = name.strip()
+        name = custom_name or "phone"
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,30}", name):
             raise InvalidInput("名称只能包含字母、数字、下划线和短横线,最多 30 个字符")
         token_name = self._free_token_name(name if name.startswith("phone") else f"phone-{name}")
-        token = self.store.add_token(token_name, ["write"], client="phone", created_by=p.name)
+        token = self.store.add_token(token_name, ["write"], client="phone", created_by=p.name,
+                                     display_name=custom_name or None)
         self.store.add_admin_log(p.name, "add_phone", f"name={token_name}")
         url = f"{https}/record#token={token}&name={token_name}"
         return {"ok": True, "name": token_name, "url": url, "qr": _qr_data_uri(url)}

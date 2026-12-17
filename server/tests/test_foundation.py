@@ -186,10 +186,11 @@ def test_local_insert_times_are_independent_and_follow_deletion(tmp_path):
                 assert not c.execute(f"SELECT * FROM {table}_ingest").fetchall()
 
 
-def test_migration_34_to_36_and_future_guard(tmp_path):
+def test_migration_34_to_37_and_future_guard(tmp_path):
     db = tmp_path / "db34.sqlite3"
     with closing(Store(db, tmp_path / "audio")) as store:
         store._conn.executescript("""
+        ALTER TABLE tokens DROP COLUMN display_name;
         DROP TABLE IF EXISTS ctx_requirement_reviews;
         DROP TABLE IF EXISTS evidence_links;
         DROP TABLE IF EXISTS evidence_dependencies;
@@ -197,14 +198,15 @@ def test_migration_34_to_36_and_future_guard(tmp_path):
         PRAGMA user_version=34;
         """)
     with closing(Store(db, tmp_path / "audio")) as migrated:
-        assert migrated._query("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 36
+        assert migrated._query("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 37
+        assert "display_name" in {r[1] for r in migrated._query("PRAGMA table_info(tokens)")}
         tables = {r[0] for r in migrated._query("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"evidence_links", "evidence_dependencies", "insight_items", "ctx_requirement_reviews"} <= tables
-        migrated._conn.execute("PRAGMA user_version=37")
+        migrated._conn.execute("PRAGMA user_version=38")
     with pytest.raises(RuntimeError, match="较新"):
         Store(db, tmp_path / "audio")
     with closing(sqlite3.connect(db)) as raw:
-        assert raw.execute("PRAGMA user_version").fetchone()[0] == 37
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 38
 
 
 def test_v35_review_migration_failure_and_recovery(tmp_path, monkeypatch):
@@ -224,3 +226,31 @@ def test_v35_review_migration_failure_and_recovery(tmp_path, monkeypatch):
         assert upgraded.verify_token(token)
         assert not upgraded._query("SELECT * FROM ctx_requirement_reviews")
         assert not upgraded._query("PRAGMA foreign_key_check")
+
+
+def test_v36_source_history_keeps_legacy_dedup_per_device(tmp_path):
+    from locket_server.context.repo import ContextRepo, content_hash
+    from locket_server.timeutil import to_iso
+    db = tmp_path / "v36.sqlite3"
+    now = utcnow()
+    at = to_iso(now)
+    with closing(Store(db, tmp_path / "audio")) as store:
+        store._conn.execute(
+            "INSERT INTO ctx_materials(source_type,source_client,token_name,occurred_at,received_at,body,content_hash)"
+            " VALUES ('voice','desk','voice',?,?,?,?)", (at, at, "会议", content_hash("voice", at, "会议")),
+        )
+        store._conn.executescript("""
+        DROP TABLE ctx_material_sources;
+        DROP TABLE ctx_sources;
+        ALTER TABLE tokens DROP COLUMN display_name;
+        PRAGMA user_version=36;
+        """)
+    with closing(Store(db, tmp_path / "audio")) as upgraded:
+        with upgraded._tx() as c:
+            for source, expected in (("desk", False), ("phone", True), ("phone", False)):
+                _, created = ContextRepo.insert_material(
+                    c, source_type="voice", source_client=source, token_name="voice", occurred_at=now,
+                    received_at=now, sensitivity="normal", body="会议", organize_pending=True,
+                )
+                assert created == expected
+            assert c.execute("SELECT COUNT(DISTINCT source_id) FROM ctx_material_sources").fetchone()[0] == 2

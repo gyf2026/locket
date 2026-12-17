@@ -1891,3 +1891,19 @@ def test_journal_tasks_contract_boundaries(rt: Runtime) -> None:
     assert c.get("/api/admin/journal/tasks", params={"status": "open"}).json()["total"] == 1
     assert c.get("/api/admin/journal/tasks", params={"status": "done"}).json()["total"] == 0
     assert mid > 0
+
+
+def test_agent_display_name_over_http(rt: Runtime) -> None:
+    client = local(rt)
+    connection = client.post("/api/admin/connections", headers=W, json={
+        "name": "desk", "client": "workbuddy", "via": "local", "scopes": ["work:write"],
+    }).json()
+    version = client.get("/api/admin/connections/grants").json()["items"][0]["version"]
+    response = client.post("/api/admin/connections/update", headers=W, json={
+        "name": "desk", "display_name": "办公室 WorkBuddy", "grant_version": version,
+    })
+    assert response.status_code == 200, response.text
+    item = client.get("/api/admin/tokens").json()["items"][0]
+    assert item["display_name"] == "办公室 WorkBuddy"
+    assert item["name"] == rt.store.verify_token(connection["token"]).name == "desk"
+    assert client.get("/api/admin/connections/grants").json()["items"][0]["version"] == version

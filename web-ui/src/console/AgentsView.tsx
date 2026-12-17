@@ -1,3 +1,4 @@
+import { nameConflictMessage, nameTaken } from "./sourceNames";
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { copyText } from "../lib/copyText";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -23,7 +24,7 @@ import { CheckboxRow } from "../components/CheckboxRow";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { EmptyState } from "../components/EmptyState";
-import { AgentSetupGuide } from "./AgentSetupGuide";
+import { AgentSetupGuide, LocalManualSetup } from "./AgentSetupGuide";
 import { AgentAccess } from "./AgentAccess";
 import { useConsole } from "./ConsoleContext";
 import { Modal } from "../components/Modal";
@@ -582,6 +583,9 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [syncPolicy, setSyncPolicy] = useState<SyncPolicy>({ ...DEFAULT_SYNC_POLICY });
   const [installSkill, setInstallSkill] = useState(true);
   const [viaOptions, setViaOptions] = useState<ConnectionOption[]>([]);
+  const [reconfigureId, setReconfigureId] = useState<string>();
+  const connectionId = reconfigureId || (/^[a-zA-Z0-9_.-]{1,40}$/.test(name.trim()) ? name.trim() : "");
+  const createConflict = nameTaken(name, tokens, reconfigureId);
   const [via, setVia] = useState("");
   const [riskConfirmed, setRiskConfirmed] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -642,6 +646,8 @@ export function AgentsView({ live }: AgentsViewProps) {
   });
   const [editPromptLang, setEditPromptLang] = useState<"zh" | "en">(lang);
   const [savingEdit, setSavingEdit] = useState(false);
+  const displayDirty = isOwner && !!editingToken && editingName.trim() !== (editingToken.display_name || editingToken.name);
+  const editConflict = displayDirty && nameTaken(editingName, tokens, editingToken?.name);
   const [grantsDirty, setGrantsDirty] = useState(false);
   const [accessDirty, setAccessDirty] = useState(false);
   const [editAccess, setEditAccess] = useState<EditAccessDraft | null>(null);
@@ -667,7 +673,8 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [applyingClient, setApplyingClient] = useState<string | null>(null);
   const [removingClient, setRemovingClient] = useState<string | null>(null);
   const [appliedResult, setAppliedResult] = useState<{ applied: ApplyLocalResponse["applied"]; name: string; client: string } | null>(null);
-  const [firstCallName, setFirstCallName] = useState<string | null>(null);
+  const [firstCall, setFirstCall] = useState<{ name: string; connection?: ConnectionResult } | null>(null);
+  const firstCallName = firstCall?.name ?? null;
 
   const isCloudLlm = live.status?.privacy.llm.mode === "cloud";
 
@@ -756,9 +763,9 @@ export function AgentsView({ live }: AgentsViewProps) {
   }, [loadTokensAndLog]);
 
   useEffect(() => {
-    registerDirty("agents-edit", Boolean(editingToken && (grantsDirty || accessDirty)));
+    registerDirty("agents-edit", Boolean(editingToken && (displayDirty || grantsDirty || accessDirty)));
     return () => registerDirty("agents-edit", false);
-  }, [editingToken, grantsDirty, accessDirty, registerDirty]);
+  }, [editingToken, displayDirty, grantsDirty, accessDirty, registerDirty]);
 
   useEffect(() => {
     if (active && resumeCreate.current) {
@@ -785,7 +792,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       try {
         const res = await apiPost<{ zh: string; en: string }>(
           "/api/admin/connections/preview_prompt",
-          { client, via, name: name.trim() },
+          { client, via, name: connectionId },
           undefined,
           controller.signal,
         );
@@ -801,7 +808,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [createOpen, modalResult, preferredViaMode, showCreatePreview, client, via, name]);
+  }, [createOpen, modalResult, preferredViaMode, showCreatePreview, client, via, connectionId]);
 
   // Live preview prompt for Edit Modal
   useEffect(() => {
@@ -812,7 +819,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         const res = await apiPost<{ zh: string; en: string }>("/api/admin/connections/preview_prompt", {
           client: editingDetail?.client ?? editingToken.client,
           via: editingDetail?.via ?? editingToken.via,
-          name: editingName.trim() || editingToken.name,
+          name: editingToken.name,
         });
         if (current) {
           setEditingGeneratedPrompt(res);
@@ -827,7 +834,6 @@ export function AgentsView({ live }: AgentsViewProps) {
     };
   }, [
     editingToken,
-    editingName,
     loadingDetail,
     editingDetail?.client,
     editingDetail?.via,
@@ -943,6 +949,7 @@ export function AgentsView({ live }: AgentsViewProps) {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
+        {createConflict && <span role="alert" className="text-xs">{nameConflictMessage(lang)}</span>}
       </label>
     </div>
   );
@@ -972,6 +979,7 @@ export function AgentsView({ live }: AgentsViewProps) {
     setPreferredViaMode(presetMode);
     setModalResult(null);
     setClient(initialClient);
+    setReconfigureId(undefined);
     setName(DEFAULT_NAMES[initialClient] || initialClient || "agent");
     setScopes([...agentPresets[0].scopes]);
     setSyncPolicy({ ...DEFAULT_SYNC_POLICY });
@@ -988,7 +996,8 @@ export function AgentsView({ live }: AgentsViewProps) {
     openCreateModal(clientId, "auto");
     const local = tokens.filter((token) => token.client === clientId && token.via === "local" && !token.revoked);
     const existing = local.length === 1 ? local[0] : undefined;
-    setName(existing?.name ?? "");
+    setReconfigureId(existing?.name);
+    setName(existing?.display_name || existing?.name || "");
     if (existing) {
       const nextScopes = expandScopesForEditor(existing.scopes);
       setScopes(nextScopes);
@@ -1023,7 +1032,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const handleApplyLocal = async () => {
-    if (applyingClient || removingClient || !scopes.length) return;
+    if (createConflict || applyingClient || removingClient || !scopes.length) return;
     if (needsRiskConfirm && !riskConfirmed) {
       toast(t("请先勾选核对高风险权限与接入风险"), true);
       return;
@@ -1037,7 +1046,8 @@ export function AgentsView({ live }: AgentsViewProps) {
             "/api/admin/connections/apply_local",
             {
               client,
-              name: name.trim(),
+              name: connectionId,
+              display_name: name.trim() || undefined,
               scopes,
               sync_policy: syncPolicy,
               ...projectScope,
@@ -1055,7 +1065,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         setCreateOpen(false);
         setAdding(false);
         setAppliedResult({ applied: res.applied, name: res.connection.name, client: res.connection.client });
-        setFirstCallName(res.connection.name);
+        setFirstCall({ name: res.connection.name, connection: res.connection });
         await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
       }
     } finally {
@@ -1117,6 +1127,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const handleCreate = async () => {
+    if (createConflict) return;
     if (needsRiskConfirm && !riskConfirmed) {
       toast(t("请先勾选核对高风险权限与连接地址风险"), true);
       return;
@@ -1129,7 +1140,8 @@ export function AgentsView({ live }: AgentsViewProps) {
           "/api/admin/connections",
           {
             client,
-            name: name.trim(),
+            name: connectionId,
+            display_name: name.trim() || undefined,
             via,
             scopes,
             ...projectScope,
@@ -1155,7 +1167,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   const openEditModal = async (tok: TokenInfo) => {
     const requestId = ++detailRequestRef.current;
     setEditingToken(tok);
-    setEditingName(tok.name);
+    setEditingName(tok.display_name || tok.name);
     setGrantsDirty(false);
     setAccessDirty(false);
     setEditStep1Notice("");
@@ -1250,7 +1262,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const closeEdit = async () => {
-    if (grantsDirty || accessDirty) {
+    if (displayDirty || grantsDirty || accessDirty) {
       const ok = await confirm({
         title: t("放弃未保存的修改？"),
         message: t("关闭后这些修改不会保存。"),
@@ -1269,7 +1281,7 @@ export function AgentsView({ live }: AgentsViewProps) {
     : [];
 
   const handleSaveEdit = async () => {
-    if (!editingToken || !editingName.trim()) return;
+    if (!editingToken || editConflict || !editingName.trim()) return;
     if (addedHighRiskScopes.length > 0 && !editRiskConfirmed) {
       toast(t("新增了高风险权限，请先勾选下方确认框"), true);
       return;
@@ -1277,59 +1289,30 @@ export function AgentsView({ live }: AgentsViewProps) {
     if (!(await confirmHighRiskScopes(addedHighRiskScopes))) return;
 
     const oldName = editingToken.name;
-    const trimmedName = editingName.trim();
-    const renamed = trimmedName !== oldName;
-    const useGrantVersion = Boolean(editingGrant && (!isOwner || !renamed));
-
     setSavingEdit(true);
-    let activeName = oldName;
     try {
-      // 第一步：分类权限与同步策略（支持版本化校验）
-      if (grantsDirty || !accessDirty) {
-        const body: Record<string, unknown> = {
-          name: oldName,
-          scopes: editingScopes,
-          sync_policy: editingSyncPolicy,
-        };
-        if (useGrantVersion && editingGrant) {
-          body.grant_version = editingGrant.version;
-          if (editingGrant.created_by_me) {
+      if (grantsDirty || displayDirty) {
+        const body: Record<string, unknown> = { name: oldName };
+        if (displayDirty) body.display_name = editingName.trim();
+        if (editingGrant) body.grant_version = editingGrant.version;
+        if (grantsDirty) {
+          body.scopes = editingScopes;
+          body.sync_policy = editingSyncPolicy;
+          if (!editingGrant || editingGrant.created_by_me) {
             body.custom_prompt = {
               zh: editingCustomPrompt.zh ?? "",
               en: editingCustomPrompt.en ?? "",
             };
           }
-        } else {
-          if (renamed) body.new_name = trimmedName;
-          body.custom_prompt = {
-            zh: editingCustomPrompt.zh ?? "",
-            en: editingCustomPrompt.en ?? "",
-          };
         }
-
         try {
-          const res = await apiPost<{ name: string }>(
-            "/api/admin/connections/update",
-            body,
-            undefined,
-            AbortSignal.timeout(20000),
-          );
-          activeName = res.name || oldName;
-          if (activeName !== oldName) {
-            forgetTokenSecret(oldName);
-            setModalResult((prev) => (prev?.name === oldName ? null : prev));
-            setAppliedResult((prev) =>
-              prev?.name === oldName
-                ? { ...prev, name: activeName }
-                : prev,
-            );
-            if (editingToken.via === "local") setFirstCallName(activeName);
-          }
+          await apiPost("/api/admin/connections/update", body, undefined, AbortSignal.timeout(20000));
+          if (displayDirty) setEditingToken({ ...editingToken, display_name: editingName.trim() });
           setGrantsDirty(false);
           // 版本化接口不返回完整提示词，立即按需重读一次 detail 和 grants
           const [refreshedDetail, refreshedGrants] = await Promise.all([
             apiGet<ConnectionDetailResponse>(
-              `/api/admin/connections/detail?${new URLSearchParams({ name: activeName })}`,
+              `/api/admin/connections/detail?${new URLSearchParams({ name: oldName })}`,
             ).catch(() => null),
             apiGet<{ items: AgentGrantItem[] }>("/api/admin/connections/grants").catch(() => null),
           ]);
@@ -1343,10 +1326,10 @@ export function AgentsView({ live }: AgentsViewProps) {
             const nextMap: Record<string, AgentGrantItem> = {};
             for (const item of refreshedGrants.items ?? []) nextMap[item.name] = item;
             setGrantsMap(nextMap);
-            setEditingGrant(nextMap[activeName] ?? null);
+            setEditingGrant(nextMap[oldName] ?? null);
           }
         } catch (err) {
-          if (useGrantVersion && (isVersionConflict(err) || isPermissionDenied(err))) {
+          if (editingGrant && (isVersionConflict(err) || isPermissionDenied(err))) {
             const latestGrants = await apiGet<{ items: AgentGrantItem[] }>(
               "/api/admin/connections/grants",
             ).catch(() => null);
@@ -1366,7 +1349,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       if (accessDirty && isOwner && editAccess) {
         try {
           await apiPost("/api/admin/agents/access", {
-            name: activeName,
+            name: oldName,
             token_id: editAccess.id,
             revision: editAccess.revision,
             ...(editPause ? { pause: editPause } : {}),
@@ -1387,10 +1370,10 @@ export function AgentsView({ live }: AgentsViewProps) {
             t("分类权限与同步策略已保存并生效，但项目范围或暂停状态保存失败；下方草稿已保留，可修正后重试。"),
           );
           const refreshedAccess = await apiGet<{ items: EditAccessDraft[]; projects: Array<{ id: number; name: string }> }>(
-            `/api/admin/agents/access?${new URLSearchParams({ name: activeName })}`,
+            `/api/admin/agents/access?${new URLSearchParams({ name: oldName })}`,
           ).catch(() => null);
           if (refreshedAccess) {
-            const latest = refreshedAccess.items.find((a) => a.name === activeName);
+            const latest = refreshedAccess.items.find((a) => a.name === oldName);
             if (latest) {
               setEditAccess((prev) => (prev ? { ...prev, revision: latest.revision } : latest));
             }
@@ -1517,7 +1500,7 @@ export function AgentsView({ live }: AgentsViewProps) {
     setVisibleTokens((prev) => ({ ...prev, [name]: true }));
   };
 
-  const handleCopyToken = async (name: string) => {
+  const handleCopyToken = async (name: string, cache = true) => {
     let secret = tokenSecrets[name];
     if (!secret) {
       const epoch = tokenEpochRef.current[name] ?? 0;
@@ -1530,7 +1513,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         // 请求期间令牌被轮换/删除：这份密钥已经作废，不缓存也不复制。
         if ((tokenEpochRef.current[name] ?? 0) !== epoch) return;
         secret = res.token;
-        setTokenSecrets((prev) => ({ ...prev, [name]: res.token }));
+        if (cache) setTokenSecrets((prev) => ({ ...prev, [name]: res.token }));
       } catch (err) {
         const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
         if (code === "local_only" || code === "session_required" || code === "csrf_header_missing") {
@@ -1624,6 +1607,8 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const liveTokens = tokens.filter(tok => isAgentCredential(tok) && !isPhoneToken(tok) && !isDesktopToken(tok));
+  const firstCallToken = liveTokens.find(tok => tok.name === firstCallName);
+  const existingLocal = liveTokens.find(tok => tok.client === client && tok.via === "local" && tok.name === reconfigureId);
   const showPicker = !loading && (adding || liveTokens.length === 0);
   useEffect(() => {
     if (active && showPicker && agentLocation === "local") void loadLocalDetect();
@@ -1649,7 +1634,8 @@ export function AgentsView({ live }: AgentsViewProps) {
                 return (
                   <section key={tok.name} className="space-y-3 rounded-lg border border-[var(--border-hairline)] p-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="min-w-0 break-all text-sm font-semibold">{tok.name}</h3>
+                      <h3 className="min-w-0 break-all text-sm font-semibold">{tok.display_name || tok.name}</h3>
+                      {tok.display_name && tok.display_name !== tok.name && <code className="break-all text-xs">{tok.name}</code>}
                       {tok.client && <span className="text-sm">{clientLabel(tok.client, t)}</span>}
                       {tok.via && <Badge>{viaLabel(tok.via, t)}</Badge>}
                       {tok.sync_config?.client_sync_state === "error" && <Badge tone="bad">{t("同步异常")}</Badge>}
@@ -1661,7 +1647,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                         </Button>
                       )}
                     </div>
-                    <Button size="sm" variant="ghost" onClick={() => setFirstCallName(tok.name)}>
+                    <Button size="sm" variant="ghost" onClick={() => setFirstCall({ name: tok.name })}>
                       {label("检查连接与首次同步", "Check connection and initial sync")}
                     </Button>
                     <details className="lk-details" onToggle={event => {
@@ -1756,7 +1742,7 @@ export function AgentsView({ live }: AgentsViewProps) {
               <span>{t("服务端 AI 平台接入")}</span>
             </span>
           }
-          subtitle={t("选择客户端后将写入服务端电脑的配置。移除配置与撤销令牌分别操作。")}
+          subtitle={label("一键接入会在服务端电脑写入配置。部分客户端还需手动信任并启用 locket。移除配置与撤销令牌分别操作。", "One-click setup writes settings on the server computer. Some clients also require you to trust and enable locket. Removing settings and revoking access are separate actions.")}
           actions={
             <Button
               size="sm"
@@ -2021,12 +2007,18 @@ export function AgentsView({ live }: AgentsViewProps) {
 
       <Modal
         open={firstCallName !== null}
-        onClose={() => setFirstCallName(null)}
+        onClose={() => setFirstCall(null)}
         title={t("在 Agent 中开始同步")}
-        footer={<Button onClick={() => setFirstCallName(null)}>{t("完成")}</Button>}
+        footer={<Button onClick={() => setFirstCall(null)}>{t("完成")}</Button>}
       >
         {firstCallName !== null && <div className="space-y-3">
-          <AgentSetupGuide key={firstCallName} name={firstCallName} />
+          <AgentSetupGuide
+            key={firstCallName}
+            name={firstCallName}
+            clientId={appliedResult?.name === firstCallName
+              ? appliedResult.client
+              : firstCallToken?.client}
+          />
           {appliedResult?.name === firstCallName && <>
             {appliedResult.applied.warning && <Banner tone="warn">{tb(appliedResult.applied.warning)}</Banner>}
             {appliedResult.applied.note && <p>{tb(appliedResult.applied.note)}</p>}
@@ -2039,6 +2031,11 @@ export function AgentsView({ live }: AgentsViewProps) {
               </div>
             </details>
           </>}
+          {(firstCall?.connection || firstCallToken?.via === "local") && <LocalManualSetup
+            key={firstCallName}
+            connection={firstCall?.connection}
+            copyToken={() => void handleCopyToken(firstCallName, false)}
+          />}
         </div>}
       </Modal>
 
@@ -2070,7 +2067,7 @@ export function AgentsView({ live }: AgentsViewProps) {
               <Button
                 variant="primary"
                 disabled={
-                  creating ||
+                  createConflict || creating ||
                   applyingClient !== null ||
                   (preferredViaMode !== "auto" && (!selectedRoute || loadingRoutes)) ||
                   scopes.length === 0 ||
@@ -2109,6 +2106,21 @@ export function AgentsView({ live }: AgentsViewProps) {
                 <p>{t("配置文件：{0}（写入前自动备份原文件，仅添加 locket 条目）", matchedLocal.config_path)}</p>
               )}
             </div>
+            <Button size="sm" disabled={applyingClient !== null} onClick={() => {
+              if (existingLocal) {
+                setCreateOpen(false);
+                setFirstCall({ name: existingLocal.name });
+                return;
+              }
+              setVia("");
+              setPreferredViaMode("local");
+              setInstallSkill(false);
+              setRiskConfirmed(false);
+            }}>
+              {existingLocal
+                ? label("查看已有接入的手动 MCP 配置", "View manual MCP setup for this connection")
+                : label("改为手动配置 MCP，不写入客户端", "Set up MCP manually without writing to the client")}
+            </Button>
             {matchedLocal?.supports_skill && <CheckboxRow
               checked={installSkill}
               onChange={setInstallSkill}
@@ -2249,7 +2261,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         open={editingToken !== null}
         onClose={closeEdit}
         title={
-          editingToken ? `${t("修改接入")} · ${editingToken.name}` : t("修改接入")
+          editingToken ? `${t("修改接入")} · ${editingToken.display_name || editingToken.name}` : t("修改接入")
         }
         maxWidthClass="max-w-3xl"
         footer={
@@ -2260,7 +2272,8 @@ export function AgentsView({ live }: AgentsViewProps) {
               disabled={
                 savingEdit ||
                 loadingDetail ||
-                !editingName.trim() ||
+                !(displayDirty || grantsDirty || accessDirty) ||
+                editConflict || !editingName.trim() ||
                 (addedHighRiskScopes.length > 0 && !editRiskConfirmed)
               }
               onClick={handleSaveEdit}
@@ -2296,23 +2309,22 @@ export function AgentsView({ live }: AgentsViewProps) {
             </Banner>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">{t("接入名称")}</span>
+              <span className="text-xs font-medium text-[var(--text-muted)]">{label("显示名称", "Display name")}</span>
               <input
                 type="text"
                 className="lk-input w-full text-sm"
                 maxLength={40}
-                disabled={Boolean(editingGrant) || !isOwner}
+                disabled={!isOwner}
                 value={editingName}
-                onChange={(e) => {
-                  setEditingName(e.target.value);
-                  setGrantsDirty(true);
-                }}
+                onChange={(e) => setEditingName(e.target.value)}
               />
-              {(Boolean(editingGrant) || !isOwner) && (
-                <span className="text-xs text-[var(--text-muted)]">
-                  {t("版本化委派授权不允许重命名")}
-                </span>
-              )}
+              {editConflict && <span role="alert" className="block text-xs">{nameConflictMessage(lang)}</span>}
+              <span className="text-xs text-[var(--text-muted)]">
+                {label("接入标识", "Connection ID")} · <code>{editingToken?.name}</code>
+                {" · "}{isOwner
+                  ? label("仅修改显示名称，无需更新 MCP 配置或通知 Agent。", "Changing the display name alone requires no MCP or agent updates.")
+                  : label("仅本人可修改显示名称。", "Only the owner can change the display name.")}
+              </span>
             </label>
 
             <AgentPermissions

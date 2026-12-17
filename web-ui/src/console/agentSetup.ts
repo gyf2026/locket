@@ -49,3 +49,22 @@ export function setupGuide(res: ConnectionResult, lang: Lang, clientName: string
   return { fields, format, where: clean(where || ""), config: clean(config), prompt: clean(lines.join("\n\n")), sync,
     command: clean(setup.command || ""), posix: clean(setup.env_posix || ""), windows: clean(setup.env_windows || "") };
 }
+
+export function activationSteps(client: string | undefined, lang: Lang): string[] {
+  if (client === "workbuddy") {
+    return lang === "zh" ? [
+      "在 WorkBuddy 打开「自定义连接器」→「MCP 服务管理」，在「我的 MCP」中找到 locket。找不到时，重载 MCP 或重启 WorkBuddy。",
+      "核对服务地址后，按提示选择「信任」，打开 locket 右侧开关。确认出现绿点，且下方显示工具已启用。",
+    ] : [
+      "In WorkBuddy, open Custom Connectors → MCP Service Management and find locket under My MCP. If missing, reload MCP or restart WorkBuddy.",
+      "Verify the server address, select Trust if prompted, and turn on locket. Check for a green dot and enabled tools.",
+    ];
+  }
+  return lang === "zh" ? [
+    "在客户端的 MCP 设置中找到 locket。找不到时，重载 MCP 或重启客户端。",
+    "核对服务地址后，按提示确认信任或授权，确保 locket 和所需工具已启用。",
+  ] : [
+    "Find locket in the client’s MCP settings. If missing, reload MCP or restart the client.",
+    "Verify the server address, approve any trust or access prompt, and check that locket and the required tools are enabled.",
+  ];
+}
