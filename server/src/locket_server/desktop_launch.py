@@ -83,13 +83,20 @@ $s.Save()
                    stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
 
 
-def ready(port: int) -> bool:
+def ready(port: int) -> bool | None:
+    """False means no listener. None means retry without starting another backend."""
+    from .autostart import port_is_free
     import httpx
 
     try:
         response = httpx.get(f"http://127.0.0.1:{port}/", trust_env=False, timeout=1)
+    except httpx.ConnectTimeout:
+        # Windows can take longer than the probe timeout to report a closed port.
+        return False if port_is_free(port) else None
     except httpx.ConnectError:
         return False
+    except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError):
+        return None
     if response.status_code != 200 or "<title>Locket</title>" not in response.text:
         raise RuntimeError(f"Port {port} is in use. / 端口 {port} 已被其他服务占用。")
     return True
@@ -99,22 +106,27 @@ def launch() -> None:
     from .config import load_config
 
     port = load_config().server.port
-    if not ready(port):
-        windows = sys.platform == "win32"
-        flags = subprocess.CREATE_NO_WINDOW if windows else 0
-        child = subprocess.Popen(
-            [str(Path(sys.executable).with_name("python.exe")) if windows else sys.executable, "-m", "locket_server", "serve", "--no-browser"],
-            cwd=SERVER, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=not windows, creationflags=flags,
-        )
-        for _ in range(120):
-            time.sleep(0.5)
-            if ready(port):
-                break
-            if child.poll() is not None:
-                raise RuntimeError("Locket failed to start. / 后端启动失败，请检查配置和端口。")
-        else:
-            raise RuntimeError("Locket startup timed out. / 后端启动超时。")
+    deadline = time.monotonic() + 120
+    child = None
+    while True:
+        state = ready(port)
+        if state is True:
+            break
+        if child is not None and child.poll() is not None and state is False:
+            raise RuntimeError("Locket failed to start. / 后端启动失败，请检查配置和端口。")
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Locket did not respond on port {port}. / 后端在 120 秒内未就绪，请检查端口 {port} 和服务日志。")
+        if state is False and child is None:
+            windows = sys.platform == "win32"
+            python = Path(sys.executable)
+            if windows and python.with_name("pythonw.exe").is_file():
+                python = python.with_name("pythonw.exe")
+            child = subprocess.Popen(
+                [str(python), "-m", "locket_server", "serve", "--no-browser"],
+                cwd=SERVER, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=not windows, creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+            )
+        time.sleep(0.5)
     webbrowser.open(f"http://127.0.0.1:{port}/#/console/overview")
 
 

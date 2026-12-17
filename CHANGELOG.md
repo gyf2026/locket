@@ -6,6 +6,7 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [1.7.12] - 2026-12-17
 
+- Retry slow desktop shortcut probes and check whether the local port is free before starting the backend after a connection timeout.
 - Detect local Locket installations even when stopped. The desktop recorder now offers installation, startup or shutdown based on local status and keeps remote connections separate.
 - Check for an existing installation again before downloading. Include backend-only releases when selecting the latest official server package.
 - Prefer the windowless Windows interpreter when restarting the backend after an update. Run update checks and dependency installation without opening a console window.

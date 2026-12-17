@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -263,6 +264,60 @@ def test_desktop_opens_console_after_ready(monkeypatch, tmp_path, running):
     monkeypatch.setattr(desktop_launch.webbrowser, "open", calls.append)
     desktop_launch.launch()
     assert calls == ([] if running else ["start"]) + ["http://127.0.0.1:17863/#/console/overview"]
+
+
+def test_shortcut_detects_unused_loopback_port():
+    import socket
+    from locket_server import desktop_launch
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    assert desktop_launch.ready(port) is False
+
+
+@pytest.mark.parametrize("free", [True, False])
+def test_shortcut_retries_slow_windows_probe_without_duplicate_launch(monkeypatch, tmp_path, free):
+    import httpx
+    from locket_server import autostart, desktop_launch
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LOCKET_SERVER_PORT", "17863")
+    monkeypatch.setattr(autostart, "port_is_free", lambda port: free)
+    replies = iter([httpx.ConnectTimeout("timed out"), httpx.ReadTimeout("timed out"),
+                    httpx.Response(200, text="<title>Locket</title>")])
+
+    def get(*args, **kwargs):
+        response = next(replies)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    calls = []
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(desktop_launch.subprocess, "Popen",
+                        lambda *a, **kw: calls.append("start") or SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(desktop_launch.time, "sleep", lambda _: None)
+    monkeypatch.setattr(desktop_launch.webbrowser, "open", calls.append)
+    desktop_launch.launch()
+    assert calls == (["start"] if free else []) + ["http://127.0.0.1:17863/#/console/overview"]
+
+
+def test_shortcut_does_not_launch_on_busy_port_or_wait_forever(monkeypatch, tmp_path):
+    import httpx
+    from locket_server import desktop_launch
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LOCKET_SERVER_PORT", "17863")
+    monkeypatch.setattr(desktop_launch.subprocess, "Popen", lambda *a, **kw: pytest.fail("duplicate launch"))
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, text="other service"))
+    with pytest.raises(RuntimeError, match="in use"):
+        desktop_launch.launch()
+    times = iter([0, 121])
+    monkeypatch.setattr(desktop_launch, "ready", lambda port: None)
+    monkeypatch.setattr(desktop_launch, "time", SimpleNamespace(monotonic=lambda: next(times)))
+    with pytest.raises(RuntimeError, match="17863"):
+        desktop_launch.launch()
 
 
 @pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
