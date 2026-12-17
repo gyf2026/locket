@@ -914,49 +914,53 @@ export function AgentsView({ live }: AgentsViewProps) {
     </Banner>
   );
 
-  const advancedCreate = (
-    <details className="lk-details">
-      <summary className="break-all">{t("高级设置 · 名称、连接与同步")} · {name}</summary>
-      <div className="space-y-4">
-        {preferredViaMode !== "auto" && (
-          <label className="block text-sm">{t("客户端")}
-            <select className="lk-input w-full" value={client} onChange={e => handleClientChange(e.target.value)}>
-              {CLIENT_IDS.map(id => <option key={id} value={id}>{clientLabel(id, t)}</option>)}
-            </select>
-          </label>
-        )}
-        {viaOptions.length > 1 && (
-          <label className="block text-sm">{t("接入方式")}
-            <select className="lk-input w-full" value={via} onChange={e => {
-              setVia(e.target.value);
-              setRiskConfirmed(false);
-            }}>
-              {viaOptions.map(opt => <option key={opt.via} value={opt.via}>{viaLabel(opt.via, t)}</option>)}
-            </select>
-          </label>
-        )}
-        <label className="block space-y-1">
-          <span className="text-xs font-medium text-[var(--text-muted)]">{t("接入名称")}</span>
-          <input
-            type="text"
-            className="lk-input w-full text-sm"
-            maxLength={40}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
+  const matchedLocal = detectLocal?.local_clients?.find(c => c.client === client);
+  const connectionFields = (
+    <div className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]">
+      {preferredViaMode !== "auto" && (
+        <label className="block text-sm">{t("客户端")}
+          <select className="lk-input w-full" value={client} onChange={e => handleClientChange(e.target.value)}>
+            {CLIENT_IDS.map(id => <option key={id} value={id}>{clientLabel(id, t)}</option>)}
+          </select>
         </label>
-        {scopes.some(key => INFO_CATEGORIES.some(cat => key === cat + ":read")) && (
-          <CheckboxRow disabled={scopes.includes("admin")} checked={scopes.includes("admin") || scopes.includes("sync:initial")} label={scopeLabel("sync:initial", t)}
-            onChange={() => handleCreateScopesChange(toggleAgentScope(scopes, "sync:initial"))} />
-        )}
-        <SyncPolicyEditor
-          scopes={scopes}
-          policy={syncPolicy}
-          isCloudLlm={isCloudLlm}
-          onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
+      )}
+      {viaOptions.length > 1 && (
+        <label className="block text-sm">{t("接入方式")}
+          <select className="lk-input w-full" value={via} onChange={e => {
+            setVia(e.target.value);
+            setRiskConfirmed(false);
+          }}>
+            {viaOptions.map(opt => <option key={opt.via} value={opt.via}>{viaLabel(opt.via, t)}</option>)}
+          </select>
+        </label>
+      )}
+      <label className="block text-sm">
+        {t("接入名称")}
+        <input
+          type="text"
+          className="lk-input w-full text-sm"
+          maxLength={40}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
         />
-      </div>
-    </details>
+      </label>
+    </div>
+  );
+
+  const syncFields = (
+    <>
+      {scopes.some(key => INFO_CATEGORIES.some(cat => key === cat + ":read")) && (
+        <CheckboxRow disabled={scopes.includes("admin")} checked={scopes.includes("admin") || scopes.includes("sync:initial")} label={scopeLabel("sync:initial", t)}
+          onChange={() => handleCreateScopesChange(toggleAgentScope(scopes, "sync:initial"))} />
+      )}
+      <SyncPolicyEditor
+        scopes={scopes}
+        policy={syncPolicy}
+        isCloudLlm={isCloudLlm}
+        onChange={(next) => setSyncPolicy(clampSyncPolicyWithScopes(next, scopes))}
+      />
+      {reportNotice}
+    </>
   );
 
   const openCreateModal = (initialClient = "kiro", presetMode: ModalPresetMode = "local") => {
@@ -2091,27 +2095,21 @@ export function AgentsView({ live }: AgentsViewProps) {
           <AgentSetupGuide key={modalResult.name} name={modalResult.name} result={modalResult} />
         ) : preferredViaMode === "auto" ? (
           <div className="space-y-4">
+            {connectionFields}
             <AgentPermissions
               scopes={scopes}
               managerScopes={effectiveManagerScopes}
               onChange={handleCreateScopesChange}
             />
             {projectSelector}
-            {reportNotice}
-            {advancedCreate}
-            <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-              {t("确认后会修改本机客户端 MCP 配置并生成新令牌。")}
-            </p>
-            {(() => {
-              const matchedLocal = (detectLocal?.local_clients ?? []).find((c) => c.client === client);
-              return matchedLocal?.config_path ? (
-                <details className="lk-details text-xs">
-                  <summary>{label("查看写入位置与备份方式", "Configuration location and backup")}</summary>
-                  <p className="break-all">{t("将写入本机配置文件：{0}（写入前会自动备份原文件，仅添加 locket 条目）", matchedLocal.config_path)}</p>
-                </details>
-              ) : null;
-            })()}
-            {detectLocal?.local_clients.find(c => c.client === client)?.supports_skill && <CheckboxRow
+            {syncFields}
+            <div className="space-y-1 text-xs leading-relaxed text-[var(--text-muted)] [overflow-wrap:anywhere]">
+              <p>{t("确认后会修改本机客户端 MCP 配置并生成新令牌。")}</p>
+              {matchedLocal?.config_path && (
+                <p>{t("配置文件：{0}（写入前自动备份原文件，仅添加 locket 条目）", matchedLocal.config_path)}</p>
+              )}
+            </div>
+            {matchedLocal?.supports_skill && <CheckboxRow
               checked={installSkill}
               onChange={setInstallSkill}
               label={t("同时安装配套 Skill")}
@@ -2129,13 +2127,14 @@ export function AgentsView({ live }: AgentsViewProps) {
           </div>
         ) : (
         <div className="space-y-4">
+          {connectionFields}
           <AgentPermissions
             scopes={scopes}
             managerScopes={effectiveManagerScopes}
             onChange={handleCreateScopesChange}
           />
           {projectSelector}
-          {reportNotice}
+          {syncFields}
 
           {loadingRoutes ? <SkeletonRows rows={1} cols={1} /> : selectedRoute ? (
             <p className="break-all text-sm">{viaLabel(via, t)} · {selectedRoute.url}</p>
@@ -2150,7 +2149,6 @@ export function AgentsView({ live }: AgentsViewProps) {
             </>}>{t("没有可用的接入地址，请检查网络设置或更换客户端。")}</Banner>
           )}
           {selectedRoute?.warning && <Banner tone="warn">{tb(selectedRoute.warning)}</Banner>}
-          {advancedCreate}
 
           {needsRiskConfirm && (
             <Banner tone="warn">

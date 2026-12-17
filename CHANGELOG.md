@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.15] - 2026-12-17
+
+- Show connection settings and available sync options directly in the Agent setup form. Local setup also shows the configuration path and backup notice before writing. Permission defaults are unchanged.
+
 ## [1.7.14] - 2026-12-17
 
 - Choose report-only, query-only, read/write or admin access in the console. New Agent connections default to reporting without queries. Audio upload is excluded from the presets.
