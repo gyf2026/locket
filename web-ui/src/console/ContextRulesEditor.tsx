@@ -9,7 +9,6 @@ import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 
 interface ContextRulesResponse {
-  mcp_version: string;
   rules: Record<string, string>;
   custom: string[];
   defaults: Record<string, string>;
@@ -88,10 +87,10 @@ export function ContextRulesEditor() {
     }
   }
 
-  async function refresh(kind: "refresh" | "mcp") {
+  async function refresh() {
     setBusy(true);
     try {
-      const res = await apiPost<ContextRulesResponse>(endpoint + "/" + kind, {});
+      const res = await apiPost<ContextRulesResponse>(endpoint + "/refresh", {});
       setState(res);
       setDrafts({});
       toast(label("已从仓库更新，保留自定义规则", "Updated from repository. Local overrides kept."));
@@ -126,7 +125,7 @@ export function ContextRulesEditor() {
   return (
     <Card
       title={t("材料整理规则")}
-      subtitle={t("调整 Agent 上报材料在整理时的抽取、冲突识别与证据片段规则；保存后下一次整理立即生效。")}
+      subtitle={t("设置如何从库内材料提取事实、识别冲突和选取证据片段。")}
     >
       {!opened ? (
         <Button size="sm" onClick={() => { setOpened(true); void load(); }}>
@@ -171,14 +170,11 @@ export function ContextRulesEditor() {
             onChange={(event) => setDrafts({ ...drafts, [current]: event.target.value })}
           />
           <p className="text-xs text-[var(--text-muted)]">
-            {label("从 Locket 仓库更新会保留自定义规则。MCP 上报和交接指引版本", "Repository updates keep local overrides. MCP reporting and handoff guidance")} · {state.mcp_version}
+            {label("从 Locket 仓库更新会保留自定义规则。", "Repository updates keep local overrides.")}
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button disabled={busy || !!changed} onClick={() => void refresh("refresh")}>
+            <Button disabled={busy || !!changed} onClick={() => void refresh()}>
               {label("更新整理规则", "Update organizer rules")}
-            </Button>
-            <Button disabled={busy || !!changed} onClick={() => void refresh("mcp")}>
-              {label("更新 MCP 指引", "Update MCP guidance")}
             </Button>
             <SaveRulesButton disabled={busy || !changed} onSave={save} />
             <Button disabled={busy} onClick={() => void reset()}>

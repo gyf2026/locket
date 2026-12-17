@@ -372,7 +372,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           : t("一键增量更新到 v{0}", targetVersion);
     const message =
       scope === "rules"
-        ? t("仅更新 Skill 文件，无需重启。整理规则和 MCP 指引请在规则编辑器中单独更新。确认继续？")
+        ? t("仅更新 Skill 文件，无需重启。整理规则可在「记忆整理设置」更新，MCP 指引可在「Agent 接入管理」更新。确认继续？")
         : scope === "core"
           ? t("仅比对并更新发生变更的核心代码与前端界面（跳过依赖同步），需要重启服务时将在约 {0} 秒/次检查后自动刷新。确认继续？", UPDATE_RESTART_POLL_MS / 1_000)
           : t("即将增量更新 Locket（跳过未变更文件；仅 Skill/界面变动时免重启）。如需重启，页面每 {0} 秒检查一次并自动刷新。", UPDATE_RESTART_POLL_MS / 1_000);

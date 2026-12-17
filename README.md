@@ -84,7 +84,7 @@ Project handoffs can include authorized evidence and clues about commitments, pr
 
 Owners can select or create a project when creating a connection. Edit a connection to check successful calls under the current grant. If a stdio report returns `waiting_for=serve`, check the background service before doing anything else. The report is already stored.
 
-In the material rules editor, customize **Project organization and consolidation** or choose **Update organizer rules** and **Update MCP guidance** independently. Updates fetch JSON from Locket’s main branch and keep local overrides. Restoring repository defaults clears material rule overrides. Reporting and handoff guidance and supported topic aliases refresh with policy. New tools or transport changes still require backend support.
+In the material rules editor, customize **Project organization and consolidation** or choose **Update organizer rules**. To update MCP guidance, open **Agents** and select **Update MCP guidance** at the top. Updates fetch JSON from Locket’s main branch and keep local overrides. Restoring repository defaults clears material rule overrides. Reporting and handoff guidance and supported topic aliases refresh with policy. New tools or transport changes still require backend support.
 
 ### Local use with Locket Recorder
 

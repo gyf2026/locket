@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.19] - 2026-12-17
+
+- Owners can check the MCP guidance version and update it at the top of **Agents**. The material rules editor now focuses on organizing stored content.
+- Ask agents to exclude archived and deleted sessions from initial and scheduled backfills, including summaries and cached copies. These exclusions do not block completion.
+
 ## [1.7.18] - 2026-12-17
 
 - Report chat and task turns through MCP. With memory write access and no project restriction, original user messages up to 500 characters can be stored and sent to the configured organizer. Longer messages use structured summaries. Agent replies are summarized in up to 200 characters.

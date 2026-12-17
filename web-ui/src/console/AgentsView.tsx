@@ -25,6 +25,7 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { EmptyState } from "../components/EmptyState";
 import { AgentSetupGuide, LocalManualSetup } from "./AgentSetupGuide";
+import { McpGuidance } from "./McpGuidance";
 import { AgentAccess } from "./AgentAccess";
 import { useConsole } from "./ConsoleContext";
 import { Modal } from "../components/Modal";
@@ -1631,6 +1632,7 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   return (
     <div className="space-y-4">
+      {isOwner && <McpGuidance />}
       {(loading || liveTokens.length > 0) && (
         <Card title={t("已有接入")}>
           {loading ? (
