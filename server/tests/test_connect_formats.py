@@ -264,3 +264,10 @@ def test_dsh_remove_from_array(tmp_path: Path) -> None:
     assert res["removed"] is True
     data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
     assert data == [{"op": "replace", "path": "/foo"}]
+
+
+def test_claude_desktop_private_lan_bridge() -> None:
+    for base, allow in (("http://192.168.3.2:8765", True), ("https://host.example", False)):
+        setup = client_setups(TOKEN, base + "/mcp", SERVER_DIR, False)["claude-desktop"]
+        args = json.loads(setup["json"])["mcpServers"]["locket"]["args"]
+        assert ("--allow-http" in args) is allow

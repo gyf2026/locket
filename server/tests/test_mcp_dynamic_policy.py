@@ -476,3 +476,44 @@ async def test_permission_change_silently_piggybacks_on_list_tools_and_pushes_no
         assert upd_expanded is not None
         assert "report" in upd_expanded["allowed_tools"]
         assert "work:write" in upd_expanded["scopes"]
+
+
+async def test_connection_progress_tracks_real_calls_and_independent_receipts(store: Store) -> None:
+    from locket_server.service import PermissionDenied
+
+    admin = AdminService(store, SimpleNamespace(cfg=load_config()))
+    token = store.add_token("onboarding", ["work:read", "work:write", "sync:initial"], client="cursor")
+    def progress():
+        return admin.connection_progress(OWNER, "onboarding")
+
+    with pytest.raises(PermissionDenied):
+        admin.connection_progress(AGENT_ADMIN, "onboarding")
+    assert not progress()["connected"]
+    async with Client(build_mcp(MemoryService(store, SH), store.verify_token, stdio_token=token)) as client:
+        policy = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
+        assert progress()["connected"] and not progress()["policy_confirmed"]
+        _payload(await client.call_tool("get_my_permissions", {"known_policy_version": policy["policy_version"]}))
+        assert progress()["policy_confirmed"] and progress()["pending_read"] and progress()["pending_write"]
+        _payload(await client.call_tool("ack_sync_status", {"mode": "initial_full", "initial_sync_completed": True}))
+        assert not progress()["pending_read"] and progress()["pending_write"]
+        _payload(await client.call_tool("ack_sync_status", {"mode": "initial_history_backfill"}))
+        assert not progress()["pending_write"] and progress()["has_receipt"]
+    store.rotate_token("onboarding")
+    assert not progress()["connected"] and not progress()["policy_confirmed"]
+
+
+def test_first_backfill_describes_chats_progress_and_project_boundaries(store: Store) -> None:
+    service = MemoryService(store, SH, now_fn=lambda: NOW)
+    writer = Principal("writer", frozenset({"work:write", "memory:write"}))
+    task = service.get_my_permissions(writer)["pending_actions"][0]
+    assert task["history_backfill_days"] == 30 and task["include_project_progress"]
+    assert task["report_kind"] == "conversation"
+    assert "对话" in task["message"] and "尚未完结" in task["message"]
+    assert "无法核查" in task["message"] and "对话原文" in task["message"]
+    bounded = replace(writer, projects={"1": "write"})
+    limited = service.get_my_permissions(bounded, lang="en")["pending_actions"][0]
+    assert limited["report_kind"] == "general" and "writable project ID" in limited["message"]
+    read_only = replace(writer, projects={"1": "read"})
+    assert service.get_my_permissions(read_only)["pending_actions"] == []
+    memory = replace(writer, scopes=frozenset({"memory:write"}))
+    assert not service.get_my_permissions(memory)["pending_actions"][0]["include_project_progress"]

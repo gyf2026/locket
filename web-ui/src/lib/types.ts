@@ -489,6 +489,7 @@ export interface DetectedLocalClient {
   detected?: boolean;
   already_configured?: boolean;
   can_auto_write?: boolean;
+  supports_skill?: boolean;
   config_path?: string | null;
   skill_dir?: string | null;
   skill_installed?: boolean;

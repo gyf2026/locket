@@ -634,25 +634,6 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
         <LlmConfigForm settings={settings} live={live} onSaved={() => void loadData()} />
       </Card>
 
-      {features?.routes && (
-        <Card title={t("任务路由（只读）")} subtitle={t("各任务当前生效的推理模型与主机分配。")}>
-          <div className="divide-y divide-[var(--border-hairline)] text-sm">
-            {Object.entries(features.routes).map(([name, routeInfo]) => (
-              <div key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <span className="font-medium text-[var(--text-primary)]">{tasks[name] ?? name}</span>
-                <span className="font-mono text-xs text-[var(--text-muted)] break-all">
-                  {routeInfo.configured
-                    ? [routeInfo.local ? t("本地") : t("云端"), routeInfo.host, routeInfo.model]
-                        .filter(Boolean)
-                        .join(" · ")
-                    : t("未配置")}
-                </span>
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
-
       {features && isOwner && <Card title={t("主动洞察")}>
         <Switch checked={features.insights} disabled={savingInsights}
           label={t("开启主动洞察（仅在已授权范围内分析跨来源关联）")}
@@ -666,59 +647,83 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
             }
           }} />
       </Card>}
-      <Card title={t("摘要词表与窗口规则")}>
-        <div className="lk-form-narrow space-y-3 text-sm">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">
-              {t("专有词与人名（顿号或逗号分隔）")}
-            </span>
-            <input
-              type="text"
-              className="lk-input w-full text-sm"
-              value={vocabText}
-              onChange={(e) => setVocabText(e.target.value)}
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">{t("重点关注")}</span>
-            <textarea
-              rows={2}
-              className="lk-input w-full text-sm"
-              value={focusText}
-              onChange={(e) => setFocusText(e.target.value)}
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">{t("忽略内容")}</span>
-            <textarea
-              rows={2}
-              className="lk-input w-full text-sm"
-              value={ignoreText}
-              onChange={(e) => setIgnoreText(e.target.value)}
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">{t("会话分段间隔（分钟）")}</span>
-            <input
-              type="number"
-              min={1}
-              max={240}
-              className="lk-input w-36 text-sm"
-              value={gapMinutes}
-              onChange={(e) => setGapMinutes(e.target.value)}
-            />
-          </label>
-          <div>
-            <Button variant="primary" disabled={savingRules} onClick={() => void handleSaveSummarizeRules()}>
-              {savingRules && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-              <span>{t("保存摘要规则")}</span>
-            </Button>
-          </div>
-        </div>
-      </Card>
+      <details className="lk-details">
+        <summary>{t("高级设置 · 整理规则与任务路由")}</summary>
+        <div className="space-y-4">
+          {features?.routes && (
+            <Card title={t("任务路由（只读）")} subtitle={t("各任务当前生效的推理模型与主机分配。")}>
+              <div className="divide-y divide-[var(--border-hairline)] text-sm">
+                {Object.entries(features.routes).map(([name, routeInfo]) => (
+                  <div key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span className="font-medium text-[var(--text-primary)]">{tasks[name] ?? name}</span>
+                    <span className="font-mono text-xs text-[var(--text-muted)] break-all">
+                      {routeInfo.configured
+                        ? [routeInfo.local ? t("本地") : t("云端"), routeInfo.host, routeInfo.model]
+                            .filter(Boolean)
+                            .join(" · ")
+                        : t("未配置")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
 
-      <MemoryRulesEditor />
-      <ContextRulesEditor />
+          <Card title={t("摘要词表与窗口规则")}>
+            <div className="lk-form-narrow space-y-3 text-sm">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  {t("专有词与人名（顿号或逗号分隔）")}
+                </span>
+                <input
+                  type="text"
+                  className="lk-input w-full text-sm"
+                  value={vocabText}
+                  onChange={(e) => setVocabText(e.target.value)}
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">{t("重点关注")}</span>
+                <textarea
+                  rows={2}
+                  className="lk-input w-full text-sm"
+                  value={focusText}
+                  onChange={(e) => setFocusText(e.target.value)}
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">{t("忽略内容")}</span>
+                <textarea
+                  rows={2}
+                  className="lk-input w-full text-sm"
+                  value={ignoreText}
+                  onChange={(e) => setIgnoreText(e.target.value)}
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">{t("会话分段间隔（分钟）")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  className="lk-input w-36 text-sm"
+                  value={gapMinutes}
+                  onChange={(e) => setGapMinutes(e.target.value)}
+                />
+              </label>
+              <div>
+                <Button variant="primary" disabled={savingRules} onClick={() => void handleSaveSummarizeRules()}>
+                  {savingRules && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  <span>{t("保存摘要规则")}</span>
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          <MemoryRulesEditor />
+          <ContextRulesEditor />
+        </div>
+      </details>
     </div>
   );
 }
@@ -991,33 +996,36 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
             )}
 
             {isOwner && (
-              <div className="border-t border-[var(--border-hairline)] pt-3 space-y-2">
-                <p className="m-0 text-xs text-[var(--text-muted)]">
-                  {t("切换已有本地向量模型目录时先建候选索引再切换，失败保留旧索引可用。")}
-                </p>
-                <div className="lk-form-narrow flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    className="lk-input min-w-56 flex-1 font-mono text-xs"
-                    value={searchModelDir}
-                    placeholder={t("输入本地向量模型目录绝对路径")}
-                    aria-label={t("本地向量模型目录")}
-                    disabled={switchingSearchModel}
-                    onChange={(e) => setSearchModelDir(e.target.value)}
-                  />
-                  <Button
-                    size="sm"
-                    disabled={switchingSearchModel || !searchModelDir.trim() || !search.enabled}
-                    onClick={() => void handleSwitchSearchModel()}
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${switchingSearchModel ? "animate-spin" : ""}`}
-                      aria-hidden="true"
+              <details className="lk-details">
+                <summary>{t("高级设置 · 本地向量模型目录")}</summary>
+                <div className="border-t border-[var(--border-hairline)] pt-3 space-y-2">
+                  <p className="m-0 text-xs text-[var(--text-muted)]">
+                    {t("切换已有本地向量模型目录时先建候选索引再切换，失败保留旧索引可用。")}
+                  </p>
+                  <div className="lk-form-narrow flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      className="lk-input min-w-56 flex-1 font-mono text-xs"
+                      value={searchModelDir}
+                      placeholder={t("输入本地向量模型目录绝对路径")}
+                      aria-label={t("本地向量模型目录")}
+                      disabled={switchingSearchModel}
+                      onChange={(e) => setSearchModelDir(e.target.value)}
                     />
-                    <span>{t("切换模型目录")}</span>
-                  </Button>
+                    <Button
+                      size="sm"
+                      disabled={switchingSearchModel || !searchModelDir.trim() || !search.enabled}
+                      onClick={() => void handleSwitchSearchModel()}
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${switchingSearchModel ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>{t("切换模型目录")}</span>
+                    </Button>
+                  </div>
                 </div>
-              </div>
+              </details>
             )}
           </div>
         </Card>

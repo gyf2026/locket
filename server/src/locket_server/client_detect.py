@@ -153,6 +153,11 @@ def _resolve_target(
         cfg = (config_env_path(home, env, "CODEX_HOME") or home / ".codex") / "config.toml"
         add_paths([(str(cfg.parent), cfg.parent), (str(cfg), cfg)])
         add_cli("codex")
+        add_apps("Codex")
+        if platform == "win32":
+            packages = _localappdata(home, env) / "Packages"
+            if any(path.is_dir() for path in packages.glob("OpenAI.Codex_*")):
+                signals.append("app:Codex")
         return _TargetSpec(cfg, "toml", tuple(signals), bool(signals))
 
     if client == "claude-code":
@@ -251,7 +256,8 @@ def _resolve_target(
         add_paths([("~/.vscode", home / ".vscode"), (str(cfg), cfg)])
         add_cli("code")
         add_cli("code-insiders")
-        add_apps("Visual Studio Code", "Code", "Visual Studio Code - Insiders")
+        add_paths([("VS Code profile", user)])
+        add_apps("Visual Studio Code", "Code", "Visual Studio Code - Insiders", "Microsoft VS Code")
         return _TargetSpec(cfg, "json", tuple(signals), bool(signals))
 
     if client == "windsurf":
@@ -622,6 +628,7 @@ def _build_merged_content(
     *,
     server_dir: Path | None,
     stdio: bool,
+    desktop_entry: dict[str, Any] | None,
 ) -> str:
     path = spec.config_path
     assert path is not None
@@ -639,7 +646,10 @@ def _build_merged_content(
                 data[key] = servers
             elif not isinstance(servers, dict):
                 raise InvalidInput(f"配置文件 {path} 的 {key} 字段不是 JSON 对象，已中止写入")
-        entry = _entry_for_client(client, token, url, server_dir=server_dir, stdio=stdio)
+        if client == "claude-desktop" and desktop_entry:
+            entry = desktop_entry
+        else:
+            entry = _entry_for_client(client, token, url, server_dir=server_dir, stdio=stdio)
         if client == "vscode" and path.name == "mcp-config.json":
             entry["tools"] = ["*"]
         servers[SERVER_NAME] = entry
@@ -773,6 +783,7 @@ def apply_mcp_config(
     env: Mapping[str, str] | None = None,
     server_dir: Path | None = None,
     stdio: bool = True,
+    desktop_entry: dict[str, Any] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Safely merge Locket MCP config into the client's config file with backup and atomic write."""
@@ -796,7 +807,9 @@ def apply_mcp_config(
         }
 
     path = spec.config_path
-    new_text = _build_merged_content(client, spec, token, url, server_dir=server_dir, stdio=stdio)
+    new_text = _build_merged_content(
+        client, spec, token, url, server_dir=server_dir, stdio=stdio, desktop_entry=desktop_entry,
+    )
 
     backup_path: Path | None = None
     mode = 0o600

@@ -1378,14 +1378,20 @@ class MemoryService:
 
     # ---- v11: 权限自省、跨客户端项目交接、结构化画像与同步确认 ----
 
+    @staticmethod
+    def sync_principal(p: Principal) -> Principal:
+        # A category grant cannot make a read-only project writable.
+        if p.projects is not None and "write" not in p.projects.values():
+            return replace(p, scopes=expand_scopes(p.scopes) - {
+                "write", "work:write", "memory:write", "commitments:write", "transcript:write",
+            })
+        return p
+
     def mcp_permissions(self, p: Principal, sync_raw: dict[str, Any] | None = None) -> dict[str, Any]:
         if sync_raw is None:
             sync_raw = self.store.get_sync_config(p.name)
         raw_scopes = p.scopes
-        if p.projects is not None and "write" not in p.projects.values():
-            # Restricted submissions require a writable project, except standalone profile items.
-            p = replace(p, scopes=expand_scopes(p.scopes) - {"write", "work:write", "memory:write",
-                                                           "commitments:write", "transcript:write"})
+        p = self.sync_principal(p)
         perms = describe_permissions(p, self._sync_config(sync_raw, principal=p))
         perms["raw_scopes"] = sorted(raw_scopes)
         access = perms["access"]
@@ -1474,7 +1480,8 @@ class MemoryService:
                 instructions[language] += "\n" + message + "\n" + json.dumps(access, ensure_ascii=False)
         guidance = rules["project" if p.projects is not None else "guidance"]
         pending = compute_pending_actions(
-            sync_raw, self.tz_name(), scopes=scopes, lang=lang, now=self._now().astimezone(self.tz),
+            sync_raw, self.tz_name(), scopes=scopes, project_restricted=p.projects is not None,
+            lang=lang, now=self._now().astimezone(self.tz),
         )
         for action in pending:
             for field in ("read_tools", "write_tools"):
@@ -1881,6 +1888,7 @@ class MemoryService:
         note: str = "",
     ) -> dict[str, Any]:
         clean_mode = mode.strip().lower()
+        p = self.sync_principal(p)
         plan = build_initial_sync_plan(p.scopes)
         if clean_mode == "initial_history_backfill":
             if not plan["write_scopes"]:

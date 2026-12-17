@@ -37,7 +37,7 @@ export function NavList({ groups, label }: { groups: NavListGroup[]; label: stri
     <nav
       ref={navRef}
       aria-label={label}
-      className="lk-nav-scroll sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] -mx-4 flex shrink-0 gap-3 overflow-x-auto bg-[var(--bg-canvas)] px-4 py-2 md:static md:mx-0 md:w-52 md:flex-col md:gap-4 md:overflow-visible md:bg-transparent md:p-0"
+      className="lk-nav-scroll sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] -mx-4 flex shrink-0 gap-3 overflow-x-auto bg-[var(--bg-canvas)] px-4 py-2 md:static md:mx-0 md:w-full md:flex-col md:gap-4 md:overflow-visible md:bg-transparent md:p-0"
     >
       {groups.map((group) => (
         <div key={group.key} className="flex shrink-0 gap-1 md:flex-col">

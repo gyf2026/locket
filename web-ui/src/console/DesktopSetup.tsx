@@ -302,25 +302,23 @@ export function DesktopSetup({ platform: fixedPlatform, access, onCreated, onOpe
                     </label>
                   )}
 
-                  <label className="block space-y-1.5">
-                    <span className="text-sm font-medium">{t("设备名称（选填）")}</span>
-                    <input
-                      className="lk-input block w-full text-sm"
-                      value={name}
-                      pattern="[A-Za-z0-9_-]{1,24}"
-                      placeholder={platform === "macos" ? "macbook" : "work-pc"}
-                      onChange={event => setName(event.target.value)}
-                      maxLength={24}
-                    />
-                  </label>
+                  <details className="lk-details">
+                    <summary>{t("高级设置 · 设备名称")} {name}</summary>
+                    <label className="block space-y-1.5">
+                      <span className="text-sm font-medium">{t("设备名称（选填）")}</span>
+                      <input
+                        className="lk-input block w-full text-sm"
+                        value={name}
+                        pattern="[A-Za-z0-9_-]{1,24}"
+                        placeholder={platform === "macos" ? "macbook" : "work-pc"}
+                        onChange={event => setName(event.target.value)}
+                        maxLength={24}
+                      />
+                    </label>
+                  </details>
 
                   <div className="space-y-2">
-                    <CheckboxRow
-                      checked
-                      disabled
-                      onChange={() => {}}
-                      label={t("上传录音（必选）")}
-                    />
+                    <p className="text-sm">{t("上传录音（必选）")}</p>
                     <CheckboxRow
                       checked={consoleAccess}
                       onChange={setConsoleAccess}

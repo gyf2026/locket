@@ -530,6 +530,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         )),  # fmt: skip
         ("GET", "/agents/global_instructions", lambda p, b: a.get_global_instructions(p)),
         ("POST", "/agents/global_instructions", lambda p, b: a.set_global_instructions(p, _str(b, "zh"), _str(b, "en"))),
+        ("GET", "/connections/progress", lambda p, b: a.connection_progress(p, _str(b, "name") or "")),
         ("GET", "/connections/detail", lambda p, b: a.get_connection_detail(p, _str(b, "name") or "")),
         ("POST", "/connections", lambda p, b: a.create_connection(
             p, str(b.get("client", "")), creation_scopes(p, b), str(b.get("via") or "local"), _str(b, "name") or "",

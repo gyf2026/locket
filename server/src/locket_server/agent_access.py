@@ -204,6 +204,10 @@ def sharing(admin, p, body, *, write=False):
 
 
 def verification(store, name):
+    return verification_with_principal(store, name)[0]
+
+
+def verification_with_principal(store, name):
     """Bindings and successful calls are separate evidence, scoped to the current credential."""
     row = store._query(
         "SELECT t.hash,t.id,t.client,b.config_token_hash=t.hash AS configured,v.first_at,v.policy,v.tools,"
@@ -211,9 +215,10 @@ def verification(store, name):
         " LEFT JOIN local_mcp_bindings b ON b.token_id=t.id LEFT JOIN agent_access a ON a.token_id=t.id"
         " LEFT JOIN agent_verified v ON v.token=t.id WHERE t.name=?", (name,))
     if not row:
-        return {"active": False}
+        return {"active": False}, None
     r = row[0]
-    active = read_principal(store, r["hash"]) is not None
+    principal = read_principal(store, r["hash"])
+    active = principal is not None
     current = active and r["revision"] == r["current_revision"]
     tools = json.loads(r["tools"]) if current else []
     return {"active": active, "local_config_written": bool(r["configured"]),
@@ -221,7 +226,7 @@ def verification(store, name):
             "first_success": r["first_at"] if current else None,
             "capabilities": tools, "confirmed_policy": r["policy"] if current else None,
             "next": "check_access" if not active else "reload_client" if not current else
-                    "confirm_policy" if not r["policy"] else "test_required_tool" if not tools else None}
+                    "confirm_policy" if not r["policy"] else "test_required_tool" if not tools else None}, principal
 
 
 def validate_projects(c, scopes, projects):

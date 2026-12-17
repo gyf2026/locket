@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import threading
 import wave
 from collections.abc import Callable, Iterable, Iterator
@@ -1069,6 +1070,25 @@ class AdminService:
             if "owner" in p.scopes or t.created_by == p.name
         ]
 
+    def connection_progress(self, p: Principal, name: str) -> dict[str, Any]:
+        """Read evidence for this credential without network discovery or generating secrets."""
+        from .agent_access import verification_with_principal
+
+        self._admin(p)
+        self._mine(p, name)
+        evidence, principal = verification_with_principal(self.store, name)
+        scopes = MemoryService.sync_principal(principal).scopes if principal else ()
+        sync = self._connection_sync_status(self.store.get_sync_config(name), scopes)
+        return {
+            "active": evidence["active"],
+            "connected": bool(evidence.get("first_success")),
+            "policy_confirmed": bool(evidence.get("confirmed_policy")),
+            "pending_read": sync["initial_sync_required"],
+            "pending_write": sync["initial_history_backfill_required"],
+            "history_days": sync["history_backfill_days"],
+            "has_receipt": bool(sync.get("initial_sync_completed_at") or sync.get("initial_history_backfill_completed_at")),
+        }
+
     def get_connection_detail(self, p: Principal, name: str) -> dict[str, Any]:
         """读取单个接入的权限、同步策略与提示词,无需旋转令牌。"""
         self._admin(p)
@@ -1437,12 +1457,22 @@ class AdminService:
             )
         written: dict[str, Any] | None = None
         try:
+            # GUI launches may have no uv on PATH. Use native HTTP for Codex and
+            # the installed interpreter (with working stdio) for Claude Desktop.
+            desktop_entry = None
+            if client == "claude-desktop" and opt.get("stdio"):
+                interpreter = Path(sys.executable).absolute()
+                if interpreter.name.lower() == "pythonw.exe":
+                    interpreter = interpreter.with_name("python.exe")
+                if not interpreter.is_file():
+                    raise InvalidInput("找不到 Locket 的 Python 解释器，请检查服务端安装")
+                env = {"LOCKET_TOKEN": conn["token"], "LOCKET_DATA_DIR": str(self.rt.cfg.data_dir.resolve())}
+                if self.rt.cfg.config_path:
+                    env["LOCKET_CONFIG"] = str(self.rt.cfg.config_path.resolve())
+                desktop_entry = {"command": str(interpreter), "args": ["-m", "locket_server", "mcp"], "env": env}
             written = apply_mcp_config(
-                client,
-                conn["token"],
-                conn["url"],
-                server_dir=SERVER_DIR,
-                stdio=bool(opt.get("stdio")),
+                client, conn["token"], conn["url"], server_dir=SERVER_DIR,
+                stdio=client != "codex" and bool(opt.get("stdio")), desktop_entry=desktop_entry,
             )
             if not written["auto_written"]:
                 raise InvalidInput(written.get("note") or "无法自动写入该客户端，请手动导入配置")
@@ -1462,6 +1492,12 @@ class AdminService:
             if target is None:
                 self.store.delete_mcp_connection(conn["name"])
             raise
+        if client == "codex":
+            conn["setup"] = client_setups(conn["token"], conn["url"], SERVER_DIR, False, name=conn["name"])[client]
+            conn["clients"][client] = conn["setup"]
+        elif desktop_entry:
+            block = json.dumps({"mcpServers": {"locket": desktop_entry}}, ensure_ascii=False, indent=2)
+            conn["setup"]["json"] = conn["setup"]["stdio"] = block
         self.store.add_admin_log(
             p.name,
             "apply_local_connection",

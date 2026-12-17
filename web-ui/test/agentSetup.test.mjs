@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setupGuide, tokenSlot } from "../src/console/agentSetup.ts";
+
+const token = "lk_test_private_345abc";
+const url = "https://example.invalid/mcp";
+const encoded = Buffer.from(token).toString("base64");
+for (const [client, kind] of [["codex","toml"], ["gemini-cli","json"], ["deepseek-harness","yaml"], ["hermes","yaml"], ["claude-desktop","json"], ["muse","json"], ["other","json"]]) {
+  test(client + " defaults to separate credentials for both languages", () => {
+    const res = { name:"demo", token, url, via:"public", client, setup:{
+      [kind]: "client_" + kind + " Bearer " + token + " " + token,
+      auth_header: "Bearer " + token, link: "cursor://test/" + encoded,
+      command: "install " + token, env_windows: "setx KEY " + token, env_posix: "export KEY=" + token,
+    }, prompt: { zh: token, en: token } };
+    for (const lang of ["zh", "en"]) {
+      const safe = setupGuide(res, lang, client);
+      const full = setupGuide(res, lang, client, true);
+      assert(!JSON.stringify(safe).includes(token));
+      assert(!JSON.stringify(safe).includes(encoded));
+      assert(safe.prompt.includes(tokenSlot) && !full.prompt.includes(tokenSlot));
+      assert(full.prompt.includes("Bearer " + token) && !full.sync.includes(token));
+      assert(safe.fields || safe.prompt.includes("client_" + kind));
+      for (const field of [url, "get_my_permissions", "known_policy_version", "principal", "pending_actions", "initial_full_sync", "initial_history_backfill", "30", "session_title", "type=progress", "report_kind=general", "ack_sync_status", "_locket_update"]) {
+        assert(safe.prompt.includes(field));
+      }
+    }
+  });
+}

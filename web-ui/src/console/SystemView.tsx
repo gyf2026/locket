@@ -931,14 +931,95 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           )}
 
           <Card title={t("通用")}>
-            <div className="space-y-3">
-              {generalConflict && (
-                <Banner
-                  tone="warn"
-                  className="text-xs"
-                  actions={
+            <p className="mb-3 text-sm">{t("服务端当前值：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
+              g.summarize_interval_minutes, g.audio_hours, g.timezone || t("系统默认"))}</p>
+            <details className="lk-details">
+              <summary>{t("高级设置 · 整理间隔、录音保留与时区")}{hasGeneralChanges && " *"}</summary>
+              <div className="space-y-3">
+                {generalConflict && (
+                  <Banner
+                    tone="warn"
+                    className="text-xs"
+                    actions={
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setIntervalMin(String(g.summarize_interval_minutes));
+                          setAudioHours(String(g.audio_hours));
+                          setTimezone(g.timezone || "");
+                          setGeneralConflict(false);
+                        }}
+                      >
+                        {t("放弃草稿并使用服务端值")}
+                      </Button>
+                    }
+                  >
+                    <div className="space-y-1">
+                      <div>
+                        {t("配置版本已发生变化，已刷新最新配置并保留你的草稿。请核对后重新点击保存。")}
+                      </div>
+                      <div className="text-[var(--text-muted)]">
+                        {t(
+                          "服务端当前值：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
+                          g.summarize_interval_minutes,
+                          g.audio_hours,
+                          g.timezone || t("系统默认"),
+                        )}
+                      </div>
+                    </div>
+                  </Banner>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="flex flex-col justify-between gap-1.5">
+                    <span className="text-xs font-medium text-[var(--text-muted)]">
+                      {t("整理间隔(分钟)")}
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1440}
+                      className="lk-input w-full text-sm tabular-nums"
+                      value={intervalMin}
+                      onChange={(e) => setIntervalMin(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="flex flex-col justify-between gap-1.5">
+                    <span className="text-xs font-medium text-[var(--text-muted)]">
+                      {t("录音保留时长（小时，默认 24）")}
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={8760}
+                      className="lk-input w-full text-sm tabular-nums"
+                      value={audioHours}
+                      onChange={(e) => setAudioHours(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="flex flex-col justify-between gap-1.5">
+                    <span className="text-xs font-medium text-[var(--text-muted)]">{t("时区")}</span>
+                    <input
+                      type="text"
+                      className="lk-input w-full text-sm"
+                      placeholder={t("留空使用系统时区,如 Asia/Shanghai")}
+                      value={timezone}
+                      onChange={(e) => setTimezone(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="primary" disabled={busyGeneral || !hasGeneralChanges} onClick={handleSaveGeneral}>
+                    {t("保存")}
+                  </Button>
+                  {hasGeneralChanges && (
                     <Button
                       size="sm"
+                      variant="ghost"
+                      disabled={busyGeneral}
                       onClick={() => {
                         setIntervalMin(String(g.summarize_interval_minutes));
                         setAudioHours(String(g.audio_hours));
@@ -946,139 +1027,63 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                         setGeneralConflict(false);
                       }}
                     >
-                      {t("放弃草稿并使用服务端值")}
+                      {t("放弃修改")}
                     </Button>
-                  }
-                >
-                  <div className="space-y-1">
-                    <div>
-                      {t("配置版本已发生变化，已刷新最新配置并保留你的草稿。请核对后重新点击保存。")}
-                    </div>
-                    <div className="text-[var(--text-muted)]">
-                      {t(
-                        "服务端当前值：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
-                        g.summarize_interval_minutes,
-                        g.audio_hours,
-                        g.timezone || t("系统默认"),
-                      )}
-                    </div>
-                  </div>
-                </Banner>
-              )}
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <label className="flex flex-col justify-between gap-1.5">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">
-                    {t("整理间隔(分钟)")}
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={1440}
-                    className="lk-input w-full text-sm tabular-nums"
-                    value={intervalMin}
-                    onChange={(e) => setIntervalMin(e.target.value)}
-                  />
-                </label>
-
-                <label className="flex flex-col justify-between gap-1.5">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">
-                    {t("录音保留时长（小时，默认 24）")}
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={8760}
-                    className="lk-input w-full text-sm tabular-nums"
-                    value={audioHours}
-                    onChange={(e) => setAudioHours(e.target.value)}
-                  />
-                </label>
-
-                <label className="flex flex-col justify-between gap-1.5">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">{t("时区")}</span>
-                  <input
-                    type="text"
-                    className="lk-input w-full text-sm"
-                    placeholder={t("留空使用系统时区,如 Asia/Shanghai")}
-                    value={timezone}
-                    onChange={(e) => setTimezone(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="primary" disabled={busyGeneral} onClick={handleSaveGeneral}>
-                  {t("保存")}
-                </Button>
-                {hasGeneralChanges && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busyGeneral}
-                    onClick={() => {
-                      setIntervalMin(String(g.summarize_interval_minutes));
-                      setAudioHours(String(g.audio_hours));
-                      setTimezone(g.timezone || "");
-                      setGeneralConflict(false);
-                    }}
-                  >
-                    {t("放弃修改")}
-                  </Button>
-                )}
-              </div>
-
-              {generalResult && (
-                <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone={generalResult.mode === "config_only" ? "warn" : "ok"}>
-                      {generalResult.mode === "config_only" ? t("仅配置模式") : t("运行中热应用")}
-                    </Badge>
-                    <span className="text-[var(--text-muted)]">
-                      {t("配置版本：{0}", generalResult.settings_version)}
-                    </span>
-                  </div>
-                  <div className="text-[var(--text-primary)]">
-                    {t(
-                      "目标配置：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
-                      generalResult.desired.summarize_interval_minutes,
-                      generalResult.desired.audio_hours,
-                      generalResult.desired.timezone || t("系统默认"),
-                    )}
-                  </div>
-                  {generalResult.effective ? (
-                    <div className="text-[var(--text-muted)]">
-                      {t(
-                        "当前生效：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
-                        generalResult.effective.summarize_interval_minutes,
-                        generalResult.effective.audio_hours,
-                        generalResult.effective.timezone || t("系统默认"),
-                      )}
-                    </div>
-                  ) : (
-                    <div className="text-[var(--warn-fg)]">
-                      {t("当前生效：未连接运行中服务（config_only），配置已写入文件，将在下次启动服务时生效。")}
-                    </div>
-                  )}
-                  {generalResult.restart_needed && generalResult.restart_needed.length > 0 && (
-                    <Banner
-                      tone="warn"
-                      className="text-xs"
-                      actions={
-                        isOwner ? (
-                          <Button size="sm" variant="primary" onClick={() => void onRestart("reload")}>
-                            {t("重载服务")}
-                          </Button>
-                        ) : undefined
-                      }
-                    >
-                      {t("以下修改需要重启服务才会生效:")}
-                      {generalResult.restart_needed.map((item) => tb(item)).join(t("、"))}
-                    </Banner>
                   )}
                 </div>
-              )}
-            </div>
+
+                {generalResult && (
+                  <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={generalResult.mode === "config_only" ? "warn" : "ok"}>
+                        {generalResult.mode === "config_only" ? t("仅配置模式") : t("运行中热应用")}
+                      </Badge>
+                      <span className="text-[var(--text-muted)]">
+                        {t("配置版本：{0}", generalResult.settings_version)}
+                      </span>
+                    </div>
+                    <div className="text-[var(--text-primary)]">
+                      {t(
+                        "目标配置：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
+                        generalResult.desired.summarize_interval_minutes,
+                        generalResult.desired.audio_hours,
+                        generalResult.desired.timezone || t("系统默认"),
+                      )}
+                    </div>
+                    {generalResult.effective ? (
+                      <div className="text-[var(--text-muted)]">
+                        {t(
+                          "当前生效：整理间隔 {0} 分钟 · 录音保留 {1} 小时 · 时区 {2}",
+                          generalResult.effective.summarize_interval_minutes,
+                          generalResult.effective.audio_hours,
+                          generalResult.effective.timezone || t("系统默认"),
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-[var(--warn-fg)]">
+                        {t("当前生效：未连接运行中服务（config_only），配置已写入文件，将在下次启动服务时生效。")}
+                      </div>
+                    )}
+                    {generalResult.restart_needed && generalResult.restart_needed.length > 0 && (
+                      <Banner
+                        tone="warn"
+                        className="text-xs"
+                        actions={
+                          isOwner ? (
+                            <Button size="sm" variant="primary" onClick={() => void onRestart("reload")}>
+                              {t("重载服务")}
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {t("以下修改需要重启服务才会生效:")}
+                        {generalResult.restart_needed.map((item) => tb(item)).join(t("、"))}
+                      </Banner>
+                    )}
+                  </div>
+                )}
+              </div>
+            </details>
           </Card>
 
           <Card
@@ -1895,7 +1900,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             )}
           </Card>
 
-          <Card title={t("恢复到新目录")}>
+          <details className="lk-details">
+            <summary>{t("恢复到新目录")}</summary>
+            <div>
             <div className="space-y-2 text-sm text-[var(--text-muted)]">
               <p className="m-0">{t("下载 SQLite 快照，在新电脑或本机的新目录执行下面的命令。快照包括转写、记忆和项目数据。原始录音和服务配置需另行迁移。")}</p>
               <CopyBox text={'locket backup --restore "backup.sqlite3" --into "locket-restored"'} />
@@ -1905,7 +1912,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               <p>macOS / Linux</p>
               <CopyBox text={'LOCKET_DATA_DIR="locket-restored" locket serve'} />
             </div>
-          </Card>
+            </div>
+          </details>
 
           <Card
             title={

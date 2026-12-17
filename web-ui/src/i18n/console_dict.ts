@@ -1,6 +1,24 @@
 // Mode-specific strings for Console ("控制台").
 // Wave 2 workers may add Console-only keys here.
 export const CONSOLE_UI: Record<string, string> = {
+  "重新生成令牌": "Rotate token",
+  "接入名称": "Connection name",
+  "同步详情与令牌管理": "Sync details and token management",
+  "同步异常": "Sync error",
+  "已按识别语言推荐模型。需要指定语言或更换下载源时，可展开高级设置。": "A model is recommended for your language. Open Advanced to change the language or download source.",
+  "其他本地模型": "Other local models",
+  "高级设置 · 识别语言与下载源": "Advanced · Language and download source",
+  "高级设置 · 名称、连接、权限与同步": "Advanced · Name, connection, permissions and sync",
+  "高级设置 · 令牌与全局指令": "Advanced · Tokens and global instructions",
+  "没有可用的接入地址，请检查网络设置或更换客户端。": "No compatible address is available. Check network settings or choose another client.",
+  "手动配置其他客户端": "Configure another client manually",
+  "高级设置 · 手机名称与地址": "Advanced · Phone name and URL",
+  "高级设置 · 设备名称": "Advanced · Device name",
+  "高级设置 · 整理规则与任务路由": "Advanced · Organization rules and task routing",
+  "高级设置 · 本地向量模型目录": "Advanced · Local embedding model folder",
+  "高级设置 · 整理间隔、录音保留与时区": "Advanced · Organization interval, audio retention and time zone",
+  "本机访问也需要登录。请在终端接入管理中为桌面客户端生成一次性授权链接。": "Local access also requires sign-in. Generate a one-time desktop pairing link in Devices.",
+
   "可多选，选好后自动保存并安装缺少的运行库和推荐模型。首次准备可能下载数百 MB。不会自动录音、共享资料或开通云服务。": "Select one or more scenarios. Locket saves your choices and installs missing runtimes and recommended models automatically. Initial downloads can be several hundred MB. Recording, sharing and cloud services require separate permission.",
   "配置已变化，请核对场景后重试。": "Settings changed. Review your scenarios and retry.",
   "配置整理模型": "Configure an organization model",

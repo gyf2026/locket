@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.10] - 2026-12-17
+
+- Fix console navigation overlap, hide console login credentials from the Agent list and simplify setup with recommended defaults and expandable settings.
+- Improve local MCP client detection and configuration on Windows and macOS. Provide client-specific remote setup prompts in Chinese and English. Keep tokens separate by default and confirm before including them.
+- Show MCP connection, policy confirmation and sync receipts. Agents with reporting permission are asked to backfill authorized conversation summaries from the last 30 days by default, including ongoing project progress when permitted.
+
 ## [1.7.9] - 2026-12-17
 
 - Keep the destination folder's inherited Windows permissions when updating or rolling back program files. On the first upgrade from older versions, check for private staging permissions left by an elevated updater.

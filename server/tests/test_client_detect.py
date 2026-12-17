@@ -710,3 +710,50 @@ def test_manage_revoke_cleans_only_the_bound_local_entry(rt: Runtime, isolated_e
     assert rt.store.verify_token(rotated["token"]) is None
     detected = client.get("/api/admin/connections/detect_local").json()
     assert _by_client(detected["local_clients"])["cursor"]["already_configured"] is False
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_gui_only_codex_and_vscode_detection(tmp_path: Path, platform: str) -> None:
+    root = tmp_path / ("Library/Application Support" if platform == "darwin" else "AppData/Roaming")
+    app = ("Applications/Codex.app" if platform == "darwin" else "AppData/Local/Packages/OpenAI.Codex_test")
+    (tmp_path / app).mkdir(parents=True)
+    (root / "Code/User").mkdir(parents=True)
+    found = _by_client(detect_local_clients(home=tmp_path, platform=platform, env={}, which_fn=lambda _: None))
+    assert found["codex"]["detected"] and found["vscode"]["detected"]
+    assert found["codex"]["config_path"] == str(tmp_path / ".codex/config.toml")
+    assert found["vscode"]["config_path"] == str(root / "Code/User/mcp.json")
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+@pytest.mark.parametrize("client", ["codex", "claude-desktop", "claude-code", "vscode", "gemini-cli", "cursor", "kiro"])
+def test_local_gui_setup_without_shell(rt: Runtime, isolated_env: Path, monkeypatch: pytest.MonkeyPatch,
+                                      platform: str, client: str) -> None:
+    from types import SimpleNamespace
+
+    from locket_server import client_detect
+    for key in ("CODEX_HOME", "APPDATA", "LOCALAPPDATA", "COPILOT_HOME", "GEMINI_CLI_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(client_detect, "sys", SimpleNamespace(platform=platform))
+    result = rt.admin.apply_local_connection(OWNER, client, scopes=["work:read"], install_skill=False)
+    path = Path(result["applied"]["config_path"])
+    assert path.is_relative_to(isolated_env)
+    token = result["connection"]["token"]
+    auth = {"Authorization": "Bearer " + token}
+    raw = path.read_text(encoding="utf-8")
+    if client == "codex":
+        entry = tomllib.loads(raw)["mcp_servers"]["locket"]
+        assert entry == {"url": URL, "http_headers": auth}
+    else:
+        entry = json.loads(raw)["servers" if client == "vscode" else "mcpServers"]["locket"]
+        if client == "claude-desktop":
+            assert entry["args"] == ["-m", "locket_server", "mcp"]
+            assert Path(entry["command"]).is_absolute() and Path(entry["command"]).name != "pythonw.exe"
+            assert entry["env"]["LOCKET_TOKEN"] == token
+            assert entry["env"]["LOCKET_DATA_DIR"] == str(rt.cfg.data_dir.resolve())
+            assert entry["env"]["LOCKET_CONFIG"] == str(rt.cfg.config_path.resolve())
+        else:
+            assert entry["headers"] == auth
+            assert entry["httpUrl" if client == "gemini-cli" else "url"] == URL
+            if client in {"vscode", "claude-code"}:
+                assert entry["type"] == "http"
+    assert not rt.admin.connection_progress(OWNER, result["connection"]["name"])["connected"]

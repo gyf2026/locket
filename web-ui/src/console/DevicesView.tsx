@@ -814,6 +814,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     const backTab = route.params.get("from");
     return (
       <div className="space-y-4">
+        {backTab === "agents" && (
+          <Button onClick={() => navigateTo("#/console/agents")}>← {t("Agent 接入管理")}</Button>
+        )}
         {backTab && ["esp32", "phone", "xiaozhi", "desktop", "capture"].includes(backTab) &&
           <Button onClick={() => navigateTo("#/console/devices?tab=" + backTab + (route.params.get("platform") === "windows" ? "&platform=windows" : ""))}>
             ← {backTab === "capture" ? t("收音设置") : t("返回添加设备")}
@@ -1109,7 +1112,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               {ownerBackup}
               {access.require_access_token ? (
                 <p className="m-0 text-sm text-[var(--text-muted)]">
-                  {t("看板和控制台在本机也需要登录。录音客户端请使用下方的一次性授权链接。")}
+                  {t("本机访问也需要登录。请在终端接入管理中为桌面客户端生成一次性授权链接。")}
                 </p>
               ) : (
                 <div className="space-y-3">
@@ -1190,7 +1193,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
             </div>
 
-            {/* Global network recording & custom audio */}
+            <details className="lk-details">
+              <summary>{t("高级 · 自定义音频接入")}</summary>
             <Card
               title={t("高级 · 自定义音频接入")}
               actions={
@@ -1219,6 +1223,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </Button>
               </div>
             </Card>
+            </details>
           </div>
       </div>
     );
@@ -1925,33 +1930,38 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           >
             {httpsBases.length > 0 && access.https_url ? (
               <div className="space-y-4">
-                <label className="block space-y-1.5">
-                  <span className="text-sm font-medium">{t("录音接入 HTTPS 地址")}</span>
-                  <select
-                    className="lk-input block w-full text-sm"
-                    value={phoneBase}
-                    onChange={(event) => {
-                      markDirty("phoneBase");
-                      setPhoneBase(event.target.value);
-                      setPhoneResult(null);
-                    }}
-                  >
-                    {httpsBases.map((item) => (
-                      <option key={item.url} value={item.url}>
-                        {item.url}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    maxLength={30}
-                    className="lk-input w-56 text-sm"
-                    placeholder={t("名称,如 iphone")}
-                    value={phoneName}
-                    onChange={(e) => setPhoneName(e.target.value)}
-                  />
+                <details className="lk-details">
+                  <summary className="break-all">{t("高级设置 · 手机名称与地址")} · {phoneName.trim() || "phone"} · {phoneBase}</summary>
+                  {httpsBases.length > 1 && <label className="block space-y-1.5">
+                    <span className="text-sm font-medium">{t("录音接入 HTTPS 地址")}</span>
+                    <select
+                      className="lk-input block w-full text-sm"
+                      value={phoneBase}
+                      onChange={(event) => {
+                        markDirty("phoneBase");
+                        setPhoneBase(event.target.value);
+                        setPhoneResult(null);
+                      }}
+                    >
+                      {httpsBases.map((item) => (
+                        <option key={item.url} value={item.url}>
+                          {item.url}
+                        </option>
+                      ))}
+                    </select>
+                  </label>}
+                  <label className="block text-sm">{t("设备名称（选填）")}
+                    <input
+                      type="text"
+                      maxLength={30}
+                      className="lk-input block w-full text-sm"
+                      placeholder={t("名称,如 iphone")}
+                      value={phoneName}
+                      onChange={(e) => { setPhoneName(e.target.value); setPhoneResult(null); }}
+                    />
+                  </label>
+                </details>
+                <div>
                   <Button variant="primary" disabled={busyPhone} onClick={handleGeneratePhoneQr}>
                     <QrCode className="h-4 w-4" aria-hidden="true" />
                     <span>{t("生成二维码")}</span>

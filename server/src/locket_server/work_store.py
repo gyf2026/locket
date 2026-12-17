@@ -32,10 +32,10 @@ INSTRUCTIONS_VERSION = 4
 LOCAL_HISTORY_GUIDANCE = {
     "zh": "仅检查当前客户端已打开或记录且获授权的工作区与会话，包括其他盘符上的这些工作区。"
           "只查看会话摘要和 git log --no-patch 的提交标题与时间。"
-          "用 report 提交简短的非涉密记录，event_at 填真实完成时间，沿用已有 topic_key。",
+          "用 report 提交简短的非涉密记录，event_at 填真实发生时间，沿用已有 topic_key。",
     "en": "Review only authorized workspaces and sessions opened or recorded by this client, including its workspaces on other drives. "
           "Read session summaries and commit titles and times from git log --no-patch. "
-          "Use report for brief non-sensitive records, with the actual completion time as event_at and any existing topic_key.",
+          "Use report for brief non-sensitive records, with the actual event time as event_at and any existing topic_key.",
 }
 
 REPORTING_RULES_VERSION = DEFAULT_MCP_VERSION
@@ -628,6 +628,7 @@ def compute_pending_actions(
     timezone: str,
     *,
     scopes: Iterable[str] | None = None,
+    project_restricted: bool = False,
     lang: str = "zh",
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
@@ -670,24 +671,52 @@ def compute_pending_actions(
         end = until.isoformat(timespec="seconds")
         write_scopes = plan["write_scopes"]
         write_desc = joiner.join(labels.get(cat, cat) for cat in write_scopes)
+        if project_restricted:
+            history = (
+                "Extract authorized facts from chat summaries only for writable projects. Use report_kind=general "
+                "with structured items and a writable project ID per project item. Omit text and session fields. "
+                if en else "从会话摘要提取可写项目内的授权事项。用 report_kind=general 和结构化 items，"
+                "每条项目记录带可写项目 ID，不传 text 或会话字段。"
+            )
+        else:
+            history = (
+                "Review each conversation. Report concise authorized facts per chat with report_kind=conversation, "
+                "session_title and a stable session_id when available. "
+                if en else "逐个检查对话，按会话补报授权范围内的摘要，report_kind=conversation，"
+                "附 session_title 和可用的稳定 session_id。"
+            )
+        if "work" in write_scopes:
+            history += (
+                "Include each project with actual progress, even if ongoing. Use type=progress with a project entity. "
+                "Separate user decisions from verified progress. Do not repeat chat facts. "
+                if en else "逐个补报有实际进展的项目，包括尚未完结的项目。用 type=progress 关联项目实体，"
+                "将用户要求与已验证进展分条记录，与会话去重。"
+            )
+        history += (
+            "Use reporting_guidance. Never upload transcripts, secrets or source code. Check each result. "
+            if en else "遵循 reporting_guidance，禁止上传对话原文、密钥和源码，逐条检查结果。"
+        )
         actions.append(
             {
                 "type": "initial_history_backfill",
                 "mode": "initial_history_backfill",
+                "history_backfill_days": days,
+                "report_kind": "general" if project_restricted else "conversation",
+                "include_project_progress": "work" in write_scopes,
                 "since": start,
                 "until": end,
                 "timezone": timezone,
                 "write_scopes": write_scopes,
                 "write_tools": ["report"],
                 "message": (
-                    f"Backfill missing items completed in the last {days} days ({start} to {end}) "
-                    f"in these authorized categories: {write_desc}. {LOCAL_HISTORY_GUIDANCE['en']} "
+                    f"Backfill missing facts from the last {days} days ({start} to {end}) "
+                    f"in these authorized categories: {write_desc}. {history}{LOCAL_HISTORY_GUIDANCE['en']} "
                     "Preserve completion status and leave existing facts unchanged. "
                     "After reviewing the whole period and sending all eligible items, including when there are none, "
                     "call ack_sync_status(mode='initial_history_backfill'). If any part is inaccessible or a report fails, "
                     "leave the action pending and explain what remains."
                     if en else
-                    f"补报最近 {days} 天（{start} 至 {end}）已完成且尚未上报的授权事项（{write_desc}）。"
+                    f"补报最近 {days} 天（{start} 至 {end}）尚未上报的授权事项（{write_desc}）。{history}"
                     f"{LOCAL_HISTORY_GUIDANCE['zh']}保留历史完成状态，已有事实保持原样。"
                     "检查完整个时间窗并成功提交所有符合条件的事项后，调用 ack_sync_status(mode='initial_history_backfill')。"
                     "若确认没有符合条件的事项，也可确认完成。无法核查某段历史或上报失败时，保留待办并说明。"

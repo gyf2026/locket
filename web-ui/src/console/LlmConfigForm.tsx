@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useId, useEffect, useMemo, useState } from "react";
 import { ExternalLink, KeyRound, Play, RefreshCw, Save } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
@@ -42,7 +42,7 @@ export function LlmConfigForm({
   const [baseUrlInput, setBaseUrlInput] = useState(() =>
     startId === settings.llm.provider ? settings.llm.base_url : "",
   );
-  // Single canonical modelValue state: dropdown updates it, manual input edits it directly.
+  const modelListId = useId();
   const [modelValue, setModelValue] = useState(() => {
     const initial = presets.find((p) => p.id === startId) ?? presets[0];
     if (initial && initial.id === settings.llm.provider && settings.llm.model) {
@@ -97,7 +97,7 @@ export function LlmConfigForm({
         if (!isCurrent()) return;
         const list = res.models ?? [];
         setAvailableModels(list);
-        const target = res.suggested || (nextModel && list.includes(nextModel) ? nextModel : "");
+        const target = list.includes(nextModel) ? nextModel : res.suggested;
         if (target) {
           setModelValue(target);
         } else if (!nextModel.trim() && list.length > 0) {
@@ -147,7 +147,7 @@ export function LlmConfigForm({
       if (!isCurrent()) return;
       const list = res.models ?? [];
       setAvailableModels(list);
-      const target = res.suggested || (modelValue && list.includes(modelValue) ? modelValue : "");
+      const target = list.includes(modelValue) ? modelValue : res.suggested;
       if (target) {
         setModelValue(target);
       } else if (!modelValue.trim() && list.length > 0) {
@@ -230,7 +230,7 @@ export function LlmConfigForm({
   };
 
   const needsKey = currentPreset.auth !== "none";
-  const selectModelValue = availableModels.includes(modelValue) ? modelValue : "";
+
 
   return (
     <div className="space-y-4">
@@ -375,29 +375,13 @@ export function LlmConfigForm({
               <span>{t("读取模型列表")}</span>
             </Button>
 
-            <select
-              aria-label={t("模型")}
-              className="lk-input min-w-44 flex-1 text-sm"
-              value={selectModelValue}
-              onChange={(e) => {
-                if (e.target.value) {
-                  setModelValue(e.target.value);
-                }
-              }}
-            >
-              <option value="">
-                {availableModels.length > 0 ? t("或直接输入模型名") : t("先点「读取模型列表」")}
-              </option>
-              {availableModels.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-
+            <datalist id={modelListId}>
+              {availableModels.map(m => <option key={m} value={m} />)}
+            </datalist>
             <input
               type="text"
-              aria-label={t("或直接输入模型名")}
+              list={modelListId}
+              aria-label={t("模型")}
               className="lk-input min-w-48 flex-1 font-mono text-sm"
               placeholder={t("或直接输入模型名")}
               value={modelValue}

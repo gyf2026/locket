@@ -118,7 +118,7 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
   return (
     <details className={field}>
       <summary className="cursor-pointer font-medium">
-        {l("授权与访问记录", "Access & activity")} · admin{" "}
+        {l("授权与访问记录", "Access & activity")} · {l("管理权限", "Admin")}{" "}
         {rows.filter(admin).length} · {l("已暂停或到期", "Paused or expired")}{" "}
         {rows.filter((a) => a.paused || a.expired).length}
       </summary>

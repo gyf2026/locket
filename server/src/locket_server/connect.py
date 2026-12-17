@@ -250,11 +250,20 @@ def _claude_desktop(token: str, url: str, server_dir: Path, stdio: bool) -> dict
     if stdio:
         entry = _stdio_entry(token, server_dir)
     else:
-        # Claude Desktop 本身不支持远程 HTTP，需借助 mcp-remote 代理
-        entry = {
-            "command": "npx",
-            "args": ["-y", "mcp-remote", url, "--header", f"Authorization: Bearer {token}"],
-        }
+        # The local Desktop config starts a stdio bridge. Only opt in to cleartext
+        # for a private LAN address explicitly selected by the operator.
+        from ipaddress import ip_address
+
+        parsed = urlparse(url)
+        args = ["-y", "mcp-remote", url]
+        if parsed.scheme == "http" and parsed.hostname not in LOOPBACK:
+            try:
+                private = ip_address(parsed.hostname or "").is_private
+            except ValueError:
+                private = (parsed.hostname or "").endswith(".local")
+            if private:
+                args.append("--allow-http")
+        entry = {"command": "npx", "args": [*args, "--header", f"Authorization: Bearer {token}"]}
     return {
         "json": _dumps({"mcpServers": {SERVER_NAME: entry}}),
         "path": "~/Library/Application Support/Claude/claude_desktop_config.json "
@@ -610,7 +619,7 @@ def _prompt_zh(
     elif not can_initial and can_read_any:
         lines.append("- 接入后按当前任务需要查询 Locket，只读取所需的授权数据。")
     if can_write_any:
-        lines.append("- 收到 `initial_history_backfill` 时，按待办中的时间窗和范围补报。")
+        lines.append("- 收到 `initial_history_backfill` 时，检查待办时间窗内的对话摘要和有实际进展的项目（默认最近 30 天），按授权去重补报，包括进行中的项目。")
     if can_work_write:
         lines.append("- 上报项目时使用 `entities[].kind='project'`。已有 Locket 项目 ID 则沿用；已知完整仓库地址则填写 `entities[].attrs.repo`。")
         lines.append(work_guidance)
@@ -755,7 +764,7 @@ def _prompt_en(
     elif not can_initial and can_read_any:
         lines.append("- Look up only the authorized Locket data needed for the current task.")
     if can_write_any:
-        lines.append("- If you receive `initial_history_backfill`, follow the action’s time window and scope.")
+        lines.append("- If you receive `initial_history_backfill`, review chat summaries and projects with verified progress, including ongoing work, in the action’s window (default 30 days). Report only authorized missing facts.")
     if can_work_write:
         lines.append("- Use `entities[].kind='project'` for project reports. Reuse the Locket project ID when known and include the full repository address in `entities[].attrs.repo` when available.")
         lines.append(work_guidance)
