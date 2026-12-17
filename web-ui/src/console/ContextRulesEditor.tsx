@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
-import { useConfirm } from "../components/ConfirmDialog";
+import { ResetRulesButtons } from "./ResetRulesButtons";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
@@ -30,7 +30,6 @@ const SECTION_LABELS: Record<string, string> = {
 export function ContextRulesEditor() {
   const { t, lang } = useI18n();
   const label = (zh: string, en: string) => lang === "en" ? en : zh;
-  const confirm = useConfirm();
   const { toast, showError } = useToast();
   const [state, setState] = useState<ContextRulesResponse | null>(null);
   const [section, setSection] = useState("fact_extraction");
@@ -101,19 +100,17 @@ export function ContextRulesEditor() {
     }
   }
 
-  async function reset() {
-    const ok = await confirm({
-      title: t("恢复仓库规则"),
-      message: t("从 Locket 仓库获取最新的材料整理规则，并替换全部自定义规则。其它分区的未保存修改也会丢弃。"),
-      confirmLabel: t("恢复仓库规则"),
-      danger: true,
-    });
-    if (!ok) return;
+  async function reset(all: boolean) {
     setBusy(true);
     try {
-      const res = await apiPost<ContextRulesResponse>(endpoint + "/reset", {});
+      const res = await apiPost<ContextRulesResponse>(endpoint + "/reset", all ? {} : { section: current });
       setState(res);
-      setDrafts({});
+      setDrafts((previous) => {
+        if (all) return {};
+        const next = { ...previous };
+        delete next[current];
+        return next;
+      });
       toast(t("已恢复仓库最新规则"));
     } catch (error) {
       showError(error);
@@ -177,9 +174,7 @@ export function ContextRulesEditor() {
               {label("更新整理规则", "Update organizer rules")}
             </Button>
             <SaveRulesButton disabled={busy || !changed} onSave={save} />
-            <Button disabled={busy} onClick={() => void reset()}>
-              {t("恢复仓库规则")}
-            </Button>
+            <ResetRulesButtons busy={busy} group={t("材料整理规则")} section={t(SECTION_LABELS[current] ?? current)} onReset={reset} />
           </div>
         </div>
       )}

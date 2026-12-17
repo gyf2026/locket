@@ -2323,6 +2323,9 @@ class AdminService:
         return {
             "pending": summarizer.pending() if summarizer else 0,
             "materials_pending": self.store.pending_context_material_count(),
+            "materials_failed": self.store._query(
+                "SELECT count(*) FROM ctx_materials WHERE organize_state='failed'"
+                " AND id NOT IN (SELECT material_id FROM ctx_material_ignores)")[0][0],
             "last_attempt_at": health.get("last_attempt_at"),
             "last_success_at": health.get("last_success_at"),
             "error": health.get("error"),
@@ -2331,6 +2334,33 @@ class AdminService:
             or bool(context_organizer and context_organizer.lock.locked()),
             "enabled": bool(summarizer.chat) if summarizer else self.rt.cfg.llm.enabled or "summary" in self.rt.cfg.routes,
         }
+
+    def reorganize_all(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        summary = getattr(self.rt, "summarizer", None)
+        context = getattr(self.rt, "context_organizer", None)
+        if not summary or not summary.chat or not context or not context.chat:
+            raise InvalidInput("请先配置记忆和材料整理模型")
+        if not summary.lock.acquire(blocking=False):
+            raise InvalidInput("正在整理，请稍后重试")
+        try:
+            if not context.lock.acquire(blocking=False):
+                raise InvalidInput("正在整理，请稍后重试")
+            try:
+                with self.store._tx() as c:
+                    summary.enqueue_history(c, {"summary", "profile", "recent_focus", "commitments"})
+                    context.enqueue_history(c, projects=True)
+                summary.flush_next_tick = True
+            finally:
+                context.lock.release()
+        finally:
+            summary.lock.release()
+        if summary.wake_history:
+            summary.wake_history()
+        if context.ctx.wake_organizer:
+            context.ctx.wake_organizer()
+        self.store.add_admin_log(p.name, "reorganize_all", "")
+        return {"ok": True, "queued": True}
 
     def organize_now(self, p: Principal) -> dict[str, Any]:
         """不等定时任务,马上整理还没整理的转写,并更新今天的画像与工作项目。"""
@@ -2957,16 +2987,23 @@ class AdminService:
             self.rt.summarizer.queue_rule_history(set(overrides))
         return self.model_rules(p)
 
-    def reset_model_rules(self, p: Principal) -> dict[str, Any]:
+    def reset_model_rules(self, p: Principal, *, section: str | None = None) -> dict[str, Any]:
         self._admin(p)
+        if section is not None and section not in self.model_rules(p)["rules"]:
+            raise InvalidInput("无效的整理规则分区")
         try:
             rules = fetch_repository_rules()
         except (ValueError, httpx.HTTPError):
             raise InvalidInput("无法获取仓库最新规则，请稍后重试。") from None
-        self._patch(p, "reset_model_rules", {
-            "summarize.repository_rules": json.dumps(rules, ensure_ascii=False),
-            "summarize.model_rules": "{}",
-        })
+        with self._model_lock:
+            custom = {}
+            if section is not None:
+                rules = self.rt.cfg.memory_repository | {section: rules[section]}
+                custom = dict(self.rt.cfg.custom_memory_rules)
+                custom.pop(section, None)
+            changes = {"summarize.repository_rules": json.dumps(rules, ensure_ascii=False)}
+            changes["summarize.model_rules"] = json.dumps(custom, ensure_ascii=False)
+            self._patch(p, "reset_model_rules", changes, section or "")
         return self.model_rules(p)
 
     # ---- WP2:上下文整理规则(读/存/从仓库重置) ----
@@ -3010,16 +3047,24 @@ class AdminService:
             self.rt.mcp_notifier.notify_changed()
         return self.context_rules(p)
 
-    def reset_context_rules(self, p: Principal, *, keep_custom: bool = False) -> dict[str, Any]:
+    def reset_context_rules(self, p: Principal, *, keep_custom: bool = False, section: str | None = None) -> dict[str, Any]:
         self._admin(p)
+        if section is not None and section not in self.context_rules(p)["rules"]:
+            raise InvalidInput("无效的整理规则分区")
         try:
             rules = fetch_context_repository_rules()
         except (ValueError, httpx.HTTPError):
             raise InvalidInput("无法获取仓库最新规则，请稍后重试。") from None
-        changes = {"summarize.context_repository": json.dumps(rules, ensure_ascii=False)}
-        if not keep_custom:
-            changes["summarize.context_rules"] = "{}"
-        self._patch(p, "refresh_context_rules" if keep_custom else "reset_context_rules", changes)
+        with self._model_lock:
+            custom = {}
+            if section is not None:
+                rules = self.rt.cfg.context_repository | {section: rules[section]}
+                custom = dict(self.rt.cfg.context_rule_overrides)
+                custom.pop(section, None)
+            changes = {"summarize.context_repository": json.dumps(rules, ensure_ascii=False)}
+            if not keep_custom:
+                changes["summarize.context_rules"] = json.dumps(custom, ensure_ascii=False)
+            self._patch(p, "refresh_context_rules" if keep_custom else "reset_context_rules", changes, section or "")
         self.store.set_context_rules_signature(_rules_signature(self.rt.cfg.context_repository | self.rt.cfg.context_rule_overrides))
         if getattr(self.rt, "mcp_notifier", None) is not None:
             self.rt.mcp_notifier.notify_changed()

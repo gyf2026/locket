@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.22] - 2026-12-18
+
+- View pending materials, transcript sentences and memory refreshes. Start an incremental pass or queue historical reprocessing, preserving manual edits and ignored materials.
+- Restore the selected rule section or the entire rule group from the repository.
+- Apply explicit corrections within their original scope and distinguish routine retries from new progress.
+- Expand project progress under the conversation that supplied its evidence in the timeline. Individual facts and source links remain available.
+
 ## [1.7.21] - 2026-12-18
 
 - Protect archive previews, unsaved configuration, recording retention and deadlines against unintended writes.

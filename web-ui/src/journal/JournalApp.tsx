@@ -1,6 +1,7 @@
 import { JournalSearch } from "./JournalSearch";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, Sparkles } from "lucide-react";
+import { OrganizeProgress } from "./OrganizeProgress";
+import { AdminSessionGate } from "../console/AdminSessionGate";
 import { KeepAlive } from "../components/KeepAlive";
 import { NavList, type NavListGroup } from "../components/NavList";
 import { SkeletonList } from "../components/Skeleton";
@@ -102,21 +103,6 @@ export function JournalApp({
         group = { key: item.group, label: item.group ? t(item.group) : undefined, items: [] };
         groups.push(group);
       }
-      if (item.view === "settings") {
-        group.items.push({
-          key: "organize",
-          label: organize.busy ? t("正在整理…") : t("立即整理"),
-          icon: organize.busy
-            ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            : <Sparkles className="h-4 w-4" aria-hidden="true" />,
-          active: false,
-          disabled: organize.busy || !org,
-          onClick: () => {
-            if (!org?.enabled) navigateTo("#/journal/settings");
-            else void organize.run();
-          },
-        });
-      }
       group.items.push({
         key: item.hash,
         label: t(item.label),
@@ -126,7 +112,7 @@ export function JournalApp({
       });
     }
     return groups;
-  }, [currentView, org, organize.busy, organize.run, showTranscript, t]);
+  }, [currentView, showTranscript, t]);
 
   const renderView = (view: string, r: ParsedRoute) => {
     switch (view) {
@@ -169,6 +155,10 @@ export function JournalApp({
       case "review":
         return <JournalReview key={r.params.get("status")} history={r.params.get("status") === "history"}
           refreshSignal={combinedRefresh} onChange={onOrganized} />;
+      case "organize":
+        return <AdminSessionGate onAuthenticated={onAuthenticated}>
+          <OrganizeProgress live={live} organize={organize} />
+        </AdminSessionGate>;
       case "settings":
         return <OrganizeSettingsView route={r} live={live} onAuthenticated={onAuthenticated} />;
       default:

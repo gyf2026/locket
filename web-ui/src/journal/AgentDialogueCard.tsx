@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Badge } from "../components/Badge";
 import { HideMemoryButton } from "./MemoryVisibility";
 import { memoryTone } from "./journalContent";
@@ -17,7 +18,8 @@ export function AgentSummary({ summary, state }: { summary?: string; state?: str
   </p>;
 }
 
-export function AgentDialogueCard({ id, agent, source, topic, title, summary, state, time }: {
+export function AgentDialogueCard({ id, agent, source, topic, title, summary, state, time, children }: {
+  children?: ReactNode;
   id: string; agent: string; source: string; topic: string; title: string; summary?: string; state?: string; time?: string;
 }) {
   const { t } = useI18n();
@@ -26,5 +28,6 @@ export function AgentDialogueCard({ id, agent, source, topic, title, summary, st
     <Badge tone={memoryTone("dialogue")}>{t("Agent 对话")}</Badge> · {source} · {title || t("未命名会话")}
   </a>} subtitle={time} actions={<HideMemoryButton id={id} label={title || source} />}>
     <AgentSummary summary={summary} state={state} />
+    {children}
   </Card>;
 }

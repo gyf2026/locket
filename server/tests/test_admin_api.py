@@ -1042,7 +1042,7 @@ def test_project_timeline_rows_link_to_their_agent_and_project_collections(rt: R
     now = utcnow()
     agent = Principal("agent-stable", frozenset({"read", "write"}))
     ctx = rt.service.context
-    report = ctx.report(agent, client="Windows Agent", text="新版项目上报")
+    report = ctx.report(agent, client="Windows Agent", text="新版项目上报", session_id="release", session_title="发布")
     with rt.store._tx() as conn:
         project = ctx.repo.create_entity(conn, kind="project", name="新版项目", now=now)
         fact = ctx.repo.insert_fact(
@@ -1060,8 +1060,13 @@ def test_project_timeline_rows_link_to_their_agent_and_project_collections(rt: R
     assert formal["projects"] == [{"id": f"entity:{project}", "name": "新版项目"}]
     assert legacy["agent"] == {"id": agent.name, "name": agent.name}
     assert legacy["projects"][0]["name"] == "旧版项目"
+    feed = client.get("/api/admin/journal/timeline").json()["items"]
+    dialogue = next(row for row in feed if row["id"] == f"a:{report['material_id']}")
+    assert dialogue["dialogue"]["progress_ids"] == [formal["id"]]
+    assert any(row["id"] == formal["id"] for row in feed)
+    assert all("progress_ids" not in (row["dialogue"] or {}) for row in rows)
     agent_collection = client.get("/api/admin/journal/agents", params={"agent": formal["agent"]["id"]}).json()
-    assert {row["title"] for row in agent_collection["items"]} == {"新版项目", "旧版项目"}
+    assert {row["title"] for row in agent_collection["items"]} == {"新版项目", "旧版项目", "发布"}
     history = client.get("/api/admin/journal/project-history", params={"id": project}).json()
     assert [row["id"] for row in history["items"]] == [fact]
     legacy_project = client.get("/api/admin/projects/detail", params={"id": legacy["projects"][0]["id"]}).json()

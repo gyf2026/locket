@@ -55,6 +55,7 @@ export const JOURNAL_NAV: NavItem<JournalView>[] = [
   { view: "conversations", label: "声音转写", group: "按类型", keywords: "transcripts 交谈 声音转写", icon: icon(FileAudio), hash: "#/journal/conversations" },
   { view: "people", label: "人物", group: "按类型", keywords: "people relationships 人物 关系", icon: icon(Users), hash: "#/journal/people" },
   { view: "review", label: "需要确认", group: "记忆管理", keywords: "review approve merge 校对 确认 合并", icon: icon(ClipboardCheck), hash: "#/journal/review" },
+  { view: "organize", label: "整理进度", group: "记忆管理", keywords: "organize progress 立即整理 历史 重整", icon: icon(Sparkles), hash: "#/journal/organize" },
   { view: "settings", label: "整理设置", group: "记忆管理", keywords: "llm organizer qa settings 整理 模型 规则 问答 设置", icon: icon(Settings2), hash: "#/journal/settings" },
   { view: "context", label: "上下文与事实", group: "记忆仓库", keywords: "context facts entities evidence metrics projects commitments search 上下文 事实 对象 依据 交接 待办 检索 观测", icon: icon(Layers), hash: "#/journal/context" },
   { view: "ask", label: "问记忆", group: "记忆仓库", keywords: "ask ai chat qa 问答 问记忆", icon: icon(MessageSquare), hash: "#/journal/ask" },

@@ -14,6 +14,7 @@ export type JournalView =
   | "dialogues"
   | "people"
   | "review"
+  | "organize"
   | "settings";
 
 export type ConsoleView =
@@ -47,6 +48,7 @@ const JOURNAL_VIEWS = new Set<string>([
   "dialogues",
   "people",
   "review",
+  "organize",
   "settings",
 ]);
 

@@ -1,3 +1,4 @@
+import { groupTimelineProgress } from "./timelineProgress";
 import { useEffect, useState, type ReactNode } from "react";
 import { BookOpen, FileAudio } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
@@ -30,7 +31,7 @@ type FeedEntry = {
   agent?: Collection;
   projects?: Collection[];
   memory?: MemoryItem;
-  dialogue?: { topic: string; title: string; state: string };
+  dialogue?: { progress_ids?: string[]; topic: string; title: string; state: string };
 };
 
 function CollectionHeading({ agent, projects, source }: {
@@ -144,7 +145,8 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
   }, [active, recordingMode, refreshSignal]);
 
   const searching = Boolean(params.get("q")?.trim());
-  const items = page?.key === filterKey ? page.items.filter((entry) => searching || !isHidden(journalEntryId(entry.id))) : [];
+  const visible = page?.key === filterKey ? page.items.filter((entry) => searching || !isHidden(journalEntryId(entry.id))) : [];
+  const { items, groups } = groupTimelineProgress(visible);
   const title = view === "conversations" ? t("声音转写") : recordingMode ? t("录音来源") : t("按时间线");
   const hasFilters = ["q", "date", "source", "kind", "topic", "person"].some((key) => params.has(key));
   const showFilterChips = !recordingMode || params.has("topic") || params.has("person");
@@ -209,9 +211,22 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
       <EmptyState icon={recordingMode ? <FileAudio /> : <BookOpen />} title={t("没有匹配的记录")} /> :
       <TimelineRail entries={items} render={(entry) => {
         const visibilityId = journalEntryId(entry.id);
+        const progress = groups.get(entry.id);
         if (entry.dialogue && entry.agent) return <AgentDialogueCard
           id={visibilityId} agent={entry.agent.id} source={entry.agent.name} topic={entry.dialogue.topic}
-          title={entry.dialogue.title} summary={entry.body} state={entry.dialogue.state} />;
+          title={entry.dialogue.title} summary={entry.body} state={entry.dialogue.state}>
+          {progress && <details className="mt-3 border-t border-[var(--border-hairline)] pt-2 text-sm">
+            <summary className="cursor-pointer text-[var(--accent-fg)]">{t("关联项目进展（{0}）", progress.length)}</summary>
+            {progress.map(fact => <div key={fact.id} className="mt-3 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CollectionHeading projects={fact.projects ?? []} source={fact.source} />
+                <HideMemoryButton id={journalEntryId(fact.id)} label={fact.body || fact.source || t("项目")} />
+              </div>
+              <AgentSummary summary={fact.body} />
+              <a className="text-xs text-[var(--accent-fg)]" href={factHash(Number(fact.id.slice(2)))}>{t("查看依据与历史")}</a>
+            </div>)}
+          </details>}
+        </AgentDialogueCard>;
         const item = entry.memory;
         const projects = entry.projects ?? [];
         const agent = entry.agent ?? (item?.source_kind === "agent" && item.source

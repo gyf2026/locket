@@ -473,6 +473,20 @@ def timeline(
     )
     page = rows[:limit]
     items = {item.id: service._item(item) for item in service.store.get_items([r["id"] for r in page if r["id"].startswith("m:")])}
+    # Link only visible progress supported by this exact report. The UI groups
+    # after applying hidden-item preferences, including across loaded pages.
+    reports = [int(r["id"][2:]) for r in page if r["kind"] == "dialogue" and r["id"].startswith("a:")]
+    progress: dict[int, list[str]] = {}
+    if reports and work and not kind and not query.strip():
+        for link in service.store._query(f"""
+            SELECT DISTINCT ev.material_id, f.id FROM ctx_evidence ev
+            JOIN ctx_facts f ON f.id = ev.fact_id
+            WHERE ev.material_id IN (SELECT value FROM json_each(?)) AND ev.role = 'supports'
+              AND f.type = 'progress' AND f.state IN ('confirmed','done') AND {fact_scope}
+              AND NOT EXISTS (SELECT 1 FROM ctx_evidence other WHERE other.fact_id = f.id
+                              AND other.role = 'supports' AND other.material_id <> ev.material_id)
+        """, [json.dumps(reports), *fact_params]):
+            progress.setdefault(link["material_id"], []).append(f"f:{link['id']}")
     entries = []
     for row in page:
         item = dict(row)
@@ -481,6 +495,8 @@ def timeline(
         item["body"] = row["body"].strip()[:600]
         item["projects"] = json.loads(row["projects"])
         item["dialogue"] = json.loads(row["dialogue"]) if row["dialogue"] else None
+        if item["dialogue"] and row["id"].startswith("a:") and (links := progress.get(int(row["id"][2:]))):
+            item["dialogue"]["progress_ids"] = links
         if row["agent"]:
             item["agent"] = (
                 json.loads(row["agent"]) if row["id"].startswith("f:")

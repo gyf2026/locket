@@ -206,6 +206,7 @@ class Config:
     summary_ignore: str = ""
     summary_gap_minutes: int = 15
     memory_rules: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MEMORY_RULES))
+    memory_repository: dict[str, str] = field(default_factory=dict)
     custom_memory_rules: dict[str, str] = field(default_factory=dict)
     context_repository: dict[str, str] = field(default_factory=dict)
     context_rule_overrides: dict[str, str] = field(default_factory=dict)  # WP2 上下文整理规则的用户覆盖
@@ -372,6 +373,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
     model, language = str(asr["model"]), str(asr["language"])
     if model == SENSEVOICE and language.strip().lower() not in SENSEVOICE_LANGUAGES:
         model = "small"  # 保留已有配置中 SenseVoice 不支持的指定语言。
+    repository = rule_overrides(json.loads(m["summarize"]["repository_rules"]))
     cfg = Config(
         data_dir=Path(m["data_dir"]).resolve(),
         timezone=str(m["timezone"]),
@@ -412,7 +414,8 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         summary_vocabulary=summary_vocabulary(m["summarize"]["vocabulary"]),
         summary_focus=_summary_rule_text(m["summarize"].get("focus", ""), "summarize.focus"),
         summary_ignore=_summary_rule_text(m["summarize"].get("ignore", ""), "summarize.ignore"),
-        memory_rules=DEFAULT_MEMORY_RULES | rule_overrides(json.loads(m["summarize"]["repository_rules"]))
+        memory_repository=repository,
+        memory_rules=DEFAULT_MEMORY_RULES | repository
         | rule_overrides(json.loads(m["summarize"]["model_rules"])),
         custom_memory_rules=rule_overrides(json.loads(m["summarize"]["model_rules"])),
         context_repository=context_rule_overrides(json.loads(m["summarize"]["context_repository"])),

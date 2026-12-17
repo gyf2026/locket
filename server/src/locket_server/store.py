@@ -1792,11 +1792,20 @@ class Store:
             (to_iso(since), to_iso(until)),
         )]
 
+    _SUMMARY_FILTER = (
+        " AND NOT EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
+        " AND NOT EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id)"
+    )
+
+    def pending_summary_count(self, last_id: int) -> int:
+        return int(self._query(
+            "SELECT count(*) FROM (SELECT s.id FROM segments s WHERE s.id > ?"
+            + self._SUMMARY_FILTER +
+            " UNION SELECT segment_id FROM summary_pending_segments)", (last_id,),
+        )[0][0])
+
     def segments_after(self, last_id: int, limit: int = 500, *, for_summary: bool = False) -> list[Segment]:
-        pending = (
-            " AND NOT EXISTS (SELECT 1 FROM portable_segments p WHERE p.segment_id = s.id)"
-            " AND NOT EXISTS (SELECT 1 FROM summary_processed_segments p WHERE p.segment_id = s.id)"
-        ) if for_summary else ""
+        pending = self._SUMMARY_FILTER if for_summary else ""
         order = "s.started_at, s.id" if for_summary else "s.id"
         rows = self._query(
             "SELECT s.id, src.name, s.started_at, s.ended_at, s.language, s.text, s.speaker, s.speaker_label, s.speaker_confirmed"

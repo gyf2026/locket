@@ -710,6 +710,7 @@ export interface VoiceStatus {
 export interface OrganizeStatus {
   pending: number;
   materials_pending?: number;
+  materials_failed?: number;
   refresh_pending: number;
   last_attempt_at?: string | null;
   last_success_at?: string | null;

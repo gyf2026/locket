@@ -12,11 +12,11 @@ export interface OrganizeController {
   disabled: boolean;
   /** 按钮文案：失败后是「重试整理」。 */
   label: string;
-  run: () => Promise<void>;
+  run: (history?: boolean) => Promise<void>;
 }
 
 /**
- * 「立即整理」的唯一实现：侧栏和时间线页头共用同一个进行中状态，
+ * 「立即整理」的唯一实现：进度页和时间线页头共用同一个进行中状态，
  * 两处同时点也只会发一次 /api/admin/organize。
  * 整理完成后调用 onDone（外层据此刷新当前视图）并刷新实时状态。
  */
@@ -30,11 +30,17 @@ export function useOrganize(live: LiveStatusState, onDone?: () => void): Organiz
   const busy = Boolean(org?.busy) || organizing;
   const disabled = organizing || !org?.enabled || Boolean(org?.busy);
 
-  const run = useCallback(async () => {
+  const run = useCallback(async (history = false) => {
     if (running.current || !org?.enabled || org.busy) return;
     running.current = true;
     setOrganizing(true);
     try {
+      if (history) {
+        await apiPost("/api/admin/organize/history", {});
+        toast(t("已安排分批整理新材料和历史记忆"));
+        onDone?.();
+        return;
+      }
       const res = await apiPost<{
         ok: boolean;
         summaries: number | null;
@@ -52,10 +58,10 @@ export function useOrganize(live: LiveStatusState, onDone?: () => void): Organiz
         toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
       }
       onDone?.();
-      await live.refreshNow();
     } catch (err) {
       showError(err);
     } finally {
+      await live.refreshNow();
       running.current = false;
       setOrganizing(false);
     }

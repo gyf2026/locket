@@ -634,13 +634,13 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("GET", "/memory_rules", lambda p, b: a.model_rules(p)),
         ("POST", "/memory_rules", lambda p, b: a.save_model_rules(
             p, b.get("rules"), reorganize_history=bool(_bool(b, "reorganize_history")))),
-        ("POST", "/memory_rules/reset", lambda p, b: a.reset_model_rules(p)),
+        ("POST", "/memory_rules/reset", lambda p, b: a.reset_model_rules(p, section=(_str(b, "section") or "") if "section" in b else None)),
         ("GET", "/context_rules", lambda p, b: a.context_rules(p)),
         ("POST", "/context_rules", lambda p, b: a.save_context_rules(
             p, b.get("rules"), reorganize_history=bool(_bool(b, "reorganize_history")))),
         ("POST", "/context_rules/refresh", lambda p, b: a.reset_context_rules(p, keep_custom=True)),
         ("POST", "/context_rules/mcp", lambda p, b: a.refresh_mcp_rules(p)),
-        ("POST", "/context_rules/reset", lambda p, b: a.reset_context_rules(p)),
+        ("POST", "/context_rules/reset", lambda p, b: a.reset_context_rules(p, section=(_str(b, "section") or "") if "section" in b else None)),
         ("GET", "/journal/recent-focus", lambda p, b: s.get_recent_focus(p, _str(b, "project") or "")),
         ("GET", "/journal/tasks", lambda p, b: journal_tasks.list_tasks(
             s, p, *_limit_offset(b), category=_str(b, "category") or "my_todos", status=_str(b, "status") or "open",
@@ -675,6 +675,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/audio_model/download", lambda p, b: a.audio_model_download(
             p, _str(b, "kind") or "", background=bool(_bool(b, "background")))),
         ("POST", "/search_settings/download", lambda p, b: a.download_search_model(p)),
+        ("POST", "/organize/history", lambda p, b: a.reorganize_all(p)),
         ("POST", "/organize", lambda p, b: a.organize_now(p)),
         # 备份与回收站
         ("GET", "/backups", lambda p, b: a.list_backups(p)),
