@@ -28,30 +28,32 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           backend=false full=false desktop=false web=false
-          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/paths"
             while IFS= read -r -d '' path; do
               case "$path" in
-                docs/*.md|README*.md|CHANGELOG.md|.kiro/*.md|LICENSE|NOTICE) ;;
+                docs/*.md|README*.md|CHANGELOG.md|.kiro/*.md|desktop/README.md) ;;
                 web-ui/public/locket-squirrel.png) web=true desktop=true ;;
                 web-ui/*|server/src/locket_server/web/*) web=true ;;
-                desktop/*) desktop=true ;;
-                install-recorder.*) desktop=true backend=true ;;
+                # package.mjs bundles the license, notices and backend installers.
+                desktop/*|LICENSE|NOTICE) desktop=true ;;
+                install-recorder.*|install.sh|install.ps1) desktop=true backend=true ;;
                 server/pyproject.toml|server/uv.lock)
                   backend=true
                   # A release version bump alone does not change dependencies.
                   if ! git diff --quiet -I '^version = "[0-9]+\.[0-9]+\.[0-9]+"$' "$BASE" HEAD -- "$path"; then
                     full=true
                   fi ;;
-                server/.python-version|server/tests/conftest.py|*/app.py|*/config.py|*/store.py|*/updater.py|*/network.py) full=true ;;
+                server/.python-version|server/tests/conftest.py|*/app.py|*/config.py|*/store.py|*/updater.py|*/network.py|*/recording_api.py) full=true ;;
                 server/*|skills/*|install.*|docker-compose.yml|locket.env.example) backend=true ;;
                 *) full=true ;;
               esac
             done < "$RUNNER_TEMP/paths"
           else
-            full=true
+            # Scheduled, manual and uncomparable runs still exercise every platform.
+            full=true desktop=true
           fi
-          if $full; then backend=true desktop=true web=true; fi
+          if $full; then backend=true web=true; fi
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "desktop=$desktop" >> "$GITHUB_OUTPUT"

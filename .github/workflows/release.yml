@@ -37,11 +37,19 @@ jobs:
           sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          if git tag --list --format='%(contents)' -- "$RELEASE_TAG" | grep -Fxq 'Release-Target: backend'; then
-            echo "backend_only=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "backend_only=false" >> "$GITHUB_OUTPUT"
+          backend_only=true
+          if ! git tag --list --format='%(contents)' -- "$RELEASE_TAG" | grep -Fxq 'Release-Target: backend'; then
+            # Check the tagged tree even when a manual dispatch runs from another branch.
+            version=$(git show "$sha:desktop/package.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            if [[ "$RELEASE_TAG" == "v$version" ]]; then
+              backend_only=false
+            elif ! git diff --quiet "refs/tags/v$version^{commit}" "$sha" -- desktop/ install.sh install.ps1 LICENSE NOTICE ':!desktop/README.md'; then
+              echo "::error::Cannot verify unchanged desktop code. Align its version with the tag or explicitly select Release-Target: backend."
+              exit 1
+            fi
           fi
+          echo "backend_only=$backend_only" >> "$GITHUB_OUTPUT"
 
       - id: ci
         name: Reuse successful main checks for the tagged commit
