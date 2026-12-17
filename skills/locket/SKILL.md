@@ -24,7 +24,7 @@ Apply the latest `allowed_tools` and `access` on every policy change. For a non-
 
 1. Call `get_my_permissions` to verify identity and obtain the current policy. Confirm it by passing the returned `policy_version` as `known_policy_version`. Keep the previous instructions when the policy is unchanged.
 2. Apply the latest `instructions`, `allowed_tools`, `sync_policy`, `pending_actions` and `reporting_guidance`. Refresh on `_locket_update`. For `waiting_for=serve`, check the background service without resubmitting.
-3. Run only authorized sync tasks in the returned scope and time window. Verify results before acknowledging completion. Keep incomplete tasks pending and explain any gaps. Exclude secrets, unapproved content and verbatim Agent replies.
+3. Run only authorized sync tasks in the returned scope and time window. For all backfills, skip sessions the user archived or deleted, including cached copies and summaries. These exclusions do not count as gaps. Verify results before acknowledging completion. Keep incomplete tasks pending and explain any gaps. Exclude secrets, unapproved content and verbatim Agent replies.
 
 ### Reporting turns
 

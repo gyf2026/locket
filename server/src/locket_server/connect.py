@@ -630,7 +630,7 @@ def _prompt_zh(
     elif not can_initial and can_read_any:
         lines.append("- 接入后按当前任务需要查询 Locket，只读取所需的授权数据。")
     if can_write_any:
-        lines.append("- 收到 `initial_history_backfill` 时，按该待办的时间窗、授权类别与格式去重补报。")
+        lines.append("- 收到 `initial_history_backfill` 时，按该待办的时间窗、授权类别与格式去重补报。所有历史补报均跳过用户已归档或删除的会话。")
     if can_work_write:
         lines.append("- 项目应有明确的持续目标或已有项目依据。单次配置、排障、查询或生成报告按会话记录，不用会话标题或工具名建项目。上报项目时使用 `entities[].kind='project'`。已有 Locket 项目 ID 则沿用；已知完整仓库地址则填写 `entities[].attrs.repo`。")
         lines.append(work_guidance)
@@ -788,7 +788,7 @@ def _prompt_en(
     elif not can_initial and can_read_any:
         lines.append("- Look up only the authorized Locket data needed for the current task.")
     if can_write_any:
-        lines.append("- If you receive `initial_history_backfill`, follow the action’s time window, write scopes and format. Report only authorized missing facts.")
+        lines.append("- If you receive `initial_history_backfill`, follow the action’s time window, write scopes and format. Report only authorized missing facts. For all backfills, skip sessions the user archived or deleted.")
     if can_work_write:
         lines.append("- Use `entities[].kind='project'` for project reports. Reuse the Locket project ID when known and include the full repository address in `entities[].attrs.repo` when available.")
         lines.append(work_guidance)

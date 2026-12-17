@@ -27,14 +27,16 @@ REPORT_KINDS = ("checkpoint", "turn", "digest", "handoff")
 SYNC_STATES = ("unconfigured", "awaiting_client", "active", "error")
 DEFAULT_HISTORY_BACKFILL_DAYS = 30
 MAX_HISTORY_BACKFILL_DAYS = 3650
-INSTRUCTIONS_VERSION = 5
+INSTRUCTIONS_VERSION = 6
 
 LOCAL_HISTORY_GUIDANCE = {
     "zh": "仅检查当前客户端已打开或记录且获授权的工作区与会话，包括其他盘符上的这些工作区。"
+          "先按客户端状态排除用户已归档或删除的会话，不从其原文、摘要或缓存提取任何事项。排除的会话不算历史缺口。"
           "按 instructions 核对可用的授权会话材料，Git 只看 git log --no-patch 提交标题与时间。"
           "用 report 提交非涉密记录，轮次用 occurred_at，结构化事项用 event_at，沿用已有 topic_key。时间未知时勿编造。",
     "en": "Review only authorized workspaces and sessions opened or recorded by this client, including its workspaces on other drives. "
-          "Check authorized chat evidence per instructions. Limit Git to commit titles and times from git log --no-patch. "
+          "First exclude sessions the user archived or deleted in the client. Skip their transcripts, summaries and caches for all items. "
+          "Excluded sessions do not count as gaps. Check authorized chat evidence per instructions. Limit Git to commit titles and times from git log --no-patch. "
           "Use report for non-sensitive records. Use occurred_at for turns and event_at for items when known. Reuse existing topic_key values.",
 }
 

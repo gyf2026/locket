@@ -505,14 +505,20 @@ async def test_connection_progress_tracks_real_calls_and_independent_receipts(st
 def test_first_backfill_describes_chats_progress_and_project_boundaries(store: Store) -> None:
     service = MemoryService(store, SH, now_fn=lambda: NOW)
     writer = Principal("writer", frozenset({"work:write", "memory:write"}))
-    task = service.get_my_permissions(writer)["pending_actions"][0]
+    policy = service.get_my_permissions(writer)
+    assert "跳过用户已归档或删除的会话" in policy["reporting_guidance"]
+    task = policy["pending_actions"][0]
     assert task["history_backfill_days"] == 30 and task["include_project_progress"]
     assert task["report_kind"] == "conversation"
     assert "对话" in task["message"] and "尚未完结" in task["message"]
     assert "无法核查" in task["message"] and "对话原文" in task["message"]
     bounded = replace(writer, projects={"1": "write"})
-    limited = service.get_my_permissions(bounded, lang="en")["pending_actions"][0]
+    restricted = service.get_my_permissions(bounded, lang="en")
+    assert "skip sessions the user archived or deleted" in restricted["reporting_guidance"]
+    limited = restricted["pending_actions"][0]
     assert limited["report_kind"] == "general" and "writable project ID" in limited["message"]
+    assert "sessions the user archived or deleted" in limited["message"]
+    assert "Excluded sessions do not count as gaps" in limited["message"]
     read_only = replace(writer, projects={"1": "read"})
     assert service.get_my_permissions(read_only)["pending_actions"] == []
     memory = replace(writer, scopes=frozenset({"memory:write"}))
@@ -537,6 +543,10 @@ async def test_turn_reporting_and_memory_only_catchup(store: Store) -> None:
         assert all(k in policy["instructions"] for k in ("500", "200", "turn.id", "compressed", "建议本地"))
         actions = {a["type"]: a for a in policy["pending_actions"]}
         assert "configure_schedule" in actions
+        assert "跳过用户已归档或删除的会话" in policy["instructions"]
+        for name in ("initial_history_backfill", "configure_schedule"):
+            assert "排除用户已归档或删除的会话" in actions[name]["message"]
+            assert "排除的会话不算历史缺口" in actions[name]["message"]
         assert "逐轮补报" in actions["initial_history_backfill"]["message"]
         assert "只查看会话摘要" not in str(actions)
         receipt = _payload(await client.call_tool("ack_sync_status", {
