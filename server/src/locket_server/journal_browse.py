@@ -32,7 +32,7 @@ dialogues AS (
             SELECT DISTINCT e.id, e.canonical_name FROM ctx_evidence ev
             JOIN ctx_facts f ON f.id = ev.fact_id JOIN ctx_fact_entities fe ON fe.fact_id = f.id
             JOIN ctx_entities e ON e.id = fe.entity_id AND e.kind = 'project'
-            WHERE ev.material_id = m.id AND ev.role = 'supports' AND f.category = 'work'
+            WHERE e.id NOT IN (SELECT id FROM journal_session_tasks) AND ev.material_id = m.id AND ev.role = 'supports' AND f.category = 'work'
               AND f.state IN ('confirmed','done') AND f.sensitivity = 'normal'
          ) linked) AS projects
     FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id AND s.session_id <> ''
@@ -92,7 +92,7 @@ project_links AS (
     JOIN ctx_facts f ON f.id = e.fact_id AND f.state <> 'retracted'
     JOIN ctx_fact_entities fe ON fe.fact_id = f.id
     JOIN ctx_entities p ON p.id = fe.entity_id AND p.kind = 'project'
-    WHERE m.source_type = 'agent' AND (? OR f.sensitivity = 'normal')
+    WHERE p.id NOT IN (SELECT id FROM journal_session_tasks) AND m.source_type = 'agent' AND (? OR f.sensitivity = 'normal')
 ), reported_roots(id, root, next_id) AS (
     SELECT id, id, merged_into FROM ctx_entities WHERE kind = 'project'
     UNION
@@ -119,7 +119,9 @@ project_links AS (
     SELECT r.material_id, COALESCE(r.canonical_name, r.ref_name) AS project,
         NULL AS fact_id, max(r.occurred_at) AS occurred_at
     FROM explicit_refs r
-    WHERE length(trim(COALESCE(r.canonical_name, r.ref_name))) > 0
+    WHERE NOT EXISTS (SELECT 1 FROM journal_session_tasks t WHERE t.id = r.ref_id OR
+        (r.ref_id IS NULL AND t.canonical_name = trim(r.ref_name) COLLATE NOCASE))
+      AND length(trim(COALESCE(r.canonical_name, r.ref_name))) > 0
         AND NOT EXISTS (SELECT 1 FROM project_links l WHERE l.material_id = r.material_id AND (
             l.entity_id = r.ref_id
             OR lower(trim(l.project)) = lower(trim(COALESCE(r.canonical_name, r.ref_name)))
@@ -321,6 +323,13 @@ LEFT JOIN work_agent_session_summaries ws ON ws.update_id = w.id WHERE ?
 TIMELINE_FACT = """
 SELECT 'f:' || f.id, f.event_at,
     CASE WHEN f.type IN ('todo','commitment','appointment') THEN 'todo'
+         WHEN f.category = 'work' AND EXISTS (
+             SELECT 1 FROM ctx_fact_entities fe JOIN journal_session_tasks t ON t.id = fe.entity_id
+             WHERE fe.fact_id = f.id
+         ) AND NOT EXISTS (
+             SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
+             WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+         ) THEN 'note'
          WHEN f.category = 'work' THEN 'project'
          WHEN f.type = 'note' AND EXISTS (
              SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
@@ -339,7 +348,7 @@ SELECT 'f:' || f.id, f.event_at,
      ORDER BY m.id LIMIT 1),
     (SELECT json_group_array(json_object('id', 'entity:' || e.id, 'name', e.canonical_name))
      FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
-     WHERE fe.fact_id = f.id AND e.kind = 'project'), NULL
+     WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL
 FROM ctx_facts f LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id
 WHERE f.state IN ('confirmed','done')
 """

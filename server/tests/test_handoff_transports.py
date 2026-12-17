@@ -76,6 +76,9 @@ async def test_switch(tmp_path):
             first_id = await check(first, pid, enabled)
             assert first_id == await check(second, pid, enabled)
             assert (await web.get("/api/admin/insights")).json()["available"] == enabled
+            overview = await web.get("/api/admin/insights?view=overview&limit=3")
+            assert overview.json()["available"] == enabled
+            assert all("type=" not in item["detail"] for item in overview.json()["items"])
             if not enabled:
                 async with stdio(path, b) as restarted:
                     await check(restarted, pid, False)

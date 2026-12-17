@@ -621,7 +621,7 @@ def _prompt_zh(
     if can_write_any:
         lines.append("- 收到 `initial_history_backfill` 时，按该待办的时间窗、授权类别与格式去重补报。")
     if can_work_write:
-        lines.append("- 上报项目时使用 `entities[].kind='project'`。已有 Locket 项目 ID 则沿用；已知完整仓库地址则填写 `entities[].attrs.repo`。")
+        lines.append("- 项目应有明确的持续目标或已有项目依据。单次配置、排障、查询或生成报告按会话记录，不用会话标题或工具名建项目。上报项目时使用 `entities[].kind='project'`。已有 Locket 项目 ID 则沿用；已知完整仓库地址则填写 `entities[].attrs.repo`。")
         lines.append(work_guidance)
     if sync_policy:
         sync_notes: list[str] = []

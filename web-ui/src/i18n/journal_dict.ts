@@ -747,7 +747,7 @@ export const JOURNAL_UI: Record<string, string> = {
   "{0} 条材料整理失败，原始记录已保留。": "Could not organize {0} items. The originals are still available.",
   "最近整理失败的材料": "Recent failed items",
   "预计自动重试时间：{0}": "Next automatic retry from {0}",
-  "主动线索与待核对洞察": "Proactive clues & insights",
+  "值得你留意": "Worth your attention",
   "主动线索加载失败": "Failed to load proactive insights",
   "暂无待核对的主动线索": "No active insights awaiting review",
   "{0} 条依据": "{0} evidence item(s)",

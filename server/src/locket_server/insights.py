@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 import hashlib
 import json
+import re
 import sqlite3
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -95,6 +96,51 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+
+
+def _overview_item(c: sqlite3.Connection, item: dict[str, Any], now: datetime, zone: tzinfo) -> bool:
+    """Select actionable reminders after permission checks, leaving MCP and feedback intact."""
+    if item["state"] != "active" or item["kind"] not in ("commitment_due", "conflict_or_blocker"):
+        return False
+    text = " ".join(item["summary"].split())
+    if not text or len(text) > 160 or re.search(r"principal|policy_version|unauthorized|冒烟复测|令牌自省|自动重连|跨源冲突:|\w+=\S+", text, re.I):
+        return False
+    if item["topic_key"].startswith("conflict_or_blocker:link:"):
+        item.update(summary=text, detail="两条记录的说法不一致，请核对哪条仍然有效。")
+        return True
+    ref = item["evidence"][0]
+    if ref["kind"] != "fact":
+        return False
+    fact = c.execute("SELECT * FROM ctx_facts WHERE id=?", (ref["id"],)).fetchone()
+    if not fact:
+        return False
+    if item["kind"] == "commitment_due":
+        if not fact["due_at"] or fact["state"] != "confirmed":
+            return False
+        due = from_iso(fact["due_at"])
+        if due > now + DEFAULT_DUE_WINDOW:
+            return False
+        when = due.astimezone(zone).strftime("%m月%d日 %H:%M")
+        detail = f"原定于 {when}，还没有完成记录。" if due <= now else f"请在 {when} 前处理。"
+        if fact["type"] == "appointment" and due > now:
+            detail = f"约在 {when}。"
+    elif fact["conflict_of"] is not None or fact["state"] == "disputed":
+        detail = "记录中有不同说法，请核对以哪条为准。"
+    else:
+        if fact["state"] != "confirmed" or from_iso(fact["event_at"]) < now - DEFAULT_DUE_WINDOW:
+            return False
+        if item["entity_id"] is not None and c.execute(
+            "SELECT 1 FROM journal_session_tasks WHERE id=?", (item["entity_id"],)
+        ).fetchone():
+            return False
+        if re.search(r"已恢复|已解决|已解除|不再影响|无需处理|不影响|已取消|resolved|unblocked", text, re.I):
+            return False
+        if not re.search(r"影响|无法|推迟|延期|等.{0,12}确认|需要你|需你|不能|赶不上|暂停|blocked|delay|cannot", text, re.I):
+            return False
+        reported = from_iso(fact["event_at"]).astimezone(zone).strftime("%m月%d日")
+        detail = f"{reported} 提到的问题，当时还没解决。"
+    item.update(summary=text, detail=detail)
+    return True
 
 
 class InsightEngine:
@@ -463,6 +509,7 @@ class InsightEngine:
         entity_id: int | None = None,
         kinds: Iterable[str] | None = None,
         limit: int = 10,
+        overview_tz: tzinfo | None = None,
     ) -> dict[str, Any]:
         self._require_enabled()
         current = self._live_principal(principal)
@@ -486,6 +533,7 @@ class InsightEngine:
         with self.store._lock:
             c = self.store._conn
             fact_ent_cache: dict[int, set[int]] = {}
+            now = self._now()
             for row in rows:
                 if kind_filter is not None and row["kind"] not in kind_filter:
                     continue
@@ -508,7 +556,9 @@ class InsightEngine:
                                 break
                     if not matched:
                         continue
-                items.append(_row_to_dict(row))
+                item = _row_to_dict(row)
+                if overview_tz is None or _overview_item(c, item, now, overview_tz):
+                    items.append(item)
 
         items.sort(
             key=lambda x: (
@@ -518,6 +568,11 @@ class InsightEngine:
                 x["id"],
             ),
         )
+        if overview_tz is not None:
+            unique = {}
+            for item in items:
+                unique.setdefault((item["entity_id"], item["summary"], item["detail"]), item)
+            items = list(unique.values())
         out = items[:lim]
         return {"items": out, "count": len(out)}
 

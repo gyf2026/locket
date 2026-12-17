@@ -26,7 +26,7 @@ from typing import Any
 from . import agent_access, health, db_crypto, foundation_schema, input_dimensions as dims
 from .connect import CLIENTS
 from .context.review import queue_voice_window, save_transcript_proposals
-from .context.schema import AGENT_SESSION_SCHEMA, JOURNAL_PROJECT_SCHEMA
+from .context.schema import AGENT_SESSION_SCHEMA, JOURNAL_PROJECT_SCHEMA, SESSION_TASKS
 from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
 from .permissions import ALL_SCOPES, expand_scopes, validate_scopes
@@ -608,6 +608,7 @@ class Store:
             + foundation_schema.SCHEMA + foundation_schema.INGEST_SCHEMA + foundation_schema.EVIDENCE_INSIGHT_SCHEMA
             + f"\nPRAGMA user_version={SCHEMA_VERSION}; COMMIT;"
         )
+        self._conn.execute(SESSION_TASKS)
         self._migrate_voiceprints()
         if migrated:
             self._conn.execute("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")

@@ -3392,12 +3392,14 @@ class AdminService:
             return {"ok": True, **res}
         return {"ok": True, "deleted": bool(res) if res is not None else True, "id": lid}
 
-    def list_insights(self, p: Principal, entity_id: int | None = None, limit: int = 10) -> dict[str, Any]:
+    def list_insights(self, p: Principal, entity_id: int | None = None, limit: int = 10, *, overview_tz: ZoneInfo | None = None) -> dict[str, Any]:
         self._admin(p)
         lim = max(1, min(int(limit), 50))
         engine = self._make_insight_engine()
         if engine is None or not self._insights_enabled():
             return {"items": [], "available": False}
+        if overview_tz is not None:
+            return {**engine.get_insights(p, entity_id=entity_id, limit=lim, overview_tz=overview_tz), "available": True}
         res = engine.get_insights(p, entity_id=entity_id, limit=lim)
         if isinstance(res, dict):
             return {**res, "items": list(res.get("items", [])), "available": True}

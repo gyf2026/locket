@@ -50,7 +50,7 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
       setLoading(true);
       setFailed(false);
       try {
-        const res = await apiGet<InsightsResponse>("/api/admin/insights?limit=10", signal);
+        const res = await apiGet<InsightsResponse>("/api/admin/insights?view=overview&limit=3", signal);
         if (signal?.aborted) return;
         setAvailable(res.available !== false);
         setItems(res.items ?? []);
@@ -93,14 +93,14 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
     }
   };
 
-  if (!available && !failed) return null;
+  if (!failed && (!available || !items.length)) return null;
 
   return (
     <section className="lk-card min-w-0 px-3 sm:px-4">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-2 py-2.5">
         <h2 className="m-0 flex items-center gap-2 text-sm font-semibold sm:text-base">
           <Lightbulb className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-          <span>{t("主动线索与待核对洞察")}</span>
+          <span>{t("值得你留意")}</span>
         </h2>
         {items.length > 0 && <Badge tone="neutral">{items.length}</Badge>}
       </header>

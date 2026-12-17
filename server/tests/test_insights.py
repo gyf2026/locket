@@ -622,3 +622,41 @@ def test_failure_clues_require_project_confirmation_and_live_evidence(store):
     assert len(engine.get_insights(OWNER, entity_id=b)["items"]) == 1
     svc.update_fact(OWNER, second, state="done")
     assert not engine.get_insights(OWNER)["items"]
+
+
+def test_overview_only_shows_actionable_items_before_limit(store):
+    now = utcnow()
+    engine = InsightEngine(store, now_fn=lambda: now)
+    for text in ("自省发现令牌principal不符，无法接入", "授权失效，自动重连后仍无法使用", "曾经无法提交，现已恢复"):
+        _insert_fact(store, ftype="blocker", statement=text, state="confirmed", now=now)
+    _insert_fact(store, ftype="todo", statement="重启客户端", state="confirmed", now=now)
+    _insert_fact(store, ftype="blocker", statement="缺少样品，无法开工", state="confirmed",
+                 now=now - timedelta(days=10))
+    for _ in range(2):
+        _insert_fact(store, ftype="todo", statement="确认合同版本", state="confirmed",
+                     due_at=to_iso(now + timedelta(days=1)), now=now)
+    _insert_fact(store, ftype="blocker", statement="交付要延期，需要你确认新日期", state="confirmed", now=now)
+    results = engine.get_insights(OWNER, overview_tz=SH, limit=3)["items"]
+    assert [r["summary"] for r in results] == ["交付要延期，需要你确认新日期", "确认合同版本"]
+    assert all("=" not in r["detail"] for r in results)
+    assert len(engine.get_insights(OWNER)["items"]) == 8
+
+
+def test_session_task_remains_a_dialogue_until_confirmed(store):
+    from locket_server.journal_browse import DIALOGUE_ROWS
+    project = _create_entity(store, "Locket MCP接入")
+    for action in ("首次配置", "重新接入"):
+        fid = _insert_fact(store, ftype="progress", statement=action, state="confirmed", entity_ids=[project])
+        with store._tx() as c:
+            c.execute("UPDATE ctx_entities SET confirmed=0 WHERE id=?", (project,))
+            c.execute("INSERT INTO ctx_agent_report_summaries(material_id,session_id,is_conversation)"
+                      " SELECT material_id, ?, 1 FROM ctx_evidence WHERE fact_id=?", (action, fid))
+    svc = ContextService(store, SH)
+    assert not svc.query_facts(OWNER, journal_projects=True)["hits"]
+    assert len(svc.query_facts(OWNER)["hits"]) == 2
+    query = "WITH " + DIALOGUE_ROWS + " SELECT projects FROM dialogues"
+    assert [r[0] for r in store._query(query, (True,) * 5)] == ["[]", "[]"]
+    with store._tx() as c:
+        c.execute("UPDATE ctx_entities SET confirmed=1 WHERE id=?", (project,))
+    assert len(svc.query_facts(OWNER, journal_projects=True)["hits"]) == 2
+    assert all(json.loads(r[0])[0]["id"] == f"entity:{project}" for r in store._query(query, (True,) * 5))

@@ -140,7 +140,7 @@ def catalog(service: MemoryService, p: Principal) -> dict[str, Any]:
             AND NOT EXISTS (SELECT 1 FROM project_merges m WHERE m.source_id = w.id AND m.undone_at IS NULL)
             UNION ALL
             SELECT 'entity:' || e.id, e.canonical_name FROM ctx_entities e
-            WHERE e.kind = 'project' AND e.status = 'active' AND (
+            WHERE e.kind = 'project' AND e.status = 'active' AND e.id NOT IN (SELECT id FROM journal_session_tasks) AND (
                 EXISTS (SELECT 1 FROM reports r WHERE r.project_id = 'entity:' || e.id AND r.state <> 'retracted')
                 OR EXISTS (SELECT 1 FROM ctx_journal_work_projects j JOIN work_projects w ON w.id = j.work_id
                            WHERE j.entity_id = e.id AND w.status = 'active')

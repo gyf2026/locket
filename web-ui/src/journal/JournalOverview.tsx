@@ -69,7 +69,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     void (async () => {
       const [focus, projectFacts, summaries, conversations] = await Promise.allSettled([
         apiGet<{ items: FocusItem[] }>(FOCUS_PATH, signal),
-        apiGet<{ hits: OverviewData["projectFacts"] }>("/api/admin/context/facts?types=progress,decision,blocker&states=confirmed&limit=36", signal),
+        apiGet<{ hits: OverviewData["projectFacts"] }>("/api/admin/context/facts?types=progress,decision,blocker&states=confirmed&limit=36&view=projects", signal),
         apiGet<{ items: MemoryItem[] }>("/api/admin/search?kind=summary&limit=20", signal),
         apiGet<{ items: MemoryItem[] }>("/api/admin/search?kind=conversation&limit=20", signal),
       ]);

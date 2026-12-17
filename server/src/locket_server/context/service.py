@@ -1082,6 +1082,7 @@ class ContextService:
         cursor: str = "",
         client: str = "",
         filters: dict | None = None,
+        journal_projects: bool = False,
     ) -> dict[str, Any]:
         vis = self._require_read(p)
         dim_sql, dim_params = dims.conditions(filters, "fact")
@@ -1129,6 +1130,12 @@ class ContextService:
         args.extend(dim_params)
         sql.append(f"AND f.state IN ({','.join('?' for _ in wanted_states)})")
         args.extend(wanted_states)
+        if journal_projects:
+            sql.append("""AND EXISTS (
+                SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
+                WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active'
+                AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+            )""")
         if types:
             sql.append(f"AND f.type IN ({','.join('?' for _ in types)})")
             args.extend(types)
@@ -1167,8 +1174,11 @@ class ContextService:
         page = ordered[offset : offset + limit]
         hits: list[dict[str, Any]] = []
         used = 0
+        tasks = {r[0] for r in self.repo.q("SELECT id FROM journal_session_tasks")} if journal_projects else set()
         for r in page:
             h = self._hit(r, vis)
+            if tasks:
+                h["entities"] = [e for e in h["entities"] if e["id"] not in tasks]
             h["dimensions"] = dims.values("fact", r)
             size = len(json.dumps(h, ensure_ascii=False))
             if hits and used + size > RESPONSE_BYTE_CAP:

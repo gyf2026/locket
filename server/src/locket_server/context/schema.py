@@ -317,3 +317,28 @@ CREATE TABLE IF NOT EXISTS ctx_agent_conversations (
     summary TEXT NOT NULL
 );
 """ + AGENT_SESSION_SCHEMA + JOURNAL_PROJECT_SCHEMA
+
+# Read-time classification only. Keep the original entity, evidence and feedback intact.
+SESSION_TASKS = """
+CREATE TEMP VIEW IF NOT EXISTS journal_session_tasks AS
+SELECT e.id, e.canonical_name FROM ctx_entities e
+WHERE e.kind = 'project' AND e.status = 'active' AND e.confirmed = 0
+  AND COALESCE(json_extract(e.attrs, '$.repo'), '') = ''
+  AND COALESCE(json_extract(e.attrs, '$.goal'), '') = ''
+  AND NOT EXISTS (SELECT 1 FROM ctx_journal_work_projects j WHERE j.entity_id = e.id)
+  AND NOT EXISTS (SELECT 1 FROM ctx_aliases a WHERE a.entity_id = e.id AND a.confirmed)
+  AND (e.canonical_name LIKE '%接入' OR e.canonical_name LIKE '%安装'
+       OR e.canonical_name LIKE '%重连' OR e.canonical_name LIKE '%配置'
+       OR e.canonical_name LIKE '%调用手册' OR e.canonical_name LIKE '%指标分析'
+       OR e.canonical_name LIKE '%故障排查' OR e.canonical_name LIKE '%历史补报')
+  AND 1 = (
+    SELECT min(CASE WHEN m.source_type = 'agent' AND s.session_id <> ''
+                 AND f.origin IN ('organizer_inferred','agent_reported') AND f.type <> 'goal'
+                 THEN 1 ELSE 0 END)
+    FROM ctx_fact_entities fe JOIN ctx_facts f ON f.id = fe.fact_id
+    LEFT JOIN ctx_evidence v ON v.fact_id = f.id AND v.role = 'supports'
+    LEFT JOIN ctx_materials m ON m.id = v.material_id
+    LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id
+    WHERE fe.entity_id = e.id AND f.state <> 'retracted' AND f.sensitivity = 'normal'
+  )
+"""
