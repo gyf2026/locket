@@ -48,7 +48,7 @@ import type {
   TokenInfo,
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import { connectionChoices, isAgentCredential } from "./agentDefaults";
+import { agentPresets, agentManagerScopes, toggleAgentScope, connectionChoices, isAgentCredential } from "./agentDefaults";
 import { useViewActive } from "../components/KeepAlive";
 import { navigateTo } from "../router";
 import {
@@ -60,7 +60,6 @@ import {
   isPhoneToken,
   DELEGATED_SCOPES,
   MANAGER_SCOPES,
-  PERMISSION_PRESETS,
   scopeLabel,
   useConsoleAction,
   viaLabel,
@@ -156,29 +155,6 @@ function sameScopeSet(a: string[], b: string[]): boolean {
   return true;
 }
 
-function normalizeScopesAfterToggle(
-  prev: string[],
-  scope: string,
-  managerScopes: string[] = MANAGER_SCOPES,
-): string[] {
-  const next = new Set(prev);
-  if (next.has(scope)) {
-    next.delete(scope);
-    if (scope === "admin") {
-      next.delete("delete:any");
-    }
-  } else {
-    if (scope === "delete:any" && !next.has("admin")) {
-      return prev;
-    }
-    if (scope === "admin") {
-      return Array.from(new Set(managerScopes.filter((s) => s !== "owner")));
-    }
-    next.add(scope);
-  }
-  return Array.from(next);
-}
-
 function isHighRiskScope(scope: string): boolean {
   return (
     scope === "admin" ||
@@ -203,176 +179,83 @@ function clampSyncPolicyWithScopes(policy: SyncPolicy, scopes: string[]): SyncPo
   };
 }
 
-function PermissionPresetSelector({
-  scopes,
-  managerScopes,
-  onSelectPreset,
-}: {
+function AgentPermissions({ scopes, managerScopes, onChange }: {
   scopes: string[];
   managerScopes: string[];
-  onSelectPreset: (presetId: string, nextScopes: string[]) => void;
+  onChange: (next: string[]) => void;
 }) {
   const { t } = useI18n();
+  const { isOwner } = useConsole();
+  const admin = scopes.includes("admin");
+  const presets = [...agentPresets, { label: "管理", scopes: agentManagerScopes(managerScopes) }];
+  const toggle = (key: string) => onChange(toggleAgentScope(scopes, key));
+  const extras = admin ? ["sensitive:edit", "delete:own", "delete:any"] :
+    [...DELEGATED_SCOPES, "delete:own", "sensitive:edit"].filter(k => k !== "sync:initial" && scopes.includes(k));
+  // Preserve existing non-MCP upload grants until explicitly removed.
+  if (scopes.includes("transcript:write")) extras.push("transcript:write");
+
   return (
-    <div className="space-y-1.5">
-      <div className="text-xs font-medium text-[var(--text-muted)]">{t("快捷权限模板")}</div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {PERMISSION_PRESETS.map((preset) => {
-          const presetScopes =
-            preset.id === "admin" && managerScopes.length > 0
-              ? managerScopes.filter((s) => s !== "owner")
-              : preset.scopes;
-          const active = sameScopeSet(scopes, presetScopes);
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label={t("快捷权限")}>
+        {presets.map((preset, i) => {
+          const manager = preset.scopes.includes("admin");
+          const active = manager ? admin : sameScopeSet(scopes, preset.scopes);
           return (
-            <button
-              key={preset.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => onSelectPreset(preset.id, [...presetScopes])}
-              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
-                active
-                  ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--text-muted)]/40 hover:bg-[var(--bg-secondary)]"
-              }`}
-            >
-              <div className="text-xs font-semibold text-[var(--text-primary)]">{t(preset.label)}</div>
-              <div className="mt-0.5 text-xs leading-snug text-[var(--text-muted)]">
-                {t(preset.description)}
-              </div>
+            <button key={preset.label} type="button" aria-pressed={active}
+              disabled={manager && !isOwner}
+              onClick={() => onChange([...preset.scopes])}
+              className={`rounded-lg border px-2 py-2 text-sm font-medium disabled:opacity-50 ${
+                active ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-hairline)] hover:bg-[var(--bg-secondary)]"
+              }`}>
+              {t(preset.label)}{i === 0 && <span className="ml-1 text-xs">{t("推荐")}</span>}
             </button>
           );
         })}
       </div>
-    </div>
-  );
-}
-
-function PermissionGranularEditor({
-  scopes,
-  managerScopes,
-  onChange,
-}: {
-  scopes: string[];
-  managerScopes: string[];
-  onChange: (nextScopes: string[]) => void;
-}) {
-  const { t } = useI18n();
-  const hasAdmin = scopes.includes("admin");
-
-  return (
-    <div className="space-y-3">
-      <div className="space-y-1.5">
-        <div className="text-xs font-medium text-[var(--text-muted)]">{t("分信息类读写矩阵")}</div>
-        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2">
-          <div className="lk-scope-matrix-row border-b border-[var(--border-hairline)] text-xs font-medium text-[var(--text-muted)]">
-            <span>{t("信息类别")}</span>
-            <span>{t("读取")}</span>
-            <span>{t("写入")}</span>
-          </div>
-          {INFO_CATEGORIES.map((cat) => {
-            const { title, hint } = categoryLabel(cat, t);
-            const readKey = `${cat}:read`;
-            const writeKey = `${cat}:write`;
-            return (
-              <div key={cat} className="lk-scope-matrix-row">
-                <div className="min-w-0 py-1 pr-2">
-                  <div className="text-xs font-medium text-[var(--text-primary)]">{title}</div>
-                  <div className="text-xs text-[var(--text-muted)]">{hint}</div>
-                </div>
-                <CheckboxRow
-                  checked={scopes.includes(readKey)}
-                  onChange={() => onChange(normalizeScopesAfterToggle(scopes, readKey, managerScopes))}
-                  label={t("读")}
-                />
-                <CheckboxRow
-                  checked={scopes.includes(writeKey)}
-                  onChange={() => onChange(normalizeScopesAfterToggle(scopes, writeKey, managerScopes))}
-                  label={t("写")}
-                />
+      <div className="rounded-lg border border-[var(--border-hairline)] px-3 text-sm">
+        <div className="lk-scope-matrix-row text-xs font-medium text-[var(--text-muted)]">
+          <span>{t("信息类别")}</span>
+          <span className="text-center">{t("上报")}</span>
+          <span className="text-center">{t("查询")}</span>
+        </div>
+        {(["work", "memory", "commitments", "profile", "transcript", "sensitive"] as const).map(cat => {
+          const title = cat === "sensitive" ? t("敏感数据") : categoryLabel(cat, t).title;
+          return (
+            <div key={cat} className="lk-scope-matrix-row">
+              <div>{title}
+                {cat === "sensitive" && <span className="group relative ml-1 inline-block">
+                  <button type="button" onClick={event => event.currentTarget.focus()} aria-label={t("敏感数据说明")} aria-describedby="agent-sensitive-tip"
+                    className="rounded-full border text-xs w-5 h-5 cursor-help">?</button>
+                  <span role="tooltip" id="agent-sensitive-tip"
+                    className="absolute -left-14 bottom-full z-10 hidden w-60 max-w-[65vw] rounded-lg bg-slate-800 p-3 text-xs leading-relaxed text-white shadow-lg group-hover:block group-focus-within:block">
+                    {t("包括标记为敏感的健康、财务、私人关系等信息。仍需对应类别权限，查询可能包含依据原文。")}
+                  </span>
+                </span>}
               </div>
-            );
-          })}
-        </div>
+              {(["write", "read"] as const).map(action => {
+                const key = cat + ":" + action;
+                return key === "transcript:write" ? <span key={key} className="text-center text-[var(--text-muted)]">—</span> :
+                  <label key={key} className="flex min-h-7 cursor-pointer items-center justify-center">
+                    <input type="checkbox" aria-label={title + " · " + t(action === "write" ? "上报" : "查询")}
+                      checked={scopes.includes(key)} onChange={() => toggle(key)}
+                      className="h-4 w-4 accent-[var(--accent)]" />
+                  </label>;
+              })}
+            </div>
+          );
+        })}
       </div>
-
-      <div className="space-y-1.5">
-        <div className="text-xs font-medium text-[var(--text-muted)]">{t("同步、审核与管理范围")}</div>
-        <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
-          {DELEGATED_SCOPES.map((key) => (
-            <CheckboxRow
-              key={key}
-              checked={scopes.includes(key)}
-              onChange={() => onChange(normalizeScopesAfterToggle(scopes, key, managerScopes))}
-              label={scopeLabel(key, t)}
-              description={key}
-            />
-          ))}
-        </div>
-
-        <div className="pt-1 text-xs font-medium text-[var(--text-muted)]">{t("删除与管理权限")}</div>
-        <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-3">
-          <CheckboxRow
-            checked={scopes.includes("delete:own")}
-            onChange={() => onChange(normalizeScopesAfterToggle(scopes, "delete:own", managerScopes))}
-            label={t("仅删自己创建的记录")}
-            description="delete:own"
-          />
-          <CheckboxRow
-            checked={hasAdmin}
-            onChange={() => onChange(normalizeScopesAfterToggle(scopes, "admin", managerScopes))}
-            label={t("管理 Locket")}
-            description={t("默认授予全部可委派权限，含敏感数据和跨来源删除，可逐项取消")}
-          />
-          <CheckboxRow
-            disabled={!hasAdmin}
-            disabledReason={t("需先勾选「管理 Locket」")}
-            checked={hasAdmin && scopes.includes("delete:any")}
-            onChange={() => onChange(normalizeScopesAfterToggle(scopes, "delete:any", managerScopes))}
-            label={
-              <span className="inline-flex flex-wrap items-center gap-1.5">
-                <span>{t("删任意来源记录")}</span>
-                <Badge tone="bad">{t("高敏感")}</Badge>
-              </span>
-            }
-            description={hasAdmin ? t("可删除其他 Agent 或录音记忆") : undefined}
-          />
-        </div>
-      </div>
-
-      <div className="space-y-1.5">
-        <div className="text-xs font-medium text-[var(--text-muted)]">
-          {t("隐私与敏感数据权限（默认全关）")}
-        </div>
-        <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-3">
-          {(
-            [
-              {
-                key: "sensitive:write",
-                title: t("敏感数据:上报"),
-                hint: t("允许 Agent 按场景判断是否标记 sensitivity=sensitive 上报"),
-              },
-              {
-                key: "sensitive:read",
-                title: t("敏感数据:读取"),
-                hint: t("允许读取敏感事实、实体与依据原文"),
-              },
-              {
-                key: "sensitive:edit",
-                title: t("敏感数据:修改"),
-                hint: t("允许修改、改标或删除敏感事实"),
-              },
-            ] as const
-          ).map((item) => (
-            <CheckboxRow
-              key={item.key}
-              checked={scopes.includes(item.key)}
-              onChange={() => onChange(normalizeScopesAfterToggle(scopes, item.key, managerScopes))}
-              label={item.title}
-              description={item.hint}
-            />
-          ))}
-        </div>
-      </div>
+      {admin && <Banner tone="warn">{t("管理包含审核与整理记忆、项目管理、设备管理、系统设置和接入管理。请仅授予可信 Agent。")}</Banner>}
+      {extras.length > 0 && <div className="grid gap-x-3 sm:grid-cols-2">
+        {extras.map(key => {
+          const implied = key === "delete:own" && scopes.includes("delete:any");
+          return <CheckboxRow key={key} checked={implied || scopes.includes(key)} disabled={implied}
+            label={key === "delete:own" ? t("删除自己创建的记录") :
+              key === "transcript:write" ? t("已有录音上传权限（非 MCP）") : scopeLabel(key, t)}
+            onChange={() => toggle(key)} />;
+        })}
+      </div>}
     </div>
   );
 }
@@ -539,7 +422,7 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
     profile: t("画像"),
     work: t("项目"),
     commitments: t("待办"),
-    memory: t("记忆"),
+    memory: t("会话摘要与日常记忆"),
     transcript: t("原始转写"),
   };
   const hasLegacyRead = scopes.includes("read");
@@ -695,7 +578,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   const label = (zh: string, en: string) => lang === "en" ? en : zh;
   const [client, setClient] = useState<string>("kiro");
   const [name, setName] = useState<string>(DEFAULT_NAMES.kiro);
-  const [scopes, setScopes] = useState<string[]>([...PERMISSION_PRESETS[0].scopes]);
+  const [scopes, setScopes] = useState<string[]>([...agentPresets[0].scopes]);
   const [syncPolicy, setSyncPolicy] = useState<SyncPolicy>({ ...DEFAULT_SYNC_POLICY });
   const [installSkill, setInstallSkill] = useState(true);
   const [viaOptions, setViaOptions] = useState<ConnectionOption[]>([]);
@@ -902,7 +785,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       try {
         const res = await apiPost<{ zh: string; en: string }>(
           "/api/admin/connections/preview_prompt",
-          { scopes, sync_policy: syncPolicy, client, via, name: name.trim() },
+          { client, via, name: name.trim() },
           undefined,
           controller.signal,
         );
@@ -918,7 +801,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [createOpen, modalResult, preferredViaMode, showCreatePreview, scopes, syncPolicy, client, via, name]);
+  }, [createOpen, modalResult, preferredViaMode, showCreatePreview, client, via, name]);
 
   // Live preview prompt for Edit Modal
   useEffect(() => {
@@ -927,8 +810,6 @@ export function AgentsView({ live }: AgentsViewProps) {
     const timer = window.setTimeout(async () => {
       try {
         const res = await apiPost<{ zh: string; en: string }>("/api/admin/connections/preview_prompt", {
-          scopes: editingScopes,
-          sync_policy: editingSyncPolicy,
           client: editingDetail?.client ?? editingToken.client,
           via: editingDetail?.via ?? editingToken.via,
           name: editingName.trim() || editingToken.name,
@@ -948,8 +829,6 @@ export function AgentsView({ live }: AgentsViewProps) {
     editingToken,
     editingName,
     loadingDetail,
-    editingScopes,
-    editingSyncPolicy,
     editingDetail?.client,
     editingDetail?.via,
   ]);
@@ -965,45 +844,17 @@ export function AgentsView({ live }: AgentsViewProps) {
     }
   };
 
-  // Unchecking a newly selected manager preset must also undo its extra grants.
-  const beforeManager = useRef<string[] | null>(null);
-  const toggleManager = (current: string[], next: string[]) => {
-    if (!current.includes("admin") && next.includes("admin")) beforeManager.current = current;
-    if (current.includes("admin") && !next.includes("admin") && beforeManager.current) {
-      const restored = beforeManager.current.filter(key => next.includes(key));
-      beforeManager.current = null;
-      return restored;
-    }
-    return next;
-  };
-
   const handleCreateScopesChange = (nextScopes: string[]) => {
-    nextScopes = toggleManager(scopes, nextScopes);
     setScopes(nextScopes);
     setRiskConfirmed(false);
     setSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
   };
 
-  const handleCreatePresetSelect = (_presetId: string, nextScopes: string[]) => {
-    if (nextScopes.includes("admin")) toggleManager(scopes, nextScopes);
-    else beforeManager.current = null;
-    // 选择预设只调整权限；同步策略保持默认关闭，由用户显式开启(WP5)。
-    setScopes(nextScopes);
-    setRiskConfirmed(false);
-    setSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
-  };
-
-  const handleEditScopesChange = (nextScopes: string[], preset = false) => {
-    if (preset && !nextScopes.includes("admin")) beforeManager.current = null;
-    else nextScopes = toggleManager(editingScopes, nextScopes);
+  const handleEditScopesChange = (nextScopes: string[]) => {
     setGrantsDirty(true);
     setEditRiskConfirmed(false);
     setEditingScopes(nextScopes);
     setEditingSyncPolicy((prev) => clampSyncPolicyWithScopes(prev, nextScopes));
-  };
-
-  const handleEditPresetSelect = (_presetId: string, nextScopes: string[]) => {
-    handleEditScopesChange(nextScopes, true);
   };
 
   const needsRiskConfirm = scopes.some(isHighRiskScope) || via === "public" || via === "custom";
@@ -1047,12 +898,17 @@ export function AgentsView({ live }: AgentsViewProps) {
     <Banner tone="info">
       {readOnlyProject
         ? label("所选项目为只读，不补报项目进展或会话。", "This project is read-only. No project or conversation backfill.")
-        : canReportWork
+        : projectId
+        ? label(`首次同步仅补报最近 ${historyDays} 天的授权项目事项，不传会话摘要或标题。`, `Initial sync covers authorized project facts from the last ${historyDays} days without chat summaries or titles.`)
+        : canReportWork && scopes.includes("memory:write")
         ? label(`首次同步将按授权补报最近 ${historyDays} 天的对话摘要和有实际进展的项目，包括进行中的项目。与已有记录去重，不上传对话原文。`,
           `Initial sync covers authorized chat summaries and project progress from the last ${historyDays} days, including ongoing work. Skip duplicates and raw transcripts.`)
+        : canReportWork
+        ? label(`首次同步补报最近 ${historyDays} 天的项目进展和授权事项，可带会话标题，不传自由文本摘要。`, `Initial sync covers project progress and authorized facts from the last ${historyDays} days. Chat titles may be included, but no free-text summaries.`)
+        : scopes.includes("memory:write")
+        ? label(`首次同步补报最近 ${historyDays} 天的会话摘要和授权事项，不含项目进展或对话原文。`, `Initial sync covers chat summaries and authorized facts from the last ${historyDays} days without project progress or raw chats.`)
         : label(`首次同步只补报最近 ${historyDays} 天对话中的授权事项。项目进展需要项目写入权限。`,
           `Only authorized facts from the last ${historyDays} days of chats are backfilled. Project progress requires work write access.`)}
-      {projectId && !readOnlyProject && label(" 项目事项只提交结构化记录，不传会话信息。", " Submit structured project facts without chat metadata.")}
       {projectId && (scopes.includes("profile:write") || scopes.includes("write")) &&
         label(` 已授权的个人画像仍会按最近 ${historyDays} 天补报。`, ` Authorized profile facts are still backfilled for the last ${historyDays} days.`)}
     </Banner>
@@ -1060,7 +916,7 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   const advancedCreate = (
     <details className="lk-details">
-      <summary className="break-all">{t("高级设置 · 名称、连接、权限与同步")} · {name}</summary>
+      <summary className="break-all">{t("高级设置 · 名称、连接与同步")} · {name}</summary>
       <div className="space-y-4">
         {preferredViaMode !== "auto" && (
           <label className="block text-sm">{t("客户端")}
@@ -1089,11 +945,10 @@ export function AgentsView({ live }: AgentsViewProps) {
             onChange={(e) => setName(e.target.value)}
           />
         </label>
-        <PermissionGranularEditor
-          scopes={scopes}
-          managerScopes={effectiveManagerScopes}
-          onChange={handleCreateScopesChange}
-        />
+        {scopes.some(key => INFO_CATEGORIES.some(cat => key === cat + ":read")) && (
+          <CheckboxRow disabled={scopes.includes("admin")} checked={scopes.includes("admin") || scopes.includes("sync:initial")} label={scopeLabel("sync:initial", t)}
+            onChange={() => handleCreateScopesChange(toggleAgentScope(scopes, "sync:initial"))} />
+        )}
         <SyncPolicyEditor
           scopes={scopes}
           policy={syncPolicy}
@@ -1114,8 +969,7 @@ export function AgentsView({ live }: AgentsViewProps) {
     setModalResult(null);
     setClient(initialClient);
     setName(DEFAULT_NAMES[initialClient] || initialClient || "agent");
-    beforeManager.current = null;
-    setScopes([...PERMISSION_PRESETS[0].scopes]);
+    setScopes([...agentPresets[0].scopes]);
     setSyncPolicy({ ...DEFAULT_SYNC_POLICY });
     setInstallSkill(presetMode === "auto" && !!detectLocal?.local_clients.find(c => c.client === initialClient)?.supports_skill);
     setRiskConfirmed(false);
@@ -1296,7 +1150,6 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   const openEditModal = async (tok: TokenInfo) => {
     const requestId = ++detailRequestRef.current;
-    beforeManager.current = null;
     setEditingToken(tok);
     setEditingName(tok.name);
     setGrantsDirty(false);
@@ -2238,6 +2091,14 @@ export function AgentsView({ live }: AgentsViewProps) {
           <AgentSetupGuide key={modalResult.name} name={modalResult.name} result={modalResult} />
         ) : preferredViaMode === "auto" ? (
           <div className="space-y-4">
+            <AgentPermissions
+              scopes={scopes}
+              managerScopes={effectiveManagerScopes}
+              onChange={handleCreateScopesChange}
+            />
+            {projectSelector}
+            {reportNotice}
+            {advancedCreate}
             <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
               {t("确认后会修改本机客户端 MCP 配置并生成新令牌。")}
             </p>
@@ -2256,14 +2117,6 @@ export function AgentsView({ live }: AgentsViewProps) {
               label={t("同时安装配套 Skill")}
               description={t("向本机客户端目录写入 Locket Skill 使用指引，可随时取消勾选跳过。")}
             />}
-            <PermissionPresetSelector
-              scopes={scopes}
-              managerScopes={effectiveManagerScopes}
-              onSelectPreset={handleCreatePresetSelect}
-            />
-            {projectSelector}
-            {reportNotice}
-            {advancedCreate}
             {needsRiskConfirm && (
               <Banner tone="warn">
                 <CheckboxRow
@@ -2276,10 +2129,10 @@ export function AgentsView({ live }: AgentsViewProps) {
           </div>
         ) : (
         <div className="space-y-4">
-          <PermissionPresetSelector
+          <AgentPermissions
             scopes={scopes}
             managerScopes={effectiveManagerScopes}
-            onSelectPreset={handleCreatePresetSelect}
+            onChange={handleCreateScopesChange}
           />
           {projectSelector}
           {reportNotice}
@@ -2324,7 +2177,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
                     <Sparkles className="h-3.5 w-3.5 text-[var(--accent-fg)]" aria-hidden="true" />
-                    <span>{t("根据当前权限与同步规则实时生成")}</span>
+                    <span>{t("Agent 接入后通过 get_my_permissions 获取最新权限和同步规则")}</span>
                     {loadingCreatePreview && (
                       <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                     )}
@@ -2464,17 +2317,16 @@ export function AgentsView({ live }: AgentsViewProps) {
               )}
             </label>
 
-            <PermissionPresetSelector
-              scopes={editingScopes}
-              managerScopes={effectiveManagerScopes}
-              onSelectPreset={handleEditPresetSelect}
-            />
-            <PermissionGranularEditor
+            <AgentPermissions
               scopes={editingScopes}
               managerScopes={effectiveManagerScopes}
               onChange={handleEditScopesChange}
             />
 
+            {editingScopes.some(key => INFO_CATEGORIES.some(cat => key === cat + ":read")) && (
+              <CheckboxRow disabled={editingScopes.includes("admin")} checked={editingScopes.includes("admin") || editingScopes.includes("sync:initial")} label={scopeLabel("sync:initial", t)}
+                onChange={() => handleEditScopesChange(toggleAgentScope(editingScopes, "sync:initial"))} />
+            )}
             <SyncPolicyEditor
               scopes={editingScopes}
               policy={editingSyncPolicy}
@@ -2651,7 +2503,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                 }}
               />
               <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("可直接编辑当前语言提示词；点击「恢复默认模板」将随上方权限与同步设置自动生成。")}
+                {t("可编辑当前语言的提示词。恢复默认模板后，Agent 将通过 get_my_permissions 获取最新策略。")}
               </p>
             </div>
           </div>

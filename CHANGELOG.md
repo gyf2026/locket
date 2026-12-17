@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.14] - 2026-12-17
+
+- Choose report-only, query-only, read/write or admin access in the console. New Agent connections default to reporting without queries. Audio upload is excluded from the presets.
+- Use live MCP policy for onboarding and sync. Default prompts verify the connection identity and policy version without embedding a stale permission list or fixed backfill window.
+
 ## [1.7.13] - 2026-12-17
 
 - Discover recorder and backend releases without consuming GitHub REST quota during routine checks. Backend-only releases advance a separate verified index.

@@ -685,6 +685,11 @@ def compute_pending_actions(
                 if en else "逐个检查对话，按会话补报授权范围内的摘要，report_kind=conversation，"
                 "附 session_title 和可用的稳定 session_id。"
             )
+        if not project_restricted and "memory" not in write_scopes:
+            history += (
+                "Use only structured items in authorized categories. Do not submit free-text summaries via text. "
+                if en else "只提交授权类别的结构化 items，不用 text 上报自由文本摘要。"
+            )
         if "work" in write_scopes:
             history += (
                 "Include each project with actual progress, even if ongoing. Use type=progress with a project entity. "

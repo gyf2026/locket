@@ -516,4 +516,12 @@ def test_first_backfill_describes_chats_progress_and_project_boundaries(store: S
     read_only = replace(writer, projects={"1": "read"})
     assert service.get_my_permissions(read_only)["pending_actions"] == []
     memory = replace(writer, scopes=frozenset({"memory:write"}))
-    assert not service.get_my_permissions(memory)["pending_actions"][0]["include_project_progress"]
+    memory_policy = service.get_my_permissions(memory)
+    assert not memory_policy["pending_actions"][0]["include_project_progress"]
+    assert "默认最近 30 天" not in memory_policy["instructions"]
+    work = replace(writer, scopes=frozenset({"work:write"}))
+    assert "不用 text" in service.get_my_permissions(work)["pending_actions"][0]["message"]
+    assert "structured items" in service.get_my_permissions(work, lang="en")["pending_actions"][0]["message"]
+    reader = replace(writer, scopes=frozenset({"work:read"}))
+    policy = service.get_my_permissions(reader)
+    assert not policy["pending_actions"] and "report" not in policy["allowed_tools"]

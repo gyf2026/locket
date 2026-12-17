@@ -17,3 +17,27 @@ export function connectionChoices<T extends { via: string; available: boolean }>
 export function isAgentCredential(token: { scopes: string[]; device?: unknown; revoked?: unknown }) {
   return !token.revoked && !token.device && !token.scopes.includes("owner");
 }
+
+const reports = ["work:write", "memory:write", "commitments:write", "profile:write"];
+const queries = reports.map(scope => scope.replace(":write", ":read"));
+
+export const agentPresets = [
+  { label: "仅上报", scopes: reports },
+  { label: "仅查询", scopes: queries },
+  { label: "双向读写", scopes: [...reports, ...queries] },
+];
+
+export function agentManagerScopes(available: string[]) {
+  return available.filter(scope => scope !== "owner" && scope !== "transcript:write");
+}
+
+export function toggleAgentScope(scopes: string[], key: string) {
+  const next = new Set(scopes);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  if (!next.has("admin")) next.delete("delete:any");
+  if (![...next].some(s => /^(work|memory|profile|commitments|transcript):read$/.test(s))) {
+    next.delete("sync:initial");
+  }
+  return [...next];
+}

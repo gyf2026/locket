@@ -247,7 +247,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 `create_connection` / `update_connection` 的 `scopes` 支持全部细粒度项（各 `*:read` / `*:write`、`sensitive:read` / `sensitive:write` / `sensitive:edit`、`delete:own`）。非 owner 的 Agent 只能授予不超过自身 effective scopes 的子集，且不能授予 `admin` / `delete:any`（带 `admin` 或 `delete:any` 的接入只能由用户本人在控制台创建）。
 
-接入返回两版提示词：`generated_prompt` 为按客户端与权限自动生成（并拼上全局规则）；实际生效的 `prompt` 在配置了自定义提示词时为「自定义提示词 + 全局规则」，未配置时等于自动生成版。二者随 `sync_config` 一并保存，`_locket_update` 变更时下发。
+接入返回两版提示词。`generated_prompt` 提供接入方式和身份核对步骤，引导 Agent 调用 `get_my_permissions` 并回传策略版本，不固化权限列表或同步时间窗。`prompt` 默认与其一致，按语言设置自定义提示词时采用自定义内容。两版都保留用户配置的全局规则。控制台复制的配置与首次同步指令直接引导 Agent 获取运行时策略。授权以服务端实际校验为准。
 
 ### 开发项目交接
 

@@ -20,7 +20,8 @@ for (const [client, kind] of [["codex","toml"], ["gemini-cli","json"], ["deepsee
       assert(safe.prompt.includes(tokenSlot) && !full.prompt.includes(tokenSlot));
       assert(full.prompt.includes("Bearer " + token) && !full.sync.includes(token));
       assert(safe.fields || safe.prompt.includes("client_" + kind));
-      for (const field of [url, "get_my_permissions", "known_policy_version", "principal", "pending_actions", "initial_full_sync", "initial_history_backfill", "30", "session_title", "type=progress", "report_kind=general", "ack_sync_status", "_locket_update"]) {
+      assert.doesNotMatch(safe.sync, /initial_full_sync|initial_history_backfill|30|session_title|type=progress|report_kind|ack_sync_status|:(read|write)/);
+      for (const field of [url, "get_my_permissions", "known_policy_version", "principal", "pending_actions", "instructions", "allowed_tools", "sync_policy", "_locket_update"]) {
         assert(safe.prompt.includes(field));
       }
     }

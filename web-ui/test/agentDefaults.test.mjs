@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectionChoices, isAgentCredential } from "../src/console/agentDefaults.ts";
+import { agentPresets, agentManagerScopes, toggleAgentScope, connectionChoices, isAgentCredential } from "../src/console/agentDefaults.ts";
 
 test("owner credentials, devices and revoked tokens are not active Agent connections", () => {
   for (const token of [
@@ -22,4 +22,21 @@ test("location determines the available addresses in recommendation order", () =
   assert.deepEqual(choices("online"), []);
   opts[3].available = opts[4].available = false;
   assert.deepEqual(choices("remote"), []);
+});
+
+test("new Agent presets separate reports and queries without audio upload or deletion", () => {
+  const [report, query, both] = agentPresets.map(p => p.scopes);
+  assert.deepEqual(report, ["work:write", "memory:write", "commitments:write", "profile:write"]);
+  assert.deepEqual(query, report.map(k => k.replace(":write", ":read")));
+  assert.deepEqual(both, [...report, ...query]);
+  assert.deepEqual(toggleAgentScope(report, "work:write"), ["memory:write", "commitments:write", "profile:write"]);
+  assert.deepEqual(toggleAgentScope(report, "memory:write"), ["work:write", "commitments:write", "profile:write"]);
+  assert.deepEqual(agentManagerScopes(["admin", "owner", "transcript:write", "transcript:read", "delete:any"]),
+    ["admin", "transcript:read", "delete:any"]);
+});
+
+test("editing preserves legacy grants and removes baseline sync with the last read category", () => {
+  const scopes = ["memory:read", "sensitive:read", "transcript:write", "review:manage", "sync:initial"];
+  assert.deepEqual(toggleAgentScope(scopes, "memory:read"), ["sensitive:read", "transcript:write", "review:manage"]);
+  assert.deepEqual(toggleAgentScope(["admin", "delete:any", "delete:own"], "delete:any"), ["admin", "delete:own"]);
 });

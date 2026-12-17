@@ -130,48 +130,6 @@ export const MANAGER_SCOPES = [
   ...SENSITIVE_SCOPES, ...DELEGATED_SCOPES, "delete:own", "delete:any", "admin",
 ];
 
-export interface PermissionPreset {
-  id: string;
-  label: string;
-  description: string;
-  scopes: string[];
-}
-
-export const PERMISSION_PRESETS: PermissionPreset[] = [
-  {
-    id: "readonly",
-    label: "只读",
-    description: "仅读取画像、项目进展、待办与日常记忆，不写入也不删除",
-    scopes: ["profile:read", "work:read", "commitments:read", "memory:read"],
-  },
-  { id: "coding", label: "编程助手", description: "只读画像，读写项目进展", scopes: ["profile:read", "work:read", "work:write"] },
-  { id: "project", label: "项目协作", description: "读写项目与待办", scopes: ["work:read", "work:write", "commitments:read", "commitments:write"] },
-  { id: "personal", label: "私人助理", description: "读写画像、日常和待办，只读项目", scopes: ["profile:read", "profile:write", "memory:read", "memory:write", "commitments:read", "commitments:write", "work:read"] },
-  { id: "organizer", label: "记忆整理", description: "审核日常记忆与待办", scopes: ["memory:read", "memory:write", "commitments:read", "commitments:write", "review:manage"] },
-  {
-    id: "collab",
-    label: "协作",
-    description: "读写画像、项目进展、待办与日常记忆，仅删除自己创建的记录",
-    scopes: [
-      "profile:read",
-      "profile:write",
-      "work:read",
-      "work:write",
-      "commitments:read",
-      "commitments:write",
-      "memory:read",
-      "memory:write",
-      "delete:own",
-    ],
-  },
-  {
-    id: "admin",
-    label: "管理",
-    description: "默认授予全部可委派权限，含敏感数据和跨来源删除，可逐项取消",
-    scopes: MANAGER_SCOPES,
-  },
-];
-
 /** Expand legacy coarse scopes (`read`/`write`/`delete`) to granular permissions for the matrix editor. */
 export function expandScopesForEditor(rawScopes: string[]): string[] {
   const out = new Set<string>();
@@ -218,8 +176,8 @@ export function scopeLabel(id: string, t: TranslateFn): string {
     "work:write": t("项目进展:写"),
     "commitments:read": t("待办决定:读"),
     "commitments:write": t("待办决定:写"),
-    "memory:read": t("日常记忆:读"),
-    "memory:write": t("日常记忆:写"),
+    "memory:read": t("会话摘要与日常记忆:查询"),
+    "memory:write": t("会话摘要与日常记忆:上报"),
     "transcript:read": t("原始转写:读"),
     "transcript:write": t("原始转写:写"),
     "delete:own": t("仅删自己创建的记录"),
@@ -236,8 +194,8 @@ export function categoryLabel(cat: InfoCategory, t: TranslateFn): { title: strin
     profile: { title: t("画像与偏好"), hint: t("长期画像、技术栈、工作流偏好") },
     work: { title: t("项目与工作进展"), hint: t("读取近期关注和项目进展，或上报工作记录") },
     commitments: { title: t("待办与决定"), hint: t("待办事项、承诺与决定核销") },
-    memory: { title: t("日常记忆与观察"), hint: t("整理摘要、交谈记忆与观察笔记") },
-    transcript: { title: t("原始录音与转写"), hint: t("读取原始录音与转写依据，或上传录音材料") },
+    memory: { title: t("会话摘要与日常记忆"), hint: t("整理摘要、交谈记忆与观察笔记") },
+    transcript: { title: t("原始转写"), hint: t("查询原始转写") },
   };
   return map[cat];
 }

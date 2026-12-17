@@ -79,7 +79,7 @@ Project handoffs can include authorized evidence and clues about commitments, pr
 ### Connect an agent without recording
 
 1. Install the core service with the [native installer](#native-backend-installer) or [from source](#backend-install-from-source-git). Configure a local or approved cloud language model for memory organization and summaries. Recording components are optional.
-2. Grant each agent its own permissions. The tool list follows current grants and puts common tools first. Check identity and sync policy with `get_my_permissions`. Use `get_handoff` when resuming a project.
+2. Grant each agent its own permissions. The console defaults to report-only for new connections. Chat summaries and daily memories share one grant, separate from project progress. The tool list follows current grants and puts common tools first. Check identity and sync policy with `get_my_permissions`. Use `get_handoff` when resuming a project.
 3. When authorized, use separate `report` items for user requirements and actual progress. `pending` confirms receipt. `organizer_model` reports the latest extraction status. Existing facts remain readable if inference fails.
 
 Owners can select or create a project when creating a connection. Edit a connection to check successful calls under the current grant. If a stdio report returns `waiting_for=serve`, check the background service before doing anything else. The report is already stored.

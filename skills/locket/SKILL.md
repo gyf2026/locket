@@ -22,10 +22,9 @@ For an authorized retry, obtain the version from `list_failed_materials`, call `
 
 Apply the latest `allowed_tools` and `access` on every policy change. For a non-null `access.projects`, use only listed IDs, report structured items with a single writable project reference in `entities` (kind `project`, numeric `id`), and respect category permissions as well. Never use a different tool to bypass redaction. Refresh permissions on denial.
 
-1. Call `get_my_permissions` (optionally passing `known_policy_version`) to inspect granted category scopes (`profile`, `work`, `commitments`, `memory`, `transcript`), sensitive scopes (`sensitive:read`, `sensitive:write`, `sensitive:edit`), `delete:own`/`delete:any`, `admin`, `sync_policy`, `policy_version`, and `pending_actions`.
-2. If any tool response carries `_locket_update`, use the `instructions`, `allowed_tools`, `sync_policy`, `pending_actions`, and current `reporting_guidance` it contains directly. Prefer live reporting conventions over cached examples. For `waiting_for=serve`, check the background service without resubmitting. No need to call `get_my_permissions` again for the same rules.
-3. **First connection**. Query authorized data on demand. If MCP returns `initial_full_sync` for a connection with `sync:initial` or `admin`, read the baseline within the listed scopes and confirm with `ack_sync_status(mode="initial_full", initial_sync_completed=True)`.
-4. **History backfill and scheduling**. For `initial_history_backfill`, review authorized conversation summaries and every project with actual progress in the returned window (default 30 days), including ongoing projects. Follow `reporting_guidance` and the action’s write scopes. Deduplicate facts across chats and projects. Omit raw messages and secrets. Only acknowledge the backfill after checking the entire window and every report result. If history is inaccessible or submission fails, keep it pending and explain the gap. When a scheduled action is authorized, use the client’s own scheduler.
+1. Call `get_my_permissions` to verify identity and obtain the current policy. Confirm it by passing the returned `policy_version` as `known_policy_version`. Keep the previous instructions when the policy is unchanged.
+2. Apply the latest `instructions`, `allowed_tools`, `sync_policy`, `pending_actions` and `reporting_guidance`. Refresh on `_locket_update`. For `waiting_for=serve`, check the background service without resubmitting.
+3. Run only authorized sync tasks in the returned scope and time window. Verify results before acknowledging completion. Keep incomplete tasks pending and explain any gaps. Omit raw messages and secrets.
 
 ## Reading & verifying evidence (no LLM on read path)
 

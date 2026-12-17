@@ -619,7 +619,7 @@ def _prompt_zh(
     elif not can_initial and can_read_any:
         lines.append("- 接入后按当前任务需要查询 Locket，只读取所需的授权数据。")
     if can_write_any:
-        lines.append("- 收到 `initial_history_backfill` 时，检查待办时间窗内的对话摘要和有实际进展的项目（默认最近 30 天），按授权去重补报，包括进行中的项目。")
+        lines.append("- 收到 `initial_history_backfill` 时，按该待办的时间窗、授权类别与格式去重补报。")
     if can_work_write:
         lines.append("- 上报项目时使用 `entities[].kind='project'`。已有 Locket 项目 ID 则沿用；已知完整仓库地址则填写 `entities[].attrs.repo`。")
         lines.append(work_guidance)
@@ -764,7 +764,7 @@ def _prompt_en(
     elif not can_initial and can_read_any:
         lines.append("- Look up only the authorized Locket data needed for the current task.")
     if can_write_any:
-        lines.append("- If you receive `initial_history_backfill`, review chat summaries and projects with verified progress, including ongoing work, in the action’s window (default 30 days). Report only authorized missing facts.")
+        lines.append("- If you receive `initial_history_backfill`, follow the action’s time window, write scopes and format. Report only authorized missing facts.")
     if can_work_write:
         lines.append("- Use `entities[].kind='project'` for project reports. Reuse the Locket project ID when known and include the full repository address in `entities[].attrs.repo` when available.")
         lines.append(work_guidance)
@@ -810,32 +810,24 @@ def connection_prompt(
     env_var = token_env_name(name)
     identity_zh = f"，核对 `principal` 为 `{name}`，不符时停止并告知我" if name else ""
     identity_en = f" and verify `principal` is `{name}`. Stop and tell me if it differs" if name else ""
-    selected = set(scopes)
-    configured = ", ".join(f"`{scope}`" for scope in sorted(selected))
-    effective = expand_scopes(selected)
     stdio = (
         f" `uv run --no-sync --directory {shlex.quote(str(server_dir))} locket mcp` (`{TOKEN_ENV}=<{env_var}>`)."
         if server_dir is not None else ""
     )
-    policy = sync_policy or {}
-    sync_options = (
-        ("sync_on_turn", "work:write", "每轮要求与进展", "turn requirements and progress"),
-        ("sync_scheduled", "work:write", "定时汇总", "scheduled summaries"),
-        ("sync_profile_auto", "profile:write", "偏好自动同步", "automatic preference sync"),
-    )
-    sync_labels = [(zh, en) for key, scope, zh, en in sync_options if policy.get(key) and scope in effective]
     return {
         "zh": "\n\n".join((
             f"使用 Locket MCP（Streamable HTTP `{url}`）。如需配置，请通过安全输入提供当前接入专用的 `{env_var}`，用于 Bearer 认证。"
             + (f" 本机 stdio：{stdio}" if stdio else ""),
-            f"先调用 `get_my_permissions`{identity_zh}。按返回的 `instructions`、`allowed_tools`、`sync_policy` 和 `pending_actions` 行事，有 `_locket_update` 时采用最新策略。",
-            f"配置摘要（以 MCP 返回为准）：{configured or '未选择权限'}。同步：{'、'.join(zh for zh, _ in sync_labels) or '关闭'}。",
+            f"先调用 `get_my_permissions`{identity_zh}。用返回的 `policy_version` 作为 `known_policy_version` 再调用一次确认策略。"
+            "按最新的 `instructions`、`allowed_tools`、`sync_policy` 和 `pending_actions` 完成首次同步及后续任务。"
+            "收到 `_locket_update` 时重新核对，未完成的任务请如实说明。",
         )),
         "en": "\n\n".join((
             f"Use Locket MCP (Streamable HTTP `{url}`). If setup is needed, use secure input for this connection's `{env_var}` as the Bearer token."
             + (f" Local stdio:{stdio}" if stdio else ""),
-            f"First call `get_my_permissions` with `lang='en'`{identity_en}. Follow its `instructions`, `allowed_tools`, `sync_policy`, and `pending_actions`, and apply any `_locket_update`.",
-            f"Configured scopes (MCP reports the current policy): {configured or 'none selected'}. Sync: {', '.join(en for _, en in sync_labels) or 'off'}.",
+            f"First call `get_my_permissions` with `lang='en'`{identity_en}. Call again with the returned `policy_version` "
+            "as `known_policy_version` to confirm. Follow the latest `instructions`, `allowed_tools`, `sync_policy` and "
+            "`pending_actions` for initial sync and subsequent tasks. Recheck on `_locket_update` and report unfinished work.",
         )),
     }
 
