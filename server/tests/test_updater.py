@@ -1142,6 +1142,7 @@ def test_backend_index_survives_api_backoff(tmp_path, status, headers):
     for _ in range(2):
         failed = mgr.check_now(force=True)
         assert not failed["available"] and "限流" in failed["check_error"]
+        assert failed["attempted_at"]
         assert failed["checked_at"] == good["checked_at"]
     assert sum("api.github.com" in url for url in calls) == 1
     index.update(format=1, component="backend", version="1.7.11")

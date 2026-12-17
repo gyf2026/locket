@@ -510,6 +510,7 @@ class UpdateManager:
         self._check_lock = threading.Lock()
         self._checked_repo = ""
         self._retry_at = 0.0
+        self._last_attempt_at: datetime | None = None
         self._last_checked_at: datetime | None = None
         self._available = False
         self._latest_version: str | None = None
@@ -620,6 +621,7 @@ class UpdateManager:
                 "published_at": self._published_at,
                 "asset_name": self._asset_name or None,
                 "checked_at": to_iso(self._last_checked_at) if self._last_checked_at else None,
+                "attempted_at": to_iso(self._last_attempt_at) if self._last_attempt_at else None,
                 "check_error": self._check_error,
                 "operation": dict(self._operation),
                 "apply": {
@@ -718,6 +720,8 @@ class UpdateManager:
         if not force and (not cfg.check_enabled or recently_checked):
             return self.detail()
 
+        with self._lock:
+            self._last_attempt_at = now
         try:
             with self._client_factory() as client:
                 release = self._discover_backend(client, cfg)
@@ -1406,6 +1410,7 @@ class UpdateManager:
         with self._lock:
             if previous_version:
                 self.current_version = previous_version
+            self._last_attempt_at = None
             self._last_checked_at = None
             self._available = bool(self._latest_version and is_newer_version(self._latest_version, self.current_version))
             self._last_diff = {

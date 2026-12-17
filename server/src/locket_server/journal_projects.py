@@ -95,6 +95,10 @@ def _project(service: MemoryService, p: Principal, conn: sqlite3.Connection, key
         raise InvalidInput("找不到项目，请刷新后重试。")
     if key.startswith("entity:"):
         entity = service.context.repo.entity(row_id)
+        visited = set()
+        while entity and entity["kind"] == "project" and entity["merged_into"] and entity["id"] not in visited:
+            visited.add(entity["id"])
+            entity = service.context.repo.entity(entity["merged_into"])
         if (entity is not None and entity["kind"] == "project" and entity["status"] == "active"
                 and (service.context.resolver._has_visible_or_no_facts(entity["id"], service.context.visibility(p))
                      or conn.execute("SELECT 1 FROM ctx_journal_work_projects WHERE entity_id = ? LIMIT 1",
@@ -130,10 +134,16 @@ def _present(service: MemoryService, row: sqlite3.Row) -> dict[str, Any]:
 def catalog(service: MemoryService, p: Principal) -> dict[str, Any]:
     _require(service, p)
     reports, params = _reports(service, p)
+    from .current_items import projection
+    with service.store._lock:
+        obsolete = projection(service.store._conn, service.context.visibility(p))[1]
+    params.append(json.dumps(list(obsolete)))
     rows = service.store._query(
         f"""WITH reports AS ({reports}), newest AS (
             SELECT *, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY occurred_at DESC, sequence DESC, id DESC) AS position
             FROM reports WHERE state NOT IN ('retracted', 'disputed')
+              AND (fact_id IS NULL OR fact_id NOT IN (
+                SELECT id FROM ctx_facts WHERE type='blocker' AND id IN (SELECT value FROM json_each(?))))
         ), projects AS (
             SELECT j.project_id AS id, j.name FROM ctx_journal_work_projects j
             JOIN work_projects w ON w.id = j.work_id WHERE j.entity_id IS NULL AND w.status = 'active'
@@ -158,13 +168,47 @@ def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: i
     with service.store._lock:
         project = _project(service, p, service.store._conn, key)
         reports, params = _reports(service, p)
+        from .journal_browse import _can_read_materials
+        raw = _can_read_materials(p) and not p.bounded
+        sensitive = service.context.visibility(p).sensitive
+        # Include unorganized turns explicitly assigned to the project. Never infer
+        # membership from an Agent or session alone.
+        if raw and project["entity_id"]:
+            reports += """ UNION ALL
+                SELECT 'entity:' || p.id,'a:'||m.id,NULL,NULL,m.token_name,'',m.source_client,
+                  m.occurred_at,m.received_at,COALESCE(a.summary,''),m.organize_state,'[]',m.id
+                FROM ctx_materials m JOIN ctx_entities p ON p.id=?
+                LEFT JOIN ctx_agent_report_summaries a ON a.material_id=m.id
+                WHERE m.source_type='agent' AND m.organize_state IN ('pending','failed')
+                  AND (? OR m.sensitivity='normal') AND EXISTS (
+                    SELECT 1 FROM json_each(m.reported_items) i JOIN json_each(i.value,'$.entities') ref
+                    WHERE json_extract(ref.value,'$.kind')='project' AND
+                      (json_extract(ref.value,'$.id')=p.id OR (json_extract(ref.value,'$.id') IS NULL AND
+                       lower(trim(json_extract(ref.value,'$.name')))=lower(trim(p.canonical_name)) AND
+                       NOT EXISTS(SELECT 1 FROM ctx_entities other WHERE other.kind='project'
+                         AND other.id<>p.id AND other.status='active'
+                         AND lower(trim(other.canonical_name))=lower(trim(p.canonical_name))))))"""
+            params.extend([project["entity_id"], sensitive])
         rows = service.store._query(
-            f"WITH reports AS ({reports}) SELECT * FROM reports WHERE project_id = ? AND {_FORMAL}"
-            " ORDER BY occurred_at DESC, sequence DESC, id DESC LIMIT ? OFFSET ?",
-            [*params, project["id"], limit + 1, offset],
+            f"""WITH reports AS ({reports}), selected AS (
+              SELECT r.*, m.body, m.id material_id FROM reports r
+              LEFT JOIN ctx_materials m ON m.id=r.sequence AND ?
+                AND (r.id='a:'||m.id OR EXISTS(SELECT 1 FROM ctx_evidence v WHERE v.material_id=m.id
+                     AND v.fact_id=r.fact_id AND v.role='supports'))
+                AND m.source_type='agent' AND (? OR (m.sensitivity='normal' AND NOT EXISTS (
+                  SELECT 1 FROM ctx_evidence v JOIN ctx_facts f ON f.id=v.fact_id
+                  WHERE v.material_id=m.id AND f.sensitivity<>'normal')))
+              WHERE project_id=? AND ({_FORMAL} OR r.id LIKE 'a:%')
+            ), ranked AS (
+              SELECT *, group_concat(id) OVER (PARTITION BY COALESCE('a:'||material_id,id)) aliases,
+                row_number() OVER (PARTITION BY COALESCE('a:'||material_id,id)
+                 ORDER BY occurred_at DESC,id DESC) position FROM selected
+            ) SELECT * FROM ranked WHERE position=1
+              ORDER BY occurred_at DESC, sequence DESC, id DESC LIMIT ? OFFSET ?""",
+            [*params, raw, sensitive, project["id"], limit + 1, offset],
         )
         result = _preview_side(service, p, project)
-    return {**result, "items": [_present(service, row) for row in rows[:limit]], "has_more": len(rows) > limit}
+    return {**result, "items": [{**_present(service, row), "reports": row["aliases"].split(","), **({"body": row["body"]} if row["body"] else {})} for row in rows[:limit]], "has_more": len(rows) > limit}
 
 
 def _preview_side(service: MemoryService, p: Principal, project: dict) -> dict[str, Any]:

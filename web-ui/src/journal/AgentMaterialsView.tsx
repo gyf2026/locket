@@ -1,3 +1,4 @@
+import { TurnReading } from "./TurnReading";
 import { useEffect, useState } from "react";
 import { Bot } from "lucide-react";
 import { Badge } from "../components/Badge";
@@ -162,7 +163,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
         {item.state !== "done" && <Badge tone="warn">{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>}
         <HideMemoryButton id={agentEntryId(item)} label={item.title || item.summary || item.source} />
       </>}>
-      <AgentSummary summary={item.summary} state={item.state} />
+      {item.body ? <TurnReading body={item.body} summary={item.summary} /> : <AgentSummary summary={item.summary} state={item.state} />}
       <div className="mt-3 flex flex-wrap gap-3 text-xs">
         {item.fact_id && <a href={factHash(item.fact_id)} className="text-[var(--accent-fg)]">{t("查看依据与历史")}</a>}
         {item.memory_id && <button type="button" className="text-[var(--accent-fg)]"

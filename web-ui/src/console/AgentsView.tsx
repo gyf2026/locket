@@ -1650,6 +1650,13 @@ export function AgentsView({ live }: AgentsViewProps) {
                       {tok.client && <span className="text-sm">{clientLabel(tok.client, t)}</span>}
                       {tok.via && <Badge>{viaLabel(tok.via, t)}</Badge>}
                       {tok.sync_config?.client_sync_state === "error" && <Badge tone="bad">{t("同步异常")}</Badge>}
+                      {tok.sync_config && <Badge>{tok.sync_config.initial_sync_required
+                        ? label("等待首次读取回执", "Initial read pending")
+                        : tok.sync_config.initial_history_backfill_required
+                        ? label("等待历史补报回执", "History receipt pending")
+                        : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
+                        ? label("已收到首次同步回执", "Initial sync acknowledged")
+                        : label("无待办同步任务", "No pending sync tasks")}</Badge>}
                       <CompactScopeBadges scopes={tok.scopes} t={t} />
                       {(isOwner || grant) && (
                         <Button className="ml-auto" size="sm" onClick={() => openEditModal(tok)}>

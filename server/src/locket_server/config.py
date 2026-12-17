@@ -36,7 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "data_dir": "data",
     "timezone": "",
     "features": {"scenes": ["auto"], "enabled": [], "disabled": [], "narrators": [], "insights": True},
-    "routes": {task: {"base_url": "", "model": "", "api_key_env": "", "consent": False}
+    "routes": {task: {"base_url": "", "model": "", "api_key_env": "", "consent": False, "context_window": 0, "output_tokens": 0}
                for task in ("organize", "summary", "dimensions")},
     "server": {"host": "127.0.0.1", "port": 8765},
     "sources": {
@@ -52,7 +52,7 @@ DEFAULTS: dict[str, Any] = {
         "mirror": "",  # 模型下载源:auto = 按需测速选择, 空 = 自动(或 HF_ENDPOINT), https://hf-mirror.com = 国内镜像
         "cloud": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False},
     },
-    "llm": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False, "consented": []},
+    "llm": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False, "consented": [], "context_window": 0, "output_tokens": 0},
     "speaker": {
         "enabled": True,
         "threshold": 0.7,
@@ -90,6 +90,9 @@ class Endpoint:
     api_key_env: str
     consent: bool
     provider: str = ""  # 预设 id,见 providers.py;空 = 自定义
+
+    context_window: int = field(default=0, kw_only=True)
+    output_tokens: int = field(default=0, kw_only=True)
 
     @property
     def configured(self) -> bool:
@@ -564,6 +567,9 @@ def check_consent(cfg: Config) -> None:
                 f"云端 TTS 会把 Agent 的回答文本(可能包含你的记忆内容)发送到 {ep.host}。确认接受这一隐私风险后,"
                 "在配置的 [tts.cloud] 中写入 consent = true。"
             )
+    for endpoint in [cfg.llm, *cfg.routes.values()]:
+        if any(type(n) is not int or n < 0 for n in (endpoint.context_window, endpoint.output_tokens)):
+            raise ValueError("context_window 和 output_tokens 应为非负整数")
     for task, route in cfg.routes.items():
         if (not all(isinstance(value, str) for value in (route.base_url, route.model, route.api_key_env))
                 or not route.configured or type(route.consent) is not bool

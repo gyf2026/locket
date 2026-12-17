@@ -493,7 +493,7 @@ class AdminService:
         names = {s.name: s.kind for s in self.store.list_sources() if s.kind in {"device", "mic"}}
         names.update({d.name: "device" for d in self.store.list_devices(approved_only=True)})
         for tok in self.store.list_tokens():
-            if not tok.revoked_at and tok.client in {"macos", "windows"}:
+            if not tok.revoked_at and tok.client in {"macos", "windows", "phone"}:
                 names.setdefault(tok.name, "device")
         names.update({n: s["kind"] for n, s in live.items()})
         out: list[dict[str, Any]] = []
@@ -506,6 +506,10 @@ class AdminService:
             "last_audio_at": live.get("mic", {}).get("last_audio_at"),
             "enabled": bool(mic_status and mic_status["enabled"]),
         })  # fmt: skip
+        stored = {r[0]: r[1] for r in self.store._query(
+            "SELECT s.name, max(a.started_at) FROM sources s JOIN audio a ON a.source_id=s.id GROUP BY s.id")}
+        transcripts = {r[0]: r[1] for r in self.store._query(
+            "SELECT s.name, max(t.started_at) FROM sources s JOIN segments t ON t.source_id=s.id GROUP BY s.id")}
         for name in sorted(n for n in names if n != "mic"):
             s = live.get(name, {})
             last_contact_at = s.get("last_contact_at") or verified_map.get(name)
@@ -513,6 +517,7 @@ class AdminService:
             out.append({
                 "name": name, "kind": names[name], "online": bool(s.get("online")), "paused": name in paused,
                 "muted": bool(s.get("muted")), "mode": s.get("mode"), "last_audio_at": s.get("last_audio_at"),
+                "stored_at": stored.get(name), "transcribed_at": transcripts.get(name),
                 "last_contact_at": last_contact_at, "verified_at": verified_at,
                 "verified": bool(verified_at or last_contact_at), "enabled": True,
             })  # fmt: skip
@@ -1971,7 +1976,7 @@ class AdminService:
 
     def test_voice(self, p: Principal, pcm: bytes, source: str = "") -> dict[str, Any]:
         """一段声音与声纹的相似度,用于校准阈值。不保存这段声音。"""
-        from .speaker import ME, samples_for_source, score_windows
+        from .speaker import ME, samples_for_source, voiced_windows
 
         self._admin(p)
         _check_pcm(pcm)
@@ -1981,16 +1986,19 @@ class AdminService:
         import numpy as np
 
         available = [x for x in self.store.voice_samples(ME) if x.model == self.embedder.model_name]
-        samples = samples_for_source(available, source)
-        if not samples:
-            if not available:
-                raise InvalidInput("声纹由另一个模型生成,请重新录入")
-            raise InvalidInput("此来源没有可用声纹，请先录入同设备或通用样本")
-        prints = np.vstack([np.frombuffer(x.vector, dtype=np.float32, count=x.dim) for x in samples])
-        scores = [w.score for w in score_windows(pcm, self.embedder, prints)]
-        if not scores:
+        if not available:
+            raise InvalidInput("声纹由另一个模型生成,请重新录入")
+        windows = voiced_windows(pcm)
+        if not windows:
             raise InvalidInput("没有检测到语音")
-        per_sample = [float(np.mean([w.score for w in score_windows(pcm, self.embedder, v)])) for v in prints]
+        vectors = np.vstack([self.embedder.embed(w) for _, _, w in windows])
+        samples = samples_for_source([x for x in available if x.dim == vectors.shape[1]], source)
+        if not samples:
+            raise InvalidInput("声纹维度与当前模型不兼容，请重新录入")
+        prints = np.vstack([np.frombuffer(x.vector, dtype=np.float32, count=x.dim) for x in samples])
+        similarities = prints @ vectors.T
+        scores = similarities.max(axis=0).tolist()
+        per_sample = similarities.mean(axis=1)
         best = samples[int(np.argmax(per_sample))]
         threshold = self.rt.cfg.speaker.threshold
         mean = float(np.mean(scores))
@@ -2805,7 +2813,7 @@ class AdminService:
         return self.store.free_token_name(base)
 
     def add_phone(self, p: Principal, name: str, base: str = "") -> dict[str, Any]:
-        """手机录音链接:write 令牌放在 # 后面,浏览器不会把它发给服务器或代理。"""
+        """手机链接仅携带限时单次兑换码。"""
         self._owner(p, "添加手机")
         access = self.access_status(p)
         https = base.strip() or access["https_url"]
@@ -2818,11 +2826,15 @@ class AdminService:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,30}", name):
             raise InvalidInput("名称只能包含字母、数字、下划线和短横线,最多 30 个字符")
         token_name = self._free_token_name(name if name.startswith("phone") else f"phone-{name}")
-        token = self.store.add_token(token_name, ["write"], client="phone", created_by=p.name,
-                                     display_name=custom_name or None)
+        secret = self.store.create_desktop_pairing_link(
+            platform="phone", name=custom_name, base=https, via="remote", console=False, created_by=p.name)
         self.store.add_admin_log(p.name, "add_phone", f"name={token_name}")
-        url = f"{https}/record#token={token}&name={token_name}"
-        return {"ok": True, "name": token_name, "url": url, "qr": _qr_data_uri(url)}
+        url = f"{https}/record#pair={secret}"
+        return {"ok": True, "name": token_name, "url": url, "qr": _qr_data_uri(url), "expires_in_minutes": 10}
+
+    def cancel_phone(self, p: Principal, secret: str) -> dict[str, bool]:
+        self._owner(p, "取消手机配对")
+        return {"ok": self.store.claim_desktop_pairing_link(secret, phone=True) is not None}
 
     def _validate_desktop_target(
         self, platform: str, name: str, base: str,
@@ -3400,14 +3412,14 @@ class AdminService:
             return {"ok": True, **res}
         return {"ok": True, "deleted": bool(res) if res is not None else True, "id": lid}
 
-    def list_insights(self, p: Principal, entity_id: int | None = None, limit: int = 10, *, overview_tz: ZoneInfo | None = None) -> dict[str, Any]:
+    def list_insights(self, p: Principal, entity_id: int | None = None, limit: int = 10, *, offset: int = 0, overview_tz: ZoneInfo | None = None) -> dict[str, Any]:
         self._admin(p)
         lim = max(1, min(int(limit), 50))
         engine = self._make_insight_engine()
         if engine is None or not self._insights_enabled():
             return {"items": [], "available": False}
         if overview_tz is not None:
-            return {**engine.get_insights(p, entity_id=entity_id, limit=lim, overview_tz=overview_tz), "available": True}
+            return {**engine.get_insights(p, entity_id=entity_id, limit=lim, overview_tz=overview_tz, offset=offset), "available": True}
         res = engine.get_insights(p, entity_id=entity_id, limit=lim)
         if isinstance(res, dict):
             return {**res, "items": list(res.get("items", [])), "available": True}

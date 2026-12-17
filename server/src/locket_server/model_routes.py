@@ -13,7 +13,8 @@ def route(cfg, task, default):
     if ep is None:
         return default
     check_consent(cfg)
-    return OpenAICompatClient(ep.base_url, ep.model, api_key=ep.api_key)
+    return OpenAICompatClient(ep.base_url, ep.model, api_key=ep.api_key,
+                              context_window=ep.context_window, output_tokens=ep.output_tokens)
 
 
 def client(cfg, task):

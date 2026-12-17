@@ -236,7 +236,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
         }
         if (item) return <MemoryCard item={item} onInspect={onInspect} showHiddenTasks={searching}
           timelineHeading={heading} projectNames={projects.map((project) => project.name)}
-          transcriptLabel={recordingMode ? t("查看原始录音转写") : undefined}
+          transcriptLabel={recordingMode ? t("整理后文字记录") : undefined}
           onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}
           onTagClick={(key, value) => setFilters({ [key]: value })} onDeleted={() => setAttempt((n) => n + 1)} />;
         return <Card title={heading} subtitle={heading ? undefined : entry.source}

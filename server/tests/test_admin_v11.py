@@ -735,3 +735,38 @@ def test_local_desktop_pairing_registers_token_heartbeat_and_yields_mic(rt: Runt
     assert c.post("/api/admin/desktop/revoke", headers=W, json={"name": "windows-my-pc"}).status_code == 200
     assert rt.sources.status()["state"] != "local_client"
     assert "windows-my-pc" not in rt.store.get_recorder_verified_map()
+
+
+def test_phone_pairing_once_cancel_and_expiry(rt):
+    c = local(rt)
+    def issue(ttl=10):
+        return rt.store.create_desktop_pairing_link(platform="phone", name="", base="https://example.org",
+            via="remote", console=False, created_by="owner", ttl_minutes=ttl)
+    def claim(secret):
+        return c.post("/api/recordings/phone", json={"secret": secret})
+    secret = issue()
+    assert claim(issue(-1)).status_code == 404
+    assert rt.admin.cancel_phone(OWNER, secret)["ok"]
+    assert claim(secret).status_code == 404
+    secret = issue()
+    res = claim(secret)
+    assert res.status_code == 200 and "console_token" not in res.json()
+    assert claim(secret).status_code == 404
+    assert rt.store.verify_token(res.json()["recording_token"]).scopes == {"transcript:write"}
+
+
+def test_search_sources_before_extraction(rt):
+    c = local(rt)
+    rt.service.context.report(OWNER, text="unprocessed evidence", session_id="test")
+    response = c.get("/api/admin/search/sources?q=unprocessed")
+    assert response.status_code == 200
+    assert response.json()["items"][0]["body"] == "unprocessed evidence"
+
+
+def test_concurrent_phone_claims_are_exclusive(rt):
+    from concurrent.futures import ThreadPoolExecutor
+    secret = rt.store.create_desktop_pairing_link(platform="phone", name="", base="https://example.org",
+        via="remote", console=False, created_by="owner")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: rt.store.claim_desktop_pairing_link(secret, phone=True), range(4)))
+    assert sum(bool(result) for result in results) == 1

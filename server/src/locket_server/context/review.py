@@ -192,7 +192,7 @@ def save_transcript_proposals(c: sqlite3.Connection, proposals: list, now: datet
             "SELECT 1 FROM ctx_transcript_reviews WHERE segment_id = ? AND (proposed = ? OR status <> 'rejected')",
             (sid, proposed),
         ).fetchone()
-        if previous:
+        if previous or c.execute("SELECT 1 FROM ctx_transcript_readings WHERE segment_id=?", (sid,)).fetchone():
             continue
         c.execute(
             "INSERT INTO ctx_transcript_reviews(segment_id, original, before, proposed, old_word, new_word,"

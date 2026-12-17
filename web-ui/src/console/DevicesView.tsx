@@ -467,7 +467,12 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     await loadData();
   };
 
-  const handleSaveMerge = async (nextEnabled = mergeEnabled) => {
+  const handleSaveMerge = async (nextEnabled?: boolean) => {
+    if (nextEnabled !== undefined) {
+      await act(() => apiPost("/api/admin/merge", { enabled: nextEnabled }));
+      await loadData();
+      return;
+    }
     const similarity = parseNumber(mergeThreshold);
     if (similarity === null) {
       toast(t("请输入有效的数字"), true);
@@ -476,7 +481,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     const res = await act(
       () =>
         apiPost("/api/admin/merge", {
-          enabled: nextEnabled,
           min_similarity: similarity,
         }),
       t("已保存"),
@@ -664,7 +668,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     if (opts.approved === false) {
       return <Badge tone="warn">{t("待确认")}</Badge>;
     }
-    const passed = Boolean(input?.last_audio_at);
+    if (!input) return <Badge>{lang === "en" ? "Status unknown" : "状态未知"}</Badge>;
     return (
       <>
         {opts.via && <Badge tone={opts.via === "local" ? "local" : "neutral"}>{viaLabel(opts.via, t)}</Badge>}
@@ -675,7 +679,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         ) : (
           <Badge>{t("未连接")}</Badge>
         )}
-        {passed ? <Badge tone="ok">{t("曾上传音频")}</Badge> : <Badge tone="warn">{t("暂无上传记录")}</Badge>}
+        <Badge tone={input.stored_at || input.transcribed_at ? "ok" : "warn"}>{lang === "en" ? "Audio stored" : "音频入库"} · {fmtTime(input.stored_at || input.transcribed_at, lang)}</Badge>
+        <Badge>{lang === "en" ? "Transcribed" : "转写"} · {fmtTime(input.transcribed_at, lang)}</Badge>
       </>
     );
   };
@@ -1677,7 +1682,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     }}
                   />
                 </label>
-                <Button onClick={() => void handleSaveMerge(mergeEnabled)}>{t("保存")}</Button>
+                <Button onClick={() => void handleSaveMerge()}>{t("保存")}</Button>
                 <span className="text-xs text-[var(--text-muted)]">
                   {t("越高越严格(0.3 到 0.95),默认 0.6。")}
                 </span>
@@ -1989,13 +1994,18 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     />
                     <CopyBox text={phoneResult.url} label={t("或在手机上打开:")} />
                     <Banner tone="info">
-                      {t(
-                        "链接里含有令牌 {0},只显示这一次,不要发给别人。不用时可在设备列表中移除手机。",
-                        phoneResult.name,
-                      )}
+                      {lang === "en" ? "Single use, valid for 10 minutes. Older token links remain reusable until the device is removed below." : "新二维码 10 分钟内仅可兑换一次。旧版令牌二维码仍可重复使用，离开页面不会撤销。请在下方移除设备以撤销。"}
                     </Banner>
-                    <Button size="sm" onClick={() => setPhoneResult(null)}>
-                      {t("我已保存")}
+                    <Button size="sm" onClick={async () => {
+                      const secret = new URLSearchParams(new URL(phoneResult.url).hash.slice(1)).get("pair");
+                      const result = await act(() => apiPost<{ok: boolean}>("/api/admin/phone/cancel", {secret}));
+                      if (result) {
+                        if (!result.ok) toast(lang === "en" ? "Expired or already paired. Remove paired devices below." : "已过期或已兑换，已配对的设备请在下方移除。");
+                        setPhoneResult(null);
+                        await loadData();
+                      }
+                    }}>
+                      {lang === "en" ? "Cancel pairing" : "取消配对"}
                     </Button>
                   </div>
                 )}

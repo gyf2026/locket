@@ -208,10 +208,14 @@ def test_add_phone(rt: Runtime) -> None:
         admin.add_phone(AGENT, "iphone")
     r = admin.add_phone(OWNER, "iphone")
     assert r["name"] == "phone-iphone"
-    assert r["url"].startswith("https://locket.example.com/record#token=lk_") and r["url"].endswith("&name=phone-iphone")
-    token = r["url"].split("token=")[1].split("&")[0]
-    principal = rt.store.verify_token(token)
-    assert principal is not None and principal.scopes == frozenset({"write"})
+    assert r["url"].startswith("https://locket.example.com/record#pair=")
+    secret = r["url"].split("#pair=")[1]
+    assert rt.store.claim_desktop_pairing_link(secret) is None
+    claimed = rt.store.claim_desktop_pairing_link(secret, phone=True)
+    assert claimed and rt.store.claim_desktop_pairing_link(secret, phone=True) is None
+    config = rt.store.issue_desktop_recorder_config(**claimed, require_token=True)
+    principal = rt.store.verify_token(config["recording_token"])
+    assert principal and principal.scopes == frozenset({"transcript:write"})
     svg = base64.b64decode(r["qr"].split(",", 1)[1]).decode("utf-8")
     assert r["qr"].startswith("data:image/svg+xml;base64,") and "<svg" in svg
     assert 'xmlns="http://www.w3.org/2000/svg"' in svg  # 作为 <img> 单独加载时必须有命名空间
@@ -219,7 +223,10 @@ def test_add_phone(rt: Runtime) -> None:
         admin.add_phone(OWNER, "iphone")
     rt.store.revoke_token("phone-iphone")
     assert admin.add_phone(OWNER, "iphone")["name"] == "phone-iphone-2"
-    assert admin.add_phone(OWNER, "")["name"] == "phone"
+    link = admin.add_phone(OWNER, "")
+    assert link["name"] == "phone"
+    claimed = rt.store.claim_desktop_pairing_link(link["url"].split("#pair=")[1], phone=True)
+    rt.store.issue_desktop_recorder_config(**claimed, require_token=True)
     rt.store.revoke_token("phone")
     assert admin.add_phone(OWNER, "")["name"] == "phone-2"  # 吊销后名称仍被占用
     with pytest.raises(InvalidInput):

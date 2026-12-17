@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useRef, useEffect, useState } from "react";
 import { Check, CheckCheck, Lightbulb, X } from "lucide-react";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { Banner } from "../components/Banner";
@@ -38,6 +38,9 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
   const { toast, showError } = useToast();
   const active = useViewActive();
 
+  const request = useRef(0);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState<number | null>(null);
   const [items, setItems] = useState<InsightItem[]>([]);
   const [available, setAvailable] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -47,21 +50,25 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
 
   const loadInsights = useCallback(
     async (signal?: AbortSignal) => {
+      const id = ++request.current;
       setLoading(true);
       setFailed(false);
       try {
-        const res = await apiGet<InsightsResponse>("/api/admin/insights?view=overview&limit=3", signal);
-        if (signal?.aborted) return;
+        const res = await apiGet<InsightsResponse & { total: number }>(
+          `/api/admin/insights?view=overview&limit=${page === null ? 3 : 20}&offset=${page ?? 0}`, signal);
+        if (signal?.aborted || id !== request.current) return;
+        setTotal(res.total ?? 0);
+        if (page && page >= res.total) setPage(Math.max(0, page - 20));
         setAvailable(res.available !== false);
         setItems(res.items ?? []);
       } catch {
-        if (signal?.aborted) return;
+        if (signal?.aborted || id !== request.current) return;
         setFailed(true);
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal?.aborted && id === request.current) setLoading(false);
       }
     },
-    [],
+    [page],
   );
 
   useEffect(() => {
@@ -75,17 +82,9 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
     setBusyId(item.id);
     try {
       await apiPost(`/api/admin/insights/${encodeURIComponent(item.id)}/respond`, { action });
-      if (action === "confirm") {
-        setItems((prev) =>
-          prev.map((entry) =>
-            entry.id === item.id ? { ...entry, state: "confirmed", origin: "user" } : entry,
-          ),
-        );
-        toast(t("已确认线索"));
-      } else {
-        setItems((prev) => prev.filter((entry) => entry.id !== item.id));
-        toast(action === "complete" ? t("已标记完成") : t("已忽略线索"));
-      }
+      request.current++;
+      setRetry(n => n + 1);
+      toast(action === "confirm" ? t("已确认线索") : action === "complete" ? t("已标记完成") : t("已忽略线索"));
     } catch (err) {
       showError(err);
     } finally {
@@ -100,9 +99,15 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-2 py-2.5">
         <h2 className="m-0 flex items-center gap-2 text-sm font-semibold sm:text-base">
           <Lightbulb className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-          <span>{t("值得你留意")}</span>
+          <span>{t("值得留意")}</span>
         </h2>
-        {items.length > 0 && <Badge tone="neutral">{items.length}</Badge>}
+        {items.length > 0 && <Badge tone="neutral">{total}</Badge>}
+        {total > 3 && page === null && <Button size="sm" onClick={() => setPage(0)}>{t("查看全部")}</Button>}
+        {page !== null && <>
+          <Button size="sm" disabled={!page} onClick={() => setPage(page - 20)}>{t("上一页")}</Button>
+          <Button size="sm" disabled={page + 20 >= total} onClick={() => setPage(page + 20)}>{t("下一页")}</Button>
+          <Button size="sm" onClick={() => setPage(null)}>{t("收起")}</Button>
+        </>}
       </header>
 
       {failed ? (

@@ -121,9 +121,9 @@ def test_device_samples_are_selected_per_person(store: Store) -> None:
     for hz, source in [(220, ""), (520, "pendant"), (650, "pendant"), (800, "other-device")]:
         add_voice_sample(store, enroll(tone(hz, 12), embedder), embedder.model_name, source=source)
     add_voice_sample(store, enroll(tone(340, 12), embedder), embedder.model_name, person="李明")
-    assert lab.voiceprints("pendant").shape == (2, 32)
-    for hz, source, expected in [(520, "pendant", ME), (650, "pendant", ME), (220, "pendant", OTHER),
-                                 (220, "desk", ME), (800, "other-device", ME), (800, "pendant", OTHER)]:
+    assert lab.voiceprints("pendant").shape == (4, 32)
+    for hz, source, expected in [(520, "pendant", ME), (650, "pendant", ME), (220, "pendant", ME),
+                                 (220, "desk", ME), (800, "other-device", ME), (800, "pendant", ME), (800, "", ME)]:
         utts = lab.label(tone(hz, 2), Transcript("你好", "zh"), source=source)
         assert utts is not None and utts[0].speaker == expected
     utts = lab.label(tone(340, 2), Transcript("李明发言", "zh"), source="pendant")

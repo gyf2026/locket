@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from mcp.server.mcpserver import Context, MCPServer
 
+from .current_items import projection
 from . import agent_access, input_access
 from .permissions import OWNER_SCOPE, has_any_write, has_scope
 from .service import KIND_READ_SCOPE, InvalidInput, PermissionDenied, parse_user_time
@@ -302,9 +303,30 @@ class InsightEngine:
                     out.append({"kind": r_kind, "id": r_id, "digest": dig})
             return out
 
+        # Retain the original identifier for the first scope, including pre-upgrade feedback.
+        scopes = {}
+        sessions = {r[0]: r[1] for r in c.execute(
+            "SELECT v.fact_id,min(m.token_name||':'||s.session_id) FROM ctx_evidence v"
+            " JOIN ctx_materials m ON m.id=v.material_id JOIN ctx_agent_report_summaries s ON s.material_id=m.id"
+            " WHERE s.session_id<>'' AND v.role='supports' GROUP BY v.fact_id")}
+        def scope(fid):
+            projects = tuple(e for e, kind in ent_map.get(fid, []) if kind == "project")
+            return projects or sessions.get(fid)
+        for existing in c.execute("SELECT topic_key,evidence_json FROM insight_items"):
+            evidence = _parse_evidence(existing["evidence_json"])
+            if evidence and evidence[0]["kind"] == "fact":
+                scopes[existing["topic_key"]] = scope(int(evidence[0]["id"]))
+
+        def scoped(kind, key, fid):
+            base = f"{kind}:{key}"
+            current = scope(fid)
+            if scopes.setdefault(base, current) == current:
+                return base
+            return f"{base}:scope:{_digest(current)}"
+
         candidates: list[dict[str, Any]] = []
         facts = c.execute(
-            "SELECT * FROM ctx_facts WHERE state IN ('proposed', 'confirmed', 'disputed') ORDER BY id",
+            "SELECT * FROM ctx_facts WHERE state IN ('proposed', 'confirmed', 'disputed') ORDER BY state='confirmed' DESC, event_at DESC, id DESC",
         ).fetchall()
         for row in facts:
             fid = int(row["id"])
@@ -344,7 +366,7 @@ class InsightEngine:
                 if include_due:
                     candidates.append({
                         "kind": "commitment_due",
-                        "topic_key": f"commitment_due:{tkey_base}",
+                        "topic_key": scoped("commitment_due", tkey_base, fid),
                         "entity_id": ent,
                         "summary": row["statement"],
                         "detail": detail,
@@ -366,7 +388,7 @@ class InsightEngine:
             if row["conflict_of"] is not None or row["state"] == "disputed" or row["type"] == "blocker":
                 candidates.append({
                     "kind": "conflict_or_blocker",
-                    "topic_key": f"conflict_or_blocker:{tkey_base}",
+                    "topic_key": scoped("conflict_or_blocker", tkey_base, fid),
                     "entity_id": ent,
                     "summary": row["statement"],
                     "detail": f"type={row['type']}; state={row['state']}",
@@ -438,6 +460,8 @@ class InsightEngine:
         best_by_topic: dict[str, dict[str, Any]] = {}
         for cand in candidates:
             prev = best_by_topic.get(cand["topic_key"])
+            if prev and cand["kind"] in ("commitment_due", "conflict_or_blocker"):
+                continue  # confirmed first, then newest occurrence
             if prev is None or _ORIGIN_RANK[cand["origin"]] < _ORIGIN_RANK[prev["origin"]]:
                 best_by_topic[cand["topic_key"]] = cand
         return list(best_by_topic.values()), edited_ids
@@ -481,7 +505,14 @@ class InsightEngine:
 
                 ex_state = existing["state"]
                 if ex_state in ("dismissed", "completed"):
-                    continue
+                    old = _parse_evidence(existing["evidence_json"])
+                    first = cand["evidence"][0]
+                    if not (old and first["kind"] == "fact" and first["id"] != old[0]["id"]
+                            and re.search(r"重新打开|再次阻塞|重开|reopened", cand["summary"], re.I)
+                            and c.execute("SELECT 1 FROM ctx_facts WHERE id=? AND event_at>? AND state='confirmed'",
+                                          (first["id"], existing["updated_at"])).fetchone()):
+                        continue
+                    ex_state = "active"
                 if ex_state == "suppressed":
                     until = existing["suppressed_until"]
                     if not until or from_iso(until) > now:
@@ -490,7 +521,7 @@ class InsightEngine:
                 else:
                     next_state = ex_state
 
-                if existing["origin"] == "user" and cand["origin"] != "user":
+                if existing["origin"] == "user" and cand["origin"] != "user" and cand["kind"] not in ("commitment_due", "conflict_or_blocker"):
                     continue
                 if ex_state == "confirmed" and cand["origin"] == "inference":
                     continue
@@ -510,6 +541,7 @@ class InsightEngine:
         kinds: Iterable[str] | None = None,
         limit: int = 10,
         overview_tz: tzinfo | None = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
         self._require_enabled()
         current = self._live_principal(principal)
@@ -528,12 +560,23 @@ class InsightEngine:
         self._sync(entity_id=target_entity_id)
         kind_filter = {str(k) for k in kinds if str(k)} if kinds is not None else None
         lim = max(1, min(int(limit or 10), 50))
-        rows = self.store._query("SELECT * FROM insight_items WHERE state IN ('active', 'confirmed')")
+        rows = self.store._query("SELECT * FROM insight_items" + (
+            " WHERE state IN ('active', 'confirmed')" if overview_tz is None else ""))
         items: list[dict[str, Any]] = []
         with self.store._lock:
             c = self.store._conn
             fact_ent_cache: dict[int, set[int]] = {}
             now = self._now()
+            keys, outdated = {}, set()
+            feedback = set()
+            if overview_tz is not None:
+                from .context.service import ContextService
+                keys, outdated = projection(c, ContextService.visibility(current))
+            def identity(item):
+                ref = item["evidence"][0]
+                if ref["kind"] == "fact" and int(ref["id"]) in keys:
+                    return (item["kind"], keys[int(ref["id"])])
+                return (item["kind"], item["entity_id"], item["summary"], item["detail"])
             for row in rows:
                 if kind_filter is not None and row["kind"] not in kind_filter:
                     continue
@@ -557,6 +600,13 @@ class InsightEngine:
                     if not matched:
                         continue
                 item = _row_to_dict(row)
+                if overview_tz is not None:
+                    if item["state"] != "active":
+                        if row["reason"] != "source_invalidated":
+                            feedback.add(identity(item))
+                        continue
+                    if ev[0]["kind"] == "fact" and int(ev[0]["id"]) in outdated:
+                        continue
                 if overview_tz is None or _overview_item(c, item, now, overview_tz):
                     items.append(item)
 
@@ -571,8 +621,13 @@ class InsightEngine:
         if overview_tz is not None:
             unique = {}
             for item in items:
-                unique.setdefault((item["entity_id"], item["summary"], item["detail"]), item)
+                if identity(item) not in feedback:
+                    unique.setdefault(identity(item), item)
             items = list(unique.values())
+            start = max(0, offset)
+            out = items[start:start + lim]
+            return {"items": out, "count": len(out), "total": len(items),
+                    "next_offset": start + lim if start + lim < len(items) else None}
         out = items[:lim]
         return {"items": out, "count": len(out)}
 

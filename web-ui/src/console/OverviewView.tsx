@@ -374,7 +374,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
       </Card>
       <h2 className="text-base font-semibold">{t("待处理事项")}</h2>
       {live.status && !live.status.serve.running && <Button onClick={() => navigateTo("#/console/system?tab=maintenance")}>{t("系统维护")} →</Button>}
-      {!!stats?.transcripts.failed && <Button onClick={() => navigateTo("#/console/models?tab=asr")}>{t("转写失败")} · {stats.transcripts.failed} →</Button>}
+      {!!stats?.transcripts.failed && <Button onClick={() => navigateTo("#/journal/timeline?section=transcript&failures=1")}>{t("转写失败")} · {stats.transcripts.failed} →</Button>}
       {stats && stats.sources.configured > 0 && settings && (settings.asr.provider === "cloud" ? !settings.asr.cloud.configured : !settings.asr.model) && (
         <Banner tone="warn" actions={<Button onClick={() => navigateTo("#/console/models?tab=asr")}>{t("语音转写设置")} →</Button>}>
           {t("已接入声音来源，尚未配置转写模型。")}

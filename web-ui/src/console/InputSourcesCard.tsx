@@ -75,9 +75,11 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
     void loadOverview();
   }, [visible, loadOverview]);
 
+  const [eventFailure, setEventFailure] = useState("");
   const loadRootEvents = useCallback(
     async (rootId: string) => {
       setEventsLoading(true);
+      setEventFailure("");
       try {
         const res = await apiGet<InputRootEventsResponse>(
           `/api/admin/inputs/${encodeURIComponent(rootId)}/events?limit=20`,
@@ -85,6 +87,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
         setEventsMap((prev) => ({ ...prev, [rootId]: res.items ?? [] }));
         setPendingMap((prev) => ({ ...prev, [rootId]: res.pending_assets ?? [] }));
       } catch (err) {
+        setEventFailure(rootId);
         showError(err);
       } finally {
         setEventsLoading(false);
@@ -366,10 +369,11 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
                     <div className="space-y-2 border-t border-[var(--border-hairline)] pt-2.5">
                       {eventsLoading ? (
                         <p className="m-0 text-xs text-[var(--text-muted)]">{t("读取中…")}</p>
-                      ) : events.length === 0 && pending.length === 0 ? (
+                      ) : eventFailure === root.id ? <Button onClick={() => loadRootEvents(root.id)}>{t("重试")}</Button> : events.length === 0 && pending.length === 0 ? (
                         <p className="m-0 text-xs text-[var(--text-muted)]">{t("暂无已索引事件，请先点击扫描。")}</p>
                       ) : (
                         <div className="space-y-2">
+                          <p className="text-xs">{t("索引")} · {events.length} / {events.length + pending.length}</p>
                           {pending.map((asset) => (
                             <div
                               key={asset.asset_id}

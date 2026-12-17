@@ -342,9 +342,8 @@ class SpeakerClusters:
 
 
 def samples_for_source(samples: list[VoiceSample], source: str) -> list[VoiceSample]:
-    # 每人优先使用同来源的样本，也可匹配只录了通用样本的人。
-    scoped = {sample.person for sample in samples if source and sample.source == source}
-    return [s for s in samples if s.source == (source if s.person in scoped else "")]
+    # Preserve all compatible candidates for the cross-person margin check.
+    return sorted(samples, key=lambda sample: (sample.source != source, bool(sample.source)))
 
 
 def _speaker_identity(identity: str | int | None, clusters: SpeakerClusters, has_me: bool) -> tuple[str | None, str | None]:

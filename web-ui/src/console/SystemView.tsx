@@ -1,3 +1,4 @@
+import { mergeDraft } from "../lib/editSafety";
 import { updateResult, type UpdateAttempt } from "../lib/updateResult";
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -104,6 +105,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [busyGeneral, setBusyGeneral] = useState(false);
   const [timezone, setTimezone] = useState("");
   const [generalResult, setGeneralResult] = useState<GeneralUpdateResponse | null>(null);
+  const [overlap, setOverlap] = useState("");
   const [generalConflict, setGeneralConflict] = useState(false);
   const [accessSession, setAccessSession] = useState<{ password_set: boolean; can_set_password: boolean }>();
   const [newPassword, setNewPassword] = useState("");
@@ -203,7 +205,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
         setUpdateCheckEnabled(upd.settings.check_enabled);
         setUpdateMirror(upd.settings.mirror || "");
       })
-      .catch(() => {})
+      .catch(() => setUpdateInfo(null))
       .finally(() => setLoadingUpdateInfo(false));
     try {
       const s = await apiGet<SettingsResponse>("/api/admin/settings", AbortSignal.timeout(8_000));
@@ -229,6 +231,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const prepState = livePrepState !== undefined ? livePrepState : (healthInfo?.preparation?.state ?? "");
   const isPreparingComponents = PREP_ACTIVE_STATES.has(prepState);
 
+  const staleCheck = !!updateInfo?.checked_at && Date.now() - Date.parse(updateInfo.checked_at) > 6 * 3600_000;
   const updateState = updateInfo?.apply.state;
   const currentVersion = updateInfo?.current_version;
   const operation = updateInfo?.operation;
@@ -354,6 +357,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       }
       await live.refreshNow();
     } catch (err) {
+      setUpdateInfo(null);
       showError(err);
     } finally {
       setCheckingUpdate(false);
@@ -361,7 +365,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   };
 
   const handleApplyUpdate = async (scope: "all" | "core" | "rules" = "all") => {
-    if (!isOwner || isPreparingComponents || !updateInfo?.latest_version) return;
+    if (!isOwner || isPreparingComponents || !updateInfo?.latest_version || updateInfo.check_error) return;
     const previousId = updateInfo.operation?.operation_id;
     const targetVersion = updateInfo.latest_version;
     const title =
@@ -470,19 +474,22 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     }
   };
 
+  const [recoveryErrors, setRecoveryErrors] = useState<string[]>([]);
   const loadRecovery = useCallback(async () => {
     setLoadingRecovery(true);
     try {
+      const errors: string[] = [];
       const [bk, tr] = await Promise.all([
         isOwner
-          ? apiGet<{ items: BackupItem[] }>("/api/admin/backups").catch(() => ({ items: [] }))
+          ? apiGet<{ items: BackupItem[] }>("/api/admin/backups").catch(err => { errors.push("backup", te(err)); return { items: [] }; })
           : Promise.resolve({ items: [] }),
-        apiGet<TrashResponse>("/api/admin/trash?limit=30&offset=0").catch(() => ({
+        apiGet<TrashResponse>("/api/admin/trash?limit=30&offset=0").catch(err => { errors.push("trash", te(err)); return ({
           items: [],
           total: 0,
           has_more: false,
-        })),
+        }); }),
       ]);
+      setRecoveryErrors(errors);
       setBackups(bk.items || []);
       setTrashItems(tr.items || []);
       setTrashTotal(tr.total || 0);
@@ -490,7 +497,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     } finally {
       setLoadingRecovery(false);
     }
-  }, [isOwner]);
+  }, [isOwner, te]);
 
   useEffect(() => {
     if (activeTab === "recovery") {
@@ -641,6 +648,17 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       toast(t("没有需要保存的修改"));
       return;
     }
+    if (generalConflict && overlap && !await confirm({
+      title: lang === "en" ? "Overwrite concurrent edits?" : "覆盖其他会话的修改？",
+      message: overlap + " · " + t("整理间隔") + " " + settings.general.summarize_interval_minutes +
+        " min · " + settings.general.audio_hours + " h · " + (settings.general.timezone || t("系统默认")),
+      confirmLabel: t("保存"), danger: true,
+    })) return;
+    if (hours < settings.general.audio_hours && !await confirm({
+      title: lang === "en" ? "Shorten retention?" : "缩短录音保留期？",
+      message: lang === "en" ? `Original audio older than ${hours} hours may be permanently deleted.` : `超过 ${hours} 小时的录音原件可能被永久删除。`,
+      confirmLabel: t("保存"), danger: true,
+    })) return;
     setBusyGeneral(true);
     try {
       const res = await apiPost<GeneralUpdateResponse>("/api/admin/general", payload);
@@ -674,7 +692,15 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       if (isVersionConflict(err)) {
         try {
           const fresh = await apiGet<SettingsResponse>("/api/admin/settings", AbortSignal.timeout(8_000));
+          const base = settings.general, server = fresh.general;
+          const minutes = mergeDraft(base.summarize_interval_minutes, interval, server.summarize_interval_minutes);
+          const retention = mergeDraft(base.audio_hours, hours, server.audio_hours);
+          const zone = mergeDraft(base.timezone || "", trimmedTimezone, server.timezone || "");
+          setIntervalMin(String(minutes.value));
+          setAudioHours(String(retention.value));
+          setTimezone(zone.value);
           setSettings(fresh);
+          setOverlap([minutes.conflict && "interval", retention.conflict && "audio", zone.conflict && "timezone"].filter(Boolean).join(", "));
         } catch {
           // 刷新配置版本失败时仍保留当前草稿并提示冲突
         }
@@ -764,7 +790,10 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     }
   };
 
+  const selection = useRef(0);
   const handleSelectImportFile = async (file: File | null) => {
+    const request = ++selection.current;
+    setImportScopes([]);
     setImportFile(file);
     setImportPreview(null);
     setPreviewError("");
@@ -775,18 +804,21 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
     try {
       const data = await archiveRequest<ArchivePreview>("import", { preview: "1" }, file);
+      if (request !== selection.current) return;
       setImportPreview(data);
       const available = (data.scopes as ArchiveScope[]).filter(
         (key) => key !== "settings" || !data.settings_error,
       );
       setImportScopes(available.includes("memories") ? ["memories"] : []);
     } catch (err) {
-      setPreviewError(te(err));
+      if (request === selection.current) setPreviewError(te(err));
     }
   };
 
   const handleImportSubmit = async () => {
-    if (!isOwner || !importFile || importing) return;
+    const request = selection.current;
+    if (!isOwner || !importFile || !importPreview || importing ||
+        importScopes.some(scope => !availableImportScopes.includes(scope))) return;
     if (importScopes.length === 0) {
       toast(t("请先选择迁移范围"), true);
       return;
@@ -797,7 +829,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       confirmLabel: t("导入"),
       danger: true,
     });
-    if (!ok) return;
+    if (!ok || request !== selection.current) return;
 
     setImporting(true);
     try {
@@ -805,8 +837,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
         "import",
         {
           scopes: importScopes.join(","),
-          confirm_cloud: confirmCloud ? "1" : "0",
-          consent_voice: consentVoice ? "1" : "0",
+          confirm_cloud: importScopes.includes("settings") && confirmCloud ? "1" : "0",
+          consent_voice: importScopes.includes("voiceprints") && consentVoice ? "1" : "0",
         },
         importFile,
       );
@@ -1253,14 +1285,17 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="text-[var(--text-muted)]">{t("当前版本：")}</span>
                   <span className="font-mono font-semibold">v{updateInfo.current_version}</span>
-                  {updateInfo.available && updateInfo.latest_version ? (
+                  {staleCheck || updateInfo.check_error || !updateInfo.checked_at || !updateInfo.latest_version ? (
+                    <Badge tone="warn">{staleCheck ? (lang === "en" ? "Check expired" : "检查结果已过期") : (lang === "en" ? "Latest version unknown" : "最新版本未知")}</Badge>
+                  ) : updateInfo.available ? (
                     <Badge tone="accent">{t("发现新版本 v{0}", updateInfo.latest_version)}</Badge>
                   ) : (
                     <Badge tone="ok">{t("已是最新")}</Badge>
                   )}
+                  {updateInfo.attempted_at && <span className="text-xs">{lang === "en" ? "Last attempt" : "最近尝试"} · {fmtTime(updateInfo.attempted_at, lang)}</span>}
                   {updateInfo.checked_at && (
                     <span className="text-xs text-[var(--text-muted)]">
-                      {t("上次检查：{0}", fmtTime(updateInfo.checked_at, lang))}
+                      {(lang === "en" ? "Last success" : "最后成功") + " · " + fmtTime(updateInfo.checked_at, lang)}
                     </span>
                   )}
                 </div>
@@ -1329,7 +1364,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   </Banner>
                 )}
 
-                {updateInfo.available && updateInfo.latest_version && (
+                {!staleCheck && !updateInfo.check_error && updateInfo.available && updateInfo.latest_version && (
                   <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 p-3">
                     {updateInfo.release_notes && (
                       <details className="lk-details">
@@ -1733,14 +1768,17 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                         key={scope}
                         checked={importScopes.includes(scope)}
                         disabled={!isOwner}
-                        onChange={(checked) =>
+                        onChange={(checked) => {
+                          selection.current++;
+                          setConsentVoice(false);
+                          setConfirmCloud(false);
                           setImportScopes((prev) =>
                             checked
                               ? prev.includes(scope)
                                 ? prev
                                 : [...prev, scope]
                               : prev.filter((item) => item !== scope),
-                          )
+                          ); }
                         }
                         label={archiveScopeLabel(scope)}
                       />
@@ -1769,20 +1807,20 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     <Banner tone="warn">{importPreview.settings_error}</Banner>
                   )}
 
-                  {importPreview.scopes.includes("voiceprints") && (
+                  {importScopes.includes("voiceprints") && (
                     <CheckboxRow
                       checked={consentVoice}
                       disabled={!isOwner}
-                      onChange={setConsentVoice}
+                      onChange={v => { selection.current++; setConsentVoice(v); }}
                       label={t("如包含他人声纹，我已获得对方同意。")}
                     />
                   )}
 
-                  {importPreview.cloud.length > 0 && (
+                  {importScopes.includes("settings") && importPreview.cloud.length > 0 && (
                     <CheckboxRow
                       checked={confirmCloud}
                       disabled={!isOwner}
-                      onChange={setConfirmCloud}
+                      onChange={v => { selection.current++; setConfirmCloud(v); }}
                       label={t("我同意导入后相应数据可发送到这些云端地址。")}
                       description={importPreview.cloud.join(" · ")}
                     />
@@ -1791,7 +1829,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   <div>
                     <Button
                       variant="primary"
-                      disabled={!isOwner || availableImportScopes.length === 0 || importing}
+                      disabled={!isOwner || importScopes.length === 0 || importing || (importScopes.includes("settings") && importPreview.cloud.length > 0 && !confirmCloud)}
                       onClick={handleImportSubmit}
                     >
                       <Upload className="h-4 w-4" aria-hidden="true" />
@@ -1862,7 +1900,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               </Banner>
             ) : loadingRecovery && backups.length === 0 ? (
               <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-            ) : backups.length === 0 ? (
+            ) : recoveryErrors.includes("backup") ? (<Banner tone="bad">{recoveryErrors.join(" ")} <Button onClick={loadRecovery}>{t("重试")}</Button></Banner>) : backups.length === 0 ? (
               <EmptyState title={t("还没有生成备份文件。")} className="py-6" />
             ) : (
               <div className="space-y-2">
@@ -1905,6 +1943,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             <div>
             <div className="space-y-2 text-sm text-[var(--text-muted)]">
               <p className="m-0">{t("下载 SQLite 快照，在新电脑或本机的新目录执行下面的命令。快照包括转写、记忆和项目数据。原始录音和服务配置需另行迁移。")}</p>
+              <p className="text-sm">{lang === "en" ? "Keep the encryption key (.dbkey), original audio, external files and models separately. Restore into a new data directory." : "加密快照需单独保管 .dbkey。录音原件、外部文件和模型请另行备份。恢复时使用新数据目录。"}</p>
               <CopyBox text={'locket backup --restore "backup.sqlite3" --into "locket-restored"'} />
               <p className="m-0">{t("恢复成功后，将 LOCKET_DATA_DIR 指向新目录，再启动 Locket。")}</p>
               <p>Windows · PowerShell</p>
@@ -1920,7 +1959,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               <span className="flex items-center gap-1.5">
                 <Trash2 className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                 <span>{t("回收站")}</span>
-                <Badge>{trashTotal}</Badge>
+                <Badge>{loadingRecovery || recoveryErrors.includes("trash") ? "—" : trashTotal}</Badge>
               </span>
             }
             subtitle={t("单条删除的记忆和转写会在此保留 30 天（原始录音文件已在删除时立即清除）。")}
@@ -1940,7 +1979,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           >
             {loadingRecovery && trashItems.length === 0 ? (
               <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-            ) : trashItems.length === 0 ? (
+            ) : recoveryErrors.includes("trash") ? (<Banner tone="bad">{recoveryErrors.join(" ")} <Button onClick={loadRecovery}>{t("重试")}</Button></Banner>) : trashItems.length === 0 ? (
               <EmptyState title={t("回收站为空。")} className="py-6" />
             ) : (
               <div className="space-y-2.5">

@@ -50,6 +50,10 @@ def _turn_body(turn: dict[str, Any]) -> tuple[str, str]:
     digest = source in ("compressed", "session")
     key = "summary" if digest else "user"
     allowed = {"source", "id", key} if digest else {"source", "id", key, "reply"}
+    if "trigger" in turn:
+        if turn["trigger"] != "scheduled":
+            raise InvalidInput("turn.trigger 仅支持 scheduled")
+        allowed.add("trigger")
     if turn.keys() - allowed or any(not isinstance(v, str) for v in turn.values()):
         raise InvalidInput("turn 字段无效，请按来源提交字符串字段")
     content = turn.get(key, "")
@@ -1173,6 +1177,11 @@ class ContextService:
         sql.append(f"AND f.state IN ({','.join('?' for _ in wanted_states)})")
         args.extend(wanted_states)
         if journal_projects:
+            from ..current_items import projection
+            with self.store._lock:
+                obsolete = projection(self.store._conn, vis)[1]
+            sql.append("AND (f.type <> 'blocker' OR f.id NOT IN (SELECT value FROM json_each(?)))")
+            args.append(json.dumps(list(obsolete)))
             sql.append("""AND EXISTS (
                 SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
                 WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active'

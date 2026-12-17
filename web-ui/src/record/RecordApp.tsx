@@ -54,19 +54,37 @@ function RecordScreen() {
     document.title = t("Locket 手机录音");
   }, [t]);
 
+  const [pairError, setPairError] = useState(false);
   useEffect(() => {
-    const loadPairingLink = () => {
+    let generation = 0;
+    const loadPairingLink = async () => {
       const params = new URLSearchParams(window.location.hash.slice(1));
-      const linkToken = params.get("token");
-      if (!linkToken) return;
-      recorder.stop();
-      setToken(linkToken);
-      try {
-        sessionStorage.setItem(RECORD_TOKEN_KEY, linkToken);
-      } catch {
-        // The link can still be used without session storage.
-      }
+      const secret = params.get("pair");
+      let linkToken = params.get("token");
+      if (!secret && !linkToken) return;
+      const request = ++generation;
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      recorder.stop();
+      setToken("");
+      setPairError(false);
+      try { sessionStorage.removeItem(RECORD_TOKEN_KEY); } catch { /* private mode */ }
+      if (secret) {
+        try {
+          const res = await fetch("/api/recordings/phone", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ secret }), signal: AbortSignal.timeout(15000),
+          });
+          if (!res.ok) throw new Error();
+          linkToken = (await res.json()).recording_token;
+          if (!linkToken) throw new Error();
+        } catch {
+          if (request === generation) setPairError(true);
+          return;
+        }
+      }
+      if (request !== generation || !linkToken) return;
+      setToken(linkToken);
+      try { sessionStorage.setItem(RECORD_TOKEN_KEY, linkToken); } catch { /* private mode */ }
     };
     loadPairingLink();
     window.addEventListener("hashchange", loadPairingLink);
@@ -136,6 +154,7 @@ function RecordScreen() {
       </header>
 
       <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-between gap-4 px-4 py-5">
+        {pairError && <Banner tone="bad">{lang === "en" ? "Pairing failed or expired. Generate a new QR code and scan again." : "配对失败或已过期，请在控制台重新生成二维码并扫码。"}</Banner>}
         <div className="space-y-4">
           {!isSecure && (
             <Banner tone="warn">

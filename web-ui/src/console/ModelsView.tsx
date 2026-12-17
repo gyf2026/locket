@@ -739,7 +739,7 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
 }
 
 export function MediaPanel({ live, active, section = "search" }: { live: LiveStatusState; active: boolean; section?: "search" | "speaker" | "tts" }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { isOwner } = useConsole();
   const { toast, showError } = useToast();
   const act = useConsoleAction(live);
@@ -758,6 +758,7 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
   const [switchingSearchModel, setSwitchingSearchModel] = useState(false);
   const [audioDownload, setAudioDownload] = useState<string | null>(null);
 
+  const [target, setTarget] = useState("");
   const [sample, setSample] = useState("");
   const audio = useRef<HTMLAudioElement | null>(null);
 
@@ -905,6 +906,11 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
     audio.current?.pause();
     try {
       await act(async () => {
+        if (target !== "desktop") {
+          await apiPost("/api/admin/narrate/device", {terminal: target, text: sample});
+          toast(lang === "en" ? "Audio sent. Check playback on the selected device." : "音频已发送，请在所选终端核对是否听到。");
+          return;
+        }
         const { wav } = await apiPost<{ wav: string }>("/api/admin/narrate", { text: sample });
         if (audio.current) {
           audio.current.src = "data:audio/wav;base64," + wav;
@@ -1071,8 +1077,13 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
                 {t("当前没有已批准的硬件播报设备。")}
               </p>
             )}
-            {features.narrators.includes("desktop") && (
+            {features.narrators.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
+                <select className="lk-input max-w-full" aria-label={t("播报终端")} value={target} onChange={e => setTarget(e.target.value)}>
+                  <option value="">{lang === "en" ? "Choose playback device" : "选择试听终端"}</option>
+                  {terminals.filter(item => features.narrators.includes(item.id)).map(item =>
+                    <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
                 <input
                   className="lk-input min-w-0 flex-1 text-sm"
                   maxLength={500}
@@ -1081,10 +1092,10 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
                   value={sample}
                   onChange={(e) => setSample(e.target.value)}
                 />
-                <Button disabled={saving || !sample.trim()} onClick={() => void readSample()}>
+                <Button disabled={saving || !sample.trim() || !features.narrators.includes(target)} onClick={() => void readSample()}>
                   {t("朗读")}
                 </Button>
-                <Button disabled={saving} variant="ghost" onClick={() => audio.current?.pause()}>
+                <Button disabled={target !== "desktop"} variant="ghost" onClick={() => audio.current?.pause()}>
                   {t("停止")}
                 </Button>
                 <audio ref={audio} />

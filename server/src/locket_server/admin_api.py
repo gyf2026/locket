@@ -360,6 +360,35 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         )
         return {**res, "timezone": s.tz_name()}
 
+    def source_search(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+        from . import input_access
+        from .journal_browse import _can_read_materials
+
+        a._admin(p)
+        query = (_str(b, "q") or "").strip()[:500]
+        limit, offset = _limit_offset(b)
+        if not query or p.bounded:
+            return {"items": [], "has_more": False}
+        sections = []
+        if _can_read_materials(p):
+            sections.append("""SELECT 'material:'||m.id id, m.source_client source, m.body,
+                m.occurred_at event_at FROM ctx_materials m WHERE m.source_type<>'voice' AND
+                (? OR (m.sensitivity='normal' AND NOT EXISTS (
+                    SELECT 1 FROM ctx_evidence v JOIN ctx_facts f ON f.id=v.fact_id
+                    WHERE v.material_id=m.id AND f.sensitivity<>'normal')))""")
+        params = [s.context.visibility(p).sensitive] if sections else []
+        if a._images_enabled() and "owner" in p.scopes:
+            sections.append("SELECT 'input:'||e.id, a.path, e.body, coalesce(e.occurred_at,e.received_at)"
+                            + input_access.ACTIVE + " JOIN input_events e ON e.version=v.id WHERE "
+                            + input_access.CURRENT)
+        if not sections:
+            return {"items": [], "has_more": False}
+        sql = "WITH records(id,source,body,event_at) AS (" + " UNION ALL ".join(sections) + """)
+            SELECT * FROM records WHERE instr(lower(body),lower(?)) OR instr(lower(source),lower(?))
+            ORDER BY event_at DESC,id DESC LIMIT ? OFFSET ?"""
+        rows = s.store._query(sql, [*params, query, query, limit + 1, offset])
+        return {"items": [dict(row) for row in rows[:limit]], "has_more": len(rows) > limit}
+
     def journal_timeline(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         from .journal_browse import timeline
 
@@ -482,7 +511,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             note=_str(b, "note") or "",
         )),
         ("GET", "/insights", lambda p, b: a.list_insights(
-            p, overview_tz=s.tz if b.get("view") == "overview" else None,
+            p, offset=_query_opt_int(b, "offset") or 0, overview_tz=s.tz if b.get("view") == "overview" else None,
             entity_id=_query_opt_int(b, "entity_id"), limit=_query_opt_int(b, "limit") or 10,
         )),
         ("POST", "/merge", lambda p, b: a.set_merge(p, _bool(b, "enabled"), b.get("min_similarity"))),
@@ -661,6 +690,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/access/docker_lan_url", lambda p, b: a.set_docker_lan_url(p, _str(b, "url") or "")),
         ("POST", "/desktop/revoke", lambda p, b: a.revoke_desktop_recorder(p, _str(b, "name") or "")),
         ("POST", "/access/public_url", lambda p, b: a.set_public_url(p, str(b.get("url", "")))),
+        ("POST", "/phone/cancel", lambda p, b: a.cancel_phone(p, str(b.get("secret", "")))),
         ("POST", "/phone", lambda p, b: a.add_phone(p, str(b.get("name", "")), _str(b, "base") or "")),
         ("POST", "/restart", lambda p, b: a.restart(p, _str(b, "mode") or "reload")),
         # 版本与在线更新
@@ -672,6 +702,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/update/settings", lambda p, b: a.set_update_settings(p, _bool(b, "check_enabled"), _str(b, "mirror"))),
         # 记忆(本人查看原始转写、删除、保存录音)
         ("GET", "/search", search),
+        ("GET", "/search/sources", source_search),
         ("GET", "/items", lambda p, b: {"items": s.get_items(
             p, [x.strip() for x in str(b.get("ids", "")).split(",") if x.strip()][:50])}),  # fmt: skip
         ("GET", "/segments", segments),
@@ -790,6 +821,34 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     @router.delete("/api/admin/evidence/links/{link_id}", include_in_schema=False)
     async def evidence_link_delete(request: Request, link_id: str) -> Response:
         return await _call(request, store, lambda p, _: admin.delete_evidence_link(p, link_id), True)
+
+    @router.post("/api/admin/narrate/device", include_in_schema=False)
+    async def test_device_output(request: Request) -> Response:
+        async def send(p, body):
+            admin._owner(p, "终端试听")
+            target = _str(body, "terminal") or ""
+            text = (_str(body, "text") or "").strip()
+            hub = admin.rt.hub
+            if not target.startswith("esp32:") or not 1 <= len(text) <= 500:
+                raise InvalidInput("请选择播报终端并输入 1 至 500 字")
+            if not hub or target not in hub.narration.terminals or not hub.enabled("devices"):
+                raise InvalidInput("终端播报未启用")
+            approved = {d.name for d in store.list_devices(approved_only=True)}
+            conn = next((v for k, v in hub.connections.items() if k in approved and v.terminal == target), None)
+            if not conn or conn.speaking is not None:
+                raise InvalidInput("终端未连接或正在播报")
+            task = asyncio.create_task(conn.speak(text))
+            conn.speaking = task
+            conn._update_mode()
+            task.add_done_callback(conn._command_done)
+            try:
+                await asyncio.wait_for(task, timeout=90)
+            except (Exception, asyncio.CancelledError):
+                raise InvalidInput("终端播报中断，未确认送达") from None
+            if target not in hub.narration.terminals or conn not in hub.connections.values():
+                raise InvalidInput("终端已断开或停用")
+            return {"terminal": target, "sent": True}
+        return await _call_async(request, store, send)
 
     @router.post("/api/admin/insights/{insight_id}/respond", include_in_schema=False)
     async def insight_respond(request: Request, insight_id: str) -> Response:

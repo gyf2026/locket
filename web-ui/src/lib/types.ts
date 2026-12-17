@@ -35,6 +35,8 @@ export interface SourceStatus {
 }
 
 export interface InputSourceStatus {
+  stored_at?: string | null;
+  transcribed_at?: string | null;
   name: string;
   kind: string;
   online: boolean;
@@ -120,6 +122,7 @@ export interface UpdateSummary {
 }
 
 export interface UpdateStatusResponse {
+  attempted_at?: string | null;
   operation?: {
     operation_id?: string;
     kind?: string;
@@ -432,6 +435,7 @@ export interface AgentSyncConfig extends SyncPolicy {
   initial_full_sync_enabled?: boolean;
   initial_sync_required?: boolean;
   initial_history_backfill_required?: boolean;
+  initial_history_backfill_completed_at?: string | null;
   initial_sync_completed_at?: string | null;
   initial_sync_scopes?: string[];
   updated_at: string | null;

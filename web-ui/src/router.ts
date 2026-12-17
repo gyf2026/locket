@@ -102,11 +102,11 @@ export function resolveLegacyHash(rawHash: string): string | null {
   if (parts[0] === "journal") {
     const v = parts[1] || "overview";
     if (v === "projects" && params.has("selected") && !params.has("id")) {
-      const next = new URLSearchParams({ tab: "handoff" });
       const selected = params.get("selected") ?? "";
-      if (/^\d+$/.test(selected)) next.set("entity_id", selected);
-      else if (selected) next.set("entity", selected);
-      return buildHash("/journal/context", next);
+      const next = new URLSearchParams();
+      if (/^(entity:)?\d+$/.test(selected)) next.set("id", selected.includes(":") ? selected : "entity:" + selected);
+      else if (selected) next.set("name", selected);
+      return buildHash("/journal/projects", next);
     }
     if (JOURNAL_VIEWS.has(v)) return null;
     if (v === "commitments") {
@@ -280,6 +280,8 @@ export function useHashRoute(): ParsedRoute {
     return parseHash(window.location.hash);
   });
   const scrollKeyRef = useRef<string | null>(null);
+  const previous = useRef(route.hash);
+  const positions = useRef(new Map<string, number>());
 
   useEffect(() => {
     const sync = () => {
@@ -289,8 +291,24 @@ export function useHashRoute(): ParsedRoute {
       }
       const next = parseHash(window.location.hash);
       const key = scrollKey(next);
-      if (scrollKeyRef.current !== null && scrollKeyRef.current !== key) {
-        window.scrollTo(0, 0);
+      if (previous.current !== next.hash) {
+        const saved = positions.current;
+        saved.set(previous.current, window.scrollY);
+        if (saved.size > 80) saved.delete(saved.keys().next().value!);
+        previous.current = next.hash;
+        const y = saved.get(next.hash);
+        if (y !== undefined || scrollKeyRef.current !== key || next.params.has("id")) {
+          window.scrollTo(0, 0);
+          if (y) {
+            const observer = new ResizeObserver(() => {
+              if (previous.current !== next.hash) return observer.disconnect();
+              window.scrollTo(0, y);
+              if (Math.abs(window.scrollY - y) < 2) observer.disconnect();
+            });
+            observer.observe(document.body);
+            window.setTimeout(() => observer.disconnect(), 1800);
+          }
+        }
       }
       scrollKeyRef.current = key;
       setRoute(next);

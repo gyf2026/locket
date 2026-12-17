@@ -455,7 +455,8 @@ export function MemoryInspectorDrawer({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-[var(--text-muted)]">
-                  {t("原始转写({0} 句)", transcript.length)}
+                  {t("整理后文字记录")} · {transcript.length} · {transcript.some(s => s.original_text)
+                    ? t("含已校对片段，未修订处保留原文") : t("当前已加载片段为原始转写")}
                 </div>
                 <Button
                   size="sm"

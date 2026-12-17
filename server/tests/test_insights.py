@@ -660,3 +660,37 @@ def test_session_task_remains_a_dialogue_until_confirmed(store):
         c.execute("UPDATE ctx_entities SET confirmed=1 WHERE id=?", (project,))
     assert len(svc.query_facts(OWNER, journal_projects=True)["hits"]) == 2
     assert all(json.loads(r[0])[0]["id"] == f"entity:{project}" for r in store._query(query, (True,) * 5))
+
+
+def test_visible_pages_and_late_recovery(store):
+    now = utcnow()
+    engine = InsightEngine(store, now_fn=lambda: now)
+    for i in range(53):
+        _insert_fact(store, ftype="todo", statement=f"领取样品{i}", state="confirmed",
+                     now=now, due_at=to_iso(now + timedelta(hours=1)))
+    _insert_fact(store, ftype="progress", statement="发布已恢复", topic_key="release", state="confirmed", now=now)
+    _insert_fact(store, ftype="blocker", statement="发布延期，需要你确认", topic_key="release",
+                 state="confirmed", now=now-timedelta(hours=1))
+    first = engine.get_insights(OWNER, overview_tz=SH, limit=50)
+    second = engine.get_insights(OWNER, overview_tz=SH, limit=50, offset=first["next_offset"])
+    assert (first["count"], first["total"], second["count"], second["next_offset"]) == (50,53,3,None)
+    assert len({r["id"] for r in first["items"]+second["items"]}) == 53
+
+
+def test_cross_project_shared_topic_and_replayed_feedback(store):
+    now = utcnow()
+    engine = InsightEngine(store, now_fn=lambda: now)
+    for name in ("Album", "Archive"):
+        project = _create_entity(store, name)
+        _insert_fact(store, ftype="blocker", statement="交付延期，需要你确认", topic_key="release",
+                     state="confirmed", entity_ids=[project], now=now)
+    visible = engine.get_insights(OWNER, overview_tz=SH)
+    assert visible["total"] == 2
+    engine.respond(OWNER, visible["items"][0]["id"], "dismiss")
+    assert engine.get_insights(OWNER, overview_tz=SH)["total"] == 1
+    _insert_fact(store, ftype="todo", statement="核对合同", state="confirmed", now=now, due_at=to_iso(now))
+    todo = next(i for i in engine.get_insights(OWNER, overview_tz=SH)["items"] if i["kind"] == "commitment_due")
+    engine.respond(OWNER, todo["id"], "dismiss")
+    _insert_fact(store, ftype="todo", statement="核对合同", state="confirmed", now=now + timedelta(seconds=1),
+                 due_at=to_iso(now))
+    assert engine.get_insights(OWNER, overview_tz=SH)["total"] == 1

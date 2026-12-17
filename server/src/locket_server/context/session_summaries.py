@@ -49,7 +49,7 @@ def summary_text(value: str) -> str:
 def _write_summary(chat: ChatClient, title: str, report: str, now: datetime, guidance: str = "") -> tuple[str, str, str]:
     try:
         reply = chat.chat([
-            {"role": "system", "content": PROMPT + ("\n" + guidance if guidance else "")},
+            {"role": "system", "content": PROMPT + "本人视角用我，保留引文、Agent 与他人身份。" + ("\n" + guidance if guidance else "")},
             {"role": "user", "content": json.dumps({
                 "title": sanitize_text(title)[0], "report": sanitize_text(report[:12000])[0],
             }, ensure_ascii=False)},
@@ -63,6 +63,13 @@ def _write_summary(chat: ChatClient, title: str, report: str, now: datetime, gui
     except LLMError:
         log.warning("整理 Agent 摘要时模型调用失败")
     return "", "", to_iso(now + timedelta(minutes=30))
+
+
+def save_batch_summary(c, mid, session_id, topic, summary):
+    """Fill a missing digest in the same transaction as its extracted facts."""
+    if topic and summary and not STRUCTURED_LABEL.search(topic + summary):
+        c.execute("UPDATE ctx_agent_report_summaries SET topic=?,summary=?,retry_at='' "
+                  "WHERE material_id=? AND session_id=? AND summary=''", (topic, summary, mid, session_id))
 
 
 def organize_session_summaries(store: Store, chat: ChatClient, now: datetime) -> None:

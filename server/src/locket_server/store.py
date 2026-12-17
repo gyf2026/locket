@@ -3301,14 +3301,14 @@ class Store:
             )
         return secret
 
-    def claim_desktop_pairing_link(self, secret: str) -> dict[str, Any] | None:
+    def claim_desktop_pairing_link(self, secret: str, *, phone: bool = False) -> dict[str, Any] | None:
         """一次性认领桌面录音客户端配对链接；校验通过后立即删除记录。"""
         now = to_iso(utcnow())
         key = _hash_token(secret)
         with self._tx() as c:
             c.execute("DELETE FROM desktop_pairing_links WHERE expires_at <= ?", (now,))
             row = c.execute("SELECT * FROM desktop_pairing_links WHERE hash = ?", (key,)).fetchone()
-            if row is None:
+            if row is None or (row["platform"] == "phone") != phone:
                 return None
             c.execute("DELETE FROM desktop_pairing_links WHERE hash = ?", (key,))
         return {
@@ -3331,7 +3331,9 @@ class Store:
         require_token: bool,
         created_by: str,
     ) -> dict[str, Any]:
-        token_name = self.free_token_name(f"{platform}-{name}" if name else platform)
+        prefix = name if platform == "phone" and name.startswith("phone") else (
+            f"{platform}-{name}" if name else platform)
+        token_name = self.free_token_name(prefix)
         token = self.add_token(token_name, ["transcript:write"], client=platform, via=via, created_by=created_by,
                                display_name=name or None)
         try:

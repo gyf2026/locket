@@ -1,6 +1,9 @@
 // Mode-specific strings for Console ("控制台").
 // Wave 2 workers may add Console-only keys here.
 export const CONSOLE_UI: Record<string, string> = {
+  "整理间隔": "Organization interval",
+  "播报终端": "Playback device",
+  "索引": "Index",
   "选择整理规则的应用范围": "Where should these rules apply?",
   "仅应用于后续的整理": "Apply only to future organization",
   "重新整理历史材料，并应用于后续材料整理": "Reorganize past materials and apply to future organization",

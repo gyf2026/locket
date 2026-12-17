@@ -465,7 +465,11 @@ locket inputs grant <来源ID> <Agent名称> none
 - `scenes` 可组合 `agent`、`companion`（核心）、`meetings`（转写）、`conversation`（设备输入和转写）和 `library`（图片目录元数据）。旧配置的 `["auto"]` 按已有配置识别输入。
 - `disabled` 在 `/features` 和 `/features/prepare` 中排除场景或 auto 默认项，取值范围同 `enabled`。显式启用和必要依赖优先。控制台新选场景会移除对应推荐项的关闭记录。
 - `enabled` 可选 `transcription`、`mic`、`devices`、`voiceprint`、`images`。麦克风和设备输入依赖转写。移除某个场景仍保留其他场景或手动选择需要的组件。
-- 记忆仓库使用 `GET /api/admin/context/facts?view=projects` 在分页前筛选项目事实，排除仅来自会话的未确认操作类项目。`GET /api/admin/insights?view=overview` 在依据鉴权后筛选、去重，再按 limit 截取，detail 为可读提示。省略 view 保留原查询行为。
+- 本人调用 `POST /api/admin/phone` 生成 `/record#pair=…`，10 分钟内手机以 `POST /api/recordings/phone` 和 JSON 字段 secret 一次兑换 recording_token，权限为 transcript:write。失效返回 404。本人以 `POST /api/admin/phone/cancel` 和 secret 取消未兑换链接。已兑换及历史令牌在设备列表中撤销。
+- `GET /api/admin/search/sources?q=…&limit=15&offset=0` 返回 items 和 has_more。非受限且拥有全部事实类别读取权限的管理员可查原始材料，敏感材料另需相应授权。本人还可查已启用图片来源的当前事件。记忆及转写仍用 /search。
+- 会话上报 turn 可带 trigger=scheduled 标明定时任务。普通对话的定时补传省略该字段。项目详情按授权附上 body 和同一轮的 reports 标识。
+- `POST /api/admin/narrate/device` 接收 terminal 和 text，仅本人可向已启用、已批准并在线的 ESP32 发送。sent 表示发送完成，听音效果需在目标终端核对。
+- 记忆仓库使用 `GET /api/admin/context/facts?view=projects` 在分页前筛选项目事实，排除仅来自会话的未确认操作类项目。`GET /api/admin/insights?view=overview` 在依据鉴权后筛选、去重，再按 limit 截取，detail 为可读提示。limit 默认 10，限制在 1 到 50，概要卡片请求 3 条。功能开启时 count 为本次返回条数，total 为当前可见总数，next_offset 为下次请求的 offset，末页为 null。省略 view 保留原查询行为。
 - `insights` 为独立布尔开关，旧配置默认开启。关闭时 HTTP 和 stdio 的工具列表及 `allowed_tools` 移除洞察工具，已有连接再次调用返回 `feature_disabled`，交接省略 `clues`。管理端查询洞察返回 `available=false` 和空列表。重新开启后按当前授权读取，保留原反馈。仅切换洞察无需重启。
 - `narrators` 默认空，支持 `desktop`（本人控制台）及设备列表返回的 `esp32:<设备ID>`。只有选择讲述通道才启用 TTS，首次请求按需加载。同一合成配置下，增减通道复用实例。关闭最后一个通道后，在途任务结束时释放实例，撤权通道不再收到结果。本人通过 `POST /api/admin/narrate` 提交 `{"text":"你好"}`，需启用 desktop，文本限 1 至 500 字，返回 `wav` 字段为 Base64 编码的 WAV。
 
@@ -495,4 +499,5 @@ uv run --no-sync locket model-routes --probe organize
 - 语义检索开关仅控制是否使用模型。控制台应用推荐配置时会准备已启用的检索模型。指定 `[search].model_dir` 时使用本地绝对路径，目录包含独立的 `model.onnx` 和 `tokenizer.json`。CPU 编码器接收 int64 的 `input_ids`，可另接收 `attention_mask` 和 `token_type_ids`。首个输出为批量句向量或逐词元向量，后者按掩码平均。最多 256 个词元。
 - 先运行 `locket prepare-search <候选模型目录>` 验证并预建索引。该命令不会更改运行配置。修改目录并重启后切换，恢复原设置并重启可复用原索引。两个模型的索引会分别占用磁盘。配置错误时用关键词检索，模型不会自动上传或下载。
 - 本地转写可将 `[asr].model` 设置为兼容 faster-whisper 的本地目录绝对路径。声纹和语音合成可通过 `[speaker].model_url` 和 `[tts].model_url` 指定本地 sherpa-onnx 声纹文件与 VITS 目录。更换声纹模型可能需要重新登记。transcription 依赖 voiceprint，包含 mic、devices 间接选择的转写。转写启用期间 POST /api/admin/speaker 不接受 enabled=false。本人启用声纹组件时在后台准备所需模型。已有文件会复用，指定的本地路径缺失时不自动替换。GET /api/admin/features 的 components.voiceprint.model_state 为 missing、downloading、ready、local_missing 或 failed。本人可对已启用的 speaker 传 background=true 补齐缺失模型，下载失败可同步重试。接口为本人专用的 `POST /api/admin/audio_model/download`，参数 `kind` 为 `speaker` 或 `tts`。下载 TTS 模型需选择本地合成且已启用至少一个讲述通道。请使用可信模型并核对许可。
-- 数据库版本 36。旧程序可能无法正确识别新数据库。升级前停止其他版本的服务和本地 MCP 进程并备份。跨数据库版本回退时保留当前库，在新目录使用匹配版本的程序和升级前快照恢复。加密快照需要 SQLCipher 驱动和原始 `.dbkey`，恢复时可放在快照所在目录，或使用原数据目录下的 `backups/` 布局。密钥应单独保管。
+- 可在 [llm] 或 [routes.organize] 指定 context_window 和 output_tokens，单位为令牌。0 使用保守估算。整理器按路由预算和条数限制组批，超限可回退单条。
+- 数据库版本 37。旧程序可能无法正确识别新数据库。升级前停止其他版本的服务和本地 MCP 进程并备份。跨数据库版本回退时保留当前库，在新目录使用匹配版本的程序和升级前快照恢复。加密快照需要 SQLCipher 驱动和原始 `.dbkey`，恢复时可放在快照所在目录，或使用原数据目录下的 `backups/` 布局。密钥应单独保管。

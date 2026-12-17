@@ -494,3 +494,77 @@ def test_turn_with_work_fact_keeps_user_input_private_from_work_only_reader(svc)
     evidence = svc.get_evidence(reader, result["material_id"])
     assert evidence["redacted"] and not evidence["snippets"] and "body" not in evidence
     assert "晚饭后" in svc.get_evidence(A, result["material_id"])["body"]
+
+
+@pytest.mark.parametrize("bad", [None, "missing", "duplicate", "cross"])
+def test_batch_isolates_invalid_rows(svc, bad):
+    for n in range(5):
+        svc.report(A, text=f"需要核对第{n}项", session_id="batch", report_kind="conversation")
+    rows = svc.repo.q("SELECT id, body FROM ctx_materials ORDER BY id")
+    results = [{"material_id": r["id"], "items": [
+        {"type": "todo", "statement": r["body"], "snippet": r["body"]}]} for r in rows]
+    if bad == "missing":
+        results.pop()
+    if bad == "duplicate":
+        results.append(results[-1])
+    if bad == "cross":
+        results[-1]["items"][0]["snippet"] = rows[0]["body"]
+
+    class BatchChat(FakeChat):
+        def chat(self, messages, tools=None):
+            self.payload = {"results": results} if not self.calls else {"items": []}
+            return super().chat(messages)
+    chat = BatchChat(None)
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 5
+    assert len(chat.calls) == (2 if bad else 1)
+    evidence = svc.repo.q("SELECT m.body, e.snippet FROM ctx_evidence e JOIN ctx_materials m ON m.id=e.material_id")
+    assert len(evidence) == (4 if bad else 5)
+    assert all(r["body"] == r["snippet"] for r in evidence)
+
+
+def test_batch_closes_over_current_token_and_session(svc):
+    token = svc.store.add_token("batch-agent", ["memory:write", "commitments:write"])
+    principal = svc.store.verify_token(token)
+    for n in range(2):
+        svc.report(principal, text=f"我要核对第{n}项", session_id="batch", report_kind="conversation")
+    rows = svc.repo.q("SELECT id, body FROM ctx_materials")
+    class RevokingChat(FakeChat):
+        def chat(self, messages, tools=None):
+            svc.store.revoke_token("batch-agent")
+            return super().chat(messages)
+    chat = RevokingChat({"results": [{"material_id": r["id"], "items": [
+        {"type": "todo", "statement": r["body"], "snippet": r["body"]}]} for r in rows]})
+    assert ContextOrganizer(svc, chat).run_once()["failed"] == 2
+    assert not svc.repo.q("SELECT id FROM ctx_facts")
+
+
+@pytest.mark.parametrize(("window", "expected"), [(4096, 100), (1048576, 20)])
+def test_window_budget_and_evidence_over_100_inputs(svc, window, expected):
+    import re
+    for n in range(100):
+        svc.report(A, text=f"check item {n:03d}", session_id="benchmark", report_kind="conversation")
+    class Echo(FakeChat):
+        context_window = window
+        def chat(self, messages, tools=None):
+            content = messages[-1]["content"]
+            def fact(text):
+                return {"type": "todo", "statement": text, "snippet": text}
+            if '[{"material_id":' in content:
+                rows = json.loads(content[content.index('[{"material_id":'):])
+                self.payload = {"results": [
+                    {"material_id": row["material_id"], "items": [fact(row["body"])],
+                     "conversation": {"topic": "Check", "summary": row["body"], "snippet": row["body"]}}
+                    for row in rows]}
+            else:
+                self.payload = {"items": [fact(re.search(r"check item [0-9]+", content)[0])]}
+            return super().chat(messages)
+    chat = Echo(None)
+    org = ContextOrganizer(svc, chat)
+    for _ in range(20):
+        assert org.run_once()["organized"] == 5
+    assert len(chat.calls) == expected
+    evidence = svc.repo.q("SELECT m.body, e.snippet FROM ctx_evidence e JOIN ctx_materials m ON m.id=e.material_id")
+    assert len(evidence) == 100
+    assert all(r["body"] == r["snippet"] for r in evidence)
+    if expected == 20:
+        assert len(svc.repo.q("SELECT 1 FROM ctx_agent_report_summaries WHERE summary<>''")) == 100

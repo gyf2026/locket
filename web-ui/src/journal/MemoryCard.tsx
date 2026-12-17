@@ -298,7 +298,9 @@ export function MemoryCard({
               {title}
             </h3>
           )}
-          {isAgent ? <AgentSummary summary={bodyText} /> : bodyText && (
+          {isAgent ? <AgentSummary summary={bodyText} /> : isTranscriptCapable && bodyText ? (
+            <button type="button" className="block whitespace-pre-wrap wrap-anywhere text-left text-sm leading-relaxed hover:underline" onClick={() => onInspect(item, "transcript")}>{bodyText}</button>
+          ) : bodyText && (
             <div className="space-y-1">
               <p
                 className={`m-0 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-[var(--text-primary)]/95 ${

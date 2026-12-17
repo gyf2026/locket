@@ -178,7 +178,7 @@ Narration defaults to off. Enable the console or individual approved ESP32 devic
 
 - **Safe startup defaults**: `sources.mic.auto_start` and eager ASR download are disabled by default so starting Locket won't open your mic or download large models unexpectedly. When ready for local transcription, select and download **SenseVoiceSmall-int8** or a **Whisper** model on the **Speech Recognition** page (or set `HF_ENDPOINT=https://hf-mirror.com` in mainland China).
 - **Enable organization and Q&A.** In Organization settings, choose an organizing model such as GLM, DeepSeek, OpenAI, OpenRouter, or local Ollama. For a cloud provider, review the data disclosure prompt. When running the server by hand on a headless host, use `uv run --no-sync locket serve --no-browser`.
-- **Voiceprints**: Enroll general or device-specific samples on the **Voiceprint** page. Pause any input or all inputs anytime from the top bar.
+- **Voiceprints**: Enroll samples on the **Voiceprint** page. Matching checks compatible samples across the same backend, starting with the recording device. Close matches between different people stay anonymous. Pause any input or all inputs anytime from the top bar.
 
 ## Long-term Profile, Recent Focus, and Memory Rules
 
@@ -244,7 +244,8 @@ Without a browser (e.g., Docker), manage connections via CLI (`docker compose ex
 
 Open **Features → Terminals** in the console:
 
-- **Add Phone**: configure HTTPS access, scan the QR code in a mobile browser, and start and stop recording on the phone.
+- **Add Phone**: configure HTTPS access and scan the single-use QR code within ten minutes. Remove a paired phone from the device list to revoke access. Older token links remain reusable until revoked.
+- **Journal search**: enter a keyword in the command palette and press Enter to search facts, memories, transcripts, raw materials and enabled source records you can access. Open a recording summary to read corrections alongside the original transcript.
 - **Add Xiaozhi.** Enable device input and pair via the setup URL or LAN activation code. Spoken answers require read access, a configured Q&A model and narration enabled for that device.
 - **Add ESP32**: flash the [Xiaozhi Cube ESP32-S3 16 MB recording firmware](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/), monitor connection status and segment upload state in the console, and configure device offline cache limits (`ESP32_CACHE_MAX_MINUTES`).
 - **Custom Audio**: stream 16 kHz, 16-bit mono PCM to `/ws/audio` with a write-scoped token.

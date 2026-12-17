@@ -60,7 +60,7 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
           type: factType,
           statement: trimmed,
           entities: entList,
-          due_at: dueAt.trim() || undefined,
+          due_at: factType === "todo" ? dueAt.trim() || undefined : undefined,
           sensitivity: sens,
         });
         toast(t("已添加事实"));

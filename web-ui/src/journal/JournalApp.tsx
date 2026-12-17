@@ -1,3 +1,4 @@
+import { JournalSearch } from "./JournalSearch";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { KeepAlive } from "../components/KeepAlive";
@@ -130,6 +131,7 @@ export function JournalApp({
   const renderView = (view: string, r: ParsedRoute) => {
     switch (view) {
       case "timeline":
+        if (r.params.get("global") === "1") return <JournalSearch key={r.hash} params={r.params} openMemory={openMemory} />;
         if (["manage", "enroll", "failures"].some((key) => r.params.get(key) === "1")) return <TimelineView
           key={timelineKey(r)}
           openTranscript={r.params.get("section") === "transcript"}

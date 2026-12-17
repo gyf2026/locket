@@ -15,7 +15,7 @@ import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import {
-  factDisplayText, factHash, FOCUS_PATH, journalEntryId, memoryPreview, memoryTone, PROJECTS_HASH, projectUpdateEntryId, recordingHeading, TRANSCRIPT_HASH,
+  factDisplayText, FOCUS_PATH, journalEntryId, memoryPreview, memoryTone, PROJECTS_HASH, projectUpdateEntryId, recordingHeading, TRANSCRIPT_HASH,
   type FocusItem, type InspectMemory, type JournalFact, type OpenMemory,
 } from "./journalContent";
 
@@ -23,6 +23,7 @@ interface OverviewItem {
   id: string;
   title: string;
   kind: string;
+  projectId?: string;
   legacyId?: string;
   recordingDevice?: string;
   excerpt?: string;
@@ -93,16 +94,16 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       id: projectUpdateEntryId(item.report_id, item.memory_id),
       legacyId: `focus:${item.project_id}:${item.report_id}`,
       kind: "project",
+      projectId: item.journal_project_id ?? String(item.project_id),
       title: item.project,
       excerpt: item.summary,
       time: item.occurred_at,
       source: item.source,
-      open: () => navigateTo(`${PROJECTS_HASH}?${new URLSearchParams({ id: item.journal_project_id ?? String(item.project_id) })}`),
+      open: () => navigateTo(`${PROJECTS_HASH}?${new URLSearchParams({ id: item.journal_project_id ?? String(item.project_id), report: "w:" + item.report_id })}`),
     })),
     ...(data.projectFacts ?? []).flatMap((item) => {
-      const project = item.entities.find((entity) => entity.kind === "project");
-      if (!project) return [];
-      return [{
+      return item.entities.filter(entity => entity.kind === "project").map(project => ({
+        projectId: `entity:${project.id}`,
         id: `fact:${item.id}`,
         kind: "project",
         title: project.name,
@@ -110,8 +111,8 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
         time: item.event_at,
         note: item.type === "blocker" ? { label: t("阻塞"), tone: "warn" as const }
           : item.type === "decision" ? { label: t("决定"), tone: "accent" as const } : undefined,
-        open: () => navigateTo(factHash(item.id)),
-      }];
+        open: () => navigateTo(`${PROJECTS_HASH}?id=entity:${project.id}&report=fact:${item.id}`),
+      }));
     }),
   ].sort((a, b) => b.time.localeCompare(a.time));
   const summaryItems = (data.summaries ?? []).map((item): OverviewItem => {
@@ -129,7 +130,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
   const visible = (items: OverviewItem[]) => items.filter((item) => !isHidden(item.id) && !(item.legacyId && isHidden(item.legacyId)));
   const newestProjects = new Map<string, OverviewItem>();
   for (const item of visible(projectItems)) {
-    const key = item.title.normalize("NFKC").trim().toLowerCase();
+    const key = item.projectId ?? item.id;
     if (!newestProjects.has(key)) newestProjects.set(key, item);
   }
 
@@ -139,7 +140,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     return (
       <li className={`flex min-w-0 items-start gap-2 pr-2 ${activity
         ? "rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-        : "border-b border-[var(--border-hairline)] last:border-b-0"}`} key={item.id}>
+        : "border-b border-[var(--border-hairline)] last:border-b-0"}`} key={item.projectId ? item.projectId + ":" + item.id : item.id}>
         <button type="button" onClick={item.open} title={title}
           className={`block min-w-0 flex-1 cursor-pointer rounded-lg transition-colors hover:bg-[var(--bg-secondary)] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${activity ? "p-3" : "px-2 py-2.5"}`}>
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">

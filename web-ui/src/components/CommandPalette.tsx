@@ -36,6 +36,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
   const consoleMode = window.location.hash.startsWith("#/console/");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<PaletteHit[]>([]);
+  const [failed, setFailed] = useState(false);
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -126,6 +127,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
 
   useEffect(() => {
     if (!open) return;
+    setFailed(false);
     const trimmed = query.trim();
     if (consoleMode || trimmed.length < 2) {
       setHits([]);
@@ -141,7 +143,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
         );
         if (!cancelled) setHits(res.hits || []);
       } catch {
-        if (!cancelled) setHits([]);
+        if (!cancelled) { setHits([]); setFailed(true); }
       } finally {
         if (!cancelled) setSearching(false);
       }
@@ -177,7 +179,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
     if (consoleMode) {
       if (trimmed && filteredCommands[0]) go(filteredCommands[0].hash);
     } else if (trimmed) {
-      go(`#/journal/context?${new URLSearchParams({ tab: "facts", q: trimmed })}`);
+      go(`#/journal/timeline?${new URLSearchParams({ global: "1", q: trimmed })}`);
     } else if (filteredCommands[0]) {
       go(filteredCommands[0].hash);
     }
@@ -236,7 +238,7 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
           {!consoleMode && query.trim() && (
             <button
               type="button"
-              onClick={() => go(`#/journal/context?${new URLSearchParams({ tab: "facts", q: query.trim() })}`)}
+              onClick={() => go(`#/journal/timeline?${new URLSearchParams({ global: "1", q: query.trim() })}`)}
               className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--bg-secondary)] cursor-pointer"
             >
               <span className="flex items-center gap-2.5">
@@ -247,10 +249,11 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
             </button>
           )}
 
+          {failed && <p role="alert">{lang === "en" ? "Fact preview failed" : "事实预览加载失败"}</p>}
           {(hits.length > 0 || searching) && (
             <div>
               <div className="px-3 py-1 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                {t("搜索记忆")} {searching ? `· ${t("读取中…")}` : ""}
+                {lang === "en" ? "Fact preview" : "事实预览"} {searching ? `· ${t("读取中…")}` : ""}
               </div>
               <div className="space-y-0.5">
                 {hits.map((item) => (

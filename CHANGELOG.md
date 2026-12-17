@@ -4,6 +4,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.21] - 2026-12-18
+
+- Protect archive previews, unsaved configuration, recording retention and deadlines against unintended writes.
+- Match speaker samples across devices on the same backend. New phone QR codes expire after ten minutes and work once.
+- Read project and conversation turns, open corrected transcripts from recording summaries, and search original materials alongside facts and transcripts.
+- Page through actionable reminders and reconcile related facts by occurrence time. Group compatible short reports into one extraction request with separate evidence checks.
+- Distinguish failed checks from empty results and send speech tests to a selected playback device.
+
 ## [1.7.20] - 2026-12-17
 
 - Component switches show whether each feature is enabled and which features the selected scenarios recommend. Turning off transcription asks for confirmation when it would also disable audio inputs.

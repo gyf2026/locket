@@ -5,6 +5,7 @@ import json
 from collections import Counter
 from typing import Any
 
+from .current_items import projection
 from .journal_visibility import FACT_ID, TASK_FIELDS, TASK_ID, task_pairs
 from .service import InvalidInput, MemoryService
 from .store import Principal, commitment_key
@@ -58,7 +59,11 @@ def list_tasks(service: MemoryService, p: Principal, limit: int, offset: int, *,
         " FROM ctx_facts f LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id=f.id"
         f" WHERE f.type=? AND f.state=? AND {where}",
         ("todo" if category == "my_todos" else "commitment", "done" if done else "confirmed", *args))
+    with service.store._lock:
+        outdated = projection(service.store._conn, service.context.visibility(p))[1] if not done else set()
     for r in rows:
+        if r["id"] in outdated:
+            continue
         key = f"fact:{r['id']}"
         text = r["summary"] or r["statement"]
         items[key] = dict(id=key, text=text, at=r["event_at"], due=r["due_at"], fact_id=r["id"],

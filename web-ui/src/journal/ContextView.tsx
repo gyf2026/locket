@@ -1,3 +1,5 @@
+import { TurnReading } from "./TurnReading";
+import { duePatch } from "../lib/editSafety";
 import { MaterialFailures } from "./MaterialFailures";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -1000,7 +1002,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     setEditStatement(fact.statement);
     setEditPerson(fact.entities.find((entity) => entity.kind === "person")?.name ?? "");
     setEditState(fact.state);
-    setEditDueAt(fact.due_at ? fact.due_at.slice(0, 16) : "");
+    setEditDueAt(fact.due_at || "");
     setEditSensitive(fact.sensitivity === "sensitive");
     setEditReason("");
   };
@@ -1014,7 +1016,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         person_name: fact.type === "note" && fact.entities.filter((entity) => entity.kind === "person").length === 1
           ? editPerson.trim() || undefined : undefined,
         state: editState !== fact.state ? editState : undefined,
-        due_at: editDueAt.trim() ? editDueAt.trim() : fact.due_at ? "" : undefined,
+        due_at: duePatch(fact.due_at, editDueAt),
         sensitivity: editSensitive ? "sensitive" : "normal",
         reason: editReason.trim(),
       });
@@ -1376,7 +1378,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                           </span>
                           {ev.sensitivity === "sensitive" && <Badge tone="warn">{t("敏感")}</Badge>}
                         </div>
-                        <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">{ev.body}</div>
+                        <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]"><TurnReading body={ev.body} /></div>
                       </>
                     ) : evidenceError[mid] ? (
                       <div className="flex flex-wrap items-center gap-2 text-[var(--bad-fg)]">

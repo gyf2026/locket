@@ -47,7 +47,10 @@ class OpenAICompatClient:
         api_key: str | Callable[[], str | None] | None = None,
         client: httpx.Client | None = None,
         timeout_s: float = 120.0,
+        context_window: int = 0, output_tokens: int = 0,
     ) -> None:
+        self.context_window = context_window
+        self.output_tokens = output_tokens
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._api_key = api_key
@@ -202,4 +205,5 @@ def build_chat_client(cfg: Config) -> ChatClient | None:
     check_consent(cfg)
     if not cfg.llm.enabled:
         return None
-    return OpenAICompatClient(cfg.llm.base_url, cfg.llm.model, api_key=cfg.llm.api_key)
+    return OpenAICompatClient(cfg.llm.base_url, cfg.llm.model, api_key=cfg.llm.api_key,
+                              context_window=cfg.llm.context_window, output_tokens=cfg.llm.output_tokens)

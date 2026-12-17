@@ -1,3 +1,4 @@
+import { TurnReading } from "./TurnReading";
 import { useEffect, useState } from "react";
 import { ArrowRight, FolderGit2, GitMerge, GripVertical, Pencil, RefreshCw } from "lucide-react";
 import { Badge } from "../components/Badge";
@@ -29,6 +30,8 @@ interface Project {
 }
 
 interface Report {
+  body?: string;
+  reports?: string[];
   id: string;
   fact_id: number | null;
   memory_id: string | null;
@@ -217,7 +220,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
   const { isHidden } = useMemoryVisibility();
   const [projects, setProjects] = useState<Project[]>([]);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
-  const [page, setPage] = useState(0);
+  const [page] = useState(() => Math.max(0, Number(new URLSearchParams(window.location.hash.split("?")[1]).get("page")) || 0));
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -237,12 +240,22 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
           id: projectId, limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE),
         })}`, signal).then((data) => { if (!signal.aborted) setDetail(data); })
       : apiGet<{ items: Project[] }>(PROJECTS_API, signal)
-          .then((data) => { if (!signal.aborted) setProjects(data.items); });
+          .then((data) => { if (signal.aborted) return;
+            const name = new URLSearchParams(window.location.hash.split("?")[1]).get("name");
+            const matches = data.items.filter(item => item.name === name);
+            if (matches.length === 1) navigateTo(projectHash(matches[0].id));
+            else setProjects(matches.length ? matches : data.items); });
     request.catch(() => { if (!signal.aborted) setFailed(true); })
       .finally(() => { if (!signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [active, attempt, page, projectId, refreshSignal]);
 
+  const targetReport = new URLSearchParams(window.location.hash.split("?")[1]).get("report");
+  useEffect(() => {
+    if (!active || loading || !targetReport || !detail) return;
+    const entry = detail.items.find(item => item.id === targetReport || item.reports?.includes(targetReport));
+    if (entry) document.getElementById(entry.id)?.scrollIntoView({block: "center"});
+  }, [active, loading, targetReport, detail]);
   const visible = projects.filter((item) => !isHidden(`project:${item.id}`));
   const timeline = detail?.items.filter((item) => !isHidden(reportKey(item))) ?? [];
   function finishMerge(id: string) {
@@ -264,9 +277,10 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
         {detail && !loading && !failed && <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
           <Pencil className="h-4 w-4" aria-hidden="true" />{t("重命名项目")}
         </Button>}
+        {projectId.startsWith("entity:") && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/context?tab=handoff&entity_id=" + projectId.slice(7))}>{t("项目交接")}</Button>}
         <Button size="sm" variant="ghost" onClick={() => navigateTo(PROJECTS_HASH)}>{t("返回项目列表")}</Button>
       </div>
-        : <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/context?tab=handoff")}>{t("项目交接")}</Button>}
+        : null}
     </header>
     {failed ? <Banner tone="warn" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
       <RefreshCw className="h-4 w-4" aria-hidden="true" />{t("重试")}
@@ -276,6 +290,8 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
       <Card title={t("Agent 最近上报")}>
         <ClientReports clients={detail.clients.filter((item) => !isHidden(reportKey(item)))} />
       </Card>
+      {targetReport && !timeline.some(item => item.id === targetReport || item.reports?.includes(targetReport)) &&
+        <Banner tone="warn">{lang === "en" ? "This entry is not visible on this page." : "本页未找到该轮记录，可能位于其他页、已隐藏或无权查看。"}</Banner>}
       {timeline.length ? <TimelineRail entries={timeline} render={(item) => (
         <Card title={item.source || t("项目")} actions={<>
           <Badge tone="cloud">{t("项目")}</Badge>
@@ -283,19 +299,25 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
           {item.memory_id && <Button size="sm" variant="ghost" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}
           <HideMemoryButton id={reportKey(item)} label={item.source || detail.name} />
         </>}>
-          <AgentSummary summary={item.summary} />
+          <div id={item.id} className={targetReport && (item.reports?.includes(targetReport) || item.id === targetReport) ? "rounded-lg p-2 ring-2 ring-[var(--accent)]" : ""}>
+            <TurnReading body={item.body} summary={item.summary} />
+          </div>
         </Card>
       )} /> : <EmptyState title={t("没有匹配的记录")} />}
       {(page > 0 || detail.has_more) && <div className="flex justify-end gap-2">
-        <Button size="sm" disabled={!page} onClick={() => setPage((n) => n - 1)}>{t("上一页")}</Button>
-        <Button size="sm" disabled={!detail.has_more} onClick={() => setPage((n) => n + 1)}>{t("下一页")}</Button>
+        <Button size="sm" disabled={!page} onClick={() => navigateTo(projectHash(projectId) + "&page=" + (page - 1))}>{t("上一页")}</Button>
+        <Button size="sm" disabled={!detail.has_more} onClick={() => navigateTo(projectHash(projectId) + "&page=" + (page + 1))}>{t("下一页")}</Button>
       </div>}
     </> : visible.length ? <>
       {visible.length > 1 && <p className="m-0 text-sm text-[var(--text-muted)]">
         {t("把项目拖到要保留的项目上，或点击「合并项目」。")}
       </p>}
       <div className="space-y-3">
-        {visible.map((item) => <div key={item.id} draggable={visible.length > 1}
+        {visible.map((item) => <div key={item.id}
+          onClick={event => {
+            if ((event.target as HTMLElement).closest("button,a,[draggable],input,summary") || window.getSelection()?.toString()) return;
+            navigateTo(projectHash(item.id));
+          }}
           className={`rounded-xl ${dragTarget === item.id ? "outline-2 outline-offset-2 outline-[var(--accent)]" : ""}`}
           onDragStart={(event) => {
             event.dataTransfer.effectAllowed = "move";
@@ -323,11 +345,11 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
             }
           }}>
           <Card title={<span className="flex items-center gap-2">
-            {visible.length > 1 && <span className="cursor-grab text-[var(--text-muted)] active:cursor-grabbing"
+            {visible.length > 1 && <span draggable className="cursor-grab text-[var(--text-muted)] active:cursor-grabbing"
               aria-hidden="true">
               <GripVertical className="h-4 w-4" />
             </span>}
-            {item.name}
+            <a href={projectHash(item.id)} className="hover:underline">{item.name}</a>
           </span>} actions={<>
             {!item.id.startsWith("entity:") && <Badge>{t("历史工作项目")}</Badge>}
             {visible.length > 1 && <Button size="sm" variant="ghost" onClick={() => setMerge({ source: item.id, target: "" })}>

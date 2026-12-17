@@ -323,11 +323,21 @@ def desktop_recording_router(
                 return Response(status_code=409)
         return Response(status_code=204)
 
-    @router.post("/api/recordings/pair/{secret}", include_in_schema=False)
-    async def claim_desktop_pairing(secret: str) -> Response:
+    @router.post("/api/recordings/phone", include_in_schema=False)
+    async def claim_phone(payload: dict) -> Response:
+        secret = str(payload.get("secret", ""))
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,80}", secret):
             return _recording_error(404, "pairing_expired")
-        claimed = await asyncio.to_thread(store.claim_desktop_pairing_link, secret)
+        return await claim_desktop_pairing(secret, phone=True)
+
+    @router.post("/api/recordings/pair/{secret}", include_in_schema=False)
+    async def claim_desktop(secret: str) -> Response:
+        return await claim_desktop_pairing(secret, phone=False)
+
+    async def claim_desktop_pairing(secret: str, *, phone: bool) -> Response:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,80}", secret):
+            return _recording_error(404, "pairing_expired")
+        claimed = await asyncio.to_thread(store.claim_desktop_pairing_link, secret, phone=phone)
         if claimed is None:
             return _recording_error(404, "pairing_expired")
         try:
