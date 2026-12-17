@@ -1,0 +1,159 @@
+--- a/main/ota.cc
++++ b/main/ota.cc
+@@ -16,7 +16,8 @@
+ 
+ #include <sdkconfig.h>
+ #if CONFIG_BOARD_TYPE_XINGZHI_CUBE_1_54TFT_WIFI
+-#include <esp_netif.h>
++#include <lwip/netdb.h>
++#include <esp_tls_errors.h>
+ #include <lwip/dns.h>
+ #include <lwip/tcpip.h>
+ #include <string_view>
+@@ -31,47 +32,67 @@
+ 
+ #if CONFIG_BOARD_TYPE_XINGZHI_CUBE_1_54TFT_WIFI
+ namespace {
+-void PrepareFunnelDns(std::string_view url) {
++bool PublicAnswer(const std::string& host) {
++    addrinfo hints{};
++    hints.ai_family = AF_INET;
++    hints.ai_socktype = SOCK_STREAM;
++    addrinfo* result = nullptr;
++    if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result) return false;
++    const uint32_t ip = ntohl(reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr.s_addr);
++    freeaddrinfo(result);
++    const auto first = ip >> 24;
++    return first && first != 10 && first != 127 && first < 224 &&
++           (ip >> 22) != 0x191 && (ip >> 16) != 0xa9fe &&
++           (ip >> 20) != 0xac1 && (ip >> 16) != 0xc0a8;
++}
++
++struct Resolvers {
++    ip_addr_t servers[DNS_MAX_SERVERS]{};
++    bool Apply() {
++        return tcpip_callback_wait([](void* context) {
++            auto& config = *static_cast<Resolvers*>(context);
++            for (int i = 0; i < DNS_MAX_SERVERS; ++i) dns_setserver(i, &config.servers[i]);
++            dns_clear_cache();
++        }, this) == ERR_OK;
++    }
++};
++}  // namespace
++
++bool Ota::PrepareFunnelDns(std::string_view url) {
+     constexpr std::string_view https = "https://";
+-    if (!url.starts_with(https)) {
+-        return;
+-    }
+-    const auto target = url.substr(https.size());
++    if (!url.starts_with(https)) return true;
++    auto target = url.substr(https.size());
+     const auto slash = target.find('/');
+-    if (slash == std::string_view::npos || !target.substr(slash).starts_with("/xiaozhi/")) {
+-        return;
+-    }
++    if (slash == target.npos || !target.substr(slash).starts_with("/xiaozhi/")) return true;
+     const auto authority = target.substr(0, slash);
+-    const auto host = authority.substr(0, authority.find(':'));
+-    if (!host.ends_with(".ts.net") || host.find('@') != std::string_view::npos) {
+-        return;
+-    }
+-
+-    auto* station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+-    esp_netif_ip_info_t ip{};
+-    if (!station || esp_netif_get_ip_info(station, &ip) != ESP_OK ||
+-        ip.gw.addr != ESP_IP4TOADDR(192, 168, 137, 1)) {
+-        return;
+-    }
+-    esp_netif_dns_info_t current{};
+-    if (esp_netif_get_dns_info(station, ESP_NETIF_DNS_MAIN, &current) == ESP_OK &&
+-        current.ip.type == ESP_IPADDR_TYPE_V4 && current.ip.u_addr.ip4.addr == ESP_IP4TOADDR(1, 1, 1, 1)) {
+-        return;
+-    }
+-
+-    // Windows hotspot DHCP may point clients at a resolver that returns the Tailnet address.
+-    // Keep the URL and hostname intact so the TLS certificate and SNI still use the Funnel domain.
+-    esp_netif_dns_info_t dns{};
+-    dns.ip.type = ESP_IPADDR_TYPE_V4;
+-    dns.ip.u_addr.ip4.addr = ESP_IP4TOADDR(1, 1, 1, 1);
+-    if (esp_netif_set_dns_info(station, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
+-        dns.ip.u_addr.ip4.addr = ESP_IP4TOADDR(8, 8, 8, 8);
+-        esp_netif_set_dns_info(station, ESP_NETIF_DNS_BACKUP, &dns);
+-        tcpip_callback([](void*) { dns_clear_cache(); }, nullptr);
+-        ESP_LOGI(TAG, "Using public DNS for the Funnel on the Windows hotspot");
+-    }
+-}
+-}  // namespace
++    const auto name = authority.substr(0, authority.find(':'));
++    if (!name.ends_with(".ts.net") || authority.find('@') != authority.npos) return true;
++
++    // Try the current network first. A Windows hotspot may return a Tailnet-only IP.
++    const std::string host(name);
++    if (PublicAnswer(host)) return true;
++    Resolvers original;
++    if (tcpip_callback_wait([](void* context) {
++        auto& config = *static_cast<Resolvers*>(context);
++        for (int i = 0; i < DNS_MAX_SERVERS; ++i) config.servers[i] = *dns_getserver(i);
++    }, &original) != ERR_OK) return false;
++
++    // Interleave mainland and international services. Probe only the hostname.
++    for (const char* address : {"223.5.5.5", "8.8.8.8", "119.29.29.29", "1.1.1.1"}) {
++        Resolvers candidate;
++        if (!ipaddr_aton(address, &candidate.servers[0]) ||
++            ip_addr_cmp(&candidate.servers[0], &original.servers[0])) continue;
++        if (!candidate.Apply()) break;
++        if (PublicAnswer(host)) {
++            ESP_LOGI(TAG, "Funnel DNS selected %s", address);
++            return true;
++        }
++        ESP_LOGW(TAG, "Funnel DNS unavailable %s", address);
++    }
++    original.Apply();
++    ESP_LOGW(TAG, "Funnel DNS failed; restored network resolvers");
++    return false;
++}
+ #endif
+ 
+ 
+@@ -139,7 +160,7 @@
+     }
+ 
+ #if CONFIG_BOARD_TYPE_XINGZHI_CUBE_1_54TFT_WIFI
+-    PrepareFunnelDns(url);
++    if (!PrepareFunnelDns(url)) return ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME;
+ #endif
+     auto http = SetupHttp();
+ 
+--- a/main/ota.h
++++ b/main/ota.h
+@@ -3,6 +3,7 @@
+ 
+ #include <functional>
+ #include <string>
++#include <string_view>
+ 
+ #include <esp_err.h>
+ #include "board.h"
+@@ -13,6 +14,9 @@
+     ~Ota();
+ 
+     esp_err_t CheckVersion();
++#if CONFIG_BOARD_TYPE_XINGZHI_CUBE_1_54TFT_WIFI
++    static bool PrepareFunnelDns(std::string_view url);
++#endif
+     esp_err_t Activate();
+     bool HasActivationChallenge() { return has_activation_challenge_; }
+     bool HasNewVersion() { return has_new_version_; }
+--- a/main/boards/xingzhi-cube-1.54tft-wifi/locket_recorder.cc
++++ b/main/boards/xingzhi-cube-1.54tft-wifi/locket_recorder.cc
+@@ -1022,7 +1022,9 @@
+         }
+     }
+     ESP_LOGI(kTag, "Settings HTTP=%d valid=%d", esp_http_client_get_status_code(http), int(valid));
++    const bool disconnected = esp_http_client_get_status_code(http) == 0;
+     esp_http_client_cleanup(http);
++    if (disconnected) Ota::PrepareFunnelDns(url);
+     if (!valid || minutes == cache_minutes_) {
+         return valid;
+     }
