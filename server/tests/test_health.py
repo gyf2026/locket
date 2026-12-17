@@ -413,3 +413,17 @@ def test_new_transcription_waits_for_speaker_model(rt, monkeypatch):
         else:
             assert setup.job["state"] == "completed" and rt.enabled("transcription")
             assert rt.ingest.pipeline.labeler is not None
+
+
+def test_update_cannot_verify_unreadable_console(rt, monkeypatch):
+    from locket_server.updater import UpdateManager
+    old = rt.updater
+    old._begin_operation("all", "current")
+    old._set_progress("restarting", "test")
+    new = UpdateManager(repo_root=old.repo_root, current_version="current", config_fn=lambda: rt.cfg.updates,
+                        in_container_fn=lambda: False, store=rt.store)
+    def denied(server):
+        raise PermissionError("index.html")
+    monkeypatch.setattr("locket_server.updater._check_web", denied)
+    assert not new.verify_startup()
+    assert health.snapshot(rt.store)["update_operation"]["state"] == "interrupted"

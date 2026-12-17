@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.9] - 2026-12-17
+
+- Keep the destination folder's inherited Windows permissions when updating or rolling back program files. On the first upgrade from older versions, check for private staging permissions left by an elevated updater.
+- Check the console and recording pages and their linked assets before switching versions and again before confirming a successful restart on Windows, macOS and Linux.
+- Restore a missing Locket console shortcut after a verified update on installer-managed Windows and macOS desktops. Keep existing shortcuts.
+
 ## [1.7.8] - 2026-12-17
 
 - Fix background restarts after Windows server updates. The recorder can authorize itself after verifying the local server it manages. Revoked devices still need manual pairing.

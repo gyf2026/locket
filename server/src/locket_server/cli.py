@@ -139,6 +139,14 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     return _serve_loop(args, cfg, mic_off, sources)
 
 
+def _restore_shortcut():
+    try:
+        from .desktop_launch import restore_after_update
+        restore_after_update()
+    except Exception:
+        log.warning("无法补建 Locket 桌面入口", exc_info=True)
+
+
 def _start_runtime(build, cfg, mic_off):
     import sqlite3
     import time
@@ -177,7 +185,7 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
             async def startup(self, sockets=None):
                 await super().startup(sockets)
                 if self.started and rt.updater:
-                    rt.updater.verify_startup()
+                    verified = rt.updater.verify_startup()
                     fd = os.environ.pop("LOCKET_UPDATE_READY_FD", None)
                     if fd is not None:
                         op = rt.updater.summary()["operation"]
@@ -186,6 +194,8 @@ def _serve_loop(args: argparse.Namespace, cfg: Config, mic_off: str | None, sour
                                 ready.write(op["operation_id"].encode())
                             else:
                                 self.should_exit = True
+                    if verified and sys.platform in ("darwin", "win32"):
+                        threading.Thread(target=_restore_shortcut, daemon=True).start()
 
         server = ServiceServer(uvicorn.Config(
             create_app(rt, sources), host=cfg.server.host, port=cfg.server.port,

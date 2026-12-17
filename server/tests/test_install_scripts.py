@@ -263,3 +263,29 @@ def test_desktop_opens_console_after_ready(monkeypatch, tmp_path, running):
     monkeypatch.setattr(desktop_launch.webbrowser, "open", calls.append)
     desktop_launch.launch()
     assert calls == ([] if running else ["start"]) + ["http://127.0.0.1:17863/#/console/overview"]
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_update_shortcut_only_for_installer_managed_desktop(tmp_path, monkeypatch, platform):
+    from types import SimpleNamespace
+    from locket_server import desktop_launch as launch
+    server = tmp_path / "server"
+    binary = server / (".venv/Scripts/pythonw.exe" if platform == "win32" else ".venv/bin/python")
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    calls = []
+    monkeypatch.setattr(launch, "SERVER", server)
+    monkeypatch.setattr(launch, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(launch, "install", lambda: calls.append("icon"))
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(launch.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(launch.subprocess, "run", lambda argv, **kw: calls.append(argv[-1]))
+    launch.restore_after_update()
+    assert not calls
+    (tmp_path / ".locket-install").touch()
+    launch.restore_after_update()
+    if platform == "win32":
+        assert calls[0] == "icon" and "Test-Path -LiteralPath $link" in calls[1]
+        assert "pythonw.exe" in calls[1] and "-m locket_server.desktop_launch" in calls[1]
+    else:
+        assert calls == (["icon"] if platform == "darwin" else [])

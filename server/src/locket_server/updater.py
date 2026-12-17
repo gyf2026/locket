@@ -100,10 +100,30 @@ def _collect_managed_files(root: Path, scope: str = "all") -> dict[str, Path]:
 
 
 def _atomic_copy(source: Path, target: Path) -> None:
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".locket-swap-") as scratch:
-        staged = Path(scratch) / "file"
+    # Windows retains the file ACL on rename. A private temporary directory
+    # can leave an elevated update unreadable to the normal desktop user.
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".locket-swap-", delete=False) as tmp:
+        staged = Path(tmp.name)
+    try:
         shutil.copy2(source, staged)
         os.replace(staged, target)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+
+
+def _check_web(server: Path) -> None:
+    """Check both entry points and the exact hashed assets they reference."""
+    web = server / "src/locket_server/web"
+    for page in ("index.html", "record.html"):
+        html = (web / page).read_text(encoding="utf-8")
+        assets = re.findall(r"""(?:src|href)=["']/web/([\w./-]+)["']""", html)
+        if not any(name.endswith(".js") for name in assets):
+            raise ValueError(f"网页缺少入口脚本: {page}")
+        for name in assets:
+            asset = web / name
+            if not asset.resolve().is_relative_to(web.resolve()) or not asset.read_bytes():
+                raise ValueError(f"网页资源无效: {name}")
 
 
 def _classify_rel(rel_posix: str) -> str:
@@ -340,6 +360,7 @@ def _deps_fingerprint(root: Path) -> str:
 
 def _probe_release(server: Path, python: Path, expected: str) -> None:
     """Run candidate imports and a new-store read/write check away from the live data directory."""
+    _check_web(server)
     probe = """
 from pathlib import Path
 import sys
@@ -517,19 +538,34 @@ class UpdateManager:
         self._verify_start = False
         self._checkpoint("running")
 
-    def verify_startup(self):
+    def verify_startup(self) -> bool:
         # Only the newly started service can attest to a successful DB write and version.
         if not self._verify_start or self._store is None:
-            return
+            return False
         with self._lock:
             expected = self._operation["target"]
             ok = (self._operation["state"] == "restarting" and expected == self.current_version
                   and self._store._query("PRAGMA quick_check")[0][0] == "ok")
+            if ok and sys.platform == "win32":
+                # The first hop from an older release still ran its old copier.
+                from .windows_update_acl import repair
+                try:
+                    repair(self.repo_root)
+                except (OSError, ValueError, subprocess.SubprocessError, KeyError, TypeError):
+                    log.exception("无法复查旧版 Windows 更新文件权限")
+                    ok = False
+            if ok:
+                try:
+                    _check_web(self.repo_root / "server")
+                except (OSError, ValueError):
+                    log.exception("更新后无法读取控制台或录音页面资源")
+                    ok = False
             self._checkpoint("verified" if ok else "interrupted")
             if not ok:
                 self._apply_state = "error"
                 self._apply_message = "上次更新未通过启动复查，请检查版本与恢复点"
             self._verify_start = False
+            return ok
 
     def set_on_rules_updated(self, fn: Callable[[], Any] | None) -> None:
         self._on_rules_updated = fn

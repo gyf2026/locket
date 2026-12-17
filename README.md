@@ -194,6 +194,8 @@ Administrators can preview runtime dependencies with `plan_components`. The owne
 
 - **Official release channel**: Checks GitHub Releases every 6 hours (skipping drafts and pre-releases). Sends only read-only public requests with zero personal, device, or usage telemetry.
 - **One-click auto-update (Windows, macOS, Linux native)**: When a newer official release exists, a clickable update badge appears in the console header. Under **System & Data → Maintenance**, you can view release notes and start an update. The updater verifies the release checksum, backs up the database before replacing program files, and preserves data, configuration, and local models. It can resume interrupted downloads, accept cancellation before file replacement, and restore a recent version from a saved snapshot.
+- Restart verification checks the version, database, console and recording page assets. After a verified update, installer-managed Windows and macOS deployments try to restore a missing desktop shortcut without replacing an existing one.
+- If an older Windows update left the console offline, use the original account to launch the Locket desktop shortcut or run the existing Locket task in Task Scheduler. For access denied errors on web files, see [Windows recovery](docs/REINSTALL-1.7.9.md).
 - **Mirror & opt-out**: Configure an optional GitHub download mirror prefix or disable automatic checks in **System** (or `[updates]` in `locket.toml`).
 - **Docker.** If you deploy a prebuilt image, pull that image and recreate the service. If you use this repository's Compose file, update your checkout and run `docker compose up -d --build`.
 

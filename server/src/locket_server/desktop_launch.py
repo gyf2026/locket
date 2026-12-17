@@ -49,6 +49,40 @@ def install() -> None:
         (SERVER / ".venv/locket.ico").write_bytes(icon + png)
 
 
+def restore_after_update() -> None:
+    """Only installer-managed desktop deployments get a missing console shortcut."""
+    if sys.platform not in ("win32", "darwin") or not (SERVER.parent / ".locket-install").is_file():
+        return
+    if (SERVER.parent / ".git").exists():
+        return
+    if sys.platform == "darwin":
+        if (SERVER / ".venv/bin/python").is_file():
+            install()
+        return
+    if not (SERVER / ".venv/Scripts/pythonw.exe").is_file():
+        return
+    install()
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$desktop = [Environment]::GetFolderPath('DesktopDirectory')
+if (!$desktop) { exit 0 }
+$link = Join-Path $desktop 'Locket.lnk'
+if (Test-Path -LiteralPath $link) { exit 0 }
+$server = $env:LOCKET_SHORTCUT_SERVER
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+$s.TargetPath = Join-Path $server '.venv\Scripts\pythonw.exe'
+$s.Arguments = '-m locket_server.desktop_launch'
+$s.WorkingDirectory = $server
+$s.Description = 'Locket'
+$s.IconLocation = (Join-Path $server '.venv\locket.ico') + ',0'
+$s.Save()
+"""
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                   env={**os.environ, "LOCKET_SHORTCUT_SERVER": str(SERVER)}, check=True,
+                   stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
+
+
 def ready(port: int) -> bool:
     import httpx
 

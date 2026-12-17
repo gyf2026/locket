@@ -29,6 +29,7 @@ from locket_server.store import Principal
 from locket_server.updater import (
     UpdateCancelled,
     UpdateManager,
+    _atomic_copy,
     _spawn_windows_update_helper,
     apply_mirror,
     is_newer_version,
@@ -39,6 +40,26 @@ from locket_server.updater import (
 )
 
 AGENT_ADMIN = Principal("helper-admin", frozenset({"admin", "read", "write"}))
+
+
+def test_atomic_copy_stages_in_destination_and_preserves_original_on_failure(tmp_path, monkeypatch):
+    source, target = tmp_path / "new", tmp_path / "index.html"
+    source.write_bytes(b"new")
+    target.write_bytes(b"old")
+
+    def fail_replace(staged, dest):
+        assert staged.parent == dest.parent
+        assert staged.read_bytes() == b"new"
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("locket_server.updater.os.replace", fail_replace)
+        with pytest.raises(PermissionError, match="locked"):
+            _atomic_copy(source, target)
+    assert target.read_bytes() == b"old"
+    assert not list(tmp_path.glob(".locket-swap-*"))
+    _atomic_copy(source, target)
+    assert target.read_bytes() == b"new"
 
 
 def _build_tar_gz(files: dict[str, str], top_dir: str = "locket-v1.1.0") -> bytes:
@@ -924,7 +945,6 @@ def test_guarded_restart(tmp_path, monkeypatch, case):
         assert values["update_operation"]["state"] == "error"
 
 
-@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX launcher")
 @pytest.mark.parametrize("crash", [False, True])
 def test_guarded_live_service(tmp_path, crash):
@@ -988,6 +1008,8 @@ sys.exit(cli._guard_update(rt.updater, argv, timeout=20))
                 else:
                     assert result["operation"]["state"] == "verified"
                 assert result["current_version"] == __version__
+                assert "<title>Locket</title>" in client.get("/").raise_for_status().text
+                assert client.get("/web/record.html").raise_for_status().content
                 assert client.get("/api/admin/health").json()["update_operation"] == result["operation"]
                 break
             else:
@@ -1014,3 +1036,70 @@ def test_windows_pythonw_restart_without_dependency_change(tmp_path, monkeypatch
     assert "pythonw.exe" not in script and "subprocess.run" not in script
     assert "stdout=sys.stdout" in script
     assert script.index("WaitForSingleObject") < script.index("subprocess.Popen")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher")
+def test_windows_live_handoff_from_pythonw(tmp_path):
+    # The replacement cannot bind until the old pythonw process has exited.
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    script = """
+import sys, os, socket
+from pathlib import Path
+from locket_server.updater import _spawn_windows_update_helper
+sock = socket.socket()
+sock.bind(('127.0.0.1', 0))
+sock.listen()
+child = '''
+import socket, sys
+from pathlib import Path
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1', int(sys.argv[1])))
+    sock.listen()
+    Path(sys.argv[2]).write_text('ready')
+'''
+root = Path(sys.argv[1])
+_spawn_windows_update_helper(os.getpid(), root, False,
+    [sys.executable, '-c', child, str(sock.getsockname()[1]), str(root / 'bound')])
+"""
+    subprocess.run([str(pythonw), "-c", script, str(tmp_path)], check=True, timeout=30)
+    for _ in range(150):
+        if (tmp_path / "bound").is_file() and (tmp_path / "bound").read_text() == "ready":
+            return
+        time.sleep(.1)
+    pytest.fail((tmp_path / ".locket-update.log").read_text(errors="replace"))
+
+
+def test_web_probe_rejects_missing_or_unreadable_assets(tmp_path, monkeypatch):
+    from locket_server.updater import _check_web
+    web = tmp_path / "src/locket_server/web"
+    web.mkdir(parents=True)
+    for page in ("index.html", "record.html"):
+        (web / page).write_text('<script src="/web/main.js"></script>')
+    with pytest.raises(FileNotFoundError):
+        _check_web(tmp_path)
+    (web / "main.js").write_bytes(b"ok")
+    _check_web(tmp_path)
+    def denied(self):
+        raise PermissionError("locked")
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    with pytest.raises(PermissionError):
+        _check_web(tmp_path)
+
+
+def test_legacy_acl_repair_only_matches_unchanged_release_files(tmp_path):
+    from locket_server.windows_update_acl import candidates
+    entries = []
+    for name in ("server/src/locket_server/app.py", "server/data/private.db", "server/uv.lock",
+                 "skills/../server/.env", "skills/locket/SKILL.md"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"user edit" if name.endswith(".md") else b"release")
+        entries.append({"path": name, "installed_sha256": hashlib.sha256(b"release").hexdigest()})
+    manifest = tmp_path / ".locket-rollback/snapshot/manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"files": entries}))
+    assert not list(candidates(tmp_path))
+    (tmp_path / ".locket-install").touch()
+    assert set(candidates(tmp_path)) == {str(tmp_path.resolve() / entries[i]["path"]) for i in (0, 2)}
+    (tmp_path / ".git").mkdir()
+    assert not list(candidates(tmp_path))
