@@ -254,6 +254,7 @@ export const SHARED_UI: Record<string, string> = {
   "已保存 {0},留空则不修改": "Saved {0}; leave empty to keep it",
   "粘贴 API Key": "Paste API key",
   "先点「读取模型列表」": "Click “Load models” first",
+  "从 {0} 个模型中选择": "Choose from {0} models",
   "或直接输入模型名": "or type a model name",
   "读取中…": "Loading…",
   "找到 {0} 个模型": "Found {0} models",

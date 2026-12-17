@@ -1,5 +1,5 @@
-import { useId, useEffect, useMemo, useState } from "react";
-import { ExternalLink, KeyRound, Play, RefreshCw, Save } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ExternalLink, KeyRound, Play, RefreshCw, Save } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { CheckboxRow } from "../components/CheckboxRow";
@@ -42,7 +42,6 @@ export function LlmConfigForm({
   const [baseUrlInput, setBaseUrlInput] = useState(() =>
     startId === settings.llm.provider ? settings.llm.base_url : "",
   );
-  const modelListId = useId();
   const [modelValue, setModelValue] = useState(() => {
     const initial = presets.find((p) => p.id === startId) ?? presets[0];
     if (initial && initial.id === settings.llm.provider && settings.llm.model) {
@@ -50,6 +49,8 @@ export function LlmConfigForm({
     }
     return initial?.suggested || "";
   });
+  const modelInput = useRef<HTMLInputElement>(null);
+  const [showModels, setShowModels] = useState(false);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [consentChecked, setConsentChecked] = useState(() => currentPreset?.consented ?? false);
   const [statusMessage, setStatusMessage] = useState("");
@@ -77,6 +78,7 @@ export function LlmConfigForm({
         : currentPreset.suggested || "";
     setModelValue(nextModel);
     setAvailableModels([]);
+    setShowModels(false);
     setConsentChecked(Boolean(currentPreset.consented));
     setStatusMessage("");
 
@@ -147,6 +149,7 @@ export function LlmConfigForm({
       if (!isCurrent()) return;
       const list = res.models ?? [];
       setAvailableModels(list);
+      setShowModels(!quiet && list.length > 0);
       const target = list.includes(modelValue) ? modelValue : res.suggested;
       if (target) {
         setModelValue(target);
@@ -375,12 +378,15 @@ export function LlmConfigForm({
               <span>{t("读取模型列表")}</span>
             </Button>
 
-            <datalist id={modelListId}>
-              {availableModels.map(m => <option key={m} value={m} />)}
-            </datalist>
+            {availableModels.length > 0 && (
+              <Button aria-expanded={showModels} onClick={() => setShowModels(!showModels)}>
+                <ChevronDown className={`h-4 w-4 ${showModels ? "rotate-180" : ""}`} aria-hidden="true" />
+                {t("从 {0} 个模型中选择", availableModels.length)}
+              </Button>
+            )}
             <input
               type="text"
-              list={modelListId}
+              ref={modelInput}
               aria-label={t("模型")}
               className="lk-input min-w-48 flex-1 font-mono text-sm"
               placeholder={t("或直接输入模型名")}
@@ -388,6 +394,25 @@ export function LlmConfigForm({
               onChange={(e) => setModelValue(e.target.value)}
             />
           </div>
+          {showModels && availableModels.length > 0 && (
+            <div className="max-h-56 overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+              {availableModels.map(model => (
+                <button
+                  key={model}
+                  type="button"
+                  aria-pressed={model === modelValue}
+                  className="block w-full cursor-pointer px-3 py-2 text-left font-mono text-sm break-all hover:bg-[var(--bg-canvas)] aria-pressed:text-[var(--accent)] aria-pressed:font-semibold"
+                  onClick={() => {
+                    setModelValue(model);
+                    setShowModels(false);
+                    modelInput.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  {model}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {!currentPreset.local && (
