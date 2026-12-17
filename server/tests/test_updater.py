@@ -293,6 +293,7 @@ def test_windows_helper_waits_without_signalling_service(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wait_result: int,
 ) -> None:
     script: list[str] = []
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr("locket_server.updater.shutil.which", lambda _: "uv.exe")
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: script.append(argv[-1]))
     _spawn_windows_update_helper(1234, tmp_path, True, ["python.exe", "-m", "locket_server", "serve"])
@@ -303,12 +304,13 @@ def test_windows_helper_waits_without_signalling_service(
         CloseHandle=lambda handle: calls.append(("close", handle)),
         WAIT_OBJECT_0=0,
     ))
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(("sync", argv)))
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: calls.append(("restart", argv)))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(("sync", argv, kwargs)))
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: calls.append(("restart", argv, kwargs)))
 
     if wait_result == 0:
         exec(script[0], {})
         assert [call[0] for call in calls] == ["open", "wait", "close", "sync", "restart"]
+        assert all(call[2]["creationflags"] == 0x08000000 for call in calls[-2:])
         calls.clear()
 
         def fail_sync(argv, **kwargs):
@@ -1022,26 +1024,38 @@ sys.exit(cli._guard_update(rt.updater, argv, timeout=20))
         assert sock.connect_ex(("127.0.0.1", port)) != 0
 
 
-def test_windows_pythonw_restart_without_dependency_change(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("original", "has_pythonw"), [
+    ("pythonw.exe", True), ("python.exe", True), ("python.exe", False),
+])
+def test_windows_headless_restart_without_dependency_change(tmp_path, monkeypatch, original, has_pythonw):
     calls = []
-    python = str(tmp_path / "pythonw.exe")
+    python = str(tmp_path / original)
+    if has_pythonw:
+        (tmp_path / "pythonw.exe").touch()
     monkeypatch.setattr(sys, "executable", python)
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(subprocess, "DETACHED_PROCESS", 8, raising=False)
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: calls.append((argv, kwargs)))
-    _spawn_windows_update_helper(123, tmp_path, False, [python, "-m", "locket_server", "serve"])
+    args = ["-m", "locket_server", "serve", "--no-browser", "--log-file", "logs/locket.log"]
+    _spawn_windows_update_helper(123, tmp_path, False, [python, *args])
     argv, options = calls[0]
     assert argv[0] == str(tmp_path / "python.exe")
     assert options["stdin"] == subprocess.DEVNULL
     assert options["stderr"] == subprocess.STDOUT
     script = argv[-1]
-    assert "pythonw.exe" not in script and "subprocess.run" not in script
+    assert options["creationflags"] == 0x08000000
+    expected = str(tmp_path / ("pythonw.exe" if has_pythonw else "python.exe"))
+    assert repr([expected, *args]) in script and "subprocess.run" not in script
+    assert f"creationflags={subprocess.CREATE_NO_WINDOW})" in script
     assert "stdout=sys.stdout" in script
     assert script.index("WaitForSingleObject") < script.index("subprocess.Popen")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher")
-def test_windows_live_handoff_from_pythonw(tmp_path):
-    # The replacement cannot bind until the old pythonw process has exited.
-    pythonw = Path(sys.executable).with_name("pythonw.exe")
+@pytest.mark.parametrize("original", ["python.exe", "pythonw.exe"])
+def test_windows_live_handoff_without_console(tmp_path, original):
+    # Both legacy update launches and logon tasks must release the old listener.
+    launcher = Path(sys.executable).with_name(original)
     script = """
 import sys, os, socket
 from pathlib import Path
@@ -1050,8 +1064,11 @@ sock = socket.socket()
 sock.bind(('127.0.0.1', 0))
 sock.listen()
 child = '''
-import socket, sys
+import ctypes, socket, sys
 from pathlib import Path
+assert Path(sys.executable).name.lower() == "pythonw.exe"
+assert not ctypes.windll.kernel32.GetConsoleWindow()
+assert sys.stdout is not None and sys.stderr is not None
 with socket.socket() as sock:
     sock.bind(('127.0.0.1', int(sys.argv[1])))
     sock.listen()
@@ -1061,7 +1078,7 @@ root = Path(sys.argv[1])
 _spawn_windows_update_helper(os.getpid(), root, False,
     [sys.executable, '-c', child, str(sock.getsockname()[1]), str(root / 'bound')])
 """
-    subprocess.run([str(pythonw), "-c", script, str(tmp_path)], check=True, timeout=30)
+    subprocess.run([str(launcher), "-c", script, str(tmp_path)], check=True, timeout=30)
     for _ in range(150):
         if (tmp_path / "bound").is_file() and (tmp_path / "bound").read_text() == "ready":
             return

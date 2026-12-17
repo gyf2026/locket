@@ -17,6 +17,17 @@ let busy = false;
 let reauthorizing = false;
 let connecting = false;
 let localInstallPrompt = null;
+let localBackend = { state: "checking" };
+let localScan = 0;
+async function refreshLocal() {
+  const scan = ++localScan;
+  const next = await api.localStatus().catch(() => ({ state: "unavailable" }));
+  if (scan !== localScan) return;
+  localBackend = next;
+  if (next.state !== "not_installed") localInstallPrompt = null;
+  if (next.state !== "running") localProtectedConsoleUrl = "";
+  render();
+}
 let localProtectedConsoleUrl = "";
 let progressMessage = "";
 let capture;
@@ -129,13 +140,20 @@ function render(status = current) {
   ui["connection-detail"].textContent = t(detail);
 
   const setupDisabled = busy || Boolean(capture) || isVoiceActive || clientUpdateApplying;
-  ui["local-controls"].hidden = !current?.localControls;
-  ui["start-local"].hidden = Boolean(current?.localRunning);
-  ui["stop-local"].hidden = !current?.localRunning;
-  ui["start-local"].disabled = ui["stop-local"].disabled = setupDisabled || connecting || backendUpdateBusy;
-  ui["use-local"].disabled = setupDisabled;
+  const localState = localBackend.state;
+  const localDisabled = setupDisabled || connecting || backendUpdateBusy;
+  ui["local-status"].textContent = t({
+    checking: "正在检测本地后端…", running: "本地后端正在运行", stopped: "已安装，未启动",
+    not_installed: "未检测到本地后端", unavailable: "无法确认本地后端状态，请检查端口 8765。",
+  }[localState]);
+  ui["use-local"].hidden = !showSetup || !["stopped", "running"].includes(localState);
+  ui["use-local"].textContent = t(localState === "running" ? "连接本地后端" : "启动并连接本地后端");
+  ui["start-local"].hidden = showSetup || localState !== "stopped";
+  ui["stop-local"].hidden = localState !== "running";
+  ui["install-local"].hidden = localState !== "not_installed" || Boolean(localInstallPrompt);
+  for (const id of ["use-local", "start-local", "stop-local", "install-local"]) ui[id].disabled = localDisabled;
   ui["open-local-console"].disabled = setupDisabled;
-  ui["install-confirm-yes"].disabled = setupDisabled;
+  ui["install-confirm-yes"].disabled = localDisabled;
   ui["install-confirm-no"].disabled = setupDisabled;
   ui["pair-url"].disabled = ui["pair-submit"].disabled = setupDisabled;
 
@@ -148,7 +166,7 @@ function render(status = current) {
   ui["local-protected-text"].textContent = localProtectedConsoleUrl
     ? t(`本机服务已开启令牌保护，请前往控制台（${localProtectedConsoleUrl}）生成一次性授权链接并粘贴到下方。`)
     : "";
-  ui["local-progress"].hidden = !(showSetup && progressMessage);
+  ui["local-progress"].hidden = !(progressMessage && (showSetup || busy));
   ui["local-progress"].textContent = progressMessage ? t(progressMessage) : "";
 
   ui.record.disabled = busy || Boolean(stopping) || isVoiceActive || showSetup
@@ -713,7 +731,7 @@ ui.reauth.onclick = () => {
   progressMessage = "";
   message("");
   render();
-  ui["use-local"].focus();
+  ui[localBackend.state === "not_installed" ? "install-local" : "use-local"].focus();
 };
 ui["cancel-reauth"].onclick = () => {
   if (busy) return;
@@ -724,46 +742,53 @@ ui["cancel-reauth"].onclick = () => {
   message("");
   render();
 };
+function localTask(action) {
+  return task(async () => {
+    ++localScan;
+    localInstallPrompt = null;
+    localProtectedConsoleUrl = "";
+    progressMessage = "";
+    try {
+      await action();
+    } finally {
+      progressMessage = "";
+      await refreshLocal();
+    }
+  });
+}
 for (const action of ["start", "stop"]) {
-  ui[action + "-local"].onclick = () => task(async () => {
+  ui[action + "-local"].onclick = () => localTask(async () => {
     render(await api.controlLocal(action));
   });
 }
-ui["use-local"].onclick = () => task(async () => {
-  localInstallPrompt = null;
-  localProtectedConsoleUrl = "";
-  progressMessage = "";
-  const result = await api.checkLocal();
+ui["install-local"].onclick = () => {
+  localInstallPrompt = localBackend;
+  render();
+  ui["install-confirm-yes"].focus();
+};
+ui["use-local"].onclick = () => localTask(() => useLocal(false));
+ui["install-confirm-yes"].onclick = () => localTask(() => useLocal(true));
+async function useLocal(install) {
+  const link = !current?.config || reauthorizing || Boolean(current.localControls);
+  const result = install ? await api.installLocal(link) : await api.checkLocal();
   if (result?.state === "not_installed") {
     localInstallPrompt = { targetDir: result.targetDir || "" };
     return;
   }
   if (result?.state === "protected") {
     localProtectedConsoleUrl = result.consoleUrl || "http://127.0.0.1:8765";
+    reauthorizing = true;
+    render();
     ui["pair-url"].focus();
     return;
   }
-  tokenCopied = false;
-  reauthorizing = false;
-  progressMessage = "";
-  resetBackendUpdateState();
-  if (result?.status) render(result.status);
-});
-ui["install-confirm-yes"].onclick = () => task(async () => {
-  progressMessage = "";
-  const result = await api.installLocal();
-  localInstallPrompt = null;
-  if (result?.state === "protected") {
-    localProtectedConsoleUrl = result.consoleUrl || "http://127.0.0.1:8765";
-    ui["pair-url"].focus();
-    return;
+  if (link) {
+    tokenCopied = false;
+    reauthorizing = false;
+    resetBackendUpdateState();
   }
-  tokenCopied = false;
-  reauthorizing = false;
-  progressMessage = "";
-  resetBackendUpdateState();
   if (result?.status) render(result.status);
-});
+}
 ui["install-confirm-no"].onclick = () => {
   if (busy) return;
   localInstallPrompt = null;
@@ -1051,6 +1076,11 @@ api.onToggleRecording?.(shouldRecord => {
   });
 });
 applyLanguage();
+void refreshLocal();
+window.addEventListener("focus", () => { if (!busy) void refreshLocal(); });
+setInterval(() => {
+  if (!document.hidden && !busy) void refreshLocal();
+}, 6000);
 void task(async () => {
   const initialStatus = await api.status();
   clientUpdateFailed = initialStatus.clientUpdateInterrupted;

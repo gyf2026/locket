@@ -24,35 +24,34 @@
           <span id="status-pill" class="status-pill is-disconnected" role="status">未连接</span>
           <span id="server-summary" class="server-summary"></span>
         </div>
-        <div class="actions" id="local-controls" hidden>
-          <button type="button" id="start-local" data-i18n>启动本地后端</button>
-          <button type="button" id="stop-local" data-i18n>关闭本地后端</button>
-        </div>
         <p id="connection-detail" class="muted" hidden></p>
       </div>
-      <div id="setup-panel">
-        <div class="setup-option">
-          <h3 data-i18n>使用本机服务（推荐）</h3>
-          <p class="muted" data-i18n>连接本机已运行或已安装的 Locket 后端（http://127.0.0.1:8765）。</p>
+      <div class="setup-option" id="local-controls">
+        <h3 data-i18n>本地后端</h3>
+        <p class="muted" id="local-status" role="status"></p>
+        <div class="actions setup-actions">
+          <button id="use-local" type="button" class="primary" hidden>启动并连接本地后端</button>
+          <button id="start-local" type="button" data-i18n hidden>启动本地后端</button>
+          <button id="stop-local" type="button" data-i18n hidden>关闭本地后端</button>
+          <button id="install-local" type="button" class="primary" data-i18n hidden>在本地安装后端</button>
+        </div>
+        <p id="local-progress" class="muted" hidden></p>
+        <div id="local-protected-hint" class="install-confirm" hidden>
+          <p id="local-protected-text"></p>
           <div class="actions setup-actions">
-            <button id="use-local" type="button" class="primary" data-i18n>启动并连接本地后端</button>
-          </div>
-          <p id="local-progress" class="muted" hidden></p>
-          <div id="local-protected-hint" class="install-confirm" hidden>
-            <p id="local-protected-text"></p>
-            <div class="actions setup-actions">
-              <button id="open-local-console" type="button" data-i18n>打开本机控制台</button>
-            </div>
-          </div>
-          <div id="install-confirm" class="install-confirm" hidden>
-            <p id="install-confirm-text" data-i18n>未检测到本机 Locket 服务，是否立即一键安装到本地并启动？</p>
-            <p id="install-target-dir" class="muted"></p>
-            <div class="actions setup-actions">
-              <button id="install-confirm-yes" type="button" class="primary" data-i18n>立即安装并启动</button>
-              <button id="install-confirm-no" type="button" data-i18n>取消</button>
-            </div>
+            <button id="open-local-console" type="button" data-i18n>打开本机控制台</button>
           </div>
         </div>
+        <div id="install-confirm" class="install-confirm" hidden>
+          <p id="install-confirm-text" data-i18n>未检测到本机 Locket 服务，是否立即一键安装到本地并启动？</p>
+          <p id="install-target-dir" class="muted"></p>
+          <div class="actions setup-actions">
+            <button id="install-confirm-yes" type="button" class="primary" data-i18n>立即安装并启动</button>
+            <button id="install-confirm-no" type="button" data-i18n>取消</button>
+          </div>
+        </div>
+      </div>
+      <div id="setup-panel">
         <div class="setup-option">
           <h3 data-i18n>连接其他终端</h3>
           <p id="setup-hint" class="muted" data-i18n>请粘贴控制台生成的一次性授权链接。</p>

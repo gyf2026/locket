@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.12] - 2026-12-17
+
+- Detect local Locket installations even when stopped. The desktop recorder now offers installation, startup or shutdown based on local status and keeps remote connections separate.
+- Check for an existing installation again before downloading. Include backend-only releases when selecting the latest official server package.
+- Prefer the windowless Windows interpreter when restarting the backend after an update. Run update checks and dependency installation without opening a console window.
+
 ## [1.7.11] - 2026-12-17
 
 - Show all models returned by the gateway in a scrollable list, even when the console has prefilled a model name. You can still enter a model ID manually.
@@ -479,7 +485,8 @@ First formal release after Kiroween 2026: multi-agent work & profile hub, live M
 
 First public version, submitted to Kiroween 2026: local transcription with faster-whisper, speaker labels from your voiceprint, memory organization with cloud or local LLMs, MCP over stdio and HTTP with per-agent tokens, the admin console with one-click agent setup (Kiro, Cursor, VS Code links; Claude Code, Codex commands), phone and xiaozhi ESP32 inputs, Tailscale access, English and Chinese UI, Docker.
 
-[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.11...HEAD
+[Unreleased]: https://github.com/gyf2026/locket/compare/v1.7.12...HEAD
+[1.7.12]: https://github.com/gyf2026/locket/compare/v1.7.11...v1.7.12
 [1.7.11]: https://github.com/gyf2026/locket/compare/v1.7.10...v1.7.11
 [1.7.7]: https://github.com/gyf2026/locket/compare/v1.7.6...v1.7.7
 [1.7.6]: https://github.com/gyf2026/locket/compare/v1.7.5...v1.7.6

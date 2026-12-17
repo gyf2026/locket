@@ -358,6 +358,11 @@ def _deps_fingerprint(root: Path) -> str:
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def _console_python(python: Path) -> Path:
+    """Use a console interpreter with redirected handles for short-lived probes and helpers."""
+    return python.with_name("python.exe") if python.name.lower() == "pythonw.exe" else python
+
+
 def _probe_release(server: Path, python: Path, expected: str) -> None:
     """Run candidate imports and a new-store read/write check away from the live data directory."""
     _check_web(server)
@@ -386,8 +391,9 @@ finally:
         env = {k:v for k,v in os.environ.items() if k in ("PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "LANG")}
         env.update(HOME=scratch, USERPROFILE=scratch, LOCKET_DATA_DIR=scratch, TEMP=scratch, TMP=scratch)
         try:
-            subprocess.run([str(python), "-I", "-B", "-c", probe, str((server / "src").resolve()), expected],
-                           cwd=scratch, env=env, capture_output=True, check=True, timeout=90)
+            subprocess.run([str(_console_python(python)), "-I", "-B", "-c", probe, str((server / "src").resolve()), expected],
+                           cwd=scratch, env=env, capture_output=True, check=True, timeout=90,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("候选程序启动或数据库读写验证失败，已停止切换") from exc
 
@@ -403,16 +409,17 @@ def _sync_dependencies(server: Path, extras=(), *, candidate: Path | None = None
     env.pop("VIRTUAL_ENV", None)
     env["UV_PROJECT_ENVIRONMENT"] = str(candidate or server / ".venv")
     if candidate:
-        cmd.extend(["--no-install-project", "--python", sys.executable])
+        cmd.extend(["--no-install-project", "--python", str(_console_python(Path(sys.executable)))])
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        subprocess.run(cmd, env=env, check=True, timeout=900)
+        subprocess.run(cmd, env=env, check=True, timeout=900, creationflags=flags)
         if candidate:
             python = candidate / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             from .plugins import PACKAGES
             modules = sorted({module for extra in extras for module in PACKAGES[extra]})
             probe = ("import importlib.util,sys; sys.path.insert(0, 'src'); import locket_server; "
                      f"sys.exit(any(importlib.util.find_spec(m) is None for m in {modules!r}))")
-            subprocess.run([str(python), "-I", "-c", probe], cwd=server, check=True, timeout=90)
+            subprocess.run([str(python), "-I", "-c", probe], cwd=server, check=True, timeout=90, creationflags=flags)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("依赖同步或候选环境验证失败，请检查网络、空间和运行库") from exc
 
@@ -421,10 +428,13 @@ def _spawn_windows_update_helper(
     wait_pid: int, server_dir: Path, sync_deps: bool, relaunch_argv: list[str], *, extras=(),
 ) -> None:
     """Windows 上依赖变更需要等主进程退出释放 .pyd/.dll 文件锁后再 uv sync 并拉起新进程。"""
-    python = Path(sys.executable)
-    if python.name.lower() == "pythonw.exe":
-        python = python.with_name("python.exe")
-        relaunch_argv = [str(python), *relaunch_argv[1:]]
+    python = _console_python(Path(sys.executable))
+    # Keep the long-lived service on the same windowless interpreter as the logon task.
+    # Console-only distributions still run without a window via CREATE_NO_WINDOW.
+    pythonw = python.with_name("pythonw.exe")
+    if pythonw.is_file():
+        relaunch_argv = [str(pythonw), *relaunch_argv[1:]]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     script_lines = [
         "import _winapi, subprocess, sys",
         "synchronize = 0x00100000",
@@ -448,14 +458,13 @@ def _spawn_windows_update_helper(
         for extra in extras:
             cmd.extend(["--extra", extra])
         script_lines.extend(["import os", f"os.environ['UV_PROJECT_ENVIRONMENT'] = {str(server_dir / '.venv')!r}",
-                             f"subprocess.run({cmd!r}, check=True, timeout=900)"])
+                             f"subprocess.run({cmd!r}, check=True, timeout=900, creationflags={flags})"])
     script_lines.append(
         f"subprocess.Popen({relaunch_argv!r}, close_fds=True, stdin=subprocess.DEVNULL, "
         "stdout=sys.stdout, stderr=subprocess.STDOUT, "
-        "creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0))"
+        f"creationflags={flags})"
     )
     code = "\n".join(script_lines)
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     with (server_dir / ".locket-update.log").open("ab") as output:
         subprocess.Popen(
             [str(python), "-I", "-S", "-c", code],

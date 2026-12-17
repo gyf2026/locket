@@ -8,7 +8,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 const { LocalMicHandoff } = require("../src/local-mic.cjs");
-const { downloadReleaseArchive, findLocalBackend, probe, resolveMirrorPrefix, selectRelease, verifyArchive } = require("../src/backend.cjs");
+const { downloadReleaseArchive, findLocalBackend, inspectLocalBackend, probe, resolveMirrorPrefix, selectRelease, verifyArchive } = require("../src/backend.cjs");
 const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection, readPairingUrl } = require("../src/connection.cjs");
 const { UploadQueue } = require("../src/queue.cjs");
 const { FALLBACK_TEXT, fetchSampleText } = require("../src/voice-sample.cjs");
@@ -404,6 +404,25 @@ test("findLocalBackend detects managed, user-home, and PATH backends without dow
   assert.equal(foundCross.command, linuxLocketBin);
 });
 
+test("local discovery distinguishes refusal, installation, running and occupied ports without starting anything", async () => {
+  const options = { home: "", pathEnv: "", platform: "win32", access: async () => { throw new Error("absent"); } };
+  const offline = async url => {
+    assert.equal(url, local.server + "/");
+    throw new Error("offline", { cause: { code: "ECONNREFUSED" } });
+  };
+  assert.deepEqual(await inspectLocalBackend(offline, "storage", options),
+    { state: "not_installed", targetDir: join("storage", "backend") });
+  assert.deepEqual(await inspectLocalBackend(offline, "storage", { ...options, access: async () => {} }),
+    { state: "stopped" });
+  const running = async () => ({ ok: true, text: async () => "<title>Locket</title>" });
+  assert.deepEqual(await inspectLocalBackend(running, "storage", options), { state: "running" });
+  const unrelated = async () => ({ ok: true, text: async () => "<title>Other</title>" });
+  assert.equal((await inspectLocalBackend(unrelated, "storage", options)).state, "unavailable");
+  for (const send of [async () => ({ status: 401 }), async () => ({ status: 404 }), async () => ({ status: 500 }), async () => { throw new Error("timeout"); }]) {
+    assert.deepEqual(await inspectLocalBackend(send, "storage", options), { state: "unavailable" });
+  }
+});
+
 test("install-time mirror fallback applies only during downloadReleaseArchive and enforces SHA-256", async () => {
   assert.equal(resolveMirrorPrefix(""), "");
   assert.equal(resolveMirrorPrefix("http://mirror.example"), "");
@@ -422,11 +441,12 @@ test("install-time mirror fallback applies only during downloadReleaseArchive an
     })),
   };
 
+  const older = JSON.parse(JSON.stringify(releaseJson).replaceAll(tag, "v1.0.9"));
   const calls = [];
   const downloaded = await downloadReleaseArchive(async url => {
     calls.push(url);
-    if (url === "https://api.github.com/repos/gyf2026/locket/releases/latest") {
-      return { ok: true, status: 200, json: async () => releaseJson };
+    if (url === "https://api.github.com/repos/gyf2026/locket/releases?per_page=10") {
+      return { ok: true, status: 200, json: async () => [older, releaseJson] };
     }
     if (url === `https://github.com/gyf2026/locket/releases/download/${tag}/SHA256SUMS.txt`) {
       return { ok: true, status: 200, text: async () => sums };
@@ -439,12 +459,12 @@ test("install-time mirror fallback applies only during downloadReleaseArchive an
 
   assert.equal(downloaded.archive, archive);
   assert.deepEqual(downloaded.bytes, bytes);
-  assert.ok(calls.some(u => u === "https://api.github.com/repos/gyf2026/locket/releases/latest"));
+  assert.ok(calls.some(u => u === "https://api.github.com/repos/gyf2026/locket/releases?per_page=10"));
   assert.equal(calls.filter(u => u.startsWith("https://custom-mirror.example/")).length, 1);
 
   await assert.rejects(
     () => downloadReleaseArchive(async url => {
-      if (url.endsWith("/releases/latest")) return { ok: true, status: 200, json: async () => releaseJson };
+      if (url.endsWith("/releases?per_page=10")) return { ok: true, status: 200, json: async () => [older, releaseJson] };
       if (url.endsWith(`/${archive}`)) return { ok: true, status: 200, arrayBuffer: async () => Buffer.from("tampered") };
       if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, status: 200, text: async () => sums };
       return { ok: false, status: 404 };
@@ -513,7 +533,7 @@ test("desktop client removes JSON config import and exposes dual-mode + install-
 
   assert.ok(!renderer.includes("importConfig"));
   assert.ok(renderer.includes("api.checkLocal()"));
-  assert.ok(renderer.includes("api.installLocal()"));
+  assert.ok(renderer.includes("api.installLocal(link)"));
   assert.ok(renderer.includes("api.openLocalConsole"));
   assert.ok(renderer.includes('result?.state === "not_installed"'));
   assert.ok(renderer.includes('result?.state === "protected"'));
@@ -705,7 +725,7 @@ for (const platform of ["darwin", "win32"]) {
   });
 }
 
-test("local controls preserve pairing, confirm shutdown and reject remote or recording sessions", async () => {
+test("local controls preserve pairing, confirm shutdown and isolate remote and recording sessions", async () => {
   const source = await readFile(join(__dirname, "../src/main.cjs"), "utf8");
   const calls = [];
   const context = {
@@ -714,7 +734,7 @@ test("local controls preserve pairing, confirm shutdown and reject remote or rec
     clientUpdateInFlight: false, quitting: false, quitInFlight: false, window: {}, trayLanguage: "zh",
     translateRecorder: text => text, storage: () => ".", progress() {}, status() {},
     dialog: { showMessageBox: async () => ({ response: 0 }) },
-    probe: async () => "offline", checkHealth: async () => {},
+    inspectLocalBackend: async () => ({ state: calls.length ? "running" : "stopped" }), checkHealth: async () => {},
     startLocalBackend: async (...args) => calls.push(args.at(-1)),
     backendAdminHeaders: require("../src/updater.cjs").backendAdminHeaders,
     queue: { deactivate: async () => calls.push("deactivated") }, AbortSignal,
@@ -728,7 +748,7 @@ test("local controls preserve pairing, confirm shutdown and reject remote or rec
     },
   };
   runInNewContext(source.slice(source.indexOf("function isDefaultLocal"), source.indexOf("async function waitForLocalExit")), context);
-  await assert.rejects(context.controlLocal("stop"), /本地/);
+  await assert.rejects(context.controlLocal("invalid"), /本地/);
   context.config = { server: context.LOCAL_SERVER, recording_token: "paired", console_token: "console" };
   await context.controlLocal("start");
   await context.controlLocal("stop");
@@ -739,6 +759,44 @@ test("local controls preserve pairing, confirm shutdown and reject remote or rec
   context.recording = false;
   await context.controlLocal("stop");
   assert.deepEqual(calls, ["paired", "shutdown", "deactivated", "wait"]);
+  assert.equal(context.localSetupInFlight, false);
+  context.config = { server: "https://example.org", console_token: "remote", recording_token: "remote" };
+  context.send = async (url, options) => {
+    assert.equal(url, context.LOCAL_SERVER + "/api/admin/desktop/shutdown");
+    assert.equal(options.headers.Authorization, undefined);
+    return { ok: true, json: async () => ({ stopping: true }) };
+  };
+  calls.length = 0;
+  await context.controlLocal("start");
+  await context.controlLocal("stop");
+  assert.deepEqual(calls, [undefined, "wait"]);
+});
+
+test("local setup rechecks installation before download and preserves the remote connection", async () => {
+  const source = await readFile(join(__dirname, "../src/main.cjs"), "utf8");
+  const calls = [];
+  let installed = false;
+  const context = {
+    LOCAL_SERVER: local.server, recording: false, voiceSampleActive: false, connection: null,
+    localSetupInFlight: false, clientUpdateInFlight: false, quitting: false, quitInFlight: false,
+    path: require("node:path"), storage: () => "storage", resources: () => "resources",
+    status: () => ({ connected: true }), progress() {}, send() {},
+    inspectLocalBackend: async () => ({ state: installed ? "stopped" : "not_installed" }),
+    findLocalBackend: async () => installed ? { kind: "user-home" } : null,
+    installLatest: async () => { calls.push("install"); installed = true; },
+    fs: { writeFile: async () => calls.push("mark") },
+    startLocalBackend: async () => { calls.push("start"); return "ready"; },
+    finishLocalProbe: async () => { calls.push("link"); return { state: "ready" }; },
+  };
+  runInNewContext(source.slice(source.indexOf("async function setupLocal"), source.indexOf("function registerIpc")), context);
+  assert.equal((await context.setupLocal(false)).state, "not_installed");
+  assert.deepEqual(calls, []);
+  installed = true;
+  await context.setupLocal(true, false);
+  assert.deepEqual(calls, ["start"]);
+  installed = false;
+  await context.setupLocal(true);
+  assert.deepEqual(calls, ["start", "install", "mark", "start", "link"]);
   assert.equal(context.localSetupInFlight, false);
 });
 

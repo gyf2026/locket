@@ -156,8 +156,9 @@ async function findLocalBackend(storage, options = {}) {
     }
   }
 
-  if (home) {
-    const homeRoot = path.join(home, "Locket");
+  const roots = [options.installRoot ?? (home && process.env.LOCKET_HOME), home && path.join(home, "Locket")];
+  for (const homeRoot of roots) {
+    if (!homeRoot || !path.isAbsolute(homeRoot)) continue;
     const homeServer = path.join(homeRoot, "server");
     const homePython = await venvPythonPath(homeServer, platform, canAccess);
     if (
@@ -208,11 +209,18 @@ async function downloadReleaseArchive(send, platform, onProgress, mirrorEnv) {
   onProgress?.("正在获取 GitHub 最新正式版…");
   const mirrorPrefix = resolveMirrorPrefix(mirrorEnv);
   const request = (url, timeoutMs) => fetchWithMirrorFallback(send, url, timeoutMs, mirrorPrefix);
-  const response = await send(`https://api.github.com/repos/${REPO}/releases/latest`, {
+  const response = await send(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
     signal: AbortSignal.timeout(20_000),
   });
   if (!response?.ok) throw new Error("无法读取 GitHub 正式版，请检查网络连接。");
-  const { archive, downloadUrl, checksumsUrl } = selectRelease(await response.json(), platform);
+  // GitHub's Latest pointer is reserved for combined recorder releases.
+  const releases = await response.json();
+  const candidates = releases.filter(item => !item.draft && !item.prerelease && /^v\d+\.\d+\.\d+$/.test(item.tag_name))
+    .sort((a, b) => b.tag_name.localeCompare(a.tag_name, "en", { numeric: true }));
+  const release = candidates.find(item => item.assets?.some(asset =>
+    asset.name === `locket-${item.tag_name}.${platform === "win32" ? "zip" : "tar.gz"}`));
+  if (!release) throw new Error("GitHub 上没有可用的 Locket 正式版。");
+  const { archive, downloadUrl, checksumsUrl } = selectRelease(release, platform);
   const checksums = await send(checksumsUrl, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
   if (!checksums?.ok) throw new Error("无法从 GitHub 获取校验文件，请检查网络或手动下载安装。");
   const payload = await request(downloadUrl, 120_000);
@@ -286,23 +294,24 @@ async function startLocalBackend(send, server, storage, backend, onProgress, tok
   throw new Error(`本机后端尚未就绪${detail}，请查看 ${path.join(storage, "backend.log")}。`);
 }
 
-async function ensureLocalBackend(send, server, storage, resources, onProgress) {
-  if (server !== "http://127.0.0.1:8765") throw new Error("此地址未运行后端，请确认已有服务的端口。");
-
-  let backend = await findLocalBackend(storage);
-  if (!backend) {
-    const destination = path.join(storage, "backend");
-    await installLatest(send, storage, destination, resources, onProgress);
-    await fs.writeFile(path.join(destination, ".locket-recorder-ready"), "", { mode: 0o600 });
-    backend = await findLocalBackend(storage);
+// Read-only discovery. A responding but incompatible port must never trigger an install.
+async function inspectLocalBackend(send, storage, options) {
+  const server = "http://127.0.0.1:8765";
+  // The recording status route registers a heartbeat. Discovery must not claim the microphone.
+  try {
+    const page = await send(server + "/", { redirect: "error", credentials: "omit", signal: AbortSignal.timeout(3000) });
+    return { state: page.ok && (await page.text()).includes("<title>Locket</title>") ? "running" : "unavailable" };
+  } catch (error) {
+    if (error.cause?.code !== "ECONNREFUSED") return { state: "unavailable" };
   }
-  return startLocalBackend(send, server, storage, backend, onProgress);
+  const backend = await findLocalBackend(storage, options);
+  return backend ? { state: "stopped" } : { state: "not_installed", targetDir: path.join(storage, "backend") };
 }
 
 module.exports = {
   REPO,
   downloadReleaseArchive,
-  ensureLocalBackend,
+  inspectLocalBackend,
   fetchWithMirrorFallback,
   findLocalBackend,
   installLatest,

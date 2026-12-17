@@ -295,7 +295,8 @@ def install(cfg, *, semantic=False, extras=None, cancel=None):
         try:
             import os
             env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(root / ".venv")}
-            subprocess.run([*command, *flags], env=env, check=True, timeout=900)
+            subprocess.run([*command, *flags], env=env, check=True, timeout=900,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("依赖安装失败，未写入新配置") from exc
     from importlib import invalidate_caches

@@ -5,7 +5,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { claimPairing, connectionStatus, consoleUrl, isLoopbackUrl, readConnection } = require("./connection.cjs");
-const { ensureLocalBackend, findLocalBackend, installLatest, probe, startLocalBackend } = require("./backend.cjs");
+const { inspectLocalBackend, findLocalBackend, installLatest, probe, startLocalBackend } = require("./backend.cjs");
 const { legacyUpgrade, reinstall } = require("./reinstall.cjs");
 const { pairManaged } = require("./managed-pairing.cjs");
 const { UploadQueue } = require("./queue.cjs");
@@ -119,7 +119,6 @@ function status() {
     localControls: isDefaultLocal(config),
     localBrowser: config?.mode === "local" && isDefaultLocal(config)
       && ["ready", "paused", "disabled", "storage", "protected"].includes(lastProbe),
-    localRunning: ["ready", "paused", "disabled", "storage", "protected"].includes(lastProbe),
     connected,
     storageFull: lastProbe === "storage",
     paused: ["paused", "disabled", "storage"].includes(lastProbe),
@@ -309,13 +308,6 @@ async function connect() {
     const current = config;
     connection = (async () => {
       let result = await probe(send, current.server, current.recording_token);
-      if (current.mode === "local" && result === "offline") {
-        if (current.recording_token && current.server === LOCAL_SERVER) {
-          result = await startLocalBackend(send, current.server, storage(), null, progress, current.recording_token);
-        } else if (!current.recording_token) {
-          result = await ensureLocalBackend(send, current.server, storage(), resources(), progress);
-        }
-      }
       if (result === "protected" && canAuthorizeLocal(current)) {
         result = await authorizeLocal() || result;
       }
@@ -485,32 +477,34 @@ function isDefaultLocal(target) {
 }
 
 async function controlLocal(action) {
-  if (!isDefaultLocal(config) || !["start", "stop"].includes(action)) throw new Error("仅支持本地后端。");
+  if (!["start", "stop"].includes(action)) throw new Error("仅支持本地后端。");
   if (recording || voiceSampleActive || connection || localSetupInFlight || clientUpdateInFlight || quitting || quitInFlight) {
     throw new Error("请先停止录音或等待连接完成。");
   }
   localSetupInFlight = true;
   try {
-    const { server, recording_token: token } = config;
+    const local = isDefaultLocal(config) ? config : null;
+    const server = local?.server || LOCAL_SERVER;
+    const token = local?.recording_token;
+    const { state } = await inspectLocalBackend(send, storage());
+    if (state === "unavailable") throw new Error("无法确认本地后端状态，请检查端口 8765。");
     if (action === "start") {
-      const state = await probe(send, server, token);
-      if (state === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
-      if (state === "offline") {
+      if (state !== "running") {
         await startLocalBackend(send, server, storage(), null, progress, token);
       }
-    } else {
+    } else if (state === "running") {
       const { response } = await dialog.showMessageBox(window, {
         type: "question", buttons: [translateRecorder("取消", trayLanguage), translateRecorder("关闭本地后端", trayLanguage)],
         cancelId: 0, defaultId: 0, message: translateRecorder("关闭后，本机服务及其他设备的连接将中断。", trayLanguage),
       });
       if (response !== 1) return status();
       const res = await send(server + "/api/admin/desktop/shutdown", {
-        method: "POST", headers: backendAdminHeaders(config, true), body: "{}",
+        method: "POST", headers: backendAdminHeaders(local, true), body: "{}",
         redirect: "error", signal: AbortSignal.timeout(8000),
       });
       if (res.status === 404 || res.status === 405) throw new Error("请先将本地后端更新到 1.7.4 或更高版本。");
       if (!res.ok || !(await res.json()).stopping) throw new Error("无法关闭本地后端，请检查管理权限及更新状态。");
-      await queue?.deactivate();
+      if (local) await queue?.deactivate();
       await waitForLocalExit(server);
     }
   } finally {
@@ -532,6 +526,37 @@ async function waitForLocalExit(server) {
   throw new Error("本地后端尚未确认退出，请稍后查看连接状态。");
 }
 
+async function setupLocal(install, link = true) {
+  if (recording || voiceSampleActive || connection || localSetupInFlight || clientUpdateInFlight || quitting || quitInFlight) {
+    throw new Error("请先停止录音或等待连接完成。");
+  }
+  localSetupInFlight = true;
+  try {
+    const detected = await inspectLocalBackend(send, storage());
+    if (detected.state === "unavailable") throw new Error("无法确认本地后端状态，请检查端口 8765。");
+    let state;
+    if (detected.state === "running") {
+      if (!link) return { state: "running", status: status() };
+      state = await probe(send, LOCAL_SERVER);
+    } else {
+      let found = await findLocalBackend(storage());
+      if (!found) {
+        const destination = path.join(storage(), "backend");
+        if (!install) return { state: "not_installed", targetDir: destination };
+        await installLatest(send, storage(), destination, resources(), progress);
+        await fs.writeFile(path.join(destination, ".locket-recorder-ready"), "", { mode: 0o600 });
+        found = await findLocalBackend(storage());
+      }
+      state = await startLocalBackend(send, LOCAL_SERVER, storage(), found, progress);
+    }
+    if (state === "unsupported") throw new Error("此端口的服务不支持桌面录音，请先更新现有后端。");
+    if (!link) return { state: "running", status: status() };
+    return await finishLocalProbe(state);
+  } finally {
+    localSetupInFlight = false;
+  }
+}
+
 function registerIpc() {
   handle("control-local", controlLocal);
   handle("status", status);
@@ -541,46 +566,9 @@ function registerIpc() {
       updateTrayMenu();
     }
   });
-  handle("check-local", async () => {
-    if (recording || voiceSampleActive || connection || localSetupInFlight) {
-      throw new Error("请先停止录音或等待连接完成。");
-    }
-    localSetupInFlight = true;
-    try {
-      const probed = await probe(send, LOCAL_SERVER);
-      if (probed !== "offline") {
-        return await finishLocalProbe(probed);
-      }
-      const found = await findLocalBackend(storage());
-      if (!found) {
-        return { state: "not_installed", targetDir: path.join(storage(), "backend") };
-      }
-      const started = await startLocalBackend(send, LOCAL_SERVER, storage(), found, progress);
-      return await finishLocalProbe(started);
-    } finally {
-      localSetupInFlight = false;
-    }
-  });
-  handle("install-local", async () => {
-    if (recording || voiceSampleActive || connection || localSetupInFlight) {
-      throw new Error("请先停止录音或等待连接完成。");
-    }
-    localSetupInFlight = true;
-    try {
-      const probed = await probe(send, LOCAL_SERVER);
-      if (probed !== "offline") {
-        return await finishLocalProbe(probed);
-      }
-      const destination = path.join(storage(), "backend");
-      await installLatest(send, storage(), destination, resources(), progress);
-      await fs.writeFile(path.join(destination, ".locket-recorder-ready"), "", { mode: 0o600 });
-      const found = await findLocalBackend(storage());
-      const started = await startLocalBackend(send, LOCAL_SERVER, storage(), found, progress);
-      return await finishLocalProbe(started);
-    } finally {
-      localSetupInFlight = false;
-    }
-  });
+  handle("local-status", () => inspectLocalBackend(send, storage()));
+  handle("check-local", () => setupLocal(false));
+  handle("install-local", link => setupLocal(true, link === true));
   handle("pair", async url => selectConfig(await claimPairing(send, url)));
   handle("connect", connect);
   handle("flush-result", (id, error) => {

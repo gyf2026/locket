@@ -89,7 +89,7 @@ In the material rules editor, customize **Project organization and consolidation
 ### Local use with Locket Recorder
 
 1. Download **Locket Recorder** from [GitHub Releases](https://github.com/gyf2026/locket/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
-2. Select **Start and connect to local server**. If Locket is already running locally, the recorder connects to it. Otherwise select **Install & start**. The recorder downloads the official backend for your system, verifies its checksum, and starts it on `127.0.0.1:8765`.
+2. Check **Local server**. Select **Connect to local server** if it is running, or **Start and connect to local server** if it is installed but stopped. If no installation is detected, choose **Install server locally** and confirm the destination. The recorder downloads and verifies the official backend package, then starts it on `127.0.0.1:8765`.
 3. Open the console from the recorder to configure transcription, organization, or Agent connections. When Funnel is enabled, the recorder can pair automatically with the local server it installed. If a console password is set, sign in through the browser. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
 
 ### Remote and cloud deployment
