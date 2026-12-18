@@ -1564,7 +1564,8 @@ def test_material_reminders_are_individually_reversible(rt: Runtime) -> None:
 def test_correction_includes_late_confirmed_speaker_and_reading(rt: Runtime) -> None:
     import json
 
-    start = utcnow() - timedelta(minutes=30)
+    # Keep all 70 lines in one local day so the two replies cover one summary and one correction.
+    start = (utcnow().astimezone(rt.summarizer.tz) - timedelta(days=1)).replace(hour=12)
     source = rt.store.ensure_source("meeting", "device")
     for i in range(70):
         at = start + timedelta(seconds=i * 4)
