@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.27] - 2026-12-18
+
+- Journal now shows project progress alongside Agent conversations without a spurious parse error. Progress that repeats the reply summary is omitted.
+
 ## [1.7.26] - 2026-12-18
 
 - Journal and Console now load views on demand. If a script or stylesheet fails to load after an update, the page offers a refresh.

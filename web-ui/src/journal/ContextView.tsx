@@ -1,3 +1,4 @@
+import { factTypeLabel } from "./reportHints";
 import { TurnReading } from "./TurnReading";
 import { duePatch } from "../lib/editSafety";
 import { MaterialFailures } from "./MaterialFailures";
@@ -326,23 +327,6 @@ function originLabel(origin: string, t: (k: string) => string): string {
     organizer_inferred: t("后台整理"),
   };
   return map[origin] ?? origin;
-}
-
-function factTypeLabel(type: string, t: (k: string) => string): string {
-  const map: Record<string, string> = {
-    goal: t("目标"),
-    progress: t("进展"),
-    decision: t("决定"),
-    blocker: t("阻塞"),
-    next: t("下一步"),
-    todo: t("待办"),
-    commitment: t("承诺"),
-    appointment: t("约定"),
-    preference: t("偏好"),
-    event: t("事件"),
-    note: t("手记"),
-  };
-  return map[type] ?? type;
 }
 
 function entityKindLabel(kind: string, t: TranslateFn): string {
