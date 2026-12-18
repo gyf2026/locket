@@ -290,3 +290,85 @@ def test_linked_edits_skip_ambiguous_and_fact_changes():
     assert _linked_change("部署侧试", "部署测试", ["部署侧试", "部署侧试"]) is None
     assert _linked_change("周五交付", "周六交付", ["周五交付"]) is None
     assert _linked_change("同意交付", "不同意交付", ["同意交付"]) is None
+
+
+def test_review_queue_keeps_only_high_impact_items_and_auto_confirms_routine(svc):
+    from locket_server.store import Principal
+
+    reporter = Principal("agent-sens", frozenset({*A.scopes, "sensitive:write", "sensitive:read"}))
+    svc.report(reporter, text="今天完成例行同步检查。下周发布v2版本。我可能要去上海出差。我银行卡密码改了。")
+    chat = FakeChat({"items": [
+        {"type": "progress", "statement": "完成例行同步检查", "snippet": "今天完成例行同步检查",
+         "confidence": 0.78, "evidence_kind": "inferred"},
+        {"type": "event", "statement": "下周发布v2版本", "snippet": "下周发布v2版本",
+         "confidence": 0.80, "evidence_kind": "direct"},
+        {"type": "todo", "statement": "可能去上海出差", "snippet": "我可能要去上海出差",
+         "confidence": 0.72, "evidence_kind": "inferred"},
+        {"type": "note", "statement": "用户修改了银行卡密码", "snippet": "我银行卡密码改了",
+         "sensitivity": "sensitive", "confidence": 0.96, "evidence_kind": "direct"},
+    ]})
+    organizer = ContextOrganizer(svc, chat)
+    owner = organizer.principal
+    assert organizer.run_once()["organized"] == 1
+    confirmed = {item["statement"] for item in svc.query_facts(owner, states=["confirmed"])["hits"]}
+    assert confirmed == {"完成例行同步检查", "下周发布v2版本"}
+    queued = review_queue(svc, owner)["facts"]
+    assert {item["statement"] for item in queued} == {"可能去上海出差", "用户修改了银行卡密码"}
+
+
+def test_people_clustering_and_delete_misidentified_person(svc):
+    from locket_server.context.review import delete_person
+
+    svc.report(A, text="我和张三讨论方案，又找张三确认进度。另外让 Cindy 工具优化调用。")
+    chat = FakeChat({"items": [
+        {"type": "note", "statement": "和张三讨论方案", "snippet": "我和张三讨论方案",
+         "entities": [{"name": "张三", "kind": "person"}], "confidence": 0.95, "evidence_kind": "direct"},
+        {"type": "note", "statement": "找张三确认进度", "snippet": "找张三确认进度",
+         "entities": [{"name": "张三", "kind": "person"}], "confidence": 0.96, "evidence_kind": "direct"},
+        {"type": "note", "statement": "让 Cindy 工具优化调用", "snippet": "让 Cindy 工具优化调用",
+         "entities": [{"name": "Cindy", "kind": "person"}], "confidence": 0.95, "evidence_kind": "direct"},
+    ]})
+    organizer = ContextOrganizer(svc, chat)
+    owner = organizer.principal
+    assert organizer.run_once()["organized"] == 1
+
+    directory = people_directory(svc, owner, 0)
+    by_name = {person["name"]: person for person in directory["people"]}
+    assert set(by_name) == {"张三", "Cindy"}
+    assert by_name["张三"]["count"] == 2
+    assert len(by_name["张三"]["facts"]) == 2
+
+    cindy_id = by_name["Cindy"]["id"]
+    assert delete_person(svc, owner, cindy_id) == {"entity_id": cindy_id, "kind": "other", "removed": True}
+    after = people_directory(svc, owner, 0)
+    assert [person["name"] for person in after["people"]] == ["张三"]
+    assert svc.query_facts(owner, text="Cindy")["hits"][0]["entities"][0]["kind"] == "other"
+
+    # Future reports mentioning Cindy as kind=person reuse the non-person entity instead of re-creating a person.
+    svc.report(A, text="再次检查 Cindy 调用次数。")
+    organizer.chat = FakeChat({"items": [
+        {"type": "note", "statement": "再次检查 Cindy 调用次数", "snippet": "再次检查 Cindy 调用次数",
+         "entities": [{"name": "Cindy", "kind": "person"}], "confidence": 0.95, "evidence_kind": "direct"},
+    ]})
+    assert organizer.run_once()["organized"] == 1
+    assert [person["name"] for person in people_directory(svc, owner, 0)["people"]] == ["张三"]
+
+    # Frontend edit/merge controls: rename person, add alias, and merge duplicate person entities.
+    svc.report(A, text="三哥发来新文档。")
+    organizer.chat = FakeChat({"items": [
+        {"type": "note", "statement": "三哥发来新文档", "snippet": "三哥发来新文档",
+         "entities": [{"name": "三哥", "kind": "person"}], "confidence": 0.95, "evidence_kind": "direct"},
+    ]})
+    assert organizer.run_once()["organized"] == 1
+    people = {p["name"]: p for p in people_directory(svc, owner, 0)["people"]}
+    assert set(people) == {"张三", "三哥"}
+
+    zhang_id, sange_id = people["张三"]["id"], people["三哥"]["id"]
+    svc.update_entity(owner, zhang_id, name="张三丰")
+    assert svc.repo.entity(zhang_id)["confirmed"] == 1
+    svc.confirm_alias(owner, zhang_id, "张工")
+    svc.merge_entities(owner, zhang_id, sange_id)
+
+    merged_people = people_directory(svc, owner, 0)["people"]
+    assert [(p["id"], p["name"], p["count"]) for p in merged_people] == [(zhang_id, "张三丰", 3)]
+    assert set(merged_people[0]["aliases"]) == {"张工", "三哥"}

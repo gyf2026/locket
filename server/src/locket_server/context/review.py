@@ -272,7 +272,19 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
         "SELECT f.* FROM ctx_facts f WHERE " + (
             "EXISTS (SELECT 1 FROM ctx_changes ch WHERE ch.fact_id = f.id"
             " AND ch.from_state IS NOT NULL AND ch.to_state IN ('confirmed','retracted'))"
-            if history else "f.state IN ('proposed','disputed')"
+            if history else
+            "("
+            "f.state = 'disputed'"
+            " OR (f.state = 'proposed' AND ("
+            "  f.conflict_of IS NOT NULL"
+            "  OR f.sensitivity = 'sensitive'"
+            "  OR f.type IN ('todo', 'commitment', 'appointment')"
+            "  OR (f.type = 'note' AND EXISTS ("
+            "      SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
+            "      WHERE fe.fact_id = f.id AND e.kind = 'person' AND e.status = 'active'"
+            "  ))"
+            " ))"
+            ")"
         ) + " ORDER BY f.updated_at DESC, f.id DESC LIMIT 31 OFFSET ?", (offset,),
     )
     fact_items = []
@@ -309,13 +321,74 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
 
 def people_directory(ctx: ContextService, p: Principal, offset: int) -> dict[str, Any]:
     ctx._require_admin(p)
+    offset = max(0, min(offset, 10000))
+    vis = ctx.visibility(p)
     rows = ctx.repo.q(
         "SELECT f.* FROM ctx_facts f WHERE f.type = 'note' AND f.state = 'confirmed'"
         " AND EXISTS (SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
-        " WHERE fe.fact_id = f.id AND e.kind = 'person')"
-        " ORDER BY f.event_at DESC, f.id DESC LIMIT 31 OFFSET ?", (max(0, min(offset, 10000)),),
+        " WHERE fe.fact_id = f.id AND e.kind = 'person' AND e.status = 'active')"
+        " ORDER BY f.event_at DESC, f.id DESC LIMIT 31 OFFSET ?", (offset,),
     )
-    return {"facts": [ctx._hit(row, ctx.visibility(p)) for row in rows[:30]], "has_more": len(rows) > 30}
+    clause, params = vis.clause("f")
+    person_rows = ctx.repo.q(
+        "SELECT e.id, e.canonical_name, MAX(f.event_at) AS latest_at, COUNT(DISTINCT f.id) AS total"
+        " FROM ctx_entities e JOIN ctx_fact_entities fe ON fe.entity_id = e.id"
+        " JOIN ctx_facts f ON f.id = fe.fact_id"
+        f" WHERE e.kind = 'person' AND e.status = 'active' AND f.state IN ('confirmed','done') AND {clause}"
+        " GROUP BY e.id ORDER BY latest_at DESC, e.id DESC LIMIT 31 OFFSET ?",
+        [*params, offset],
+    )
+    people: list[dict[str, Any]] = []
+    for pr in person_rows[:30]:
+        eid = int(pr["id"])
+        efacts = ctx.repo.q(
+            "SELECT f.* FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id"
+            f" WHERE fe.entity_id = ? AND f.state IN ('confirmed','done') AND {clause}"
+            " ORDER BY f.event_at DESC, f.id DESC LIMIT 50",
+            [eid, *params],
+        )
+        people.append({
+            "id": eid,
+            "name": pr["canonical_name"],
+            "aliases": [a["alias"] for a in ctx.repo.aliases(eid) if a["confirmed"]],
+            "latest_at": ctx._ts(pr["latest_at"]),
+            "count": int(pr["total"]),
+            "facts": [ctx._hit(row, vis) for row in efacts],
+        })
+    return {
+        "facts": [ctx._hit(row, vis) for row in rows[:30]],
+        "people": people,
+        "has_more": len(person_rows) > 30,
+    }
+
+
+def delete_person(ctx: ContextService, p: Principal, entity_id: int) -> dict[str, Any]:
+    from .service import NotFound
+
+    ctx._require_admin(p)
+    now = ctx._now()
+    with ctx.store._tx() as c:
+        entity = ctx.repo.entity(int(entity_id))
+        if entity is None or entity["kind"] != "person" or entity["status"] != "active":
+            raise NotFound()
+        eid = int(entity["id"])
+        attrs = json.loads(entity["attrs"] or "{}")
+        attrs["not_person"] = True
+        c.execute(
+            "UPDATE ctx_entities SET kind = 'other', attrs = ?, confirmed = 1, updated_at = ? WHERE id = ?",
+            (json.dumps(attrs, ensure_ascii=False), to_iso(now), eid),
+        )
+        c.execute("DELETE FROM ctx_vectors WHERE kind = 'entity' AND ref_id = ?", (eid,))
+        for row in c.execute(
+            "SELECT f.id FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id"
+            " WHERE fe.entity_id = ? AND f.state = 'proposed' AND f.type = 'note'",
+            (eid,),
+        ).fetchall():
+            ctx.repo.transition(
+                c, int(row["id"]), "retracted", actor=p.name, now=now,
+                can_confirm=True, note="非人物，移除人物标记",
+            )
+    return {"entity_id": eid, "kind": "other", "removed": True}
 
 
 def _changed_words(before: str, after: str) -> tuple[str, str]:

@@ -16,11 +16,12 @@ import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import { AgentDialogueCard, AgentSummary } from "./AgentDialogueCard";
 import { AudioUploadModal } from "./AudioUploadModal";
+import { FactEvidenceInline } from "./FactEvidenceInline";
 import { useJournalNav } from "./JournalNavContext";
 import { MemoryCard } from "./MemoryCard";
 import { TranscriptReading } from "./TranscriptReading";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
-import { factHash, journalEntryId, memoryTone, recordingHeading, type InspectMemory, type JournalPage } from "./journalContent";
+import { journalEntryId, memoryTone, PROJECTS_HASH, recordingHeading, type InspectMemory, type JournalPage } from "./journalContent";
 
 type Collection = { id: string; name: string };
 type FeedEntry = {
@@ -35,8 +36,22 @@ type FeedEntry = {
   dialogue?: { progress_ids?: string[]; topic: string; title: string; state: string };
 };
 
-function CollectionHeading({ agent, projects, source }: {
-  agent?: Collection; projects: Collection[]; source?: string;
+function ProjectTags({ projects }: { projects: Collection[] }) {
+  const { drillHref } = useJournalNav();
+  if (!projects.length) return null;
+  return <>
+    {projects.map((project) => (
+      <a key={project.id}
+        href={drillHref(`${PROJECTS_HASH}?${new URLSearchParams({ id: project.id })}`)}
+        className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+        <Badge tone={memoryTone("project")} className="hover:underline">{project.name}</Badge>
+      </a>
+    ))}
+  </>;
+}
+
+function CollectionHeading({ agent, projects = [], source }: {
+  agent?: Collection; projects?: Collection[]; source?: string;
 }) {
   const { t } = useI18n();
   const { drillHref } = useJournalNav();
@@ -48,7 +63,7 @@ function CollectionHeading({ agent, projects, source }: {
     {projects.map((project, index) => <span key={project.id} className="inline-flex min-w-0 items-baseline gap-2">
       {(agent || source || index > 0) && <span className="text-[var(--text-muted)]" aria-hidden="true">-</span>}
       <a className="min-w-0 break-words font-medium text-[var(--text-primary)] hover:text-[var(--accent-fg)] hover:underline"
-        href={drillHref(`#/journal/projects?${new URLSearchParams({ id: project.id })}`)}>{project.name}</a>
+        href={drillHref(`${PROJECTS_HASH}?${new URLSearchParams({ id: project.id })}`)}>{project.name}</a>
     </span>)}
   </span>;
 }
@@ -85,7 +100,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
   view: string; params: URLSearchParams; refreshSignal: number; onInspect: InspectMemory; onOpenQuickNote?: () => void;
 }) {
   const { t } = useI18n();
-  const { drillHref, drillTo } = useJournalNav();
+  const { drillTo } = useJournalNav();
   const active = useViewActive();
   const { isHidden } = useMemoryVisibility();
   const recordingMode = view === "conversations" || params.get("section") === "transcript";
@@ -230,7 +245,8 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
         const progress = groups.get(entry.id);
         if (entry.dialogue && entry.agent) return <AgentDialogueCard
           id={visibilityId} agent={entry.agent.id} source={entry.agent.name} topic={entry.dialogue.topic}
-          title={entry.dialogue.title} summary={entry.body} state={entry.dialogue.state}>
+          title={entry.dialogue.title} summary={entry.body} state={entry.dialogue.state}
+          projects={entry.projects}>
           {progress && <details className="mt-3 border-t border-[var(--border-hairline)] pt-2 text-sm">
             <summary className="cursor-pointer text-[var(--accent-fg)]">{t("关联项目进展（{0}）", progress.length)}</summary>
             {progress.map(fact => <div key={fact.id} className="mt-3 space-y-1">
@@ -239,7 +255,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
                 <HideMemoryButton id={journalEntryId(fact.id)} label={fact.body || fact.source || t("项目")} />
               </div>
               <AgentSummary summary={fact.body} />
-              <a className="text-xs text-[var(--accent-fg)]" href={drillHref(factHash(Number(fact.id.slice(2))))}>{t("查看依据与历史")}</a>
+              <FactEvidenceInline factId={Number(fact.id.slice(2))} compact />
             </div>)}
           </details>}
         </AgentDialogueCard>;
@@ -249,7 +265,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           ? { id: item.source, name: item.source }
           : undefined);
         const heading = (agent || projects.length > 0) ?
-          <CollectionHeading agent={agent} projects={projects} source={entry.source} /> : undefined;
+          <CollectionHeading agent={agent} projects={item ? projects : []} source={entry.source} /> : undefined;
         if (item?.kind === "segment") {
           const who = speakerName(item, t);
           const { kind, devices, title } = recordingHeading(item, t);
@@ -276,12 +292,13 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           }} />;
         return <Card title={heading} subtitle={heading ? undefined : entry.source}
           actions={<>
-            <Badge tone={memoryTone(entry.kind)}>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>
+            {projects.length > 0
+              ? <ProjectTags projects={projects} />
+              : <Badge tone={memoryTone(entry.kind)}>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>}
             <HideMemoryButton id={visibilityId} label={entry.body || entry.source || t("记忆")} />
           </>}>
           <AgentSummary summary={entry.body} />
-          {entry.id.startsWith("f:") && <a className="mt-2 inline-block text-xs text-[var(--accent-fg)]"
-            href={drillHref(factHash(Number(entry.id.slice(2))))}>{t("查看依据与历史")}</a>}
+          {entry.id.startsWith("f:") && <FactEvidenceInline factId={Number(entry.id.slice(2))} />}
         </Card>;
       }} />}
     {loadMoreFailed && (

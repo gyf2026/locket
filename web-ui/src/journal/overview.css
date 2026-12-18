@@ -8,15 +8,31 @@
 
 .overview-grid > :empty { display: none; }
 
-@container (min-width: 49rem) {
+@container (min-width: 46rem) {
   .overview-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22.5rem), 1fr));
   }
-  .overview-grid:has(> [style]) {
+  .overview-grid:has(> [style*="--rows"]) {
     grid-auto-rows: 4px;
     row-gap: 0;
   }
-  .overview-grid > div { grid-row-end: span var(--rows, 1); }
+  .overview-grid > div {
+    grid-row-end: span var(--rows, 1);
+  }
+}
+
+@supports (grid-template-rows: masonry) {
+  @container (min-width: 46rem) {
+    .overview-grid,
+    .overview-grid:has(> [style*="--rows"]) {
+      grid-template-rows: masonry;
+      grid-auto-rows: auto;
+      row-gap: 1rem;
+    }
+    .overview-grid > div {
+      grid-row-end: auto;
+    }
+  }
 }
 
 .overview-tasks { --ink: var(--accent-fg); }

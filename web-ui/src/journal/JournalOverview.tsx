@@ -91,14 +91,29 @@ function Welcome() {
 function OverviewGrid({ children }: { children: ReactNode }) {
   const grid = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!grid.current || typeof ResizeObserver === "undefined") return;
+    const container = grid.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
     // Each slot spans its natural height plus a gutter in 4px grid rows.
-    const observer = new ResizeObserver(entries => {
-      for (const { target, contentRect } of entries) {
-        (target as HTMLElement).style.setProperty("--rows", String(Math.ceil(contentRect.height / 4) + 4));
+    const sync = (slot: Element, measured?: number) => {
+      const el = slot as HTMLElement;
+      const height = measured ?? el.getBoundingClientRect().height;
+      if (!Number.isFinite(height) || height <= 0) {
+        el.style.removeProperty("--rows");
+        return;
+      }
+      const parsedGap = Number.parseFloat(getComputedStyle(container).columnGap);
+      const gutter = Number.isFinite(parsedGap) ? parsedGap : 16;
+      el.style.setProperty("--rows", String(Math.ceil((height + gutter) / 4)));
+    };
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        sync(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
       }
     });
-    for (const slot of grid.current.children) observer.observe(slot);
+    for (const slot of container.children) {
+      sync(slot);
+      observer.observe(slot);
+    }
     return () => observer.disconnect();
   }, []);
   return <div className="overview-board"><div className="overview-grid" ref={grid}>{children}</div></div>;

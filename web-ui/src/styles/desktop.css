@@ -66,7 +66,6 @@
   .sq-tail { transform-origin: 75px 88px; }
   .sq-paw { transform-origin: 74px 75px; }
   .sq-eyes { transform-origin: 47px 48px; }
-  .lk-desktop .overview-grid:has(> .overview-insights:empty) .overview-activity { grid-column: 1 / -1; }
   .lk-desktop .overview-grid .lk-card:focus-within { border-color: var(--ink); }
 }
 

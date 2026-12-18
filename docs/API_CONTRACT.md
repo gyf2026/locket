@@ -300,8 +300,9 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 ### 管理后台上下文接口（`/api/admin/context/*`）
 
-- `GET /api/admin/context/facts`、`/entities`、`/evidence`、`/changes`、`/handoff`、`/duplicates`、`/metrics`、`/materials/status`、`/fact/edits`
-- `POST /api/admin/context/confirm`、`/fact/update`、`/fact/delete`、`/entity/alias`、`/entity/update`、`/entity/merge`、`/feedback`、`/report`、`/retry_failed`
+- `GET /api/admin/context/facts`、`/entities`、`/evidence`、`/changes`、`/handoff`、`/duplicates`、`/metrics`、`/materials/status`、`/fact/edits`、`/people`、`/review`
+- `POST /api/admin/context/confirm`、`/fact/update`、`/fact/delete`、`/entity/alias`、`/entity/update`、`/entity/merge`、`/person/delete`、`/feedback`、`/report`、`/retry_failed`
+- `GET /api/admin/journal/agents` 传 `exclude_projects=1` 时从 `dialogue` 结果中排除关联活跃项目的对话（`GET /api/admin/journal/timeline?kind=dialogue` 同理）。
 - 网页端已切换至新版视图（`#/journal/context`、`#/journal/ask`、`#/journal/timeline`），旧版 `projects`/`commitments`/`search` 等路由自动重定向至 `#/journal/context`，快捷手记弹窗（`QuickNoteModal`）直接通过 `POST /api/admin/context/report` 入库；敏感事实**不折叠显示**（仅带「敏感」标签），项目合并可由本人核对，也可由整理器在仓库身份一致且无授权冲突时归并。
 - `POST /api/admin/memory_rules`、`/api/admin/context_rules`、`/api/admin/summarize_rules` 保存时可传布尔值 `reorganize_history`，默认 false。true 会在返回前安排相应历史材料的分批处理，返回成功表示已安排，完成时间取决于模型和队列。
 - 未指定类型和关键词时，时间线对话可带 `dialogue.progress_ids`，列出本次上报单独支持的可见进展 ID。进展仍独立分页，前端按可见性归组。

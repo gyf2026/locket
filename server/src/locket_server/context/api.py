@@ -7,7 +7,7 @@ from typing import Any
 
 from ..service import InvalidInput, MemoryService
 from ..store import Principal
-from .review import decide_project, decide_transcript, people_directory, reject_selected, review_queue
+from .review import decide_project, decide_transcript, delete_person, people_directory, reject_selected, review_queue
 
 Handler = Callable[[Principal, dict[str, Any]], Any]
 
@@ -60,6 +60,7 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
 
     return [
         ("GET", "/context/people", lambda p, b: people_directory(c, p, _i(b, "offset", 0) or 0)),
+        ("POST", "/context/person/delete", lambda p, b: delete_person(c, p, _need(b, "entity_id"))),
         ("GET", "/context/review", lambda p, b: review_queue(
             c, p, history=_flag(b, "history"), offset=_i(b, "offset", 0) or 0)),
         ("POST", "/context/review/transcript", lambda p, b: decide_transcript(

@@ -140,7 +140,10 @@ def catalog(service: MemoryService, p: Principal) -> dict[str, Any]:
     params.append(json.dumps(list(obsolete)))
     rows = service.store._query(
         f"""WITH reports AS ({reports}), newest AS (
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY occurred_at DESC, sequence DESC, id DESC) AS position
+            SELECT *, ROW_NUMBER() OVER (
+                PARTITION BY project_id
+                ORDER BY (state IN ('confirmed','done')) DESC, occurred_at DESC, sequence DESC, id DESC
+            ) AS position
             FROM reports WHERE state NOT IN ('retracted', 'disputed')
               AND (fact_id IS NULL OR fact_id NOT IN (
                 SELECT id FROM ctx_facts WHERE type='blocker' AND id IN (SELECT value FROM json_each(?))))
@@ -156,11 +159,21 @@ def catalog(service: MemoryService, p: Principal) -> dict[str, Any]:
                            WHERE j.entity_id = e.id AND w.status = 'active')
             )
         )
-        SELECT p.*, n.id AS report_id, n.memory_id, n.occurred_at, n.summary, n.state AS report_state FROM projects p
+        SELECT p.*, n.id AS report_id, n.memory_id, n.occurred_at, n.summary, n.state AS report_state,
+            EXISTS (
+                SELECT 1 FROM ctx_fact_entities fe JOIN ctx_facts f ON f.id = fe.fact_id
+                WHERE 'entity:' || fe.entity_id = p.id
+                  AND (f.state = 'disputed' OR (f.state = 'proposed' AND (f.conflict_of IS NOT NULL OR f.sensitivity = 'sensitive')))
+            ) OR EXISTS (
+                SELECT 1 FROM ctx_project_reviews pr JOIN ctx_entities k ON k.id = pr.keep_id JOIN ctx_entities d ON d.id = pr.drop_id
+                WHERE pr.status = 'pending' AND k.status = 'active' AND d.status = 'active'
+                  AND ('entity:' || pr.keep_id = p.id OR 'entity:' || pr.drop_id = p.id)
+            ) AS needs_review
+        FROM projects p
         LEFT JOIN newest n ON n.project_id = p.id AND n.position = 1
         ORDER BY n.occurred_at DESC, p.name, p.id""", params,
     )
-    return {"items": [{**dict(row), "occurred_at": service._local_iso(row["occurred_at"])} for row in rows]}
+    return {"items": [{**dict(row), "needs_review": bool(row["needs_review"]), "occurred_at": service._local_iso(row["occurred_at"])} for row in rows]}
 
 
 def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: int) -> dict[str, Any]:

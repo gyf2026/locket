@@ -1258,17 +1258,21 @@ def test_dialogues_share_a_latest_session_and_model_written_history(rt: Runtime)
 
     client = local(rt)
     timeline_url = "/api/admin/journal/timeline"
-    rows = client.get(timeline_url, params={"kind": "dialogue"}).json()["items"]
+    # Project-linked dialogues appear under kind=project with their project tags, not kind=dialogue.
+    assert client.get(timeline_url, params={"kind": "dialogue"}).json()["items"] == []
+    rows = client.get(timeline_url, params={"kind": "project"}).json()["items"]
     assert [(row["agent"]["id"], row["dialogue"]["topic"], row["body"]) for row in rows] == [
         (agent.name, "same-id", summaries["raw-new"]),
         (other.name, "same-id", summaries["raw-other"]),
     ]
-    assert client.get(timeline_url, params={"kind": "dialogue", "q": "发布准备", "limit": 1}).json()["has_more"]
+    assert all(row["projects"][0]["name"] == "项目" for row in rows)
+    assert client.get(timeline_url, params={"kind": "project", "q": "发布准备", "limit": 1}).json()["has_more"]
     all_rows = client.get(timeline_url).json()["items"]
     assert [row["id"] for row in all_rows] == [row["id"] for row in rows]
     agents_url = "/api/admin/journal/agents"
     latest = client.get(agents_url, params={"kind": "dialogue", "agent": agent.name}).json()["items"]
     assert [row["summary"] for row in latest] == [summaries["raw-new"]]
+    assert client.get(agents_url, params={"kind": "dialogue", "agent": agent.name, "exclude_projects": "1"}).json()["items"] == []
     history = client.get(agents_url, params={"kind": "dialogue", "agent": agent.name, "topic": "same-id"}).json()["items"]
     assert [row["summary"] for row in history] == [summaries[key] for key in ("raw-new", "raw-middle", "raw-old")]
     token = rt.store.add_token("session-memory-reader", ["admin", "memory:read"])
@@ -1278,7 +1282,77 @@ def test_dialogues_share_a_latest_session_and_model_written_history(rt: Runtime)
     rt.service.context.report(agent, text="刚收到的更新", session_id="same-id", session_title="发布准备")
     latest = client.get(agents_url, params={"kind": "dialogue", "agent": agent.name}).json()["items"]
     assert [row["summary"] for row in latest] == [summaries["raw-new"]]
-    assert client.get(timeline_url, params={"kind": "dialogue"}).json()["items"][0]["body"] == summaries["raw-new"]
+    assert client.get(timeline_url, params={"kind": "project"}).json()["items"][0]["body"] == summaries["raw-new"]
+
+
+def test_timeline_and_dialogues_separate_projects_and_exclude_unlinked_work(rt: Runtime) -> None:
+    now = utcnow()
+    agent = Principal("agent-sep", frozenset({"read", "write"}))
+    ctx = rt.service.context
+    with rt.store._tx() as conn:
+        proj = ctx.repo.create_entity(conn, kind="project", name="核心项目", now=now, confirmed=True)
+    # Work fact WITHOUT a project entity (e.g. routine sync/keepalive) must not be classified as kind=project.
+    unlinked_mat = ctx.report(agent, text="定时保活探测成功", client="DSH", occurred_at=(now - timedelta(minutes=3)).isoformat())
+    with rt.store._tx() as conn:
+        unlinked_fact = ctx.repo.insert_fact(
+            conn, type="progress", statement="定时保活探测正常", topic_key="", event_at=now - timedelta(minutes=3),
+            due_at=None, received_at=now, state="confirmed", origin="agent_reported", sensitivity="normal",
+            supersedes=None, conflict_of=None, owner_token=agent.name, source_client="DSH",
+            entity_ids=[], material_id=unlinked_mat["material_id"], organized=True, now=now, actor=agent.name,
+        )
+    # Project-linked dialogue whose newest turn does not repeat the project entity still belongs to the project.
+    m1 = ctx.report(
+        agent, text="修复核心项目构建", client="DSH", session_id="sess-proj", session_title="核心项目构建",
+        occurred_at=(now - timedelta(minutes=2)).isoformat(),
+        items=[{"type": "progress", "statement": "开始修复核心项目构建", "entities": [{"kind": "project", "id": proj}]}],
+    )
+    m2 = ctx.report(
+        agent, text="核心项目构建验证完成", client="DSH", session_id="sess-proj", session_title="核心项目构建",
+        occurred_at=(now - timedelta(minutes=1)).isoformat(),
+    )
+    # Independent non-project dialogue.
+    m_free = ctx.report(
+        agent, text="周末出游讨论", client="DSH", session_id="sess-free", session_title="周末出游",
+        occurred_at=now.isoformat(),
+    )
+    with rt.store._tx() as conn:
+        conn.execute(
+            "INSERT INTO ctx_agent_conversations VALUES (?, ?, ?, ?)",
+            (m1["material_id"], "sess-proj", "核心项目构建", "开始修复核心项目构建"),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_agent_report_summaries(material_id, session_id, title_hint, topic, summary, is_conversation)"
+            " VALUES (?, 'sess-proj', '核心项目构建', '核心项目构建', '核心项目构建已完成', 1)",
+            (m2["material_id"],),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_agent_report_summaries(material_id, session_id, title_hint, topic, summary, is_conversation)"
+            " VALUES (?, 'sess-free', '周末出游', '周末出游', '讨论周末去公园', 1)",
+            (m_free["material_id"],),
+        )
+        ctx.repo.insert_fact(
+            conn, type="progress", statement="核心项目初始化完成", topic_key="", event_at=now - timedelta(minutes=2),
+            due_at=None, received_at=now, state="proposed", origin="organizer_inferred", sensitivity="normal",
+            supersedes=None, conflict_of=None, owner_token=agent.name, source_client="DSH",
+            entity_ids=[proj], material_id=m1["material_id"], organized=True, now=now, actor=agent.name,
+        )
+    client = local(rt)
+    proj_items = client.get("/api/admin/journal/timeline", params={"kind": "project"}).json()["items"]
+    assert all(row["id"] != f"f:{unlinked_fact}" for row in proj_items)
+    proj_dialogue = next(row for row in proj_items if row["id"] == f"a:{m2['material_id']}")
+    assert proj_dialogue["projects"] == [{"id": f"entity:{proj}", "name": "核心项目"}]
+
+    dlg_items = client.get("/api/admin/journal/timeline", params={"kind": "dialogue"}).json()["items"]
+    assert [row["dialogue"]["topic"] for row in dlg_items] == ["sess-free"]
+
+    ui_dialogues = client.get("/api/admin/journal/agents", params={"kind": "dialogue", "exclude_projects": "1"}).json()["items"]
+    assert [row["topic"] for row in ui_dialogues] == ["sess-free"]
+    mcp_dialogues = client.get("/api/admin/journal/agents", params={"kind": "dialogue"}).json()["items"]
+    assert {row["topic"] for row in mcp_dialogues} == {"sess-free", "sess-proj"}
+
+    catalog = client.get("/api/admin/journal/projects").json()["items"]
+    core_card = next(row for row in catalog if row["id"] == f"entity:{proj}")
+    assert core_card["needs_review"] is False
 
 
 def test_agent_project_history_uses_a_summary_of_only_that_projects_reports(rt: Runtime) -> None:

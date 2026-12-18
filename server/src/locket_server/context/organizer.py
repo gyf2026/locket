@@ -210,6 +210,8 @@ class ContextOrganizer:
                     al_txt += f" [repo: {repo}]"
                 if topics := topic_map.get(e["id"]):
                     al_txt += " [主题: " + json.dumps(topics, ensure_ascii=False) + "]"
+            elif json.loads(e["attrs"] or "{}").get("not_person"):
+                al_txt += " [非人物]"
             context = f" · {e['context'][:160]}" if e["context"] else ""
             lines.append(f"- #{e['id']} {e['canonical_name']} ({e['kind']}){al_txt}{context}")
         return "已有活跃对象:\n" + "\n".join(lines) + "\n\n" + fact_feedback(self.ctx.store)
@@ -227,6 +229,7 @@ class ContextOrganizer:
             f"\n{TASK_GUIDE}"
             "项目要求仅从用户明确决定或纠正中提取（decision + requirement:主题），完整保留否定词、条件与例外，每项只记录一个条件下的一条要求；纯提问、未获确认的 Agent 建议或定时任务不要写成 requirement:主题（未确认建议可用 note 或省略）。"
             "识别材料中有依据的人名及其和用户的关系，用 note 并绑定 kind=person，"
+            "软件、工具、机器人、AI Agent 或模型名称（如 Cindy、Hermes 等）不是人物，不要标记为 kind=person，改用 kind=other。"
             "陈述包含姓名及关系，topic_key 使用 relationship 加姓名；身份或关系存在歧义时说明不确定性。"
             "statement 写给用户看，用简单具体的话说明做了什么、结果如何和还差什么。省略内部标签、接口、命令和路径，保留必要的名称与数字。"
             "开发交接保留用户纠正及出处、失败条件与原因、验证版本、已测和未测范围。严格区分转述、推测与用户原话。"
@@ -831,12 +834,19 @@ class ContextOrganizer:
         if mat_sens == "sensitive":
             sens = "sensitive"
         confidence = raw.get("confidence")
-        direct = (
-            type(confidence) in (int, float) and 0.9 <= confidence <= 1
-            and raw.get("evidence_kind") == "direct" and sens == "normal"
-            and (ftype in ("todo", "commitment", "appointment", "goal", "progress", "decision", "blocker", "next")
-                 or (ftype == "note" and any(e["kind"] == "person" for e in ents)))
+        has_conf = type(confidence) in (int, float)
+        is_person_note = ftype == "note" and any(e["kind"] == "person" for e in ents)
+        is_routine = ftype in ("event", "progress", "goal", "blocker", "next", "preference", "decision") or (
+            ftype == "note" and not is_person_note
         )
+        if is_routine:
+            direct = has_conf and 0.7 <= confidence <= 1 and sens == "normal"
+        else:
+            direct = (
+                has_conf and 0.9 <= confidence <= 1
+                and raw.get("evidence_kind") == "direct" and sens == "normal"
+                and (ftype in ("todo", "commitment", "appointment") or is_person_note)
+            )
         return {
             "auto_publish": direct, "requires_review": not direct and "confidence" in raw,
             "idx": idx, "type": ftype, "statement": statement[:MAX_STATEMENT], "snippet": snippet,

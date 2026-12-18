@@ -908,6 +908,21 @@ class ContextService:
             return int(res.entity["id"]), {"id": res.entity["id"], "name": res.entity["name"], "match": res.match}
         if res.status == "ambiguous":
             return None, {"error": "ambiguous_entity", "entity": ref["name"], "candidates": res.candidates}
+        if ref["kind"] == "person":
+            n = norm(ref["name"])
+            not_person = c.execute(
+                "SELECT id, canonical_name FROM ctx_entities"
+                " WHERE status = 'active' AND kind = 'other' AND json_extract(attrs, '$.not_person') = 1"
+                " AND (norm_name = ? OR EXISTS ("
+                "     SELECT 1 FROM ctx_aliases a WHERE a.entity_id = ctx_entities.id"
+                "       AND a.confirmed = 1 AND a.norm_alias = ?"
+                " )) LIMIT 1",
+                (n, n),
+            ).fetchone()
+            if not_person is not None:
+                return int(not_person["id"]), {
+                    "id": int(not_person["id"]), "name": not_person["canonical_name"], "match": "not_person",
+                }
         eid = self.repo.create_entity(
             c, kind=ref["kind"] or "other", name=ref["name"], now=now, attrs=ref["attrs"], confirmed=False,
         )
@@ -2261,7 +2276,7 @@ class ContextService:
                 if e["kind"] == "project":
                     rename_project(c, self, e, nm, now)
                 else:
-                    c.execute("UPDATE ctx_entities SET canonical_name = ?, norm_name = ?, updated_at = ? WHERE id = ?",
+                    c.execute("UPDATE ctx_entities SET canonical_name = ?, norm_name = ?, confirmed = 1, updated_at = ? WHERE id = ?",
                               (nm, norm(nm), to_iso(now), int(e["id"])))
                     c.execute("DELETE FROM ctx_vectors WHERE kind = 'entity' AND ref_id = ?", (int(e["id"]),))
             if attrs is not None:

@@ -14,6 +14,7 @@ import { TimelineRail } from "./JournalTimeline";
 import { fmtTime } from "../lib/format";
 import { JOURNAL_NAV_HASH, navigateTo } from "../router";
 import { AgentDialogueCard, AgentSummary } from "./AgentDialogueCard";
+import { FactEvidenceInline } from "./FactEvidenceInline";
 import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { factHash, journalEntryId, memoryTone, type AgentMaterial, type OpenMemory } from "./journalContent";
@@ -102,6 +103,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
     const query = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
     if (agent) query.set("agent", agent);
     if (kind) query.set("kind", kind);
+    if (dialoguesOnly && !isHistory) query.set("exclude_projects", "1");
     if (topic !== null) query.set("topic", topic);
     setLoading(true);
     setFailed(false);
@@ -110,7 +112,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
       .catch(() => { if (!controller.signal.aborted) setFailed(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [active, agent, attempt, kind, page, refreshSignal, topic]);
+  }, [active, agent, attempt, dialoguesOnly, isHistory, kind, page, refreshSignal, topic]);
 
   const { isHidden } = useMemoryVisibility();
   const visible = (item: AgentEntry) => !isHidden(agentEntryId(item));
@@ -155,15 +157,17 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
             {isHistory && !dialoguesOnly && <a href={href(agent)}>{first?.source || agent}</a>}
           </nav>
         )}
-        <h1 className="font-editorial m-0 text-2xl font-semibold">{title}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          {agent && (
+            <Button size="sm" variant="ghost" onClick={() => goBack(backFallback)}>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              {t("返回上一级")}
+            </Button>
+          )}
+          <h1 className="font-editorial m-0 text-2xl font-semibold">{title}</h1>
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {agent && (
-          <Button size="sm" variant="ghost" onClick={() => goBack(backFallback)}>
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            {t("返回上一级")}
-          </Button>
-        )}
         {!agent && !dialoguesOnly && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>}
       </div>
     </header>
@@ -184,12 +188,14 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
         {item.state !== "done" && <Badge tone="warn">{t(item.state === "failed" ? "整理失败" : "待整理")}</Badge>}
         <HideMemoryButton id={agentEntryId(item)} label={item.title || item.summary || item.source} />
       </>}>
-      {item.body ? <TurnReading body={item.body} summary={item.summary} /> : <AgentSummary summary={item.summary} state={item.state} />}
-      <div className="mt-3 flex flex-wrap gap-3 text-xs">
-        {item.fact_id && <a href={drillHref(factHash(item.fact_id))} className="text-[var(--accent-fg)]">{t("查看依据与历史")}</a>}
-        {item.memory_id && <button type="button" className="text-[var(--accent-fg)]"
-          onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</button>}
-      </div>
+      {item.body ? <TurnReading body={item.body} summary={item.summary} hideHints /> : <AgentSummary summary={item.summary} state={item.state} />}
+      {item.fact_id && <FactEvidenceInline factId={item.fact_id} />}
+      {item.memory_id && (
+        <div className="mt-2 flex flex-wrap gap-3 text-xs">
+          <button type="button" className="text-[var(--accent-fg)]"
+            onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</button>
+        </div>
+      )}
     </Card>} /> : dialoguesOnly ? <div className="space-y-3">
       {items.map((item) => <AgentDialogueCard key={item.id} id={agentEntryId(item)} agent={item.agent} source={item.source}
         topic={item.topic} title={item.title} summary={item.summary} state={item.state}

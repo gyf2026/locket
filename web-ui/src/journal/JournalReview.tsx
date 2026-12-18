@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, ClipboardCheck, Users } from "lucide-react";
+import { ChevronDown, ChevronUp, ClipboardCheck, GitMerge, Pencil, Trash2, Users } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
@@ -8,6 +8,7 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
+import { Modal } from "../components/Modal";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { SkeletonList } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
@@ -15,7 +16,7 @@ import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
-import { useJournalNav } from "./JournalNavContext";
+import { FactEvidenceInline } from "./FactEvidenceInline";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { factMemoryKind, memoryTone, factDisplayText } from "./journalContent";
 
@@ -59,6 +60,14 @@ type Project = {
   status: string;
   reason: string;
 };
+type PersonGroup = {
+  id: number;
+  name: string;
+  aliases?: string[];
+  latest_at: string;
+  count: number;
+  facts: Fact[];
+};
 type Queue = { facts: Fact[]; transcripts: Transcript[]; projects: Project[]; has_more: boolean };
 
 const factURL = (id: number) => `#/journal/context?tab=facts&fact_id=${id}`;
@@ -79,7 +88,6 @@ function ReviewFact({ item, history, busy, decide }: {
   item: Fact; history: boolean; busy: boolean; decide: (action: string, statement?: string, personName?: string) => void;
 }) {
   const { t, lang } = useI18n();
-  const { drillHref } = useJournalNav();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.statement);
   const people = item.type === "note" ? item.entities.filter((entity) => entity.kind === "person") : [];
@@ -112,9 +120,6 @@ function ReviewFact({ item, history, busy, decide }: {
     </div>)}
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <a className="text-xs text-[var(--accent-fg)] hover:underline" href={drillHref(factURL(item.id))}>
-          {history ? t("查看依据与历史") : t("查看详情")}
-        </a>
         {history && <Badge>{factStatus(item.state, t)}</Badge>}
         {!history && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(!editing); setDraft(item.statement); setName(originalName); }}>
           {editing ? t("取消修改") : t("修改建议")}
@@ -123,6 +128,7 @@ function ReviewFact({ item, history, busy, decide }: {
       {!history && <ReviewActions busy={busy || (editing && (!draft.trim() || (Boolean(originalName) && !name.trim())))} label={editing ? t("保存并确认") : t("确认收录")}
         onAccept={() => decide("confirm", editing ? draft : undefined, editing && name.trim() !== originalName ? name.trim() : undefined)} onReject={() => decide("reject")} />}
     </div>
+    <FactEvidenceInline factId={item.id} label={history ? t("查看依据与历史") : t("查看原始材料")} />
   </Card>;
 }
 
@@ -311,7 +317,12 @@ export function JournalReview({ history, refreshSignal, onChange }: {
   ];
   return <div className="space-y-6">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
-      <h1 className="font-editorial text-2xl font-semibold">{t("需要确认")}</h1>
+      <div>
+        <h1 className="font-editorial m-0 text-2xl font-semibold">{t("需要确认")}</h1>
+        <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
+          {t("仅列出冲突争议、敏感记忆、存疑人物或承诺、项目合并与关键转写校对，日常记录会自动收录。")}
+        </p>
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl value={history ? "history" : "pending"} ariaLabel={t("建议状态")}
           options={[{ value: "pending", label: t("待确认") }, { value: "history", label: t("处理历史") }]}
@@ -376,15 +387,120 @@ function ReviewPagination({ offset, hasMore, busy = false, setOffset }: {
   </div>;
 }
 
+function EditPersonDialog({ person, onClose, onSaved }: {
+  person: PersonGroup; onClose: () => void; onSaved: () => void;
+}) {
+  const { t } = useI18n();
+  const { toast, showError } = useToast();
+  const [name, setName] = useState(person.name);
+  const [alias, setAlias] = useState("");
+  const [saving, setSaving] = useState(false);
+  const trimmedName = name.trim();
+  const trimmedAlias = alias.trim();
+  const changed = (Boolean(trimmedName) && trimmedName !== person.name) || Boolean(trimmedAlias);
+
+  async function save() {
+    if (!trimmedName || !changed || saving) return;
+    setSaving(true);
+    try {
+      if (trimmedName !== person.name) {
+        await apiPost("/api/admin/context/entity/update", { entity_id: person.id, name: trimmedName });
+      }
+      if (trimmedAlias) {
+        await apiPost("/api/admin/context/entity/alias", { entity_id: person.id, alias: trimmedAlias });
+      }
+      toast(t("人物信息已更新"));
+      onSaved();
+    } catch (err) {
+      showError(err);
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal open title={t("修改人物")} onClose={() => { if (!saving) onClose(); }} hideCloseButton={saving}
+      footer={<>
+        <Button disabled={saving} onClick={onClose}>{t("取消")}</Button>
+        <Button variant="primary" type="submit" form="edit-journal-person" disabled={saving || !trimmedName || !changed}>
+          {t("保存")}
+        </Button>
+      </>}>
+      <form id="edit-journal-person" onSubmit={(e) => { e.preventDefault(); void save(); }} className="space-y-3">
+        <label className="block text-sm">
+          {t("人物姓名")}
+          <input className="lk-input mt-1 block w-full" value={name} onChange={(e) => setName(e.target.value)}
+            required maxLength={60} disabled={saving} />
+        </label>
+        <label className="block text-sm">
+          {t("新增别名（可选）")}
+          <input className="lk-input mt-1 block w-full" value={alias} onChange={(e) => setAlias(e.target.value)}
+            placeholder={t("例如常用称呼或英文名")} maxLength={60} disabled={saving} />
+        </label>
+      </form>
+    </Modal>
+  );
+}
+
+function MergePersonDialog({ person, others, onClose, onMerged }: {
+  person: PersonGroup; others: PersonGroup[]; onClose: () => void; onMerged: () => void;
+}) {
+  const { t } = useI18n();
+  const { toast, showError } = useToast();
+  const [keepId, setKeepId] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function confirmMerge() {
+    if (!keepId || saving) return;
+    setSaving(true);
+    try {
+      await apiPost("/api/admin/context/entity/merge", { keep: Number(keepId), drop: person.id });
+      toast(t("人物已合并"));
+      onMerged();
+    } catch (err) {
+      showError(err);
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal open title={t("合并人物")} onClose={() => { if (!saving) onClose(); }} hideCloseButton={saving}
+      footer={<>
+        <Button disabled={saving} onClick={onClose}>{t("取消")}</Button>
+        <Button variant="primary" disabled={saving || !keepId} onClick={() => void confirmMerge()}>{t("确认合并")}</Button>
+      </>}>
+      <div className="space-y-3">
+        <p className="m-0 text-sm text-[var(--text-muted)]">
+          {t("将「{0}」及其关联记录与别名并入另一个人物。", person.name)}
+        </p>
+        <label className="block text-sm">
+          {t("并入到")}
+          <select className="lk-input mt-1 block w-full" value={keepId} onChange={(e) => setKeepId(e.target.value)} disabled={saving}>
+            <option value="">{t("选择保留的人物")}</option>
+            {others.map((item) => (
+              <option key={item.id} value={String(item.id)}>{item.name}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </Modal>
+  );
+}
+
 export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
   const { isHidden } = useMemoryVisibility();
   const { t, lang } = useI18n();
-  const { drillHref } = useJournalNav();
+  const confirm = useConfirm();
+  const { toast, showError } = useToast();
   const active = useViewActive();
   const [offset, setOffset] = useState(0);
-  const [data, setData] = useState<Pick<Queue, "facts" | "has_more"> | null>(null);
+  const [data, setData] = useState<{ facts: Fact[]; people?: PersonGroup[]; has_more: boolean } | null>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [editingPerson, setEditingPerson] = useState<PersonGroup | null>(null);
+  const [mergingPerson, setMergingPerson] = useState<PersonGroup | null>(null);
+  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+  const [openFacts, setOpenFacts] = useState<Record<number, boolean>>({});
   const offsetRef = useRef(offset);
   useEffect(() => {
     if (!active) return;
@@ -394,29 +510,112 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
       offsetRef.current = offset;
       setData(null);
     }
-    void apiGet<Pick<Queue, "facts" | "has_more">>(`/api/admin/context/people?offset=${offset}`, abort.signal)
+    void apiGet<{ facts: Fact[]; people?: PersonGroup[]; has_more: boolean }>(`/api/admin/context/people?offset=${offset}`, abort.signal)
       .then((res) => { if (!abort.signal.aborted) setData(res); })
       .catch(() => { if (!abort.signal.aborted) setFailed(true); });
     return () => abort.abort();
   }, [active, offset, refreshSignal, retry]);
-  const people = data?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
+
+  async function removePerson(person: PersonGroup) {
+    const ok = await confirm({
+      title: t("将「{0}」从人物中移除？", person.name),
+      message: t("适用于误将软件、工具或无关名词识别为人物的情况。原有记忆会保留为普通记录，后续整理也不会再将其识别为人物。"),
+      confirmLabel: t("删除人物"),
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletingId(person.id);
+    try {
+      await apiPost("/api/admin/context/person/delete", { entity_id: person.id });
+      toast(t("已从人物中移除"));
+      setRetry((n) => n + 1);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  const clustered = (data?.people ?? [])
+    .map((person) => ({ ...person, facts: person.facts.filter((item) => !isHidden(`fact:${item.id}`)) }))
+    .filter((person) => person.facts.length > 0);
   return <div className="space-y-5">
     <h1 className="font-editorial border-b border-[var(--border-hairline)] pb-4 text-2xl font-semibold">{t("人物")}</h1>
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("人物记录加载失败。")}
     </Banner> : !data ? <SkeletonList count={2} /> :
-      !people.length && !offset && !data.has_more ? <EmptyState icon={<Users />} title={t("暂无已收录的人物关系")} /> :
-      <><div className="space-y-3">
-        {people.map((item) => <Card key={item.id}
-          title={item.entities.filter((entity) => entity.kind === "person").map((entity) => entity.name).join("、")}
-          subtitle={fmtTime(item.event_at, lang)} actions={<>
-            <Badge tone={memoryTone("person")}>{t("人物")}</Badge>
-            <HideMemoryButton id={`fact:${item.id}`} label={factDisplayText(item, t("人物"))} />
-          </>}>
-          <a className="flex items-start justify-between gap-3 text-sm hover:text-[var(--accent-fg)]" href={drillHref(factURL(item.id))}>
-            <span className="min-w-0 wrap-anywhere">{factDisplayText(item, t("暂无整理后的摘要"))}</span><ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-          </a>
-        </Card>)}
+      !clustered.length && !offset && !data.has_more ? <EmptyState icon={<Users />} title={t("暂无已收录的人物关系")} /> :
+      <><div className="space-y-4">
+        {clustered.map((person) => {
+          const isExpanded = Boolean(expanded[person.id]);
+          const shown = isExpanded ? person.facts : person.facts.slice(0, 5);
+          const extraCount = person.facts.length - shown.length;
+          return <Card key={person.id}
+            title={<span className="flex flex-wrap items-center gap-2">
+              <span>{person.name}</span>
+              <Badge tone={memoryTone("person")}>{t("人物")}</Badge>
+              <Badge tone="neutral">{person.facts.length}</Badge>
+              {person.aliases && person.aliases.length > 0 && (
+                <span className="text-xs font-normal text-[var(--text-muted)]">{person.aliases.join("、")}</span>
+              )}
+            </span>}
+            subtitle={t("最近记录：{0}", fmtTime(person.latest_at, lang))}
+            actions={<>
+              <Button size="sm" variant="ghost" onClick={() => setEditingPerson(person)}>
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />{t("修改")}
+              </Button>
+              {clustered.length > 1 && (
+                <Button size="sm" variant="ghost" onClick={() => setMergingPerson(person)}>
+                  <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />{t("合并")}
+                </Button>
+              )}
+              <Button size="sm" variant="danger-ghost" disabled={deletingId === person.id}
+                onClick={() => void removePerson(person)}>
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{t("删除人物")}
+              </Button>
+            </>}>
+            <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
+              {shown.map((fact) => {
+                const isFactOpen = Boolean(openFacts[fact.id]);
+                return (
+                  <li key={fact.id} className="py-2.5 first:pt-0 last:pb-0">
+                    <div className="flex items-start justify-between gap-3">
+                      <button type="button" aria-expanded={isFactOpen}
+                        onClick={() => setOpenFacts((prev) => ({ ...prev, [fact.id]: !isFactOpen }))}
+                        className="min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left hover:text-[var(--accent-fg)]">
+                        <div className="text-xs text-[var(--text-muted)]">{fmtTime(fact.event_at, lang)}</div>
+                        <div className="mt-0.5 flex items-start justify-between gap-2 text-sm">
+                          <span className="min-w-0 wrap-anywhere">{factDisplayText(fact, t("暂无整理后的摘要"))}</span>
+                          {isFactOpen
+                            ? <ChevronUp className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                            : <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />}
+                        </div>
+                      </button>
+                      <HideMemoryButton id={`fact:${fact.id}`} label={factDisplayText(fact, person.name)} />
+                    </div>
+                    <FactEvidenceInline factId={fact.id} open={isFactOpen} hideToggle compact />
+                  </li>
+                );
+              })}
+            </ul>
+            {person.facts.length > 5 && (
+              <div className="mt-2 pt-1">
+                <Button size="sm" variant="ghost" onClick={() => setExpanded((prev) => ({ ...prev, [person.id]: !isExpanded }))}>
+                  {isExpanded ? t("收起") : t("展开其余 {0} 条", extraCount)}
+                </Button>
+              </div>
+            )}
+          </Card>;
+        })}
       </div><ReviewPagination offset={offset} hasMore={data.has_more} setOffset={setOffset} /></>}
+    {editingPerson && (
+      <EditPersonDialog person={editingPerson} onClose={() => setEditingPerson(null)}
+        onSaved={() => { setEditingPerson(null); setRetry((n) => n + 1); }} />
+    )}
+    {mergingPerson && (
+      <MergePersonDialog person={mergingPerson} others={clustered.filter((p) => p.id !== mergingPerson.id)}
+        onClose={() => setMergingPerson(null)}
+        onMerged={() => { setMergingPerson(null); setRetry((n) => n + 1); }} />
+    )}
   </div>;
 }

@@ -31,9 +31,33 @@ dialogues AS (
          FROM (
             SELECT DISTINCT e.id, e.canonical_name FROM ctx_evidence ev
             JOIN ctx_facts f ON f.id = ev.fact_id JOIN ctx_fact_entities fe ON fe.fact_id = f.id
-            JOIN ctx_entities e ON e.id = fe.entity_id AND e.kind = 'project'
-            WHERE e.id NOT IN (SELECT id FROM journal_session_tasks) AND ev.material_id = m.id AND ev.role = 'supports' AND f.category = 'work'
-              AND f.state IN ('confirmed','done') AND f.sensitivity = 'normal'
+            JOIN ctx_entities e ON e.id = fe.entity_id AND e.kind = 'project' AND e.status = 'active'
+            WHERE e.id NOT IN (SELECT id FROM journal_session_tasks) AND ev.material_id = m.id AND ev.role = 'supports'
+              AND f.category = 'work' AND f.state <> 'retracted'
+            UNION
+            SELECT DISTINCT e.id, e.canonical_name FROM ctx_material_projects mp
+            JOIN ctx_entities e ON e.id = mp.project_id AND e.kind = 'project' AND e.status = 'active'
+            WHERE mp.material_id = m.id AND mp.project_id IS NOT NULL
+              AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+            UNION
+            SELECT DISTINCT COALESCE(target.id, e.id) AS id, COALESCE(target.canonical_name, e.canonical_name) AS canonical_name
+            FROM json_each(m.reported_items) report
+            JOIN json_each(report.value, '$.entities') ref
+            JOIN ctx_entities e ON e.kind = 'project'
+            LEFT JOIN ctx_entities target ON e.status = 'merged' AND target.id = e.merged_into AND target.status = 'active'
+            WHERE json_extract(ref.value, '$.kind') = 'project'
+              AND (e.status = 'active' OR target.id IS NOT NULL)
+              AND COALESCE(target.id, e.id) NOT IN (SELECT id FROM journal_session_tasks)
+              AND (
+                  e.id = json_extract(ref.value, '$.id')
+                  OR (json_extract(ref.value, '$.id') IS NULL AND (
+                      e.canonical_name = trim(json_extract(ref.value, '$.name')) COLLATE NOCASE
+                      OR EXISTS (
+                          SELECT 1 FROM ctx_aliases a WHERE a.entity_id = e.id AND a.confirmed = 1
+                            AND a.alias = trim(json_extract(ref.value, '$.name')) COLLATE NOCASE
+                      )
+                  ))
+              )
          ) linked) AS projects
     FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id AND s.session_id <> ''
     LEFT JOIN ctx_agent_conversations c ON c.material_id = m.id
@@ -60,6 +84,17 @@ dialogues AS (
     LEFT JOIN memories m ON m.id = w.memory_id
     LEFT JOIN ctx_journal_work_projects p ON p.work_id = w.project_id
     WHERE ? AND w.source_name <> 'owner' AND w.session_id <> '' AND w.report_kind = 'turn'
+),
+session_projects AS (
+    SELECT agent, topic, json_group_array(json_object('id', pid, 'name', pname)) AS projects
+    FROM (
+        SELECT DISTINCT d.agent, d.topic,
+            json_extract(p.value, '$.id') AS pid,
+            json_extract(p.value, '$.name') AS pname
+        FROM dialogues d, json_each(d.projects) p
+        WHERE d.topic <> ''
+    )
+    GROUP BY agent, topic
 )
 """
 
@@ -211,7 +246,7 @@ ENTRY_ORDER = "occurred_at DESC, received_at DESC, CAST(substr(id, 3) AS INTEGER
 
 def agent_index(
     service: MemoryService, principal: Principal, limit: int, offset: int, *,
-    agent: str, kind: str, topic: str | None, mcp: bool = False,
+    agent: str, kind: str, topic: str | None, mcp: bool = False, exclude_projects: bool = False,
     search_terms: tuple[str, ...] = (), project_id: int | None = None, since: str = "", until: str = "",
 ) -> dict[str, Any]:
     service._require(principal, "memory:read" if mcp else "admin")
@@ -233,6 +268,11 @@ def agent_index(
         conditions.append("""EXISTS (SELECT 1 FROM dialogues d, json_each(d.projects) j
             WHERE d.id=entries.id AND json_extract(j.value,'$.id')=?)""")
         params.append(f"entity:{project_id}")
+    elif exclude_projects:
+        conditions.append("""(kind <> 'dialogue' OR (
+            NOT EXISTS (SELECT 1 FROM session_projects sp WHERE sp.agent = entries.agent AND sp.topic = entries.topic)
+            AND NOT EXISTS (SELECT 1 FROM dialogues d WHERE d.id = entries.id AND json_array_length(d.projects) > 0)
+        ))""")
     if since:
         conditions.append("occurred_at >= ?")
         params.append(since)
@@ -338,16 +378,19 @@ TIMELINE_FACT = """
 SELECT 'f:' || f.id, f.event_at,
     CASE WHEN f.type IN ('todo','commitment','appointment') THEN 'todo'
          WHEN f.category = 'work' AND EXISTS (
-             SELECT 1 FROM ctx_fact_entities fe JOIN journal_session_tasks t ON t.id = fe.entity_id
-             WHERE fe.fact_id = f.id
-         ) AND NOT EXISTS (
              SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
-             WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.id NOT IN (SELECT id FROM journal_session_tasks)
-         ) THEN 'note'
-         WHEN f.category = 'work' THEN 'project'
+             WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active'
+               AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+         ) THEN 'project'
+         WHEN f.category = 'work' AND (
+             f.origin = 'agent_reported' OR EXISTS (
+                 SELECT 1 FROM ctx_evidence ev JOIN ctx_materials m ON m.id = ev.material_id
+                 WHERE ev.fact_id = f.id AND ev.role = 'supports' AND m.source_type = 'agent'
+             )
+         ) THEN 'agent'
          WHEN f.type = 'note' AND EXISTS (
              SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
-             WHERE fe.fact_id = f.id AND e.kind = 'person'
+             WHERE fe.fact_id = f.id AND e.kind = 'person' AND e.status = 'active'
          ) THEN 'person' ELSE 'note' END,
     CASE WHEN f.origin = 'agent_reported' THEN COALESCE(fs.summary, '') ELSE f.statement END,
     f.source_client, f.received_at,
@@ -362,7 +405,8 @@ SELECT 'f:' || f.id, f.event_at,
      ORDER BY m.id LIMIT 1),
     (SELECT json_group_array(json_object('id', 'entity:' || e.id, 'name', e.canonical_name))
      FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
-     WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL
+     WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active'
+       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL
 FROM ctx_facts f LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id
 WHERE f.state IN ('confirmed','done')
 """
@@ -379,13 +423,16 @@ WHERE m.source_type = 'agent' AND ? AND (? OR m.sensitivity = 'normal')
     )
 """
 TIMELINE_DIALOGUE = """
-SELECT id, occurred_at, 'dialogue', summary, source, received_at, agent, projects,
-    json_object('topic', topic, 'title', title, 'state', state)
+SELECT t.id, t.occurred_at, 'dialogue', t.summary, t.source, t.received_at, t.agent,
+    COALESCE(sp.projects, t.projects) AS projects,
+    json_object('topic', t.topic, 'title', t.title, 'state', t.state)
 FROM (
     SELECT *, row_number() OVER (
         PARTITION BY agent, topic ORDER BY (summary <> '') DESC, occurred_at DESC, received_at DESC, sequence DESC, id DESC
     ) AS position FROM dialogues
-) WHERE position = 1
+) t
+LEFT JOIN session_projects sp ON sp.agent = t.agent AND sp.topic = t.topic
+WHERE t.position = 1
 """
 
 
@@ -429,6 +476,8 @@ def timeline(
         params.extend(bounds)
     if kind == "project":
         clauses.append("(kind = 'project' OR (kind = 'dialogue' AND json_array_length(projects) > 0))")
+    elif kind == "dialogue":
+        clauses.append("kind = 'dialogue' AND json_array_length(projects) = 0")
     elif kind:
         clauses.append("kind = ?")
         params.append(kind)

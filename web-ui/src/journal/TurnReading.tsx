@@ -1,7 +1,7 @@
 import { factTypeLabel, reportHints } from "./reportHints";
 import { useI18n } from "../i18n";
 
-export function TurnReading({ body, summary }: { body?: string; summary?: string }) {
+export function TurnReading({ body, summary, hideHints = false }: { body?: string; summary?: string; hideHints?: boolean }) {
   const { lang, t } = useI18n();
   const en = lang === "en";
   const text = body?.trim() || "";
@@ -30,7 +30,7 @@ export function TurnReading({ body, summary }: { body?: string; summary?: string
           <div><b>{history ? (en ? "Historical summary" : "历史摘要") : scheduled ? (en ? "Task" : "任务")
             : source === "original" ? (en ? "Me" : "我") : (en ? "My request (summary)" : "我的要求（整理）")}</b>　{message}</div>
           {!history && <div><b>{scheduled ? (en ? "Result" : "执行结果") : (en ? "Agent (reply summary)" : "Agent（回复摘要）")}</b>　{typeof reply === "string" && reply || (en ? "No reply recorded" : "未记录回复")}</div>}
-          {details(text.slice(0, match.index).trim(), history ? message : reply)}
+          {!hideHints && details(text.slice(0, match.index).trim(), history ? message : reply)}
         </div>;
       }
     } catch { /* malformed historical material */ }

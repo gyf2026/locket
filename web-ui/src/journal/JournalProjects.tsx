@@ -15,8 +15,9 @@ import { apiGet, apiPost } from "../lib/api";
 import { clientLabel, fmtTime } from "../lib/format";
 import { JOURNAL_NAV_HASH, navigateTo } from "../router";
 import { AgentSummary } from "./AgentDialogueCard";
+import { FactEvidenceInline } from "./FactEvidenceInline";
 import { useJournalNav } from "./JournalNavContext";
-import { factHash, journalEntryId, PROJECTS_HASH, type OpenMemory } from "./journalContent";
+import { journalEntryId, PROJECTS_HASH, type OpenMemory } from "./journalContent";
 import { TimelineRail } from "./JournalTimeline";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 
@@ -28,6 +29,7 @@ interface Project {
   occurred_at: string | null;
   summary: string | null;
   report_state: string | null;
+  needs_review?: boolean;
 }
 
 interface Report {
@@ -81,7 +83,11 @@ function ClientReports({ clients }: { clients: Report[] }) {
           <span className="wrap-anywhere text-xs text-[var(--text-muted)]">{item.agent}</span>
         )}
         {item.client && <Badge>{clientLabel(item.client, t)}</Badge>}
-        {(item.state === "proposed" || item.state === "disputed") && <Badge tone="warn">{t("待确认")}</Badge>}
+        {item.state === "disputed" && (
+          <a href="#/journal/review" className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+            <Badge tone="warn" className="hover:underline">{t("存在冲突 · 去确认")}</Badge>
+          </a>
+        )}
         {item.state === "pending" && <Badge tone="warn">{t("待整理")}</Badge>}
         {item.state === "failed" && <Badge tone="bad">{t("整理失败")}</Badge>}
       </div>
@@ -276,16 +282,20 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
 
   return <div className="space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
-      <h1 className="font-editorial m-0 text-2xl font-semibold">{projectId && detail ? detail.name : t("项目")}</h1>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {projectId && (
+          <Button size="sm" variant="ghost" onClick={() => goBack(externalNav ? JOURNAL_NAV_HASH[externalNav] : PROJECTS_HASH)}>
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            {t(externalNav ? "返回上一级" : "返回项目列表")}
+          </Button>
+        )}
+        <h1 className="font-editorial m-0 text-2xl font-semibold">{projectId && detail ? detail.name : t("项目")}</h1>
+      </div>
       {projectId ? <div className="flex flex-wrap gap-2">
         {detail && !loading && !failed && <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
           <Pencil className="h-4 w-4" aria-hidden="true" />{t("重命名项目")}
         </Button>}
         {projectId.startsWith("entity:") && <Button size="sm" variant="ghost" onClick={() => drillTo("#/journal/context?tab=handoff&entity_id=" + projectId.slice(7))}>{t("项目交接")}</Button>}
-        <Button size="sm" variant="ghost" onClick={() => goBack(externalNav ? JOURNAL_NAV_HASH[externalNav] : PROJECTS_HASH)}>
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          {t(externalNav ? "返回上一级" : "返回项目列表")}
-        </Button>
       </div>
         : null}
     </header>
@@ -302,12 +312,12 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
       {timeline.length ? <TimelineRail entries={timeline} render={(item) => (
         <Card title={item.source || t("项目")} actions={<>
           <Badge tone="cloud">{t("项目")}</Badge>
-          {item.fact_id && <Button size="sm" variant="ghost" onClick={() => drillTo(factHash(item.fact_id!))}>{t("查看详情")}</Button>}
           {item.memory_id && <Button size="sm" variant="ghost" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}
           <HideMemoryButton id={reportKey(item)} label={item.source || detail.name} />
         </>}>
           <div id={item.id} className={targetReport && (item.reports?.includes(targetReport) || item.id === targetReport) ? "rounded-lg p-2 ring-2 ring-[var(--accent)]" : ""}>
-            <TurnReading body={item.body} summary={item.summary} />
+            <TurnReading body={item.body} summary={item.summary} hideHints />
+            {item.fact_id && <FactEvidenceInline factId={item.fact_id} />}
           </div>
         </Card>
       )} /> : <EmptyState title={t("没有匹配的记录")} />}
@@ -368,7 +378,13 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
             <HideMemoryButton id={`project:${item.id}`} label={item.name} />
           </>}>
             {item.report_id && !isHidden(reportKey({ id: item.report_id, memory_id: item.memory_id })) && <>
-              {item.report_state === "proposed" && <Badge tone="warn">{t("待确认")}</Badge>}
+              {item.needs_review && (
+                <div className="mb-1.5">
+                  <a href={drillHref("#/journal/review")} className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+                    <Badge tone="warn" className="hover:underline">{t("存在冲突 · 去确认")}</Badge>
+                  </a>
+                </div>
+              )}
               <AgentSummary summary={item.summary ?? undefined} />
               {item.occurred_at && <p className="m-0 mt-2 text-xs text-[var(--text-muted)]">{fmtTime(item.occurred_at, lang)}</p>}
             </>}

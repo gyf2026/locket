@@ -406,6 +406,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         return agent_index(
             s, p, min(limit, 100), offset, agent=_str(b, "agent") or "", kind=_str(b, "kind") or "",
             topic=(_str(b, "topic") or "") if "topic" in b else None,
+            exclude_projects=str(b.get("exclude_projects", "")) == "1",
         )
 
     def agent_materials(p: Principal, b: dict[str, Any]) -> dict[str, Any]:

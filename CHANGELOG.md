@@ -4,6 +4,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.29] - 2026-12-18
+
+- Journal Highlights cards now pack adaptively across responsive columns without forcing Recent Activity full-width when Insights is empty.
+- Timeline Project filter shows only active project records and project dialogues with clickable project badges; Dialogue filters and views exclude project-linked dialogues (`exclude_projects=1` on `/api/admin/journal/agents`); project and Agent detail pages place the back button in the top-left.
+- Clicking View Evidence & History expands the original conversation (`Me / Agent`) inline with secondary metadata, structured hints, edit history, and context link tucked under a "More" disclosure.
+- People view clusters records per person with inline edit, alias, merge, and remove-misidentified-person controls (`POST /api/admin/context/person/delete`, preventing future person re-classification).
+- Routine grounded facts auto-confirm during organization; Review focuses on high-impact items (conflicts, sensitive facts, uncertain people or commitments, project merges, and critical transcript edits), and project cards only show actionable conflict review badges.
+
 ## [1.7.28] - 2026-12-18
 
 - MCP `recall` now searches indexed user inputs in default mode and adds `mode="user_inputs"` to page through chronological user inputs and Agent replies with `alignment_guidance` for one-time requirement confirmation.
