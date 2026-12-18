@@ -124,6 +124,7 @@ ADMIN_MEMORY_TOOLS = frozenset({
 ADMIN_MANAGEMENT_TOOLS = (
     "get_organization_rules", "save_organization_rules",
     "list_failed_materials", "manage_failed_material", "retry_material", "plan_components",
+    "rebuild_memory",
 )
 BOUNDED_EXCLUSIONS = frozenset({"search_transcript", "list_project_history", "list_agent_conversations",
                                  "get_conversation", "merge_projects", "rename_project"})

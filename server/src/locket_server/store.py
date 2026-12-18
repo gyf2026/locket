@@ -1209,11 +1209,76 @@ class Store:
         )
         return [Segment(*r) for r in rows]
 
+    USER_MERGE_QUEUE_KEY = "summary_user_merge_queue"
+
+    @classmethod
+    def _read_user_merge_queue_tx(cls, c: sqlite3.Connection) -> dict[str, str]:
+        row = c.execute("SELECT value FROM app_kv WHERE key = ?", (cls.USER_MERGE_QUEUE_KEY,)).fetchone()
+        if not row or not row[0]:
+            return {}
+        try:
+            data = json.loads(row[0])
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): str(v) for k, v in data.items() if str(k).isdigit() and isinstance(v, str) and v}
+
+    @classmethod
+    def _write_user_merge_queue_tx(cls, c: sqlite3.Connection, queue: dict[str, str], now: datetime | None = None) -> None:
+        if not queue:
+            c.execute("DELETE FROM app_kv WHERE key = ?", (cls.USER_MERGE_QUEUE_KEY,))
+            return
+        c.execute(
+            "INSERT OR REPLACE INTO app_kv(key, value, updated_at) VALUES (?, ?, ?)",
+            (cls.USER_MERGE_QUEUE_KEY, json.dumps(queue, ensure_ascii=False), to_iso(now or utcnow())),
+        )
+
+    def summary_user_merges(self, limit: int = 20) -> list[tuple[int, str]]:
+        row = self._query("SELECT value FROM app_kv WHERE key = ?", (self.USER_MERGE_QUEUE_KEY,))
+        if not row or not row[0][0]:
+            return []
+        try:
+            raw = json.loads(row[0][0])
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(raw, dict) or not raw:
+            return []
+        queue = {str(k): str(v) for k, v in raw.items() if str(k).isdigit() and isinstance(v, str) and v}
+        if not queue:
+            return []
+        mids = sorted(int(k) for k in queue)
+        marks = ",".join("?" * len(mids))
+        live_rows = self._query(
+            f"SELECT id, edited_at FROM memories WHERE id IN ({marks}) AND edited_at IS NOT NULL ORDER BY id",
+            mids,
+        )
+        live = {int(r[0]): str(r[1]) for r in live_rows if queue.get(str(r[0])) == str(r[1])}
+        if len(live) != len(queue):
+            with self._tx() as c:
+                cur_q = self._read_user_merge_queue_tx(c)
+                pruned = {
+                    str(mid): ts for mid, ts in (
+                        (int(k), v) for k, v in cur_q.items()
+                    )
+                    if mid in live and live[mid] == ts
+                }
+                if pruned != cur_q:
+                    self._write_user_merge_queue_tx(c, pruned)
+        return [(mid, live[mid]) for mid in sorted(live)[:limit]]
+
+    def clear_summary_user_merge(self, memory_id: int) -> None:
+        with self._tx() as c:
+            queue = self._read_user_merge_queue_tx(c)
+            if queue.pop(str(int(memory_id)), None) is not None:
+                self._write_user_merge_queue_tx(c, queue)
+
     def summary_refresh_count(self) -> int:
-        return int(self._query(
+        base = int(self._query(
             "SELECT COUNT(*) FROM summary_state st JOIN memories m ON m.id = st.memory_id"
             " WHERE st.revision > 0 AND m.edited_at IS NULL",
         )[0][0])
+        return base + len(self.summary_user_merges(limit=10000))
 
     def summary_transcript(
         self, memory_id: str, limit: int = 500, *, newest_first: bool = False,
@@ -1465,6 +1530,51 @@ class Store:
                     self._set_memory_sources(c, mid, origin_ids, source_id)
                 if advance_cursor:
                     self._advance_summary_cursor(c, ids, now, cursor)
+            if transcript_reviews is not None:
+                save_transcript_proposals(c, transcript_reviews, now)
+                queue_voice_window(c, window, now)
+            return True
+
+    def save_user_merged_summary(
+        self, source_id: int, window: list[Segment], now: datetime,
+        memory_id: int, expected_edited_at: str, kind: str,
+        text: str | None, title: str | None, details: dict[str, Any], tags: dict[str, list[str]],
+        *, keep_existing: bool = False, transcript_reviews: list | None = None,
+    ) -> bool:
+        """重建时补充融合用户手动编辑过的摘要：只在不冲突时补充，保留 edited_at/edited_by 并可回退。"""
+        mid = int(memory_id)
+        when = to_iso(now)
+        with self._tx() as c:
+            queue = self._read_user_merge_queue_tx(c)
+            if str(mid) not in queue:
+                return False
+            row = c.execute("SELECT edited_at FROM memories WHERE id = ?", (mid,)).fetchone()
+            queue.pop(str(mid), None)
+            self._write_user_merge_queue_tx(c, queue, now)
+            if row is None or str(row[0] or "") != expected_edited_at:
+                return False
+            c.execute(
+                "INSERT INTO summary_state(memory_id, linked, revision, refreshed_at) VALUES (?, 1, 0, ?)"
+                " ON CONFLICT(memory_id) DO UPDATE SET revision = 0, refreshed_at = excluded.refreshed_at",
+                (mid, when),
+            )
+            if not keep_existing and text:
+                before = self._snapshot(c, mid)
+                c.execute(
+                    "INSERT INTO memory_edits(memory_id, at, editor, reason, before_json) VALUES (?, ?, ?, ?, ?)",
+                    (mid, when, "locket-organizer", "重建时由整理模型补充融合（保留用户确认口径）",
+                     json.dumps(before, ensure_ascii=False)),
+                )
+                c.execute(
+                    "UPDATE memories SET kind = ?, text = ?, title = ?, details = ? WHERE id = ?",
+                    (kind, text, title or None, json.dumps(details, ensure_ascii=False) if details else None, mid),
+                )
+                c.execute("DELETE FROM ctx_agent_memory_summaries WHERE memory_id = ?", (mid,))
+                c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))
+                c.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
+                self._insert_memory_tags(c, mid, tags)
+                origin_ids = self._window_source_ids(c, [item.id for item in window], source_id)
+                self._set_memory_sources(c, mid, origin_ids, source_id)
             if transcript_reviews is not None:
                 save_transcript_proposals(c, transcript_reviews, now)
                 queue_voice_window(c, window, now)

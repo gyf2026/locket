@@ -190,3 +190,22 @@ def register_management(mcp: MCPServer, admin, service: MemoryService, run, run_
     def set_commitment_done(ctx: Context, memory_id: str, category: str, item_key: str, done: bool) -> dict[str, Any]:
         return manage(ctx, "set_commitment_done",
                       lambda p: service.set_commitment_done(p, memory_id, category, item_key, done))
+
+    @mcp.tool(
+        description="先自动备份当前数据库，再清空旧的自动整理结果并按当前规则重新生成。"
+        "mode='preserve_user' 为「重建记忆库（保留手动修改和确认内容）」，保留用户手动修改与确认内容，由整理模型自行判断在不冲突前提下补充融合、冲突以用户版本为准；"
+        "mode='full' 为「完全重建（重新对原始材料做完整重建）」，清空全部自动整理结果后从原始材料完整重建。"
+        "此操作会清空旧整理结果并产生较多模型调用，必须先向用户说明重建范围与影响、征得用户明确同意后再传入 confirm=true。"
+    )
+    def rebuild_memory(
+        ctx: Context,
+        mode: Literal["preserve_user", "full"] = "preserve_user",
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        def rebuild(p):
+            if not confirm:
+                raise InvalidInput(
+                    "重建记忆库会清空旧整理结果并重新调用模型整理，请先向用户说明重建模式与影响、征得用户明确同意后再传入 confirm=true"
+                )
+            return admin.reorganize_all(p, mode=mode)
+        return manage(ctx, "rebuild_memory", rebuild)

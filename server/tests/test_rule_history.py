@@ -166,3 +166,177 @@ def test_default_rules_preserve_corrections_and_evidence_boundaries(rt):
     extraction = rt.context_organizer._system_prompt()
     assert "不同材料" in extraction and "历史单次操作不延续授权" in extraction
     assert "重试和例行探测没有新结果时不新增进展" in extraction
+
+
+def test_rebuild_preserve_user_clears_auto_creates_backup_and_merges_with_llm(rt):
+    web = local(rt)
+    ctx = rt.service.context
+    co = rt.context_organizer
+    now = utcnow()
+    # 1) 准备两条材料：一条提取多条事实，其中一条将由用户手动编辑并确认；另一条带误识别实体与待确认项。
+    m1 = ctx.report(A, text="我和周敏开会讨论 Q3 发布，还要完成接口压测")["material_id"]
+    m2 = ctx.report(A, text="让 Cindy 帮我检查日志，临时猜测可能延期")["material_id"]
+    co.chat = FakeChat({
+        "items": [
+            {"type": "progress", "statement": "讨论 Q3 发布", "snippet": "讨论 Q3 发布",
+             "confidence": 0.95, "evidence_kind": "direct"},
+            {"type": "todo", "statement": "完成接口压测", "snippet": "完成接口压测",
+             "confidence": 0.6, "evidence_kind": "inferred"},
+        ],
+    })
+    assert co.run_once(1)["organized"] == 1
+    co.chat = FakeChat({
+        "items": [
+            {"type": "note", "statement": "Cindy 协助查日志", "snippet": "Cindy",
+             "confidence": 0.6, "evidence_kind": "inferred",
+             "entities": [{"name": "Cindy", "kind": "person"}]},
+            {"type": "note", "statement": "可能延期", "snippet": "可能延期",
+             "confidence": 0.5, "evidence_kind": "inferred"},
+        ],
+    })
+    assert co.run_once(1)["organized"] == 1
+
+    # 用户手动修改第一条事实，删除误识别人物 Cindy（打上 not_person），并创建一条独立用户事实。
+    from locket_server.admin import OWNER
+    edited_fact = ctx.repo.one("SELECT id FROM ctx_facts WHERE statement = '讨论 Q3 发布'")["id"]
+    ctx.update_fact(OWNER, edited_fact, statement="我已和周敏敲定 Q3 下周五发布", state="confirmed", reason="本人核定")
+    cindy = ctx.repo.one("SELECT id FROM ctx_entities WHERE canonical_name = 'Cindy' AND kind = 'person'")["id"]
+    from locket_server.context.review import delete_person
+    delete_person(ctx, OWNER, cindy)
+    manual_fact = ctx.create_manual_fact(OWNER, {"type": "note", "statement": "本人独立手记事实"})["fact_id"]
+
+    # 2) 准备两条录音摘要：一条未修改，一条用户手动修改；另加一条独立手记。
+    seg(rt.store, "第一段转写内容", now - timedelta(hours=3))
+    seg(rt.store, "第二段转写内容", now - timedelta(hours=1))
+    s = rt.summarizer
+    s.chat = FakeChatClient(["旧自动摘要", "旧摘要待改"])
+    assert s.run_summary(now) == 2
+    edited_mem = next(m for m in rt.store.memories(kinds=["summary"]) if m.text == "旧摘要待改")
+    rt.store.update_memory(edited_mem.id, "owner", "手动核对", text="用户核定：第二段重点在周敏跟进")
+    rt.service.create_note(OWNER, "独立手记内容", kind="observation")
+
+    # 3) 非法 mode 返回 400
+    assert web.post("/api/admin/organize/history", headers=W, json={"mode": "invalid"}).status_code == 400
+
+    # 4) 触发「重建记忆库（保留手动修改和确认内容）」
+    res = web.post("/api/admin/organize/history", headers=W, json={"mode": "preserve_user"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] and body["queued"] and body["mode"] == "preserve_user"
+    assert body["backup"].startswith("before-rebuild-preserve-")
+    assert (rt.cfg.backups_dir / body["backup"]).is_file()
+    # 外键完整性必须通过
+    assert rt.store._query("PRAGMA foreign_key_check") == []
+
+    # 检查立即清理与保留结果：未修改的自动事实/自动摘要已清，用户改过/独立创建及 not_person 已保留
+    assert ctx.repo.one("SELECT statement FROM ctx_facts WHERE id = ?", (edited_fact,))[0] == "我已和周敏敲定 Q3 下周五发布"
+    assert ctx.repo.one("SELECT statement FROM ctx_facts WHERE id = ?", (manual_fact,))[0] == "本人独立手记事实"
+    assert ctx.repo.one("SELECT 1 FROM ctx_facts WHERE statement = '可能延期'") is None
+    assert ctx.repo.one("SELECT kind, json_extract(attrs, '$.not_person') FROM ctx_entities WHERE id = ?", (cindy,))[:] == ("other", 1)
+    assert {m.text for m in rt.store.memories(kinds=["summary"])} == {"用户核定：第二段重点在周敏跟进"}
+    assert [m.text for m in rt.store.memories(kinds=["observation"])] == ["独立手记内容"]
+    assert rt.store.summary_refresh_count() == 1
+    assert s.pending() >= 1
+
+    # 5) 跑整理：验证模型拿到用户修改口径并做补充融合（不重复制造冲突或重复条）
+    class FusionContextChat:
+        def __init__(self):
+            self.calls = []
+
+        def chat(self, messages, **_kw):
+            self.calls.append(messages)
+            user_text = messages[-1]["content"]
+            if f"[fact_id={edited_fact}]" in user_text:
+                return type("R", (), {"content": '{"items": ['
+                    f'{{"type": "progress", "merge_fact_id": {edited_fact}, '
+                    '"statement": "我已和周敏敲定 Q3 下周五发布，同步安排接口压测", '
+                    '"snippet": "讨论 Q3 发布", "confidence": 0.95, "evidence_kind": "direct"}, '
+                    '{"type": "todo", "statement": "完成接口压测", "snippet": "完成接口压测", '
+                    '"confidence": 0.95, "evidence_kind": "direct"}]}'})()
+            return type("R", (), {"content": '{"items": []}'})()
+
+    fusion_ctx = FusionContextChat()
+    co.chat = fusion_ctx
+    # 待整理队列包含 m1、m2，以及保留的用户编辑录音摘要对应的 voice 材料（共 3 条）。
+    assert co.run_once(10)["organized"] == 3
+    assert any("用户已手动修改或确认的事实" in c[1]["content"] for c in fusion_ctx.calls)
+    assert ctx.repo.one("SELECT statement, state FROM ctx_facts WHERE id = ?", (edited_fact,))[:] == (
+        "我已和周敏敲定 Q3 下周五发布，同步安排接口压测", "confirmed",
+    )
+    assert ctx.repo.one("SELECT count(*) FROM ctx_facts WHERE statement LIKE '%敲定 Q3%'")[0] == 1
+
+    # 摘要重建融合：先处理用户编辑的融合队列，再重跑未编辑分段的新摘要
+    class FusionSummaryChat:
+        def __init__(self):
+            self.calls = []
+
+        def chat(self, messages, **_kw):
+            self.calls.append(messages)
+            user_text = messages[-1]["content"]
+            if "用户手动修改后的记忆版本" in user_text:
+                return type("R", (), {"content": '{"summary": "用户核定：第二段重点在周敏跟进（补充：已核对转写细节）"}'})()
+            return type("R", (), {"content": '{"summary": "全新生成第一段摘要"}'})()
+
+    fusion_sum = FusionSummaryChat()
+    s.chat = fusion_sum
+    s.run_summary(now)
+    assert any("用户手动修改后的记忆版本" in c[1]["content"] for c in fusion_sum.calls)
+    texts = {m.text for m in rt.store.memories(kinds=["summary"])}
+    assert "用户核定：第二段重点在周敏跟进（补充：已核对转写细节）" in texts
+    assert "全新生成第一段摘要" in texts
+    # 融合后仍保留用户编辑历史（可回退）且 edited_at 不为空
+    updated_row = rt.store._query("SELECT edited_at, edited_by FROM memories WHERE id = ?", (int(edited_mem.id[2:]),))[0]
+    assert updated_row[0] is not None and updated_row[1] == "owner"
+    assert len(rt.store.memory_history(edited_mem.id)) >= 2
+    assert rt.store.summary_refresh_count() == 0
+
+    # 再次保留重建且模型判断「无需补充」时，应保留原用户编辑版本不改动、不新增编辑历史
+    res_keep = web.post("/api/admin/organize/history", headers=W, json={"mode": "preserve_user"})
+    assert res_keep.status_code == 200 and rt.store.summary_refresh_count() == 1
+    history_before = len(rt.store.memory_history(edited_mem.id))
+    s.chat = FakeChatClient(['{"keep_existing": true}'])
+    s.run_summary(now + timedelta(minutes=5))
+    assert any(m.text == "用户核定：第二段重点在周敏跟进（补充：已核对转写细节）" for m in rt.store.memories(kinds=["summary"]))
+    assert len(rt.store.memory_history(edited_mem.id)) == history_before
+    assert rt.store.summary_refresh_count() == 0
+
+
+def test_rebuild_full_rebuilds_everything_from_raw_materials(rt):
+    web = local(rt)
+    ctx = rt.service.context
+    co = rt.context_organizer
+    now = utcnow()
+    from locket_server.admin import OWNER
+
+    ctx.report(A, text="原始项目进展说明")["material_id"]
+    co.chat = FakeChat({
+        "items": [{"type": "progress", "statement": "旧进展", "snippet": "原始项目进展说明",
+                   "confidence": 0.95, "evidence_kind": "direct"}],
+    })
+    assert co.run_once(5)["organized"] == 1
+    fid = ctx.repo.one("SELECT id FROM ctx_facts WHERE statement = '旧进展'")["id"]
+    ctx.update_fact(OWNER, fid, statement="用户以前改过的整理事实", state="confirmed", reason="edit")
+    manual_fact = ctx.create_manual_fact(OWNER, {"type": "note", "statement": "独立手动事实"})["fact_id"]
+
+    seg(rt.store, "原始录音句子", now - timedelta(hours=2))
+    s = rt.summarizer
+    s.chat = FakeChatClient(["旧录音摘要"])
+    assert s.run_summary(now) == 1
+    mid = rt.store.memories(kinds=["summary"])[0].id
+    rt.store.update_memory(mid, "owner", "edit", text="用户以前改过的录音摘要")
+    rt.service.create_note(OWNER, "独立手动笔记", kind="observation")
+
+    res = web.post("/api/admin/organize/history", headers=W, json={"mode": "full"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["mode"] == "full" and body["backup"].startswith("before-rebuild-full-")
+    assert (rt.cfg.backups_dir / body["backup"]).is_file()
+    assert rt.store._query("PRAGMA foreign_key_check") == []
+
+    # 完全重建：清空全部由整理生成的事实与全部系统摘要（含曾修改的），仅保留独立手记/独立事实和原始材料/转写
+    assert ctx.repo.one("SELECT 1 FROM ctx_facts WHERE id = ?", (fid,)) is None
+    assert ctx.repo.one("SELECT statement FROM ctx_facts WHERE id = ?", (manual_fact,))[0] == "独立手动事实"
+    assert rt.store.memories(kinds=["summary"]) == []
+    assert [m.text for m in rt.store.memories(kinds=["observation"])] == ["独立手动笔记"]
+    assert rt.store.pending_context_material_count() == 1
+    assert s.pending() == 1

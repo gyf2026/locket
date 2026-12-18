@@ -202,3 +202,26 @@ async def test_config_only_reports_runtime_boundary(rt):
         result = await c.call_tool("organize_now", {})
         assert result.is_error and "HTTP MCP" in result.content[0].text
         assert (await c.call_tool("search_memories", {"kind":"summary"})).is_error
+
+
+@pytest.mark.asyncio
+async def test_rebuild_memory_mcp_requires_consent_and_runs_both_modes(rt, manager):
+    from locket_server.llm import FakeChatClient
+    from test_context_organizer import FakeChat
+
+    rt.summarizer.chat = FakeChatClient(["新摘要"])
+    rt.context_organizer.chat = FakeChat({"items": []})
+    async with manager as c:
+        tools = set((await call(c, "get_my_permissions"))["allowed_tools"])
+        assert "rebuild_memory" in tools
+        denied = await c.call_tool("rebuild_memory", {"mode": "preserve_user"})
+        assert denied.is_error and "同意" in denied.content[0].text
+        res1 = await call(c, "rebuild_memory", mode="preserve_user", confirm=True)
+        assert res1["ok"] and res1["mode"] == "preserve_user" and (rt.cfg.backups_dir / res1["backup"]).is_file()
+        res2 = await call(c, "rebuild_memory", mode="full", confirm=True)
+        assert res2["ok"] and res2["mode"] == "full" and (rt.cfg.backups_dir / res2["backup"]).is_file()
+
+    non_admin = connect(rt, rt.store.add_token("reader", ["memory:read"], client="cursor"))
+    async with non_admin as rc:
+        assert "rebuild_memory" not in (await call(rc, "get_my_permissions"))["allowed_tools"]
+        assert (await rc.call_tool("rebuild_memory", {"mode": "preserve_user", "confirm": True})).is_error

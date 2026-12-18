@@ -676,7 +676,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/audio_model/download", lambda p, b: a.audio_model_download(
             p, _str(b, "kind") or "", background=bool(_bool(b, "background")))),
         ("POST", "/search_settings/download", lambda p, b: a.download_search_model(p)),
-        ("POST", "/organize/history", lambda p, b: a.reorganize_all(p)),
+        ("POST", "/organize/history", lambda p, b: a.reorganize_all(
+            p, mode="preserve_user" if _str(b, "mode") is None else (_str(b, "mode") or ""))),
         ("POST", "/organize", lambda p, b: a.organize_now(p)),
         # 备份与回收站
         ("GET", "/backups", lambda p, b: a.list_backups(p)),

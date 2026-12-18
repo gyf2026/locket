@@ -1,7 +1,7 @@
 {
   "name": "locket-web-ui",
   "private": true,
-  "version": "1.7.29",
+  "version": "1.7.30",
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs",

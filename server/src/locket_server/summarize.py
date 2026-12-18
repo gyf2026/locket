@@ -171,6 +171,103 @@ class Summarizer:
                 (jobs[section], HISTORY_START),
             )
 
+    def prepare_rebuild(self, c: Any, *, mode: str) -> dict[str, int]:
+        """按重建模式清理旧摘要与画像结果，并重置待整理转写游标。"""
+        if mode not in ("preserve_user", "full"):
+            raise ValueError(f"未知重建模式: {mode}")
+
+        user_merge_queue: dict[str, str] = {}
+        kept_seg_ids: set[int] = set()
+        if mode == "preserve_user":
+            kept_rows = c.execute(
+                "SELECT m.id, m.edited_at, m.covers_from, m.covers_to, m.source_id, COALESCE(st.linked, 0) AS linked"
+                " FROM memories m JOIN sources src ON src.id = m.source_id"
+                " LEFT JOIN summary_state st ON st.memory_id = m.id"
+                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation') AND m.edited_at IS NOT NULL",
+            ).fetchall()
+            for row in kept_rows:
+                mid = int(row[0])
+                edited_at = str(row[1])
+                covers_from, covers_to, source_id, linked = row[2], row[3], row[4], int(row[5] or 0)
+                if linked:
+                    seg_rows = c.execute("SELECT segment_id FROM summary_segments WHERE memory_id = ?", (mid,)).fetchall()
+                elif covers_from and covers_to:
+                    seg_rows = c.execute(
+                        """
+                        SELECT s.id FROM segments s
+                        WHERE s.started_at >= ? AND s.started_at < ? AND EXISTS (
+                            SELECT 1 FROM sources origin
+                            WHERE origin.kind IN ('device','mic','file')
+                              AND (origin.id = ? OR EXISTS (
+                                  SELECT 1 FROM memory_sources ms WHERE ms.memory_id = ? AND ms.source_id = origin.id
+                              ))
+                              AND (s.source_id = origin.id OR instr(
+                                  ',' || COALESCE(s.heard_by, '') || ',', ',' || replace(origin.name, ',', '_') || ','
+                              ) > 0)
+                        )
+                        """,
+                        (covers_from, covers_to, source_id, mid),
+                    ).fetchall()
+                else:
+                    seg_rows = []
+                seg_ids = [int(s[0]) for s in seg_rows]
+                if seg_ids:
+                    kept_seg_ids.update(seg_ids)
+                    user_merge_queue[str(mid)] = edited_at
+            if kept_rows:
+                kept_mids = [int(row[0]) for row in kept_rows]
+                for off in range(0, len(kept_mids), 400):
+                    chunk = kept_mids[off:off + 400]
+                    marks = ",".join("?" * len(chunk))
+                    c.execute(f"UPDATE summary_state SET revision = 0 WHERE memory_id IN ({marks})", chunk)
+            del_mids = [int(r[0]) for r in c.execute(
+                "SELECT m.id FROM memories m JOIN sources src ON src.id = m.source_id"
+                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation', 'profile', 'recent_focus')"
+                " AND m.edited_at IS NULL",
+            ).fetchall()]
+        else:
+            del_mids = [int(r[0]) for r in c.execute(
+                "SELECT m.id FROM memories m JOIN sources src ON src.id = m.source_id"
+                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation', 'profile', 'recent_focus')",
+            ).fetchall()]
+
+        for off in range(0, len(del_mids), 400):
+            chunk = del_mids[off:off + 400]
+            marks = ",".join("?" * len(chunk))
+            c.execute(f"DELETE FROM memories WHERE id IN ({marks})", chunk)
+
+        c.execute("DELETE FROM commitment_states WHERE memory_id NOT IN (SELECT id FROM memories)")
+        c.execute("DELETE FROM summary_pending_segments")
+        c.execute("DELETE FROM summary_processed_segments")
+        if mode == "preserve_user" and kept_seg_ids:
+            c.executemany(
+                "INSERT OR IGNORE INTO summary_processed_segments VALUES (?)",
+                [(sid,) for sid in sorted(kept_seg_ids)],
+            )
+        c.execute(
+            "INSERT INTO jobs(name, last_run_at, cursor) VALUES (?, ?, '0')"
+            " ON CONFLICT(name) DO UPDATE SET cursor = '0'",
+            (SUMMARY_JOB, HISTORY_START),
+        )
+        self.store._write_user_merge_queue_tx(c, user_merge_queue if mode == "preserve_user" else {})
+        if mode == "full" and c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ctx_state'",
+        ).fetchone():
+            c.execute("INSERT OR REPLACE INTO ctx_state(key, value) VALUES ('voice_system_cursor', '0')")
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_profile_facts'").fetchone():
+            if mode == "preserve_user":
+                c.execute("DELETE FROM user_profile_facts WHERE verified_by_owner = 0")
+            else:
+                c.execute("DELETE FROM user_profile_facts")
+
+        for job_name in (PROFILE_REVIEW_JOB, RECENT_FOCUS_JOB, COMMITMENT_REVIEW_JOB):
+            c.execute(
+                "INSERT INTO jobs(name, last_run_at) VALUES (?, ?)"
+                " ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at",
+                (job_name, HISTORY_START),
+            )
+        return {"deleted_memories": len(del_mids), "queued_user_merges": len(user_merge_queue)}
+
     def tick(self, now: datetime, *, run_reviews: bool = True) -> dict[str, int | None | bool]:
         """定时任务。正在手动整理时本轮跳过。"""
         if not self.lock.acquire(blocking=False):
@@ -242,6 +339,22 @@ class Summarizer:
                     refresh_failed = refreshed is None
                     break
                 written += refreshed
+            for mid, expected_edited_at in self.store.summary_user_merges():
+                found = self.store.get_items([f"m:{mid}"])
+                existing = found[0] if found else None
+                window = [
+                    Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
+                            item.language, item.text, item.speaker, item.speaker_label, bool(item.speaker_confirmed))
+                    for item in self.store.summary_transcript(f"m:{mid}", limit=SUMMARY_SEGMENT_LIMIT)
+                ]
+                if existing is None or not window:
+                    self.store.clear_summary_user_merge(mid)
+                    continue
+                merged = organize(window, now, cursor, user_merge=(existing, expected_edited_at))
+                if merged is None or merged < 0:
+                    refresh_failed = refresh_failed or merged is None
+                    break
+                written += merged
             for window in self._windows(self.store.unorganized_corrections(), now, timedelta(0)):
                 result = organize(window, now, cursor, retry_skipped=True)
                 if result is None or result < 0:
@@ -384,17 +497,38 @@ class Summarizer:
 
     def _organize_window(
         self, window: list[Segment], now: datetime, cursor: int, refresh: tuple[int, int] | None = None,
-        *, retry_skipped: bool = False,
+        *, retry_skipped: bool = False, user_merge: tuple[MemoryItem, str] | None = None,
     ) -> int | None:
         conversation = _is_conversation(window)
-        prev_ctx = self._previous_context(window) if (window and refresh is None and not retry_skipped) else None
-        allow_split = bool(window and refresh is None and not retry_skipped and len(window) >= 4)
+        prev_ctx = self._previous_context(window) if (
+            window and refresh is None and user_merge is None and not retry_skipped
+        ) else None
+        allow_split = bool(window and refresh is None and user_merge is None and not retry_skipped and len(window) >= 4)
         if window:
             system_prompt = self._summary_prompt(conversation, has_previous=prev_ctx is not None, allow_split=allow_split)
             approved, feedback = transcript_feedback(self.store, window)
             user_content = self._format_segments(window, prev_ctx=prev_ctx)
             if feedback:
                 user_content = "相关的人工转写校对记录（含驳回）\n" + feedback + "\n\n" + user_content
+            if user_merge is not None:
+                existing, _ = user_merge
+                system_prompt += (
+                    "\n当前记忆已被用户手动修改过。请结合原始转写与下方「用户手动修改后的记忆版本」自行判断：\n"
+                    "- 有任何冲突时，必须以用户手动修改版本为准，不得覆盖或推翻用户的修改；\n"
+                    "- 若原始转写中还有未覆盖且不冲突的补充信息，请在保留用户口径的基础上自然融合输出完整的新摘要与明细；\n"
+                    '- 若用户版本已经准确完整、无需补充，请直接返回 JSON {"keep_existing": true}。'
+                )
+                edited_snapshot = {
+                    "title": existing.title or "",
+                    "text": existing.text,
+                    "details": existing.details or {},
+                }
+                user_content = (
+                    "用户手动修改后的记忆版本（冲突以本版本为准）:\n"
+                    + json.dumps(edited_snapshot, ensure_ascii=False)
+                    + "\n\n"
+                    + user_content
+                )
             user_content = fact_feedback(self.store) + user_content
             reply = self._ask(system_prompt, user_content)
         else:
@@ -405,6 +539,28 @@ class Summarizer:
         data = parse_json_object(reply) or {"summary": reply}
         source_id = self.store.ensure_source(SYSTEM_SOURCE, "system")
         proposals = transcript_proposals(window, data.get("transcript_corrections"), approved)
+
+        if user_merge is not None:
+            existing, expected_edited_at = user_merge
+            mid = int(existing.id[2:])
+            if data.get("keep_existing"):
+                saved = self.store.save_user_merged_summary(
+                    source_id, window, now, mid, expected_edited_at, existing.kind,
+                    None, None, {}, {}, keep_existing=True, transcript_reviews=proposals,
+                )
+                return 0 if saved else -1
+            kind, text, title, details, tags = self._build_memory_payload(data, window)
+            if not text:
+                saved = self.store.save_user_merged_summary(
+                    source_id, window, now, mid, expected_edited_at, existing.kind,
+                    None, None, {}, {}, keep_existing=True, transcript_reviews=proposals,
+                )
+                return 0 if saved else -1
+            saved = self.store.save_user_merged_summary(
+                source_id, window, now, mid, expected_edited_at, kind,
+                text, title, details, tags, keep_existing=False, transcript_reviews=proposals,
+            )
+            return 1 if saved else -1
 
         if prev_ctx is not None and refresh is None and not retry_skipped:
             prev_item, _ = prev_ctx

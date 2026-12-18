@@ -2335,8 +2335,12 @@ class AdminService:
             "enabled": bool(summarizer.chat) if summarizer else self.rt.cfg.llm.enabled or "summary" in self.rt.cfg.routes,
         }
 
-    def reorganize_all(self, p: Principal) -> dict[str, Any]:
+    def reorganize_all(self, p: Principal, *, mode: str = "preserve_user") -> dict[str, Any]:
+        from .timeutil import file_stamp, utcnow
+
         self._admin(p)
+        if mode not in ("preserve_user", "full"):
+            raise InvalidInput("重建模式只能是 preserve_user 或 full")
         summary = getattr(self.rt, "summarizer", None)
         context = getattr(self.rt, "context_organizer", None)
         if not summary or not summary.chat or not context or not context.chat:
@@ -2347,9 +2351,12 @@ class AdminService:
             if not context.lock.acquire(blocking=False):
                 raise InvalidInput("正在整理，请稍后重试")
             try:
+                tag = "preserve" if mode == "preserve_user" else "full"
+                backup_dest = self.rt.cfg.backups_dir / f"before-rebuild-{tag}-{file_stamp(utcnow())}.sqlite3"
+                self.store.backup(backup_dest)
                 with self.store._tx() as c:
-                    summary.enqueue_history(c, {"summary", "profile", "recent_focus", "commitments"})
-                    context.enqueue_history(c, projects=True)
+                    mem_stats = summary.prepare_rebuild(c, mode=mode)
+                    ctx_stats = context.prepare_rebuild(c, mode=mode)
                 summary.flush_next_tick = True
             finally:
                 context.lock.release()
@@ -2359,8 +2366,8 @@ class AdminService:
             summary.wake_history()
         if context.ctx.wake_organizer:
             context.ctx.wake_organizer()
-        self.store.add_admin_log(p.name, "reorganize_all", "")
-        return {"ok": True, "queued": True}
+        self.store.add_admin_log(p.name, f"rebuild_{tag}", f"backup={backup_dest.name}")
+        return {"ok": True, "queued": True, "mode": mode, "backup": backup_dest.name, **mem_stats, **ctx_stats}
 
     def organize_now(self, p: Principal) -> dict[str, Any]:
         """不等定时任务,马上整理还没整理的转写,并更新今天的画像与工作项目。"""

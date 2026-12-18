@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.30] - 2026-12-19
+
+- Organization Progress (`#/journal/organize`) now provides three explicit actions: "Organize new materials now", "Rebuild memory store (keep manual edits & confirmations)" (requires confirmation), and "Full rebuild (re-extract cleanly from raw materials)" (danger confirmation).
+- Both rebuild modes (`POST /api/admin/organize/history` with `mode="preserve_user"` or `"full"`) create an automatic SQLite safety backup first, clear stale auto-organized facts/entities/review queues/auto-summaries cleanly, and regenerate from raw materials.
+- In `preserve_user` mode, manually edited, confirmed, or rejected facts/summaries and non-person markings (`not_person`) are preserved and passed to the organization LLM so it can decide on its own whether to keep them unchanged or fuse non-conflicting supplementary details while deferring to user edits on conflicts.
+- Added admin MCP tool `rebuild_memory(mode, confirm=True)` requiring explicit user consent before clearing and rebuilding organized memory.
+
 ## [1.7.29] - 2026-12-18
 
 - Journal Highlights cards now pack adaptively across responsive columns without forcing Recent Activity full-width when Insights is empty.

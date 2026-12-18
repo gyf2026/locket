@@ -97,6 +97,162 @@ class ContextOrganizer:
                       " (SELECT id FROM ctx_materials WHERE organize_state = 'pending')",
                       (to_iso(self.ctx._now()),))
 
+    def prepare_rebuild(self, c: Any, *, mode: str) -> dict[str, int]:
+        """按重建模式清理旧整理结果，并重新入队所有未忽略材料。"""
+        if mode not in ("preserve_user", "full"):
+            raise ValueError(f"未知重建模式: {mode}")
+
+        def has_table(name: str) -> bool:
+            return bool(c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,),
+            ).fetchone())
+
+        if mode == "preserve_user":
+            kept_rows = c.execute(
+                """
+                SELECT f.id FROM ctx_facts f
+                WHERE f.origin IN ('user_stated', 'user_confirmed', 'agent_reported')
+                   OR EXISTS (SELECT 1 FROM ctx_fact_edits e WHERE e.fact_id = f.id AND e.actor <> ?)
+                   OR EXISTS (SELECT 1 FROM ctx_changes ch WHERE ch.fact_id = f.id AND ch.actor <> ? AND ch.from_state IS NOT NULL)
+                   OR EXISTS (SELECT 1 FROM ctx_fact_privacy pr WHERE pr.fact_id = f.id)
+                   OR EXISTS (SELECT 1 FROM ctx_fact_grants gr WHERE gr.fact_id = f.id)
+                """,
+                (ORGANIZER_NAME, ORGANIZER_NAME),
+            ).fetchall()
+        else:
+            kept_rows = c.execute(
+                """
+                SELECT f.id FROM ctx_facts f
+                WHERE f.origin IN ('user_stated', 'user_confirmed', 'agent_reported')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ctx_evidence ev JOIN ctx_materials m ON m.id = ev.material_id
+                      WHERE ev.fact_id = f.id AND m.organized_at IS NOT NULL
+                  )
+                """,
+            ).fetchall()
+        keep_ids = {int(r[0]) for r in kept_rows}
+        all_fact_ids = [int(r[0]) for r in c.execute("SELECT id FROM ctx_facts").fetchall()]
+        del_fact_ids = [fid for fid in all_fact_ids if fid not in keep_ids]
+
+        has_input_links = has_table("input_links")
+        for off in range(0, len(del_fact_ids), 400):
+            chunk = del_fact_ids[off:off + 400]
+            marks = ",".join("?" * len(chunk))
+            for col in ("supersedes", "conflict_of", "duplicate_of"):
+                c.execute(f"UPDATE ctx_facts SET {col} = NULL WHERE {col} IN ({marks})", chunk)
+            c.execute(f"UPDATE ctx_facts SET supersedes = NULL, conflict_of = NULL, duplicate_of = NULL WHERE id IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_facts_fts WHERE rowid IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_vectors WHERE kind = 'fact' AND ref_id IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_time_basis WHERE kind = 'fact' AND ref_id IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_changes WHERE fact_id IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_fact_edits WHERE fact_id IN ({marks})", chunk)
+            if has_input_links:
+                c.execute(f"DELETE FROM input_links WHERE fact IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_facts WHERE id IN ({marks})", chunk)
+
+        if mode == "preserve_user":
+            c.execute("DELETE FROM ctx_merge_candidates WHERE status = 'pending'")
+            c.execute("DELETE FROM ctx_project_reviews WHERE status = 'pending'")
+            c.execute("DELETE FROM project_merge_suggestions WHERE status = 'pending'")
+            c.execute("DELETE FROM ctx_transcript_reviews WHERE status = 'pending'")
+            c.execute("DELETE FROM commitment_reviews WHERE status = 'pending'")
+        else:
+            c.execute("DELETE FROM ctx_merge_candidates")
+            c.execute("DELETE FROM ctx_project_reviews")
+            c.execute("DELETE FROM project_merge_suggestions")
+            c.execute("DELETE FROM ctx_transcript_reviews")
+            c.execute("DELETE FROM ctx_transcript_readings")
+            c.execute("DELETE FROM commitment_reviews")
+
+        protected_entities: set[int] = set()
+        for q in (
+            "SELECT DISTINCT entity_id FROM ctx_fact_entities",
+            "SELECT DISTINCT entity_id FROM ctx_work_project_links",
+            "SELECT DISTINCT project_id FROM ctx_material_projects WHERE project_id IS NOT NULL",
+            "SELECT keep_id FROM ctx_project_reviews",
+            "SELECT drop_id FROM ctx_project_reviews",
+        ):
+            protected_entities.update(int(r[0]) for r in c.execute(q).fetchall() if r[0] is not None)
+        for r in c.execute("SELECT projects FROM agent_access WHERE projects IS NOT NULL AND projects <> ''").fetchall():
+            try:
+                parsed = json.loads(r[0])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(parsed, dict):
+                for key in parsed:
+                    if str(key).isdigit():
+                        protected_entities.add(int(key))
+        if mode == "preserve_user":
+            for r in c.execute(
+                "SELECT id FROM ctx_entities WHERE confirmed = 1 OR status = 'merged' OR json_extract(attrs, '$.not_person') = 1",
+            ).fetchall():
+                protected_entities.add(int(r[0]))
+        # 传递保护 merged_into 目标，避免违反自引用外键约束。
+        frontier = list(protected_entities)
+        while frontier:
+            marks = ",".join("?" * len(frontier))
+            rows = c.execute(
+                f"SELECT DISTINCT merged_into FROM ctx_entities WHERE id IN ({marks}) AND merged_into IS NOT NULL",
+                frontier,
+            ).fetchall()
+            frontier = [int(r[0]) for r in rows if int(r[0]) not in protected_entities]
+            protected_entities.update(frontier)
+
+        all_entity_ids = [int(r[0]) for r in c.execute("SELECT id FROM ctx_entities").fetchall()]
+        del_entity_ids = [eid for eid in all_entity_ids if eid not in protected_entities]
+        for off in range(0, len(del_entity_ids), 400):
+            chunk = del_entity_ids[off:off + 400]
+            marks = ",".join("?" * len(chunk))
+            c.execute(f"DELETE FROM ctx_vectors WHERE kind = 'entity' AND ref_id IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_entities WHERE id IN ({marks})", chunk)
+
+        if mode == "preserve_user":
+            c.execute("DELETE FROM ctx_aliases WHERE origin = 'organizer' AND confirmed = 0")
+        else:
+            c.execute("DELETE FROM ctx_aliases WHERE origin = 'organizer'")
+
+        c.execute("DELETE FROM ctx_agent_conversations")
+        c.execute("UPDATE ctx_agent_report_summaries SET topic = '', summary = '', retry_at = ''")
+        c.execute("DELETE FROM ctx_agent_project_summaries")
+        c.execute("DELETE FROM ctx_agent_fact_summaries")
+        c.execute("DELETE FROM ctx_agent_memory_summaries")
+        c.execute("DELETE FROM work_agent_session_summaries")
+        if has_table("insight_items"):
+            if mode == "preserve_user":
+                c.execute("DELETE FROM insight_items WHERE origin = 'inference' AND state IN ('active', 'proposed')")
+            else:
+                c.execute("DELETE FROM insight_items WHERE origin <> 'user'")
+        if has_table("evidence_links"):
+            if mode == "preserve_user":
+                c.execute("DELETE FROM evidence_links WHERE origin = 'inference' AND state = 'proposed'")
+            else:
+                c.execute("DELETE FROM evidence_links WHERE origin <> 'user'")
+
+        # 清理可由原始转写重新生成的录音材料（保留尚有保留事实引用、已忽略或所属用户编辑摘要的材料）。
+        del_voice_mats = [int(r[0]) for r in c.execute(
+            """
+            SELECT m.id FROM ctx_materials m
+            WHERE m.source_type = 'voice'
+              AND NOT EXISTS (SELECT 1 FROM ctx_evidence ev WHERE ev.material_id = m.id)
+              AND NOT EXISTS (SELECT 1 FROM ctx_material_ignores ig WHERE ig.material_id = m.id)
+              AND EXISTS (SELECT 1 FROM ctx_voice_segments vs WHERE vs.material_id = m.id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM ctx_voice_segments vs
+                  JOIN summary_segments ss ON ss.segment_id = vs.segment_id
+                  WHERE vs.material_id = m.id
+              )
+            """,
+        ).fetchall()]
+        for off in range(0, len(del_voice_mats), 400):
+            chunk = del_voice_mats[off:off + 400]
+            marks = ",".join("?" * len(chunk))
+            c.execute(f"DELETE FROM ctx_vectors WHERE kind = 'user_input' AND ref_id IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_time_basis WHERE kind = 'material' AND ref_id IN ({marks})", chunk)
+            c.execute(f"DELETE FROM ctx_materials WHERE id IN ({marks})", chunk)
+
+        self.enqueue_history(c, projects=True)
+        return {"deleted_facts": len(del_fact_ids), "deleted_entities": len(del_entity_ids)}
+
     def retry_failed(self) -> int:
         with self.ctx.store._tx() as c:
             return c.execute(
@@ -283,9 +439,37 @@ class ContextOrganizer:
             "aliases": [],
         }
 
+    def _preserved_material_facts(self, material_id: int) -> tuple[dict[int, Any], list[Any]]:
+        """读取与材料关联且需保留的用户修改/确认或驳回事实，交由模型在重建时自行判断是否补充融合。"""
+        rows = self.ctx.repo.q(
+            """
+            SELECT f.id, f.type, f.statement, f.topic_key, f.state, f.due_at, f.sensitivity
+            FROM ctx_evidence e JOIN ctx_facts f ON f.id = e.fact_id
+            WHERE e.material_id = ?
+              AND f.state NOT IN ('superseded', 'merged')
+              AND (
+                f.origin IN ('user_stated', 'user_confirmed')
+                OR EXISTS (SELECT 1 FROM ctx_fact_edits ed WHERE ed.fact_id = f.id AND ed.actor <> ?)
+                OR EXISTS (SELECT 1 FROM ctx_changes ch WHERE ch.fact_id = f.id AND ch.actor <> ? AND ch.from_state IS NOT NULL)
+              )
+            ORDER BY f.id
+            """,
+            (int(material_id), ORGANIZER_NAME, ORGANIZER_NAME),
+        )
+        mergeable: dict[int, Any] = {}
+        rejected: list[Any] = []
+        for row in rows:
+            if row["state"] == "retracted":
+                rejected.append(row)
+            else:
+                mergeable[int(row["id"])] = row
+        return mergeable, rejected
+
     def _extract(
         self, m: Any, body: str, system_prompt: str, known_block: str, reported: list[dict],
         explicit_project: dict[str, Any] | None = None,
+        preserved_facts: list[Any] = (),
+        rejected_facts: list[Any] = (),
     ) -> dict:
         if reported:
             system_prompt += (
@@ -294,6 +478,27 @@ class ContextOrganizer:
                 "用户要求、纠正与 Agent 实际进展分别保留，不将请求写成完成，不把转述改成用户原话。"
             )
             body += "\n\n结构化上报字段（按上面的顺序）:\n" + json.dumps(reported, ensure_ascii=False)
+        preserved_block = ""
+        if preserved_facts or rejected_facts:
+            system_prompt += (
+                "\n当材料附带「用户已手动修改或确认的事实」时，请结合原始材料自行判断：\n"
+                "1. 若原始材料与用户版本存在冲突，必须以用户修改或确认的版本为准，不得推翻或输出矛盾结论；\n"
+                "2. 若原始材料中有未覆盖且不冲突的补充细节，可与用户版本自然融合：返回该条时加上 "
+                '"merge_fact_id": 对应数字ID，并将融合后的完整陈述写入 statement；\n'
+                "3. 若用户版本已准确完整、无需补充，可不重复输出该条；\n"
+                "4. 与用户已改事实无关的其他有效事实正常提取；\n"
+                "5. 若附带「用户已驳回的旧结论」，不要重复生成相同错误结论。"
+            )
+            lines: list[str] = []
+            if preserved_facts:
+                lines.append("用户已手动修改或确认的事实（冲突以用户为准，有不冲突补充可带 merge_fact_id 融合）:")
+                for row in preserved_facts:
+                    lines.append(f"- [fact_id={row['id']}] ({row['type']}, state={row['state']}) {row['statement']}")
+            if rejected_facts:
+                lines.append("用户已驳回的旧结论（请勿重复生成）:")
+                for row in rejected_facts:
+                    lines.append(f"- [用户已驳回] ({row['type']}) {row['statement']}")
+            preserved_block = "\n".join(lines) + "\n\n"
         source = {"type": m["source_type"], "client": m["source_client"]}
         if "source_id" in m.keys() and m["source_id"] is not None:
             source.update(id=m["source_id"], label=m["label"])
@@ -307,7 +512,7 @@ class ContextOrganizer:
                 {
                     "role": "user",
                     "content": (
-                        f"{known_block}{proj_line}材料发生时间: {m['occurred_at']}\n"
+                        f"{known_block}{proj_line}{preserved_block}材料发生时间: {m['occurred_at']}\n"
                         f"来源: {json.dumps(source, ensure_ascii=False)}\n\n{body}"
                     ),
                 },
@@ -329,7 +534,8 @@ class ContextOrganizer:
         explicit_projects: dict[int, dict[str, Any] | None] = {}
         for m in rows:
             reported = json.loads(m["reported_items"])
-            if m["source_type"] == "voice" or len(reported) > 3 or len(m["body"]) > 6000:
+            mergeable, rejected = self._preserved_material_facts(int(m["id"]))
+            if m["source_type"] == "voice" or len(reported) > 3 or len(m["body"]) > 6000 or mergeable or rejected:
                 continue
             key = tuple(m[k] for k in ("source_type", "source_client", "source_id", "token_name",
                                       "session_id", "sensitivity", "granted_scopes"))
@@ -481,12 +687,19 @@ class ContextOrganizer:
         now = self.ctx._now()
         occurred = from_iso(m["occurred_at"])
         mat_project_ref = self._explicit_material_project(m)
+        mergeable_facts, rejected_facts = self._preserved_material_facts(int(m["id"]))
+        preserved_list = list(mergeable_facts.values())
         items, alias_proposals = [], []
         conversations: list[tuple[str, str, str]] = []
         for batch_body, sources in batches:
             data = (
                 prepared if prepared is not None
-                else self._extract(m, batch_body, system_prompt, known_block, sources, explicit_project=mat_project_ref)
+                else self._extract(
+                    m, batch_body, system_prompt, known_block, sources,
+                    explicit_project=mat_project_ref,
+                    preserved_facts=preserved_list,
+                    rejected_facts=rejected_facts,
+                )
             )
             candidate = data.get("conversation")
             if (infer_session or (prepared is not None and m["session_id"])) and isinstance(candidate, dict):
@@ -614,6 +827,39 @@ class ContextOrganizer:
                         ref["attrs"] = {}
                         ref["repository"] = ""
                         ref["merge_reason"] = ""
+                if merge_fid := it.get("merge_fact_id"):
+                    if merge_fid in mergeable_facts:
+                        live_fact = c.execute(
+                            "SELECT f.* FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
+                            " WHERE f.id = ? AND e.material_id = ? AND f.state NOT IN ('retracted', 'superseded', 'merged')",
+                            (merge_fid, int(m["id"])),
+                        ).fetchone()
+                        if live_fact is not None:
+                            if it["statement"] != live_fact["statement"]:
+                                self.ctx.repo.log_edit(
+                                    c, merge_fid, ORGANIZER_NAME, "statement",
+                                    live_fact["statement"], it["statement"],
+                                    "重建时由整理模型补充融合（保留用户确认口径）", now,
+                                )
+                                self.ctx.repo.update_statement(c, merge_fid, it["statement"])
+                                c.execute("UPDATE ctx_facts SET updated_at = ? WHERE id = ?", (to_iso(now), merge_fid))
+                            if live_fact["due_at"] is None and it["due_at"] is not None:
+                                c.execute("UPDATE ctx_facts SET due_at = ? WHERE id = ?", (to_iso(it["due_at"]), merge_fid))
+                            index_terms(merge_fid, it)
+                            if it.get("dimensions"):
+                                dimension_inference.record(c, "fact", merge_fid, it["dimensions"], model_hash)
+                            linked_ids = self.ctx.repo.fact_entity_ids(merge_fid)
+                            for ref in it["entities"]:
+                                eid, info = self.ctx._bind_entity(
+                                    c, ref, vis, now, source_client=m["source_client"], others=linked_ids,
+                                )
+                                if eid is not None and info.get("linked", True):
+                                    if eid not in linked_ids:
+                                        linked_ids.append(eid)
+                                    c.execute("INSERT OR IGNORE INTO ctx_fact_entities VALUES (?, ?)", (merge_fid, eid))
+                                    for al in ref.get("aliases") or []:
+                                        self.ctx.repo.add_alias(c, eid, al, origin="organizer", confirmed=False)
+                            continue
                 if m["organized_at"] and (previous := c.execute(
                     "SELECT f.id,e.snippet FROM ctx_evidence e JOIN ctx_facts f ON f.id = e.fact_id"
                     " WHERE e.material_id = ? AND f.type = ? AND f.statement = ?",
@@ -847,8 +1093,11 @@ class ContextOrganizer:
                 and raw.get("evidence_kind") == "direct" and sens == "normal"
                 and (ftype in ("todo", "commitment", "appointment") or is_person_note)
             )
+        merge_raw = raw.get("merge_fact_id")
+        merge_fact_id = merge_raw if type(merge_raw) is int and merge_raw > 0 else None
         return {
             "auto_publish": direct, "requires_review": not direct and "confidence" in raw,
+            "merge_fact_id": merge_fact_id,
             "idx": idx, "type": ftype, "statement": statement[:MAX_STATEMENT], "snippet": snippet,
             "topic_key": norm(str(raw.get("topic_key") or ""))[:80], "event_at": event_at, "due_at": due_at,
             "sensitivity": sens, "entities": ents, "supersedes": None, "confirmed": False,

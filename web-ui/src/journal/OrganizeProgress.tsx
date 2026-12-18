@@ -18,19 +18,29 @@ export function OrganizeProgress({ live, organize }: {
   const confirm = useConfirm();
   const { organize: org, refreshNow } = live;
   useEffect(() => { void refreshNow(); }, [refreshNow]);
-  const full = t("立即重新整理全部材料（包含历史记忆）");
+  const preserveLabel = t("重建记忆库（保留手动修改和确认内容）");
+  const fullLabel = t("完全重建（重新对原始材料做完整重建）");
   const pending = Boolean(org && (org.pending || org.materials_pending || org.refresh_pending));
   const status = !org ? t("正在获取整理进度…")
     : !org.enabled ? t("先配置记忆整理模型")
     : organize.busy ? t("正在整理…")
     : pending ? t("等待整理") : t("没有待整理的内容");
 
-  async function reorganizeAll() {
+  async function rebuildPreserve() {
     if (await confirm({
-      title: full,
-      message: t("将按当前规则分批整理新材料和历史记忆，跳过已忽略的材料和手动编辑的摘要。可能产生较多模型调用费用。"),
-      confirmLabel: t("确认重新整理"),
-    })) await organize.run(true);
+      title: preserveLabel,
+      message: t("将先自动备份当前数据库，再清空未手动修改的自动整理结果与待确认项，按当前规则重新生成。你手动修改和确认的内容会保留；重新生成时模型会自行判断，有补充时允许融合，有冲突时以你修改过的版本为准。可能产生较多模型调用费用。"),
+      confirmLabel: t("确认重建记忆库"),
+    })) await organize.run("preserve_user");
+  }
+
+  async function rebuildFull() {
+    if (await confirm({
+      title: fullLabel,
+      message: t("将先自动备份当前数据库，再清空所有自动整理结果（含之前修改或确认过的整理事实与自动摘要），仅保留原始录音、转写、Agent 原始材料和独立手记，从头重新完整整理。此操作不可撤销（可通过备份恢复）且可能产生较多模型调用费用。"),
+      confirmLabel: t("确认完全重建"),
+      danger: true,
+    })) await organize.run("full");
   }
 
   return (
@@ -71,8 +81,9 @@ export function OrganizeProgress({ live, organize }: {
         )}
       </Card>
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-        <Button variant="primary" disabled={organize.disabled || !pending} onClick={() => void organize.run()}>{t("立即整理新材料")}</Button>
-        <Button disabled={organize.disabled} onClick={() => void reorganizeAll()}>{full}</Button>
+        <Button variant="primary" disabled={organize.disabled || !pending} onClick={() => void organize.run("new")}>{t("立即整理新材料")}</Button>
+        <Button disabled={organize.disabled} onClick={() => void rebuildPreserve()}>{preserveLabel}</Button>
+        <Button variant="danger" disabled={organize.disabled} onClick={() => void rebuildFull()}>{fullLabel}</Button>
       </div>
     </div>
   );

@@ -4,6 +4,8 @@ import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 
+export type OrganizeMode = "new" | "preserve_user" | "full";
+
 export interface OrganizeController {
   /** 本地正在提交整理请求。 */
   organizing: boolean;
@@ -12,13 +14,12 @@ export interface OrganizeController {
   disabled: boolean;
   /** 按钮文案：失败后是「重试整理」。 */
   label: string;
-  run: (history?: boolean) => Promise<void>;
+  run: (mode?: OrganizeMode) => Promise<void>;
 }
 
 /**
- * 「立即整理」的唯一实现：进度页和时间线页头共用同一个进行中状态，
- * 两处同时点也只会发一次 /api/admin/organize。
- * 整理完成后调用 onDone（外层据此刷新当前视图）并刷新实时状态。
+ * 「立即整理」与「重建记忆库」的唯一实现：进度页和时间线页头共用同一个进行中状态，
+ * 整理或重建完成后调用 onDone（外层据此刷新当前视图）并刷新实时状态。
  */
 export function useOrganize(live: LiveStatusState, onDone?: () => void): OrganizeController {
   const { t } = useI18n();
@@ -30,14 +31,22 @@ export function useOrganize(live: LiveStatusState, onDone?: () => void): Organiz
   const busy = Boolean(org?.busy) || organizing;
   const disabled = organizing || !org?.enabled || Boolean(org?.busy);
 
-  const run = useCallback(async (history = false) => {
+  const run = useCallback(async (mode: OrganizeMode = "new") => {
     if (running.current || !org?.enabled || org.busy) return;
     running.current = true;
     setOrganizing(true);
     try {
-      if (history) {
-        await apiPost("/api/admin/organize/history", {});
-        toast(t("已安排分批整理新材料和历史记忆"));
+      if (mode === "preserve_user" || mode === "full") {
+        const res = await apiPost<{
+          ok: boolean;
+          queued: boolean;
+          mode: string;
+          backup?: string;
+        }>("/api/admin/organize/history", { mode });
+        const msg = mode === "full"
+          ? t("已自动备份并开始完全重建，正在从原始材料重新生成…")
+          : t("已自动备份并开始重建记忆库，正在保留手动修改内容并重新生成…");
+        toast(res.backup ? `${msg} (${res.backup})` : msg);
         onDone?.();
         return;
       }
