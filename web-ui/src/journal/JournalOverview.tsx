@@ -1,7 +1,8 @@
+import "./overview.css";
 import { TaskPanel } from "./JournalCatalogs";
 import { InsightsCard } from "./InsightsCard";
 import { MaterialFailures } from "./MaterialFailures";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, ClipboardCheck, FileAudio, FolderGit2, PenLine, Sparkles } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Badge, type BadgeTone } from "../components/Badge";
@@ -48,6 +49,22 @@ const compactTime = (value: string, lang: "zh" | "en") => {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
 };
+
+function OverviewGrid({ children }: { children: ReactNode }) {
+  const grid = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!grid.current || typeof ResizeObserver === "undefined") return;
+    // Each slot spans its natural height plus a gutter in 4px grid rows.
+    const observer = new ResizeObserver(entries => {
+      for (const { target, contentRect } of entries) {
+        (target as HTMLElement).style.setProperty("--rows", String(Math.ceil(contentRect.height / 4) + 4));
+      }
+    });
+    for (const slot of grid.current.children) observer.observe(slot);
+    return () => observer.disconnect();
+  }, []);
+  return <div className="overview-board"><div className="overview-grid" ref={grid}>{children}</div></div>;
+}
 
 export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspect, onOpenMemory }: {
   live: LiveStatusState;
@@ -134,32 +151,29 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     if (!newestProjects.has(key)) newestProjects.set(key, item);
   }
 
-  const renderItem = (item: OverviewItem, layout: "list" | "activity" = "list") => {
-    const activity = layout === "activity";
+  const renderItem = (item: OverviewItem) => {
     const title = item.recordingDevice ? `${t("录音记忆")} · ${item.recordingDevice} · ${item.title}` : item.title;
     return (
-      <li className={`flex min-w-0 items-start gap-2 pr-2 ${activity
-        ? "rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-        : "border-b border-[var(--border-hairline)] last:border-b-0"}`} key={item.projectId ? item.projectId + ":" + item.id : item.id}>
+      <li className="flex min-w-0 items-start gap-2" key={item.projectId ? item.projectId + ":" + item.id : item.id}>
         <button type="button" onClick={item.open} title={title}
-          className={`block min-w-0 flex-1 cursor-pointer rounded-lg transition-colors hover:bg-[var(--bg-secondary)] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${activity ? "p-3" : "px-2 py-2.5"}`}>
+          className="block min-w-0 flex-1 cursor-pointer rounded-lg text-left focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
             {item.kind !== "recording" && <Badge tone={memoryTone(item.kind)}>
               {t("项目")}
             </Badge>}
-            <span className="min-w-0 wrap-anywhere text-sm font-medium leading-snug">
+            <span className="min-w-0 wrap-anywhere text-sm font-semibold leading-snug">
               {item.recordingDevice && <><Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge> · {item.recordingDevice} · </>}
               {item.title}
             </span>
             {item.note && <Badge tone={item.note.tone} className="shrink-0">{item.note.label}</Badge>}
           </span>
-          {item.excerpt && <span className="mt-1 line-clamp-2 wrap-anywhere text-sm leading-snug text-[var(--text-muted)]">{item.excerpt}</span>}
+          {item.excerpt && <span className="mt-1 line-clamp-2 wrap-anywhere text-sm leading-relaxed text-[var(--text-muted)]">{item.excerpt}</span>}
           <span className="mt-1 flex min-w-0 items-center gap-2 text-xs leading-4 text-[var(--text-muted)]">
             <time className="shrink-0" dateTime={item.time} title={fmtTime(item.time, lang)}>{compactTime(item.time, lang)}</time>
             {item.source && <span className="truncate" title={item.source}>{item.source}</span>}
           </span>
         </button>
-        <div className="pt-2.5"><HideMemoryButton id={item.id} label={title} /></div>
+        <div className="shrink-0"><HideMemoryButton id={item.id} label={title} /></div>
       </li>
     );
   };
@@ -167,18 +181,16 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
   const section = (title: string, icon: ReactNode, href: string, items: OverviewItem[], empty: string, activity = false) => {
     const preview = items.slice(0, activity ? 3 : 4);
     return (
-      <section className={activity ? "min-w-0" : "lk-card min-w-0 px-3 sm:px-4"}>
-        <header className={`flex flex-wrap items-center justify-between gap-2 ${activity ? "mb-2" : "border-b border-[var(--border-hairline)] px-2 py-2.5"}`}>
+      <section className="lk-card">
+        <header className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="m-0 flex items-center gap-2 text-sm font-semibold sm:text-base">{icon}{t(title)}</h2>
           <Button size="sm" variant="ghost" aria-label={`${t("查看全部")} · ${t(title)}`} onClick={() => navigateTo(href)}>
             {t("查看全部")}<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </header>
         {preview.length > 0 ? (
-          <ul className={`m-0 list-none p-0 ${activity ? "grid gap-2" : ""}`}>
-            {preview.map((item) => renderItem(item, activity ? "activity" : "list"))}
-          </ul>
-        ) : <p className={`m-0 py-3 text-sm text-[var(--text-muted)] ${activity ? "px-0" : "px-2"}`}>
+          <ul className="m-0 list-none p-0">{preview.map(renderItem)}</ul>
+        ) : <p className="m-0 px-4 py-4 text-sm text-[var(--text-muted)]">
             {loadState === "loading" ? t("读取中…") : t(empty)}
           </p>}
       </section>
@@ -202,14 +214,22 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       <MaterialFailures refreshSignal={refreshSignal} />
       {loadState === "failed" && <Banner tone="warn"
         actions={<Button size="sm" onClick={() => setRefresh((n) => n + 1)}>{t("重试")}</Button>}>{t("部分概要内容加载失败")}</Banner>}
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
-        <TaskPanel preview refreshSignal={refreshSignal} onOpenMemory={onOpenMemory} />
-        {section("最新项目进展", <FolderGit2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />,
-          PROJECTS_HASH, [...newestProjects.values()], "暂无整理后的项目进展")}
-      </div>
-      <InsightsCard refreshSignal={refreshSignal} />
-      {section("最近活动总结", <Sparkles className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />,
-        "#/journal/conversations", visible(summaryItems), "暂无整理后的活动总结", true)}
+      <OverviewGrid>
+        <div className="overview-tasks">
+          <TaskPanel preview refreshSignal={refreshSignal} onOpenMemory={onOpenMemory} />
+        </div>
+        <div className="overview-projects">
+          {section("最新项目进展", <FolderGit2 aria-hidden="true" />,
+            PROJECTS_HASH, [...newestProjects.values()], "暂无整理后的项目进展")}
+        </div>
+        <div className="overview-insights">
+          <InsightsCard refreshSignal={refreshSignal} />
+        </div>
+        <div className="overview-activity">
+          {section("最近活动总结", <Sparkles aria-hidden="true" />,
+            "#/journal/conversations", visible(summaryItems), "暂无整理后的活动总结", true)}
+        </div>
+      </OverviewGrid>
     </div>
   );
 }

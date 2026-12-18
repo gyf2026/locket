@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.25] - 2026-12-18
+
+- Journal Highlights now places to-dos, project progress, insights and recent activity in separate cards. New cards fill the shorter column as content changes and stack in one column on narrow screens.
+- Updated card colors, headings, list spacing and action controls for light and dark themes.
+
 ## [1.7.24] - 2026-12-18
 
 - New voice samples trigger a background check of anonymous turns with retained audio. Matching turns refresh linked summaries without overwriting confirmed identities or regenerating manually edited summaries.
