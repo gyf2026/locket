@@ -155,7 +155,7 @@ export function TimelineView({
     return () => controller.abort();
   }, [date, openTranscript, source, viewActive, refreshSignal, agentAttempt]);
   const datedMaterials = agentDay?.date === date ? agentDay.items.filter((item) => !isHidden(journalEntryId(item.id))) : [];
-  const [formalDay, setFormalDay] = useState<{ hits: TimelineFact[]; next_cursor?: string } | null>(null);
+  const [formalDay, setFormalDay] = useState<{ date: string; hits: TimelineFact[]; next_cursor?: string } | null>(null);
   const [formalError, setFormalError] = useState(false);
   const [formalLoading, setFormalLoading] = useState(false);
   const formalRequest = useRef(0);
@@ -172,7 +172,8 @@ export function TimelineView({
       if (request !== formalRequest.current || signal?.aborted) return;
       setFormalDay((prev) => ({
         ...response,
-        hits: cursor && prev ? [...prev.hits, ...response.hits.filter((item) => !prev.hits.some((old) => old.id === item.id))]
+        date,
+        hits: cursor && prev?.date === date ? [...prev.hits, ...response.hits.filter((item) => !prev.hits.some((old) => old.id === item.id))]
           : response.hits,
       }));
     } catch {
@@ -187,7 +188,7 @@ export function TimelineView({
     void loadFormalDay("", controller.signal);
     return () => controller.abort();
   }, [loadFormalDay, openTranscript, refreshSignal, source, viewActive]);
-  const datedFacts = (formalDay?.hits ?? []).filter((item) => !isHidden(`fact:${item.id}`));
+  const datedFacts = formalDay?.date === date ? formalDay.hits.filter((item) => !isHidden(`fact:${item.id}`)) : [];
 
 
   const [dayError, setDayError] = useState(false);
@@ -220,7 +221,7 @@ export function TimelineView({
   const [segmentsOffset, setSegmentsOffset] = useState(0);
   const [segmentsHasMore, setSegmentsHasMore] = useState(false);
   const [keptIds, setKeptIds] = useState<Record<string, boolean>>({});
-  const [keepingId, setKeepingId] = useState<string | null>(null);
+  const [keepingIds, setKeepingIds] = useState<Set<string>>(() => new Set());
 
   // Batch speaker labeling in raw transcript
   const [labelingOpen, setLabelingOpen] = useState(Boolean(openTranscript && openEnroll));
@@ -400,7 +401,8 @@ export function TimelineView({
   };
 
   const handleKeepSegment = async (segId: string) => {
-    setKeepingId(segId);
+    if (keepingIds.has(segId)) return;
+    setKeepingIds((prev) => new Set(prev).add(segId));
     try {
       await apiPost("/api/admin/keep", { ids: [segId], keep: true });
       setKeptIds((prev) => ({ ...prev, [segId]: true }));
@@ -408,7 +410,11 @@ export function TimelineView({
     } catch (err) {
       showError(err);
     } finally {
-      setKeepingId(null);
+      setKeepingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(segId);
+        return next;
+      });
     }
   };
 
@@ -629,13 +635,13 @@ export function TimelineView({
         {source && (
           <div className="flex w-full items-center justify-between gap-2">
             <h1 className="text-xl font-semibold">{transcriptTitle}</h1>
-            <Button size="sm" onClick={() => navigateTo(`#/journal/timeline?${new URLSearchParams({ section: "transcript", date })}`)}>
+            <Button size="sm" onClick={() => navigateTo(`#/journal/timeline?${new URLSearchParams({ manage: "1", section: "transcript", date })}`)}>
               {t("查看当天全部来源")}
             </Button>
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-full sm:w-auto"><MiniCalendarPopover selectedDate={date} source={source} today={today} onSelectDate={goDate} /></div>
+          <div className="w-full sm:w-auto"><MiniCalendarPopover selectedDate={date} source={source} today={today} refreshSignal={refreshSignal} onSelectDate={goDate} /></div>
           {openTranscript && (recordingSources.length > 0 || source) && (
             <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
               {t("录音来源")}
@@ -866,7 +872,7 @@ export function TimelineView({
                 <p className="m-0">{t(source ? "此设备在所选日期没有转写。" : "所选日期没有录音转写。")}</p>
                 {!useLatest && (
                   <Button size="sm" onClick={() => navigateTo(`#/journal/timeline?${new URLSearchParams({
-                    section: "transcript", ...(source ? { source } : {}),
+                    manage: "1", section: "transcript", ...(source ? { source } : {}),
                   })}`)}>{t("查看最近有转写的一天")}</Button>
                 )}
                 {openEnroll && (
@@ -927,7 +933,7 @@ export function TimelineView({
                             </h3>
                             <HideMemoryButton id={seg.id} label={seg.text || `${devices} · ${title}`} />
                           </div>
-                          <TranscriptReading key={seg.text} segment={seg} />
+                          <TranscriptReading key={seg.id} segment={seg} />
                           {seg.has_audio && (() => {
                             const charCount = (seg.text ?? "").replace(/\s+/g, "").length;
                             const isLongSentence = charCount > 15;
@@ -936,7 +942,7 @@ export function TimelineView({
                                 <AudioPlayer segmentId={seg.id} compact />
                                 <Button
                                   size="sm"
-                                  variant={isLongSentence ? "primary" : "default"}
+                                  variant={isLongSentence ? "default" : "ghost"}
                                   title={
                                     isLongSentence
                                       ? t("长句可直接登记声纹")
@@ -954,7 +960,7 @@ export function TimelineView({
                                 </Button>
                                 <Button
                                   size="sm"
-                                  disabled={keepingId === seg.id || kept}
+                                  disabled={keepingIds.has(seg.id) || kept}
                                   onClick={() => handleKeepSegment(seg.id)}
                                 >
                                   {kept ? (
@@ -998,8 +1004,8 @@ export function TimelineView({
       </section>
 
       {!source && !openTranscript && <>
-      <h2 className="text-base font-semibold">{t("当天的记忆")}</h2>
-      <div className="flex flex-wrap items-center justify-end gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="m-0 text-base font-semibold">{t("当天的记忆")}</h2>
         {(batchMode || visibleItems.length > 0) && (
           <Button
             size="sm"
@@ -1054,7 +1060,7 @@ export function TimelineView({
         {t("重试")}
       </Button>}>{t("已收录的记忆加载失败。")}</Banner>}
       {/* Main chronological stream */}
-      {loading || (agentDay?.date !== date && !agentDayError) || (!formalDay && !formalError) ? (
+      {loading || (agentDay?.date !== date && !agentDayError) || (formalDay?.date !== date && !formalError) ? (
         <SkeletonList />
       ) : dayError ? (
         <Banner tone="bad" actions={<Button size="sm" onClick={() => void loadDay()}>{t("重新加载")}</Button>}>

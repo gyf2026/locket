@@ -1,16 +1,20 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { ChunkErrorBoundary } from "./components/ChunkErrorBoundary";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmProvider } from "./components/ConfirmDialog";
+import { SkeletonList } from "./components/Skeleton";
 import { ToastProvider } from "./components/Toast";
 import { TokenPrompt } from "./components/TokenPrompt";
 import { TopBar } from "./components/TopBar";
-import { ConsoleApp } from "./console/ConsoleApp";
 import { I18nProvider, useI18n } from "./i18n";
 import { HiddenMemoriesButton, MemoryVisibilityProvider } from "./journal/MemoryVisibility";
-import { JournalApp } from "./journal/JournalApp";
 import { QuickNoteModal } from "./journal/QuickNoteModal";
+
+const ConsoleApp = lazy(() => import("./console/ConsoleApp").then((m) => ({ default: m.ConsoleApp })));
+const JournalApp = lazy(() => import("./journal/JournalApp").then((m) => ({ default: m.JournalApp })));
 import { bootstrapTokenFromHash, clearAdminToken, apiPost, onUnauthorized } from "./lib/api";
 import { clearAskHistory, clearLegacyAskHistory } from "./lib/askHistory";
+import { MotionRoot } from "./lib/motion";
 import { useTheme } from "./lib/theme";
 import { useLiveStatus } from "./lib/useLiveStatus";
 import { useHashRoute } from "./router";
@@ -18,7 +22,7 @@ import { useHashRoute } from "./router";
 function AppShell() {
   const { t } = useI18n();
   const route = useHashRoute();
-  const { themePreference, cycleTheme } = useTheme();
+  const { themePreference, resolvedTheme, cycleTheme } = useTheme();
   const [needsToken, setNeedsToken] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
@@ -53,6 +57,19 @@ function AppShell() {
         ? `Locket · ${t("控制台")}`
         : `Locket · ${t("记忆仓库")}`;
   }, [route.mode, t]);
+
+  useEffect(() => {
+    document.documentElement.dataset.mode = route.mode;
+    const themeColor =
+      route.mode === "console"
+        ? resolvedTheme === "dark"
+          ? "#0B0D11"
+          : "#F5F5F7"
+        : resolvedTheme === "dark"
+          ? "#111110"
+          : "#FBFBF9";
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor);
+  }, [route.mode, resolvedTheme]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -97,28 +114,38 @@ function AppShell() {
         />
 
         <div className="flex-1">
-          {needsToken && route.mode !== "console" && route.view !== "settings" ? (
-            <TokenPrompt onSubmitted={handleTokenSubmitted} />
-          ) : route.mode === "console" ? (
-            <ConsoleApp
-              key={tokenRevision}
-              route={route}
-              live={live}
-              onAuthenticated={() => {
-                setNeedsToken(false);
-                setTokenRevision((n) => n + 1);
-              }}
-            />
-          ) : (
-            <JournalApp
-              key={tokenRevision}
-              route={route}
-              live={live}
-              externalRefreshSignal={externalRefreshSignal}
-              onOpenQuickNote={() => setQuickNoteOpen(true)}
-              onAuthenticated={handleTokenSubmitted}
-            />
-          )}
+          <ChunkErrorBoundary resetKey={route.hash}>
+            <Suspense
+              fallback={
+                <div className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-6">
+                  <SkeletonList />
+                </div>
+              }
+            >
+              {needsToken && route.mode !== "console" && route.view !== "settings" ? (
+                <TokenPrompt onSubmitted={handleTokenSubmitted} />
+              ) : route.mode === "console" ? (
+                <ConsoleApp
+                  key={tokenRevision}
+                  route={route}
+                  live={live}
+                  onAuthenticated={() => {
+                    setNeedsToken(false);
+                    setTokenRevision((n) => n + 1);
+                  }}
+                />
+              ) : (
+                <JournalApp
+                  key={tokenRevision}
+                  route={route}
+                  live={live}
+                  externalRefreshSignal={externalRefreshSignal}
+                  onOpenQuickNote={() => setQuickNoteOpen(true)}
+                  onAuthenticated={handleTokenSubmitted}
+                />
+              )}
+            </Suspense>
+          </ChunkErrorBoundary>
         </div>
 
         <CommandPalette
@@ -141,12 +168,14 @@ function AppShell() {
 
 export function App() {
   return (
-    <I18nProvider>
-      <ToastProvider>
-        <ConfirmProvider>
-          <AppShell />
-        </ConfirmProvider>
-      </ToastProvider>
-    </I18nProvider>
+    <MotionRoot>
+      <I18nProvider>
+        <ToastProvider>
+          <ConfirmProvider>
+            <AppShell />
+          </ConfirmProvider>
+        </ToastProvider>
+      </I18nProvider>
+    </MotionRoot>
   );
 }

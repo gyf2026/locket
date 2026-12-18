@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Loader2, Tags } from "lucide-react";
 import { Button } from "../components/Button";
+import { useConfirm } from "../components/ConfirmDialog";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
@@ -17,6 +18,7 @@ export interface BatchTagModalProps {
 
 export function BatchTagModal({ open, ids, onClose, onUpdated }: BatchTagModalProps) {
   const { t } = useI18n();
+  const confirm = useConfirm();
   const { toast, showError } = useToast();
 
   const [addTopics, setAddTopics] = useState("");
@@ -34,15 +36,35 @@ export function BatchTagModal({ open, ids, onClose, onUpdated }: BatchTagModalPr
     setRemovePeople("");
   };
 
+  const hasTags =
+    splitTags(addTopics).length > 0 ||
+    splitTags(addPeople).length > 0 ||
+    splitTags(removeTopics).length > 0 ||
+    splitTags(removePeople).length > 0;
+
   const handleClose = () => {
     if (saving) return;
+    if (addTopics.trim() || addPeople.trim() || removeTopics.trim() || removePeople.trim()) {
+      void confirm({
+        title: t("放弃未保存的修改？"),
+        message: t("关闭后这些修改不会保存。"),
+        confirmLabel: t("放弃修改"),
+        danger: true,
+      }).then((ok) => {
+        if (!ok) return;
+        resetForm();
+        onClose();
+      });
+      return;
+    }
     // 取消也要清空，下次打开不会带着上次填了一半的内容。
     resetForm();
     onClose();
   };
 
-  const handleSubmit = async () => {
-    if (memoryIds.length === 0 || saving) return;
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (memoryIds.length === 0 || saving || !hasTags) return;
     setSaving(true);
     try {
       const res = await apiPost<{ updated: number; items: MemoryItem[] }>(
@@ -69,6 +91,7 @@ export function BatchTagModal({ open, ids, onClose, onUpdated }: BatchTagModalPr
   return (
     <Modal
       open={open}
+      hideCloseButton={saving}
       onClose={handleClose}
       title={
         <span className="inline-flex items-center gap-2 font-editorial text-lg">
@@ -83,21 +106,18 @@ export function BatchTagModal({ open, ids, onClose, onUpdated }: BatchTagModalPr
             {t("取消")}
           </Button>
           <Button
+            type="submit"
+            form="lk-batch-tag-form"
             variant="primary"
-            disabled={
-              saving ||
-              memoryIds.length === 0 ||
-              !(addTopics.trim() || addPeople.trim() || removeTopics.trim() || removePeople.trim())
-            }
-            onClick={() => void handleSubmit()}
+            disabled={saving || memoryIds.length === 0 || !hasTags}
           >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {saving && <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />}
             <span>{t("应用到 {0} 条记忆", memoryIds.length)}</span>
           </Button>
         </>
       }
     >
-      <div className="space-y-3">
+      <form id="lk-batch-tag-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
         <p className="m-0 text-xs text-[var(--text-muted)]">
           {t("批量标签只作用于已整理的记忆（不含原始转写分段），修改会记入修改历史。")}
         </p>
@@ -141,7 +161,7 @@ export function BatchTagModal({ open, ids, onClose, onUpdated }: BatchTagModalPr
             className="lk-input w-full text-sm"
           />
         </label>
-      </div>
+      </form>
     </Modal>
   );
 }

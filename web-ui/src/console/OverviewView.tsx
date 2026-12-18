@@ -373,8 +373,12 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
         </div>
       </Card>
       <h2 className="text-base font-semibold">{t("待处理事项")}</h2>
-      {live.status && !live.status.serve.running && <Button onClick={() => navigateTo("#/console/system?tab=maintenance")}>{t("系统维护")} →</Button>}
-      {!!stats?.transcripts.failed && <Button onClick={() => navigateTo("#/journal/timeline?section=transcript&failures=1")}>{t("转写失败")} · {stats.transcripts.failed} →</Button>}
+      {(live.status && !live.status.serve.running || Boolean(stats?.transcripts.failed)) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {live.status && !live.status.serve.running && <Button onClick={() => navigateTo("#/console/system?tab=maintenance")}>{t("系统维护")} →</Button>}
+          {!!stats?.transcripts.failed && <Button onClick={() => navigateTo("#/journal/timeline?section=transcript&failures=1")}>{t("转写失败")} · {stats.transcripts.failed} →</Button>}
+        </div>
+      )}
       {stats && stats.sources.configured > 0 && settings && (settings.asr.provider === "cloud" ? !settings.asr.cloud.configured : !settings.asr.model) && (
         <Banner tone="warn" actions={<Button onClick={() => navigateTo("#/console/models?tab=asr")}>{t("语音转写设置")} →</Button>}>
           {t("已接入声音来源，尚未配置转写模型。")}
@@ -511,14 +515,39 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
       )}
 
       <Card title={t("接入设备状态")} actions={<Button size="sm" onClick={() => navigateTo("#/console/devices?tab=add")}>{t("添加设备")}</Button>}>
-        {live.status?.sources?.length ? live.status.sources.map(source => (
-          <button key={source.name} type="button" onClick={() => navigateTo(source.kind === "mic" ? "#/console/devices?tab=capture" : "#/console/devices")}
-            className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 py-2 text-sm hover:text-[var(--accent-fg)]">
-            <span className="break-all">{source.kind === "mic" ? t("服务端麦克风") : source.name}</span>
-            <Badge>{source.paused ? t("服务端已暂停接收") : !source.online ? t("无实时连接") :
-              source.muted || source.mode === "mic_off" ? t("麦克风已关闭") : source.mode === "listening" ? t("正在收音") : t("已连接")}</Badge>
-          </button>
-        )) : <span className="text-sm text-[var(--text-muted)]">{t("当前没有活跃输入源")}</span>}
+        {live.status?.sources?.length ? (
+          <div className="divide-y divide-[var(--border-hairline)]">
+            {live.status.sources.map((source) => {
+              const badgeTone = source.paused
+                ? "warn"
+                : !source.online || source.muted || source.mode === "mic_off"
+                  ? "neutral"
+                  : "ok";
+              const badgeText = source.paused
+                ? t("服务端已暂停接收")
+                : !source.online
+                  ? t("无实时连接")
+                  : source.muted || source.mode === "mic_off"
+                    ? t("麦克风已关闭")
+                    : source.mode === "listening"
+                      ? t("正在收音")
+                      : t("已连接");
+              return (
+                <button
+                  key={source.name}
+                  type="button"
+                  onClick={() => navigateTo(source.kind === "mic" ? "#/console/devices?tab=capture" : "#/console/devices")}
+                  className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 py-2.5 text-sm transition-colors hover:text-[var(--accent-fg)] first:pt-0 last:pb-0"
+                >
+                  <span className="break-all font-medium">{source.kind === "mic" ? t("服务端麦克风") : source.name}</span>
+                  <Badge tone={badgeTone}>{badgeText}</Badge>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="text-sm text-[var(--text-muted)]">{t("当前没有活跃输入源")}</span>
+        )}
       </Card>
       <h2 className="text-base font-semibold">{t("最近运行情况")}</h2>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -535,7 +564,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
                     <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-fg)]">
                       <Icon className="h-4 w-4" aria-hidden="true" />
                     </span>
-                    <h2 className="m-0 text-base font-semibold">{t(title)}</h2>
+                    <h3 className="m-0 text-base font-semibold">{t(title)}</h3>
                   </div>
                   <ArrowUpRight
                     className="h-4 w-4 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--accent-fg)]"

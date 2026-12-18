@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useId } from "react";
+import { m } from "motion/react";
+import { SPRING_PILL } from "../lib/motion";
 
 export interface ModuleBarItem<T extends string> {
   key: T;
@@ -23,6 +25,7 @@ export function ModuleBar<T extends string>({
   ariaLabel,
   className = "",
 }: ModuleBarProps<T>) {
+  const pillId = useId();
   return (
     <nav aria-label={ariaLabel} className={`lk-module-bar ${className}`.trim()}>
       {items.map((item) => {
@@ -35,7 +38,15 @@ export function ModuleBar<T extends string>({
             onClick={() => onSelect(item.key)}
             className={`lk-module-bar-item ${isCurrent ? "is-active" : ""}`.trim()}
           >
-            {item.label}
+            {isCurrent && (
+              <m.span
+                layoutId={`mod-${pillId}`}
+                transition={SPRING_PILL}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-[0.45rem] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-sm"
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-1.5">{item.label}</span>
           </button>
         );
       })}

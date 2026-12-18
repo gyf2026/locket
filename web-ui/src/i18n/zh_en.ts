@@ -720,7 +720,14 @@ export const SHARED_UI: Record<string, string> = {
   "重新连接": "Reconnect",
   "待整理": "Pending organize",
   "按 Esc 关闭": "Press Esc to close",
-  "问记忆": "Ask Locket"
+  "问记忆": "Ask Locket",
+  "正在配对，请稍候…": "Pairing, please wait…",
+  "配对与设备信息": "Pairing & device info",
+  "刷新页面": "Reload page",
+  "当前还有未保存的修改，刷新页面将丢失草稿。确定刷新？": "You have unsaved changes. Reloading the page will discard your draft. Reload anyway?",
+  "页面模块加载失败，可能是服务已更新或网络中断。": "Failed to load this page module. The server may have updated or the connection was interrupted.",
+  "页面渲染出现异常。": "Something went wrong while rendering this page.",
+  "重试加载": "Retry loading",
 };
 
 export const UI_DICT: Record<string, string> = {

@@ -1,7 +1,7 @@
 import { nameConflictMessage, nameTaken } from "./sourceNames";
 import { PairingProgress } from "./PairingProgress";
 import { ConsoleLoadError } from "./ConsoleLoadError";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -25,6 +25,7 @@ import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { CheckboxRow } from "../components/CheckboxRow";
+import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { useViewActive } from "../components/KeepAlive";
@@ -50,10 +51,12 @@ import type {
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { useOptimistic } from "../lib/useOptimistic";
 import { navigateTo, type ParsedRoute } from "../router";
-import { CaptureView } from "./CaptureView";
-import { MediaPanel } from "./ModelsView";
 import { DesktopSetup } from "./DesktopSetup";
+import { useConsole } from "./ConsoleContext";
 import { inputDisplayName, inputStatusBadge, isPhoneToken, micStateTone, useConsoleAction, viaLabel } from "./consoleHelpers";
+
+const CaptureView = lazy(() => import("./CaptureView").then((m) => ({ default: m.CaptureView })));
+const MediaPanel = lazy(() => import("./ModelsView").then((m) => ({ default: m.MediaPanel })));
 
 type DevicesTab =
   | "devices"
@@ -71,6 +74,13 @@ type DevicesTab =
 
 
 const CHILD_TABS = new Set<DevicesTab>(["voice", "desktop", "phone", "xiaozhi", "esp32", "manage"]);
+const PERSISTED_DIRTY_FIELDS = new Set([
+  "cacheMinutes",
+  "publicUrl",
+  "dockerLan",
+  "selectedDevice",
+  "mergeThreshold",
+]);
 const FIRMWARE_URL = "https://github.com/gyf2026/locket/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
 
 export interface DevicesViewProps {
@@ -106,6 +116,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const { t, tb, lang } = useI18n();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
+  const { registerDirty, discardRevision } = useConsole();
   const act = useConsoleAction(live);
   // 视图被隐藏时不轮询；切回前台后 effect 会重新拉一次。
   const viewActive = useViewActive();
@@ -232,12 +243,18 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
   // 表单脏标记：用户改过、还没保存的输入，重拉数据时不能被服务端值覆盖。
   const dirtyRef = useRef<Record<string, boolean>>({});
+  const hasPersistedDirty = () =>
+    Object.keys(dirtyRef.current).some((field) => PERSISTED_DIRTY_FIELDS.has(field));
   const markDirty = (field: string) => {
     dirtyRef.current[field] = true;
+    registerDirty("devices-form", hasPersistedDirty());
   };
   const clearDirty = (field: string) => {
     delete dirtyRef.current[field];
+    registerDirty("devices-form", hasPersistedDirty());
   };
+
+  useEffect(() => () => registerDirty("devices-form", false), [registerDirty]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -293,6 +310,15 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   useEffect(() => {
     if (viewActive) void loadData();
   }, [activeTab, loadData, viewActive]);
+
+  const lastDiscardRef = useRef(discardRevision);
+  useEffect(() => {
+    if (discardRevision === lastDiscardRef.current) return;
+    lastDiscardRef.current = discardRevision;
+    dirtyRef.current = {};
+    registerDirty("devices-form", false);
+    void loadData();
+  }, [discardRevision, loadData, registerDirty]);
 
   // 只在输入源连接状态变化时重拉；状态对象每 2 秒可能变一次（最近音频时间），不能整对象当依赖，
   // 否则隐藏的视图也会跟着反复发请求。
@@ -376,8 +402,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       danger: true,
     });
     if (!ok) return;
-    await act(() => apiPost("/api/admin/devices/remove", { name: deviceName }), t("已移除"));
-    await loadData();
+    const res = await act(() => apiPost("/api/admin/devices/remove", { name: deviceName }), t("已移除"));
+    if (res) {
+      await loadData();
+      if (activeTab === "manage") goBackToDevices();
+    }
   };
 
   const handleRemovePhone = async (name: string) => {
@@ -391,8 +420,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     ) {
       return;
     }
-    await act(() => apiPost("/api/admin/tokens/revoke", { name }), t("已移除"));
-    await loadData();
+    const res = await act(() => apiPost("/api/admin/tokens/revoke", { name }), t("已移除"));
+    if (res) {
+      await loadData();
+      if (activeTab === "manage") goBackToDevices();
+    }
   };
 
   const handleToggleInput = async (input: InputSourceStatus) => {
@@ -592,7 +624,10 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     ) {
       return;
     }
-    if (await act(() => apiPost("/api/admin/desktop/revoke", { name }), t("已移除设备"))) await loadData();
+    if (await act(() => apiPost("/api/admin/desktop/revoke", { name }), t("已移除设备"))) {
+      await loadData();
+      if (activeTab === "manage") goBackToDevices();
+    }
   };
 
   // Handlers: Phone
@@ -679,8 +714,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         ) : (
           <Badge>{t("未连接")}</Badge>
         )}
-        <Badge tone={input.stored_at || input.transcribed_at ? "ok" : "warn"}>{lang === "en" ? "Audio stored" : "音频入库"} · {fmtTime(input.stored_at || input.transcribed_at, lang)}</Badge>
-        <Badge>{lang === "en" ? "Transcribed" : "转写"} · {fmtTime(input.transcribed_at, lang)}</Badge>
       </>
     );
   };
@@ -756,7 +789,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       </Button>
       {!access.require_access_token && (
         <p className="m-0 w-full text-xs text-[var(--text-muted)]">
-          {t("保存公网地址前，请在下方启用访问令牌鉴权。")}
+          {t("保存公网地址前，请在上方启用访问令牌鉴权。")}
         </p>
       )}
     </form>
@@ -1258,11 +1291,21 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
           {activeTab === "voice" ? t("收音设置") : activeTab === "manage" ? t("已接入设备") : t("添加设备")}
         </Button>
       )}
-      {activeTab === "voice" && <>
-        <MediaPanel section="speaker" live={live} active={viewActive} />
-        <CaptureView section="voice" live={live} visible={viewActive} />
-      </>}
-      {activeTab === "playback" && <MediaPanel section="tts" live={live} active={viewActive} />}
+      {activeTab === "voice" && (
+        <ChunkErrorBoundary resetKey={activeTab}>
+          <Suspense fallback={<SkeletonCard lines={4} />}>
+            <MediaPanel section="speaker" live={live} active={viewActive} />
+            <CaptureView section="voice" live={live} visible={viewActive} />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {activeTab === "playback" && (
+        <ChunkErrorBoundary resetKey={activeTab}>
+          <Suspense fallback={<SkeletonCard lines={4} />}>
+            <MediaPanel section="tts" live={live} active={viewActive} />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
       {activeTab === "desktop" && viewActive && (
         <DesktopSetup
           sourceNames={sourceNames}
@@ -1293,6 +1336,11 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
           <Card
             title={t("录音设备")}
+            actions={
+              <Button size="sm" variant="primary" onClick={() => setTab("add")}>
+                {t("添加设备")}
+              </Button>
+            }
           >
             {devices.length > 0 && (
               <p className="mb-3 mt-0 text-sm text-[var(--text-muted)]">
@@ -1401,26 +1449,40 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                             <Badge>{t("暂无实时状态")}</Badge>
                           )
                         ) : (
-                          <>
-                            {row.authLabel && (
-                              <Badge tone={row.approved === false ? "warn" : "neutral"}>{row.authLabel}</Badge>
-                            )}
-                            {captureDeviceBadges(input, {
-                              via: row.via,
-                              seen: row.seen,
-                              approved: row.approved,
-                            })}
-                            {connectionLabels(input, row.seen, row.recordingHttp)}
-                          </>
+                          captureDeviceBadges(input, {
+                            via: row.via,
+                            seen: row.seen,
+                            approved: row.approved,
+                          })
                         )}
                       </div>
-                      <div className="mt-1 text-xs text-[var(--text-muted)]">
-                        {row.name === "mic"
-                          ? localMicClient
-                            ? t("已交由本地客户端 {0} 录音", localMicClient)
-                            : t("本机内置输入")
-                          : row.kind}
-                        {input?.last_audio_at && " · " + t("最近音频 {0}", fmtTime(input.last_audio_at, lang))}
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
+                        <span>
+                          {row.name === "mic"
+                            ? localMicClient
+                              ? t("已交由本地客户端 {0} 录音", localMicClient)
+                              : t("本机内置输入")
+                            : row.kind}
+                        </span>
+                        {row.authLabel && <span>· {row.authLabel}</span>}
+                        {input?.last_audio_at && (
+                          <span>· {t("最近音频 {0}", fmtTime(input.last_audio_at, lang))}</span>
+                        )}
+                        {input && (input.stored_at || input.transcribed_at) && (
+                          <span>
+                            · {lang === "en" ? "Audio stored" : "音频入库"} {fmtTime(input.stored_at || input.transcribed_at, lang)}
+                          </span>
+                        )}
+                        {input?.transcribed_at && (
+                          <span>
+                            · {lang === "en" ? "Transcribed" : "转写"} {fmtTime(input.transcribed_at, lang)}
+                          </span>
+                        )}
+                        {row.name !== "mic" && (
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            {connectionLabels(input, row.seen, row.recordingHttp)}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -1456,8 +1518,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               })}
             </div>
           </Card>
-
-          <Button variant="primary" onClick={() => setTab("add")}>{t("添加设备")}</Button>
         </>
       )}
       {activeTab === "add" && (
@@ -1972,7 +2032,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   </label>
                 </details>
                 <div>
-                  {phoneConflict && !phoneResult && <p role="alert" className="text-xs">{nameConflictMessage(lang)}</p>}
+                  {phoneConflict && !phoneResult && <p role="alert" className="text-xs text-[var(--bad-fg)]">{nameConflictMessage(lang)}</p>}
                   <Button variant="primary" disabled={busyPhone || phoneConflict} onClick={handleGeneratePhoneQr}>
                     <QrCode className="h-4 w-4" aria-hidden="true" />
                     <span>{t("生成二维码")}</span>

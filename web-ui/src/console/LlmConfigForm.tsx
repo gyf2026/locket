@@ -50,7 +50,9 @@ export function LlmConfigForm({
     return initial?.suggested || "";
   });
   const modelInput = useRef<HTMLInputElement>(null);
+  const modelsContainerRef = useRef<HTMLDivElement>(null);
   const [showModels, setShowModels] = useState(false);
+  const [modelFilter, setModelFilter] = useState("");
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [consentChecked, setConsentChecked] = useState(() => currentPreset?.consented ?? false);
   const [statusMessage, setStatusMessage] = useState("");
@@ -58,7 +60,8 @@ export function LlmConfigForm({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
-  const [reqGuard] = useState(() => makeRequestGuard());
+  const [modelsGuard] = useState(() => makeRequestGuard());
+  const [testGuard] = useState(() => makeRequestGuard());
 
   // 每次渲染都读一次：令牌可能在登录后变化，不能只算一次。
   const isLocalHostNoToken = (() => {
@@ -69,7 +72,10 @@ export function LlmConfigForm({
 
   useEffect(() => {
     if (!currentPreset) return;
-    reqGuard.abort();
+    modelsGuard.abort();
+    testGuard.abort();
+    setLoadingModels(false);
+    setTesting(false);
     setApiKeyInput("");
     setBaseUrlInput(currentPreset.id === settings.llm.provider ? settings.llm.base_url : "");
     const nextModel =
@@ -79,11 +85,12 @@ export function LlmConfigForm({
     setModelValue(nextModel);
     setAvailableModels([]);
     setShowModels(false);
+    setModelFilter("");
     setConsentChecked(Boolean(currentPreset.consented));
     setStatusMessage("");
 
     if (!currentPreset.local) return;
-    const { signal, isCurrent } = reqGuard.next();
+    const { signal, isCurrent } = modelsGuard.next();
     setLoadingModels(true);
     apiPost<{ models: string[]; suggested?: string }>(
       "/api/admin/llm/models",
@@ -123,9 +130,12 @@ export function LlmConfigForm({
       });
 
     return () => {
-      reqGuard.abort();
+      modelsGuard.abort();
+      testGuard.abort();
+      setLoadingModels(false);
+      setTesting(false);
     };
-  }, [currentPreset, reqGuard, settings.llm.provider, settings.llm.base_url, settings.llm.model, t]);
+  }, [currentPreset, modelsGuard, testGuard, settings.llm.provider, settings.llm.base_url, settings.llm.model, t]);
 
   if (!currentPreset) return null;
 
@@ -136,7 +146,7 @@ export function LlmConfigForm({
   });
 
   const handleLoadModels = async (quiet = false) => {
-    const { signal, isCurrent } = reqGuard.next();
+    const { signal, isCurrent } = modelsGuard.next();
     setLoadingModels(true);
     setStatusMessage(t("读取中…"));
     try {
@@ -175,7 +185,7 @@ export function LlmConfigForm({
       setStatusMessage(t("请先勾选允许向该服务端点发送测试样例"));
       return;
     }
-    const { signal, isCurrent } = reqGuard.next();
+    const { signal, isCurrent } = testGuard.next();
     setTesting(true);
     setStatusMessage(t("测试中…"));
     try {
@@ -200,6 +210,10 @@ export function LlmConfigForm({
   };
 
   const handleSave = async () => {
+    if (!currentPreset.local && !consentChecked) {
+      setStatusMessage(t("请先勾选允许向该服务端点发送测试样例"));
+      return;
+    }
     setSaving(true);
     try {
       const res = await act(
@@ -225,6 +239,8 @@ export function LlmConfigForm({
       const res = await apiPost<{ url: string }>("/api/admin/llm/openrouter/start", {});
       if (res.url) {
         window.location.href = res.url;
+      } else {
+        setOauthBusy(false);
       }
     } catch (err) {
       showError(err);
@@ -232,20 +248,49 @@ export function LlmConfigForm({
     }
   };
 
+  useEffect(() => {
+    if (!showModels) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (modelsContainerRef.current && !modelsContainerRef.current.contains(e.target as Node)) {
+        setShowModels(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setShowModels(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showModels]);
+
+  const filteredModels = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase();
+    if (!q) return availableModels;
+    return availableModels.filter((m) => m.toLowerCase().includes(q));
+  }, [availableModels, modelFilter]);
+
   const needsKey = currentPreset.auth !== "none";
 
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
         {presets.map((preset) => {
           const active = preset.id === currentPreset.id;
           return (
             <button
               key={preset.id}
               type="button"
+              aria-pressed={active}
+              disabled={saving || testing || oauthBusy}
               onClick={() => setSelectedId(preset.id)}
-              className={`flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+              className={`flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer disabled:opacity-60 ${
                 active
                   ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                   : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--text-muted)]/40 hover:bg-[var(--bg-secondary)]"
@@ -367,7 +412,7 @@ export function LlmConfigForm({
           </div>
         )}
 
-        <div className="space-y-1.5">
+        <div ref={modelsContainerRef} className="space-y-1.5">
           <div className="text-xs font-medium text-[var(--text-muted)]">{t("模型")}</div>
           <div className="flex flex-wrap items-center gap-2">
             <Button disabled={loadingModels} onClick={() => void handleLoadModels(false)}>
@@ -379,7 +424,16 @@ export function LlmConfigForm({
             </Button>
 
             {availableModels.length > 0 && (
-              <Button aria-expanded={showModels} onClick={() => setShowModels(!showModels)}>
+              <Button
+                aria-expanded={showModels}
+                onClick={() => {
+                  setShowModels((prev) => {
+                    const next = !prev;
+                    if (next) setModelFilter("");
+                    return next;
+                  });
+                }}
+              >
                 <ChevronDown className={`h-4 w-4 ${showModels ? "rotate-180" : ""}`} aria-hidden="true" />
                 {t("从 {0} 个模型中选择", availableModels.length)}
               </Button>
@@ -395,22 +449,40 @@ export function LlmConfigForm({
             />
           </div>
           {showModels && availableModels.length > 0 && (
-            <div className="max-h-56 overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
-              {availableModels.map(model => (
-                <button
-                  key={model}
-                  type="button"
-                  aria-pressed={model === modelValue}
-                  className="block w-full cursor-pointer px-3 py-2 text-left font-mono text-sm break-all hover:bg-[var(--bg-canvas)] aria-pressed:text-[var(--accent)] aria-pressed:font-semibold"
-                  onClick={() => {
-                    setModelValue(model);
-                    setShowModels(false);
-                    modelInput.current?.focus({ preventScroll: true });
-                  }}
-                >
-                  {model}
-                </button>
-              ))}
+            <div className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-md">
+              <div className="border-b border-[var(--border-hairline)] p-2">
+                <input
+                  type="search"
+                  value={modelFilter}
+                  onChange={(e) => setModelFilter(e.target.value)}
+                  placeholder={t("筛选模型…")}
+                  aria-label={t("筛选模型…")}
+                  className="lk-input w-full text-xs"
+                />
+              </div>
+              <div className="max-h-52 overflow-y-auto overscroll-contain">
+                {filteredModels.length === 0 ? (
+                  <p className="m-0 px-3 py-3 text-center text-xs text-[var(--text-muted)]">
+                    {t("没有匹配的模型")}
+                  </p>
+                ) : (
+                  filteredModels.map((model) => (
+                    <button
+                      key={model}
+                      type="button"
+                      aria-pressed={model === modelValue}
+                      className="block w-full cursor-pointer px-3 py-2 text-left font-mono text-sm break-all hover:bg-[var(--bg-canvas)] aria-pressed:text-[var(--accent-fg)] aria-pressed:font-semibold"
+                      onClick={() => {
+                        setModelValue(model);
+                        setShowModels(false);
+                        modelInput.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      {model}
+                    </button>
+                  ))
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -437,7 +509,7 @@ export function LlmConfigForm({
             <span>{t("保存并启用")}</span>
           </Button>
           {statusMessage && (
-            <span className="text-xs text-[var(--text-muted)]">{statusMessage}</span>
+            <span role="status" className="text-xs text-[var(--text-muted)]">{statusMessage}</span>
           )}
         </div>
       </div>

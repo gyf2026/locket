@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -56,7 +56,7 @@ export interface MemoryCardProps {
   projectNames?: string[];
 }
 
-export function MemoryCard({
+export const MemoryCard = memo(function MemoryCard({
   item,
   showDate = false,
   showHiddenTasks = false,
@@ -120,7 +120,7 @@ export function MemoryCard({
       return;
     }
     const top = triggerRef.current?.getBoundingClientRect().top ?? 0;
-    setMenuUp(top >= MENU_HEIGHT);
+    setMenuUp(top >= MENU_HEIGHT + 64);
     setMenuOpen(true);
   };
 
@@ -247,7 +247,7 @@ export function MemoryCard({
     <article
       className={`group rounded-xl border p-4 sm:p-5 shadow-xs transition-colors ${
         selected
-          ? "border-[var(--accent)] bg-[var(--accent-soft)]/25"
+          ? "border-[var(--accent)] bg-[var(--accent-soft)]"
           : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)]/35"
       }`}
     >
@@ -288,7 +288,7 @@ export function MemoryCard({
             <h3 className="font-editorial m-0 wrap-anywhere text-lg font-semibold leading-snug">
               <Badge tone={memoryTone("recording")} className="align-middle font-sans">{recording.kind}</Badge>
               <span> · </span>
-              {displaySources.length === 1 ? <button type="button" className="hover:underline"
+              {displaySources.length === 1 ? <button type="button" className="cursor-pointer hover:underline"
                 onClick={() => handleSource(displaySources[0].name)}>{recording.devices}</button> : recording.devices}
               <span> · {recording.title}</span>
               {scene && <Badge className={`${SCENE_CLASS[scene]} ml-2 align-middle font-sans`}>{t(scene)}</Badge>}
@@ -299,7 +299,7 @@ export function MemoryCard({
             </h3>
           )}
           {isAgent ? <AgentSummary summary={bodyText} /> : isTranscriptCapable && bodyText ? (
-            <button type="button" className="block whitespace-pre-wrap wrap-anywhere text-left text-sm leading-relaxed hover:underline" onClick={() => onInspect(item, "transcript")}>{bodyText}</button>
+            <p className="m-0 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-[var(--text-primary)]/95">{bodyText}</p>
           ) : bodyText && (
             <div className="space-y-1">
               <p
@@ -455,7 +455,7 @@ export function MemoryCard({
                 ref={menuPanelRef}
                 role="menu"
                 onKeyDown={handleMenuKeyDown}
-                className={`lk-card absolute right-0 z-[var(--lk-z-popover)] min-w-36 overflow-hidden p-1 shadow-lg ${
+                className={`lk-card lk-anim-rise absolute right-0 z-[var(--lk-z-popover)] min-w-36 overflow-hidden p-1 shadow-lg ${
                   menuUp ? "bottom-full mb-1" : "top-full mt-1"
                 }`}
               >
@@ -507,4 +507,4 @@ export function MemoryCard({
       </div>
     </article>
   );
-}
+});

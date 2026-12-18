@@ -207,7 +207,7 @@ function AgentPermissions({ scopes, managerScopes, onChange }: {
               disabled={manager && !isOwner}
               onClick={() => onChange([...preset.scopes])}
               className={`rounded-lg border px-2 py-2 text-sm font-medium disabled:opacity-50 ${
-                active ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                active ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-fg)]"
                   : "border-[var(--border-hairline)] hover:bg-[var(--bg-secondary)]"
               }`}>
               {t(preset.label)}{i === 0 && <span className="ml-1 text-xs">{t("推荐")}</span>}
@@ -228,9 +228,9 @@ function AgentPermissions({ scopes, managerScopes, onChange }: {
               <div>{title}
                 {cat === "sensitive" && <span className="group relative ml-1 inline-block">
                   <button type="button" onClick={event => event.currentTarget.focus()} aria-label={t("敏感数据说明")} aria-describedby="agent-sensitive-tip"
-                    className="rounded-full border text-xs w-5 h-5 cursor-help">?</button>
+                    className="ml-0.5 inline-flex min-h-6 min-w-6 items-center justify-center rounded-full border text-xs cursor-help">?</button>
                   <span role="tooltip" id="agent-sensitive-tip"
-                    className="absolute -left-14 bottom-full z-10 hidden w-60 max-w-[65vw] rounded-lg bg-slate-800 p-3 text-xs leading-relaxed text-white shadow-lg group-hover:block group-focus-within:block">
+                    className="absolute -left-14 bottom-full z-[var(--lk-z-popover)] hidden w-60 max-w-[65vw] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-xs leading-relaxed text-[var(--text-primary)] shadow-lg group-hover:block group-focus-within:block">
                     {t("包括标记为敏感的健康、财务、私人关系等信息。仍需对应类别权限，查询可能包含依据原文。")}
                   </span>
                 </span>}
@@ -375,7 +375,7 @@ function SyncPolicyEditor({
                       type="button"
                       aria-label={t("移除时间 {0}", tm)}
                       onClick={() => handleRemoveTime(tm)}
-                      className="cursor-pointer border-0 bg-transparent p-0 text-[var(--text-muted)] hover:text-[var(--bad-fg)]"
+                      className="inline-flex min-h-6 min-w-6 items-center justify-center cursor-pointer border-0 bg-transparent p-0.5 text-[var(--text-muted)] hover:text-[var(--bad-fg)]"
                     >
                       <X className="h-3 w-3" aria-hidden="true" />
                     </button>
@@ -610,6 +610,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [tokenSecrets, setTokenSecrets] = useState<Record<string, string>>({});
   const [visibleTokens, setVisibleTokens] = useState<Record<string, boolean>>({});
   const [loadingTokenName, setLoadingTokenName] = useState<string | null>(null);
+  const [busyTokenAction, setBusyTokenAction] = useState<{ name: string; kind: "rotate" | "revoke" } | null>(null);
   // 令牌轮换/删除后，名字相同的缓存就是已作废的旧密钥；epoch 用来丢弃轮换前发出的慢请求。
   const tokenEpochRef = useRef<Record<string, number>>({});
 
@@ -958,7 +959,7 @@ export function AgentsView({ live }: AgentsViewProps) {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        {createConflict && <span role="alert" className="text-xs">{nameConflictMessage(lang)}</span>}
+        {createConflict && <span role="alert" className="text-xs text-[var(--bad-fg)]">{nameConflictMessage(lang)}</span>}
       </label>
     </div>
   );
@@ -1421,6 +1422,7 @@ export function AgentsView({ live }: AgentsViewProps) {
   };
 
   const handleRotate = async (tok: TokenInfo) => {
+    if (busyTokenAction) return;
     const ok = await confirm({
       title: t("重新生成令牌"),
       message: t(
@@ -1431,25 +1433,31 @@ export function AgentsView({ live }: AgentsViewProps) {
       danger: true,
     });
     if (!ok) return;
-    // 确认后立刻作废缓存：旧令牌从这一刻起就不可用。
-    forgetTokenSecret(tok.name);
-    const res = await act(() =>
-      apiPost<ConnectionResult>(
-        "/api/admin/connections/rotate",
-        { name: tok.name },
-        undefined,
-        AbortSignal.timeout(30000),
-      ),
-    );
-    if (res) {
+    setBusyTokenAction({ name: tok.name, kind: "rotate" });
+    try {
+      // 确认后立刻作废缓存：旧令牌从这一刻起就不可用。
       forgetTokenSecret(tok.name);
-      setModalResult(res);
-      setCreateOpen(true);
-      await loadTokensAndLog();
+      const res = await act(() =>
+        apiPost<ConnectionResult>(
+          "/api/admin/connections/rotate",
+          { name: tok.name },
+          undefined,
+          AbortSignal.timeout(30000),
+        ),
+      );
+      if (res) {
+        forgetTokenSecret(tok.name);
+        setModalResult(res);
+        setCreateOpen(true);
+        await loadTokensAndLog();
+      }
+    } finally {
+      setBusyTokenAction(null);
     }
   };
 
   const handleRevoke = async (tok: TokenInfo) => {
+    if (busyTokenAction) return;
     const ok = await confirm({
       title: t("删除接入"),
       message: t(
@@ -1460,21 +1468,26 @@ export function AgentsView({ live }: AgentsViewProps) {
       danger: true,
     });
     if (!ok) return;
-    const res = await act(
-      () =>
-        apiPost(
-          "/api/admin/connections/revoke",
-          { name: tok.name },
-          undefined,
-          AbortSignal.timeout(15000),
-        ),
-      t("已删除"),
-    );
-    if (res) {
-      forgetTokenSecret(tok.name);
-      setModalResult((prev) => prev?.name === tok.name ? null : prev);
-      setAppliedResult((prev) => prev?.name === tok.name ? null : prev);
-      await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
+    setBusyTokenAction({ name: tok.name, kind: "revoke" });
+    try {
+      const res = await act(
+        () =>
+          apiPost(
+            "/api/admin/connections/revoke",
+            { name: tok.name },
+            undefined,
+            AbortSignal.timeout(15000),
+          ),
+        t("已删除"),
+      );
+      if (res) {
+        forgetTokenSecret(tok.name);
+        setModalResult((prev) => prev?.name === tok.name ? null : prev);
+        setAppliedResult((prev) => prev?.name === tok.name ? null : prev);
+        await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
+      }
+    } finally {
+      setBusyTokenAction(null);
     }
   };
 
@@ -1634,7 +1647,22 @@ export function AgentsView({ live }: AgentsViewProps) {
     <div className="space-y-4">
       {isOwner && <McpGuidance />}
       {(loading || liveTokens.length > 0) && (
-        <Card title={t("已有接入")}>
+        <Card
+          title={t("已有接入")}
+          actions={
+            !loading && liveTokens.length > 0 ? (
+              <Button
+                size="sm"
+                variant={adding ? "ghost" : "primary"}
+                aria-expanded={adding}
+                onClick={() => setAdding(!adding)}
+              >
+                {!adding && <Plus className="h-4 w-4" aria-hidden="true" />}
+                <span>{adding ? t("取消") : t("添加接入")}</span>
+              </Button>
+            ) : undefined
+          }
+        >
           {loading ? (
             <SkeletonRows rows={3} cols={8} />
           ) : (
@@ -1643,21 +1671,11 @@ export function AgentsView({ live }: AgentsViewProps) {
               {liveTokens.map(tok => {
                 const grant = grantsMap[tok.name];
                 return (
-                  <section key={tok.name} className="space-y-3 rounded-lg border border-[var(--border-hairline)] p-3">
+                  <section key={tok.name} className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] p-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="min-w-0 break-all text-sm font-semibold">{tok.display_name || tok.name}</h3>
-                      {tok.display_name && tok.display_name !== tok.name && <code className="break-all text-xs">{tok.name}</code>}
-                      {tok.client && <span className="text-sm">{clientLabel(tok.client, t)}</span>}
                       {tok.via && <Badge>{viaLabel(tok.via, t)}</Badge>}
                       {tok.sync_config?.client_sync_state === "error" && <Badge tone="bad">{t("同步异常")}</Badge>}
-                      {tok.sync_config && <Badge>{tok.sync_config.initial_sync_required
-                        ? label("等待首次读取回执", "Initial read pending")
-                        : tok.sync_config.initial_history_backfill_required
-                        ? label("等待历史补报回执", "History receipt pending")
-                        : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
-                        ? label("已收到首次同步回执", "Initial sync acknowledged")
-                        : label("无待办同步任务", "No pending sync tasks")}</Badge>}
-                      <CompactScopeBadges scopes={tok.scopes} t={t} />
                       {(isOwner || grant) && (
                         <Button className="ml-auto" size="sm" onClick={() => openEditModal(tok)}>
                           <Pencil className="h-3 w-3" aria-hidden="true" />
@@ -1665,9 +1683,28 @@ export function AgentsView({ live }: AgentsViewProps) {
                         </Button>
                       )}
                     </div>
-                    <Button size="sm" variant="ghost" onClick={() => setFirstCall({ name: tok.name })}>
-                      {label("检查连接与首次同步", "Check connection and initial sync")}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)]">
+                      {tok.display_name && tok.display_name !== tok.name && <code className="break-all">{tok.name}</code>}
+                      {tok.client && <span>· {clientLabel(tok.client, t)}</span>}
+                      {tok.sync_config && (
+                        <span>
+                          ·{" "}
+                          {tok.sync_config.initial_sync_required
+                            ? label("等待首次读取回执", "Initial read pending")
+                            : tok.sync_config.initial_history_backfill_required
+                            ? label("等待历史补报回执", "History receipt pending")
+                            : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
+                            ? label("已收到首次同步回执", "Initial sync acknowledged")
+                            : label("无待办同步任务", "No pending sync tasks")}
+                        </span>
+                      )}
+                      <Button size="sm" variant="ghost" onClick={() => setFirstCall({ name: tok.name })}>
+                        {label("检查连接与首次同步", "Check connection and initial sync")}
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <CompactScopeBadges scopes={tok.scopes} t={t} />
+                    </div>
                     <details className="lk-details" onToggle={event => {
                       if (!event.currentTarget.open) forgetTokenSecret(tok.name);
                     }}>
@@ -1689,7 +1726,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                             </span>
                             <button
                               type="button"
-                              className="lk-btn lk-btn-ghost rounded p-1"
+                              className="lk-btn lk-btn-ghost min-h-8 min-w-8 rounded p-1.5"
                               disabled={loadingTokenName === tok.name}
                               aria-label={
                                 visibleTokens[tok.name]
@@ -1706,23 +1743,32 @@ export function AgentsView({ live }: AgentsViewProps) {
                             </button>
                             <button
                               type="button"
-                              className="lk-btn lk-btn-ghost rounded p-1"
+                              className="lk-btn lk-btn-ghost min-h-8 min-w-8 rounded p-1.5"
+                              disabled={loadingTokenName === tok.name}
                               aria-label={t("复制令牌")}
                               onClick={() => void handleCopyToken(tok.name)}
                             >
                               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                           </div>
-                          <Button size="sm" onClick={() => handleRotate(tok)}>
-                            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                          <Button size="sm" disabled={busyTokenAction !== null} onClick={() => void handleRotate(tok)}>
+                            <RefreshCw
+                              className={`h-3 w-3 ${busyTokenAction?.name === tok.name && busyTokenAction.kind === "rotate" ? "motion-safe:animate-spin" : ""}`}
+                              aria-hidden="true"
+                            />
                             <span>{t("重新生成令牌")}</span>
                           </Button>
                           <Button
                             size="sm"
                             variant="danger"
-                            onClick={() => handleRevoke(tok)}
+                            disabled={busyTokenAction !== null}
+                            onClick={() => void handleRevoke(tok)}
                           >
-                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            {busyTokenAction?.name === tok.name && busyTokenAction.kind === "revoke" ? (
+                              <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            )}
                             <span>{t("撤销接入")}</span>
                           </Button>
                         </div>
@@ -1731,12 +1777,6 @@ export function AgentsView({ live }: AgentsViewProps) {
                   </section>
                 );
               })}
-              <div className="flex justify-end pt-1">
-                <Button variant="primary" aria-expanded={adding} onClick={() => setAdding(!adding)}>
-                  {!adding && <Plus className="h-4 w-4" aria-hidden="true" />}
-                  <span>{adding ? t("取消") : t("添加接入")}</span>
-                </Button>
-              </div>
             </div>
           )}
         </Card>
@@ -2061,6 +2101,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       <Modal
         key={modalResult ? "setup" : "permissions"}
         open={createOpen}
+        hideCloseButton={creating || applyingClient !== null}
         onClose={() => {
           if (creating || applyingClient) return;
           setCreateOpen(false);
@@ -2277,14 +2318,17 @@ export function AgentsView({ live }: AgentsViewProps) {
       {/* Edit Permissions, Sync Policy & Prompt Modal */}
       <Modal
         open={editingToken !== null}
-        onClose={closeEdit}
+        hideCloseButton={savingEdit}
+        onClose={() => {
+          if (!savingEdit) void closeEdit();
+        }}
         title={
           editingToken ? `${t("修改接入")} · ${editingToken.display_name || editingToken.name}` : t("修改接入")
         }
         maxWidthClass="max-w-3xl"
         footer={
           <>
-            <Button onClick={closeEdit}>{t("取消")}</Button>
+            <Button disabled={savingEdit} onClick={() => void closeEdit()}>{t("取消")}</Button>
             <Button
               variant="primary"
               disabled={
@@ -2336,7 +2380,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                 value={editingName}
                 onChange={(e) => setEditingName(e.target.value)}
               />
-              {editConflict && <span role="alert" className="block text-xs">{nameConflictMessage(lang)}</span>}
+              {editConflict && <span role="alert" className="block text-xs text-[var(--bad-fg)]">{nameConflictMessage(lang)}</span>}
               <span className="text-xs text-[var(--text-muted)]">
                 {label("接入标识", "Connection ID")} · <code>{editingToken?.name}</code>
                 {" · "}{isOwner
@@ -2431,9 +2475,9 @@ export function AgentsView({ live }: AgentsViewProps) {
                       <option value="">
                         {editAccess.paused ? t("保持当前（已暂停）") : t("保持当前（正常）")}
                       </option>
-                      <option value="1h">{t("暂停 1 小时")}</option>
-                      <option value="24h">{t("暂停 24 小时")}</option>
-                      <option value="indefinite">{t("无限期暂停")}</option>
+                      <option value="hour">{t("暂停 1 小时")}</option>
+                      <option value="day">{t("暂停 24 小时")}</option>
+                      <option value="manual">{t("无限期暂停")}</option>
                       <option value="resume">{t("立即恢复")}</option>
                     </select>
                   </label>

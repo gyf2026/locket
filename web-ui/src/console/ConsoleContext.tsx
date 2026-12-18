@@ -14,6 +14,7 @@ export interface ConsoleContextValue {
   registerDirty: (key: string, dirty: boolean) => void;
   clearAllDirty: () => void;
   confirmLeaveIfDirty: (proceed: () => void) => void;
+  discardRevision: number;
   announce: (message: string) => void;
   announcement: string;
 }
@@ -33,6 +34,7 @@ export function ConsoleProvider({
   const confirm = useConfirm();
   const dirtyKeysRef = useRef<Set<string>>(new Set());
   const [hasDirty, setHasDirty] = useState(false);
+  const [discardRevision, setDiscardRevision] = useState(0);
   const [announcement, setAnnouncement] = useState("");
   const lastAnnouncementRef = useRef("");
 
@@ -78,6 +80,7 @@ export function ConsoleProvider({
         if (!discard) return;
         dirtyKeysRef.current.clear();
         setHasDirty(false);
+        setDiscardRevision((n) => n + 1);
         proceed();
       });
     },
@@ -103,6 +106,7 @@ export function ConsoleProvider({
       registerDirty,
       clearAllDirty,
       confirmLeaveIfDirty,
+      discardRevision,
       announce,
       announcement,
     }),
@@ -116,6 +120,7 @@ export function ConsoleProvider({
       registerDirty,
       clearAllDirty,
       confirmLeaveIfDirty,
+      discardRevision,
       announce,
       announcement,
     ],
@@ -135,6 +140,7 @@ const FALLBACK_CONTEXT: ConsoleContextValue = {
   registerDirty: () => {},
   clearAllDirty: () => {},
   confirmLeaveIfDirty: (proceed) => proceed(),
+  discardRevision: 0,
   announce: () => {},
   announcement: "",
 };

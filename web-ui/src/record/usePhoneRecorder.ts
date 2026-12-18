@@ -35,9 +35,10 @@ function isStorageError(error: unknown): boolean {
 
 export function usePhoneRecorder() {
   const sessionRef = useRef<Session | null>(null);
+  const levelRef = useRef(0);
+  const lastSecondsRef = useRef(0);
   const [phase, setPhase] = useState<Phase>("idle");
   const [source, setSource] = useState("");
-  const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(0);
   const [lostSeconds, setLostSeconds] = useState(0);
   const [failedClips, setFailedClips] = useState<Awaited<ReturnType<Queue["failed"]>>>([]);
@@ -67,7 +68,7 @@ export function usePhoneRecorder() {
     void session.wakeLock?.release().catch(() => {});
     session.wakeLock = undefined;
     if (current(session)) {
-      setLevel(0);
+      levelRef.current = 0;
       setWakeLockActive(false);
     }
   }
@@ -158,8 +159,12 @@ export function usePhoneRecorder() {
       session.parts.push(pcm);
       session.bytes += pcm.byteLength;
       session.totalBytes += pcm.byteLength;
-      setLevel(peak);
-      setSeconds(Math.floor(session.totalBytes / PCM_BYTES_PER_SECOND));
+      levelRef.current = peak;
+      const nextSeconds = Math.floor(session.totalBytes / PCM_BYTES_PER_SECOND);
+      if (nextSeconds !== lastSecondsRef.current) {
+        lastSecondsRef.current = nextSeconds;
+        setSeconds(nextSeconds);
+      }
       if (session.bytes >= CLIP_BYTES) saveClip(session);
     };
     context.createMediaStreamSource(stream).connect(node);
@@ -263,6 +268,8 @@ export function usePhoneRecorder() {
     const session = sessionRef.current;
     if (!session) return;
     sessionRef.current = null;
+    levelRef.current = 0;
+    lastSecondsRef.current = 0;
     session.abort.abort();
     closeMic(session);
     saveClip(session);
@@ -290,6 +297,7 @@ export function usePhoneRecorder() {
     setUploading(false);
     setWakeLockActive(false);
     if (capture) {
+      lastSecondsRef.current = 0;
       setSeconds(0);
       setLostSeconds(0);
     }
@@ -343,7 +351,7 @@ export function usePhoneRecorder() {
       changePhase(session, "recording");
       void wake(session);
     } catch {
-      if (!current(session) || !session.context) return;
+      if (!current(session)) return;
       stopMic(session, "paused");
       setNotice("无法打开麦克风，请检查浏览器权限。");
     }
@@ -359,7 +367,8 @@ export function usePhoneRecorder() {
   useEffect(() => {
     const refresh = () => {
       const session = sessionRef.current;
-      if (session) void poll(session);
+      if (!session || document.visibilityState === "hidden") return;
+      void poll(session);
     };
     const timer = window.setInterval(refresh, POLL_MS);
     const onVisible = () => {
@@ -379,7 +388,7 @@ export function usePhoneRecorder() {
   }, []);
 
   return {
-    phase, source, level, seconds, lostSeconds, pending, uploading, remoteError, notice, wakeLockActive,
+    phase, source, levelRef, seconds, lostSeconds, pending, uploading, remoteError, notice, wakeLockActive,
     begin, pause, resume, stop, failedClips, manageClip,
   };
 }

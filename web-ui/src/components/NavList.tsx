@@ -1,4 +1,6 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
+import { m } from "motion/react";
+import { SPRING_PILL } from "../lib/motion";
 
 export interface NavListItem {
   key: string;
@@ -21,6 +23,7 @@ export interface NavListGroup {
  * 桌面端的吸顶由调用方决定（外层包一个 sticky 容器）。
  */
 export function NavList({ groups, label }: { groups: NavListGroup[]; label: string }) {
+  const navId = useId();
   const navRef = useRef<HTMLElement | null>(null);
   const activeRef = useRef<HTMLButtonElement | null>(null);
   const activeKey = groups.flatMap((group) => group.items).find((item) => item.active)?.key;
@@ -37,7 +40,7 @@ export function NavList({ groups, label }: { groups: NavListGroup[]; label: stri
     <nav
       ref={navRef}
       aria-label={label}
-      className="lk-nav-scroll sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] -mx-4 flex shrink-0 gap-3 overflow-x-auto bg-[var(--bg-canvas)] px-4 py-2 md:static md:mx-0 md:w-full md:flex-col md:gap-4 md:overflow-visible md:bg-transparent md:p-0"
+      className="lk-nav-scroll -mx-4 flex shrink-0 gap-3 overflow-x-auto border-b border-[var(--border-hairline)] px-4 py-2 md:mx-0 md:w-full md:flex-col md:gap-4 md:overflow-visible md:border-b-0 md:p-0"
     >
       {groups.map((group) => (
         <div key={group.key} className="flex shrink-0 gap-1 md:flex-col">
@@ -54,14 +57,24 @@ export function NavList({ groups, label }: { groups: NavListGroup[]; label: stri
               disabled={item.disabled}
               aria-current={item.active ? "page" : undefined}
               onClick={item.onClick}
-              className={`flex items-center gap-2 rounded-md border-l-2 px-3 py-2 text-sm whitespace-nowrap transition-colors disabled:opacity-50 ${
+              className={`relative flex items-center gap-2 rounded-md px-3 py-2 text-sm whitespace-nowrap transition-colors disabled:opacity-50 ${
                 item.active
-                  ? "border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]"
-                  : "border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]"
+                  ? "font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              {item.icon}
-              <span>{item.label}</span>
+              {item.active && (
+                <m.span
+                  layoutId={`nav-${navId}`}
+                  transition={SPRING_PILL}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-md border-l-2 border-[var(--accent)] bg-[var(--accent-soft)]"
+                />
+              )}
+              <span className="relative z-10 inline-flex items-center gap-2">
+                {item.icon}
+                <span>{item.label}</span>
+              </span>
             </button>
           ))}
         </div>

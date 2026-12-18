@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from "lucide-react";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
+import { isCalendarCacheFresh, type CalendarCacheEntry } from "../lib/calendarCache";
 import { todayStr } from "../lib/format";
 import { useOverlayLayer } from "../lib/overlay";
 import type { DaysResponse } from "../lib/types";
@@ -10,6 +11,7 @@ export interface MiniCalendarPopoverProps {
   selectedDate: string;
   source?: string | null;
   today: string;
+  refreshSignal?: number;
   onSelectDate: (date: string) => void;
 }
 
@@ -23,13 +25,24 @@ function shiftMonth(monthStr: string, delta: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate }: MiniCalendarPopoverProps) {
+export function MiniCalendarPopover({
+  selectedDate,
+  source,
+  today,
+  refreshSignal = 0,
+  onSelectDate,
+}: MiniCalendarPopoverProps) {
   const { t, lang } = useI18n();
   const [open, setOpen] = useState(false);
   const [month, setMonth] = useState(() => monthKeyOf(selectedDate));
   const [daysMap, setDaysMap] = useState<Record<string, { memories: number; segments: number }>>({});
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const cacheRef = useRef(
+    new Map<string, CalendarCacheEntry<Record<string, { memories: number; segments: number }>>>(),
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const dayButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const panelId = useId();
 
   // Esc 只关日历这一层。
@@ -40,25 +53,48 @@ export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate 
   }, [selectedDate]);
 
   useEffect(() => {
+    cacheRef.current.clear();
+  }, [refreshSignal]);
+
+  useEffect(() => {
     if (!open) return;
-    let cancelled = false;
+    const cacheKey = `${month}|${source ?? ""}`;
+    const todayMonth = today.slice(0, 7);
+    const cached = cacheRef.current.get(cacheKey);
+    if (isCalendarCacheFresh(cached, month, todayMonth)) {
+      setDaysMap(cached!.data);
+      setFailed(false);
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
     setLoading(true);
+    setFailed(false);
     // 换月时先清空，避免新月份加载完成前还残留上个月的圆点。
     setDaysMap({});
-    apiGet<DaysResponse>(`/api/days?${new URLSearchParams({ month, ...(source ? { source } : {}) })}`)
+    apiGet<DaysResponse>(
+      `/api/days?${new URLSearchParams({ month, ...(source ? { source } : {}) })}`,
+      controller.signal,
+    )
       .then((res) => {
-        if (!cancelled) setDaysMap(res.days || {});
+        if (controller.signal.aborted) return;
+        const map = res.days || {};
+        cacheRef.current.set(cacheKey, { data: map, fetchedAt: Date.now() });
+        setDaysMap(map);
       })
       .catch(() => {
-        if (!cancelled) setDaysMap({});
+        if (!controller.signal.aborted) {
+          setDaysMap({});
+          setFailed(true);
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [open, month, source]);
+  }, [open, month, source, today, refreshSignal]);
 
   useEffect(() => {
     if (!open) return;
@@ -104,8 +140,28 @@ export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate 
       const iso = `${month}-${String(day).padStart(2, "0")}`;
       list.push({ day, iso });
     }
+    while (list.length < 42) {
+      list.push({ day: null, iso: null });
+    }
     return list;
   }, [month]);
+
+  const dayList = useMemo(() => cells.filter((c): c is { day: number; iso: string } => Boolean(c.iso)), [cells]);
+
+  const handleDayKeyDown = (iso: string, e: KeyboardEvent<HTMLButtonElement>) => {
+    let delta = 0;
+    if (e.key === "ArrowLeft") delta = -1;
+    else if (e.key === "ArrowRight") delta = 1;
+    else if (e.key === "ArrowUp") delta = -7;
+    else if (e.key === "ArrowDown") delta = 7;
+    if (!delta) return;
+    e.preventDefault();
+    const idx = dayList.findIndex((c) => c.iso === iso);
+    if (idx < 0) return;
+    const nextIdx = Math.max(0, Math.min(dayList.length - 1, idx + delta));
+    const nextIso = dayList[nextIdx]?.iso;
+    if (nextIso) dayButtonRefs.current.get(nextIso)?.focus();
+  };
 
   const weekdays = [t("日"), t("一"), t("二"), t("三"), t("四"), t("五"), t("六")];
 
@@ -130,7 +186,7 @@ export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate 
           id={panelId}
           role="dialog"
           aria-label={t("日历")}
-          className="lk-card absolute left-0 top-full z-[var(--lk-z-popover)] mt-2 w-72 max-w-[calc(100vw-2rem)] p-3.5 shadow-xl"
+          className="lk-card lk-anim-rise absolute left-0 top-full z-[var(--lk-z-popover)] mt-2 w-72 max-w-[calc(100vw-2rem)] p-3.5 shadow-xl"
         >
           <div className="mb-2.5 flex items-center justify-between">
             <button
@@ -141,7 +197,7 @@ export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate 
             >
               <ChevronLeft className="h-4 w-4" aria-hidden="true" />
             </button>
-            <div className="text-sm font-semibold text-[var(--text-primary)]">
+            <div className="text-sm font-semibold tabular-nums text-[var(--text-primary)]">
               {monthHeading}
               {loading ? " ·" : ""}
             </div>
@@ -166,7 +222,7 @@ export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate 
           <div className="mt-1 grid grid-cols-7 gap-1 text-center">
             {cells.map((cell, idx) => {
               if (!cell.day || !cell.iso) {
-                return <div key={`empty-${idx}`} className="h-8" />;
+                return <div key={`empty-${idx}`} className="h-9" />;
               }
               const info = daysMap[cell.iso];
               const hasData = Boolean(info && (info.memories > 0 || info.segments > 0));
@@ -179,13 +235,18 @@ export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate 
               return (
                 <button
                   key={cell.iso}
+                  ref={(el) => {
+                    if (el) dayButtonRefs.current.set(cell.iso!, el);
+                    else dayButtonRefs.current.delete(cell.iso!);
+                  }}
                   type="button"
                   title={tooltip}
+                  onKeyDown={(e) => handleDayKeyDown(cell.iso!, e)}
                   onClick={() => {
                     onSelectDate(cell.iso!);
                     setOpen(false);
                   }}
-                  className={`relative flex h-8 flex-col items-center justify-center rounded-md text-xs transition-colors cursor-pointer ${
+                  className={`relative flex h-9 flex-col items-center justify-center rounded-md text-xs tabular-nums transition-colors cursor-pointer ${
                     isSelected
                       ? "bg-[var(--accent)] font-semibold text-[var(--accent-contrast)]"
                       : isToday
@@ -205,6 +266,23 @@ export function MiniCalendarPopover({ selectedDate, source, today, onSelectDate 
                 </button>
               );
             })}
+          </div>
+
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
+            <span className="text-xs text-[var(--text-muted)]">
+              {failed ? t("加载失败") : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setMonth(monthKeyOf(today));
+                onSelectDate(today);
+                setOpen(false);
+              }}
+              className="lk-btn lk-btn-ghost px-2 py-1 text-xs font-medium text-[var(--accent-fg)]"
+            >
+              {t("今天")}
+            </button>
           </div>
         </div>
       )}

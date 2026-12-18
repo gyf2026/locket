@@ -73,6 +73,7 @@ export function AudioUploadModal({ open, onClose, onUploaded }: AudioUploadModal
   return (
     <Modal
       open={open}
+      hideCloseButton={uploading}
       onClose={handleClose}
       title={t("上传音频文件")}
       maxWidthClass="max-w-md"
@@ -99,7 +100,7 @@ export function AudioUploadModal({ open, onClose, onUploaded }: AudioUploadModal
           tabIndex={uploading ? -1 : 0}
           onClick={() => !uploading && inputRef.current?.click()}
           onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
+            if (!uploading && (e.key === "Enter" || e.key === " ")) {
               e.preventDefault();
               inputRef.current?.click();
             }
@@ -108,16 +109,20 @@ export function AudioUploadModal({ open, onClose, onUploaded }: AudioUploadModal
             e.preventDefault();
             if (!uploading) setDragging(true);
           }}
-          onDragLeave={() => setDragging(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
-            validateAndPick(e.dataTransfer.files?.[0]);
+            if (!uploading) validateAndPick(e.dataTransfer.files?.[0]);
           }}
-          className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-8 text-center transition-colors cursor-pointer ${
-            dragging
-              ? "border-[var(--accent)] bg-[var(--accent-soft)]/50"
-              : "border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 hover:border-[var(--text-muted)]"
+          className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-8 text-center transition-colors ${
+            uploading
+              ? "cursor-not-allowed opacity-50 border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35"
+              : dragging
+                ? "cursor-pointer border-[var(--accent)] bg-[var(--accent-soft)]/50"
+                : "cursor-pointer border-[var(--border-hairline)] bg-[var(--bg-secondary)]/35 hover:border-[var(--text-muted)]"
           }`}
         >
           <UploadCloud className="mb-2.5 h-8 w-8 text-[var(--accent)]" aria-hidden="true" />

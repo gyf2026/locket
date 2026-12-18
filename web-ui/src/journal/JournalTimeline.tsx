@@ -94,9 +94,16 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [sources, setSources] = useState<{ name: string; alias?: string }[]>([]);
   const [uploadOpen, setUploadOpen] = useState(false);
+
+  useEffect(() => {
+    setOffset(0);
+    setDraft(params.get("q") ?? "");
+    setLoadMoreFailed(false);
+  }, [filterKey]);
 
   function setFilters(values: Record<string, string>) {
     const next = new URLSearchParams(params);
@@ -117,7 +124,8 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
     target.set("offset", String(offset));
     if (recordingMode) target.set("kind", "recording");
     setLoading(true);
-    setFailed(false);
+    if (offset > 0) setLoadMoreFailed(false);
+    else setFailed(false);
     void apiGet<JournalPage<FeedEntry>>(`/api/admin/journal/timeline?${target}`, abort.signal)
       .then((res) => {
         if (abort.signal.aborted) return;
@@ -127,7 +135,11 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           return { ...res, key: filterKey, items: [...previous.items, ...res.items.filter((item) => !seen.has(item.id))] };
         });
       })
-      .catch(() => { if (!abort.signal.aborted) setFailed(true); })
+      .catch(() => {
+        if (abort.signal.aborted) return;
+        if (offset > 0) setLoadMoreFailed(true);
+        else setFailed(true);
+      })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
   }, [active, attempt, filterKey, recordingMode, refreshSignal, offset]);
@@ -253,7 +265,11 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           timelineHeading={heading} projectNames={projects.map((project) => project.name)}
           transcriptLabel={recordingMode ? t("整理后文字记录") : undefined}
           onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}
-          onTagClick={(key, value) => setFilters({ [key]: value })} onDeleted={() => setAttempt((n) => n + 1)} />;
+          onTagClick={(key, value) => setFilters({ [key]: value })}
+          onDeleted={() => {
+            setPage((previous) => previous ? { ...previous, items: previous.items.filter((entry) => entry.memory?.id !== item.id && entry.id !== item.id) } : previous);
+            setAttempt((n) => n + 1);
+          }} />;
         return <Card title={heading} subtitle={heading ? undefined : entry.source}
           actions={<>
             <Badge tone={memoryTone(entry.kind)}>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>
@@ -264,8 +280,13 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
             href={factHash(Number(entry.id.slice(2)))}>{t("查看依据与历史")}</a>}
         </Card>;
       }} />}
-    {page?.has_more && <div className="flex justify-center">
-      <Button size="sm" disabled={loading || failed} onClick={() => setOffset((n) => n + LIMIT)}>{t("加载更早的记录")}</Button>
+    {loadMoreFailed && (
+      <Banner tone="warn" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
+        {t("时间线加载失败。")}
+      </Banner>
+    )}
+    {page?.key === filterKey && page.has_more && <div className="flex justify-center">
+      <Button size="sm" disabled={loading || loadMoreFailed} onClick={() => setOffset((n) => n + LIMIT)}>{t("加载更早的记录")}</Button>
     </div>}
     <AudioUploadModal open={uploadOpen} onClose={() => setUploadOpen(false)}
       onUploaded={() => setAttempt((n) => n + 1)} />

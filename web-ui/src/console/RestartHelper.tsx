@@ -33,6 +33,8 @@ export function useRestartServer(
   const [restartMode, setRestartMode] = useState<"reload" | "process">("reload");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const cancelledRef = useRef(false);
+  const liveRef = useRef(live);
+  liveRef.current = live;
 
   useEffect(() => {
     cancelledRef.current = false;
@@ -53,8 +55,9 @@ export function useRestartServer(
     });
     if (!accepted) return;
 
-    const beforeStarted = live.status?.serve.started ?? null;
-    const beforePid = live.status?.serve.pid ?? null;
+    const currentLive = liveRef.current;
+    const beforeStarted = currentLive.status?.serve.started ?? null;
+    const beforePid = currentLive.status?.serve.pid ?? null;
     try {
       await apiPost("/api/admin/restart", { mode });
     } catch (err) {
@@ -65,13 +68,15 @@ export function useRestartServer(
     setRestartMode(mode);
     setRestarting(true);
     setElapsedSeconds(0);
+    const startedAt = Date.now();
 
-    for (let sec = 1; sec <= RESTART_TIMEOUT_SECONDS; sec += 1) {
+    while (!cancelledRef.current) {
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
       if (cancelledRef.current) return;
-      setElapsedSeconds(sec);
+      const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+      setElapsedSeconds(Math.min(elapsed, RESTART_TIMEOUT_SECONDS));
       try {
-        const nextStatus = await apiGet<StatusResponse>("/api/status");
+        const nextStatus = await apiGet<StatusResponse>("/api/status", AbortSignal.timeout(2500));
         const reconnected =
           nextStatus.serve.running &&
           (nextStatus.serve.started !== beforeStarted ||
@@ -91,19 +96,20 @@ export function useRestartServer(
                 t("服务已恢复，但仍在运行旧版本 v{0}，更新未生效。", nextVersion || prevVersion || "?"),
                 true,
               );
-              await live.refreshNow();
+              await liveRef.current.refreshNow();
               return;
             }
           }
           setRestarting(false);
           toast(isProcess ? t("服务已重启") : t("服务已重载"));
-          await live.refreshNow();
+          await liveRef.current.refreshNow();
           onRestarted?.();
           return;
         }
       } catch {
         // Connection errors during restart are expected.
       }
+      if (elapsed >= RESTART_TIMEOUT_SECONDS) break;
     }
 
     if (!cancelledRef.current) {
@@ -113,7 +119,7 @@ export function useRestartServer(
         true,
       );
     }
-  }, [confirm, live, onRestarted, restarting, showError, t, toast]);
+  }, [confirm, onRestarted, restarting, showError, t, toast]);
 
   return { restarting, restartMode, elapsedSeconds, triggerRestart };
 }

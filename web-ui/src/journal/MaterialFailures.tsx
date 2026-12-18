@@ -33,6 +33,7 @@ export function MaterialFailures({ context = false, ignored = false, refreshSign
   const [offset, setOffset] = useState(0);
   const [status, setStatus] = useState<MaterialStatus>();
   const [busy, setBusy] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
   const [error, setError] = useState(false);
   const [refresh, setRefresh] = useState(0);
 
@@ -41,6 +42,7 @@ export function MaterialFailures({ context = false, ignored = false, refreshSign
     const controller = new AbortController();
     let timer: number | undefined;
     const load = async () => {
+      if (expanded) setPageLoading(true);
       const query = expanded ? `ignored=${ignored ? 1 : 0}&offset=${offset}` : "counts=1";
       try {
         const data = await apiGet<MaterialStatus>("/api/admin/context/materials/status?" + query, controller.signal);
@@ -54,7 +56,10 @@ export function MaterialFailures({ context = false, ignored = false, refreshSign
       } catch {
         if (!controller.signal.aborted) setError(true);
       } finally {
-        if (!controller.signal.aborted) timer = window.setTimeout(load, 60_000);
+        if (!controller.signal.aborted) {
+          setPageLoading(false);
+          timer = window.setTimeout(load, 60_000);
+        }
       }
     };
     void load();
@@ -103,16 +108,16 @@ export function MaterialFailures({ context = false, ignored = false, refreshSign
       }>
         {ignored ? t("已忽略的整理失败记录（{0}）", count) : t("{0} 条材料整理失败，原始记录已保留。", count)}
       </Banner>
-      {expanded && <div className="rounded-xl border border-[var(--border-hairline)] px-4 py-3 text-sm">
+      {expanded && <div className="lk-anim-rise rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3 text-sm">
         {!ignored && <p className="text-xs text-[var(--text-muted)]">
           {t("忽略后保留原始记录，停止自动重试，也不会被批量重试。可在「整理设置」恢复提醒。")}
         </p>}
         {!rows && <p role="status">{t("读取中…")}</p>}
-        {rows?.map(sample => <div key={sample.id} className="flex flex-wrap items-center justify-between gap-3 border-b py-3">
+        {rows?.map(sample => <div key={sample.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] py-3 last:border-b-0">
           <div className="min-w-0 flex-1 basis-60 break-words">
             <p>#{sample.id} · {sample.source_client || t("未知设备")} · {new Date(sample.occurred_at).toLocaleString()}</p>
             <p>{sample.preview}</p>
-            <p className="text-xs text-[var(--text-muted)]">{sample.error}</p>
+            <p className="text-xs text-[var(--bad-fg)]">{sample.error}</p>
             {sample.retry_at && <p>{t("预计自动重试时间：{0}", new Date(sample.retry_at).toLocaleString())}</p>}
           </div>
           <div className="flex gap-2">
@@ -126,8 +131,8 @@ export function MaterialFailures({ context = false, ignored = false, refreshSign
           {context && count > 1 && <Button size="sm" variant="ghost" disabled={busy}
             onClick={() => void act("retry")}>{t("重试失败材料")}</Button>}
           {count > 10 && <>
-            <Button size="sm" disabled={busy || !start} onClick={() => setOffset(start - 10)}>{t("上一页")}</Button>
-            <Button size="sm" disabled={busy || start + rows.length >= count} onClick={() => setOffset(start + 10)}>{t("下一页")}</Button>
+            <Button size="sm" disabled={busy || pageLoading || !start} onClick={() => setOffset(Math.max(0, start - 10))}>{t("上一页")}</Button>
+            <Button size="sm" disabled={busy || pageLoading || start + rows.length >= count} onClick={() => setOffset(start + 10)}>{t("下一页")}</Button>
           </>}
         </div>}
       </div>}

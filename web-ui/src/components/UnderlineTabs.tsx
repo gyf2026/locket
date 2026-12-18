@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useId } from "react";
+import { m } from "motion/react";
+import { SPRING_PILL } from "../lib/motion";
 
 export interface UnderlineTabOption<T extends string> {
   value: T;
@@ -23,6 +25,7 @@ export function UnderlineTabs<T extends string>({
   ariaLabel,
   className = "",
 }: UnderlineTabsProps<T>) {
+  const tabId = useId();
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const current = options.findIndex((opt) => opt.value === value);
     if (current < 0 || options.length === 0) return;
@@ -57,7 +60,15 @@ export function UnderlineTabs<T extends string>({
             onClick={() => onChange(opt.value)}
             className="lk-nav-tab"
           >
-            {opt.label}
+            <span className="relative z-10">{opt.label}</span>
+            {active && (
+              <m.span
+                layoutId={`utab-${tabId}`}
+                transition={SPRING_PILL}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 -bottom-px hidden h-0.5 rounded-full bg-[var(--accent)] min-[541px]:block"
+              />
+            )}
           </button>
         );
       })}

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, BookOpen, Cpu, Loader2, MessageSquare, Send, Sparkles, Square, Trash2 } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
+import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
 import { usePasswordPrompt } from "../components/PasswordPrompt";
@@ -107,6 +108,7 @@ function loadStoredTurns(): ChatTurn[] {
 
 export function AskView({ live, onInspect }: AskViewProps) {
   const { t, lang } = useI18n();
+  const confirm = useConfirm();
   const { toast, showError } = useToast();
   const pwd = usePasswordPrompt();
 
@@ -129,6 +131,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
   const llmOff = !live.status || live.status.privacy.llm.mode === "off";
 
   useEffect(() => {
+    if (asking) return;
     try {
       const compact = turns
         .filter((item) => item.content.trim() || item.pendingDelete || item.pendingRange)
@@ -137,7 +140,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
     } catch {
       // Ignore quota errors
     }
-  }, [turns]);
+  }, [turns, asking]);
 
   // 只根据用户自己的滚动更新「是否在底部」；流式输出只是把页面撑高，不会触发 scroll 事件。
   useEffect(() => {
@@ -156,7 +159,10 @@ export function AskView({ live, onInspect }: AskViewProps) {
     if (!viewActive) return;
     if (!forceScrollRef.current && !stickToBottomRef.current) return;
     forceScrollRef.current = false;
-    bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    const raf = window.requestAnimationFrame(() => {
+      bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [turns, asking, viewActive]);
 
   // 切走时中止流式请求；中止后的收尾在后台完成，回到前台时状态一致。
@@ -176,7 +182,14 @@ export function AskView({ live, onInspect }: AskViewProps) {
     t("总结最近的交谈"),
   ];
 
-  const clearHistory = () => {
+  const clearHistory = async () => {
+    const ok = await confirm({
+      title: t("清空对话"),
+      message: t("确定清空当前问答对话记录？"),
+      confirmLabel: t("清空"),
+      danger: true,
+    });
+    if (!ok) return;
     setTurns([]);
     clearAskHistory();
   };
@@ -333,6 +346,9 @@ export function AskView({ live, onInspect }: AskViewProps) {
           "/api/admin/forget",
           password ? { ids: turn.pendingDelete.ids, password } : { ids: turn.pendingDelete.ids },
         );
+        setTurns((prev) =>
+          prev.map((item) => (item.id === turn.id ? { ...item, pendingDelete: null } : item)),
+        );
       }
       if (turn.pendingRange) {
         await apiPost("/api/admin/forget_range", {
@@ -379,7 +395,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
         </div>
 
         {turns.length > 0 && (
-          <Button size="sm" variant="ghost" onClick={clearHistory} disabled={asking}>
+          <Button size="sm" variant="ghost" onClick={() => void clearHistory()} disabled={asking}>
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("清空对话")}</span>
           </Button>
@@ -398,7 +414,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
           }
         />
       ) : (
-        <div className="flex w-full min-w-0 flex-col gap-4">
+        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4">
           {turns.length === 0 ? (
             <EmptyState
               icon={<MessageSquare className="h-5 w-5" aria-hidden="true" />}
@@ -449,7 +465,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                     )}
 
                     {turn.content ? (
-                      <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
+                      <div className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-[var(--text-primary)]">
                         {turn.content}
                       </div>
                     ) : isLatestStreaming ? (
@@ -543,7 +559,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                           <Button
                             size="sm"
                             variant="danger"
-                            disabled={confirmingTurnId === turn.id}
+                            disabled={confirmingTurnId !== null}
                             onClick={() => void handleConfirmDelete(turn)}
                           >
                             {confirmingTurnId === turn.id ? (
@@ -555,7 +571,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                           </Button>
                           <Button
                             size="sm"
-                            disabled={confirmingTurnId === turn.id}
+                            disabled={confirmingTurnId !== null}
                             onClick={() => handleCancelDelete(turn.id)}
                           >
                             {t("取消")}
@@ -579,10 +595,11 @@ export function AskView({ live, onInspect }: AskViewProps) {
           {/* Input composer */}
           <form
             onSubmit={handleSubmit}
-            className="lk-card sticky bottom-4 flex flex-col gap-2 p-3 sm:flex-row sm:items-end"
+            className="lk-card sticky bottom-0 z-[var(--lk-z-sticky)] flex flex-col gap-2 bg-[var(--surface-glass)] p-3 shadow-md backdrop-blur-xl sm:flex-row sm:items-end"
           >
             <textarea
               rows={2}
+              aria-label={t("问记忆")}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -592,7 +609,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
                 }
               }}
               placeholder={t("输入你想问记忆的问题…（Enter 发送，Shift+Enter 换行）")}
-              className="lk-input min-h-11 flex-1 resize-none border-0 bg-transparent text-sm"
+              className="lk-input lk-textarea-autogrow min-h-11 flex-1 resize-none border-0 bg-transparent text-sm"
             />
             {asking ? (
               <Button

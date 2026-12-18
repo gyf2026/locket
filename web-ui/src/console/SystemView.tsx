@@ -1,4 +1,4 @@
-import { mergeDraft } from "../lib/editSafety";
+import { mergeDraft, rebaseGeneralDraft } from "../lib/editSafety";
 import { updateResult, type UpdateAttempt } from "../lib/updateResult";
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -70,6 +70,37 @@ interface UpdateWait {
   nextCheckAt: number;
 }
 
+function UpdateWaitBanner({ updateWait }: { updateWait: UpdateWait | null }) {
+  const { t } = useI18n();
+  const [clock, setClock] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (updateWait === null) return;
+    setClock(Date.now());
+    const timer = window.setInterval(() => setClock(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [updateWait]);
+
+  return (
+    <Banner tone="warn">
+      <div className="space-y-1">
+        <div className="font-medium">
+          {updateWait ? t("正在等待 Locket 服务恢复") : t("Locket 即将更新并重启")}
+        </div>
+        <div>{t("请保留此页面，确认新版本可访问后会自动刷新。")}</div>
+        {updateWait && (
+          <div>
+            {t("{0} 秒后再次检查服务是否恢复。", Math.max(0, Math.ceil((updateWait.nextCheckAt - clock) / 1_000)))}
+            {clock - updateWait.startedAt >= UPDATE_LONG_WAIT_MS && (
+              <div>{t("已等待超过 60 秒，服务可能还在同步依赖或启动。页面会继续检查。")}</div>
+            )}
+          </div>
+        )}
+      </div>
+    </Banner>
+  );
+}
+
 export interface SystemViewProps {
   route: ParsedRoute;
   live: LiveStatusState;
@@ -82,7 +113,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const { toast, showError } = useToast();
   const pwd = usePasswordPrompt();
   const act = useConsoleAction(live);
-  const { isOwner, session: consoleSession } = useConsole();
+  const { isOwner, session: consoleSession, registerDirty, discardRevision } = useConsole();
   // 保活视图隐藏时不轮询，也不会替用户刷新整页；切回前台后立即补查一次。
   const viewActive = useViewActive();
 
@@ -104,6 +135,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [audioHours, setAudioHours] = useState("24");
   const [busyGeneral, setBusyGeneral] = useState(false);
   const [timezone, setTimezone] = useState("");
+  const generalDirtyRef = useRef(false);
+  const settingsRef = useRef<SettingsResponse | null>(null);
+  settingsRef.current = settings;
+  const generalDraftRef = useRef({ intervalMin, audioHours, timezone });
+  generalDraftRef.current = { intervalMin, audioHours, timezone };
   const [generalResult, setGeneralResult] = useState<GeneralUpdateResponse | null>(null);
   const [overlap, setOverlap] = useState("");
   const [generalConflict, setGeneralConflict] = useState(false);
@@ -150,7 +186,6 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [updateAttempt, setUpdateAttempt] = useState<UpdateAttempt | null>(null);
   const [updateWait, setUpdateWait] = useState<UpdateWait | null>(null);
-  const [clock, setClock] = useState(0);
   const [updateCheckEnabled, setUpdateCheckEnabled] = useState(true);
   const [updateMirror, setUpdateMirror] = useState("");
   const [savingUpdateSettings, setSavingUpdateSettings] = useState(false);
@@ -209,11 +244,29 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       .finally(() => setLoadingUpdateInfo(false));
     try {
       const s = await apiGet<SettingsResponse>("/api/admin/settings", AbortSignal.timeout(8_000));
+      const prevSettings = settingsRef.current;
       setSettings(s);
-      setIntervalMin(String(s.general.summarize_interval_minutes));
-      setAudioHours(String(s.general.audio_hours));
-      setTimezone(s.general.timezone || "");
-      setGeneralConflict(false);
+      if (!generalDirtyRef.current || !prevSettings) {
+        setIntervalMin(String(s.general.summarize_interval_minutes));
+        setAudioHours(String(s.general.audio_hours));
+        setTimezone(s.general.timezone || "");
+        generalDirtyRef.current = false;
+        setOverlap("");
+        setGeneralConflict(false);
+      } else {
+        const rebased = rebaseGeneralDraft(prevSettings.general, generalDraftRef.current, s.general);
+        setIntervalMin(rebased.draft.intervalMin);
+        setAudioHours(rebased.draft.audioHours);
+        setTimezone(rebased.draft.timezone);
+        generalDirtyRef.current = rebased.hasChanges;
+        if (rebased.conflicts.length > 0) {
+          setOverlap(rebased.conflicts.join(", "));
+          setGeneralConflict(true);
+        } else if (!rebased.hasChanges) {
+          setOverlap("");
+          setGeneralConflict(false);
+        }
+      }
       setLoadFailed(false);
     } catch {
       setLoadFailed(true);
@@ -243,14 +296,6 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   }, [applyingUpdate, currentVersion, updateState, operation]);
 
   useEffect(() => {
-    if (updateWait === null || !viewActive) return;
-    const tick = () => setClock(Date.now());
-    tick();
-    const timer = window.setInterval(tick, 250);
-    return () => window.clearInterval(timer);
-  }, [updateWait, viewActive]);
-
-  useEffect(() => {
     if (!updateAttempt || !viewActive) return;
     let timer: number;
     let controller: AbortController | undefined;
@@ -270,7 +315,6 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       if (waiting) {
         const now = Date.now();
         restartStartedAt ??= now;
-        setClock(now);
         setUpdateWait({ startedAt: restartStartedAt, nextCheckAt: now + delay });
       } else {
         restartStartedAt = undefined;
@@ -398,7 +442,6 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       if (err instanceof TypeError) {
         // The server may have accepted the update before the response was interrupted.
         const now = Date.now();
-        setClock(now);
         setUpdateWait({ startedAt: now, nextCheckAt: now + UPDATE_RESTART_POLL_MS });
         setUpdateAttempt({ previousId, targetVersion, kind: scope });
       } else {
@@ -450,7 +493,6 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       // 服务可能已接受回退并在重启，响应被打断是正常现象
     }
     const now = Date.now();
-    setClock(now);
     setUpdateWait({ startedAt: now, nextCheckAt: now + UPDATE_RESTART_POLL_MS });
     setUpdateAttempt({ operationId, previousId: updateInfo?.operation?.operation_id, targetVersion, kind: "rollback" });
     setApplyingUpdate(true);
@@ -474,22 +516,25 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     }
   };
 
-  const [recoveryErrors, setRecoveryErrors] = useState<string[]>([]);
+  const [backupError, setBackupError] = useState("");
+  const [trashError, setTrashError] = useState("");
   const loadRecovery = useCallback(async () => {
     setLoadingRecovery(true);
     try {
-      const errors: string[] = [];
+      let nextBackupErr = "";
+      let nextTrashErr = "";
       const [bk, tr] = await Promise.all([
         isOwner
-          ? apiGet<{ items: BackupItem[] }>("/api/admin/backups").catch(err => { errors.push("backup", te(err)); return { items: [] }; })
+          ? apiGet<{ items: BackupItem[] }>("/api/admin/backups").catch(err => { nextBackupErr = te(err); return { items: [] }; })
           : Promise.resolve({ items: [] }),
-        apiGet<TrashResponse>("/api/admin/trash?limit=30&offset=0").catch(err => { errors.push("trash", te(err)); return ({
+        apiGet<TrashResponse>("/api/admin/trash?limit=30&offset=0").catch(err => { nextTrashErr = te(err); return ({
           items: [],
           total: 0,
           has_more: false,
         }); }),
       ]);
-      setRecoveryErrors(errors);
+      setBackupError(nextBackupErr);
+      setTrashError(nextTrashErr);
       setBackups(bk.items || []);
       setTrashItems(tr.items || []);
       setTrashTotal(tr.total || 0);
@@ -674,6 +719,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
             }
           : prev,
       );
+      generalDirtyRef.current = false;
       setIntervalMin(String(res.desired.summarize_interval_minutes));
       setAudioHours(String(res.desired.audio_hours));
       setTimezone(res.desired.timezone || "");
@@ -852,6 +898,34 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     }
   };
 
+  const generalSettings = settings?.general;
+  const parsedInterval = parseNumber(intervalMin);
+  const parsedHours = parseNumber(audioHours);
+  const hasGeneralChanges = Boolean(
+    generalSettings &&
+      (parsedInterval !== generalSettings.summarize_interval_minutes ||
+        parsedHours !== generalSettings.audio_hours ||
+        timezone.trim() !== (generalSettings.timezone || "")),
+  );
+
+  useEffect(() => {
+    registerDirty("system-general", hasGeneralChanges);
+    return () => registerDirty("system-general", false);
+  }, [hasGeneralChanges, registerDirty]);
+
+  const lastDiscardRef = useRef(discardRevision);
+  useEffect(() => {
+    if (discardRevision === lastDiscardRef.current) return;
+    lastDiscardRef.current = discardRevision;
+    generalDirtyRef.current = false;
+    setGeneralConflict(false);
+    if (generalSettings) {
+      setIntervalMin(String(generalSettings.summarize_interval_minutes));
+      setAudioHours(String(generalSettings.audio_hours));
+      setTimezone(generalSettings.timezone || "");
+    }
+  }, [discardRevision, generalSettings]);
+
   // 页签栏独立成块：加载失败时也保留，用户才能切到别的页签。
   const tabHeader = (
     <UnderlineTabs<SystemTab>
@@ -888,12 +962,6 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   if (!settings) return null;
 
   const g = settings.general;
-  const parsedInterval = parseNumber(intervalMin);
-  const parsedHours = parseNumber(audioHours);
-  const hasGeneralChanges =
-    parsedInterval !== g.summarize_interval_minutes ||
-    parsedHours !== g.audio_hours ||
-    timezone.trim() !== (g.timezone || "");
   const asrLine =
     settings.asr.provider === "local"
       ? t("本地转写，录音不离开电脑")
@@ -975,7 +1043,9 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     actions={
                       <Button
                         size="sm"
+                        disabled={busyGeneral}
                         onClick={() => {
+                          generalDirtyRef.current = false;
                           setIntervalMin(String(g.summarize_interval_minutes));
                           setAudioHours(String(g.audio_hours));
                           setTimezone(g.timezone || "");
@@ -1011,9 +1081,13 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                       type="number"
                       min={1}
                       max={1440}
+                      disabled={busyGeneral}
                       className="lk-input w-full text-sm tabular-nums"
                       value={intervalMin}
-                      onChange={(e) => setIntervalMin(e.target.value)}
+                      onChange={(e) => {
+                        generalDirtyRef.current = true;
+                        setIntervalMin(e.target.value);
+                      }}
                     />
                   </label>
 
@@ -1025,9 +1099,13 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                       type="number"
                       min={1}
                       max={8760}
+                      disabled={busyGeneral}
                       className="lk-input w-full text-sm tabular-nums"
                       value={audioHours}
-                      onChange={(e) => setAudioHours(e.target.value)}
+                      onChange={(e) => {
+                        generalDirtyRef.current = true;
+                        setAudioHours(e.target.value);
+                      }}
                     />
                   </label>
 
@@ -1035,10 +1113,14 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     <span className="text-xs font-medium text-[var(--text-muted)]">{t("时区")}</span>
                     <input
                       type="text"
+                      disabled={busyGeneral}
                       className="lk-input w-full text-sm"
                       placeholder={t("留空使用系统时区,如 Asia/Shanghai")}
                       value={timezone}
-                      onChange={(e) => setTimezone(e.target.value)}
+                      onChange={(e) => {
+                        generalDirtyRef.current = true;
+                        setTimezone(e.target.value);
+                      }}
                     />
                   </label>
                 </div>
@@ -1053,6 +1135,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                       variant="ghost"
                       disabled={busyGeneral}
                       onClick={() => {
+                        generalDirtyRef.current = false;
                         setIntervalMin(String(g.summarize_interval_minutes));
                         setAudioHours(String(g.audio_hours));
                         setTimezone(g.timezone || "");
@@ -1318,24 +1401,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   </Banner>
                 )}
 
-                {applyingUpdate && (
-                  <Banner tone="warn">
-                    <div className="space-y-1">
-                      <div className="font-medium">
-                        {updateWait ? t("正在等待 Locket 服务恢复") : t("Locket 即将更新并重启")}
-                      </div>
-                      <div>{t("请保留此页面，确认新版本可访问后会自动刷新。")}</div>
-                      {updateWait && (
-                        <div>
-                          {t("{0} 秒后再次检查服务是否恢复。", Math.max(0, Math.ceil((updateWait.nextCheckAt - clock) / 1_000)))}
-                          {clock - updateWait.startedAt >= UPDATE_LONG_WAIT_MS && (
-                            <div>{t("已等待超过 60 秒，服务可能还在同步依赖或启动。页面会继续检查。")}</div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </Banner>
-                )}
+                {applyingUpdate && <UpdateWaitBanner updateWait={updateWait} />}
 
                 {updateInfo.check_error && (
                   <Banner tone="warn" className="text-xs">
@@ -1635,11 +1701,11 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 </dl>
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" disabled={!isOwner} onClick={() => void onRestart("reload")}>
+                <Button size="sm" variant="primary" disabled={!isOwner} onClick={() => void onRestart("reload")}>
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("重载服务（应用配置）")}</span>
                 </Button>
-                <Button size="sm" variant="primary" disabled={!isOwner} onClick={() => void onRestart("process")}>
+                <Button size="sm" variant="danger" disabled={!isOwner} onClick={() => void onRestart("process")}>
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("完整重启进程")}</span>
                 </Button>
@@ -1829,7 +1895,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                   <div>
                     <Button
                       variant="primary"
-                      disabled={!isOwner || importScopes.length === 0 || importing || (importScopes.includes("settings") && importPreview.cloud.length > 0 && !confirmCloud)}
+                      disabled={!isOwner || importScopes.length === 0 || importing || (importScopes.includes("voiceprints") && !consentVoice) || (importScopes.includes("settings") && importPreview.cloud.length > 0 && !confirmCloud)}
                       onClick={handleImportSubmit}
                     >
                       <Upload className="h-4 w-4" aria-hidden="true" />
@@ -1900,7 +1966,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               </Banner>
             ) : loadingRecovery && backups.length === 0 ? (
               <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-            ) : recoveryErrors.includes("backup") ? (<Banner tone="bad">{recoveryErrors.join(" ")} <Button onClick={loadRecovery}>{t("重试")}</Button></Banner>) : backups.length === 0 ? (
+            ) : backupError ? (<Banner tone="bad" actions={<Button size="sm" onClick={loadRecovery}>{t("重试")}</Button>}>{backupError}</Banner>) : backups.length === 0 ? (
               <EmptyState title={t("还没有生成备份文件。")} className="py-6" />
             ) : (
               <div className="space-y-2">
@@ -1959,7 +2025,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
               <span className="flex items-center gap-1.5">
                 <Trash2 className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                 <span>{t("回收站")}</span>
-                <Badge>{loadingRecovery || recoveryErrors.includes("trash") ? "—" : trashTotal}</Badge>
+                <Badge>{loadingRecovery || trashError ? "—" : trashTotal}</Badge>
               </span>
             }
             subtitle={t("单条删除的记忆和转写会在此保留 30 天（原始录音文件已在删除时立即清除）。")}
@@ -1979,7 +2045,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           >
             {loadingRecovery && trashItems.length === 0 ? (
               <p className="m-0 text-sm text-[var(--text-muted)]">{t("加载中…")}</p>
-            ) : recoveryErrors.includes("trash") ? (<Banner tone="bad">{recoveryErrors.join(" ")} <Button onClick={loadRecovery}>{t("重试")}</Button></Banner>) : trashItems.length === 0 ? (
+            ) : trashError ? (<Banner tone="bad" actions={<Button size="sm" onClick={loadRecovery}>{t("重试")}</Button>}>{trashError}</Banner>) : trashItems.length === 0 ? (
               <EmptyState title={t("回收站为空。")} className="py-6" />
             ) : (
               <div className="space-y-2.5">
@@ -2005,7 +2071,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     <div className="flex shrink-0 items-center gap-1.5">
                       <Button
                         size="sm"
-                        disabled={busyTrashId === entry.id}
+                        disabled={busyTrashId !== null}
                         onClick={() => void handleRestoreTrash(entry.id)}
                       >
                         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2014,7 +2080,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                       <Button
                         size="sm"
                         variant="danger-ghost"
-                        disabled={busyTrashId === entry.id}
+                        disabled={busyTrashId !== null}
                         onClick={() => void handlePurgeTrash(entry.id)}
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

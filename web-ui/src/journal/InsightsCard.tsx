@@ -102,12 +102,19 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
           <span>{t("值得留意")}</span>
           {items.length > 0 && <Badge tone="neutral">{total}</Badge>}
         </h2>
-        {total > 3 && page === null && <Button size="sm" variant="ghost" onClick={() => setPage(0)}>{t("查看全部")}<ArrowRight className="h-4 w-4" aria-hidden="true" /></Button>}
-        {page !== null && <>
-          <Button size="sm" disabled={!page} onClick={() => setPage(page - 20)}>{t("上一页")}</Button>
-          <Button size="sm" disabled={page + 20 >= total} onClick={() => setPage(page + 20)}>{t("下一页")}</Button>
-          <Button size="sm" onClick={() => setPage(null)}>{t("收起")}</Button>
-        </>}
+        {total > 3 && page === null && (
+          <Button size="sm" variant="ghost" onClick={() => setPage(0)}>
+            {t("查看全部")}
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        )}
+        {page !== null && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" disabled={!page} onClick={() => setPage(page - 20)}>{t("上一页")}</Button>
+            <Button size="sm" disabled={page + 20 >= total} onClick={() => setPage(page + 20)}>{t("下一页")}</Button>
+            <Button size="sm" onClick={() => setPage(null)}>{t("收起")}</Button>
+          </div>
+        )}
       </header>
 
       {failed ? (
@@ -128,7 +135,7 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
       ) : items.length === 0 ? (
         <p className="m-0 px-2 py-3 text-sm text-[var(--text-muted)]">{t("暂无待核对的主动线索")}</p>
       ) : (
-        <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
+        <ul className="m-0 list-none p-0">
           {items.map((item) => {
             const origin = originMeta(item, t);
             const evidenceCount = parseEvidenceCount(item);

@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.26] - 2026-12-18
+
+- Journal and Console now load views on demand. If a script or stylesheet fails to load after an update, the page offers a refresh.
+- The command palette keeps the selected action when search previews arrive. Pressing Enter with a query defaults to global search in Journal.
+- General settings preserve drafts across refreshes and lock the fields while saving. Journal queues hide and restore actions to keep the list in sync.
+- Updated navigation, dialogs, recording level meters and error messages across the web interface.
+
 ## [1.7.25] - 2026-12-18
 
 - Journal Highlights now places to-dos, project progress, insights and recent activity in separate cards. New cards fill the shorter column as content changes and stack in one column on narrow screens.

@@ -11,6 +11,7 @@ import {
   Moon,
   Pause,
   Play,
+  Search,
   Sun,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -61,8 +62,17 @@ export function TopBar({
   const [inputs, setInputs] = useState<InputSourceStatus[]>([]);
   const [loadingInputs, setLoadingInputs] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [scrolled, setScrolled] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.userAgent);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 8);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   // 顶栏会换行：把实测高度写进 --lk-topbar-h，吸顶的侧栏、滚动落点、轻提示都跟着走。
   useEffect(() => {
@@ -131,7 +141,7 @@ export function TopBar({
       return { label: t("服务端已暂停接收"), tone: "warn", recording: false };
     }
     if (paused) return { label: t("部分暂停"), tone: "warn", recording: receiving };
-    if (receiving) return { label: t("● 正在收音"), tone: "ok", recording: true };
+    if (receiving) return { label: t("正在收音"), tone: "ok", recording: true };
     return { label: t("等待收音"), tone: "neutral", recording: false };
   }, [liveError, status, t]);
 
@@ -192,9 +202,9 @@ export function TopBar({
   return (
     <header
       ref={headerRef}
-      className="sticky top-0 z-[var(--lk-z-header)] border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 backdrop-blur-sm"
+      className={`sticky top-0 z-[var(--lk-z-header)] border-b bg-[var(--surface-glass)] backdrop-blur-xl backdrop-saturate-180 transition-colors ${scrolled ? "border-[var(--border-hairline)] shadow-xs" : "border-transparent"}`}
     >
-      <div className={`mx-auto flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6 ${mode === "console" ? "max-w-7xl" : ""}`}>
+      <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3 sm:gap-5">
           <a
             href="#/journal/overview"
@@ -251,7 +261,10 @@ export function TopBar({
             >
               <Badge tone={statusBadge.tone} className="py-1 px-2.5 hover:opacity-90">
                 {statusBadge.recording ? (
-                  <Mic className="h-3 w-3" aria-hidden="true" />
+                  <>
+                    <span className="h-2 w-2 rounded-full bg-[var(--ok-fg)] motion-safe:animate-pulse" aria-hidden="true" />
+                    <Mic className="h-3 w-3" aria-hidden="true" />
+                  </>
                 ) : (
                   <MicOff className="h-3 w-3" aria-hidden="true" />
                 )}
@@ -263,7 +276,7 @@ export function TopBar({
               <div
                 role="dialog"
                 aria-label={t("收音控制")}
-                className="lk-card absolute right-0 z-[var(--lk-z-popover)] mt-2 max-h-[calc(100vh-var(--lk-topbar-h)-1rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-3.5 shadow-xl"
+                className="lk-card lk-anim-rise absolute right-0 z-[var(--lk-z-popover)] mt-2 max-h-[calc(100vh-var(--lk-topbar-h)-1rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-3.5 shadow-xl"
               >
                 <div className="mb-2.5 flex items-center justify-between">
                   <span className="text-sm font-semibold">{t("收音控制")}</span>
@@ -273,7 +286,7 @@ export function TopBar({
                 </div>
 
                 {status?.pipeline?.alive === false && (
-                  <Button size="sm" onClick={() => { setPopoverOpen(false); navigateTo("#/console/models?tab=asr"); }}>
+                  <Button size="sm" className="mb-2" onClick={() => { setPopoverOpen(false); navigateTo("#/console/models?tab=asr"); }}>
                     {t("转写已停止")} · {t("语音转写设置")} →
                   </Button>
                 )}
@@ -393,8 +406,11 @@ export function TopBar({
             title={t("快速跳转或搜索")}
             aria-label={t("快速跳转或搜索")}
           >
-            {/Mac|iPhone|iPad/.test(navigator.platform) ? <Command className="h-3.5 w-3.5" aria-hidden="true" /> : "Ctrl +"}
-            <span className="hidden sm:inline">K</span>
+            <Search className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" />
+            <span className="hidden sm:inline-flex sm:items-center sm:gap-1">
+              {isMac ? <Command className="h-3.5 w-3.5" aria-hidden="true" /> : "Ctrl"}
+              <span>K</span>
+            </span>
           </Button>
 
           <Button

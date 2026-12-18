@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Badge } from "../components/Badge";
+import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { CheckboxRow } from "../components/CheckboxRow";
 import { Modal } from "../components/Modal";
@@ -44,18 +46,28 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
   const [pause, setPause] = useState("");
   const [expiry, setExpiry] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const key = JSON.stringify(
     tokens.map((t) => [t.name, t.scopes, t.created_at]),
   );
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setLoadFailed(false);
     apiGet<Overview>(path + "access")
       .then((v) => {
         if (active) setData(v);
       })
       .catch(() => {
-        if (active) setData(undefined);
+        if (active) {
+          setData(undefined);
+          setLoadFailed(true);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
@@ -119,7 +131,21 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
     a.calls30 === 0 &&
     Date.parse(tokens.find((t) => t.name === a.name)?.created_at || "") <
       Date.now() - 30 * 86400000;
-  if (!data) return null;
+  if (!data) {
+    if (!loadFailed) return null;
+    return (
+      <Banner
+        tone="warn"
+        actions={
+          <Button size="sm" disabled={loading} onClick={() => setRefresh((r) => r + 1)}>
+            {l("重试", "Retry")}
+          </Button>
+        }
+      >
+        {l("授权与访问记录加载失败。", "Failed to load access and activity records.")}
+      </Banner>
+    );
+  }
   return (
     <details className={field}>
       <summary className="cursor-pointer font-medium">
@@ -144,7 +170,7 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
               <th>MCP 24h / 7d / 30d</th>
               <th>{l("拒绝 30 天", "Denied 30d")}</th>
               <th>
-                <Button size="sm" onClick={() => setRefresh((r) => r + 1)}>
+                <Button size="sm" disabled={loading} onClick={() => setRefresh((r) => r + 1)}>
                   {l("刷新", "Refresh")}
                 </Button>
               </th>
@@ -156,12 +182,12 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
                 <td>
                   {agentLabel(a.name)}{" "}
                   {admin(a) && (
-                    <strong className="text-amber-700">admin</strong>
+                    <Badge tone="warn">admin</Badge>
                   )}{" "}
                   {dormant(a) && (
-                    <strong className="text-amber-700">
+                    <Badge tone="warn">
                       {l("近 30 天无调用记录", "No recorded calls in 30 days")}
-                    </strong>
+                    </Badge>
                   )}{" "}
                   {a.expired && l("已到期", "Expired")}{" "}
                   {a.paused && l("暂停中", "Paused")}
@@ -195,12 +221,18 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
         <Modal
           open
           title={agentLabel(edit.name)}
-          onClose={() => setEdit(undefined)}
+          hideCloseButton={busy}
+          onClose={() => { if (!busy) setEdit(undefined); }}
           maxWidthClass="max-w-3xl"
           footer={
-            <Button variant="primary" disabled={busy} onClick={save}>
-              {l("保存授权", "Save access")}
-            </Button>
+            <>
+              <Button disabled={busy} onClick={() => setEdit(undefined)}>
+                {l("取消", "Cancel")}
+              </Button>
+              <Button variant="primary" disabled={busy} onClick={save}>
+                {l("保存授权", "Save access")}
+              </Button>
+            </>
           }
         >
           <div className="space-y-4 text-sm">
@@ -365,15 +397,21 @@ export function FactSharing({ id }: { id: number }) {
         <Modal
           open
           title={l("这条记忆的共享范围", "Sharing this fact")}
-          onClose={() => set(undefined)}
+          hideCloseButton={busy}
+          onClose={() => { if (!busy) set(undefined); }}
           footer={
-            <Button
-              variant="primary"
-              disabled={busy}
-              onClick={() => request(true)}
-            >
-              {l("保存", "Save")}
-            </Button>
+            <>
+              <Button disabled={busy} onClick={() => set(undefined)}>
+                {l("取消", "Cancel")}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy}
+                onClick={() => request(true)}
+              >
+                {l("保存", "Save")}
+              </Button>
+            </>
           }
         >
           <div className="space-y-3 text-sm">

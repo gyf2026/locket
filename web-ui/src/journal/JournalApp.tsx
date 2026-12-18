@@ -1,7 +1,6 @@
-import { JournalSearch } from "./JournalSearch";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { OrganizeProgress } from "./OrganizeProgress";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { AdminSessionGate } from "../console/AdminSessionGate";
+import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { KeepAlive } from "../components/KeepAlive";
 import { NavList, type NavListGroup } from "../components/NavList";
 import { SkeletonList } from "../components/Skeleton";
@@ -12,19 +11,28 @@ import { JOURNAL_NAV } from "../lib/nav";
 import type { MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
-import { AgentMaterialsView } from "./AgentMaterialsView";
-import { AskView } from "./AskView";
-import { ContextView } from "./ContextView";
 import { JournalTodos } from "./JournalCatalogs";
-import { JournalProjects } from "./JournalProjects";
-import { JournalPeople, JournalReview } from "./JournalReview";
 import { JournalOverview } from "./JournalOverview";
-import { MemoryInspectorDrawer, type InspectorTab } from "./MemoryInspectorDrawer";
-import { OrganizeSettingsView } from "./OrganizeSettingsView";
-import { JournalTimeline } from "./JournalTimeline";
-import { TimelineView } from "./TimelineView";
+import type { InspectorTab } from "./MemoryInspectorDrawer";
 import { useMemoryVisibility } from "./MemoryVisibility";
 import { useOrganize } from "./useOrganize";
+
+const AgentMaterialsView = lazy(() => import("./AgentMaterialsView").then((m) => ({ default: m.AgentMaterialsView })));
+const AskView = lazy(() => import("./AskView").then((m) => ({ default: m.AskView })));
+const ContextView = lazy(() => import("./ContextView").then((m) => ({ default: m.ContextView })));
+const JournalProjects = lazy(() => import("./JournalProjects").then((m) => ({ default: m.JournalProjects })));
+const JournalPeople = lazy(() => import("./JournalReview").then((m) => ({ default: m.JournalPeople })));
+const JournalReview = lazy(() => import("./JournalReview").then((m) => ({ default: m.JournalReview })));
+const JournalSearch = lazy(() => import("./JournalSearch").then((m) => ({ default: m.JournalSearch })));
+const JournalTimeline = lazy(() => import("./JournalTimeline").then((m) => ({ default: m.JournalTimeline })));
+const MemoryInspectorDrawer = lazy(() =>
+  import("./MemoryInspectorDrawer").then((m) => ({ default: m.MemoryInspectorDrawer })),
+);
+const OrganizeProgress = lazy(() => import("./OrganizeProgress").then((m) => ({ default: m.OrganizeProgress })));
+const OrganizeSettingsView = lazy(() =>
+  import("./OrganizeSettingsView").then((m) => ({ default: m.OrganizeSettingsView })),
+);
+const TimelineView = lazy(() => import("./TimelineView").then((m) => ({ default: m.TimelineView })));
 
 export interface ModeAppProps {
   route: ParsedRoute;
@@ -169,9 +177,9 @@ export function JournalApp({
 
   const visitedViews = { ...viewRoutes, [currentView]: route };
   return (
-    <div className="w-full px-4 py-6 sm:px-6">
+    <div className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6 md:flex-row md:items-start">
-        <aside className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] flex shrink-0 flex-col gap-3 bg-[var(--bg-canvas)] md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-52 md:bg-transparent">
+        <aside className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] flex shrink-0 flex-col gap-3 bg-[var(--surface-glass)] backdrop-blur-xl md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-52 md:bg-transparent md:backdrop-blur-none">
           <NavList label={t("记忆仓库")} groups={navGroups} />
           {org && ((org.pending ?? 0) > 0 || (org.refresh_pending ?? 0) > 0 || (org.materials_pending ?? 0) > 0) && (
             <div className="hidden space-y-1 px-3 text-xs text-[var(--text-muted)] md:block" aria-live="polite">
@@ -186,19 +194,27 @@ export function JournalApp({
           <div hidden={loadingVisibility}>
             {Object.entries(visitedViews).map(([view, viewRoute]) => (
               <KeepAlive key={view} active={view === currentView}>
-                {renderView(view, viewRoute)}
+                <ChunkErrorBoundary resetKey={viewRoute.hash}>
+                  <Suspense fallback={<SkeletonList />}>{renderView(view, viewRoute)}</Suspense>
+                </ChunkErrorBoundary>
               </KeepAlive>
             ))}
           </div>
         </main>
       </div>
-      <MemoryInspectorDrawer
-        item={inspectedItem}
-        tab={inspectorTab}
-        onTabChange={setInspectorTab}
-        onClose={() => setInspectedItem(null)}
-        onUpdated={handleUpdated}
-      />
+      {inspectedItem && (
+        <ChunkErrorBoundary resetKey={inspectedItem.id}>
+          <Suspense fallback={null}>
+            <MemoryInspectorDrawer
+              item={inspectedItem}
+              tab={inspectorTab}
+              onTabChange={setInspectorTab}
+              onClose={() => setInspectedItem(null)}
+              onUpdated={handleUpdated}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
     </div>
   );
 }

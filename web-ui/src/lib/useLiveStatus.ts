@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiGet, authHeaders, notifyUnauthorized, tryClearStaleLoopbackToken } from "./api";
 import type {
   AsrDownloadStatus,
@@ -215,14 +215,17 @@ export function useLiveStatus(enabled = true, sessionRevision = 0): LiveStatusSt
     };
   }, [enabled, sessionRevision, applySnapshot, refreshNow]);
 
-  return {
-    status,
-    organize,
-    asrDownloads,
-    searchSettings,
-    connected,
-    error: pollError || streamError,
-    lastUpdatedAt,
-    refreshNow,
-  };
+  return useMemo(
+    () => ({
+      status,
+      organize,
+      asrDownloads,
+      searchSettings,
+      connected,
+      error: pollError || streamError,
+      lastUpdatedAt,
+      refreshNow,
+    }),
+    [status, organize, asrDownloads, searchSettings, connected, pollError, streamError, lastUpdatedAt, refreshNow],
+  );
 }

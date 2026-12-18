@@ -1,7 +1,7 @@
 {
   "name": "locket-web-ui",
   "private": true,
-  "version": "1.7.25",
+  "version": "1.7.26",
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs",
@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "lucide-react": "^0.475.0",
+    "motion": "^15.0.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

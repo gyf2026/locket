@@ -139,18 +139,22 @@ export function TaskPanel({
         </p>
       )}
       {failed ? (
-        <Banner
-          tone="warn"
-          actions={
-            <Button size="sm" onClick={() => setRetry((n) => n + 1)}>
-              {t("重试")}
-            </Button>
-          }
-        >
-          {t("待办加载失败。")}
-        </Banner>
+        <div className="my-3">
+          <Banner
+            tone="warn"
+            actions={
+              <Button size="sm" onClick={() => setRetry((n) => n + 1)}>
+                {t("重试")}
+              </Button>
+            }
+          >
+            {t("待办加载失败。")}
+          </Banner>
+        </div>
       ) : !data && loading ? (
-        <SkeletonList count={1} />
+        <div className="my-3">
+          <SkeletonList count={1} />
+        </div>
       ) : !items.length ? (
         <p className="my-4 px-1 text-sm text-[var(--text-muted)]">
           {t(done ? "暂无已完成事项" : status === "other" ? "暂无其他记录" : "暂无待办")}
@@ -175,9 +179,10 @@ export function TaskPanel({
                 <button
                   type="button"
                   title={item.text}
-                  onClick={() =>
-                    item.fact_id ? navigateTo(factHash(item.fact_id)) : void onOpenMemory(item.memory_id!)
-                  }
+                  onClick={() => {
+                    if (item.fact_id) navigateTo(factHash(item.fact_id));
+                    else if (item.memory_id) void onOpenMemory(item.memory_id);
+                  }}
                   className="min-w-0 flex-1 basis-40 cursor-pointer text-left hover:text-[var(--accent-fg)]"
                 >
                   <span className="block wrap-anywhere text-sm font-medium leading-relaxed">{item.title}</span>
@@ -210,9 +215,9 @@ export function TaskPanel({
                     type="button"
                     disabled={busy.has(item.id)}
                     onClick={() => void toggle(item)}
-                    className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-full bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent)] hover:text-white disabled:opacity-50"
+                    className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-full bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent)] hover:text-[var(--accent-contrast)] disabled:opacity-50"
                   >
-                    {done ? <RotateCcw className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+                    {done ? <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />}
                     {t(done ? "重新打开" : "已办")}
                   </button>
                   <HideMemoryButton id={item.id} label={item.text} />

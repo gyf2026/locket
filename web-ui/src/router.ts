@@ -261,9 +261,12 @@ export function consoleFeatureModule(route: ParsedRoute): ConsoleFeatureModule {
   return "models";
 }
 
+let lastNavWasPush = false;
+
 export function navigateTo(hash: string): void {
   const target = hash.startsWith("#") ? hash : `#${hash}`;
   if (window.location.hash !== target) {
+    lastNavWasPush = true;
     window.location.hash = target;
   }
 }
@@ -286,7 +289,12 @@ export function useHashRoute(): ParsedRoute {
   const positions = useRef(new Map<string, number>());
 
   useEffect(() => {
+    let cleanupScrollWatch: (() => void) | null = null;
     const sync = () => {
+      cleanupScrollWatch?.();
+      cleanupScrollWatch = null;
+      const isPush = lastNavWasPush;
+      lastNavWasPush = false;
       const redirect = resolveLegacyHash(window.location.hash);
       if (redirect && window.location.hash !== redirect) {
         window.history.replaceState(null, "", redirect);
@@ -298,17 +306,29 @@ export function useHashRoute(): ParsedRoute {
         saved.set(previous.current, window.scrollY);
         if (saved.size > 80) saved.delete(saved.keys().next().value!);
         previous.current = next.hash;
-        const y = saved.get(next.hash);
+        const y = isPush ? undefined : saved.get(next.hash);
         if (y !== undefined || scrollKeyRef.current !== key || next.params.has("id")) {
           window.scrollTo(0, 0);
           if (y) {
             const observer = new ResizeObserver(() => {
-              if (previous.current !== next.hash) return observer.disconnect();
+              if (previous.current !== next.hash) return cleanup();
               window.scrollTo(0, y);
-              if (Math.abs(window.scrollY - y) < 2) observer.disconnect();
+              if (Math.abs(window.scrollY - y) < 2) cleanup();
             });
+            const timer = window.setTimeout(() => cleanup(), 1800);
+            const onUserInput = () => cleanup();
+            const cleanup = () => {
+              observer.disconnect();
+              window.clearTimeout(timer);
+              window.removeEventListener("wheel", onUserInput);
+              window.removeEventListener("touchstart", onUserInput);
+              window.removeEventListener("keydown", onUserInput);
+            };
+            window.addEventListener("wheel", onUserInput, { passive: true, once: true });
+            window.addEventListener("touchstart", onUserInput, { passive: true, once: true });
+            window.addEventListener("keydown", onUserInput, { passive: true, once: true });
             observer.observe(document.body);
-            window.setTimeout(() => observer.disconnect(), 1800);
+            cleanupScrollWatch = cleanup;
           }
         }
       }
@@ -317,7 +337,10 @@ export function useHashRoute(): ParsedRoute {
     };
     sync();
     window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    return () => {
+      cleanupScrollWatch?.();
+      window.removeEventListener("hashchange", sync);
+    };
   }, []);
 
   return route;

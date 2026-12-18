@@ -1,22 +1,7 @@
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowRight,
-  Download,
-  ExternalLink,
-  FileAudio,
-  FileText,
-  Laptop,
-  Loader2,
-  Mic,
-  Pause,
-  Play,
-  Radio,
-  Trash2,
-  Upload,
-  UserCheck,
-} from "lucide-react";
-import { UploadResult } from "../components/UploadResult";
+import { UserCheck, ArrowRight, Download, ExternalLink, FileAudio, FileText, Laptop, Loader2, Mic, Play, Radio, Trash2 } from "lucide-react";
+import { AudioLevelMeter } from "../components/AudioLevelMeter";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
@@ -26,17 +11,13 @@ import { CheckboxRow } from "../components/CheckboxRow";
 import { useConfirm } from "../components/ConfirmDialog";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
-import { Switch } from "../components/Switch";
 import { EmptyState } from "../components/EmptyState";
 import { useI18n } from "../i18n";
-import { apiBinary, apiGet, apiIngestFile, apiPost, apiVoiceRecordingBlobUrl } from "../lib/api";
+import { apiBinary, apiGet, apiPost, apiVoiceRecordingBlobUrl } from "../lib/api";
 import { recordPcm } from "../lib/audioRecorder";
-import { fmtTime, micStateLabel, parseNumber } from "../lib/format";
-import { useOptimistic } from "../lib/useOptimistic";
+import { fmtTime, parseNumber } from "../lib/format";
 import type {
   AsrDownloadStatus,
-  AudioDevice,
-  IngestResult,
   PendingVoiceprint,
   SettingsResponse,
   VoiceDeviceItem,
@@ -46,9 +27,9 @@ import type {
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
 import { useConsole } from "./ConsoleContext";
-import { micStateTone, modeBadge, useConsoleAction } from "./consoleHelpers";
+import { modeBadge, useConsoleAction } from "./consoleHelpers";
 
-type CaptureTab = "sources" | "asr" | "voice";
+type CaptureTab = "asr" | "voice";
 type VoiceSubTab = "enroll" | "samples" | "test";
 type EnrollSource = "desktop" | "hardware" | "transcript" | "browser" | "history";
 
@@ -100,7 +81,8 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
   const [recording, setRecording] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [remaining, setRemaining] = useState(seconds);
-  const [peak, setPeak] = useState(0);
+  const peakRef = useRef(0);
+  const lastRemRef = useRef(seconds);
   const [statusText, setStatusText] = useState("");
   const abortRef = useRef<AbortController | null>(null);
 
@@ -117,23 +99,28 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
     setRecording(true);
     setProcessing(false);
     setRemaining(seconds);
-    setPeak(0);
+    lastRemRef.current = seconds;
+    peakRef.current = 0;
     setStatusText(t("录音中… 还剩 {0} 秒", seconds));
 
     try {
       const buffer = await recordPcm(
         seconds,
         (elapsed, currentPeak) => {
-          setPeak(currentPeak);
-          setRemaining(Math.max(0, Math.ceil(seconds - elapsed)));
-          setStatusText(t("录音中… 还剩 {0} 秒", Math.max(0, Math.ceil(seconds - elapsed))));
+          peakRef.current = currentPeak;
+          const nextRemaining = Math.max(0, Math.ceil(seconds - elapsed));
+          if (nextRemaining !== lastRemRef.current) {
+            lastRemRef.current = nextRemaining;
+            setRemaining(nextRemaining);
+            setStatusText(t("录音中… 还剩 {0} 秒", nextRemaining));
+          }
         },
         controller.signal,
         t("这个浏览器不能录音。请在电脑上用 http://localhost 打开管理后台,或通过 HTTPS 访问。"),
       );
       if (abortRef.current !== controller) return;
       setRecording(false);
-      setPeak(0);
+      peakRef.current = 0;
       setProcessing(true);
       setStatusText(t("正在处理声纹…"));
       await onRecorded(buffer, setStatusText);
@@ -152,7 +139,7 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
         abortRef.current = null;
         setRecording(false);
         setProcessing(false);
-        setPeak(0);
+        peakRef.current = 0;
       }
     }
   };
@@ -174,7 +161,7 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
         >
           {t("提前结束")}
         </Button>
-        <progress className="lk-progress w-40" max={1} value={peak} aria-label={t("音量")} />
+        <AudioLevelMeter levelRef={peakRef} active={recording} ariaLabel={t("音量")} className="w-40" />
         {recording && (
           <span className="text-xs tabular-nums text-[var(--text-muted)]">
             {remaining}s
@@ -192,26 +179,16 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   const { t, tb, te, lang } = useI18n();
   const { isOwner } = useConsole();
   const confirm = useConfirm();
-  const { toast, showError } = useToast();
+  const { toast } = useToast();
   const act = useConsoleAction(live);
 
 
 
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
-  const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
   const [voiceFailed, setVoiceFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
-
-  // Sources form state
-  const [selectedDevice, setSelectedDevice] = useState("");
-  const [mergeEnabled, setMergeEnabled] = useState(false);
-  const [mergeThreshold, setMergeThreshold] = useState("0.6");
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [uploadResult, setUploadResult] = useState<IngestResult | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // ASR form state (preserved even while live.asrDownloads updates)
   const [asrModel, setAsrModel] = useState("");
@@ -226,15 +203,13 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   const [cloudKey, setCloudKey] = useState("");
   const [cloudConsent, setCloudConsent] = useState(false);
   const asrInitializedRef = useRef(false);
-  // 表单回写标记：首次加载写一次；本表单保存成功后再同步一次；其余刷新不覆盖未保存的输入。
-  const sourcesInitRef = useRef(false);
-  const sourcesSyncRef = useRef(false);
   const thresholdInitRef = useRef(false);
 
 
   // 推荐模型:输入语言时防抖 250ms，并用序号丢弃过期响应，避免每敲一个字符发一次请求。
   const recommendSeqRef = useRef(0);
   useEffect(() => {
+    if (activeTab !== "asr") return;
     const trimmed = asrLang.trim().toLowerCase();
     const language = otherLangMode && !trimmed ? "other" : trimmed;
     const seq = ++recommendSeqRef.current;
@@ -251,7 +226,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
         });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [asrLang, otherLangMode]);
+  }, [activeTab, asrLang, otherLangMode]);
 
   // Voice form state
   const [voiceTab, setVoiceTab] = useState<VoiceSubTab>("enroll");
@@ -283,21 +258,11 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, devRes, v] = await Promise.all([
+      const [s, v] = await Promise.all([
         apiGet<SettingsResponse>("/api/admin/settings"),
-        apiGet<{ items: AudioDevice[] }>("/api/admin/audio/devices").catch(() => ({ items: [] })),
-        apiGet<VoiceStatus>("/api/admin/voice").catch(() => null),
+        activeTab === "voice" ? apiGet<VoiceStatus>("/api/admin/voice").catch(() => null) : Promise.resolve(null),
       ]);
       setSettings(s);
-      setDevices(devRes.items ?? []);
-      // 收音设置表单：只在首次加载和本表单保存成功后回写，避免覆盖用户还没保存的输入。
-      if (!sourcesInitRef.current || sourcesSyncRef.current) {
-        sourcesInitRef.current = true;
-        sourcesSyncRef.current = false;
-        setSelectedDevice(s.sources.mic.device || "");
-        setMergeEnabled(s.sources.merge.enabled);
-        setMergeThreshold(String(s.sources.merge.min_similarity));
-      }
 
       if (!asrInitializedRef.current) {
         asrInitializedRef.current = true;
@@ -320,17 +285,19 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
         setCloudConsent(Boolean(s.asr.cloud.consent));
       }
 
-      if (v) {
-        setVoice(v);
-        setVoiceFailed(false);
-        // 阈值输入框同理：只在首次拿到声纹状态时回写，之后由保存操作自己维护。
-        if (!thresholdInitRef.current) {
-          thresholdInitRef.current = true;
-          setThresholdInput(String(v.threshold));
-          setSavedThreshold(v.threshold);
+      if (activeTab === "voice") {
+        if (v) {
+          setVoice(v);
+          setVoiceFailed(false);
+          // 阈值输入框同理：只在首次拿到声纹状态时回写，之后由保存操作自己维护。
+          if (!thresholdInitRef.current) {
+            thresholdInitRef.current = true;
+            setThresholdInput(String(v.threshold));
+            setSavedThreshold(v.threshold);
+          }
+        } else {
+          setVoiceFailed(true);
         }
-      } else {
-        setVoiceFailed(true);
       }
       setLoadFailed(false);
     } catch {
@@ -338,7 +305,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeTab]);
 
   useEffect(() => {
     void loadData();
@@ -415,11 +382,6 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
     };
   }, [clearAudioPreview]);
 
-  // 乐观值：开关点下去立刻生效，真实状态追上后自动清掉；请求失败时传 null 回滚。
-  const [micState, setMicState] = useOptimistic(live.status?.mic?.state ?? settings?.sources.mic.status?.state);
-  const [micEnabled, setMicEnabled] = useOptimistic(Boolean(settings?.sources.mic.enabled));
-  const [micAutoStart, setMicAutoStart] = useOptimistic(Boolean(settings?.sources.mic.auto_start));
-
   if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
   if (loading && !settings) {
@@ -434,8 +396,6 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
 
   if (!settings) return null;
 
-  const mic = settings.sources.mic;
-  const micStatus = live.status?.mic ?? mic.status;
   const deviceRecordings = voice?.recordings.filter((recording) => recording.source === voiceDevice) ?? [];
   const selectedRecordings = deviceRecordings.filter((recording) => selectedRecordingIds.includes(recording.id));
   const selectedSeconds = selectedRecordings.reduce((total, recording) => total + recording.duration_s, 0);
@@ -481,74 +441,6 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   const currentAsrModelLabel = settings.asr.model
     ? settings.asr.models.find((m) => m.name === settings.asr.model)?.label || settings.asr.model
     : "";
-
-  // Handlers: Sources
-  const handleToggleMic = async (enabled: boolean) => {
-    setMicEnabled(enabled);
-    const res = await act(() => apiPost("/api/admin/mic", { enabled }));
-    if (res === null) setMicEnabled(null);
-    else await loadData();
-  };
-
-  const handleToggleMicAutoStart = async (autoStart: boolean) => {
-    setMicAutoStart(autoStart);
-    const res = await act(() => apiPost("/api/admin/mic", { auto_start: autoStart }));
-    if (res === null) setMicAutoStart(null);
-    else await loadData();
-  };
-
-  const handleApplyDevice = async () => {
-    const res = await act(() => apiPost("/api/admin/mic", { device: selectedDevice }), t("已切换输入设备"));
-    if (res === null) return;
-    // 保存成功后才用服务端值回写表单。
-    sourcesSyncRef.current = true;
-    await loadData();
-  };
-
-  const handleToggleMicPause = async (paused: boolean) => {
-    setMicState(paused ? "paused" : "listening");
-    const res = await act(() => apiPost("/api/admin/listening", { paused, source: "mic" }));
-    if (res === null) setMicState(null);
-    else await loadData();
-  };
-
-  const handleSaveMerge = async (nextEnabled = mergeEnabled) => {
-    const similarity = parseNumber(mergeThreshold);
-    if (similarity === null) {
-      toast(t("请输入有效的数字"), true);
-      return;
-    }
-    const res = await act(
-      () =>
-        apiPost("/api/admin/merge", {
-          enabled: nextEnabled,
-          min_similarity: similarity,
-        }),
-      t("已保存"),
-    );
-    if (res === null) return;
-    sourcesSyncRef.current = true;
-    await loadData();
-  };
-
-
-
-  const handleUploadAudio = async () => {
-    if (!uploadFile) return;
-    setUploading(true);
-    setUploadResult(null);
-    try {
-      const res = await apiIngestFile(uploadFile);
-      setUploadResult(res);
-      setUploadFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      await live.refreshNow();
-    } catch (err) {
-      showError(err);
-    } finally {
-      setUploading(false);
-    }
-  };
 
   // Handlers: ASR
   const handleSelectLocalAsr = async (targetModel = asrModel) => {
@@ -717,6 +609,14 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   };
 
   const handleDismissPending = async (pendingId: number) => {
+    if (pendingBusyId !== null) return;
+    const ok = await confirm({
+      title: t("忽略待确认声纹"),
+      message: t("忽略这段待确认声纹样本？忽略后将不再匹配该说话人。"),
+      confirmLabel: t("忽略"),
+      danger: true,
+    });
+    if (!ok) return;
     setPendingBusyId(pendingId);
     try {
       const updated = await act(
@@ -766,179 +666,6 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
 
   return (
     <div className="space-y-4">
-      {/* TAB 1: SOURCES */}
-      {activeTab === "sources" && (
-        <div className="space-y-4">
-          <Card
-            title={t("电脑麦克风(主要输入)")}
-            actions={
-              micState === "listening" ? (
-                <Button size="sm" onClick={() => handleToggleMicPause(true)}>
-                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("暂停麦克风")}</span>
-                </Button>
-              ) : micState === "paused" ? (
-                <Button size="sm" variant="primary" onClick={() => handleToggleMicPause(false)}>
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("恢复麦克风")}</span>
-                </Button>
-              ) : undefined
-            }
-          >
-            <div className="space-y-3">
-              {settings.in_container && (
-                <Banner tone="warn">
-                  {t("在容器里运行时无法使用电脑麦克风,请用流式接入或音频文件。")}
-                </Banner>
-              )}
-
-              {micStatus?.state === "local_client" && (
-                <Banner tone="info">
-                  {t("已启用本地客户端（{0}），后台内置麦克风已自动关闭，默认使用桌面客户端录音。如需恢复后台内置麦克风，请在「设备列表」移除本地客户端。", micStatus.local_client || "")}
-                </Banner>
-              )}
-
-              <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-sm">
-                <dt className="text-[var(--text-muted)]">{t("状态")}</dt>
-                <dd className="m-0">
-                  {micStatus?.state ? (
-                    <Badge tone={micStateTone(micState ?? micStatus.state)}>
-                      {micStateLabel(micState ?? micStatus.state, t)}
-                    </Badge>
-                  ) : (
-                    "—"
-                  )}
-                </dd>
-                <dt className="text-[var(--text-muted)]">{t("说明")}</dt>
-                <dd className="m-0 text-xs self-center text-[var(--text-muted)]">
-                  {micStatus?.error ? tb(micStatus.error) : t("无")}
-                </dd>
-              </dl>
-
-              {Number(micStatus?.dropped_seconds ?? 0) > 0 && (
-                <Banner tone="warn" className="text-xs">
-                  {t(
-                    "本次运行已丢弃约 {0} 秒音频（转写跟不上采集），期间的记忆可能不完整。",
-                    String(micStatus?.dropped_seconds),
-                  )}
-                </Banner>
-              )}
-
-              <Switch
-                disabled={micState === "local_client"}
-                checked={micState === "local_client" ? false : micEnabled}
-                onChange={handleToggleMic}
-                label={t("启用电脑麦克风(写入配置,下次启动仍然有效)")}
-              />
-
-              <Switch
-                disabled={!micEnabled || micState === "local_client"}
-                checked={micAutoStart}
-                onChange={handleToggleMicAutoStart}
-                label={t("启动服务时自动开始监听（默认关闭，避免启动即占用麦克风或蓝牙听筒）")}
-              />
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label={t("音频输入设备")}
-                  className="lk-input min-w-60 text-sm"
-                  disabled={micStatus?.state === "local_client"}
-                  value={selectedDevice}
-                  onChange={(e) => setSelectedDevice(e.target.value)}
-                >
-                  <option value="">{t("系统默认输入设备")}</option>
-                  {devices.map((d) => {
-                    const val = d.value || d.name;
-                    return (
-                      <option key={val} value={val}>
-                        {d.name}
-                        {d.default ? t("(默认)") : ""}
-                      </option>
-                    );
-                  })}
-                </select>
-                <Button disabled={micStatus?.state === "local_client"} onClick={handleApplyDevice}>{t("使用这个设备")}</Button>
-              </div>
-
-              <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
-                {t(
-                  "暂停会关闭音频流,系统的麦克风指示灯和蓝牙听筒占用随之解除;默认启动服务时保持待命不自动监听,需要时点右上角「恢复麦克风」或勾选上方自动监听。macOS 第一次使用时会请求麦克风权限。",
-                )}
-              </p>
-            </div>
-          </Card>
-
-          <Card
-            title={t("多个输入源同时收音")}
-            subtitle={t(
-              "几个输入源可以同时记录。如果同一段话被多个来源听到(时间重叠、文字高度相似),只保留较完整的一份,并在原始转写里标出还被谁听到;重复的那份转写和录音原件会被删除。",
-            )}
-          >
-            <div className="space-y-3">
-              <Switch
-                checked={mergeEnabled}
-                onChange={(checked) => {
-                  setMergeEnabled(checked);
-                  void handleSaveMerge(checked);
-                }}
-                label={t("合并重复的转写")}
-              />
-
-              <div className="flex flex-wrap items-center gap-2.5 text-sm">
-                <label className="inline-flex items-center gap-2">
-                  <span>{t("相似度阈值")}</span>
-                  <input
-                    type="number"
-                    min={0.3}
-                    max={0.95}
-                    step={0.05}
-                    className="lk-input w-24 text-sm tabular-nums"
-                    value={mergeThreshold}
-                    onChange={(e) => setMergeThreshold(e.target.value)}
-                  />
-                </label>
-                <Button onClick={() => handleSaveMerge(mergeEnabled)}>{t("保存")}</Button>
-                <span className="text-xs text-[var(--text-muted)]">
-                  {t("越高越严格(0.3 到 0.95),默认 0.6。")}
-                </span>
-              </div>
-            </div>
-          </Card>
-
-          <Card
-            title={
-              <span className="flex items-center gap-1.5">
-                <FileAudio className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-                <span>{t("上传音频文件")}</span>
-              </span>
-            }
-            subtitle={t("支持 .wav、.mp3、.m4a、.ogg、.flac、.webm、.mp4、.aac，最大 50 MB。")}
-          >
-            <div className="flex flex-wrap items-center gap-3">
-              <input
-                disabled={uploading}
-                ref={fileInputRef}
-                type="file"
-                accept=".wav,.mp3,.m4a,.ogg,.flac,.webm,.mp4,.aac,audio/*"
-                className="text-sm"
-                onChange={(e) => {
-                  setUploadFile(e.target.files?.[0] ?? null);
-                  setUploadResult(null);
-                }}
-              />
-              <Button
-                variant="primary"
-                disabled={!uploadFile || uploading}
-                onClick={handleUploadAudio}
-              >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{uploading ? t("上传中…") : t("上传并转写")}</span>
-              </Button>
-            </div>
-            {uploadResult && <div className="mt-3"><UploadResult result={uploadResult} /></div>}
-          </Card>
-        </div>
-      )}
 
       {/* TAB 2: ASR */}
       {activeTab === "asr" && (

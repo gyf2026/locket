@@ -1,5 +1,5 @@
 import { TranscriptReading } from "./TranscriptReading";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CheckSquare, History, Loader2, MessageSquareText, Pencil, RotateCcw, Sparkles, UserCheck } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge } from "../components/Badge";
@@ -72,9 +72,12 @@ export function MemoryInspectorDrawer({
   const [savingEdit, setSavingEdit] = useState(false);
 
   // History tab state
+  const formId = useId();
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<MemoryEditEntry[]>([]);
   const [revertingId, setRevertingId] = useState<number | null>(null);
+  const confirmingCloseRef = useRef(false);
 
   // 关闭前确认未保存的修改
   const editDirty = useMemo(() => {
@@ -95,14 +98,20 @@ export function MemoryInspectorDrawer({
   }, [item, title, body, decisions, myTodos, theirCommitments, whereField, nextSteps, topics, people, reason, correctNote]);
 
   const requestClose = async () => {
+    if (correcting || savingEdit || confirmingCloseRef.current) return;
     if (editDirty) {
-      const ok = await confirm({
-        title: t("放弃未保存的修改？"),
-        message: t("关闭后这些修改不会保存。"),
-        confirmLabel: t("放弃修改"),
-        danger: true,
-      });
-      if (!ok) return;
+      confirmingCloseRef.current = true;
+      try {
+        const ok = await confirm({
+          title: t("放弃未保存的修改？"),
+          message: t("关闭后这些修改不会保存。"),
+          confirmLabel: t("放弃修改"),
+          danger: true,
+        });
+        if (!ok) return;
+      } finally {
+        confirmingCloseRef.current = false;
+      }
     }
     onClose();
   };
@@ -171,6 +180,7 @@ export function MemoryInspectorDrawer({
   const loadHistory = useCallback(async (memoryId: string) => {
     const seq = ++loadSeq.current;
     setHistoryLoading(true);
+    setHistoryError(false);
     try {
       const res = await apiGet<{ history: MemoryEditEntry[] }>(
         `/api/admin/memories/history?${new URLSearchParams({ id: memoryId })}`,
@@ -179,6 +189,7 @@ export function MemoryInspectorDrawer({
       setHistoryEntries(res.history || []);
     } catch (err) {
       if (seq !== loadSeq.current) return;
+      setHistoryError(true);
       showError(err);
       setHistoryEntries([]);
     } finally {
@@ -361,7 +372,7 @@ export function MemoryInspectorDrawer({
   };
 
   const handleRevert = async (editId: number) => {
-    if (!item) return;
+    if (!item || revertingId !== null) return;
     const ok = await confirm({
       title: t("恢复到修改前"),
       message: t("恢复到这次修改之前的内容?当前内容会进入修改历史。"),
@@ -388,6 +399,7 @@ export function MemoryInspectorDrawer({
   return (
     <Drawer
       open={item !== null}
+      closeOnEscape={!correcting && !savingEdit}
       onClose={requestClose}
       widthClass="max-w-2xl"
       title={
@@ -409,7 +421,7 @@ export function MemoryInspectorDrawer({
         // 页脚常驻：没有操作按钮的页签也渲染一个「关闭」，内容区高度不随页签跳动。
         item && activeTab === "correct" ? (
           <>
-            <Button onClick={requestClose}>{t("取消")}</Button>
+            <Button disabled={correcting} onClick={requestClose}>{t("取消")}</Button>
             <Button
               type="submit"
               form="lk-inspector-correct"
@@ -422,12 +434,12 @@ export function MemoryInspectorDrawer({
           </>
         ) : item && activeTab === "edit" ? (
           <>
-            <Button onClick={requestClose}>{t("取消")}</Button>
+            <Button disabled={savingEdit} onClick={requestClose}>{t("取消")}</Button>
             <Button
               type="submit"
               form="lk-inspector-edit"
               variant="primary"
-              disabled={savingEdit || !body.trim()}
+              disabled={savingEdit || !body.trim() || !editDirty}
             >
               <span>{savingEdit ? t("正在保存…") : t("保存")}</span>
             </Button>
@@ -442,17 +454,21 @@ export function MemoryInspectorDrawer({
           {singleSegment ? <div className="space-y-3">
             <TranscriptReading key={item.id} segment={item} />
             {item.has_audio && <AudioPlayer segmentId={item.id} />}
-          </div> : <SegmentedControl
-            value={activeTab}
-            onChange={onTabChange}
-            options={tabOptions}
-            size="sm"
-            ariaLabel={t("记忆详情")}
-          />}
+          </div> : (
+            <div className="max-w-full overflow-x-auto lk-nav-scroll">
+              <SegmentedControl
+                value={activeTab}
+                onChange={onTabChange}
+                options={tabOptions}
+                size="sm"
+                ariaLabel={t("记忆详情")}
+              />
+            </div>
+          )}
 
           {/* Tab 1: Transcript */}
           {activeTab === "transcript" && hasTranscript && (
-            <div className="space-y-3">
+            <div role="tabpanel" className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-[var(--text-muted)]">
                   {t("整理后文字记录")} · {transcript.length} · {transcript.some(s => s.original_text)
@@ -616,7 +632,7 @@ export function MemoryInspectorDrawer({
 
           {/* Tab 2: Natural-language correction */}
           {activeTab === "correct" && (
-            <form id="lk-inspector-correct" onSubmit={handleCorrectSubmit} className="space-y-4">
+            <form id="lk-inspector-correct" role="tabpanel" onSubmit={handleCorrectSubmit} className="space-y-4">
               <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/45 p-3 text-xs leading-relaxed text-[var(--text-muted)]">
                 {(item.source_kind === "agent" ? item.display_title : item.title) &&
                   <div className="font-medium text-[var(--text-primary)]">
@@ -628,10 +644,11 @@ export function MemoryInspectorDrawer({
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-sm font-medium text-[var(--text-primary)]">
+                <label htmlFor={`${formId}-correct`} className="block text-sm font-medium text-[var(--text-primary)]">
                   {t("纠正")}
                 </label>
                 <textarea
+                  id={`${formId}-correct`}
                   rows={4}
                   maxLength={1000}
                   value={correctNote}
@@ -646,10 +663,11 @@ export function MemoryInspectorDrawer({
 
           {/* Tab 3: Structured edit */}
           {activeTab === "edit" && (
-            <form id="lk-inspector-edit" onSubmit={handleEditSubmit} className="space-y-3.5">
+            <form id="lk-inspector-edit" role="tabpanel" onSubmit={handleEditSubmit} className="space-y-3.5">
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-[var(--text-muted)]">{t("标题")}</label>
+                <label htmlFor={`${formId}-title`} className="block text-xs font-medium text-[var(--text-muted)]">{t("标题")}</label>
                 <input
+                  id={`${formId}-title`}
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
@@ -658,8 +676,9 @@ export function MemoryInspectorDrawer({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-[var(--text-muted)]">{t("正文")}</label>
+                <label htmlFor={`${formId}-body`} className="block text-xs font-medium text-[var(--text-muted)]">{t("正文")}</label>
                 <textarea
+                  id={`${formId}-body`}
                   rows={5}
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
@@ -670,10 +689,11 @@ export function MemoryInspectorDrawer({
               {(item.kind === "conversation" || item.kind === "summary") && (
                 <>
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                    <label htmlFor={`${formId}-decisions`} className="block text-xs font-medium text-[var(--text-muted)]">
                       {t("决定")}
                     </label>
                     <textarea
+                      id={`${formId}-decisions`}
                       rows={2}
                       value={decisions}
                       onChange={(e) => setDecisions(e.target.value)}
@@ -682,10 +702,11 @@ export function MemoryInspectorDrawer({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                    <label htmlFor={`${formId}-todos`} className="block text-xs font-medium text-[var(--text-muted)]">
                       {t("我的待办")}
                     </label>
                     <textarea
+                      id={`${formId}-todos`}
                       rows={2}
                       value={myTodos}
                       onChange={(e) => setMyTodos(e.target.value)}
@@ -694,10 +715,11 @@ export function MemoryInspectorDrawer({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                    <label htmlFor={`${formId}-commitments`} className="block text-xs font-medium text-[var(--text-muted)]">
                       {t("对方答应")}
                     </label>
                     <textarea
+                      id={`${formId}-commitments`}
                       rows={2}
                       value={theirCommitments}
                       onChange={(e) => setTheirCommitments(e.target.value)}
@@ -711,10 +733,11 @@ export function MemoryInspectorDrawer({
               {item.kind === "activity" && (
                 <>
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                    <label htmlFor={`${formId}-where`} className="block text-xs font-medium text-[var(--text-muted)]">
                       {t("在哪里接着做")}
                     </label>
                     <input
+                      id={`${formId}-where`}
                       type="text"
                       value={whereField}
                       onChange={(e) => setWhereField(e.target.value)}
@@ -723,10 +746,11 @@ export function MemoryInspectorDrawer({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-[var(--text-muted)]">
+                    <label htmlFor={`${formId}-next`} className="block text-xs font-medium text-[var(--text-muted)]">
                       {t("下一步")}
                     </label>
                     <textarea
+                      id={`${formId}-next`}
                       rows={2}
                       value={nextSteps}
                       onChange={(e) => setNextSteps(e.target.value)}
@@ -739,8 +763,9 @@ export function MemoryInspectorDrawer({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
-                  <label className="block text-xs font-medium text-[var(--text-muted)]">{t("主题")}</label>
+                  <label htmlFor={`${formId}-topics`} className="block text-xs font-medium text-[var(--text-muted)]">{t("主题")}</label>
                   <input
+                    id={`${formId}-topics`}
                     type="text"
                     value={topics}
                     onChange={(e) => setTopics(e.target.value)}
@@ -749,8 +774,9 @@ export function MemoryInspectorDrawer({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-xs font-medium text-[var(--text-muted)]">{t("人物")}</label>
+                  <label htmlFor={`${formId}-people`} className="block text-xs font-medium text-[var(--text-muted)]">{t("人物")}</label>
                   <input
+                    id={`${formId}-people`}
                     type="text"
                     value={people}
                     onChange={(e) => setPeople(e.target.value)}
@@ -761,8 +787,9 @@ export function MemoryInspectorDrawer({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-[var(--text-muted)]">{t("理由")}</label>
+                <label htmlFor={`${formId}-reason`} className="block text-xs font-medium text-[var(--text-muted)]">{t("理由")}</label>
                 <input
+                  id={`${formId}-reason`}
                   type="text"
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
@@ -776,12 +803,23 @@ export function MemoryInspectorDrawer({
 
           {/* Tab 4: Edit history */}
           {activeTab === "history" && (
-            <div className="space-y-3">
+            <div role="tabpanel" className="space-y-3">
               {historyLoading ? (
                 <div className="flex items-center gap-2 py-8 text-sm text-[var(--text-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
                   <span>{t("加载中…")}</span>
                 </div>
+              ) : historyError ? (
+                <Banner
+                  tone="warn"
+                  actions={
+                    <Button size="sm" onClick={() => item && void loadHistory(item.id)}>
+                      {t("重试")}
+                    </Button>
+                  }
+                >
+                  {t("修改历史加载失败")}
+                </Banner>
               ) : historyEntries.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-[var(--border-hairline)] p-6 text-center text-sm text-[var(--text-muted)]">
                   {t("没有修改记录。")}
@@ -800,7 +838,7 @@ export function MemoryInspectorDrawer({
                         </div>
                         <Button
                           size="sm"
-                          disabled={revertingId === entry.id}
+                          disabled={revertingId !== null}
                           onClick={() => handleRevert(entry.id)}
                         >
                           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />

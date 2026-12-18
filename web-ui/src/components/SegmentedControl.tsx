@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useId } from "react";
+import { m } from "motion/react";
+import { SPRING_PILL } from "../lib/motion";
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -28,6 +30,7 @@ export function SegmentedControl<T extends string>({
   className = "",
   role = "tablist",
 }: SegmentedControlProps<T>) {
+  const pillId = useId();
   const padClass = size === "sm" ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm";
   const isTabs = role === "tablist";
 
@@ -66,13 +69,21 @@ export function SegmentedControl<T extends string>({
             aria-pressed={isTabs ? undefined : active}
             tabIndex={isTabs && !active ? -1 : undefined}
             onClick={() => onChange(opt.value)}
-            className={`inline-flex items-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer ${padClass} ${
+            className={`relative inline-flex items-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer ${padClass} ${
               active
-                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs"
-                : "text-[var(--text-muted)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]"
+                ? "text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {opt.label}
+            {active && (
+              <m.span
+                layoutId={`seg-${pillId}`}
+                transition={SPRING_PILL}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-md bg-[var(--bg-elevated)] shadow-xs"
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-1.5">{opt.label}</span>
           </button>
         );
       })}

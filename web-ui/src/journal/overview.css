@@ -28,7 +28,8 @@
   padding: 0;
   border-radius: 1rem;
   border-color: color-mix(in srgb, var(--ink) 9%, var(--border-hairline));
-  box-shadow: 0 3px 12px rgb(26 43 39 / 5%), var(--shadow-sm);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 180ms ease, border-color 180ms ease;
 }
 
 .overview-grid header {

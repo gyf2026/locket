@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Loader2, PenLine } from "lucide-react";
 import { Button } from "../components/Button";
+import { useConfirm } from "../components/ConfirmDialog";
 import { Modal } from "../components/Modal";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { useToast } from "../components/Toast";
@@ -20,6 +21,7 @@ const QUICK_TYPES = ["note", "todo", "decision", "progress", "blocker", "prefere
 
 export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps) {
   const { t } = useI18n();
+  const confirm = useConfirm();
   const { toast, showError } = useToast();
 
   const [mode, setMode] = useState<NoteMode>("fact");
@@ -43,6 +45,19 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
 
   const handleClose = () => {
     if (saving) return;
+    if (!receipt && (text.trim() || entities.trim() || dueAt.trim())) {
+      void confirm({
+        title: t("放弃未保存的修改？"),
+        message: t("关闭后这些修改不会保存。"),
+        confirmLabel: t("放弃修改"),
+        danger: true,
+      }).then((ok) => {
+        if (!ok) return;
+        resetForm();
+        onClose();
+      });
+      return;
+    }
     // 取消也要重置，下次打开不会带着上次填了一半的内容。
     resetForm();
     onClose();
@@ -86,6 +101,7 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
   return (
     <Modal
       open={open}
+      hideCloseButton={saving}
       onClose={handleClose}
       title={
         <span className="inline-flex items-center gap-2 font-editorial text-lg">

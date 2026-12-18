@@ -8,6 +8,7 @@ import { Banner } from "../components/Banner";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { Button } from "../components/Button";
 import { useViewActive } from "../components/KeepAlive";
+import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { fmtTime } from "../lib/format";
@@ -190,9 +191,13 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
         </header>
         {preview.length > 0 ? (
           <ul className="m-0 list-none p-0">{preview.map(renderItem)}</ul>
-        ) : <p className="m-0 px-4 py-4 text-sm text-[var(--text-muted)]">
-            {loadState === "loading" ? t("读取中…") : t(empty)}
-          </p>}
+        ) : loadState === "loading" ? (
+          <div className="px-4 py-3">
+            <SkeletonList count={3} />
+          </div>
+        ) : (
+          <p className="m-0 px-4 py-4 text-sm text-[var(--text-muted)]">{t(empty)}</p>
+        )}
       </section>
     );
   };

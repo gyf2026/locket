@@ -1,5 +1,5 @@
 import { useConsole } from "./ConsoleContext";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, Loader2, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
@@ -34,7 +34,13 @@ function actionsForLevel(level: GrantLevel): string[] {
   return [];
 }
 
-export function InputSourcesCard({ visible }: { visible: boolean }) {
+export function InputSourcesCard({
+  visible,
+  onImagesEnabledChange,
+}: {
+  visible: boolean;
+  onImagesEnabledChange?: (enabled: boolean | null) => void;
+}) {
   const { management } = useConsole();
   const { t, lang } = useI18n();
   const confirm = useConfirm();
@@ -45,7 +51,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
   const [loading, setLoading] = useState(true);
   const [pathInput, setPathInput] = useState("");
   const [registering, setRegistering] = useState(false);
-  const [busyRoot, setBusyRoot] = useState<string | null>(null);
+  const [busyRoot, setBusyRoot] = useState<{ id: string; action: "scan" | "toggle" | "remove" } | null>(null);
   const [busyGrantKey, setBusyGrantKey] = useState<string | null>(null);
   const [scanWarning, setScanWarning] = useState<{ path: string; files: number; errors: number } | null>(null);
 
@@ -57,12 +63,16 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
   const [confirmText, setConfirmText] = useState("");
   const [confirmTime, setConfirmTime] = useState("");
   const [savingConfirm, setSavingConfirm] = useState(false);
+  const eventsAbortRef = useRef<AbortController | null>(null);
+  const onImagesEnabledRef = useRef(onImagesEnabledChange);
+  onImagesEnabledRef.current = onImagesEnabledChange;
 
   const loadOverview = useCallback(async () => {
     try {
       const res = await apiGet<InputsOverviewResponse>("/api/admin/inputs");
       setRoots(res.roots ?? []);
       setAgents(res.agents ?? []);
+      onImagesEnabledRef.current?.(res.images_enabled ?? null);
     } catch (err) {
       showError(err);
     } finally {
@@ -75,22 +85,34 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
     void loadOverview();
   }, [visible, loadOverview]);
 
+  useEffect(() => {
+    return () => {
+      eventsAbortRef.current?.abort();
+    };
+  }, []);
+
   const [eventFailure, setEventFailure] = useState("");
   const loadRootEvents = useCallback(
     async (rootId: string) => {
+      eventsAbortRef.current?.abort();
+      const controller = new AbortController();
+      eventsAbortRef.current = controller;
       setEventsLoading(true);
       setEventFailure("");
       try {
         const res = await apiGet<InputRootEventsResponse>(
           `/api/admin/inputs/${encodeURIComponent(rootId)}/events?limit=20`,
+          controller.signal,
         );
+        if (controller.signal.aborted) return;
         setEventsMap((prev) => ({ ...prev, [rootId]: res.items ?? [] }));
         setPendingMap((prev) => ({ ...prev, [rootId]: res.pending_assets ?? [] }));
       } catch (err) {
+        if (controller.signal.aborted) return;
         setEventFailure(rootId);
         showError(err);
       } finally {
-        setEventsLoading(false);
+        if (!controller.signal.aborted) setEventsLoading(false);
       }
     },
     [showError],
@@ -113,7 +135,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
   };
 
   const handleScan = async (root: InputRootItem) => {
-    setBusyRoot(root.id);
+    setBusyRoot({ id: root.id, action: "scan" });
     setScanWarning(null);
     try {
       const res = await apiPost<{ files?: number; errors?: number }>(
@@ -140,7 +162,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
   };
 
   const handleToggle = async (root: InputRootItem) => {
-    setBusyRoot(root.id);
+    setBusyRoot({ id: root.id, action: "toggle" });
     try {
       await apiPost(`/api/admin/inputs/${encodeURIComponent(root.id)}/toggle`, {
         enabled: !root.enabled,
@@ -165,7 +187,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
       danger: true,
     });
     if (!ok) return;
-    setBusyRoot(root.id);
+    setBusyRoot({ id: root.id, action: "remove" });
     try {
       await apiDelete(`/api/admin/inputs/${encodeURIComponent(root.id)}`);
       if (expandedRoot === root.id) setExpandedRoot(null);
@@ -180,6 +202,7 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
   };
 
   const handleGrant = async (root: InputRootItem, agent: InputAgentOption, level: GrantLevel) => {
+    if (currentGrantLevel(root, agent.token_id) === level) return;
     const key = `${root.id}:${agent.token_id}`;
     setBusyGrantKey(key);
     try {
@@ -270,7 +293,8 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
               const isExpanded = expandedRoot === root.id;
               const events = eventsMap[root.id] ?? [];
               const pending = pendingMap[root.id] ?? [];
-              const rootBusy = busyRoot === root.id;
+              const rootBusy = busyRoot?.id === root.id;
+              const scanning = rootBusy && busyRoot?.action === "scan";
               return (
                 <div
                   key={root.id}
@@ -297,13 +321,13 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
                         disabled={rootBusy || !root.enabled}
                         onClick={() => void handleScan(root)}
                       >
-                        <RefreshCw className={`h-3 w-3 ${rootBusy ? "animate-spin" : ""}`} aria-hidden="true" />
+                        <RefreshCw className={`h-3 w-3 ${scanning ? "animate-spin" : ""}`} aria-hidden="true" />
                         <span>{t("扫描")}</span>
                       </Button>
                       <Button size="sm" disabled={rootBusy} onClick={() => void handleToggle(root)}>
                         {root.enabled ? t("暂停") : t("恢复")}
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => toggleExpandEvents(root.id)}>
+                      <Button size="sm" variant="ghost" aria-expanded={isExpanded} onClick={() => toggleExpandEvents(root.id)}>
                         {isExpanded ? (
                           <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                         ) : (
@@ -346,9 +370,9 @@ export function InputSourcesCard({ visible }: { visible: boolean }) {
                                       type="button"
                                       disabled={grantBusy}
                                       onClick={() => void handleGrant(root, agent, opt.level)}
-                                      className={`cursor-pointer rounded px-1.5 py-0.5 text-xs transition-colors ${
+                                      className={`cursor-pointer rounded px-2 py-1 text-xs transition-colors ${
                                         active
-                                          ? "bg-[var(--accent)] text-white font-medium"
+                                          ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
                                           : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                       }`}
                                     >

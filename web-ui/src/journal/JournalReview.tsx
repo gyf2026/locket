@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, ClipboardCheck, Users } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge } from "../components/Badge";
@@ -114,7 +114,7 @@ function ReviewFact({ item, history, busy, decide }: {
           {history ? t("查看依据与历史") : t("查看详情")}
         </a>
         {history && <Badge>{factStatus(item.state, t)}</Badge>}
-        {!history && <Button size="sm" variant="ghost" onClick={() => { setEditing(!editing); setDraft(item.statement); setName(originalName); }}>
+        {!history && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(!editing); setDraft(item.statement); setName(originalName); }}>
           {editing ? t("取消修改") : t("修改建议")}
         </Button>}
       </div>
@@ -243,10 +243,15 @@ export function JournalReview({ history, refreshSignal, onChange }: {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const scopeKeyRef = useRef(`${history}:${offset}`);
   useEffect(() => {
     if (!active) return;
     const abort = new AbortController();
-    setQueue(null);
+    const nextScope = `${history}:${offset}`;
+    if (scopeKeyRef.current !== nextScope) {
+      scopeKeyRef.current = nextScope;
+      setQueue(null);
+    }
     setFailed(false);
     void apiGet<Queue>(`/api/admin/context/review?history=${history ? "1" : "0"}&offset=${offset}`, abort.signal)
       .then((res) => { if (!abort.signal.aborted) setQueue(res); })
@@ -303,8 +308,8 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     { title: t("项目"), filter: (item: Fact) => projectTypes.has(item.type) },
   ];
   return <div className="space-y-6">
-    <header className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="text-2xl font-semibold">{t("需要确认")}</h1>
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
+      <h1 className="font-editorial text-2xl font-semibold">{t("需要确认")}</h1>
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl value={history ? "history" : "pending"} ariaLabel={t("建议状态")}
           options={[{ value: "pending", label: t("待确认") }, { value: "history", label: t("处理历史") }]}
@@ -330,11 +335,22 @@ export function JournalReview({ history, refreshSignal, onChange }: {
       <ReviewGroup title={t("项目合并建议")}>
         {projects.map((item) => <ReviewProject key={`${item.legacy ? "legacy" : "context"}:${item.id}`}
           item={item} history={history} busy={busy} decide={(action) => {
-            if (!item.legacy) void decide("/api/admin/context/review/project", { id: item.id, action });
-            else if (action === "undo") void decide("/api/admin/projects/merges/undo", { id: item.id });
-            else void decide("/api/admin/projects/merge_suggestions/resolve", {
-              id: item.id, action: action === "merge" ? "accept" : "dismiss",
-            });
+            void (async () => {
+              if (action === "merge" || action === "undo") {
+                const ok = await confirm({
+                  title: t(action === "undo" ? "确认撤销项目合并？" : "确认合并项目？"),
+                  message: t(action === "undo" ? "将撤销这次项目合并并恢复原来的两个项目。" : "将把两个项目合并，确认继续？"),
+                  confirmLabel: t(action === "undo" ? "撤销合并" : "确认合并"),
+                  danger: action === "undo",
+                });
+                if (!ok) return;
+              }
+              if (!item.legacy) await decide("/api/admin/context/review/project", { id: item.id, action });
+              else if (action === "undo") await decide("/api/admin/projects/merges/undo", { id: item.id });
+              else await decide("/api/admin/projects/merge_suggestions/resolve", {
+                id: item.id, action: action === "merge" ? "accept" : "dismiss",
+              });
+            })();
           }} />)}
       </ReviewGroup>
       {[...groups, { title: t("其他记录"), filter: (item: Fact) => !groups.some(({ filter }) => filter(item)) }]
@@ -342,19 +358,19 @@ export function JournalReview({ history, refreshSignal, onChange }: {
           {facts.filter(filter).map((item) => <ReviewFact key={item.id} item={item} history={history} busy={busy}
             decide={(action, statement, person_name) => void decide("/api/admin/context/confirm", { fact_id: item.id, action, statement, person_name })} />)}
         </ReviewGroup>)}
-      <ReviewPagination offset={offset} hasMore={queue.has_more} setOffset={setOffset} />
+      <ReviewPagination offset={offset} hasMore={queue.has_more} busy={busy} setOffset={setOffset} />
     </>}
   </div>;
 }
 
-function ReviewPagination({ offset, hasMore, setOffset }: {
-  offset: number; hasMore: boolean; setOffset: (value: number) => void;
+function ReviewPagination({ offset, hasMore, busy = false, setOffset }: {
+  offset: number; hasMore: boolean; busy?: boolean; setOffset: (value: number) => void;
 }) {
   const { t } = useI18n();
   if (!offset && !hasMore) return null;
   return <div className="flex justify-end gap-2">
-    <Button size="sm" disabled={!offset} onClick={() => setOffset(offset - 30)}>{t("上一页")}</Button>
-    <Button size="sm" disabled={!hasMore} onClick={() => setOffset(offset + 30)}>{t("下一页")}</Button>
+    <Button size="sm" disabled={busy || !offset} onClick={() => setOffset(Math.max(0, offset - 30))}>{t("上一页")}</Button>
+    <Button size="sm" disabled={busy || !hasMore} onClick={() => setOffset(offset + 30)}>{t("下一页")}</Button>
   </div>;
 }
 
@@ -366,11 +382,15 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
   const [data, setData] = useState<Pick<Queue, "facts" | "has_more"> | null>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const offsetRef = useRef(offset);
   useEffect(() => {
     if (!active) return;
     const abort = new AbortController();
     setFailed(false);
-    setData(null);
+    if (offsetRef.current !== offset) {
+      offsetRef.current = offset;
+      setData(null);
+    }
     void apiGet<Pick<Queue, "facts" | "has_more">>(`/api/admin/context/people?offset=${offset}`, abort.signal)
       .then((res) => { if (!abort.signal.aborted) setData(res); })
       .catch(() => { if (!abort.signal.aborted) setFailed(true); });
@@ -378,7 +398,7 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
   }, [active, offset, refreshSignal, retry]);
   const people = data?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
   return <div className="space-y-5">
-    <h1 className="text-2xl font-semibold">{t("人物")}</h1>
+    <h1 className="font-editorial border-b border-[var(--border-hairline)] pb-4 text-2xl font-semibold">{t("人物")}</h1>
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("人物记录加载失败。")}
     </Banner> : !data ? <SkeletonList count={2} /> :

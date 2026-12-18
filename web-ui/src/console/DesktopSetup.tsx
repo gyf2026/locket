@@ -338,7 +338,7 @@ export function DesktopSetup({ sourceNames, platform: fixedPlatform, access, onC
                   </p>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {conflict && <p role="alert" className="text-xs">{nameConflictMessage(lang)}</p>}
+                    {conflict && <p role="alert" className="text-xs text-[var(--bad-fg)]">{nameConflictMessage(lang)}</p>}
                     <Button type="submit" variant="primary" disabled={creating || conflict}>
                       <Link2 className="h-4 w-4" aria-hidden="true" />
                       {creating ? t("正在生成授权链接…") : t("生成一次性授权链接")}

@@ -34,7 +34,7 @@ export function OrganizeSettingsView({ route, live, onAuthenticated }: OrganizeS
   return (
     <div className="space-y-4">
       <header className="border-b border-[var(--border-hairline)] pb-3">
-        <h1 className="m-0 text-2xl font-semibold tracking-tight">{t("整理设置")}</h1>
+        <h1 className="font-editorial m-0 text-2xl font-semibold tracking-tight">{t("整理设置")}</h1>
       </header>
       <AdminSessionGate onAuthenticated={onAuthenticated}>
         <MaterialFailures ignored />
@@ -59,6 +59,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
   const [ignoreText, setIgnoreText] = useState("");
   const [gapMinutes, setGapMinutes] = useState("15");
   const [savingRules, setSavingRules] = useState(false);
+  const [disablingLlm, setDisablingLlm] = useState(false);
 
   const callbackSucceeded = route.params.get("openrouter") === "ok";
   useEffect(() => {
@@ -96,6 +97,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
   }, [loadData]);
 
   const handleDisableLlm = async () => {
+    if (disablingLlm) return;
     const ok = await confirm({
       title: t("停用大模型"),
       message: t("这也会停用网页与小智的记忆问答。录音和转写仍会继续保存。"),
@@ -103,8 +105,13 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
       danger: true,
     });
     if (!ok) return;
-    await act(() => apiPost("/api/admin/llm/disable", {}), t("已关闭"));
-    await loadData();
+    setDisablingLlm(true);
+    try {
+      await act(() => apiPost("/api/admin/llm/disable", {}), t("已关闭"));
+      await loadData();
+    } finally {
+      setDisablingLlm(false);
+    }
   };
 
   const handleQuickSwitch = async (providerId: string) => {
@@ -145,6 +152,10 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
       toast(t("请输入有效的数字"), true);
       return;
     }
+    if (gap < 5 || gap > 120) {
+      toast(t("整理间隔需在 5 到 120 分钟之间"), true);
+      return;
+    }
     setSavingRules(true);
     try {
       const vocab = splitTags(vocabText.replace(/\r?\n/g, ","));
@@ -165,7 +176,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
     }
   };
 
-  if (loadFailed) return <ConsoleLoadError retry={loadData} loading={loading} />;
+  if (loadFailed && !settings) return <ConsoleLoadError retry={loadData} loading={loading} />;
 
   if (!settings) {
     return (
@@ -196,7 +207,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
         title={t("记忆整理与问答模型")}
         actions={
           llm.enabled ? (
-            <Button variant="danger" size="sm" onClick={handleDisableLlm}>
+            <Button variant="danger" size="sm" disabled={disablingLlm || busySwitch !== null} onClick={handleDisableLlm}>
               <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("停用大模型")}</span>
             </Button>
@@ -208,11 +219,11 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
             <dt className="text-[var(--text-muted)]">{t("服务商")}</dt>
             <dd className="m-0 font-medium">{tb(currentPresetName)}</dd>
             <dt className="text-[var(--text-muted)]">{t("模型")}</dt>
-            <dd className="m-0 font-mono text-xs self-center">{llm.model}</dd>
+            <dd className="m-0 min-w-0 break-all font-mono text-xs self-center">{llm.model}</dd>
             <dt className="text-[var(--text-muted)]">{t("位置")}</dt>
             <dd className="m-0">{modeBadge(llm.is_local ? "local" : "cloud", t)}</dd>
             <dt className="text-[var(--text-muted)]">{t("密钥")}</dt>
-            <dd className="m-0 font-mono text-xs self-center text-[var(--text-muted)]">
+            <dd className="m-0 min-w-0 break-all font-mono text-xs self-center text-[var(--text-muted)]">
               {llm.key.set ? llm.key.hint : t("无")}
             </dd>
           </dl>

@@ -454,6 +454,11 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const [mergeLoading, setMergeLoading] = useState(false);
   const [mergeError, setMergeError] = useState(false);
   const [mergeBusyId, setMergeBusyId] = useState<number | null>(null);
+  const [mergeBusyAction, setMergeBusyAction] = useState<"confirm" | "reject" | null>(null);
+  const [busyFactIds, setBusyFactIds] = useState<Set<number>>(() => new Set());
+  const [busyEntityIds, setBusyEntityIds] = useState<Set<number>>(() => new Set());
+  const [loadingMoreReqs, setLoadingMoreReqs] = useState(false);
+  const [busyMetricIds, setBusyMetricIds] = useState<Set<number>>(() => new Set());
 
   // Add fact form
   const [showAdd, setShowAdd] = useState(false);
@@ -690,6 +695,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       if (!ok) return;
     }
     setMergeBusyId(candidate.id);
+    setMergeBusyAction(action);
     try {
       await apiPost<{ id: number; status: string }>(
         `/api/admin/context/merge_candidates/${candidate.id}/${action}`,
@@ -703,6 +709,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       showError(err);
     } finally {
       setMergeBusyId(null);
+      setMergeBusyAction(null);
     }
   };
 
@@ -756,6 +763,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
 
   // 输入框防抖：停手约 300ms 才把草稿提交成查询条件，敲字不再逐字符发请求。
   useEffect(() => {
+    if (tab !== "facts") return;
     const timer = window.setTimeout(() => {
       const next: FactsQuery = {
         factId: highlightFactId,
@@ -766,17 +774,24 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         states: stateFilter,
       };
       setFactsQuery((prev) => (sameFactsQuery(prev, next) ? prev : next));
+      syncUrl({
+        q: next.q || null,
+        entity: next.entity || null,
+        entity_id: next.entityId ? String(next.entityId) : null,
+      });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [queryText, entityInput, selectedEntityId, typeFilter, stateFilter, highlightFactId]);
+  }, [tab, queryText, entityInput, selectedEntityId, typeFilter, stateFilter, highlightFactId, syncUrl]);
 
   useEffect(() => {
+    if (tab !== "entities") return;
     const timer = window.setTimeout(() => {
       const next: EntitiesQuery = { kind: entityKindFilter, q: entitySearch.trim() };
       setEntitiesQuery((prev) => (prev.kind === next.kind && prev.q === next.q ? prev : next));
+      syncUrl({ q: next.q || null });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [entityKindFilter, entitySearch]);
+  }, [tab, entityKindFilter, entitySearch, syncUrl]);
 
   // 回车 / 点「查询」「刷新」：不等防抖，立刻按当前草稿拉一次。
   const submitFactsQuery = () => {
@@ -789,12 +804,18 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       states: stateFilter,
     };
     setFactsQuery((prev) => (sameFactsQuery(prev, next) ? prev : next));
+    syncUrl({
+      q: next.q || null,
+      entity: next.entity || null,
+      entity_id: next.entityId ? String(next.entityId) : null,
+    });
     setFactsReload((n) => n + 1);
   };
 
   const submitEntitiesQuery = () => {
     const next: EntitiesQuery = { kind: entityKindFilter, q: entitySearch.trim() };
     setEntitiesQuery((prev) => (prev.kind === next.kind && prev.q === next.q ? prev : next));
+    syncUrl({ q: next.q || null });
     setEntitiesReload((n) => n + 1);
   };
 
@@ -971,6 +992,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   };
 
   const handleConfirmFact = async (factId: number, action: "confirm" | "reject") => {
+    if (busyFactIds.has(factId)) return;
+    setBusyFactIds((prev) => new Set(prev).add(factId));
     try {
       await apiPost("/api/admin/context/confirm", { fact_id: factId, action });
       toast(action === "confirm" ? t("已确认") : t("已驳回"));
@@ -979,21 +1002,28 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       else await loadFacts(factsQueryRef.current, "", false, true);
     } catch (err) {
       showError(err);
+    } finally {
+      setBusyFactIds((prev) => { const n = new Set(prev); n.delete(factId); return n; });
     }
   };
 
   const handleMarkDone = async (fact: FactHit) => {
+    if (busyFactIds.has(fact.id)) return;
+    setBusyFactIds((prev) => new Set(prev).add(fact.id));
     try {
       await apiPost("/api/admin/context/fact/update", {
         fact_id: fact.id,
         state: "done",
         reason: t("网页标记完成"),
       });
+      toast(t("已标记为完成"));
       invalidateFactCache(fact.id);
       if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId, true);
       else await loadFacts(factsQueryRef.current, "", false, true);
     } catch (err) {
       showError(err);
+    } finally {
+      setBusyFactIds((prev) => { const n = new Set(prev); n.delete(fact.id); return n; });
     }
   };
 
@@ -1023,7 +1053,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       setEditingFactId(null);
       toast(t("事实已更新"));
       invalidateFactCache(fact.id);
-      await loadFacts(factsQueryRef.current, "", false, true);
+      if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId, true);
+      else await loadFacts(factsQueryRef.current, "", false, true);
     } catch (err) {
       showError(err);
     } finally {
@@ -1032,6 +1063,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   };
 
   const handleDeleteFact = async (factId: number) => {
+    if (busyFactIds.has(factId)) return;
     const ok = await confirm({
       title: t("删除事实"),
       message: t("确定永久删除这条事实以及不再被引用的原始材料吗？此操作不可恢复。"),
@@ -1039,13 +1071,22 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       danger: true,
     });
     if (!ok) return;
+    setBusyFactIds((prev) => new Set(prev).add(factId));
     try {
       await apiPost("/api/admin/context/fact/delete", { fact_id: factId });
       toast(t("已删除"));
       invalidateFactCache(factId, false);
-      await loadFacts(factsQueryRef.current, "", false, true);
+      if (factsQueryRef.current.factId === factId) {
+        navigateTo("#/journal/context?tab=facts");
+      } else if (tab === "handoff" && selectedProjectId) {
+        await loadHandoff(selectedProjectId, true);
+      } else {
+        await loadFacts(factsQueryRef.current, "", false, true);
+      }
     } catch (err) {
       showError(err);
+    } finally {
+      setBusyFactIds((prev) => { const n = new Set(prev); n.delete(factId); return n; });
     }
   };
 
@@ -1081,7 +1122,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   };
 
   const handleConfirmAlias = async (entityId: number, alias: string) => {
-    if (!alias.trim()) return;
+    if (!alias.trim() || busyEntityIds.has(entityId)) return;
+    setBusyEntityIds((prev) => new Set(prev).add(entityId));
     try {
       await apiPost("/api/admin/context/entity/alias", { entity_id: entityId, alias: alias.trim() });
       setAliasInputs((prev) => ({ ...prev, [entityId]: "" }));
@@ -1089,6 +1131,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
       showError(err);
+    } finally {
+      setBusyEntityIds((prev) => { const n = new Set(prev); n.delete(entityId); return n; });
     }
   };
 
@@ -1099,6 +1143,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   };
 
   const saveEditEntity = async (entityId: number) => {
+    if (!editEntityName.trim() || busyEntityIds.has(entityId)) return;
     let attrs: Record<string, unknown> = {};
     if (editEntityAttrs.trim()) {
       try {
@@ -1108,6 +1153,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         return;
       }
     }
+    setBusyEntityIds((prev) => new Set(prev).add(entityId));
     try {
       await apiPost("/api/admin/context/entity/update", {
         entity_id: entityId,
@@ -1119,10 +1165,13 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
       showError(err);
+    } finally {
+      setBusyEntityIds((prev) => { const n = new Set(prev); n.delete(entityId); return n; });
     }
   };
 
   const handleMergeEntities = async (keepId: number, dropId: number, keepName: string, dropName: string) => {
+    if (busyEntityIds.has(keepId) || busyEntityIds.has(dropId)) return;
     const ok = await confirm({
       title: t("合并对象"),
       message: t("将「{0}」合并入「{1}」？合并后旧对象的别名与所有事实依据均保留，重定向不可自动撤回。", dropName, keepName),
@@ -1130,22 +1179,29 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       danger: true,
     });
     if (!ok) return;
+    setBusyEntityIds((prev) => { const n = new Set(prev); n.add(keepId); n.add(dropId); return n; });
     try {
       await apiPost("/api/admin/context/entity/merge", { keep: keepId, drop: dropId });
       toast(t("已合并对象"));
       await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
       showError(err);
+    } finally {
+      setBusyEntityIds((prev) => { const n = new Set(prev); n.delete(keepId); n.delete(dropId); return n; });
     }
   };
 
   const handleFeedback = async (queryId: number, verdict: "hit" | "miss" | "wrong_entity" | "stale") => {
+    if (busyMetricIds.has(queryId)) return;
+    setBusyMetricIds((prev) => new Set(prev).add(queryId));
     try {
       await apiPost("/api/admin/context/feedback", { query_id: queryId, verdict });
       toast(t("已标记观测结果"));
       await loadMetrics(metricsDaysRef.current, true);
     } catch (err) {
       showError(err);
+    } finally {
+      setBusyMetricIds((prev) => { const n = new Set(prev); n.delete(queryId); return n; });
     }
   };
 
@@ -1153,6 +1209,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     factsQuery.q.trim() || factsQuery.factId || !isHidden(`fact:${fact.id}`));
   const renderFactCard = (fact: FactHit) => {
     const isEditing = editingFactId === fact.id;
+    const factBusy = busyFactIds.has(fact.id);
     const evOpen = !!evidenceOpen[fact.id];
     const edits = editsCache[fact.id] || [];
     const isHighlighted = highlightOn && highlightFactId === fact.id;
@@ -1174,7 +1231,6 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               ? t("人物") : factTypeLabel(fact.type, t)}</Badge>
             <Badge tone={stateTone(fact.state)}>{stateLabel(fact.state, t)}</Badge>
             <Badge tone="neutral">{originLabel(fact.origin, t)}</Badge>
-            {fact.state === "merged" && <Badge tone="neutral">{t("已合并")}</Badge>}
             {fact.sensitivity === "sensitive" && <Badge tone="warn">{t("敏感")}</Badge>}
             <span className="text-xs text-[var(--text-muted)]">#{fact.id}</span>
           </div>
@@ -1240,7 +1296,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               <Button size="sm" variant="primary" disabled={savingEdit} onClick={() => void saveEditFact(fact)}>
                 {t("保存")}
               </Button>
-              <Button size="sm" onClick={() => setEditingFactId(null)}>
+              <Button size="sm" disabled={savingEdit} onClick={() => setEditingFactId(null)}>
                 {t("取消")}
               </Button>
             </div>
@@ -1264,23 +1320,29 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 <summary className="cursor-pointer text-[var(--accent)]">{t("核对原话与适用条件")}</summary>
                 <form className="mt-2 grid gap-2" onSubmit={async e => {
                   e.preventDefault();
+                  if (busyFactIds.has(fact.id)) return;
                   const data = new FormData(e.currentTarget);
+                  setBusyFactIds((prev) => new Set(prev).add(fact.id));
                   try {
                     await apiPost("/api/admin/context/requirement/review", {
                       fact_id: fact.id, project_id: fact.entities.find(e => e.kind === "project")?.id,
                       expected: fact.statement, condition: data.get("condition"),
                       expressed_at: new Date(String(data.get("time"))).toISOString(), reason: data.get("reason"),
                     });
+                    toast(t("核对结果已保存"));
                     invalidateFactCache(fact.id);
                     if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId, true);
                     else await loadFacts(factsQueryRef.current, "", false, true);
                   } catch (err) { showError(err); }
+                  finally {
+                    setBusyFactIds((prev) => { const n = new Set(prev); n.delete(fact.id); return n; });
+                  }
                 }}>
                   <p>{t("只核对一条要求。相同项目、主题和条件下，较新的原话将替代旧要求。兼容条款请分开填写。")}</p>
                   <label>{t("原话时间（本机时区）")}<input name="time" type="datetime-local" step="0.001" required className="lk-input mt-1 w-full" /></label>
                   <label>{t("适用条件")}<input name="condition" maxLength={100} required defaultValue={fact.condition} className="lk-input mt-1 w-full" /></label>
                   <label>{t("核对依据或变更原因（随事实共享）")}<input name="reason" maxLength={500} required className="lk-input mt-1 w-full" /></label>
-                  <Button type="submit" size="sm" variant="primary">{t("保存核对结果")}</Button>
+                  <Button type="submit" size="sm" variant="primary" disabled={factBusy}>{t("保存核对结果")}</Button>
                 </form>
               </details>}
           </div>
@@ -1322,28 +1384,28 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             </Button>
             {(fact.state === "proposed" || fact.state === "disputed") && (
               <>
-                {!fact.requirement_status && <Button size="sm" variant="primary" onClick={() => void handleConfirmFact(fact.id, "confirm")}>
+                {!fact.requirement_status && <Button size="sm" variant="primary" disabled={factBusy} onClick={() => void handleConfirmFact(fact.id, "confirm")}>
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("确认")}</span>
                 </Button>}
-                <Button size="sm" onClick={() => void handleConfirmFact(fact.id, "reject")}>
+                <Button size="sm" disabled={factBusy} onClick={() => void handleConfirmFact(fact.id, "reject")}>
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("驳回")}</span>
                 </Button>
               </>
             )}
             {fact.state === "confirmed" && ["todo", "commitment", "appointment", "next", "blocker", "goal"].includes(fact.type) && (
-              <Button size="sm" onClick={() => void handleMarkDone(fact)}>
+              <Button size="sm" disabled={factBusy} onClick={() => void handleMarkDone(fact)}>
                 {t("标为已完成")}
               </Button>
             )}
           </div>
           <div className="flex items-center gap-1.5">
-            <Button size="sm" variant="ghost" onClick={() => startEditFact(fact)}>
+            <Button size="sm" variant="ghost" disabled={factBusy} onClick={() => startEditFact(fact)}>
               <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("纠正")}</span>
             </Button>
-            <Button size="sm" variant="danger-ghost" onClick={() => void handleDeleteFact(fact.id)}>
+            <Button size="sm" variant="danger-ghost" disabled={factBusy} onClick={() => void handleDeleteFact(fact.id)}>
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("删除")}</span>
             </Button>
@@ -1446,40 +1508,42 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             {t("查看录音转写")}
           </Button>
         </div>
-        <SegmentedControl<ContextTab>
-          value={tab}
-          onChange={(next) => {
-            const target = new URLSearchParams({ tab: next });
-            if (next === "facts") {
-              if (queryText.trim()) target.set("q", queryText.trim());
-              if (entityInput.trim()) target.set("entity", entityInput.trim());
-              if (selectedEntityId) target.set("entity_id", String(selectedEntityId));
-              if (typeFilter) target.set("types", typeFilter);
-              if (stateFilter !== "open") target.set("states", stateFilter);
-            } else if (next === "entities") {
-              if (entitySearch.trim()) target.set("q", entitySearch.trim());
-              if (entityKindFilter) target.set("kind", entityKindFilter);
-            } else if (next === "handoff" && selectedProjectId) {
-              target.set("entity_id", String(selectedProjectId));
-            } else if (next === "metrics" && metricsDays !== 7) {
-              target.set("days", String(metricsDays));
-            }
-            navigateTo(`#/journal/context?${target}`);
-          }}
-          ariaLabel={t("上下文子视图")}
-          options={[
-            { value: "facts", label: t("事实与依据") },
-            { value: "handoff", label: t("项目交接") },
-            { value: "entities", label: t("对象与合并") },
-            { value: "metrics", label: t("观测") },
-          ]}
-        />
+        <div className="max-w-full overflow-x-auto lk-nav-scroll">
+          <SegmentedControl<ContextTab>
+            value={tab}
+            onChange={(next) => {
+              const target = new URLSearchParams({ tab: next });
+              if (next === "facts") {
+                if (queryText.trim()) target.set("q", queryText.trim());
+                if (entityInput.trim()) target.set("entity", entityInput.trim());
+                if (selectedEntityId) target.set("entity_id", String(selectedEntityId));
+                if (typeFilter) target.set("types", typeFilter);
+                if (stateFilter !== "open") target.set("states", stateFilter);
+              } else if (next === "entities") {
+                if (entitySearch.trim()) target.set("q", entitySearch.trim());
+                if (entityKindFilter) target.set("kind", entityKindFilter);
+              } else if (next === "handoff" && selectedProjectId) {
+                target.set("entity_id", String(selectedProjectId));
+              } else if (next === "metrics" && metricsDays !== 7) {
+                target.set("days", String(metricsDays));
+              }
+              navigateTo(`#/journal/context?${target}`);
+            }}
+            ariaLabel={t("上下文子视图")}
+            options={[
+              { value: "facts", label: t("事实与依据") },
+              { value: "handoff", label: t("项目交接") },
+              { value: "entities", label: t("对象与合并") },
+              { value: "metrics", label: t("观测") },
+            ]}
+          />
+        </div>
       </div>
 
       <MaterialFailures context refreshSignal={refreshSignal} />
 
       {tab === "facts" && (
-        <div className="space-y-3">
+        <div role="tabpanel" className="space-y-3">
           {highlightFactId ? (
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-medium">{t("事实 #{0}", highlightFactId)}</h2>
@@ -1493,10 +1557,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 className="lk-input min-w-[220px] flex-1 basis-full text-sm sm:basis-auto"
                 placeholder={t("关键词搜索事实…")}
                 value={queryText}
-                onChange={(e) => {
-                  setQueryText(e.target.value);
-                  syncUrl({ q: e.target.value.trim() });
-                }}
+                onChange={(e) => setQueryText(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && submitFactsQuery()}
               />
               <input
@@ -1507,7 +1568,6 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 onChange={(e) => {
                   setEntityInput(e.target.value);
                   setSelectedEntityId(null);
-                  syncUrl({ entity: e.target.value.trim(), entity_id: null });
                 }}
                 onKeyDown={(e) => e.key === "Enter" && submitFactsQuery()}
               />
@@ -1701,8 +1761,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                           disabled={busy || mergeBusyId !== null}
                           onClick={() => void handleMergeCandidate(cand, "confirm")}
                         >
-                          {busy ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          {busy && mergeBusyAction === "confirm" ? (
+                            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
                           ) : (
                             <Check className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
@@ -1713,7 +1773,11 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                           disabled={busy || mergeBusyId !== null}
                           onClick={() => void handleMergeCandidate(cand, "reject")}
                         >
-                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          {busy && mergeBusyAction === "reject" ? (
+                            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                          ) : (
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
                           <span>{t("拒绝")}</span>
                         </Button>
                       </div>
@@ -1748,7 +1812,11 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                         className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs hover:border-[var(--accent)] cursor-pointer"
                       >
                         <span className="font-medium">{cand.name}</span> ({entityKindLabel(cand.kind, t)})
-                        {cand.attrs ? <span className="break-all"> {JSON.stringify(cand.attrs)}</span> : ""}
+                        {cand.attrs && Object.keys(cand.attrs).length > 0 ? (
+                          <span className="break-all"> {JSON.stringify(cand.attrs)}</span>
+                        ) : (
+                          ""
+                        )}
                         {cand.last_fact ? ` · ${factDisplayText(cand.last_fact, t("暂无整理后的摘要"))}` : ""}
                       </button>
                     ))}
@@ -1813,7 +1881,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       )}
 
       {tab === "handoff" && (
-        <div className="space-y-3">
+        <div role="tabpanel" className="space-y-3">
           <Card className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <FolderGit2 className="h-4 w-4 text-[var(--text-muted)]" />
@@ -1864,16 +1932,25 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               ).map(([key, title]) => {
                 const highlighted = key === "decisions" || key === "disputed" ? handoff.requirements
                   : key === "recent_progress" ? [...(handoff.failed_attempts ?? []), ...(handoff.verification ?? [])] : [];
-                const list = (handoff[key] ?? []).filter(fact => !highlighted?.some(h => h.id === fact.id));
+                const list = (handoff[key] ?? [])
+                  .filter(fact => !highlighted?.some(h => h.id === fact.id))
+                  .filter((fact) => !isHidden(`fact:${fact.id}`));
                 if (list.length === 0) return null;
                 return (
                   <div key={key} className="space-y-2">
                     <h2 className="m-0 text-sm font-semibold text-[var(--text-primary)]">
                       {title} ({list.length})
                     </h2>
-                    <div className="space-y-2">{list.filter((fact) => !isHidden(`fact:${fact.id}`)).map(renderFactCard)}</div>
+                    <div className="space-y-2">{list.map(renderFactCard)}</div>
                     {key === "requirements" && handoff.next_requirement_offset != null &&
-                      <Button size="sm" onClick={() => void loadHandoff(selectedProjectId, true, handoff.next_requirement_offset ?? 0)}>
+                      <Button
+                        size="sm"
+                        disabled={loadingMoreReqs}
+                        onClick={() => {
+                          setLoadingMoreReqs(true);
+                          void loadHandoff(selectedProjectId, true, handoff.next_requirement_offset ?? 0).finally(() => setLoadingMoreReqs(false));
+                        }}
+                      >
                         {t("加载更多要求")}
                       </Button>}
                   </div>
@@ -1885,7 +1962,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       )}
 
       {tab === "entities" && (
-        <div className="space-y-3">
+        <div role="tabpanel" className="space-y-3">
           {duplicates.length > 0 && (
             <Card title={t("疑似重复对象（需人工确认合并）")} subtitle={t("模型与系统只提供提示，不会自动合并实体。")}>
               <div className="space-y-2">
@@ -1903,9 +1980,10 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                         {pair.b.name} (#{pair.b.id})
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Button
                         size="sm"
+                        disabled={busyEntityIds.has(pair.a.id) || busyEntityIds.has(pair.b.id)}
                         onClick={() => void handleMergeEntities(pair.a.id, pair.b.id, pair.a.name, pair.b.name)}
                       >
                         <GitMerge className="h-3.5 w-3.5" />
@@ -1913,6 +1991,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                       </Button>
                       <Button
                         size="sm"
+                        disabled={busyEntityIds.has(pair.a.id) || busyEntityIds.has(pair.b.id)}
                         onClick={() => void handleMergeEntities(pair.b.id, pair.a.id, pair.b.name, pair.a.name)}
                       >
                         <GitMerge className="h-3.5 w-3.5" />
@@ -1932,10 +2011,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               className="lk-input min-w-[200px] flex-1 basis-full text-sm sm:basis-auto"
               placeholder={t("搜索对象名…")}
               value={entitySearch}
-              onChange={(e) => {
-                setEntitySearch(e.target.value);
-                syncUrl({ q: e.target.value.trim() });
-              }}
+              onChange={(e) => setEntitySearch(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && submitEntitiesQuery()}
             />
             <select
@@ -1969,6 +2045,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 const mergeTargetId = mergeTargetFor[ent.id];
                 const mergeTarget = mergeTargetId ? entities.find((x) => x.id === mergeTargetId) : undefined;
                 const mergeOptionsOpen = !!mergePickerOpen[ent.id];
+                const entityBusy = busyEntityIds.has(ent.id);
                 return (
                 <Card key={ent.id} className="space-y-2.5">
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -2000,10 +2077,10 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                         onChange={(e) => setEditEntityAttrs(e.target.value)}
                       />
                       <div className="flex gap-2">
-                        <Button size="sm" variant="primary" onClick={() => void saveEditEntity(ent.id)}>
+                        <Button size="sm" variant="primary" disabled={entityBusy || !editEntityName.trim()} onClick={() => void saveEditEntity(ent.id)}>
                           {t("保存")}
                         </Button>
-                        <Button size="sm" onClick={() => setEditingEntityId(null)}>
+                        <Button size="sm" disabled={entityBusy} onClick={() => setEditingEntityId(null)}>
                           {t("取消")}
                         </Button>
                       </div>
@@ -2027,7 +2104,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                       <button
                         key={a.alias}
                         type="button"
-                        disabled={a.confirmed}
+                        disabled={a.confirmed || entityBusy}
                         onClick={() => void handleConfirmAlias(ent.id, a.alias)}
                         className={`rounded px-2 py-0.5 text-xs border ${
                           a.confirmed
@@ -2053,6 +2130,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                       />
                       <Button
                         size="sm"
+                        disabled={entityBusy || !(aliasInputs[ent.id] || "").trim()}
                         onClick={() => void handleConfirmAlias(ent.id, aliasInputs[ent.id] || "")}
                       >
                         {t("确认别名")}
@@ -2091,7 +2169,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                       </select>
                       <Button
                         size="sm"
-                        disabled={!mergeTargetFor[ent.id]}
+                        disabled={!mergeTargetFor[ent.id] || entityBusy || (mergeTarget ? busyEntityIds.has(mergeTarget.id) : false)}
                         onClick={() => {
                           if (mergeTarget) void handleMergeEntities(mergeTarget.id, ent.id, mergeTarget.name, ent.name);
                         }}
@@ -2116,7 +2194,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       )}
 
       {tab === "metrics" && (
-        <div className="space-y-3">
+        <div role="tabpanel" className="space-y-3">
           <Card className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm">
               <BarChart3 className="h-4 w-4 text-[var(--text-muted)]" />
@@ -2233,6 +2311,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                             <Button
                               key={v}
                               size="sm"
+                              disabled={busyMetricIds.has(row.id)}
                               variant={row.feedback === v ? "primary" : "ghost"}
                               onClick={() => void handleFeedback(row.id, v)}
                             >

@@ -1,11 +1,12 @@
 import { disabledAfterSceneChange, recommendations, switchChanges } from "./componentSwitches";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Download, Loader2, Play, RefreshCw, Search, Square } from "lucide-react";
 import { LocketLogo } from "../components/LocketLogo";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { useConfirm } from "../components/ConfirmDialog";
 import { KeepAlive, useViewActive } from "../components/KeepAlive";
 import { SkeletonCard } from "../components/Skeleton";
@@ -25,13 +26,14 @@ import type {
 } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
-import { CaptureView } from "./CaptureView";
 import { useConsole } from "./ConsoleContext";
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { ContextRulesEditor } from "./ContextRulesEditor";
 import { LlmConfigForm } from "./LlmConfigForm";
 import { MemoryRulesEditor } from "./MemoryRulesEditor";
 import { modeBadge, useConsoleAction } from "./consoleHelpers";
+
+const CaptureView = lazy(() => import("./CaptureView").then((m) => ({ default: m.CaptureView })));
 
 type ModelsTab = "scenes" | "organize" | "media" | "asr";
 type ComponentFilter = "all" | "selected" | "unselected";
@@ -72,7 +74,11 @@ export function ModelsView({ route, live, active }: ModelsViewProps) {
         <MediaPanel live={live} active={active && activeTab === "media"} />
       </KeepAlive>
       <KeepAlive active={active && activeTab === "asr"}>
-        <CaptureView section="asr" live={live} visible={active && activeTab === "asr"} />
+        <ChunkErrorBoundary resetKey={activeTab}>
+          <Suspense fallback={<SkeletonCard lines={4} />}>
+            <CaptureView section="asr" live={live} visible={active && activeTab === "asr"} />
+          </Suspense>
+        </ChunkErrorBoundary>
       </KeepAlive>
     </div>
   );
@@ -143,6 +149,8 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
   const jobActive =
     prepJob?.state === "queued" || prepJob?.state === "preparing" || prepJob?.state === "applying";
 
+  const refreshLiveNow = live.refreshNow;
+
   useEffect(() => {
     if (!active || !isOwner || !jobActive || !prepJob?.operation_id) return;
     const opId = prepJob.operation_id;
@@ -156,14 +164,14 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
         setPrepJob(res);
         if (res.state !== "queued" && res.state !== "preparing" && res.state !== "applying") {
           void loadFeatures();
-          void live.refreshNow();
+          void refreshLiveNow();
         }
       } catch {
         setProgressError(true);
       }
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [active, isOwner, jobActive, prepJob?.operation_id, loadFeatures, live]);
+  }, [active, isOwner, jobActive, prepJob?.operation_id, loadFeatures, refreshLiveNow]);
 
   useEffect(() => {
     if (!active || features?.components.voiceprint?.model_state !== "downloading") return;
@@ -355,14 +363,14 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
       <Card
         title={<span className="flex items-center gap-2"><LocketLogo className="h-10 w-10" />{t("想让小松鼠帮你做什么？")}</span>}
         subtitle={t("可多选，选好后自动保存并安装缺少的运行库和推荐模型。首次准备可能下载数百 MB。不会自动录音、共享资料或开通云服务。")}
-        actions={<Button size="sm" variant="ghost" disabled={saving || prepBusy || jobActive || !!draft} onClick={() => void handleCoreOnly()}>{t("仅保留核心")}</Button>}
+        actions={<Button size="sm" variant="ghost" disabled={saving || prepBusy || jobActive || updateBusy || !!draft} onClick={() => void handleCoreOnly()}>{t("仅保留核心")}</Button>}
       >
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {Object.entries(scenes).map(([id, label]) => {
             const selected = choices.includes(id);
             const [icon, hint] = sceneHints[id];
             return (
-              <button key={id} type="button" disabled={saving || prepBusy || updateBusy}
+              <button key={id} type="button" disabled={saving || prepBusy || jobActive || updateBusy}
                 aria-pressed={selected}
                 className={`cursor-pointer rounded-xl border p-3 text-left transition-colors hover:border-[var(--accent)] disabled:opacity-60 ${selected ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border-hairline)]"}`}
                 onClick={() => {
@@ -382,11 +390,21 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
           })}
         </div>
         <p className="mt-3 flex flex-wrap items-center gap-2 text-sm" aria-live="polite">
-          {draft ? t("已选 {0} 个场景，尚未应用", draft.length) : jobActive ? t("正在应用推荐配置") :
+          {draft && autoApply ? (
+            <span className="inline-flex items-center gap-1.5 text-[var(--accent-fg)]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <span>{t("即将自动应用 {0} 个已选场景…", draft.length)}</span>
+            </span>
+          ) : draft ? t("已选 {0} 个场景，尚未应用", draft.length) : jobActive ? t("正在应用推荐配置") :
             choices.includes("auto") ? t("沿用已有配置") : t("已应用 {0} 个场景", choices.length)}
+          {draft && autoApply && !prepBusy && !jobActive && (
+            <Button size="sm" variant="primary" disabled={updateBusy} onClick={() => void prepareScenes(draft)}>
+              {t("立即应用")}
+            </Button>
+          )}
           {draft && <Button size="sm" variant="ghost" disabled={prepBusy} onClick={() => {
             setDraft(null); setAutoApply(false); setContainerHelp("");
-          }}>{t("撤销选择")}</Button>}
+          }}>{t("撤销")}</Button>}
           {draft && !autoApply && !prepBusy && !jobActive &&
             <Button size="sm" disabled={updateBusy} onClick={() => void prepareScenes(draft)}>{t("重试")}</Button>}
         </p>
@@ -543,8 +561,10 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
   const [focusText, setFocusText] = useState("");
   const [ignoreText, setIgnoreText] = useState("");
   const [gapMinutes, setGapMinutes] = useState("15");
+  const rulesDirtyRef = useRef(false);
   const [savingInsights, setSavingInsights] = useState(false);
   const [savingRules, setSavingRules] = useState(false);
+  const [disablingLlm, setDisablingLlm] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -555,7 +575,7 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
       ]);
       setSettings(next);
       setFeatures(feat);
-      if (next.summarize) {
+      if (next.summarize && !rulesDirtyRef.current) {
         setVocabText((next.summarize.vocabulary || []).join("、"));
         setFocusText(next.summarize.focus || "");
         setIgnoreText(next.summarize.ignore || "");
@@ -575,6 +595,7 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
   }, [active, loadData]);
 
   const handleDisableLlm = async () => {
+    if (disablingLlm) return;
     const ok = await confirm({
       title: t("停用大模型"),
       message: t("停用后记忆整理、摘要与问答将暂停，已有记录和录音转写仍保留。"),
@@ -582,8 +603,13 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
       danger: true,
     });
     if (!ok) return;
-    await act(() => apiPost("/api/admin/llm/disable", {}), t("已关闭"));
-    await loadData();
+    setDisablingLlm(true);
+    try {
+      await act(() => apiPost("/api/admin/llm/disable", {}), t("已关闭"));
+      await loadData();
+    } finally {
+      setDisablingLlm(false);
+    }
   };
 
   const handleSaveSummarizeRules = async () => {
@@ -605,6 +631,7 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
           }),
         t("整理规则已保存并立即生效"),
       );
+      rulesDirtyRef.current = false;
       await loadData();
     } finally {
       setSavingRules(false);
@@ -629,7 +656,7 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
           <div className="flex items-center gap-2">
             {modeBadge(settings.llm.enabled ? (settings.llm.is_local ? "local" : "cloud") : "off", t)}
             {settings.llm.enabled && (
-              <Button size="sm" variant="danger-ghost" onClick={() => void handleDisableLlm()}>
+              <Button size="sm" variant="danger-ghost" disabled={disablingLlm} onClick={() => void handleDisableLlm()}>
                 <span>{t("停用")}</span>
               </Button>
             )}
@@ -689,7 +716,10 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
                   type="text"
                   className="lk-input w-full text-sm"
                   value={vocabText}
-                  onChange={(e) => setVocabText(e.target.value)}
+                  onChange={(e) => {
+                    rulesDirtyRef.current = true;
+                    setVocabText(e.target.value);
+                  }}
                 />
               </label>
               <label className="block space-y-1">
@@ -698,7 +728,10 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
                   rows={2}
                   className="lk-input w-full text-sm"
                   value={focusText}
-                  onChange={(e) => setFocusText(e.target.value)}
+                  onChange={(e) => {
+                    rulesDirtyRef.current = true;
+                    setFocusText(e.target.value);
+                  }}
                 />
               </label>
               <label className="block space-y-1">
@@ -707,7 +740,10 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
                   rows={2}
                   className="lk-input w-full text-sm"
                   value={ignoreText}
-                  onChange={(e) => setIgnoreText(e.target.value)}
+                  onChange={(e) => {
+                    rulesDirtyRef.current = true;
+                    setIgnoreText(e.target.value);
+                  }}
                 />
               </label>
               <label className="block space-y-1">
@@ -718,7 +754,10 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
                   max={240}
                   className="lk-input w-36 text-sm"
                   value={gapMinutes}
-                  onChange={(e) => setGapMinutes(e.target.value)}
+                  onChange={(e) => {
+                    rulesDirtyRef.current = true;
+                    setGapMinutes(e.target.value);
+                  }}
                 />
               </label>
               <div>
@@ -806,17 +845,18 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
   }, [active, isOwner, section, voice?.selected, voiceState]);
 
   const search = live.searchSettings ?? fetchedSearch;
+  const searchState = search?.state;
 
   useEffect(() => {
     if (!viewActive || !active) return;
-    if (!search || search.state !== "downloading" || live.connected) return;
+    if (searchState !== "downloading" || live.connected) return;
     const timer = window.setInterval(() => {
       apiGet<SearchSettings>("/api/admin/search_settings")
         .then((next) => setFetchedSearch(next))
         .catch(() => {});
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [search, live.connected, viewActive, active]);
+  }, [searchState, live.connected, viewActive, active]);
 
   useEffect(() => {
     setSearchEnabledOverride((prev) => (prev !== null && search?.enabled === prev ? null : prev));
@@ -874,10 +914,8 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
     }
     setSwitchingSearchModel(true);
     try {
-      await act(
-        () => apiPost("/api/admin/features/search-model", { directory: dir, version }),
-        t("已启动候选向量索引切换，完成前保留旧索引"),
-      );
+      await apiPost("/api/admin/features/search-model", { directory: dir, version });
+      toast(t("已启动候选向量索引切换，完成前保留旧索引"));
       setSearchModelDir("");
       await loadData();
     } catch (err) {
@@ -945,6 +983,18 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
 
   return (
     <div className="space-y-4">
+      {section === "search" && !search && (
+        <Banner
+          tone="warn"
+          actions={
+            <Button size="sm" disabled={loading} onClick={() => void loadData()}>
+              {t("重试")}
+            </Button>
+          }
+        >
+          {t("暂时无法读取语义检索设置。")}
+        </Banner>
+      )}
       {section === "search" && search && (
         <Card
           title={

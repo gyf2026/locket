@@ -1,23 +1,26 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
+import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { KeepAlive } from "../components/KeepAlive";
 import { ModuleBar } from "../components/ModuleBar";
 import { NavList } from "../components/NavList";
+import { SkeletonCard } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { CONSOLE_FEATURE_MODULES, CONSOLE_NAV } from "../lib/nav";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { consoleFeatureModule, consoleNavRoot, navigateTo, type ParsedRoute } from "../router";
 import { AdminSessionGate } from "./AdminSessionGate";
-import { AgentsView } from "./AgentsView";
 import { useConsole } from "./ConsoleContext";
-import { DevicesView } from "./DevicesView";
-import { ModelsView } from "./ModelsView";
-import { OverviewView } from "./OverviewView";
 import { RestartProgressModal, useRestartServer } from "./RestartHelper";
-import { SourcesView } from "./SourcesView";
-import { SystemView } from "./SystemView";
+
+const AgentsView = lazy(() => import("./AgentsView").then((m) => ({ default: m.AgentsView })));
+const DevicesView = lazy(() => import("./DevicesView").then((m) => ({ default: m.DevicesView })));
+const ModelsView = lazy(() => import("./ModelsView").then((m) => ({ default: m.ModelsView })));
+const OverviewView = lazy(() => import("./OverviewView").then((m) => ({ default: m.OverviewView })));
+const SourcesView = lazy(() => import("./SourcesView").then((m) => ({ default: m.SourcesView })));
+const SystemView = lazy(() => import("./SystemView").then((m) => ({ default: m.SystemView })));
 
 export interface ConsoleAppProps {
   route: ParsedRoute;
@@ -117,10 +120,10 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
           : t("功能设置");
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-2 sm:px-6 sm:py-6">
+    <div className="mx-auto w-full max-w-[1360px] px-4 py-2 sm:px-6 sm:py-6">
       <div className="flex flex-col gap-2 md:flex-row md:gap-6">
         {/* V7 一级侧栏固定 3 项，桌面端 176px 宽，窄屏吸顶横向排布 */}
-        <div className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] bg-[var(--bg-canvas)] md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-[176px] md:shrink-0 md:self-start md:bg-transparent">
+        <div className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] bg-[var(--surface-glass)] backdrop-blur-xl md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-[176px] md:shrink-0 md:self-start md:bg-transparent md:backdrop-blur-none">
           <NavList
             label={t("控制台")}
             groups={[
@@ -179,7 +182,7 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
 
           {pageHeading && (
             <div className="space-y-3">
-              <h1 className="sr-only sm:not-sr-only sm:m-0 sm:text-2xl sm:font-semibold sm:tracking-tight">{pageHeading}</h1>
+              <h1 className="m-0 text-xl font-semibold tracking-tight sm:text-2xl">{pageHeading}</h1>
               {navRoot === "features" && (
                 <ModuleBar
                   active={featureModule}
@@ -197,7 +200,9 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
           <div>
             {visitedViews.map((view) => (
               <KeepAlive key={view} active={view === route.view}>
-                {renderView(view)}
+                <ChunkErrorBoundary resetKey={routeFor(view).hash} hasDirty={hasDirty}>
+                  <Suspense fallback={<SkeletonCard lines={4} />}>{renderView(view)}</Suspense>
+                </ChunkErrorBoundary>
               </KeepAlive>
             ))}
           </div>
