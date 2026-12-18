@@ -250,3 +250,66 @@ def test_uploaded_turns_keep_numbers_per_device_and_session(store: Store) -> Non
     assert [i.speaker_label for i in items] == ["speaker:1", "speaker:2", "speaker:1", "speaker:1", "speaker:1"]
     prompt = Summarizer(store, None, UTC)._format_segments(store.segments_after(0, for_summary=True))
     assert "说话人1] 甲" in prompt and "说话人2] 乙" in prompt
+
+
+def test_history_only_matches_retained_anonymous_audio(store: Store) -> None:
+    from locket_server.audio import write_wav
+    from locket_server.timeutil import utcnow
+    from locket_server.voice_history import match_batch
+
+    source = store.ensure_source("desk", "device")
+    now = utcnow() - timedelta(minutes=10)
+    ids = {}
+    for name in ("known", "manual", "missing", "expired", "kept", "mixed", "other", "match"):
+        start = now - timedelta(days=2 if name in ("expired", "kept") else 0)
+        aid = store.add_audio(source, name, start, 4)
+        if name == "kept":
+            store.set_keep(aid, True)
+        if name != "missing":
+            pcm = tone(OTHER_HZ if name == "other" else MY_HZ, 2)
+            pcm += tone(OTHER_HZ if name in ("other", "mixed") else MY_HZ, 2)
+            write_wav(store.audio_dir / name, pcm)
+        ids[name] = store.add_segment(source, aid, start, start + timedelta(seconds=4), "zh", name,
+                                      OTHER, "person:Lee" if name == "known" else "speaker:1")
+    store.set_segment_speaker([f"s:{ids['manual']}"], "Kim")
+    emb = FakeEmbedder()
+    labeler = SpeakerLabeler(store, emb, 0.7)
+    add_voice_sample(store, enroll(tone(MY_HZ, 12), emb), emb.model_name, person="Alex", source="phone")
+    for _ in range(5):
+        match_batch(labeler, 24, limit=2)
+    assert store.get_job("voice_history") is None
+    for name, sid in ids.items():
+        label, confirmed = store._query("SELECT speaker_label,speaker_confirmed FROM segments WHERE id=?", (sid,))[0]
+        assert label == {"kept": "person:Alex", "match": "person:Alex", "manual": "person:Kim",
+                         "known": "person:Lee"}.get(name, "speaker:1"), name
+        assert bool(confirmed) == (name == "manual")
+
+
+def test_history_refreshes_one_linked_summary_after_enrollment(store: Store) -> None:
+    from zoneinfo import ZoneInfo
+
+    from locket_server.audio import write_wav
+    from locket_server.llm import FakeChatClient
+    from locket_server.summarize import Summarizer
+    from locket_server.timeutil import utcnow
+    from locket_server.voice_history import match_batch
+
+    now = utcnow()
+    start = now - timedelta(minutes=20)
+    source = store.ensure_source("desk", "device")
+    aid = store.add_audio(source, "clip.wav", start, 4)
+    write_wav(store.audio_dir / "clip.wav", tone(MY_HZ, 4))
+    store.add_segment(source, aid, start, start + timedelta(seconds=4), "zh", "我来准备报价单", None, "speaker:1")
+    chat = FakeChatClient(['{"summary":"准备报价单"}', '{"summary":"小李准备报价单"}'])
+    runner = Summarizer(store, chat, ZoneInfo("Asia/Shanghai"))
+    assert runner.run_summary(now) == 1
+    original, = store.memories()
+    emb = FakeEmbedder()
+    add_voice_sample(store, enroll(tone(MY_HZ, 12), emb), emb.model_name, person="小李")
+    assert match_batch(SpeakerLabeler(store, emb, 0.7), 24)
+    assert store.summary_refresh_count() == 1
+    assert runner.run_summary(now) == 1
+    updated, = store.memories()
+    assert updated.id == original.id and "小李" in updated.text
+    assert "小李" in chat.requests[-1]["messages"][1]["content"]
+    assert store.summary_refresh_count() == 0

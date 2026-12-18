@@ -1144,23 +1144,28 @@ class Store:
                 f"UPDATE segments SET speaker = ?, speaker_label = ?, speaker_confirmed = 1"
                 f" WHERE id IN ({changed_marks})", [speaker, label, *changed],
             )
-            # Participant labels are derived from the transcript. Keep them current
-            # even when a manual edit prevents automatic rewriting of the summary.
-            linked = c.execute(
-                f"SELECT DISTINCT memory_id FROM summary_segments WHERE segment_id IN ({changed_marks})", changed,
-            ).fetchall()
-            for (mid,) in linked:
-                participants = list(dict.fromkeys(r[0] for r in c.execute(
-                    "SELECT COALESCE(s.speaker_label, s.speaker) FROM summary_segments l"
-                    " JOIN segments s ON s.id=l.segment_id WHERE l.memory_id=? ORDER BY s.started_at,s.id", (mid,),
-                ) if r[0]))
-                c.execute(
-                    "UPDATE memories SET details=json_set(COALESCE(details,'{}'),'$.participants',json(?))"
-                    " WHERE id=? AND (details IS NULL OR json_valid(details))",
-                    (json.dumps(participants, ensure_ascii=False), mid),
-                )
-            self.queue_segment_refresh(c, changed)
+            self._refresh_speakers(c, changed)
             return len(changed)
+
+    @staticmethod
+    def _refresh_speakers(c: sqlite3.Connection, changed: list[int]) -> None:
+        changed_marks = ",".join("?" * len(changed))
+        # Participant labels are derived from the transcript. Keep them current
+        # even when a manual edit prevents automatic rewriting of the summary.
+        linked = c.execute(
+            f"SELECT DISTINCT memory_id FROM summary_segments WHERE segment_id IN ({changed_marks})", changed,
+        ).fetchall()
+        for (mid,) in linked:
+            participants = list(dict.fromkeys(r[0] for r in c.execute(
+                "SELECT COALESCE(s.speaker_label, s.speaker) FROM summary_segments l"
+                " JOIN segments s ON s.id=l.segment_id WHERE l.memory_id=? ORDER BY s.started_at,s.id", (mid,),
+            ) if r[0]))
+            c.execute(
+                "UPDATE memories SET details=json_set(COALESCE(details,'{}'),'$.participants',json(?))"
+                " WHERE id=? AND (details IS NULL OR json_valid(details))",
+                (json.dumps(participants, ensure_ascii=False), mid),
+            )
+        Store.queue_segment_refresh(c, changed)
 
     @staticmethod
     def queue_segment_refresh(c: sqlite3.Connection, changed: list[int]) -> None:
@@ -2710,6 +2715,7 @@ class Store:
         expected: MemoryItem | None = None,
         learned: list[Correction] | None = None,
         restore_corrections: list[Correction] | None = None,
+        sync_reading: bool = False,
     ) -> None:
         """一个事务里记录修改前的内容并修改。tags 只替换给出的标签类型;details 整体替换。"""
         mid = _memory_id(memory_id)
@@ -2747,6 +2753,10 @@ class Store:
                     [(mid, t, v) for t, v in normalize_tags({tag_type: values})],
                 )
 
+            if sync_reading and text is not None and text != before["text"]:
+                from .context.review import sync_summary_edit
+
+                sync_summary_edit(self, c, mid, before["text"], text, editor, when)
             prior = correction_pairs(before.get("corrections", []))
             if restore_corrections is not None:
                 self._replace_memory_corrections(c, mid, restore_corrections)
@@ -3562,7 +3572,14 @@ class Store:
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (person, source, label[:40], vector, dim, model, to_iso(utcnow())),
             )
+            self._queue_voice_history(c)
             return int(cur.lastrowid or 0)
+
+    @staticmethod
+    def _queue_voice_history(c: sqlite3.Connection) -> None:
+        last = c.execute("SELECT MAX(id) FROM segments").fetchone()[0]
+        if last:
+            Store._set_job_tx(c, "voice_history", utcnow(), str(last))
 
     def enrolled_voice_people(self) -> int:
         return int(self._query("SELECT COUNT(DISTINCT person) FROM voice_samples")[0][0])
@@ -3673,6 +3690,7 @@ class Store:
                 "INSERT INTO voice_samples(person, label, vector, dim, model, created_at) VALUES (?, '', ?, ?, ?, ?)",
                 (name, vector, dim, model, to_iso(utcnow())),
             )
+            self._queue_voice_history(c)
 
     def get_voiceprint(self, name: str) -> tuple[bytes, int, str, str] | None:
         """最近录入的一份样本;用于判断是否已录入和显示录入时间。"""

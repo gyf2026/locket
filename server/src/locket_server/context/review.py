@@ -334,6 +334,83 @@ def _changed_words(before: str, after: str) -> tuple[str, str]:
     return "", ""
 
 
+def _linked_change(before: str, after: str, targets: list[str]) -> tuple[int, str, str] | None:
+    """Only carry a local spelling change across a unique, shared phrase."""
+    if before == after or max(len(before), len(after)) > 12000:
+        return None
+    start = 0
+    while start < min(len(before), len(after)) and before[start] == after[start]:
+        start += 1
+    end, stop = len(before), len(after)
+    while end > start and stop > start and before[end - 1] == after[stop - 1]:
+        end -= 1
+        stop -= 1
+    if _PROTECTED.findall(before.lower()) != _PROTECTED.findall(after.lower()):
+        return None
+    if max(end, stop) - start > 20:
+        return None
+    for width in range(4, -1, -1):
+        left = max(0, start - width)
+        old, new = before[left:end + width], after[left:stop + width]
+        if min(len(old), len(new)) < 2 or before.count(old) != 1:
+            continue
+        if old.casefold() != new.casefold() and _correction_action(old, new, "", "minor", 1, False) != "automatic":
+            continue
+        if sum(t.count(old) for t in targets) == 1:
+            return next(i for i, t in enumerate(targets) if old in t), old, new
+    return None
+
+
+def sync_summary_edit(store: Store, c: sqlite3.Connection, mid: int, before: str, after: str,
+                      actor: str, now: str) -> None:
+    rows = c.execute(
+        "SELECT s.id,s.text,COALESCE(r.reading,s.text) FROM summary_segments l JOIN segments s ON s.id=l.segment_id"
+        " LEFT JOIN ctx_transcript_readings r ON r.segment_id=s.id WHERE l.memory_id=?", (mid,),
+    ).fetchall()
+    change = _linked_change(before, after, [r[2] for r in rows]) if rows else None
+    if not change:
+        return
+    index, old, new = change
+    sid, raw, reading = rows[index]
+    updated = reading.replace(old, new, 1)
+    if c.execute("SELECT 1 FROM ctx_transcript_reviews WHERE segment_id=? AND status='rejected' AND proposed=?",
+                 (sid, updated)).fetchone():
+        return
+    c.execute("INSERT INTO ctx_transcript_readings VALUES (?,?) ON CONFLICT(segment_id)"
+              " DO UPDATE SET reading=excluded.reading", (sid, updated))
+    c.execute("UPDATE ctx_transcript_reviews SET status='rejected', actor=?, at=?"
+              " WHERE segment_id=? AND status='pending'", (actor, now, sid))
+    c.execute(
+        "INSERT INTO ctx_transcript_reviews(segment_id,original,before,proposed,old_word,new_word,reason,status,"
+        " after,actor,at) VALUES (?,?,?,?,?,?,'摘要校对','automatic',?,?,?)",
+        (sid, raw, reading, updated, old, new, updated, actor, now),
+    )
+    store.queue_segment_refresh(c, [sid])
+
+
+def _sync_edited_summary(store: Store, c: sqlite3.Connection, sid: int, before: str, after: str,
+                         actor: str, now: str) -> None:
+    rows = c.execute(
+        "SELECT m.id,m.text FROM summary_segments l JOIN memories m ON m.id=l.memory_id"
+        " WHERE l.segment_id=? AND m.edited_at IS NOT NULL", (sid,),
+    ).fetchall()
+    for mid, text in rows:
+        change = _linked_change(before, after, [text])
+        if not change:
+            continue
+        _, old, new = change
+        snapshot = store._snapshot(c, mid)
+        # Structured sections need a coordinated edit, not a text-only substitution.
+        if old in json.dumps(snapshot["details"], ensure_ascii=False):
+            continue
+        c.execute("INSERT INTO memory_edits(memory_id,at,editor,reason,before_json) VALUES (?,?,?,'转写校对',?)",
+                  (mid, now, actor, json.dumps(snapshot, ensure_ascii=False)))
+        c.execute("UPDATE memories SET text=?,edited_at=?,edited_by=? WHERE id=?",
+                  (text.replace(old, new, 1), now, actor, mid))
+        c.execute("DELETE FROM memory_vectors WHERE memory_id=?", (mid,))
+        c.execute("DELETE FROM ctx_agent_memory_summaries WHERE memory_id=?", (mid,))
+
+
 def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | None, segment_id: int | None,
                       action: str, reading: Any, expected: Any) -> dict[str, Any]:
     from ..service import InvalidInput
@@ -369,6 +446,7 @@ def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | Non
             )
             if after != before:
                 ctx.store.queue_segment_refresh(c, [segment_id])
+                _sync_edited_summary(ctx.store, c, segment_id, before, after, p.name, to_iso(ctx._now()))
         status = "rejected" if action == "reject" else "accepted"
         now = to_iso(ctx._now())
         if action == "edit":

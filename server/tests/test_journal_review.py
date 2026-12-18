@@ -258,3 +258,35 @@ def test_corrected_recording_owns_tasks_and_rebuilds_in_place(svc):
     updated, = store.memories()
     assert updated.id == memory.id and "my_todos" not in updated.details
     assert updated.details["their_commitments"] == ["小周负责部署"]
+
+
+def test_linked_spelling_edits_preserve_original_and_manual_summary(svc):
+    from locket_server.service import MemoryService
+    from locket_server.store import Principal
+
+    store = svc.store
+    start = NOW - timedelta(minutes=30)
+    raw = "我来部署侧试环境"
+    sid = store.add_segment(store.ensure_source("desk", "device"), None, start, start + timedelta(seconds=4), "zh", raw)
+    runner = Summarizer(store, FakeChat({"summary": "部署侧试环境"}), TZ)
+    assert runner.run_summary(NOW) == 1
+    memory, = store.memories()
+    owner = Principal("owner", frozenset({"owner", "read", "write"}))
+    service = MemoryService(store, TZ)
+    service.update_memory(owner, memory.id, text="部署测试环境", user_edit=True)
+    assert store.transcript_readings([sid])[sid] == "我来部署测试环境"
+    assert store.get_items([f"s:{sid}"])[0].text == raw
+    assert store.summary_refresh_count() == 0
+    service.update_memory(owner, memory.id, text="备注：部署测试环境", user_edit=True)
+    decide_transcript(svc, owner, review_id=None, segment_id=sid, action="edit",
+                      expected="我来部署测试环境", reading="我来部署测试环镜")
+    assert store.get_items([memory.id])[0].text == "备注：部署测试环镜"
+    assert store.memory_history(memory.id)[0]["reason"] == "转写校对"
+
+
+def test_linked_edits_skip_ambiguous_and_fact_changes():
+    from locket_server.context.review import _linked_change
+
+    assert _linked_change("部署侧试", "部署测试", ["部署侧试", "部署侧试"]) is None
+    assert _linked_change("周五交付", "周六交付", ["周五交付"]) is None
+    assert _linked_change("同意交付", "不同意交付", ["同意交付"]) is None

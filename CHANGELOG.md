@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.24] - 2026-12-18
+
+- New voice samples trigger a background check of anonymous turns with retained audio. Matching turns refresh linked summaries without overwriting confirmed identities or regenerating manually edited summaries.
+- Local spelling corrections can carry between a summary and its linked transcript reading. The original transcript is preserved. Ambiguous changes and changes to dates, amounts or commitments are not copied automatically.
+
 ## [1.7.23] - 2026-12-18
 
 - Ask a focused question with the MCP `recall` tool and follow evidence IDs to verify results. Authorized readers can also see matching conversation summaries.

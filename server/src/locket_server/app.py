@@ -468,6 +468,13 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     async def prune_pairings() -> None:
         await database(rt.store.prune_pairing_requests)
 
+    async def match_history() -> None:
+        from .voice_history import match_batch
+
+        labeler = rt.ingest.pipeline.labeler
+        if labeler is not None and await asyncio.to_thread(match_batch, labeler, rt.cfg.audio_hours):
+            summary_wake.set()
+
     async def purge() -> None:
         hours = rt.cfg.audio_hours
         removed = await database(rt.store.purge_audio, utcnow(), hours)
@@ -526,6 +533,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             periodic(interval, summarize, "summarize", summary_wake),
             periodic(interval, organize_context, "context", context_wake),
             periodic(interval, organize_work, "work"),
+            periodic(5, match_history, "voice-history"),
             periodic(60, release_idle, "release-idle"),
             periodic(60, review_journal, "review-journal", review_wake),
             periodic(PURGE_EVERY_S, purge, "purge"),

@@ -1229,6 +1229,7 @@ class MemoryService:
             memory_id, p.name, reason.strip(), text=new_text, title=new_title,
             details=details if detail_changes else None, tags=tags or None, at=self._now(),
             expected=expected, learned=learned,
+            sync_reading=user_edit and self.context.can_confirm(p) and item.kind in ("summary", "conversation"),
         )
         return self._item(self._memory(memory_id))
 
