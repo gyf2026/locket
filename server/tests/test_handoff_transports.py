@@ -166,6 +166,10 @@ async def test_project_resume(tmp_path, writer_stdio):
             handoff = await call(reader, "get_handoff", entity_id=pid)
             assert {h["statement"] for h in handoff["requirements"]} == {i["statement"] for i in requirements}
             assert handoff["failed_attempts"][0]["statement"] == failure["statement"]
+            assert "recall" in policy["allowed_tools"] and "recall" in policy["instructions"]
+            matches = await call(reader, "recall", entity_id=pid, query=revision, intent="progress")
+            assert any(hit["statement"] == verified["statement"] for hit in matches["hits"])
+            assert "conversations" not in matches
             assert [h["statement"] for h in handoff["verification"]] == [verified["statement"]]
             assert [h["statement"] for h in handoff["next"]] == [todo["statement"]]
             checkpoint = handoff["verification"][0]
@@ -217,5 +221,7 @@ async def test_project_resume(tmp_path, writer_stdio):
             other = project(rt, "Other")
             await restrict(web, "beta", other, "read")
             assert "requirements" not in await call(reader, "get_handoff", entity_id=pid)
+            assert (await reader.call_tool("recall", {"entity_id": pid, "query": revision})).is_error
+            assert not (await call(reader, "recall", query=revision))["hits"]
             assert (await reader.call_tool("get_evidence", {"material_id": src["material_id"]})).is_error
             assert not (await call(reader, "get_handoff", entity_id=other))["requirements"]

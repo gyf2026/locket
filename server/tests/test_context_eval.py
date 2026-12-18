@@ -253,3 +253,53 @@ def test_configurable_resolver_weights(tmp_path):
     sp(svc, AGENT, [{"type": "event", "statement": "陈工2", "entities": [{"id": p2}]}], client="claude")
     res = svc.resolve_entity(AGENT, "陈工", client="kiro")
     assert res["resolution"]["status"] == "resolved" and res["resolution"]["entity"]["id"] == p1
+
+
+def test_scoped_search_and_complete_pages(env):
+    svc, _ = env
+    with svc.store._tx() as c:
+        a, b = [svc.repo.create_entity(c, kind="project", name=n, now=T0) for n in ("Alpha", "Beta")]
+        for i in range(502):
+            svc.repo.insert_fact(c, type="progress", statement=f"权限记录{i}", topic_key=str(i),
+                                 event_at=T0, due_at=None, received_at=T0, state="confirmed",
+                                 origin="agent_reported", sensitivity="normal", supersedes=None,
+                                 conflict_of=None, owner_token="kiro", source_client="kiro",
+                                 entity_ids=[b if i else a], material_id=None, organized=False, now=T0, actor="kiro")
+    assert top_statements(svc.query_facts(AGENT, entity_id=a, text="权限")) == ["权限记录0"]
+    for text in ("", "权限", "权限记录"):
+        seen, cursor = [], ""
+        while True:
+            page = svc.query_facts(AGENT, entity_id=b, text=text, limit=50, cursor=cursor)
+            seen.extend(h["id"] for h in page["hits"])
+            if not page["has_more"]:
+                break
+            cursor = page["next_cursor"]
+            assert cursor and len(seen) <= 501
+        assert len(set(seen)) == len(seen) == 501
+
+
+def test_semantic_limits_apply_inside_permission_boundary(env):
+    import numpy as np
+
+    class Encoder:
+        name = "fixture"
+
+        def embed(self, texts):
+            return [[1., 0.] for _ in texts]
+
+    svc, _ = env
+    svc.embedder = Encoder()
+    with svc.store._tx() as c:
+        for i in range(270):
+            fid = svc.repo.insert_fact(c, type="progress", statement=f"事项{i}", topic_key=str(i),
+                                       event_at=T0, due_at=None, received_at=T0, state="confirmed",
+                                       origin="agent_reported", sensitivity="sensitive" if i else "normal",
+                                       supersedes=None, conflict_of=None, owner_token="kiro", source_client="kiro",
+                                       entity_ids=[], material_id=None, organized=False, now=T0, actor="kiro")
+            vec = np.array([1., 0.] if i else [.6, .8], dtype=np.float32)
+            c.execute("INSERT OR REPLACE INTO ctx_vectors(kind,ref_id,dim,vec,model) VALUES('fact',?,2,?,?)",
+                      (fid, vec.tobytes(), Encoder.name))
+    page = svc.query_facts(AGENT, text="query")
+    assert top_statements(page) == ["事项0"] and "semantic_truncated" not in page
+    privileged = Principal("all", BASE | {"sensitive:read"})
+    assert svc.query_facts(privileged, text="query")["semantic_truncated"]

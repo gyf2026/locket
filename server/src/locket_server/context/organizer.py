@@ -6,6 +6,7 @@ owner 身份,从而消除权限洗白。整理失败的材料标记 failed,可�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -182,6 +183,20 @@ class ContextOrganizer:
         alias_map: dict[int, list[str]] = {}
         for r in self.ctx.repo.q("SELECT entity_id, alias FROM ctx_aliases WHERE confirmed = 1 ORDER BY id"):
             alias_map.setdefault(int(r["entity_id"]), []).append(str(r["alias"]))
+        topic_map: dict[int, list[str]] = {}
+        projects = [e["id"] for e in ents if e["kind"] == "project"]
+        if projects:
+            for row in self.ctx.repo.q("""
+                SELECT entity_id,topic_key FROM (
+                    SELECT fe.entity_id,f.topic_key,row_number() OVER (
+                        PARTITION BY fe.entity_id ORDER BY max(f.event_at) DESC,f.topic_key
+                    ) AS n FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id=f.id
+                    WHERE fe.entity_id IN (SELECT value FROM json_each(?)) AND f.category='work'
+                      AND f.state='confirmed' AND f.sensitivity='normal' AND f.topic_key<>''
+                      AND NOT EXISTS (SELECT 1 FROM ctx_fact_privacy WHERE fact_id=f.id)
+                    GROUP BY fe.entity_id,f.topic_key
+                ) WHERE n<=4 ORDER BY entity_id,n""", (json.dumps(projects),)):
+                topic_map.setdefault(row["entity_id"], []).append(row["topic_key"][:80])
         lines = []
         for e in ents:
             als = alias_map.get(int(e["id"]), [])
@@ -190,6 +205,8 @@ class ContextOrganizer:
                 repo = project_repository(json.loads(e["attrs"]).get("repo"))
                 if repo and repo not in als[:5]:
                     al_txt += f" [repo: {repo}]"
+                if topics := topic_map.get(e["id"]):
+                    al_txt += " [主题: " + json.dumps(topics, ensure_ascii=False) + "]"
             context = f" · {e['context'][:160]}" if e["context"] else ""
             lines.append(f"- #{e['id']} {e['canonical_name']} ({e['kind']}){al_txt}{context}")
         return "已有活跃对象:\n" + "\n".join(lines) + "\n\n" + fact_feedback(self.ctx.store)
@@ -478,6 +495,12 @@ class ContextOrganizer:
                             )
                     if not item["auto_publish"] and "confidence" in raw:
                         item["requires_review"] = True
+                    keywords = raw.get("keywords")
+                    item["keywords"] = list(dict.fromkeys(
+                        term for term in keywords if isinstance(term, str) and 2 <= len(term) <= 48
+                        and re.fullmatch(r"[\w.+#-]+", term) and term in (item.get("snippet") or "")
+                        and sanitize_text(term)[0] == term
+                    ))[:8] if isinstance(keywords, list) else []
                     item["reported_topic"] = bool(source and source["topic_key"])
                     item["dimensions"] = dimension_inference.grounded(
                         raw.get("dimensions"), item["statement"], item.get("snippet") or "")
@@ -510,6 +533,15 @@ class ContextOrganizer:
                     effective = expand_scopes(current.scopes)
                     if "owner" not in effective:
                         granted = (granted or frozenset()) & effective
+            rules_hash = hashlib.sha256(self._system_prompt().encode()).hexdigest()[:16]
+            model_hash = dimension_inference.fingerprint(self._chat)
+
+            def index_terms(fid, item):
+                c.execute("INSERT OR REPLACE INTO ctx_fact_search"
+                          "(fact_id,terms,sensitive,rules_hash,model_hash,organized_at) VALUES(?,?,?,?,?,?)",
+                          (fid, "\n".join(item["keywords"]), int(m["sensitivity"] == "sensitive" or
+                           item["sensitivity"] == "sensitive"), rules_hash, model_hash, to_iso(now)))
+
             for it in items:
                 if granted is not None:
                     cat = FACT_TYPE_CATEGORY[it["type"]]
@@ -522,20 +554,24 @@ class ContextOrganizer:
                         ref["attrs"] = {}
                         ref["repository"] = ""
                         ref["merge_reason"] = ""
-                if m["organized_at"] and c.execute(
-                    "SELECT 1 FROM ctx_evidence e JOIN ctx_facts f ON f.id = e.fact_id"
+                if m["organized_at"] and (previous := c.execute(
+                    "SELECT f.id,e.snippet FROM ctx_evidence e JOIN ctx_facts f ON f.id = e.fact_id"
                     " WHERE e.material_id = ? AND f.type = ? AND f.statement = ?",
                     (m["id"], it["type"], it["statement"]),
-                ).fetchone():
+                ).fetchone()):
+                    if previous["snippet"] == it.get("snippet") and not c.execute(
+                            "SELECT 1 FROM ctx_fact_edits WHERE fact_id=?", (previous["id"],)).fetchone():
+                        index_terms(previous["id"], it)
                     continue
                 res = self.ctx._store_item(
                     c, self.principal, it, int(m["id"]), now, m["source_client"], vis,
                     origin="organizer_inferred", lenient=True, granted_scopes=granted, snippet=it.get("snippet", ""),
                     owner_token=m["token_name"] or "",
                 )
+                if res.get("stored"):
+                    index_terms(res["fact_id"], it)
                 if res.get("stored") and it.get("dimensions"):
-                    dimension_inference.record(c, "fact", res["fact_id"], it["dimensions"],
-                                               dimension_inference.fingerprint(self._chat))
+                    dimension_inference.record(c, "fact", res["fact_id"], it["dimensions"], model_hash)
                 for ref, info in zip(it["entities"], res.get("entities") or []):
                     if not info.get("linked", True) or not info.get("id"):
                         continue

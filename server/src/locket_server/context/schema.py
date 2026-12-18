@@ -183,6 +183,19 @@ CREATE INDEX IF NOT EXISTS ctx_facts_state ON ctx_facts(state, event_at);
 CREATE INDEX IF NOT EXISTS ctx_facts_topic ON ctx_facts(topic_key);
 CREATE VIRTUAL TABLE IF NOT EXISTS ctx_facts_fts USING fts5(statement, tokenize='trigram');
 
+CREATE TABLE IF NOT EXISTS ctx_fact_search (
+    fact_id INTEGER PRIMARY KEY REFERENCES ctx_facts(id) ON DELETE CASCADE,
+    terms TEXT NOT NULL,
+    sensitive INTEGER NOT NULL,
+    rules_hash TEXT NOT NULL,
+    model_hash TEXT NOT NULL,
+    organized_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS ctx_clear_fact_search AFTER UPDATE OF statement ON ctx_facts
+WHEN old.statement <> new.statement BEGIN
+    DELETE FROM ctx_fact_search WHERE fact_id=new.id;
+END;
+
 CREATE TABLE IF NOT EXISTS ctx_fact_entities (
     fact_id INTEGER NOT NULL REFERENCES ctx_facts(id) ON DELETE CASCADE,
     entity_id INTEGER NOT NULL REFERENCES ctx_entities(id),

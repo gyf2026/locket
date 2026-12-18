@@ -162,6 +162,7 @@ READ_TOOLS = (
     "get_status",
     "list_sources",
     "query_facts",
+    "recall",
     "resolve_entity",
     "get_evidence",
     "get_handoff",
@@ -562,6 +563,8 @@ def _prompt_zh(
         if can_work_read:
             lines.append(handoff_guidance)
         lines.append(
+            "- 用户问起往事、纠正或偏好，且上下文不足时，先用 `recall` 查具体问题。空结果或语义降级时换核心词补查一次，"
+            "按需用 include_closed 查历史，遵守指定范围。区分原话、转述和推测，历史授权不延续。已有依据时跳过重复查询。\n"
             "- 在有读取权限的类别内，用 `query_facts` 查事实（支持 `entity`、`with_entities`、`types`、`states`、`since`/`until`、`text`）。"
             "若只确认对象指向，用 `resolve_entity`；遇到 `ambiguous` 或 `unmatched` 时不要代入相似对象，请向我追问。"
         )
@@ -718,6 +721,9 @@ def _prompt_en(
         if can_work_read:
             lines.append(handoff_guidance)
         lines.append(
+            "- For prior events, corrections or preferences use `recall` when context is insufficient. "
+            "On empty or degraded results retry once with key terms, using include_closed for history within scope. "
+            "Distinguish quotes, paraphrases and inference. Prior authorization expires. Skip redundant reads.\n"
             "- Use `query_facts` in categories you can read (filter by `entity`, `with_entities`, `types`, `states`, `since`/`until`, `text`). "
             "Use `resolve_entity` when disambiguating an entity; if `ambiguous` or `unmatched`, ask me rather than substituting a similar entity."
         )

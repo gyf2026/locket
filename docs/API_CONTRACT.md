@@ -157,7 +157,7 @@ HTTP 列表接口使用 `limit`（默认 20，上限 100）和 `offset`（默认
 - 管理后台：`/api/admin/log`、`/api/admin/trash`、`/api/admin/search`、`/api/admin/segments`
 - 仪表盘：`/api/memories`、`/api/commitments`
 
-MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_agent_conversations`、`query_facts` 和 `list_changes` 统一用 `cursor`。首调用省略，续读把返回的 `next_cursor` 原样传回，并保留相同筛选条件。普通分页到末尾返回 `next_cursor: null`。`list_changes` 即使 `has_more: false` 也返回续读游标，处理完当前页后可保存供下次同步。`query_facts` 有 24 KB 响应预算。
+MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_agent_conversations`、`query_facts`、`recall` 和 `list_changes` 统一用 `cursor`。首调用省略，续读把返回的 `next_cursor` 原样传回，并保留相同筛选条件。普通分页到末尾返回 `next_cursor: null`。`list_changes` 即使 `has_more: false` 也返回续读游标，处理完当前页后可保存供下次同步。`query_facts` 有 24 KB 响应预算。
 
 `/api/admin/projects` 不分页。
 
@@ -221,6 +221,14 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 - 普通转写修正只更新阅读版，保留原始转写。自动校对出现在处理历史中。升级时可明确识别的旧轻微建议转入已忽略，不写入阅读版，也不参与人工反馈学习。
 - \`GET /materials/status?counts=1\` 只返回各状态数量。完整状态的最近失败样本含可选的 \`retry_at\`。连接错误和 HTTP 408、502、503、504 最多分别延迟 1、5、30 分钟重排三次，实际执行取决于后台整理周期。\`POST /retry_failed\` 传 \`{"id":123}\` 可重排单条，空对象重排所有失败项。\`retried\` 是重排数量，处理结果以再次查询为准。
 
+### 自然语言与精确查询
+
+问“之前为什么限制智能体的工具权限？”时，可调用 `recall({"query":"之前为什么限制智能体的工具权限？","project":"Locket","intent":"decision"})`。对象有歧义时先核对，核实原话时将 `hits[].evidence_ids` 中的材料编号交给 `get_evidence`。首次查询会话、历史或事实未命中时，可另附最多三条匹配的会话摘要 `conversations`。用返回的 `agent` 和 `topic` 查询 `list_agent_conversations`。事实翻页游标不包含会话。
+
+`recall` 默认使用 `auto` 识别意图，也支持 `decision`、`progress`、`failure`、`preference`、`conversation`、`history`。历史默认包含已关闭记录，进展和失败默认还查已完成记录。显式 `include_closed` 优先。核对 `state`、`requirement_status` 和适用条件后再引用。`query_facts` 的 `intent` 只影响排序，默认不指定。
+
+两种查询都支持将整段检索词包在英文双引号或中文双引号内做精确短语检索，跳过同义扩展和向量匹配。普通查询在授权与筛选范围内合并关键词和可用的向量结果。语义候选超过 50 条时返回 `semantic_truncated: true`，可缩小范围再查。该限制不截断关键词命中。`degraded` 可提示仅用关键词或语义不可用。查询输入最多 2000 字、64 组检索词。
+
 ### MCP 工具清单（上下文与读写）
 
 | MCP 工具 | 所需权限 | 契约说明 |
@@ -229,6 +237,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `get_status` / `list_sources` | 分类读取、`system:read` 或 `admin` | 普通接入只返回运行标志、版本（如有），来源列表为空。 |
 | `ack_sync_status` | 首次全量读取需要 `sync:initial` 或 `admin`，并需要数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write` 或不限项目的 `memory:write`，撤权后仍可单独确认停用既有定时任务。 | 首次全量读取用 `initial_full_sync` 下发。历史补报用 `initial_history_backfill` 下发时间窗（`since`、`until`、`history_backfill_days`）、`write_scopes`、`report_kind` 和 `include_project_progress`。首次及定时补报时，Agent 按客户端状态排除用户已归档或删除的会话，不从其摘要或缓存提取事项，也不将其视为历史缺口。按可追溯轮次补报授权材料，项目受限时只用 `general` 提交可写项目内的结构化事项，省略会话字段。有工作写入权时纳入进行中的项目进展。历史不可核查或提交失败时保留待办，完成后传 `mode="initial_history_backfill"` 单独确认。控制台创建和编辑接入可设置 `sync_policy.history_backfill_days`（默认 30，范围 1–3650）。修改天数会重新下发一次补报待办。 |
 | `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` 通常先写成待整理材料（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。普通接入返回 `material_id` 与 `organize='pending'`。项目受限接入只接受符合范围的结构化条目，新接收的有效条目直接记为 `proposed`，返回 `organize='done'`。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。会话上报：`report_kind="conversation"` 时按规范提供 `session_title`。缺少标题仍接收，返回 `warnings[].code="missing_session_title"`。有稳定 `session_id` 时按 ID 归组；只有标题时在同一 Agent 下按标题归组；缺少会话线索时由整理模型判断是否能匹配已有会话。整理模型生成给用户看的摘要；跨会话汇总用 `report_kind="general"` 并省略会话字段。 |
+| `recall` | 同 `query_facts`，会话另需 `memory:read`，按项目查会话还需 `work:read` | 传 `query`，可选项目名 `project` 或项目编号 `entity_id`、`since`、`until`、`intent`、`include_closed`、`limit`（默认 5，最多 20）、`cursor`。返回事实、状态、依据编号和查询缺口。受限令牌仅返回结构化结果。 |
 | `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
 | `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |
 | `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查调用方可见事实的原文片段（`snippet`）与材料元信息（`fact_ids`、`organize_state`、`linked_evidence` 等）。跨类别/跨敏感的事实既不列出、也不经正文泄漏；只有该材料下全部事实都可见时才附完整 `body`，否则标 `redacted`。无权与不存在均返回 `not_found`。 |

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import heapq
 import json
 import re
 import sqlite3
@@ -19,6 +20,7 @@ from .. import input_dimensions as dims
 from ..service import InvalidInput, PermissionDenied, parse_page_cursor, parse_user_time
 from ..store import Principal, Store
 from ..timeutil import from_iso, to_iso, to_user_iso, utcnow
+from . import retrieval
 from .project_identity import bind_named_project, entity_keys, project_entities, project_repository, rename_project
 from .repo import OPEN_STATES, ContextRepo, StateError, historical_report_signature, norm
 from .requirements import is_requirement, review
@@ -1002,23 +1004,34 @@ class ContextService:
                 raise
             return 0
 
-    def _vector_rank(self, kind: str, text: str, limit: int = 50, min_score: float = 0.35) -> list[int] | None:
-        """返回按相似度排序的 ref_id;语义不可用返回 None(调用方据此标记降级)。"""
+    def _vector_rank(self, kind: str, text: str, limit: int = 50, min_score: float = 0.35,
+                     *, scope: str = "", args=()) -> list[int] | None:
         encoder = self.embedder
         if encoder is None:
             return None
         try:
             import numpy as np
 
-            rows = self.repo.q("SELECT ref_id, vec FROM ctx_vectors WHERE kind = ? AND model = ?",
-                               (kind, getattr(encoder, "name", type(encoder).__qualname__)))
-            if not rows:
+            sql = "SELECT ref_id, vec FROM ctx_vectors WHERE kind=? AND model=?"
+            if scope:
+                sql += f" AND ref_id IN (SELECT id FROM ({scope}))"
+            params = [kind, getattr(encoder, "name", type(encoder).__qualname__), *args]
+            if not self.repo.one(sql + " LIMIT 1", params):
                 return []
             q = np.asarray(encoder.embed([text])[0], dtype=np.float32)
-            mat = np.stack([np.frombuffer(r["vec"], dtype=np.float32) for r in rows])
-            sims = mat @ q
-            order = np.argsort(-sims)[:limit]
-            return [int(rows[i]["ref_id"]) for i in order if float(sims[i]) >= min_score]
+            best = []
+            with self.store._lock:
+                cur = self.store._conn.execute(sql, params)
+                while rows := cur.fetchmany(256):
+                    mat = np.stack([np.frombuffer(r["vec"], dtype=np.float32) for r in rows])
+                    for row, score in zip(rows, mat @ q, strict=True):
+                        if score >= min_score:
+                            pair = (float(score), int(row["ref_id"]))
+                            if len(best) < limit:
+                                heapq.heappush(best, pair)
+                            else:
+                                heapq.heappushpop(best, pair)
+            return [fid for _, fid in sorted(best, reverse=True)]
         except Exception:
             return None
 
@@ -1049,11 +1062,14 @@ class ContextService:
             r = self.resolver.resolve(w, vis)
             if r.status == "resolved" and r.entity:
                 hints.append(int(r.entity["id"]))
-        near = self._vector_rank("entity", name, limit=5, min_score=0.6) if self.embedder else None
-        return self.resolver.resolve(
-            name, vis, kind=kind, with_entities=hints, since=self._time(since, "since"), until=self._time(until, "until"),
-            source_client=client, semantic_near=near,
-        )
+        options = dict(kind=kind, with_entities=hints, since=self._time(since, "since"),
+                       until=self._time(until, "until"), source_client=client)
+        result = self.resolver.resolve(name, vis, **options)
+        if self.embedder and result.status == "unmatched":
+            near = self._vector_rank("entity", name, limit=5, min_score=0.6)
+            if near:
+                return self.resolver.resolve(name, vis, semantic_near=near, **options)
+        return result
 
     # ---- 读取 ----
 
@@ -1129,6 +1145,8 @@ class ContextService:
         client: str = "",
         filters: dict | None = None,
         journal_projects: bool = False,
+        intent: str = "",
+        record_metrics: bool = True,
     ) -> dict[str, Any]:
         vis = self._require_read(p)
         dim_sql, dim_params = dims.conditions(filters, "fact")
@@ -1140,11 +1158,13 @@ class ContextService:
         entity_filter: int | None = None
         if entity_id:
             ent = self.repo.entity(int(entity_id))
-            if ent is None or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
+            if ent is None or (kind and ent["kind"] != kind) or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
                 raise NotFound("没有找到该对象")
             entity_filter = int(ent["id"])
         elif entity:
             resolution = self._resolve(entity, vis, kind, with_entities or [], since, until, client)
+            if kind and resolution.entity and resolution.entity["kind"] != kind:
+                resolution = Resolution("unmatched")
             if resolution.status == "resolved" and resolution.entity:
                 entity_filter = int(resolution.entity["id"])
             else:
@@ -1154,7 +1174,8 @@ class ContextService:
                     "gaps": [self._gap(gap, entity, vis)], "scope": self._scope(vis, entity=entity, kind=kind),
                     "has_more": False, "available_dimensions": dims.available("fact"),
                 }
-                self._metric("query_facts", p, resolution.status, 0, out, t0, "", gap, out["scope"])
+                if record_metrics:
+                    self._metric("query_facts", p, resolution.status, 0, out, t0, "", gap, out["scope"])
                 return out
         if types:
             bad = [t for t in types if t not in FACT_TYPE_CATEGORY]
@@ -1197,32 +1218,26 @@ class ContextService:
         if hi:
             sql.append("AND f.event_at <= ?")
             args.append(to_iso(hi))
-        text_scores: dict[int, float] = {}
+        selected = retrieval.intent_for(intent, text) if intent else ""
+        order = retrieval.order_by(selected, STATE_WEIGHT, bool(text.strip()))
+        truncated = False
         if text.strip():
-            kw = self._keyword_ids(text.strip())
-            vec = self._vector_rank("fact", text.strip())
-            if self.embedder is None:
+            scope = " ".join(sql)
+            groups = retrieval.terms(text)
+            kw = retrieval.keyword_ids(self.repo, scope, args, groups, vis)
+            exact = retrieval.quoted(text)
+            vec = [] if exact else self._vector_rank("fact", text.strip(), limit=51, scope=scope, args=args)
+            if not exact and self.embedder is None:
                 degraded.append("keyword_only")
             elif vec is None:
                 degraded.append("semantic_unavailable")
-            lists = [kw] + ([vec] if vec else [])
-            text_scores = _rrf(lists)
-            if not text_scores:
-                rows: list[sqlite3.Row] = []
-            else:
-                sql.append(f"AND f.id IN ({','.join('?' for _ in text_scores)})")
-                args.extend(text_scores)
-                rows = self.repo.q(" ".join(sql) + " ORDER BY f.event_at DESC, f.id DESC LIMIT 500", args)
-        else:
-            rows = self.repo.q(" ".join(sql) + " ORDER BY f.event_at DESC, f.id DESC LIMIT 500", args)
-
-        def key(r: sqlite3.Row) -> tuple[float, float, str]:
-            rel = round(text_scores.get(int(r["id"]), 0.0), 8) if text_scores else 0.0
-            return (rel, STATE_WEIGHT.get(r["state"], 0.0), r["event_at"])
-
-        # 文本检索时相关度优先,其次确认状态权重,最后按事件时间
-        ordered = sorted(rows, key=key, reverse=True)
-        page = ordered[offset : offset + limit]
+            truncated = bool(vec and len(vec) > 50)
+            scores = _rrf([kw, (vec or [])[:50]])
+            # Bind a single JSON object to avoid SQLite's variable limit for long histories.
+            sql = [f"SELECT f.* FROM json_each(?) rank CROSS JOIN ({scope}) f WHERE f.id=CAST(rank.key AS INTEGER)"]
+            args.insert(0, json.dumps(scores))
+        rows = self.repo.q(" ".join(sql) + " ORDER BY " + order + " LIMIT ? OFFSET ?", [*args, limit + 1, offset])
+        page = rows[:limit]
         hits: list[dict[str, Any]] = []
         used = 0
         tasks = {r[0] for r in self.repo.q("SELECT id FROM journal_session_tasks")} if journal_projects else set()
@@ -1236,52 +1251,29 @@ class ContextService:
                 break
             used += size
             hits.append(h)
-        has_more = offset + len(hits) < len(ordered)
+        has_more = len(hits) < len(rows)
         out: dict[str, Any] = {
             "hits": hits, "leads": self._leads(hits, entity_filter, vis), "gaps": [],
             "scope": self._scope(vis, entity=entity or entity_id or "", kind=kind, types=types, states=wanted_states,
                                  text=text),
             "has_more": has_more, "available_dimensions": dims.available("fact"),
         }
+        if truncated:
+            out["semantic_truncated"] = True
+        if selected:
+            out["scope"]["intent"] = selected
         out["next_cursor"] = f"o:{offset + len(hits)}" if has_more else None
         if resolution is not None:
             out["resolution"] = resolution.as_dict()
         out["gaps"] = self._gaps(hits, vis, entity or str(entity_id or ""))
         if degraded:
             out["degraded"] = degraded
+        if not record_metrics:
+            return out
         qid = self._metric("query_facts", p, resolution.status if resolution else "", len(hits), out, t0,
                            ",".join(degraded), ",".join(g["type"] for g in out["gaps"]), out["scope"])
         out["query_id"] = qid
         return out
-
-    def _keyword_token_ids(self, tok: str) -> list[int]:
-        if len(tok) >= 3:
-            q = '"' + tok.replace('"', '""') + '"'
-            try:
-                return [int(r[0]) for r in self.repo.q(
-                    "SELECT rowid FROM ctx_facts_fts WHERE ctx_facts_fts MATCH ? ORDER BY rank LIMIT 200", (q,))]
-            except sqlite3.OperationalError:
-                pass
-        esc = tok.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return [int(r[0]) for r in self.repo.q(
-            "SELECT id FROM ctx_facts WHERE statement LIKE ? ESCAPE '\\' ORDER BY event_at DESC, id DESC LIMIT 200",
-            (f"%{esc}%",))]
-
-    def _keyword_ids(self, text: str) -> list[int]:
-        tokens = [tok for tok in text.strip().split() if tok]
-        if not tokens:
-            return []
-        if len(tokens) == 1:
-            return self._keyword_token_ids(tokens[0])
-        per_token = [self._keyword_token_ids(tok) for tok in tokens]
-        counts: dict[int, int] = {}
-        rank_sum: dict[int, int] = {}
-        for lst in per_token:
-            for pos, fid in enumerate(lst):
-                counts[fid] = counts.get(fid, 0) + 1
-                rank_sum[fid] = rank_sum.get(fid, 0) + pos
-        # 命中词数越多越靠前(全部命中优先,不足全部则按命中词数降序补入并集)
-        return sorted(counts, key=lambda fid: (-counts[fid], rank_sum[fid]))[:200]
 
     def _scope(self, vis: Visibility, **filters: Any) -> dict[str, Any]:
         out: dict[str, Any] = {"categories": sorted(vis.categories), "sensitive": vis.sensitive}
@@ -1942,7 +1934,7 @@ class ContextService:
         gap: str, scope: Any,
     ) -> int:
         try:
-            size = len(json.dumps(payload, ensure_ascii=False))
+            size = len(json.dumps(payload, ensure_ascii=False).encode())
             ms = (_time.perf_counter() - t0) * 1000
             with self.store._tx() as c:
                 cur = c.execute(

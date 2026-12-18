@@ -145,7 +145,7 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
     if any_read or "admin" in eff:
         tools.extend(["get_status", "list_sources", "list_linked_evidence"])
     if fact_read:
-        tools.extend(["query_facts", "resolve_entity", "get_evidence", "list_changes"])
+        tools.extend(["query_facts", "recall", "resolve_entity", "get_evidence", "list_changes"])
     if is_owner or "work:read" in eff:
         tools.extend(["get_handoff", "list_project_history"])
     if "memory:read" in eff:

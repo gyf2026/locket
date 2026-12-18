@@ -805,7 +805,7 @@ class Store:
                         "ctx_agent_fact_summaries", "ctx_agent_project_summaries", "ctx_agent_report_summaries", "ctx_agent_conversations",
                         "ctx_fact_grants", "ctx_fact_privacy", "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
-                        "ctx_requirement_reviews", "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
+                        "ctx_requirement_reviews", "ctx_fact_search", "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
                         "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_material_retries",
                         "ctx_material_ignores", "ctx_materials",
                     ):

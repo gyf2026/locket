@@ -212,6 +212,7 @@ ENTRY_ORDER = "occurred_at DESC, received_at DESC, CAST(substr(id, 3) AS INTEGER
 def agent_index(
     service: MemoryService, principal: Principal, limit: int, offset: int, *,
     agent: str, kind: str, topic: str | None, mcp: bool = False,
+    search_terms: tuple[str, ...] = (), project_id: int | None = None, since: str = "", until: str = "",
 ) -> dict[str, Any]:
     service._require(principal, "memory:read" if mcp else "admin")
     sensitive = has_scope(principal, "sensitive:read")
@@ -225,6 +226,19 @@ def agent_index(
     ]
     sql = "WITH RECURSIVE " + DIALOGUE_ROWS + ", " + AGENT_ROWS
     conditions = []
+    if search_terms:
+        conditions.append("EXISTS (SELECT 1 FROM json_each(?) t WHERE instr(lower(title||' '||summary),t.value))")
+        params.append(json.dumps(search_terms))
+    if project_id:
+        conditions.append("""EXISTS (SELECT 1 FROM dialogues d, json_each(d.projects) j
+            WHERE d.id=entries.id AND json_extract(j.value,'$.id')=?)""")
+        params.append(f"entity:{project_id}")
+    if since:
+        conditions.append("occurred_at >= ?")
+        params.append(since)
+    if until:
+        conditions.append("occurred_at <= ?")
+        params.append(until)
     for name, value in (("agent", agent), ("kind", kind), ("topic", topic)):
         if value is not None and (name == "topic" or value):
             if name == "topic" and kind == "project":

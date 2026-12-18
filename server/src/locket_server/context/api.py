@@ -55,7 +55,7 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
             with_entities=_csv(b, "with"), types=_csv(b, "types"), states=_csv(b, "states"),
             since=b.get("since") or None, until=b.get("until") or None, text=str(b.get("q") or ""),
             include_closed=_flag(b, "include_closed"), limit=_i(b, "limit", 30) or 30, cursor=str(b.get("cursor") or ""),
-            filters=parse_filters(b.get("filters")), journal_projects=b.get("view") == "projects",
+            intent=str(b.get("intent") or ""), filters=parse_filters(b.get("filters")), journal_projects=b.get("view") == "projects",
         )
 
     return [

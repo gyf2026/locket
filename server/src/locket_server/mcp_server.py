@@ -225,7 +225,7 @@ def build_mcp(
             notifier.register(ctx, principal.name)
             allowed = service.mcp_permissions(principal)["allowed_tools"]
             available = {t.name: t for t in result.tools}
-            common = ("get_my_permissions", "get_handoff", "report", "query_facts", "get_evidence")
+            common = ("get_my_permissions", "get_handoff", "report", "query_facts", "recall", "get_evidence")
             result.tools = [available[name] for name in dict.fromkeys((*common, *allowed))
                             if name in allowed and name in available]
             return result
@@ -582,12 +582,25 @@ def _context_tools(
         ctx: Context, entity: str = "", entity_id: int = 0, kind: str = "", with_entities: list[str] | None = None,
         types: list[str] | None = None, states: list[str] | None = None, since: str = "", until: str = "",
         text: str = "", include_closed: bool = False, limit: int = 20, cursor: str = "", client: str = "",
-        filters: dict[str, Any] | None = None,
+        filters: dict[str, Any] | None = None, intent: str = "",
     ) -> dict[str, Any]:
         return run(ctx, "query_facts", lambda p: ctx_svc.query_facts(
             p, entity=entity, entity_id=entity_id or None, kind=kind, with_entities=with_entities, types=types,
             states=states, since=since or None, until=until or None, text=text, include_closed=include_closed,
-            limit=limit, cursor=cursor, client=client, filters=filters))
+            limit=limit, cursor=cursor, client=client, filters=filters, intent=intent))
+
+    @mcp.tool(description="按自然语言问题查授权事实，可指定 project 或 entity_id（项目编号）。"
+                          "intent 可选 auto、decision、progress、failure、preference、conversation、history。"
+                          "双引号精确短语。历史默认包含已关闭项，按 state 区分失效内容。"
+                          "hits 用 next_cursor 翻页，conversations 是首屏会话线索。核实原话用 get_evidence。")
+    def recall(
+        ctx: Context, query: str, project: str = "", entity_id: int = 0, intent: str = "auto",
+        since: str = "", until: str = "", include_closed: bool | None = None, limit: int = 5, cursor: str = "",
+    ) -> dict[str, Any]:
+        from .context.retrieval import recall as retrieve
+        return run(ctx, "recall", lambda p: retrieve(
+            service, p, query=query, project=project, entity_id=entity_id, intent=intent, since=since,
+            until=until, include_closed=include_closed, limit=limit, cursor=cursor))
 
     @mcp.tool(description="只解析对象:返回唯一命中、ambiguous(附区分信息)或 unmatched(附最接近的候选,但不会代入)。"
                            "with_entities 可传已知相关对象名或 #id 帮助消歧。需要任一类别的 *:read。")

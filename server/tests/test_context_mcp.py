@@ -149,3 +149,70 @@ async def test_resolve_changes_delete_and_policy_piggyback(store):
     assert ho["recent_progress"][0]["id"] == fid
     dl = payload(await call(store, kiro, "delete_fact", {"fact_id": fid}))
     assert dl["deleted"] == fid
+
+
+async def test_recall_intent_scope_and_exact_phrase(store):
+    agent = Principal("reader", RW)
+    svc = ContextService(store, SH)
+    with store._tx() as c:
+        project = svc.repo.create_entity(c, kind="project", name="Alpha", now=svc._now())
+        other = svc.repo.create_entity(c, kind="project", name="Beta", now=svc._now())
+    items = [
+        {"type": "decision", "statement": "按授权动态暴露工具", "entities": [{"id": project}],
+         "topic_key": "requirement:工具"},
+        {"type": "progress", "statement": "Agent 工具接入测试", "entities": [{"id": project}]},
+        {"type": "decision", "statement": "另一个项目的工具", "entities": [{"id": other}]},
+    ]
+    svc.report(agent, items=items)
+    organize(store, items)
+    args = {"query": "我之前为什么要求限制智能体的工具权限？", "project": "Alpha", "limit": 1}
+    result = payload(await call(store, agent, "recall", args))
+    assert result["scope"]["intent"] == "decision"
+    assert result["hits"][0]["statement"] == items[0]["statement"]
+    assert result["hits"][0]["requirement_status"] == "review"
+    assert result["hits"][0]["evidence_ids"]
+    assert result["next_cursor"]
+    more = payload(await call(store, agent, "recall", {**args, "cursor": result["next_cursor"]}))
+    assert more["hits"][0]["statement"] == items[1]["statement"]
+    assert not more["has_more"]
+    overview = payload(await call(store, agent, "recall", {"project": "Alpha", "query": "现在做到哪了？"}))
+    assert [r["statement"] for r in overview["hits"]] == [items[1]["statement"]]
+    assert svc.metrics_summary(Principal("admin", RW | {"admin"}))["tools"]["recall"]["count"] == 3
+    exact = payload(await call(store, agent, "recall", {"query": '"Agent 工具"', "entity_id": project}))
+    assert [r["statement"] for r in exact["hits"]] == [items[1]["statement"]]
+    miss = payload(await call(store, agent, "recall", {**args, "project": "Ghost"}))
+    assert not miss["hits"] and "conversations" not in miss
+    limited = Principal("restricted", RW, projects={str(project): "read"})
+    limited_result = payload(await call(store, limited, "recall", {"query": "工具", "intent": "history"}))
+    assert len(limited_result["hits"]) == 2 and "conversations" not in limited_result
+    assert (await call(store, agent, "recall", {**args, "intent": "unknown"})).is_error
+    writer = Principal("writer", frozenset({"work:write"}))
+    assert (await call(store, writer, "recall", args)).is_error
+    for p, allowed in [(writer, False), (limited, True), (agent, True)]:
+        permissions = payload(await call(store, p, "get_my_permissions", {}))
+        assert ("recall" in permissions["allowed_tools"]) == allowed
+
+
+async def test_recall_conversation_preview_and_grounded_terms(store):
+    agent = Principal("reader", RW)
+    svc = ContextService(store, SH)
+    original = "Windows 1.7.12 改用 pythonw 启动，解决窗口问题"
+    report = svc.report(agent, text=original)
+    organize(store, [{"type": "progress", "statement": "解决启动问题", "snippet": original,
+                      "keywords": ["pythonw", "1.7.12", "invented", "not a term"]}])
+    result = payload(await call(store, agent, "recall", {"query": "pythonw"}))
+    fid = result["hits"][0]["id"]
+    row = svc.repo.one("SELECT * FROM ctx_fact_search WHERE fact_id=?", (fid,))
+    assert row["terms"].splitlines() == ["pythonw", "1.7.12"] and row["rules_hash"] and row["model_hash"]
+    with store._tx() as c:
+        svc.repo.update_statement(c, fid, "重新校对后的记录")
+        c.execute("INSERT OR REPLACE INTO ctx_agent_conversations VALUES(?,?,?,?)",
+                  (report["material_id"], "chat01", "项目讨论", "仅会话含有独特线索"))
+    assert not svc.query_facts(agent, text="pythonw")["hits"]
+    args = {"query": "独特线索", "intent": "conversation"}
+    result = payload(await call(store, agent, "recall", args))
+    assert result["conversations"][0]["topic"] == "chat01"
+    assert original not in str(result)
+    for category in ("work", "memory"):
+        restricted = Principal("limited", frozenset({category + ":read"}))
+        assert "独特线索" not in str(payload(await call(store, restricted, "recall", args)).get("conversations"))

@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.23] - 2026-12-18
+
+- Ask a focused question with the MCP `recall` tool and follow evidence IDs to verify results. Authorized readers can also see matching conversation summaries.
+- Apply project and access filters before ranking facts. Page through keyword matches and histories beyond 500 records.
+- Support quoted phrases, Chinese and English search terms, intent ranking and batched vector comparisons.
+- Retain source-backed technical keywords during organization and guide agents on when to check history or retry a search.
+
 ## [1.7.22] - 2026-12-18
 
 - View pending materials, transcript sentences and memory refreshes. Start an incremental pass or queue historical reprocessing, preserving manual edits and ignored materials.
