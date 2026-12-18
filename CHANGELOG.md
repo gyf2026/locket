@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.28] - 2026-12-18
+
+- MCP `recall` now searches indexed user inputs in default mode and adds `mode="user_inputs"` to page through chronological user inputs and Agent replies with `alignment_guidance` for one-time requirement confirmation.
+- Requirements reconcile by explicit expression time during organization without manual per-item web review. Top-level project scope passes into background organization, and the built-in AI assistant exposes `recall`.
+- Desktop Journal (1024px and wider) adds the squirrel companion, forest and studio backdrops, welcome banner, module transitions, to-do completion animation with undo, and top-right quick note and search controls while preserving the mobile layout and reduced-motion settings.
+
 ## [1.7.27] - 2026-12-18
 
 - Journal now shows project progress alongside Agent conversations without a spurious parse error. Progress that repeats the reply summary is omitted.

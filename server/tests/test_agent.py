@@ -67,6 +67,7 @@ def test_answers_with_tool_results(store: Store) -> None:
         "query_facts",
         "resolve_entity",
         "get_handoff",
+        "recall",
         "get_evidence",
         "search_memory",
         "recent",
@@ -157,3 +158,59 @@ def test_ask_queries_context_facts_and_records_citations(store: Store) -> None:
     assert "FastMCP" in result.answer
     assert [c["id"] for c in result.citations] == ["ctx:1"]
     assert "Locket 下一步用 FastMCP" in fake.requests[1]["messages"][-1]["content"]
+
+
+def test_recall_tool_paginates_project_user_inputs_and_replies(store: Store) -> None:
+    svc = MemoryService(store, SH, now_fn=lambda: NOW)
+    with store._tx() as c:
+        svc.context.repo.create_entity(c, kind="project", name="Cedar", now=NOW, confirmed=True)
+    svc.context.report(
+        OWNER,
+        project="Cedar",
+        report_kind="conversation",
+        session_id="s-cedar",
+        session_title="Cedar 对齐",
+        occurred_at=(NOW - timedelta(minutes=10)).isoformat(),
+        turn={"source": "original", "user": "离线时不要自动备份", "reply": "收到", "id": "c-1"},
+    )
+    svc.context.report(
+        OWNER,
+        project="Cedar",
+        report_kind="conversation",
+        session_id="s-cedar",
+        session_title="Cedar 对齐",
+        occurred_at=(NOW - timedelta(minutes=5)).isoformat(),
+        turn={"source": "original", "user": "继续", "reply": "已完成离线备份开关", "id": "c-2"},
+    )
+
+    from locket_server.context.retrieval import recall as direct_recall
+    first_page = direct_recall(svc, OWNER, project="Cedar", mode="user_inputs", limit=1)
+    cursor1 = first_page["next_cursor"]
+    assert cursor1
+
+    agent, fake = make_agent(
+        store,
+        [
+            call("recall", project="Cedar", mode="user_inputs", limit=1),
+            call("recall", project="Cedar", mode="user_inputs", limit=1, cursor=cursor1),
+            "已读完两轮历史输入：需求为离线时不自动备份，已完成开关。",
+        ],
+    )
+    res = agent.ask("重读 Cedar 的历史输入并核对需求")
+    assert "离线时不自动备份" in res.answer
+    tool1 = json.loads(fake.requests[1]["messages"][-1]["content"])
+    tool2 = json.loads(fake.requests[2]["messages"][-1]["content"])
+    assert tool1["has_more"] is True and tool1["alignment_guidance"]["stage"] == "continue_reading"
+    assert [(u["text"], u.get("reply")) for u in tool1["user_inputs"]] == [("离线时不要自动备份", "收到")]
+    assert tool2["has_more"] is False and tool2["alignment_guidance"]["stage"] == "summarize_and_confirm"
+    assert tool2["alignment_guidance"]["confirm_now"] is True
+    assert [(u["text"], u.get("reply")) for u in tool2["user_inputs"]] == [("继续", "已完成离线备份开关")]
+
+    work_only = Principal("work-reader", frozenset({"work:read"}))
+    fake_restricted = FakeChatClient([call("recall", project="Cedar", mode="user_inputs"), "当前没有原文读取权限。"])
+    restricted_agent = MemoryAgent(svc, work_only, fake_restricted, now_fn=lambda: NOW)
+    restricted_agent.ask("查 Cedar 历史输入")
+    tool_r = json.loads(fake_restricted.requests[1]["messages"][-1]["content"])
+    assert tool_r["user_inputs"] == []
+    assert any(g["type"] == "user_inputs_unavailable" for g in tool_r["gaps"])
+    assert "离线时不要自动备份" not in json.dumps(tool_r, ensure_ascii=False)

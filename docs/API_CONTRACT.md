@@ -46,6 +46,7 @@
 | `csrf_header_missing` | 403 | 缺少 `X-Locket-Admin: 1` 请求头 |
 | `cross_origin_denied` | 403 | 跨站请求被拒绝 |
 | `local_only` | 403 | 仅限本机操作 |
+| `cursor_invalid` | 400 | 分页游标与当前权限或查询范围不一致，需从首页重新查询 |
 | `not_found` | 404 | 资源不存在或无权查看（不泄露存在性） |
 | `invalid_transition` | 400、422 | 事实状态流转不合法 |
 | `method_not_allowed` | 405 | 方法不允许 |
@@ -223,9 +224,11 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 ### 自然语言与精确查询
 
-问“之前为什么限制智能体的工具权限？”时，可调用 `recall({"query":"之前为什么限制智能体的工具权限？","project":"Locket","intent":"decision"})`。对象有歧义时先核对，核实原话时将 `hits[].evidence_ids` 中的材料编号交给 `get_evidence`。首次查询会话、历史或事实未命中时，可另附最多三条匹配的会话摘要 `conversations`。用返回的 `agent` 和 `topic` 查询 `list_agent_conversations`。事实翻页游标不包含会话。
+问“之前为什么限制智能体的工具权限？”时，可调用 `recall({"query":"之前为什么限制智能体的工具权限？","project":"Locket","intent":"decision"})`。对象有歧义时先核对，核实原话时将 `hits[].evidence_ids` 中的材料编号交给 `get_evidence`。默认模式（`mode="default"`）在有权读取原始对话时同步检索已索引的用户输入，命中非空时返回 `user_inputs`（含 `time_basis` 为 `explicit`/`received_fallback`、重复表达 `occurrences`、来源 `input_source` 与 `organize_state`）及 `more_user_inputs`，不附确认建议。首次查询会话、历史或事实未命中时，可另附最多三条匹配的会话摘要 `conversations`。用返回的 `agent` 和 `topic` 查询 `list_agent_conversations`。事实翻页游标不包含会话。
 
-`recall` 默认使用 `auto` 识别意图，也支持 `decision`、`progress`、`failure`、`preference`、`conversation`、`history`。历史默认包含已关闭记录，进展和失败默认还查已完成记录。显式 `include_closed` 优先。核对 `state`、`requirement_status` 和适用条件后再引用。`query_facts` 的 `intent` 只影响排序，默认不指定。
+用户要求重读项目历史输入或检查是否跑偏时，可调用 `recall({"project":"Locket","mode":"user_inputs"})`（`query` 可省略），按时间顺序分页遍历已授权的用户输入或会话摘要（含 `input_source` 为 `original`/`structured`/`compressed`/`session` 及可选 Agent `reply`）；缺少 `memory:read` 或受限接入只返回已授权的结构化记录并在 `gaps` 返回 `user_inputs_unavailable`。响应含 `coverage` 与分离的 `alignment_guidance`（中间页为 `stage="continue_reading"`、`confirm_now=false`；首页空结果或无权无记录为 `stage="no_history"`、`confirm_now=false`；有内容且读到末页为 `stage="summarize_and_confirm"`、`confirm_now=true`；翻页中途权限或范围变化使游标返回 `cursor_invalid`）。
+
+`recall` 默认使用 `auto` 识别意图，也支持 `decision`、`progress`、`failure`、`preference`、`conversation`、`history`。历史默认包含已关闭记录，进展和失败默认还查已完成记录。显式 `include_closed` 优先。核对 `state` 与适用条件后再引用。`query_facts` 的 `intent` 只影响排序，默认不指定。
 
 两种查询都支持将整段检索词包在英文双引号或中文双引号内做精确短语检索，跳过同义扩展和向量匹配。普通查询在授权与筛选范围内合并关键词和可用的向量结果。语义候选超过 50 条时返回 `semantic_truncated: true`，可缩小范围再查。该限制不截断关键词命中。`degraded` 可提示仅用关键词或语义不可用。查询输入最多 2000 字、64 组检索词。
 
@@ -236,12 +239,12 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `get_my_permissions` | 无需额外权限 | 返回细粒度权限矩阵（含 `sensitive`）、`allowed_tools`、`sync_policy`、`policy_version`、`pending_actions` 与 `instructions`。 |
 | `get_status` / `list_sources` | 分类读取、`system:read` 或 `admin` | 普通接入只返回运行标志、版本（如有），来源列表为空。 |
 | `ack_sync_status` | 首次全量读取需要 `sync:initial` 或 `admin`，并需要数据读取权限。首次历史补报需要至少一个可通过 `report` 写入的数据类别。启用定时任务需 `work:write` 或不限项目的 `memory:write`，撤权后仍可单独确认停用既有定时任务。 | 首次全量读取用 `initial_full_sync` 下发。历史补报用 `initial_history_backfill` 下发时间窗（`since`、`until`、`history_backfill_days`）、`write_scopes`、`report_kind` 和 `include_project_progress`。首次及定时补报时，Agent 按客户端状态排除用户已归档或删除的会话，不从其摘要或缓存提取事项，也不将其视为历史缺口。按可追溯轮次补报授权材料，项目受限时只用 `general` 提交可写项目内的结构化事项，省略会话字段。有工作写入权时纳入进行中的项目进展。历史不可核查或提交失败时保留待办，完成后传 `mode="initial_history_backfill"` 单独确认。控制台创建和编辑接入可设置 `sync_policy.history_backfill_days`（默认 30，范围 1–3650）。修改天数会重新下发一次补报待办。 |
-| `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` 通常先写成待整理材料（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。普通接入返回 `material_id` 与 `organize='pending'`。项目受限接入只接受符合范围的结构化条目，新接收的有效条目直接记为 `proposed`，返回 `organize='done'`。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。会话上报：`report_kind="conversation"` 时按规范提供 `session_title`。缺少标题仍接收，返回 `warnings[].code="missing_session_title"`。有稳定 `session_id` 时按 ID 归组；只有标题时在同一 Agent 下按标题归组；缺少会话线索时由整理模型判断是否能匹配已有会话。整理模型生成给用户看的摘要；跨会话汇总用 `report_kind="general"` 并省略会话字段。 |
-| `recall` | 同 `query_facts`，会话另需 `memory:read`，按项目查会话还需 `work:read` | 传 `query`，可选项目名 `project` 或项目编号 `entity_id`、`since`、`until`、`intent`、`include_closed`、`limit`（默认 5，最多 20）、`cursor`。返回事实、状态、依据编号和查询缺口。受限令牌仅返回结构化结果。 |
+| `report` | 对应类别 `*:write`；敏感需 `sensitive:write` | 提交观察：结构化 `items`（`goal`/`progress`/`decision`/`blocker`/`next`/`todo`/`commitment`/`appointment`/`preference`/`event`/`note`）与自由文本 `text` 通常先写成待整理材料（`organize_state='pending'`），经整理模型复核后生成事实，待核对内容为 `proposed`，原文依据充分且符合发布条件的内容可直接为 `confirmed`（来源仍为 `organizer_inferred`），**不保证立即可查**；`items` 只是「强提示」。普通接入返回 `material_id` 与 `organize='pending'`。项目受限接入只接受符合范围的结构化条目，新接收的有效条目直接记为 `proposed`，返回 `organize='done'`。带幂等去重与凭据脱敏；整理阶段沿用上报时的权限快照与显式时间字段。各 Agent 上报同一任务状态时，请沿用 `topic_key` 与对象，并将实际完成时间写入 `event_at`；较晚完成的状态优先。其他已确认事实的冲突可通过 `conflict_of` 核对。会话上报：`report_kind="conversation"` 时按规范提供 `session_title`；带 `turn`（`original`/`structured`/`compressed`/`session`，均可附可选 `reply` ≤ 200 字；受限客户端无法读取全文时应通过 `compressed`/`session` 尽力上报用户诉求摘要与反馈）时自动写入 `ctx_user_inputs` 索引（待整理时即可查），且可传可选 `project` 或 `entity_id` 绑定材料级项目归属（显式项目、同轮条目项目冲突或未命中时返回警告且不混入项目回顾）。缺少标题仍接收，返回 `warnings[].code="missing_session_title"`。有稳定 `session_id` 时按 ID 归组；只有标题时在同一 Agent 下按标题归组；缺少会话线索时由整理模型判断是否能匹配已有会话。整理模型生成给用户看的摘要；跨会话汇总用 `report_kind="general"` 并省略会话字段。 |
+| `recall` | 同 `query_facts`，会话与用户原话另需 `memory:read`，按项目查需 `work:read` | `mode="default"` 传 `query`，可选 `project` / `entity_id`、`since`、`until`、`intent`、`include_closed`、`limit`（默认 5，最多 20）、`cursor`，同时命中授权事实与 `user_inputs`。`mode="user_inputs"` 可省略 `query`，按时间分页遍历已授权用户输入并返回 `coverage` 与 `alignment_guidance`（中间页续读、末页统一总结确认；权限或范围变化使游标返回 `cursor_invalid`）。受限令牌仅返回结构化结果。 |
 | `query_facts` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按对象（`entity`/`entity_id`/`with_entities`）、类型、状态、时间、关键词检索事实；读取路径不调用 LLM。返回 `resolution`（`resolved`/`ambiguous`/`unmatched`）、`hits`、`leads`、`gaps`、`scope`、分页游标 `next_cursor` 与观测 `query_id`。对象歧义或未命中时不返回事实且不代入相似对象。 |
 | `resolve_entity` | 任意 `*:read` | 单独解析对象（精确 → 已确认别名 → 召回 → 上下文打分），返回唯一命中、`ambiguous` 区分信息或 `unmatched` 候选。 |
 | `get_evidence` | 对应类别 `*:read`；敏感需 `sensitive:read` | 按 `material_id` 回查调用方可见事实的原文片段（`snippet`）与材料元信息（`fact_ids`、`organize_state`、`linked_evidence` 等）。跨类别/跨敏感的事实既不列出、也不经正文泄漏；只有该材料下全部事实都可见时才附完整 `body`，否则标 `redacted`。无权与不存在均返回 `not_found`。 |
-| `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复项目目标、有效决定、阻塞、下一步、近期进展、已完成与待核对冲突；附带权限过滤后的跨源关联证据 `linked_evidence` 与项目线索 `clues`（开启 `insights` 时）。有 `commitments:read` 时纳入关联待办，敏感待办另需 `sensitive:read`。 |
+| `get_handoff` | `work:read` | 按 `project` / `repo` / `entity_id` 恢复整理后的项目目标、有效要求、决定、阻塞、下一步、近期进展、已完成与待核对冲突；`requirements` 按显式表达时间较新者优先（未知发生时间记录排序在后且不覆盖显式要求），将 `next_requirement_offset` 传入 `requirement_offset` 翻页。需要逐轮核对用户输入原文/摘要与 Agent 反馈时改用 `recall(mode="user_inputs")`。附带权限过滤后的跨源关联证据 `linked_evidence` 与项目线索 `clues`（开启 `insights` 时）。有 `commitments:read` 时纳入关联待办，敏感待办另需 `sensitive:read`。 |
 | `submit_reference` | `memory:write`（未限定项目）且启用图片组件 | 提交 JPEG/PNG base64 受管参考图到隔离受管库，按 `(actor, idempotency_key)` 幂等去重，显式记录提交者与 `source_kind`（`photo`/`screenshot`/`generated`/`reference`）并可选关联 `fact_id`，不推断为用户亲历或偏好。 |
 | `link_evidence` / `list_linked_evidence` | 写入权限 / 任意读取权限 | 在 `fact`/`memory`/`segment`/`input_event` 之间建立关联或查询关联证据；查询仅返回当前令牌实时有权限读取的节点，缺少权限的节点从结果中过滤。 |
 | `get_insights` / `respond_insight` | 任意读取权限 / 写入、`review:manage` 或 `admin` | 获取基于当前授权可见依据的轻量主动洞察（`commitment_due`、`confirmed_preference`、`past_failure`、`conflict_or_blocker`），或提交 `confirm`/`dismiss`/`complete`/`suppress` 核对响应；任何依据无权或撤权时整条不返回，暂时抑制按期限生效。反馈时重新检查依据可见性，普通接入还需相关事实的类别写权限、项目写入范围和适用的敏感编辑权限。 |
@@ -282,11 +285,11 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 冒号后填写稳定且非空的主题。进展组按事件时间及 ID 降序读取可见的 `proposed`、`confirmed` 和 `done` 记录。已确认且只关联一个活动项目的失败记录可生成 `past_failure` 提醒。重试前核对记录中的条件。忽略或完成提醒后不再主动展示，历史仍可查。关闭事实或失去依据权限后提醒退出。
 
-要求单独展示，不混入 `decisions`。每项只写一条要求，兼容的条款分开记录。本人在项目交接或事实列表核对，通过 `POST /api/admin/context/requirement/review` 传入 `fact_id`、`project_id`、当前陈述 `expected`、带时区的原话时间 `expressed_at`、适用条件 `condition` 和核对依据 `reason`。条件和核对原因随事实共享。只处理唯一活动项目中的开放要求。旧页面的正文或项目不匹配时重新读取。
+要求单独展示，不混入 `decisions`。每项只写一条要求，兼容的条款分开记录；写入整理阶段不将纯提问、未获确认的 Agent 建议及定时任务产出写成 `requirement:*`。
 
-同项目、同归一化主题、同条件且敏感级别相同的核对结果按原话时间比较，旧版本转为 `superseded`，用 `query_facts` 指定该状态回看。最新时间相同且说法不同时标记 `disputed`，重新核对时间或驳回错误项后核对保留项。普通确认、整理器推断、上报时间和 ID 均不能决定新旧。受限上报禁止指定替代目标。核对后的要求只允许本人修改，改正文后需重新核对。
+同项目、同归一化主题、敏感级别相同的要求按显式用户表达时间（`event_at` / `occurred_at`）自动收敛：较新的明确要求替代同主题旧要求（转为 `superseded`，可用 `query_facts` 指定该状态回看），历史更早时间的补报会立即标为 `superseded`，未提供发生时间的补报（`received_fallback`）不覆盖明确时间要求且在排序时置后。同一时间出现不同说法时保留并存。受限上报禁止指定替代目标。
 
-`requirements` 返回可见的开放记录，`requirement_status` 为 `current` 表示本人核对生效，`review` 表示待核对。优先按核对的原话时间降序，再按事件时间和 ID 排序。将 `next_requirement_offset` 作为下次的 `requirement_offset`，直到返回 null。权限或数据变更后从首页重新查询。其他组可能重复展示争议或进展，按事实 ID 去重。接手方自行核对工作区、测试范围和用户验收。
+`requirements` 返回可见的开放记录，优先按显式表达时间降序，再按事件时间和 ID 排序。将 `next_requirement_offset` 作为下次的 `requirement_offset`，直到返回 null。权限或数据变更后从首页重新查询。其他组可能重复展示争议或进展，按事实 ID 去重。接手方自行核对工作区、测试范围和用户验收，必要时通过 `recall(mode="user_inputs")` 遍历历史用户输入与 Agent 进展后在对话中一次性向用户确认。
 
 项目受限的接入使用 `general`，每项绑定一个可写项目 ID，省略会话字段及自由文本。重试请沿用原令牌、相同内容、条目顺序与实际发生时间，显式保留 `occurred_at` 或每项 `event_at`。命中重复材料时返回 `duplicate=true`、原接收时间及材料当前整理状态。逐项检查拒收信息，`done` 仅说明材料处理完毕，事实可见性须重新查询。
 

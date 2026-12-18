@@ -26,8 +26,8 @@ import { focusableWithin } from "../lib/focusTrap";
 import { editorName, fmtClock, fmtTime, kindLabel, sourceDisplayName, speakerName } from "../lib/format";
 import { useOverlayLayer } from "../lib/overlay";
 import type { MemoryItem } from "../lib/types";
-import { navigateTo } from "../router";
 import { AgentSummary } from "./AgentDialogueCard";
+import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { commitmentEntryId, isRecordingMemory, journalEntryId, memoryTone, recordingHeading } from "./journalContent";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
@@ -72,6 +72,7 @@ export const MemoryCard = memo(function MemoryCard({
   projectNames,
 }: MemoryCardProps) {
   const { t, lang } = useI18n();
+  const { drillTo } = useJournalNav();
   const { isHidden } = useMemoryVisibility();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
@@ -180,7 +181,7 @@ export const MemoryCard = memo(function MemoryCard({
       onSourceClick(name);
       return;
     }
-    navigateTo(`#/journal/context?${new URLSearchParams({ tab: "facts", q: name })}`);
+    drillTo(`#/journal/context?${new URLSearchParams({ tab: "facts", q: name })}`);
   };
 
   const renderSourceIcon = (name: string, kind: string) => {
@@ -204,7 +205,7 @@ export const MemoryCard = memo(function MemoryCard({
       return;
     }
     const qs = new URLSearchParams({ tab: "facts", entity: value });
-    navigateTo(`#/journal/context?${qs.toString()}`);
+    drillTo(`#/journal/context?${qs.toString()}`);
   };
 
   const handleDelete = async () => {

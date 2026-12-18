@@ -514,42 +514,37 @@ def test_material_stats_reports_counts_and_samples(svc):
     assert stats["organizer_ready"] is False
 
 
-def test_owner_requirement_survives_later_inference_and_snapshot(svc, tmp_path):
+def test_requirement_chronological_supersede_and_snapshot(svc, tmp_path):
     from contextlib import closing
     from locket_server.recovery import restore_snapshot
+    from locket_server.timeutil import to_iso
 
     owner = P("console", "owner")
     agent = P("agent", "admin")
     with svc.store._tx() as c:
         pid = svc.repo.create_entity(c, kind="project", name="Album", now=NOW, confirmed=True)
-    def submit(text):
-        return report_one(svc, agent, type="decision", topic_key="requirement:title",
-                          statement=text, entities=[{"kind": "project", "id": pid}])["fact_id"]
+    older_at = to_iso(NOW - timedelta(hours=3))
+    newer_at = to_iso(NOW - timedelta(hours=1))
+    def submit(text, *, event_at=None, topic="requirement:title"):
+        return report_one(svc, agent, type="decision", topic_key=topic, statement=text,
+                          event_at=event_at, entities=[{"kind": "project", "id": pid}])["fact_id"]
 
-    fid = submit("缺标题接收并提醒")
-    assert svc.get_fact(agent, fid)["fact"]["requirement_status"] == "review"
-    args = dict(project_id=pid, expected="缺标题接收并提醒", condition="普通会话",
-                expressed_at="2026-12-01T11:00:00+08:00", reason="用户核对")
-    with pytest.raises(PermissionDenied):
-        svc.review_requirement(agent, fid, **args)
-    for bad in ({"expected": "旧内容"}, {"expressed_at": ""}, {"expressed_at": "2026-12-01"},
-                {"project_id": pid + 1}, {"condition": " "}, {"condition": "a"*101}):
-        with pytest.raises(InvalidInput):
-            svc.review_requirement(owner, fid, **{**args, **bad})
-    svc.review_requirement(owner, fid, **args)
-    with pytest.raises(PermissionDenied):
-        svc.update_fact(agent, fid, state="cancelled")
-    opposite = submit("缺标题拒收")
-    svc.confirm_fact(agent, opposite)
+    earlier = submit("缺标题拒收", event_at=older_at)
+    latest = submit("缺标题接收并提醒", event_at=newer_at)
+    same_ts_compat = submit("缺标题同时记录来源", event_at=newer_at, topic="requirement:source")
+    undated = submit("没有发生时间的旧记录", event_at=None)
+
+    assert svc.get_fact(agent, earlier)["fact"]["state"] == "superseded"
     h = svc.get_handoff(agent, entity_id=pid)
-    assert [(x["id"], x["requirement_status"]) for x in h["requirements"]] == [(fid, "current"), (opposite, "review")]
+    assert [x["id"] for x in h["requirements"]] == [same_ts_compat, latest, undated]
     assert not h["decisions"] and not h["clues"]
+    way_old = submit("更早的旧说法", event_at=to_iso(NOW - timedelta(hours=5)))
+    assert svc.get_fact(agent, way_old)["fact"]["state"] == "superseded"
+    assert svc.get_handoff(agent, entity_id=pid)["requirements"][:2] == [h["requirements"][0], h["requirements"][1]]
     db = restore_snapshot(svc.store.backup(tmp_path / "backup"), tmp_path / "restored")
     with closing(Store(db, db.parent / "audio")) as restored:
         reopened = ContextService(restored, TZ, now_fn=lambda: NOW)
         assert reopened.get_handoff(owner, entity_id=pid)["requirements"] == h["requirements"]
-        reopened.update_fact(owner, fid, statement="已修改，需重核")
-        assert reopened.get_fact(owner, fid)["fact"]["requirement_status"] == "review"
 
 
 def test_deletion_does_not_reassign_evidence_or_edit_history(svc):

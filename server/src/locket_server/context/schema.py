@@ -133,6 +133,44 @@ CREATE INDEX IF NOT EXISTS ctx_materials_pending ON ctx_materials(organize_state
 CREATE INDEX IF NOT EXISTS ctx_materials_source_event ON ctx_materials(source_type, occurred_at);
 CREATE INDEX IF NOT EXISTS ctx_materials_source_receipt ON ctx_materials(source_type, received_at);
 
+CREATE TABLE IF NOT EXISTS ctx_material_projects (
+    material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    project_id INTEGER,
+    source TEXT NOT NULL CHECK (source IN ('explicit', 'items', 'conflict', 'unresolved'))
+);
+CREATE INDEX IF NOT EXISTS ctx_material_projects_project ON ctx_material_projects(project_id, material_id);
+
+CREATE TABLE IF NOT EXISTS ctx_time_basis (
+    kind TEXT NOT NULL CHECK (kind IN ('material', 'fact')),
+    ref_id INTEGER NOT NULL,
+    time_basis TEXT NOT NULL CHECK (time_basis IN ('explicit', 'received_fallback')),
+    PRIMARY KEY (kind, ref_id)
+);
+
+CREATE TABLE IF NOT EXISTS ctx_user_inputs (
+    material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    input_source TEXT NOT NULL CHECK (input_source IN ('original', 'structured', 'compressed', 'session')),
+    text TEXT NOT NULL,
+    reply TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    turn_id TEXT NOT NULL DEFAULT '',
+    trigger TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL,
+    time_basis TEXT NOT NULL DEFAULT 'received_fallback' CHECK (time_basis IN ('explicit', 'received_fallback'))
+);
+CREATE INDEX IF NOT EXISTS ctx_user_inputs_occurred ON ctx_user_inputs(occurred_at, material_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS ctx_user_inputs_fts USING fts5(text, tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS ctx_user_inputs_ai AFTER INSERT ON ctx_user_inputs BEGIN
+    INSERT INTO ctx_user_inputs_fts(rowid, text) VALUES (new.material_id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS ctx_user_inputs_au AFTER UPDATE OF text ON ctx_user_inputs BEGIN
+    DELETE FROM ctx_user_inputs_fts WHERE rowid = old.material_id;
+    INSERT INTO ctx_user_inputs_fts(rowid, text) VALUES (new.material_id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS ctx_user_inputs_ad AFTER DELETE ON ctx_user_inputs BEGIN
+    DELETE FROM ctx_user_inputs_fts WHERE rowid = old.material_id;
+END;
+
 CREATE TABLE IF NOT EXISTS ctx_entities (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK (kind IN {ENTITY_KINDS}),

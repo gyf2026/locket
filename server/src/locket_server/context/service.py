@@ -23,7 +23,7 @@ from ..timeutil import from_iso, to_iso, to_user_iso, utcnow
 from . import retrieval
 from .project_identity import bind_named_project, entity_keys, project_entities, project_repository, rename_project
 from .repo import OPEN_STATES, ContextRepo, StateError, historical_report_signature, norm
-from .requirements import is_requirement, review
+from .requirements import is_requirement
 from .resolver import Resolution, Resolver, Visibility, parse_entity_ref
 from .schema import ENTITY_KINDS, FACT_CATEGORIES, FACT_TYPE_CATEGORY, FACT_TYPES, SENSITIVITIES
 
@@ -42,6 +42,33 @@ STATUS_TYPES = frozenset({"goal", "progress", "decision", "blocker", "next", "to
 _TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
 
 
+def _parse_turn_from_body(body: str) -> dict[str, Any] | None:
+    """Parse structured turn provenance from material body across all supported turn sources."""
+    tail = (body or "").rsplit("\n", 1)[-1].strip()
+    if not tail.startswith('{"turn":'):
+        return None
+    try:
+        parsed = json.loads(tail)
+    except (TypeError, ValueError):
+        return None
+    turn = parsed.get("turn") if isinstance(parsed, dict) else None
+    if not isinstance(turn, dict):
+        return None
+    source = turn.get("source")
+    if source not in ("original", "structured", "compressed", "session"):
+        return None
+    key = "summary" if source in ("compressed", "session") else "user"
+    text = str(turn.get(key) or "").strip()
+    if not text:
+        return None
+    return {
+        "input_source": source,
+        "text": text,
+        "reply": str(turn.get("reply") or "").strip(),
+        "trigger": str(turn.get("trigger") or "").strip(),
+    }
+
+
 def _turn_body(turn: dict[str, Any]) -> tuple[str, str]:
     """Keep provenance in the material itself, including when only a digest survives."""
     if not isinstance(turn, dict):
@@ -51,7 +78,7 @@ def _turn_body(turn: dict[str, Any]) -> tuple[str, str]:
         raise InvalidInput("turn.source 必须是 original、structured、compressed 或 session")
     digest = source in ("compressed", "session")
     key = "summary" if digest else "user"
-    allowed = {"source", "id", key} if digest else {"source", "id", key, "reply"}
+    allowed = {"source", "id", key, "reply"}
     if "trigger" in turn:
         if turn["trigger"] != "scheduled":
             raise InvalidInput("turn.trigger 仅支持 scheduled")
@@ -177,9 +204,6 @@ class ContextService:
         sensitive = row["sensitivity"] == "sensitive"
         if sensitive and not has_scope(p, "sensitive:read"):
             raise NotFound()
-        if need != "read" and OWNER_SCOPE not in p.scopes and is_requirement(row) and self.repo.one(
-                "SELECT 1 FROM ctx_requirement_reviews WHERE fact_id=?", (row["id"],)):
-            raise PermissionDenied("已核对的要求仅本人可更改")
         if need in ("write", "edit") and not has_scope(p, f"{cat}:write"):
             raise PermissionDenied(f"令牌 {p.name} 没有 {cat}:write 权限")
         if need == "edit" and sensitive and not has_scope(p, "sensitive:edit"):
@@ -228,6 +252,223 @@ class ContextService:
             return {"status": "unknown"}
         return {"status": last["value"], "at": last["updated_at"]}
 
+    def _can_link_project(self, eid: int, vis: Visibility, can_read_work: bool) -> bool:
+        if can_read_work:
+            return self.resolver._has_visible_or_no_facts(eid, vis)
+        total = self.repo.one("SELECT COUNT(*) FROM ctx_fact_entities WHERE entity_id = ?", (eid,))
+        if not total or total[0] == 0:
+            return not vis.bounded
+        check_vis = Visibility(frozenset(FACT_CATEGORIES), vis.sensitive, vis.projects, vis.token_id)
+        clause, params = check_vis.clause("f")
+        return self.repo.one(
+            "SELECT 1 FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id"
+            f" WHERE fe.entity_id = ? AND {clause} LIMIT 1",
+            [eid, *params],
+        ) is not None
+
+    def _resolve_report_project(
+        self, p: Principal, *, project: str = "", entity_id: int | None = None,
+    ) -> tuple[int | None, str]:
+        vis = self.visibility(p)
+        can_read_work = has_scope(p, "work:read")
+        if entity_id:
+            ent = self.repo.entity(int(entity_id))
+            if ent is None or ent["kind"] != "project" or ent["status"] != "active":
+                return None, "unmatched"
+            eid = int(ent["id"])
+            return (eid, "resolved") if self._can_link_project(eid, vis, can_read_work) else (None, "unmatched")
+        ref = (project or "").strip()
+        if not ref:
+            return None, "unmatched"
+        ref_id = parse_entity_ref(ref)
+        if ref_id is not None:
+            return self._resolve_report_project(p, entity_id=ref_id)
+        n = norm(ref)
+        if not n:
+            return None, "unmatched"
+        repo_fp = project_repository(ref) if ("/" in ref or ":" in ref or ref.strip().endswith(".git")) else ""
+        entities = self.repo.q("SELECT id, norm_name, attrs FROM ctx_entities WHERE kind = 'project' AND status = 'active'")
+        by_id = {int(e["id"]): e for e in entities}
+        matched: set[int] = set()
+        for e in entities:
+            eid = int(e["id"])
+            if e["norm_name"] == n:
+                matched.add(eid)
+            elif repo_fp:
+                attrs = json.loads(e["attrs"] or "{}")
+                if project_repository(str(attrs.get("repo", ""))) == repo_fp:
+                    matched.add(eid)
+        for a in self.repo.q("SELECT entity_id, norm_alias FROM ctx_aliases WHERE confirmed = 1"):
+            eid = int(a["entity_id"])
+            if eid in by_id and a["norm_alias"] == n:
+                matched.add(eid)
+        visible = sorted(eid for eid in matched if self._can_link_project(eid, vis, can_read_work))
+        if len(visible) == 1:
+            return visible[0], "resolved"
+        return None, ("ambiguous" if len(visible) > 1 else "unmatched")
+
+    def _is_project_ref(self, ref: dict[str, Any]) -> bool:
+        if ref.get("kind") == "project":
+            return True
+        if not ref.get("kind") and ref.get("id"):
+            ent = self.repo.entity(int(ref["id"]))
+            return ent is not None and ent["kind"] == "project"
+        return False
+
+    def _items_project_attribution(self, p: Principal, items: list[dict[str, Any]]) -> tuple[int | None, bool]:
+        refs = [ref for it in items for ref in it["entities"] if self._is_project_ref(ref)]
+        if not refs:
+            return None, False
+        pids: set[int] = set()
+        for ref in refs:
+            if ref.get("id"):
+                pid, status = self._resolve_report_project(p, entity_id=int(ref["id"]))
+                if status != "resolved" or pid is None:
+                    return None, True
+                pids.add(pid)
+                continue
+            name = str(ref.get("name") or "").strip()
+            repo = str(ref.get("repository") or "").strip()
+            if not name and not repo:
+                return None, True
+            resolved_one: int | None = None
+            if name:
+                npid, nst = self._resolve_report_project(p, project=name)
+                if nst == "ambiguous":
+                    return None, True
+                if nst == "resolved":
+                    resolved_one = npid
+            if repo:
+                rpid, rst = self._resolve_report_project(p, project=repo)
+                if rst == "ambiguous":
+                    return None, True
+                if rst == "resolved":
+                    if resolved_one is not None and resolved_one != rpid:
+                        return None, True
+                    resolved_one = rpid
+            if resolved_one is None:
+                return None, True
+            pids.add(resolved_one)
+        if len(pids) == 1:
+            return next(iter(pids)), False
+        return None, True
+
+    def _item_project_from_raw(self, raw_items_json: str) -> tuple[int | None, bool]:
+        try:
+            items = json.loads(raw_items_json or "[]")
+        except (TypeError, ValueError):
+            return None, False
+        if not isinstance(items, list) or not items:
+            return None, False
+        refs = [
+            ref for it in items if isinstance(it, dict)
+            for ref in (it.get("entities") or []) if isinstance(ref, dict) and self._is_project_ref(ref)
+        ]
+        if not refs:
+            return None, False
+        pids: set[int] = set()
+        for ref in refs:
+            if ref.get("id"):
+                ent = self.repo.entity(int(ref["id"]))
+                if ent is None or ent["kind"] != "project" or ent["status"] != "active":
+                    return None, True
+                pids.add(int(ent["id"]))
+                continue
+            name = str(ref.get("name") or "").strip()
+            repo = str(ref.get("repository") or "").strip()
+            n = norm(name) if name else ""
+            repo_fp = project_repository(repo) if repo else ""
+            if not n and not repo_fp:
+                return None, True
+            matched: set[int] = set()
+            entities = self.repo.q("SELECT id, norm_name, attrs FROM ctx_entities WHERE kind='project' AND status='active'")
+            by_id = {int(e["id"]): e for e in entities}
+            for e in entities:
+                eid = int(e["id"])
+                if n and e["norm_name"] == n:
+                    matched.add(eid)
+                if repo_fp:
+                    attrs = json.loads(e["attrs"] or "{}")
+                    if project_repository(str(attrs.get("repo", ""))) == repo_fp:
+                        matched.add(eid)
+            if n:
+                for a in self.repo.q("SELECT entity_id, norm_alias FROM ctx_aliases WHERE confirmed=1"):
+                    eid = int(a["entity_id"])
+                    if eid in by_id and a["norm_alias"] == n:
+                        matched.add(eid)
+            if len(matched) != 1:
+                return None, True
+            pids.add(next(iter(matched)))
+        if len(pids) == 1:
+            return next(iter(pids)), False
+        return None, True
+
+    def sync_user_inputs(self, batch_size: int = 500) -> int:
+        """Backfill ctx_user_inputs (and deterministic item project links) in bounded batches."""
+        row = self.repo.one("SELECT value FROM ctx_state WHERE key = 'user_inputs_backfilled_id'")
+        watermark = int(row[0]) if row and str(row[0]).isdigit() else 0
+        added = 0
+        while True:
+            rows = self.repo.q(
+                "SELECT m.id, m.source_type, m.occurred_at, m.received_at, m.body, m.reported_items, s.session_id"
+                " FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id"
+                " WHERE m.id > ? ORDER BY m.id ASC LIMIT ?",
+                (watermark, batch_size),
+            )
+            if not rows:
+                break
+            last_id = int(rows[-1]["id"])
+            with self.store._tx() as c:
+                for r in rows:
+                    mid = int(r["id"])
+                    if r["source_type"] != "agent":
+                        continue
+                    parsed = _parse_turn_from_body(r["body"])
+                    if parsed is None:
+                        continue
+                    tb_row = c.execute(
+                        "SELECT time_basis FROM ctx_time_basis WHERE kind='material' AND ref_id=?", (mid,)
+                    ).fetchone()
+                    tb = tb_row[0] if tb_row else ("explicit" if r["occurred_at"] != r["received_at"] else "received_fallback")
+                    cur = c.execute(
+                        "INSERT OR IGNORE INTO ctx_user_inputs("
+                        "material_id, input_source, text, reply, session_id, turn_id, trigger, occurred_at, time_basis)"
+                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        (mid, parsed["input_source"], parsed["text"], parsed["reply"],
+                         r["session_id"] or "", "", parsed["trigger"], r["occurred_at"], tb),
+                    )
+                    inserted = int(cur.rowcount or 0)
+                    added += inserted
+                    if not tb_row:
+                        c.execute(
+                            "INSERT OR IGNORE INTO ctx_time_basis(kind, ref_id, time_basis) VALUES ('material', ?, ?)",
+                            (mid, tb),
+                        )
+                    if inserted and not c.execute("SELECT 1 FROM ctx_material_projects WHERE material_id = ?", (mid,)).fetchone():
+                        pid, conflict = self._item_project_from_raw(r["reported_items"])
+                        if conflict:
+                            c.execute(
+                                "INSERT OR IGNORE INTO ctx_material_projects(material_id, project_id, source)"
+                                " VALUES (?, NULL, 'conflict')",
+                                (mid,),
+                            )
+                        elif pid is not None:
+                            c.execute(
+                                "INSERT OR IGNORE INTO ctx_material_projects(material_id, project_id, source)"
+                                " VALUES (?, ?, 'items')",
+                                (mid, pid),
+                            )
+                c.execute(
+                    "INSERT OR REPLACE INTO ctx_state(key, value) VALUES ('user_inputs_backfilled_id', ?)",
+                    (str(last_id),),
+                )
+            watermark = last_id
+            if len(rows) < batch_size:
+                break
+        if added and self.embedder is not None:
+            self._index_pending(limit=max(64, batch_size))
+        return added
+
     def report(
         self,
         p: Principal,
@@ -242,18 +483,30 @@ class ContextService:
         session_title: str = "",
         report_kind: str = "general",
         turn: dict[str, Any] | None = None,
+        project: str = "",
+        entity_id: int | None = None,
     ) -> dict[str, Any]:
         """普通上报待整理，项目受限的结构化上报直接写为提议。
 
         上报时记录该令牌此刻的 effective scopes 快照(granted_scopes),作为整理阶段的写上限。
         """
+        project = (project or "").strip()
+        if project and entity_id:
+            raise InvalidInput("project 和 entity_id 只选一项")
+        if project or entity_id:
+            if p.projects is not None:
+                raise PermissionDenied("项目受限接入请用结构化 items 上报，并提供授权项目 ID")
+            if turn is None:
+                raise InvalidInput("仅逐轮对话上报支持顶层 project/entity_id，结构化条目请在 items[].entities 中指定项目")
         turn_id = ""
+        parsed_turn = None
         if turn is not None:
             if p.projects is not None or not has_scope(p, "memory:write"):
                 raise PermissionDenied("逐轮上报需要不限项目的 memory:write 权限")
             if text.strip() or source_type != "agent" or report_kind != "conversation":
                 raise InvalidInput("turn 仅用于 conversation，不能同时传 text")
             text, turn_id = _turn_body(turn)
+            parsed_turn = _parse_turn_from_body(text)
         items = items or []
         if not items and not text.strip():
             raise InvalidInput("items 和 text 至少提供一个")
@@ -284,7 +537,8 @@ class ContextService:
                 session_id = "title:" + hashlib.sha256(title_key.encode()).hexdigest()
             session_title = session_title[:120]
         now = self._now()
-        occurred = self._time(occurred_at, "occurred_at") or now
+        explicit_occurred = self._time(occurred_at, "occurred_at")
+        occurred = explicit_occurred or now
         if occurred > now + FUTURE_SLACK:
             raise InvalidInput("occurred_at 不能晚于当前时间")
 
@@ -319,11 +573,11 @@ class ContextService:
                 if len(refs) != 1 or refs[0]["kind"] != "project" or not refs[0]["id"]:
                     raise PermissionDenied("每项需要一个明确的项目实体 ID")
                 ref = refs[0]
-                project = self.repo.entity(ref["id"])
-                if (not project or project["kind"] != "project" or project["status"] != "active"
+                bound_project = self.repo.entity(ref["id"])
+                if (not bound_project or bound_project["kind"] != "project" or bound_project["status"] != "active"
                         or p.projects.get(str(ref["id"])) != "write"):
                     raise PermissionDenied("项目未授予写入权限")
-                ref["name"] = project["canonical_name"]
+                ref["name"] = bound_project["canonical_name"]
                 ref["repository"] = ""
                 ref["attrs"] = {}
         if p.bounded and any(it["supersedes"] for it in parsed):
@@ -360,6 +614,32 @@ class ContextService:
             elif p.projects is None and feedback["organizer_model"]["status"] == "heartbeat_missing":
                 feedback["waiting_for"] = "serve"
 
+        items_pid, items_conflict = self._items_project_attribution(p, accepted)
+        mat_project: tuple[int | None, str] | None = None
+        if project or entity_id:
+            exp_pid, exp_status = self._resolve_report_project(p, project=project, entity_id=entity_id or None)
+            field = "project" if project else "entity_id"
+            if exp_status != "resolved" or exp_pid is None:
+                feedback.setdefault("warnings", []).append({
+                    "code": "project_unresolved",
+                    "field": field,
+                    "message": "未匹配到唯一可见项目，本次对话未归入项目回顾。",
+                })
+                mat_project = (None, "unresolved")
+            elif items_conflict or (items_pid is not None and items_pid != exp_pid):
+                feedback.setdefault("warnings", []).append({
+                    "code": "project_attribution_conflict",
+                    "field": field,
+                    "message": "显式项目与同轮条目项目不一致，本次对话未归入项目回顾。",
+                })
+                mat_project = (None, "conflict")
+            else:
+                mat_project = (exp_pid, "explicit")
+        elif items_conflict:
+            mat_project = (None, "conflict")
+        elif items_pid is not None:
+            mat_project = (items_pid, "items")
+
         # items 以 "[type] statement"(附实体线索)形式拼入材料正文,作为整理模型的强提示。
         body_parts = [self._item_hint(it) for it in accepted]
         if text.strip():
@@ -379,13 +659,26 @@ class ContextService:
             for it, hint in zip(accepted, body_parts)
         ], ensure_ascii=False, sort_keys=True)
         dedup_extra = reported_items if accepted else ""
+        mat_time_basis = "explicit" if explicit_occurred is not None else "received_fallback"
         if source_type == "agent" and occurred_at is None and not text.strip() and all(it["event_at"] for it in accepted):
             occurred = max(it["event_at"] for it in accepted)
             dedup_extra = historical_report_signature(mat_sens, granted_scopes, reported_items)
+            mat_time_basis = "explicit"
         if p.projects is not None:
             dedup_extra = "project-bound:" + dedup_extra
+        proj_dedup = ""
+        if project or entity_id:
+            if mat_project is not None and mat_project[0] is not None:
+                proj_dedup = f"project:{mat_project[0]}"
+            else:
+                proj_dedup = f"project_raw:{norm(project) if project else int(entity_id or 0)}"
         if is_conversation:
-            dedup_extra = json.dumps([session_id, dedup_extra], ensure_ascii=False)
+            if proj_dedup:
+                dedup_extra = json.dumps([session_id, dedup_extra, proj_dedup], ensure_ascii=False)
+            else:
+                dedup_extra = json.dumps([session_id, dedup_extra], ensure_ascii=False)
+        elif proj_dedup:
+            dedup_extra = json.dumps([dedup_extra, proj_dedup], ensure_ascii=False)
         # Stable client message IDs survive retries even when the original timestamp is unavailable.
         turn_key = ""
         if turn_id and session_id:
@@ -405,6 +698,13 @@ class ContextService:
                     body, reported_items, mat_sens,
                 ):
                     raise InvalidInput("该会话的 turn.id 已用于不同内容，请核对上报记录，勿覆盖历史")
+                if turn_key and (project or entity_id):
+                    existing_mp = c.execute(
+                        "SELECT project_id, source FROM ctx_material_projects WHERE material_id=?", (mid,)
+                    ).fetchone()
+                    cur_mp = (existing_mp["project_id"], existing_mp["source"]) if existing_mp else None
+                    if cur_mp != mat_project:
+                        raise InvalidInput("该会话的 turn.id 已用于不同内容，请核对上报记录，勿覆盖历史")
                 if saved["organize_state"] != "pending":
                     feedback.pop("waiting_for", None)
                 for result in items_out:
@@ -431,13 +731,41 @@ class ContextService:
                         origin="agent_reported", sensitivity=it["sensitivity"], supersedes=None, conflict_of=None,
                         owner_token=p.name, source_client=client, entity_ids=ids, material_id=mid, organized=True,
                         now=now, actor=p.name, snippet=it["statement"])
-                    result.update(fact_id=fid, organize="done", state="proposed")
+                    fact_tb = "explicit" if (it["event_at"] is not None or explicit_occurred is not None) else "received_fallback"
+                    c.execute(
+                        "INSERT OR REPLACE INTO ctx_time_basis(kind, ref_id, time_basis) VALUES ('fact', ?, ?)",
+                        (fid, fact_tb),
+                    )
+                    if is_requirement(it) and ids:
+                        self._resolve_requirement_order(
+                            c, fid, {**it, "event_at": it["event_at"] or occurred}, ids, fact_tb, now, p,
+                        )
+                    cur_fact = c.execute("SELECT state FROM ctx_facts WHERE id = ?", (fid,)).fetchone()
+                    result.update(fact_id=fid, organize="done", state=cur_fact["state"] if cur_fact else "proposed")
+            c.execute(
+                "INSERT OR REPLACE INTO ctx_time_basis(kind, ref_id, time_basis) VALUES ('material', ?, ?)",
+                (mid, mat_time_basis),
+            )
             if source_type == "agent":
                 self.store._touch_sync_report_tx(c, p.name, to_iso(now))
                 c.execute(
                     "INSERT INTO ctx_agent_report_summaries(material_id, session_id, title_hint, is_conversation)"
                     " VALUES (?, ?, ?, ?)",
                     (mid, session_id, session_title, is_conversation),
+                )
+            if parsed_turn is not None:
+                c.execute(
+                    "INSERT OR IGNORE INTO ctx_user_inputs("
+                    "material_id, input_source, text, reply, session_id, turn_id, trigger, occurred_at, time_basis)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    (mid, parsed_turn["input_source"], parsed_turn["text"], parsed_turn["reply"],
+                     session_id, turn_id, parsed_turn["trigger"], to_iso(occurred),
+                     "explicit" if explicit_occurred is not None else "received_fallback"),
+                )
+            if mat_project is not None:
+                c.execute(
+                    "INSERT OR IGNORE INTO ctx_material_projects(material_id, project_id, source) VALUES (?, ?, ?)",
+                    (mid, mat_project[0], mat_project[1]),
                 )
         if p.projects is None and self.wake_organizer is not None and self.organizer_ready:
             self.wake_organizer()
@@ -470,7 +798,8 @@ class ContextService:
                 dedup_extra=f'manual:{it["sensitivity"]}',
             )
             if created:
-                result = self._store_item(c, p, it, mid, now, "web", vis, origin="user_stated", snippet=body)
+                result = self._store_item(c, p, it, mid, now, "web", vis, origin="user_stated", snippet=body,
+                                          time_basis="explicit")
                 if not result["stored"]:
                     raise InvalidInput(f'无法关联对象 {result.get("entity", "")}，请使用无歧义的对象名。',
                                        str(result.get("error") or "invalid_entity"))
@@ -591,6 +920,7 @@ class ContextService:
         self, c: sqlite3.Connection, p: Principal, it: dict[str, Any], material_id: int, now: datetime,
         client: str, vis: Visibility, *, origin: str = "agent_reported", lenient: bool = False,
         granted_scopes: frozenset[str] | None = None, snippet: str = "", owner_token: str | None = None,
+        time_basis: str | None = None,
     ) -> dict[str, Any]:
         # 写上限:整理阶段以材料上报时的权限快照为准,而不是整理器自身的 owner 身份。
         if granted_scopes is not None:
@@ -636,6 +966,11 @@ class ContextService:
             source_client=client, entity_ids=entity_ids, material_id=material_id, organized=True, now=now,
             actor=p.name, snippet=snippet,
         )
+        if time_basis in ("explicit", "received_fallback"):
+            c.execute(
+                "INSERT OR REPLACE INTO ctx_time_basis(kind, ref_id, time_basis) VALUES ('fact', ?, ?)",
+                (fid, time_basis),
+            )
         # 显式 supersedes:仅当确有替代意图时把旧条标为 superseded。
         if supersedes:
             old = self.repo.fact(int(supersedes))
@@ -647,14 +982,20 @@ class ContextService:
                 notes.append(f"已替代 #{supersedes}")
         # 语义去重/合并与收敛 supersede(同 topic_key 且新 event_at 更大才覆盖旧值)。
         # A proposed interpretation must not replace a published fact before review.
-        if not is_requirement(it) and not (origin == "organizer_inferred" and (
+        eff_tb = time_basis if time_basis in ("explicit", "received_fallback") else (
+            "explicit" if to_iso(it["event_at"]) != to_iso(now) else "received_fallback"
+        )
+        if is_requirement(it):
+            if not (origin == "organizer_inferred" and it.get("requires_review")):
+                notes.extend(self._resolve_requirement_order(c, fid, it, entity_ids, eff_tb, now, p))
+        elif not (origin == "organizer_inferred" and (
                 it.get("requires_review") or (it.get("auto_publish") and conflict_of))):
             notes.extend(self._resolve_similar(c, fid, it, entity_ids, now, p))
         cur = c.execute("SELECT state, conflict_of FROM ctx_facts WHERE id = ?", (fid,)).fetchone()
         if cur is not None:
             state = cur["state"]
             conflict_of = cur["conflict_of"]
-        if (not is_requirement(it) and origin == "organizer_inferred" and it.get("auto_publish") and snippet
+        if (origin == "organizer_inferred" and it.get("auto_publish") and snippet
                 and state == "proposed" and not conflict_of
                 and all(info.get("linked", True) for info in entity_info)):
             self.repo.transition(c, fid, "confirmed", actor=p.name, now=now, can_confirm=True,
@@ -691,6 +1032,68 @@ class ContextService:
         return list(rows.values())
 
     # ---- 语义去重 / 合并(P4-WP11) ----
+
+    def _resolve_requirement_order(
+        self, c: sqlite3.Connection, new_id: int, it: dict[str, Any], entity_ids: list[int],
+        time_basis: str, now: datetime, p: Principal,
+    ) -> list[str]:
+        """Keep requirement:* items ordered by explicit user expression time."""
+        if not entity_ids or not is_requirement(it):
+            return []
+        rows = self.repo.q(
+            "SELECT f.*, tb.time_basis AS tb FROM ctx_facts f"
+            " LEFT JOIN ctx_time_basis tb ON tb.kind = 'fact' AND tb.ref_id = f.id"
+            " WHERE f.category = 'work' AND f.type = 'decision' AND f.topic_key = ?"
+            " AND f.sensitivity = ? AND f.state IN ('proposed', 'confirmed', 'disputed')"
+            " AND f.id != ? ORDER BY f.id",
+            (it["topic_key"], it["sensitivity"], int(new_id)),
+        )
+        entity_set = set(entity_ids)
+        peers = [r for r in rows if set(self.repo.fact_entity_ids(int(r["id"]))) == entity_set]
+        if not peers:
+            return []
+
+        def _basis(row: sqlite3.Row) -> str:
+            return str(row["tb"] or ("explicit" if row["event_at"] != row["received_at"] else "received_fallback"))
+
+        if time_basis != "explicit":
+            for old in peers:
+                if _basis(old) != "explicit" and it["statement"].strip() == old["statement"].strip():
+                    self._merge_facts(c, int(old["id"]), new_id, now, p.name)
+                    c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ?", (new_id,))
+                    return [f"#{new_id} 已合并到 #{old['id']}"]
+            return []
+
+        explicit_olds = [r for r in peers if _basis(r) == "explicit"]
+        if not explicit_olds:
+            return []
+        new_ts = it["event_at"]
+        newest = max(explicit_olds, key=lambda r: from_iso(r["event_at"]))
+        if from_iso(newest["event_at"]) > new_ts:
+            self.repo.transition(
+                c, new_id, "superseded", actor=p.name, now=now, can_confirm=True,
+                note=f"已有更晚的要求 #{newest['id']}",
+            )
+            c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ?", (new_id,))
+            return [f"已有更晚的要求 #{newest['id']}"]
+
+        for old in explicit_olds:
+            if from_iso(old["event_at"]) == new_ts and it["statement"].strip() == old["statement"].strip():
+                self._merge_facts(c, int(old["id"]), new_id, now, p.name)
+                c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ?", (new_id,))
+                return [f"#{new_id} 已合并到 #{old['id']}"]
+
+        notes: list[str] = []
+        for old in explicit_olds:
+            if from_iso(old["event_at"]) < new_ts:
+                old_id = int(old["id"])
+                self.repo.transition(
+                    c, old_id, "superseded", actor=p.name, now=now, can_confirm=True,
+                    note=f"被更晚的要求 #{new_id} 更新",
+                )
+                c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ? AND conflict_of = ?", (new_id, old_id))
+                notes.append(f"#{old_id} 已被更新的要求 #{new_id} 覆盖")
+        return notes
 
     def _load_merge_rules(self, c: sqlite3.Connection) -> list[dict[str, Any]]:
         row = c.execute("SELECT value FROM ctx_state WHERE key = 'merge_rules'").fetchone()
@@ -970,11 +1373,15 @@ class ContextService:
             ents = self.repo.q(
                 "SELECT e.id, e.canonical_name FROM ctx_entities e LEFT JOIN ctx_vectors v"
                 " ON v.kind='entity' AND v.ref_id=e.id AND v.model=? WHERE v.ref_id IS NULL AND e.status='active' LIMIT ?", (model, limit))
+            inputs = self.repo.q(
+                "SELECT u.material_id, u.text FROM ctx_user_inputs u LEFT JOIN ctx_vectors v"
+                " ON v.kind='user_input' AND v.ref_id=u.material_id AND v.model=? WHERE v.ref_id IS NULL LIMIT ?",
+                (model, limit))
             alias_map: dict[int, list[str]] = {}
             if ents:
                 for a in self.repo.q("SELECT entity_id, alias FROM ctx_aliases WHERE confirmed = 1 ORDER BY id"):
                     alias_map.setdefault(int(a["entity_id"]), []).append(str(a["alias"]))
-            for kind, rows in (("fact", facts), ("entity", ents)):
+            for kind, rows in (("fact", facts), ("entity", ents), ("user_input", inputs)):
                 if not rows:
                     continue
                 texts = [
@@ -986,19 +1393,22 @@ class ContextService:
                     for r, vec in zip(rows, mat, strict=True):
                         if kind == "fact":
                             valid = c.execute("SELECT 1 FROM ctx_facts WHERE id=? AND statement=?", tuple(r)).fetchone()
-                        else:
+                        elif kind == "entity":
                             valid = c.execute("SELECT 1 FROM ctx_entities WHERE id=? AND canonical_name=?"
                                               " AND status='active'", tuple(r)).fetchone()
                             aliases = [a[0] for a in c.execute("SELECT alias FROM ctx_aliases WHERE entity_id=?"
                                                                " AND confirmed=1 ORDER BY id", (r[0],))]
                             if aliases != alias_map.get(int(r[0]), []):
                                 continue
+                        else:
+                            valid = c.execute("SELECT 1 FROM ctx_user_inputs WHERE material_id=? AND text=?",
+                                              tuple(r)).fetchone()
                         if not valid:
                             continue
                         v = np.asarray(vec, dtype=np.float32)
                         c.execute("INSERT OR REPLACE INTO ctx_vectors(kind, ref_id, dim, vec, model) VALUES (?,?,?,?,?)",
                                   (kind, int(r[0]), int(v.shape[0]), v.tobytes(), model))
-            return len(facts) + len(ents)
+            return len(facts) + len(ents) + len(inputs)
         except Exception:  # 语义索引是可选增强,失败不影响主流程
             if strict:
                 raise
@@ -1102,17 +1512,6 @@ class ContextService:
             out["sensitivity"] = "sensitive"
         if is_requirement(row):
             out.pop("display_statement", None)
-            verified = self.repo.one(
-                "SELECT r.* FROM ctx_requirement_reviews r JOIN ctx_fact_entities fe"
-                " ON fe.fact_id=r.fact_id AND fe.entity_id=r.project_id WHERE r.fact_id=?", (fid,))
-            out["requirement_status"] = "review"
-            if verified and [e["id"] for e in ents if e["kind"] == "project"] == [verified["project_id"]]:
-                out.update(expressed_at=self._ts(verified["expressed_at"]), condition=verified["condition"],
-                           review_reason=verified["reason"])
-                if row["state"] == "confirmed":
-                    out["requirement_status"] = "current"
-                elif row["state"] == "superseded":
-                    out["requirement_status"] = "historical"
         if vis.bounded:
             out.pop("display_statement", None)
             return out
@@ -1428,18 +1827,22 @@ class ContextService:
         if not 0 <= requirement_offset <= 2**31 - 1:
             raise InvalidInput("要求分页参数无效")
         reqs = self.repo.q(
-            "SELECT f.* FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id=f.id"
-            " LEFT JOIN ctx_requirement_reviews r ON r.fact_id=f.id AND r.project_id=fe.entity_id"
-            f" WHERE fe.entity_id=? AND {clause} AND f.type='decision' AND f.topic_key GLOB 'requirement:?*'"
-            " AND f.state IN ('confirmed','proposed','disputed')"
-            " ORDER BY (r.expressed_at IS NOT NULL) DESC,r.expressed_at DESC,f.event_at DESC,f.id DESC LIMIT 11 OFFSET ?",
-            [ent_id, *params, requirement_offset])
+            "SELECT f.* FROM ctx_facts f JOIN ctx_fact_entities fe ON fe.fact_id = f.id"
+            " LEFT JOIN ctx_time_basis tb ON tb.kind = 'fact' AND tb.ref_id = f.id"
+            f" WHERE fe.entity_id = ? AND {clause} AND f.type = 'decision' AND f.topic_key GLOB 'requirement:?*'"
+            " AND f.state IN ('confirmed', 'proposed', 'disputed')"
+            " ORDER BY CASE WHEN COALESCE(tb.time_basis,"
+            "   CASE WHEN f.event_at <> f.received_at THEN 'explicit' ELSE 'received_fallback' END) = 'explicit'"
+            " THEN 1 ELSE 0 END DESC, f.event_at DESC, f.id DESC LIMIT 11 OFFSET ?",
+            [ent_id, *params, requirement_offset],
+        )
+        req_hits = [self._hit(r, vis) for r in reqs[:10]]
         open_states = list(OPEN_STATES)
         out = {
             "project": {"id": ent_id, "name": ent["canonical_name"], "attrs": {} if vis.bounded else json.loads(ent["attrs"] or "{}")},
             # Separate windows keep explicit handoff records visible through unrelated activity.
             # Topic labels do not confer confirmation or change the source permissions.
-            "requirements": [self._hit(r, vis) for r in reqs[:10]],
+            "requirements": req_hits,
             "next_requirement_offset": requirement_offset + 10 if len(reqs) > 10 else None,
             "failed_attempts": pick(["progress"], ["confirmed", "proposed", "done"], False, 5, "failure"),
             "verification": pick(["progress"], ["confirmed", "proposed", "done"], False, 5, "verification"),
@@ -1641,26 +2044,6 @@ class ContextService:
         c.execute("INSERT OR IGNORE INTO ctx_fact_entities VALUES (?, ?)", (fact_id, eid))
         self.repo.log_edit(c, fact_id, p.name, "person_name", before, new, "", now)
 
-    def review_requirement(self, p: Principal, fact_id: int, *, project_id: int, expected: str, condition: str,
-                           expressed_at: str, reason: str) -> dict[str, Any]:
-        if OWNER_SCOPE not in p.scopes:
-            raise PermissionDenied("仅本人可核对用户原话与适用条件")
-        if not isinstance(condition, str) or len(condition.strip()) > 100:
-            raise InvalidInput("适用条件须为 1 至 100 个字符")
-        if not isinstance(reason, str) or len(reason.strip()) > MAX_STATEMENT:
-            raise InvalidInput("核对依据须为 1 至 500 个字符")
-        try:
-            dt = datetime.fromisoformat(expressed_at)
-        except (TypeError, ValueError):
-            raise InvalidInput("请输入带时区的原话时间") from None
-        now = self._now()
-        if dt.tzinfo is None or dt > now:
-            raise InvalidInput("原话时间须带时区且不能晚于当前时间")
-        with self.store._tx() as c:
-            review(c, self.repo, fact_id, project_id, expected, self._clean(condition, 100, "condition"),
-                   to_iso(dt), p.name, now, self._clean(reason, MAX_STATEMENT, "reason"))
-        return self.get_fact(p, fact_id)
-
     def confirm_fact(self, p: Principal, fact_id: int, *, action: str = "confirm", note: str = "",
                      statement: str | None = None, person_name: str | None = None) -> dict[str, Any]:
         if person_name is not None and not isinstance(person_name, str):
@@ -1683,10 +2066,6 @@ class ContextService:
             raise PermissionDenied("关联冲突或人物需由本人处理")
         now = self._now()
         with self.store._tx() as c:
-            if is_requirement(row) and c.execute(
-                    "SELECT 1 FROM ctx_requirement_reviews WHERE fact_id=?", (fact_id,)).fetchone():
-                if OWNER_SCOPE not in p.scopes or action == "confirm":
-                    raise PermissionDenied("已核对的要求如有冲突，请驳回错误条目后重新核对")
             try:
                 if action == "confirm":
                     row = c.execute("SELECT * FROM ctx_facts WHERE id = ?", (int(fact_id),)).fetchone()
@@ -1701,9 +2080,7 @@ class ContextService:
                         self._edit_person_link(c, p, int(fact_id), person_name, now)
                     self.repo.transition(c, int(fact_id), "confirmed", actor=p.name, now=now, can_confirm=True, note=note)
                     # 被它解决的冲突:同主题、同对象、仍待核对的旧事实 → 已替代
-                    for other in (self._open_conflicts(row) if person_name is None and not is_requirement(row) else []):
-                        if is_requirement(other):
-                            continue
+                    for other in (self._open_conflicts(row) if person_name is None else []):
                         self.repo.transition(c, int(other["id"]), "superseded", actor=p.name, now=now,
                                              can_confirm=True, note=f"被已确认的 #{fact_id} 替代")
                 else:
@@ -1770,13 +2147,6 @@ class ContextService:
             raise PermissionDenied("已确认的事实只有用户本人或 admin 令牌可以修改内容", "confirmed_readonly")
         now = self._now()
         with self.store._tx() as c:
-            if is_requirement(row) and c.execute(
-                    "SELECT 1 FROM ctx_requirement_reviews WHERE fact_id=?", (fact_id,)).fetchone():
-                if OWNER_SCOPE not in p.scopes:
-                    raise PermissionDenied("已核对的要求仅本人可更改")
-                if changing_sens or (statement is not None and statement != row["statement"]) or (
-                        state is not None and state != row["state"]):
-                    c.execute("DELETE FROM ctx_requirement_reviews WHERE fact_id=?", (fact_id,))
             if statement is not None:
                 new = self._clean(statement, MAX_STATEMENT, "statement")
                 self.repo.log_edit(c, int(fact_id), p.name, "statement", row["statement"], new, reason, now)
@@ -1832,7 +2202,12 @@ class ContextService:
             for m in mats:  # 不再被任何事实引用、且无需整理的材料一并清除
                 left = c.execute("SELECT 1 FROM ctx_evidence WHERE material_id = ? LIMIT 1", (m,)).fetchone()
                 if not left:
-                    c.execute("DELETE FROM ctx_materials WHERE id = ? AND organize_state != 'pending'", (m,))
+                    deleted_mat = c.execute(
+                        "DELETE FROM ctx_materials WHERE id = ? AND organize_state != 'pending'", (m,)
+                    ).rowcount
+                    if deleted_mat:
+                        c.execute("DELETE FROM ctx_vectors WHERE kind = 'user_input' AND ref_id = ?", (m,))
+                        c.execute("DELETE FROM ctx_time_basis WHERE kind = 'material' AND ref_id = ?", (m,))
         return {"deleted": int(fact_id)}
 
     # ---- 实体管理(用户本人 / admin) ----

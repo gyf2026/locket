@@ -1,3 +1,4 @@
+import { Squirrel } from "../components/Squirrel";
 import { ASK_HISTORY_KEY, clearAskHistory } from "../lib/askHistory";
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, BookOpen, Cpu, Loader2, MessageSquare, Send, Sparkles, Square, Trash2 } from "lucide-react";
@@ -387,7 +388,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
         <div>
           <h1 className="font-editorial m-0 text-2xl font-semibold text-[var(--text-primary)]">
-            {t("问记忆")}
+            <Squirrel pose="think" busy={asking} />{t("问记忆")}
           </h1>
           <p className="mt-1 mb-0 text-sm text-[var(--text-muted)]">
             {t("向你的记忆提问，AI 会流式检索上下文并附上可点击原文引用。")}

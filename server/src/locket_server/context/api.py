@@ -79,9 +79,6 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
         ("GET", "/context/handoff", lambda p, b: c.get_handoff(
             p, project=str(b.get("project") or ""), entity_id=_i(b, "entity_id"),
             requirement_offset=_i(b, "requirement_offset", 0) or 0)),
-        ("POST", "/context/requirement/review", lambda p, b: c.review_requirement(
-            p, _need(b, "fact_id"), project_id=_need(b, "project_id"), expected=b.get("expected"), condition=b.get("condition"),
-            expressed_at=b.get("expressed_at"), reason=b.get("reason"))),
         ("GET", "/context/duplicates", lambda p, b: c.duplicate_suspects(p)),
         ("GET", "/context/metrics", lambda p, b: c.metrics_summary(p, _i(b, "days", 7) or 7)),
         ("GET", "/context/materials/status", lambda p, b: c.material_stats(

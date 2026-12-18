@@ -1,6 +1,6 @@
 import { TurnReading } from "./TurnReading";
 import { useEffect, useState } from "react";
-import { ArrowRight, FolderGit2, GitMerge, GripVertical, Pencil, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, FolderGit2, GitMerge, GripVertical, Pencil, RefreshCw } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -13,8 +13,9 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { clientLabel, fmtTime } from "../lib/format";
-import { navigateTo } from "../router";
+import { JOURNAL_NAV_HASH, navigateTo } from "../router";
 import { AgentSummary } from "./AgentDialogueCard";
+import { useJournalNav } from "./JournalNavContext";
 import { factHash, journalEntryId, PROJECTS_HASH, type OpenMemory } from "./journalContent";
 import { TimelineRail } from "./JournalTimeline";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
@@ -216,7 +217,10 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
   onChange: () => void;
 }) {
   const { t, lang } = useI18n();
+  const { externalNav, drillHref, drillTo, goBack } = useJournalNav();
   const active = useViewActive();
+  const scopedProjectHash = (id: string, extra?: Record<string, string>) =>
+    drillHref(`${PROJECTS_HASH}?${new URLSearchParams({ id, ...extra })}`);
   const { isHidden } = useMemoryVisibility();
   const [projects, setProjects] = useState<Project[]>([]);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
@@ -243,7 +247,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
           .then((data) => { if (signal.aborted) return;
             const name = new URLSearchParams(window.location.hash.split("?")[1]).get("name");
             const matches = data.items.filter(item => item.name === name);
-            if (matches.length === 1) navigateTo(projectHash(matches[0].id));
+            if (matches.length === 1) navigateTo(scopedProjectHash(matches[0].id));
             else setProjects(matches.length ? matches : data.items); });
     request.catch(() => { if (!signal.aborted) setFailed(true); })
       .finally(() => { if (!signal.aborted) setLoading(false); });
@@ -261,13 +265,13 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
   function finishMerge(id: string) {
     setMerge(null);
     onChange();
-    navigateTo(projectHash(id));
+    navigateTo(scopedProjectHash(id));
   }
 
   function finishRename(id: string) {
     setRenaming(false);
     onChange();
-    navigateTo(projectHash(id));
+    navigateTo(scopedProjectHash(id));
   }
 
   return <div className="space-y-4">
@@ -277,8 +281,11 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
         {detail && !loading && !failed && <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
           <Pencil className="h-4 w-4" aria-hidden="true" />{t("重命名项目")}
         </Button>}
-        {projectId.startsWith("entity:") && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/context?tab=handoff&entity_id=" + projectId.slice(7))}>{t("项目交接")}</Button>}
-        <Button size="sm" variant="ghost" onClick={() => navigateTo(PROJECTS_HASH)}>{t("返回项目列表")}</Button>
+        {projectId.startsWith("entity:") && <Button size="sm" variant="ghost" onClick={() => drillTo("#/journal/context?tab=handoff&entity_id=" + projectId.slice(7))}>{t("项目交接")}</Button>}
+        <Button size="sm" variant="ghost" onClick={() => goBack(externalNav ? JOURNAL_NAV_HASH[externalNav] : PROJECTS_HASH)}>
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          {t(externalNav ? "返回上一级" : "返回项目列表")}
+        </Button>
       </div>
         : null}
     </header>
@@ -295,7 +302,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
       {timeline.length ? <TimelineRail entries={timeline} render={(item) => (
         <Card title={item.source || t("项目")} actions={<>
           <Badge tone="cloud">{t("项目")}</Badge>
-          {item.fact_id && <Button size="sm" variant="ghost" onClick={() => navigateTo(factHash(item.fact_id!))}>{t("查看详情")}</Button>}
+          {item.fact_id && <Button size="sm" variant="ghost" onClick={() => drillTo(factHash(item.fact_id!))}>{t("查看详情")}</Button>}
           {item.memory_id && <Button size="sm" variant="ghost" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}
           <HideMemoryButton id={reportKey(item)} label={item.source || detail.name} />
         </>}>
@@ -305,8 +312,8 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
         </Card>
       )} /> : <EmptyState title={t("没有匹配的记录")} />}
       {(page > 0 || detail.has_more) && <div className="flex justify-end gap-2">
-        <Button size="sm" disabled={!page} onClick={() => navigateTo(projectHash(projectId) + "&page=" + (page - 1))}>{t("上一页")}</Button>
-        <Button size="sm" disabled={!detail.has_more} onClick={() => navigateTo(projectHash(projectId) + "&page=" + (page + 1))}>{t("下一页")}</Button>
+        <Button size="sm" disabled={!page} onClick={() => navigateTo(scopedProjectHash(projectId, { page: String(page - 1) }))}>{t("上一页")}</Button>
+        <Button size="sm" disabled={!detail.has_more} onClick={() => navigateTo(scopedProjectHash(projectId, { page: String(page + 1) }))}>{t("下一页")}</Button>
       </div>}
     </> : visible.length ? <>
       {visible.length > 1 && <p className="m-0 text-sm text-[var(--text-muted)]">
@@ -318,7 +325,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
             if ((event.target as HTMLElement).closest("button,a,[draggable],input,summary") || window.getSelection()?.toString()) return;
             navigateTo(projectHash(item.id));
           }}
-          className={`rounded-xl ${dragTarget === item.id ? "outline-2 outline-offset-2 outline-[var(--accent)]" : ""}`}
+          className={`lk-project-row rounded-xl ${dragTarget === item.id ? "outline-2 outline-offset-2 outline-[var(--accent)]" : ""}`}
           onDragStart={(event) => {
             event.dataTransfer.effectAllowed = "move";
             event.dataTransfer.setData(DRAG_TYPE, item.id);

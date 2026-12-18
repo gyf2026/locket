@@ -173,6 +173,7 @@ class ContextRepo:
                   " VALUES (?,?,?,?,1)", (keep, d[0], norm(d[0]), "merge"))
         c.execute("UPDATE OR IGNORE ctx_fact_entities SET entity_id = ? WHERE entity_id = ?", (keep, drop))
         c.execute("DELETE FROM ctx_fact_entities WHERE entity_id = ?", (drop,))
+        c.execute("UPDATE ctx_material_projects SET project_id = ? WHERE project_id = ?", (keep, drop))
         c.execute("UPDATE ctx_entities SET status = 'merged', merged_into = ?, updated_at = ? WHERE id = ?",
                   (keep, to_iso(now), drop))
         c.execute("UPDATE ctx_entities SET confirmed = MAX(confirmed, ?), updated_at = ? WHERE id = ?",
@@ -258,6 +259,7 @@ class ContextRepo:
     def delete_fact(self, c: sqlite3.Connection, fact_id: int) -> None:
         c.execute("DELETE FROM ctx_facts_fts WHERE rowid = ?", (fact_id,))
         c.execute("DELETE FROM ctx_vectors WHERE kind = 'fact' AND ref_id = ?", (fact_id,))
+        c.execute("DELETE FROM ctx_time_basis WHERE kind = 'fact' AND ref_id = ?", (fact_id,))
         c.execute("UPDATE ctx_facts SET supersedes = NULL WHERE supersedes = ?", (fact_id,))
         c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE conflict_of = ?", (fact_id,))
         c.execute("UPDATE ctx_facts SET duplicate_of = NULL WHERE duplicate_of = ?", (fact_id,))

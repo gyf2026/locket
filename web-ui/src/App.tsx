@@ -1,3 +1,6 @@
+import { useDesktop } from "./lib/desktop";
+import "./styles/desktop.css";
+import { Scenery } from "./components/Scenery";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ChunkErrorBoundary } from "./components/ChunkErrorBoundary";
 import { CommandPalette } from "./components/CommandPalette";
@@ -20,6 +23,7 @@ import { useLiveStatus } from "./lib/useLiveStatus";
 import { useHashRoute } from "./router";
 
 function AppShell() {
+  const desktop = useDesktop();
   const { t } = useI18n();
   const route = useHashRoute();
   const { themePreference, resolvedTheme, cycleTheme } = useTheme();
@@ -97,8 +101,10 @@ function AppShell() {
 
   return (
     <MemoryVisibilityProvider key={tokenRevision} enabled={route.mode === "journal" && !needsToken}>
-      <div data-mode={route.mode} className="lk-app flex flex-col">
+      <div data-mode={route.mode} className="lk-app lk-desktop flex flex-col">
+        {desktop && <Scenery />}
         <TopBar
+          savedCount={desktop ? externalRefreshSignal : undefined}
           mode={route.mode}
           currentView={route.view}
           status={live.status}
@@ -107,6 +113,7 @@ function AppShell() {
           statusUpdatedAt={live.lastUpdatedAt}
           themePreference={themePreference}
           onCycleTheme={cycleTheme}
+          onOpenQuickNote={desktop && route.mode === "journal" && !needsToken ? () => setQuickNoteOpen(true) : undefined}
           onOpenCommandPalette={() => setPaletteOpen(true)}
           onRefreshStatus={live.refreshNow}
           onSignOut={handleSignOut}
@@ -140,7 +147,7 @@ function AppShell() {
                   route={route}
                   live={live}
                   externalRefreshSignal={externalRefreshSignal}
-                  onOpenQuickNote={() => setQuickNoteOpen(true)}
+                  onOpenQuickNote={desktop ? undefined : () => setQuickNoteOpen(true)}
                   onAuthenticated={handleTokenSubmitted}
                 />
               )}

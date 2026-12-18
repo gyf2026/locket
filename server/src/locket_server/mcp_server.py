@@ -558,18 +558,19 @@ def _context_tools(
         description="按授权用 items 分条记录用户要求或纠正(decision, topic_key=requirement:主题)和 Agent 实际进展(progress)。"
         "每项含 type、statement、entities、已知的真实 event_at 和稳定 topic_key。项目用 {kind:project,id} 或名称。"
         "项目受限仅用 general，项目条目各带一个可写项目 ID，不传 text 或会话字段。会话格式见 reporting_guidance。"
-        "不限项目且有 memory:write 时，按 instructions 使用 turn 上报单轮或历史摘要，不与 text 混用。"
+        "不限项目且有 memory:write 时，按 instructions 使用 turn 上报单轮或历史摘要，不与 text 混用；明确属于已有项目时可传可选 project 或 entity_id。"
         "逐项检查结果。pending 表示已收待整理，organizer_model 是最近模型状态，失败时告知用户，无需重复上传。waiting_for=serve 表示未见后台心跳，检查服务是否运行。"
     )
     def report(
         ctx: Context, items: list[dict[str, Any]] | None = None, text: str = "", occurred_at: str = "",
         sensitivity: str = "normal", client: str = "", session_id: str = "", session_title: str = "",
         report_kind: Literal["general", "conversation"] = "general",
-        turn: dict[str, str] | None = None,
+        turn: dict[str, str] | None = None, project: str = "", entity_id: int = 0,
     ) -> dict[str, Any]:
         return run(ctx, "report", lambda p: ctx_svc.report(
             p, items=items, text=text, occurred_at=occurred_at or None, sensitivity=sensitivity, client=client,
-            session_id=session_id, session_title=session_title, report_kind=report_kind, turn=turn))
+            session_id=session_id, session_title=session_title, report_kind=report_kind, turn=turn,
+            project=project, entity_id=entity_id or None))
 
     @mcp.tool(
         description="filters 可按 available_dimensions 组合筛选，如 category、origin、inferred_subject。按问题取证:按对象(entity 名称或 entity_id)、类型、状态、时间、关键词查询事实。先返回 resolution(唯一命中/"
@@ -589,18 +590,21 @@ def _context_tools(
             states=states, since=since or None, until=until or None, text=text, include_closed=include_closed,
             limit=limit, cursor=cursor, client=client, filters=filters, intent=intent))
 
-    @mcp.tool(description="按自然语言问题查授权事实，可指定 project 或 entity_id（项目编号）。"
+    @mcp.tool(description="按自然语言问题查授权事实与已索引的用户输入，可指定 project 或 entity_id（项目编号）。"
+                          "mode='default' 用于单项查询（返回 hits 与命中的 user_inputs，不附确认建议）；"
+                          "mode='user_inputs'（query 可省略）用于按时间分页遍历项目或全部已授权用户输入并在读完后按 alignment_guidance 一次性总结确认。"
                           "intent 可选 auto、decision、progress、failure、preference、conversation、history。"
                           "双引号精确短语。历史默认包含已关闭项，按 state 区分失效内容。"
-                          "hits 用 next_cursor 翻页，conversations 是首屏会话线索。核实原话用 get_evidence。")
+                          "next_cursor 翻页（权限变化会失效），conversations 是首屏会话线索。核实原话用 get_evidence。")
     def recall(
-        ctx: Context, query: str, project: str = "", entity_id: int = 0, intent: str = "auto",
+        ctx: Context, query: str = "", project: str = "", entity_id: int = 0, intent: str = "auto",
         since: str = "", until: str = "", include_closed: bool | None = None, limit: int = 5, cursor: str = "",
+        mode: Literal["default", "user_inputs"] = "default",
     ) -> dict[str, Any]:
         from .context.retrieval import recall as retrieve
         return run(ctx, "recall", lambda p: retrieve(
             service, p, query=query, project=project, entity_id=entity_id, intent=intent, since=since,
-            until=until, include_closed=include_closed, limit=limit, cursor=cursor))
+            until=until, include_closed=include_closed, limit=limit, cursor=cursor, mode=mode))
 
     @mcp.tool(description="只解析对象:返回唯一命中、ambiguous(附区分信息)或 unmatched(附最接近的候选,但不会代入)。"
                            "with_entities 可传已知相关对象名或 #id 帮助消歧。需要任一类别的 *:read。")
@@ -617,7 +621,7 @@ def _context_tools(
     def get_evidence(ctx: Context, material_id: int) -> dict[str, Any]:
         return run(ctx, "get_evidence", lambda p: ctx_svc.get_evidence(p, material_id))
 
-    @mcp.tool(description="恢复项目目标、决定、阻塞、下一步、近期进展、完成与冲突。按 requirement_status=current 读取本人核对的要求，review 需核对。将 next_requirement_offset 传入 requirement_offset 翻页。另查 requirements、failed_attempts、verification，核对来源和当前版本，提议及测试通过均不代表用户验收。关联待办需要 commitments:read。project/repo/entity_id 任选其一;"
+    @mcp.tool(description="恢复项目整理后的目标、要求、决定、阻塞、下一步、近期进展、完成与冲突。requirements 按明确表达时间排序（未知时间记录不覆盖较新明确要求），将 next_requirement_offset 传入 requirement_offset 翻页。需要回看历史每轮用户输入与 Agent 进展时改用 recall(project=..., mode='user_inputs')。另查 failed_attempts、verification，核对来源和当前版本，提议及测试通过均不代表用户验收。关联待办需要 commitments:read。project/repo/entity_id 任选其一;"
                            "项目未匹配或有歧义时只返回 resolution 与 gaps。需要 work:read。")
     def get_handoff(
         ctx: Context, project: str = "", repo: str = "", entity_id: int = 0, days: int = 14, client: str = "",

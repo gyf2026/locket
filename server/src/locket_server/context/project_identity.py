@@ -200,8 +200,6 @@ def reconcile_reported_project(c, ctx, actor, eid, related, now):
     if len(pair) != 2 or pair[1]["confirmed"]:
         return
     keep, drop = pair
-    if c.execute("SELECT 1 FROM ctx_requirement_reviews WHERE project_id=? LIMIT 1", (drop["id"],)).fetchone():
-        return
     repos = entity_keys(c, keep)[1]
     if len(repos) != 1 or repos != entity_keys(c, drop)[1]:
         return

@@ -4,6 +4,7 @@ import { HideMemoryButton } from "./MemoryVisibility";
 import { memoryTone } from "./journalContent";
 import { Card } from "../components/Card";
 import { useI18n } from "../i18n";
+import { useJournalNav } from "./JournalNavContext";
 
 export function dialogueHash(agent: string, topic: string): string {
   return `#/journal/dialogues?${new URLSearchParams({ agent, topic })}`;
@@ -23,7 +24,8 @@ export function AgentDialogueCard({ id, agent, source, topic, title, summary, st
   id: string; agent: string; source: string; topic: string; title: string; summary?: string; state?: string; time?: string;
 }) {
   const { t } = useI18n();
-  return <Card title={<a href={dialogueHash(agent, topic)}
+  const { drillHref } = useJournalNav();
+  return <Card title={<a href={drillHref(dialogueHash(agent, topic))}
     className="wrap-anywhere text-[var(--accent-fg)] hover:underline">
     <Badge tone={memoryTone("dialogue")}>{t("Agent 对话")}</Badge> · {source} · {title || t("未命名会话")}
   </a>} subtitle={time} actions={<HideMemoryButton id={id} label={title || source} />}>

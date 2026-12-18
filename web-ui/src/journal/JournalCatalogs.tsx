@@ -1,3 +1,4 @@
+import { useDesktop } from "../lib/desktop";
 import { useEffect, useState } from "react";
 import { ArrowRight, Check, Clock3, ListTodo, RotateCcw } from "lucide-react";
 import { Banner } from "../components/Banner";
@@ -10,6 +11,7 @@ import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
+import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { factHash, factsForTodosHash, type OpenMemory } from "./journalContent";
 
@@ -42,6 +44,7 @@ export function TaskPanel({
   status = "open",
 }: Props & { preview?: boolean; category?: Category; status?: Status }) {
   const { t, lang } = useI18n();
+  const { drillTo } = useJournalNav();
   const { showError, toast } = useToast();
   const { entries, isHidden } = useMemoryVisibility();
   const active = useViewActive();
@@ -53,6 +56,14 @@ export function TaskPanel({
   const [loading, setLoading] = useState(true);
   const limit = preview ? 4 : 30;
   const done = status === "done";
+  const desktop = useDesktop();
+  // An undo toast can outlive the panel that created it.
+  useEffect(() => {
+    if (!active || !desktop) return;
+    const refresh = () => setRetry(n => n + 1);
+    window.addEventListener("locket:task-restored", refresh);
+    return () => window.removeEventListener("locket:task-restored", refresh);
+  }, [active, desktop]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -75,10 +86,16 @@ export function TaskPanel({
     return () => controller.abort();
   }, [active, entries, category, status, page, limit, preview, retry, refreshSignal]);
 
-  async function toggle(item: Task, restore = false) {
+  async function toggle(item: Task, restore = false, row?: HTMLElement | null) {
     setBusy((prev) => new Set(prev).add(item.id));
     try {
       await apiPost("/api/admin/journal/tasks/toggle", { id: item.id, done: !done && !restore });
+      const completed = status === "open" && !restore && desktop;
+      if (completed && row?.isConnected && window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+        row.classList.add("lk-task-finished");
+        await new Promise(resolve => window.setTimeout(resolve, 150));
+        row.classList.remove("lk-task-finished");
+      }
       setData(
         (prev) =>
           prev && {
@@ -87,7 +104,17 @@ export function TaskPanel({
             items: prev.items.filter((x) => x.id !== item.id),
           },
       );
-      toast(t(restore ? "已移入待办" : done ? "已重新打开" : "已移至已完成"));
+      toast(t(restore ? "已移入待办" : done ? "已重新打开" : "已移至已完成"), false, completed ? {
+        label: t("撤销"),
+        onClick: () => {
+          void apiPost("/api/admin/journal/tasks/toggle", { id: item.id, done: false })
+            .then(() => {
+              window.dispatchEvent(new Event("locket:task-restored"));
+              toast(t("已重新打开"));
+            })
+            .catch(showError);
+        },
+      } : undefined);
       setRetry((n) => n + 1);
     } catch (e) {
       showError(e);
@@ -180,7 +207,7 @@ export function TaskPanel({
                   type="button"
                   title={item.text}
                   onClick={() => {
-                    if (item.fact_id) navigateTo(factHash(item.fact_id));
+                    if (item.fact_id) drillTo(factHash(item.fact_id));
                     else if (item.memory_id) void onOpenMemory(item.memory_id);
                   }}
                   className="min-w-0 flex-1 basis-40 cursor-pointer text-left hover:text-[var(--accent-fg)]"
@@ -214,7 +241,7 @@ export function TaskPanel({
                   <button
                     type="button"
                     disabled={busy.has(item.id)}
-                    onClick={() => void toggle(item)}
+                    onClick={event => void toggle(item, false, event.currentTarget.closest("li"))}
                     className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-full bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent)] hover:text-[var(--accent-contrast)] disabled:opacity-50"
                   >
                     {done ? <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -252,13 +279,14 @@ export function TaskPanel({
 
 export function JournalTodos(props: Props) {
   const { t } = useI18n();
+  const { drillTo } = useJournalNav();
   const [category, setCategory] = useState<Category>("my_todos");
   const [status, setStatus] = useState<Status>("open");
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
         <h1 className="font-editorial m-0 text-2xl font-semibold">{t("待办")}</h1>
-        <Button size="sm" variant="ghost" onClick={() => navigateTo(factsForTodosHash(status === "done"))}>
+        <Button size="sm" variant="ghost" onClick={() => drillTo(factsForTodosHash(status === "done"))}>
           {t("查看待办事实")}
           <ArrowRight className="h-4 w-4" aria-hidden="true" />
         </Button>

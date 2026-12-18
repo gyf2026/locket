@@ -807,7 +807,8 @@ class Store:
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
                         "ctx_requirement_reviews", "ctx_fact_search", "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
                         "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_material_retries",
-                        "ctx_material_ignores", "ctx_materials",
+                        "ctx_material_ignores", "ctx_material_projects", "ctx_time_basis", "ctx_user_inputs_fts",
+                        "ctx_user_inputs", "ctx_materials",
                     ):
                         c.execute(f"DROP TABLE IF EXISTS {tbl}")
                 self._conn.executescript(CONTEXT_SCHEMA)

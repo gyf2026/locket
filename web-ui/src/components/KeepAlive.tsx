@@ -28,7 +28,7 @@ export function KeepAlive({ active, children }: { active: boolean; children: Rea
   if (!mounted) return null;
   return (
     <ViewActiveProvider active={active}>
-      <div hidden={!active}>{children}</div>
+      <div className="lk-view" hidden={!active}>{children}</div>
     </ViewActiveProvider>
   );
 }

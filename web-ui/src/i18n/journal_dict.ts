@@ -1,6 +1,9 @@
 // Mode-specific strings for Journal ("记忆仓库").
 // Wave 2 workers may add Journal-only keys here.
 export const JOURNAL_UI: Record<string, string> = {
+  "撤销": "Undo",
+  "欢迎回小窝，看看身边有什么新鲜事儿！": "Welcome back to your nest! See what’s new around you.",
+  "和小松鼠打招呼": "Say hello to the squirrel",
   "同一录音还有 {0} 项": "{0} more from this recording",
   "已办": "Done",
   "移入待办": "Move to tasks",
@@ -51,6 +54,7 @@ export const JOURNAL_UI: Record<string, string> = {
   "查看全部 {0} 项": "View all {0} topics",
   "没有匹配的记录": "No matching records",
   "管理当天记录": "Manage this day",
+  "返回上一级": "Back",
   "返回时间线": "Back to timeline",
   "对话": "Agent conversations",
   "未归类": "Unclassified",

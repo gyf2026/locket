@@ -149,6 +149,7 @@ function PcmRecorderBox({ seconds, buttonLabel, onRecorded }: PcmRecorderBoxProp
       <div className="flex flex-wrap items-center gap-2.5">
         <Button
           variant="primary"
+          data-listening={recording}
           disabled={recording || processing}
           onClick={handleStart}
         >

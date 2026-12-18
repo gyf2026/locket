@@ -1,3 +1,4 @@
+import { Squirrel } from "./Squirrel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpCircle,
@@ -10,6 +11,7 @@ import {
   Monitor,
   Moon,
   Pause,
+  PenLine,
   Play,
   Search,
   Sun,
@@ -36,9 +38,11 @@ export interface TopBarProps {
   statusUpdatedAt: number | null;
   themePreference: ThemePreference;
   onCycleTheme: () => void;
+  onOpenQuickNote?: () => void;
   onOpenCommandPalette: () => void;
   onRefreshStatus: () => Promise<void>;
   onSignOut?: () => void;
+  savedCount?: number;
   journalActions?: React.ReactNode;
 }
 
@@ -51,9 +55,11 @@ export function TopBar({
   statusUpdatedAt,
   themePreference,
   onCycleTheme,
+  onOpenQuickNote,
   onOpenCommandPalette,
   onRefreshStatus,
   onSignOut,
+  savedCount,
   journalActions,
 }: TopBarProps) {
   const { t, lang, toggleLang } = useI18n();
@@ -210,7 +216,11 @@ export function TopBar({
             href="#/journal/overview"
             className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)] no-underline"
           >
-            <LocketLogo className="h-7 w-7 shrink-0" />
+            {savedCount === undefined ? <LocketLogo className="h-7 w-7 shrink-0" /> : (
+              <span className="lk-brand">
+                <Squirrel key={savedCount} pose={savedCount ? "saved" : "rest"} />
+              </span>
+            )}
             <span>Locket</span>
           </a>
 
@@ -400,18 +410,32 @@ export function TopBar({
           </div>
 
           {journalActions}
-          <Button
-            size="sm"
-            onClick={onOpenCommandPalette}
-            title={t("快速跳转或搜索")}
-            aria-label={t("快速跳转或搜索")}
-          >
-            <Search className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" />
-            <span className="hidden sm:inline-flex sm:items-center sm:gap-1">
-              {isMac ? <Command className="h-3.5 w-3.5" aria-hidden="true" /> : "Ctrl"}
-              <span>K</span>
-            </span>
-          </Button>
+          {onOpenQuickNote ? (
+            <div className="flex items-center gap-1">
+              <Button size="sm" variant="ghost" onClick={onOpenQuickNote}>
+                <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("记一条")}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={onOpenCommandPalette}
+                title={t("快速跳转或搜索") + (isMac ? " (⌘K)" : " (Ctrl+K)")}>
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("查询")}
+              </Button>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              onClick={onOpenCommandPalette}
+              title={t("快速跳转或搜索")}
+              aria-label={t("快速跳转或搜索")}
+            >
+              <Search className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" />
+              <span className="hidden sm:inline-flex sm:items-center sm:gap-1">
+                {isMac ? <Command className="h-3.5 w-3.5" aria-hidden="true" /> : "Ctrl"}
+                <span>K</span>
+              </span>
+            </Button>
+          )}
 
           <Button
             size="sm"

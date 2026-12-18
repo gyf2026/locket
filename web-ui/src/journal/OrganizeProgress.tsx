@@ -1,3 +1,4 @@
+import { Squirrel } from "../components/Squirrel";
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { Banner } from "../components/Banner";
@@ -34,7 +35,7 @@ export function OrganizeProgress({ live, organize }: {
 
   return (
     <div className="max-w-4xl space-y-4">
-      <h1 className="font-editorial m-0 border-b border-[var(--border-hairline)] pb-3 text-2xl font-semibold">{t("整理进度")}</h1>
+      <h1 className="font-editorial m-0 border-b border-[var(--border-hairline)] pb-3 text-2xl font-semibold"><Squirrel pose="read" busy={organize.busy} />{t("整理进度")}</h1>
       <Card title={<span className="flex items-center gap-2" role="status">
         {organize.busy && <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden />}
         {status}

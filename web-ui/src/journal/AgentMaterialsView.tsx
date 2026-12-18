@@ -1,6 +1,6 @@
 import { TurnReading } from "./TurnReading";
 import { useEffect, useState } from "react";
-import { Bot } from "lucide-react";
+import { ArrowLeft, Bot } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -12,8 +12,9 @@ import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { TimelineRail } from "./JournalTimeline";
 import { fmtTime } from "../lib/format";
-import { navigateTo } from "../router";
-import { AgentDialogueCard, AgentSummary, dialogueHash } from "./AgentDialogueCard";
+import { JOURNAL_NAV_HASH, navigateTo } from "../router";
+import { AgentDialogueCard, AgentSummary } from "./AgentDialogueCard";
+import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { factHash, journalEntryId, memoryTone, type AgentMaterial, type OpenMemory } from "./journalContent";
 
@@ -21,6 +22,7 @@ const PAGE_SIZE = 30;
 
 export function AgentMaterialCard({ item, onOpenMemory }: { item: AgentMaterial; onOpenMemory?: OpenMemory }) {
   const { t, lang } = useI18n();
+  const { drillTo } = useJournalNav();
   return (
     <Card title={item.title || item.source || t("Agent 上报")}
       subtitle={[fmtTime(item.occurred_at, lang), item.title ? item.source : ""].filter(Boolean).join(" · ")}
@@ -32,7 +34,7 @@ export function AgentMaterialCard({ item, onOpenMemory }: { item: AgentMaterial;
       <AgentSummary summary={item.display_summary} state={item.state} />
       {(item.fact_ids.length > 0 || (item.id.startsWith("m:") && onOpenMemory)) && (
         <div className="mt-3 flex flex-wrap gap-2">
-          {item.fact_ids.map((id) => <Button size="sm" key={id} onClick={() => navigateTo(factHash(id))}>{t("事实 #{0}", id)}</Button>)}
+          {item.fact_ids.map((id) => <Button size="sm" key={id} onClick={() => drillTo(factHash(id))}>{t("事实 #{0}", id)}</Button>)}
           {item.id.startsWith("m:") && onOpenMemory &&
             <Button size="sm" onClick={() => void onOpenMemory(item.id)}>{t("查看原记录")}</Button>}
         </div>
@@ -72,6 +74,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
   params: URLSearchParams; refreshSignal: number; onOpenMemory: OpenMemory; dialoguesOnly?: boolean;
 }) {
   const { t, lang } = useI18n();
+  const { externalNav, drillHref, goBack } = useJournalNav();
   const active = useViewActive();
   const agent = params.get("agent") ?? "";
   const kind = dialoguesOnly ? "dialogue" : params.get("kind") ?? "";
@@ -89,7 +92,8 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
     if (nextKind && !dialoguesOnly) query.set("kind", nextKind);
     if (nextTopic !== null) query.set("topic", nextTopic);
     const qs = query.toString();
-    return `#/journal/${dialoguesOnly ? "dialogues" : "agents"}${qs ? `?${qs}` : ""}`;
+    const raw = `#/journal/${dialoguesOnly ? "dialogues" : "agents"}${qs ? `?${qs}` : ""}`;
+    return nextAgent ? drillHref(raw) : raw;
   }
 
   useEffect(() => {
@@ -119,9 +123,15 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
   const title = isHistory && first ? first.title || t(first.kind === "dialogue" ? "未命名会话" : labels[first.kind])
     : agent ? first?.source || agent : rootLabel;
 
+  const backFallback = isHistory && !dialoguesOnly
+    ? href(agent)
+    : externalNav
+      ? JOURNAL_NAV_HASH[externalNav]
+      : href();
+
   function preview(item: AgentEntry, showAgent = false) {
     return <div key={`${item.agent}/${item.kind}/${item.topic}`} className="flex items-start gap-2 pr-2">
-      <a href={item.kind === "dialogue" ? dialogueHash(item.agent, item.topic) : href(item.agent, item.kind, item.topic)}
+      <a href={href(item.agent, item.kind, item.topic)}
         className="min-w-0 flex-1 rounded-lg px-2 py-2.5 hover:bg-[var(--bg-secondary)] focus-visible:bg-[var(--bg-secondary)]">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={memoryTone(item.kind === "unclassified" ? "agent" : item.kind)}>{t(labels[item.kind])}</Badge>
@@ -138,13 +148,24 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
   return <div className="space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
       <div>
-        {agent && <nav className="mb-2 flex flex-wrap items-center gap-2 text-xs text-[var(--accent-fg)]" aria-label={rootLabel}>
-          <a href={href()}>{rootLabel}</a>
-          {isHistory && !dialoguesOnly && <><span aria-hidden="true">/</span><a href={href(agent)}>{first?.source || agent}</a></>}
-        </nav>}
+        {agent && (!externalNav || (isHistory && !dialoguesOnly)) && (
+          <nav className="mb-2 flex flex-wrap items-center gap-2 text-xs text-[var(--accent-fg)]" aria-label={rootLabel}>
+            {!externalNav && <a href={href()}>{rootLabel}</a>}
+            {!externalNav && isHistory && !dialoguesOnly && <span aria-hidden="true">/</span>}
+            {isHistory && !dialoguesOnly && <a href={href(agent)}>{first?.source || agent}</a>}
+          </nav>
+        )}
         <h1 className="font-editorial m-0 text-2xl font-semibold">{title}</h1>
       </div>
-      {!agent && !dialoguesOnly && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>}
+      <div className="flex flex-wrap items-center gap-2">
+        {agent && (
+          <Button size="sm" variant="ghost" onClick={() => goBack(backFallback)}>
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            {t("返回上一级")}
+          </Button>
+        )}
+        {!agent && !dialoguesOnly && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>}
+      </div>
     </header>
     {loading ? <SkeletonList /> : failed ? <Banner tone="bad" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
       {t("Agent 记录加载失败。")}
@@ -165,7 +186,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
       </>}>
       {item.body ? <TurnReading body={item.body} summary={item.summary} /> : <AgentSummary summary={item.summary} state={item.state} />}
       <div className="mt-3 flex flex-wrap gap-3 text-xs">
-        {item.fact_id && <a href={factHash(item.fact_id)} className="text-[var(--accent-fg)]">{t("查看依据与历史")}</a>}
+        {item.fact_id && <a href={drillHref(factHash(item.fact_id))} className="text-[var(--accent-fg)]">{t("查看依据与历史")}</a>}
         {item.memory_id && <button type="button" className="text-[var(--accent-fg)]"
           onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</button>}
       </div>

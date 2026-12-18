@@ -16,6 +16,7 @@ import type { MemoryItem } from "../lib/types";
 import { navigateTo } from "../router";
 import { AgentDialogueCard, AgentSummary } from "./AgentDialogueCard";
 import { AudioUploadModal } from "./AudioUploadModal";
+import { useJournalNav } from "./JournalNavContext";
 import { MemoryCard } from "./MemoryCard";
 import { TranscriptReading } from "./TranscriptReading";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
@@ -38,15 +39,16 @@ function CollectionHeading({ agent, projects, source }: {
   agent?: Collection; projects: Collection[]; source?: string;
 }) {
   const { t } = useI18n();
+  const { drillHref } = useJournalNav();
   return <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1 break-words text-sm">
     {agent ? <a className="font-medium text-[var(--accent-fg)] hover:underline"
-      href={`#/journal/agents?${new URLSearchParams({ agent: agent.id })}`}>
+      href={drillHref(`#/journal/agents?${new URLSearchParams({ agent: agent.id })}`)}>
       {t("Agent 记录")} · {agent.name}
     </a> : source && <span className="text-[var(--text-muted)]">{source}</span>}
     {projects.map((project, index) => <span key={project.id} className="inline-flex min-w-0 items-baseline gap-2">
       {(agent || source || index > 0) && <span className="text-[var(--text-muted)]" aria-hidden="true">-</span>}
       <a className="min-w-0 break-words font-medium text-[var(--text-primary)] hover:text-[var(--accent-fg)] hover:underline"
-        href={`#/journal/projects?${new URLSearchParams({ id: project.id })}`}>{project.name}</a>
+        href={drillHref(`#/journal/projects?${new URLSearchParams({ id: project.id })}`)}>{project.name}</a>
     </span>)}
   </span>;
 }
@@ -83,6 +85,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
   view: string; params: URLSearchParams; refreshSignal: number; onInspect: InspectMemory; onOpenQuickNote?: () => void;
 }) {
   const { t } = useI18n();
+  const { drillHref, drillTo } = useJournalNav();
   const active = useViewActive();
   const { isHidden } = useMemoryVisibility();
   const recordingMode = view === "conversations" || params.get("section") === "transcript";
@@ -119,6 +122,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
     if (!active) return;
     const abort = new AbortController();
     const target = new URLSearchParams(filterKey);
+    target.delete("nav");
     // Request just the selected page. The filters always apply to the whole store.
     target.set("limit", String(LIMIT));
     target.set("offset", String(offset));
@@ -168,7 +172,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
     if (day) query.set("date", day);
     if (recordingMode) query.set("section", "transcript");
     if (device) query.set("source", device);
-    navigateTo(`#/journal/timeline?${query}`);
+    drillTo(`#/journal/timeline?${query}`);
   }
 
   return <div className="space-y-5">
@@ -235,7 +239,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
                 <HideMemoryButton id={journalEntryId(fact.id)} label={fact.body || fact.source || t("项目")} />
               </div>
               <AgentSummary summary={fact.body} />
-              <a className="text-xs text-[var(--accent-fg)]" href={factHash(Number(fact.id.slice(2)))}>{t("查看依据与历史")}</a>
+              <a className="text-xs text-[var(--accent-fg)]" href={drillHref(factHash(Number(fact.id.slice(2))))}>{t("查看依据与历史")}</a>
             </div>)}
           </details>}
         </AgentDialogueCard>;
@@ -277,7 +281,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           </>}>
           <AgentSummary summary={entry.body} />
           {entry.id.startsWith("f:") && <a className="mt-2 inline-block text-xs text-[var(--accent-fg)]"
-            href={factHash(Number(entry.id.slice(2)))}>{t("查看依据与历史")}</a>}
+            href={drillHref(factHash(Number(entry.id.slice(2))))}>{t("查看依据与历史")}</a>}
         </Card>;
       }} />}
     {loadMoreFailed && (

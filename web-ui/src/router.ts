@@ -29,11 +29,31 @@ export type ConsoleView =
 export type ConsoleNavRoot = "overview" | "features" | "system";
 export type ConsoleFeatureModule = "models" | "agents" | "sources" | "network" | "devices";
 
+export type JournalNavKey =
+  | "overview"
+  | "timeline"
+  | "agents"
+  | "transcript"
+  | "todos"
+  | "projects"
+  | "dialogues"
+  | "conversations"
+  | "people"
+  | "review"
+  | "organize"
+  | "settings";
+
+export interface JournalBackState {
+  parentHash: string | null;
+  backSteps: number;
+}
+
 export interface ParsedRoute {
   mode: AppMode;
   view: string;
   params: URLSearchParams;
   hash: string;
+  back?: JournalBackState;
 }
 
 const JOURNAL_VIEWS = new Set<string>([
@@ -261,6 +281,184 @@ export function consoleFeatureModule(route: ParsedRoute): ConsoleFeatureModule {
   return "models";
 }
 
+export const JOURNAL_NAV_HASH: Record<JournalNavKey, string> = {
+  overview: "#/journal/overview",
+  timeline: "#/journal/timeline",
+  agents: "#/journal/agents",
+  transcript: "#/journal/timeline?section=transcript",
+  todos: "#/journal/todos",
+  projects: "#/journal/projects",
+  dialogues: "#/journal/dialogues",
+  conversations: "#/journal/conversations",
+  people: "#/journal/people",
+  review: "#/journal/review",
+  organize: "#/journal/organize",
+  settings: "#/journal/settings",
+};
+
+const JOURNAL_NAV_KEY_SET = new Set<string>(Object.keys(JOURNAL_NAV_HASH));
+
+export function isJournalNavKey(value: string | null | undefined): value is JournalNavKey {
+  return typeof value === "string" && JOURNAL_NAV_KEY_SET.has(value);
+}
+
+export function naturalJournalNavKey(route: ParsedRoute): JournalNavKey | null {
+  if (route.mode !== "journal") return null;
+  if (route.view === "timeline") {
+    return route.params.get("section") === "transcript" ? "transcript" : "timeline";
+  }
+  return isJournalNavKey(route.view) ? route.view : null;
+}
+
+export function activeJournalNavKey(route: ParsedRoute): JournalNavKey | null {
+  if (route.mode !== "journal") return null;
+  const nav = route.params.get("nav");
+  if (isJournalNavKey(nav)) return nav;
+  return naturalJournalNavKey(route);
+}
+
+export function externalJournalNavKey(route: ParsedRoute): JournalNavKey | null {
+  if (route.mode !== "journal") return null;
+  const nav = route.params.get("nav");
+  return isJournalNavKey(nav) && nav !== naturalJournalNavKey(route) ? nav : null;
+}
+
+export function withJournalNav(targetHash: string, nav: JournalNavKey | null): string {
+  if (!nav) return targetHash;
+  const parsed = parseHash(targetHash);
+  if (parsed.mode !== "journal") return targetHash;
+  const next = new URLSearchParams(parsed.params);
+  if (naturalJournalNavKey(parsed) === nav) next.delete("nav");
+  else next.set("nav", nav);
+  return buildHash(`/${parsed.mode}/${parsed.view}`, next);
+}
+
+export function journalDetailIdentity(route: ParsedRoute): string | null {
+  if (route.mode !== "journal") return null;
+  if (route.view === "projects") {
+    const id = route.params.get("id");
+    return id ? `projects:${id}` : null;
+  }
+  if (route.view === "agents") {
+    const agent = route.params.get("agent");
+    if (!agent) return null;
+    const topic = route.params.get("topic");
+    if (topic !== null) return `agents:${agent}:${route.params.get("kind") ?? ""}:${topic}`;
+    return `agents:${agent}`;
+  }
+  if (route.view === "dialogues") {
+    const agent = route.params.get("agent");
+    if (!agent) return null;
+    const topic = route.params.get("topic");
+    if (topic !== null) return `dialogues:${agent}:${topic}`;
+    return `dialogues:${agent}`;
+  }
+  if (route.view === "timeline") {
+    if (["manage", "enroll", "failures"].some((k) => route.params.get(k) === "1")) {
+      return "timeline:manage";
+    }
+    return null;
+  }
+  if (route.view === "context") {
+    const factId = route.params.get("fact_id");
+    if (factId) return `context:fact:${factId}`;
+    if (route.params.get("nav")) return "context:sub";
+    return null;
+  }
+  return null;
+}
+
+const EMPTY_BACK: JournalBackState = { parentHash: null, backSteps: 0 };
+
+export function classifyJournalTransition(
+  from: ParsedRoute,
+  to: ParsedRoute,
+  fromBack: JournalBackState,
+): JournalBackState {
+  if (from.mode !== "journal" || to.mode !== "journal") return EMPTY_BACK;
+  const toDetail = journalDetailIdentity(to);
+  if (!toDetail) return EMPTY_BACK;
+
+  const fromDetail = journalDetailIdentity(from);
+  if (fromDetail !== null && fromDetail === toDetail) {
+    return {
+      parentHash: fromBack.parentHash,
+      backSteps: fromBack.parentHash ? fromBack.backSteps + 1 : 0,
+    };
+  }
+
+  if (from.view === "projects" && to.view === "projects" && from.params.get("id") && to.params.get("id")) {
+    return { parentHash: fromBack.parentHash, backSteps: 0 };
+  }
+
+  if (
+    (from.view === "agents" || from.view === "dialogues") &&
+    from.view === to.view &&
+    from.params.get("topic") !== null &&
+    to.params.get("topic") === null
+  ) {
+    return EMPTY_BACK;
+  }
+
+  if (from.view === "context" && to.view === "context" && from.params.get("fact_id") && !to.params.get("fact_id")) {
+    return { parentHash: fromBack.parentHash, backSteps: 0 };
+  }
+
+  const fromNav = activeJournalNavKey(from);
+  const toNav = activeJournalNavKey(to);
+  if (fromNav === toNav) {
+    return { parentHash: from.hash, backSteps: 1 };
+  }
+
+  return EMPTY_BACK;
+}
+
+export function resolveJournalBackTarget(
+  route: ParsedRoute,
+  fallbackHash?: string,
+): { mode: "history" } | { mode: "navigate"; hash: string } {
+  if (route.back?.parentHash && route.back.backSteps === 1) {
+    return { mode: "history" };
+  }
+  if (route.back?.parentHash) {
+    return { mode: "navigate", hash: route.back.parentHash };
+  }
+  const ext = externalJournalNavKey(route);
+  return { mode: "navigate", hash: fallbackHash || (ext ? JOURNAL_NAV_HASH[ext] : "#/journal/overview") };
+}
+
+function readHistoryBack(): JournalBackState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const state = window.history.state as { __lkBack?: unknown } | null;
+    const raw = state?.__lkBack as Partial<JournalBackState> | undefined;
+    if (
+      raw &&
+      typeof raw === "object" &&
+      (raw.parentHash === null || typeof raw.parentHash === "string") &&
+      typeof raw.backSteps === "number"
+    ) {
+      return { parentHash: raw.parentHash, backSteps: raw.backSteps };
+    }
+  } catch {
+    // Ignore history access errors
+  }
+  return null;
+}
+
+function writeHistoryBack(back: JournalBackState): void {
+  if (typeof window === "undefined") return;
+  try {
+    const current =
+      window.history.state && typeof window.history.state === "object"
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    window.history.replaceState({ ...current, __lkBack: back }, "");
+  } catch {
+    // Ignore history replaceState errors
+  }
+}
+
 let lastNavWasPush = false;
 
 export function navigateTo(hash: string): void {
@@ -280,12 +478,14 @@ export function useHashRoute(): ParsedRoute {
   const [route, setRoute] = useState<ParsedRoute>(() => {
     const redirect = resolveLegacyHash(window.location.hash);
     if (redirect && window.location.hash !== redirect) {
-      window.history.replaceState(null, "", redirect);
+      window.history.replaceState(window.history.state, "", redirect);
     }
-    return parseHash(window.location.hash);
+    const parsed = parseHash(window.location.hash);
+    return { ...parsed, back: readHistoryBack() ?? EMPTY_BACK };
   });
   const scrollKeyRef = useRef<string | null>(null);
-  const previous = useRef(route.hash);
+  const previousRouteRef = useRef<ParsedRoute>(route);
+  const previousBackRef = useRef<JournalBackState>(route.back ?? EMPTY_BACK);
   const positions = useRef(new Map<string, number>());
 
   useEffect(() => {
@@ -293,47 +493,69 @@ export function useHashRoute(): ParsedRoute {
     const sync = () => {
       cleanupScrollWatch?.();
       cleanupScrollWatch = null;
-      const isPush = lastNavWasPush;
+      const navWasPush = lastNavWasPush;
       lastNavWasPush = false;
       const redirect = resolveLegacyHash(window.location.hash);
       if (redirect && window.location.hash !== redirect) {
-        window.history.replaceState(null, "", redirect);
+        window.history.replaceState(window.history.state, "", redirect);
       }
       const next = parseHash(window.location.hash);
       const key = scrollKey(next);
-      if (previous.current !== next.hash) {
-        const saved = positions.current;
-        saved.set(previous.current, window.scrollY);
-        if (saved.size > 80) saved.delete(saved.keys().next().value!);
-        previous.current = next.hash;
-        const y = isPush ? undefined : saved.get(next.hash);
-        if (y !== undefined || scrollKeyRef.current !== key || next.params.has("id")) {
-          window.scrollTo(0, 0);
-          if (y) {
-            const observer = new ResizeObserver(() => {
-              if (previous.current !== next.hash) return cleanup();
-              window.scrollTo(0, y);
-              if (Math.abs(window.scrollY - y) < 2) cleanup();
-            });
-            const timer = window.setTimeout(() => cleanup(), 1800);
-            const onUserInput = () => cleanup();
-            const cleanup = () => {
-              observer.disconnect();
-              window.clearTimeout(timer);
-              window.removeEventListener("wheel", onUserInput);
-              window.removeEventListener("touchstart", onUserInput);
-              window.removeEventListener("keydown", onUserInput);
-            };
-            window.addEventListener("wheel", onUserInput, { passive: true, once: true });
-            window.addEventListener("touchstart", onUserInput, { passive: true, once: true });
-            window.addEventListener("keydown", onUserInput, { passive: true, once: true });
-            observer.observe(document.body);
-            cleanupScrollWatch = cleanup;
-          }
+      const existingBack = readHistoryBack();
+      if (previousRouteRef.current.hash === next.hash) {
+        if (!existingBack) {
+          writeHistoryBack(previousBackRef.current);
+        }
+        scrollKeyRef.current = key;
+        return;
+      }
+
+      const saved = positions.current;
+      saved.set(previousRouteRef.current.hash, window.scrollY);
+      if (saved.size > 80) saved.delete(saved.keys().next().value!);
+
+      const isPush = navWasPush || !existingBack;
+      const nextBack =
+        existingBack ?? classifyJournalTransition(previousRouteRef.current, next, previousBackRef.current);
+      if (!existingBack) {
+        writeHistoryBack(nextBack);
+      }
+      previousRouteRef.current = next;
+      previousBackRef.current = nextBack;
+
+      const y = isPush ? undefined : saved.get(next.hash);
+      const isDetailPush =
+        isPush &&
+        (next.params.has("id") ||
+          next.params.has("agent") ||
+          next.params.has("topic") ||
+          next.params.has("fact_id"));
+      if (y !== undefined || scrollKeyRef.current !== key || next.params.has("id") || isDetailPush) {
+        window.scrollTo(0, 0);
+        if (y) {
+          const observer = new ResizeObserver(() => {
+            if (previousRouteRef.current.hash !== next.hash) return cleanup();
+            window.scrollTo(0, y);
+            if (Math.abs(window.scrollY - y) < 2) cleanup();
+          });
+          const timer = window.setTimeout(() => cleanup(), 1800);
+          const onUserInput = () => cleanup();
+          const cleanup = () => {
+            observer.disconnect();
+            window.clearTimeout(timer);
+            window.removeEventListener("wheel", onUserInput);
+            window.removeEventListener("touchstart", onUserInput);
+            window.removeEventListener("keydown", onUserInput);
+          };
+          window.addEventListener("wheel", onUserInput, { passive: true, once: true });
+          window.addEventListener("touchstart", onUserInput, { passive: true, once: true });
+          window.addEventListener("keydown", onUserInput, { passive: true, once: true });
+          observer.observe(document.body);
+          cleanupScrollWatch = cleanup;
         }
       }
       scrollKeyRef.current = key;
-      setRoute(next);
+      setRoute({ ...next, back: nextBack });
     };
     sync();
     window.addEventListener("hashchange", sync);

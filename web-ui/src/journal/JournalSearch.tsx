@@ -1,3 +1,4 @@
+import { Squirrel } from "../components/Squirrel";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
@@ -9,6 +10,7 @@ import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
 import { SkeletonList } from "../components/Skeleton";
 import { TurnReading } from "./TurnReading";
+import { useJournalNav } from "./JournalNavContext";
 import { factHash, type OpenMemory } from "./journalContent";
 
 const scopes = ["facts", "memory", "sources"] as const;
@@ -23,6 +25,7 @@ interface ScopeState {
 
 export function JournalSearch({ params, openMemory }: {params: URLSearchParams; openMemory: OpenMemory}) {
   const { lang, t } = useI18n();
+  const { drillTo } = useJournalNav();
   const active = useViewActive();
   const q = params.get("q") ?? "";
   const offset = Math.max(0, Number(params.get("offset")) || 0);
@@ -90,7 +93,7 @@ export function JournalSearch({ params, openMemory }: {params: URLSearchParams; 
     new URLSearchParams({ global: "1", q, scope: filter, offset: String(Math.max(0, start)) }));
 
   return <section className="space-y-4">
-    <h1 className="font-editorial border-b border-[var(--border-hairline)] pb-3 text-2xl font-semibold wrap-anywhere">{t("搜索")} · {q}</h1>
+    <h1 className="font-editorial border-b border-[var(--border-hairline)] pb-3 text-2xl font-semibold wrap-anywhere"><Squirrel pose="search" busy={states.some(s => s.loading)} />{t("搜索")} · {q}</h1>
     <div className="flex flex-wrap gap-2">{["", ...scopes].map((key, i) =>
       <Button key={key} size="sm" variant={(scope || "") === key ? "primary" : "default"} aria-pressed={(scope || "") === key} onClick={() => go(key)}>
         {i ? labels[i - 1] : t("全部")}
@@ -116,7 +119,7 @@ export function JournalSearch({ params, openMemory }: {params: URLSearchParams; 
             </p>
             {i === 2 ? <TurnReading body={hit.body} /> :
               <button type="button" className="w-full cursor-pointer text-left hover:underline" onClick={() => i === 0 ?
-                navigateTo(factHash(Number(hit.id))) : openMemory(String(hit.id))}>
+                drillTo(factHash(Number(hit.id))) : openMemory(String(hit.id))}>
                 <TurnReading body={hit.statement || hit.text} />
               </button>}
           </div>)}

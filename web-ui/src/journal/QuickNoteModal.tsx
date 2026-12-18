@@ -1,3 +1,4 @@
+import { Squirrel } from "../components/Squirrel";
 import { useState } from "react";
 import { Loader2, PenLine } from "lucide-react";
 import { Button } from "../components/Button";
@@ -126,7 +127,7 @@ export function QuickNoteModal({ open, onClose, onCreated }: QuickNoteModalProps
     >
       {receipt ? (
         <div className="space-y-3">
-          <p className="font-medium">{t("已保存为材料 #{0}", receipt.id)}</p>
+          <p className="font-medium"><Squirrel pose="saved" />{t("已保存为材料 #{0}", receipt.id)}</p>
           <p className="whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-secondary)] p-3 text-sm">{receipt.text}</p>
           <p className="text-sm text-[var(--text-muted)]">{t("已进入整理队列，提取出的事实会显示在事实列表。")}</p>
         </div>

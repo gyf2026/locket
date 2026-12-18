@@ -1,6 +1,7 @@
 import { TranscriptReading } from "./TranscriptReading";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   BookmarkCheck,
   BookmarkPlus,
   CheckSquare,
@@ -35,9 +36,10 @@ import { apiGet, apiPost } from "../lib/api";
 import { fmtClock, shiftDate, speakerName, todayStr } from "../lib/format";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import type { DayResponse, MemoryItem, SegmentsResponse } from "../lib/types";
-import { navigateTo } from "../router";
+import { JOURNAL_NAV_HASH, navigateTo } from "../router";
 import { TranscriptionFailures } from "../console/TranscriptionFailures";
 import { AgentMaterialCard } from "./AgentMaterialsView";
+import { useJournalNav } from "./JournalNavContext";
 import { AGENT_MATERIALS_PATH, factDisplayText, factHash, factMemoryKind, journalEntryId, memoryTone, recordingHeading, type AgentMaterial, type JournalFact, type JournalPage } from "./journalContent";
 import { AudioUploadModal } from "./AudioUploadModal";
 import { BatchTagModal } from "./BatchTagModal";
@@ -83,6 +85,7 @@ export function TimelineView({
   onOpenQuickNote,
 }: TimelineViewProps) {
   const { t, lang } = useI18n();
+  const { externalNav, drillHref, drillTo, goBack } = useJournalNav();
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const pwd = usePasswordPrompt();
@@ -128,7 +131,7 @@ export function TimelineView({
     const next = new URLSearchParams({ section: "transcript", manage: "1" });
     if (value) next.set("source", value);
     if (explicitDate) next.set("date", explicitDate);
-    navigateTo(`#/journal/timeline?${next}`);
+    drillTo(`#/journal/timeline?${next}`);
   };
 
   const failuresRef = useRef<HTMLElement>(null);
@@ -253,7 +256,7 @@ export function TimelineView({
     const query = new URLSearchParams({ date: nextDate, manage: "1" });
     if (openTranscript) query.set("section", "transcript");
     if (source) query.set("source", source);
-    navigateTo(`#/journal/timeline?${query}`);
+    drillTo(`#/journal/timeline?${query}`);
   };
 
   const loadDay = useCallback(
@@ -623,19 +626,27 @@ export function TimelineView({
 
   const counts = { me: day?.utterances?.me ?? 0, other: day?.utterances?.other ?? 0 };
   const hasTopics = Boolean(day?.topics?.length || day?.people?.length);
+  const backFallback = externalNav
+    ? JOURNAL_NAV_HASH[externalNav]
+    : `#/journal/timeline?${new URLSearchParams({
+        ...(openTranscript ? { section: "transcript" } : {}),
+        ...(source ? { source } : {}),
+        date,
+      })}`;
 
   return (
     <div className="space-y-6">
-      <Button size="sm" variant="ghost" onClick={() => navigateTo(`#/journal/timeline?${new URLSearchParams({
-        ...(openTranscript ? { section: "transcript" } : {}), ...(source ? { source } : {}), date,
-      })}`)}>{t("返回时间线")}</Button>
+      <Button size="sm" variant="ghost" onClick={() => goBack(backFallback)}>
+        <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+        {t(externalNav ? "返回上一级" : "返回时间线")}
+      </Button>
       {!openTranscript && <OnboardingCard live={live} />}
       {/* Editorial Day Header */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
         {source && (
           <div className="flex w-full items-center justify-between gap-2">
             <h1 className="text-xl font-semibold">{transcriptTitle}</h1>
-            <Button size="sm" onClick={() => navigateTo(`#/journal/timeline?${new URLSearchParams({ manage: "1", section: "transcript", date })}`)}>
+            <Button size="sm" onClick={() => drillTo(`#/journal/timeline?${new URLSearchParams({ manage: "1", section: "transcript", date })}`)}>
               {t("查看当天全部来源")}
             </Button>
           </div>
@@ -871,7 +882,7 @@ export function TimelineView({
               <div className="space-y-2 py-6 text-center text-sm text-[var(--text-muted)]">
                 <p className="m-0">{t(source ? "此设备在所选日期没有转写。" : "所选日期没有录音转写。")}</p>
                 {!useLatest && (
-                  <Button size="sm" onClick={() => navigateTo(`#/journal/timeline?${new URLSearchParams({
+                  <Button size="sm" onClick={() => drillTo(`#/journal/timeline?${new URLSearchParams({
                     manage: "1", section: "transcript", ...(source ? { source } : {}),
                   })}`)}>{t("查看最近有转写的一天")}</Button>
                 )}
@@ -1097,7 +1108,7 @@ export function TimelineView({
               <Badge tone={memoryTone(factMemoryKind(row.fact))}>{t(factLabels[factMemoryKind(row.fact)])}</Badge>
               <HideMemoryButton id={row.id} label={factDisplayText(row.fact, t("记忆"))} />
             </>}>
-              <a href={factHash(row.fact.id)} className="block whitespace-pre-wrap break-words text-sm hover:text-[var(--accent-fg)] hover:underline">
+              <a href={drillHref(factHash(row.fact.id))} className="block whitespace-pre-wrap break-words text-sm hover:text-[var(--accent-fg)] hover:underline">
                 {factDisplayText(row.fact, t("暂无整理后的摘要"))}
               </a>
             </Card>
@@ -1136,7 +1147,7 @@ export function TimelineView({
           }
           actions={
             <>
-              <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/context?tab=facts&types=preference")}>
+              <Button size="sm" variant="ghost" onClick={() => drillTo("#/journal/context?tab=facts&types=preference")}>
                 {t("查看完整画像")}
               </Button>
               <HideMemoryButton id={journalEntryId(profilePreview.id)} label={profilePreview.title || t("长期画像摘要")} />

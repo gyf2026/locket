@@ -1,3 +1,6 @@
+import { useDesktop } from "../lib/desktop";
+import { ForestFriend } from "../components/Squirrel";
+import { Grove } from "../components/Scenery";
 import "./overview.css";
 import { TaskPanel } from "./JournalCatalogs";
 import { InsightsCard } from "./InsightsCard";
@@ -15,6 +18,7 @@ import { fmtTime } from "../lib/format";
 import type { MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
+import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import {
   factDisplayText, FOCUS_PATH, journalEntryId, memoryPreview, memoryTone, PROJECTS_HASH, projectUpdateEntryId, recordingHeading, TRANSCRIPT_HASH,
@@ -51,6 +55,39 @@ const compactTime = (value: string, lang: "zh" | "en") => {
   });
 };
 
+function Welcome() {
+  const { lang, t } = useI18n();
+  const active = useViewActive();
+  const desktop = useDesktop();
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (!active || !desktop) return;
+    let timer: number | undefined;
+    function update() {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      setNow(new Date());
+      timer = window.setTimeout(update, 60000);
+    }
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [active, desktop]);
+  if (!desktop) return null;
+  return <div className="lk-welcome">
+    <Grove />
+    <ForestFriend />
+    <div>
+      <time dateTime={now.toISOString()}>{now.toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US",
+        { month: "long", day: "numeric", weekday: "long" })}</time>
+      <strong className="font-editorial">{t("欢迎回小窝，看看身边有什么新鲜事儿！")}</strong>
+    </div>
+  </div>;
+}
+
 function OverviewGrid({ children }: { children: ReactNode }) {
   const grid = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -75,6 +112,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
   onOpenMemory: OpenMemory;
 }) {
   const { t, lang } = useI18n();
+  const { drillTo } = useJournalNav();
   const { isHidden } = useMemoryVisibility();
   const active = useViewActive();
   const [data, setData] = useState<OverviewResults>({});
@@ -117,7 +155,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
       excerpt: item.summary,
       time: item.occurred_at,
       source: item.source,
-      open: () => navigateTo(`${PROJECTS_HASH}?${new URLSearchParams({ id: item.journal_project_id ?? String(item.project_id), report: "w:" + item.report_id })}`),
+      open: () => drillTo(`${PROJECTS_HASH}?${new URLSearchParams({ id: item.journal_project_id ?? String(item.project_id), report: "w:" + item.report_id })}`),
     })),
     ...(data.projectFacts ?? []).flatMap((item) => {
       return item.entities.filter(entity => entity.kind === "project").map(project => ({
@@ -129,7 +167,7 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
         time: item.event_at,
         note: item.type === "blocker" ? { label: t("阻塞"), tone: "warn" as const }
           : item.type === "decision" ? { label: t("决定"), tone: "accent" as const } : undefined,
-        open: () => navigateTo(`${PROJECTS_HASH}?id=entity:${project.id}&report=fact:${item.id}`),
+        open: () => drillTo(`${PROJECTS_HASH}?id=entity:${project.id}&report=fact:${item.id}`),
       }));
     }),
   ].sort((a, b) => b.time.localeCompare(a.time));
@@ -204,8 +242,9 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
+      <header className="lk-overview-head flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
         <h1 className="font-editorial m-0 text-2xl font-semibold">{t("概要")}</h1>
+        <Welcome />
         <div className="flex flex-wrap items-center gap-2">
           {(live.status?.counts.segments ?? 0) > 0 && <Button size="sm" variant="ghost" onClick={() => navigateTo(TRANSCRIPT_HASH)}>
             <FileAudio className="h-4 w-4" aria-hidden="true" />{t("录音转写")}

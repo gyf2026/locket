@@ -5,6 +5,7 @@ import { MaterialFailures } from "./MaterialFailures";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
   BarChart3,
   Check,
   ChevronDown,
@@ -33,8 +34,9 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { ApiError, apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
-import { navigateTo } from "../router";
+import { JOURNAL_NAV_HASH, navigateTo } from "../router";
 import { FactSharing } from "../console/AgentAccess";
+import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { factDisplayText, factMemoryKind, memoryTone } from "./journalContent";
 
@@ -88,10 +90,6 @@ interface FactHit {
   conflict_of?: number;
   duplicate_of?: number;
   topic_key?: string;
-  requirement_status?: "current" | "historical" | "review";
-  condition?: string;
-  expressed_at?: string;
-  review_reason?: string;
   entities: EntityRef[];
   evidence_ids: number[];
 }
@@ -406,8 +404,10 @@ function DistributionPairs({ dist, label }: { dist: Record<string, number>; labe
 export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const { isHidden } = useMemoryVisibility();
   const { t, lang } = useI18n();
+  const { externalNav, hasBack, drillTo, goBack } = useJournalNav();
   const { toast, showError } = useToast();
   const confirm = useConfirm();
+  const backFallback = externalNav ? JOURNAL_NAV_HASH[externalNav] : "#/journal/context?tab=facts";
 
   const viewActive = useViewActive();
 
@@ -1061,7 +1061,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       toast(t("已删除"));
       invalidateFactCache(factId, false);
       if (factsQueryRef.current.factId === factId) {
-        navigateTo("#/journal/context?tab=facts");
+        if (hasBack) goBack(backFallback);
+        else navigateTo("#/journal/context?tab=facts");
       } else if (tab === "handoff" && selectedProjectId) {
         await loadHandoff(selectedProjectId, true);
       } else {
@@ -1097,7 +1098,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       setNewSensitive(false);
       setShowAdd(false);
       toast(t("已添加事实"));
-      navigateTo(`#/journal/context?tab=facts&fact_id=${fact_id}`);
+      drillTo(`#/journal/context?tab=facts&fact_id=${fact_id}`);
     } catch (err) {
       showError(err);
     } finally {
@@ -1287,49 +1288,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
           </div>
         ) : (
           <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
-            {fact.requirement_status ? fact.statement : factDisplayText(fact, t("暂无整理后的摘要"))}
+            {factDisplayText(fact, t("暂无整理后的摘要"))}
           </p>
-        )}
-
-        {!isEditing && fact.requirement_status && (
-          <div className="space-y-2 text-xs text-[var(--text-muted)]">
-            <Badge tone={fact.requirement_status === "review" ? "warn" : "neutral"}>
-              {fact.requirement_status === "current" ? t("当前要求") :
-                fact.requirement_status === "historical" ? t("历史要求") : t("要求待核对")}
-            </Badge>
-            <span className="ml-2 break-all">{fact.topic_key}</span>
-            {fact.expressed_at && <p>{fact.condition} · {t("原话时间")} {fmtTime(fact.expressed_at, lang)} · {fact.review_reason}</p>}
-            {fact.requirement_status === "review" && ["proposed", "confirmed", "disputed"].includes(fact.state) &&
-              <details>
-                <summary className="cursor-pointer text-[var(--accent)]">{t("核对原话与适用条件")}</summary>
-                <form className="mt-2 grid gap-2" onSubmit={async e => {
-                  e.preventDefault();
-                  if (busyFactIds.has(fact.id)) return;
-                  const data = new FormData(e.currentTarget);
-                  setBusyFactIds((prev) => new Set(prev).add(fact.id));
-                  try {
-                    await apiPost("/api/admin/context/requirement/review", {
-                      fact_id: fact.id, project_id: fact.entities.find(e => e.kind === "project")?.id,
-                      expected: fact.statement, condition: data.get("condition"),
-                      expressed_at: new Date(String(data.get("time"))).toISOString(), reason: data.get("reason"),
-                    });
-                    toast(t("核对结果已保存"));
-                    invalidateFactCache(fact.id);
-                    if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId, true);
-                    else await loadFacts(factsQueryRef.current, "", false, true);
-                  } catch (err) { showError(err); }
-                  finally {
-                    setBusyFactIds((prev) => { const n = new Set(prev); n.delete(fact.id); return n; });
-                  }
-                }}>
-                  <p>{t("只核对一条要求。相同项目、主题和条件下，较新的原话将替代旧要求。兼容条款请分开填写。")}</p>
-                  <label>{t("原话时间（本机时区）")}<input name="time" type="datetime-local" step="0.001" required className="lk-input mt-1 w-full" /></label>
-                  <label>{t("适用条件")}<input name="condition" maxLength={100} required defaultValue={fact.condition} className="lk-input mt-1 w-full" /></label>
-                  <label>{t("核对依据或变更原因（随事实共享）")}<input name="reason" maxLength={500} required className="lk-input mt-1 w-full" /></label>
-                  <Button type="submit" size="sm" variant="primary" disabled={factBusy}>{t("保存核对结果")}</Button>
-                </form>
-              </details>}
-          </div>
         )}
 
         {fact.state === "merged" && (
@@ -1345,7 +1305,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
                 key={ent.id}
                 type="button"
                 onClick={() => {
-                  navigateTo(`#/journal/context?${new URLSearchParams({
+                  drillTo(`#/journal/context?${new URLSearchParams({
                     tab: "facts", entity: ent.name, entity_id: String(ent.id),
                   })}`);
                 }}
@@ -1368,10 +1328,10 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
             </Button>
             {(fact.state === "proposed" || fact.state === "disputed") && (
               <>
-                {!fact.requirement_status && <Button size="sm" variant="primary" disabled={factBusy} onClick={() => void handleConfirmFact(fact.id, "confirm")}>
+                <Button size="sm" variant="primary" disabled={factBusy} onClick={() => void handleConfirmFact(fact.id, "confirm")}>
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("确认")}</span>
-                </Button>}
+                </Button>
                 <Button size="sm" disabled={factBusy} onClick={() => void handleConfirmFact(fact.id, "reject")}>
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("驳回")}</span>
@@ -1485,6 +1445,14 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
+          {hasBack && (
+            <div className="mb-1">
+              <Button size="sm" variant="ghost" onClick={() => goBack(backFallback)}>
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                {t("返回上一级")}
+              </Button>
+            </div>
+          )}
           <h1 className="font-editorial m-0 text-2xl font-semibold text-[var(--text-primary)]">
             {t("上下文与事实")}
           </h1>
@@ -1511,7 +1479,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
               } else if (next === "metrics" && metricsDays !== 7) {
                 target.set("days", String(metricsDays));
               }
-              navigateTo(`#/journal/context?${target}`);
+              drillTo(`#/journal/context?${target}`);
             }}
             ariaLabel={t("上下文子视图")}
             options={[
@@ -1531,7 +1499,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
           {highlightFactId ? (
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-medium">{t("事实 #{0}", highlightFactId)}</h2>
-              <Button size="sm" onClick={() => navigateTo("#/journal/context?tab=facts")}>{t("返回事实列表")}</Button>
+              <Button size="sm" onClick={() => drillTo("#/journal/context?tab=facts")}>{t("返回事实列表")}</Button>
             </div>
           ) : (
           <Card className="space-y-3">

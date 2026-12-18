@@ -1,3 +1,4 @@
+import { Squirrel } from "../components/Squirrel";
 import { disabledAfterSceneChange, recommendations, switchChanges } from "./componentSwitches";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Download, Loader2, Play, RefreshCw, Search, Square } from "lucide-react";
@@ -361,7 +362,7 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
   return (
     <div className="space-y-4">
       <Card
-        title={<span className="flex items-center gap-2"><LocketLogo className="h-10 w-10" />{t("想让小松鼠帮你做什么？")}</span>}
+        title={<span className="flex items-center gap-2"><span className="lk-brand"><LocketLogo className="h-10 w-10" /><Squirrel pose="work" /></span>{t("想让小松鼠帮你做什么？")}</span>}
         subtitle={t("可多选，选好后自动保存并安装缺少的运行库和推荐模型。首次准备可能下载数百 MB。不会自动录音、共享资料或开通云服务。")}
         actions={<Button size="sm" variant="ghost" disabled={saving || prepBusy || jobActive || updateBusy || !!draft} onClick={() => void handleCoreOnly()}>{t("仅保留核心")}</Button>}
       >

@@ -15,6 +15,7 @@ import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
+import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { factMemoryKind, memoryTone, factDisplayText } from "./journalContent";
 
@@ -78,6 +79,7 @@ function ReviewFact({ item, history, busy, decide }: {
   item: Fact; history: boolean; busy: boolean; decide: (action: string, statement?: string, personName?: string) => void;
 }) {
   const { t, lang } = useI18n();
+  const { drillHref } = useJournalNav();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.statement);
   const people = item.type === "note" ? item.entities.filter((entity) => entity.kind === "person") : [];
@@ -110,7 +112,7 @@ function ReviewFact({ item, history, busy, decide }: {
     </div>)}
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <a className="text-xs text-[var(--accent-fg)] hover:underline" href={factURL(item.id)}>
+        <a className="text-xs text-[var(--accent-fg)] hover:underline" href={drillHref(factURL(item.id))}>
           {history ? t("查看依据与历史") : t("查看详情")}
         </a>
         {history && <Badge>{factStatus(item.state, t)}</Badge>}
@@ -377,6 +379,7 @@ function ReviewPagination({ offset, hasMore, busy = false, setOffset }: {
 export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
   const { isHidden } = useMemoryVisibility();
   const { t, lang } = useI18n();
+  const { drillHref } = useJournalNav();
   const active = useViewActive();
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<Pick<Queue, "facts" | "has_more"> | null>(null);
@@ -410,7 +413,7 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
             <Badge tone={memoryTone("person")}>{t("人物")}</Badge>
             <HideMemoryButton id={`fact:${item.id}`} label={factDisplayText(item, t("人物"))} />
           </>}>
-          <a className="flex items-start justify-between gap-3 text-sm hover:text-[var(--accent-fg)]" href={factURL(item.id)}>
+          <a className="flex items-start justify-between gap-3 text-sm hover:text-[var(--accent-fg)]" href={drillHref(factURL(item.id))}>
             <span className="min-w-0 wrap-anywhere">{factDisplayText(item, t("暂无整理后的摘要"))}</span><ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
           </a>
         </Card>)}

@@ -10,7 +10,8 @@ import { apiGet } from "../lib/api";
 import { JOURNAL_NAV } from "../lib/nav";
 import type { MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import { navigateTo, type ParsedRoute } from "../router";
+import { navigateTo, activeJournalNavKey, type JournalNavKey, type ParsedRoute } from "../router";
+import { JournalNavProvider } from "./JournalNavContext";
 import { JournalTodos } from "./JournalCatalogs";
 import { JournalOverview } from "./JournalOverview";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
@@ -69,7 +70,7 @@ export function JournalApp({
   const currentView = JOURNAL_VIEWS.includes(route.view) ? route.view : "overview";
   const [viewRoutes, setViewRoutes] = useState<Record<string, ParsedRoute>>({ [currentView]: route });
   const combinedRefresh = refreshSignal + externalRefreshSignal;
-  const showTranscript = route.params.get("section") === "transcript";
+  const activeNav = activeJournalNavKey(route);
 
   useEffect(() => {
     setViewRoutes((prev) => ({ ...prev, [currentView]: route }));
@@ -111,16 +112,19 @@ export function JournalApp({
         group = { key: item.group, label: item.group ? t(item.group) : undefined, items: [] };
         groups.push(group);
       }
+      const itemNavKey = (
+        item.view === "timeline" && item.hash.includes("section=transcript") ? "transcript" : item.view
+      ) as JournalNavKey;
       group.items.push({
         key: item.hash,
         label: t(item.label),
         icon: item.icon,
-        active: currentView === item.view && (item.view !== "timeline" || item.hash.includes("?") === showTranscript),
+        active: activeNav === itemNavKey,
         onClick: () => navigateTo(item.hash),
       });
     }
     return groups;
-  }, [currentView, showTranscript, t]);
+  }, [activeNav, t]);
 
   const renderView = (view: string, r: ParsedRoute) => {
     switch (view) {
@@ -194,9 +198,11 @@ export function JournalApp({
           <div hidden={loadingVisibility}>
             {Object.entries(visitedViews).map(([view, viewRoute]) => (
               <KeepAlive key={view} active={view === currentView}>
-                <ChunkErrorBoundary resetKey={viewRoute.hash}>
-                  <Suspense fallback={<SkeletonList />}>{renderView(view, viewRoute)}</Suspense>
-                </ChunkErrorBoundary>
+                <JournalNavProvider route={viewRoute}>
+                  <ChunkErrorBoundary resetKey={viewRoute.hash}>
+                    <Suspense fallback={<SkeletonList />}>{renderView(view, viewRoute)}</Suspense>
+                  </ChunkErrorBoundary>
+                </JournalNavProvider>
               </KeepAlive>
             ))}
           </div>
