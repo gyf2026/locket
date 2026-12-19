@@ -445,7 +445,11 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
 
     def journal_project_detail(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         limit, offset = _limit_offset(b)
-        return journal_projects.detail(s, p, _str(b, "id") or "", limit, offset)
+        return journal_projects.detail(
+            s, p, _str(b, "id") or "", limit, offset,
+            session=_str(b, "session") or None,
+            session_agent=_str(b, "agent") if "agent" in b else None,
+        )
 
     def segments(p: Principal, b: dict[str, Any]) -> dict[str, Any]:
         res = s.transcript_page(

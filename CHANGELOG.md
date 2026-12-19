@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.34] - 2026-12-19
+
+- Extended `GET /api/admin/journal/projects/detail` (`journal_projects.py`, `admin_api.py`) to return per-item `session_id` and resolved `session_title` (filtering out synthetic `title:<hash>` IDs), project-wide `overview.session_count` and `sessions` summaries (grouped by agent + session ID plus a standalone records bucket), and optional `session` / `agent` query filtering (including `__standalone__`). MCP read tools are unaffected.
+- Added multi-session dual view to the Journal project detail page (`JournalProjects.tsx`, `projectSessions.ts`, `journal_dict.ts`): a `Timeline` / `By session` `SegmentedControl`, clickable lightweight session pills and a session filter dropdown in Timeline view, collapsible `<details>` session cards (latest session expanded by default, expand/collapse all, summary previews, on-demand full-session loading, and jump links to timeline filtering or full conversation), and matching bilingual labels.
+
 ## [1.7.33] - 2026-12-19
 
 - Upgraded the Journal project detail view: flattened inline evidence metadata without repeating the already-shown conversation turn, hid self-referencing project badges and trailing machine suffixes, replaced "Latest Agent reports" with a Project Overview aligned to `occurred_at` while deprioritizing routine keepalive probes and deduplicating synonymous Agent/client badges, removed redundant `Project` badges and repeated Agent card titles in favor of concise progress headings, aligned multi-line `Me` / `Agent` turn rows, removed timeline rail dots with tighter spacing and a spaced Chinese date label, added a desktop sticky header with rename/merge/handoff actions, and added inline keyword/source filtering.

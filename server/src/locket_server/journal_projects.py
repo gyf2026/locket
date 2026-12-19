@@ -23,7 +23,9 @@ SELECT j.project_id, 'w:' || w.id AS id, NULL AS fact_id,
     CASE WHEN w.memory_id IS NOT NULL THEN 'm:' || w.memory_id END AS memory_id,
     NULLIF(w.source_name, 'owner') AS agent, w.client_type AS client, w.source_name AS source,
     w.occurred_at, w.ingested_at AS received_at, COALESCE(NULLIF(ws.summary, ''), w.summary) AS summary,
-    'confirmed' AS state, w.merged_sources_json AS contributors, w.id AS sequence
+    'confirmed' AS state, w.merged_sources_json AS contributors, w.id AS sequence,
+    COALESCE(w.session_id, '') AS session_id,
+    COALESCE(NULLIF(w.title, ''), NULLIF(ws.topic, ''), '') AS session_title
 FROM work_updates w JOIN ctx_journal_work_projects j ON j.work_id = w.project_id
 LEFT JOIN work_agent_session_summaries ws ON ws.update_id = w.id
 UNION ALL
@@ -31,7 +33,9 @@ SELECT 'entity:' || e.id, 'fact:' || f.id, f.id, NULL,
     COALESCE(NULLIF(m.token_name, ''), NULLIF(m.source_client, '')),
     COALESCE(t.client, ''), COALESCE(NULLIF(m.source_client, ''), m.token_name, f.source_client),
     f.event_at, COALESCE(m.received_at, f.received_at),
-    COALESCE(NULLIF(fs.summary, ''), f.statement), f.state, '[]', COALESCE(m.id, f.id)
+    COALESCE(NULLIF(fs.summary, ''), f.statement), f.state, '[]', COALESCE(m.id, f.id),
+    COALESCE(NULLIF(rs.session_id, ''), NULLIF(rc.topic_key, ''), ''),
+    COALESCE(NULLIF(rs.title_hint, ''), NULLIF(rs.topic, ''), NULLIF(rc.topic, ''), '')
 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
 JOIN ctx_facts f ON f.id = fe.fact_id
 LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id
@@ -41,6 +45,8 @@ LEFT JOIN ctx_materials m ON m.id = (
       AND (? OR source.sensitivity = 'normal')
     ORDER BY source.received_at DESC, source.id DESC LIMIT 1
 )
+LEFT JOIN ctx_agent_report_summaries rs ON rs.material_id = m.id
+LEFT JOIN ctx_agent_conversations rc ON rc.material_id = m.id
 LEFT JOIN tokens t ON t.name = m.token_name
 WHERE e.kind = 'project' AND e.status = 'active' AND {scope}
 """
@@ -62,9 +68,12 @@ SELECT DISTINCT 'entity:' || :entity AS project_id,
     COALESCE(json_extract(item.value, '$.event_at'), m.occurred_at) AS occurred_at,
     m.received_at, json_extract(item.value, '$.statement') AS summary,
     CASE WHEN m.organize_state = 'done' THEN 'proposed' ELSE m.organize_state END AS state,
-    '[]' AS contributors, m.id AS sequence
+    '[]' AS contributors, m.id AS sequence,
+    COALESCE(rs.session_id, '') AS session_id,
+    COALESCE(NULLIF(rs.title_hint, ''), NULLIF(rs.topic, ''), '') AS session_title
 FROM ctx_materials m JOIN json_each(m.reported_items) item
 JOIN json_each(item.value, '$.entities') ref LEFT JOIN tokens t ON t.name = m.token_name
+LEFT JOIN ctx_agent_report_summaries rs ON rs.material_id = m.id
 WHERE m.source_type = 'agent' AND (:sensitive OR m.sensitivity = 'normal')
   AND NOT EXISTS (SELECT 1 FROM ctx_material_projects mp WHERE mp.material_id=m.id
                   AND mp.project_id IS NOT NULL AND mp.project_id<>:entity)
@@ -132,12 +141,30 @@ def _pair(service: MemoryService, p: Principal, conn: sqlite3.Connection, source
     return drop, keep
 
 
-def _present(service: MemoryService, row: sqlite3.Row) -> dict[str, Any]:
+_SYNTHETIC_TITLE_RE = re.compile(r"^title:[0-9a-f]{32,}$", re.I)
+_STANDALONE_SESSION = "__standalone__"
+
+
+def _clean_session_title(title: str | None) -> str:
+    text = (title or "").strip()
+    if not text or _SYNTHETIC_TITLE_RE.match(text):
+        return ""
+    return text
+
+
+def _present(service: MemoryService, row: sqlite3.Row, resolved_titles: dict[tuple[str, str], str] | None = None) -> dict[str, Any]:
+    keys = set(row.keys())
+    sid = str(row["session_id"] or "") if "session_id" in keys else ""
+    stitle = _clean_session_title(str(row["session_title"] or "")) if "session_title" in keys else ""
+    if sid and not stitle and resolved_titles is not None:
+        stitle = resolved_titles.get((str(row["agent"] or ""), sid), "")
     return {
         **{key: row[key] for key in ("id", "fact_id", "memory_id", "agent", "client", "source", "state")},
         "summary": row["summary"][:460],
         "occurred_at": service._local_iso(row["occurred_at"]),
         "received_at": service._local_iso(row["received_at"]),
+        "session_id": sid,
+        "session_title": stitle,
     }
 
 
@@ -186,7 +213,16 @@ def catalog(service: MemoryService, p: Principal) -> dict[str, Any]:
     return {"items": [{**dict(row), "needs_review": bool(row["needs_review"]), "occurred_at": service._local_iso(row["occurred_at"])} for row in rows]}
 
 
-def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: int) -> dict[str, Any]:
+def detail(
+    service: MemoryService,
+    p: Principal,
+    key: str,
+    limit: int,
+    offset: int,
+    *,
+    session: str | None = None,
+    session_agent: str | None = None,
+) -> dict[str, Any]:
     _require(service, p)
     with service.store._lock:
         project = _project(service, p, service.store._conn, key)
@@ -199,7 +235,9 @@ def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: i
         if raw and project["entity_id"]:
             reports += """ UNION ALL
                 SELECT 'entity:' || p.id,'a:'||m.id,NULL,NULL,m.token_name,'',m.source_client,
-                  m.occurred_at,m.received_at,COALESCE(a.summary,''),m.organize_state,'[]',m.id
+                  m.occurred_at,m.received_at,COALESCE(a.summary,''),m.organize_state,'[]',m.id,
+                  COALESCE(a.session_id,''),
+                  COALESCE(NULLIF(a.title_hint,''),NULLIF(a.topic,''),'')
                 FROM ctx_materials m JOIN ctx_entities p ON p.id=?
                 LEFT JOIN ctx_agent_report_summaries a ON a.material_id=m.id
                 WHERE m.source_type='agent' AND m.organize_state IN ('pending','failed')
@@ -212,8 +250,7 @@ def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: i
                          AND other.id<>p.id AND other.status='active'
                          AND lower(trim(other.canonical_name))=lower(trim(p.canonical_name))))))"""
             params.extend([project["entity_id"], sensitive])
-        rows = service.store._query(
-            f"""WITH reports AS ({reports}), selected AS (
+        ranked_cte = f"""WITH reports AS ({reports}), selected AS (
               SELECT r.*, m.body, m.id material_id FROM reports r
               LEFT JOIN ctx_materials m ON m.id=r.sequence AND ?
                 AND (r.id='a:'||m.id OR EXISTS(SELECT 1 FROM ctx_evidence v WHERE v.material_id=m.id
@@ -226,32 +263,107 @@ def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: i
               SELECT *, group_concat(id) OVER (PARTITION BY COALESCE('a:'||material_id,id)) aliases,
                 row_number() OVER (PARTITION BY COALESCE('a:'||material_id,id)
                  ORDER BY occurred_at DESC,id DESC) position FROM selected
-            ) SELECT * FROM ranked WHERE position=1
+            )"""
+        base_params = [*params, raw, sensitive, project["id"]]
+        meta_rows = service.store._query(
+            f"""{ranked_cte}
+            SELECT agent, source, client, occurred_at, summary, session_id, session_title, sequence, id
+            FROM ranked WHERE position=1
+            ORDER BY occurred_at DESC, sequence DESC, id DESC""",
+            base_params,
+        )
+        session_buckets: dict[tuple[str, str], dict[str, Any]] = {}
+        first_at: str | None = None
+        last_at: str | None = None
+        for row in meta_rows:
+            occ = row["occurred_at"]
+            if occ:
+                if first_at is None or occ < first_at:
+                    first_at = occ
+                if last_at is None or occ > last_at:
+                    last_at = occ
+            sid = str(row["session_id"] or "")
+            agent_key = str(row["agent"] or "") if sid else ""
+            bkey = (agent_key, sid)
+            stitle = _clean_session_title(str(row["session_title"] or ""))
+            bucket = session_buckets.get(bkey)
+            if bucket is None:
+                session_buckets[bkey] = {
+                    "session_id": sid,
+                    "title": stitle,
+                    "agent": agent_key,
+                    "source": str(row["source"] or row["agent"] or "") if sid else "",
+                    "client": str(row["client"] or "") if sid else "",
+                    "count": 1,
+                    "first_raw": occ,
+                    "last_raw": occ,
+                    "latest_summary": str(row["summary"] or "")[:240],
+                }
+            else:
+                bucket["count"] += 1
+                if not bucket["title"] and stitle:
+                    bucket["title"] = stitle
+                if occ and (not bucket["first_raw"] or occ < bucket["first_raw"]):
+                    bucket["first_raw"] = occ
+                if occ and (not bucket["last_raw"] or occ > bucket["last_raw"]):
+                    bucket["last_raw"] = occ
+                if not bucket["latest_summary"] and row["summary"]:
+                    bucket["latest_summary"] = str(row["summary"])[:240]
+        resolved_titles = {bkey: b["title"] for bkey, b in session_buckets.items() if bkey[1] and b["title"]}
+        named_sessions = [
+            {
+                "session_id": b["session_id"],
+                "title": b["title"],
+                "agent": b["agent"],
+                "source": b["source"],
+                "client": b["client"],
+                "count": b["count"],
+                "first_occurred_at": service._local_iso(b["first_raw"]) if b["first_raw"] else None,
+                "last_occurred_at": service._local_iso(b["last_raw"]) if b["last_raw"] else None,
+                "latest_summary": b["latest_summary"],
+            }
+            for bkey, b in session_buckets.items()
+            if bkey[1]
+        ]
+        named_sessions.sort(key=lambda s: s["last_occurred_at"] or "", reverse=True)
+        standalone_bucket = session_buckets.get(("", ""))
+        sessions = list(named_sessions)
+        if standalone_bucket is not None:
+            sessions.append({
+                "session_id": "",
+                "title": "",
+                "agent": "",
+                "source": "",
+                "client": "",
+                "count": standalone_bucket["count"],
+                "first_occurred_at": service._local_iso(standalone_bucket["first_raw"]) if standalone_bucket["first_raw"] else None,
+                "last_occurred_at": service._local_iso(standalone_bucket["last_raw"]) if standalone_bucket["last_raw"] else None,
+                "latest_summary": standalone_bucket["latest_summary"],
+            })
+
+        item_filter = ""
+        item_params: list[Any] = list(base_params)
+        if session == _STANDALONE_SESSION:
+            item_filter = " AND COALESCE(session_id, '') = ''"
+        elif session:
+            item_filter = " AND session_id = ?"
+            item_params.append(session)
+            if session_agent is not None:
+                item_filter += " AND COALESCE(agent, '') = ?"
+                item_params.append(session_agent)
+        item_params.extend([limit + 1, offset])
+        rows = service.store._query(
+            f"""{ranked_cte}
+            SELECT * FROM ranked WHERE position=1{item_filter}
               ORDER BY occurred_at DESC, sequence DESC, id DESC LIMIT ? OFFSET ?""",
-            [*params, raw, sensitive, project["id"], limit + 1, offset],
+            item_params,
         )
         result = _preview_side(service, p, project)
-        stats = service.store._query(
-            f"""WITH reports AS ({reports}), selected AS (
-              SELECT r.*, m.id material_id FROM reports r
-              LEFT JOIN ctx_materials m ON m.id=r.sequence AND ?
-                AND (r.id='a:'||m.id OR EXISTS(SELECT 1 FROM ctx_evidence v WHERE v.material_id=m.id
-                     AND v.fact_id=r.fact_id AND v.role='supports'))
-                AND m.source_type='agent' AND (? OR (m.sensitivity='normal' AND NOT EXISTS (
-                  SELECT 1 FROM ctx_evidence v JOIN ctx_facts f ON f.id=v.fact_id
-                  WHERE v.material_id=m.id AND f.sensitivity<>'normal')))
-              WHERE project_id=? AND ({_FORMAL} OR r.id LIKE 'a:%')
-            ), ranked AS (
-              SELECT *, row_number() OVER (PARTITION BY COALESCE('a:'||material_id,id)
-                ORDER BY occurred_at DESC,id DESC) position FROM selected
-            ) SELECT COUNT(*) AS total_items, MIN(occurred_at) AS first_at, MAX(occurred_at) AS last_at
-              FROM ranked WHERE position=1""",
-            [*params, raw, sensitive, project["id"]],
-        )[0]
         overview: dict[str, Any] = {
-            "total_items": int(stats["total_items"] or 0),
-            "first_occurred_at": service._local_iso(stats["first_at"]) if stats["first_at"] else None,
-            "last_occurred_at": service._local_iso(stats["last_at"]) if stats["last_at"] else None,
+            "total_items": len(meta_rows),
+            "session_count": len(named_sessions),
+            "first_occurred_at": service._local_iso(first_at) if first_at else None,
+            "last_occurred_at": service._local_iso(last_at) if last_at else None,
         }
         if project["entity_id"] is not None:
             ent = service.context.repo.entity(project["entity_id"])
@@ -266,7 +378,15 @@ def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: i
                         if isinstance(val, str) and val.strip():
                             overview[field] = val.strip()
         result["overview"] = overview
-    return {**result, "items": [{**_present(service, row), "reports": row["aliases"].split(","), **({"body": row["body"]} if row["body"] else {})} for row in rows[:limit]], "has_more": len(rows) > limit}
+        result["sessions"] = sessions
+    return {
+        **result,
+        "items": [
+            {**_present(service, row, resolved_titles), "reports": row["aliases"].split(","), **({"body": row["body"]} if row["body"] else {})}
+            for row in rows[:limit]
+        ],
+        "has_more": len(rows) > limit,
+    }
 
 
 def _preview_side(service: MemoryService, p: Principal, project: dict) -> dict[str, Any]:
@@ -279,7 +399,7 @@ def _preview_side(service: MemoryService, p: Principal, project: dict) -> dict[s
             UNION ALL
             SELECT project_id, selected.id, fact_id, memory_id, json_extract(marker.value, '$.source'),
                 COALESCE(json_extract(marker.value, '$.client_type'), ''), json_extract(marker.value, '$.source'),
-                occurred_at, received_at, summary, state, contributors, sequence
+                occurred_at, received_at, summary, state, contributors, sequence, session_id, session_title
             FROM selected, json_each(contributors) marker
             WHERE COALESCE(json_extract(marker.value, '$.source'), '') NOT IN ('', 'owner', agent)
         )

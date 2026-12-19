@@ -1178,6 +1178,119 @@ def test_journal_project_merge_unifies_preview_history_and_future_reports(rt: Ru
     assert {item["summary"] for item in restored["items"]} == {"Windows 历史进展", "旧项目后续工作更新"}
 
 
+def test_journal_project_detail_groups_multiple_sessions_and_filters_by_session(rt: Runtime) -> None:
+    now = utcnow()
+    ctx = rt.service.context
+    claude = Principal("claude-main", frozenset({"read", "write"}))
+    codex = Principal("codex-main", frozenset({"read", "write"}))
+
+    def add_confirmed_turn(
+        principal: Principal,
+        client_type: str,
+        session_id: str,
+        title: str,
+        text: str,
+        reply: str,
+        at,
+    ) -> None:
+        iso = at.isoformat()
+        res = ctx.report(
+            principal,
+            report_kind="conversation",
+            session_id=session_id,
+            session_title=title,
+            turn={"source": "original", "user": text, "reply": reply},
+            items=[{
+                "type": "progress",
+                "statement": reply,
+                "entities": [{"kind": "project", "name": "Locket"}],
+            }],
+            client=client_type,
+            occurred_at=iso,
+        )
+        mid = res["material_id"]
+        with rt.store._tx() as conn:
+            proj = conn.execute(
+                "SELECT id FROM ctx_entities WHERE kind='project' AND canonical_name='Locket'",
+            ).fetchone()
+            if proj is None:
+                pid = ctx.repo.create_entity(conn, kind="project", name="Locket", now=at)
+            else:
+                pid = proj["id"]
+            fid = conn.execute(
+                "INSERT INTO ctx_facts(type, category, statement, topic_key, event_at, received_at, state, origin, sensitivity, owner_token, source_client, updated_at)"
+                " VALUES ('progress', 'work', ?, '', ?, ?, 'confirmed', 'organizer_inferred', 'normal', ?, ?, ?)",
+                (reply, iso, iso, principal.name, client_type, iso),
+            ).lastrowid
+            conn.execute("INSERT INTO ctx_fact_entities(fact_id, entity_id) VALUES (?, ?)", (fid, pid))
+            conn.execute("INSERT INTO ctx_evidence(fact_id, material_id, role, snippet) VALUES (?, ?, 'supports', ?)", (fid, mid, reply))
+            conn.execute("UPDATE ctx_materials SET organize_state='done' WHERE id=?", (mid,))
+
+    # Interleaved turns across two sessions plus a turn omitting title_hint and a standalone decision.
+    add_confirmed_turn(claude, "claude-code", "sess-ui", "多会话展示", "先做时间线方案", "补上了轻量会话标签", now - timedelta(minutes=40))
+    add_confirmed_turn(codex, "codex", "sess-win", "Windows 修复", "查一下黑框来源", "定位到启动参数问题", now - timedelta(minutes=30))
+    add_confirmed_turn(claude, "claude-code", "sess-ui", "", "再加按会话视图", "新增了双视图切换", now - timedelta(minutes=20))
+    standalone_at = (now - timedelta(minutes=10)).isoformat()
+    standalone_res = ctx.report(
+        claude,
+        items=[{
+            "type": "decision",
+            "statement": "默认保留时间线视图",
+            "entities": [{"kind": "project", "name": "Locket"}],
+        }],
+        client="claude-code",
+        occurred_at=standalone_at,
+    )
+    with rt.store._tx() as conn:
+        pid = conn.execute("SELECT id FROM ctx_entities WHERE kind='project' AND canonical_name='Locket'").fetchone()["id"]
+        fid = conn.execute(
+            "INSERT INTO ctx_facts(type, category, statement, topic_key, event_at, received_at, state, origin, sensitivity, owner_token, source_client, updated_at)"
+            " VALUES ('decision', 'work', ?, '', ?, ?, 'confirmed', 'organizer_inferred', 'normal', ?, ?, ?)",
+            ("默认保留时间线视图", standalone_at, standalone_at, claude.name, "claude-code", standalone_at),
+        ).lastrowid
+        conn.execute("INSERT INTO ctx_fact_entities(fact_id, entity_id) VALUES (?, ?)", (fid, pid))
+        conn.execute("INSERT INTO ctx_evidence(fact_id, material_id, role, snippet) VALUES (?, ?, 'supports', ?)", (fid, standalone_res["material_id"], "默认保留时间线视图"))
+        conn.execute("UPDATE ctx_materials SET organize_state='done' WHERE id=?", (standalone_res["material_id"],))
+
+    client = local(rt)
+    projects = client.get("/api/admin/journal/projects").json()["items"]
+    pid = next(p["id"] for p in projects if p["name"] == "Locket")
+
+    detail = client.get("/api/admin/journal/projects/detail", params={"id": pid}).json()
+    assert detail["overview"]["total_items"] == 4
+    assert detail["overview"]["session_count"] == 2
+
+    sessions = detail["sessions"]
+    assert [(s["session_id"], s["title"], s["count"], s["agent"]) for s in sessions] == [
+        ("sess-ui", "多会话展示", 2, "claude-main"),
+        ("sess-win", "Windows 修复", 1, "codex-main"),
+        ("", "", 1, ""),
+    ]
+    assert sessions[0]["latest_summary"] == "新增了双视图切换"
+    assert sessions[0]["first_occurred_at"] < sessions[0]["last_occurred_at"]
+
+    # Turn missing title_hint inherits resolved session title.
+    latest_ui = next(item for item in detail["items"] if item["summary"] == "新增了双视图切换")
+    assert latest_ui["session_id"] == "sess-ui"
+    assert latest_ui["session_title"] == "多会话展示"
+
+    # Session filter keeps project-wide sessions & overview intact.
+    only_ui = client.get(
+        "/api/admin/journal/projects/detail",
+        params={"id": pid, "session": "sess-ui", "agent": "claude-main"},
+    ).json()
+    assert {item["summary"] for item in only_ui["items"]} == {"补上了轻量会话标签", "新增了双视图切换"}
+    assert only_ui["overview"]["session_count"] == 2
+    assert len(only_ui["sessions"]) == 3
+
+    only_standalone = client.get(
+        "/api/admin/journal/projects/detail",
+        params={"id": pid, "session": "__standalone__"},
+    ).json()
+    assert [item["summary"] for item in only_standalone["items"]] == ["默认保留时间线视图"]
+    assert len(only_standalone["sessions"]) == 3
+
+
 def test_agent_index_limits_preview_to_latest_per_topic_and_keeps_history(rt: Runtime) -> None:
     now = utcnow()
     agent = Principal("agent-a", frozenset({"read", "write", "sensitive:write"}))

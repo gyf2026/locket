@@ -856,5 +856,20 @@ export const JOURNAL_UI: Record<string, string> = {
   "暂无定时任务": "No scheduled tasks",
   "共 {0} 次": "{0} run(s)",
   "摘要": "Summary",
-  "整理": "Digest"
+  "整理": "Digest",
+  "按会话": "By session",
+  "{0} 个会话": "{0} session(s)",
+  "全部会话": "All sessions",
+  "独立记录": "Standalone records",
+  "仅看该会话": "Filter to this session",
+  "取消会话筛选": "Clear session filter",
+  "共 {0} 轮": "{0} turn(s)",
+  "展开全部": "Expand all",
+  "全部收起": "Collapse all",
+  "在时间线中仅看此会话": "View only this session on timeline",
+  "查看完整对话": "Open full conversation",
+  "筛选记录或会话": "Filter records or sessions",
+  "暂无会话记录": "No session records yet",
+  "共 {0} 条记录 · {1} 个会话": "{0} record(s) · {1} session(s)",
+  "会话记录加载失败。": "Could not load records for this session."
 };
