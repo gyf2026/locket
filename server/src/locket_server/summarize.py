@@ -177,7 +177,6 @@ class Summarizer:
             raise ValueError(f"未知重建模式: {mode}")
 
         user_merge_queue: dict[str, str] = {}
-        kept_seg_ids: set[int] = set()
         if mode == "preserve_user":
             kept_rows = c.execute(
                 "SELECT m.id, m.edited_at, m.covers_from, m.covers_to, m.source_id, COALESCE(st.linked, 0) AS linked"
@@ -212,7 +211,6 @@ class Summarizer:
                     seg_rows = []
                 seg_ids = [int(s[0]) for s in seg_rows]
                 if seg_ids:
-                    kept_seg_ids.update(seg_ids)
                     user_merge_queue[str(mid)] = edited_at
             if kept_rows:
                 kept_mids = [int(row[0]) for row in kept_rows]
@@ -220,16 +218,14 @@ class Summarizer:
                     chunk = kept_mids[off:off + 400]
                     marks = ",".join("?" * len(chunk))
                     c.execute(f"UPDATE summary_state SET revision = 0 WHERE memory_id IN ({marks})", chunk)
-            del_mids = [int(r[0]) for r in c.execute(
-                "SELECT m.id FROM memories m JOIN sources src ON src.id = m.source_id"
-                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation', 'profile', 'recent_focus')"
-                " AND m.edited_at IS NULL",
-            ).fetchall()]
-        else:
-            del_mids = [int(r[0]) for r in c.execute(
-                "SELECT m.id FROM memories m JOIN sources src ON src.id = m.source_id"
-                " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation', 'profile', 'recent_focus')",
-            ).fetchall()]
+            self.store._write_user_merge_queue_tx(c, user_merge_queue)
+            self.enqueue_history(c, {"summary", "profile", "recent_focus", "commitments"})
+            return {"deleted_memories": 0, "queued_user_merges": len(user_merge_queue)}
+
+        del_mids = [int(r[0]) for r in c.execute(
+            "SELECT m.id FROM memories m JOIN sources src ON src.id = m.source_id"
+            " WHERE src.kind = 'system' AND m.kind IN ('summary', 'conversation', 'profile', 'recent_focus')",
+        ).fetchall()]
 
         for off in range(0, len(del_mids), 400):
             chunk = del_mids[off:off + 400]
@@ -239,26 +235,18 @@ class Summarizer:
         c.execute("DELETE FROM commitment_states WHERE memory_id NOT IN (SELECT id FROM memories)")
         c.execute("DELETE FROM summary_pending_segments")
         c.execute("DELETE FROM summary_processed_segments")
-        if mode == "preserve_user" and kept_seg_ids:
-            c.executemany(
-                "INSERT OR IGNORE INTO summary_processed_segments VALUES (?)",
-                [(sid,) for sid in sorted(kept_seg_ids)],
-            )
         c.execute(
             "INSERT INTO jobs(name, last_run_at, cursor) VALUES (?, ?, '0')"
             " ON CONFLICT(name) DO UPDATE SET cursor = '0'",
             (SUMMARY_JOB, HISTORY_START),
         )
-        self.store._write_user_merge_queue_tx(c, user_merge_queue if mode == "preserve_user" else {})
-        if mode == "full" and c.execute(
+        self.store._write_user_merge_queue_tx(c, {})
+        if c.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ctx_state'",
         ).fetchone():
             c.execute("INSERT OR REPLACE INTO ctx_state(key, value) VALUES ('voice_system_cursor', '0')")
         if c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_profile_facts'").fetchone():
-            if mode == "preserve_user":
-                c.execute("DELETE FROM user_profile_facts WHERE verified_by_owner = 0")
-            else:
-                c.execute("DELETE FROM user_profile_facts")
+            c.execute("DELETE FROM user_profile_facts")
 
         for job_name in (PROFILE_REVIEW_JOB, RECENT_FOCUS_JOB, COMMITMENT_REVIEW_JOB):
             c.execute(

@@ -559,6 +559,7 @@ def _context_tools(
         "每项含 type、statement、entities、已知的真实 event_at 和稳定 topic_key。项目用 {kind:project,id} 或名称。"
         "项目受限仅用 general，项目条目各带一个可写项目 ID，不传 text 或会话字段。会话格式见 reporting_guidance。"
         "不限项目且有 memory:write 时，按 instructions 使用 turn 上报单轮或历史摘要，不与 text 混用；明确属于已有项目时可传可选 project 或 entity_id。"
+        "项目可附 device_id 和 workspace_path。按工作区沿用回执 project_id，turn 用 entity_id，items 用项目实体 id。同一项目分支和 worktree 共用 ID，项目实体 attrs.repo 填仓库根地址。回执含 previous_project_id 时仅更新当前工作上下文的 ID，无需重报。跳过纯保活和无变化的同步自检。"
         "逐项检查结果。pending 表示已收待整理，organizer_model 是最近模型状态，失败时告知用户，无需重复上传。waiting_for=serve 表示未见后台心跳，检查服务是否运行。"
     )
     def report(
@@ -566,11 +567,12 @@ def _context_tools(
         sensitivity: str = "normal", client: str = "", session_id: str = "", session_title: str = "",
         report_kind: Literal["general", "conversation"] = "general",
         turn: dict[str, str] | None = None, project: str = "", entity_id: int = 0,
+        workspace_path: str = "", device_id: str = "",
     ) -> dict[str, Any]:
         return run(ctx, "report", lambda p: ctx_svc.report(
             p, items=items, text=text, occurred_at=occurred_at or None, sensitivity=sensitivity, client=client,
             session_id=session_id, session_title=session_title, report_kind=report_kind, turn=turn,
-            project=project, entity_id=entity_id or None))
+            project=project, entity_id=entity_id or None, workspace_path=workspace_path, device_id=device_id))
 
     @mcp.tool(
         description="filters 可按 available_dimensions 组合筛选，如 category、origin、inferred_subject。按问题取证:按对象(entity 名称或 entity_id)、类型、状态、时间、关键词查询事实。先返回 resolution(唯一命中/"

@@ -130,7 +130,9 @@ async def test_project_resume(tmp_path, writer_stdio):
             return Client(streamable_http_client(f"{BASE}/mcp", http_client=http))
 
         async with client(False) as reader:
-            pending = await call(reader, "report", items=[item("decision", "draft", "待整理草稿")])
+            draft = item("decision", "draft", "待整理草稿")
+            draft["entities"].append({"kind": "person", "name": "小王"})
+            pending = await call(reader, "report", items=[draft])
             assert pending["organize"] == "pending"
             before = await call(reader, "get_handoff", entity_id=pid)
             assert not before["decisions"] and any(g["type"] == "pending_organize" for g in before["gaps"])
@@ -300,7 +302,7 @@ async def test_user_inputs_alignment_and_assist_handoff_across_transports(tmp_pa
                     "entities": [{"kind": "project", "id": pid}],
                 },
             ])
-            assert assist_res["organize"] == "pending"
+            assert assist_res["organize"] == "done" and assist_res["project_id"] == pid
 
         # Reader B paginates pending user inputs across HTTP/stdio before organization
         async with client(False) as reader:

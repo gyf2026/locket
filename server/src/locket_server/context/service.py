@@ -6,6 +6,8 @@ import difflib
 import hashlib
 import heapq
 import json
+import ntpath
+import posixpath
 import re
 import sqlite3
 import time as _time
@@ -325,6 +327,11 @@ class ContextService:
                 pid, status = self._resolve_report_project(p, entity_id=int(ref["id"]))
                 if status != "resolved" or pid is None:
                     return None, True
+                for clue in (ref.get("name"), ref.get("repository")):
+                    if clue:
+                        other, state = self._resolve_report_project(p, project=clue)
+                        if state == "resolved" and other != pid:
+                            return None, True
                 pids.add(pid)
                 continue
             name = str(ref.get("name") or "").strip()
@@ -346,6 +353,11 @@ class ContextService:
                     if resolved_one is not None and resolved_one != rpid:
                         return None, True
                     resolved_one = rpid
+                elif resolved_one is not None:
+                    # A same-name project in another repository cannot authorize a shortcut.
+                    existing = self.repo.entity(resolved_one)
+                    if existing and project_repository(json.loads(existing["attrs"] or "{}").get("repo")) not in ("", repo):
+                        return None, True
             if resolved_one is None:
                 return None, True
             pids.add(resolved_one)
@@ -469,6 +481,18 @@ class ContextService:
             self._index_pending(limit=max(64, batch_size))
         return added
 
+    def _workspace_project(self, p: Principal, key: str) -> int | None:
+        rows = self.repo.q(
+            "SELECT DISTINCT mp.project_id FROM ctx_material_workspaces w"
+            " JOIN ctx_material_projects mp ON mp.material_id=w.material_id"
+            " JOIN ctx_materials m ON m.id=w.material_id"
+            " JOIN ctx_entities e ON e.id=mp.project_id AND e.status='active'"
+            " WHERE w.workspace_key=? AND (m.token_name=? OR ?) LIMIT 2",
+            (key, p.name, has_scope(p, "work:read")))
+        if len(rows) == 1:
+            return self._resolve_report_project(p, entity_id=rows[0][0])[0]
+        return None
+
     def report(
         self,
         p: Principal,
@@ -485,8 +509,10 @@ class ContextService:
         turn: dict[str, Any] | None = None,
         project: str = "",
         entity_id: int | None = None,
+        workspace_path: str = "",
+        device_id: str = "",
     ) -> dict[str, Any]:
-        """普通上报待整理，项目受限的结构化上报直接写为提议。
+        """项目归属明确的结构化工作条目可直接写为提议，对话与其他材料后台整理。
 
         上报时记录该令牌此刻的 effective scopes 快照(granted_scopes),作为整理阶段的写上限。
         """
@@ -498,6 +524,14 @@ class ContextService:
                 raise PermissionDenied("项目受限接入请用结构化 items 上报，并提供授权项目 ID")
             if turn is None:
                 raise InvalidInput("仅逐轮对话上报支持顶层 project/entity_id，结构化条目请在 items[].entities 中指定项目")
+        workspace = ""
+        if (workspace_path and device_id.strip() and source_type == "agent" and p.projects is None
+                and (has_scope(p, "work:write") or has_scope(p, "work:read"))):
+            # Keep raw paths out of prompts, receipts and storage.
+            paths = ntpath if ntpath.splitdrive(workspace_path)[0] else posixpath
+            path = paths.normcase(paths.normpath(workspace_path))
+            if paths.isabs(path) and paths.basename(path):
+                workspace = hashlib.sha256(json.dumps([device_id.strip(), path]).encode()).hexdigest()
         turn_id = ""
         parsed_turn = None
         if turn is not None:
@@ -583,7 +617,7 @@ class ContextService:
         if p.bounded and any(it["supersedes"] for it in parsed):
             raise PermissionDenied("受限接入不能跨记录替代，使用 update_fact")
         # 关卡①(续):显式实体 id / 名称歧义 / supersedes 仍按上报令牌自身可见范围校验。
-        # 越权或歧义作为该条错误返回(不静默绑定),但不在此处入库事实(事实由整理器生成)。
+        # 越权或歧义作为该条错误返回，不静默绑定。
         vis = self.visibility(p)
         for it in parsed:
             if it["supersedes"]:
@@ -594,7 +628,7 @@ class ContextService:
         accepted: list[dict[str, Any]] = []
         items_out: list[dict[str, Any]] = []
         for it in parsed:
-            err = self._ref_error(it, vis)
+            err = self._ref_error(it, vis, principal=p)
             if err is not None:
                 items_out.append({"index": it["idx"], "stored": False, "organize": "rejected", **err})
                 continue
@@ -636,9 +670,63 @@ class ContextService:
             else:
                 mat_project = (exp_pid, "explicit")
         elif items_conflict:
-            mat_project = (None, "conflict")
+            refs = [ref for it in accepted for ref in it["entities"] if self._is_project_ref(ref)]
+            one_name = len({(r["name"], r.get("repository")) for r in refs}) == 1
+            mat_project = (None, "unresolved" if one_name and not any(r["id"] for r in refs) else "conflict")
         elif items_pid is not None:
             mat_project = (items_pid, "items")
+
+        supplied = {ref["id"] for it in accepted for ref in it["entities"]
+                    if ref.get("id") and ref["kind"] == "project"}
+        if entity_id:
+            supplied.add(entity_id)
+        known_pid = self._workspace_project(p, workspace) if workspace else None
+        if not known_pid and p.projects is None and mat_project and mat_project[0] and self.repo.one(
+            "SELECT 1 FROM ctx_project_splits WHERE parent=?", (mat_project[0],)
+        ):
+            # A shared workspace may contain multiple independent projects. A mixed session is not a match.
+            topics = {it["topic_key"] for it in accepted}
+            topic = next(iter(topics)) if len(topics) == 1 else ""
+            session = session_id if session_id and not session_id.startswith("title:") else ""
+            if session or (workspace and topic):
+                rows = self.repo.q(
+                    "SELECT DISTINCT mp.project_id FROM ctx_material_projects mp"
+                    " JOIN ctx_materials m ON m.id=mp.material_id"
+                    " LEFT JOIN ctx_agent_report_summaries a ON a.material_id=m.id"
+                    " LEFT JOIN ctx_material_workspaces w ON w.material_id=m.id"
+                    " WHERE m.token_name=? AND mp.project_id IS NOT NULL AND ("
+                    " (?<>'' AND a.session_id=?) OR (?<>'' AND w.workspace_key=? AND EXISTS ("
+                    " SELECT 1 FROM ctx_evidence ev JOIN ctx_facts f ON f.id=ev.fact_id"
+                    " WHERE ev.material_id=m.id AND f.topic_key=? AND f.state!='retracted'))) LIMIT 2",
+                    (p.name, session, session, topic, workspace, topic))
+                if len(rows) == 1:
+                    known_pid = self._resolve_report_project(p, entity_id=rows[0][0])[0]
+        if known_pid:
+            if mat_project is None:
+                mat_project = (known_pid, "explicit")
+            elif mat_project[0] != known_pid and self.repo.one(
+                "SELECT 1 FROM ctx_project_splits WHERE parent=? AND child=?", (mat_project[0], known_pid)
+            ):
+                mat_project = (known_pid, "explicit")
+            elif mat_project[0] != known_pid:
+                mat_project = (None, "conflict")
+                feedback.setdefault("warnings", []).append({
+                    "code": "workspace_conflict", "message": "工作区与项目线索冲突，未自动关联。"})
+        pid = mat_project[0] if mat_project else None
+        # Only complete, single-project reports can bypass extraction. Keep free text for the model.
+        direct = bool(source_type == "agent" and p.projects is None and pid and accepted
+                      and (not text.strip() or (parsed_turn and not parsed_turn["trigger"]))
+                      and all(
+                          (workspace or entity_id or it["topic_key"] or any(e["id"] for e in it["entities"]))
+                          and FACT_TYPE_CATEGORY[it["type"]] == "work" and not it["supersedes"]
+                          and len(it["entities"]) <= 1 and all(self._is_project_ref(e) for e in it["entities"])
+                          for it in accepted))
+        probe = bool(parsed_turn and not items and parsed_turn["input_source"] == "structured"
+                     and parsed_turn["trigger"] == "scheduled"
+                     and re.fullmatch(r"PING-OK status_code_expected_200; prompt_tokens=\d+", parsed_turn["reply"]))
+        immediate = p.projects is not None or (direct and not text.strip()) or probe
+        if immediate:
+            feedback.pop("waiting_for", None)
 
         # items 以 "[type] statement"(附实体线索)形式拼入材料正文,作为整理模型的强提示。
         body_parts = [self._item_hint(it) for it in accepted]
@@ -679,6 +767,8 @@ class ContextService:
                 dedup_extra = json.dumps([session_id, dedup_extra], ensure_ascii=False)
         elif proj_dedup:
             dedup_extra = json.dumps([dedup_extra, proj_dedup], ensure_ascii=False)
+        if workspace:
+            dedup_extra = json.dumps([workspace, dedup_extra], ensure_ascii=False)
         # Stable client message IDs survive retries even when the original timestamp is unavailable.
         turn_key = ""
         if turn_id and session_id:
@@ -686,10 +776,25 @@ class ContextService:
         with self.store._tx() as c:
             mid, created = self.repo.insert_material(
                 c, source_type=source_type, source_client=client, token_name=p.name, occurred_at=occurred,
-                received_at=now, sensitivity=mat_sens, body=body, organize_pending=p.projects is None,
+                received_at=now, sensitivity=mat_sens, body=body, organize_pending=not immediate,
                 dedup_extra=dedup_extra, granted_scopes=granted_scopes,
                 reported_items=reported_items, turn_key=turn_key,
             )
+            if created:
+                if workspace:
+                    c.execute("INSERT INTO ctx_material_workspaces VALUES (?, ?)", (mid, workspace))
+                receipt_pid = pid
+            else:
+                linked = c.execute("SELECT project_id FROM ctx_material_projects WHERE material_id=?", (mid,)).fetchone()
+                receipt_pid = linked[0] if linked else None
+            if receipt_pid and (has_scope(p, "work:read") or has_scope(p, "work:write")) and (
+                self._resolve_report_project(p, entity_id=receipt_pid)[0] == receipt_pid
+            ):
+                feedback["project_id"] = receipt_pid
+                if len(supplied) == 1 and receipt_pid not in supplied:
+                    feedback["previous_project_id"] = next(iter(supplied))
+                if has_scope(p, "work:read"):
+                    feedback["project_name"] = self.repo.entity(receipt_pid)["canonical_name"]
             if not created:
                 saved = c.execute(
                     "SELECT received_at, organize_state, body, reported_items, sensitivity FROM ctx_materials WHERE id=?", (mid,)
@@ -698,12 +803,17 @@ class ContextService:
                     body, reported_items, mat_sens,
                 ):
                     raise InvalidInput("该会话的 turn.id 已用于不同内容，请核对上报记录，勿覆盖历史")
+                if turn_key and workspace:
+                    original = c.execute("SELECT workspace_key FROM ctx_material_workspaces WHERE material_id=?",
+                                         (mid,)).fetchone()
+                    if original and original[0] != workspace:
+                        raise InvalidInput("该会话的 turn.id 已用于其他工作区")
                 if turn_key and (project or entity_id):
                     existing_mp = c.execute(
                         "SELECT project_id, source FROM ctx_material_projects WHERE material_id=?", (mid,)
                     ).fetchone()
                     cur_mp = (existing_mp["project_id"], existing_mp["source"]) if existing_mp else None
-                    if cur_mp != mat_project:
+                    if cur_mp != mat_project and not (pid and cur_mp and cur_mp[0] == pid):
                         raise InvalidInput("该会话的 turn.id 已用于不同内容，请核对上报记录，勿覆盖历史")
                 if saved["organize_state"] != "pending":
                     feedback.pop("waiting_for", None)
@@ -718,13 +828,25 @@ class ContextService:
                     "items": items_out,
                     **feedback,
                 }
-            if p.projects is not None:
+            if p.projects is not None or direct:
                 # Anchor each proposal directly. Model inference cannot attach it to an unauthorized project.
                 for it, result in zip(accepted, (v for v in items_out if "error" not in v), strict=True):
-                    ids = [ref["id"] for ref in it["entities"]]
+                    ids = [pid] if direct else [ref["id"] for ref in it["entities"]]
                     if ids and not c.execute("SELECT 1 FROM ctx_entities WHERE id=? AND kind='project' AND status='active'",
                                              (ids[0],)).fetchone():
                         raise PermissionDenied("项目已变化，请刷新授权")
+                    if direct and has_scope(p, "work:read") and not p.bounded:
+                        # Reuse ordinary conflict, correction and dedup rules, never trust a client confirmation.
+                        entry = {**it, "confirmed": False, "event_at": it["event_at"] or occurred,
+                                 "reported_topic": bool(it["topic_key"]),
+                                 "entities": [{"kind": "project", "id": pid}]}
+                        saved_item = self._store_item(
+                            c, p, entry, mid, now, client, vis, snippet=it["statement"],
+                            time_basis="explicit" if it["event_at"] or explicit_occurred else "received_fallback")
+                        if not saved_item.get("stored"):
+                            raise PermissionDenied("项目已变化，请刷新授权")
+                        result.update(fact_id=saved_item["fact_id"], organize="done", state=saved_item["state"])
+                        continue
                     fid = self.repo.insert_fact(
                         c, type=it["type"], statement=it["statement"], topic_key=it["topic_key"],
                         event_at=it["event_at"] or occurred, due_at=it["due_at"], received_at=now, state="proposed",
@@ -762,19 +884,40 @@ class ContextService:
                      session_id, turn_id, parsed_turn["trigger"], to_iso(occurred),
                      "explicit" if explicit_occurred is not None else "received_fallback"),
                 )
+            if direct or probe:
+                from .session_summaries import STRUCTURED_LABEL, summary_text
+                # The agent already supplied short display text. Never copy a mixed turn into a fact.
+                summaries = []
+                for result in items_out:
+                    if "fact_id" not in result:
+                        continue
+                    summary = summary_text(STRUCTURED_LABEL.sub("", result["statement"]).strip())
+                    summaries.append(summary)
+                    c.execute("INSERT OR IGNORE INTO ctx_agent_fact_summaries(fact_id,summary) VALUES (?,?)",
+                              (result["fact_id"], summary))
+                summary = "保活检测正常" if probe else summary_text(" ".join(summaries))
+                if immediate:
+                    c.execute("UPDATE ctx_agent_report_summaries SET summary=? WHERE material_id=?", (summary, mid))
+                if direct:
+                    for it in accepted:
+                        for ref in it["entities"]:
+                            if ref["name"]:
+                                c.execute("INSERT OR IGNORE INTO ctx_agent_project_summaries"
+                                          "(material_id,project_key,summary) VALUES (?,lower(trim(?)),?)",
+                                          (mid, ref["name"], summary))
             if mat_project is not None:
                 c.execute(
                     "INSERT OR IGNORE INTO ctx_material_projects(material_id, project_id, source) VALUES (?, ?, ?)",
                     (mid, mat_project[0], mat_project[1]),
                 )
-        if p.projects is None and self.wake_organizer is not None and self.organizer_ready:
+        if not immediate and self.wake_organizer is not None and self.organizer_ready:
             self.wake_organizer()
         self._index_pending()
         return {
             "material_id": mid,
             "duplicate": False,
             "received_at": self._ts(to_iso(now)),
-            "organize": "done" if p.projects is not None else "pending",
+            "organize": "done" if immediate else "pending",
             "items": items_out,
             **feedback,
         }
@@ -823,12 +966,17 @@ class ContextService:
         self._authorize_fact(p, row, "read")
         return {"fact": self._hit(row, self.visibility(p))}
 
-    def _ref_error(self, it: dict[str, Any], vis: Visibility) -> dict[str, Any] | None:
+    def _ref_error(self, it: dict[str, Any], vis: Visibility, *, principal: Principal | None = None) -> dict[str, Any] | None:
         """上报关卡①的实体线索校验:显式 id 必须可见;名称歧义要求调用方先消歧。"""
         for ref in it["entities"]:
             if ref["id"]:
                 ent = self.repo.entity(int(ref["id"]))
-                if ent is None or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis):
+                if principal and ref["kind"] == "project" and has_scope(principal, "work:write"):
+                    if self._resolve_report_project(principal, entity_id=ref["id"])[0]:
+                        continue
+                    return {"error": "entity_not_found", "entity": ref["id"]}
+                if (ent is None or (ref["kind"] == "project" and ent["kind"] != "project")
+                        or not self.resolver._has_visible_or_no_facts(int(ent["id"]), vis)):
                     return {"error": "entity_not_found", "entity": ref["id"]}
             elif not ref.get("repository"):
                 res = self.resolver.resolve(ref["name"], vis, kind=ref["kind"])

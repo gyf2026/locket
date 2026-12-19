@@ -80,10 +80,9 @@ def organize_session_summaries(store: Store, chat: ChatClient, now: datetime) ->
                 COALESCE(s.title_hint, '') AS title, m.body AS report, m.occurred_at,
                 COALESCE(s.summary, '') AS summary, COALESCE(s.retry_at, '') AS retry_at
             FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id
-            WHERE m.source_type = 'agent' AND (s.session_id <> '' OR (
-                m.organize_state <> 'pending'
-                AND NOT EXISTS (SELECT 1 FROM ctx_agent_conversations c WHERE c.material_id = m.id)
-            ))
+            WHERE m.source_type = 'agent' AND m.organize_state = 'done' AND (s.session_id <> '' OR
+                NOT EXISTS (SELECT 1 FROM ctx_agent_conversations c WHERE c.material_id = m.id)
+            )
             UNION ALL
             SELECT 'legacy', w.id, w.source_name, w.session_id, w.title,
                 json_object('summary', w.summary, 'goal', w.goal, 'completed', json(w.completed_json),

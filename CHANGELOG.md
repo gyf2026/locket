@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.31] - 2026-12-19
+
+- Structured project reports matched to a single project now form proposed facts directly, returning project ID receipts, supporting workspace device+path matching, and surfacing ID-change hints when projects are merged or split.
+- Material organization fetches up to 30 candidates per round and batches by scope, source, session, project, and model window. Consecutive connection failures or HTTP 408/502/503/504 responses pause material extraction with 1/5/15/30-minute probe backoff, surfaced via `materials_paused` in Journal Overview and Organize Progress.
+- Added daily project review (`project_review.py`, after 03:00 local time) to merge duplicate projects or split independent deliverables while keeping branches and worktrees under the same project ID, respecting user edits, and excluding private or project-scoped projects.
+- Default `preserve_user` rebuild keeps existing facts and recording summaries visible until replacements are saved; `full` rebuild continues to back up and clear before rebuilding cleanly from raw materials.
+
 ## [1.7.30] - 2026-12-19
 
 - Organization Progress (`#/journal/organize`) now provides three explicit actions: "Organize new materials now", "Rebuild memory store (keep manual edits & confirmations)" (requires confirmation), and "Full rebuild (re-extract cleanly from raw materials)" (danger confirmation).

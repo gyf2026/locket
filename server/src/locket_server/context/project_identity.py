@@ -147,7 +147,10 @@ def _merge_unambiguous(c: sqlite3.Connection, ctx: ContextService, actor: Princi
         " AND ((keep_id = ? AND drop_id = ?) OR (keep_id = ? AND drop_id = ?))",
         (keep, drop, drop, keep),
     ).fetchone()
-    if prior is None:
+    if prior is None and not c.execute(
+        "SELECT 1 FROM ctx_project_splits WHERE parent IN (?,?) AND child IN (?,?)",
+        (keep,drop,keep,drop),
+    ).fetchone():
         merge_project_entities_tx(c, ctx, actor, keep, drop, now)
 
 

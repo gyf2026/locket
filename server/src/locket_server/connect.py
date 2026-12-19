@@ -579,7 +579,7 @@ def _prompt_zh(
 
     if can_write_any:
         lines.append(
-            f"- 用 `report` 上报结构化 `items`，本令牌可写的 `type` 为 {', '.join(writable_types)}。填写 `statement`、`entities`、真实发生时间 `event_at`（不得晚于现在，未来约定写 `due_at`）和稳定标识 `topic_key`。逐项检查结果。organizer_model 是最近一次整理模型状态，failed 或 not_configured 时简告用户，已收件不用重发，已有事实仍可查。普通上报 pending 表示待整理，项目受限的新条目直接成为 `proposed`（未确认）。"
+            f"- 用 `report` 上报结构化 `items`，本令牌可写的 `type` 为 {', '.join(writable_types)}。填写 `statement`、`entities`、真实发生时间 `event_at`（不得晚于现在，未来约定写 `due_at`）和稳定标识 `topic_key`。逐项检查结果。organizer_model 是最近一次整理模型状态，failed 或 not_configured 时简告用户，已收件不用重发，已有事实仍可查。pending 表示仍有内容待整理。已匹配项目的完整工作条目和项目受限的新条目直接成为 `proposed`（未确认）。"
         )
         if can_memory_write and not project_limited:
             lines.append(
@@ -635,6 +635,8 @@ def _prompt_zh(
     if can_write_any:
         lines.append("- 收到 `initial_history_backfill` 时，按该待办的时间窗、授权类别与格式去重补报。所有历史补报均跳过用户已归档或删除的会话。")
     if can_work_write:
+        if not project_limited:
+            lines.append("- 项目上报可附稳定设备标识 device_id 与工作区根目录 workspace_path。按工作区沿用回执 project_id，turn 填 entity_id，items 填项目实体 id。同一项目的分支和 worktree 共用项目 ID，仓库填项目实体 attrs.repo 的根地址。回执含 previous_project_id 时，仅更新当前工作上下文的项目 ID，无需重报。每项独立写清对象和实际变化。跳过纯保活、无变化的检查和同步任务自身的流水，保留异常和真实进展。")
         lines.append("- 项目应有明确的持续目标或已有项目依据。单次配置、排障、查询或生成报告按会话记录，不用会话标题或工具名建项目。上报项目时使用 `entities[].kind='project'`。已有 Locket 项目 ID 则沿用；已知完整仓库地址则填写 `entities[].attrs.repo`。")
         lines.append(work_guidance)
     if sync_policy:
@@ -738,7 +740,7 @@ def _prompt_en(
 
     if can_write_any:
         lines.append(
-            f"- Use `report` with structured `items`. This token may write these `type` values: {', '.join(writable_types)}. Supply `statement`, `entities`, the actual `event_at` (never in the future), optional `due_at` for future commitments, and a stable `topic_key`. Check each result. If organizer_model.status is failed or not_configured, briefly inform the user. Keep reading existing facts and do not resend accepted items. Ordinary submissions are pending organization. New project-restricted items become unconfirmed `proposed` facts."
+            f"- Use `report` with structured `items`. This token may write these `type` values: {', '.join(writable_types)}. Supply `statement`, `entities`, the actual `event_at` (never in the future), optional `due_at` for future commitments, and a stable `topic_key`. Check each result. If organizer_model.status is failed or not_configured, briefly inform the user. Keep reading existing facts and do not resend accepted items. Pending reports still need processing. Complete work items with a known project and project-restricted items become unconfirmed `proposed` facts."
         )
         if can_memory_write and not project_limited:
             lines.append(
@@ -797,6 +799,8 @@ def _prompt_en(
     if can_write_any:
         lines.append("- If you receive `initial_history_backfill`, follow the action’s time window, write scopes and format. Report only authorized missing facts. For all backfills, skip sessions the user archived or deleted.")
     if can_work_write:
+        if not project_limited:
+            lines.append("- Optionally send device_id and workspace_path for project roots. Reuse receipt project_id per workspace as turn-level entity_id or item project id. Reuse the project ID across its branches and worktrees. Use the repository root in project entity attrs.repo. When previous_project_id is present, replace the ID only for the current work context, without resubmitting. Report concrete changes, skip successful keepalives, unchanged checks and sync bookkeeping.")
         lines.append("- Use `entities[].kind='project'` for project reports. Reuse the Locket project ID when known and include the full repository address in `entities[].attrs.repo` when available.")
         lines.append(work_guidance)
     if sync_policy:

@@ -58,6 +58,8 @@ SELECT DISTINCT 'entity:' || :entity AS project_id,
 FROM ctx_materials m JOIN json_each(m.reported_items) item
 JOIN json_each(item.value, '$.entities') ref LEFT JOIN tokens t ON t.name = m.token_name
 WHERE m.source_type = 'agent' AND (:sensitive OR m.sensitivity = 'normal')
+  AND NOT EXISTS (SELECT 1 FROM ctx_material_projects mp WHERE mp.material_id=m.id
+                  AND mp.project_id IS NOT NULL AND mp.project_id<>:entity)
   AND json_extract(item.value, '$.type') IN ('goal','progress','decision','blocker','next')
   AND json_extract(ref.value, '$.kind') = 'project'
   AND (
@@ -166,7 +168,7 @@ def catalog(service: MemoryService, p: Principal) -> dict[str, Any]:
                   AND (f.state = 'disputed' OR (f.state = 'proposed' AND (f.conflict_of IS NOT NULL OR f.sensitivity = 'sensitive')))
             ) OR EXISTS (
                 SELECT 1 FROM ctx_project_reviews pr JOIN ctx_entities k ON k.id = pr.keep_id JOIN ctx_entities d ON d.id = pr.drop_id
-                WHERE pr.status = 'pending' AND k.status = 'active' AND d.status = 'active'
+                WHERE pr.status = 'pending' AND pr.reason <> '' AND k.status = 'active' AND d.status = 'active'
                   AND ('entity:' || pr.keep_id = p.id OR 'entity:' || pr.drop_id = p.id)
             ) AS needs_review
         FROM projects p

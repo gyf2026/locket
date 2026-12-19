@@ -46,6 +46,7 @@ dialogues AS (
             JOIN ctx_entities e ON e.kind = 'project'
             LEFT JOIN ctx_entities target ON e.status = 'merged' AND target.id = e.merged_into AND target.status = 'active'
             WHERE json_extract(ref.value, '$.kind') = 'project'
+              AND NOT EXISTS (SELECT 1 FROM ctx_material_projects mp WHERE mp.material_id=m.id AND mp.project_id IS NOT NULL)
               AND (e.status = 'active' OR target.id IS NOT NULL)
               AND COALESCE(target.id, e.id) NOT IN (SELECT id FROM journal_session_tasks)
               AND (
@@ -150,6 +151,10 @@ project_links AS (
     FROM ctx_materials m JOIN json_each(m.reported_items) report
     JOIN json_each(report.value, '$.entities') ref
     WHERE m.source_type = 'agent' AND json_extract(ref.value, '$.kind') = 'project'
+      AND NOT EXISTS (SELECT 1 FROM ctx_material_projects mp WHERE mp.material_id=m.id AND m.organize_state='done'
+          AND (mp.source='unresolved' OR (mp.project_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM ctx_evidence ev JOIN ctx_fact_entities fe ON fe.fact_id=ev.fact_id
+            WHERE ev.material_id=m.id AND fe.entity_id=mp.project_id))))
 ), explicit_projects AS (
     SELECT r.material_id, COALESCE(r.canonical_name, r.ref_name) AS project,
         NULL AS fact_id, max(r.occurred_at) AS occurred_at
@@ -413,7 +418,11 @@ WHERE f.state IN ('confirmed','done')
 TIMELINE_MATERIAL = """
 SELECT 'a:' || m.id, m.occurred_at, 'agent', COALESCE(s.summary, ''),
     COALESCE(NULLIF(m.source_client, ''), m.token_name), m.received_at,
-    COALESCE(NULLIF(m.token_name, ''), m.source_client), '[]', NULL
+    COALESCE(NULLIF(m.token_name, ''), m.source_client),
+    (SELECT json_group_array(json_object('id','entity:' || e.id,'name',e.canonical_name))
+     FROM ctx_material_projects mp JOIN ctx_entities e ON e.id=mp.project_id
+     WHERE mp.material_id=m.id AND e.kind='project' AND e.status='active'
+       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL
 FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id
 WHERE m.source_type = 'agent' AND ? AND (? OR m.sensitivity = 'normal')
     AND NOT EXISTS (SELECT 1 FROM dialogues d WHERE d.id = 'a:' || m.id)

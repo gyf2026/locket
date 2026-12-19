@@ -2323,6 +2323,7 @@ class AdminService:
         return {
             "pending": summarizer.pending() if summarizer else 0,
             "materials_pending": self.store.pending_context_material_count(),
+            "materials_paused": bool(getattr(context_organizer, "probe_at", None)),
             "materials_failed": self.store._query(
                 "SELECT count(*) FROM ctx_materials WHERE organize_state='failed'"
                 " AND id NOT IN (SELECT material_id FROM ctx_material_ignores)")[0][0],

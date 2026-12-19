@@ -981,3 +981,30 @@ async def test_top_level_project_turn_propagates_to_single_and_batch_organizatio
     }])
     ho_after_conf = payload(await call(store, agent, "get_handoff", {"project": "Cedar"}))
     assert all(r["statement"] != "Oak 冲突条款" for r in ho_after_conf["requirements"])
+
+
+async def test_project_receipt_workspace_and_scoped_write_access(store):
+    from locket_server.timeutil import utcnow
+
+    svc = ContextService(store, SH)
+    with store._tx() as c:
+        project = svc.repo.create_entity(c, kind="project", name="River", now=utcnow())
+        other = svc.repo.create_entity(c, kind="project", name="Hill", now=utcnow())
+    ws = {"workspace_path": "/Users/example/river", "device_id": "laptop"}
+    agent = Principal("one", RW)
+    r = payload(await call(store, agent, "report", {
+        **ws, "report_kind": "conversation", "session_title": "交接", "entity_id": project,
+        "turn": {"user": "需要核对交付情况", "source": "original"},
+    }))
+    assert r["project_id"] == project and r["project_name"] == "River"
+    assert r["organize"] == "pending" and ws["workspace_path"] not in str(r)
+    item = {"type": "progress", "statement": "已在本机验证"}
+    followup = payload(await call(store, Principal("two", RW), "report", {**ws, "items": [item]}))
+    assert followup["project_id"] == project and followup["organize"] == "done"
+    assert followup["items"][0]["state"] == "proposed"
+    limited = Principal("limited", RW, projects={str(other): "write"})
+    denied = await call(store, limited, "report", {**ws, "items": [item]})
+    assert denied.is_error
+    allowed = payload(await call(store, limited, "report", {
+        **ws, "items": [dict(item, entities=[{"kind": "project", "id": other}])]}))
+    assert allowed["project_id"] == other

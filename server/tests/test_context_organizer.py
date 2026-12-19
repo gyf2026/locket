@@ -345,7 +345,7 @@ def test_missing_session_metadata_uses_a_grounded_match_from_the_same_agent(svc)
 def test_transient_retry_is_bounded_and_manual_retry_is_scoped(svc):
     svc.report(A, text="测试材料甲")
     svc.report(A, text="测试材料乙")
-    org = ContextOrganizer(svc, FakeChat(LLMError("POST /chat/completions 返回 HTTP 503: unavailable")))
+    org = ContextOrganizer(svc, FakeChat(LLMError("POST /chat/completions 返回 HTTP 429: unavailable")))
     assert org.run_once()["failed"] == 2
     assert org.run_once()["failed"] == 0
     for _ in range(3):
@@ -538,7 +538,7 @@ def test_batch_closes_over_current_token_and_session(svc):
     assert not svc.repo.q("SELECT id FROM ctx_facts")
 
 
-@pytest.mark.parametrize(("window", "expected"), [(4096, 100), (1048576, 20)])
+@pytest.mark.parametrize(("window", "expected"), [(4096, 100), (1048576, 14)])
 def test_window_budget_and_evidence_over_100_inputs(svc, window, expected):
     import re
     for n in range(100):
@@ -560,11 +560,115 @@ def test_window_budget_and_evidence_over_100_inputs(svc, window, expected):
             return super().chat(messages)
     chat = Echo(None)
     org = ContextOrganizer(svc, chat)
-    for _ in range(20):
-        assert org.run_once()["organized"] == 5
+    process = org.tick if expected == 14 else org.run_once
+    assert [process()["organized"] for _ in range(4)] == [30, 30, 30, 10]
     assert len(chat.calls) == expected
     evidence = svc.repo.q("SELECT m.body, e.snippet FROM ctx_evidence e JOIN ctx_materials m ON m.id=e.material_id")
     assert len(evidence) == 100
     assert all(r["body"] == r["snippet"] for r in evidence)
-    if expected == 20:
+    if expected == 14:
         assert len(svc.repo.q("SELECT 1 FROM ctx_agent_report_summaries WHERE summary<>''")) == 100
+
+
+def test_gateway_counts_calls_not_materials_and_resumes(svc):
+    from datetime import timedelta
+    clock = NOW
+    svc._now = lambda: clock
+    for n in range(30):
+        svc.report(A, text=f"更新模块 {n}")
+    chat = FakeChat(LLMError("POST /chat/completions 返回 HTTP 503: gateway"))
+    org = ContextOrganizer(svc, chat)
+    assert org.tick()["failed"] == 0
+    assert org.probe_at == NOW + timedelta(minutes=1)
+    assert len(chat.calls) == 3
+    assert not svc.repo.q("SELECT * FROM ctx_material_retries")
+    assert svc.store.pending_context_material_count() == 30
+    org.tick()
+    assert len(chat.calls) == 3
+    clock += timedelta(minutes=1)
+    org.tick()
+    assert len(chat.calls) == 4 and chat.calls[-1] == [{"role": "user", "content": "Reply only OK"}]
+    assert org.probe_at == clock + timedelta(minutes=5)
+    clock += timedelta(minutes=5)
+    chat.chat = lambda messages: ChatReply("OK" if len(messages) == 1 else '{"items":[]}')
+    assert org.run_once()["organized"] == 30
+    assert not org.probe_at and svc.store.pending_context_material_count() == 0
+
+
+def test_workspace_receipt_direct_write_and_conflict(svc):
+    chat = FakeChat(AssertionError("direct report must not use model"))
+    org = ContextOrganizer(svc, chat)
+    with svc.store._tx() as c:
+        pid, other = [svc.repo.create_entity(c, kind="project", name=n, now=NOW) for n in ("One", "Two")]
+    ws = dict(workspace_path=r"C:\secret\Client", device_id="win")
+    item = {"type": "progress", "statement": "测试通过", "confirmed": True}
+    result = svc.report(A, items=[dict(item, entities=[{"kind": "project", "id": pid}])], **ws)
+    assert result["project_id"] == pid and result["project_name"] == "One"
+    assert result["items"][0]["state"] == "proposed"
+    second = svc.report(A, items=[item], workspace_path="c:/secret/client/", device_id="win")
+    assert second["organize"] == "done" and second["project_id"] == pid
+    retry = svc.report(A, items=[item], **ws)
+    assert retry["duplicate"] and retry["project_id"] == pid
+    assert org.tick()["organized"] == 0 and not chat.calls
+    assert "secret" not in str(svc.repo.one("SELECT workspace_key FROM ctx_material_workspaces")[0])
+    different = svc.report(A, items=[item], workspace_path=ws["workspace_path"], device_id="win2")
+    assert "project_id" not in different and different["organize"] == "pending"
+    conflict = svc.report(A, items=[dict(item, entities=[{"kind": "project", "id": other}])], **ws)
+    assert conflict["organize"] == "pending" and "project_id" not in conflict
+    assert conflict["warnings"][-1]["code"] == "workspace_conflict"
+
+
+def test_workspace_learns_model_project_and_write_only_reuses_id(svc):
+    writer = Principal("writer", frozenset({"work:write"}))
+    ws = dict(workspace_path="/home/user/my-project", device_id="desk")
+    item = {"type": "progress", "statement": "已完成初版"}
+    first = svc.report(writer, items=[item], **ws)
+    assert first["organize"] == "pending"
+    chat = FakeChat({"items": [dict(item, snippet=item["statement"], entities=[{"kind": "project", "name": "Demo"}])]})
+    assert ContextOrganizer(svc, chat).run_once()["organized"] == 1
+    assert "/home/user" not in str(chat.calls)
+    result = svc.report(writer, items=[dict(item, statement="完成第二版")], **ws)
+    assert result["organize"] == "done" and "project_name" not in result
+    pid = result["project_id"]
+    assert svc.report(writer, items=[item], **ws)["project_id"] == pid
+    by_id = svc.report(writer, items=[dict(item, entities=[{"kind": "project", "id": pid}])])
+    assert by_id["project_id"] == pid and by_id["organize"] == "done"
+
+
+def test_only_scheduled_structured_success_probe_skips_extraction(svc):
+    turn = dict(source="structured", trigger="scheduled", user="桥保活探测",
+                reply="PING-OK status_code_expected_200; prompt_tokens=9862")
+    report = dict(report_kind="conversation", session_id="check", session_title="保活")
+    r = svc.report(A, turn=turn, **report)
+    assert r["organize"] == "done" and svc.repo.material(r["material_id"])["body"]
+    chat = FakeChat(AssertionError())
+    ContextOrganizer(svc, chat).tick()
+    assert not chat.calls
+    for other in (dict(turn, source="original"), dict(turn, reply="PING-FAIL"), dict(turn, reply="PING-OK 还有进展")):
+        assert svc.report(A, turn=other, **report)["organize"] == "pending"
+
+
+def test_mixed_turn_retains_direct_fact_if_extraction_fails(svc):
+    with svc.store._tx() as c:
+        pid = svc.repo.create_entity(c, kind="project", name="Demo", now=NOW)
+    report = svc.report(A, turn={"source": "original", "user": "还要检查导出"}, report_kind="conversation",
+                        session_title="导出", entity_id=pid, items=[{"type": "progress", "statement": "导入测试通过"}])
+    assert report["items"][0]["organize"] == "done" and report["organize"] == "pending"
+    org = ContextOrganizer(svc, FakeChat(LLMError("offline")))
+    assert org.run_once()["failed"] == 1
+    assert svc.repo.fact(report["items"][0]["fact_id"])["statement"] == "导入测试通过"
+
+
+def test_reorganization_replaces_only_on_success(svc):
+    svc.report(A, text="已完成导入及导出")
+    org = ContextOrganizer(svc, FakeChat({"items": [{"type": "progress", "statement": "已完成导入"}]}))
+    assert org.run_once()["organized"] == 1
+    with svc.store._tx() as c:
+        org.prepare_rebuild(c, mode="preserve_user")
+    org.chat = FakeChat(LLMError("offline"))
+    assert org.run_once()["failed"] == 1
+    assert svc.repo.one("SELECT state FROM ctx_facts")[0] == "proposed"
+    org.retry_failed()
+    org.chat = FakeChat({"items": [{"type": "progress", "statement": "已完成导入及导出"}]})
+    assert org.run_once()["organized"] == 1
+    assert [r[0] for r in svc.repo.q("SELECT state FROM ctx_facts ORDER BY id")] == ["superseded", "proposed"]

@@ -23,13 +23,14 @@ export function OrganizeProgress({ live, organize }: {
   const pending = Boolean(org && (org.pending || org.materials_pending || org.refresh_pending));
   const status = !org ? t("正在获取整理进度…")
     : !org.enabled ? t("先配置记忆整理模型")
+    : org.materials_paused ? t("材料整理模型暂时不可用，{0} 条材料等待整理。恢复后会自动继续。", org.materials_pending ?? 0)
     : organize.busy ? t("正在整理…")
     : pending ? t("等待整理") : t("没有待整理的内容");
 
   async function rebuildPreserve() {
     if (await confirm({
       title: preserveLabel,
-      message: t("将先自动备份当前数据库，再清空未手动修改的自动整理结果与待确认项，按当前规则重新生成。你手动修改和确认的内容会保留；重新生成时模型会自行判断，有补充时允许融合，有冲突时以你修改过的版本为准。可能产生较多模型调用费用。"),
+      message: t("将先自动备份当前数据库，再按当前规则逐条更新。新结果保存前保留已有事实和录音摘要。你手动修改和确认的内容会保留；重新生成时模型会自行判断，有补充时允许融合，有冲突时以你修改过的版本为准。可能产生较多模型调用费用。"),
       confirmLabel: t("确认重建记忆库"),
     })) await organize.run("preserve_user");
   }

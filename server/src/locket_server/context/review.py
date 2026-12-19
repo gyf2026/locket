@@ -205,34 +205,22 @@ def save_transcript_proposals(c: sqlite3.Connection, proposals: list, now: datet
 
 
 def suggest_project(c: sqlite3.Connection, project_id: int, related_id: Any, reason: str,
-                    now: datetime, *, allow_similarity: bool) -> None:
-    from .project_reports import project_name_key
-    from .resolver import _jaccard
-
-    project = c.execute(
-        "SELECT norm_name FROM ctx_entities WHERE id = ? AND kind = 'project' AND status = 'active'", (project_id,),
-    ).fetchone()
-    if not project:
+                    now: datetime) -> None:
+    """A name resemblance alone never needs a decision. Respect either direction of an earlier review."""
+    if type(related_id) is not int or not 0 < related_id < 2**63 or related_id == project_id or not reason.strip():
         return
-    others = c.execute(
-        "SELECT id, norm_name FROM ctx_entities WHERE kind = 'project' AND status = 'active'"
-        " AND id <> ? ORDER BY updated_at DESC LIMIT 100", (project_id,),
-    )
-    for other in others:
-        if type(related_id) is int and related_id == other["id"] and reason:
-            explanation = reason
-        elif allow_similarity and (
-            project_name_key(project[0]) == project_name_key(other[1])
-            or min(len(project[0]), len(other[1])) >= 4 and _jaccard(project[0], other[1]) >= 0.65
-        ):
-            explanation = ""
-        else:
-            continue
-        keep, drop = sorted((project_id, int(other[0])))
-        c.execute(
-            "INSERT OR IGNORE INTO ctx_project_reviews(keep_id, drop_id, reason, created_at) VALUES (?, ?, ?, ?)",
-            (keep, drop, explanation, to_iso(now)),
-        )
+    keep, drop = sorted((project_id, related_id))
+    if c.execute("SELECT 1 FROM ctx_project_splits WHERE parent IN (?,?) AND child IN (?,?)",
+                 (keep, drop, keep, drop)).fetchone():
+        return
+    c.execute("""
+        INSERT INTO ctx_project_reviews(keep_id,drop_id,reason,created_at)
+        SELECT ?,?,?,? WHERE (SELECT count(*) FROM ctx_entities
+            WHERE id IN (?,?) AND kind='project' AND status='active')=2
+          AND NOT EXISTS (SELECT 1 FROM ctx_project_reviews WHERE keep_id=? AND drop_id=?)
+        ON CONFLICT(keep_id,drop_id) DO UPDATE SET reason=excluded.reason
+          WHERE status='pending' AND reason=''
+    """, (keep, drop, reason.strip(), to_iso(now), keep, drop, drop, keep))
 
 
 def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, offset: int = 0) -> dict[str, Any]:
@@ -245,7 +233,7 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
         f" WHERE r.status {trans_filter} 'pending' ORDER BY r.id DESC LIMIT 31 OFFSET ?", (offset,),
     )
     project_filter = ("r.status <> 'pending'" if history else
-                      "r.status = 'pending' AND k.status = 'active' AND d.status = 'active'")
+                      "r.status = 'pending' AND r.reason <> '' AND k.status = 'active' AND d.status = 'active'")
     projects = ctx.repo.q(
         "SELECT r.id, r.keep_id, r.drop_id, r.reason, r.status, r.created_at, r.decided_at, r.decided_by,"
         " r.undone_at, r.undone_by, k.canonical_name AS keep_name, d.canonical_name AS drop_name"
@@ -634,6 +622,7 @@ def _merge_project(c: sqlite3.Connection, ctx: ContextService, keep: int, drop: 
         "SELECT norm_alias, confirmed FROM ctx_aliases WHERE entity_id = ?", (keep,),
     )}
     old_links = {r[0] for r in c.execute("SELECT fact_id FROM ctx_fact_entities WHERE entity_id = ?", (keep,))}
+    materials = [r[0] for r in c.execute("SELECT material_id FROM ctx_material_projects WHERE project_id=?", (drop,))]
     aliases = [dict(r) for r in c.execute(
         "SELECT alias, norm_alias, origin, confirmed FROM ctx_aliases WHERE entity_id = ?", (drop,),
     )]
@@ -651,7 +640,7 @@ def _merge_project(c: sqlite3.Connection, ctx: ContextService, keep: int, drop: 
     copied = [dict(r) for r in c.execute(
         "SELECT alias, norm_alias, origin, confirmed FROM ctx_aliases WHERE entity_id = ?", (keep,),
     ) if r["norm_alias"] not in old_aliases]
-    return {"aliases": aliases, "copied": copied, "promoted": promoted, "links": links,
+    return {"materials": materials, "aliases": aliases, "copied": copied, "promoted": promoted, "links": links,
             "added": sorted(set(links) - old_links)}
 
 
@@ -688,6 +677,8 @@ def _undo_project(c: sqlite3.Connection, keep: int, drop: int, snapshot: dict, n
     )
     c.executemany("DELETE FROM ctx_fact_entities WHERE entity_id = ? AND fact_id = ?",
                   [(keep, fid) for fid in snapshot["added"]])
+    c.executemany("UPDATE ctx_material_projects SET project_id=? WHERE material_id=? AND project_id=?",
+                  [(drop, mid, keep) for mid in snapshot.get("materials", [])])
     c.execute("UPDATE ctx_entities SET status = 'active', merged_into = NULL, updated_at = ? WHERE id = ?",
               (to_iso(now), drop))
 

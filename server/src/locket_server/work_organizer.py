@@ -42,7 +42,7 @@ MERGE_SUGGEST_PROMPT = """你是 Locket 的项目去重助手。下面是用户�
 {"suggestions": [{"source_id": 1, "target_id": 2, "confidence": 0.85, "reason": "判断为同一项目的依据"}]}
 
 要求:
-1. 仅输出有明确依据的重复项(例如名称/缩写/路径/目标高度一致,特别是其中一个有 repo_fingerprint 而另一个没有时)。
+1. 仅在具体交付物与工作历史能互相印证，或有相同完整仓库地址等明确依据时建议合并。仅名称、缩写、技术或目标相似时不建议合并。
 2. confidence 为 0 到 1 的浮点数;没有把握的不要输出。
 3. source_id 与 target_id 必须是输入中存在的不同项目 id;不要编造 id。没有重复时输出 {"suggestions": []}。"""
 

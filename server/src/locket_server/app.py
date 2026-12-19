@@ -429,7 +429,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
                 " AND id NOT IN (SELECT material_id FROM ctx_material_ignores))", (to_iso(utcnow()),))[0])
 
         pending = await database(persist)
-        if pending and pending[0] and pending != last_pending:
+        probe_at = getattr(rt.context_organizer, "probe_at", None)
+        if (probe_at and utcnow() >= probe_at) or (pending and pending[0] and pending != last_pending):
             context_wake.set()
         last_pending = pending
 
@@ -460,6 +461,10 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
                     work_res.get("organized"),
                     work_res.get("suggestions"),
                 )
+
+    async def review_projects() -> None:
+        from .context.project_review import review_daily
+        await database(review_daily, rt.context_organizer, utcnow())
 
     async def review_journal() -> None:
         if profiles := await database(rt.summarizer.review_tick, utcnow()):
@@ -533,6 +538,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             periodic(interval, summarize, "summarize", summary_wake),
             periodic(interval, organize_context, "context", context_wake),
             periodic(interval, organize_work, "work"),
+            periodic(900, review_projects, "project-review"),
             periodic(5, match_history, "voice-history"),
             periodic(60, release_idle, "release-idle"),
             periodic(60, review_journal, "review-journal", review_wake),

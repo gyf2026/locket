@@ -36,8 +36,7 @@ def test_context_history_requires_explicit_choice_and_respects_scope(rt):
     assert calls == [True]
     co.chat = chat
     count = ctx.repo.one("SELECT count(*) FROM ctx_facts")[0]
-    assert co.run_once()["organized"] == 5
-    assert co.run_once()["organized"] == 1
+    assert co.run_once()["organized"] == 6
     assert co.run_once()["organized"] == 0
     assert "新的抽取规则" in chat.calls[-1][0]["content"]
     assert ctx.repo.one("SELECT count(*) FROM ctx_facts")[0] == count
@@ -168,7 +167,7 @@ def test_default_rules_preserve_corrections_and_evidence_boundaries(rt):
     assert "重试和例行探测没有新结果时不新增进展" in extraction
 
 
-def test_rebuild_preserve_user_clears_auto_creates_backup_and_merges_with_llm(rt):
+def test_rebuild_preserve_user_keeps_auto_creates_backup_and_merges_with_llm(rt):
     web = local(rt)
     ctx = rt.service.context
     co = rt.context_organizer
@@ -228,15 +227,15 @@ def test_rebuild_preserve_user_clears_auto_creates_backup_and_merges_with_llm(rt
     # 外键完整性必须通过
     assert rt.store._query("PRAGMA foreign_key_check") == []
 
-    # 检查立即清理与保留结果：未修改的自动事实/自动摘要已清，用户改过/独立创建及 not_person 已保留
+    # 在新结果落库之前保留自动事实与摘要，用户改过/独立创建及 not_person 已保留
     assert ctx.repo.one("SELECT statement FROM ctx_facts WHERE id = ?", (edited_fact,))[0] == "我已和周敏敲定 Q3 下周五发布"
     assert ctx.repo.one("SELECT statement FROM ctx_facts WHERE id = ?", (manual_fact,))[0] == "本人独立手记事实"
-    assert ctx.repo.one("SELECT 1 FROM ctx_facts WHERE statement = '可能延期'") is None
+    assert ctx.repo.one("SELECT 1 FROM ctx_facts WHERE statement = '可能延期'") is not None
     assert ctx.repo.one("SELECT kind, json_extract(attrs, '$.not_person') FROM ctx_entities WHERE id = ?", (cindy,))[:] == ("other", 1)
-    assert {m.text for m in rt.store.memories(kinds=["summary"])} == {"用户核定：第二段重点在周敏跟进"}
+    assert {m.text for m in rt.store.memories(kinds=["summary"])} == {"旧自动摘要", "用户核定：第二段重点在周敏跟进"}
     assert [m.text for m in rt.store.memories(kinds=["observation"])] == ["独立手记内容"]
-    assert rt.store.summary_refresh_count() == 1
-    assert s.pending() >= 1
+    assert rt.store.summary_refresh_count() == 2
+    assert s.pending() == 0
 
     # 5) 跑整理：验证模型拿到用户修改口径并做补充融合（不重复制造冲突或重复条）
     class FusionContextChat:
@@ -257,8 +256,8 @@ def test_rebuild_preserve_user_clears_auto_creates_backup_and_merges_with_llm(rt
 
     fusion_ctx = FusionContextChat()
     co.chat = fusion_ctx
-    # 待整理队列包含 m1、m2，以及保留的用户编辑录音摘要对应的 voice 材料（共 3 条）。
-    assert co.run_once(10)["organized"] == 3
+    # 待整理队列包含 m1、m2，以及两条保留的录音摘要对应的 voice 材料（共 4 条）。
+    assert co.run_once(10)["organized"] == 4
     assert any("用户已手动修改或确认的事实" in c[1]["content"] for c in fusion_ctx.calls)
     assert ctx.repo.one("SELECT statement, state FROM ctx_facts WHERE id = ?", (edited_fact,))[:] == (
         "我已和周敏敲定 Q3 下周五发布，同步安排接口压测", "confirmed",
@@ -292,9 +291,9 @@ def test_rebuild_preserve_user_clears_auto_creates_backup_and_merges_with_llm(rt
 
     # 再次保留重建且模型判断「无需补充」时，应保留原用户编辑版本不改动、不新增编辑历史
     res_keep = web.post("/api/admin/organize/history", headers=W, json={"mode": "preserve_user"})
-    assert res_keep.status_code == 200 and rt.store.summary_refresh_count() == 1
+    assert res_keep.status_code == 200 and rt.store.summary_refresh_count() == 2
     history_before = len(rt.store.memory_history(edited_mem.id))
-    s.chat = FakeChatClient(['{"keep_existing": true}'])
+    s.chat = FakeChatClient(['全新生成第一段摘要', '{"keep_existing": true}'])
     s.run_summary(now + timedelta(minutes=5))
     assert any(m.text == "用户核定：第二段重点在周敏跟进（补充：已核对转写细节）" for m in rt.store.memories(kinds=["summary"]))
     assert len(rt.store.memory_history(edited_mem.id)) == history_before

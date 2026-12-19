@@ -577,10 +577,11 @@ def test_report_model_feedback_and_existing_handoff(svc):
     organizer = ContextOrganizer(svc, chat)
     first = svc.report(a, items=items)
     assert first["organizer_model"] == {"status": "unknown"} and not chat.calls
-    assert organizer.run_once()["organized"] == 1
+    assert first["project_id"] == pid and first["organize"] == "done"
+    assert organizer.tick()["organized"] == 0
     again = svc.report(a, items=items)
-    assert again["duplicate"] and again["organizer_model"]["status"] == "ok"
-    assert len(chat.calls) == 1
+    assert again["duplicate"] and again["project_id"] == pid and again["organize"] == "done"
+    assert not chat.calls
 
     class Offline:
         def chat(self, messages):

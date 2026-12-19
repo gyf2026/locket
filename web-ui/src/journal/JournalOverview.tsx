@@ -270,7 +270,9 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
           {onOpenQuickNote && <Button size="sm" variant="primary" onClick={onOpenQuickNote}><PenLine className="h-4 w-4" aria-hidden="true" />{t("记一条")}</Button>}
         </div>
       </header>
-      <MaterialFailures refreshSignal={refreshSignal} />
+      {live.organize?.materials_paused
+        ? <Banner tone="warn">{t("材料整理模型暂时不可用，{0} 条材料等待整理。恢复后会自动继续。", live.organize.materials_pending ?? 0)}</Banner>
+        : <MaterialFailures refreshSignal={refreshSignal} />}
       {loadState === "failed" && <Banner tone="warn"
         actions={<Button size="sm" onClick={() => setRefresh((n) => n + 1)}>{t("重试")}</Button>}>{t("部分概要内容加载失败")}</Banner>}
       <OverviewGrid>

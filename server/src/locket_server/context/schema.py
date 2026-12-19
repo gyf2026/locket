@@ -133,6 +133,16 @@ CREATE INDEX IF NOT EXISTS ctx_materials_pending ON ctx_materials(organize_state
 CREATE INDEX IF NOT EXISTS ctx_materials_source_event ON ctx_materials(source_type, occurred_at);
 CREATE INDEX IF NOT EXISTS ctx_materials_source_receipt ON ctx_materials(source_type, received_at);
 
+CREATE TABLE IF NOT EXISTS ctx_project_splits (
+    parent INTEGER NOT NULL REFERENCES ctx_entities(id) ON DELETE CASCADE,
+    child INTEGER PRIMARY KEY REFERENCES ctx_entities(id) ON DELETE CASCADE,
+    materials TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ctx_material_workspaces (
+    material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
+    workspace_key TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ctx_workspace_key ON ctx_material_workspaces(workspace_key);
 CREATE TABLE IF NOT EXISTS ctx_material_projects (
     material_id INTEGER PRIMARY KEY REFERENCES ctx_materials(id) ON DELETE CASCADE,
     project_id INTEGER,

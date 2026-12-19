@@ -1095,10 +1095,12 @@ def test_journal_project_merge_unifies_preview_history_and_future_reports(rt: Ru
             }]}))
 
     def report(statement: str, entity: dict, *, organize: bool = True) -> None:
-        ctx.report(agent, client="Antigravity Mac", items=[
+        receipt = ctx.report(agent, client="Antigravity Mac", items=[
             {"type": "progress", "statement": statement, "entities": [{"kind": "project", **entity}]},
         ])
-        if organize:
+        if entity.get("id"):
+            assert receipt["organize"] == "done" and receipt["project_id"] == entity["id"]
+        elif organize:
             assert ContextOrganizer(ctx, EchoProgress(statement)).run_once()["organized"] == 1
 
     work = rt.store.add_work_update(
