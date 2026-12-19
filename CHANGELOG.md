@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.33] - 2026-12-19
+
+- Upgraded the Journal project detail view: flattened inline evidence metadata without repeating the already-shown conversation turn, hid self-referencing project badges and trailing machine suffixes, replaced "Latest Agent reports" with a Project Overview aligned to `occurred_at` while deprioritizing routine keepalive probes and deduplicating synonymous Agent/client badges, removed redundant `Project` badges and repeated Agent card titles in favor of concise progress headings, aligned multi-line `Me` / `Agent` turn rows, removed timeline rail dots with tighter spacing and a spaced Chinese date label, added a desktop sticky header with rename/merge/handoff actions, and added inline keyword/source filtering.
+- Synchronized to-do completion between Overview and Timeline: `GET /api/admin/journal/timeline?kind=todo` now includes `fact_state`, hides `done` and `current_items.projection`-superseded to-dos by default with an "Include done" toggle, and refreshes automatically via `locket:task-changed`. During material organization (`context/organizer.py`), open to-dos in the same project/session (or unscoped general to-dos for projectless materials) are supplied to the LLM so completed items can be auto-resolved via `resolves_fact_ids` while protecting newer items, permissions, and human reopens.
+- Added the "Scheduled tasks" category across Journal navigation (`#/journal/scheduled`), timeline filters (`kind=scheduled`), and `agent_index`: groups scheduled runs (including `turn.trigger="scheduled"` and scheduled sync/probe reports) by normalized task name with `run_count`, falls back to turn content for skipped probes so cards never stay stuck in `pending`, separates scheduled tasks from ordinary dialogues and `dialogue_candidates`, and routes timeline scheduled-task cards to `#/journal/scheduled`.
+
 ## [1.7.32] - 2026-12-19
 
 - Redesigned Overview "Worth your attention" proactive insights (`proactive_insights.py`) as an independent 3-hour holistic cross-source analysis combining user profile, recent open to-dos, active project progress, and voice transcripts/summaries into `proactive_advice` items with category tags, collapsible evidence previews, manual refresh (`POST /api/admin/insights/refresh`), and helpful/dismiss actions. Never triggered by material organization.

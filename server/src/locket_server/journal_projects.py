@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,13 @@ WHERE e.kind = 'project' AND e.status = 'active' AND {scope}
 """
 
 _FORMAL = "state IN ('confirmed','done','superseded','merged','cancelled')"
+_KEEPALIVE_RE = re.compile(r"保活探测|PING-OK|保活通过|保活正常|DSH\s+schedule", re.I)
+_FAULT_RE = re.compile(r"报错|失败|异常|超时|\b(?:429|500|502|503|504|error|fail)\b", re.I)
+
+
+def _is_routine_keepalive(summary: str | None) -> bool:
+    text = (summary or "").strip()
+    return bool(text and _KEEPALIVE_RE.search(text) and not _FAULT_RE.search(text))
 
 _EXPLICIT_REPORTS = """
 SELECT DISTINCT 'entity:' || :entity AS project_id,
@@ -223,6 +231,41 @@ def detail(service: MemoryService, p: Principal, key: str, limit: int, offset: i
             [*params, raw, sensitive, project["id"], limit + 1, offset],
         )
         result = _preview_side(service, p, project)
+        stats = service.store._query(
+            f"""WITH reports AS ({reports}), selected AS (
+              SELECT r.*, m.id material_id FROM reports r
+              LEFT JOIN ctx_materials m ON m.id=r.sequence AND ?
+                AND (r.id='a:'||m.id OR EXISTS(SELECT 1 FROM ctx_evidence v WHERE v.material_id=m.id
+                     AND v.fact_id=r.fact_id AND v.role='supports'))
+                AND m.source_type='agent' AND (? OR (m.sensitivity='normal' AND NOT EXISTS (
+                  SELECT 1 FROM ctx_evidence v JOIN ctx_facts f ON f.id=v.fact_id
+                  WHERE v.material_id=m.id AND f.sensitivity<>'normal')))
+              WHERE project_id=? AND ({_FORMAL} OR r.id LIKE 'a:%')
+            ), ranked AS (
+              SELECT *, row_number() OVER (PARTITION BY COALESCE('a:'||material_id,id)
+                ORDER BY occurred_at DESC,id DESC) position FROM selected
+            ) SELECT COUNT(*) AS total_items, MIN(occurred_at) AS first_at, MAX(occurred_at) AS last_at
+              FROM ranked WHERE position=1""",
+            [*params, raw, sensitive, project["id"]],
+        )[0]
+        overview: dict[str, Any] = {
+            "total_items": int(stats["total_items"] or 0),
+            "first_occurred_at": service._local_iso(stats["first_at"]) if stats["first_at"] else None,
+            "last_occurred_at": service._local_iso(stats["last_at"]) if stats["last_at"] else None,
+        }
+        if project["entity_id"] is not None:
+            ent = service.context.repo.entity(project["entity_id"])
+            if ent is not None:
+                try:
+                    attrs = json.loads(ent["attrs"] or "{}")
+                except (TypeError, ValueError):
+                    attrs = {}
+                if isinstance(attrs, dict):
+                    for field in ("goal", "stage", "description"):
+                        val = attrs.get(field)
+                        if isinstance(val, str) and val.strip():
+                            overview[field] = val.strip()
+        result["overview"] = overview
     return {**result, "items": [{**_present(service, row), "reports": row["aliases"].split(","), **({"body": row["body"]} if row["body"] else {})} for row in rows[:limit]], "has_more": len(rows) > limit}
 
 
@@ -240,11 +283,7 @@ def _preview_side(service: MemoryService, p: Principal, project: dict) -> dict[s
             FROM selected, json_each(contributors) marker
             WHERE COALESCE(json_extract(marker.value, '$.source'), '') NOT IN ('', 'owner', agent)
         )
-        SELECT * FROM (
-            SELECT *, ROW_NUMBER() OVER (
-                PARTITION BY agent, source, client ORDER BY received_at DESC, occurred_at DESC, sequence DESC, id DESC
-            ) AS position FROM clients
-        ) WHERE position = 1""",
+        SELECT * FROM clients""",
         [*params, project["id"]],
     )
     if project["entity_id"] is not None:
@@ -262,8 +301,16 @@ def _preview_side(service: MemoryService, p: Principal, project: dict) -> dict[s
             {"entity": project["entity_id"], "sensitive": service.context.visibility(p).sensitive},
         )
     latest: dict[tuple[str, str, str], sqlite3.Row] = {}
-    for row in sorted(rows, key=lambda item: (item["received_at"], item["occurred_at"], item["sequence"], item["id"]),
-                      reverse=True):
+    for row in sorted(
+        rows,
+        key=lambda item: (
+            not _is_routine_keepalive(item["summary"]),
+            item["occurred_at"],
+            item["sequence"],
+            item["id"],
+        ),
+        reverse=True,
+    ):
         if row["agent"]:
             latest.setdefault((row["agent"], row["source"], row["client"]), row)
     return {"id": project["id"], "name": project["name"],

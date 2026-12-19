@@ -413,6 +413,8 @@ class ContextOrganizer:
             "开发交接保留用户纠正及出处、失败条件与原因、验证版本、已测和未测范围。严格区分转述、推测与用户原话。"
             "被否定的方案不列为下一步，实施或测试通过不推断为用户验收。"
             "定时任务保活探测、PING-OK、状态码 200 保活通过等例行心跳检查直接忽略，不提取事实；仅在出现故障或需要处理的问题时记录。"
+            "当轮材料中 Agent 已经当场执行完成的指令不再新建未完成 todo。"
+            "若附带「已有未完成待办」且本条材料明确表明其中某项已完成、解决或取消，返回 resolves_fact_ids 数组列出对应数字 ID（单条事实也可带 resolves_fact_id）。"
             "每条返回原文连续逐字引用 snippet、confidence（0 到 1）和 evidence_kind（direct 或 inferred）。"
             "只有原文明确表达了完整结论（含人物姓名、关系、任务归属和日期等实际声称的字段）才标 direct。"
             "沿用已有项目 ID 和当前规范名，包括改名前名称和已合并来源。"
@@ -492,11 +494,97 @@ class ContextOrganizer:
                 mergeable[int(row["id"])] = row
         return mergeable, rejected
 
+    def _open_todos_for_scope(
+        self, project_ids: set[int], session_id: str, sensitivity: str,
+    ) -> dict[int, Any]:
+        """读取同项目/同会话（或无项目材料的通用未归属）未完成 todo/commitment/appointment，供整理模型跨批自动收敛。"""
+        clauses = []
+        args: list[Any] = []
+        if project_ids:
+            placeholders = ",".join("?" for _ in project_ids)
+            clauses.append(
+                "EXISTS (SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
+                f" WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active' AND e.id IN ({placeholders}))"
+            )
+            args.extend(sorted(project_ids))
+        else:
+            clauses.append(
+                "NOT EXISTS (SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
+                " WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active')"
+            )
+        if session_id:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM ctx_evidence ev JOIN ctx_agent_report_summaries s ON s.material_id = ev.material_id"
+                " WHERE ev.fact_id = f.id AND ev.role = 'supports' AND s.session_id = ?)"
+            )
+            args.append(session_id)
+        sens_clause = "AND f.sensitivity = 'normal'" if sensitivity == "normal" else ""
+        rows = self.ctx.repo.q(
+            f"""
+            SELECT f.id, f.type, f.statement, f.event_at, f.due_at
+            FROM ctx_facts f
+            WHERE f.state = 'confirmed'
+              AND f.type IN ('todo', 'commitment', 'appointment')
+              {sens_clause}
+              AND ({' OR '.join(clauses)})
+            ORDER BY f.event_at DESC, f.id DESC
+            LIMIT 25
+            """,
+            tuple(args),
+        )
+        return {int(row["id"]): row for row in rows}
+
+    @staticmethod
+    def _format_open_todos(open_todos: dict[int, Any]) -> str:
+        if not open_todos:
+            return ""
+        lines = [
+            "已有未完成待办（若本条材料明确表明其中某项已完成、解决或取消，返回 resolves_fact_ids 数组列出对应数字ID）:"
+        ]
+        for row in open_todos.values():
+            due = f" 截止={row['due_at']}" if row["due_at"] else ""
+            lines.append(f"- [fact_id={row['id']}] ({row['type']}{due}) {row['statement']}")
+        return "\n".join(lines) + "\n\n"
+
+    @staticmethod
+    def _collect_resolved_ids(data: dict[str, Any], allowed: set[int]) -> list[int]:
+        if not allowed:
+            return []
+        found: list[int] = []
+        raw_top = data.get("resolves_fact_ids")
+        if isinstance(raw_top, list):
+            for val in raw_top:
+                if type(val) is int and val in allowed and val not in found:
+                    found.append(val)
+        for item in data.get("items") or ():
+            if not isinstance(item, dict):
+                continue
+            single = item.get("resolves_fact_id")
+            if type(single) is int and single in allowed and single not in found:
+                found.append(single)
+            multi = item.get("resolves_fact_ids")
+            if isinstance(multi, list):
+                for val in multi:
+                    if type(val) is int and val in allowed and val not in found:
+                        found.append(val)
+        return found
+
+    def _material_project_ids(self, m: Any, explicit_proj: dict[str, Any] | None) -> set[int]:
+        pids: set[int] = set()
+        if explicit_proj is not None:
+            pids.add(int(explicit_proj["id"]))
+        for it in json.loads(m["reported_items"]):
+            for ref in it.get("entities") or ():
+                if isinstance(ref, dict) and ref.get("kind") == "project" and type(ref.get("id")) is int:
+                    pids.add(int(ref["id"]))
+        return pids
+
     def _extract(
         self, m: Any, body: str, system_prompt: str, known_block: str, reported: list[dict],
         explicit_project: dict[str, Any] | None = None,
         preserved_facts: list[Any] = (),
         rejected_facts: list[Any] = (),
+        open_todos: dict[int, Any] | None = None,
     ) -> dict:
         if reported:
             system_prompt += (
@@ -526,6 +614,7 @@ class ContextOrganizer:
                 for row in rejected_facts:
                     lines.append(f"- [用户已驳回] ({row['type']}) {row['statement']}")
             preserved_block = "\n".join(lines) + "\n\n"
+        open_todos_block = self._format_open_todos(open_todos or {})
         source = {"type": m["source_type"], "client": m["source_client"]}
         if "source_id" in m.keys() and m["source_id"] is not None:
             source.update(id=m["source_id"], label=m["label"])
@@ -539,7 +628,7 @@ class ContextOrganizer:
                 {
                     "role": "user",
                     "content": (
-                        f"{known_block}{proj_line}{preserved_block}材料发生时间: {m['occurred_at']}\n"
+                        f"{known_block}{proj_line}{preserved_block}{open_todos_block}材料发生时间: {m['occurred_at']}\n"
                         f"来源: {json.dumps(source, ensure_ascii=False)}\n\n{body}"
                     ),
                 },
@@ -586,13 +675,24 @@ class ContextOrganizer:
             "逐条独立提取，不跨材料引用，snippet 必须逐字出自本条 body。"
             "若有会话，为每条返回 conversation 对象含 topic、summary 和逐字 snippet。摘要区分我的要求和 Agent 进展。"
             "summary 用资料语言写一至两句，不含结构标签、内部编号或权限。不把请求写成完成。"
-            '返回 {"results":[{"material_id":整数,"items":[],"conversation":可选对象}]}。'
+            '返回 {"results":[{"material_id":整数,"items":[],"conversation":可选对象,"resolves_fact_ids":[可选整数ID]}]}。'
             "各材料即使无事实也必须返回。独立对话可附 conversation，含 topic、summary、原文 snippet。"
+            "若附带已有未完成待办且本批某条材料明确表明其中某项已完成/解决/取消，在该条结果返回 resolves_fact_ids。"
+            "同批后续材料已表明完成的旧指令不再新建未完成 todo。"
         )
         known, project_ids = self._known_entities_block()
         budget = window - output - len((prompt + known).encode()) - 512
         for group in groups.values():
             batch, size = [], 0
+            group_open_todos: dict[int, Any] = {}
+            if group:
+                scope_pids: set[int] = set()
+                for row in group:
+                    scope_pids.update(self._material_project_ids(row, explicit_projects.get(int(row["id"]))))
+                group_open_todos = self._open_todos_for_scope(
+                    scope_pids, group[0]["session_id"] or "", group[0]["sensitivity"],
+                )
+            todos_text = self._format_open_todos(group_open_todos)
             for m in sorted(group, key=lambda row: (row["occurred_at"], row["id"])):
                 packet = {"material_id": m["id"], "body": m["body"], "occurred_at": m["occurred_at"],
                           "reported": json.loads(m["reported_items"]),
@@ -601,19 +701,19 @@ class ContextOrganizer:
                 if explicit_proj is not None:
                     packet["project"] = {"id": explicit_proj["id"], "name": explicit_proj["name"]}
                 cost = len(json.dumps(packet, ensure_ascii=False).encode()) + 16
-                if size + cost > budget or len(batch) >= min(12, output // 1024):
-                    self._batch_request(prompt, known, batch, prepared)
+                if size + cost > budget - len(todos_text.encode()) or len(batch) >= min(12, output // 1024):
+                    self._batch_request(prompt, known + todos_text, batch, prepared, set(group_open_todos))
                     batch, size = [], 0
-                if cost <= budget:
+                if cost <= budget - len(todos_text.encode()):
                     batch.append(packet)
                     size += cost
-            self._batch_request(prompt, known, batch, prepared)
+            self._batch_request(prompt, known + todos_text, batch, prepared, set(group_open_todos))
         for result in prepared.values():
             if isinstance(result, dict):
                 result["known_projects"] = project_ids
         return prepared
 
-    def _batch_request(self, prompt, known, batch, prepared):
+    def _batch_request(self, prompt, known, batch, prepared, open_todo_ids=None):
         if len(batch) < 2 or self.probe_at:
             return
         try:
@@ -650,7 +750,11 @@ class ContextOrganizer:
             if sources and any(not any(self._reported_source(it, sources) is source and
                                        it["snippet"] in source["hint"] for it in items) for source in sources):
                 continue
-            prepared[mid] = {"items": items, "conversation": matches[0].get("conversation")}
+            prepared[mid] = {
+                "items": items,
+                "conversation": matches[0].get("conversation"),
+                "resolves_fact_ids": self._collect_resolved_ids(matches[0], open_todo_ids or set()),
+            }
         self.ctx.store.set_status("organizer_model", "ok")
 
     def _organize(self, m: Any, prepared=None) -> None:
@@ -728,7 +832,17 @@ class ContextOrganizer:
         mat_project_ref = self._explicit_material_project(m)
         mergeable_facts, rejected_facts = self._preserved_material_facts(int(m["id"]))
         preserved_list = list(mergeable_facts.values())
+        session_id = m["session_id"] if "session_id" in m.keys() and m["session_id"] else ""
+        if not session_id and m["source_type"] == "agent":
+            meta_row = self.ctx.repo.one(
+                "SELECT session_id FROM ctx_agent_report_summaries WHERE material_id = ?", (m["id"],),
+            )
+            session_id = meta_row["session_id"] if meta_row and meta_row["session_id"] else ""
+        open_todos = self._open_todos_for_scope(
+            self._material_project_ids(m, mat_project_ref), session_id, m["sensitivity"],
+        )
         items, alias_proposals = [], []
+        resolved_ids: list[int] = []
         conversations: list[tuple[str, str, str]] = []
         for batch_body, sources in batches:
             data = (
@@ -738,8 +852,12 @@ class ContextOrganizer:
                     explicit_project=mat_project_ref,
                     preserved_facts=preserved_list,
                     rejected_facts=rejected_facts,
+                    open_todos=open_todos,
                 )
             )
+            for rid in self._collect_resolved_ids(data, set(open_todos)):
+                if rid not in resolved_ids:
+                    resolved_ids.append(rid)
             candidate = data.get("conversation")
             if (infer_session or (prepared is not None and m["session_id"])) and isinstance(candidate, dict):
                 topic, summary, snippet = (candidate.get(key) for key in ("topic", "summary", "snippet"))
@@ -996,6 +1114,30 @@ class ContextOrganizer:
                         self.ctx.repo.add_alias(c, eid, al, origin="organizer", confirmed=False)
             for eid, related in sorted(pairs):
                 reconcile_reported_project(c, self.ctx, self.principal, eid, related, now)
+            for fid in resolved_ids:
+                row = self.ctx.repo.fact(fid)
+                if row is None or row["state"] != "confirmed" or row["type"] not in ("todo", "commitment", "appointment"):
+                    continue
+                if m["sensitivity"] == "normal" and row["sensitivity"] != "normal":
+                    continue
+                if granted is not None:
+                    cat = FACT_TYPE_CATEGORY[row["type"]]
+                    if f"{cat}:write" not in granted or (
+                        row["sensitivity"] == "sensitive" and "sensitive:write" not in granted
+                    ):
+                        continue
+                # Old backfilled materials must never close newer todos or undo later human edits/reopens.
+                if row["event_at"] and row["event_at"] > m["occurred_at"]:
+                    continue
+                if c.execute(
+                    "SELECT 1 FROM ctx_changes WHERE fact_id = ? AND actor <> ? AND from_state IS NOT NULL AND at > ? LIMIT 1",
+                    (fid, ORGANIZER_NAME, m["occurred_at"]),
+                ).fetchone():
+                    continue
+                self.ctx.repo.transition(
+                    c, fid, "done", actor=ORGANIZER_NAME, now=now,
+                    can_confirm=True, note=f"resolved_by_material:{m['id']}",
+                )
             for prop in alias_proposals:
                 if not isinstance(prop, dict):
                     continue

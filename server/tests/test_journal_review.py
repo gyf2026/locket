@@ -11,6 +11,7 @@ from locket_server.context.review import (
     reject_selected,
     review_queue,
 )
+from locket_server.store import Principal
 from locket_server.summarize import Summarizer
 
 from test_context_organizer import A, FakeChat, svc
@@ -477,3 +478,87 @@ def test_keepalive_probe_skipped_and_auto_decide_triage(svc):
     remaining_ids = {f["id"] for f in review_queue(svc, owner)["facts"]}
     assert sens_id in remaining_ids
     assert noise_id not in remaining_ids and todo_id not in remaining_ids
+
+
+def test_journal_project_overview_todo_sync_and_scheduled_grouping(svc):
+    from locket_server import journal_browse, journal_projects
+    from locket_server.service import MemoryService
+
+    ms = MemoryService(svc.store, TZ)
+    ms.context = svc
+    owner = Principal("owner", frozenset({"owner"}))
+
+    # Project overview & preview prefer occurred_at and skip routine keepalive noise over newer received_at.
+    with svc.store._tx() as c:
+        pid = svc.repo.create_entity(c, kind="project", name="Gateway", now=NOW)
+        m1, _ = svc.repo.insert_material(
+            c, source_type="agent", source_client="deepseek-harness", token_name="deepseek-harness",
+            occurred_at=NOW - timedelta(days=2), received_at=NOW, sensitivity="normal",
+            body="完成 magpie 适配验证", organize_pending=False,
+        )
+        m2, _ = svc.repo.insert_material(
+            c, source_type="agent", source_client="deepseek-harness", token_name="deepseek-harness",
+            occurred_at=NOW - timedelta(days=1), received_at=NOW, sensitivity="normal",
+            body="已创建每5小时桥 Hydrogen 保活探测自动任务（DSH schedule）。", organize_pending=False,
+        )
+        common = dict(
+            topic_key="", due_at=None, received_at=NOW, state="confirmed", origin="user_stated",
+            sensitivity="normal", supersedes=None, conflict_of=None, owner_token="owner",
+            source_client="deepseek-harness", organized=True, now=NOW, actor="owner",
+        )
+        svc.repo.insert_fact(c, type="progress", statement="完成 magpie 适配验证",
+                             event_at=NOW - timedelta(days=2), entity_ids=[pid], material_id=m1, **common)
+        svc.repo.insert_fact(c, type="progress", statement="已创建每5小时桥 Hydrogen 保活探测自动任务（DSH schedule）。",
+                             event_at=NOW - timedelta(days=1), entity_ids=[pid], material_id=m2, **common)
+        todo_id = svc.repo.insert_fact(c, type="todo", statement="检查证书续期",
+                                       event_at=NOW, entity_ids=[], material_id=None, **common)
+        svc.repo.transition(c, todo_id, "done", actor="owner", now=NOW, can_confirm=True)
+    detail = journal_projects.detail(ms, owner, f"entity:{pid}", 10, 0)
+    assert detail["overview"]["total_items"] == 2
+    assert "magpie" in detail["clients"][0]["summary"]
+
+    # Timeline ?kind=todo hides done items unless include_done=True.
+    open_tl = journal_browse.timeline(
+        ms, owner, 20, 0, date="", query="", kind="todo", topic="", person="", source="", recordings=False,
+    )
+    assert not any(it["id"] == f"f:{todo_id}" for it in open_tl["items"])
+    all_tl = journal_browse.timeline(
+        ms, owner, 20, 0, date="", query="", kind="todo", topic="", person="", source="", recordings=False,
+        include_done=True,
+    )
+    matched = [it for it in all_tl["items"] if it["id"] == f"f:{todo_id}"]
+    assert len(matched) == 1 and matched[0]["fact_state"] == "done"
+
+    # Scheduled runs with different session_ids but the same title aggregate under kind=scheduled and split out of dialogues.
+    for i in range(2):
+        svc.report(
+            A,
+            turn={"source": "structured", "trigger": "scheduled", "user": "定时同步", "reply": f"PING-OK status_code_expected_200; prompt_tokens={i}"},
+            report_kind="conversation",
+            session_id=f"sync-{i}",
+            session_title="Locket 定时同步补报",
+            occurred_at=(NOW - timedelta(hours=i + 1)).isoformat(),
+        )
+    svc.report(
+        A,
+        turn={"source": "original", "user": "帮我看看布局", "reply": "好的"},
+        report_kind="conversation",
+        session_id="chat-1",
+        session_title="讨论网页布局",
+        occurred_at=NOW.isoformat(),
+    )
+    sched = journal_browse.agent_index(ms, owner, 20, 0, agent="", kind="scheduled", topic=None)
+    assert len(sched["items"]) == 1 and sched["items"][0]["run_count"] == 2
+    assert sched["items"][0]["state"] == "done" and bool(sched["items"][0]["summary"])
+    assert all(c["title"] != "Locket 定时同步补报" for c in journal_browse.dialogue_candidates(ms.store, A.name))
+    dlgs = journal_browse.agent_index(ms, owner, 20, 0, agent="", kind="dialogue", topic=None, exclude_projects=True)
+    assert all(it["title"] != "Locket 定时同步补报" for it in dlgs["items"])
+    tl_dlg = journal_browse.timeline(
+        ms, owner, 20, 0, date="", query="", kind="dialogue", topic="", person="", source="", recordings=False,
+    )
+    assert all(it["kind"] == "dialogue" for it in tl_dlg["items"])
+    tl_sched = journal_browse.timeline(
+        ms, owner, 20, 0, date="", query="", kind="scheduled", topic="", person="", source="", recordings=False,
+    )
+    assert tl_sched["items"] and all(it["kind"] == "scheduled" for it in tl_sched["items"])
+    assert all(bool(it["body"]) for it in tl_sched["items"])

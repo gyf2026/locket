@@ -12,6 +12,7 @@ export type JournalView =
   | "projects"
   | "conversations"
   | "dialogues"
+  | "scheduled"
   | "people"
   | "review"
   | "organize"
@@ -37,6 +38,7 @@ export type JournalNavKey =
   | "todos"
   | "projects"
   | "dialogues"
+  | "scheduled"
   | "conversations"
   | "people"
   | "review"
@@ -66,6 +68,7 @@ const JOURNAL_VIEWS = new Set<string>([
   "projects",
   "conversations",
   "dialogues",
+  "scheduled",
   "people",
   "review",
   "organize",
@@ -289,6 +292,7 @@ export const JOURNAL_NAV_HASH: Record<JournalNavKey, string> = {
   todos: "#/journal/todos",
   projects: "#/journal/projects",
   dialogues: "#/journal/dialogues",
+  scheduled: "#/journal/scheduled",
   conversations: "#/journal/conversations",
   people: "#/journal/people",
   review: "#/journal/review",
@@ -346,12 +350,12 @@ export function journalDetailIdentity(route: ParsedRoute): string | null {
     if (topic !== null) return `agents:${agent}:${route.params.get("kind") ?? ""}:${topic}`;
     return `agents:${agent}`;
   }
-  if (route.view === "dialogues") {
+  if (route.view === "dialogues" || route.view === "scheduled") {
     const agent = route.params.get("agent");
     if (!agent) return null;
     const topic = route.params.get("topic");
-    if (topic !== null) return `dialogues:${agent}:${topic}`;
-    return `dialogues:${agent}`;
+    if (topic !== null) return `${route.view}:${agent}:${topic}`;
+    return `${route.view}:${agent}`;
   }
   if (route.view === "timeline") {
     if (["manage", "enroll", "failures"].some((k) => route.params.get(k) === "1")) {
@@ -392,7 +396,7 @@ export function classifyJournalTransition(
   }
 
   if (
-    (from.view === "agents" || from.view === "dialogues") &&
+    (from.view === "agents" || from.view === "dialogues" || from.view === "scheduled") &&
     from.view === to.view &&
     from.params.get("topic") !== null &&
     to.params.get("topic") === null

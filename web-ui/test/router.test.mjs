@@ -103,6 +103,8 @@ test("journal sidebar anchor resolves natural keys, valid nav overrides and igno
   assert.equal(activeJournalNavKey(parseHash("#/journal/timeline?section=transcript")), "transcript");
   assert.equal(activeJournalNavKey(parseHash("#/journal/agents?agent=codex")), "agents");
   assert.equal(activeJournalNavKey(parseHash("#/journal/dialogues?agent=codex&topic=t1")), "dialogues");
+  assert.equal(activeJournalNavKey(parseHash("#/journal/scheduled")), "scheduled");
+  assert.equal(activeJournalNavKey(parseHash("#/journal/scheduled?agent=codex&topic=sync")), "scheduled");
   assert.equal(activeJournalNavKey(parseHash("#/journal/projects?id=entity:1")), "projects");
   assert.equal(activeJournalNavKey(parseHash("#/journal/conversations")), "conversations");
   assert.equal(activeJournalNavKey(parseHash("#/journal/context?tab=facts")), null);

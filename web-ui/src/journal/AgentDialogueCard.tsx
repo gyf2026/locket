@@ -6,8 +6,8 @@ import { Card } from "../components/Card";
 import { useI18n } from "../i18n";
 import { useJournalNav } from "./JournalNavContext";
 
-export function dialogueHash(agent: string, topic: string): string {
-  return `#/journal/dialogues?${new URLSearchParams({ agent, topic })}`;
+export function dialogueHash(agent: string, topic: string, kind: "dialogue" | "scheduled" = "dialogue"): string {
+  return `#/journal/${kind === "scheduled" ? "scheduled" : "dialogues"}?${new URLSearchParams({ agent, topic })}`;
 }
 
 export function AgentSummary({ summary, state }: { summary?: string; state?: string }) {
@@ -19,16 +19,18 @@ export function AgentSummary({ summary, state }: { summary?: string; state?: str
   </p>;
 }
 
-export function AgentDialogueCard({ id, agent, source, topic, title, summary, state, time, projects = [], children }: {
+export function AgentDialogueCard({ id, agent, source, topic, title, summary, state, time, projects = [], kind = "dialogue", children }: {
   children?: ReactNode;
   id: string; agent: string; source: string; topic: string; title: string; summary?: string; state?: string; time?: string;
   projects?: { id: string; name: string }[];
+  kind?: "dialogue" | "scheduled";
 }) {
   const { t } = useI18n();
   const { drillHref } = useJournalNav();
-  return <Card title={<a href={drillHref(dialogueHash(agent, topic))}
+  const isScheduled = kind === "scheduled";
+  return <Card title={<a href={drillHref(dialogueHash(agent, topic, kind))}
     className="wrap-anywhere text-[var(--accent-fg)] hover:underline">
-    <Badge tone={memoryTone("dialogue")}>{t("Agent 对话")}</Badge> · {source} · {title || t("未命名会话")}
+    <Badge tone={memoryTone(isScheduled ? "scheduled" : "dialogue")}>{t(isScheduled ? "定时任务" : "Agent 对话")}</Badge> · {source} · {title || t(isScheduled ? "定时任务" : "未命名会话")}
   </a>} subtitle={time} actions={<>
     {projects.map((project) => (
       <a key={project.id} href={drillHref(`${PROJECTS_HASH}?${new URLSearchParams({ id: project.id })}`)}

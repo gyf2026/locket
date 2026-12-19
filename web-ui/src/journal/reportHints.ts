@@ -19,7 +19,7 @@ export function reportHints(text: string, reply?: unknown) {
     if (/^[{\[]|"turn"\s*:/.test(content)) return null;
     const statement = content.replace(/（涉及:[^（）]*）$/u, "").trim();
     if (type === "progress" && typeof reply === "string" && statement === reply.trim()) continue;
-    hints.push({ type, content });
+    hints.push({ type, content: statement });
   }
   return hints;
 }

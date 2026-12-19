@@ -90,6 +90,7 @@ export function TaskPanel({
     setBusy((prev) => new Set(prev).add(item.id));
     try {
       await apiPost("/api/admin/journal/tasks/toggle", { id: item.id, done: !done && !restore });
+      window.dispatchEvent(new Event("locket:task-changed"));
       const completed = status === "open" && !restore && desktop;
       if (completed && row?.isConnected && window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
         row.classList.add("lk-task-finished");
@@ -110,6 +111,7 @@ export function TaskPanel({
           void apiPost("/api/admin/journal/tasks/toggle", { id: item.id, done: false })
             .then(() => {
               window.dispatchEvent(new Event("locket:task-restored"));
+              window.dispatchEvent(new Event("locket:task-changed"));
               toast(t("已重新打开"));
             })
             .catch(showError);

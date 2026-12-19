@@ -34,6 +34,7 @@ type FeedEntry = {
   projects?: Collection[];
   memory?: MemoryItem;
   dialogue?: { progress_ids?: string[]; topic: string; title: string; state: string };
+  fact_state?: string;
 };
 
 function ProjectTags({ projects }: { projects: Collection[] }) {
@@ -69,8 +70,8 @@ function CollectionHeading({ agent, projects = [], source }: {
 }
 const LIMIT = 30;
 const kinds = [
-  ["", "全部类型"], ["project", "项目"], ["dialogue", "对话"], ["recording", "录音记忆"],
-  ["todo", "待办"], ["person", "人物"], ["note", "手记"], ["agent", "Agent 上报"],
+  ["", "全部类型"], ["project", "项目"], ["dialogue", "对话"], ["scheduled", "定时任务"],
+  ["recording", "录音记忆"], ["todo", "待办"], ["person", "人物"], ["note", "手记"], ["agent", "Agent 上报"],
 ];
 
 export function TimelineRail<T extends { id: string; occurred_at: string }>({
@@ -78,16 +79,17 @@ export function TimelineRail<T extends { id: string; occurred_at: string }>({
 }: { entries: T[]; render: (entry: T) => ReactNode }) {
   const { lang } = useI18n();
   const dayLabel = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en-US", { dateStyle: "full", timeZone: "UTC" });
-  return <ol className="m-0 list-none border-l border-[var(--border-hairline)] p-0 pl-4 sm:pl-6">
+  return <ol className="m-0 list-none border-l border-[var(--border-hairline)] p-0 pl-4 sm:pl-5">
     {entries.map((entry, index) => {
       const date = entry.occurred_at.slice(0, 10);
       const newDay = date !== entries[index - 1]?.occurred_at.slice(0, 10);
-      return <li key={entry.id} className="relative pb-4">
-        {newDay && <h2 className="mb-3 text-sm font-semibold">
-          {dayLabel.format(new Date(`${date}T12:00:00Z`))}
+      const formattedDay = dayLabel.format(new Date(`${date}T12:00:00Z`)).replace(/日星期/, "日 星期");
+      return <li key={entry.id} className="relative pb-3">
+        {newDay && <h2 className="mb-2 mt-1 text-sm font-semibold text-[var(--text-primary)]">
+          {formattedDay}
         </h2>}
         <time dateTime={entry.occurred_at}
-          className="relative mb-1.5 block font-mono text-xs tabular-nums text-[var(--text-muted)] before:absolute before:-left-[21px] before:top-1 before:h-2 before:w-2 before:rounded-full before:bg-[var(--accent)] sm:before:-left-[29px]">
+          className="relative -ml-4 mb-1 inline-flex items-center rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--text-muted)] sm:-ml-5">
           {entry.occurred_at.slice(11, 16)}
         </time>
         {render(entry)}
@@ -114,8 +116,15 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
   const [failed, setFailed] = useState(false);
   const [loadMoreFailed, setLoadMoreFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [taskVersion, setTaskVersion] = useState(0);
   const [sources, setSources] = useState<{ name: string; alias?: string }[]>([]);
   const [uploadOpen, setUploadOpen] = useState(false);
+
+  useEffect(() => {
+    const refresh = () => setTaskVersion((n) => n + 1);
+    window.addEventListener("locket:task-changed", refresh);
+    return () => window.removeEventListener("locket:task-changed", refresh);
+  }, []);
 
   useEffect(() => {
     setOffset(0);
@@ -161,7 +170,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
       })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
-  }, [active, attempt, filterKey, recordingMode, refreshSignal, offset]);
+  }, [active, attempt, filterKey, recordingMode, refreshSignal, offset, taskVersion]);
 
   useEffect(() => {
     if (!recordingMode || !active) return;
@@ -179,7 +188,8 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
   const visible = page?.key === filterKey ? page.items.filter((entry) => searching || !isHidden(journalEntryId(entry.id))) : [];
   const { items, groups } = groupTimelineProgress(visible);
   const title = view === "conversations" ? t("声音转写") : recordingMode ? t("录音来源") : t("按时间线");
-  const hasFilters = ["q", "date", "source", "kind", "topic", "person"].some((key) => params.has(key));
+  const hasFilters = ["q", "date", "source", "kind", "topic", "person", "include_done"].some((key) => params.has(key));
+  const includeDone = params.get("include_done") === "1";
   const showFilterChips = !recordingMode || params.has("topic") || params.has("person");
 
   function manageDay(day: string, device = source) {
@@ -219,7 +229,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
         </select>
       </label>}
       <Button type="submit" variant="primary">{t("搜索")}</Button>
-      {hasFilters && <Button onClick={() => setFilters({ q: "", date: "", source: "", kind: "", topic: "", person: "" })}>{t("清除筛选")}</Button>}
+      {hasFilters && <Button onClick={() => setFilters({ q: "", date: "", source: "", kind: "", topic: "", person: "", include_done: "" })}>{t("清除筛选")}</Button>}
     </form>
     {showFilterChips && <div className="flex flex-wrap items-center gap-2">
       {["topic", "person"].map((key) => {
@@ -231,10 +241,16 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
       {!recordingMode && kinds.map(([key, label]) => {
         const activeKind = params.get("kind") ?? "";
         return <Button size="sm" key={`kind:${key}`} variant={activeKind === key ? "primary" : "ghost"}
-          aria-pressed={activeKind === key} onClick={() => setFilters({ kind: key })}>
+          aria-pressed={activeKind === key} onClick={() => setFilters({ kind: key, ...(key === "todo" ? {} : { include_done: "" }) })}>
           {key ? <Badge tone={memoryTone(key)}>{t(label)}</Badge> : t(label)}
         </Button>;
       })}
+      {!recordingMode && params.get("kind") === "todo" && (
+        <Button size="sm" variant={includeDone ? "primary" : "ghost"} aria-pressed={includeDone}
+          onClick={() => setFilters({ include_done: includeDone ? "" : "1" })}>
+          {t("含已完成")}
+        </Button>
+      )}
     </div>}
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
       {t("时间线加载失败。")}
@@ -246,6 +262,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
         if (entry.dialogue && entry.agent) return <AgentDialogueCard
           id={visibilityId} agent={entry.agent.id} source={entry.agent.name} topic={entry.dialogue.topic}
           title={entry.dialogue.title} summary={entry.body} state={entry.dialogue.state}
+          kind={entry.kind === "scheduled" ? "scheduled" : "dialogue"}
           projects={entry.projects}>
           {progress && <details className="mt-3 border-t border-[var(--border-hairline)] pt-2 text-sm">
             <summary className="cursor-pointer text-[var(--accent-fg)]">{t("关联项目进展（{0}）", progress.length)}</summary>
@@ -290,14 +307,18 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
             setPage((previous) => previous ? { ...previous, items: previous.items.filter((entry) => entry.memory?.id !== item.id && entry.id !== item.id) } : previous);
             setAttempt((n) => n + 1);
           }} />;
+        const isDoneTodo = entry.kind === "todo" && entry.fact_state === "done";
         return <Card title={heading} subtitle={heading ? undefined : entry.source}
           actions={<>
+            {isDoneTodo && <Badge tone="ok">{t("已完成")}</Badge>}
             {projects.length > 0
               ? <ProjectTags projects={projects} />
               : <Badge tone={memoryTone(entry.kind)}>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>}
             <HideMemoryButton id={visibilityId} label={entry.body || entry.source || t("记忆")} />
           </>}>
-          <AgentSummary summary={entry.body} />
+          <div className={isDoneTodo ? "line-through text-[var(--text-muted)]" : ""}>
+            <AgentSummary summary={entry.body} />
+          </div>
           {entry.id.startsWith("f:") && <FactEvidenceInline factId={Number(entry.id.slice(2))} />}
         </Card>;
       }} />}

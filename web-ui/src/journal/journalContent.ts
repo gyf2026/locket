@@ -71,6 +71,7 @@ const memoryTones: Record<string, BadgeTone> = {
   recording: "recording",
   project: "cloud",
   dialogue: "dialogue",
+  scheduled: "local",
   todo: "warn",
   person: "person",
   note: "neutral",

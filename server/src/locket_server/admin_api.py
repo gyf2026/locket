@@ -411,6 +411,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             s, p, min(limit, 100), offset, date=_str(b, "date") or "", query=(_str(b, "q") or "")[:200],
             kind=_str(b, "kind") or "", topic=_str(b, "topic") or "", person=_str(b, "person") or "",
             source=_str(b, "source") or "", recordings=_str(b, "recordings") == "1",
+            include_done=_str(b, "include_done") == "1",
         )
 
     def journal_agents(p: Principal, b: dict[str, Any]) -> dict[str, Any]:

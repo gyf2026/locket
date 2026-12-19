@@ -846,5 +846,15 @@ export const JOURNAL_UI: Record<string, string> = {
   "涉及敏感信息，需你确认后收录": "Contains sensitive information; confirm before saving",
   "涉及人物识别或关系推断，请确认是否正确": "Involves a person or relationship inference; please verify",
   "不确定是否需要记入你的待办或承诺": "Uncertain whether this should be added to your to-dos or commitments",
-  "置信度偏低，请确认是否收录": "Low confidence; please confirm whether to keep"
+  "置信度偏低，请确认是否收录": "Low confidence; please confirm whether to keep",
+  "项目概览": "Project overview",
+  "共 {0} 条记录": "{0} record(s)",
+  "最近发生于 {0}": "Latest: {0}",
+  "筛选本页记录": "Filter records on this page",
+  "含已完成": "Include done",
+  "定时任务": "Scheduled tasks",
+  "暂无定时任务": "No scheduled tasks",
+  "共 {0} 次": "{0} run(s)",
+  "摘要": "Summary",
+  "整理": "Digest"
 };

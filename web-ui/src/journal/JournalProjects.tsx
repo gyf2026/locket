@@ -1,6 +1,6 @@
 import { TurnReading } from "./TurnReading";
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, FolderGit2, GitMerge, GripVertical, Pencil, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, FolderGit2, GitMerge, GripVertical, Pencil, RefreshCw } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -53,9 +53,19 @@ interface ProjectClients {
   clients: Report[];
 }
 
+interface ProjectOverview {
+  total_items: number;
+  first_occurred_at: string | null;
+  last_occurred_at: string | null;
+  goal?: string;
+  stage?: string;
+  description?: string;
+}
+
 interface ProjectDetail extends ProjectClients {
   items: Report[];
   has_more: boolean;
+  overview?: ProjectOverview;
 }
 
 interface MergePreview {
@@ -71,29 +81,62 @@ const projectHash = (id: string) => `${PROJECTS_HASH}?${new URLSearchParams({ id
 const reportKey = (report: { id: string; memory_id: string | null }) =>
   report.memory_id ? journalEntryId(report.memory_id) : report.id;
 
+function normalizeLabel(value: string): string {
+  return value.toLowerCase().replace(/[\s_-]+/g, "");
+}
+
+function cleanProgressHeading(summary: string, body?: string): string {
+  const firstLine = (summary || "").split(/\r?\n/).find((line) => line.trim())?.trim() ?? "";
+  if (!firstLine || /^[{\[]|"turn"\s*:/.test(firstLine)) return "";
+  const cleaned = firstLine
+    .replace(/^\[[a-z]+\]\s+/i, "")
+    .replace(/（涉及:[^（）]*）$/u, "")
+    .trim();
+  if (!cleaned) return "";
+  // Avoid repeating the exact reply text already rendered right beneath in TurnReading.
+  if (body) {
+    const match = /(?:^|\n)\s*(\{\s*"turn"\s*:[\s\S]+)$/.exec(body.trim());
+    if (match) {
+      try {
+        const turn = JSON.parse(match[1]).turn;
+        const reply = typeof turn?.reply === "string" ? turn.reply.trim() : "";
+        if (reply && cleaned === reply) return "";
+      } catch { /* ignore malformed turn */ }
+    }
+  }
+  return cleaned.length > 72 ? `${cleaned.slice(0, 72)}…` : cleaned;
+}
+
 function ClientReports({ clients }: { clients: Report[] }) {
   const { t, lang } = useI18n();
   if (!clients.length) return <p className="m-0 text-sm text-[var(--text-muted)]">{t("暂无 Agent 上报")}</p>;
   return <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
-    {clients.map((item) => <li key={JSON.stringify([item.agent, item.source, item.client])}
-      className="space-y-1.5 py-3 first:pt-0 last:pb-0">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="wrap-anywhere text-sm font-medium">{item.source || item.agent}</span>
-        {item.agent && item.source && item.agent !== item.source && (
-          <span className="wrap-anywhere text-xs text-[var(--text-muted)]">{item.agent}</span>
-        )}
-        {item.client && <Badge>{clientLabel(item.client, t)}</Badge>}
-        {item.state === "disputed" && (
-          <a href="#/journal/review" className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
-            <Badge tone="warn" className="hover:underline">{t("存在冲突 · 去确认")}</Badge>
-          </a>
-        )}
-        {item.state === "pending" && <Badge tone="warn">{t("待整理")}</Badge>}
-        {item.state === "failed" && <Badge tone="bad">{t("整理失败")}</Badge>}
-      </div>
-      <p className="m-0 text-xs text-[var(--text-muted)]">{t("上报于 {0}", fmtTime(item.received_at, lang))}</p>
-      <AgentSummary summary={item.summary} />
-    </li>)}
+    {clients.map((item) => {
+      const displaySource = item.source || item.agent || "";
+      const clientText = item.client ? clientLabel(item.client, t) : "";
+      const duplicateClient = Boolean(clientText && displaySource && normalizeLabel(clientText) === normalizeLabel(displaySource));
+      return <li key={JSON.stringify([item.agent, item.source, item.client])}
+        className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="wrap-anywhere text-sm font-medium">{displaySource}</span>
+          {item.agent && item.source && normalizeLabel(item.agent) !== normalizeLabel(item.source) && (
+            <span className="wrap-anywhere text-xs text-[var(--text-muted)]">{item.agent}</span>
+          )}
+          {clientText && !duplicateClient && <Badge>{clientText}</Badge>}
+          {item.state === "disputed" && (
+            <a href="#/journal/review" className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+              <Badge tone="warn" className="hover:underline">{t("存在冲突 · 去确认")}</Badge>
+            </a>
+          )}
+          {item.state === "pending" && <Badge tone="warn">{t("待整理")}</Badge>}
+          {item.state === "failed" && <Badge tone="bad">{t("整理失败")}</Badge>}
+          <span className="ml-auto text-xs text-[var(--text-muted)]">
+            {t("最近发生于 {0}", fmtTime(item.occurred_at || item.received_at, lang))}
+          </span>
+        </div>
+        <AgentSummary summary={item.summary.replace(/（涉及:[^（）]*）$/u, "").trim()} />
+      </li>;
+    })}
   </ul>;
 }
 
@@ -224,6 +267,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
 }) {
   const { t, lang } = useI18n();
   const { externalNav, drillHref, drillTo, goBack } = useJournalNav();
+  const { showError } = useToast();
   const active = useViewActive();
   const scopedProjectHash = (id: string, extra?: Record<string, string>) =>
     drillHref(`${PROJECTS_HASH}?${new URLSearchParams({ id, ...extra })}`);
@@ -238,6 +282,8 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
   const [renaming, setRenaming] = useState(false);
   const [dragSource, setDragSource] = useState("");
   const [dragTarget, setDragTarget] = useState("");
+  const [filterText, setFilterText] = useState("");
+  const [filterSource, setFilterSource] = useState("");
 
   useEffect(() => {
     if (!active) return;
@@ -268,6 +314,28 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
   }, [active, loading, targetReport, detail]);
   const visible = projects.filter((item) => !isHidden(`project:${item.id}`));
   const timeline = detail?.items.filter((item) => !isHidden(reportKey(item))) ?? [];
+  const sourceOptions = [...new Set(timeline.map((item) => item.source || item.agent || "").filter(Boolean))];
+  const multiAgent = sourceOptions.length > 1 || (detail?.clients.length ?? 0) > 1;
+  const trimmedFilter = filterText.trim().toLowerCase();
+  const filteredTimeline = timeline.filter((item) => {
+    if (filterSource && (item.source || item.agent || "") !== filterSource) return false;
+    if (!trimmedFilter) return true;
+    return `${item.summary || ""} ${item.body || ""} ${item.source || ""}`.toLowerCase().includes(trimmedFilter);
+  });
+
+  async function openDetailMerge() {
+    if (!projectId) return;
+    if (!projects.length) {
+      try {
+        const data = await apiGet<{ items: Project[] }>(PROJECTS_API);
+        setProjects(data.items);
+      } catch (err) {
+        showError(err);
+        return;
+      }
+    }
+    setMerge({ source: projectId, target: "" });
+  }
   function finishMerge(id: string) {
     setMerge(null);
     onChange();
@@ -281,7 +349,9 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
   }
 
   return <div className="space-y-4">
-    <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
+    <header className={projectId
+      ? "flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 px-2 py-2.5 backdrop-blur-sm md:sticky md:top-[var(--lk-topbar-h)] md:z-[calc(var(--lk-z-sticky)-1)] md:-mx-2"
+      : "flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4"}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {projectId && (
           <Button size="sm" variant="ghost" onClick={() => goBack(externalNav ? JOURNAL_NAV_HASH[externalNav] : PROJECTS_HASH)}>
@@ -289,13 +359,26 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
             {t(externalNav ? "返回上一级" : "返回项目列表")}
           </Button>
         )}
-        <h1 className="font-editorial m-0 text-2xl font-semibold">{projectId && detail ? detail.name : t("项目")}</h1>
+        <h1 className={projectId ? "m-0 text-xl font-semibold tracking-tight sm:text-2xl" : "font-editorial m-0 text-2xl font-semibold"}>
+          {projectId && detail ? detail.name : t("项目")}
+        </h1>
       </div>
-      {projectId ? <div className="flex flex-wrap gap-2">
-        {detail && !loading && !failed && <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
-          <Pencil className="h-4 w-4" aria-hidden="true" />{t("重命名项目")}
-        </Button>}
-        {projectId.startsWith("entity:") && <Button size="sm" variant="ghost" onClick={() => drillTo("#/journal/context?tab=handoff&entity_id=" + projectId.slice(7))}>{t("项目交接")}</Button>}
+      {projectId ? <div className="flex flex-wrap gap-1.5">
+        {detail && !loading && !failed && (
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
+              <Pencil className="h-4 w-4" aria-hidden="true" />{t("重命名项目")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => void openDetailMerge()}>
+              <GitMerge className="h-4 w-4" aria-hidden="true" />{t("合并项目")}
+            </Button>
+          </>
+        )}
+        {projectId.startsWith("entity:") && (
+          <Button size="sm" variant="ghost" onClick={() => drillTo("#/journal/context?tab=handoff&entity_id=" + projectId.slice(7))}>
+            <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />{t("项目交接")}
+          </Button>
+        )}
       </div>
         : null}
     </header>
@@ -304,23 +387,67 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
     </Button>}>{t("部分项目内容加载失败")}</Banner>
     : loading ? <SkeletonList />
     : projectId ? detail && <>
-      <Card title={t("Agent 最近上报")}>
-        <ClientReports clients={detail.clients.filter((item) => !isHidden(reportKey(item)))} />
+      <Card title={t("项目概览")} actions={detail.overview ? (
+        <span className="text-xs text-[var(--text-muted)]">{t("共 {0} 条记录", detail.overview.total_items)}</span>
+      ) : undefined}>
+        <div className="space-y-3">
+          {(detail.overview?.goal || detail.overview?.description || detail.overview?.stage) && (
+            <div className="space-y-1 border-b border-[var(--border-hairline)] pb-2.5 text-sm">
+              {detail.overview.stage && <Badge tone="cloud">{detail.overview.stage}</Badge>}
+              {detail.overview.goal && <p className="m-0">{detail.overview.goal}</p>}
+              {detail.overview.description && <p className="m-0 text-[var(--text-muted)]">{detail.overview.description}</p>}
+            </div>
+          )}
+          {detail.overview?.first_occurred_at && detail.overview?.last_occurred_at && (
+            <p className="m-0 text-xs text-[var(--text-muted)]">
+              {fmtTime(detail.overview.first_occurred_at, lang)} — {fmtTime(detail.overview.last_occurred_at, lang)}
+            </p>
+          )}
+          <ClientReports clients={detail.clients.filter((item) => !isHidden(reportKey(item)))} />
+        </div>
       </Card>
+      {(timeline.length > 3 || trimmedFilter || filterSource) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={filterText}
+            onChange={(event) => setFilterText(event.target.value)}
+            placeholder={t("筛选本页记录")}
+            aria-label={t("筛选本页记录")}
+            className="lk-input min-w-44 flex-1 text-sm"
+          />
+          {multiAgent && (
+            <select
+              value={filterSource}
+              onChange={(event) => setFilterSource(event.target.value)}
+              aria-label={t("全部来源")}
+              className="lk-input max-w-48 text-sm"
+            >
+              <option value="">{t("全部来源")}</option>
+              {sourceOptions.map((src) => <option key={src} value={src}>{src}</option>)}
+            </select>
+          )}
+        </div>
+      )}
       {targetReport && !timeline.some(item => item.id === targetReport || item.reports?.includes(targetReport)) &&
         <Banner tone="warn">{lang === "en" ? "This entry is not visible on this page." : "本页未找到该轮记录，可能位于其他页、已隐藏或无权查看。"}</Banner>}
-      {timeline.length ? <TimelineRail entries={timeline} render={(item) => (
-        <Card title={item.source || t("项目")} actions={<>
-          <Badge tone="cloud">{t("项目")}</Badge>
-          {item.memory_id && <Button size="sm" variant="ghost" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}
-          <HideMemoryButton id={reportKey(item)} label={item.source || detail.name} />
-        </>}>
-          <div id={item.id} className={targetReport && (item.reports?.includes(targetReport) || item.id === targetReport) ? "rounded-lg p-2 ring-2 ring-[var(--accent)]" : ""}>
-            <TurnReading body={item.body} summary={item.summary} hideHints />
-            {item.fact_id && <FactEvidenceInline factId={item.fact_id} />}
-          </div>
-        </Card>
-      )} /> : <EmptyState title={t("没有匹配的记录")} />}
+      {filteredTimeline.length ? <TimelineRail entries={filteredTimeline} render={(item) => {
+        const heading = cleanProgressHeading(item.summary, item.body);
+        return (
+          <Card title={heading || undefined} actions={<>
+            {multiAgent && item.source && <Badge tone="agent">{item.source}</Badge>}
+            {item.memory_id && <Button size="sm" variant="ghost" onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</Button>}
+            <HideMemoryButton id={reportKey(item)} label={heading || item.source || detail.name} />
+          </>}>
+            <div id={item.id} className={targetReport && (item.reports?.includes(targetReport) || item.id === targetReport) ? "rounded-lg p-2 ring-2 ring-[var(--accent)]" : ""}>
+              <TurnReading body={item.body} summary={item.summary} hideHints />
+              {item.fact_id && (
+                <FactEvidenceInline factId={item.fact_id} shownBody={item.body} currentProjectId={projectId} />
+              )}
+            </div>
+          </Card>
+        );
+      }} /> : <EmptyState title={t("没有匹配的记录")} />}
       {(page > 0 || detail.has_more) && <div className="flex justify-end gap-2">
         <Button size="sm" disabled={!page} onClick={() => navigateTo(scopedProjectHash(projectId, { page: String(page - 1) }))}>{t("上一页")}</Button>
         <Button size="sm" disabled={!detail.has_more} onClick={() => navigateTo(scopedProjectHash(projectId, { page: String(page + 1) }))}>{t("下一页")}</Button>

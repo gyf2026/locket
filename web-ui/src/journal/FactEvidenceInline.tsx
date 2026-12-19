@@ -67,12 +67,18 @@ export function FactEvidenceInline({
   compact = false,
   open: controlledOpen,
   hideToggle = false,
+  shownBody,
+  currentProjectId,
+  showContextLink = false,
 }: {
   factId: number;
   label?: string;
   compact?: boolean;
   open?: boolean;
   hideToggle?: boolean;
+  shownBody?: string;
+  currentProjectId?: string;
+  showContextLink?: boolean;
 }) {
   const { t, lang } = useI18n();
   const { drillTo } = useJournalNav();
@@ -131,9 +137,13 @@ export function FactEvidenceInline({
     return () => abort.abort();
   }, [open, factId, requestKey, loadedKey]);
 
-  const projectEntities = (fact?.entities ?? []).filter((entity) => entity.kind === "project");
+  const currentEntityId = currentProjectId?.startsWith("entity:") ? Number(currentProjectId.slice(7)) : null;
+  const projectEntities = (fact?.entities ?? []).filter(
+    (entity) => entity.kind === "project" && (currentEntityId === null || entity.id !== currentEntityId),
+  );
   const sourceLabel = (sourceType: string) =>
     sourceType === "voice" ? t("录音来源") : sourceType === "agent" ? t("Agent 来源") : t("手记");
+  const normalizedShownBody = shownBody?.trim() || "";
 
   return (
     <div className={compact ? "mt-1.5" : "mt-2"}>
@@ -182,111 +192,123 @@ export function FactEvidenceInline({
             <div className="space-y-2.5">
               {evidence.map((ev) => {
                 const hints = extractHints(ev.body);
+                const isSameBody = Boolean(normalizedShownBody && ev.body && ev.body.trim() === normalizedShownBody);
+                const metaContent = (
+                  <div className={isSameBody ? "space-y-2 text-xs text-[var(--text-muted)]" : "mt-2 space-y-2"}>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span>#{ev.material_id}</span>
+                      <span>
+                        {sourceLabel(ev.source_type)}
+                        {ev.source_client ? ` · ${ev.source_client}` : ""}
+                      </span>
+                      <span>
+                        {t("发生：")}
+                        {fmtTime(ev.occurred_at, lang)}
+                      </span>
+                      <span>
+                        {t("接收：")}
+                        {fmtTime(ev.received_at, lang)}
+                      </span>
+                      {ev.sensitivity === "sensitive" && <Badge tone="warn">{t("敏感")}</Badge>}
+                      {ev.redacted && <Badge tone="neutral">{t("部分依据已脱敏")}</Badge>}
+                    </div>
+                    {hints.length > 0 && (
+                      <div className="space-y-1 text-[var(--text-primary)]">
+                        {hints.map((hint, idx) => (
+                          <div key={idx} className="flex items-start gap-2">
+                            <span className="mt-0.5 shrink-0 rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--text-muted)]">
+                              {factTypeLabel(hint.type, t)}
+                            </span>
+                            <span className="min-w-0 flex-1">{hint.content}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {projectEntities.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {projectEntities.map((project) => (
+                          <button
+                            key={project.id}
+                            type="button"
+                            onClick={() => drillTo(`${PROJECTS_HASH}?${new URLSearchParams({ id: `entity:${project.id}` })}`)}
+                            className="cursor-pointer border-0 bg-transparent p-0"
+                          >
+                            <Badge tone={memoryTone("project")} className="hover:underline">
+                              {project.name}
+                            </Badge>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {edits.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-medium text-[var(--text-primary)]">
+                          {t("修改历史")}（{edits.length}）
+                        </div>
+                        <ul className="m-0 space-y-1 pl-4">
+                          {edits.map((ed) => (
+                            <li key={ed.id} className="break-words">
+                              <span className="text-[var(--text-primary)]">{ed.actor}</span> · {fmtTime(ed.at, lang)} ·{" "}
+                              <span>
+                                {ed.field === "person_name"
+                                  ? t("人物姓名")
+                                  : ed.field === "statement"
+                                    ? t("事实陈述")
+                                    : ed.field === "due_at"
+                                      ? t("截止时间")
+                                      : ed.field}
+                              </span>{" "}
+                              · {ed.before ?? "∅"} → {ed.after ?? "∅"}
+                              {ed.reason ? `（${ed.reason}）` : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {showContextLink && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => drillTo(factHash(factId))}
+                          className="cursor-pointer border-0 bg-transparent p-0 text-xs text-[var(--accent-fg)] hover:underline"
+                        >
+                          {t("在上下文页打开")}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
                 return (
                   <div
                     key={ev.material_id}
                     className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
                   >
-                    {ev.body ? (
-                      <TurnReading body={ev.body} hideHints />
-                    ) : ev.snippets.length > 0 ? (
-                      <div className="space-y-1.5 text-sm leading-relaxed text-[var(--text-primary)]">
-                        {ev.snippets.map((item, idx) => (
-                          <blockquote
-                            key={`${item.fact_id}-${idx}`}
-                            className="m-0 border-l-2 border-[var(--border-hairline)] pl-3 whitespace-pre-wrap wrap-anywhere"
-                          >
-                            {item.snippet}
-                          </blockquote>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="m-0 text-xs text-[var(--text-muted)]">{t("暂无关联材料")}</p>
+                    {!isSameBody && (
+                      ev.body ? (
+                        <TurnReading body={ev.body} hideHints />
+                      ) : ev.snippets.length > 0 ? (
+                        <div className="space-y-1.5 text-sm leading-relaxed text-[var(--text-primary)]">
+                          {ev.snippets.map((item, idx) => (
+                            <blockquote
+                              key={`${item.fact_id}-${idx}`}
+                              className="m-0 border-l-2 border-[var(--border-hairline)] pl-3 whitespace-pre-wrap wrap-anywhere"
+                            >
+                              {item.snippet}
+                            </blockquote>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="m-0 text-xs text-[var(--text-muted)]">{t("暂无关联材料")}</p>
+                      )
                     )}
-
-                    <details className="border-t border-[var(--border-hairline)] pt-2 text-xs text-[var(--text-muted)]">
-                      <summary className="cursor-pointer select-none font-medium text-[var(--accent-fg)] hover:underline">
-                        {t("更多")}
-                      </summary>
-                      <div className="mt-2 space-y-2">
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                          <span>#{ev.material_id}</span>
-                          <span>
-                            {sourceLabel(ev.source_type)}
-                            {ev.source_client ? ` · ${ev.source_client}` : ""}
-                          </span>
-                          <span>
-                            {t("发生：")}
-                            {fmtTime(ev.occurred_at, lang)}
-                          </span>
-                          <span>
-                            {t("接收：")}
-                            {fmtTime(ev.received_at, lang)}
-                          </span>
-                          {ev.sensitivity === "sensitive" && <Badge tone="warn">{t("敏感")}</Badge>}
-                          {ev.redacted && <Badge tone="neutral">{t("部分依据已脱敏")}</Badge>}
-                        </div>
-                        {hints.length > 0 && (
-                          <div className="space-y-1 text-[var(--text-primary)]">
-                            {hints.map((hint, idx) => (
-                              <div key={idx}>
-                                <b>{factTypeLabel(hint.type, t)}</b>　{hint.content}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        {projectEntities.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {projectEntities.map((project) => (
-                              <button
-                                key={project.id}
-                                type="button"
-                                onClick={() => drillTo(`${PROJECTS_HASH}?${new URLSearchParams({ id: `entity:${project.id}` })}`)}
-                                className="cursor-pointer border-0 bg-transparent p-0"
-                              >
-                                <Badge tone={memoryTone("project")} className="hover:underline">
-                                  {project.name}
-                                </Badge>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {edits.length > 0 && (
-                          <div className="space-y-1">
-                            <div className="font-medium text-[var(--text-primary)]">
-                              {t("修改历史")}（{edits.length}）
-                            </div>
-                            <ul className="m-0 space-y-1 pl-4">
-                              {edits.map((ed) => (
-                                <li key={ed.id} className="break-words">
-                                  <span className="text-[var(--text-primary)]">{ed.actor}</span> · {fmtTime(ed.at, lang)} ·{" "}
-                                  <span>
-                                    {ed.field === "person_name"
-                                      ? t("人物姓名")
-                                      : ed.field === "statement"
-                                        ? t("事实陈述")
-                                        : ed.field === "due_at"
-                                          ? t("截止时间")
-                                          : ed.field}
-                                  </span>{" "}
-                                  · {ed.before ?? "∅"} → {ed.after ?? "∅"}
-                                  {ed.reason ? `（${ed.reason}）` : ""}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() => drillTo(factHash(factId))}
-                            className="cursor-pointer border-0 bg-transparent p-0 text-xs text-[var(--accent-fg)] hover:underline"
-                          >
-                            {t("在上下文页打开")}
-                          </button>
-                        </div>
-                      </div>
-                    </details>
+                    {isSameBody ? metaContent : (
+                      <details className="border-t border-[var(--border-hairline)] pt-2 text-xs text-[var(--text-muted)]">
+                        <summary className="cursor-pointer select-none font-medium text-[var(--accent-fg)] hover:underline">
+                          {t("更多")}
+                        </summary>
+                        {metaContent}
+                      </details>
+                    )}
                   </div>
                 );
               })}
@@ -307,13 +329,15 @@ export function FactEvidenceInline({
                     ))}
                   </ul>
                 )}
-                <button
-                  type="button"
-                  onClick={() => drillTo(factHash(factId))}
-                  className="cursor-pointer border-0 bg-transparent p-0 text-xs text-[var(--accent-fg)] hover:underline"
-                >
-                  {t("在上下文页打开")}
-                </button>
+                {showContextLink && (
+                  <button
+                    type="button"
+                    onClick={() => drillTo(factHash(factId))}
+                    className="cursor-pointer border-0 bg-transparent p-0 text-xs text-[var(--accent-fg)] hover:underline"
+                  >
+                    {t("在上下文页打开")}
+                  </button>
+                )}
               </div>
             </details>
           )}

@@ -152,7 +152,8 @@ export function JournalApp({
         return <ContextView params={r.params} refreshSignal={combinedRefresh} />;
       case "agents":
       case "dialogues":
-        return <AgentMaterialsView key={r.hash} params={r.params} dialoguesOnly={view === "dialogues"}
+      case "scheduled":
+        return <AgentMaterialsView key={r.hash} params={r.params} mode={view}
           refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;
       case "todos":
         return <JournalTodos refreshSignal={combinedRefresh} onOpenMemory={openMemory} />;

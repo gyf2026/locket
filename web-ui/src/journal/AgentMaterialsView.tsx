@@ -1,6 +1,6 @@
 import { TurnReading } from "./TurnReading";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Bot } from "lucide-react";
+import { ArrowLeft, Bot, Clock } from "lucide-react";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -48,7 +48,7 @@ type AgentEntry = {
   id: string;
   agent: string;
   source: string;
-  kind: "project" | "dialogue" | "unclassified";
+  kind: "project" | "dialogue" | "scheduled" | "unclassified";
   topic: string;
   title: string;
   occurred_at: string;
@@ -57,6 +57,7 @@ type AgentEntry = {
   body?: string;
   fact_id?: number;
   memory_id?: string;
+  run_count?: number;
   state: AgentMaterial["state"];
   time_estimated: boolean;
 };
@@ -69,16 +70,20 @@ function agentEntryId(item: AgentEntry): string {
   return journalEntryId(item.kind === "dialogue" ? item.id : item.memory_id || item.id);
 }
 
-const labels = { project: "项目", dialogue: "对话", unclassified: "未归类" };
+const labels = { project: "项目", dialogue: "对话", scheduled: "定时任务", unclassified: "未归类" };
 
-export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialoguesOnly = false }: {
+export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialoguesOnly = false, mode }: {
   params: URLSearchParams; refreshSignal: number; onOpenMemory: OpenMemory; dialoguesOnly?: boolean;
+  mode?: "agents" | "dialogues" | "scheduled";
 }) {
   const { t, lang } = useI18n();
   const { externalNav, drillHref, goBack } = useJournalNav();
   const active = useViewActive();
+  const viewMode = mode ?? (dialoguesOnly ? "dialogues" : "agents");
+  const isDialogues = viewMode === "dialogues";
+  const isScheduled = viewMode === "scheduled";
   const agent = params.get("agent") ?? "";
-  const kind = dialoguesOnly ? "dialogue" : params.get("kind") ?? "";
+  const kind = isDialogues ? "dialogue" : isScheduled ? "scheduled" : params.get("kind") ?? "";
   const topic = params.get("topic");
   const isHistory = topic !== null;
   const [page, setPage] = useState(0);
@@ -90,10 +95,10 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
   function href(nextAgent = "", nextKind = "", nextTopic: string | null = null) {
     const query = new URLSearchParams();
     if (nextAgent) query.set("agent", nextAgent);
-    if (nextKind && !dialoguesOnly) query.set("kind", nextKind);
+    if (nextKind && !isDialogues && !isScheduled) query.set("kind", nextKind);
     if (nextTopic !== null) query.set("topic", nextTopic);
     const qs = query.toString();
-    const raw = `#/journal/${dialoguesOnly ? "dialogues" : "agents"}${qs ? `?${qs}` : ""}`;
+    const raw = `#/journal/${viewMode}${qs ? `?${qs}` : ""}`;
     return nextAgent ? drillHref(raw) : raw;
   }
 
@@ -103,7 +108,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
     const query = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
     if (agent) query.set("agent", agent);
     if (kind) query.set("kind", kind);
-    if (dialoguesOnly && !isHistory) query.set("exclude_projects", "1");
+    if (isDialogues && !isHistory) query.set("exclude_projects", "1");
     if (topic !== null) query.set("topic", topic);
     setLoading(true);
     setFailed(false);
@@ -112,7 +117,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
       .catch(() => { if (!controller.signal.aborted) setFailed(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [active, agent, attempt, dialoguesOnly, isHistory, kind, page, refreshSignal, topic]);
+  }, [active, agent, attempt, isDialogues, isHistory, kind, page, refreshSignal, topic]);
 
   const { isHidden } = useMemoryVisibility();
   const visible = (item: AgentEntry) => !isHidden(agentEntryId(item));
@@ -121,11 +126,11 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
     .filter((group) => group.count > group.items.length || group.items.some(visible))
     .map((group) => ({ ...group, items: group.items.filter(visible) }));
   const first = result?.items?.[0];
-  const rootLabel = t(dialoguesOnly ? "对话" : "Agent 来源");
+  const rootLabel = t(isDialogues ? "对话" : isScheduled ? "定时任务" : "Agent 来源");
   const title = isHistory && first ? first.title || t(first.kind === "dialogue" ? "未命名会话" : labels[first.kind])
     : agent ? first?.source || agent : rootLabel;
 
-  const backFallback = isHistory && !dialoguesOnly
+  const backFallback = isHistory && !isDialogues && !isScheduled
     ? href(agent)
     : externalNav
       ? JOURNAL_NAV_HASH[externalNav]
@@ -150,11 +155,11 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
   return <div className="space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
       <div>
-        {agent && (!externalNav || (isHistory && !dialoguesOnly)) && (
+        {agent && (!externalNav || (isHistory && !isDialogues && !isScheduled)) && (
           <nav className="mb-2 flex flex-wrap items-center gap-2 text-xs text-[var(--accent-fg)]" aria-label={rootLabel}>
             {!externalNav && <a href={href()}>{rootLabel}</a>}
-            {!externalNav && isHistory && !dialoguesOnly && <span aria-hidden="true">/</span>}
-            {isHistory && !dialoguesOnly && <a href={href(agent)}>{first?.source || agent}</a>}
+            {!externalNav && isHistory && !isDialogues && !isScheduled && <span aria-hidden="true">/</span>}
+            {isHistory && !isDialogues && !isScheduled && <a href={href(agent)}>{first?.source || agent}</a>}
           </nav>
         )}
         <div className="flex flex-wrap items-center gap-2">
@@ -168,12 +173,12 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {!agent && !dialoguesOnly && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>}
+        {!agent && !isDialogues && !isScheduled && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>}
       </div>
     </header>
     {loading ? <SkeletonList /> : failed ? <Banner tone="bad" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
       {t("Agent 记录加载失败。")}
-    </Banner> : !(groups.length || items.length) ? <EmptyState title={t(dialoguesOnly ? "暂无对话" : "暂无 Agent 记录")} icon={<Bot />} /> :
+    </Banner> : !(groups.length || items.length) ? <EmptyState title={t(isDialogues ? "暂无对话" : isScheduled ? "暂无定时任务" : "暂无 Agent 记录")} icon={isScheduled ? <Clock /> : <Bot />} /> :
     groups.length ? <div className="space-y-3">
       {groups.map((group) => <Card key={group.agent}
         title={<a href={href(group.agent)} className="hover:underline">{group.source}</a>}
@@ -189,14 +194,35 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
         <HideMemoryButton id={agentEntryId(item)} label={item.title || item.summary || item.source} />
       </>}>
       {item.body ? <TurnReading body={item.body} summary={item.summary} hideHints /> : <AgentSummary summary={item.summary} state={item.state} />}
-      {item.fact_id && <FactEvidenceInline factId={item.fact_id} />}
+      {item.fact_id && <FactEvidenceInline factId={item.fact_id} shownBody={item.body} />}
       {item.memory_id && (
         <div className="mt-2 flex flex-wrap gap-3 text-xs">
           <button type="button" className="text-[var(--accent-fg)]"
             onClick={() => void onOpenMemory(item.memory_id!)}>{t("查看原记录")}</button>
         </div>
       )}
-    </Card>} /> : dialoguesOnly ? <div className="space-y-3">
+    </Card>} /> : isScheduled ? <div className="space-y-3">
+      {items.map((item) => <div key={`${item.agent}/${item.topic}`}
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest("button,a") || window.getSelection()?.toString()) return;
+          navigateTo(href(item.agent, "scheduled", item.topic));
+        }}
+        className="cursor-pointer rounded-xl">
+        <Card
+          title={<a href={href(item.agent, "scheduled", item.topic)} className="flex flex-wrap items-center gap-2 hover:underline">
+            <Clock className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+            <span>{item.title || t("定时任务")}</span>
+          </a>}
+          actions={<>
+            {item.source && <Badge tone="agent">{item.source}</Badge>}
+            {typeof item.run_count === "number" && <Badge>{t("共 {0} 次", item.run_count)}</Badge>}
+            <HideMemoryButton id={agentEntryId(item)} label={item.title || item.source} />
+          </>}>
+          <AgentSummary summary={item.summary} state={item.state} />
+          <p className="m-0 mt-2 text-xs text-[var(--text-muted)]">{fmtTime(item.occurred_at, lang)}</p>
+        </Card>
+      </div>)}
+    </div> : isDialogues ? <div className="space-y-3">
       {items.map((item) => <AgentDialogueCard key={item.id} id={agentEntryId(item)} agent={item.agent} source={item.source}
         topic={item.topic} title={item.title} summary={item.summary} state={item.state}
         time={fmtTime(item.occurred_at, lang)} />)}

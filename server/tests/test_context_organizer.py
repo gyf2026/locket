@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -672,3 +672,57 @@ def test_reorganization_replaces_only_on_success(svc):
     org.chat = FakeChat({"items": [{"type": "progress", "statement": "已完成导入及导出"}]})
     assert org.run_once()["organized"] == 1
     assert [r[0] for r in svc.repo.q("SELECT state FROM ctx_facts ORDER BY id")] == ["superseded", "proposed"]
+
+
+def test_open_todos_injected_and_resolved_with_guards(svc):
+    with svc.store._tx() as c:
+        pid = svc.repo.create_entity(c, kind="project", name="Alpha", now=NOW)
+        other_pid = svc.repo.create_entity(c, kind="project", name="Beta", now=NOW)
+        common = dict(
+            type="todo", topic_key="", due_at=None, received_at=NOW, state="confirmed",
+            origin="user_stated", sensitivity="normal", supersedes=None, conflict_of=None,
+            owner_token="owner", source_client="", material_id=None, organized=True,
+            now=NOW, actor="owner",
+        )
+        t1 = svc.repo.insert_fact(c, statement="升级网关驱动", event_at=NOW - timedelta(days=2), entity_ids=[pid], **common)
+        t_future = svc.repo.insert_fact(c, statement="下周压测", event_at=NOW, entity_ids=[pid], **common)
+        t_other = svc.repo.insert_fact(c, statement="另一项目待办", event_at=NOW - timedelta(days=2), entity_ids=[other_pid], **common)
+        t_reopened = svc.repo.insert_fact(c, statement="人工重开的待办", event_at=NOW - timedelta(days=3), entity_ids=[pid], **common)
+        svc.repo.transition(c, t_reopened, "done", actor="owner", now=NOW - timedelta(days=2), can_confirm=True)
+        svc.repo.transition(c, t_reopened, "confirmed", actor="owner", now=NOW, can_confirm=True)
+
+    svc.report(
+        A,
+        turn={"source": "original", "user": "网关驱动已经升级完成并验证。", "reply": "已完成升级"},
+        report_kind="conversation",
+        entity_id=pid,
+        occurred_at=(NOW - timedelta(days=1)).isoformat(),
+    )
+    chat = FakeChat({
+        "items": [],
+        "resolves_fact_ids": [t1, t_future, t_other, t_reopened],
+    })
+    org = ContextOrganizer(svc, chat)
+    assert org.run_once()["organized"] == 1
+    user_prompt = chat.calls[0][1]["content"]
+    assert f"[fact_id={t1}]" in user_prompt
+    assert f"[fact_id={t_other}]" not in user_prompt
+    assert svc.repo.fact(t1)["state"] == "done"
+    assert svc.repo.fact(t_future)["state"] == "confirmed"
+    assert svc.repo.fact(t_other)["state"] == "confirmed"
+    assert svc.repo.fact(t_reopened)["state"] == "confirmed"
+
+    # Unscoped general todo (no project entity) is also injected and resolved by a later unrelated session.
+    with svc.store._tx() as c:
+        t_general = svc.repo.insert_fact(
+            c, type="todo", statement="给手机续费流量包", topic_key="", event_at=NOW - timedelta(days=2),
+            due_at=None, received_at=NOW, state="confirmed", origin="user_stated", sensitivity="normal",
+            supersedes=None, conflict_of=None, owner_token="owner", source_client="", entity_ids=[],
+            material_id=None, organized=True, now=NOW, actor="owner",
+        )
+    svc.report(A, text="刚才已经把手机流量包续费好了。", occurred_at=NOW.isoformat())
+    chat2 = FakeChat({"items": [], "resolves_fact_ids": [t_general]})
+    org2 = ContextOrganizer(svc, chat2)
+    assert org2.run_once()["organized"] == 1
+    assert f"[fact_id={t_general}]" in chat2.calls[0][1]["content"]
+    assert svc.repo.fact(t_general)["state"] == "done"

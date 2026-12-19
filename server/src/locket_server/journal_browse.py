@@ -16,7 +16,26 @@ if TYPE_CHECKING:
     from .store import Principal, Store
 
 
-DIALOGUE_ROWS = """
+_SCHEDULED_TITLE_KEYWORDS = (
+    "定时同步", "保活探测", "定时任务", "定时巡检", "定时汇总", "schedule", "cron",
+)
+
+
+def _scheduled_title_expr(expr: str) -> str:
+    return "(" + " OR ".join(f"instr(lower({expr}), '{kw}') > 0" for kw in _SCHEDULED_TITLE_KEYWORDS) + ")"
+
+
+_SCHEDULED_BODY_EXPR = (
+    "(instr(m.body, '\"trigger\": \"scheduled\"') > 0 OR instr(m.body, '\"trigger\":\"scheduled\"') > 0)"
+)
+_SCHEDULED_DIALOGUE_EXPR = (
+    f"({_SCHEDULED_BODY_EXPR} OR "
+    + _scheduled_title_expr("COALESCE(NULLIF(s.title_hint, ''), NULLIF(s.topic, ''), c.topic, '')")
+    + ")"
+)
+_SCHEDULED_WORK_EXPR = _scheduled_title_expr("COALESCE(NULLIF(w.title, ''), NULLIF(s.topic, ''), '')")
+
+DIALOGUE_ROWS = f"""
 dialogues AS (
     SELECT 'a:' || m.id AS id,
         COALESCE(NULLIF(m.token_name, ''), m.source_client) AS agent,
@@ -27,6 +46,7 @@ dialogues AS (
         CASE WHEN s.retry_at <> '' THEN 'failed'
              WHEN s.material_id IS NOT NULL AND s.summary = '' THEN 'pending' ELSE 'done' END AS state,
         NULL AS memory_id, m.occurred_at = m.received_at AS time_estimated, m.id AS sequence, m.body,
+        CASE WHEN {_SCHEDULED_DIALOGUE_EXPR} THEN 1 ELSE 0 END AS is_scheduled,
         (SELECT json_group_array(json_object('id', 'entity:' || linked.id, 'name', linked.canonical_name))
          FROM (
             SELECT DISTINCT e.id, e.canonical_name FROM ctx_evidence ev
@@ -78,6 +98,7 @@ dialogues AS (
         COALESCE(s.summary, ''), CASE WHEN s.retry_at <> '' THEN 'failed'
             WHEN COALESCE(s.summary, '') = '' THEN 'pending' ELSE 'done' END,
         w.memory_id, w.occurred_at_source = 'ingested_fallback', w.id, COALESCE(m.text, w.summary),
+        CASE WHEN {_SCHEDULED_WORK_EXPR} THEN 1 ELSE 0 END,
         CASE WHEN p.work_id IS NOT NULL THEN json_array(json_object(
             'id', p.project_id, 'name', p.name
         )) ELSE '[]' END
@@ -108,7 +129,7 @@ def dialogue_candidates(store: Store, agent: str) -> list[dict[str, str]]:
             SELECT topic, title, occurred_at, sequence, row_number() OVER (
                 PARTITION BY topic ORDER BY occurred_at DESC, sequence DESC
             ) AS position
-            FROM dialogues WHERE agent = ? AND title <> ''
+            FROM dialogues WHERE agent = ? AND title <> '' AND is_scheduled = 0
         ) WHERE position = 1 ORDER BY occurred_at DESC, sequence DESC LIMIT 30
         """,
         (False, True, True, False, True, agent),
@@ -117,7 +138,7 @@ def dialogue_candidates(store: Store, agent: str) -> list[dict[str, str]]:
 
 
 # The stable credential name scopes session IDs. Display labels may change.
-AGENT_ROWS = """
+AGENT_ROWS = f"""
 project_links AS (
     SELECT m.id AS material_id, p.id AS entity_id, p.canonical_name AS project,
         f.id AS fact_id, f.event_at AS occurred_at,
@@ -176,9 +197,15 @@ project_links AS (
     SELECT 'a:' || m.id || ':' || COALESCE(CAST(l.fact_id AS TEXT), l.project, '0') AS id,
         COALESCE(NULLIF(m.token_name, ''), m.source_client) AS agent,
         COALESCE(NULLIF(m.source_client, ''), m.token_name) AS source,
-        CASE WHEN l.project IS NOT NULL THEN 'project' ELSE 'unclassified' END AS kind,
-        COALESCE(lower(trim(l.project)), '') AS topic,
-        COALESCE(l.project, '') AS title,
+        CASE WHEN l.project IS NOT NULL THEN 'project'
+             WHEN {_SCHEDULED_BODY_EXPR} THEN 'scheduled'
+             ELSE 'unclassified' END AS kind,
+        CASE WHEN l.project IS NOT NULL THEN lower(trim(l.project))
+             WHEN {_SCHEDULED_BODY_EXPR} THEN lower(trim(COALESCE(NULLIF(summary.title_hint, ''), NULLIF(summary.topic, ''), '定时任务')))
+             ELSE '' END AS topic,
+        CASE WHEN l.project IS NOT NULL THEN l.project
+             WHEN {_SCHEDULED_BODY_EXPR} THEN COALESCE(NULLIF(summary.title_hint, ''), NULLIF(summary.topic, ''), '定时任务')
+             ELSE '' END AS title,
         COALESCE(l.occurred_at, m.occurred_at) AS occurred_at, m.received_at,
         COALESCE(NULLIF(ps.summary, ''), CASE WHEN f.origin = 'agent_reported' THEN fs.summary ELSE f.statement END,
             CASE WHEN l.project IS NULL THEN summary.summary ELSE '' END, '') AS summary,
@@ -225,17 +252,45 @@ project_links AS (
       AND ((? AND m.kind = 'activity') OR (? AND m.kind = 'observation'))
       AND NOT EXISTS (SELECT 1 FROM work_updates w WHERE w.memory_id = m.id)
     UNION ALL
-    SELECT id, agent, source, 'dialogue', topic, title, occurred_at, received_at,
+    SELECT id, agent, source,
+        CASE WHEN is_scheduled = 1 THEN 'scheduled' ELSE 'dialogue' END,
+        CASE WHEN is_scheduled = 1 THEN COALESCE(NULLIF(lower(trim(title)), ''), NULLIF(topic, ''), 'scheduled') ELSE topic END,
+        CASE WHEN is_scheduled = 1 THEN COALESCE(NULLIF(title, ''), '定时任务') ELSE title END,
+        occurred_at, received_at,
         summary, body, state, NULL, memory_id, time_estimated
     FROM dialogues
 )
 """
 
 
+def _scheduled_turn_summary(body: str | None) -> str:
+    text = (body or "").strip()
+    if not text:
+        return ""
+    idx = text.rfind('{"turn"')
+    if idx < 0:
+        idx = text.rfind('{ "turn"')
+    if idx >= 0:
+        try:
+            turn = json.loads(text[idx:]).get("turn")
+            if isinstance(turn, dict):
+                for key in ("reply", "user", "summary"):
+                    val = turn.get(key)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()[:240]
+        except (TypeError, ValueError):
+            pass
+    return ""
+
+
 def _entry(service: MemoryService, row: Any, *, full: bool = False) -> dict[str, Any]:
     item = dict(row)
     item["occurred_at"] = service._local_iso(item["occurred_at"])
     item["received_at"] = service._local_iso(item["received_at"])
+    if item["kind"] == "scheduled" and not item["summary"] and item.get("body"):
+        fallback = _scheduled_turn_summary(item["body"])
+        if fallback:
+            item["summary"] = fallback
     item["summary"] = item["summary"][:460 if item["kind"] == "dialogue" else 240]
     if not item["summary"] and item["state"] == "done":
         item["state"] = "pending"
@@ -260,7 +315,7 @@ def agent_index(
     memory = has_scope(principal, "memory:read")
     all_categories = _can_read_materials(principal)
     params = [
-        sensitive, all_categories, memory and kind == "dialogue", sensitive, work and (memory or not mcp),
+        sensitive, all_categories, memory and kind in ("dialogue", "scheduled"), sensitive, work and (memory or not mcp),
         sensitive, sensitive, sensitive, all_categories, sensitive,
         work and (memory or not mcp), work, memory,
     ]
@@ -313,9 +368,11 @@ def agent_index(
 
     latest = sql + f"""
     , ranked AS (
-        SELECT *, row_number() OVER (
-            PARTITION BY agent, kind, topic ORDER BY (kind = 'dialogue' AND summary <> '') DESC, {ENTRY_ORDER}
-        ) AS rank
+        SELECT *,
+            count(*) OVER (PARTITION BY agent, kind, topic) AS run_count,
+            row_number() OVER (
+                PARTITION BY agent, kind, topic ORDER BY (kind = 'dialogue' AND summary <> '') DESC, {ENTRY_ORDER}
+            ) AS rank
         FROM entries{where}
     ), groups AS (SELECT * FROM ranked WHERE rank = 1)
     """
@@ -359,7 +416,7 @@ SELECT 'm:' || m.id AS id, {MEMORY_AT} AS occurred_at,
     CASE WHEN src.kind = 'agent' THEN COALESCE(ms.summary, '')
          ELSE COALESCE(m.title, '') || ' ' || m.text END AS body,
     src.name AS source, m.created_at AS received_at,
-    CASE WHEN src.kind = 'agent' THEN src.name END AS agent, '[]' AS projects, NULL AS dialogue
+    CASE WHEN src.kind = 'agent' THEN src.name END AS agent, '[]' AS projects, NULL AS dialogue, NULL AS fact_state
 FROM memories m JOIN sources src ON src.id = m.source_id
 LEFT JOIN ctx_agent_memory_summaries ms ON ms.memory_id = m.id
 WHERE ((m.kind IN ('summary','conversation','observation') AND ?)
@@ -373,7 +430,7 @@ SELECT CASE WHEN m.id IS NOT NULL THEN 'm:' || m.id ELSE 'w:' || w.id END AS id,
     w.source_name, w.ingested_at, NULLIF(w.source_name, 'owner'),
     CASE WHEN p.work_id IS NOT NULL THEN json_array(json_object(
         'id', p.project_id, 'name', p.name
-    )) ELSE '[]' END, NULL
+    )) ELSE '[]' END, NULL, NULL
 FROM work_updates w LEFT JOIN memories m ON m.id = w.memory_id
 LEFT JOIN ctx_journal_work_projects p ON p.work_id = w.project_id
 LEFT JOIN work_agent_session_summaries ws ON ws.update_id = w.id WHERE ?
@@ -411,30 +468,35 @@ SELECT 'f:' || f.id, f.event_at,
     (SELECT json_group_array(json_object('id', 'entity:' || e.id, 'name', e.canonical_name))
      FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
      WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active'
-       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL
+       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL, f.state
 FROM ctx_facts f LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id
 WHERE f.state IN ('confirmed','done')
 """
-TIMELINE_MATERIAL = """
-SELECT 'a:' || m.id, m.occurred_at, 'agent', COALESCE(s.summary, ''),
+TIMELINE_MATERIAL = f"""
+SELECT 'a:' || m.id, m.occurred_at,
+    CASE WHEN {_SCHEDULED_BODY_EXPR} THEN 'scheduled' ELSE 'agent' END,
+    COALESCE(s.summary, ''),
     COALESCE(NULLIF(m.source_client, ''), m.token_name), m.received_at,
     COALESCE(NULLIF(m.token_name, ''), m.source_client),
     (SELECT json_group_array(json_object('id','entity:' || e.id,'name',e.canonical_name))
      FROM ctx_material_projects mp JOIN ctx_entities e ON e.id=mp.project_id
      WHERE mp.material_id=m.id AND e.kind='project' AND e.status='active'
-       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL
+       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL, NULL
 FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id
 WHERE m.source_type = 'agent' AND ? AND (? OR m.sensitivity = 'normal')
     AND NOT EXISTS (SELECT 1 FROM dialogues d WHERE d.id = 'a:' || m.id)
     AND NOT EXISTS (
         SELECT 1 FROM ctx_evidence ev JOIN ctx_facts f ON f.id = ev.fact_id
-        WHERE ev.material_id = m.id AND f.state IN ('confirmed','done') AND {fact_scope}
+        WHERE ev.material_id = m.id AND f.state IN ('confirmed','done') AND {{fact_scope}}
     )
 """
 TIMELINE_DIALOGUE = """
-SELECT t.id, t.occurred_at, 'dialogue', t.summary, t.source, t.received_at, t.agent,
+SELECT t.id, t.occurred_at,
+    CASE WHEN t.is_scheduled = 1 THEN 'scheduled' ELSE 'dialogue' END,
+    t.summary, t.source, t.received_at, t.agent,
     COALESCE(sp.projects, t.projects) AS projects,
-    json_object('topic', t.topic, 'title', t.title, 'state', t.state)
+    json_object('topic', CASE WHEN t.is_scheduled = 1 THEN COALESCE(NULLIF(lower(trim(t.title)), ''), NULLIF(t.topic, ''), 'scheduled') ELSE t.topic END, 'title', t.title, 'state', t.state),
+    NULL
 FROM (
     SELECT *, row_number() OVER (
         PARTITION BY agent, topic ORDER BY (summary <> '') DESC, occurred_at DESC, received_at DESC, sequence DESC, id DESC
@@ -448,6 +510,7 @@ WHERE t.position = 1
 def timeline(
     service: MemoryService, principal: Principal, limit: int, offset: int, *,
     date: str, query: str, kind: str, topic: str, person: str, source: str, recordings: bool,
+    include_done: bool = False,
 ) -> dict[str, Any]:
     service._require(principal, "admin")
     bounds = []
@@ -487,6 +550,18 @@ def timeline(
         clauses.append("(kind = 'project' OR (kind = 'dialogue' AND json_array_length(projects) > 0))")
     elif kind == "dialogue":
         clauses.append("kind = 'dialogue' AND json_array_length(projects) = 0")
+    elif kind == "todo":
+        clauses.append("kind = 'todo'")
+        if not include_done:
+            from .current_items import projection
+            with service.store._lock:
+                outdated = projection(service.store._conn, service.context.visibility(principal))[1]
+            clauses.append("(fact_state IS NULL OR fact_state <> 'done')")
+            if outdated:
+                clauses.append(
+                    "NOT (feed.id LIKE 'f:%' AND CAST(substr(feed.id, 3) AS INTEGER) IN (SELECT value FROM json_each(?)))"
+                )
+                params.append(json.dumps(sorted(outdated)))
     elif kind:
         clauses.append("kind = ?")
         params.append(kind)
@@ -537,7 +612,7 @@ def timeline(
         params.extend([tag_type, value, tag_type, value, value, *filter_params, entity_kind, tag_type, value, value])
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     rows = service.store._query(
-        "WITH " + DIALOGUE_ROWS + ", feed(id, occurred_at, kind, body, source, received_at, agent, projects, dialogue) AS ("
+        "WITH " + DIALOGUE_ROWS + ", feed(id, occurred_at, kind, body, source, received_at, agent, projects, dialogue, fact_state) AS ("
         + " UNION ALL ".join((TIMELINE_MEMORY, TIMELINE_WORK, TIMELINE_FACT + f" AND {fact_scope}",
                               TIMELINE_MATERIAL.format(fact_scope=fact_scope), TIMELINE_DIALOGUE))
         + ") SELECT * FROM feed" + where + " ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?",
@@ -559,14 +634,31 @@ def timeline(
                               AND other.role = 'supports' AND other.material_id <> ev.material_id)
         """, [json.dumps(reports), *fact_params]):
             progress.setdefault(link["material_id"], []).append(f"f:{link['id']}")
+    scheduled_fallback: dict[int, str] = {}
+    missing_sched = [
+        int(row["id"][2:]) for row in page
+        if row["kind"] == "scheduled" and not (row["body"] or "").strip() and row["id"].startswith("a:")
+    ]
+    if missing_sched:
+        for mat in service.store._query(
+            "SELECT id, body FROM ctx_materials WHERE id IN (SELECT value FROM json_each(?))",
+            [json.dumps(missing_sched)],
+        ):
+            summary = _scheduled_turn_summary(mat["body"])
+            if summary:
+                scheduled_fallback[int(mat["id"])] = summary
     entries = []
     for row in page:
         item = dict(row)
         item["occurred_at"] = service._local_iso(row["occurred_at"])
         item["memory"] = items.get(row["id"])
         item["body"] = row["body"].strip()[:600]
+        if row["kind"] == "scheduled" and not item["body"] and row["id"].startswith("a:"):
+            item["body"] = scheduled_fallback.get(int(row["id"][2:]), "")
         item["projects"] = json.loads(row["projects"])
         item["dialogue"] = json.loads(row["dialogue"]) if row["dialogue"] else None
+        if item["dialogue"] and row["kind"] == "scheduled" and item["body"] and item["dialogue"].get("state") == "pending":
+            item["dialogue"]["state"] = "done"
         if item["dialogue"] and row["id"].startswith("a:") and (links := progress.get(int(row["id"][2:]))):
             item["dialogue"]["progress_ids"] = links
         if row["agent"]:
