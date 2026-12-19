@@ -3291,23 +3291,133 @@ class AdminService:
             self.rt.summarizer.queue_rule_history(set(overrides))
         return self.model_rules(p)
 
-    def reset_model_rules(self, p: Principal, *, section: str | None = None) -> dict[str, Any]:
+    def _sync_updater_rules_state(self, kind: str, digest: str) -> None:
+        updater = getattr(self.rt, "updater", None)
+        if updater is not None and hasattr(updater, "mark_rules_synced"):
+            updater.mark_rules_synced({kind: digest})
+
+    def _call_rules_fetch(fn: Any, ucfg: Any) -> Any:
+        mirror = getattr(ucfg, "mirror", "") or ""
+        repo = getattr(ucfg, "repo", "") or "gyf2026/locket"
+        if mirror or repo != "gyf2026/locket":
+            return fn(mirror=mirror, repo=repo)
+        return fn()
+
+    def check_cloud_rules(self, cfg: Any | None = None) -> dict[str, Any]:
+        """检查仓库中的三组云端规则（MCP / 上下文整理 / 记忆整理）是否有更新，互不阻断。"""
+        from .context_rules import current_mcp_rules, fetch_mcp_rules, rules_digest as ctx_rules_digest
+        from .memory_rules import DEFAULT_MEMORY_RULES, rules_digest as mem_rules_digest
+        from .timeutil import to_iso
+
+        ucfg = cfg if cfg is not None else self.rt.cfg.updates
+        items: dict[str, dict[str, Any]] = {}
+        updatable: list[str] = []
+        errors: list[str] = []
+
+        # 1. MCP reporting/handoff/sync rules
+        mcp_cur = current_mcp_rules(self.store)[1]
+        try:
+            _, mcp_lat = AdminService._call_rules_fetch(fetch_mcp_rules, ucfg)
+            mcp_avail = mcp_lat != mcp_cur
+            if mcp_avail:
+                updatable.append("mcp")
+            items["mcp"] = {"current": mcp_cur, "latest": mcp_lat, "available": mcp_avail, "error": None}
+        except (ValueError, httpx.HTTPError) as err:
+            msg = str(err) or "检查失败"
+            errors.append(f"mcp: {msg}")
+            items["mcp"] = {"current": mcp_cur, "latest": None, "available": False, "error": msg}
+
+        # 2. Context organization repository base rules (ignores user custom overrides)
+        ctx_cur = ctx_rules_digest(merged_context_rules(self.rt.cfg.context_repository))
+        try:
+            ctx_remote = AdminService._call_rules_fetch(fetch_context_repository_rules, ucfg)
+            ctx_lat = ctx_rules_digest(ctx_remote)
+            ctx_avail = ctx_lat != ctx_cur
+            if ctx_avail:
+                updatable.append("context")
+            items["context"] = {"current": ctx_cur, "latest": ctx_lat, "available": ctx_avail, "error": None}
+        except (ValueError, httpx.HTTPError) as err:
+            msg = str(err) or "检查失败"
+            errors.append(f"context: {msg}")
+            items["context"] = {"current": ctx_cur, "latest": None, "available": False, "error": msg}
+
+        # 3. Memory organization repository base rules (ignores user custom overrides)
+        mem_cur = mem_rules_digest(DEFAULT_MEMORY_RULES | self.rt.cfg.memory_repository)
+        try:
+            mem_remote = AdminService._call_rules_fetch(fetch_repository_rules, ucfg)
+            mem_lat = mem_rules_digest(mem_remote)
+            mem_avail = mem_lat != mem_cur
+            if mem_avail:
+                updatable.append("memory")
+            items["memory"] = {"current": mem_cur, "latest": mem_lat, "available": mem_avail, "error": None}
+        except (ValueError, httpx.HTTPError) as err:
+            msg = str(err) or "检查失败"
+            errors.append(f"memory: {msg}")
+            items["memory"] = {"current": mem_cur, "latest": None, "available": False, "error": msg}
+
+        return {
+            "available": bool(updatable),
+            "updatable": updatable,
+            "checked_at": to_iso(utcnow()),
+            "error": "; ".join(errors) if len(errors) == 3 else None,
+            "items": items,
+        }
+
+    def apply_cloud_rules(self, p: Principal, kinds: list[str] | None = None) -> dict[str, Any]:
+        """一键同步云端规则（免重启，保留用户自定义规则覆盖）。需要 owner 身份。"""
+        self._owner(p, "一键同步云端规则")
+        allowed = ("mcp", "context", "memory")
+        updater = getattr(self.rt, "updater", None)
+        if kinds is None or len(kinds) == 0:
+            cached = updater.rules_update() if updater is not None and hasattr(updater, "rules_update") else None
+            cached_updatable = [k for k in (cached or {}).get("updatable", []) if k in allowed]
+            targets = cached_updatable or list(allowed)
+        else:
+            targets = []
+            for raw in kinds:
+                k = str(raw).strip()
+                if k not in allowed:
+                    raise InvalidInput(f"不支持的规则类型: {k}")
+                if k not in targets:
+                    targets.append(k)
+        updated: list[str] = []
+        for kind in targets:
+            if kind == "mcp":
+                self.refresh_mcp_rules(p)
+            elif kind == "context":
+                self.reset_context_rules(p, keep_custom=True)
+            elif kind == "memory":
+                self.reset_model_rules(p, keep_custom=True)
+            updated.append(kind)
+        self.store.add_admin_log(p.name, "apply_cloud_rules", ",".join(updated))
+        return {
+            "ok": True,
+            "updated": updated,
+            "rules_update": updater.rules_update() if updater is not None and hasattr(updater, "rules_update") else None,
+            "update": updater.detail() if updater is not None else None,
+        }
+
+    def reset_model_rules(self, p: Principal, *, section: str | None = None, keep_custom: bool = False) -> dict[str, Any]:
         self._admin(p)
         if section is not None and section not in self.model_rules(p)["rules"]:
             raise InvalidInput("无效的整理规则分区")
+        ucfg = self.rt.cfg.updates
         try:
-            rules = fetch_repository_rules()
+            rules = AdminService._call_rules_fetch(fetch_repository_rules, ucfg)
         except (ValueError, httpx.HTTPError):
             raise InvalidInput("无法获取仓库最新规则，请稍后重试。") from None
         with self._model_lock:
-            custom = {}
+            custom = dict(self.rt.cfg.custom_memory_rules) if keep_custom else {}
             if section is not None:
                 rules = self.rt.cfg.memory_repository | {section: rules[section]}
                 custom = dict(self.rt.cfg.custom_memory_rules)
                 custom.pop(section, None)
             changes = {"summarize.repository_rules": json.dumps(rules, ensure_ascii=False)}
-            changes["summarize.model_rules"] = json.dumps(custom, ensure_ascii=False)
-            self._patch(p, "reset_model_rules", changes, section or "")
+            if not keep_custom:
+                changes["summarize.model_rules"] = json.dumps(custom, ensure_ascii=False)
+            self._patch(p, "refresh_model_rules" if keep_custom else "reset_model_rules", changes, section or "")
+        from .memory_rules import DEFAULT_MEMORY_RULES, rules_digest as mem_rules_digest
+        self._sync_updater_rules_state("memory", mem_rules_digest(DEFAULT_MEMORY_RULES | self.rt.cfg.memory_repository))
         return self.model_rules(p)
 
     # ---- WP2:上下文整理规则(读/存/从仓库重置) ----
@@ -3339,14 +3449,16 @@ class AdminService:
         from .context_rules import fetch_mcp_rules
         from .timeutil import to_iso
         self._owner(p, "更新 MCP 规则")
+        ucfg = self.rt.cfg.updates
         try:
-            rules, version = fetch_mcp_rules()
+            rules, version = AdminService._call_rules_fetch(fetch_mcp_rules, ucfg)
         except (ValueError, httpx.HTTPError):
             raise InvalidInput("无法获取兼容的 MCP 规则，已保留当前版本。") from None
         with self.store._tx() as c:
             c.execute("INSERT OR REPLACE INTO app_kv(key,value,updated_at) VALUES('mcp_rules',?,?)",
                       (json.dumps(rules, ensure_ascii=False), to_iso(utcnow())))
         self.store.add_admin_log(p.name, "refresh_mcp_rules", version)
+        self._sync_updater_rules_state("mcp", version)
         if getattr(self.rt, "mcp_notifier", None):
             self.rt.mcp_notifier.notify_changed()
         return self.context_rules(p)
@@ -3355,8 +3467,9 @@ class AdminService:
         self._admin(p)
         if section is not None and section not in self.context_rules(p)["rules"]:
             raise InvalidInput("无效的整理规则分区")
+        ucfg = self.rt.cfg.updates
         try:
-            rules = fetch_context_repository_rules()
+            rules = AdminService._call_rules_fetch(fetch_context_repository_rules, ucfg)
         except (ValueError, httpx.HTTPError):
             raise InvalidInput("无法获取仓库最新规则，请稍后重试。") from None
         with self._model_lock:
@@ -3369,7 +3482,9 @@ class AdminService:
             if not keep_custom:
                 changes["summarize.context_rules"] = json.dumps(custom, ensure_ascii=False)
             self._patch(p, "refresh_context_rules" if keep_custom else "reset_context_rules", changes, section or "")
+        from .context_rules import rules_digest as ctx_rules_digest
         self.store.set_context_rules_signature(_rules_signature(self.rt.cfg.context_repository | self.rt.cfg.context_rule_overrides))
+        self._sync_updater_rules_state("context", ctx_rules_digest(merged_context_rules(self.rt.cfg.context_repository)))
         if getattr(self.rt, "mcp_notifier", None) is not None:
             self.rt.mcp_notifier.notify_changed()
         return self.context_rules(p)
@@ -3775,7 +3890,7 @@ class AdminService:
                 **engine.get_insights(p, entity_id=entity_id, limit=lim, overview_tz=overview_tz, offset=offset),
                 "available": True,
                 "last_analyzed_at": run_info.get("ran_at"),
-                "interval_hours": 3,
+                "interval_hours": 2,
                 "model": route_info.get("model") or "",
             }
         res = engine.get_insights(p, entity_id=entity_id, limit=lim)

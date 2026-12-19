@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.35] - 2026-12-19
+
+- Moved mutable MCP initialization, session policy, milestone sync, work sync, and scheduled-task instruction templates into `mcp_rules.json` (`mcp_init`, `session_policy`, `turn_sync`, `work_sync`, `schedule_sync`, `schedule_action`; `schema: 1` with backward-compatible optional-key defaults) and live-updated MCP server `instructions` on `notify_changed()`, eliminating the need for backend releases when tuning MCP sync/policy guidance.
+- Tuned default MCP sync guidance (`INSTRUCTIONS_VERSION = 7`) to balance timeliness and token usage: report proactively only at key milestones (skipping small talk, read-only exploration, and intermediate retries), skip redundant routine session-start `get_my_permissions` calls in favor of `_locket_update`, and prefer fast, low-cost models (`flash`/`mini`) for scheduled catch-ups.
+- Added independent cloud rule update checking (`mcp`, `context`, `memory` repository base rules, ignoring user custom overrides) alongside the existing periodic and manual release check (`UpdateManager.rules_update`, `mirror`/`repo` support), plus owner-only one-click non-restarting sync (`POST /api/admin/update/rules`, TopBar indicator, and Console System maintenance UI).
+- Updated proactive insights ("Worth your attention") to run every 2 hours instead of 3 hours, strictly skipping when no new or updated content exists (including when older items merely expire out of the sliding window). Kept MCP `get_insights` access to `proactive_advice` and added `submit_insight` (protected from periodic refresh sweeps and respecting dismissed/suppressed items), with explicit `advisory_only` / `advisory_notice` stating that suggestions are for reference only and do not represent the user's true intent or authorization.
+
 ## [1.7.34] - 2026-12-19
 
 - Extended `GET /api/admin/journal/projects/detail` (`journal_projects.py`, `admin_api.py`) to return per-item `session_id` and resolved `session_title` (filtering out synthetic `title:<hash>` IDs), project-wide `overview.session_count` and `sessions` summaries (grouped by agent + session ID plus a standalone records bucket), and optional `session` / `agent` query filtering (including `__standalone__`). MCP read tools are unaffected.

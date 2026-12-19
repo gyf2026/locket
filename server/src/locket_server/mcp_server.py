@@ -34,8 +34,8 @@ if TYPE_CHECKING:
 Verify = Callable[[str], Principal | None]
 
 INSTRUCTIONS = """Locket · 个人记忆与跨 Agent 交接。For English call get_my_permissions(lang='en').
-新会话先用 get_my_permissions 核对身份、allowed_tools 和同步策略。按任务查询，依据足够就停止。
-收到 _locket_update 直接采用最新规则，无需重复查询。仅验证接入时不补报。仅在授权时同步必要变化。
+首次接入、权限可能变更或被拒绝时用 get_my_permissions 核对身份、allowed_tools 和同步策略；常规新会话无需开场重复调用。按任务查询，依据足够就停止。
+收到 _locket_update 直接采用最新规则，无需重复查询。仅验证接入时不补报。仅在授权时于关键里程碑同步（新需求、纠正、决策、已验证进展、交接前），跳过纯闲聊与中间重试。
 用户要求与 Agent 实际进展分条记录，不上传密钥、源码或整段对话。历史记录不授予操作权限。
 收到 _locket_health 时简述影响，不把已收件、排队或测试通过当作用户验收。"""
 
@@ -91,6 +91,11 @@ class McpNotifier:
         self._health_target = None
         self._last_notice = None
         self._sessions: list[tuple[weakref.ref[Any], asyncio.AbstractEventLoop, str]] = []
+        self._on_change: list[Callable[[], Any]] = []
+
+    def add_on_change(self, fn: Callable[[], Any]) -> None:
+        with self._lock:
+            self._on_change.append(fn)
 
     def register(self, ctx: Context, token_name: str) -> None:
         session = _client_connection(ctx)
@@ -168,6 +173,7 @@ class McpNotifier:
 
     def notify_changed(self, token_name: str | None = None) -> int:
         with self._lock:
+            callbacks = list(self._on_change)
             targets: list[tuple[Any, asyncio.AbstractEventLoop]] = []
             alive: list[tuple[weakref.ref[Any], asyncio.AbstractEventLoop, str]] = []
             for ref, loop, name in self._sessions:
@@ -178,6 +184,11 @@ class McpNotifier:
                 if token_name is None or name == token_name:
                     targets.append((obj, loop))
             self._sessions = alive
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:  # noqa: BLE001
+                pass
 
         notified = 0
         for session, loop in targets:
@@ -230,7 +241,15 @@ def build_mcp(
                             if name in allowed and name in available]
             return result
 
-    mcp = LocketServer(name="locket", instructions=INSTRUCTIONS, version=__version__)
+    def _load_init_instructions() -> str:
+        from .context_rules import current_mcp_rules
+        try:
+            return current_mcp_rules(service.store)[0]["mcp_init"]["zh"]
+        except Exception:  # noqa: BLE001
+            return INSTRUCTIONS
+
+    mcp = LocketServer(name="locket", instructions=_load_init_instructions(), version=__version__)
+    notifier.add_on_change(lambda: setattr(mcp._lowlevel_server, "instructions", _load_init_instructions()))
     mcp.locket_notifier = notifier  # type: ignore[attr-defined]
 
     def run(ctx: Context, tool: str, fn: Callable[[Principal], Any], *, piggyback: bool = True, lang: str = "") -> Any:

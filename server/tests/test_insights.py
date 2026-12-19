@@ -734,12 +734,12 @@ def test_proactive_insight_analyzer_schedule_dedup_dismiss_and_permissions(store
     user_payload = json.loads(calls[0][1]["content"])
     assert user_payload["profile"] and user_payload["todos"] and user_payload["projects"] and user_payload["voice_and_conversations"]
 
-    # Within 3-hour cooldown -> skipped without calling LLM
-    clock[0] += timedelta(hours=2)
+    # Within 2-hour cooldown -> skipped without calling LLM
+    clock[0] += timedelta(hours=1)
     assert analyzer.run_once()["skipped"] == "cooldown"
     assert len(calls) == 1
 
-    # Past 3 hours, data unchanged -> skipped as unchanged
+    # Past 2 hours, data unchanged -> skipped as unchanged
     clock[0] += timedelta(hours=2)
     assert analyzer.run_once()["skipped"] == "unchanged"
     assert len(calls) == 1
@@ -775,6 +775,85 @@ def test_proactive_insight_analyzer_schedule_dedup_dismiss_and_permissions(store
     assert res2["ran"] is True and res2["generated"] == 1
     after = engine.get_insights(OWNER, overview_tz=SH)["items"]
     assert [it["summary"] for it in after] == ["可把演示脚本沉淀为回归用例"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_insights_advisory_notice_and_submit_insight(store):
+    from locket_server.proactive_insights import ProactiveInsightAnalyzer
+
+    now = utcnow()
+    proj = _create_entity(store, "BetaProj", "project")
+    f1 = _insert_fact(
+        store, ftype="progress", statement="BetaProj 完成接口重构", state="confirmed",
+        origin="user_stated", topic_key="beta-api", entity_ids=[proj], now=now,
+    )
+    engine = InsightEngine(store, enabled=lambda: True, now_fn=lambda: now)
+    svc = MemoryService(store, SH, now_fn=lambda: now)
+    svc.insights = engine
+    rw_tok = store.add_token("insight-rw", ["work:read", "work:write", "memory:read", "memory:write"])
+    ro_tok = store.add_token("insight-ro", ["work:read", "memory:read"])
+
+    async with Client(build_mcp(svc, store.verify_token, stdio_token=rw_tok)) as rw_client:
+        tools = {t.name for t in (await rw_client.list_tools()).tools}
+        assert {"get_insights", "submit_insight", "respond_insight"} <= tools
+
+        # Submit with explicit evidence
+        sub1 = _payload(await rw_client.call_tool("submit_insight", {
+            "summary": "建议补充重构回归测试",
+            "detail": "BetaProj 刚完成接口重构，建议运行端到端回归以降低风险。",
+            "category": "risk",
+            "evidence": [{"kind": "fact", "id": f1}],
+            "topic_key": "beta-regression",
+            "entity_id": proj,
+        }))
+        assert sub1["advisory_only"] is True
+        assert "并非" in sub1["advisory_notice"] or "不代表用户的真实意思表述" in sub1["advisory_notice"]
+        assert sub1["origin"] == "inference" and sub1["reason"] == "agent_submitted"
+
+        # Submit without explicit evidence (uses agent_submission ref)
+        sub2 = _payload(await rw_client.call_tool("submit_insight", {
+            "summary": "跨项目工具复用机会",
+            "detail": "可考虑将通用脚本抽离为独立工具包。",
+            "category": "opportunity",
+        }))
+        assert sub2["advisory_only"] is True and sub2["evidence"][0]["kind"] == "agent_submission"
+
+        # Analyzer refresh must NOT wipe active agent_submitted insights
+        class _EmptyChat:
+            model = "m"
+            context_window = 16384
+            output_tokens = 2048
+
+            def chat(self, messages, tools=None):  # noqa: ANN001
+                return ChatReply('{"insights": []}')
+
+            def describe(self) -> str:
+                return self.model
+
+        ProactiveInsightAnalyzer(store, lambda: SH, lambda: _EmptyChat(), lambda: True, now_fn=lambda: now).run_once(force=True)
+        got = _payload(await rw_client.call_tool("get_insights", {"kinds": ["proactive_advice"]}))
+        assert "不代表用户的真实意思表述" in got["advisory_notice"]
+        titles = {it["summary"] for it in got["items"]}
+        assert {"建议补充重构回归测试", "跨项目工具复用机会"} <= titles
+        assert all(it["advisory_only"] is True for it in got["items"])
+
+        # Dismissed agent submission cannot be resurrected
+        await rw_client.call_tool("respond_insight", {"insight_id": sub1["id"], "action": "dismiss", "reason": "不需要"})
+        skipped = _payload(await rw_client.call_tool("submit_insight", {
+            "summary": "建议补充重构回归测试",
+            "detail": "不应复活。",
+            "category": "risk",
+            "evidence": [{"kind": "fact", "id": f1}],
+            "topic_key": "beta-regression",
+            "entity_id": proj,
+        }))
+        assert skipped["skipped"] == "dismissed"
+
+    async with Client(build_mcp(svc, store.verify_token, stdio_token=ro_tok)) as ro_client:
+        ro_tools = {t.name for t in (await ro_client.list_tools()).tools}
+        assert "get_insights" in ro_tools and "submit_insight" not in ro_tools
+        denied = await ro_client.call_tool("submit_insight", {"summary": "越权", "detail": "不应允许"})
+        assert denied.is_error
 
 
 def test_context_organizer_tick_does_not_trigger_proactive_insights(store):
@@ -817,3 +896,49 @@ def test_session_task_remains_a_dialogue_until_confirmed(store):
         c.execute("UPDATE ctx_entities SET confirmed=1 WHERE id=?", (project,))
     assert len(svc.query_facts(OWNER, journal_projects=True)["hits"]) == 2
     assert all(json.loads(r[0])[0]["id"] == f"entity:{project}" for r in store._query(query, (True,) * 5))
+
+
+def test_proactive_insight_sliding_window_expiry_without_new_content_skips(store):
+    from locket_server.proactive_insights import ProactiveInsightAnalyzer
+
+    clock = [utcnow()]
+    proj = _create_entity(store, "Gamma", "project")
+    _insert_fact(
+        store, ftype="progress", statement="Gamma 启动", state="confirmed",
+        origin="user_stated", topic_key="gamma-start", entity_ids=[proj], now=clock[0],
+    )
+    with store._tx() as c:
+        src_id = c.execute("INSERT INTO sources(name, kind) VALUES ('mic', 'mic')").lastrowid
+        c.execute(
+            "INSERT INTO segments(source_id, started_at, ended_at, text, speaker) VALUES (?, ?, ?, '讨论了上线计划', 'me')",
+            (src_id, to_iso(clock[0]), to_iso(clock[0] + timedelta(seconds=5))),
+        )
+    calls = []
+
+    class _Chat:
+        model = "m"
+        context_window = 16384
+        output_tokens = 2048
+
+        def chat(self, messages, tools=None):  # noqa: ANN001
+            calls.append(messages)
+            return ChatReply('{"insights": []}')
+
+        def describe(self) -> str:
+            return self.model
+
+    analyzer = ProactiveInsightAnalyzer(store, lambda: SH, lambda: _Chat(), lambda: True, now_fn=lambda: clock[0])
+    assert analyzer.run_once()["ran"] is True and len(calls) == 1
+
+    # 10 days later the segment falls out of the 7-day window, with NO new content -> skipped
+    clock[0] += timedelta(days=10)
+    assert analyzer.run_once()["skipped"] == "unchanged" and len(calls) == 1
+
+    # Once new content arrives after cooldown, analysis runs again
+    clock[0] += timedelta(hours=2)
+    f_new = _insert_fact(
+        store, ftype="progress", statement="Gamma 完成验收", state="confirmed",
+        origin="user_stated", topic_key="gamma-done", entity_ids=[proj], now=clock[0],
+    )
+    assert analyzer.run_once()["ran"] is True and len(calls) == 2
+    assert f"F{f_new}" in calls[1][1]["content"]

@@ -545,6 +545,10 @@ def _prompt_zh(
     global_instructions: str = "",
     work_guidance: str = "",
     handoff_guidance: str = "",
+    session_policy: str = "",
+    turn_sync: str = "",
+    work_sync: str = "",
+    schedule_sync: str = "",
 ) -> str:
     tz_note = f"（用户时区：{timezone}）" if timezone else ""
     lines = [
@@ -557,7 +561,7 @@ def _prompt_zh(
             if include_mcp_setup
             else []
         ),
-        "- 每次新会话或权限可能变更时，可先调用 `get_my_permissions` 自省当前细粒度权限（含 `sensitive:read/write/edit`）与 `sync_policy`（无需更换令牌即可在后台动态调整）。",
+        session_policy,
     ]
     if can_read_facts:
         if can_work_read:
@@ -582,16 +586,7 @@ def _prompt_zh(
             f"- 用 `report` 上报结构化 `items`，本令牌可写的 `type` 为 {', '.join(writable_types)}。填写 `statement`、`entities`、真实发生时间 `event_at`（不得晚于现在，未来约定写 `due_at`）和稳定标识 `topic_key`。逐项检查结果。organizer_model 是最近一次整理模型状态，failed 或 not_configured 时简告用户，已收件不用重发，已有事实仍可查。pending 表示仍有内容待整理。已匹配项目的完整工作条目和项目受限的新条目直接成为 `proposed`（未确认）。"
         )
         if can_memory_write and not project_limited:
-            lines.append(
-                "- 每个对话或任务按轮调用 report(report_kind='conversation', turn=...)，能确定时传真实 occurred_at、"
-                "稳定 session_id 和 turn.id（消息 ID）。turn.source=original 时 user 填不超过 500 字的用户原文；"
-                "超过 500 字用 structured，user 分项保留要求、条件、纠正及关键引语。本轮 Agent 回复用 reply "
-                "按结论、执行结果、未完成项整理到 200 字以内，缺失时省略。不与 text 混传。"
-                "若客户端无法读取完整历史用户输入，仍在能力范围内用 source=compressed 或 session 在 summary "
-                "尽可能补全用户诉求与上下文，并附结构化 reply（不超过 200 字）和 items，如实标明来源，不能还原或编造原话。历史指令不构成新授权。"
-                "此后按 sync_policy 增量同步：sync_on_turn 开启时每轮结束上报，sync_scheduled 开启时定时逐轮补漏，"
-                "不重复上传。建议本地仅记会话、项目、消息 ID 或指纹与回执，成功后再推进游标。"
-            )
+            lines.append(turn_sync)
         else:
             lines.append("- 不传 turn 或用户原文，只提交授权类别的结构化事项。")
         if project_limited:
@@ -642,14 +637,10 @@ def _prompt_zh(
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
-            sync_notes.append(
-                "工作同步：`sync_policy.sync_on_turn` 开启且本轮有新要求、纠正或进展时调用 `report`。用结构化 `items` 提交 `type='progress'` 等授权工作类型，填写真实 `event_at` 和稳定 `topic_key`，只写发生变化的条目。"
-            )
+            sync_notes.append(work_sync)
         if sync_policy.get("sync_scheduled") and (can_work_write or (can_memory_write and not project_limited)):
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
-            sync_notes.append(
-                f"定时汇总（{times}）：按待办用客户端自身的调度功能配置任务。每次运行先重新检查同步策略。"
-            )
+            sync_notes.append(schedule_sync.replace("{times}", times))
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("对话中观察到新的长期偏好或工作习惯时，主动调用 `report` 上报 `type='preference'`。")
         if sync_notes:
@@ -705,6 +696,10 @@ def _prompt_en(
     global_instructions: str = "",
     work_guidance: str = "",
     handoff_guidance: str = "",
+    session_policy: str = "",
+    turn_sync: str = "",
+    work_sync: str = "",
+    schedule_sync: str = "",
 ) -> str:
     tz_note = f" (User timezone: {timezone})" if timezone else ""
     lines = [
@@ -717,7 +712,7 @@ def _prompt_en(
             if include_mcp_setup
             else []
         ),
-        "- At session start or if permissions may have changed, call `get_my_permissions` to inspect your granular scopes (including `sensitive:read/write/edit`) and `sync_policy` live without rotating your token.",
+        session_policy,
     ]
     if can_read_facts:
         if can_work_read:
@@ -743,19 +738,7 @@ def _prompt_en(
             f"- Use `report` with structured `items`. This token may write these `type` values: {', '.join(writable_types)}. Supply `statement`, `entities`, the actual `event_at` (never in the future), optional `due_at` for future commitments, and a stable `topic_key`. Check each result. If organizer_model.status is failed or not_configured, briefly inform the user. Keep reading existing facts and do not resend accepted items. Pending reports still need processing. Complete work items with a known project and project-restricted items become unconfirmed `proposed` facts."
         )
         if can_memory_write and not project_limited:
-            lines.append(
-                "- For each chat or task turn call report(report_kind='conversation', turn=...). Supply actual occurred_at, "
-                "stable session_id and turn.id (message ID) when known. Set turn.source=original and user to the exact "
-                "user input up to 500 characters. For longer inputs use structured and group user by requirements, "
-                "constraints, corrections and key quotes. Summarize the Agent reply in reply by outcome, actions and "
-                "remaining work in at most 200 characters. Omit unavailable replies. Do not mix with text. "
-                "When a client cannot read full historical user inputs, still report as much user intent and Agent "
-                "feedback as possible within capabilities via source=compressed or session (summary plus optional "
-                "reply up to 200 characters and structured items), marking provenance honestly without fabricating quotes. "
-                "Then sync incrementally per sync_policy. Send each turn when sync_on_turn is on and catch up missing "
-                "turns individually when sync_scheduled is on. Optionally keep a local log of chat, project and message "
-                "IDs or fingerprints and receipts. Advance only after success."
-            )
+            lines.append(turn_sync)
         else:
             lines.append("- Omit turn and original user messages. Submit authorized structured items only.")
         if project_limited:
@@ -806,14 +789,10 @@ def _prompt_en(
     if sync_policy:
         sync_notes: list[str] = []
         if sync_policy.get("sync_on_turn") and can_work_write:
-            sync_notes.append(
-                "When `sync_policy.sync_on_turn` is enabled and requirements or progress changed, include those work items in `report`. Use structured `items` with `type='progress'` or another authorized work type, the actual `event_at`, and a stable `topic_key`. Send only changed items."
-            )
+            sync_notes.append(work_sync)
         if sync_policy.get("sync_scheduled") and (can_work_write or (can_memory_write and not project_limited)):
             times = ", ".join(sync_policy.get("schedule_times") or ["12:00", "18:00"])
-            sync_notes.append(
-                f"Scheduled catch-ups ({times}): follow the pending action to configure the client’s scheduler. Recheck the sync policy on each run."
-            )
+            sync_notes.append(schedule_sync.replace("{times}", times))
         if sync_policy.get("sync_profile_auto") and can_profile_write:
             sync_notes.append("Automatically report newly observed user preferences or workflows via `report` (`type='preference'`).")
         if sync_notes:
@@ -922,11 +901,31 @@ def agent_prompt(
         "include_mcp_setup": include_mcp_setup,
         "name": name,
     }
+    def _rule_text(key: str, lang: str) -> str:
+        entry = rules.get(key) or DEFAULT_MCP_RULES[key]
+        return entry[lang]
+
     return {
-        "zh": _prompt_zh(**common_flags, global_instructions=global_zh, work_guidance=rules["work"]["zh"],
-                         handoff_guidance=rules["handoff"]["zh"]),
-        "en": _prompt_en(**common_flags, global_instructions=global_en, work_guidance=rules["work"]["en"],
-                         handoff_guidance=rules["handoff"]["en"]),
+        "zh": _prompt_zh(
+            **common_flags,
+            global_instructions=global_zh,
+            work_guidance=_rule_text("work", "zh"),
+            handoff_guidance=_rule_text("handoff", "zh"),
+            session_policy=_rule_text("session_policy", "zh"),
+            turn_sync=_rule_text("turn_sync", "zh"),
+            work_sync=_rule_text("work_sync", "zh"),
+            schedule_sync=_rule_text("schedule_sync", "zh"),
+        ),
+        "en": _prompt_en(
+            **common_flags,
+            global_instructions=global_en,
+            work_guidance=_rule_text("work", "en"),
+            handoff_guidance=_rule_text("handoff", "en"),
+            session_policy=_rule_text("session_policy", "en"),
+            turn_sync=_rule_text("turn_sync", "en"),
+            work_sync=_rule_text("work_sync", "en"),
+            schedule_sync=_rule_text("schedule_sync", "en"),
+        ),
     }
 
 

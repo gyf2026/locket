@@ -36,7 +36,7 @@ async def check(client, pid, enabled):
     tools = {t.name for t in (await client.list_tools()).tools}
     policy = await call(client, "get_my_permissions")
     assert set(policy["allowed_tools"]) == tools
-    for name in ("get_insights", "respond_insight"):
+    for name in ("get_insights", "respond_insight", "submit_insight"):
         assert (name in policy["allowed_tools"]) == enabled
         assert (name in tools) == enabled
     handoff = await call(client, "get_handoff", entity_id=pid)

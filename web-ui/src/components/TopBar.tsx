@@ -261,6 +261,17 @@ export function TopBar({
               <span>{t("v{0} 可更新", status.update.latest_version)}</span>
             </button>
           )}
+          {!status?.update?.available && status?.update?.rules_update?.available && (
+            <button
+              type="button"
+              onClick={() => navigateTo("#/console/system?tab=maintenance")}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-85"
+              title={t("发现云端规则更新，点击前往免重启同步")}
+            >
+              <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("规则可更新")}</span>
+            </button>
+          )}
           <div className="relative" ref={popoverRef}>
             <button
               type="button"

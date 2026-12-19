@@ -750,6 +750,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         # 版本与在线更新
         ("GET", "/update", lambda p, b: a.update_status(p)),
         ("POST", "/update/check", lambda p, b: a.check_update(p)),
+        ("POST", "/update/rules", lambda p, b: a.apply_cloud_rules(p, _list(b, "kinds") if "kinds" in b else None)),
         ("POST", "/update/apply", lambda p, b: a.apply_update(p, scope=_str(b, "scope") or "all")),
         ("POST", "/update/cancel", lambda p, b: a.cancel_update(p)),
         ("POST", "/update/rollback", lambda p, b: a.rollback_update(p)),

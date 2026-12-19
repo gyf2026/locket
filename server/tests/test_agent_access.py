@@ -247,3 +247,96 @@ def test_repository_refresh_retains_custom_and_propagates(rt, monkeypatch):
             assert web.post(path + route, headers=W, json={}).status_code == 400
         assert second.check_policy_update(p, session_seen=update["policy_version"]) is None
         assert "取原话" in rt.context_organizer._system_prompt()
+
+
+def test_mcp_rules_templates_hot_update_and_cloud_rules_sync(rt, monkeypatch):
+    from locket_server import context_rules as ctx_rules
+    from locket_server import memory_rules as mem_rules
+    from locket_server.mcp_server import build_mcp
+    from locket_server.updater import UpdateManager
+
+    web = local(rt)
+    secret = rt.store.add_token("writer", ["work:read", "work:write", "memory:write"])
+    rt.store.upsert_sync_config("writer", sync_on_turn=True, sync_scheduled=True)
+    p = rt.store.verify_token(secret)
+    mcp = build_mcp(rt.service, rt.store.verify_token, default=p)
+    rt.mcp_notifier = mcp.locket_notifier
+
+    # 1. Backward compatibility: legacy schema-1 payload without new optional keys
+    legacy = {k: ctx_rules.DEFAULT_MCP_RULES[k] for k in ("schema", "guidance", "project", "handoff", "work", "topic_aliases")}
+    merged, _ = ctx_rules.mcp_rules(legacy)
+    assert "session_policy" in merged and "schedule_action" in merged and "mcp_init" in merged
+
+    # 2. Customize context & memory rules so we verify hot sync preserves them
+    assert web.post("/api/admin/context_rules", headers=W, json={"rules": {"project_guidance": "自定义上下文规则"}}).status_code == 200
+    assert web.post("/api/admin/memory_rules", headers=W, json={"rules": {"summary": "自定义记忆规则"}}).status_code == 200
+
+    remote_mcp = {
+        **ctx_rules.DEFAULT_MCP_RULES,
+        "mcp_init": {"zh": "热更新 init 指令", "en": "Hot init instructions"},
+        "session_policy": {"zh": "- 热更新 session_policy", "en": "- Hot session_policy"},
+        "turn_sync": {"zh": "- 热更新 turn_sync", "en": "- Hot turn_sync"},
+        "work_sync": {"zh": "热更新 work_sync", "en": "Hot work_sync"},
+        "schedule_sync": {"zh": "热更新 schedule_sync ({times})", "en": "Hot schedule_sync ({times})"},
+        "schedule_action": {"zh": "热更新 schedule_action {local_history_guidance}", "en": "Hot schedule_action {local_history_guidance}"},
+    }
+    remote_ctx = {**ctx_rules.DEFAULT_CONTEXT_RULES, "snippet_guidance": "云端新 snippet 规则"}
+    remote_mem = {**mem_rules.DEFAULT_MEMORY_RULES, "profile": "云端新 profile 规则"}
+
+    monkeypatch.setattr(ctx_rules, "_download", lambda url: remote_mcp if "mcp_rules.json" in url else remote_ctx)
+    monkeypatch.setattr(mem_rules, "fetch_repository_rules", lambda **kw: remote_mem)
+    from locket_server import admin as admin_mod
+    monkeypatch.setattr(admin_mod, "fetch_repository_rules", lambda **kw: remote_mem)
+
+    rt.updater = UpdateManager(
+        repo_root=rt.cfg.data_dir,
+        current_version="1.7.35",
+        config_fn=lambda: rt.cfg.updates,
+        in_container_fn=lambda: False,
+        rules_check_fn=lambda cfg: rt.admin.check_cloud_rules(cfg),
+    )
+
+    # Check detects all 3 cloud rule updates
+    checked = rt.admin.check_cloud_rules()
+    assert checked["available"] is True and checked["updatable"] == ["mcp", "context", "memory"]
+    rt.updater.set_rules_update(checked)
+    assert rt.updater.summary()["rules_update"]["available"] is True
+    assert rt.updater.summary()["rules_update"]["updatable"] == ["mcp", "context", "memory"]
+
+    # Non-owner cannot apply cloud rules
+    agent_tok = rt.store.add_token("non-owner", ["admin"])
+    assert web.post("/api/admin/update/rules", headers={"Authorization": f"Bearer {agent_tok}"}, json={}).status_code == 403
+    assert web.post("/api/admin/update/rules", headers=W, json={"kinds": ["bogus"]}).status_code == 400
+
+    # Owner applies all updatable cloud rules
+    res = web.post("/api/admin/update/rules", headers=W, json={})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True and body["updated"] == ["mcp", "context", "memory"]
+    assert body["rules_update"]["available"] is False and body["rules_update"]["updatable"] == []
+
+    # Custom overrides preserved while repository base updated
+    assert rt.cfg.context_rule_overrides["project_guidance"] == "自定义上下文规则"
+    assert rt.cfg.context_repository["snippet_guidance"] == "云端新 snippet 规则"
+    assert rt.cfg.custom_memory_rules["summary"] == "自定义记忆规则"
+    assert rt.cfg.memory_repository["profile"] == "云端新 profile 规则"
+
+    # Live MCP server init instructions + runtime instructions + pending action updated without restart
+    assert mcp._lowlevel_server.instructions == "热更新 init 指令"
+    perms = rt.service.get_my_permissions(p, lang="zh")
+    for expected in ("热更新 session_policy", "热更新 turn_sync", "热更新 work_sync", "热更新 schedule_sync"):
+        assert expected in perms["instructions"]
+    sched_msg = {a["type"]: a for a in perms["pending_actions"]}["configure_schedule"]["message"]
+    assert "热更新 schedule_action" in sched_msg
+
+    # Individual failure isolation in check_cloud_rules
+    def _flaky_download(url: str):
+        if "mcp_rules.json" in url:
+            raise ValueError("network error")
+        return remote_ctx
+
+    monkeypatch.setattr(ctx_rules, "_download", _flaky_download)
+    partial = rt.admin.check_cloud_rules()
+    assert partial["items"]["mcp"]["error"] == "network error"
+    assert partial["items"]["context"]["error"] is None and partial["items"]["context"]["available"] is False
+    assert partial["error"] is None

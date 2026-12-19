@@ -183,6 +183,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
   const [updateInfo, setUpdateInfo] = useState<UpdateStatusResponse | null>(null);
   const [loadingUpdateInfo, setLoadingUpdateInfo] = useState(true);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [syncingRules, setSyncingRules] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [updateAttempt, setUpdateAttempt] = useState<UpdateAttempt | null>(null);
   const [updateWait, setUpdateWait] = useState<UpdateWait | null>(null);
@@ -396,6 +397,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
         toast(tb(res.check_error), true);
       } else if (res.available && res.latest_version) {
         toast(t("发现正式新版本 v{0}", res.latest_version));
+      } else if (res.rules_update?.available) {
+        toast(t("发现云端规则更新（可免重启一键同步）"));
       } else {
         toast(t("当前已是最新正式版本"));
       }
@@ -405,6 +408,26 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       showError(err);
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleSyncCloudRules = async () => {
+    if (!isOwner) return;
+    setSyncingRules(true);
+    try {
+      const res = await apiPost<{ ok: boolean; updated: string[]; update?: UpdateStatusResponse | null }>(
+        "/api/admin/update/rules",
+        {},
+      );
+      if (res.update) {
+        setUpdateInfo(res.update);
+      }
+      toast(t("云端规则已同步（免重启生效，自定义规则已保留）"));
+      await live.refreshNow();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSyncingRules(false);
     }
   };
 
@@ -1531,6 +1554,60 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                         </a>
                       )}
                     </div>
+                  </div>
+                )}
+
+                {updateInfo.rules_update && (
+                  <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/25 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-semibold text-[var(--text-primary)]">{t("云端规则更新（免重启）")}</span>
+                        {updateInfo.rules_update.error ? (
+                          <Badge tone="warn">{t("规则检查失败")}</Badge>
+                        ) : updateInfo.rules_update.available ? (
+                          <Badge tone="accent">{t("发现云端规则更新")}</Badge>
+                        ) : (
+                          <Badge tone="ok">{t("规则已是最新")}</Badge>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant={updateInfo.rules_update.available ? "primary" : "default"}
+                        disabled={!isOwner || syncingRules || checkingUpdate || applyingUpdate}
+                        onClick={() => void handleSyncCloudRules()}
+                      >
+                        {syncingRules ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{t("一键同步云端规则（免重启）")}</span>
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-xs text-[var(--text-muted)]">
+                      {([
+                        ["mcp", t("MCP 同步与交接规则")],
+                        ["context", t("上下文整理规则")],
+                        ["memory", t("记忆整理规则")],
+                      ] as const).map(([key, label]) => {
+                        const item = updateInfo.rules_update?.items?.[key];
+                        if (!item) return null;
+                        const verText = item.available && item.latest
+                          ? `${item.current.slice(0, 8)} → ${item.latest.slice(0, 8)}`
+                          : item.error
+                            ? t("检查失败")
+                            : item.current.slice(0, 8);
+                        return (
+                          <Badge key={key} tone={item.available ? "accent" : item.error ? "warn" : "neutral"}>
+                            <span>{label} · </span>
+                            <span className="font-mono">{verText}</span>
+                          </Badge>
+                        );
+                      })}
+                    </div>
+                    <p className="m-0 text-xs text-[var(--text-muted)]">
+                      {t("同步仅更新仓库默认模板，会保留你的自定义规则覆盖，无需重启服务。")}
+                    </p>
                   </div>
                 )}
 

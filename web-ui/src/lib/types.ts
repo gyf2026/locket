@@ -110,6 +110,24 @@ export interface StatusResponse {
   update?: UpdateSummary;
 }
 
+export interface CloudRuleItem {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  error: string | null;
+}
+
+export interface CloudRulesUpdateSummary {
+  available: boolean;
+  updatable: Array<"mcp" | "context" | "memory" | string>;
+  checked_at: string | null;
+}
+
+export interface CloudRulesUpdateDetail extends CloudRulesUpdateSummary {
+  error: string | null;
+  items: Record<string, CloudRuleItem>;
+}
+
 export interface UpdateSummary {
   current_version: string;
   latest_version: string | null;
@@ -119,6 +137,7 @@ export interface UpdateSummary {
   message: string;
   can_auto_update: boolean;
   checked_at: string | null;
+  rules_update?: CloudRulesUpdateSummary | null;
 }
 
 export interface UpdateStatusResponse {
@@ -174,6 +193,7 @@ export interface UpdateStatusResponse {
     repo: string;
     mirror: string;
   };
+  rules_update?: CloudRulesUpdateDetail | null;
 }
 
 export interface KeyStatus {

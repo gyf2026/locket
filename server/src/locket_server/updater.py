@@ -493,6 +493,7 @@ class UpdateManager:
         store=None,
         extras_fn: Callable[[], tuple[str, ...]] = tuple,
         on_rules_updated: Callable[[], Any] | None = None,
+        rules_check_fn: Callable[[UpdateConfig], dict[str, Any] | None] | None = None,
     ) -> None:
         self.repo_root = repo_root
         self.current_version = current_version
@@ -506,6 +507,8 @@ class UpdateManager:
         self._windows_helper_fn = windows_helper_fn or _spawn_windows_update_helper
         self._extras = extras_fn
         self._on_rules_updated = on_rules_updated
+        self._rules_check_fn = rules_check_fn
+        self._rules_update: dict[str, Any] | None = None
         self._lock = threading.Lock()
         self._check_lock = threading.Lock()
         self._checked_repo = ""
@@ -583,6 +586,47 @@ class UpdateManager:
     def set_on_rules_updated(self, fn: Callable[[], Any] | None) -> None:
         self._on_rules_updated = fn
 
+    def rules_update(self) -> dict[str, Any] | None:
+        with self._lock:
+            return dict(self._rules_update) if self._rules_update is not None else None
+
+    def set_rules_update(self, data: dict[str, Any] | None) -> None:
+        with self._lock:
+            self._rules_update = dict(data) if data is not None else None
+
+    def mark_rules_synced(self, digests: dict[str, str]) -> dict[str, Any] | None:
+        with self._lock:
+            if self._rules_update is None:
+                return None
+            items = dict(self._rules_update.get("items") or {})
+            for kind, digest in digests.items():
+                cur = dict(items.get(kind) or {})
+                cur["current"] = digest
+                if not cur.get("latest") or cur["latest"] == digest:
+                    cur["latest"] = digest
+                    cur["available"] = False
+                    cur["error"] = None
+                else:
+                    cur["available"] = cur["latest"] != digest
+                items[kind] = cur
+            updatable = [k for k in ("mcp", "context", "memory") if (items.get(k) or {}).get("available")]
+            self._rules_update = {
+                **self._rules_update,
+                "items": items,
+                "updatable": updatable,
+                "available": bool(updatable),
+            }
+            return dict(self._rules_update)
+
+    def _rules_summary_locked(self) -> dict[str, Any] | None:
+        if self._rules_update is None:
+            return None
+        return {
+            "available": bool(self._rules_update.get("available")),
+            "updatable": list(self._rules_update.get("updatable") or []),
+            "checked_at": self._rules_update.get("checked_at"),
+        }
+
     def _can_auto_update(self) -> tuple[bool, str | None]:
         if self._in_container_fn():
             return False, "当前运行在 Docker 容器中，请通过重新拉取镜像升级（docker compose pull && docker compose up -d）"
@@ -605,6 +649,7 @@ class UpdateManager:
                 "message": self._apply_message,
                 "can_auto_update": can_auto,
                 "checked_at": to_iso(self._last_checked_at) if self._last_checked_at else None,
+                "rules_update": self._rules_summary_locked(),
             }
 
     def detail(self) -> dict[str, Any]:
@@ -643,6 +688,7 @@ class UpdateManager:
                     "repo": cfg.repo,
                     "mirror": cfg.mirror,
                 },
+                "rules_update": dict(self._rules_update) if self._rules_update is not None else None,
             }
 
     def _discover_backend(self, client: httpx.Client, cfg: UpdateConfig) -> dict[str, Any]:
@@ -722,6 +768,22 @@ class UpdateManager:
 
         with self._lock:
             self._last_attempt_at = now
+        rules_check_res: dict[str, Any] | None = None
+        if self._rules_check_fn is not None:
+            try:
+                rules_check_res = self._rules_check_fn(cfg)
+            except Exception as err:  # noqa: BLE001
+                log.warning("检查云端规则更新失败: %s", err)
+                rules_check_res = {
+                    "available": False,
+                    "updatable": [],
+                    "checked_at": to_iso(now),
+                    "error": f"检查云端规则失败: {err}",
+                    "items": {},
+                }
+        if rules_check_res is not None:
+            with self._lock:
+                self._rules_update = dict(rules_check_res)
         try:
             with self._client_factory() as client:
                 release = self._discover_backend(client, cfg)

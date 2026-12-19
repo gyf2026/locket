@@ -2173,7 +2173,7 @@ def test_model_routes_insights_refresh_and_auto_decide_over_http(rt: Runtime, mo
     # Overview metadata + manual refresh endpoint
     rt.insights_chat = _FakeLLM('{"insights": []}')
     ov = c.get("/api/admin/insights?view=overview&limit=3")
-    assert ov.status_code == 200 and ov.json()["interval_hours"] == 3
+    assert ov.status_code == 200 and ov.json()["interval_hours"] == 2
     rf = c.post("/api/admin/insights/refresh", headers=W, json={})
     assert rf.status_code == 200 and rf.json()["ok"] is True
 

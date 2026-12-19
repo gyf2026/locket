@@ -1,4 +1,4 @@
-"""Independent 3-hour holistic proactive insight analyzer ("值得留意").
+"""Independent 2-hour holistic proactive insight analyzer ("值得留意").
 
 Synthesizes user profile, recent open todos, active project progress, and recent
 voice transcripts/summaries into 0–5 high-signal cross-source suggestions and
@@ -27,7 +27,7 @@ from .timeutil import from_iso, to_iso, utcnow
 log = logging.getLogger(__name__)
 
 ADVICE_KIND = "proactive_advice"
-INSIGHTS_INTERVAL_S = 3 * 3600
+INSIGHTS_INTERVAL_S = 2 * 3600
 JOB_NAME = "proactive_insights"
 MAX_ADVICE_ITEMS = 5
 ADVICE_CATEGORIES = ("connection", "risk", "opportunity", "pattern")
@@ -69,7 +69,7 @@ def _normalize_slug(raw: str, fallback: str) -> str:
 
 
 class ProactiveInsightAnalyzer:
-    """Runs holistic cross-source analysis on an independent 3-hour cadence."""
+    """Runs holistic cross-source analysis on an independent 2-hour cadence."""
 
     def __init__(
         self,
@@ -91,24 +91,27 @@ class ProactiveInsightAnalyzer:
     def last_run_info(self) -> dict[str, Any]:
         rows = self.store._query("SELECT last_run_at, cursor FROM jobs WHERE name = ?", (JOB_NAME,))
         if not rows:
-            return {"ran_at": None, "fingerprint": "", "generated": 0, "model": ""}
+            return {"ran_at": None, "fingerprint": "", "item_fps": [], "generated": 0, "model": ""}
         cursor_raw = rows[0]["cursor"] or ""
         try:
             data = json.loads(cursor_raw) if cursor_raw else {}
             if isinstance(data, dict):
+                raw_fps = data.get("item_fps")
+                item_fps = [str(x) for x in raw_fps] if isinstance(raw_fps, list) else []
                 return {
                     "ran_at": data.get("ran_at") or rows[0]["last_run_at"],
                     "fingerprint": str(data.get("fingerprint") or ""),
+                    "item_fps": item_fps,
                     "generated": int(data.get("generated") or 0),
                     "model": str(data.get("model") or ""),
                 }
         except (TypeError, ValueError):
             pass
-        return {"ran_at": rows[0]["last_run_at"], "fingerprint": "", "generated": 0, "model": ""}
+        return {"ran_at": rows[0]["last_run_at"], "fingerprint": "", "item_fps": [], "generated": 0, "model": ""}
 
     def _gather_context(
         self, now: datetime,
-    ) -> tuple[dict[str, Any], str, dict[str, tuple[str, int]], bool]:
+    ) -> tuple[dict[str, Any], str, list[str], dict[str, tuple[str, int]], bool]:
         since_30d = to_iso(now - timedelta(days=30))
         since_14d = to_iso(now - timedelta(days=14))
         since_7d = to_iso(now - timedelta(days=7))
@@ -353,7 +356,8 @@ class ProactiveInsightAnalyzer:
         }
         fp_parts.sort()
         fingerprint = hashlib.sha256("\n".join(fp_parts).encode("utf-8")).hexdigest()[:24]
-        return payload, fingerprint, valid_refs, has_data
+        item_fps = sorted({_digest(p)[:8] for p in fp_parts})
+        return payload, fingerprint, item_fps, valid_refs, has_data
 
     def _fit_budget(self, payload: dict[str, Any], chat: ChatClient) -> str:
         window = getattr(chat, "context_window", 0) or 32768
@@ -398,14 +402,19 @@ class ProactiveInsightAnalyzer:
                 except (TypeError, ValueError):
                     pass
 
-            payload, fingerprint, valid_refs, has_data = self._gather_context(now)
+            payload, fingerprint, item_fps, valid_refs, has_data = self._gather_context(now)
             if not has_data:
                 return {"ran": False, "skipped": "no_data", "generated": 0}
-            if not force and fingerprint and fingerprint == info["fingerprint"]:
+            no_new_content = bool(
+                (fingerprint and fingerprint == info["fingerprint"])
+                or (info["item_fps"] and set(item_fps).issubset(set(info["item_fps"])))
+            )
+            if not force and no_new_content:
                 with self.store._tx() as c:
                     cursor = json.dumps({
                         "ran_at": now_iso,
-                        "fingerprint": fingerprint,
+                        "fingerprint": info["fingerprint"] or fingerprint,
+                        "item_fps": info["item_fps"] or item_fps,
                         "generated": info["generated"],
                         "model": str(getattr(chat, "model", "") or ""),
                     }, ensure_ascii=False)
@@ -475,13 +484,13 @@ class ProactiveInsightAnalyzer:
                     marks = ",".join("?" for _ in keep_topics)
                     c.execute(
                         f"UPDATE insight_items SET state='dismissed', reason='refreshed', updated_at=?"
-                        f" WHERE kind=? AND state='active' AND topic_key NOT IN ({marks})",
+                        f" WHERE kind=? AND state='active' AND reason <> 'agent_submitted' AND topic_key NOT IN ({marks})",
                         (now_iso, ADVICE_KIND, *keep_topics),
                     )
                 else:
                     c.execute(
                         "UPDATE insight_items SET state='dismissed', reason='refreshed', updated_at=?"
-                        " WHERE kind=? AND state='active'",
+                        " WHERE kind=? AND state='active' AND reason <> 'agent_submitted'",
                         (now_iso, ADVICE_KIND),
                     )
 
@@ -524,6 +533,7 @@ class ProactiveInsightAnalyzer:
                 cursor = json.dumps({
                     "ran_at": now_iso,
                     "fingerprint": fingerprint,
+                    "item_fps": item_fps,
                     "generated": saved,
                     "model": str(getattr(chat, "model", "") or ""),
                 }, ensure_ascii=False)

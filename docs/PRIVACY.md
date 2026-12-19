@@ -22,7 +22,7 @@ Readers of a reviewed requirement can see the condition, statement time and revi
 - Questions, summaries, organization and dimension extraction may use different endpoints. Review each cloud destination and consent setting. Running `locket model-routes --probe` with a task sends synthetic prompts to that endpoint and may incur fees. Probes exclude real memories.
 - The console overview and the MCP tool `get_status` always show whether speech recognition and memory organization are local or cloud. The terminal prints it at startup too.
 - Manually refreshing organizer rules or MCP guidance requests public JSON files from raw.githubusercontent.com. The backend omits local rules, tokens and reports from these requests.
-- Other network activity includes downloading speech, voiceprint, TTS, and search models you choose to enable in the console, calling the LLM/cloud provider you explicitly enabled, and a read-only public check against GitHub Releases every 6 hours (sends zero personal, device, or telemetry data; can be disabled or routed via a custom mirror in **System**).
+- Other network activity includes downloading speech, voiceprint, TTS, and search models you choose to enable in the console, calling the LLM/cloud provider you explicitly enabled, and a read-only public check against GitHub Releases and the public repository rule JSON files every 6 hours (sends zero personal, device, or telemetry data; can be disabled or routed via a custom mirror in **System**).
 
 ## Directory files, managed copies and insights
 

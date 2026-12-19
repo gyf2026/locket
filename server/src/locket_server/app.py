@@ -354,6 +354,7 @@ def build_runtime(
         extras_fn=lambda: features.runtime_extras(rt.cfg, rt.selected),
         restart_fn=lambda mode="process": rt.request_restart(mode),
         on_rules_updated=lambda: rt.mcp_notifier.notify_changed() if rt.mcp_notifier else None,
+        rules_check_fn=lambda ucfg: rt.admin.check_cloud_rules(ucfg) if rt.admin is not None else None,
     )
     service.semantic = rt.semantic
     rt_holder["rt"] = rt

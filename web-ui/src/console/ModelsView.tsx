@@ -1057,7 +1057,7 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
       {features && isOwner && (
         <Card
           title={t("主动洞察")}
-          subtitle={t("每 3 小时自动结合用户画像、待办、项目进展与录音转写生成整体建议，不随材料整理触发。")}
+          subtitle={t("每 2 小时自动结合用户画像、待办、项目进展与录音转写生成整体建议（无新内容时跳过），不随材料整理触发。")}
         >
           <div className="space-y-3">
             <Switch checked={features.insights} disabled={savingInsights}

@@ -27,7 +27,7 @@ REPORT_KINDS = ("checkpoint", "turn", "digest", "handoff")
 SYNC_STATES = ("unconfigured", "awaiting_client", "active", "error")
 DEFAULT_HISTORY_BACKFILL_DAYS = 30
 MAX_HISTORY_BACKFILL_DAYS = 3650
-INSTRUCTIONS_VERSION = 6
+INSTRUCTIONS_VERSION = 7
 
 LOCAL_HISTORY_GUIDANCE = {
     "zh": "仅检查当前客户端已打开或记录且获授权的工作区与会话，包括其他盘符上的这些工作区。"
@@ -633,6 +633,7 @@ def compute_pending_actions(
     project_restricted: bool = False,
     lang: str = "zh",
     now: datetime | None = None,
+    rules: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """计算 Locket 后台同步策略与客户端上次 ack 状态之间的差集待办动作。message 按 lang 返回中英文。"""
     en = is_english(lang)
@@ -744,18 +745,9 @@ def compute_pending_actions(
     confirmed_at = sync_cfg.get("schedule_confirmed_at")
     applied_sched = sync_cfg.get("applied_sync_scheduled")
     applied_times = sync_cfg.get("applied_schedule_times")
-    schedule_instructions = (
-        "If onboarding already authorized sync, configure the task using this client's scheduler. Otherwise ask for authorization. "
-        "On each run, call get_my_permissions to verify the principal and check that scheduled sync remains authorized. "
-        f"Follow instructions to backfill missing authorized turns or work progress since sync_policy.recommended_since. {LOCAL_HISTORY_GUIDANCE['en']} "
-        "Call ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...) only after the task is saved. "
-        "If the client has no scheduler, leave this action pending and report the limitation."
-        if en else
-        "如果用户已在接入消息中授权执行已开启的同步策略，就用客户端自己的调度功能配置任务；否则先征得授权。"
-        "每次运行先调用 get_my_permissions，核对身份并确认定时同步仍开启且有权限。"
-        f"从 sync_policy.recommended_since 起，按 instructions 补报遗漏的授权轮次或进展。{LOCAL_HISTORY_GUIDANCE['zh']}"
-        "确认任务已保存后，才调用 ack_sync_status(mode='scheduled', schedule_confirmed=True, applied_schedule_times=...)。"
-        "如果客户端不支持定时任务，保留此待办并说明原因。"
+    sched_tpl = (rules or DEFAULT_MCP_RULES).get("schedule_action") or DEFAULT_MCP_RULES["schedule_action"]
+    schedule_instructions = sched_tpl["en" if en else "zh"].replace(
+        "{local_history_guidance}", LOCAL_HISTORY_GUIDANCE["en" if en else "zh"],
     )
 
     if want_sched and not confirmed_at:

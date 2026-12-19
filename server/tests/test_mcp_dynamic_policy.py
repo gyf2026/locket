@@ -587,3 +587,34 @@ def test_turn_policy_is_permission_scoped(store: Store) -> None:
         assert "turn.source=original" not in service.get_my_permissions(limited, lang="en")["instructions"]
         with pytest.raises(PermissionDenied):
             service.context.report(limited, report_kind="conversation", turn={"source": "original", "user": "你好"})
+
+
+def test_milestone_and_token_saving_policy_guidance(store: Store) -> None:
+    assert work_store.INSTRUCTIONS_VERSION >= 7
+    store.add_token("balanced-agent", ["work:write", "memory:write"], client="codex")
+    store.upsert_sync_config(
+        "balanced-agent",
+        sync_on_turn=True,
+        sync_scheduled=True,
+        schedule_times=["12:00", "18:00"],
+    )
+    service = MemoryService(store, SH, now_fn=lambda: NOW)
+    p = Principal("balanced-agent", frozenset({"work:write", "memory:write"}))
+
+    zh = service.get_my_permissions(p, lang="zh")
+    assert "关键里程碑" in zh["instructions"]
+    assert "关键里程碑" in zh["reporting_guidance"]
+    assert "常规新会话无需开场重复调用" in zh["instructions"]
+    assert "每次新会话或权限可能变更时" not in zh["instructions"]
+    assert "flash" in zh["instructions"] and "mini" in zh["instructions"]
+    zh_sched = {a["type"]: a for a in zh["pending_actions"]}["configure_schedule"]["message"]
+    assert "flash" in zh_sched and "mini" in zh_sched
+
+    en = service.get_my_permissions(p, lang="en")
+    assert "key milestones" in en["instructions"]
+    assert "key milestones" in en["reporting_guidance"]
+    assert "Skip repeating it at the start of every routine new session" in en["instructions"]
+    assert "At session start or if permissions may have changed" not in en["instructions"]
+    assert "flash" in en["instructions"] and "mini" in en["instructions"]
+    en_sched = {a["type"]: a for a in en["pending_actions"]}["configure_schedule"]["message"]
+    assert "flash" in en_sched and "mini" in en_sched

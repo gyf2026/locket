@@ -1412,7 +1412,7 @@ class MemoryService:
             if has_any_read(p):
                 perms["allowed_tools"].append("get_insights")
             if has_scope(p, "owner") or has_scope(p, "admin") or has_scope(p, "review:manage") or has_any_write(p):
-                perms["allowed_tools"].append("respond_insight")
+                perms["allowed_tools"].extend(["respond_insight", "submit_insight"])
         if p.projects is not None:
             access["project_names"] = {str(r["id"]): r["canonical_name"] for r in self.store._query(
                 "SELECT id,canonical_name FROM ctx_entities WHERE kind='project' AND status='active'"
@@ -1483,7 +1483,7 @@ class MemoryService:
         guidance = rules["project" if p.projects is not None else "guidance"]
         pending = compute_pending_actions(
             sync_raw, self.tz_name(), scopes=scopes, project_restricted=p.projects is not None,
-            lang=lang, now=self._now().astimezone(self.tz),
+            lang=lang, now=self._now().astimezone(self.tz), rules=rules,
         )
         for action in pending:
             for field in ("read_tools", "write_tools"):

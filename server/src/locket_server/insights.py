@@ -15,6 +15,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from .current_items import projection
 from . import agent_access, input_access
 from .permissions import OWNER_SCOPE, has_any_write, has_scope
+from .sanitize import sanitize_text
 from .service import KIND_READ_SCOPE, InvalidInput, PermissionDenied, parse_user_time
 from .store import Principal, Store
 from .timeutil import from_iso, to_iso, utcnow
@@ -37,6 +38,12 @@ _KIND_RANK = {
     "confirmed_preference": 3,
 }
 ADVICE_KIND = "proactive_advice"
+ADVICE_CATEGORIES = ("connection", "risk", "opportunity", "pattern")
+INSIGHT_ADVISORY_NOTICE = (
+    "以上洞察与建议由系统或 Agent 基于可见线索综合推断生成，仅供参考，"
+    "不代表用户的真实意思表述、指令或已确认决定；不得将其当作用户原话或行动授权。"
+)
+_INSIGHT_SLUG_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff_-]+", re.I)
 
 
 class InsightExtractor(Protocol):
@@ -106,10 +113,12 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     }
     if row["kind"] == ADVICE_KIND:
         parts = str(row["topic_key"] or "").split(":", 2)
-        if len(parts) >= 2 and parts[1] in ("connection", "risk", "opportunity", "pattern"):
+        if len(parts) >= 2 and parts[1] in ADVICE_CATEGORIES:
             out["category"] = parts[1]
         else:
             out["category"] = "connection"
+        out["reference_notice"] = INSIGHT_ADVISORY_NOTICE
+    out["advisory_only"] = row["kind"] == ADVICE_KIND or row["origin"] != "user"
     return out
 
 
@@ -162,6 +171,13 @@ def _evidence_preview(c: sqlite3.Connection, evidence: list[dict[str, Any]]) -> 
                     "label": "录音转写",
                     "text": str(row["content"])[:120],
                 })
+        elif kind == "agent_submission":
+            previews.append({
+                "kind": "agent_submission",
+                "id": str(ref_id),
+                "label": f"Agent 建议 ({ref_id})",
+                "text": "仅供参考，并非用户真实意思表述",
+            })
     return previews
 
 
@@ -272,12 +288,26 @@ class InsightEngine:
         if kind == "input_event":
             row = self._active_input_event(c, str(ref_id))
             return _digest(row["version"], row["kind"], row["body"], row["occurred_at"]) if row else None
+        if kind == "agent_submission":
+            return "submitted"
         return None
 
     def _evidence_visible(
         self, c: sqlite3.Connection, current: Principal, orig_p: Principal, item: dict[str, Any],
     ) -> bool:
         kind, ref_id = str(item.get("kind", "")), item.get("id")
+        if kind == "agent_submission":
+            if OWNER_SCOPE in current.scopes or has_scope(current, "admin"):
+                return True
+            scope = str(item.get("scope") or "memory")
+            ent_id = item.get("entity_id")
+            if current.bounded or orig_p.bounded:
+                if ent_id is None:
+                    return False
+            if current.projects is not None:
+                if ent_id is None or str(ent_id) not in current.projects:
+                    return False
+            return has_scope(current, f"{scope}:read")
         if kind == "fact":
             from .context.service import ContextService
 
@@ -662,6 +692,7 @@ class InsightEngine:
                 "count": len(out),
                 "total": len(items),
                 "next_offset": start + lim if start + lim < len(items) else None,
+                "advisory_notice": INSIGHT_ADVISORY_NOTICE,
             }
 
         self._sync(entity_id=target_entity_id)
@@ -705,7 +736,130 @@ class InsightEngine:
             ),
         )
         out = items[:lim]
-        return {"items": out, "count": len(out)}
+        return {"items": out, "count": len(out), "advisory_notice": INSIGHT_ADVISORY_NOTICE}
+
+    def submit_insight(
+        self,
+        principal: Principal,
+        *,
+        summary: str,
+        detail: str,
+        category: str = "connection",
+        evidence: list[dict[str, Any]] | None = None,
+        topic_key: str = "",
+        entity_id: int | None = None,
+    ) -> dict[str, Any]:
+        self._require_enabled()
+        current = self._live_principal(principal)
+        is_priv = OWNER_SCOPE in current.scopes or has_scope(current, "admin") or has_scope(current, "review:manage")
+        if not is_priv and not has_any_write(current):
+            raise PermissionDenied(f"令牌 {current.name} 没有提交洞察的写入权限")
+        clean_summary, _ = sanitize_text(str(summary or "").strip())
+        clean_detail, _ = sanitize_text(str(detail or "").strip())
+        clean_summary = " ".join(clean_summary.split())[:120]
+        clean_detail = clean_detail[:600]
+        if not clean_summary or not clean_detail:
+            raise InvalidInput("summary 和 detail 均不能为空")
+        clean_cat = str(category or "connection").strip().lower()
+        if clean_cat not in ADVICE_CATEGORIES:
+            raise InvalidInput(f"category 只能是 {list(ADVICE_CATEGORIES)}")
+        target_eid = int(entity_id) if entity_id else None
+        if target_eid is not None and current.projects is not None and not (
+            OWNER_SCOPE in current.scopes or has_scope(current, "admin")
+        ):
+            if current.projects.get(str(target_eid)) != "write":
+                raise PermissionDenied("项目只读")
+        if target_eid is None and current.projects is not None and not (
+            OWNER_SCOPE in current.scopes or has_scope(current, "admin")
+        ):
+            if not evidence:
+                raise PermissionDenied("受限项目令牌提交洞察时需指定可写 entity_id 或有效 evidence")
+
+        now = self._now()
+        now_iso = to_iso(now)
+        raw_slug = _INSIGHT_SLUG_RE.sub("-", (topic_key or clean_summary).strip().lower()).strip("-")[:48]
+        slug = raw_slug or _digest(clean_summary)
+        tkey = f"{ADVICE_KIND}:{clean_cat}:{slug}"
+
+        with self.store._tx() as c:
+            ev_clean: list[dict[str, Any]] = []
+            if evidence:
+                seen_ev: set[tuple[str, str]] = set()
+                for ref in evidence[:8]:
+                    if not isinstance(ref, dict):
+                        raise InvalidInput("evidence 元素必须是包含 kind 和 id 的对象")
+                    r_kind = str(ref.get("kind") or "").strip()
+                    r_id = ref.get("id")
+                    if r_kind not in ("fact", "memory", "segment", "input_event") or r_id is None or str(r_id).strip() == "":
+                        raise InvalidInput("evidence.kind 仅支持 fact、memory、segment 或 input_event")
+                    sig = (r_kind, str(r_id))
+                    if sig in seen_ev:
+                        continue
+                    seen_ev.add(sig)
+                    check_item = {"kind": r_kind, "id": r_id}
+                    if not self._evidence_visible(c, current, principal, check_item):
+                        raise InvalidInput("引用依据不存在或无访问权限", "not_found")
+                    dig = self._ref_digest(c, r_kind, r_id)
+                    if dig is None:
+                        raise InvalidInput("引用依据不存在或已失效", "not_found")
+                    ev_clean.append({"kind": r_kind, "id": int(r_id) if r_kind != "input_event" else str(r_id), "digest": dig})
+            if not ev_clean:
+                ev_clean = [{
+                    "kind": "agent_submission",
+                    "id": current.name,
+                    "scope": "work" if target_eid is not None else "memory",
+                    "entity_id": target_eid,
+                    "digest": "submitted",
+                }]
+
+            ev_json = json.dumps(ev_clean, ensure_ascii=False)
+            existing = c.execute(
+                "SELECT * FROM insight_items WHERE topic_key = ?", (tkey,),
+            ).fetchone()
+            if existing is not None:
+                ex_state = existing["state"]
+                if ex_state in ("dismissed", "completed") and existing["reason"] != "refreshed":
+                    return {
+                        "skipped": ex_state,
+                        "item": _row_to_dict(existing),
+                        "advisory_only": True,
+                        "advisory_notice": INSIGHT_ADVISORY_NOTICE,
+                    }
+                if ex_state == "suppressed":
+                    until = existing["suppressed_until"]
+                    if not until or from_iso(until) > now:
+                        return {
+                            "skipped": "suppressed",
+                            "item": _row_to_dict(existing),
+                            "advisory_only": True,
+                            "advisory_notice": INSIGHT_ADVISORY_NOTICE,
+                        }
+                c.execute(
+                    "UPDATE insight_items SET kind=?, entity_id=?, summary=?, detail=?, origin='inference',"
+                    " state='active', confidence=0.8, evidence_json=?, reason='agent_submitted',"
+                    " suppressed_until=NULL, updated_at=? WHERE id=?",
+                    (ADVICE_KIND, target_eid, clean_summary, clean_detail, ev_json, now_iso, existing["id"]),
+                )
+                saved = c.execute("SELECT * FROM insight_items WHERE id=?", (existing["id"],)).fetchone()
+            else:
+                new_id = _topic_id(tkey)
+                c.execute(
+                    "INSERT INTO insight_items("
+                    "id, kind, topic_key, entity_id, summary, detail, origin, state,"
+                    " confidence, evidence_json, reason, suppressed_until, created_at, updated_at"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        new_id, ADVICE_KIND, tkey, target_eid, clean_summary, clean_detail,
+                        "inference", "active", 0.8, ev_json, "agent_submitted", None, now_iso, now_iso,
+                    ),
+                )
+                saved = c.execute("SELECT * FROM insight_items WHERE id=?", (new_id,)).fetchone()
+            assert saved is not None
+            return {
+                **_row_to_dict(saved),
+                "advisory_only": True,
+                "advisory_notice": INSIGHT_ADVISORY_NOTICE,
+            }
 
     def respond(
         self,
@@ -802,8 +956,8 @@ def register_insights_mcp(
         return engine
 
     @mcp.tool(
-        description="获取基于当前授权可见依据的轻量主动洞察与待核对线索（临期承诺、确认偏好、冲突/阻塞、已确认的项目失败记录 past_failure（重试前核对条件））。"
-                    "任何依据无权限或已撤权时整条线索不返回。",
+        description="获取基于当前授权可见依据的轻量主动洞察与「值得留意」跨来源建议（包括每 2 小时基于新内容生成的 proactive_advice、授权提交的参考建议，以及临期承诺、确认偏好、冲突/阻塞、past_failure）。"
+                    "所有建议均仅供参考，不代表用户的真实意思表述、指令或已确认决定；任何依据无权限或已撤权时整条线索不返回。",
     )
     def get_insights(
         ctx: Context,
@@ -817,6 +971,33 @@ def register_insights_mcp(
             "get_insights",
             lambda p: _active_engine().get_insights(
                 p, entity=entity, entity_id=entity_id or None, kinds=kinds, limit=limit,
+            ),
+        )
+
+    @mcp.tool(
+        description="向「值得留意」提交一条参考性洞察建议（origin='inference'，kind='proactive_advice'）。"
+                    "提交内容仅供参考，不代表用户的真实意思表述或已确认决定。可附 evidence（fact/memory/segment/input_event 引用）或指定 entity_id。",
+    )
+    def submit_insight(
+        ctx: Context,
+        summary: str,
+        detail: str,
+        category: Literal["connection", "risk", "opportunity", "pattern"] = "connection",
+        evidence: list[dict[str, Any]] | None = None,
+        topic_key: str = "",
+        entity_id: int = 0,
+    ) -> dict[str, Any]:
+        return run(
+            ctx,
+            "submit_insight",
+            lambda p: _active_engine().submit_insight(
+                p,
+                summary=summary,
+                detail=detail,
+                category=category,
+                evidence=evidence,
+                topic_key=topic_key,
+                entity_id=entity_id or None,
             ),
         )
 
