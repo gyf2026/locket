@@ -2,7 +2,7 @@ import { groupTimelineProgress } from "./timelineProgress";
 import { useEffect, useState, type ReactNode } from "react";
 import { BookOpen, FileAudio } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
-import { Badge } from "../components/Badge";
+import { Badge, type BadgeTone } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -35,7 +35,31 @@ type FeedEntry = {
   memory?: MemoryItem;
   dialogue?: { progress_ids?: string[]; topic: string; title: string; state: string };
   fact_state?: string;
+  fact_type?: string;
 };
+
+function factTypeBadgeMeta(factType: string | undefined, kind: string | undefined, t: (k: string) => string): { label: string; tone: BadgeTone } {
+  switch (factType) {
+    case "progress":
+      return { label: t("进展"), tone: "ok" };
+    case "decision":
+      return { label: t("决策"), tone: "accent" };
+    case "blocker":
+      return { label: t("阻塞"), tone: "bad" };
+    case "goal":
+      return { label: t("目标"), tone: "cloud" };
+    case "next":
+      return { label: t("下一步"), tone: "warn" };
+    case "todo":
+    case "commitment":
+    case "appointment":
+      return { label: t("待办"), tone: "warn" };
+    default:
+      if (kind === "person") return { label: t("人物"), tone: memoryTone("person") };
+      if (kind === "note") return { label: t("手记"), tone: memoryTone("note") };
+      return { label: t("整理结论"), tone: "agent" };
+  }
+}
 
 function ProjectTags({ projects }: { projects: Collection[] }) {
   const { drillHref } = useJournalNav();
@@ -51,27 +75,25 @@ function ProjectTags({ projects }: { projects: Collection[] }) {
   </>;
 }
 
-function CollectionHeading({ agent, projects = [], source }: {
-  agent?: Collection; projects?: Collection[]; source?: string;
+function CollectionHeading({ agent, projects = [], source, factType, kind }: {
+  agent?: Collection; projects?: Collection[]; source?: string; factType?: string; kind?: string;
 }) {
   const { t } = useI18n();
   const { drillHref } = useJournalNav();
-  return <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1 break-words text-sm">
-    {agent ? <a className="font-medium text-[var(--accent-fg)] hover:underline"
+  const meta = factType || agent ? factTypeBadgeMeta(factType, kind, t) : null;
+  return <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1 break-words text-sm">
+    <ProjectTags projects={projects} />
+    {meta && <Badge tone={meta.tone}>{meta.label}</Badge>}
+    {agent ? <a className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--accent-fg)] hover:underline"
       href={drillHref(`#/journal/agents?${new URLSearchParams({ agent: agent.id })}`)}>
-      {t("Agent 记录")} · {agent.name}
-    </a> : source && <span className="text-[var(--text-muted)]">{source}</span>}
-    {projects.map((project, index) => <span key={project.id} className="inline-flex min-w-0 items-baseline gap-2">
-      {(agent || source || index > 0) && <span className="text-[var(--text-muted)]" aria-hidden="true">-</span>}
-      <a className="min-w-0 break-words font-medium text-[var(--text-primary)] hover:text-[var(--accent-fg)] hover:underline"
-        href={drillHref(`${PROJECTS_HASH}?${new URLSearchParams({ id: project.id })}`)}>{project.name}</a>
-    </span>)}
+      {agent.name}
+    </a> : source && <span className="text-xs text-[var(--text-muted)]">{source}</span>}
   </span>;
 }
 const LIMIT = 30;
 const kinds = [
   ["", "全部类型"], ["project", "项目"], ["dialogue", "对话"], ["scheduled", "定时任务"],
-  ["recording", "录音记忆"], ["todo", "待办"], ["person", "人物"], ["note", "手记"], ["agent", "Agent 上报"],
+  ["recording", "录音记忆"], ["todo", "待办"], ["person", "人物"], ["note", "手记"],
 ];
 
 export function TimelineRail<T extends { id: string; occurred_at: string }>({
@@ -268,7 +290,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
             <summary className="cursor-pointer text-[var(--accent-fg)]">{t("关联项目进展（{0}）", progress.length)}</summary>
             {progress.map(fact => <div key={fact.id} className="mt-3 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <CollectionHeading projects={fact.projects ?? []} source={fact.source} />
+                <CollectionHeading projects={fact.projects ?? []} source={fact.source} factType={fact.fact_type} kind={fact.kind} />
                 <HideMemoryButton id={journalEntryId(fact.id)} label={fact.body || fact.source || t("项目")} />
               </div>
               <AgentSummary summary={fact.body} />
@@ -281,8 +303,9 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
         const agent = entry.agent ?? (item?.source_kind === "agent" && item.source
           ? { id: item.source, name: item.source }
           : undefined);
-        const heading = (agent || projects.length > 0) ?
-          <CollectionHeading agent={agent} projects={item ? projects : []} source={entry.source} /> : undefined;
+        const heading = (agent || projects.length > 0 || entry.fact_type) ?
+          <CollectionHeading agent={agent} projects={projects} source={entry.source}
+            factType={entry.fact_type} kind={entry.kind} /> : undefined;
         if (item?.kind === "segment") {
           const who = speakerName(item, t);
           const { kind, devices, title } = recordingHeading(item, t);
@@ -308,12 +331,15 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
             setAttempt((n) => n + 1);
           }} />;
         const isDoneTodo = entry.kind === "todo" && entry.fact_state === "done";
+        const fallbackKindLabel = entry.kind === "agent"
+          ? t("Agent 事务")
+          : t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆");
         return <Card title={heading} subtitle={heading ? undefined : entry.source}
           actions={<>
             {isDoneTodo && <Badge tone="ok">{t("已完成")}</Badge>}
-            {projects.length > 0
-              ? <ProjectTags projects={projects} />
-              : <Badge tone={memoryTone(entry.kind)}>{t(kinds.find(([key]) => key === entry.kind)?.[1] ?? "记忆")}</Badge>}
+            {(!heading || (!(entry.fact_type || agent) && projects.length === 0)) && (
+              <Badge tone={memoryTone(entry.kind)}>{fallbackKindLabel}</Badge>
+            )}
             <HideMemoryButton id={visibilityId} label={entry.body || entry.source || t("记忆")} />
           </>}>
           <div className={isDoneTodo ? "line-through text-[var(--text-muted)]" : ""}>

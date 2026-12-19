@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Badge } from "../components/Badge";
+import { Badge, type BadgeTone } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -427,7 +427,7 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
   if (scopes.includes("owner")) {
     return <Badge tone="accent">{t("所有者")}</Badge>;
   }
-  const pills: Array<{ key: string; label: string; tone?: "neutral" | "bad" | "accent" | "warn" }> = [];
+  const pills: Array<{ key: string; label: string; tone?: BadgeTone }> = [];
   const shortNames: Record<string, string> = {
     profile: t("画像"),
     work: t("项目"),
@@ -442,17 +442,17 @@ function CompactScopeBadges({ scopes, t }: { scopes: string[]; t: TranslateFn })
     const r = hasLegacyRead || scopes.includes(`${cat}:read`);
     const w = hasLegacyWrite || scopes.includes(`${cat}:write`);
     if (r && w) {
-      pills.push({ key: cat, label: `${shortNames[cat]}:${t("读/写")}` });
+      pills.push({ key: cat, label: `${shortNames[cat]}:${t("读/写")}`, tone: "ok" });
     } else if (r) {
-      pills.push({ key: cat, label: `${shortNames[cat]}:${t("只读")}` });
+      pills.push({ key: cat, label: `${shortNames[cat]}:${t("只读")}`, tone: "dialogue" });
     } else if (w) {
-      pills.push({ key: cat, label: `${shortNames[cat]}:${t("只写")}` });
+      pills.push({ key: cat, label: `${shortNames[cat]}:${t("只写")}`, tone: "cloud" });
     }
   }
   if (scopes.includes("delete:any")) {
     pills.push({ key: "delete:any", label: t("删任意"), tone: "bad" });
   } else if (scopes.includes("delete:own") || scopes.includes("delete")) {
-    pills.push({ key: "delete:own", label: t("删自己") });
+    pills.push({ key: "delete:own", label: t("删自己"), tone: "warn" });
   }
   if (scopes.includes("admin")) {
     pills.push({ key: "admin", label: "admin", tone: "accent" });
@@ -1674,7 +1674,7 @@ export function AgentsView({ live }: AgentsViewProps) {
                   <section key={tok.name} className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] p-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="min-w-0 break-all text-sm font-semibold">{tok.display_name || tok.name}</h3>
-                      {tok.via && <Badge>{viaLabel(tok.via, t)}</Badge>}
+                      {tok.via && <Badge tone={tok.via === "local" ? "local" : "cloud"}>{viaLabel(tok.via, t)}</Badge>}
                       {tok.sync_config?.client_sync_state === "error" && <Badge tone="bad">{t("同步异常")}</Badge>}
                       {(isOwner || grant) && (
                         <Button className="ml-auto" size="sm" onClick={() => openEditModal(tok)}>
@@ -1683,12 +1683,17 @@ export function AgentsView({ live }: AgentsViewProps) {
                         </Button>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)]">
-                      {tok.display_name && tok.display_name !== tok.name && <code className="break-all">{tok.name}</code>}
-                      {tok.client && <span>· {clientLabel(tok.client, t)}</span>}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-[var(--text-muted)]">
+                      {tok.display_name && tok.display_name !== tok.name && <code className="break-all text-[var(--text-primary)]">{tok.name}</code>}
+                      {tok.client && <span className="font-medium text-[var(--text-primary)]">{clientLabel(tok.client, t)}</span>}
                       {tok.sync_config && (
-                        <span>
-                          ·{" "}
+                        <Badge tone={
+                          tok.sync_config.initial_sync_required || tok.sync_config.initial_history_backfill_required
+                            ? "warn"
+                            : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
+                            ? "ok"
+                            : "accent"
+                        }>
                           {tok.sync_config.initial_sync_required
                             ? label("等待首次读取回执", "Initial read pending")
                             : tok.sync_config.initial_history_backfill_required
@@ -1696,9 +1701,13 @@ export function AgentsView({ live }: AgentsViewProps) {
                             : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
                             ? label("已收到首次同步回执", "Initial sync acknowledged")
                             : label("无待办同步任务", "No pending sync tasks")}
-                        </span>
+                        </Badge>
                       )}
-                      <Button size="sm" variant="ghost" onClick={() => setFirstCall({ name: tok.name })}>
+                      <Button
+                        size="sm"
+                        variant="accent"
+                        onClick={() => setFirstCall({ name: tok.name })}
+                      >
                         {label("检查连接与首次同步", "Check connection and initial sync")}
                       </Button>
                     </div>

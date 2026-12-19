@@ -942,3 +942,46 @@ def test_proactive_insight_sliding_window_expiry_without_new_content_skips(store
     )
     assert analyzer.run_once()["ran"] is True and len(calls) == 2
     assert f"F{f_new}" in calls[1][1]["content"]
+
+
+def test_proactive_insights_strip_internal_ref_ids(store):
+    from locket_server.proactive_insights import ProactiveInsightAnalyzer, _strip_internal_refs
+
+    assert _strip_internal_refs("通道持续重试（F968）") == "通道持续重试"
+    assert _strip_internal_refs("主源降级(F904、F993、F1014)，同时 F968 里提到需要固定索引。") == "主源降级，同时 此前记录中提到需要固定索引。"
+    assert _strip_internal_refs("在 MacBook M3 上把文件备份到 S3 并按 F12 检查", {"M3", "S3", "F12"}) == "在 MacBook M3 上把文件备份到 S3 并按 F12 检查"
+    assert _strip_internal_refs("通道持续重试（F968），顺便保留 MacBook M3 与 S3 说明。", {"F968"}) == "通道持续重试，顺便保留 MacBook M3 与 S3 说明。"
+
+    now = utcnow()
+    proj = _create_entity(store, "Alpha", "project")
+    f1 = _insert_fact(
+        store, ftype="progress", statement="Alpha 通道连续重试", state="confirmed",
+        origin="user_stated", topic_key="alpha-retry", entity_ids=[proj], now=now,
+    )
+
+    class _ChatWithRefs:
+        model = "m"
+        context_window = 16384
+        output_tokens = 2048
+
+        def chat(self, messages, tools=None):  # noqa: ANN001
+            return ChatReply(json.dumps({
+                "insights": [{
+                    "topic_key": "retry-pattern",
+                    "category": "pattern",
+                    "title": f"失效通道仍在重试（F{f1}）",
+                    "advice": f"你在记录（见 F{f1}）里遇到多次失败，F{f1} 中建议先加熔断阈值。",
+                    "evidence": [f"F{f1}"],
+                }],
+            }, ensure_ascii=False))
+
+        def describe(self) -> str:
+            return self.model
+
+    analyzer = ProactiveInsightAnalyzer(store, lambda: SH, lambda: _ChatWithRefs(), lambda: True, now_fn=lambda: now)
+    assert analyzer.run_once(force=True)["generated"] == 1
+    row = store._query("SELECT summary, detail, evidence_json FROM insight_items WHERE kind='proactive_advice'")[0]
+    assert f"F{f1}" not in row["summary"]
+    assert f"F{f1}" not in row["detail"]
+    assert "此前记录中" in row["detail"]
+    assert json.loads(row["evidence_json"])[0]["id"] == f1

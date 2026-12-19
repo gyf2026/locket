@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.36] - 2026-12-19
+
+- Moved Timeline project badges to the far left of card headers (`AgentDialogueCard`, `CollectionHeading`), collapsed same-turn progress inside `kind=project`, replaced generic "Agent record" labels with semantic `fact_type` badges (`Progress` / `Decision` / `Blocker` / `Goal` / `Next step` / `To-do` / `Summary`), removed the redundant `Agent 上报` filter chip (retaining legacy `?kind=agent` compatibility), and eliminated duplicate badges on legacy `MemoryCard` and agent-material rows.
+- Ensured conversations inside project workspaces—including discussions without code or feature changes—stay grouped under their project: updated `mcp_rules.json` and the MCP `report` tool description to require `device_id` + `workspace_path` (plus `entity_id` when known), added `FACT_PROJECTS_CTE` in `journal_browse.py` to inherit `ctx_material_projects` and same-session project links, and extended `journal_projects.py` (`_MATERIAL_PROJECT_FACTS` and `_MATERIAL_PROJECT_DIALOGUES`, restricted to unbounded tokens and honoring sensitivity isolation) so pure discussions and unconfirmed (`proposed`) discussion turns remain visible in project detail.
+- Updated Console Agent Access (`AgentsView.tsx`, `Button.tsx`, `index.css`) with vivid semantic colors for routes (`local` green, remote `cloud` blue), sync receipt status (`ok` / `warn` / `accent`), and permissions (`read/write` green, `write-only` blue, `read-only` purple, `delete:own` amber), plus a formal `.lk-btn-accent` variant for the initial-sync check button and valid muted text variables.
+- Polished Journal UX from multi-page inspection: added daily batch keywords (`每日跑批`, `跑批`, `无人值守`) to scheduled task detection, stripped cited internal ref IDs (`F*`/`M*`/`S*`) from proactive insights without touching common tech tokens (`M3`, `S3`, `F12`, `S24`), removed duplicate agent evidence expanders in Needs Review, spaced the Overview welcome date, deduplicated substring client labels in Project Overview, tightened punctuation-aware project card heading truncation (preserving version numbers and timestamps), and removed the redundant "View project" button on project list cards.
+
 ## [1.7.35] - 2026-12-19
 
 - Moved mutable MCP initialization, session policy, milestone sync, work sync, and scheduled-task instruction templates into `mcp_rules.json` (`mcp_init`, `session_policy`, `turn_sync`, `work_sync`, `schedule_sync`, `schedule_action`; `schema: 1` with backward-compatible optional-key defaults) and live-updated MCP server `instructions` on `notify_changed()`, eliminating the need for backend releases when tuning MCP sync/policy guidance.

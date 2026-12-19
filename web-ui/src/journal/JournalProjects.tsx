@@ -123,7 +123,13 @@ function cleanProgressHeading(summary: string, body?: string): string {
       } catch { /* ignore malformed turn */ }
     }
   }
-  return cleaned.length > 72 ? `${cleaned.slice(0, 72)}…` : cleaned;
+  if (cleaned.length <= 42) return cleaned;
+  const punct = /(?:[：；。，]|[;,.:](?=\s|$))/u.exec(cleaned.slice(16, 43));
+  if (punct) {
+    const head = cleaned.slice(0, 16 + punct.index).trim();
+    return punct[0] === "，" || punct[0] === "," ? `${head}…` : head;
+  }
+  return `${cleaned.slice(0, 42)}…`;
 }
 
 function ClientReports({ clients }: { clients: Report[] }) {
@@ -133,7 +139,10 @@ function ClientReports({ clients }: { clients: Report[] }) {
     {clients.map((item) => {
       const displaySource = item.source || item.agent || "";
       const clientText = item.client ? clientLabel(item.client, t) : "";
-      const duplicateClient = Boolean(clientText && displaySource && normalizeLabel(clientText) === normalizeLabel(displaySource));
+      const duplicateClient = Boolean(clientText && displaySource && (
+        normalizeLabel(clientText) === normalizeLabel(displaySource)
+        || normalizeLabel(displaySource).includes(normalizeLabel(clientText))
+      ));
       return <li key={JSON.stringify([item.agent, item.source, item.client])}
         className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -821,9 +830,6 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
             {visible.length > 1 && <Button size="sm" variant="ghost" onClick={() => setMerge({ source: item.id, target: "" })}>
               <GitMerge className="h-4 w-4" aria-hidden="true" />{t("合并项目")}
             </Button>}
-            <Button size="sm" variant="ghost" onClick={() => navigateTo(projectHash(item.id))}>
-              {t("查看项目")}<ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
             <HideMemoryButton id={`project:${item.id}`} label={item.name} />
           </>}>
             {item.report_id && !isHidden(reportKey({ id: item.report_id, memory_id: item.memory_id })) && <>

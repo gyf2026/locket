@@ -318,6 +318,17 @@
     opacity: 0.72;
   }
 
+.lk-btn-accent {
+  background-color: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent-fg, var(--accent)) 40%, var(--border-hairline));
+  color: var(--accent-fg, var(--accent));
+}
+
+.lk-btn-accent:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--accent-fg, var(--accent)) 18%, var(--bg-elevated));
+  border-color: var(--accent);
+}
+
 .lk-btn-danger {
   background-color: var(--bg-elevated);
   border-color: var(--bad-border);

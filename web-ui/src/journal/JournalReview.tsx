@@ -149,10 +149,6 @@ function ReviewFact({ item, history, busy, decide }: {
     {item.due_at && <p className="text-xs text-[var(--text-muted)]">{t("截止时间")} · {fmtTime(item.due_at, lang)}</p>}
     {(item.sources ?? []).map((source, index) => <div key={index} className="mt-3 border-l-2 border-[var(--border-hairline)] pl-3 text-sm">
       <SourceLabel source={source} />
-      {source.snippet && source.source_type === "agent" && <details className="mt-1">
-        <summary className="cursor-pointer">{t("原始材料依据")}</summary>
-        <blockquote className="mt-1 whitespace-pre-wrap break-words">{source.snippet}</blockquote>
-      </details>}
       {source.snippet && source.source_type !== "agent" &&
         <blockquote className="mt-1 whitespace-pre-wrap break-words">{source.snippet}</blockquote>}
     </div>)}

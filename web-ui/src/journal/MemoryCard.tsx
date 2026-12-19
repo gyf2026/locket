@@ -261,7 +261,7 @@ export const MemoryCard = memo(function MemoryCard({
           {(!timelineHeading || selectable) && <time dateTime={item.time} className="font-mono">{startClock}
             {endClock && endClock !== startClock && `–${endClock}`}
           </time>}
-          {!recording && <Badge tone={memoryTone(isAgent ? "agent" : "note")}>{displayKind}</Badge>}
+          {!recording && !timelineHeading && <Badge tone={memoryTone(isAgent ? "agent" : "note")}>{displayKind}</Badge>}
           {!timelineHeading && !recording && displaySources.map((src) => (
             <button
               key={src.name}

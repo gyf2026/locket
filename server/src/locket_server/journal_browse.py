@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 
 _SCHEDULED_TITLE_KEYWORDS = (
-    "定时同步", "保活探测", "定时任务", "定时巡检", "定时汇总", "schedule", "cron",
+    "定时同步", "保活探测", "定时任务", "定时巡检", "定时汇总", "每日跑批", "跑批", "无人值守", "schedule", "cron",
 )
 
 
@@ -416,7 +416,8 @@ SELECT 'm:' || m.id AS id, {MEMORY_AT} AS occurred_at,
     CASE WHEN src.kind = 'agent' THEN COALESCE(ms.summary, '')
          ELSE COALESCE(m.title, '') || ' ' || m.text END AS body,
     src.name AS source, m.created_at AS received_at,
-    CASE WHEN src.kind = 'agent' THEN src.name END AS agent, '[]' AS projects, NULL AS dialogue, NULL AS fact_state
+    CASE WHEN src.kind = 'agent' THEN src.name END AS agent, '[]' AS projects, NULL AS dialogue, NULL AS fact_state,
+    NULL AS fact_type
 FROM memories m JOIN sources src ON src.id = m.source_id
 LEFT JOIN ctx_agent_memory_summaries ms ON ms.memory_id = m.id
 WHERE ((m.kind IN ('summary','conversation','observation') AND ?)
@@ -430,19 +431,47 @@ SELECT CASE WHEN m.id IS NOT NULL THEN 'm:' || m.id ELSE 'w:' || w.id END AS id,
     w.source_name, w.ingested_at, NULLIF(w.source_name, 'owner'),
     CASE WHEN p.work_id IS NOT NULL THEN json_array(json_object(
         'id', p.project_id, 'name', p.name
-    )) ELSE '[]' END, NULL, NULL
+    )) ELSE '[]' END, NULL, NULL, NULL
 FROM work_updates w LEFT JOIN memories m ON m.id = w.memory_id
 LEFT JOIN ctx_journal_work_projects p ON p.work_id = w.project_id
 LEFT JOIN work_agent_session_summaries ws ON ws.update_id = w.id WHERE ?
     AND (w.report_kind <> 'turn' OR w.session_id = '' OR w.source_name = 'owner')
 """
+FACT_PROJECTS_CTE = """
+fact_projects AS (
+    SELECT fe.fact_id, e.id, e.canonical_name
+    FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
+    WHERE e.kind = 'project' AND e.status = 'active'
+      AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+    UNION
+    SELECT ev.fact_id, e.id, e.canonical_name
+    FROM ctx_evidence ev
+    JOIN ctx_materials m ON m.id = ev.material_id
+    JOIN ctx_material_projects mp ON mp.material_id = m.id
+    JOIN ctx_entities e ON e.id = mp.project_id
+    WHERE ev.role = 'supports' AND m.source_type = 'agent' AND (? OR m.sensitivity = 'normal')
+      AND e.kind = 'project' AND e.status = 'active'
+      AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+    UNION
+    SELECT ev.fact_id, CAST(substr(json_extract(pj.value, '$.id'), 8) AS INTEGER),
+        json_extract(pj.value, '$.name')
+    FROM ctx_evidence ev
+    JOIN ctx_materials m ON m.id = ev.material_id
+    LEFT JOIN ctx_agent_report_summaries rs ON rs.material_id = m.id AND rs.session_id <> ''
+    LEFT JOIN ctx_agent_conversations rc ON rc.material_id = m.id
+    JOIN session_projects sp
+      ON sp.agent = COALESCE(NULLIF(m.token_name, ''), m.source_client)
+     AND sp.topic = COALESCE(rs.session_id, rc.topic_key)
+    JOIN json_each(sp.projects) pj
+    WHERE ev.role = 'supports' AND m.source_type = 'agent' AND (? OR m.sensitivity = 'normal')
+      AND json_extract(pj.value, '$.id') LIKE 'entity:%'
+)
+"""
 TIMELINE_FACT = """
 SELECT 'f:' || f.id, f.event_at,
     CASE WHEN f.type IN ('todo','commitment','appointment') THEN 'todo'
          WHEN f.category = 'work' AND EXISTS (
-             SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
-             WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active'
-               AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+             SELECT 1 FROM fact_projects fp WHERE fp.fact_id = f.id
          ) THEN 'project'
          WHEN f.category = 'work' AND (
              f.origin = 'agent_reported' OR EXISTS (
@@ -465,10 +494,8 @@ SELECT 'f:' || f.id, f.event_at,
        AND (? OR m.sensitivity = 'normal')
        AND COALESCE(NULLIF(m.token_name, ''), m.source_client) <> ''
      ORDER BY m.id LIMIT 1),
-    (SELECT json_group_array(json_object('id', 'entity:' || e.id, 'name', e.canonical_name))
-     FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
-     WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active'
-       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL, f.state
+    (SELECT json_group_array(json_object('id', 'entity:' || fp.id, 'name', fp.canonical_name))
+     FROM fact_projects fp WHERE fp.fact_id = f.id), NULL, f.state, f.type
 FROM ctx_facts f LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id
 WHERE f.state IN ('confirmed','done')
 """
@@ -481,7 +508,7 @@ SELECT 'a:' || m.id, m.occurred_at,
     (SELECT json_group_array(json_object('id','entity:' || e.id,'name',e.canonical_name))
      FROM ctx_material_projects mp JOIN ctx_entities e ON e.id=mp.project_id
      WHERE mp.material_id=m.id AND e.kind='project' AND e.status='active'
-       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL, NULL
+       AND e.id NOT IN (SELECT id FROM journal_session_tasks)), NULL, NULL, NULL
 FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id = m.id
 WHERE m.source_type = 'agent' AND ? AND (? OR m.sensitivity = 'normal')
     AND NOT EXISTS (SELECT 1 FROM dialogues d WHERE d.id = 'a:' || m.id)
@@ -496,7 +523,7 @@ SELECT t.id, t.occurred_at,
     t.summary, t.source, t.received_at, t.agent,
     COALESCE(sp.projects, t.projects) AS projects,
     json_object('topic', CASE WHEN t.is_scheduled = 1 THEN COALESCE(NULLIF(lower(trim(t.title)), ''), NULLIF(t.topic, ''), 'scheduled') ELSE t.topic END, 'title', t.title, 'state', t.state),
-    NULL
+    NULL, NULL
 FROM (
     SELECT *, row_number() OVER (
         PARTITION BY agent, topic ORDER BY (summary <> '') DESC, occurred_at DESC, received_at DESC, sequence DESC, id DESC
@@ -541,6 +568,7 @@ def timeline(
     all_categories = _can_read_materials(principal)
     params: list[Any] = [
         sensitive, all_categories, memory, sensitive, work,
+        sensitive, sensitive,
         memory, work, work, sensitive, *fact_params, all_categories, sensitive, *fact_params,
     ]
     if bounds:
@@ -612,7 +640,8 @@ def timeline(
         params.extend([tag_type, value, tag_type, value, value, *filter_params, entity_kind, tag_type, value, value])
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     rows = service.store._query(
-        "WITH " + DIALOGUE_ROWS + ", feed(id, occurred_at, kind, body, source, received_at, agent, projects, dialogue, fact_state) AS ("
+        "WITH " + DIALOGUE_ROWS + ", " + FACT_PROJECTS_CTE
+        + ", feed(id, occurred_at, kind, body, source, received_at, agent, projects, dialogue, fact_state, fact_type) AS ("
         + " UNION ALL ".join((TIMELINE_MEMORY, TIMELINE_WORK, TIMELINE_FACT + f" AND {fact_scope}",
                               TIMELINE_MATERIAL.format(fact_scope=fact_scope), TIMELINE_DIALOGUE))
         + ") SELECT * FROM feed" + where + " ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?",
@@ -624,7 +653,7 @@ def timeline(
     # after applying hidden-item preferences, including across loaded pages.
     reports = [int(r["id"][2:]) for r in page if r["kind"] == "dialogue" and r["id"].startswith("a:")]
     progress: dict[int, list[str]] = {}
-    if reports and work and not kind and not query.strip():
+    if reports and work and kind in ("", "project") and not query.strip():
         for link in service.store._query(f"""
             SELECT DISTINCT ev.material_id, f.id FROM ctx_evidence ev
             JOIN ctx_facts f ON f.id = ev.fact_id
@@ -657,6 +686,8 @@ def timeline(
             item["body"] = scheduled_fallback.get(int(row["id"][2:]), "")
         item["projects"] = json.loads(row["projects"])
         item["dialogue"] = json.loads(row["dialogue"]) if row["dialogue"] else None
+        if row["fact_type"]:
+            item["fact_type"] = row["fact_type"]
         if item["dialogue"] and row["kind"] == "scheduled" and item["body"] and item["dialogue"].get("state") == "pending":
             item["dialogue"]["state"] = "done"
         if item["dialogue"] and row["id"].startswith("a:") and (links := progress.get(int(row["id"][2:]))):

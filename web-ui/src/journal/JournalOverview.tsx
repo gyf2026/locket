@@ -82,7 +82,7 @@ function Welcome() {
     <ForestFriend />
     <div>
       <time dateTime={now.toISOString()}>{now.toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US",
-        { month: "long", day: "numeric", weekday: "long" })}</time>
+        { month: "long", day: "numeric", weekday: "long" }).replace(/日星期/, "日 星期")}</time>
       <strong className="font-editorial">{t("欢迎回小窝，看看身边有什么新鲜事儿！")}</strong>
     </div>
   </div>;

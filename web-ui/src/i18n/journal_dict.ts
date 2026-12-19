@@ -871,5 +871,8 @@ export const JOURNAL_UI: Record<string, string> = {
   "筛选记录或会话": "Filter records or sessions",
   "暂无会话记录": "No session records yet",
   "共 {0} 条记录 · {1} 个会话": "{0} record(s) · {1} session(s)",
-  "会话记录加载失败。": "Could not load records for this session."
+  "会话记录加载失败。": "Could not load records for this session.",
+  "决策": "Decision",
+  "整理结论": "Summary",
+  "Agent 事务": "Agent activity"
 };

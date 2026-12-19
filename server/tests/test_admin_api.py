@@ -1064,7 +1064,11 @@ def test_project_timeline_rows_link_to_their_agent_and_project_collections(rt: R
     dialogue = next(row for row in feed if row["id"] == f"a:{report['material_id']}")
     assert dialogue["dialogue"]["progress_ids"] == [formal["id"]]
     assert any(row["id"] == formal["id"] for row in feed)
-    assert all("progress_ids" not in (row["dialogue"] or {}) for row in rows)
+    proj_dialogue = next(row for row in rows if row["id"] == f"a:{report['material_id']}")
+    assert proj_dialogue["dialogue"]["progress_ids"] == [formal["id"]]
+    assert formal["fact_type"] == "progress"
+    searched = client.get("/api/admin/journal/timeline", params={"kind": "project", "q": "新版"}).json()["items"]
+    assert all("progress_ids" not in (row["dialogue"] or {}) for row in searched)
     agent_collection = client.get("/api/admin/journal/agents", params={"agent": formal["agent"]["id"]}).json()
     assert {row["title"] for row in agent_collection["items"]} == {"新版项目", "旧版项目", "发布"}
     history = client.get("/api/admin/journal/project-history", params={"id": project}).json()
@@ -2183,3 +2187,189 @@ def test_model_routes_insights_refresh_and_auto_decide_over_http(rt: Runtime, mo
         rt.context_organizer.chat = rt.chat
     ad = c.post("/api/admin/context/review/auto_decide", headers=W, json={"limit": 30})
     assert ad.status_code == 200 and ad.json()["ok"] is True and ad.json()["processed"] == 0
+
+
+def test_timeline_fact_inherits_material_project_and_project_detail_includes_pure_discussion(rt: Runtime) -> None:
+    now = utcnow()
+    agent = Principal("agent-ws", frozenset({"read", "write", "sensitive:write"}))
+    ctx = rt.service.context
+    # Seed a project with one explicit work fact in a workspace.
+    first = ctx.report(
+        agent, client="Antigravity", session_id="s-init", session_title="初始化",
+        turn={"source": "original", "user": "搭建项目骨架", "reply": "已完成初始化"},
+        report_kind="conversation", occurred_at=(now - timedelta(minutes=20)).isoformat(),
+        project="WorkspaceProj", device_id="mac-1", workspace_path="/tmp/ws-proj",
+    )
+    with rt.store._tx() as conn:
+        pid = ctx.repo.create_entity(conn, kind="project", name="WorkspaceProj", now=now)
+        f_init = ctx.repo.insert_fact(
+            conn, type="progress", statement="完成项目骨架初始化", topic_key="init",
+            event_at=now - timedelta(minutes=20), due_at=None, received_at=now,
+            state="confirmed", origin="agent_reported", sensitivity="normal",
+            supersedes=None, conflict_of=None, owner_token=agent.name, source_client="Antigravity",
+            entity_ids=[pid], material_id=first["material_id"], organized=True, now=now, actor=agent.name,
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_material_projects(material_id, project_id, source) VALUES (?, ?, 'explicit')",
+            (first["material_id"], pid),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_agent_report_summaries(material_id, session_id, topic, summary, title_hint, retry_at)"
+            " VALUES (?, 's-init', '初始化', '完成项目初始化', '初始化', '')",
+            (first["material_id"],),
+        )
+        conn.execute("UPDATE ctx_materials SET organize_state='done' WHERE id=?", (first["material_id"],))
+
+    # Work fact WITHOUT ctx_fact_entities, only linked via ctx_material_projects on its material.
+    m_leak = ctx.report(
+        agent, client="Antigravity", session_id="s-leak", session_title="方案选型",
+        turn={"source": "original", "user": "选定方案 2", "reply": "已记录方案 2"},
+        report_kind="conversation", occurred_at=(now - timedelta(minutes=10)).isoformat(),
+        device_id="mac-1", workspace_path="/tmp/ws-proj",
+    )
+    # Pure-discussion dialogue in same project workspace with NO work fact produced.
+    m_disc = ctx.report(
+        agent, client="Antigravity", session_id="s-disc", session_title="权限想法讨论",
+        turn={"source": "original", "user": "非客户端访问还需要密码吗？", "reply": "取决于是否设置了控制台密码。"},
+        report_kind="conversation", occurred_at=(now - timedelta(minutes=2)).isoformat(),
+        device_id="mac-1", workspace_path="/tmp/ws-proj",
+    )
+    # Discussion with only a proposed (unconfirmed) work fact must still remain visible in project detail.
+    m_prop = ctx.report(
+        agent, client="Antigravity", session_id="s-prop", session_title="待确认讨论",
+        turn={"source": "original", "user": "也许后续要加导出", "reply": "已记下建议"},
+        report_kind="conversation", occurred_at=(now - timedelta(minutes=3)).isoformat(),
+        device_id="mac-1", workspace_path="/tmp/ws-proj",
+    )
+    # Sensitive pure-discussion dialogue must be hidden from non-sensitive viewer.
+    m_sens = ctx.report(
+        agent, client="Antigravity", session_id="s-sens", session_title="敏感讨论",
+        turn={"source": "original", "user": "讨论内部密钥", "reply": "已说明"},
+        report_kind="conversation", sensitivity="sensitive",
+        occurred_at=(now - timedelta(minutes=1)).isoformat(),
+        device_id="mac-1", workspace_path="/tmp/ws-proj",
+    )
+    with rt.store._tx() as conn:
+        f_leak = ctx.repo.insert_fact(
+            conn, type="decision", statement="选定多会话方案 2", topic_key="design",
+            event_at=now - timedelta(minutes=10), due_at=None, received_at=now,
+            state="confirmed", origin="agent_reported", sensitivity="normal",
+            supersedes=None, conflict_of=None, owner_token=agent.name, source_client="Antigravity",
+            entity_ids=[], material_id=m_leak["material_id"], organized=True, now=now, actor=agent.name,
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_material_projects(material_id, project_id, source) VALUES (?, ?, 'explicit')",
+            (m_leak["material_id"], pid),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_agent_report_summaries(material_id, session_id, topic, summary, title_hint, retry_at)"
+            " VALUES (?, 's-leak', '方案选型', '讨论并选定方案 2', '方案选型', '')",
+            (m_leak["material_id"],),
+        )
+        conn.execute("UPDATE ctx_materials SET organize_state='done' WHERE id=?", (m_leak["material_id"],))
+
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_material_projects(material_id, project_id, source) VALUES (?, ?, 'explicit')",
+            (m_disc["material_id"], pid),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_agent_report_summaries(material_id, session_id, topic, summary, title_hint, retry_at)"
+            " VALUES (?, 's-disc', '权限想法讨论', '解答了浏览器直连是否需要密码的问题', '权限想法讨论', '')",
+            (m_disc["material_id"],),
+        )
+        conn.execute("UPDATE ctx_materials SET organize_state='done' WHERE id=?", (m_disc["material_id"],))
+
+        ctx.repo.insert_fact(
+            conn, type="next", statement="考虑增加导出功能", topic_key="export",
+            event_at=now - timedelta(minutes=3), due_at=None, received_at=now,
+            state="proposed", origin="organizer_inferred", sensitivity="normal",
+            supersedes=None, conflict_of=None, owner_token=agent.name, source_client="Antigravity",
+            entity_ids=[pid], material_id=m_prop["material_id"], organized=True, now=now, actor=agent.name,
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_material_projects(material_id, project_id, source) VALUES (?, ?, 'explicit')",
+            (m_prop["material_id"], pid),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_agent_report_summaries(material_id, session_id, topic, summary, title_hint, retry_at)"
+            " VALUES (?, 's-prop', '待确认讨论', '讨论了是否要增加导出功能', '待确认讨论', '')",
+            (m_prop["material_id"],),
+        )
+        conn.execute("UPDATE ctx_materials SET organize_state='done' WHERE id=?", (m_prop["material_id"],))
+
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_material_projects(material_id, project_id, source) VALUES (?, ?, 'explicit')",
+            (m_sens["material_id"], pid),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_agent_report_summaries(material_id, session_id, topic, summary, title_hint, retry_at)"
+            " VALUES (?, 's-sens', '敏感讨论', '敏感对话摘要', '敏感讨论', '')",
+            (m_sens["material_id"],),
+        )
+        conn.execute("UPDATE ctx_materials SET organize_state='done' WHERE id=?", (m_sens["material_id"],))
+
+    client = local(rt)
+    # 1. Fact without ctx_fact_entities inherits ctx_material_projects -> kind=project, NOT kind=agent
+    proj_rows = client.get("/api/admin/journal/timeline", params={"kind": "project"}).json()["items"]
+    leak_row = next(r for r in proj_rows if r["id"] == f"f:{f_leak}")
+    assert leak_row["projects"] == [{"id": f"entity:{pid}", "name": "WorkspaceProj"}]
+    assert leak_row["fact_type"] == "decision"
+    agent_rows = client.get("/api/admin/journal/timeline", params={"kind": "agent"}).json()["items"]
+    assert all(r["id"] != f"f:{f_leak}" for r in agent_rows)
+
+    # 2. Project detail includes f_init, f_leak (via ctx_material_projects), AND pure discussion m_disc (no duplicates)
+    detail = client.get("/api/admin/journal/projects/detail", params={"id": f"entity:{pid}"}).json()
+    ids = [item["id"] for item in detail["items"]]
+    assert f"fact:{f_init}" in ids
+    assert f"fact:{f_leak}" in ids
+    assert f"a:{m_disc['material_id']}" in ids
+    assert f"a:{m_prop['material_id']}" in ids
+    assert f"a:{m_leak['material_id']}" not in ids
+    disc_item = next(item for item in detail["items"] if item["id"] == f"a:{m_disc['material_id']}")
+    assert disc_item["summary"] == "解答了浏览器直连是否需要密码的问题"
+    assert "非客户端访问还需要密码吗？" in (disc_item.get("body") or "")
+
+    # 3. Non-sensitive admin principal cannot see sensitive pure discussion
+    limited_tok = rt.store.add_token("viewer-nosens", ["admin", "work:read", "memory:read", "profile:read", "commitments:read", "transcript:read"])
+    limited_detail = client.get(
+        "/api/admin/journal/projects/detail",
+        params={"id": f"entity:{pid}"},
+        headers={"Authorization": f"Bearer {limited_tok}"},
+    ).json()
+    limited_ids = {item["id"] for item in limited_detail["items"]}
+    assert f"a:{m_disc['material_id']}" in limited_ids
+    assert f"a:{m_sens['material_id']}" not in limited_ids
+
+    # 4. Bounded token cannot cross project boundaries via _MATERIAL_PROJECT_FACTS or _MATERIAL_PROJECT_DIALOGUES
+    bounded_tok = rt.store.add_token("proj-bounded", ["work:read"], projects={str(pid): "read"})
+    b_detail = client.get(
+        "/api/admin/journal/projects/detail",
+        params={"id": f"entity:{pid}"},
+        headers={"Authorization": f"Bearer {bounded_tok}"},
+    )
+    assert b_detail.status_code == 403
+    from locket_server import journal_projects
+    bounded_p = Principal("proj-bounded", frozenset({"work:read"}), projects={pid: "read"})
+    reports_sql, _ = journal_projects._reports(rt.service, bounded_p)
+    assert "ctx_material_projects" not in reports_sql
+
+
+def test_scheduled_keywords_match_daily_batch_jobs(rt: Runtime) -> None:
+    now = utcnow()
+    agent = Principal("workbuddy-test", frozenset({"read", "write"}))
+    raw = rt.service.context.report(
+        agent, client="WorkBuddy", session_id="batch-1",
+        session_title="创新创业活动每日跑批 · 2026-12-18（04:00 无人值守）",
+        text="完成今日活动扫描", occurred_at=now.isoformat(),
+    )
+    with rt.store._tx() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO ctx_agent_report_summaries(material_id, session_id, topic, summary, title_hint, retry_at)"
+            " VALUES (?, 'batch-1', ?, '新增 4 场活动', ?, '')",
+            (raw["material_id"], "创新创业活动每日跑批 · 2026-12-18（04:00 无人值守）", "创新创业活动每日跑批 · 2026-12-18（04:00 无人值守）"),
+        )
+    client = local(rt)
+    sched = client.get("/api/admin/journal/timeline", params={"kind": "scheduled"}).json()["items"]
+    assert any(r["id"] == f"a:{raw['material_id']}" for r in sched)
+    dlg = client.get("/api/admin/journal/timeline", params={"kind": "dialogue"}).json()["items"]
+    assert all(r["id"] != f"a:{raw['material_id']}" for r in dlg)

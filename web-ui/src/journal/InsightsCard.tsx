@@ -10,6 +10,63 @@ import { apiGet, apiPost } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import type { InsightItem, InsightsResponse } from "../lib/types";
 
+const INTERNAL_REF_PAREN_RE = /[（(\[]\s*(见|参考|来源|依据|如)?\s*([FMS]\d+(?:\s*[、,，/]\s*[FMS]\d+)*)\s*[）)\]]/g;
+const INTERNAL_REF_TOKEN_RE = /[FMS]\d+/g;
+const INTERNAL_REF_LOC_RE = /(?<![A-Za-z0-9_])([FMS]\d+)\s*(?:里|中)/g;
+const INTERNAL_REF_INLINE_RE = /(?<![A-Za-z0-9_])([FMS]\d+)(?![A-Za-z0-9_])/g;
+const COMMON_TECH_TOKENS = new Set([
+  "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+  "M1", "M2", "M3", "M4", "S3", "S24",
+]);
+
+function evidenceRefTags(item: InsightItem): Set<string> {
+  const tags = new Set<string>();
+  const prefixFor = (kind?: string) => (kind === "fact" ? "F" : kind === "memory" ? "M" : kind === "segment" ? "S" : "");
+  const addRef = (kind?: string, id?: number | string) => {
+    const prefix = prefixFor(kind);
+    if (prefix && id !== undefined && id !== null) tags.add(`${prefix}${id}`);
+  };
+  for (const ev of item.evidence_preview ?? []) addRef(ev.kind, ev.id);
+  const rawEv = Array.isArray(item.evidence)
+    ? item.evidence
+    : Array.isArray(item.evidence_json)
+      ? item.evidence_json
+      : typeof item.evidence_json === "string" && item.evidence_json.trim()
+        ? (() => { try { const parsed: unknown = JSON.parse(item.evidence_json); return Array.isArray(parsed) ? parsed : []; } catch { return []; } })()
+        : [];
+  for (const ev of rawEv) {
+    if (ev && typeof ev === "object" && "kind" in ev && "id" in ev) {
+      addRef(String((ev as { kind?: unknown }).kind ?? ""), (ev as { id?: number | string }).id);
+    }
+  }
+  return tags;
+}
+
+function cleanInsightText(text: string, refs: Set<string>): string {
+  const hasRefs = refs.size > 0;
+  return text
+    .replace(INTERNAL_REF_PAREN_RE, (full, prefix: string | undefined, list: string) => {
+      const tokens = list.match(INTERNAL_REF_TOKEN_RE) ?? [];
+      if (!tokens.length) return full;
+      if (hasRefs && tokens.every((tok) => refs.has(tok))) return "";
+      if (prefix || tokens.some((tok) => !COMMON_TECH_TOKENS.has(tok))) return "";
+      return full;
+    })
+    .replace(INTERNAL_REF_LOC_RE, (full, tok: string) => {
+      if (hasRefs && refs.has(tok)) return "此前记录中";
+      if (!hasRefs && tok.startsWith("F") && !COMMON_TECH_TOKENS.has(tok)) return "此前记录中";
+      return full;
+    })
+    .replace(INTERNAL_REF_INLINE_RE, (full, tok: string) => {
+      if (!hasRefs || !refs.has(tok) || COMMON_TECH_TOKENS.has(tok)) return full;
+      return "";
+    })
+    .replace(/[（(]\s*[、,，/：:\s]*[）)]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([，。、；：！？」）)\]])/g, "$1")
+    .trim();
+}
+
 function parseEvidenceCount(item: InsightItem): number {
   if (typeof item.evidence_count === "number") return item.evidence_count;
   if (Array.isArray(item.evidence)) return item.evidence.length;
@@ -191,6 +248,7 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
           {items.map((item) => {
             const cat = categoryMeta(item.category, t);
             const evidenceCount = item.evidence_preview?.length || parseEvidenceCount(item);
+            const refTags = evidenceRefTags(item);
             const busy = busyId === item.id;
             return (
               <li key={item.id} className="flex flex-col gap-2">
@@ -204,11 +262,11 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
                     )}
                   </div>
                   <p className="m-0 wrap-anywhere text-sm font-semibold leading-snug text-[var(--text-primary)]">
-                    {item.summary}
+                    {cleanInsightText(item.summary, refTags)}
                   </p>
                   {item.detail && (
                     <p className="m-0 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-[var(--text-muted)]">
-                      {item.detail}
+                      {cleanInsightText(item.detail, refTags)}
                     </p>
                   )}
                   {item.evidence_preview && item.evidence_preview.length > 0 && (

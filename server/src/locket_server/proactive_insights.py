@@ -54,13 +54,59 @@ PROACTIVE_INSIGHTS_PROMPT = """你是 Locket 的跨来源全局洞察助手。�
   - risk: 多个线索叠加暴露出的系统性风险、盲点或方向冲突
   - opportunity: 可立刻 leverage 的优化机会、提效建议或优先级建议
   - pattern: 反复出现的行为模式、瓶颈或环境趋势
-- title: 简短有力的一句话标题（不超过 36 字）
-- advice: 2–3 句具体、可操作、有信息密度的洞察与建议（使用「你」称呼用户）
+- title: 简短有力的一句话标题（不超过 36 字，禁止出现 F*/M*/S* 等内部编号）
+- advice: 2–3 句具体、可操作、有信息密度的洞察与建议（使用「你」称呼用户；用自然语言指代事件和项目，禁止在正文中出现 F968、M3、S8 等内部编号，编号只放在 evidence 数组里）
 - evidence: 至少 1 个（建议 2 个及以上）来自输入数据的真实编号数组，如 ["F12", "M3", "S8"]
 - topic_key: 简短稳定的英文/中文主题标识（便于去重）
 
 只输出一个 JSON 对象，不要输出其他文字：
 {"insights": [{"topic_key": "...", "category": "connection|risk|opportunity|pattern", "title": "...", "advice": "...", "evidence": ["F12", "M3"]}]}"""
+
+
+_INTERNAL_REF_LIST = r"[FMS]\d+(?:\s*[、,，/]\s*[FMS]\d+)*"
+_INTERNAL_REF_PAREN_RE = re.compile(
+    rf"[（(\[]\s*(?P<prefix>见|参考|来源|依据|如)?\s*(?P<refs>{_INTERNAL_REF_LIST})\s*[）)\]]"
+)
+_INTERNAL_REF_TOKEN_RE = re.compile(r"[FMS]\d+")
+_INTERNAL_REF_LOC_RE = re.compile(r"(?<![A-Za-z0-9_])([FMS]\d+)\s*(?:里|中)")
+_INTERNAL_REF_INLINE_RE = re.compile(r"(?<![A-Za-z0-9_])([FMS]\d+)(?![A-Za-z0-9_])")
+_COMMON_TECH_TOKENS = frozenset({
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    "M1", "M2", "M3", "M4", "S3", "S24",
+})
+
+
+def _strip_internal_refs(text: str, refs: set[str] | frozenset[str] | None = None) -> str:
+    """Remove internal fact/memory/segment IDs (e.g. F968, M3, S8) without touching tech terms."""
+    allowed = {r.strip().upper() for r in refs if r and r.strip()} if refs else None
+
+    def _replace_paren(match: re.Match[str]) -> str:
+        tokens = _INTERNAL_REF_TOKEN_RE.findall(match.group("refs"))
+        if allowed is not None:
+            return "" if tokens and all(tok in allowed for tok in tokens) else match.group(0)
+        if match.group("prefix") or any(tok not in _COMMON_TECH_TOKENS for tok in tokens):
+            return ""
+        return match.group(0)
+
+    def _replace_loc(match: re.Match[str]) -> str:
+        tok = match.group(1)
+        if allowed is not None:
+            return "此前记录中" if tok in allowed else match.group(0)
+        return "此前记录中" if tok.startswith("F") and tok not in _COMMON_TECH_TOKENS else match.group(0)
+
+    def _replace_inline(match: re.Match[str]) -> str:
+        tok = match.group(1)
+        if allowed is None or tok not in allowed or tok in _COMMON_TECH_TOKENS:
+            return match.group(0)
+        return ""
+
+    cleaned = _INTERNAL_REF_PAREN_RE.sub(_replace_paren, text or "")
+    cleaned = _INTERNAL_REF_LOC_RE.sub(_replace_loc, cleaned)
+    cleaned = _INTERNAL_REF_INLINE_RE.sub(_replace_inline, cleaned)
+    cleaned = re.sub(r"[（(]\s*[、,，/：:\s]*[）)]", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([，。、；：！？」）)\]])", r"\1", cleaned)
+    return cleaned.strip()
 
 
 def _normalize_slug(raw: str, fallback: str) -> str:
@@ -440,12 +486,6 @@ class ProactiveInsightAnalyzer:
                 for raw in raw_list[:MAX_ADVICE_ITEMS]:
                     if not isinstance(raw, dict):
                         continue
-                    title, _ = sanitize_text(str(raw.get("title") or "").strip())
-                    advice, _ = sanitize_text(str(raw.get("advice") or "").strip())
-                    title = " ".join(title.split())[:120]
-                    advice = advice[:600]
-                    if not title or not advice:
-                        continue
                     category = str(raw.get("category") or "connection").strip().lower()
                     if category not in ADVICE_CATEGORIES:
                         category = "connection"
@@ -453,6 +493,7 @@ class ProactiveInsightAnalyzer:
                     if not isinstance(ev_raw, list):
                         continue
                     ev_clean: list[dict[str, Any]] = []
+                    ev_tokens: set[str] = set()
                     seen_ev: set[tuple[str, int]] = set()
                     for ref_token in ev_raw[:8]:
                         key = str(ref_token or "").strip().upper()
@@ -460,11 +501,18 @@ class ProactiveInsightAnalyzer:
                         if target is None or target in seen_ev:
                             continue
                         seen_ev.add(target)
+                        ev_tokens.add(key)
                         r_kind, r_id = target
                         dig = helper._ref_digest(c, r_kind, r_id)
                         if dig is not None:
                             ev_clean.append({"kind": r_kind, "id": r_id, "digest": dig})
                     if not ev_clean:
+                        continue
+                    title, _ = sanitize_text(_strip_internal_refs(str(raw.get("title") or "").strip(), ev_tokens))
+                    advice, _ = sanitize_text(_strip_internal_refs(str(raw.get("advice") or "").strip(), ev_tokens))
+                    title = " ".join(title.split())[:120]
+                    advice = advice[:600]
+                    if not title or not advice:
                         continue
                     slug = _normalize_slug(str(raw.get("topic_key") or ""), title)
                     tkey = f"{ADVICE_KIND}:{category}:{slug}"

@@ -55,6 +55,76 @@ _FORMAL = "state IN ('confirmed','done','superseded','merged','cancelled')"
 _KEEPALIVE_RE = re.compile(r"保活探测|PING-OK|保活通过|保活正常|DSH\s+schedule", re.I)
 _FAULT_RE = re.compile(r"报错|失败|异常|超时|\b(?:429|500|502|503|504|error|fail)\b", re.I)
 
+_MATERIAL_PROJECT_FACTS = """
+UNION ALL
+SELECT DISTINCT 'entity:' || e.id, 'fact:' || f.id, f.id, NULL,
+    COALESCE(NULLIF(m.token_name, ''), NULLIF(m.source_client, '')),
+    COALESCE(t.client, ''), COALESCE(NULLIF(m.source_client, ''), m.token_name, f.source_client),
+    f.event_at, COALESCE(m.received_at, f.received_at),
+    COALESCE(NULLIF(fs.summary, ''), f.statement), f.state, '[]', COALESCE(m.id, f.id),
+    COALESCE(NULLIF(rs.session_id, ''), NULLIF(rc.topic_key, ''), ''),
+    COALESCE(NULLIF(rs.title_hint, ''), NULLIF(rs.topic, ''), NULLIF(rc.topic, ''), '')
+FROM ctx_facts f
+JOIN ctx_evidence mev ON mev.fact_id = f.id AND mev.role = 'supports'
+JOIN ctx_material_projects mp ON mp.material_id = mev.material_id
+JOIN ctx_materials pm ON pm.id = mp.material_id AND pm.source_type = 'agent'
+JOIN ctx_entities e ON e.id = mp.project_id
+LEFT JOIN ctx_agent_fact_summaries fs ON fs.fact_id = f.id
+LEFT JOIN ctx_materials m ON m.id = (
+    SELECT ev.material_id FROM ctx_evidence ev JOIN ctx_materials source ON source.id = ev.material_id
+    WHERE ev.fact_id = f.id AND ev.role = 'supports' AND source.source_type = 'agent'
+      AND (? OR source.sensitivity = 'normal')
+    ORDER BY source.received_at DESC, source.id DESC LIMIT 1
+)
+LEFT JOIN ctx_agent_report_summaries rs ON rs.material_id = m.id
+LEFT JOIN ctx_agent_conversations rc ON rc.material_id = m.id
+LEFT JOIN tokens t ON t.name = m.token_name
+WHERE f.category = 'work'
+  AND e.kind = 'project' AND e.status = 'active'
+  AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+  AND (? OR pm.sensitivity = 'normal')
+  AND NOT EXISTS (
+      SELECT 1 FROM ctx_fact_entities fe2
+      WHERE fe2.fact_id = f.id AND fe2.entity_id = e.id
+  )
+  AND {scope}
+"""
+
+_MATERIAL_PROJECT_DIALOGUES = """
+UNION ALL
+SELECT DISTINCT 'entity:' || e.id, 'a:' || m.id, NULL, NULL,
+    COALESCE(NULLIF(m.token_name, ''), NULLIF(m.source_client, '')),
+    COALESCE(t.client, ''), COALESCE(NULLIF(m.source_client, ''), m.token_name),
+    m.occurred_at, m.received_at,
+    COALESCE(NULLIF(rs.summary, ''), NULLIF(rc.summary, ''), ''),
+    'confirmed', '[]', m.id,
+    COALESCE(NULLIF(rs.session_id, ''), NULLIF(rc.topic_key, ''), ''),
+    COALESCE(NULLIF(rs.title_hint, ''), NULLIF(rs.topic, ''), NULLIF(rc.topic, ''), '')
+FROM ctx_material_projects mp
+JOIN ctx_entities e ON e.id = mp.project_id
+JOIN ctx_materials m ON m.id = mp.material_id
+LEFT JOIN ctx_agent_report_summaries rs ON rs.material_id = m.id
+LEFT JOIN ctx_agent_conversations rc ON rc.material_id = m.id
+LEFT JOIN tokens t ON t.name = m.token_name
+WHERE m.source_type = 'agent' AND m.organize_state = 'done'
+  AND e.kind = 'project' AND e.status = 'active'
+  AND e.id NOT IN (SELECT id FROM journal_session_tasks)
+  AND (rs.material_id IS NOT NULL OR rc.material_id IS NOT NULL)
+  AND COALESCE(NULLIF(rs.summary, ''), NULLIF(rc.summary, ''), '') <> ''
+  AND NOT {scheduled_body}
+  AND NOT {scheduled_title}
+  AND (? OR (m.sensitivity = 'normal' AND NOT EXISTS (
+      SELECT 1 FROM ctx_evidence ev JOIN ctx_facts cf ON cf.id = ev.fact_id
+      WHERE ev.material_id = m.id AND cf.sensitivity <> 'normal'
+  )))
+  AND NOT EXISTS (
+      SELECT 1 FROM ctx_evidence ev JOIN ctx_facts cf ON cf.id = ev.fact_id
+      LEFT JOIN ctx_fact_entities fe ON fe.fact_id = cf.id
+      WHERE ev.material_id = m.id AND cf.state IN ('confirmed','done','superseded','merged','cancelled')
+        AND (fe.entity_id = e.id OR cf.category = 'work')
+  )
+"""
+
 
 def _is_routine_keepalive(summary: str | None) -> bool:
     text = (summary or "").strip()
@@ -92,9 +162,24 @@ WHERE m.source_type = 'agent' AND (:sensitive OR m.sensitivity = 'normal')
 
 
 def _reports(service: MemoryService, p: Principal) -> tuple[str, list[Any]]:
+    from .journal_browse import _SCHEDULED_BODY_EXPR, _can_read_materials, _scheduled_title_expr
+
     vis = service.context.visibility(p)
     scope, params = vis.clause("f")
-    return _REPORTS.format(scope=scope), [vis.sensitive, *params]
+    sql = _REPORTS.format(scope=scope)
+    query_params: list[Any] = [vis.sensitive, *params]
+    if not p.bounded:
+        sql += _MATERIAL_PROJECT_FACTS.format(scope=scope)
+        query_params.extend([vis.sensitive, vis.sensitive, *params])
+        if _can_read_materials(p):
+            sql += _MATERIAL_PROJECT_DIALOGUES.format(
+                scheduled_body=_SCHEDULED_BODY_EXPR,
+                scheduled_title=_scheduled_title_expr(
+                    "COALESCE(NULLIF(rs.title_hint, ''), NULLIF(rs.topic, ''), NULLIF(rc.topic, ''), '')"
+                ),
+            )
+            query_params.append(vis.sensitive)
+    return sql, query_params
 
 
 def _require(service: MemoryService, p: Principal) -> None:

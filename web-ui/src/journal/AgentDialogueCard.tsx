@@ -28,18 +28,18 @@ export function AgentDialogueCard({ id, agent, source, topic, title, summary, st
   const { t } = useI18n();
   const { drillHref } = useJournalNav();
   const isScheduled = kind === "scheduled";
-  return <Card title={<a href={drillHref(dialogueHash(agent, topic, kind))}
-    className="wrap-anywhere text-[var(--accent-fg)] hover:underline">
-    <Badge tone={memoryTone(isScheduled ? "scheduled" : "dialogue")}>{t(isScheduled ? "定时任务" : "Agent 对话")}</Badge> · {source} · {title || t(isScheduled ? "定时任务" : "未命名会话")}
-  </a>} subtitle={time} actions={<>
+  return <Card title={<span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
     {projects.map((project) => (
       <a key={project.id} href={drillHref(`${PROJECTS_HASH}?${new URLSearchParams({ id: project.id })}`)}
         className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
         <Badge tone={memoryTone("project")} className="hover:underline">{project.name}</Badge>
       </a>
     ))}
-    <HideMemoryButton id={id} label={title || source} />
-  </>}>
+    <a href={drillHref(dialogueHash(agent, topic, kind))}
+      className="wrap-anywhere text-[var(--accent-fg)] hover:underline">
+      <Badge tone={memoryTone(isScheduled ? "scheduled" : "dialogue")}>{t(isScheduled ? "定时任务" : "Agent 对话")}</Badge> · {source} · {title || t(isScheduled ? "定时任务" : "未命名会话")}
+    </a>
+  </span>} subtitle={time} actions={<HideMemoryButton id={id} label={title || source} />}>
     <AgentSummary summary={summary} state={state} />
     {children}
   </Card>;
