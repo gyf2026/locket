@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.37] - 2026-12-20
+
+- Merged the Console Agent Access card client label, route badge, sync receipt badge, and action buttons into a single header row (`AgentsView.tsx`), fixed duplicate client labels after renaming a connection (suppressing matching labels and moving the internal `tok.name` into Sync details as "Connection ID" / `接入标识`), and opened the Add Connection picker directly at the top of the Connections card right under the button instead of at the bottom of the list.
+
 ## [1.7.36] - 2026-12-19
 
 - Moved Timeline project badges to the far left of card headers (`AgentDialogueCard`, `CollectionHeading`), collapsed same-turn progress inside `kind=project`, replaced generic "Agent record" labels with semantic `fact_type` badges (`Progress` / `Decision` / `Blocker` / `Goal` / `Next step` / `To-do` / `Summary`), removed the redundant `Agent 上报` filter chip (retaining legacy `?kind=agent` compatibility), and eliminated duplicate badges on legacy `MemoryCard` and agent-material rows.

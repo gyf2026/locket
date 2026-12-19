@@ -1457,5 +1457,6 @@ export const CONSOLE_UI: Record<string, string> = {
   "记忆问答": "Memory Q&A",
   "请输入模型名称": "Please enter a model name",
   "请先勾选允许向该云端端点发送本模块数据": "Please consent to sending text to this cloud endpoint first",
-  "已测试成功": "Test succeeded"
+  "已测试成功": "Test succeeded",
+  "接入标识": "Connection ID"
 };

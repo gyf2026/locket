@@ -1643,165 +1643,20 @@ export function AgentsView({ live }: AgentsViewProps) {
 
   if (loadFailed) return <ConsoleLoadError retry={loadTokensAndLog} loading={loading} />;
 
-  return (
-    <div className="space-y-4">
-      {isOwner && <McpGuidance />}
-      {(loading || liveTokens.length > 0) && (
-        <Card
-          title={t("已有接入")}
-          actions={
-            !loading && liveTokens.length > 0 ? (
-              <Button
-                size="sm"
-                variant={adding ? "ghost" : "primary"}
-                aria-expanded={adding}
-                onClick={() => setAdding(!adding)}
-              >
-                {!adding && <Plus className="h-4 w-4" aria-hidden="true" />}
-                <span>{adding ? t("取消") : t("添加接入")}</span>
-              </Button>
-            ) : undefined
-          }
-        >
-          {loading ? (
-            <SkeletonRows rows={3} cols={8} />
-          ) : (
-            <div className="space-y-3">
-              <AgentAccess tokens={liveTokens} />
-              {liveTokens.map(tok => {
-                const grant = grantsMap[tok.name];
-                return (
-                  <section key={tok.name} className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] p-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="min-w-0 break-all text-sm font-semibold">{tok.display_name || tok.name}</h3>
-                      {tok.via && <Badge tone={tok.via === "local" ? "local" : "cloud"}>{viaLabel(tok.via, t)}</Badge>}
-                      {tok.sync_config?.client_sync_state === "error" && <Badge tone="bad">{t("同步异常")}</Badge>}
-                      {(isOwner || grant) && (
-                        <Button className="ml-auto" size="sm" onClick={() => openEditModal(tok)}>
-                          <Pencil className="h-3 w-3" aria-hidden="true" />
-                          <span>{t("修改")}</span>
-                        </Button>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-[var(--text-muted)]">
-                      {tok.display_name && tok.display_name !== tok.name && <code className="break-all text-[var(--text-primary)]">{tok.name}</code>}
-                      {tok.client && <span className="font-medium text-[var(--text-primary)]">{clientLabel(tok.client, t)}</span>}
-                      {tok.sync_config && (
-                        <Badge tone={
-                          tok.sync_config.initial_sync_required || tok.sync_config.initial_history_backfill_required
-                            ? "warn"
-                            : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
-                            ? "ok"
-                            : "accent"
-                        }>
-                          {tok.sync_config.initial_sync_required
-                            ? label("等待首次读取回执", "Initial read pending")
-                            : tok.sync_config.initial_history_backfill_required
-                            ? label("等待历史补报回执", "History receipt pending")
-                            : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
-                            ? label("已收到首次同步回执", "Initial sync acknowledged")
-                            : label("无待办同步任务", "No pending sync tasks")}
-                        </Badge>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="accent"
-                        onClick={() => setFirstCall({ name: tok.name })}
-                      >
-                        {label("检查连接与首次同步", "Check connection and initial sync")}
-                      </Button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <CompactScopeBadges scopes={tok.scopes} t={t} />
-                    </div>
-                    <details className="lk-details" onToggle={event => {
-                      if (!event.currentTarget.open) forgetTokenSecret(tok.name);
-                    }}>
-                      <summary>{t("同步详情与令牌管理")}</summary>
-                      <div className="space-y-3 text-xs">
-                        <div className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
-                          <span>{t("创建")} · {fmtTime(tok.created_at, lang)}</span>
-                          {grant && <Badge>v{grant.version}</Badge>}
-                          {grant?.created_by_me ? <Badge tone="accent">{t("由我创建")}</Badge>
-                            : tok.created_by && tok.created_by !== "owner" && <span>{t("由 {0} 创建", tok.created_by)}</span>}
-                        </div>
-                        <SyncStatusCell syncConfig={tok.sync_config} lang={lang} t={t} />
-                        <div className="flex flex-wrap items-center gap-2">
-                          <div className="flex min-w-24 max-w-48 items-center gap-1">
-                            <span className="min-w-0 break-all font-mono text-xs text-[var(--text-muted)]">
-                              {visibleTokens[tok.name]
-                                ? tokenSecrets[tok.name] || ""
-                                : "••••••••"}
-                            </span>
-                            <button
-                              type="button"
-                              className="lk-btn lk-btn-ghost min-h-8 min-w-8 rounded p-1.5"
-                              disabled={loadingTokenName === tok.name}
-                              aria-label={
-                                visibleTokens[tok.name]
-                                  ? t("隐藏令牌")
-                                  : t("显示令牌")
-                              }
-                              onClick={() => void toggleTokenVisibility(tok.name)}
-                            >
-                              {loadingTokenName === tok.name ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                              ) : (
-                                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              className="lk-btn lk-btn-ghost min-h-8 min-w-8 rounded p-1.5"
-                              disabled={loadingTokenName === tok.name}
-                              aria-label={t("复制令牌")}
-                              onClick={() => void handleCopyToken(tok.name)}
-                            >
-                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          </div>
-                          <Button size="sm" disabled={busyTokenAction !== null} onClick={() => void handleRotate(tok)}>
-                            <RefreshCw
-                              className={`h-3 w-3 ${busyTokenAction?.name === tok.name && busyTokenAction.kind === "rotate" ? "motion-safe:animate-spin" : ""}`}
-                              aria-hidden="true"
-                            />
-                            <span>{t("重新生成令牌")}</span>
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            disabled={busyTokenAction !== null}
-                            onClick={() => void handleRevoke(tok)}
-                          >
-                            {busyTokenAction?.name === tok.name && busyTokenAction.kind === "revoke" ? (
-                              <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Trash2 className="h-3 w-3" aria-hidden="true" />
-                            )}
-                            <span>{t("撤销接入")}</span>
-                          </Button>
-                        </div>
-                      </div>
-                    </details>
-                  </section>
-                );
-              })}
-            </div>
-          )}
-        </Card>
-      )}
+  const normalizeIdentity = (value: string) => value.toLowerCase().replace(/[\s_-]+/g, "");
 
-      {showPicker && <>
-        <div className="space-y-3">
-          <h2 className="font-semibold">{t("你的 Agent 在哪里运行？")}</h2>
-          <div className="flex flex-wrap gap-2">
-            {(["local", "remote", "online"] as const).map(key =>
-              <Button key={key} aria-pressed={agentLocation === key} variant={agentLocation === key ? "primary" : "default"} onClick={() => setLocation(key)}>
-                {key === "local" ? t("服务端电脑") : key === "remote" ? t("其他电脑或容器") : t("云端个人 Agent")}
-              </Button>)}
-          </div>
+  const pickerContent = (
+    <div className="space-y-4">
+      <div className="space-y-3">
+        <h2 className="font-semibold">{t("你的 Agent 在哪里运行？")}</h2>
+        <div className="flex flex-wrap gap-2">
+          {(["local", "remote", "online"] as const).map(key =>
+            <Button key={key} aria-pressed={agentLocation === key} variant={agentLocation === key ? "primary" : "default"} onClick={() => setLocation(key)}>
+              {key === "local" ? t("服务端电脑") : key === "remote" ? t("其他电脑或容器") : t("云端个人 Agent")}
+            </Button>)}
         </div>
-        {agentLocation === "local" && (
+      </div>
+      {agentLocation === "local" && (
         <Card
           title={
             <span className="inline-flex items-center gap-2">
@@ -1927,25 +1782,189 @@ export function AgentsView({ live }: AgentsViewProps) {
             </Button>
           </div>
         </Card>
+      )}
+      {agentLocation !== "local" && (
+        <Card title={label("选择要接入的客户端", "Choose a client")}
+          subtitle={agentLocation === "remote"
+            ? label("按客户端生成配置提示词。手动安装时可展开配置文件或命令。", "Get a client-specific prompt, with files and commands for manual setup.")
+            : label("云端 Agent 需要可从公网访问的 HTTPS 地址。", "Cloud agents require a publicly reachable HTTPS URL.")}>
+          <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
+            {(agentLocation === "remote" ? REMOTE_QUICK_CLIENTS
+              : detectLocal?.online_clients?.length ? detectLocal.online_clients.map(item => item.client)
+              : ONLINE_QUICK_CLIENTS).map(cid => (
+              <Button key={cid} className="justify-start" onClick={() => openCreateModal(cid, agentLocation)}>
+                <span className="min-w-0 break-words whitespace-normal text-left">{clientLabel(cid, t)}</span>
+              </Button>
+            ))}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
 
-        )}
-        {agentLocation !== "local" && (
-          <Card title={label("选择要接入的客户端", "Choose a client")}
-            subtitle={agentLocation === "remote"
-              ? label("按客户端生成配置提示词。手动安装时可展开配置文件或命令。", "Get a client-specific prompt, with files and commands for manual setup.")
-              : label("云端 Agent 需要可从公网访问的 HTTPS 地址。", "Cloud agents require a publicly reachable HTTPS URL.")}>
-            <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
-              {(agentLocation === "remote" ? REMOTE_QUICK_CLIENTS
-                : detectLocal?.online_clients?.length ? detectLocal.online_clients.map(item => item.client)
-                : ONLINE_QUICK_CLIENTS).map(cid => (
-                <Button key={cid} className="justify-start" onClick={() => openCreateModal(cid, agentLocation)}>
-                  <span className="min-w-0 break-words whitespace-normal text-left">{clientLabel(cid, t)}</span>
-                </Button>
-              ))}
+  return (
+    <div className="space-y-4">
+      {isOwner && <McpGuidance />}
+      {(loading || liveTokens.length > 0) && (
+        <Card
+          title={t("已有接入")}
+          actions={
+            !loading && liveTokens.length > 0 ? (
+              <Button
+                size="sm"
+                variant={adding ? "ghost" : "primary"}
+                aria-expanded={adding}
+                onClick={() => setAdding(!adding)}
+              >
+                {!adding && <Plus className="h-4 w-4" aria-hidden="true" />}
+                <span>{adding ? t("取消") : t("添加接入")}</span>
+              </Button>
+            ) : undefined
+          }
+        >
+          {loading ? (
+            <SkeletonRows rows={3} cols={8} />
+          ) : (
+            <div className="space-y-3">
+              {adding && (
+                <div className="space-y-3 rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-canvas)]/75 p-4">
+                  {pickerContent}
+                </div>
+              )}
+              <AgentAccess tokens={liveTokens} />
+              {liveTokens.map(tok => {
+                const grant = grantsMap[tok.name];
+                const displayTitle = tok.display_name || tok.name;
+                const clientText = tok.client ? clientLabel(tok.client, t) : "";
+                const showClientLabel = Boolean(
+                  clientText && normalizeIdentity(clientText) !== normalizeIdentity(displayTitle)
+                );
+                return (
+                  <section key={tok.name} className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="min-w-0 break-all text-sm font-semibold">{displayTitle}</h3>
+                      {showClientLabel && (
+                        <span className="text-xs font-medium text-[var(--text-muted)]">{clientText}</span>
+                      )}
+                      {tok.via && <Badge tone={tok.via === "local" ? "local" : "cloud"}>{viaLabel(tok.via, t)}</Badge>}
+                      {tok.sync_config?.client_sync_state === "error" && <Badge tone="bad">{t("同步异常")}</Badge>}
+                      {tok.sync_config && (
+                        <Badge tone={
+                          tok.sync_config.initial_sync_required || tok.sync_config.initial_history_backfill_required
+                            ? "warn"
+                            : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
+                            ? "ok"
+                            : "accent"
+                        }>
+                          {tok.sync_config.initial_sync_required
+                            ? label("等待首次读取回执", "Initial read pending")
+                            : tok.sync_config.initial_history_backfill_required
+                            ? label("等待历史补报回执", "History receipt pending")
+                            : tok.sync_config.initial_sync_completed_at || tok.sync_config.initial_history_backfill_completed_at
+                            ? label("已收到首次同步回执", "Initial sync acknowledged")
+                            : label("无待办同步任务", "No pending sync tasks")}
+                        </Badge>
+                      )}
+                      <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="accent"
+                          onClick={() => setFirstCall({ name: tok.name })}
+                        >
+                          {label("检查连接与首次同步", "Check connection and initial sync")}
+                        </Button>
+                        {(isOwner || grant) && (
+                          <Button size="sm" onClick={() => openEditModal(tok)}>
+                            <Pencil className="h-3 w-3" aria-hidden="true" />
+                            <span>{t("修改")}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <CompactScopeBadges scopes={tok.scopes} t={t} />
+                    </div>
+                    <details className="lk-details" onToggle={event => {
+                      if (!event.currentTarget.open) forgetTokenSecret(tok.name);
+                    }}>
+                      <summary>{t("同步详情与令牌管理")}</summary>
+                      <div className="space-y-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
+                          {tok.display_name && tok.display_name !== tok.name && (
+                            <span>{t("接入标识")} · <code className="break-all text-[var(--text-primary)]">{tok.name}</code></span>
+                          )}
+                          <span>{t("创建")} · {fmtTime(tok.created_at, lang)}</span>
+                          {grant && <Badge>v{grant.version}</Badge>}
+                          {grant?.created_by_me ? <Badge tone="accent">{t("由我创建")}</Badge>
+                            : tok.created_by && tok.created_by !== "owner" && <span>{t("由 {0} 创建", tok.created_by)}</span>}
+                        </div>
+                        <SyncStatusCell syncConfig={tok.sync_config} lang={lang} t={t} />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex min-w-24 max-w-48 items-center gap-1">
+                            <span className="min-w-0 break-all font-mono text-xs text-[var(--text-muted)]">
+                              {visibleTokens[tok.name]
+                                ? tokenSecrets[tok.name] || ""
+                                : "••••••••"}
+                            </span>
+                            <button
+                              type="button"
+                              className="lk-btn lk-btn-ghost min-h-8 min-w-8 rounded p-1.5"
+                              disabled={loadingTokenName === tok.name}
+                              aria-label={
+                                visibleTokens[tok.name]
+                                  ? t("隐藏令牌")
+                                  : t("显示令牌")
+                              }
+                              onClick={() => void toggleTokenVisibility(tok.name)}
+                            >
+                              {loadingTokenName === tok.name ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="lk-btn lk-btn-ghost min-h-8 min-w-8 rounded p-1.5"
+                              disabled={loadingTokenName === tok.name}
+                              aria-label={t("复制令牌")}
+                              onClick={() => void handleCopyToken(tok.name)}
+                            >
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                          <Button size="sm" disabled={busyTokenAction !== null} onClick={() => void handleRotate(tok)}>
+                            <RefreshCw
+                              className={`h-3 w-3 ${busyTokenAction?.name === tok.name && busyTokenAction.kind === "rotate" ? "motion-safe:animate-spin" : ""}`}
+                              aria-hidden="true"
+                            />
+                            <span>{t("重新生成令牌")}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={busyTokenAction !== null}
+                            onClick={() => void handleRevoke(tok)}
+                          >
+                            {busyTokenAction?.name === tok.name && busyTokenAction.kind === "revoke" ? (
+                              <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            <span>{t("撤销接入")}</span>
+                          </Button>
+                        </div>
+                      </div>
+                    </details>
+                  </section>
+                );
+              })}
             </div>
-          </Card>
-        )}
-      </>}
+          )}
+        </Card>
+      )}
+
+      {!loading && liveTokens.length === 0 && pickerContent}
       <details className="lk-details">
         <summary>{t("高级设置 · 令牌与全局指令")}</summary>
         <div className="space-y-4">
