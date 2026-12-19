@@ -29,7 +29,14 @@ ACTIONS = ("confirm", "dismiss", "complete", "suppress")
 DEFAULT_DUE_WINDOW = timedelta(days=7)
 _INVALID_FACT_STATES = frozenset({"cancelled", "retracted", "superseded", "merged", "done"})
 _ORIGIN_RANK = {"user": 0, "observation": 1, "inference": 2}
-_KIND_RANK = {"conflict_or_blocker": 0, "commitment_due": 1, "past_failure": 2, "confirmed_preference": 3}
+_KIND_RANK = {
+    "proactive_advice": -1,
+    "conflict_or_blocker": 0,
+    "commitment_due": 1,
+    "past_failure": 2,
+    "confirmed_preference": 3,
+}
+ADVICE_KIND = "proactive_advice"
 
 
 class InsightExtractor(Protocol):
@@ -80,7 +87,7 @@ def _evidence_sig(items: list[dict[str, Any]]) -> tuple[tuple[str, str, str], ..
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     evidence = _parse_evidence(row["evidence_json"])
-    return {
+    out: dict[str, Any] = {
         "id": row["id"],
         "kind": row["kind"],
         "topic_key": row["topic_key"],
@@ -97,6 +104,65 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+    if row["kind"] == ADVICE_KIND:
+        parts = str(row["topic_key"] or "").split(":", 2)
+        if len(parts) >= 2 and parts[1] in ("connection", "risk", "opportunity", "pattern"):
+            out["category"] = parts[1]
+        else:
+            out["category"] = "connection"
+    return out
+
+
+def _evidence_preview(c: sqlite3.Connection, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    previews: list[dict[str, Any]] = []
+    for ref in evidence[:4]:
+        kind, ref_id = str(ref.get("kind", "")), ref.get("id")
+        if kind == "fact":
+            row = c.execute(
+                "SELECT f.type, f.statement,"
+                " COALESCE((SELECT e.canonical_name FROM ctx_fact_entities fe"
+                "   JOIN ctx_entities e ON e.id = fe.entity_id"
+                "   WHERE fe.fact_id = f.id AND e.kind = 'project' AND e.status = 'active' LIMIT 1), '') AS proj"
+                " FROM ctx_facts f WHERE f.id = ?",
+                (int(ref_id),),
+            ).fetchone()
+            if row:
+                label = row["proj"] or {
+                    "todo": "待办", "commitment": "承诺", "appointment": "日程",
+                    "preference": "偏好", "decision": "决定", "blocker": "阻塞",
+                    "goal": "目标", "progress": "进展", "next": "下一步",
+                }.get(row["type"], "记录")
+                previews.append({
+                    "kind": "fact",
+                    "id": int(ref_id),
+                    "label": str(label),
+                    "text": str(row["statement"])[:120],
+                })
+        elif kind == "memory":
+            row = c.execute("SELECT kind, title, text FROM memories WHERE id = ?", (int(ref_id),)).fetchone()
+            if row:
+                label = {"profile": "画像", "summary": "录音摘要", "conversation": "对话"}.get(row["kind"], "记忆")
+                text = (row["title"] or row["text"] or "").strip()
+                previews.append({
+                    "kind": "memory",
+                    "id": int(ref_id),
+                    "label": label,
+                    "text": str(text)[:120],
+                })
+        elif kind == "segment":
+            row = c.execute(
+                "SELECT COALESCE(r.reading, s.text) AS content FROM segments s"
+                " LEFT JOIN ctx_transcript_readings r ON r.segment_id = s.id WHERE s.id = ?",
+                (int(ref_id),),
+            ).fetchone()
+            if row:
+                previews.append({
+                    "kind": "segment",
+                    "id": int(ref_id),
+                    "label": "录音转写",
+                    "text": str(row["content"])[:120],
+                })
+    return previews
 
 
 def _overview_item(c: sqlite3.Connection, item: dict[str, Any], now: datetime, zone: tzinfo) -> bool:
@@ -247,11 +313,25 @@ class InsightEngine:
         return False
 
     def _all_evidence_visible(
-        self, c: sqlite3.Connection, current: Principal, orig_p: Principal, evidence: list[dict[str, Any]],
+        self,
+        c: sqlite3.Connection,
+        current: Principal,
+        orig_p: Principal,
+        evidence: list[dict[str, Any]],
+        *,
+        strict_digest: bool = True,
     ) -> bool:
-        return bool(evidence) and all(
-            self._evidence_visible(c, current, orig_p, item)
-            and self._ref_digest(c, item["kind"], item["id"]) == item.get("digest") for item in evidence)
+        if not evidence:
+            return False
+        for item in evidence:
+            if not self._evidence_visible(c, current, orig_p, item):
+                return False
+            live_dig = self._ref_digest(c, item["kind"], item["id"])
+            if live_dig is None:
+                return False
+            if strict_digest and live_dig != item.get("digest"):
+                return False
+        return True
 
     def _collect_candidates(
         self, c: sqlite3.Connection, now: datetime, entity_id: int | None,
@@ -474,6 +554,8 @@ class InsightEngine:
             by_topic = {cand["topic_key"]: cand for cand in candidates}
 
             for row in c.execute("SELECT * FROM insight_items WHERE state IN ('active', 'confirmed')").fetchall():
+                if row["kind"] == ADVICE_KIND:
+                    continue
                 ev = _parse_evidence(row["evidence_json"])
                 stale = not ev or any(self._ref_digest(c, str(it["kind"]), it["id"]) is None for it in ev)
                 if row["kind"] == "past_failure" or row["topic_key"].startswith("confirmed_preference:requirement:"):
@@ -557,31 +639,44 @@ class InsightEngine:
                 return {"items": [], "count": 0}
             target_entity_id = int(res["entity"]["id"])
 
+        lim = max(1, min(int(limit or 10), 50))
+        if overview_tz is not None:
+            rows = self.store._query(
+                "SELECT * FROM insight_items WHERE kind = ? AND state = 'active' ORDER BY updated_at DESC, id",
+                (ADVICE_KIND,),
+            )
+            items = []
+            with self.store._lock:
+                c = self.store._conn
+                for row in rows:
+                    ev = _parse_evidence(row["evidence_json"])
+                    if not self._all_evidence_visible(c, current, principal, ev, strict_digest=False):
+                        continue
+                    item = _row_to_dict(row)
+                    item["evidence_preview"] = _evidence_preview(c, ev)
+                    items.append(item)
+            start = max(0, offset)
+            out = items[start:start + lim]
+            return {
+                "items": out,
+                "count": len(out),
+                "total": len(items),
+                "next_offset": start + lim if start + lim < len(items) else None,
+            }
+
         self._sync(entity_id=target_entity_id)
         kind_filter = {str(k) for k in kinds if str(k)} if kinds is not None else None
-        lim = max(1, min(int(limit or 10), 50))
-        rows = self.store._query("SELECT * FROM insight_items" + (
-            " WHERE state IN ('active', 'confirmed')" if overview_tz is None else ""))
+        rows = self.store._query("SELECT * FROM insight_items WHERE state IN ('active', 'confirmed')")
         items: list[dict[str, Any]] = []
         with self.store._lock:
             c = self.store._conn
             fact_ent_cache: dict[int, set[int]] = {}
-            now = self._now()
-            keys, outdated = {}, set()
-            feedback = set()
-            if overview_tz is not None:
-                from .context.service import ContextService
-                keys, outdated = projection(c, ContextService.visibility(current))
-            def identity(item):
-                ref = item["evidence"][0]
-                if ref["kind"] == "fact" and int(ref["id"]) in keys:
-                    return (item["kind"], keys[int(ref["id"])])
-                return (item["kind"], item["entity_id"], item["summary"], item["detail"])
             for row in rows:
                 if kind_filter is not None and row["kind"] not in kind_filter:
                     continue
                 ev = _parse_evidence(row["evidence_json"])
-                if not self._all_evidence_visible(c, current, principal, ev):
+                is_advice = row["kind"] == ADVICE_KIND
+                if not self._all_evidence_visible(c, current, principal, ev, strict_digest=not is_advice):
                     continue
                 if target_entity_id is not None and row["entity_id"] != target_entity_id:
                     matched = False
@@ -599,16 +694,7 @@ class InsightEngine:
                                 break
                     if not matched:
                         continue
-                item = _row_to_dict(row)
-                if overview_tz is not None:
-                    if item["state"] != "active":
-                        if row["reason"] != "source_invalidated":
-                            feedback.add(identity(item))
-                        continue
-                    if ev[0]["kind"] == "fact" and int(ev[0]["id"]) in outdated:
-                        continue
-                if overview_tz is None or _overview_item(c, item, now, overview_tz):
-                    items.append(item)
+                items.append(_row_to_dict(row))
 
         items.sort(
             key=lambda x: (
@@ -618,16 +704,6 @@ class InsightEngine:
                 x["id"],
             ),
         )
-        if overview_tz is not None:
-            unique = {}
-            for item in items:
-                if identity(item) not in feedback:
-                    unique.setdefault(identity(item), item)
-            items = list(unique.values())
-            start = max(0, offset)
-            out = items[start:start + lim]
-            return {"items": out, "count": len(out), "total": len(items),
-                    "next_offset": start + lim if start + lim < len(items) else None}
         out = items[:lim]
         return {"items": out, "count": len(out)}
 
@@ -661,7 +737,8 @@ class InsightEngine:
             if row is None:
                 raise InvalidInput("没有找到可见的洞察", "not_found")
             ev = _parse_evidence(row["evidence_json"])
-            if not self._all_evidence_visible(c, current, principal, ev):
+            is_advice = row["kind"] == ADVICE_KIND
+            if not self._all_evidence_visible(c, current, principal, ev, strict_digest=not is_advice):
                 raise InvalidInput("没有找到可见的洞察", "not_found")
             if not (OWNER_SCOPE in current.scopes or has_scope(current, "admin")):
                 for ref in ev:

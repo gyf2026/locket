@@ -313,7 +313,7 @@ def test_recommended_scene_download_and_reuse(rt, monkeypatch, language, model):
                                  downloader=lambda *_: calls.append("semantic"), presence=lambda _: "semantic" in calls)
 
     def speaker(path, url, mirror):
-        calls.append("speaker")
+        calls.append("segmentation" if "segmentation" in path.name else "speaker")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"existing")
 
@@ -328,7 +328,7 @@ def test_recommended_scene_download_and_reuse(rt, monkeypatch, language, model):
     admin.preparation.thread.join(5)
     assert admin.preparation.job["state"] == "completed", admin.preparation.job
     assert rt.cfg.asr.model == model and rt.cfg.asr.language == language and not rt.cfg.mic.enabled
-    assert calls == plan["models"]
+    assert calls == [model, "speaker", "segmentation", "semantic"]
     assert web.post(route, headers=W, json={**args, "action": "preview"}).json()["models"] == []
 
 
@@ -360,7 +360,7 @@ def test_recommended_scene_failed_asr_retries_only_missing_files(rt, monkeypatch
             raise OSError("offline")
 
     def speaker(path, url, mirror):
-        calls.append("speaker")
+        calls.append("segmentation" if "segmentation" in path.name else "speaker")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"voice")
 
@@ -378,7 +378,7 @@ def test_recommended_scene_failed_asr_retries_only_missing_files(rt, monkeypatch
             assert not rt.cfg.asr.model and rt.cfg.features.scenes == ("meetings",)
         else:
             assert setup.job["state"] == "completed" and rt.cfg.asr.model == SENSEVOICE
-    assert calls == [SENSEVOICE, "speaker", SENSEVOICE]
+    assert calls == [SENSEVOICE, "speaker", "segmentation", SENSEVOICE]
 
 
 def test_new_transcription_waits_for_speaker_model(rt, monkeypatch):

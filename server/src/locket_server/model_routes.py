@@ -2,8 +2,9 @@
 import json
 from .config import check_consent
 from .llm import OpenAICompatClient, build_chat_client
+from .providers import infer_provider
 
-TASKS = ("ask", "summary", "organize", "dimensions")
+TASKS = ("ask", "summary", "organize", "dimensions", "insights")
 
 
 def route(cfg, task, default):
@@ -24,9 +25,28 @@ def client(cfg, task):
 def describe(cfg):
     result = {}
     for task in TASKS:
+        shared = task not in cfg.routes
         ep = cfg.routes.get(task, cfg.llm)
-        result[task] = {"configured": ep.configured, "host": ep.host, "model": ep.model,
-                        "local": ep.is_local, "shared": task not in cfg.routes}
+        same_endpoint = bool(
+            not shared
+            and cfg.llm.configured
+            and ep.base_url.rstrip("/") == cfg.llm.base_url.rstrip("/")
+            and ep.api_key_env == cfg.llm.api_key_env
+        )
+        result[task] = {
+            "configured": ep.configured,
+            "host": ep.host,
+            "model": ep.model,
+            "local": ep.is_local,
+            "shared": shared,
+            "provider": ep.provider or infer_provider(ep.base_url),
+            "base_url": ep.base_url,
+            "consent": bool(ep.consent),
+            "same_endpoint": same_endpoint,
+            "has_key": bool(ep.api_key()),
+            "context_window": int(ep.context_window),
+            "output_tokens": int(ep.output_tokens),
+        }
     return result
 
 

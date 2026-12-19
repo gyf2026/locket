@@ -32,6 +32,7 @@ import json
 
 import httpx
 
+from . import model_routes
 from .agent import MemoryAgent
 from .memory_rules import fetch_repository_rules, rule_overrides
 from .context_rules import merged_rules as merged_context_rules
@@ -76,11 +77,15 @@ from .asr_models import (
     SENSEVOICE_LANGUAGES,
     ModelDownloads,
     catalog_names,
+    is_sherpa_asr,
     mirror_url,
+    model_info,
     model_label,
+    model_supports_language,
     official_url,
     recommend_models,
 )
+from .hardware import detect_hardware, evaluate_asr_fit
 from .doctor import run_doctor as _run_doctor
 from .llm import LLMError, OpenAICompatClient, pick_model
 from .network import Tailscale, TailscaleError, lan_addresses
@@ -326,6 +331,7 @@ class AdminService:
                 "enabled": cfg.speaker.enabled,
                 "threshold": cfg.speaker.threshold,
                 "enrolled": self.store.get_voiceprint("me") is not None,
+                **self._speaker_model_meta(cfg),
             },
             "search": {"semantic": cfg.search.semantic, "min_score": cfg.search.min_score},
             "general": {
@@ -373,6 +379,10 @@ class AdminService:
     def _asr_view(self, cfg: Config) -> dict[str, Any]:
         cloud = cfg.asr.cloud
         downloads = self.downloads.states()
+        hw = detect_hardware()
+        pipeline_asr = getattr(getattr(self.rt, "ingest", None), "pipeline", None)
+        active_asr = getattr(pipeline_asr, "asr", None) if pipeline_asr is not None else None
+        active_device = getattr(active_asr, "active_device", None)
         models = [
             {
                 "name": m.name,
@@ -383,17 +393,38 @@ class AdminService:
                 "recommended": m.recommended,
                 "summary": m.summary,
                 "languages": m.languages,
+                "min_ram_gb": m.min_ram_gb,
+                "recommended_vram_gb": m.recommended_vram_gb,
+                "gpu_recommended": m.gpu_recommended,
+                "requirements": m.requirements,
+                "runtime": m.runtime,
+                **{
+                    "fit": fit["fit"],
+                    "target_device": fit["target_device"],
+                    "fit_notice": fit["notice"],
+                },
                 "official_url": official_url(m.name),
                 "mirror_url": mirror_url(m.name),
                 "downloaded": self.downloads.is_downloaded(m.name),
             }
             for m in CATALOG
+            for fit in (evaluate_asr_fit(m, hw),)
         ]
         return {
             "provider": cfg.asr.provider,
             "model": "custom" if Path(cfg.asr.model).is_absolute() else cfg.asr.model,
             "language": cfg.asr.language,
             "models": models,
+            "hardware": {
+                "cpu_cores": hw["cpu_cores"],
+                "ram_gb": hw["ram_gb"],
+                "gpu_name": hw["gpu_name"],
+                "gpu_vram_gb": hw["gpu_vram_gb"],
+                "cuda_available": hw["cuda_available"],
+                "apple_silicon": hw["apple_silicon"],
+                "platform": hw["platform"],
+            },
+            "active_device": active_device,
             "downloads": downloads,
             "pending": next(iter(self._pending_asr), None),
             "mirror": cfg.asr.mirror,
@@ -426,7 +457,9 @@ class AdminService:
             had_voice = self.rt.enabled("voiceprint")
             result = self._apply_settings(p, action, changes, detail)
             added_voice = not had_voice and self.rt.enabled("voiceprint")
-            if action != "prepare_features" and "owner" in p.scopes and (added_voice or changes.get("speaker.enabled") is True):
+            if action != "prepare_features" and "owner" in p.scopes and (
+                added_voice or changes.get("speaker.enabled") is True or "speaker.model_url" in changes
+            ):
                 self._prepare_speaker(p)
             if "asr.provider" in changes or "asr.model" in changes:
                 self._pending_asr.clear()
@@ -579,7 +612,7 @@ class AdminService:
         """模型已下载时立即切换;未下载时先在后台下载,完成后才切换,下载期间继续用原来的模型。"""
         self._admin(p)
         from importlib.util import find_spec
-        if not find_spec("faster_whisper") or (model == SENSEVOICE and not find_spec("sherpa_onnx")):
+        if not find_spec("faster_whisper") or (is_sherpa_asr(model) and not find_spec("sherpa_onnx")):
             raise InvalidInput("请先安装 asr 或 sensevoice 转写运行库")
         if model not in catalog_names():
             raise InvalidInput(f"本地模型只能是 {', '.join(catalog_names())}")
@@ -594,8 +627,10 @@ class AdminService:
         if language is None and model in self._pending_asr:
             language = self._pending_asr[model][1]  # 重复点击时沿用之前选的语言
         selected_language = self.rt.cfg.asr.language if language is None else language
-        if model == SENSEVOICE and selected_language.strip().lower() not in SENSEVOICE_LANGUAGES:
-            raise InvalidInput("SenseVoice 支持 zh、en、ja、ko、yue，留空为自动识别。其他语言可选 Whisper。")
+        if not model_supports_language(model, selected_language):
+            info = model_info(model)
+            supported = info.languages if info and info.languages else "zh / en"
+            raise InvalidInput(f"{model_label(model)} 支持语言：{supported}，留空为自动识别。其他语言可选 Whisper。")
         if not self.downloads.is_downloaded(model):
             self._pending_asr = {model: (p, language)}  # 只保留最后一次选择
             self.downloads.start(model, self.rt.cfg.asr.mirror, on_done=self._downloaded,
@@ -787,6 +822,187 @@ class AdminService:
         self._owner(p, "关闭记忆整理")
         changes = {"llm.provider": "", "llm.base_url": "", "llm.model": "", "llm.api_key_env": "", "llm.consent": False}
         return self._patch(p, "disable_llm", changes)
+
+    def _route_endpoint(
+        self,
+        task: str,
+        mode: str,
+        provider: str = "",
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> tuple[str, str | None, str, str]:
+        """Resolve (url, key, resolved_provider, key_env_candidate) for a task route."""
+        cfg = self.rt.cfg
+        if task not in model_routes.TASKS:
+            raise InvalidInput(f"未知任务路由: {task}")
+        if mode == "same_endpoint":
+            if not cfg.llm.configured:
+                raise InvalidInput("请先配置默认记忆整理模型")
+            return cfg.llm.base_url, api_key or cfg.llm.api_key(), cfg.llm.provider, cfg.llm.api_key_env
+        if mode != "custom":
+            raise InvalidInput("mode 只能是 default、same_endpoint 或 custom")
+        preset = _llm_preset(provider or "custom")
+        existing = cfg.routes.get(task)
+        if preset.id == "custom":
+            fallback_url = (
+                existing.base_url
+                if existing and existing.provider == "custom"
+                else (cfg.llm.base_url if cfg.llm.provider == "custom" else "")
+            )
+            url = _check_url(base_url or fallback_url)
+            stored: str | None = None
+            key_env = f"LOCKET_ROUTE_{task.upper()}_API_KEY"
+            if existing and existing.base_url.rstrip("/") == url.rstrip("/") and existing.api_key_env:
+                stored = existing.api_key()
+                key_env = existing.api_key_env
+            elif cfg.llm.base_url.rstrip("/") == url.rstrip("/") and cfg.llm.api_key_env:
+                stored = cfg.llm.api_key()
+                key_env = cfg.llm.api_key_env
+            return url, api_key or stored or os.environ.get(key_env) or None, "custom", key_env
+        url = provider_base_url(preset, in_container())
+        key_env = preset.key_env if preset.auth != "none" else ""
+        stored = os.environ.get(key_env) if key_env else None
+        return url, api_key or stored or None, preset.id, key_env
+
+    def list_route_models(
+        self,
+        p: Principal,
+        task: str,
+        mode: str = "same_endpoint",
+        provider: str = "",
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        if base_url or api_key:
+            self._owner(p, "用新的地址或密钥查询任务路由模型")
+        if task not in model_routes.TASKS:
+            raise InvalidInput(f"未知任务路由: {task}")
+        url, key, resolved_provider, _ = self._route_endpoint(task, mode, provider, base_url, api_key)
+        models = sorted(self._models(url, key))
+        preset = _llm_preset(resolved_provider) if resolved_provider in LLM_PROVIDERS else None
+        suggested = pick_model(models, preset.suggested) if (preset and preset.suggested) else None
+        return {"task": task, "provider": resolved_provider, "models": models, "suggested": suggested}
+
+    def test_route_model(
+        self,
+        p: Principal,
+        task: str,
+        mode: str,
+        model: str,
+        provider: str = "",
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        self._owner(p, "测试任务路由模型")
+        if task not in model_routes.TASKS:
+            raise InvalidInput(f"未知任务路由: {task}")
+        url, key, _, _ = self._route_endpoint(task, mode, provider, base_url, api_key)
+        try:
+            reply = self._make_client(url, key, _check_model(model)).chat([{"role": "user", "content": TEST_PROMPT}])
+        except LLMError as err:
+            raise InvalidInput(f"测试失败: {err}") from None
+        return {"ok": True, "reply": (reply.content or "").strip()[:60]}
+
+    def configure_model_route(
+        self,
+        p: Principal,
+        task: str,
+        mode: str,
+        *,
+        provider: str = "",
+        model: str = "",
+        base_url: str | None = None,
+        api_key: str | None = None,
+        consent: bool = False,
+        context_window: int = 0,
+        output_tokens: int = 0,
+    ) -> dict[str, Any]:
+        self._owner(p, "配置任务路由模型")
+        if task not in model_routes.TASKS:
+            raise InvalidInput(f"未知任务路由: {task}")
+        if mode not in ("default", "same_endpoint", "custom"):
+            raise InvalidInput("mode 只能是 default、same_endpoint 或 custom")
+        if type(context_window) is not int or context_window < 0:
+            raise InvalidInput("context_window 应为非负整数")
+        if type(output_tokens) is not int or output_tokens < 0:
+            raise InvalidInput("output_tokens 应为非负整数")
+        prefix = f"routes.{task}."
+        if mode == "default":
+            changes: dict[str, Any] = {
+                f"{prefix}provider": "",
+                f"{prefix}base_url": "",
+                f"{prefix}model": "",
+                f"{prefix}api_key_env": "",
+                f"{prefix}consent": False,
+                f"{prefix}context_window": 0,
+                f"{prefix}output_tokens": 0,
+            }
+            self._patch(p, "configure_route", changes, f"task={task} mode=default")
+            return {"ok": True, "routes": model_routes.describe(self.rt.cfg), "features": self.feature_status(p)}
+        if mode == "same_endpoint":
+            cfg = self.rt.cfg
+            if not cfg.llm.configured:
+                raise InvalidInput("请先配置默认记忆整理模型")
+            checked_model = _check_model(model)
+            changes = {
+                f"{prefix}provider": cfg.llm.provider,
+                f"{prefix}base_url": cfg.llm.base_url,
+                f"{prefix}model": checked_model,
+                f"{prefix}api_key_env": cfg.llm.api_key_env,
+                f"{prefix}consent": bool(cfg.llm.consent),
+                f"{prefix}context_window": context_window,
+                f"{prefix}output_tokens": output_tokens,
+            }
+            self._patch(p, "configure_route", changes, f"task={task} mode=same_endpoint model={checked_model}")
+            return {"ok": True, "routes": model_routes.describe(self.rt.cfg), "features": self.feature_status(p)}
+        # mode == "custom"
+        preset = _llm_preset(provider or "custom")
+        checked_model = _check_model(model)
+        existing = self.rt.cfg.routes.get(task)
+        if preset.id == "custom":
+            url = _check_url(base_url)
+            local = is_local_url(url)
+            if not local and not consent:
+                raise ConsentRequired(
+                    f"任务 {task} 将向 {urlparse(url).hostname} 发送文本，请勾选同意后再保存。"
+                )
+            key_env = f"LOCKET_ROUTE_{task.upper()}_API_KEY"
+            if api_key and api_key.strip():
+                self._save_key(key_env, api_key.strip())
+                final_key_env = key_env
+            elif existing and existing.base_url.rstrip("/") == url.rstrip("/") and existing.api_key_env:
+                final_key_env = existing.api_key_env
+            elif self.rt.cfg.llm.base_url.rstrip("/") == url.rstrip("/") and self.rt.cfg.llm.api_key_env:
+                final_key_env = self.rt.cfg.llm.api_key_env
+            else:
+                final_key_env = ""
+        else:
+            url = provider_base_url(preset, in_container())
+            local = is_local_url(url)
+            if not local and not consent:
+                raise ConsentRequired(
+                    f"任务 {task} 将向 {urlparse(url).hostname} 发送文本，请勾选同意后再保存。"
+                )
+            final_key_env = preset.key_env if preset.auth != "none" else ""
+            if api_key and api_key.strip() and final_key_env:
+                self._save_key(final_key_env, api_key.strip())
+            has_key = bool(final_key_env and os.environ.get(final_key_env))
+            if preset.auth == "api_key" and not has_key:
+                raise InvalidInput(f"{preset.name} 需要 API Key")
+            if not has_key:
+                final_key_env = ""
+        changes = {
+            f"{prefix}provider": preset.id,
+            f"{prefix}base_url": url,
+            f"{prefix}model": checked_model,
+            f"{prefix}api_key_env": final_key_env,
+            f"{prefix}consent": not local and bool(consent),
+            f"{prefix}context_window": context_window,
+            f"{prefix}output_tokens": output_tokens,
+        }
+        self._patch(p, "configure_route", changes, f"task={task} mode=custom model={checked_model}")
+        return {"ok": True, "routes": model_routes.describe(self.rt.cfg), "features": self.feature_status(p)}
 
     def _endpoint(self, preset: Provider, base_url: str | None, api_key: str | None) -> tuple[str, str | None]:
         cfg = self.rt.cfg
@@ -1662,10 +1878,50 @@ class AdminService:
             if not t.revoked_at and t.client in {"macos", "windows"}
         ]
 
+    def _speaker_model_meta(self, cfg: Config) -> dict[str, Any]:
+        from .speaker import (
+            SPEAKER_MODELS,
+            model_path,
+            segmentation_model_path,
+            speaker_model_id_for_url,
+            speaker_model_name_for_url,
+        )
+
+        active_id = speaker_model_id_for_url(cfg.speaker.model_url)
+        active_name = speaker_model_name_for_url(cfg.models_dir, cfg.speaker.model_url)
+        seg_url = getattr(cfg.speaker, "segmentation_model_url", "")
+        seg_path = segmentation_model_path(cfg.models_dir, seg_url) if seg_url else None
+        seg_ready = bool(seg_path and str(seg_path) and seg_path.is_file() and seg_path.stat().st_size > 0)
+        models = []
+        for m in SPEAKER_MODELS:
+            p = model_path(cfg.models_dir, m.url)
+            downloaded = p.is_file() and p.stat().st_size > 0
+            models.append({
+                "id": m.id,
+                "label": m.label,
+                "size_mb": m.size_mb,
+                "dim": m.dim,
+                "recommended": m.recommended,
+                "summary": m.summary,
+                "languages": m.languages,
+                "downloaded": downloaded,
+                "active": m.id == active_id,
+            })
+        return {
+            "active_model_id": active_id,
+            "active_model_name": active_name,
+            "models": models,
+            "segmentation_enabled": bool(seg_url),
+            "segmentation_ready": seg_ready,
+            "model_state": self._speaker_state(),
+        }
+
     def voice_status(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         vp = self.store.get_voiceprint("me")
         samples = self.store.voice_samples()
+        meta = self._speaker_model_meta(self.rt.cfg)
+        active_name = meta["active_model_name"]
         approved_devices = self.store.list_devices(approved_only=True)
         desktop_tokens = self._enrollable_desktop_tokens()
         ingest = getattr(self.rt, "ingest", None)
@@ -1692,13 +1948,24 @@ class AdminService:
             | {"audio_available": (self.store.audio_dir / row["path"]).is_file()}
             for row in self.store.list_pending_voiceprints()
         ] if "owner" in p.scopes else []
+        sample_rows = [
+            {
+                "id": x.id,
+                "label": x.label,
+                "created_at": x.created_at,
+                "person": x.person,
+                "source": x.source,
+                "model": x.model,
+                "compatible": x.model == active_name,
+            }
+            for x in samples
+        ]
         return {
             "enrolled": vp is not None,
             "created_at": vp[3] if vp else None,
-            "samples": [
-                {"id": x.id, "label": x.label, "created_at": x.created_at, "person": x.person, "source": x.source}
-                for x in samples
-            ],
+            "samples": sample_rows,
+            "compatible_samples": sum(1 for s in sample_rows if s["compatible"]),
+            "total_samples": len(sample_rows),
             "devices": list(device_items_by_name.keys()),
             "device_items": list(device_items_by_name.values()),
             "active_captures": self.store.active_voice_captures(utcnow()) if "owner" in p.scopes else {},
@@ -1710,6 +1977,7 @@ class AdminService:
             "enabled": self.rt.cfg.speaker.enabled,
             "enroll_command": "locket voice enroll",
             "min_seconds": 8,
+            **meta,
         }
 
     def start_voice_capture(self, p: Principal, device: str) -> dict[str, Any]:
@@ -2006,7 +2274,9 @@ class AdminService:
                 "windows": len(scores), "threshold": threshold, "verdict": "me" if mean >= threshold else "other",
                 "best_label": best.label, "best_id": best.id}  # fmt: skip
 
-    def set_speaker(self, p: Principal, threshold: float | None = None, enabled: bool | None = None) -> dict[str, Any]:
+    def set_speaker(
+        self, p: Principal, threshold: float | None = None, enabled: bool | None = None, model: str | None = None,
+    ) -> dict[str, Any]:
         self._admin(p)
         changes: dict[str, Any] = {}
         if threshold is not None:
@@ -2019,6 +2289,15 @@ class AdminService:
             changes["speaker.threshold"] = value
         if enabled is not None:
             changes["speaker.enabled"] = bool(enabled)
+        if model is not None:
+            self._owner(p, "切换声纹模型")
+            from .speaker import speaker_model_preset
+
+            preset = speaker_model_preset(str(model).strip())
+            if preset is None:
+                raise InvalidInput("不支持的声纹模型预设")
+            changes["speaker.model_url"] = preset.url
+            self._speaker_failed = False
         if not changes:
             raise InvalidInput("没有要修改的项")
         with self._feature_lock:
@@ -2116,9 +2395,26 @@ class AdminService:
         """Only an explicit owner action may start an outbound model download."""
         self._owner(p)
         with self._model_lock:
-            if not self.rt.enabled("voiceprint") or self._speaker_state() != "missing":
+            if not self.rt.enabled("voiceprint"):
                 return
+            state = self._speaker_state()
+            if state == "local_missing" or state == "downloading":
+                return
+            from .speaker import segmentation_model_path
             cfg = self.rt.cfg
+            seg_url = getattr(cfg.speaker, "segmentation_model_url", "")
+            seg_missing = bool(
+                seg_url
+                and not Path(cfg.speaker.model_url).is_absolute()
+                and not Path(seg_url).is_absolute()
+                and not (
+                    (sp := segmentation_model_path(cfg.models_dir, seg_url)).is_file()
+                    and sp.stat().st_size > 0
+                )
+            )
+            if state == "ready" and not seg_missing:
+                return
+            self._speaker_failed = False
 
             def run():
                 from .local_models import download_audio
@@ -2199,7 +2495,7 @@ class AdminService:
         q = question.strip() if isinstance(question, str) else ""
         if not 1 <= len(q) <= 2000:
             raise InvalidInput("请输入 1 至 2000 字的问题")
-        chat = getattr(self.rt, "chat", None)
+        chat = getattr(self.rt, "ask_chat", None) or getattr(self.rt, "chat", None)
         if chat is None:
             raise InvalidInput("请先在「模型与检索」里启用记忆整理模型")
         clean_history: list[dict[str, Any]] = []
@@ -3472,11 +3768,37 @@ class AdminService:
         if engine is None or not self._insights_enabled():
             return {"items": [], "available": False}
         if overview_tz is not None:
-            return {**engine.get_insights(p, entity_id=entity_id, limit=lim, overview_tz=overview_tz, offset=offset), "available": True}
+            analyzer = getattr(self.rt, "proactive_insights", None)
+            run_info = analyzer.last_run_info() if analyzer is not None else {"ran_at": None}
+            route_info = model_routes.describe(self.rt.cfg).get("insights", {})
+            return {
+                **engine.get_insights(p, entity_id=entity_id, limit=lim, overview_tz=overview_tz, offset=offset),
+                "available": True,
+                "last_analyzed_at": run_info.get("ran_at"),
+                "interval_hours": 3,
+                "model": route_info.get("model") or "",
+            }
         res = engine.get_insights(p, entity_id=entity_id, limit=lim)
         if isinstance(res, dict):
             return {**res, "items": list(res.get("items", [])), "available": True}
         return {"items": list(res), "available": True}
+
+    def refresh_insights(self, p: Principal) -> dict[str, Any]:
+        self._admin(p)
+        if not self._insights_enabled():
+            raise InvalidInput("主动洞察功能已停用", "feature_disabled")
+        analyzer = getattr(self.rt, "proactive_insights", None)
+        if analyzer is None:
+            raise InvalidInput("主动洞察分析器尚未就绪", code="module_unavailable")
+        result = analyzer.run_once(force=True)
+        if result.get("skipped") == "no_model":
+            raise InvalidInput("请先在模型设置中配置默认模型或值得留意专用模型")
+        self.store.add_admin_log(
+            p.name, "refresh_insights",
+            f"ran={result.get('ran')} generated={result.get('generated', 0)} skipped={result.get('skipped', '')}",
+        )
+        listing = self.list_insights(p, limit=20, overview_tz=self.rt.cfg.tzinfo())
+        return {"ok": True, **result, **listing}
 
     def respond_insight(
         self,

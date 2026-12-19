@@ -138,11 +138,11 @@ def _voiceprint_extractor(rt: Any) -> Any:
 
 
 def _transcription_extra(cfg: Any) -> str:
-    from .asr_models import SENSEVOICE, recommend_models
+    from .asr_models import is_sherpa_asr, recommend_models
     if cfg.asr.provider == "cloud":
         return ""
     model = cfg.asr.model or recommend_models(cfg.asr.language)["primary"]
-    return "sensevoice" if model == SENSEVOICE else "asr"
+    return "sensevoice" if is_sherpa_asr(model) else "asr"
 
 
 def _transcription_loaded(rt: Any) -> bool:
@@ -169,7 +169,7 @@ def _devices_routes(app: Any, rt: Any) -> None:
         return
     from .xiaozhi import DeviceHub, ota_router, tz_offset_minutes
     hub = DeviceHub(
-        rt.store, rt.ingest, rt.service, rt.chat, rt.narration,
+        rt.store, rt.ingest, rt.service, rt.ask_chat if "ask" in rt.cfg.routes else rt.chat, rt.narration,
         rt.cfg.xiaozhi.wake_words, lambda: rt.cfg.xiaozhi.cache_minutes,
         embedder_fn=lambda: _desktop_embedder(rt), enabled=rt.enabled,
     )
@@ -202,6 +202,7 @@ def _voiceprint_configured(rt: Any) -> bool:
 def _voiceprint_shutdown(rt: Any) -> None:
     labeler = rt.ingest.pipeline.labeler
     release_component(getattr(labeler, "embedder", None))
+    release_component(getattr(labeler, "diarizer", None))
     if rt.admin is not None:
         release_component(getattr(rt.admin, "_embedder", None))
 

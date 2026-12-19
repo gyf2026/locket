@@ -13,7 +13,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from .asr_models import SENSEVOICE, SENSEVOICE_FILES, sensevoice_dir
+from .asr_models import (
+    FIRERED_LARGE,
+    FUNASR_NANO,
+    PARAFORMER_ZH,
+    SENSEVOICE,
+    SENSEVOICE_FILES,
+    is_sherpa_asr,
+    model_info,
+    sensevoice_dir,
+    sherpa_model_dir,
+)
+from .hardware import detect_hardware, recommended_cpu_threads
 from .audio import SAMPLE_RATE, to_float32, wav_bytes
 from .config import Config, Endpoint, check_consent
 from .lifecycle import LazyResource
@@ -119,7 +130,16 @@ def _load_whisper(name: str, root: Path, mirror: str = "") -> Any:
             raise FileNotFoundError("本地 Whisper 模型目录不完整")
     elif not is_downloaded(name, root):
         raise FileNotFoundError("请在控制台下载语音识别模型，或指定本地 Whisper 模型目录")
-    # 已下载时完全离线加载,不向 Hugging Face 检查更新
+    hw = detect_hardware()
+    if hw.get("ctranslate2_cuda"):
+        info = model_info(name)
+        vram = float(hw.get("gpu_vram_gb") or 0.0)
+        compute_type = "int8_float16" if (info and info.recommended_vram_gb and 0 < vram < info.recommended_vram_gb) else "float16"
+        try:
+            # 已下载时完全离线加载,不向 Hugging Face 检查更新
+            return WhisperModel(name, device="cuda", compute_type=compute_type, download_root=str(root), local_files_only=True)
+        except Exception as err:  # noqa: BLE001 - CUDA 运行时不可用或显存不足时自动回退 CPU
+            log.warning("Whisper %s CUDA 加载失败 (%s)，自动回退 CPU int8", name, type(err).__name__)
     return WhisperModel(name, device="cpu", compute_type="int8", download_root=str(root), local_files_only=True)
 
 
@@ -183,13 +203,15 @@ class LocalWhisperASR:
         return f"local:faster-whisper-{name}"
 
 
-class LocalSenseVoiceASR:
-    """用 sherpa-onnx 在 CPU 上转写，并保留 CAM++ 标注所需的词元时间戳。"""
+class LocalSherpaASR:
+    """用 sherpa-onnx 在本地 CPU/CUDA 上转写（支持 SenseVoice、Paraformer、FunASR-Nano、FireRedASR）。"""
 
-    def __init__(self, models_dir: Path, language: str = "", mirror: str = "") -> None:
+    def __init__(self, model_name: str, models_dir: Path, language: str = "", mirror: str = "") -> None:
+        self.model_name = model_name
         self.models_dir = models_dir
         self.language = language.strip().lower() or "auto"
         self.mirror = mirror
+        self.active_device: str = "cpu"
         self._resource: LazyResource[Any] = LazyResource(self._create_model)
 
     @property
@@ -200,16 +222,63 @@ class LocalSenseVoiceASR:
     def _model(self) -> Any:
         return self._resource.current
 
+    def _model_path(self) -> Path | None:
+        if self.model_name == SENSEVOICE:
+            return sensevoice_dir(self.models_dir)
+        return sherpa_model_dir(self.model_name, self.models_dir)
+
+    def _build_recognizer(self, sherpa_onnx: Any, path: Path, provider: str, threads: int) -> Any:
+        if self.model_name == SENSEVOICE:
+            model, tokens = (str(path / name) for name in SENSEVOICE_FILES)
+            return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=model, tokens=tokens, num_threads=threads, provider=provider, language=self.language, use_itn=True,
+            )
+        if self.model_name == PARAFORMER_ZH:
+            return sherpa_onnx.OfflineRecognizer.from_paraformer(
+                paraformer=str(path / "model.int8.onnx"),
+                tokens=str(path / "tokens.txt"),
+                num_threads=threads,
+                provider=provider,
+            )
+        if self.model_name == FUNASR_NANO:
+            return sherpa_onnx.OfflineRecognizer.from_funasr_nano(
+                encoder_adaptor=str(path / "encoder_adaptor.int8.onnx"),
+                llm=str(path / "llm.int8.onnx"),
+                embedding=str(path / "embedding.int8.onnx"),
+                tokenizer=str(path / "Qwen3-0.6B"),
+                num_threads=threads,
+                provider=provider,
+                language="" if self.language == "auto" else self.language,
+                itn=True,
+            )
+        if self.model_name == FIRERED_LARGE:
+            return sherpa_onnx.OfflineRecognizer.from_fire_red_asr(
+                encoder=str(path / "encoder.int8.onnx"),
+                decoder=str(path / "decoder.int8.onnx"),
+                tokens=str(path / "tokens.txt"),
+                num_threads=threads,
+                provider=provider,
+            )
+        raise ValueError(f"不支持的 sherpa-onnx 识别模型: {self.model_name}")
+
     def _create_model(self) -> Any:
         import sherpa_onnx
 
-        path = sensevoice_dir(self.models_dir)
+        path = self._model_path()
         if path is None:
-            raise FileNotFoundError("SenseVoice 权重或词表未下载完整")
-        model, tokens = (str(path / name) for name in SENSEVOICE_FILES)
-        return sherpa_onnx.OfflineRecognizer.from_sense_voice(
-            model=model, tokens=tokens, num_threads=4, provider="cpu", language=self.language, use_itn=True,
-        )
+            raise FileNotFoundError(f"{self.model_name} 权重或词表未下载完整")
+        hw = detect_hardware()
+        threads = recommended_cpu_threads(hw)
+        if hw.get("ort_cuda"):
+            try:
+                rec = self._build_recognizer(sherpa_onnx, path, "cuda", threads)
+                self.active_device = "cuda"
+                return rec
+            except Exception as err:  # noqa: BLE001 - CUDA provider 失败时自动回退 CPU
+                log.warning("sherpa-onnx %s CUDA 初始化失败 (%s)，自动回退 CPU", self.model_name, type(err).__name__)
+        rec = self._build_recognizer(sherpa_onnx, path, "cpu", threads)
+        self.active_device = "cpu"
+        return rec
 
     def _ensure_model(self) -> Any:
         return self._resource.acquire()
@@ -230,26 +299,36 @@ class LocalSenseVoiceASR:
             stream.accept_waveform(sample_rate, audio)
             model.decode_stream(stream)
             result = stream.result
-        text = clean_transcript(result.text.strip())
-        lang = normalize_language(result.lang.removeprefix("<|").removesuffix("|>"))
-        words = self._words(text, result.tokens, result.timestamps, len(audio) / sample_rate)
+        text = clean_transcript(str(result.text).strip())
+        raw_lang = str(getattr(result, "lang", "") or "").removeprefix("<|").removesuffix("|>")
+        lang = normalize_language(raw_lang) or (("zh" if CJK.search(text) else "en") if text else None)
+        tokens = list(getattr(result, "tokens", None) or ())
+        timestamps = list(getattr(result, "timestamps", None) or ())
+        words = self._words(text, tokens, timestamps, len(audio) / sample_rate)
         return Transcript(text, lang, words)
 
     @staticmethod
     def _words(text: str, tokens: list[str], starts: list[float], duration: float) -> tuple[Word, ...]:
-        if not text or len(tokens) != len(starts) or "".join(tokens).strip() != text:
+        if not text or not tokens or len(tokens) != len(starts) or "".join(tokens).strip() != text:
             return ()
         if any(not math.isfinite(start) for start in starts):
             return ()
         times = [min(duration, max(0.0, start)) for start in starts]
         if any(a > b for a, b in zip(times, times[1:])):
             return ()
-        # SenseVoice 只提供词元起点。用下一起点估计终点，避免把后面的长停顿归到这个词。
+        # 只提供词元起点时用下一起点估计终点，避免把后面的长停顿归到这个词。
         ends = times[1:] + [duration]
         return tuple(Word(start, min(end, start + 0.4), token) for token, start, end in zip(tokens, times, ends))
 
     def describe(self) -> str:
-        return f"local:{SENSEVOICE}"
+        return f"local:{self.model_name}"
+
+
+class LocalSenseVoiceASR(LocalSherpaASR):
+    """用 sherpa-onnx 在 CPU/CUDA 上转写，并保留 CAM++ 标注所需的词元时间戳。"""
+
+    def __init__(self, models_dir: Path, language: str = "", mirror: str = "") -> None:
+        super().__init__(SENSEVOICE, models_dir, language, mirror)
 
 
 def _cloud_words(text: str, body: dict, duration: float) -> tuple[Word, ...]:
@@ -331,7 +410,7 @@ class UnconfiguredASR:
 
 def validate_local(candidate: ASR) -> None:
     """Open selected weights offline before replacing a working recognizer."""
-    if isinstance(candidate, (LocalWhisperASR, LocalSenseVoiceASR)):
+    if isinstance(candidate, (LocalWhisperASR, LocalSherpaASR)):
         try:
             candidate._ensure_model()
         except Exception as exc:
@@ -346,6 +425,8 @@ def build_asr(cfg: Config) -> ASR:
         return UnconfiguredASR()
     if cfg.asr.model == SENSEVOICE:
         return LocalSenseVoiceASR(cfg.models_dir, cfg.asr.language, cfg.asr.mirror)
+    if is_sherpa_asr(cfg.asr.model):
+        return LocalSherpaASR(cfg.asr.model, cfg.models_dir, cfg.asr.language, cfg.asr.mirror)
     mirror = cfg.asr.mirror
     return LocalWhisperASR(cfg.asr.model, cfg.models_dir, cfg.asr.language,
                            loader=lambda name, root: _load_whisper(name, root, mirror))  # fmt: skip

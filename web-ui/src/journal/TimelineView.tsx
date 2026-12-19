@@ -453,7 +453,7 @@ export function TimelineView({
       if (alsoEnroll && await confirm({
         title: t("标注说话人"),
         message: t(
-          "录入他人的声纹前必须获得对方的明确同意。请确认已获得同意，且所选片段中只有此人发言。声纹将保存在 Locket 主机，用于匹配同一设备的录音。是否录入？",
+          "录入他人的声纹前必须获得对方的明确同意。请确认已获得同意，且所选片段中只有此人发言。声纹将保存在 Locket 主机，跨设备共享识别（同设备样本优先）。是否录入？",
         ),
         confirmLabel: t("确定"),
       })) {
@@ -463,7 +463,7 @@ export function TimelineView({
             person: saved.person,
             consent: true,
           });
-          toast(t("已录入设备声纹"));
+          toast(t("已录入声纹"));
         } catch (err) {
           showError(err);
         }
@@ -859,9 +859,9 @@ export function TimelineView({
                     className="mt-0.5"
                   />
                   <span>
-                    <span className="font-medium">{t("同时录入该录音设备的声纹")}</span>
+                    <span className="font-medium">{t("同时录入声纹（记录来源设备）")}</span>
                     <span className="block text-[var(--text-muted)]">
-                      {t("选择单条超过 15 字的单人清晰长句（或多条合计超过 15 字）即可直接登记该设备声纹。")}
+                      {t("选择单条超过 15 字的单人清晰长句（或多条合计超过 15 字）即可直接登记声纹，后端内跨设备共享识别。")}
                     </span>
                   </span>
                 </label>

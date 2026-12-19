@@ -624,22 +624,179 @@ def test_failure_clues_require_project_confirmation_and_live_evidence(store):
     assert not engine.get_insights(OWNER)["items"]
 
 
-def test_overview_only_shows_actionable_items_before_limit(store):
+def test_overview_only_shows_proactive_advice_with_preview_and_pagination(store):
+    from locket_server.proactive_insights import ADVICE_KIND, ProactiveInsightAnalyzer
+
     now = utcnow()
+    proj = _create_entity(store, "Locket", "project")
+    f_ids = [
+        _insert_fact(store, ftype="blocker", statement=f"阻塞问题 {i}", state="confirmed", entity_ids=[proj], now=now)
+        for i in range(4)
+    ]
+    with store._tx() as c:
+        for i in range(3):
+            c.execute(
+                "INSERT INTO insight_items(id, kind, topic_key, entity_id, summary, detail, origin, state,"
+                " confidence, evidence_json, reason, suppressed_until, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,'inference','active',0.9,?,'',NULL,?,?)",
+                (
+                    f"ins_adv_{i}", ADVICE_KIND, f"{ADVICE_KIND}:risk:topic-{i}", None,
+                    f"全局洞察 {i}", f"建议内容 {i}",
+                    json.dumps([{"kind": "fact", "id": f_ids[i], "digest": "d"}]),
+                    to_iso(now + timedelta(seconds=i)), to_iso(now + timedelta(seconds=i)),
+                ),
+            )
+
     engine = InsightEngine(store, now_fn=lambda: now)
-    for text in ("自省发现令牌principal不符，无法接入", "授权失效，自动重连后仍无法使用", "曾经无法提交，现已恢复"):
-        _insert_fact(store, ftype="blocker", statement=text, state="confirmed", now=now)
-    _insert_fact(store, ftype="todo", statement="重启客户端", state="confirmed", now=now)
-    _insert_fact(store, ftype="blocker", statement="缺少样品，无法开工", state="confirmed",
-                 now=now - timedelta(days=10))
-    for _ in range(2):
-        _insert_fact(store, ftype="todo", statement="确认合同版本", state="confirmed",
-                     due_at=to_iso(now + timedelta(days=1)), now=now)
-    _insert_fact(store, ftype="blocker", statement="交付要延期，需要你确认新日期", state="confirmed", now=now)
-    results = engine.get_insights(OWNER, overview_tz=SH, limit=3)["items"]
-    assert [r["summary"] for r in results] == ["交付要延期，需要你确认新日期", "确认合同版本"]
-    assert all("=" not in r["detail"] for r in results)
-    assert len(engine.get_insights(OWNER)["items"]) == 8
+    # Deterministic facts alone never pollute overview_tz
+    first = engine.get_insights(OWNER, overview_tz=SH, limit=2)
+    assert first["total"] == 3 and first["count"] == 2 and first["next_offset"] == 2
+    assert [r["summary"] for r in first["items"]] == ["全局洞察 2", "全局洞察 1"]
+    assert first["items"][0]["category"] == "risk"
+    assert first["items"][0]["evidence_preview"][0]["label"] == "Locket"
+
+    second = engine.get_insights(OWNER, overview_tz=SH, limit=2, offset=first["next_offset"])
+    assert second["count"] == 1 and second["next_offset"] is None
+    assert second["items"][0]["summary"] == "全局洞察 0"
+
+    # Deterministic clues remain accessible via MCP / non-overview get_insights
+    assert len(engine.get_insights(OWNER, kinds=["conflict_or_blocker"])["items"]) == 4
+
+    # Analyzer test stub avoids touching overview with deterministic noise
+    assert ProactiveInsightAnalyzer(store, lambda: SH, lambda: None, lambda: True).run_once()["skipped"] == "no_model"
+
+
+def test_proactive_insight_analyzer_schedule_dedup_dismiss_and_permissions(store):
+    from locket_server.proactive_insights import ProactiveInsightAnalyzer
+
+    clock = [utcnow()]
+    proj = _create_entity(store, "Alpha", "project")
+    f1 = _insert_fact(
+        store, ftype="progress", statement="Alpha 刚上线新接口", state="confirmed",
+        origin="user_stated", topic_key="alpha-api", entity_ids=[proj], now=clock[0],
+    )
+    f2 = _insert_fact(
+        store, ftype="todo", statement="周五准备演示材料", state="confirmed",
+        origin="user_stated", topic_key="demo-prep", due_at=to_iso(clock[0] + timedelta(days=2)), now=clock[0],
+    )
+    with store._tx() as c:
+        src_id = c.execute("INSERT INTO sources(name, kind) VALUES ('mic', 'mic')").lastrowid
+        c.execute(
+            "INSERT INTO memories(source_id, created_at, kind, text) VALUES (?, ?, 'profile', '偏好简洁高效工作流')",
+            (src_id, to_iso(clock[0])),
+        )
+        seg_id = c.execute(
+            "INSERT INTO segments(source_id, started_at, ended_at, text, speaker) VALUES (?, ?, ?, '客户担心演示延时', 'other')",
+            (src_id, to_iso(clock[0]), to_iso(clock[0] + timedelta(seconds=5))),
+        ).lastrowid
+
+    calls: list[list[dict]] = []
+
+    class _AdviceChat:
+        model = "insight-strong-model"
+        context_window = 32768
+        output_tokens = 4096
+
+        def __init__(self, payload: dict) -> None:
+            self.payload = payload
+
+        def chat(self, messages, tools=None):  # noqa: ANN001
+            calls.append(messages)
+            return ChatReply(json.dumps(self.payload, ensure_ascii=False))
+
+        def describe(self) -> str:
+            return self.model
+
+    chat = _AdviceChat({"insights": [
+        {
+            "topic_key": "demo-api-risk",
+            "category": "risk",
+            "title": "新接口上线与客户演示延时风险叠加",
+            "advice": "你在录音中提到客户担心演示延时，而 Alpha 新接口刚上线，建议演示前先做一次压测并准备降级方案。",
+            "evidence": [f"F{f1}", f"F{f2}", f"S{seg_id}"],
+        },
+        {
+            "topic_key": "bad-ref-dropped",
+            "category": "connection",
+            "title": "无效引用应丢弃",
+            "advice": "不应出现。",
+            "evidence": ["F999999"],
+        },
+    ]})
+
+    analyzer = ProactiveInsightAnalyzer(
+        store, lambda: SH, lambda: chat, lambda: True, now_fn=lambda: clock[0],
+    )
+    # First run generates 1 valid advice item and drops hallucinated ref
+    res1 = analyzer.run_once()
+    assert res1["ran"] is True and res1["generated"] == 1
+    assert len(calls) == 1
+    user_payload = json.loads(calls[0][1]["content"])
+    assert user_payload["profile"] and user_payload["todos"] and user_payload["projects"] and user_payload["voice_and_conversations"]
+
+    # Within 3-hour cooldown -> skipped without calling LLM
+    clock[0] += timedelta(hours=2)
+    assert analyzer.run_once()["skipped"] == "cooldown"
+    assert len(calls) == 1
+
+    # Past 3 hours, data unchanged -> skipped as unchanged
+    clock[0] += timedelta(hours=2)
+    assert analyzer.run_once()["skipped"] == "unchanged"
+    assert len(calls) == 1
+
+    # Check overview visibility & live permission filtering (no transcript:read -> hidden!)
+    engine = InsightEngine(store, now_fn=lambda: clock[0])
+    owner_items = engine.get_insights(OWNER, overview_tz=SH)["items"]
+    assert len(owner_items) == 1
+    assert owner_items[0]["category"] == "risk"
+    assert len(owner_items[0]["evidence_preview"]) == 3
+    no_transcript = Principal("agent-no-tr", frozenset({"work:read", "commitments:read"}))
+    assert engine.get_insights(no_transcript, overview_tz=SH)["items"] == []
+
+    # Dismissing an advice prevents force-refresh from resurrecting it
+    engine.respond(OWNER, owner_items[0]["id"], "dismiss", reason="已知悉")
+    chat.payload = {"insights": [
+        {
+            "topic_key": "demo-api-risk",
+            "category": "risk",
+            "title": "新接口上线与客户演示延时风险叠加",
+            "advice": "不应复活。",
+            "evidence": [f"F{f1}"],
+        },
+        {
+            "topic_key": "reuse-pattern",
+            "category": "opportunity",
+            "title": "可把演示脚本沉淀为回归用例",
+            "advice": "结合你的简洁工作流偏好，可以把这次演示脚本直接复用为冒烟测试。",
+            "evidence": [f"F{f1}", f"F{f2}"],
+        },
+    ]}
+    res2 = analyzer.run_once(force=True)
+    assert res2["ran"] is True and res2["generated"] == 1
+    after = engine.get_insights(OWNER, overview_tz=SH)["items"]
+    assert [it["summary"] for it in after] == ["可把演示脚本沉淀为回归用例"]
+
+
+def test_context_organizer_tick_does_not_trigger_proactive_insights(store):
+    from locket_server.proactive_insights import ProactiveInsightAnalyzer
+
+    called = []
+
+    class _TrapChat:
+        def chat(self, messages, tools=None):  # noqa: ANN001
+            called.append(1)
+            return ChatReply('{"insights": []}')
+
+        def describe(self) -> str:
+            return "trap"
+
+    svc = ContextService(store, SH)
+    svc.report(Principal("a", RW_ALL), text="完成一条普通进展。")
+    org = ContextOrganizer(svc, _EchoChat([]))
+    analyzer = ProactiveInsightAnalyzer(store, lambda: SH, lambda: _TrapChat(), lambda: True)
+    org.tick()
+    assert called == []
+    assert analyzer.last_run_info()["ran_at"] is None
 
 
 def test_session_task_remains_a_dialogue_until_confirmed(store):
@@ -660,37 +817,3 @@ def test_session_task_remains_a_dialogue_until_confirmed(store):
         c.execute("UPDATE ctx_entities SET confirmed=1 WHERE id=?", (project,))
     assert len(svc.query_facts(OWNER, journal_projects=True)["hits"]) == 2
     assert all(json.loads(r[0])[0]["id"] == f"entity:{project}" for r in store._query(query, (True,) * 5))
-
-
-def test_visible_pages_and_late_recovery(store):
-    now = utcnow()
-    engine = InsightEngine(store, now_fn=lambda: now)
-    for i in range(53):
-        _insert_fact(store, ftype="todo", statement=f"领取样品{i}", state="confirmed",
-                     now=now, due_at=to_iso(now + timedelta(hours=1)))
-    _insert_fact(store, ftype="progress", statement="发布已恢复", topic_key="release", state="confirmed", now=now)
-    _insert_fact(store, ftype="blocker", statement="发布延期，需要你确认", topic_key="release",
-                 state="confirmed", now=now-timedelta(hours=1))
-    first = engine.get_insights(OWNER, overview_tz=SH, limit=50)
-    second = engine.get_insights(OWNER, overview_tz=SH, limit=50, offset=first["next_offset"])
-    assert (first["count"], first["total"], second["count"], second["next_offset"]) == (50,53,3,None)
-    assert len({r["id"] for r in first["items"]+second["items"]}) == 53
-
-
-def test_cross_project_shared_topic_and_replayed_feedback(store):
-    now = utcnow()
-    engine = InsightEngine(store, now_fn=lambda: now)
-    for name in ("Album", "Archive"):
-        project = _create_entity(store, name)
-        _insert_fact(store, ftype="blocker", statement="交付延期，需要你确认", topic_key="release",
-                     state="confirmed", entity_ids=[project], now=now)
-    visible = engine.get_insights(OWNER, overview_tz=SH)
-    assert visible["total"] == 2
-    engine.respond(OWNER, visible["items"][0]["id"], "dismiss")
-    assert engine.get_insights(OWNER, overview_tz=SH)["total"] == 1
-    _insert_fact(store, ftype="todo", statement="核对合同", state="confirmed", now=now, due_at=to_iso(now))
-    todo = next(i for i in engine.get_insights(OWNER, overview_tz=SH)["items"] if i["kind"] == "commitment_due")
-    engine.respond(OWNER, todo["id"], "dismiss")
-    _insert_fact(store, ftype="todo", statement="核对合同", state="confirmed", now=now + timedelta(seconds=1),
-                 due_at=to_iso(now))
-    assert engine.get_insights(OWNER, overview_tz=SH)["total"] == 1

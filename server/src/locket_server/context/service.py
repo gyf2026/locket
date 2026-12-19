@@ -721,9 +721,28 @@ class ContextService:
                           and FACT_TYPE_CATEGORY[it["type"]] == "work" and not it["supersedes"]
                           and len(it["entities"]) <= 1 and all(self._is_project_ref(e) for e in it["entities"])
                           for it in accepted))
-        probe = bool(parsed_turn and not items and parsed_turn["input_source"] == "structured"
-                     and parsed_turn["trigger"] == "scheduled"
-                     and re.fullmatch(r"PING-OK status_code_expected_200; prompt_tokens=\d+", parsed_turn["reply"]))
+        probe_reply = (parsed_turn["reply"] or "").strip() if parsed_turn else ""
+        probe_text = (parsed_turn["text"] or "").strip() if parsed_turn else ""
+        probe_combined = f"{probe_text} {probe_reply}"
+        probe_has_error = bool(re.search(
+            r"报错|失败|异常|超时|未知|没有收到|还有|进展|error|fail|\b(?:429|500|502|503|504)\b",
+            probe_combined, re.I,
+        ))
+        probe_ok = bool(
+            re.fullmatch(r"PING-OK status_code_expected_200; prompt_tokens=\d+", probe_reply)
+            or (
+                not probe_has_error
+                and len(probe_reply) <= 200
+                and "保活" in probe_combined
+                and re.search(r"PING-OK|状态码\s*200|保活通过|保活正常", probe_reply, re.I)
+            )
+        )
+        probe = bool(
+            parsed_turn and not items
+            and parsed_turn["input_source"] == "structured"
+            and parsed_turn["trigger"] == "scheduled"
+            and probe_ok
+        )
         immediate = p.projects is not None or (direct and not text.strip()) or probe
         if immediate:
             feedback.pop("waiting_for", None)
@@ -1105,22 +1124,60 @@ class ContextService:
             entity_info.append(info)
         can_confirm = self.can_confirm(p) and origin in ("agent_reported", "user_stated", "user_confirmed")
         state = "confirmed" if (it["confirmed"] and can_confirm) else "proposed"
+        TIMELINE_TYPES = frozenset({"progress", "event", "note", "next"})
+        def _is_human_touched(row: sqlite3.Row) -> bool:
+            if row["origin"] in ("user_stated", "user_confirmed"):
+                return True
+            rid = int(row["id"])
+            if c.execute(
+                "SELECT 1 FROM ctx_fact_edits WHERE fact_id = ? AND actor <> 'locket-organizer' LIMIT 1", (rid,),
+            ).fetchone():
+                return True
+            if c.execute(
+                "SELECT 1 FROM ctx_changes WHERE fact_id = ? AND actor <> 'locket-organizer'"
+                " AND from_state IS NOT NULL LIMIT 1", (rid,),
+            ).fetchone():
+                return True
+            return False
+
         supersedes = it["supersedes"]
         conflict_of: int | None = None
+        auto_supersede_olds: list[int] = []
+        auto_supersede_new = False
         notes: list[str] = []
         if supersedes:
             target = self.repo.fact(int(supersedes))
             if is_requirement(it) or (target and is_requirement(target)):
                 supersedes = None
-        targets = [] if is_requirement(it) else [
-            target for target in self._conflict_targets(vis, it, entity_ids, supersedes) if not is_requirement(target)
-        ]
+        if origin == "organizer_inferred" and it["type"] in TIMELINE_TYPES:
+            # Sequential progress/event/note entries are timeline logs, never automatic conflicts.
+            explicit_conf = it.get("conflict_of")
+            if type(explicit_conf) is int and explicit_conf > 0:
+                conf_row = self.repo.fact(explicit_conf)
+                if (conf_row is not None and conf_row["state"] in ("confirmed", "disputed")
+                        and conf_row["category"] in vis.categories
+                        and (conf_row["sensitivity"] != "sensitive" or vis.sensitive)):
+                    conflict_of = explicit_conf
+            targets = []
+        else:
+            targets = [] if is_requirement(it) else [
+                target for target in self._conflict_targets(vis, it, entity_ids, supersedes) if not is_requirement(target)
+            ]
         for old in targets:
             if old["state"] not in OPEN_STATES:
                 continue
             if supersedes and int(old["id"]) == int(supersedes):
                 continue
             if old["state"] in ("confirmed", "disputed") and not (state == "confirmed" and can_confirm):
+                if (origin == "organizer_inferred" and it.get("auto_publish")
+                        and it["sensitivity"] == "normal" and not _is_human_touched(old)):
+                    old_ts = from_iso(old["event_at"])
+                    if it["event_at"] > old_ts:
+                        auto_supersede_olds.append(int(old["id"]))
+                        continue
+                    if old_ts > it["event_at"]:
+                        auto_supersede_new = True
+                        continue
                 conflict_of = int(old["id"])
         fid = self.repo.insert_fact(
             c, type=it["type"], statement=it["statement"], topic_key=it["topic_key"], event_at=it["event_at"],
@@ -1143,17 +1200,30 @@ class ContextService:
                 c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ? AND conflict_of = ?",
                           (fid, int(supersedes)))
                 notes.append(f"已替代 #{supersedes}")
+        if auto_supersede_new:
+            self.repo.transition(c, fid, "superseded", actor=p.name, now=now, can_confirm=True,
+                                 note="已有更晚的自动记录")
+            state = "superseded"
+            notes.append("已有更晚的自动记录")
+        elif auto_supersede_olds:
+            for old_id in auto_supersede_olds:
+                old_row = self.repo.fact(old_id)
+                if old_row is not None and old_row["state"] in OPEN_STATES:
+                    self.repo.transition(c, old_id, "superseded", actor=p.name, now=now, can_confirm=True,
+                                         note=f"被更晚的 #{fid} 自动更新")
+                    notes.append(f"#{old_id} 已被更晚的 #{fid} 自动更新")
         # 语义去重/合并与收敛 supersede(同 topic_key 且新 event_at 更大才覆盖旧值)。
         # A proposed interpretation must not replace a published fact before review.
         eff_tb = time_basis if time_basis in ("explicit", "received_fallback") else (
             "explicit" if to_iso(it["event_at"]) != to_iso(now) else "received_fallback"
         )
-        if is_requirement(it):
-            if not (origin == "organizer_inferred" and it.get("requires_review")):
-                notes.extend(self._resolve_requirement_order(c, fid, it, entity_ids, eff_tb, now, p))
-        elif not (origin == "organizer_inferred" and (
-                it.get("requires_review") or (it.get("auto_publish") and conflict_of))):
-            notes.extend(self._resolve_similar(c, fid, it, entity_ids, now, p))
+        if not auto_supersede_new:
+            if is_requirement(it):
+                if not (origin == "organizer_inferred" and it.get("requires_review")):
+                    notes.extend(self._resolve_requirement_order(c, fid, it, entity_ids, eff_tb, now, p))
+            elif not (origin == "organizer_inferred" and (
+                    it.get("requires_review") or (it.get("auto_publish") and conflict_of))):
+                notes.extend(self._resolve_similar(c, fid, it, entity_ids, now, p))
         cur = c.execute("SELECT state, conflict_of FROM ctx_facts WHERE id = ?", (fid,)).fetchone()
         if cur is not None:
             state = cur["state"]

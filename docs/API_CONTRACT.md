@@ -185,7 +185,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `GET /api/admin/settings` → `asr.recommended_for_language` | 当前语言的推荐 |
 | `GET /api/admin/asr/recommend?language=<code>` | 指定语言的推荐，需要 admin 权限 |
 
-推荐结果：`{"language", "primary", "secondary", "recommended", "unsupported"}`。`language` 为空、`auto`、`zh`、`yue`、`ja`、`ko` 时首选 SenseVoice；`en` 首选 faster-whisper small；其余语言首选 small、备选 medium，SenseVoice 不支持。
+推荐结果：`{"language", "primary", "secondary", "recommended", "unsupported"}`。`language` 为空、`auto`、`zh`、`yue`、`ja`、`ko` 时首选 SenseVoice；`en` 首选 faster-whisper small；其余语言首选 small、备选 medium，`unsupported` 列出所有不支持该语言的本地模型（如 SenseVoice、Paraformer、FunASR-Nano、FireRedASR）。`GET /api/admin/settings` 的 `asr` 字段额外返回 `hardware`（CPU 核数、内存、GPU 名称/显存、CUDA 可用性）、`active_device` 及每个模型的 `min_ram_gb`、`recommended_vram_gb`、`gpu_recommended`、`requirements`、`runtime`、`fit`、`target_device`、`fit_notice`。
 
 ## 7. 兼容策略
 
@@ -489,7 +489,10 @@ locket inputs grant <来源ID> <Agent名称> none
 - `GET /api/admin/search/sources?q=…&limit=15&offset=0` 返回 items 和 has_more。非受限且拥有全部事实类别读取权限的管理员可查原始材料，敏感材料另需相应授权。本人还可查已启用图片来源的当前事件。记忆及转写仍用 /search。
 - 会话上报 turn 可带 trigger=scheduled 标明定时任务。普通对话的定时补传省略该字段。项目详情按授权附上 body 和同一轮的 reports 标识。
 - `POST /api/admin/narrate/device` 接收 terminal 和 text，仅本人可向已启用、已批准并在线的 ESP32 发送。sent 表示发送完成，听音效果需在目标终端核对。
-- 记忆仓库使用 `GET /api/admin/context/facts?view=projects` 在分页前筛选项目事实，排除仅来自会话的未确认操作类项目。`GET /api/admin/insights?view=overview` 在依据鉴权后筛选、去重，再按 limit 截取，detail 为可读提示。limit 默认 10，限制在 1 到 50，概要卡片请求 3 条。功能开启时 count 为本次返回条数，total 为当前可见总数，next_offset 为下次请求的 offset，末页为 null。省略 view 保留原查询行为。
+- 记忆仓库使用 `GET /api/admin/context/facts?view=projects` 在分页前筛选项目事实，排除仅来自会话的未确认操作类项目。`GET /api/admin/insights?view=overview` 仅返回每 3 小时全局跨来源洞察分析生成的 `proactive_advice`（`state=active`），依据当前权限过滤（不要求文本哈希强一致，但任一引用被删除、撤回或无权限时隐藏），附带 `category`（`connection`/`risk`/`opportunity`/`pattern`）、`evidence_preview`（至多 4 条关联依据摘要）以及 `last_analyzed_at`、`interval_hours`（3）、`model`。limit 默认 10，限制在 1 到 50，概要卡片请求 3 条。功能开启时 count 为本次返回条数，total 为当前可见总数，next_offset 为下次请求的 offset，末页为 null。省略 view 保留原确定性线索与 `proactive_advice` 查询行为。
+- `POST /api/admin/insights/refresh` 手动触发一次全局跨来源洞察分析（`force=true`，不受 3 小时冷却与指纹未变化限制），返回执行结果与最新 `overview` 列表。材料整理不会自动触发该分析；后台独立每 15 分钟检查是否满 3 小时且有数据变化。
+- `GET /api/admin/context/review` 返回的每条待确认事实附带 `review_kind`（`conflict`/`disputed`/`sensitive`/`person`/`commitment`/`other`）、`review_reason`（中文说明），若存在 `conflict_of` 则附带可见的 `conflict_target`（含 `id`、`statement`、`display_statement`、`event_at`、`state`）。
+- `POST /api/admin/context/review/auto_decide` 接受可选 `limit`（1–60，默认 30），使用当前整理模型批量分流非敏感待确认记录：自动驳回保活探测/噪声、自动确认有效记录（非冲突先后进展清除 `conflict_of` 避免覆盖旧记录），保留敏感记录及涉及人工已编辑冲突对象的记录。返回 `{ok, processed, confirmed, rejected, kept, remaining}`。
 - `insights` 为独立布尔开关，旧配置默认开启。关闭时 HTTP 和 stdio 的工具列表及 `allowed_tools` 移除洞察工具，已有连接再次调用返回 `feature_disabled`，交接省略 `clues`。管理端查询洞察返回 `available=false` 和空列表。重新开启后按当前授权读取，保留原反馈。仅切换洞察无需重启。
 - `narrators` 默认空，支持 `desktop`（本人控制台）及设备列表返回的 `esp32:<设备ID>`。只有选择讲述通道才启用 TTS，首次请求按需加载。同一合成配置下，增减通道复用实例。关闭最后一个通道后，在途任务结束时释放实例，撤权通道不再收到结果。本人通过 `POST /api/admin/narrate` 提交 `{"text":"你好"}`，需启用 desktop，文本限 1 至 500 字，返回 `wav` 字段为 Base64 编码的 WAV。
 
@@ -509,7 +512,10 @@ uv run --no-sync locket model-routes --probe organize
 
 容器在构建时指定所需依赖，例如 `LOCKET_EXTRAS="--extra sensevoice --extra semantic" docker compose build`。可用的其他运行库包括 `asr`（Whisper）、`voice`（本地声纹和合成）、`images`（图片元数据）。服务端麦克风使用原生安装。
 
-问答 `ask` 使用 `[llm]`。摘要与画像 `[routes.summary]`、结构化整理 `[routes.organize]`、显式提取检索维度 `[routes.dimensions]` 可独立配置，未覆盖时复用默认模型。每个覆盖项填写 `base_url`、`model`，按需填写 `api_key_env`。云端任务需单独同意 `consent = true`。见 [TOML 示例](../server/locket.example.toml)。
+问答 `[routes.ask]`、摘要与画像 `[routes.summary]`、结构化整理 `[routes.organize]`、显式提取检索维度 `[routes.dimensions]` 与全局主动洞察 `[routes.insights]` 均可独立配置，未覆盖时复用默认 `[llm]`。每个覆盖项支持 `provider`、`base_url`、`model`、`api_key_env`、`consent`、`context_window`、`output_tokens`。云端任务需单独同意 `consent = true`。见 [TOML 示例](../server/locket.example.toml)。控制台可通过以下接口在线编辑并热切换（修改与测试限本人）：
+- `POST /api/admin/routes`：`{task, mode: "default"|"same_endpoint"|"custom", provider?, base_url?, api_key?, model?, consent?, context_window?, output_tokens?}`
+- `POST /api/admin/routes/models`：`{task, mode, provider?, base_url?, api_key?}`
+- `POST /api/admin/routes/test`：`{task, mode, model, provider?, base_url?, api_key?}`
 
 仅查看路由不会调用模型。`--probe` 对指定任务发送三次合成样例请求，分别检查文本响应、JSON 和工具调用格式。远程端点可能计费。探测不传真实记忆，不执行返回的工具调用。失败显示 `unverified`，不会自动改用其他端点。
 
@@ -518,6 +524,6 @@ uv run --no-sync locket model-routes --probe organize
 - 普通记忆语义排序先限定可读类型、来源、时间、标签和检索维度，再与关键词结果合并并分页。转写原文仅参与关键词检索。后台批量编码占用模型或编码器异常时，普通记忆查询使用关键词。
 - 语义检索开关仅控制是否使用模型。控制台应用推荐配置时会准备已启用的检索模型。指定 `[search].model_dir` 时使用本地绝对路径，目录包含独立的 `model.onnx` 和 `tokenizer.json`。CPU 编码器接收 int64 的 `input_ids`，可另接收 `attention_mask` 和 `token_type_ids`。首个输出为批量句向量或逐词元向量，后者按掩码平均。最多 256 个词元。
 - 先运行 `locket prepare-search <候选模型目录>` 验证并预建索引。该命令不会更改运行配置。修改目录并重启后切换，恢复原设置并重启可复用原索引。两个模型的索引会分别占用磁盘。配置错误时用关键词检索，模型不会自动上传或下载。
-- 本地转写可将 `[asr].model` 设置为兼容 faster-whisper 的本地目录绝对路径。声纹和语音合成可通过 `[speaker].model_url` 和 `[tts].model_url` 指定本地 sherpa-onnx 声纹文件与 VITS 目录。更换声纹模型可能需要重新登记。transcription 依赖 voiceprint，包含 mic、devices 间接选择的转写。转写启用期间 POST /api/admin/speaker 不接受 enabled=false。本人启用声纹组件时在后台准备所需模型。已有文件会复用，指定的本地路径缺失时不自动替换。GET /api/admin/features 的 components.voiceprint.model_state 为 missing、downloading、ready、local_missing 或 failed。本人可对已启用的 speaker 传 background=true 补齐缺失模型，下载失败可同步重试。接口为本人专用的 `POST /api/admin/audio_model/download`，参数 `kind` 为 `speaker` 或 `tts`。下载 TTS 模型需选择本地合成且已启用至少一个讲述通道。请使用可信模型并核对许可。
+- 本地转写可将 `[asr].model` 设置为兼容 faster-whisper 的本地目录绝对路径。声纹和语音合成可通过 `[speaker].model_url`、`[speaker].segmentation_model_url` 和 `[tts].model_url` 指定本地 sherpa-onnx 声纹文件、pyannote 分割模型文件与 VITS 目录。`POST /api/admin/speaker` 支持本人传 `model`（预设 ID：`campplus`、`eres2netv2`、`wespeaker-zh-resnet34`、`wespeaker-en-resnet34`）切换声纹模型，切换会重置内存提取器并在后台按需下载缺失权重；更换声纹模型后旧样本保留但标记为不兼容（`GET /api/admin/voice` 返回 `active_model_id`、`active_model_name`、`models`、`segmentation_enabled`、`segmentation_ready`、`compatible_samples`、`total_samples`，每条样本附 `model` 和 `compatible`）。transcription 依赖 voiceprint，包含 mic、devices 间接选择的转写。转写启用期间 POST /api/admin/speaker 不接受 enabled=false。本人启用声纹组件时在后台准备所需模型（声纹及 pyannote 分割模型）。已有文件会复用，指定的本地路径缺失时不自动替换。GET /api/admin/features 的 components.voiceprint.model_state 为 missing、downloading、ready、local_missing 或 failed。本人可对已启用的 speaker 传 background=true 补齐缺失模型，下载失败可同步重试。接口为本人专用的 `POST /api/admin/audio_model/download`，参数 `kind` 为 `speaker` 或 `tts`。下载 TTS 模型需选择本地合成且已启用至少一个讲述通道。请使用可信模型并核对许可。
 - 可在 [llm] 或 [routes.organize] 指定 context_window 和 output_tokens，单位为令牌。0 使用保守估算。整理器按路由预算和条数限制组批，超限可回退单条。
 - 数据库版本 37。旧程序可能无法正确识别新数据库。升级前停止其他版本的服务和本地 MCP 进程并备份。跨数据库版本回退时保留当前库，在新目录使用匹配版本的程序和升级前快照恢复。加密快照需要 SQLCipher 驱动和原始 `.dbkey`，恢复时可放在快照所在目录，或使用原数据目录下的 `backups/` 布局。密钥应单独保管。

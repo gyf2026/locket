@@ -246,3 +246,46 @@ def test_incomplete_download_never_activated(rt):
     admin.set_asr_local(OWNER, "base")
     wait_for(lambda: downloads.states()["base"]["state"] == "error")
     assert rt.cfg.asr.model == ""
+
+
+def test_extra_sherpa_asr_models_and_hardware_fit(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    from locket_server.asr_models import (
+        FIRERED_LARGE,
+        FUNASR_NANO,
+        PARAFORMER_ZH,
+        is_sherpa_asr,
+        recommend_models,
+    )
+
+    assert recommend_models("zh")["primary"] == SENSEVOICE
+    assert recommend_models("zh")["secondary"] == "small"
+    assert recommend_models("en")["primary"] == "small"
+    for name in (PARAFORMER_ZH, FUNASR_NANO, FIRERED_LARGE):
+        assert is_sherpa_asr(name) is True
+        assert name in catalog_names()
+
+    monkeypatch.setattr(
+        "locket_server.admin.detect_hardware",
+        lambda: {
+            "cpu_cores": 8,
+            "ram_gb": 16.0,
+            "gpu_name": "",
+            "gpu_vram_gb": 0.0,
+            "cuda_available": False,
+            "ctranslate2_cuda": False,
+            "ort_cuda": False,
+            "apple_silicon": False,
+            "platform": "linux",
+        },
+    )
+    admin, _ = make(rt)
+    asr_view = admin.get_settings(OWNER)["asr"]
+    assert asr_view["hardware"]["cpu_cores"] == 8
+    models = {m["name"]: m for m in asr_view["models"]}
+    assert models[PARAFORMER_ZH]["fit"] == "good"
+    assert models[FIRERED_LARGE]["gpu_recommended"] is True
+    assert models[FIRERED_LARGE]["fit"] == "slow"
+    assert models[FIRERED_LARGE]["target_device"] == "cpu"
+    assert "CPU" in models[FIRERED_LARGE]["fit_notice"]
+    with pytest.raises(InvalidInput):
+        admin.set_asr_local(OWNER, PARAFORMER_ZH, language="fr")

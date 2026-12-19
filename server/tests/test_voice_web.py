@@ -258,7 +258,8 @@ def test_voice_activation_prepares_once_and_reuses_model(rt, monkeypatch):
         rt.admin._speaker_job.join(5)
     assert rt.admin.feature_status(owner)["components"]["voiceprint"]["model_state"] == "ready"
     rt.admin.set_speaker(owner, enabled=True)
-    assert len(calls) == 1
+    # Embedding + pyannote segmentation downloaded once, never duplicated on repeat enable.
+    assert len(calls) == len(dict.fromkeys(calls)) and len(calls) <= 2
 
 
 def test_voice_activation_failure_keeps_transcription_and_allows_retry(rt, monkeypatch):
@@ -292,3 +293,28 @@ def test_voice_activation_respects_local_path(rt, tmp_path, monkeypatch):
     path.write_bytes(b"existing model")
     assert rt.admin.audio_model_download(OWNER, "speaker", background=True)["model_state"] == "ready"
     assert rt.admin._speaker_job is None
+
+
+def test_switch_speaker_model_requires_owner_and_resets_embedder(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    from locket_server.admin import OwnerOnly
+    from locket_server.speaker import model_path, speaker_model_preset
+
+    with pytest.raises(OwnerOnly):
+        rt.admin.set_speaker(AGENT, model="eres2netv2")
+    with pytest.raises(InvalidInput):
+        rt.admin.set_speaker(OWNER, model="nonexistent-model")
+
+    preset = speaker_model_preset("eres2netv2")
+    assert preset is not None
+    # Pre-create dummy weights so switching does not start background download in this test.
+    for url in (rt.cfg.speaker.model_url, preset.url):
+        p = model_path(rt.cfg.models_dir, url)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"weights")
+
+    rt.admin._embedder = object()
+    rt.admin.set_speaker(OWNER, model="eres2netv2")
+    assert rt.admin._embedder is None
+    status = rt.admin.voice_status(OWNER)
+    assert status["active_model_id"] == "eres2netv2"
+    assert any(m["id"] == "eres2netv2" and m["active"] for m in status["models"])

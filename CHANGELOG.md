@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.32] - 2026-12-19
+
+- Redesigned Overview "Worth your attention" proactive insights (`proactive_insights.py`) as an independent 3-hour holistic cross-source analysis combining user profile, recent open to-dos, active project progress, and voice transcripts/summaries into `proactive_advice` items with category tags, collapsible evidence previews, manual refresh (`POST /api/admin/insights/refresh`), and helpful/dismiss actions. Never triggered by material organization.
+- Replaced read-only task routing in Console with editable per-module model routing (`POST /api/admin/routes`, `/routes/models`, `/routes/test`) covering `insights`, `organize`, `summary`, `ask`, and `dimensions` with default, same-endpoint model override, and custom endpoint modes plus hot-swap.
+- Reduced Needs Review noise and clarified review UX: broadened routine scheduled keepalive probe skipping, stopped automatic `conflict_of` on sequential `progress`/`event`/`note`/`next` facts and newer automatic stateful updates, relaxed direct-evidence `todo`/`commitment`/`appointment` auto-publish threshold to `0.8`, added `review_reason` and side-by-side `conflict_target` comparison, and added LLM batch triage (`POST /api/admin/context/review/auto_decide`) preserving sensitive items and human-edited conflicts.
+- Upgraded multi-speaker diarization with `sherpa-onnx` `OfflineSpeakerDiarization` (falling back to 1.5s sliding windows when unavailable), added selectable speaker embedding presets (`CAM++`, `ERes2NetV2`, `WeSpeaker ResNet34-LM`), added optional local ASR models (`paraformer-zh-int8`, `funasr-nano-int8`, `fire-red-asr-large-zh-en-int8`) with host hardware readiness hints and CUDA/CPU fallback, and corrected cross-device voiceprint wording.
+
 ## [1.7.31] - 2026-12-19
 
 - Structured project reports matched to a single project now form proposed facts directly, returning project ID receipts, supporting workspace device+path matching, and surfacing ID-change hints when projects are merged or split.

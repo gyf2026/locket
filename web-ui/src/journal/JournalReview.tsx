@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, ClipboardCheck, GitMerge, Pencil, Trash2, Users } from "lucide-react";
+import { ChevronDown, ChevronUp, ClipboardCheck, GitMerge, Loader2, Pencil, Sparkles, Trash2, Users } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
@@ -21,6 +21,13 @@ import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { factMemoryKind, memoryTone, factDisplayText } from "./journalContent";
 
 type Source = { source_type: string; source_client: string };
+type ConflictTarget = {
+  id: number;
+  statement: string;
+  display_statement?: string;
+  event_at: string;
+  state: string;
+};
 type Fact = {
   version?: string;
   id: number;
@@ -30,6 +37,10 @@ type Fact = {
   state: string;
   event_at: string;
   due_at?: string;
+  conflict_of?: number | null;
+  review_kind?: string;
+  review_reason?: string;
+  conflict_target?: ConflictTarget;
   entities: { id: number; name: string; kind: string }[];
   sources?: (Source & { snippet: string })[];
 };
@@ -99,6 +110,33 @@ function ReviewFact({ item, history, busy, decide }: {
     <Badge tone={memoryTone(kind)}>{t(kindLabel)}</Badge>
     <HideMemoryButton id={`fact:${item.id}`} label={factDisplayText(item, t("记忆"))} />
   </>}>
+    {!history && item.review_reason && (
+      <p className="m-0 mb-2.5 rounded-lg bg-[var(--bg-secondary)] px-2.5 py-1.5 text-xs text-[var(--text-muted)]">
+        {t(item.review_reason)}
+      </p>
+    )}
+    {!history && item.conflict_target && (
+      <div className="mb-3 grid gap-2 sm:grid-cols-2">
+        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)] p-2.5 text-xs">
+          <div className="mb-1 flex items-center justify-between gap-2 text-[var(--text-muted)]">
+            <span className="font-medium">{t("已有记录")}</span>
+            <span>{fmtTime(item.conflict_target.event_at, lang)}</span>
+          </div>
+          <p className="m-0 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">
+            {item.conflict_target.display_statement || item.conflict_target.statement}
+          </p>
+        </div>
+        <div className="rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 p-2.5 text-xs">
+          <div className="mb-1 flex items-center justify-between gap-2 text-[var(--text-muted)]">
+            <span className="font-medium text-[var(--accent-fg)]">{t("新提取记录")}</span>
+            <span>{fmtTime(item.event_at, lang)}</span>
+          </div>
+          <p className="m-0 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">
+            {factDisplayText(item, t("暂无整理后的摘要"))}
+          </p>
+        </div>
+      </div>
+    )}
     {editing ? <div className="space-y-2">
       {originalName && <label className="block text-xs text-[var(--text-muted)]">
         {t("人物姓名")}
@@ -106,7 +144,7 @@ function ReviewFact({ item, history, busy, decide }: {
       </label>}
       <textarea autoFocus className="lk-input w-full" rows={3} aria-label={t("修改建议")}
         value={draft} onChange={(event) => setDraft(event.target.value)} />
-    </div> :
+    </div> : (!item.conflict_target || history) &&
       <p className="m-0 whitespace-pre-wrap break-words text-sm font-medium">{factDisplayText(item, t("暂无整理后的摘要"))}</p>}
     {item.due_at && <p className="text-xs text-[var(--text-muted)]">{t("截止时间")} · {fmtTime(item.due_at, lang)}</p>}
     {(item.sources ?? []).map((source, index) => <div key={index} className="mt-3 border-l-2 border-[var(--border-hairline)] pl-3 text-sm">
@@ -125,8 +163,12 @@ function ReviewFact({ item, history, busy, decide }: {
           {editing ? t("取消修改") : t("修改建议")}
         </Button>}
       </div>
-      {!history && <ReviewActions busy={busy || (editing && (!draft.trim() || (Boolean(originalName) && !name.trim())))} label={editing ? t("保存并确认") : t("确认收录")}
-        onAccept={() => decide("confirm", editing ? draft : undefined, editing && name.trim() !== originalName ? name.trim() : undefined)} onReject={() => decide("reject")} />}
+      {!history && <ReviewActions
+        busy={busy || (editing && (!draft.trim() || (Boolean(originalName) && !name.trim())))}
+        label={editing ? t("保存并确认") : item.conflict_target ? t("采用新内容") : t("确认收录")}
+        onAccept={() => decide("confirm", editing ? draft : undefined, editing && name.trim() !== originalName ? name.trim() : undefined)}
+        onReject={() => decide("reject")}
+      />}
     </div>
     <FactEvidenceInline factId={item.id} label={history ? t("查看依据与历史") : t("查看原始材料")} />
   </Card>;
@@ -249,6 +291,7 @@ export function JournalReview({ history, refreshSignal, onChange }: {
   const [offset, setOffset] = useState(0);
   const [queue, setQueue] = useState<Queue | null>(null);
   const [busy, setBusy] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const scopeKeyRef = useRef(`${history}:${offset}`);
@@ -276,6 +319,22 @@ export function JournalReview({ history, refreshSignal, onChange }: {
       showError(err);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function autoDecide() {
+    if (autoBusy) return;
+    setAutoBusy(true);
+    try {
+      const res = await apiPost<{ confirmed: number; rejected: number; kept: number; remaining: number }>(
+        "/api/admin/context/review/auto_decide", { limit: 30 },
+      );
+      onChange();
+      toast(t("已由模型自动处理：确认 {0} 条，忽略 {1} 条，保留 {2} 条需人工核对", res.confirmed, res.rejected, res.kept));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setAutoBusy(false);
     }
   }
 
@@ -324,6 +383,12 @@ export function JournalReview({ history, refreshSignal, onChange }: {
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
+        {!history && facts.length > 0 && (
+          <Button size="sm" variant="primary" disabled={busy || autoBusy} onClick={() => void autoDecide()}>
+            {autoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}
+            <span>{autoBusy ? t("模型判断中…") : t("交给模型自动判断")}</span>
+          </Button>
+        )}
         <SegmentedControl value={history ? "history" : "pending"} ariaLabel={t("建议状态")}
           options={[{ value: "pending", label: t("待确认") }, { value: "history", label: t("处理历史") }]}
           onChange={(value) => { setOffset(0); navigateTo(`#/journal/review${value === "history" ? "?status=history" : ""}`); }} />

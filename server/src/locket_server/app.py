@@ -35,7 +35,7 @@ from .narration import Narration
 from .plugins import BackgroundJob, PluginRegistry, default_registry, release_component
 from .service import MemoryService
 from .sources import SourceManager
-from .speaker import SherpaEmbedder, SpeakerLabeler
+from .speaker import SherpaDiarizer, SherpaEmbedder, SpeakerLabeler
 from .status import HEARTBEAT_S, build_status, heartbeat, mark_stopped
 from .store import RECEIPT_RETENTION_DAYS, Store
 from .summarize import Summarizer
@@ -75,6 +75,8 @@ class Runtime:
     service: MemoryService
     summarizer: Summarizer
     chat: ChatClient | None = None
+    ask_chat: ChatClient | None = None
+    insights_chat: ChatClient | None = None
     tts_factory: Callable[[], TTS] | None = None
     sources: SourceManager | None = None
     hub: Any = None
@@ -88,6 +90,7 @@ class Runtime:
     semantic: SemanticSearch | None = None
     work_organizer: WorkOrganizer | None = None
     context_organizer: ContextOrganizer | None = None
+    proactive_insights: Any = None
     updater: UpdateManager | None = None
     mcp_notifier: Any = None
 
@@ -153,6 +156,8 @@ class Runtime:
         chat_changed = new.llm != old.llm or new.routes != old.routes
         if chat_changed:
             chat = self.chat_factory(new)
+            ask_chat = model_routes.route(new, "ask", chat)
+            insights_chat = model_routes.route(new, "insights", chat)
             summary = model_routes.route(new, "summary", chat)
             organizer = model_routes.route(new, "organize", chat)
         labeler = self.ingest.pipeline.labeler
@@ -180,7 +185,11 @@ class Runtime:
         old_labeler = self.ingest.pipeline.labeler
         self.ingest.pipeline.set_enabled("transcription" in selected)
         self.selected = selected
-        if self.admin and "voiceprint" not in selected:
+        if self.admin and (
+            "voiceprint" not in selected
+            or new.speaker.model_url != old.speaker.model_url
+            or new.models_dir != old.models_dir
+        ):
             release_component(self.admin._embedder)
             self.admin._embedder = None
         if asr is not None:
@@ -192,15 +201,18 @@ class Runtime:
         self.ingest.pipeline.labeler = labeler
         if old_labeler is not labeler and old_labeler is not None:
             release_component(getattr(old_labeler, "embedder", None))
+            release_component(getattr(old_labeler, "diarizer", None))
         if chat_changed:
             self.chat = chat
+            self.ask_chat = ask_chat
+            self.insights_chat = insights_chat
             self.summarizer.chat = summary
             if self.work_organizer is not None:
                 self.work_organizer.chat = organizer
             if self.context_organizer is not None:
                 self.context_organizer.chat = organizer
             if self.hub is not None:
-                self.hub.set_chat(chat)
+                self.hub.set_chat(ask_chat)
         if new.merge != old.merge:
             self.ingest.pipeline.merge = new.merge  # 下一段转写开始按新设置合并
         if candidate is not None:
@@ -284,6 +296,8 @@ def build_runtime(
     ingest = Ingest(store, asr, labeler=labeler, merge=cfg.merge)
     ingest.pipeline.set_enabled("transcription" in selected)
     organizer = model_routes.route(cfg, "organize", chat)
+    ask_chat = model_routes.route(cfg, "ask", chat)
+    insights_chat = model_routes.route(cfg, "insights", chat)
     rt = Runtime(
         cfg,
         store,
@@ -300,6 +314,8 @@ def build_runtime(
             rules=cfg.memory_rules,
         ),
         chat,
+        ask_chat=ask_chat,
+        insights_chat=insights_chat,
         started_with=cfg, selected=selected, injected_asr=injected, registry=reg,
     )
     rt.tts_factory = (lambda: tts) if tts is not None else (lambda: build_tts(cfg))
@@ -312,6 +328,14 @@ def build_runtime(
     rt.work_organizer = WorkOrganizer(store, organizer, tz)
     rt.work_organizer.project_guidance = "\n" + cfg.project_guidance
     rt.context_organizer = ContextOrganizer(service.context, organizer, rules=cfg.context_repository | cfg.context_rule_overrides)
+    from .proactive_insights import ProactiveInsightAnalyzer
+    rt.proactive_insights = ProactiveInsightAnalyzer(
+        store,
+        lambda: rt.cfg.tzinfo(),
+        lambda: rt.insights_chat,
+        lambda: rt.enabled("insights"),
+        images_enabled=lambda: rt.enabled("images"),
+    )
     if rt.semantic is not None:
         service.context.embedder = _SemanticEmbedder(rt.semantic)
 
@@ -346,7 +370,17 @@ def build_labeler(cfg: Config, store: Store) -> SpeakerLabeler | None:
     """转写需要说话人区分，未登记声纹时使用临时编号。"""
     if not features.installed(cfg, "voiceprint"):
         return None
-    return SpeakerLabeler(store, SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url), cfg.speaker.threshold)
+    diarizer = (
+        SherpaDiarizer(cfg.models_dir, cfg.speaker.segmentation_model_url, cfg.speaker.model_url)
+        if cfg.speaker.segmentation_model_url
+        else None
+    )
+    return SpeakerLabeler(
+        store,
+        SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url),
+        cfg.speaker.threshold,
+        diarizer=diarizer,
+    )
 
 
 async def _every(seconds, fn, name, store=None, wake=None):
@@ -466,6 +500,12 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         from .context.project_review import review_daily
         await database(review_daily, rt.context_organizer, utcnow())
 
+    async def run_proactive_insights() -> None:
+        if rt.proactive_insights is not None and not os.environ.get("PYTEST_CURRENT_TEST"):
+            res = await database(rt.proactive_insights.run_once)
+            if res.get("ran"):
+                log.info("全局主动洞察更新完成: %s 条", res.get("generated", 0))
+
     async def review_journal() -> None:
         if profiles := await database(rt.summarizer.review_tick, utcnow()):
             log.info("复核完成: 新画像 %s 条", profiles)
@@ -539,6 +579,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             periodic(interval, organize_context, "context", context_wake),
             periodic(interval, organize_work, "work"),
             periodic(900, review_projects, "project-review"),
+            periodic(900, run_proactive_insights, "proactive-insights"),
             periodic(5, match_history, "voice-history"),
             periodic(60, release_idle, "release-idle"),
             periodic(60, review_journal, "review-journal", review_wake),

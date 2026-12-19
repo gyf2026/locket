@@ -20,6 +20,7 @@ import type {
   AsrDownloadStatus,
   PendingVoiceprint,
   SettingsResponse,
+  SpeakerModelInfo,
   VoiceDeviceItem,
   VoiceSample,
   VoiceStatus,
@@ -255,6 +256,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
   const [thresholdInput, setThresholdInput] = useState("0.65");
   const [savedThreshold, setSavedThreshold] = useState(0.65);
   const [testVerdict, setTestVerdict] = useState<VoiceTestVerdict | null>(null);
+  const [speakerModelBusy, setSpeakerModelBusy] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -444,8 +446,34 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
     : "";
 
   // Handlers: ASR
-  const handleSelectLocalAsr = async (targetModel = asrModel) => {
+  const handleSelectLocalAsr = async (
+    targetModel = asrModel,
+    options?: { skipConfirm?: boolean },
+  ) => {
     if (!targetModel) return;
+    const modelMeta = settings?.asr.models.find((m) => m.name === targetModel);
+    const primaryName =
+      asrRecommendation?.primary || settings?.asr.recommended_for_language?.primary || "";
+    const isSwitchingToExtra =
+      !options?.skipConfirm &&
+      targetModel !== primaryName &&
+      targetModel !== settings?.asr.model;
+    if (isSwitchingToExtra && modelMeta) {
+      const lines = [
+        t("模型：{0}（约 {1}）", modelMeta.label, sizeText(modelMeta.size_mb)),
+        modelMeta.requirements ? `${t("使用条件")}：${tb(modelMeta.requirements)}` : "",
+        modelMeta.fit_notice ? `${t("当前主机适配")}：${tb(modelMeta.fit_notice)}` : "",
+        modelMeta.downloaded
+          ? t("该模型已在本地就绪，确认后将立即切换。")
+          : t("确认后将自动在后台下载并适配运行环境，下载完成后自动切换。"),
+      ].filter(Boolean);
+      const ok = await confirm({
+        title: t("切换到其他语音识别模型"),
+        message: lines.join("\n"),
+        confirmLabel: modelMeta.downloaded ? t("确认切换") : t("下载并启用"),
+      });
+      if (!ok) return;
+    }
     setAsrModel(targetModel);
     const res = await act(() =>
       apiPost<{ downloading?: boolean }>("/api/admin/asr/local", {
@@ -461,6 +489,51 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
           : t("已切换到本地识别"),
       );
       await loadData();
+    }
+  };
+
+  const handleSwitchSpeakerModel = async (model: SpeakerModelInfo) => {
+    if (!isOwner || speakerModelBusy || model.active) return;
+    const hasSamples = (voice?.total_samples ?? voice?.samples.length ?? 0) > 0;
+    const lines = [
+      t("模型：{0}（约 {1}，{2} 维）", model.label, sizeText(model.size_mb), model.dim),
+      tb(model.summary),
+      model.downloaded
+        ? t("模型已在本地就绪，确认后立即切换。")
+        : t("确认后将自动在后台下载该声纹模型。"),
+      hasSamples
+        ? t("注意：旧模型录入的声纹样本不会被删除，但与新模型不兼容，切换后需重新录入以正常匹配。")
+        : "",
+    ].filter(Boolean);
+    const ok = await confirm({
+      title: t("切换声纹提取模型"),
+      message: lines.join("\n"),
+      confirmLabel: model.downloaded ? t("确认切换") : t("下载并切换"),
+    });
+    if (!ok) return;
+    setSpeakerModelBusy(true);
+    try {
+      const res = await act(
+        () => apiPost("/api/admin/speaker", { model: model.id }),
+        model.downloaded ? t("已切换声纹模型") : t("已切换并开始后台下载声纹模型"),
+      );
+      if (res) await loadData();
+    } finally {
+      setSpeakerModelBusy(false);
+    }
+  };
+
+  const handleDownloadSpeakerAssets = async () => {
+    if (!isOwner || speakerModelBusy) return;
+    setSpeakerModelBusy(true);
+    try {
+      const res = await act(
+        () => apiPost("/api/admin/audio_model/download", { kind: "speaker", background: true }),
+        t("已开始在后台准备声纹与神经切分模型"),
+      );
+      if (res) await loadData();
+    } finally {
+      setSpeakerModelBusy(false);
     }
   };
 
@@ -689,6 +762,29 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                     ? currentAsrModelLabel
                     : `${settings.asr.cloud.base_url} / ${settings.asr.cloud.model}`}
                 </span>
+                {settings.asr.provider === "local" && settings.asr.active_device && (
+                  <Badge tone={settings.asr.active_device === "cuda" ? "ok" : "neutral"}>
+                    {settings.asr.active_device === "cuda" ? "CUDA" : "CPU"}
+                  </Badge>
+                )}
+              </div>
+            )}
+            {settings.asr.hardware && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                <span>
+                  {t("本机算力")}：
+                  {settings.asr.hardware.cpu_cores} {t("核 CPU")}
+                  {settings.asr.hardware.ram_gb > 0
+                    ? ` · ${settings.asr.hardware.ram_gb} GB ${t("内存")}`
+                    : ""}
+                  {settings.asr.hardware.gpu_name
+                    ? ` · ${settings.asr.hardware.gpu_name}${
+                        settings.asr.hardware.gpu_vram_gb > 0
+                          ? ` (${settings.asr.hardware.gpu_vram_gb} GB)`
+                          : ""
+                      }`
+                    : ` · ${t("未检测到 CUDA GPU")}`}
+                </span>
               </div>
             )}
           </Card>
@@ -760,9 +856,22 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                             m.recommended && <Badge tone="ok">{t("推荐")}</Badge>
                           )}
                           {m.family && (
-                            <Badge>{m.family === "sensevoice" ? "SenseVoice" : "Whisper"}</Badge>
+                            <Badge>
+                              {m.family === "sensevoice"
+                                ? "SenseVoice"
+                                : m.family === "paraformer"
+                                  ? "Paraformer"
+                                  : m.family === "funasr-nano"
+                                    ? "FunASR-Nano"
+                                    : m.family === "firered"
+                                      ? "FireRedASR"
+                                      : "Whisper"}
+                            </Badge>
                           )}
-                          {m.slow_on_cpu && <Badge tone="warn">{t("在 CPU 上较慢")}</Badge>}
+                          {m.gpu_recommended && <Badge tone="accent">{t("推荐 GPU")}</Badge>}
+                          {m.slow_on_cpu && m.target_device !== "cuda" && (
+                            <Badge tone="warn">{t("在 CPU 上较慢")}</Badge>
+                          )}
                         </div>
                         <span className="text-xs tabular-nums text-[var(--text-muted)]">
                           {sizeText(m.size_mb)}
@@ -773,6 +882,24 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                         <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
                           {tb(m.summary)}
                         </p>
+                      )}
+                      {m.requirements && (
+                        <div className="text-xs text-[var(--text-muted)]">
+                          {t("使用条件")}: {tb(m.requirements)}
+                        </div>
+                      )}
+                      {m.fit_notice && (
+                        <div
+                          className={`text-xs ${
+                            m.fit === "heavy"
+                              ? "text-[var(--bad-fg)]"
+                              : m.fit === "slow"
+                                ? "text-[var(--warn-fg)]"
+                                : "text-[var(--ok-fg)]"
+                          }`}
+                        >
+                          {tb(m.fit_notice)}
+                        </div>
                       )}
                       {m.languages && (
                         <div className="text-xs text-[var(--text-muted)]">
@@ -957,7 +1084,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                           }}
                         />
                         {settings.asr.model && !currentUnsupported && (
-                          <Button onClick={() => void handleSelectLocalAsr(settings.asr.model)}>
+                          <Button onClick={() => void handleSelectLocalAsr(settings.asr.model, { skipConfirm: true })}>
                             {t("保存语言设置")}
                           </Button>
                         )}
@@ -1708,7 +1835,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                   </span>
                 }
                 subtitle={t(
-                  "每个人在每个来源可保存 {0} 份样本。有同设备的样本时优先使用，否则使用通用样本。",
+                  "同一后端内所有样本跨设备共享识别，匹配时优先参考同设备样本；每个人在每个来源可保存 {0} 份样本。",
                   voice.max_samples,
                 )}
               >
@@ -1736,7 +1863,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                         <tr>
                           <th>{t("说话人")}</th>
                           <th>{t("录入方式")}</th>
-                          <th>{t("适用来源")}</th>
+                          <th>{t("录入来源")}</th>
                           <th>{t("备注")}</th>
                           <th>{t("录入于")}</th>
                           <th className="text-right">{t("操作")}</th>
@@ -1764,7 +1891,12 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                                     )}
                                   </span>
                                 ) : (
-                                  t("通用（所有设备兜底）")
+                                  t("通用（浏览器录入）")
+                                )}
+                                {sample.compatible === false && (
+                                  <Badge tone="warn" className="ml-1.5">
+                                    {t("旧模型样本")}
+                                  </Badge>
                                 )}
                               </td>
                               <td className="text-sm">{sample.label || "—"}</td>
@@ -1799,7 +1931,97 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                       <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
                         {t("转写会自动区分说话人。未登记或未匹配时，同一段录音中按「说话人1」「说话人2」标注。录入声纹后可显示姓名，声纹仅保存在本机。")}
                       </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                        <span className="text-[var(--text-muted)]">{t("多人神经切分 (pyannote 3.0)")}：</span>
+                        {voice.segmentation_ready ? (
+                          <Badge tone="ok">{t("已就绪")}</Badge>
+                        ) : voice.model_state === "downloading" ? (
+                          <Badge tone="accent">{t("准备中")}</Badge>
+                        ) : (
+                          <>
+                            <Badge tone="warn">{t("待下载（暂用滑窗回退）")}</Badge>
+                            {isOwner && voice.segmentation_enabled !== false && (
+                              <Button
+                                size="sm"
+                                disabled={speakerModelBusy}
+                                onClick={() => void handleDownloadSpeakerAssets()}
+                              >
+                                <Download className="h-3 w-3" aria-hidden="true" />
+                                <span>{t("准备模型")}</span>
+                              </Button>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
+
+                    {voice.models && voice.models.length > 0 && (
+                      <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[var(--text-muted)]">
+                            {t("声纹提取模型")}
+                          </span>
+                          {!isOwner && (
+                            <span className="text-xs text-[var(--text-muted)]">
+                              {t("切换声纹模型仅限本人操作")}
+                            </span>
+                          )}
+                        </div>
+                        {(voice.total_samples ?? 0) > 0 &&
+                          (voice.compatible_samples ?? 0) < (voice.total_samples ?? 0) && (
+                            <Banner tone="warn">
+                              {t(
+                                "当前有 {0} / {1} 份样本与当前声纹模型不兼容（不会被自动删除），建议用新模型重新录入。",
+                                (voice.total_samples ?? 0) - (voice.compatible_samples ?? 0),
+                                voice.total_samples ?? 0,
+                              )}
+                            </Banner>
+                          )}
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {voice.models.map((m) => (
+                            <div
+                              key={m.id}
+                              className={`flex flex-col justify-between gap-2 rounded-xl border p-3 ${
+                                m.active
+                                  ? "border-[var(--accent)] bg-[var(--accent-soft)]/35"
+                                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+                              }`}
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                                    {m.label}
+                                  </span>
+                                  <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                                    {sizeText(m.size_mb)} · {m.dim}d
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {m.recommended && <Badge tone="ok">{t("默认推荐")}</Badge>}
+                                  {m.downloaded && <Badge tone="neutral">{t("已下载")}</Badge>}
+                                </div>
+                                <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
+                                  {tb(m.summary)}
+                                </p>
+                              </div>
+                              <div className="flex items-center justify-end pt-1">
+                                {m.active ? (
+                                  <Badge tone="ok">{t("当前使用")}</Badge>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    disabled={!isOwner || speakerModelBusy}
+                                    onClick={() => void handleSwitchSpeakerModel(m)}
+                                  >
+                                    {m.downloaded ? t("切换到此模型") : t("下载并切换")}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-3">
                       <div className="flex flex-wrap items-center gap-2.5 text-sm">

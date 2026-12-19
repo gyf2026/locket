@@ -709,8 +709,9 @@ def _admin_tools(
         return run(ctx, "set_network", lambda p: admin.set_network(p, enabled))
 
     @mcp.tool(
-        description="切换语音识别。provider=local 时可选 sensevoice-small-int8（默认），或 Whisper 的 tiny/base/small/medium/large-v3-turbo/large-v3"
-        "和 language(如 zh,留空自动识别);provider=cloud 切到用户已配置好的云端 ASR。需要 admin。"
+        description="切换语音识别。provider=local 时可选 sensevoice-small-int8（默认推荐）、paraformer-zh-int8、funasr-nano-int8、fire-red-asr-large-zh-en-int8，"
+        "或 Whisper 的 tiny/base/small/medium/large-v3-turbo/large-v3 和 language(如 zh,留空自动识别);"
+        "provider=cloud 切到用户已配置好的云端 ASR。需要 admin。"
     )
     def set_asr(ctx: Context, provider: str, model: str | None = None, language: str | None = None) -> dict[str, Any]:
         if provider == "local" and (model or language is not None):

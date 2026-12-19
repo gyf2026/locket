@@ -275,15 +275,51 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
             ")"
         ) + " ORDER BY f.updated_at DESC, f.id DESC LIMIT 31 OFFSET ?", (offset,),
     )
+    vis = ctx.visibility(p)
     fact_items = []
     for row in facts[:30]:
-        item = ctx._hit(row, ctx.visibility(p))
+        item = ctx._hit(row, vis)
         if not history and _batchable(row):
             item["version"] = _review_version(row, "fact")
         item["sources"] = [dict(ev) for ev in ctx.repo.q(
             "SELECT m.source_type, m.source_client, e.snippet FROM ctx_evidence e"
             " JOIN ctx_materials m ON m.id = e.material_id WHERE e.fact_id = ? LIMIT 3", (row["id"],),
         )]
+        has_person = row["type"] == "note" and any(e.get("kind") == "person" for e in item.get("entities") or [])
+        conflict_id = row["conflict_of"]
+        conflict_target = None
+        if conflict_id is not None:
+            t_row = ctx.repo.fact(int(conflict_id))
+            if (t_row is not None and t_row["category"] in vis.categories
+                    and (t_row["sensitivity"] != "sensitive" or vis.sensitive)):
+                t_hit = ctx._hit(t_row, vis)
+                conflict_target = {
+                    "id": int(t_row["id"]),
+                    "statement": t_row["statement"],
+                    "display_statement": t_hit.get("display_statement") or t_row["statement"],
+                    "event_at": ctx._ts(t_row["event_at"]),
+                    "state": t_row["state"],
+                }
+        if conflict_id is not None:
+            item["review_kind"] = "conflict"
+            item["review_reason"] = "与已有同主题记录存在先后或说法冲突，请确认保留哪一条"
+        elif row["state"] == "disputed":
+            item["review_kind"] = "disputed"
+            item["review_reason"] = "这条记录存在争议，需要核对以哪个版本为准"
+        elif row["sensitivity"] == "sensitive":
+            item["review_kind"] = "sensitive"
+            item["review_reason"] = "涉及敏感信息，需你确认后收录"
+        elif has_person:
+            item["review_kind"] = "person"
+            item["review_reason"] = "涉及人物识别或关系推断，请确认是否正确"
+        elif row["type"] in ("todo", "commitment", "appointment"):
+            item["review_kind"] = "commitment"
+            item["review_reason"] = "不确定是否需要记入你的待办或承诺"
+        else:
+            item["review_kind"] = "other"
+            item["review_reason"] = "置信度偏低，请确认是否收录"
+        if conflict_target is not None:
+            item["conflict_target"] = conflict_target
         fact_items.append(item)
     legacy = ctx.store.list_project_merges() if history else ctx.store.list_merge_suggestions()
     legacy_items = []
@@ -728,3 +764,155 @@ def reject_selected(ctx: ContextService, p: Principal, items: Any) -> dict[str, 
                 continue
             total += 1
     return {"total": total, "skipped": len(items) - total}
+
+
+_AUTO_DECIDE_PROMPT = """你是 Locket 的待确认事项自动判断助手。用户授权你代为处理常规的待确认记录，避免打扰用户。
+
+请逐条审查输入的待确认记录（每条包含 fact_id, type, statement, event_at, snippet, review_kind，若有冲突对象还包含 conflict_target）。
+对每条给出以下三种动作之一：
+- "reject": 例行保活探测（PING-OK、状态码 200 保活通过、心跳正常）、无实质信息噪声、重复记录、误把普通提问/Agent 建议当成待办。
+- "confirm": 有明确原文依据的正常进度、事件、事实或合理待办。
+  - 若存在 conflict_target，且两条只是同一项目的先后进展/不同轮次记录（并不互相矛盾），请设 "supersede_conflict": false（保留两条记录，不覆盖旧记录）。
+  - 若新记录确实修正/取代了旧的自动记录（同一件事的新状态），请设 "supersede_conflict": true。
+- "keep": 确实存在无法判断的严重矛盾、涉及重要人物关系歧义、或确实需要本人拍板的高影响决定。
+
+只输出 JSON 对象，不要输出其他文字：
+{"decisions": [{"fact_id": 整数, "action": "confirm|reject|keep", "supersede_conflict": false, "reason": "简短中文理由"}]}"""
+
+
+def auto_decide_reviews(
+    ctx: ContextService, p: Principal, chat: Any, limit: int = 30,
+) -> dict[str, Any]:
+    """Use the configured LLM to triage pending non-sensitive review items."""
+    from ..service import InvalidInput
+    from ..summarize import parse_json_object
+
+    ctx._require_admin(p)
+    if chat is None:
+        raise InvalidInput("请先在模型设置中启用记忆整理模型")
+    lim = max(1, min(int(limit or 30), 60))
+
+    def _is_human_touched(c: sqlite3.Connection, row: sqlite3.Row) -> bool:
+        if row["origin"] in ("user_stated", "user_confirmed"):
+            return True
+        rid = int(row["id"])
+        if c.execute(
+            "SELECT 1 FROM ctx_fact_edits WHERE fact_id = ? AND actor <> 'locket-organizer' LIMIT 1", (rid,),
+        ).fetchone():
+            return True
+        if c.execute(
+            "SELECT 1 FROM ctx_changes WHERE fact_id = ? AND actor <> 'locket-organizer'"
+            " AND from_state IS NOT NULL LIMIT 1", (rid,),
+        ).fetchone():
+            return True
+        return False
+
+    pending_filter = (
+        "("
+        "f.state = 'disputed'"
+        " OR (f.state = 'proposed' AND ("
+        "  f.conflict_of IS NOT NULL"
+        "  OR f.type IN ('todo', 'commitment', 'appointment')"
+        "  OR (f.type = 'note' AND EXISTS ("
+        "      SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
+        "      WHERE fe.fact_id = f.id AND e.kind = 'person' AND e.status = 'active'"
+        "  ))"
+        " ))"
+        ") AND f.sensitivity = 'normal'"
+    )
+    rows = ctx.repo.q(
+        f"SELECT f.* FROM ctx_facts f WHERE {pending_filter} ORDER BY f.updated_at DESC, f.id DESC LIMIT ?",
+        (lim,),
+    )
+    if not rows:
+        return {"processed": 0, "confirmed": 0, "rejected": 0, "kept": 0, "remaining": 0}
+
+    payload: list[dict[str, Any]] = []
+    by_id: dict[int, sqlite3.Row] = {}
+    for row in rows:
+        fid = int(row["id"])
+        by_id[fid] = row
+        ev_rows = ctx.repo.q(
+            "SELECT snippet FROM ctx_evidence WHERE fact_id = ? LIMIT 2", (fid,),
+        )
+        snippet = " | ".join(str(r["snippet"] or "")[:200] for r in ev_rows if r["snippet"])
+        entry: dict[str, Any] = {
+            "fact_id": fid,
+            "type": row["type"],
+            "statement": str(row["statement"])[:300],
+            "event_at": row["event_at"],
+            "snippet": snippet,
+            "review_kind": (
+                "conflict" if row["conflict_of"] is not None
+                else ("disputed" if row["state"] == "disputed" else row["type"])
+            ),
+        }
+        if row["conflict_of"] is not None:
+            t_row = ctx.repo.fact(int(row["conflict_of"]))
+            if t_row is not None:
+                entry["conflict_target"] = {
+                    "id": int(t_row["id"]),
+                    "statement": str(t_row["statement"])[:300],
+                    "event_at": t_row["event_at"],
+                }
+        payload.append(entry)
+
+    reply = chat.chat([
+        {"role": "system", "content": _AUTO_DECIDE_PROMPT},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+    ])
+    data = parse_json_object(reply.content or "")
+    decisions = data.get("decisions") if isinstance(data, dict) else None
+    if not isinstance(decisions, list):
+        raise InvalidInput("模型未返回合法的自动判断结果")
+
+    confirmed = rejected = kept = 0
+    seen: set[int] = set()
+    for dec in decisions:
+        if not isinstance(dec, dict):
+            continue
+        fid = dec.get("fact_id")
+        if type(fid) is not int or fid not in by_id or fid in seen:
+            continue
+        seen.add(fid)
+        row = by_id[fid]
+        if row["sensitivity"] != "normal":
+            kept += 1
+            continue
+        action = str(dec.get("action") or "keep").strip().lower()
+        reason = sanitize_text(str(dec.get("reason") or ""))[0].strip()[:120]
+        supersede = bool(dec.get("supersede_conflict"))
+        if action == "reject":
+            try:
+                ctx.confirm_fact(p, fid, action="reject", note=f"模型自动清理：{reason}" if reason else "模型自动清理")
+                rejected += 1
+            except Exception:
+                kept += 1
+        elif action == "confirm":
+            conflict_id = row["conflict_of"]
+            if conflict_id is not None:
+                with ctx.store._tx() as c:
+                    t_row = c.execute("SELECT * FROM ctx_facts WHERE id = ?", (int(conflict_id),)).fetchone()
+                    if supersede and t_row is not None and _is_human_touched(c, t_row):
+                        kept += 1
+                        continue
+                    if not supersede:
+                        c.execute("UPDATE ctx_facts SET conflict_of = NULL WHERE id = ?", (fid,))
+            try:
+                ctx.confirm_fact(p, fid, action="confirm", note=f"模型自动确认：{reason}" if reason else "模型自动确认")
+                confirmed += 1
+            except Exception:
+                kept += 1
+        else:
+            kept += 1
+
+    kept += len(by_id) - len(seen)
+    remaining_row = ctx.repo.one(f"SELECT COUNT(*) FROM ctx_facts f WHERE {pending_filter}")
+    remaining = int(remaining_row[0]) if remaining_row else 0
+    return {
+        "processed": len(by_id),
+        "confirmed": confirmed,
+        "rejected": rejected,
+        "kept": kept,
+        "remaining": remaining,
+    }

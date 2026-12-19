@@ -115,6 +115,15 @@ def download_audio(cfg, kind, lock):
         if kind == "speaker":
             target = speaker.model_path(cfg.models_dir, url)
             speaker.ensure_model(target, url, mirror=cfg.asr.mirror)
+            seg_url = getattr(cfg.speaker, "segmentation_model_url", "")
+            if seg_url and not Path(seg_url).is_absolute():
+                seg_target = speaker.segmentation_model_path(cfg.models_dir, seg_url)
+                try:
+                    speaker.ensure_model(seg_target, seg_url, mirror=cfg.asr.mirror)
+                except Exception as exc:  # noqa: BLE001 - 切分模型下载失败时仍可回退滑窗
+                    import logging
+
+                    logging.getLogger(__name__).warning("下载多人神经切分模型失败 (%s)，暂用滑窗回退", type(exc).__name__)
         else:
             target = tts.ensure_model(cfg.models_dir, url, mirror=cfg.updates.mirror)
             if not all((target / name).is_file() and (target / name).stat().st_size

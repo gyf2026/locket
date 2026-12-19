@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from .features import Selection
-from .asr_models import SENSEVOICE, SENSEVOICE_LANGUAGES, model_label
+from .asr_models import SENSEVOICE, SENSEVOICE_LANGUAGES, model_label, model_supports_language
 from .memory_rules import DEFAULT_MEMORY_RULES, rule_overrides
 from .context_rules import DEFAULT_CONTEXT_RULES, rule_overrides as context_rule_overrides
 from .overlap import MergeConfig
@@ -32,12 +32,20 @@ from .providers import ASR_PROVIDERS, infer_provider
 ENV_PREFIX = "LOCKET_"
 ESP32_CACHE_MAX_MINUTES = 360
 
+DEFAULT_SPEAKER_MODEL_URL = (
+    "https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/"
+    "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+)
+DEFAULT_SEGMENTATION_MODEL_URL = (
+    "https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx"
+)
+
 DEFAULTS: dict[str, Any] = {
     "data_dir": "data",
     "timezone": "",
     "features": {"scenes": ["auto"], "enabled": [], "disabled": [], "narrators": [], "insights": True},
-    "routes": {task: {"base_url": "", "model": "", "api_key_env": "", "consent": False, "context_window": 0, "output_tokens": 0}
-               for task in ("organize", "summary", "dimensions")},
+    "routes": {task: {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False, "context_window": 0, "output_tokens": 0}
+               for task in ("ask", "summary", "organize", "dimensions", "insights")},
     "server": {"host": "127.0.0.1", "port": 8765},
     "sources": {
         "mic": {"enabled": False, "auto_start": False, "device": ""},
@@ -56,8 +64,8 @@ DEFAULTS: dict[str, Any] = {
     "speaker": {
         "enabled": True,
         "threshold": 0.7,
-        "model_url": "https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/"
-        "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        "model_url": DEFAULT_SPEAKER_MODEL_URL,
+        "segmentation_model_url": DEFAULT_SEGMENTATION_MODEL_URL,
     },
     "tts": {
         "provider": "local",
@@ -141,6 +149,7 @@ class SpeakerConfig:
     enabled: bool
     threshold: float
     model_url: str
+    segmentation_model_url: str = DEFAULT_SEGMENTATION_MODEL_URL
 
 
 @dataclass(frozen=True)
@@ -371,8 +380,8 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
     if asr["provider"] not in {"local", "cloud"}:
         raise ValueError("asr.provider 只能是 local 或 cloud")
     model, language = str(asr["model"]), str(asr["language"])
-    if model == SENSEVOICE and language.strip().lower() not in SENSEVOICE_LANGUAGES:
-        model = "small"  # 保留已有配置中 SenseVoice 不支持的指定语言。
+    if model and not model_supports_language(model, language):
+        model = "small"  # 保留已有配置中当前模型不支持的指定语言。
     repository = rule_overrides(json.loads(m["summarize"]["repository_rules"]))
     cfg = Config(
         data_dir=Path(m["data_dir"]).resolve(),
@@ -397,6 +406,9 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             enabled=bool(m["speaker"]["enabled"]),
             threshold=float(m["speaker"]["threshold"]),
             model_url=str(m["speaker"]["model_url"]),
+            segmentation_model_url=str(
+                m["speaker"].get("segmentation_model_url", DEFAULT_SEGMENTATION_MODEL_URL)
+            ),
         ),
         tts=_build_tts(m["tts"]),
         xiaozhi=XiaozhiConfig(
@@ -427,7 +439,13 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
             enabled=bool(m["sources"]["merge"]["enabled"]), min_similarity=float(m["sources"]["merge"]["min_similarity"])
         ),
         features=Selection.parse(m["features"]),
-        routes={task: Endpoint(**raw) for task, raw in m["routes"].items() if any(raw.values())},
+        routes={
+            task: Endpoint(
+                **{**raw, "provider": str(raw.get("provider") or infer_provider(str(raw["base_url"])))}
+            )
+            for task, raw in m["routes"].items()
+            if any(raw.values())
+        },
         updates=UpdateConfig(
             check_enabled=bool(m["updates"]["check_enabled"]),
             repo=str(m["updates"]["repo"]).strip() or "gyf2026/locket",

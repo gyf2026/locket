@@ -319,6 +319,20 @@ def _require_owner(p: Principal, what: str) -> None:
         raise OwnerOnly(f"{what}只能由用户本人在管理后台完成")
 
 
+def _auto_decide_reviews(admin: AdminService, service: MemoryService, p: Principal, b: dict[str, Any]) -> dict[str, Any]:
+    from .context.review import auto_decide_reviews
+    admin._admin(p)
+    org = getattr(admin.rt, "context_organizer", None)
+    chat = (getattr(org, "chat", None) if org is not None else None) or getattr(admin.rt, "chat", None)
+    limit = _opt_int(b, "limit") or 30
+    res = auto_decide_reviews(service.context, p, chat, limit=limit)
+    admin.store.add_admin_log(
+        p.name, "auto_decide_reviews",
+        f"processed={res['processed']} confirmed={res['confirmed']} rejected={res['rejected']} kept={res['kept']}",
+    )
+    return {"ok": True, **res}
+
+
 def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str, str, Handler]]:
     """(方法, 路径, 处理函数)。GET 的参数来自查询字符串,POST 来自 JSON。"""
     from . import health
@@ -515,6 +529,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, offset=_query_opt_int(b, "offset") or 0, overview_tz=s.tz if b.get("view") == "overview" else None,
             entity_id=_query_opt_int(b, "entity_id"), limit=_query_opt_int(b, "limit") or 10,
         )),
+        ("POST", "/insights/refresh", lambda p, b: a.refresh_insights(p)),
+        ("POST", "/context/review/auto_decide", lambda p, b: _auto_decide_reviews(a, s, p, b)),
         ("POST", "/merge", lambda p, b: a.set_merge(p, _bool(b, "enabled"), b.get("min_similarity"))),
         ("POST", "/network", lambda p, b: a.set_network(p, bool(_bool(b, "enabled")))),
         # 语音识别
@@ -536,6 +552,35 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             bool(_bool(b, "consent")))),  # fmt: skip
         ("POST", "/llm/use", lambda p, b: a.use_llm(p, str(b.get("provider", "")), _str(b, "model"))),
         ("POST", "/llm/disable", lambda p, b: a.disable_llm(p)),
+        ("POST", "/routes", lambda p, b: a.configure_model_route(
+            p,
+            str(b.get("task", "")),
+            str(b.get("mode", "")),
+            provider=str(b.get("provider", "")),
+            model=str(b.get("model", "")),
+            base_url=_str(b, "base_url"),
+            api_key=_str(b, "api_key"),
+            consent=bool(_bool(b, "consent")),
+            context_window=_opt_int(b, "context_window") or 0,
+            output_tokens=_opt_int(b, "output_tokens") or 0,
+        )),
+        ("POST", "/routes/models", lambda p, b: a.list_route_models(
+            p,
+            str(b.get("task", "")),
+            str(b.get("mode", "same_endpoint")),
+            provider=str(b.get("provider", "")),
+            base_url=_str(b, "base_url"),
+            api_key=_str(b, "api_key"),
+        )),
+        ("POST", "/routes/test", lambda p, b: a.test_route_model(
+            p,
+            str(b.get("task", "")),
+            str(b.get("mode", "same_endpoint")),
+            str(b.get("model", "")),
+            provider=str(b.get("provider", "")),
+            base_url=_str(b, "base_url"),
+            api_key=_str(b, "api_key"),
+        )),
         # 令牌、设备、声纹、通用
         ("GET", "/tokens", lambda p, b: a.list_tokens(p)),
         ("POST", "/tokens", lambda p, b: a.add_token(p, str(b.get("name", "")), list(b.get("scopes") or []))),
@@ -628,7 +673,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/segments/speaker", lambda p, b: a.label_segments(p, _ids(b), _str(b, "person") or "")),
         ("POST", "/voice/forget", lambda p, b: a.forget_voiceprint(p)),
         ("POST", "/voice/samples/delete", lambda p, b: a.delete_voice_sample(p, b.get("id"))),
-        ("POST", "/speaker", lambda p, b: a.set_speaker(p, b.get("threshold"), _bool(b, "enabled"))),
+        ("POST", "/speaker", lambda p, b: a.set_speaker(
+            p, b.get("threshold"), _bool(b, "enabled"), _str(b, "model"))),
         ("POST", "/general", lambda p, b: a.change_general(
             p, b.get("summarize_interval_minutes"), b.get("audio_hours"), _str(b, "timezone"),
             _str(b, "expected_version"))),  # fmt: skip

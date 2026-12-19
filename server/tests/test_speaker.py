@@ -313,3 +313,68 @@ def test_history_refreshes_one_linked_summary_after_enrollment(store: Store) -> 
     assert updated.id == original.id and "小李" in updated.text
     assert "小李" in chat.requests[-1]["messages"][1]["content"]
     assert store.summary_refresh_count() == 0
+
+
+def test_speaker_model_presets_and_segmentation_path(tmp_path: Path) -> None:
+    from locket_server.speaker import (
+        SEGMENTATION_LOCAL_NAME,
+        SPEAKER_MODELS,
+        segmentation_model_path,
+        speaker_model_id_for_url,
+        speaker_model_preset,
+    )
+
+    assert len(SPEAKER_MODELS) >= 4
+    camp = speaker_model_preset("campplus")
+    assert camp is not None and camp.recommended is True
+    assert speaker_model_id_for_url(camp.url) == "campplus"
+    eres = speaker_model_preset("eres2netv2")
+    assert eres is not None and speaker_model_id_for_url(eres.url) == "eres2netv2"
+    assert speaker_model_id_for_url("https://example.com/custom.onnx") == "custom"
+    seg_path = segmentation_model_path(
+        tmp_path,
+        "https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",
+    )
+    assert seg_path == tmp_path / "speaker" / SEGMENTATION_LOCAL_NAME
+
+
+def test_labeler_uses_diarizer_and_falls_back_on_error(store: Store) -> None:
+    from locket_server.speaker import DiarizedSegment
+
+    emb = FakeEmbedder()
+    add_voice_sample(store, enroll(tone(MY_HZ, 12), emb), emb.model_name)
+
+    class StubDiarizer:
+        def __init__(self, segments: list[DiarizedSegment], *, fail: bool = False) -> None:
+            self._segments = segments
+            self._fail = fail
+            self.available = True
+            self.calls = 0
+
+        def diarize(self, pcm: bytes) -> list[DiarizedSegment]:
+            self.calls += 1
+            if self._fail:
+                raise RuntimeError("boom")
+            return list(self._segments)
+
+        def release(self) -> None:
+            pass
+
+    pcm = tone(MY_HZ, 1.5) + tone(OTHER_HZ, 1.5)
+    words = (Word(0.1, 0.7, "你好"), Word(0.8, 1.3, "我是我"), Word(1.7, 2.8, "我是对方"))
+    diarizer = StubDiarizer([DiarizedSegment(0.0, 1.5, 0), DiarizedSegment(1.5, 3.0, 1)])
+    lab = SpeakerLabeler(store, emb, 0.7, diarizer=diarizer)
+    assert lab.describe() == "on:diarization"
+    utts = lab.label(pcm, Transcript("你好我是我我是对方", "zh", words))
+    assert diarizer.calls == 1
+    assert utts is not None and [(u.speaker, u.text) for u in utts] == [(ME, "你好我是我"), (OTHER, "我是对方")]
+
+    # Without word timestamps, mixed diarized turns must return None.
+    assert lab.label(pcm, Transcript("混在一起", "zh")) is None
+
+    # Failing diarizer falls back cleanly to sliding-window path.
+    broken = StubDiarizer([], fail=True)
+    lab_fallback = SpeakerLabeler(store, emb, 0.7, diarizer=broken)
+    utts_fb = lab_fallback.label(tone(MY_HZ, 2), Transcript("单人发言", "zh"))
+    assert broken.calls == 1
+    assert utts_fb is not None and utts_fb[0].speaker == ME

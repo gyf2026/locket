@@ -95,6 +95,124 @@ def model_path(models_dir: Path, url: str) -> Path:
     return Path(url) if Path(url).is_absolute() else Path(models_dir) / "speaker" / Path(urlparse(url).path).name
 
 
+class SpeakerDiarizer(Protocol):
+    @property
+    def available(self) -> bool: ...
+
+    def diarize(self, pcm: bytes) -> list[DiarizedSegment]: ...
+
+    def release(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class DiarizedSegment:
+    start: float
+    end: float
+    speaker: int
+
+
+@dataclass(frozen=True)
+class SpeakerModelInfo:
+    id: str
+    filename: str
+    label: str
+    size_mb: int
+    dim: int
+    recommended: bool
+    summary: str
+    languages: str
+
+    @property
+    def url(self) -> str:
+        return f"https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/{self.filename}"
+
+
+SPEAKER_MODELS: tuple[SpeakerModelInfo, ...] = (
+    SpeakerModelInfo(
+        id="campplus",
+        filename="3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        label="3D-Speaker CAM++",
+        size_mb=27,
+        dim=192,
+        recommended=True,
+        summary="默认均衡：中英通用、轻量快速，兼容已有默认声纹。",
+        languages="zh / en",
+    ),
+    SpeakerModelInfo(
+        id="eres2netv2",
+        filename="3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx",
+        label="3D-Speaker ERes2NetV2",
+        size_mb=68,
+        dim=192,
+        recommended=False,
+        summary="中文增强：多人混杂与嘈杂环境下区分度更高。",
+        languages="zh",
+    ),
+    SpeakerModelInfo(
+        id="wespeaker-zh-resnet34",
+        filename="wespeaker_zh_cnceleb_resnet34_LM.onnx",
+        label="WeSpeaker ResNet34-LM (中文)",
+        size_mb=25,
+        dim=256,
+        recommended=False,
+        summary="跨设备稳健（中文）：抗噪与跨麦克风泛化能力强。",
+        languages="zh",
+    ),
+    SpeakerModelInfo(
+        id="wespeaker-en-resnet34",
+        filename="wespeaker_en_voxceleb_resnet34_LM.onnx",
+        label="WeSpeaker ResNet34-LM (英文/多语)",
+        size_mb=25,
+        dim=256,
+        recommended=False,
+        summary="跨设备稳健（英文/多语）：抗噪与跨麦克风泛化能力强。",
+        languages="en / multi",
+    ),
+)
+
+SEGMENTATION_LOCAL_NAME = "sherpa-onnx-pyannote-segmentation-3-0.onnx"
+MIN_DIARIZE_S = 0.3
+MIN_SEGMENT_EMBED_S = 0.25
+
+
+def speaker_model_preset(model_id: str) -> SpeakerModelInfo | None:
+    return next((m for m in SPEAKER_MODELS if m.id == model_id), None)
+
+
+def speaker_model_id_for_url(url: str) -> str:
+    clean = (url or "").strip()
+    if not clean:
+        return "custom"
+    name = Path(clean).name if Path(clean).is_absolute() else Path(urlparse(clean).path).name
+    for m in SPEAKER_MODELS:
+        if m.filename == name:
+            return m.id
+    return "custom"
+
+
+def speaker_model_name_for_url(models_dir: Path, url: str) -> str:
+    if Path(url).is_absolute():
+        path = Path(url)
+        try:
+            with path.open("rb") as stream:
+                return "local:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError:
+            return "local:missing"
+    return model_path(models_dir, url).stem
+
+
+def segmentation_model_path(models_dir: Path, url: str) -> Path:
+    clean = (url or "").strip()
+    if not clean:
+        return Path("")
+    if Path(clean).is_absolute():
+        return Path(clean)
+    name = Path(urlparse(clean).path).name
+    if "pyannote-segmentation-3-0" in clean or name == "model.onnx":
+        return Path(models_dir) / "speaker" / SEGMENTATION_LOCAL_NAME
+    return Path(models_dir) / "speaker" / name
+
+
 class SherpaEmbedder:
     """sherpa-onnx + 3D-Speaker CAM++ 中英文模型,192 维。模型在第一次使用时加载。"""
 
@@ -366,13 +484,98 @@ def _match_person(scores: dict[str, float], threshold: float) -> str | None:
     return best
 
 
-class SpeakerLabeler:
-    """有时间戳时同时标注已知和匿名说话人。"""
+class SherpaDiarizer:
+    """sherpa-onnx 离线多人神经切分（pyannote-segmentation-3.0 + 声纹聚类）。"""
 
-    def __init__(self, store: Store, embedder: SpeakerEmbedder, threshold: float) -> None:
+    def __init__(
+        self,
+        models_dir: Path,
+        segmentation_url: str,
+        embedding_url: str,
+        *,
+        threads: int = 2,
+        cluster_threshold: float = 0.5,
+    ) -> None:
+        self.models_dir = Path(models_dir)
+        self.seg_path = segmentation_model_path(self.models_dir, segmentation_url)
+        self.emb_path = model_path(self.models_dir, embedding_url)
+        self.threads = threads
+        self.cluster_threshold = cluster_threshold
+        self._resource: LazyResource[Any] = LazyResource(self._create_diarizer)
+
+    @property
+    def available(self) -> bool:
+        try:
+            return (
+                bool(str(self.seg_path))
+                and self.seg_path.is_file()
+                and self.seg_path.stat().st_size > 0
+                and self.emb_path.is_file()
+                and self.emb_path.stat().st_size > 0
+            )
+        except OSError:
+            return False
+
+    @property
+    def loaded(self) -> bool:
+        return self._resource.loaded
+
+    def _create_diarizer(self) -> Any:
+        import sherpa_onnx
+
+        seg_cfg = sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=str(self.seg_path)),
+            num_threads=self.threads,
+            provider="cpu",
+        )
+        emb_cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(self.emb_path),
+            num_threads=self.threads,
+            provider="cpu",
+        )
+        cluster_cfg = sherpa_onnx.FastClusteringConfig(
+            num_clusters=-1,
+            threshold=self.cluster_threshold,
+        )
+        cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
+            segmentation=seg_cfg,
+            embedding=emb_cfg,
+            clustering=cluster_cfg,
+            min_duration_on=MIN_DIARIZE_S,
+            min_duration_off=0.5,
+        )
+        return sherpa_onnx.OfflineSpeakerDiarization(cfg)
+
+    def release(self) -> None:
+        self._resource.release()
+
+    def diarize(self, pcm: bytes) -> list[DiarizedSegment]:
+        audio = to_float32(pcm)
+        if len(audio) < int(MIN_DIARIZE_S * SAMPLE_RATE):
+            return []
+        with self._resource.use() as diarizer:
+            result = diarizer.process(audio).sort_by_start_time()
+        return [
+            DiarizedSegment(float(s.start), float(s.end), int(s.speaker))
+            for s in result
+            if float(s.end) > float(s.start)
+        ]
+
+
+class SpeakerLabeler:
+    """优先使用神经切分做多人分离，缺少切分模型或异常时回退到固定滑窗。"""
+
+    def __init__(
+        self,
+        store: Store,
+        embedder: SpeakerEmbedder,
+        threshold: float,
+        diarizer: SpeakerDiarizer | None = None,
+    ) -> None:
         self.store = store
         self.embedder = embedder
         self.threshold = threshold
+        self.diarizer = diarizer
 
     def _samples(self, person: str | None, source: str) -> list[VoiceSample]:
         return samples_for_source(
@@ -386,20 +589,112 @@ class SpeakerLabeler:
     def voiceprint(self) -> np.ndarray | None:
         return self.voiceprints()
 
+    def _label_with_diarization(
+        self,
+        pcm: bytes,
+        transcript: Transcript,
+        diarized: list[DiarizedSegment],
+        samples: list[VoiceSample],
+        clusters: SpeakerClusters,
+    ) -> list[Utterance] | None:
+        audio = to_float32(pcm)
+        duration = len(audio) / SAMPLE_RATE
+        min_len = int(MIN_SEGMENT_EMBED_S * SAMPLE_RATE)
+        win_len = int(WINDOW_S * SAMPLE_RATE)
+        hop_len = int(HOP_S * SAMPLE_RATE)
+        by_local: dict[int, list[np.ndarray]] = {}
+        for seg in diarized:
+            s_idx = max(0, int(seg.start * SAMPLE_RATE))
+            e_idx = min(len(audio), int(seg.end * SAMPLE_RATE))
+            if e_idx - s_idx < min_len:
+                continue
+            chunk = audio[s_idx:e_idx]
+            if len(chunk) > win_len * 2:
+                pieces = [chunk[i : i + win_len] for i in range(0, len(chunk) - win_len + 1, hop_len)]
+            else:
+                pieces = [chunk]
+            bucket = by_local.setdefault(seg.speaker, [])
+            for piece in pieces[:12]:
+                if len(piece) >= min_len:
+                    bucket.append(piece)
+        if not by_local:
+            return None
+        local_ids = list(by_local.keys())
+        vectors = np.vstack([
+            _unit(np.mean([self.embedder.embed(chunk) for chunk in by_local[spk]], axis=0).astype(np.float32))
+            for spk in local_ids
+        ])
+        compat_samples = [s for s in samples if s.dim == vectors.shape[1]]
+        has_me = any(sample.person == ME for sample in compat_samples)
+        scores = (
+            np.array([np.frombuffer(s.vector, dtype=np.float32) for s in compat_samples]) @ vectors.T
+            if compat_samples else None
+        )
+        by_person = {
+            name: scores[[i for i, s in enumerate(compat_samples) if s.person == name]].max(axis=0)
+            for name in dict.fromkeys(s.person for s in compat_samples)
+        } if scores is not None else {}
+        local_map: dict[int, str | int | None] = {}
+        for i, spk in enumerate(local_ids):
+            match = (
+                _match_person({name: float(values[i]) for name, values in by_person.items()}, self.threshold)
+                if by_person else None
+            )
+            local_map[spk] = match if match is not None else clusters.assign(vectors[i])
+        resolved = [(seg.start, seg.end, local_map[seg.speaker]) for seg in diarized if seg.speaker in local_map]
+        if not resolved:
+            return None
+        if not transcript.words:
+            unique = {identity for _, _, identity in resolved}
+            if len(unique) != 1:
+                return None
+            category, label = _speaker_identity(next(iter(unique)), clusters, has_me)
+            return [Utterance(0.0, duration, transcript.text, category, label)]
+
+        def _pick_identity(word: Word) -> str | int | None:
+            best_overlap = 0.0
+            best_id: str | int | None = None
+            for s_start, s_end, identity in resolved:
+                overlap = min(word.end, s_end) - max(word.start, s_start)
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    best_id = identity
+            if best_overlap > 0.0:
+                return best_id
+            w_mid = (word.start + word.end) / 2
+            nearest = min(resolved, key=lambda item: abs((item[0] + item[1]) / 2 - w_mid))
+            return nearest[2]
+
+        labeled = [(word, _pick_identity(word)) for word in transcript.words]
+        return [
+            Utterance(start, end, text, *_speaker_identity(identity, clusters, has_me))
+            for start, end, text, identity in _group_words(labeled, set(clusters.numbers))
+        ] or None
+
     def label(
         self, pcm: bytes, transcript: Transcript, *, source: str = "", clusters: SpeakerClusters | None = None,
     ) -> list[Utterance] | None:
         samples = self._samples(None, source)
         if not transcript.text:
             return None
-        windows = voiced_windows(pcm)
-        if not windows:
-            return None
         clusters = clusters if clusters is not None else SpeakerClusters()
         if clusters.model and clusters.model != self.embedder.model_name:
             clusters.centers.clear()
             clusters.numbers.clear()
         clusters.model = self.embedder.model_name
+        if self.diarizer is not None and getattr(self.diarizer, "available", True):
+            try:
+                diarized = self.diarizer.diarize(pcm)
+            except Exception as err:  # noqa: BLE001 - 回退滑窗确保转写不中断
+                log.warning("神经说话人切分失败，回退滑窗 (%s)", type(err).__name__)
+                diarized = []
+            if diarized:
+                result = self._label_with_diarization(pcm, transcript, diarized, samples, clusters)
+                if result is not None:
+                    return result
+        windows = voiced_windows(pcm)
+        if not windows:
+            return None
         vectors = np.vstack([self.embedder.embed(w) for _, _, w in windows])
         samples = [s for s in samples if s.dim == vectors.shape[1]]
         scores = np.array([np.frombuffer(s.vector, dtype=np.float32) for s in samples]) @ vectors.T if samples else None
@@ -433,7 +728,7 @@ class SpeakerLabeler:
         ] or None
 
     def describe(self) -> str:
-        return "on"
+        return "on:diarization" if self.diarizer is not None and getattr(self.diarizer, "available", True) else "on"
 
 
 def save_voiceprint(store: Store, vector: np.ndarray, model: str) -> None:

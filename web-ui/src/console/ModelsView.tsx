@@ -22,9 +22,12 @@ import type {
   FeaturePrepareJob,
   FeaturePreparePlan,
   FeatureState,
+  InsightsResponse,
+  RouteInfo,
   SearchSettings,
   SettingsResponse,
 } from "../lib/types";
+import { fmtTime } from "../lib/format";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo, type ParsedRoute } from "../router";
 import { useConsole } from "./ConsoleContext";
@@ -347,8 +350,17 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
     c.state === "missing_runtime" || (c.state === "unconfigured" &&
       ["semantic", "transcription", "voiceprint"].includes(key) && c.model_state !== "local_missing")
   ).map(([key]) => key));
-  const modelLabel = (id: string) => id === "speaker" ? t("声纹识别") : id === "semantic" ? t("语义检索")
-    : id === "sensevoice-small-int8" ? "SenseVoice Small" : "Whisper " + id;
+  const modelLabel = (id: string) => {
+    if (id === "speaker") return t("声纹识别");
+    if (id === "semantic") return t("语义检索");
+    const labels: Record<string, string> = {
+      "sensevoice-small-int8": "SenseVoice Small",
+      "paraformer-zh-int8": "Paraformer-zh-int8",
+      "funasr-nano-int8": "FunASR-Nano-int8",
+      "fire-red-asr-large-zh-en-int8": "FireRedASR-Large-int8",
+    };
+    return labels[id] ?? ("Whisper " + id);
+  };
   const visibleComponents = allComponents.filter(([, comp]) => {
     if (filter === "selected") return comp.selected;
     if (filter === "unselected") return !comp.selected;
@@ -546,11 +558,346 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
   );
 }
 
-function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolean }) {
+const ROUTE_ORDER = ["insights", "organize", "summary", "ask", "dimensions"] as const;
+
+function RouteRowEditor({
+  task,
+  label,
+  routeInfo,
+  settings,
+  live,
+  onSaved,
+  onClose,
+}: {
+  task: string;
+  label: string;
+  routeInfo: RouteInfo;
+  settings: SettingsResponse;
+  live: LiveStatusState;
+  onSaved: (next: FeatureState) => void;
+  onClose: () => void;
+}) {
   const { t, tb } = useI18n();
+  const { showError } = useToast();
+  const act = useConsoleAction(live);
+
+  const initialMode: "default" | "same_endpoint" | "custom" =
+    routeInfo.shared !== false
+      ? "default"
+      : routeInfo.same_endpoint
+        ? "same_endpoint"
+        : "custom";
+  const [mode, setMode] = useState<"default" | "same_endpoint" | "custom">(initialMode);
+  const [provider, setProvider] = useState(() =>
+    initialMode === "custom" ? (routeInfo.provider || "custom") : (settings.llm.provider || "custom"),
+  );
+  const [baseUrl, setBaseUrl] = useState(() =>
+    initialMode === "custom" ? (routeInfo.base_url || "") : "",
+  );
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState(() => routeInfo.model || "");
+  const [consent, setConsent] = useState(() => Boolean(routeInfo.consent));
+  const [ctxWindow, setCtxWindow] = useState(() => String(routeInfo.context_window ?? 0));
+  const [outTokens, setOutTokens] = useState(() => String(routeInfo.output_tokens ?? 0));
+  const [models, setModels] = useState<string[]>([]);
+  const [filter, setFilter] = useState("");
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  const presets = settings.llm.presets ?? [];
+  const currentPreset = presets.find((p) => p.id === provider);
+  const isLocalCustom =
+    mode === "custom" &&
+    (provider === "custom"
+      ? /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(baseUrl.trim())
+      : Boolean(currentPreset?.local));
+  const needsConsent = mode === "custom" && !isLocalCustom;
+
+  const filteredModels = filter.trim()
+    ? models.filter((m) => m.toLowerCase().includes(filter.trim().toLowerCase()))
+    : models;
+
+  const handleLoadModels = async () => {
+    setLoadingModels(true);
+    setMsg(t("读取中…"));
+    try {
+      const res = await apiPost<{ models: string[]; suggested?: string }>("/api/admin/routes/models", {
+        task,
+        mode,
+        provider: mode === "custom" ? provider : "",
+        base_url: mode === "custom" && provider === "custom" ? (baseUrl.trim() || null) : null,
+        api_key: mode === "custom" && apiKey.trim() ? apiKey.trim() : null,
+      });
+      const list = res.models ?? [];
+      setModels(list);
+      if (!model.trim() && (res.suggested || list.length > 0)) {
+        setModel(res.suggested || list[0]);
+      }
+      setMsg(t("找到 {0} 个模型", list.length));
+    } catch (err) {
+      setMsg("");
+      showError(err);
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  const handleTest = async () => {
+    if (!model.trim()) {
+      setMsg(t("请输入模型名称"));
+      return;
+    }
+    if (needsConsent && !consent) {
+      setMsg(t("请先勾选允许向该云端端点发送本模块数据"));
+      return;
+    }
+    setTesting(true);
+    setMsg(t("测试中…"));
+    try {
+      const res = await apiPost<{ reply?: string }>("/api/admin/routes/test", {
+        task,
+        mode,
+        provider: mode === "custom" ? provider : "",
+        base_url: mode === "custom" && provider === "custom" ? (baseUrl.trim() || null) : null,
+        api_key: mode === "custom" && apiKey.trim() ? apiKey.trim() : null,
+        model: model.trim(),
+      });
+      setMsg(res.reply ? `${t("已测试成功")} · ${res.reply}` : t("已测试成功"));
+    } catch (err) {
+      setMsg("");
+      showError(err);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (mode !== "default" && !model.trim()) {
+      setMsg(t("请输入模型名称"));
+      return;
+    }
+    if (needsConsent && !consent) {
+      setMsg(t("请先勾选允许向该云端端点发送本模块数据"));
+      return;
+    }
+    setSaving(true);
+    setMsg("");
+    try {
+      const cw = Math.max(0, Number.parseInt(ctxWindow, 10) || 0);
+      const ot = Math.max(0, Number.parseInt(outTokens, 10) || 0);
+      const res = await act(
+        () =>
+          apiPost<{ ok: boolean; features: FeatureState }>("/api/admin/routes", {
+            task,
+            mode,
+            provider: mode === "custom" ? provider : "",
+            base_url: mode === "custom" && provider === "custom" ? (baseUrl.trim() || null) : null,
+            api_key: mode === "custom" && apiKey.trim() ? apiKey.trim() : null,
+            model: mode === "default" ? "" : model.trim(),
+            consent: mode === "custom" ? consent : false,
+            context_window: cw,
+            output_tokens: ot,
+          }),
+        t("路由配置已保存并立即生效"),
+      );
+      if (res?.features) {
+        onSaved(res.features);
+        onClose();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/50 p-3 space-y-3 text-xs">
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["default", t("跟随默认模型")],
+            ["same_endpoint", t("同默认端点换模型")],
+            ["custom", t("独立端点与模型")],
+          ] as const
+        ).map(([val, lbl]) => (
+          <Button
+            key={val}
+            size="sm"
+            variant={mode === val ? "primary" : "ghost"}
+            disabled={val === "same_endpoint" && !settings.llm.enabled}
+            onClick={() => {
+              setMode(val);
+              setMsg("");
+              setModels([]);
+              if (val === "default") setModel(settings.llm.model || "");
+            }}
+          >
+            {lbl}
+          </Button>
+        ))}
+      </div>
+
+      {mode === "same_endpoint" && !settings.llm.enabled && (
+        <p className="m-0 text-[var(--warn-fg)]">{t("请先配置默认记忆整理模型")}</p>
+      )}
+
+      {mode === "custom" && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="text-[var(--text-muted)]">{t("服务商")}</span>
+            <select
+              className="lk-input w-full text-xs"
+              value={provider}
+              onChange={(e) => {
+                setProvider(e.target.value);
+                setModels([]);
+                setConsent(false);
+              }}
+            >
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {tb(p.name)}
+                </option>
+              ))}
+              {!presets.some((p) => p.id === "custom") && <option value="custom">Custom</option>}
+            </select>
+          </label>
+          {provider === "custom" && (
+            <label className="block space-y-1">
+              <span className="text-[var(--text-muted)]">Base URL</span>
+              <input
+                type="text"
+                className="lk-input w-full font-mono text-xs"
+                placeholder="http://127.0.0.1:11434/v1"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+              />
+            </label>
+          )}
+          <label className="block space-y-1 sm:col-span-2">
+            <span className="text-[var(--text-muted)]">{t("API Key（留空保留已有密钥）")}</span>
+            <input
+              type="password"
+              className="lk-input w-full font-mono text-xs"
+              autoComplete="off"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+            />
+          </label>
+        </div>
+      )}
+
+      {mode !== "default" && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="min-w-48 flex-1 space-y-1">
+              <span className="block text-[var(--text-muted)]">{`${label} · ${t("模型")}`}</span>
+              <input
+                type="text"
+                className="lk-input w-full font-mono text-xs"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+              />
+            </label>
+            <Button size="sm" disabled={loadingModels} onClick={() => void handleLoadModels()}>
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingModels ? "animate-spin" : ""}`} aria-hidden="true" />
+              <span>{t("读取模型列表")}</span>
+            </Button>
+          </div>
+          {models.length > 0 && (
+            <div className="space-y-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2">
+              {models.length > 6 && (
+                <input
+                  type="text"
+                  className="lk-input w-full text-xs"
+                  placeholder={t("筛选模型…")}
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+              )}
+              <div className="max-h-40 overflow-y-auto space-y-0.5">
+                {filteredModels.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`block w-full cursor-pointer rounded px-2 py-1 text-left font-mono text-xs hover:bg-[var(--accent-soft)] ${
+                      m === model ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent-fg)]" : ""
+                    }`}
+                    onClick={() => setModel(m)}
+                  >
+                    {m}
+                  </button>
+                ))}
+                {filteredModels.length === 0 && (
+                  <p className="m-0 px-2 py-1 text-[var(--text-muted)]">{t("没有匹配的模型")}</p>
+                )}
+              </div>
+            </div>
+          )}
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="text-[var(--text-muted)]">{t("上下文窗口（令牌，0 为默认）")}</span>
+              <input
+                type="number"
+                min={0}
+                className="lk-input w-full text-xs"
+                value={ctxWindow}
+                onChange={(e) => setCtxWindow(e.target.value)}
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[var(--text-muted)]">{t("最大输出（令牌，0 为默认）")}</span>
+              <input
+                type="number"
+                min={0}
+                className="lk-input w-full text-xs"
+                value={outTokens}
+                onChange={(e) => setOutTokens(e.target.value)}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {needsConsent && (
+        <label className="flex items-start gap-2 text-xs text-[var(--text-primary)]">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={consent}
+            onChange={(e) => setConsent(e.target.checked)}
+          />
+          <span>{t("允许向该云端端点发送本模块数据")}</span>
+        </label>
+      )}
+
+      {msg && <p className="m-0 text-xs text-[var(--text-muted)]">{msg}</p>}
+
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button size="sm" variant="ghost" disabled={saving} onClick={onClose}>
+          {t("收起")}
+        </Button>
+        {mode !== "default" && (
+          <Button size="sm" disabled={testing || saving} onClick={() => void handleTest()}>
+            {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            <span>{t("测试连接")}</span>
+          </Button>
+        )}
+        <Button size="sm" variant="primary" disabled={saving} onClick={() => void handleSave()}>
+          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+          <span>{t("保存路由")}</span>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolean }) {
+  const { t, tb, lang } = useI18n();
   const { isOwner } = useConsole();
   const confirm = useConfirm();
-  const { toast } = useToast();
+  const { toast, showError } = useToast();
   const act = useConsoleAction(live);
 
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
@@ -566,16 +913,22 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
   const [savingInsights, setSavingInsights] = useState(false);
   const [savingRules, setSavingRules] = useState(false);
   const [disablingLlm, setDisablingLlm] = useState(false);
+  const [lastAnalyzedAt, setLastAnalyzedAt] = useState<string | null>(null);
+  const [refreshingInsights, setRefreshingInsights] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [next, feat] = await Promise.all([
+      const [next, feat, ins] = await Promise.all([
         apiGet<SettingsResponse>("/api/admin/settings"),
         isOwner ? apiGet<FeatureState>("/api/admin/features").catch(() => null) : Promise.resolve(null),
+        apiGet<InsightsResponse>("/api/admin/insights?view=overview&limit=1").catch(() => null),
       ]);
       setSettings(next);
       setFeatures(feat);
+      setLastAnalyzedAt(ins?.last_analyzed_at ?? null);
       if (next.summarize && !rulesDirtyRef.current) {
         setVocabText((next.summarize.vocabulary || []).join("、"));
         setFocusText(next.summarize.focus || "");
@@ -643,11 +996,40 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
   if (!settings) return <SkeletonCard lines={4} />;
 
   const tasks: Record<string, string> = {
-    ask: t("问答"),
-    summary: t("记忆摘要"),
+    insights: t("值得留意（主动洞察）"),
     organize: t("事实整理"),
+    summary: t("记忆摘要"),
+    ask: t("记忆问答"),
     dimensions: t("单条线索提取"),
   };
+
+  const handleRefreshInsights = async () => {
+    if (refreshingInsights) return;
+    setRefreshingInsights(true);
+    try {
+      const res = await apiPost<InsightsResponse & { ran?: boolean; generated?: number; skipped?: string }>(
+        "/api/admin/insights/refresh", {},
+      );
+      setLastAnalyzedAt(res.last_analyzed_at ?? null);
+      if (res.ran) {
+        toast(t("已完成全局分析，生成 {0} 条建议", res.generated ?? 0));
+      } else if (res.skipped === "no_data") {
+        toast(t("暂无足够材料生成建议"));
+      }
+    } catch (err) {
+      showError(err);
+    } finally {
+      setRefreshingInsights(false);
+    }
+  };
+
+  const insightsRoute = features?.routes?.insights;
+  const routeEntries = features?.routes
+    ? [
+        ...ROUTE_ORDER.filter((k) => k in features.routes).map((k) => [k, features.routes[k]] as const),
+        ...Object.entries(features.routes).filter(([k]) => !ROUTE_ORDER.includes(k as (typeof ROUTE_ORDER)[number])),
+      ]
+    : [];
 
   return (
     <div className="space-y-4">
@@ -672,37 +1054,116 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
         <LlmConfigForm settings={settings} live={live} onSaved={() => void loadData()} />
       </Card>
 
-      {features && isOwner && <Card title={t("主动洞察")}>
-        <Switch checked={features.insights} disabled={savingInsights}
-          label={t("开启主动洞察（仅在已授权范围内分析跨来源关联）")}
-          onChange={async insights => {
-            setSavingInsights(true);
-            try {
-              const next = await act(() => apiPost<FeatureState>("/api/admin/features", { insights }), t("已保存"));
-              if (next) setFeatures(next);
-            } finally {
-              setSavingInsights(false);
-            }
-          }} />
-      </Card>}
-      <details className="lk-details">
+      {features && isOwner && (
+        <Card
+          title={t("主动洞察")}
+          subtitle={t("每 3 小时自动结合用户画像、待办、项目进展与录音转写生成整体建议，不随材料整理触发。")}
+        >
+          <div className="space-y-3">
+            <Switch checked={features.insights} disabled={savingInsights}
+              label={t("开启主动洞察（仅在已授权范围内分析跨来源关联）")}
+              onChange={async insights => {
+                setSavingInsights(true);
+                try {
+                  const next = await act(() => apiPost<FeatureState>("/api/admin/features", { insights }), t("已保存"));
+                  if (next) setFeatures(next);
+                } finally {
+                  setSavingInsights(false);
+                }
+              }} />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+              <div className="flex flex-wrap items-center gap-3">
+                {insightsRoute?.configured && (
+                  <span className="font-mono">{t("当前模型：{0}", insightsRoute.model)}</span>
+                )}
+                <span>
+                  {lastAnalyzedAt
+                    ? t("上次分析：{0}", fmtTime(lastAnalyzedAt, lang))
+                    : t("尚未运行过全局分析")}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  disabled={refreshingInsights || !features.insights}
+                  onClick={() => void handleRefreshInsights()}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingInsights ? "animate-spin" : ""}`} aria-hidden="true" />
+                  <span>{refreshingInsights ? t("分析中…") : t("立即分析一次")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setAdvancedOpen(true);
+                    setEditingTask("insights");
+                  }}
+                >
+                  <span>{t("配置专用模型")}</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+      <details
+        className="lk-details"
+        open={advancedOpen}
+        onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
+      >
         <summary>{t("高级设置 · 整理规则与任务路由")}</summary>
         <div className="space-y-4">
           {features?.routes && (
-            <Card title={t("任务路由（只读）")} subtitle={t("各任务当前生效的推理模型与主机分配。")}>
+            <Card
+              title={t("任务路由（分模块模型）")}
+              subtitle={t("为不同模块单独指定推理模型，尤其是「值得留意」可使用更强的分析模型。")}
+            >
               <div className="divide-y divide-[var(--border-hairline)] text-sm">
-                {Object.entries(features.routes).map(([name, routeInfo]) => (
-                  <div key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <span className="font-medium text-[var(--text-primary)]">{tasks[name] ?? name}</span>
-                    <span className="font-mono text-xs text-[var(--text-muted)] break-all">
-                      {routeInfo.configured
-                        ? [routeInfo.local ? t("本地") : t("云端"), routeInfo.host, routeInfo.model]
-                            .filter(Boolean)
-                            .join(" · ")
-                        : t("未配置")}
-                    </span>
-                  </div>
-                ))}
+                {routeEntries.map(([name, routeInfo]) => {
+                  const isEditing = editingTask === name;
+                  const isShared = routeInfo.shared !== false;
+                  return (
+                    <div key={name} className="py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-[var(--text-primary)]">{tasks[name] ?? name}</span>
+                          <Badge tone={isShared ? "neutral" : "accent"}>
+                            {isShared ? t("跟随默认") : t("独立模型")}
+                          </Badge>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs text-[var(--text-muted)] break-all">
+                            {routeInfo.configured
+                              ? [routeInfo.local ? t("本地") : t("云端"), routeInfo.host, routeInfo.model]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                              : t("未配置")}
+                          </span>
+                          {isOwner && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setEditingTask(isEditing ? null : name)}
+                            >
+                              {isEditing ? t("收起") : t("编辑")}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      {isEditing && isOwner && (
+                        <RouteRowEditor
+                          task={name}
+                          label={tasks[name] ?? name}
+                          routeInfo={routeInfo}
+                          settings={settings}
+                          live={live}
+                          onSaved={(next) => setFeatures(next)}
+                          onClose={() => setEditingTask(null)}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </Card>
           )}

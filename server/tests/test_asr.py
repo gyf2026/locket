@@ -261,6 +261,104 @@ def test_fixed_language_skips_detection(tmp_path: Path) -> None:
     assert model.detected == 0 and model.kwargs["language"] == "zh"
 
 
+def test_load_whisper_cuda_falls_back_to_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    calls: list[tuple[str, str]] = []
+
+    class StubWhisper:
+        def __init__(self, name: str, device: str, compute_type: str, **kw: object) -> None:
+            calls.append((device, compute_type))
+            if device == "cuda":
+                raise RuntimeError("cuda oom")
+
+    monkeypatch.setattr("locket_server.asr_models.is_downloaded", lambda *_: True)
+    monkeypatch.setattr(
+        "locket_server.asr.detect_hardware",
+        lambda: {"ctranslate2_cuda": True, "gpu_vram_gb": 4.0},
+    )
+    monkeypatch.setitem(__import__("sys").modules, "faster_whisper", types.SimpleNamespace(WhisperModel=StubWhisper))
+    asr_mod._load_whisper("medium", tmp_path)
+    assert calls == [("cuda", "float16"), ("cpu", "int8")]
+
+
+def test_local_sherpa_asr_variants_and_cuda_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    from locket_server.asr import LocalSherpaASR
+    from locket_server.asr_models import FIRERED_LARGE, FUNASR_NANO, PARAFORMER_ZH, SHERPA_SPECS
+
+    for name in (PARAFORMER_ZH, FUNASR_NANO, FIRERED_LARGE):
+        model_dir = tmp_path / name
+        for rel in SHERPA_SPECS[name].files:
+            p = model_dir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"ok")
+
+    seen: list[tuple[str, str]] = []
+
+    class StubResult:
+        text = "你好世界"
+        lang = ""
+        tokens = ["你", "好", "世", "界"]
+        timestamps = [0.0, 0.2, 0.4, 0.6]
+
+    class StubStream:
+        def __init__(self) -> None:
+            self.result = StubResult()
+
+        def accept_waveform(self, sr: int, audio: object) -> None:
+            pass
+
+    class StubRec:
+        def create_stream(self) -> StubStream:
+            return StubStream()
+
+        def decode_stream(self, stream: StubStream) -> None:
+            pass
+
+    def _factory(kind: str):
+        def _make(**kw: object) -> StubRec:
+            seen.append((kind, str(kw.get("provider"))))
+            if kw.get("provider") == "cuda":
+                raise RuntimeError("cuda unavailable")
+            return StubRec()
+
+        return _make
+
+    stub_mod = types.SimpleNamespace(
+        OfflineRecognizer=types.SimpleNamespace(
+            from_paraformer=_factory("paraformer"),
+            from_funasr_nano=_factory("funasr-nano"),
+            from_fire_red_asr=_factory("firered"),
+        )
+    )
+    monkeypatch.setitem(__import__("sys").modules, "sherpa_onnx", stub_mod)
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "faster_whisper.vad",
+        types.SimpleNamespace(get_speech_timestamps=lambda audio: [{"start": 0, "end": len(audio)}]),
+    )
+    monkeypatch.setattr(
+        "locket_server.asr.detect_hardware",
+        lambda: {"ort_cuda": True, "cpu_cores": 8},
+    )
+
+    for name in (PARAFORMER_ZH, FUNASR_NANO, FIRERED_LARGE):
+        asr = LocalSherpaASR(name, tmp_path)
+        res = asr.transcribe(tone(), SAMPLE_RATE)
+        assert res.text == "你好世界" and res.language == "zh"
+        assert asr.active_device == "cpu"
+    assert seen == [
+        ("paraformer", "cuda"),
+        ("paraformer", "cpu"),
+        ("funasr-nano", "cuda"),
+        ("funasr-nano", "cpu"),
+        ("firered", "cuda"),
+        ("firered", "cpu"),
+    ]
+
+
 def test_cloud_timing_preserves_text_and_rejects_incomplete_alignment():
     rows = [{"start": 0, "end": 2, "word": "你好"}, {"start": 2, "end": 4, "word": "再见"}]
     text = "你好， 再见！"

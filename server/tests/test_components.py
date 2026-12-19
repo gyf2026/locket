@@ -114,13 +114,23 @@ def test_model_routes_and_probe(cfg, monkeypatch):
     cfg.config_path.write_text('[routes.organize]\nbase_url="https://example.com/v1"\nmodel="m"\n')
     with pytest.raises(ConsentRequired):
         check_consent(load_config())
-    cfg.config_path.write_text('[routes.organize]\nbase_url="http://localhost:1234/v1"\nmodel="other"\n')
+    cfg.config_path.write_text(
+        '[routes.organize]\nbase_url="http://localhost:1234/v1"\nmodel="other"\n'
+        '[routes.insights]\nbase_url="http://localhost:1234/v1"\nmodel="insight-m"\n'
+        '[routes.ask]\nbase_url="http://localhost:1234/v1"\nmodel="ask-m"\n'
+    )
     chat = FakeChatClient(["ok", '{"ok":true}', ChatReply(None, [ToolCall("1", "ping", {})])])
     rt = build_runtime(load_config(), chat=chat)
     try:
         assert rt.summarizer.chat is chat and not chat.requests
         assert rt.context_organizer.chat.model == "other"
         assert rt.context_organizer.chat is rt.work_organizer.chat
+        assert rt.insights_chat.model == "insight-m"
+        assert rt.ask_chat.model == "ask-m"
+        desc = model_routes.describe(rt.cfg)
+        assert desc["insights"]["shared"] is False and desc["insights"]["model"] == "insight-m"
+        assert desc["ask"]["shared"] is False and desc["ask"]["model"] == "ask-m"
+        assert desc["summary"]["shared"] is True
         assert set(model_routes.probe(chat).values()) == {"verified"}
         assert set(model_routes.probe(FakeChatClient([], fail=True)).values()) == {"unverified"}
     finally:

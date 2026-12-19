@@ -372,3 +372,108 @@ def test_people_clustering_and_delete_misidentified_person(svc):
     merged_people = people_directory(svc, owner, 0)["people"]
     assert [(p["id"], p["name"], p["count"]) for p in merged_people] == [(zhang_id, "张三丰", 3)]
     assert set(merged_people[0]["aliases"]) == {"张工", "三哥"}
+
+
+def test_sequential_progress_no_false_conflict_and_auto_supersede(svc):
+    organizer = ContextOrganizer(svc, FakeChat({"items": []}))
+    owner = organizer.principal
+    svc.report(A, text="Alpha 完成数据库索引重构并上线。")
+    organizer.chat = FakeChat({"items": [{
+        "type": "progress", "statement": "Alpha 完成数据库索引重构并上线", "snippet": "Alpha 完成数据库索引重构并上线",
+        "topic_key": "alpha/progress", "entities": [{"name": "Alpha", "kind": "project"}],
+        "confidence": 0.9, "evidence_kind": "direct",
+    }]})
+    assert organizer.run_once()["organized"] == 1
+
+    svc.report(A, text="Alpha 修复了桥缓存命中率偏低问题。")
+    organizer.chat = FakeChat({"items": [{
+        "type": "progress", "statement": "Alpha 修复了桥缓存命中率偏低问题", "snippet": "Alpha 修复了桥缓存命中率偏低问题",
+        "topic_key": "alpha/progress", "entities": [{"name": "Alpha", "kind": "project"}],
+        "confidence": 0.9, "evidence_kind": "direct",
+    }]})
+    assert organizer.run_once()["organized"] == 1
+    assert review_queue(svc, owner)["facts"] == []
+    confirmed = [h["statement"] for h in svc.query_facts(owner, states=["confirmed"])["hits"]]
+    assert "Alpha 完成数据库索引重构并上线" in confirmed and "Alpha 修复了桥缓存命中率偏低问题" in confirmed
+
+    # Stateful decision: newer automatic update supersedes older automatic record without conflict;
+    # human-confirmed record still triggers conflict review with review_reason + conflict_target.
+    svc.report(A, text="先采用方案 A。", occurred_at=(NOW - timedelta(hours=2)).isoformat())
+    organizer.chat = FakeChat({"items": [{
+        "type": "decision", "statement": "采用方案 A", "snippet": "先采用方案 A",
+        "topic_key": "plan-choice", "confidence": 0.92, "evidence_kind": "direct",
+    }]})
+    assert organizer.run_once()["organized"] == 1
+
+    svc.report(A, text="改为采用方案 B。", occurred_at=(NOW - timedelta(hours=1)).isoformat())
+    organizer.chat = FakeChat({"items": [{
+        "type": "decision", "statement": "改为采用方案 B", "snippet": "改为采用方案 B",
+        "topic_key": "plan-choice", "confidence": 0.92, "evidence_kind": "direct",
+    }]})
+    assert organizer.run_once()["organized"] == 1
+    assert review_queue(svc, owner)["facts"] == []
+    plan_b = svc.query_facts(owner, states=["confirmed"], text="方案 B")["hits"][0]
+    from locket_server.store import Principal
+    human = Principal("owner", frozenset({"owner"}))
+    svc.update_fact(human, plan_b["id"], statement="本人确认采用方案 B", reason="人工拍板")
+
+    svc.report(A, text="模型推测改为方案 C。", occurred_at=NOW.isoformat())
+    organizer.chat = FakeChat({"items": [{
+        "type": "decision", "statement": "改为采用方案 C", "snippet": "模型推测改为方案 C",
+        "topic_key": "plan-choice", "confidence": 0.9, "evidence_kind": "direct",
+    }]})
+    assert organizer.run_once()["organized"] == 1
+    queued = review_queue(svc, owner)["facts"]
+    assert len(queued) == 1
+    assert queued[0]["review_kind"] == "conflict"
+    assert queued[0]["review_reason"]
+    assert queued[0]["conflict_target"]["statement"] == "本人确认采用方案 B"
+
+
+def test_keepalive_probe_skipped_and_auto_decide_triage(svc):
+    from locket_server.context.review import auto_decide_reviews
+    from locket_server.store import Principal
+
+    # Routine keepalive scheduled turn is skipped directly on report.
+    turn_ok = dict(
+        source="structured", trigger="scheduled", user="每5小时桥Hydrogen保活探测",
+        reply="本轮向 gemini-4-hydrogen-medium 发送「你好」成功，返回 PING-OK、状态码 200，保活通过。",
+    )
+    res_ok = svc.report(A, turn=turn_ok, report_kind="conversation", session_id="hb", session_title="保活")
+    assert res_ok["organize"] == "done"
+
+    turn_err = dict(
+        source="structured", trigger="scheduled", user="每5小时桥Hydrogen保活探测",
+        reply="本轮向 gemini-4-hydrogen-medium 发送「你好」报错，没有收到回复。",
+    )
+    res_err = svc.report(A, turn=turn_err, report_kind="conversation", session_id="hb", session_title="保活")
+    assert res_err["organize"] == "pending"
+
+    # Build review queue: one noise todo, one valid todo, one sensitive note (must NOT be touched).
+    reporter = Principal("agent-sens", frozenset({*A.scopes, "sensitive:write", "sensitive:read"}))
+    svc.report(reporter, text="可能要整理文档。定时心跳通过无需处理。我银行卡号改了。")
+    org = ContextOrganizer(svc, FakeChat({"items": [
+        {"type": "todo", "statement": "定时心跳通过无需处理", "snippet": "定时心跳通过无需处理",
+         "confidence": 0.6, "evidence_kind": "inferred"},
+        {"type": "todo", "statement": "可能要整理文档", "snippet": "可能要整理文档",
+         "confidence": 0.6, "evidence_kind": "inferred"},
+        {"type": "note", "statement": "银行卡号已更新", "snippet": "我银行卡号改了",
+         "sensitivity": "sensitive", "confidence": 0.96, "evidence_kind": "direct"},
+    ]}))
+    owner = org.principal
+    assert org.run_once()["organized"] >= 1
+    pending = {f["statement"]: f["id"] for f in review_queue(svc, owner)["facts"]}
+    noise_id = pending["定时心跳通过无需处理"]
+    todo_id = pending["可能要整理文档"]
+    sens_id = pending["银行卡号已更新"]
+
+    triage_chat = FakeChat({"decisions": [
+        {"fact_id": noise_id, "action": "reject", "supersede_conflict": False, "reason": "例行心跳噪声"},
+        {"fact_id": todo_id, "action": "confirm", "supersede_conflict": False, "reason": "明确待办"},
+        {"fact_id": sens_id, "action": "reject", "supersede_conflict": False, "reason": "不应处理敏感项"},
+    ]})
+    out = auto_decide_reviews(svc, owner, triage_chat, limit=30)
+    assert out["confirmed"] == 1 and out["rejected"] == 1
+    remaining_ids = {f["id"] for f in review_queue(svc, owner)["facts"]}
+    assert sens_id in remaining_ids
+    assert noise_id not in remaining_ids and todo_id not in remaining_ids

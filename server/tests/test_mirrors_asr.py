@@ -92,16 +92,22 @@ def test_language_recommendations_and_catalog(tmp_path: Path, monkeypatch: pytes
     codes = {item["code"] for item in LANGUAGE_CATALOG}
     assert {"", "zh", "yue", "en", "ja", "ko", "fr", "de", "es", "other"} <= codes
 
-    for lang in ("", "auto", "zh", "yue", "ja", "ko", "ZH"):
+    for lang in ("", "auto", "zh", "ZH"):
         rec = recommend_models(lang)
         assert rec["primary"] == SENSEVOICE and rec["secondary"] == "small" and rec["unsupported"] == []
+
+    for lang in ("yue", "ja", "ko"):
+        rec = recommend_models(lang)
+        assert rec["primary"] == SENSEVOICE and rec["secondary"] == "small"
+        assert SENSEVOICE not in rec["unsupported"]
 
     en_rec = recommend_models("en")
     assert en_rec["primary"] == "small" and en_rec["secondary"] == "base" and en_rec["unsupported"] == []
 
     for lang in ("fr", "de", "es", "ru", "ar", "hi", "pt", "other"):
         rec = recommend_models(lang)
-        assert rec["primary"] == "small" and rec["secondary"] == "medium" and rec["unsupported"] == [SENSEVOICE]
+        assert rec["primary"] == "small" and rec["secondary"] == "medium"
+        assert SENSEVOICE in rec["unsupported"] and "small" not in rec["unsupported"]
 
     rt = build_runtime(load_config(), asr=FakeASR(), chat=None)
     try:
@@ -329,7 +335,8 @@ def test_asr_recommend_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         assert body["primary"] == "small" and body["secondary"] == "base" and body["unsupported"] == []
 
         resp = local.get("/api/admin/asr/recommend", params={"language": "fr"}, headers=headers)
-        assert resp.json()["unsupported"] == [SENSEVOICE]
+        unsupported = resp.json()["unsupported"]
+        assert SENSEVOICE in unsupported and "small" not in unsupported
 
         resp = local.get("/api/admin/asr/recommend", headers=headers)
         assert resp.json()["primary"] == SENSEVOICE

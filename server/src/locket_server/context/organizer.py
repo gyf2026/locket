@@ -412,6 +412,7 @@ class ContextOrganizer:
             "statement 写给用户看，用简单具体的话说明做了什么、结果如何和还差什么。省略内部标签、接口、命令和路径，保留必要的名称与数字。"
             "开发交接保留用户纠正及出处、失败条件与原因、验证版本、已测和未测范围。严格区分转述、推测与用户原话。"
             "被否定的方案不列为下一步，实施或测试通过不推断为用户验收。"
+            "定时任务保活探测、PING-OK、状态码 200 保活通过等例行心跳检查直接忽略，不提取事实；仅在出现故障或需要处理的问题时记录。"
             "每条返回原文连续逐字引用 snippet、confidence（0 到 1）和 evidence_kind（direct 或 inferred）。"
             "只有原文明确表达了完整结论（含人物姓名、关系、任务归属和日期等实际声称的字段）才标 direct。"
             "沿用已有项目 ID 和当前规范名，包括改名前名称和已合并来源。"
@@ -1183,17 +1184,28 @@ class ContextOrganizer:
         )
         if is_routine:
             direct = has_conf and 0.7 <= confidence <= 1 and sens == "normal"
+        elif ftype in ("todo", "commitment", "appointment"):
+            direct = (
+                has_conf and 0.8 <= confidence <= 1
+                and raw.get("evidence_kind") == "direct" and sens == "normal"
+            )
         else:
             direct = (
                 has_conf and 0.9 <= confidence <= 1
                 and raw.get("evidence_kind") == "direct" and sens == "normal"
-                and (ftype in ("todo", "commitment", "appointment") or is_person_note)
+                and is_person_note
             )
         merge_raw = raw.get("merge_fact_id")
         merge_fact_id = merge_raw if type(merge_raw) is int and merge_raw > 0 else None
+        conf_raw = raw.get("conflict_of")
+        conflict_of: int | None = None
+        if type(conf_raw) is int and conf_raw > 0:
+            conflict_of = conf_raw
+        elif isinstance(conf_raw, str) and conf_raw.strip().isdigit() and int(conf_raw.strip()) > 0:
+            conflict_of = int(conf_raw.strip())
         return {
             "auto_publish": direct, "requires_review": not direct and "confidence" in raw,
-            "merge_fact_id": merge_fact_id,
+            "merge_fact_id": merge_fact_id, "conflict_of": conflict_of,
             "idx": idx, "type": ftype, "statement": statement[:MAX_STATEMENT], "snippet": snippet,
             "topic_key": norm(str(raw.get("topic_key") or ""))[:80], "event_at": event_at, "due_at": due_at,
             "sensitivity": sens, "entities": ents, "supersedes": None, "confirmed": False,

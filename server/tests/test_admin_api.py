@@ -1676,7 +1676,7 @@ def test_optional_audio_model_install_requires_owner(rt, monkeypatch):
     assert c.post(url, json={"kind": "speaker"}).status_code == 403
     assert not calls
     response = c.post(url, headers=W, json={"kind": "speaker"})
-    assert response.status_code == 200 and len(calls) == 1
+    assert response.status_code == 200 and len(calls) == 2 and len(set(calls)) == 2
     assert c.post(url, headers=W, json={"kind": "other"}).status_code == 400
     assert c.post("/api/admin/search_settings", headers=W, json={"enabled": True}).status_code == 200
     assert not rt.semantic.downloading()
@@ -1989,3 +1989,84 @@ def test_agent_display_name_over_http(rt: Runtime) -> None:
     assert item["display_name"] == "办公室 WorkBuddy"
     assert item["name"] == rt.store.verify_token(connection["token"]).name == "desk"
     assert client.get("/api/admin/connections/grants").json()["items"][0]["version"] == version
+
+
+def test_model_routes_insights_refresh_and_auto_decide_over_http(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = local(rt)
+    rc = remote(rt)
+    admin_tok = rt.store.add_token("admin-agent", ["read", "admin"])
+    admin_auth = {"Authorization": f"Bearer {admin_tok}", **W}
+
+    # Configure default local LLM first
+    assert rt.admin is not None
+    class _FakeLLM:
+        def __init__(self, reply_text: str) -> None:
+            self.reply_text = reply_text
+            self.model = "fake-model"
+            self.context_window = 32768
+            self.output_tokens = 4096
+
+        def list_models(self) -> list[str]:
+            return ["model-a", "model-b"]
+
+        def chat(self, messages, tools=None):  # noqa: ANN001
+            from locket_server.llm import ChatReply
+            return ChatReply(self.reply_text)
+
+        def describe(self) -> str:
+            return self.model
+
+    monkeypatch.setattr(rt.admin, "_make_client", lambda url, key, model: _FakeLLM("OK"))
+    res_llm = c.post("/api/admin/llm", headers=W, json={
+        "provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "model": "model-a", "consent": False,
+    })
+    assert res_llm.status_code == 200, res_llm.text
+
+    # Non-owner cannot modify task routes
+    assert rc.post("/api/admin/routes", headers=admin_auth, json={
+        "task": "insights", "mode": "same_endpoint", "model": "model-b",
+    }).status_code == 403
+
+    # Cloud custom route requires consent
+    cloud_no_consent = c.post("/api/admin/routes", headers=W, json={
+        "task": "insights", "mode": "custom", "provider": "custom",
+        "base_url": "https://api.example.com/v1", "model": "strong-model", "consent": False,
+    })
+    assert cloud_no_consent.status_code == 400 or cloud_no_consent.json().get("code") == "consent_required"
+
+    # List & test models on same endpoint, then save dedicated insights model
+    m_res = c.post("/api/admin/routes/models", headers=W, json={
+        "task": "insights", "mode": "same_endpoint",
+    })
+    assert m_res.status_code == 200 and m_res.json()["models"] == ["model-a", "model-b"]
+    t_res = c.post("/api/admin/routes/test", headers=W, json={
+        "task": "insights", "mode": "same_endpoint", "model": "model-b",
+    })
+    assert t_res.status_code == 200 and t_res.json()["ok"] is True
+
+    r_save = c.post("/api/admin/routes", headers=W, json={
+        "task": "insights", "mode": "same_endpoint", "model": "model-b",
+    })
+    assert r_save.status_code == 200, r_save.text
+    assert r_save.json()["routes"]["insights"]["model"] == "model-b"
+    assert r_save.json()["routes"]["insights"]["shared"] is False
+    assert r_save.json()["routes"]["insights"]["same_endpoint"] is True
+    assert rt.insights_chat.model == "model-b"
+
+    # Reset back to default
+    r_reset = c.post("/api/admin/routes", headers=W, json={"task": "insights", "mode": "default"})
+    assert r_reset.status_code == 200 and r_reset.json()["routes"]["insights"]["shared"] is True
+
+    # Overview metadata + manual refresh endpoint
+    rt.insights_chat = _FakeLLM('{"insights": []}')
+    ov = c.get("/api/admin/insights?view=overview&limit=3")
+    assert ov.status_code == 200 and ov.json()["interval_hours"] == 3
+    rf = c.post("/api/admin/insights/refresh", headers=W, json={})
+    assert rf.status_code == 200 and rf.json()["ok"] is True
+
+    # Auto-decide endpoint works cleanly on empty queue
+    rt.chat = _FakeLLM('{"decisions": []}')
+    if rt.context_organizer is not None:
+        rt.context_organizer.chat = rt.chat
+    ad = c.post("/api/admin/context/review/auto_decide", headers=W, json={"limit": 30})
+    assert ad.status_code == 200 and ad.json()["ok"] is True and ad.json()["processed"] == 0

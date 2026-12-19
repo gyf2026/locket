@@ -195,6 +195,16 @@ export interface LlmPreset {
   consented: boolean;
 }
 
+export interface HostHardwareInfo {
+  cpu_cores: number;
+  ram_gb: number;
+  gpu_name: string;
+  gpu_vram_gb: number;
+  cuda_available: boolean;
+  apple_silicon: boolean;
+  platform: string;
+}
+
 export interface AsrModelInfo {
   name: string;
   label: string;
@@ -205,6 +215,14 @@ export interface AsrModelInfo {
   recommended?: boolean;
   summary?: string;
   languages?: string;
+  min_ram_gb?: number;
+  recommended_vram_gb?: number;
+  gpu_recommended?: boolean;
+  requirements?: string;
+  runtime?: string;
+  fit?: "good" | "slow" | "heavy" | string;
+  target_device?: "cuda" | "cpu" | string;
+  fit_notice?: string;
   official_url?: string;
   mirror_url?: string;
 }
@@ -239,6 +257,8 @@ export interface SettingsResponse {
     model: string;
     language: string;
     models: AsrModelInfo[];
+    hardware?: HostHardwareInfo;
+    active_device?: "cuda" | "cpu" | string | null;
     downloads: Record<string, AsrDownloadStatus>;
     pending: string | null;
     mirror: string;
@@ -272,7 +292,17 @@ export interface SettingsResponse {
     default: string;
   };
   tts: { provider: string; cloud_host: string };
-  speaker: { enabled: boolean; threshold: number; enrolled: boolean };
+  speaker: {
+    enabled: boolean;
+    threshold: number;
+    enrolled: boolean;
+    active_model_id?: string;
+    active_model_name?: string;
+    models?: SpeakerModelInfo[];
+    segmentation_enabled?: boolean;
+    segmentation_ready?: boolean;
+    model_state?: string;
+  };
   search: { semantic: boolean; min_score: number };
   general: {
     timezone: string;
@@ -656,12 +686,26 @@ export interface AccessStatus {
   restart_needed: string[];
 }
 
+export interface SpeakerModelInfo {
+  id: string;
+  label: string;
+  size_mb: number;
+  dim: number;
+  recommended: boolean;
+  summary: string;
+  languages: string;
+  downloaded: boolean;
+  active: boolean;
+}
+
 export interface VoiceSample {
   id: number;
   label: string;
   created_at: string;
   person: string;
   source: string;
+  model?: string;
+  compatible?: boolean;
 }
 
 export interface VoiceRecording {
@@ -694,6 +738,8 @@ export interface VoiceStatus {
   enrolled: boolean;
   created_at: string | null;
   samples: VoiceSample[];
+  compatible_samples?: number;
+  total_samples?: number;
   devices: string[];
   device_items?: VoiceDeviceItem[];
   active_captures: Record<string, string>;
@@ -705,6 +751,12 @@ export interface VoiceStatus {
   enabled: boolean;
   enroll_command: string;
   min_seconds: number;
+  active_model_id?: string;
+  active_model_name?: string;
+  models?: SpeakerModelInfo[];
+  segmentation_enabled?: boolean;
+  segmentation_ready?: boolean;
+  model_state?: string;
 }
 
 export interface OrganizeStatus {
@@ -1078,9 +1130,17 @@ export interface InsightEvidenceRef {
   digest?: string;
 }
 
+export interface InsightEvidencePreview {
+  kind: string;
+  id: string | number;
+  label: string;
+  text: string;
+}
+
 export interface InsightItem {
   id: string;
   kind: string;
+  category?: "connection" | "risk" | "opportunity" | "pattern" | string;
   topic_key: string;
   entity_id: number | null;
   summary: string;
@@ -1090,6 +1150,8 @@ export interface InsightItem {
   confidence: number | null;
   evidence_json?: string | InsightEvidenceRef[];
   evidence?: InsightEvidenceRef[];
+  evidence_preview?: InsightEvidencePreview[];
+  evidence_count?: number;
   reason?: string;
   suppressed_until?: string | null;
   created_at: string;
@@ -1098,7 +1160,13 @@ export interface InsightItem {
 
 export interface InsightsResponse {
   items: InsightItem[];
+  count?: number;
+  total?: number;
+  next_offset?: number | null;
   available?: boolean;
+  last_analyzed_at?: string | null;
+  interval_hours?: number;
+  model?: string;
 }
 
 export interface SessionInfo {
@@ -1246,6 +1314,21 @@ export interface FeaturePrepareJob {
   cancel_requested?: boolean;
 }
 
+export interface RouteInfo {
+  configured: boolean;
+  local: boolean;
+  host: string;
+  model: string;
+  shared?: boolean;
+  provider?: string;
+  base_url?: string;
+  consent?: boolean;
+  same_endpoint?: boolean;
+  has_key?: boolean;
+  context_window?: number;
+  output_tokens?: number;
+}
+
 export interface FeatureState {
   scenes: string[];
   enabled: string[];
@@ -1256,8 +1339,8 @@ export interface FeatureState {
   requires?: Record<string, string[]>;
   devices: Array<{ id: string; name: string }>;
   components: Record<string, FeatureComponentState>;
-  routes: Record<string, { configured: boolean; local: boolean; host: string; model: string }>;
-  desired_routes?: Record<string, { configured: boolean; local: boolean; host: string; model: string }>;
+  routes: Record<string, RouteInfo>;
+  desired_routes?: Record<string, RouteInfo>;
   effective_scenes?: string[];
   restart_required?: boolean;
   settings_version?: string;
