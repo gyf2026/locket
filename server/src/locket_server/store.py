@@ -634,6 +634,19 @@ class Store:
         ).fetchone()
         if not migrated and version == SCHEMA_VERSION and has_memories and has_mcp_bindings:
             # 已处于当前 schema 版本：跳过全量 DDL 与 tokens 更新，避免只读/多进程启动抢写锁。
+            # 基础 schema 后加的运行队列表也要在这里幂等补齐。旧版本曾
+            # 在不提升 user_version 的情况下发布过该表，直接跳过 DDL 会
+            # 让已有数据库在启动 flush_upload_queue 时崩溃。
+            with self._tx() as c:
+                c.execute("""CREATE TABLE IF NOT EXISTS audio_transcription_queue (
+                    audio_id INTEGER PRIMARY KEY REFERENCES audio(id) ON DELETE CASCADE,
+                    source_id INTEGER NOT NULL REFERENCES sources(id),
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT NOT NULL,
+                    queued_at TEXT NOT NULL
+                )""")
+                c.execute("""CREATE INDEX IF NOT EXISTS audio_transcription_queue_source
+                    ON audio_transcription_queue(source_id, started_at, audio_id)""")
             has_perf_idx = self._conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'input_audit_resource_action'"
             ).fetchone()

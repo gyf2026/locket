@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.41] - 2026-12-20
+
+- Repaired current-schema databases that were missing the upload transcription queue table, preventing backend startup failures after upgrade.
+
 ## [1.7.40] - 2026-12-20
 
 - Improved speaker labeling by embedding up to 20 seconds of non-overlapping audio per diarized speaker, while retaining the original diarization intervals for word attribution.

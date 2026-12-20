@@ -63,6 +63,26 @@ def test_migration_from_v17_backfills_receipt_times(tmp_path: Path) -> None:
         migrated.close()
 
 
+def test_current_schema_repairs_missing_upload_queue(tmp_path: Path) -> None:
+    db = tmp_path / "db.sqlite3"
+    audio_dir = tmp_path / "audio"
+    initial = Store(db, audio_dir)
+    initial.close()
+
+    conn = sqlite3.connect(db)
+    conn.execute("DROP TABLE audio_transcription_queue")
+    conn.commit()
+    conn.close()
+
+    repaired = Store(db, audio_dir)
+    try:
+        assert repaired._query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'audio_transcription_queue'"
+        )
+    finally:
+        repaired.close()
+
+
 # --- 1.2 表、来源、检索 ---
 
 
