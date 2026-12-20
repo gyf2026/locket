@@ -91,10 +91,10 @@ function AppShell() {
     setTokenRevision((n) => n + 1);
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
     clearAskHistory();
     clearAdminToken();
-    void apiPost("/api/admin/session/logout", {}).catch(() => {});
+    await apiPost("/api/admin/session/logout", {}).catch(() => {});
     setNeedsToken(false);
     setTokenRevision((n) => n + 1);
   };

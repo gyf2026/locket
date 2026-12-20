@@ -78,4 +78,4 @@ def match_batch(labeler: SpeakerLabeler, audio_hours: int, limit: int = 16) -> b
             store._set_job_tx(c, job.name, utcnow(), str(rows[-1]["id"] - 1))
             return False
         c.execute("DELETE FROM jobs WHERE name=?", (job.name,))
-        return bool(store.summary_refresh_count())
+    return bool(store.summary_refresh_count())

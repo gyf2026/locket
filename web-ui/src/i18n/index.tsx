@@ -1,9 +1,22 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { errorText, LANG_KEY, tb as translateBackend, type Lang } from "./backend";
 import { detectLang } from "../lib/lang";
-import { UI_DICT } from "./zh_en";
 
 export type { Lang } from "./backend";
+
+let cachedEnDict: Record<string, string> | null = null;
+let loadingEnDict: Promise<Record<string, string>> | null = null;
+
+export function loadEnDict(): Promise<Record<string, string>> {
+  if (cachedEnDict) return Promise.resolve(cachedEnDict);
+  if (!loadingEnDict) {
+    loadingEnDict = import("./zh_en").then((mod) => {
+      cachedEnDict = mod.UI_DICT;
+      return mod.UI_DICT;
+    });
+  }
+  return loadingEnDict;
+}
 
 function formatMessage(template: string, args: Array<string | number>): string {
   if (!args.length) return template;
@@ -27,6 +40,7 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>(detectLang);
+  const [dictReady, setDictReady] = useState<boolean>(() => cachedEnDict !== null);
 
   const setLang = useCallback((next: Lang) => {
     setLangState(next);
@@ -43,14 +57,24 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+    if (lang === "en" && !cachedEnDict) {
+      let active = true;
+      void loadEnDict().then(() => {
+        if (active) setDictReady(true);
+      });
+      return () => {
+        active = false;
+      };
+    }
   }, [lang]);
 
   const t = useCallback(
     (key: string, ...args: Array<string | number>) => {
-      const resolved = lang === "en" && Object.prototype.hasOwnProperty.call(UI_DICT, key) ? UI_DICT[key] : key;
+      const dict = dictReady ? cachedEnDict : null;
+      const resolved = lang === "en" && dict && Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key;
       return formatMessage(resolved, args);
     },
-    [lang],
+    [lang, dictReady],
   );
 
   const tb = useCallback((text: string) => translateBackend(text, lang), [lang]);

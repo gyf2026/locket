@@ -45,6 +45,18 @@ def _flag(body: dict[str, Any], key: str) -> bool:
     return v is True or str(v).lower() in {"1", "true", "yes"}
 
 
+def _int_ids(body: dict[str, Any], key: str) -> list[int]:
+    raw = body.get(key)
+    if not isinstance(raw, list) or not raw:
+        raise InvalidInput(f"{key} 应为非空整数列表")
+    out: list[int] = []
+    for item in raw:
+        if type(item) is not int or item <= 0:
+            raise InvalidInput(f"{key} 只能包含正整数")
+        out.append(item)
+    return out
+
+
 def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
     c = service.context
 
@@ -95,7 +107,13 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
             p, _need(b, "fact_id"), statement=b.get("statement"), state=b.get("state"), due_at=b.get("due_at"),
             sensitivity=b.get("sensitivity"), reason=str(b.get("reason") or ""), person_name=b.get("person_name"))),
         ("POST", "/context/fact/delete", lambda p, b: c.delete_fact(p, _need(b, "fact_id"))),
-        ("POST", "/context/retry_failed", lambda p, b: c.retry_failed_materials(p, _need(b, "id") if "id" in b else None)),
+        ("POST", "/context/retry_failed", lambda p, b: (
+            c.retry_failed_materials(p, _need(b, "id"), ids=_int_ids(b, "ids"))
+            if (b.get("id") is not None and b.get("ids") is not None)
+            else c.retry_failed_materials(p, ids=_int_ids(b, "ids"))
+            if b.get("ids") is not None
+            else c.retry_failed_materials(p, _need(b, "id") if b.get("id") is not None else None)
+        )),
         ("POST", "/context/entity/alias", lambda p, b: c.confirm_alias(p, _need(b, "entity_id"), str(b.get("alias") or ""))),
         ("POST", "/context/entity/update", lambda p, b: c.update_entity(
             p, _need(b, "entity_id"), name=b.get("name"), attrs=b.get("attrs"))),

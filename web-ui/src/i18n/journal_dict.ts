@@ -874,5 +874,10 @@ export const JOURNAL_UI: Record<string, string> = {
   "会话记录加载失败。": "Could not load records for this session.",
   "决策": "Decision",
   "整理结论": "Summary",
-  "Agent 事务": "Agent activity"
+  "Agent 事务": "Agent activity",
+  "批量重试全部": "Retry all",
+  "批量重试全部（{0}）": "Retry all ({0})",
+  "全选本页": "Select all on page",
+  "重试已选（{0}）": "Retry selected ({0})",
+  "选择材料 #{0}": "Select material #{0}"
 };

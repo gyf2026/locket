@@ -166,14 +166,36 @@ def export_archive(store: Store, cfg: Config, scopes: list[str], since: str = ""
     sections = {}
     if "settings" in scopes:
         sections["settings"] = _settings_export(cfg)
-    with store._tx() as c:
-        if "memories" in scopes:
-            sections["memories"] = _memory_export(c, since, until)
-        if "voiceprints" in scopes:
-            samples = _rows(c, f"SELECT {', '.join(VOICE)}, vector FROM voice_samples ORDER BY id")
-            for sample in samples:
-                sample["vector"] = base64.b64encode(sample["vector"]).decode("ascii")
-            sections["voiceprints"] = samples
+    if "memories" in scopes or "voiceprints" in scopes:
+        from . import db_crypto
+
+        def _dump(c: sqlite3.Connection) -> None:
+            if "memories" in scopes:
+                sections["memories"] = _memory_export(c, since, until)
+            if "voiceprints" in scopes:
+                samples = _rows(c, f"SELECT {', '.join(VOICE)}, vector FROM voice_samples ORDER BY id")
+                for sample in samples:
+                    sample["vector"] = base64.b64encode(sample["vector"]).decode("ascii")
+                sections["voiceprints"] = samples
+
+        if str(store.db_path) != ":memory:" and store.db_path.is_file():
+            # 使用独立只读 WAL 连接导出，避免占用全局写锁。
+            reader = db_crypto.connect(store.db_path, isolation_level=None)
+            try:
+                reader.row_factory = db_crypto.row_factory(reader)
+                reader.execute("PRAGMA busy_timeout = 5000")
+                reader.execute("PRAGMA query_only = ON")
+                reader.execute("BEGIN DEFERRED")
+                try:
+                    _dump(reader)
+                finally:
+                    if reader.in_transaction:
+                        reader.execute("ROLLBACK")
+            finally:
+                reader.close()
+        else:
+            with store._lock:
+                _dump(store._conn)
     return {"format": FORMAT, "version": 1, "sections": sections}
 
 
@@ -366,12 +388,16 @@ def _import_memories(c: sqlite3.Connection, data: dict) -> dict:
 
 
 def import_records(store: Store, sections: dict, scopes: list[str]) -> dict:
+    from . import db_crypto
+
     counts: dict[str, Any] = {}
+    fingerprint = ""
+    if "memories" in scopes:
+        fingerprint = _stable_fingerprint(sections["memories"])
     try:
         with store._tx() as c:
             if "memories" in scopes:
                 data = sections["memories"]
-                fingerprint = _stable_fingerprint(data)
                 if c.execute("SELECT 1 FROM portable_imports WHERE fingerprint=?", (fingerprint,)).fetchone():
                     counts |= {"memories": 0, "segments": 0, "already_imported": True}
                 else:
@@ -379,7 +405,7 @@ def import_records(store: Store, sections: dict, scopes: list[str]) -> dict:
                     c.execute("INSERT INTO portable_imports VALUES (?)", (fingerprint,))
             if "voiceprints" in scopes:
                 counts["voiceprints"] = _import_voice(c, sections["voiceprints"])
-    except (sqlite3.Error, KeyError, TypeError, OverflowError, UnicodeError) as err:
+    except (*db_crypto.DB_ERRORS, KeyError, TypeError, OverflowError, UnicodeError) as err:
         raise ValueError("档案的记录格式或引用无效，数据未写入") from err
     return counts
 

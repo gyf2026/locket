@@ -114,8 +114,22 @@ def test_model_routes_and_probe(cfg, monkeypatch):
     cfg.config_path.write_text('[routes.organize]\nbase_url="https://example.com/v1"\nmodel="m"\n')
     with pytest.raises(ConsentRequired):
         check_consent(load_config())
+    # Cloud fallback without consent is rejected
+    cfg.config_path.write_text(
+        '[llm]\nbase_url="http://localhost:11434/v1"\nmodel="main-m"\n'
+        '[llm.fallback]\nbase_url="https://fb.example.com/v1"\nmodel="fb-m"\n'
+    )
+    with pytest.raises(ConsentRequired):
+        check_consent(load_config())
     cfg.config_path.write_text(
         '[routes.organize]\nbase_url="http://localhost:1234/v1"\nmodel="other"\n'
+        '[routes.organize.fallback]\nbase_url="https://fb.example.com/v1"\nmodel="fb-other"\n'
+    )
+    with pytest.raises(ConsentRequired):
+        check_consent(load_config())
+    cfg.config_path.write_text(
+        '[routes.organize]\nbase_url="http://localhost:1234/v1"\nmodel="other"\n'
+        '[routes.organize.fallback]\nbase_url="http://localhost:1234/v1"\nmodel="other-fb"\n'
         '[routes.insights]\nbase_url="http://localhost:1234/v1"\nmodel="insight-m"\n'
         '[routes.ask]\nbase_url="http://localhost:1234/v1"\nmodel="ask-m"\n'
     )
@@ -124,15 +138,26 @@ def test_model_routes_and_probe(cfg, monkeypatch):
     try:
         assert rt.summarizer.chat is chat and not chat.requests
         assert rt.context_organizer.chat.model == "other"
+        assert rt.context_organizer.chat.fallback.model == "other-fb"
         assert rt.context_organizer.chat is rt.work_organizer.chat
         assert rt.insights_chat.model == "insight-m"
         assert rt.ask_chat.model == "ask-m"
         desc = model_routes.describe(rt.cfg)
+        assert desc["organize"]["fallback"]["configured"] is True
+        assert desc["organize"]["fallback"]["model"] == "other-fb"
+        assert desc["organize"]["fallback"]["same_endpoint"] is True
         assert desc["insights"]["shared"] is False and desc["insights"]["model"] == "insight-m"
+        assert desc["insights"]["fallback"]["configured"] is False
         assert desc["ask"]["shared"] is False and desc["ask"]["model"] == "ask-m"
         assert desc["summary"]["shared"] is True
         assert set(model_routes.probe(chat).values()) == {"verified"}
         assert set(model_routes.probe(FakeChatClient([], fail=True)).values()) == {"unverified"}
+        # Probe unwraps FallbackChatClient and never silently falls back
+        from locket_server.llm import FallbackChatClient
+        fb_good = FakeChatClient(["ok", '{"ok":true}', ChatReply(None, [ToolCall("1", "ping", {})])])
+        wrapped = FallbackChatClient(FakeChatClient([], fail=True), fb_good)
+        assert set(model_routes.probe(wrapped).values()) == {"unverified"}
+        assert not fb_good.requests
     finally:
         rt.store.close()
 

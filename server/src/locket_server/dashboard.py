@@ -32,7 +32,8 @@ def dashboard_router(
             return OWNER
         given = bearer_token(request.headers.get("authorization")) or token
         require_token = getattr(request.app.state, "require_access_token", lambda: False)()
-        if not require_token and not given and request.url.hostname in {"localhost", "127.0.0.1", "::1"}:
+        has_password = bool(getattr(request.app.state, "password_hash", lambda: "")())
+        if not require_token and not has_password and not given and request.url.hostname in {"localhost", "127.0.0.1", "::1"}:
             if is_local_request(request.client.host if request.client else None, request.headers):
                 return OWNER
         found = store.verify_token(given) if given else None

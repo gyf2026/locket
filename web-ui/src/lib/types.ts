@@ -201,6 +201,32 @@ export interface KeyStatus {
   hint: string;
 }
 
+export interface ExistingEndpointInfo {
+  id: string;
+  label: string;
+  provider: string;
+  base_url: string;
+  host: string;
+  is_local: boolean;
+  consent: boolean;
+  has_key: boolean;
+  key_hint: string;
+}
+
+export interface LlmFallbackConfig {
+  enabled: boolean;
+  provider: string;
+  base_url: string;
+  model: string;
+  host: string;
+  is_local: boolean | null;
+  consent: boolean;
+  key: KeyStatus;
+  same_endpoint: boolean;
+  context_window?: number;
+  output_tokens?: number;
+}
+
 export interface LlmPreset {
   id: string;
   name: string;
@@ -310,6 +336,10 @@ export interface SettingsResponse {
     key: KeyStatus;
     presets: LlmPreset[];
     default: string;
+    context_window?: number;
+    output_tokens?: number;
+    fallback?: LlmFallbackConfig;
+    existing_endpoints?: ExistingEndpointInfo[];
   };
   tts: { provider: string; cloud_host: string };
   speaker: {
@@ -1334,6 +1364,21 @@ export interface FeaturePrepareJob {
   cancel_requested?: boolean;
 }
 
+export interface RouteFallbackInfo {
+  configured: boolean;
+  local: boolean;
+  host: string;
+  model: string;
+  provider?: string;
+  base_url?: string;
+  consent?: boolean;
+  same_endpoint?: boolean;
+  has_key?: boolean;
+  key_hint?: string;
+  context_window?: number;
+  output_tokens?: number;
+}
+
 export interface RouteInfo {
   configured: boolean;
   local: boolean;
@@ -1347,6 +1392,7 @@ export interface RouteInfo {
   has_key?: boolean;
   context_window?: number;
   output_tokens?: number;
+  fallback?: RouteFallbackInfo;
 }
 
 export interface FeatureState {

@@ -107,6 +107,7 @@ try {
         $mirrorRaw = if ($env:LOCKET_MIRROR) { $env:LOCKET_MIRROR.Trim().TrimEnd("/") } else { "" }
         $disableFallback = $mirrorRaw -match "^(none|off|false|0)$"
         if ($mirrorRaw -and -not $disableFallback) {
+            if ($mirrorRaw -notmatch "^https://") { Fail "LOCKET_MIRROR must start with https://" }
             try {
                 Invoke-WebRequest -UseBasicParsing "$mirrorRaw/$archiveUrl" -OutFile $zip
             } catch {
@@ -221,8 +222,9 @@ Write-Host "Locket is installed in $Target"
 $shimDir = Join-Path $HOME ".local\bin"
 New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
 $shimPath = Join-Path $shimDir "locket.cmd"
-$shimContent = "@echo off`r`npushd `"$server`"`r`nif exist `"$server\.venv\Scripts\locket.exe`" (`r`n  `"$server\.venv\Scripts\locket.exe`" %*`r`n) else (`r`n  uv run --no-sync locket %*`r`n)`r`nset `"EXITCODE=%ERRORLEVEL%`"`r`npopd`r`nexit /b %EXITCODE%`r`n"
-[System.IO.File]::WriteAllText($shimPath, $shimContent, [System.Text.Encoding]::ASCII)
+$shimServer = $server -replace "%", "%%"
+$shimContent = "@echo off`r`nchcp 65001 >nul`r`npushd `"$shimServer`"`r`nif exist `"$shimServer\.venv\Scripts\locket.exe`" (`r`n  `"$shimServer\.venv\Scripts\locket.exe`" %*`r`n) else (`r`n  uv run --no-sync locket %*`r`n)`r`nset `"EXITCODE=%ERRORLEVEL%`"`r`npopd`r`nexit /b %EXITCODE%`r`n"
+[System.IO.File]::WriteAllText($shimPath, $shimContent, (New-Object System.Text.UTF8Encoding($false)))
 if ($env:LOCKET_NO_START -ne "1" -and ($env:Path -split ";" -notcontains $shimDir)) {
     Write-Host "Note: add $shimDir to your PATH to run locket from anywhere."
 }

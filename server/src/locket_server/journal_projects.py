@@ -492,19 +492,20 @@ def _preview_side(service: MemoryService, p: Principal, project: dict) -> dict[s
         [*params, project["id"]],
     )
     if project["entity_id"] is not None:
-        rows += service.store._conn.execute(
-            """WITH RECURSIVE project_ids(id) AS (
-                SELECT :entity UNION SELECT e.id FROM ctx_entities e JOIN project_ids ON e.merged_into = project_ids.id
-            ), active_names(entity_id, name) AS (
-                SELECT id, lower(trim(canonical_name)) FROM ctx_entities WHERE kind = 'project' AND status = 'active'
-                UNION
-                SELECT e.id, lower(trim(a.alias)) FROM ctx_aliases a JOIN ctx_entities e ON e.id = a.entity_id
-                WHERE a.confirmed = 1 AND e.kind = 'project' AND e.status = 'active'
-            ), project_names(name) AS (
-                SELECT name FROM active_names GROUP BY name HAVING COUNT(*) = 1 AND MIN(entity_id) = :entity
-            ) """ + _EXPLICIT_REPORTS,
-            {"entity": project["entity_id"], "sensitive": service.context.visibility(p).sensitive},
-        )
+        with service.store._lock:
+            rows += service.store._conn.execute(
+                """WITH RECURSIVE project_ids(id) AS (
+                    SELECT :entity UNION SELECT e.id FROM ctx_entities e JOIN project_ids ON e.merged_into = project_ids.id
+                ), active_names(entity_id, name) AS (
+                    SELECT id, lower(trim(canonical_name)) FROM ctx_entities WHERE kind = 'project' AND status = 'active'
+                    UNION
+                    SELECT e.id, lower(trim(a.alias)) FROM ctx_aliases a JOIN ctx_entities e ON e.id = a.entity_id
+                    WHERE a.confirmed = 1 AND e.kind = 'project' AND e.status = 'active'
+                ), project_names(name) AS (
+                    SELECT name FROM active_names GROUP BY name HAVING COUNT(*) = 1 AND MIN(entity_id) = :entity
+                ) """ + _EXPLICIT_REPORTS,
+                {"entity": project["entity_id"], "sensitive": service.context.visibility(p).sensitive},
+            ).fetchall()
     latest: dict[tuple[str, str, str], sqlite3.Row] = {}
     for row in sorted(
         rows,

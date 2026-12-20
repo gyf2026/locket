@@ -189,8 +189,13 @@ class Pipeline:
         with self._lifecycle:
             self._ensure_worker()
             filename = audio_filename(segment.started_at, source_name)
-            write_wav(self.store.audio_dir / filename, segment.pcm)
-            audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm), voice_source)
+            wav_path = self.store.audio_dir / filename
+            write_wav(wav_path, segment.pcm)
+            try:
+                audio_id = self.store.add_audio(source_id, filename, segment.started_at, duration_s(segment.pcm), voice_source)
+            except BaseException:
+                wav_path.unlink(missing_ok=True)
+                raise
             self._q.put(_Job(source_id, audio_id, segment, listener, source_name, clusters, voice_source))
             return audio_id
 
@@ -843,7 +848,10 @@ class MicSource:
             self.offer(chunks, pcm)
 
         def callback(indata: Any, frames: int, time_info: Any, status: Any) -> None:
-            loop.call_soon_threadsafe(put, bytes(indata))
+            try:
+                loop.call_soon_threadsafe(put, bytes(indata))
+            except RuntimeError:
+                pass
 
         stream = self._sd.RawInputStream(
             samplerate=SAMPLE_RATE,
@@ -898,28 +906,35 @@ def audio_router(ingest: Ingest, store: Store, enabled: Callable[[], bool] = lam
         source = principal.name
         session = ingest.open(source, "device", voice_source=source)
         loop = asyncio.get_running_loop()
+        send_lock = asyncio.Lock()
         outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         session.notify = lambda msg: loop.call_soon_threadsafe(outbox.put_nowait, msg)
-        sender = asyncio.create_task(_send_loop(ws, outbox))
+        sender = asyncio.create_task(_send_loop(ws, outbox, send_lock))
         try:
             ready = {"type": "ready", "source": source}
-            await ws.send_json({**ready, "paused": True} if session.state.paused else ready)
-            if session.state.paused:
-                await ws.send_json({"type": "pause", "on": True})
+            async with send_lock:
+                await ws.send_json({**ready, "paused": True} if session.state.paused else ready)
+                if session.state.paused:
+                    await ws.send_json({"type": "pause", "on": True})
             assert token is not None
-            await _receive_loop(ws, session, store, token, enabled)
+            await _receive_loop(ws, session, store, token, enabled, send_lock)
         finally:
             sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
             session.notify = None
             session.close()
     return router
 
 
-async def _send_loop(ws: WebSocket, outbox: "asyncio.Queue[dict[str, Any]]") -> None:
+async def _send_loop(
+    ws: WebSocket, outbox: "asyncio.Queue[dict[str, Any]]", send_lock: asyncio.Lock,
+) -> None:
     """把服务端要通知客户端的消息(暂停状态)发出去。"""
     try:
         while True:
-            await ws.send_json(await outbox.get())
+            msg = await outbox.get()
+            async with send_lock:
+                await ws.send_json(msg)
     except (asyncio.CancelledError, RuntimeError):
         return
 
@@ -941,6 +956,7 @@ async def _recording_token(ws: WebSocket) -> str | None:
 
 async def _receive_loop(
     ws: WebSocket, session: SourceSession, store: Store, token: str, enabled: Callable[[], bool],
+    send_lock: asyncio.Lock,
 ) -> None:
     loop = asyncio.get_running_loop()
     next_check = loop.time() + 1
@@ -970,7 +986,8 @@ async def _receive_loop(
         elif msg.get("text") is not None:
             reply = _control(session, msg["text"])
             if reply is not None:
-                await ws.send_json(reply)
+                async with send_lock:
+                    await ws.send_json(reply)
 
 
 def _control(session: SourceSession, text: str) -> dict[str, Any] | None:

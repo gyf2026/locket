@@ -33,6 +33,16 @@ import { navigateTo, type ParsedRoute } from "../router";
 import { useConsole } from "./ConsoleContext";
 import { ConsoleLoadError } from "./ConsoleLoadError";
 import { ContextRulesEditor } from "./ContextRulesEditor";
+import {
+  buildFallbackPayload,
+  CURRENT_ENDPOINT_ID,
+  FallbackConfigSection,
+  initFallbackDraft,
+  isLikelyLocalUrl,
+  resolveFallbackDraft,
+  type CurrentEndpointOption,
+  type FallbackDraft,
+} from "./FallbackConfigSection";
 import { LlmConfigForm } from "./LlmConfigForm";
 import { MemoryRulesEditor } from "./MemoryRulesEditor";
 import { modeBadge, useConsoleAction } from "./consoleHelpers";
@@ -605,15 +615,100 @@ function RouteRowEditor({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [fallbackDraft, setFallbackDraft] = useState<FallbackDraft>(() =>
+    initFallbackDraft(
+      initialMode === "default" ? null : routeInfo.fallback,
+      settings.llm.existing_endpoints ?? [],
+      settings.llm.provider || "custom",
+    ),
+  );
 
   const presets = settings.llm.presets ?? [];
   const currentPreset = presets.find((p) => p.id === provider);
   const isLocalCustom =
     mode === "custom" &&
     (provider === "custom"
-      ? /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(baseUrl.trim())
+      ? /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|host\.docker\.internal|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(baseUrl.trim())
       : Boolean(currentPreset?.local));
   const needsConsent = mode === "custom" && !isLocalCustom;
+
+  const routeCurrentEndpoint: CurrentEndpointOption | null = (() => {
+    if (mode === "same_endpoint") {
+      if (!settings.llm.enabled) return null;
+      const preset = presets.find((p) => p.id === settings.llm.provider);
+      return {
+        provider: settings.llm.provider,
+        providerLabel: preset?.name || settings.llm.provider || t("自定义"),
+        baseUrl: settings.llm.base_url,
+        isLocal: Boolean(settings.llm.is_local),
+        consent: Boolean(settings.llm.is_local || settings.llm.consent),
+        hasKey: Boolean(settings.llm.key.set),
+        keyHint: settings.llm.key.hint,
+        label: t("当前路由接入点（同默认端点）"),
+      };
+    }
+    if (mode === "custom") {
+      const url = provider === "custom" ? baseUrl.trim() : (currentPreset?.base_url || "");
+      if (!url && provider === "custom") return null;
+      return {
+        provider,
+        providerLabel: currentPreset?.name || provider || t("自定义"),
+        baseUrl: url,
+        isLocal: isLocalCustom,
+        consent: Boolean(isLocalCustom || consent),
+        hasKey: Boolean(apiKey.trim() || currentPreset?.key?.set || (routeInfo.has_key && routeInfo.provider === provider)),
+        keyHint: apiKey.trim() ? "" : (currentPreset?.key?.hint || ""),
+        label: t("当前路由接入点（{0}）", tb(currentPreset?.name || provider)),
+      };
+    }
+    return null;
+  })();
+
+  const buildFallbackRouteProbePayload = (draft: FallbackDraft) => {
+    if (draft.reuseExisting) {
+      if (draft.reuseTarget === CURRENT_ENDPOINT_ID) {
+        return {
+          task,
+          mode,
+          provider: mode === "custom" ? provider : "",
+          base_url: mode === "custom" && provider === "custom" ? (baseUrl.trim() || null) : null,
+          api_key: mode === "custom" && apiKey.trim() ? apiKey.trim() : null,
+          fallback: false,
+        };
+      }
+      return {
+        task,
+        mode: "custom",
+        provider: "",
+        base_url: null,
+        api_key: null,
+        reuse_endpoint: draft.reuseTarget,
+        fallback: true,
+      };
+    }
+    return {
+      task,
+      mode: "custom",
+      provider: draft.provider || "custom",
+      base_url: draft.provider === "custom" ? (draft.baseUrl.trim() || null) : null,
+      api_key: draft.apiKey.trim() ? draft.apiKey.trim() : null,
+      fallback: true,
+    };
+  };
+
+  const handleLoadFallbackModels = async (draft: FallbackDraft) => {
+    return apiPost<{ models: string[]; suggested?: string }>(
+      "/api/admin/routes/models",
+      buildFallbackRouteProbePayload(draft),
+    );
+  };
+
+  const handleTestFallbackModel = async (draft: FallbackDraft) => {
+    return apiPost<{ reply?: string }>("/api/admin/routes/test", {
+      ...buildFallbackRouteProbePayload(draft),
+      model: draft.model.trim(),
+    });
+  };
 
   const filteredModels = filter.trim()
     ? models.filter((m) => m.toLowerCase().includes(filter.trim().toLowerCase()))
@@ -682,6 +777,33 @@ function RouteRowEditor({
       setMsg(t("请先勾选允许向该云端端点发送本模块数据"));
       return;
     }
+    const existingList = settings.llm.existing_endpoints ?? [];
+    const effectiveFallback = resolveFallbackDraft(fallbackDraft, routeCurrentEndpoint, existingList);
+    if (mode !== "default" && effectiveFallback.enabled) {
+      if (!effectiveFallback.model.trim()) {
+        setMsg(t("请输入备用模型名称"));
+        return;
+      }
+      const reusingCurrent =
+        effectiveFallback.reuseExisting && effectiveFallback.reuseTarget === CURRENT_ENDPOINT_ID;
+      const reusingOther = effectiveFallback.reuseExisting && !reusingCurrent
+        ? existingList.find((e) => e.id === effectiveFallback.reuseTarget)
+        : undefined;
+      const fbPreset = presets.find((p) => p.id === effectiveFallback.provider);
+      const fbLocal = reusingCurrent
+        ? Boolean(routeCurrentEndpoint?.isLocal)
+        : reusingOther
+          ? reusingOther.is_local
+          : effectiveFallback.provider === "custom"
+            ? isLikelyLocalUrl(effectiveFallback.baseUrl)
+            : Boolean(fbPreset?.local);
+      const fbNeedsConsent =
+        !fbLocal && !reusingCurrent && !(reusingOther && reusingOther.consent);
+      if (fbNeedsConsent && !effectiveFallback.consent) {
+        setMsg(t("请先勾选允许向该云端备用端点发送数据"));
+        return;
+      }
+    }
     setSaving(true);
     setMsg("");
     try {
@@ -699,6 +821,7 @@ function RouteRowEditor({
             consent: mode === "custom" ? consent : false,
             context_window: cw,
             output_tokens: ot,
+            fallback: mode === "default" ? null : buildFallbackPayload(effectiveFallback),
           }),
         t("路由配置已保存并立即生效"),
       );
@@ -737,6 +860,12 @@ function RouteRowEditor({
           </Button>
         ))}
       </div>
+
+      {mode === "default" && settings.llm.fallback?.enabled && (
+        <p className="m-0 text-[var(--text-muted)]">
+          {t("当前同时继承默认备用模型：{0}。切换到「同默认端点换模型」或「独立端点与模型」可单独配置。", settings.llm.fallback.model)}
+        </p>
+      )}
 
       {mode === "same_endpoint" && !settings.llm.enabled && (
         <p className="m-0 text-[var(--warn-fg)]">{t("请先配置默认记忆整理模型")}</p>
@@ -870,6 +999,22 @@ function RouteRowEditor({
           />
           <span>{t("允许向该云端端点发送本模块数据")}</span>
         </label>
+      )}
+
+      {mode !== "default" && (
+        <FallbackConfigSection
+          compact
+          presets={presets}
+          existingEndpoints={settings.llm.existing_endpoints ?? []}
+          currentEndpoint={routeCurrentEndpoint}
+          savedFallback={routeInfo.shared === false ? routeInfo.fallback : null}
+          primaryModels={models}
+          value={fallbackDraft}
+          onChange={setFallbackDraft}
+          onLoadModels={handleLoadFallbackModels}
+          onTestModel={handleTestFallbackModel}
+          disabled={saving || testing}
+        />
       )}
 
       {msg && <p className="m-0 text-xs text-[var(--text-muted)]">{msg}</p>}
@@ -1047,7 +1192,9 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
         }
         subtitle={
           settings.llm.enabled
-            ? `${tb(settings.llm.provider)} · ${settings.llm.model} · ${settings.llm.base_url || t("默认地址")}`
+            ? `${tb(settings.llm.provider)} · ${settings.llm.model} · ${settings.llm.base_url || t("默认地址")}${
+                settings.llm.fallback?.enabled ? ` · ${t("备用")}: ${settings.llm.fallback.model}` : ""
+              }`
             : t("尚未启用推理模型。选择本机或兼容服务端点后测试并启用。")
         }
       >
@@ -1074,7 +1221,12 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
               <div className="flex flex-wrap items-center gap-3">
                 {insightsRoute?.configured && (
-                  <span className="font-mono">{t("当前模型：{0}", insightsRoute.model)}</span>
+                  <span className="font-mono">
+                    {t("当前模型：{0}", insightsRoute.model)}
+                    {insightsRoute.fallback?.configured
+                      ? ` · ${t("备用")}: ${insightsRoute.fallback.model}`
+                      : ""}
+                  </span>
                 )}
                 <span>
                   {lastAnalyzedAt
@@ -1138,6 +1290,9 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
                                   .filter(Boolean)
                                   .join(" · ")
                               : t("未配置")}
+                            {routeInfo.fallback?.configured
+                              ? ` · ${t("备用")}: ${routeInfo.fallback.model}`
+                              : ""}
                           </span>
                           {isOwner && (
                             <Button
@@ -1157,7 +1312,10 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
                           routeInfo={routeInfo}
                           settings={settings}
                           live={live}
-                          onSaved={(next) => setFeatures(next)}
+                          onSaved={(next) => {
+                            setFeatures(next);
+                            void loadData();
+                          }}
                           onClose={() => setEditingTask(null)}
                         />
                       )}

@@ -16,7 +16,7 @@ services:
     container_name: locket
     restart: unless-stopped
     ports:
-      - "8765:8765"            # 看板、MCP HTTP、设备 WebSocket
+      - "127.0.0.1:8765:8765"  # 默认仅本机访问；如需局域网访问可改为 "8765:8765"
     volumes:
       - locket-data:/data      # 不要改成宿主机目录:Mac/Windows 上 SQLite 的文件锁不可靠
     env_file:

@@ -101,6 +101,10 @@ else
     *) DISABLE_FALLBACK=0 ;;
   esac
   if [ -n "$MIRROR" ]; then
+    case "$MIRROR" in
+      https://*) ;;
+      *) fail "LOCKET_MIRROR 必须使用 https://" "LOCKET_MIRROR must start with https://" ;;
+    esac
     curl -fsSL "${MIRROR}/${ARCHIVE_URL}" -o "$tmp/locket.tar.gz" ||
       curl -fsSL "$ARCHIVE_URL" -o "$tmp/locket.tar.gz" ||
       fail "下载失败,请检查网络" "download failed, check your network"
@@ -114,6 +118,17 @@ else
         fail "下载失败,请检查网络" "download failed, check your network"
     }
   fi
+fi
+if [ -n "${LOCKET_SHA256:-}" ]; then
+  expected_sha="$(printf '%s' "$LOCKET_SHA256" | tr '[:upper:]' '[:lower:]')"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual_sha="$(sha256sum "$tmp/locket.tar.gz" | awk '{ print tolower($1) }')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual_sha="$(shasum -a 256 "$tmp/locket.tar.gz" | awk '{ print tolower($1) }')"
+  else
+    fail "缺少 sha256sum 或 shasum，无法校验压缩包" "sha256sum or shasum is required to verify LOCKET_SHA256"
+  fi
+  [ "$actual_sha" = "$expected_sha" ] || fail "压缩包 SHA-256 校验失败" "archive SHA-256 checksum mismatch"
 fi
 mkdir "$tmp/src"
 tar -xzf "$tmp/locket.tar.gz" -C "$tmp/src"
@@ -190,7 +205,7 @@ fi
 
 if is_zh && ! grep -q '^HF_ENDPOINT=' .env 2>/dev/null; then
   if ask "使用国内镜像 hf-mirror.com 下载语音识别和检索模型?[Y/n]" "Download models from the hf-mirror.com mirror? [Y/n]" y; then
-    printf 'HF_ENDPOINT=https://hf-mirror.com\n' >>.env
+    (umask 077; printf 'HF_ENDPOINT=https://hf-mirror.com\n' >>.env)
     chmod 600 .env
   fi
 fi
@@ -207,12 +222,17 @@ say "Locket 已安装到 $TARGET" "Locket is installed in $TARGET"
 
 # ---- 全局命令入口 (~/.local/bin/locket) ----
 
+sh_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
 mkdir -p "$HOME/.local/bin"
+server_q="$(sh_quote "$TARGET/server")"
+bin_q="$(sh_quote "$TARGET/server/.venv/bin/locket")"
 cat >"$HOME/.local/bin/locket" <<EOF
 #!/bin/sh
-cd "$TARGET/server" || exit 1
-if [ -x "$TARGET/server/.venv/bin/locket" ]; then
-  exec "$TARGET/server/.venv/bin/locket" "\$@"
+cd $server_q || exit 1
+if [ -x $bin_q ]; then
+  exec $bin_q "\$@"
 fi
 exec uv run --no-sync locket "\$@"
 EOF

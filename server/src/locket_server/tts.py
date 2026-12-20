@@ -152,7 +152,18 @@ class CloudTTS:
 
         self.endpoint = endpoint
         self.voice = voice or "alloy"
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=60)
+
+    def close(self) -> None:
+        if self._owns_client:
+            try:
+                self._client.close()
+            except Exception:
+                pass
+
+    def release(self) -> None:
+        self.close()
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
         key = self.endpoint.api_key()

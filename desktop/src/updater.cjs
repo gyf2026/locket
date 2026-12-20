@@ -579,21 +579,23 @@ async function applyAsarUpdate({
       `PID=${Number(pid)}`,
       "i=0",
       'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.5; i=$((i+1)); done',
-      `NEW_ASAR=${JSON.stringify(assetPath)}`,
-      `STAGE_ASAR=${JSON.stringify(stageAsar)}`,
-      `TARGET_ASAR=${JSON.stringify(targetAsar)}`,
-      `OLD_ASAR=${JSON.stringify(oldAsar)}`,
+      'NEW_ASAR=$1',
+      'STAGE_ASAR=$2',
+      'TARGET_ASAR=$3',
+      'OLD_ASAR=$4',
+      'TEMP_DIR=$5',
+      'EXEC_PATH=$6',
       'rm -f "$STAGE_ASAR" "$OLD_ASAR"',
       'cp "$NEW_ASAR" "$STAGE_ASAR"',
       'chmod 644 "$STAGE_ASAR" 2>/dev/null || true',
       'if [ -e "$TARGET_ASAR" ]; then mv "$TARGET_ASAR" "$OLD_ASAR"; fi',
       'if mv "$STAGE_ASAR" "$TARGET_ASAR"; then rm -f "$OLD_ASAR"; else [ -e "$OLD_ASAR" ] && mv "$OLD_ASAR" "$TARGET_ASAR" || true; rm -f "$STAGE_ASAR"; exit 1; fi',
-      `rm -rf ${JSON.stringify(tempDir)}`,
-      `${JSON.stringify(execPath)} >/dev/null 2>&1 &`,
+      'rm -rf "$TEMP_DIR"',
+      '"$EXEC_PATH" >/dev/null 2>&1 &',
       "",
     ].join("\n");
     await fs.writeFile(scriptPath, script, { mode: 0o700 });
-    await spawnDetached("/bin/sh", [scriptPath]);
+    await spawnDetached("/bin/sh", [scriptPath, assetPath, stageAsar, targetAsar, oldAsar, tempDir, execPath]);
     return { relaunching: true, updateMode: "asar" };
   }
 
@@ -642,28 +644,31 @@ async function applyClientUpdate({
     await execFileAsync("xattr", ["-dr", "com.apple.quarantine", extractedApp]).catch(() => {});
     const scriptPath = path.join(tempDir, "apply-update.sh");
     const appName = path.basename(targetApp);
+    const oldApp = path.join(appDir, `.${appName}.old-${pid}`);
+    const stageApp = path.join(appDir, `.${appName}.new-${pid}`);
     const script = [
       "#!/bin/sh",
       "set -eu",
       `PID=${Number(pid)}`,
       "i=0",
       'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.5; i=$((i+1)); done',
-      `TARGET=${JSON.stringify(targetApp)}`,
-      `NEW_APP=${JSON.stringify(extractedApp)}`,
-      `OLD_APP=${JSON.stringify(path.join(appDir, `.${appName}.old-${pid}`))}`,
-      `STAGE_APP=${JSON.stringify(path.join(appDir, `.${appName}.new-${pid}`))}`,
+      'TARGET=$1',
+      'NEW_APP=$2',
+      'OLD_APP=$3',
+      'STAGE_APP=$4',
+      'TEMP_DIR=$5',
       'trap \'if [ "$?" -ne 0 ] && [ -d "$TARGET" ]; then open "$TARGET" >/dev/null 2>&1 || true; fi\' EXIT',
       'rm -rf "$STAGE_APP" "$OLD_APP"',
       'ditto "$NEW_APP" "$STAGE_APP"',
       'if [ -e "$TARGET" ]; then mv "$TARGET" "$OLD_APP"; fi',
       'if mv "$STAGE_APP" "$TARGET"; then rm -rf "$OLD_APP"; else [ -e "$OLD_APP" ] && mv "$OLD_APP" "$TARGET" || true; rm -rf "$STAGE_APP"; exit 1; fi',
       'xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true',
-      `rm -rf ${JSON.stringify(tempDir)}`,
+      'rm -rf "$TEMP_DIR"',
       'open -a "$TARGET" >/dev/null 2>&1 || open "$TARGET" >/dev/null 2>&1 || true',
       "",
     ].join("\n");
     await fs.writeFile(scriptPath, script, { mode: 0o700 });
-    await spawnDetached("/bin/sh", [scriptPath]);
+    await spawnDetached("/bin/sh", [scriptPath, targetApp, extractedApp, oldApp, stageApp, tempDir]);
     return { relaunching: true };
   }
 
@@ -714,7 +719,7 @@ async function applyClientUpdate({
       "try {",
       "  Get-ChildItem -LiteralPath $appDir -Force | Where-Object { $_.Name -ne 'resources' } | ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination (Join-Path $backupDir $_.Name) -Force }",
       "  if (Test-Path -LiteralPath (Join-Path $appDir 'resources')) { Move-Item -LiteralPath (Join-Path $appDir 'resources') -Destination (Join-Path $backupDir 'resources') -Force }",
-      "  Copy-Item -Path (Join-Path $sourceDir '*') -Destination $appDir -Recurse -Force",
+      "  Get-ChildItem -LiteralPath $sourceDir -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $appDir -Recurse -Force }",
       "} catch {",
       "  Get-ChildItem -LiteralPath $backupDir -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $appDir -Recurse -Force }",
       "  throw",
@@ -749,26 +754,31 @@ async function applyClientUpdate({
     const parentDir = path.dirname(appDir);
     const dirName = path.basename(appDir);
     const scriptPath = path.join(tempDir, "apply-update.sh");
+    const oldDir = path.join(parentDir, `.${dirName}.old-${pid}`);
+    const stageDir = path.join(parentDir, `.${dirName}.new-${pid}`);
+    const targetExe = path.join(appDir, exeName);
     const script = [
       "#!/bin/sh",
       "set -eu",
       `PID=${Number(pid)}`,
       "i=0",
       'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.5; i=$((i+1)); done',
-      `TARGET=${JSON.stringify(appDir)}`,
-      `NEW_DIR=${JSON.stringify(sourceDir)}`,
-      `OLD_DIR=${JSON.stringify(path.join(parentDir, `.${dirName}.old-${pid}`))}`,
-      `STAGE_DIR=${JSON.stringify(path.join(parentDir, `.${dirName}.new-${pid}`))}`,
+      'TARGET=$1',
+      'NEW_DIR=$2',
+      'OLD_DIR=$3',
+      'STAGE_DIR=$4',
+      'TEMP_DIR=$5',
+      'TARGET_EXE=$6',
       'rm -rf "$STAGE_DIR" "$OLD_DIR"',
       'cp -a "$NEW_DIR" "$STAGE_DIR"',
       'if [ -e "$TARGET" ]; then mv "$TARGET" "$OLD_DIR"; fi',
       'if mv "$STAGE_DIR" "$TARGET"; then rm -rf "$OLD_DIR"; else [ -e "$OLD_DIR" ] && mv "$OLD_DIR" "$TARGET" || true; rm -rf "$STAGE_DIR"; exit 1; fi',
-      `rm -rf ${JSON.stringify(tempDir)}`,
-      `${JSON.stringify(path.join(appDir, exeName))} >/dev/null 2>&1 &`,
+      'rm -rf "$TEMP_DIR"',
+      '"$TARGET_EXE" >/dev/null 2>&1 &',
       "",
     ].join("\n");
     await fs.writeFile(scriptPath, script, { mode: 0o700 });
-    await spawnDetached("/bin/sh", [scriptPath]);
+    await spawnDetached("/bin/sh", [scriptPath, appDir, sourceDir, oldDir, stageDir, tempDir, targetExe]);
     return { relaunching: true };
   }
 

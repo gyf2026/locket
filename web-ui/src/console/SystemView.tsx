@@ -296,6 +296,8 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
     }
   }, [applyingUpdate, currentVersion, updateState, operation]);
 
+  const refreshLiveNow = live.refreshNow;
+
   useEffect(() => {
     if (!updateAttempt || !viewActive) return;
     let timer: number;
@@ -350,7 +352,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
         } else if (next.apply.state === "idle" && result === "hot") {
           finish();
           toast(next.apply.message || t("已完成增量热更新（无需重启）"));
-          void live.refreshNow();
+          void refreshLiveNow();
           if (next.last_diff?.categories?.includes("web")) {
             window.location.reload();
           }
@@ -358,7 +360,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           window.location.reload();
         } else {
           finish();
-          void live.refreshNow();
+          void refreshLiveNow();
           const message = t("未能核实本次更新或回退。当前版本 v{0}，目标版本 v{1}。请检查更新记录。", nextStatus.serve.version, updateAttempt.targetVersion || "?");
           setUpdateOutcomeError(message);
           toast(message, true);
@@ -377,7 +379,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
       window.clearTimeout(timer);
       controller?.abort();
     };
-  }, [updateAttempt, viewActive, live, t, tb, toast]);
+  }, [updateAttempt, viewActive, refreshLiveNow, t, tb, toast]);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);

@@ -65,7 +65,7 @@ def restore_snapshot(snapshot: Path, destination: Path) -> Path:
                     c.execute("DELETE FROM input_grants")
                     c.execute("UPDATE input_tasks SET state='queued',deadline=0,lease=NULL,attempts=0"
                               " WHERE state='running'")
-        except (sqlite3.Error, RuntimeError) as error:
+        except (*db_crypto.DB_ERRORS, RuntimeError) as error:
             raise ValueError("无法读取或迁移 Locket 备份，请确认文件完整且版本受支持") from error
 
         try:

@@ -8,6 +8,16 @@ import { useI18n } from "../i18n";
 import { apiPost, getAdminToken, makeRequestGuard } from "../lib/api";
 import type { LlmPreset, SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
+import {
+  buildFallbackPayload,
+  CURRENT_ENDPOINT_ID,
+  FallbackConfigSection,
+  initFallbackDraft,
+  isLikelyLocalUrl,
+  resolveFallbackDraft,
+  type CurrentEndpointOption,
+  type FallbackDraft,
+} from "./FallbackConfigSection";
 import { useConsoleAction } from "./consoleHelpers";
 
 export interface LlmConfigFormProps {
@@ -62,6 +72,43 @@ export function LlmConfigForm({
   const [oauthBusy, setOauthBusy] = useState(false);
   const [modelsGuard] = useState(() => makeRequestGuard());
   const [testGuard] = useState(() => makeRequestGuard());
+  const [ctxWindow, setCtxWindow] = useState(() => String(settings.llm.context_window ?? 0));
+  const [outTokens, setOutTokens] = useState(() => String(settings.llm.output_tokens ?? 0));
+  const [fallbackDraft, setFallbackDraft] = useState<FallbackDraft>(() =>
+    initFallbackDraft(
+      settings.llm.fallback,
+      settings.llm.existing_endpoints ?? [],
+      settings.llm.provider || "custom",
+    ),
+  );
+
+  useEffect(() => {
+    setCtxWindow(String(settings.llm.context_window ?? 0));
+    setOutTokens(String(settings.llm.output_tokens ?? 0));
+  }, [settings.llm.context_window, settings.llm.output_tokens]);
+
+  // Sync fallback draft when settings reload from server.
+  useEffect(() => {
+    setFallbackDraft(
+      initFallbackDraft(
+        settings.llm.fallback,
+        settings.llm.existing_endpoints ?? [],
+        settings.llm.provider || "custom",
+      ),
+    );
+  }, [
+    settings.llm.provider,
+    settings.llm.existing_endpoints,
+    settings.llm.fallback?.enabled,
+    settings.llm.fallback?.provider,
+    settings.llm.fallback?.base_url,
+    settings.llm.fallback?.model,
+    settings.llm.fallback?.same_endpoint,
+    settings.llm.fallback?.consent,
+  ]);
+
+  const primaryIsLocal =
+    currentPreset?.id === "custom" ? isLikelyLocalUrl(baseUrlInput) : Boolean(currentPreset?.local);
 
   // 每次渲染都读一次：令牌可能在登录后变化，不能只算一次。
   const isLocalHostNoToken = (() => {
@@ -181,7 +228,7 @@ export function LlmConfigForm({
   };
 
   const handleTest = async () => {
-    if (!currentPreset.local && !consentChecked) {
+    if (!primaryIsLocal && !consentChecked) {
       setStatusMessage(t("请先勾选允许向该服务端点发送测试样例"));
       return;
     }
@@ -209,19 +256,94 @@ export function LlmConfigForm({
     }
   };
 
+  const buildFallbackProbePayload = (draft: FallbackDraft) => {
+    if (draft.reuseExisting) {
+      if (draft.reuseTarget === CURRENT_ENDPOINT_ID) {
+        return { ...buildPayloadBase(), fallback: false };
+      }
+      return { provider: "", base_url: null, api_key: null, reuse_endpoint: draft.reuseTarget, fallback: true };
+    }
+    return {
+      provider: draft.provider || "custom",
+      base_url: draft.provider === "custom" ? draft.baseUrl.trim() || null : null,
+      api_key: draft.apiKey.trim() || null,
+      fallback: true,
+    };
+  };
+
+  const handleLoadFallbackModels = async (draft: FallbackDraft) => {
+    return apiPost<{ models: string[]; suggested?: string }>(
+      "/api/admin/llm/models",
+      buildFallbackProbePayload(draft),
+    );
+  };
+
+  const handleTestFallbackModel = async (draft: FallbackDraft) => {
+    return apiPost<{ reply?: string }>("/api/admin/llm/test", {
+      ...buildFallbackProbePayload(draft),
+      model: draft.model.trim(),
+    });
+  };
+
   const handleSave = async () => {
-    if (!currentPreset.local && !consentChecked) {
+    if (!primaryIsLocal && !consentChecked) {
       setStatusMessage(t("请先勾选允许向该服务端点发送测试样例"));
       return;
     }
+    const existingList = settings.llm.existing_endpoints ?? [];
+    const currentUrl = currentPreset.id === "custom" ? baseUrlInput.trim() : currentPreset.base_url;
+    const currentEp: CurrentEndpointOption | null =
+      !currentUrl && currentPreset.id === "custom"
+        ? null
+        : {
+            provider: currentPreset.id,
+            providerLabel: currentPreset.name,
+            baseUrl: currentUrl,
+            isLocal: primaryIsLocal,
+            consent: Boolean(primaryIsLocal || consentChecked),
+            hasKey: Boolean(apiKeyInput.trim() || currentPreset.key.set),
+            keyHint: apiKeyInput.trim() ? "" : currentPreset.key.hint,
+            label: t("当前主接入点（{0}）", tb(currentPreset.name)),
+          };
+    const effectiveFallback = resolveFallbackDraft(fallbackDraft, currentEp, existingList);
+    if (effectiveFallback.enabled) {
+      if (!effectiveFallback.model.trim()) {
+        setStatusMessage(t("请输入备用模型名称"));
+        return;
+      }
+      const reusingCurrent =
+        effectiveFallback.reuseExisting && effectiveFallback.reuseTarget === CURRENT_ENDPOINT_ID;
+      const reusingOther = effectiveFallback.reuseExisting && !reusingCurrent
+        ? existingList.find((e) => e.id === effectiveFallback.reuseTarget)
+        : undefined;
+      const fbPreset = presets.find((p) => p.id === effectiveFallback.provider);
+      const fbLocal = reusingCurrent
+        ? primaryIsLocal
+        : reusingOther
+          ? reusingOther.is_local
+          : effectiveFallback.provider === "custom"
+            ? isLikelyLocalUrl(effectiveFallback.baseUrl)
+            : Boolean(fbPreset?.local);
+      const fbNeedsConsent =
+        !fbLocal && !reusingCurrent && !(reusingOther && reusingOther.consent);
+      if (fbNeedsConsent && !effectiveFallback.consent) {
+        setStatusMessage(t("请先勾选允许向该云端备用端点发送数据"));
+        return;
+      }
+    }
     setSaving(true);
     try {
+      const cw = Math.max(0, Number.parseInt(ctxWindow, 10) || 0);
+      const ot = Math.max(0, Number.parseInt(outTokens, 10) || 0);
       const res = await act(
         () =>
           apiPost("/api/admin/llm", {
             ...buildPayloadBase(),
             model: modelValue.trim(),
             consent: consentChecked,
+            context_window: cw,
+            output_tokens: ot,
+            fallback: buildFallbackPayload(effectiveFallback),
           }),
         t("已保存,马上生效"),
       );
@@ -487,7 +609,7 @@ export function LlmConfigForm({
           )}
         </div>
 
-        {!currentPreset.local && (
+        {!primaryIsLocal && (
           <CheckboxRow
             checked={consentChecked}
             onChange={setConsentChecked}
@@ -498,6 +620,63 @@ export function LlmConfigForm({
             )}
           />
         )}
+
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-[var(--text-muted)]">
+              {t("上下文窗口（令牌，0 为默认）")}
+            </span>
+            <input
+              type="number"
+              min={0}
+              className="lk-input w-full text-xs"
+              value={ctxWindow}
+              onChange={(e) => setCtxWindow(e.target.value)}
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-[var(--text-muted)]">
+              {t("最大输出（令牌，0 为默认）")}
+            </span>
+            <input
+              type="number"
+              min={0}
+              className="lk-input w-full text-xs"
+              value={outTokens}
+              onChange={(e) => setOutTokens(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <FallbackConfigSection
+          presets={presets}
+          existingEndpoints={settings.llm.existing_endpoints ?? []}
+          currentEndpoint={(() => {
+            const url = currentPreset.id === "custom" ? baseUrlInput.trim() : currentPreset.base_url;
+            if (!url && currentPreset.id === "custom") return null;
+            const ep: CurrentEndpointOption = {
+              provider: currentPreset.id,
+              providerLabel: currentPreset.name,
+              baseUrl: url,
+              isLocal:
+                currentPreset.id === "custom"
+                  ? /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|host\.docker\.internal|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url)
+                  : Boolean(currentPreset.local),
+              consent: Boolean(currentPreset.local || consentChecked),
+              hasKey: Boolean(apiKeyInput.trim() || currentPreset.key.set),
+              keyHint: apiKeyInput.trim() ? "" : currentPreset.key.hint,
+              label: t("当前主接入点（{0}）", tb(currentPreset.name)),
+            };
+            return ep;
+          })()}
+          savedFallback={settings.llm.fallback}
+          primaryModels={availableModels}
+          value={fallbackDraft}
+          onChange={setFallbackDraft}
+          onLoadModels={handleLoadFallbackModels}
+          onTestModel={handleTestFallbackModel}
+          disabled={saving || testing || oauthBusy}
+        />
 
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <Button disabled={testing || saving} onClick={handleTest}>

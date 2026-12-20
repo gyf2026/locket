@@ -141,7 +141,7 @@ if "bytes" in accept_ranges and total > CHUNK_BYTES:
             req = urllib.request.Request(u, headers={"Range": f"bytes={s}-{e}", "User-Agent": UA})
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
-                    if resp.status not in (200, 206):
+                    if resp.status != 206:
                         raise RuntimeError(f"HTTP {resp.status}")
                     buf = bytearray()
                     while len(buf) < expected:
@@ -248,7 +248,7 @@ if [ "${LOCKET_FULL_INSTALL:-}" != "1" ] && [ -n "$EXISTING_APP" ] && [ -f "${EX
     say "检测到已安装客户端，正在检查增量更新…" "Existing installation found, checking incremental update..."
     if download_fast "${BASE_URL}/${MANIFEST_ASSET}" "$MANIFEST" 0 &&
        download_fast "${BASE_URL}/SHA256SUMS.txt" "$SUMS" 0; then
-      REMOTE_ELECTRON="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("runtimeVersion" if d.get("format") in (2, 3) else "electronVersion") or "").strip())' "$MANIFEST" 2>/dev/null || true)"
+      REMOTE_ELECTRON="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); fmt=d.get("format"); ok=(fmt in (1,2,3) or fmt is None) and not d.get("fullUpdateRequired"); print(((d.get("runtimeVersion" if fmt in (2, 3) else "electronVersion") or "").strip()) if ok else "")' "$MANIFEST" 2>/dev/null || true)"
       MANIFEST_SHA="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("asarSha256") or "").strip().lower())' "$MANIFEST" 2>/dev/null || true)"
       if [ -n "$REMOTE_ELECTRON" ] && [ "$REMOTE_ELECTRON" = "$LOCAL_ELECTRON" ]; then
         say "Electron 内核一致（${LOCAL_ELECTRON}），正在秒级增量更新代码包（~150 KB）…" "Runtime matches (${LOCAL_ELECTRON}); downloading incremental code update (~150 KB)..."

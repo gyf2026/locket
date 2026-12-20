@@ -12,7 +12,8 @@ test("Journal renders tagged reports and turns as readable conversation", async 
   });
   t.after(() => vite.close());
   const { TurnReading } = await vite.ssrLoadModule("/src/journal/TurnReading.tsx");
-  const { I18nProvider } = await vite.ssrLoadModule("/src/i18n/index.tsx");
+  const { I18nProvider, loadEnDict } = await vite.ssrLoadModule("/src/i18n/index.tsx");
+  await loadEnDict();
   const render = (body, summary) => renderToStaticMarkup(h(I18nProvider, null, h(TurnReading, { body, summary })));
   const turn = JSON.stringify({ turn: { source: "original", user: "Check build", reply: "Build passed" } });
   for (const lang of ["zh", "en"]) {

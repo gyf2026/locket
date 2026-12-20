@@ -37,6 +37,29 @@ except Exception as _err:  # noqa: BLE001 - 任何导入失败都视为不可用
     _SQLCIPHER_ERROR = f"{type(_err).__name__}: {_err}"
 
 
+def _error_tuple(name: str) -> tuple[type[BaseException], ...]:
+    base = getattr(sqlite3, name)
+    if _SQLCIPHER_AVAILABLE and _sqlcipher is not None:
+        cipher_err = getattr(_sqlcipher, name, None)
+        if isinstance(cipher_err, type) and cipher_err is not base:
+            return (base, cipher_err)
+    return (base,)
+
+
+DB_ERRORS: tuple[type[BaseException], ...] = _error_tuple("Error")
+OPERATIONAL_ERRORS: tuple[type[BaseException], ...] = _error_tuple("OperationalError")
+INTEGRITY_ERRORS: tuple[type[BaseException], ...] = _error_tuple("IntegrityError")
+
+
+def is_storage_error(exc: BaseException) -> bool:
+    """识别 SQLite / SQLCipher 的磁盘满、I/O 错误或只读库异常。"""
+    errname = str(getattr(exc, "sqlite_errorname", "") or "")
+    if errname.startswith(("SQLITE_FULL", "SQLITE_IOERR", "SQLITE_READONLY")):
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("database or disk is full", "disk i/o error", "readonly database"))
+
+
 def sqlcipher_available() -> bool:
     """sqlcipher3 驱动是否可用。"""
     return _SQLCIPHER_AVAILABLE
@@ -155,9 +178,11 @@ def encrypt_database(db_path: Path, data_dir: Path, backup_dir: Path | None = No
     backups = Path(backup_dir) if backup_dir else data_dir / "backups"
     backups.mkdir(parents=True, exist_ok=True)
     backup_path = backups / f"before-encrypt-{db_path.stem}.sqlite3"
-    # 备份明文库:使用 sqlite3 的在线备份 API,保证一致性。
+    # 备份明文库:先 checkpoint 并切回 DELETE 模式，防止加密替换后遗留明文 -wal/-shm 破坏加密库。
     src = sqlite3.connect(str(db_path))
     try:
+        src.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        src.execute("PRAGMA journal_mode = DELETE")
         dst = sqlite3.connect(str(backup_path))
         try:
             src.backup(dst)
@@ -185,6 +210,8 @@ def encrypt_database(db_path: Path, data_dir: Path, backup_dir: Path | None = No
         return {"ok": False, "reason": f"迁移失败: {type(err).__name__}: {err}", **info}
 
     os.replace(tmp_path, db_path)
+    for suffix in ("-wal", "-shm"):
+        db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
     try:
         os.chmod(db_path, 0o600)
     except OSError:

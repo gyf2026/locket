@@ -466,18 +466,18 @@ export async function apiPostStream<T = Record<string, unknown>>(
   if (!reader) return;
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  const emitFrames = (flush: boolean) => {
     let idx = buffer.indexOf("\n\n");
     while (idx !== -1) {
       const frame = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 2);
-      for (const line of frame.split(/\r?\n/)) {
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
         if (!line.startsWith("data:")) continue;
-        const raw = line.slice(5).trim();
-        if (!raw) continue;
+        dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+      const raw = dataLines.join("\n").trim();
+      if (raw) {
         try {
           onEvent(JSON.parse(raw) as T);
         } catch {
@@ -486,5 +486,35 @@ export async function apiPostStream<T = Record<string, unknown>>(
       }
       idx = buffer.indexOf("\n\n");
     }
+    if (flush && buffer.trim()) {
+      const dataLines: string[] = [];
+      for (const line of buffer.split("\n")) {
+        if (!line.startsWith("data:")) continue;
+        dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+      buffer = "";
+      const raw = dataLines.join("\n").trim();
+      if (raw) {
+        try {
+          onEvent(JSON.parse(raw) as T);
+        } catch {
+          // Ignore malformed SSE frame
+        }
+      }
+    }
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer += decoder.decode().replace(/\r\n/g, "\n");
+        emitFrames(true);
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      emitFrames(false);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
   }
 }

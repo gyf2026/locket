@@ -226,6 +226,19 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
             <dd className="m-0 min-w-0 break-all font-mono text-xs self-center text-[var(--text-muted)]">
               {llm.key.set ? llm.key.hint : t("无")}
             </dd>
+            {llm.fallback?.enabled && (
+              <>
+                <dt className="text-[var(--text-muted)]">{t("备用模型")}</dt>
+                <dd className="m-0 min-w-0 break-all font-mono text-xs self-center">
+                  {llm.fallback.model}
+                  <span className="ml-1.5 font-sans text-[var(--text-muted)]">
+                    {llm.fallback.same_endpoint
+                      ? t("（复用主接入点）")
+                      : `· ${llm.fallback.host || llm.fallback.base_url}`}
+                  </span>
+                </dd>
+              </>
+            )}
           </dl>
         ) : (
           <EmptyState

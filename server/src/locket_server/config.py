@@ -40,11 +40,21 @@ DEFAULT_SEGMENTATION_MODEL_URL = (
     "https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx"
 )
 
+_ENDPOINT_DEFAULTS: dict[str, Any] = {
+    "provider": "",
+    "base_url": "",
+    "model": "",
+    "api_key_env": "",
+    "consent": False,
+    "context_window": 0,
+    "output_tokens": 0,
+}
+
 DEFAULTS: dict[str, Any] = {
     "data_dir": "data",
     "timezone": "",
     "features": {"scenes": ["auto"], "enabled": [], "disabled": [], "narrators": [], "insights": True},
-    "routes": {task: {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False, "context_window": 0, "output_tokens": 0}
+    "routes": {task: {**_ENDPOINT_DEFAULTS, "fallback": dict(_ENDPOINT_DEFAULTS)}
                for task in ("ask", "summary", "organize", "dimensions", "insights")},
     "server": {"host": "127.0.0.1", "port": 8765},
     "sources": {
@@ -60,7 +70,7 @@ DEFAULTS: dict[str, Any] = {
         "mirror": "",  # 模型下载源:auto = 按需测速选择, 空 = 自动(或 HF_ENDPOINT), https://hf-mirror.com = 国内镜像
         "cloud": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False},
     },
-    "llm": {"provider": "", "base_url": "", "model": "", "api_key_env": "", "consent": False, "consented": [], "context_window": 0, "output_tokens": 0},
+    "llm": {**_ENDPOINT_DEFAULTS, "consented": [], "fallback": dict(_ENDPOINT_DEFAULTS)},
     "speaker": {
         "enabled": True,
         "threshold": 0.7,
@@ -101,6 +111,7 @@ class Endpoint:
 
     context_window: int = field(default=0, kw_only=True)
     output_tokens: int = field(default=0, kw_only=True)
+    fallback: Endpoint | None = field(default=None, kw_only=True)
 
     @property
     def configured(self) -> bool:
@@ -440,11 +451,11 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         ),
         features=Selection.parse(m["features"]),
         routes={
-            task: Endpoint(
-                **{**raw, "provider": str(raw.get("provider") or infer_provider(str(raw["base_url"])))}
-            )
+            task: _endpoint(primary_raw, {}, fallback=(_endpoint(fb_raw, {}) if any(fb_raw.values()) else None))
             for task, raw in m["routes"].items()
-            if any(raw.values())
+            for fb_raw in (raw.get("fallback") or {},)
+            for primary_raw in ({k: v for k, v in raw.items() if k != "fallback"},)
+            if any(primary_raw.values()) or any(fb_raw.values())
         },
         updates=UpdateConfig(
             check_enabled=bool(m["updates"]["check_enabled"]),
@@ -547,17 +558,24 @@ def public_https_origin(url: str) -> str:
     return f"https://{parsed.netloc.lower()}"
 
 
-def _endpoint(raw: dict[str, Any], presets: dict[str, Any]) -> Endpoint:
+def _endpoint(raw: dict[str, Any], presets: dict[str, Any], *, fallback: Endpoint | None = None) -> Endpoint:
     values = dict(raw)
-    values["provider"] = str(values.get("provider") or infer_provider(str(values["base_url"]), presets))
+    if presets:
+        values["provider"] = str(values.get("provider") or infer_provider(str(values["base_url"]), presets))
+    else:
+        values["provider"] = str(values.get("provider") or infer_provider(str(values["base_url"])))
+    if fallback is not None:
+        return Endpoint(**values, fallback=fallback)
     return Endpoint(**values)
 
 
 def _build_llm(raw: dict[str, Any]) -> LLMConfig:
     values = dict(raw)
     consented = tuple(str(c) for c in values.pop("consented"))
+    fb_raw = values.pop("fallback", None)
+    fb = _endpoint(fb_raw, {}) if isinstance(fb_raw, dict) and any(fb_raw.values()) else None
     values["provider"] = str(values["provider"] or infer_provider(str(values["base_url"])))
-    return LLMConfig(**values, consented=consented)
+    return LLMConfig(**values, consented=consented, fallback=fb)
 
 
 def _build_tts(t: dict[str, Any]) -> TTSConfig:
@@ -591,6 +609,9 @@ def check_consent(cfg: Config) -> None:
     for endpoint in [cfg.llm, *cfg.routes.values()]:
         if any(type(n) is not int or n < 0 for n in (endpoint.context_window, endpoint.output_tokens)):
             raise ValueError("context_window 和 output_tokens 应为非负整数")
+        if endpoint.fallback is not None:
+            if any(type(n) is not int or n < 0 for n in (endpoint.fallback.context_window, endpoint.fallback.output_tokens)):
+                raise ValueError("context_window 和 output_tokens 应为非负整数")
     for task, route in cfg.routes.items():
         if (not all(isinstance(value, str) for value in (route.base_url, route.model, route.api_key_env))
                 or not route.configured or type(route.consent) is not bool
@@ -598,11 +619,30 @@ def check_consent(cfg: Config) -> None:
             raise ValueError(f"routes.{task} 需要完整的 base_url、model 和布尔授权")
         if not route.is_local and not route.consent:
             raise ConsentRequired(f"任务 {task} 将向 {route.host} 发送文本，需要单独确认 consent")
+        if route.fallback is not None:
+            fb = route.fallback
+            if (not all(isinstance(value, str) for value in (fb.base_url, fb.model, fb.api_key_env))
+                    or not fb.configured or type(fb.consent) is not bool
+                    or urlparse(fb.base_url).scheme not in ("http", "https") or not fb.host):
+                raise ValueError(f"routes.{task}.fallback 需要完整的 base_url、model 和布尔授权")
+            if not fb.is_local and not fb.consent:
+                raise ConsentRequired(f"任务 {task} 的备用模型将向 {fb.host} 发送文本，需要单独确认 consent")
     if cfg.llm.enabled and not cfg.llm.is_local and not cfg.llm.consent:
         raise ConsentRequired(
             f"云端 LLM 会把转写文本、摘要和画像发送到 {cfg.llm.host}。确认接受这一隐私风险后,"
             "在配置的 [llm] 中写入 consent = true。"
         )
+    if cfg.llm.fallback is not None:
+        fb = cfg.llm.fallback
+        if (not all(isinstance(value, str) for value in (fb.base_url, fb.model, fb.api_key_env))
+                or not fb.configured or type(fb.consent) is not bool
+                or urlparse(fb.base_url).scheme not in ("http", "https") or not fb.host):
+            raise ValueError("llm.fallback 需要完整的 base_url、model 和布尔授权")
+        if not fb.is_local and not fb.consent:
+            raise ConsentRequired(
+                f"备用 LLM 会把转写文本、摘要和画像发送到 {fb.host}。确认接受这一隐私风险后,"
+                "在配置的 [llm.fallback] 中写入 consent = true。"
+            )
 
 
 def describe_privacy(cfg: Config) -> list[str]:
@@ -626,6 +666,10 @@ def describe_privacy(cfg: Config) -> list[str]:
     else:
         llm = tr(f"LLM: 云端 {cfg.llm.host} ({cfg.llm.model},转写文本会发送到该服务商)",
                  f"LLM: cloud {cfg.llm.host} ({cfg.llm.model}; transcripts are sent to this provider)")
+    if cfg.llm.enabled and cfg.llm.fallback is not None:
+        fb = cfg.llm.fallback
+        fb_scope = tr("本地", "local") if fb.is_local else tr("云端", "cloud")
+        llm += tr(f"；备用: {fb_scope} {fb.host} ({fb.model})", f"; fallback: {fb_scope} {fb.host} ({fb.model})")
     if not cfg.features.narrators:
         tts = tr("TTS: 未启用终端播报", "TTS: terminal narration off")
     elif cfg.tts.provider == "local":
@@ -634,8 +678,13 @@ def describe_privacy(cfg: Config) -> list[str]:
         tts = tr(f"TTS: 本地网络服务 {cfg.tts.cloud.host}", f"TTS: local network service {cfg.tts.cloud.host}")
     else:
         tts = tr(f"TTS: 云端 {cfg.tts.cloud.host} (回答文本会发送到该服务商)", f"TTS: cloud {cfg.tts.cloud.host} (answer text is sent to this provider)")
-    routes = [f"{task} · {ep.host} / {ep.model} · " + (tr("本地", "local") if ep.is_local else tr("云端文本处理", "cloud text processing"))
-              for task, ep in cfg.routes.items()]
+    routes = []
+    for task, ep in cfg.routes.items():
+        line = f"{task} · {ep.host} / {ep.model} · " + (tr("本地", "local") if ep.is_local else tr("云端文本处理", "cloud text processing"))
+        if ep.fallback is not None and ep.fallback.configured:
+            fb_scope = tr("本地", "local") if ep.fallback.is_local else tr("云端", "cloud")
+            line += tr(f"；备用: {fb_scope} {ep.fallback.host} ({ep.fallback.model})", f"; fallback: {fb_scope} {ep.fallback.host} ({ep.fallback.model})")
+        routes.append(line)
     return [asr, llm, tts, *routes]
 
 
@@ -696,12 +745,13 @@ def verify_session(token: str, password_hash: str) -> bool:
     if not token or not password_hash or "." not in token:
         return False
     body, _, sig = token.rpartition(".")
-    expected = hmac.new(_session_secret(password_hash), body.encode("ascii"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, sig):
-        return False
     try:
+        raw_body = body.encode("ascii")
+        expected = hmac.new(_session_secret(password_hash), raw_body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            return False
         padded = body + "=" * (-len(body) % 4)
         data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
         return int(data.get("exp", 0)) > int(time.time())
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, UnicodeEncodeError):
         return False

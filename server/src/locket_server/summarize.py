@@ -1049,17 +1049,34 @@ def _str_list(value: object) -> list[str]:
 
 
 def parse_json_object(text: str) -> dict[str, object] | None:
-    """从模型回复中取出 JSON 对象,容忍代码块和前后多余文字。"""
-    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
-    candidate = fenced.group(1) if fenced else text
-    start, end = candidate.find("{"), candidate.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        data = json.loads(candidate[start : end + 1])
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
+    """从模型回复中取出 JSON 对象，兼容 <think> 标签、多代码块、正文花括号与嵌套反引号。"""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I)
+    decoder = json.JSONDecoder()
+    # 优先尝试所有 fenced 代码块（json 标记优先）
+    fences = list(re.finditer(r"```(json)?\s*(.*?)```", cleaned, re.S | re.I))
+    ordered = [m for m in fences if m.group(1)] + [m for m in fences if not m.group(1)]
+    for match in ordered:
+        candidate = match.group(2).strip()
+        start = candidate.find("{")
+        while start >= 0:
+            try:
+                data, _ = decoder.raw_decode(candidate, start)
+                if isinstance(data, dict):
+                    return data
+            except ValueError:
+                pass
+            start = candidate.find("{", start + 1)
+    # 兜底：在去除了思考过程的全文里逐个 `{` 使用 raw_decode 解析
+    start = cleaned.find("{")
+    while start >= 0:
+        try:
+            data, _ = decoder.raw_decode(cleaned, start)
+            if isinstance(data, dict):
+                return data
+        except ValueError:
+            pass
+        start = cleaned.find("{", start + 1)
+    return None
 
 
 def _is_chinese(text: str) -> bool:

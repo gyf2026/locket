@@ -372,7 +372,18 @@ class CloudASR:
         import httpx
 
         self.endpoint = endpoint
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=timeout_s)
+
+    def close(self) -> None:
+        if self._owns_client:
+            try:
+                self._client.close()
+            except Exception:
+                pass
+
+    def release(self) -> None:
+        self.close()
 
     def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
         _require_rate(sample_rate)

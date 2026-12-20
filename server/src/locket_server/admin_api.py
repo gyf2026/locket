@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import journal_projects
-from .admin import OWNER, AdminService, OwnerOnly, UpstreamError
+from .admin import _UNSET, OWNER, AdminService, OwnerOnly, UpstreamError
 from .config import (
     SESSION_COOKIE,
     SESSION_TTL_S,
@@ -297,6 +297,15 @@ def _bool_req(body: dict[str, Any], key: str) -> bool:
     return value
 
 
+def _opt_fallback(body: dict[str, Any]) -> Any:
+    if "fallback" not in body:
+        return _UNSET
+    value = body.get("fallback")
+    if value is not None and not isinstance(value, dict):
+        raise InvalidInput("fallback 应为对象或 null")
+    return value
+
+
 def _decisions_list(body: dict[str, Any], key: str) -> list[dict[str, Any]] | None:
     value = body.get(key)
     if value is None:
@@ -549,12 +558,15 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             bool(_bool(b, "consent")))),  # fmt: skip
         # 记忆整理
         ("POST", "/llm/models", lambda p, b: a.list_llm_models(
-            p, str(b.get("provider", "")), _str(b, "base_url"), _str(b, "api_key"))),  # fmt: skip
+            p, str(b.get("provider", "")), _str(b, "base_url"), _str(b, "api_key"),
+            reuse_endpoint=_str(b, "reuse_endpoint"), fallback=bool(_bool(b, "fallback")))),  # fmt: skip
         ("POST", "/llm/test", lambda p, b: a.test_llm(
-            p, str(b.get("provider", "")), str(b.get("model", "")), _str(b, "base_url"), _str(b, "api_key"))),  # fmt: skip
+            p, str(b.get("provider", "")), str(b.get("model", "")), _str(b, "base_url"), _str(b, "api_key"),
+            reuse_endpoint=_str(b, "reuse_endpoint"), fallback=bool(_bool(b, "fallback")))),  # fmt: skip
         ("POST", "/llm", lambda p, b: a.configure_llm(
             p, str(b.get("provider", "")), str(b.get("model", "")), _str(b, "base_url"), _str(b, "api_key"),
-            bool(_bool(b, "consent")))),  # fmt: skip
+            bool(_bool(b, "consent")), fallback=_opt_fallback(b),
+            context_window=_opt_int(b, "context_window"), output_tokens=_opt_int(b, "output_tokens"))),  # fmt: skip
         ("POST", "/llm/use", lambda p, b: a.use_llm(p, str(b.get("provider", "")), _str(b, "model"))),
         ("POST", "/llm/disable", lambda p, b: a.disable_llm(p)),
         ("POST", "/routes", lambda p, b: a.configure_model_route(
@@ -568,6 +580,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             consent=bool(_bool(b, "consent")),
             context_window=_opt_int(b, "context_window") or 0,
             output_tokens=_opt_int(b, "output_tokens") or 0,
+            fallback=_opt_fallback(b),
         )),
         ("POST", "/routes/models", lambda p, b: a.list_route_models(
             p,
@@ -576,6 +589,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             provider=str(b.get("provider", "")),
             base_url=_str(b, "base_url"),
             api_key=_str(b, "api_key"),
+            reuse_endpoint=_str(b, "reuse_endpoint"),
+            fallback=bool(_bool(b, "fallback")),
         )),
         ("POST", "/routes/test", lambda p, b: a.test_route_model(
             p,
@@ -585,6 +600,8 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             provider=str(b.get("provider", "")),
             base_url=_str(b, "base_url"),
             api_key=_str(b, "api_key"),
+            reuse_endpoint=_str(b, "reuse_endpoint"),
+            fallback=bool(_bool(b, "fallback")),
         )),
         # 令牌、设备、声纹、通用
         ("GET", "/tokens", lambda p, b: a.list_tokens(p)),

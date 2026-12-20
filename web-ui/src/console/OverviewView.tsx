@@ -17,6 +17,7 @@ import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { useConfirm } from "../components/ConfirmDialog";
 import { useViewActive } from "../components/KeepAlive";
 import { SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
@@ -51,8 +52,10 @@ interface RetryOpState {
 
 export function OverviewView({ live }: { live: LiveStatusState }) {
   const { t, lang } = useI18n();
+  const confirm = useConfirm();
   const { toast, showError } = useToast();
   const { announce, isOwner } = useConsole();
+  const [retryingAll, setRetryingAll] = useState(false);
   const [latest, setLatest] = useState<BackupItem>();
   const active = useViewActive();
 
@@ -242,6 +245,29 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
       }
     } catch (err) {
       showError(err);
+    }
+  };
+
+  const handleRetryAllFailures = async () => {
+    if (retryingAll) return;
+    if (
+      !(await confirm({
+        title: t("重试全部未忽略的失败材料？"),
+        message: t("包含其他页面的失败材料，已忽略的记录不会重试。"),
+        confirmLabel: t("重试失败材料"),
+      }))
+    ) {
+      return;
+    }
+    setRetryingAll(true);
+    try {
+      const result = await apiPost<{ retried: number }>("/api/admin/context/retry_failed", {});
+      toast(t("已重置 {0} 条失败材料为待整理", result.retried));
+      await refreshAll();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setRetryingAll(false);
     }
   };
 
@@ -593,6 +619,19 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
         <Card
           title={t("待重试材料")}
           subtitle={t("失败材料保留原始内容，按版本与操作编号幂等重试。")}
+          actions={
+            failures.failed > 0 ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={retryingAll}
+                onClick={() => void handleRetryAllFailures()}
+              >
+                <RotateCw className={`h-3.5 w-3.5 ${retryingAll ? "animate-spin" : ""}`} aria-hidden="true" />
+                <span>{t("批量重试全部（{0}）", failures.failed)}</span>
+              </Button>
+            ) : undefined
+          }
         >
           <div className="space-y-2">
             {failures.failed_samples.map((sample) => {

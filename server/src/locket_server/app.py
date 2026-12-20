@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -102,6 +103,7 @@ class Runtime:
     registry: PluginRegistry = field(default_factory=default_registry)
 
     def __post_init__(self):
+        self._apply_lock = threading.RLock()
         self.live_features = features.LiveSelection(self.cfg, self.store)
 
     def enabled(self, feature: str) -> bool:
@@ -135,6 +137,10 @@ class Runtime:
 
     def apply(self, new: Config) -> list[str]:
         """换成新配置,只重建变化的部分。返回需要重启才能生效的项。先建好新组件再替换,失败时保持原样。"""
+        with self._apply_lock:
+            return self._apply_locked(new)
+
+    def _apply_locked(self, new: Config) -> list[str]:
         old = self.cfg
         check_consent(new)
         selected = features.resolve(new, self.store, self.injected_asr, registry=self.registry)
@@ -203,6 +209,14 @@ class Runtime:
             release_component(getattr(old_labeler, "embedder", None))
             release_component(getattr(old_labeler, "diarizer", None))
         if chat_changed:
+            old_clients = [
+                self.chat,
+                self.ask_chat,
+                self.insights_chat,
+                self.summarizer.chat,
+                self.work_organizer.chat if self.work_organizer is not None else None,
+                self.context_organizer.chat if self.context_organizer is not None else None,
+            ]
             self.chat = chat
             self.ask_chat = ask_chat
             self.insights_chat = insights_chat
@@ -213,6 +227,15 @@ class Runtime:
                 self.context_organizer.chat = organizer
             if self.hub is not None:
                 self.hub.set_chat(ask_chat)
+            new_ids = {id(c) for c in (chat, ask_chat, insights_chat, summary, organizer) if c is not None}
+            seen_closed: set[int] = set()
+            for old_c in old_clients:
+                if old_c is None or id(old_c) in new_ids or id(old_c) in seen_closed:
+                    continue
+                seen_closed.add(id(old_c))
+                closer = getattr(old_c, "close", None)
+                if callable(closer):
+                    closer()
         if new.merge != old.merge:
             self.ingest.pipeline.merge = new.merge  # 下一段转写开始按新设置合并
         if candidate is not None:
@@ -241,7 +264,7 @@ class Runtime:
             self.work_organizer.project_guidance = "\n" + new.project_guidance
         if old.timezone != new.timezone:
             tz = new.tzinfo()
-            self.summarizer.tz = self.service.tz = tz
+            self.summarizer.tz = self.service.tz = self.service.context.tz = tz
             if self.work_organizer is not None:
                 self.work_organizer.tz = tz
         if self.sources is not None:
@@ -328,6 +351,7 @@ def build_runtime(
     rt.work_organizer = WorkOrganizer(store, organizer, tz)
     rt.work_organizer.project_guidance = "\n" + cfg.project_guidance
     rt.context_organizer = ContextOrganizer(service.context, organizer, rules=cfg.context_repository | cfg.context_rule_overrides)
+    service.context.unpause_organizer = rt.context_organizer.unpause
     from .proactive_insights import ProactiveInsightAnalyzer
     rt.proactive_insights = ProactiveInsightAnalyzer(
         store,
@@ -518,7 +542,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         from .voice_history import match_batch
 
         labeler = rt.ingest.pipeline.labeler
-        if labeler is not None and await asyncio.to_thread(match_batch, labeler, rt.cfg.audio_hours):
+        if labeler is not None and await database(match_batch, labeler, rt.cfg.audio_hours):
             summary_wake.set()
 
     async def purge() -> None:
@@ -534,10 +558,20 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         )
         if receipts:
             log.info("已清理 %d 条超过 %d 天的录音上传回执", receipts, RECEIPT_RETENTION_DAYS)
+        audit_removed = await database(rt.store.purge_input_audit, utcnow() - timedelta(days=90))
+        if audit_removed:
+            log.info("已清理 %d 条超过 90 天的目录访问审计记录", audit_removed)
 
     async def release_idle() -> None:
         pipeline = rt.ingest.pipeline
-        for obj in (pipeline.asr, getattr(pipeline.labeler, "embedder", None), rt.semantic, rt.narration):
+        for obj in (
+            pipeline.asr,
+            getattr(pipeline.labeler, "embedder", None),
+            getattr(pipeline.labeler, "diarizer", None),
+            getattr(rt.admin, "_embedder", None),
+            rt.semantic,
+            rt.narration,
+        ):
             resource = getattr(obj, "_resource", None)
             if resource:
                 await database(resource.release_idle)
@@ -603,16 +637,10 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             finally:
                 try:
                     rt.service.context.wake_organizer = None
-                    await _shutdown(rt, sources, tasks)
-                finally:
-                    for plugin in rt.registry.all():
-                        if plugin.on_shutdown is not None:
-                            try:
-                                res = plugin.on_shutdown(rt)
-                                if inspect.isawaitable(res):
-                                    await res
-                            except Exception:
-                                log.exception("插件 %s 关闭失败", plugin.id)
+                    rt.summarizer.wake_history = None
+                    await _shutdown(rt, sources, tasks, plugins=rt.registry.all())
+                except BaseException:
+                    raise
 
     app = FastAPI(title="Locket", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   default_response_class=Utf8JSONResponse)  # fmt: skip
@@ -653,8 +681,14 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     return app
 
 
-async def _shutdown(rt: Runtime, sources: list[asyncio.Task[None]], tasks: list[asyncio.Task[None]]) -> None:
-    """先停音频来源,把未完成的分段送去识别,等队列清空,再关数据库。"""
+async def _shutdown(
+    rt: Runtime,
+    sources: list[asyncio.Task[None]],
+    tasks: list[asyncio.Task[None]],
+    *,
+    plugins: Iterable[Any] = (),
+) -> None:
+    """先停音频来源,把未完成的分段送去识别,等队列清空与插件退出,再关数据库。"""
     log.info("正在停止:处理剩余的音频…")
     for t in sources + tasks:
         t.cancel()
@@ -665,7 +699,19 @@ async def _shutdown(rt: Runtime, sources: list[asyncio.Task[None]], tasks: list[
     if prep and prep.thread and prep.thread.is_alive():
         prep.cancel.set()
         await asyncio.to_thread(prep.thread.join)
+    updater = getattr(rt, "updater", None)
+    updater_thread = getattr(updater, "_thread", None)
+    if updater_thread is not None and updater_thread.is_alive():
+        await asyncio.to_thread(updater_thread.join, 5.0)
     await asyncio.to_thread(rt.ingest.shutdown, SHUTDOWN_TIMEOUT_S)
+    for plugin in plugins:
+        if plugin.on_shutdown is not None:
+            try:
+                res = plugin.on_shutdown(rt)
+                if inspect.isawaitable(res):
+                    await res
+            except Exception:
+                log.exception("插件 %s 关闭失败", plugin.id)
     await asyncio.to_thread(mark_stopped, rt.store)
     rt.store.close()
     log.info("已停止")

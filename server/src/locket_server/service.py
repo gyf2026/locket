@@ -427,6 +427,8 @@ class MemoryService:
         ):
             raise InvalidInput("alternatives 应为最多 4 项的字符串列表")
         queries = list(dict.fromkeys(value.strip() for value in [query, *(alternatives or [])] if value.strip()))
+        if any("\x00" in value for value in queries):
+            raise InvalidInput("查询不能包含空字符")
         if any(len(value) > 500 or len(value.split()) > 12 for value in queries):
             raise InvalidInput("每个查询最多 500 字、12 个词")
         if not queries and not (kind or topic or person or source or since or until or filters):
@@ -781,9 +783,12 @@ class MemoryService:
             report = self.store.get_work_update(item["report_id"])
             if not report or report["project_id"] != proj["id"] or from_iso(report["occurred_at"]) < since:
                 continue
-            journal = self.store._query(
+            journal_rows = self.store._query(
                 "SELECT project_id, name FROM ctx_journal_work_projects WHERE work_id = ?", (proj["id"],),
-            )[0]
+            )
+            if not journal_rows:
+                continue
+            journal = journal_rows[0]
             items.append({
                 "project_id": proj["id"], "journal_project_id": journal["project_id"], "project": journal["name"],
                 "project_slug": proj["slug"],

@@ -1,8 +1,9 @@
-"""Explicit task routing. No retry on another endpoint, including on probe failure."""
+"""Explicit task routing. Probe never falls back to another endpoint."""
 import json
 from .config import check_consent
-from .llm import OpenAICompatClient, build_chat_client
+from .llm import build_chat_client, build_endpoint_client
 from .providers import infer_provider
+from .settings import secret_status
 
 TASKS = ("ask", "summary", "organize", "dimensions", "insights")
 
@@ -14,12 +15,49 @@ def route(cfg, task, default):
     if ep is None:
         return default
     check_consent(cfg)
-    return OpenAICompatClient(ep.base_url, ep.model, api_key=ep.api_key,
-                              context_window=ep.context_window, output_tokens=ep.output_tokens)
+    return build_endpoint_client(ep)
 
 
 def client(cfg, task):
     return route(cfg, task, None if task in cfg.routes else build_chat_client(cfg))
+
+
+def _describe_fallback(fb, primary):
+    if fb is None or not fb.configured:
+        return {
+            "configured": False,
+            "host": "",
+            "model": "",
+            "local": False,
+            "provider": "",
+            "base_url": "",
+            "consent": False,
+            "same_endpoint": False,
+            "has_key": False,
+            "key_hint": "",
+            "context_window": 0,
+            "output_tokens": 0,
+        }
+    same_endpoint = bool(
+        primary.configured
+        and fb.base_url.rstrip("/") == primary.base_url.rstrip("/")
+        and fb.api_key_env == primary.api_key_env
+    )
+    key_info = secret_status(fb.api_key_env)
+    return {
+        "configured": True,
+        "host": fb.host,
+        "model": fb.model,
+        "local": fb.is_local,
+        "provider": fb.provider or infer_provider(fb.base_url),
+        "base_url": fb.base_url,
+        "consent": bool(fb.consent),
+        "same_endpoint": same_endpoint,
+        "has_key": bool(key_info["set"]),
+        "key_hint": str(key_info["hint"]),
+        "context_window": int(fb.context_window),
+        "output_tokens": int(fb.output_tokens),
+    }
 
 
 def describe(cfg):
@@ -46,23 +84,25 @@ def describe(cfg):
             "has_key": bool(ep.api_key()),
             "context_window": int(ep.context_window),
             "output_tokens": int(ep.output_tokens),
+            "fallback": _describe_fallback(ep.fallback, ep),
         }
     return result
 
 
 def probe(chat):
-    # Synthetic data only. Test each protocol independently; never execute model tool calls.
+    # Synthetic data only. Test each protocol independently; never execute model tool calls or fall back.
+    target = getattr(chat, "primary", chat)
     result = {}
     for kind in ("text", "json", "tools"):
         try:
             if kind == "tools":
                 tool = {"type": "function", "function": {"name": "ping", "description": "Test",
                         "parameters": {"type": "object", "properties": {}}}}
-                reply = chat.chat([{"role": "user", "content": "Call ping once."}], tools=[tool])
+                reply = target.chat([{"role": "user", "content": "Call ping once."}], tools=[tool])
                 ok = len(reply.tool_calls) == 1 and reply.tool_calls[0].name == "ping" and reply.tool_calls[0].arguments == {}
             else:
                 expected = "ok" if kind == "text" else '{"ok":true}'
-                reply = chat.chat([{"role": "user", "content": "Reply only with " + expected}])
+                reply = target.chat([{"role": "user", "content": "Reply only with " + expected}])
                 ok = (reply.content or "").strip() == expected if kind == "text" else json.loads(reply.content) == {"ok": True}
             result[kind] = "verified" if ok else "unverified"
         except Exception:

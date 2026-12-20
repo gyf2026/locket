@@ -96,12 +96,14 @@ def keyword_ids(repo, scope, args, groups, vis):
     extras = "" if "memory" in vis.categories else """
         AND NOT EXISTS (SELECT 1 FROM ctx_evidence e JOIN ctx_materials m ON m.id=e.material_id
                         WHERE e.fact_id=s.id AND m.source_type='agent' AND instr(m.body,'{"turn":')>0)"""
+    all_tokens = list(dict.fromkeys(t for group in groups for t in group))
+    terms_match = " OR ".join("instr(lower(k.terms),?)" for _ in all_tokens)
     sql = f"""WITH scoped AS ({scope})
         SELECT s.id, s.statement, k.terms FROM scoped s
         LEFT JOIN ctx_fact_search k ON k.fact_id=s.id AND ? AND (? OR k.sensitive=0) {extras}
-        WHERE ({condition}) OR k.terms <> '' ORDER BY s.event_at DESC, s.id DESC"""
+        WHERE ({condition}) OR (k.terms <> '' AND ({terms_match})) ORDER BY s.event_at DESC, s.id DESC"""
     scores = []
-    for row in repo.q(sql, [*args, not vis.bounded, vis.sensitive, *values, *short]):
+    for row in repo.q(sql, [*args, not vis.bounded, vis.sensitive, *values, *short, *all_tokens]):
         body = row["statement"].casefold() + "\n" + (row["terms"] or "").casefold()
         count = sum(any(t in body for t in group) for group in groups)
         if count:

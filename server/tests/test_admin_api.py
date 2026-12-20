@@ -2373,3 +2373,167 @@ def test_scheduled_keywords_match_daily_batch_jobs(rt: Runtime) -> None:
     assert any(r["id"] == f"a:{raw['material_id']}" for r in sched)
     dlg = client.get("/api/admin/journal/timeline", params={"kind": "dialogue"}).json()["items"]
     assert all(r["id"] != f"a:{raw['material_id']}" for r in dlg)
+
+
+def test_llm_and_route_fallback_configuration(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    from locket_server.llm import FallbackChatClient, build_chat_client
+
+    monkeypatch.setattr(rt, "chat_factory", build_chat_client)
+    c = local(rt)
+    rc = remote(rt)
+    admin_tok = rt.store.add_token("admin-fb", ["read", "admin"])
+    admin_auth = {"Authorization": f"Bearer {admin_tok}", **W}
+
+    seen: list[tuple[str, str | None, str]] = []
+
+    class _MockLLM:
+        def __init__(self, url: str, key: str | None, model: str) -> None:
+            self.url = url
+            self.key = key
+            self.model = model
+
+        def list_models(self) -> list[str]:
+            seen.append((self.url, self.key, "list"))
+            return ["model-primary", "model-backup", "model-route-fb"]
+
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            seen.append((self.url, self.key, self.model))
+            return type("R", (), {"content": "OK", "tool_calls": []})()
+
+    monkeypatch.setattr(rt.admin, "_make_client", _MockLLM)
+
+    # 1. Save main LLM with fallback reusing primary endpoint
+    r = c.post("/api/admin/llm", headers=W, json={
+        "provider": "custom",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "model-primary",
+        "api_key": "sk-primary-secret",
+        "consent": False,
+        "fallback": {"enabled": True, "reuse_endpoint": "primary", "model": "model-backup"},
+    })
+    assert r.status_code == 200, r.text
+    assert isinstance(rt.chat, FallbackChatClient)
+    assert rt.chat.primary.model == "model-primary"
+    assert rt.chat.fallback.model == "model-backup"
+
+    settings = c.get("/api/admin/settings").json()
+    assert settings["llm"]["fallback"]["enabled"] is True
+    assert settings["llm"]["fallback"]["same_endpoint"] is True
+    assert settings["llm"]["fallback"]["model"] == "model-backup"
+    # Existing endpoints never leak raw API keys
+    eps = settings["llm"]["existing_endpoints"]
+    assert any(ep["id"] == "llm" and ep["has_key"] for ep in eps)
+    assert "sk-primary-secret" not in str(settings)
+
+    # 2. Non-owner cannot save fallback
+    assert rc.post("/api/admin/llm", headers=admin_auth, json={
+        "provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "model": "model-primary",
+        "fallback": {"enabled": True, "reuse_endpoint": "primary", "model": "x"},
+    }).status_code == 403
+
+    # 3. Cloud fallback without consent rejected
+    bad = c.post("/api/admin/llm", headers=W, json={
+        "provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "model": "model-primary",
+        "fallback": {"enabled": True, "provider": "custom", "base_url": "https://fb.example.com/v1", "model": "m", "consent": False},
+    })
+    assert bad.status_code == 400 and bad.json()["code"] == "consent_required"
+
+    # 4. Omitting fallback preserves existing fallback
+    r_keep = c.post("/api/admin/llm", headers=W, json={
+        "provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "model": "model-primary",
+    })
+    assert r_keep.status_code == 200
+    assert rt.cfg.llm.fallback is not None and rt.cfg.llm.fallback.model == "model-backup"
+
+    # 5. New custom cloud fallback stores key in dedicated env var without clobbering primary key
+    r_new_fb = c.post("/api/admin/llm", headers=W, json={
+        "provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "model": "model-primary",
+        "fallback": {
+            "enabled": True,
+            "provider": "custom",
+            "base_url": "https://fb.example.com/v1",
+            "api_key": "sk-fb-secret",
+            "model": "fb-cloud",
+            "consent": True,
+        },
+    })
+    assert r_new_fb.status_code == 200, r_new_fb.text
+    assert rt.cfg.llm.api_key() == "sk-primary-secret"
+    assert rt.cfg.llm.fallback is not None and rt.cfg.llm.fallback.api_key() == "sk-fb-secret"
+    assert rt.cfg.llm.fallback.api_key_env == "LOCKET_LLM_FALLBACK_API_KEY"
+
+    # 6. List/test fallback via reuse_endpoint and fallback=True
+    m_reuse = c.post("/api/admin/llm/models", headers=W, json={"reuse_endpoint": "llm", "fallback": True})
+    assert m_reuse.status_code == 200 and "model-backup" in m_reuse.json()["models"]
+    assert seen[-1] == ("http://127.0.0.1:11434/v1", "sk-primary-secret", "list")
+    t_fb = c.post("/api/admin/llm/test", headers=W, json={"provider": "custom", "model": "fb-cloud", "fallback": True})
+    assert t_fb.status_code == 200 and t_fb.json()["ok"] is True
+    assert seen[-1] == ("https://fb.example.com/v1", "sk-fb-secret", "fb-cloud")
+
+    # 7. Task route with fallback reusing existing llm_fallback endpoint
+    r_route = c.post("/api/admin/routes", headers=W, json={
+        "task": "insights",
+        "mode": "same_endpoint",
+        "model": "model-primary",
+        "fallback": {"enabled": True, "reuse_endpoint": "llm_fallback", "model": "model-route-fb"},
+    })
+    assert r_route.status_code == 200, r_route.text
+    assert isinstance(rt.insights_chat, FallbackChatClient)
+    assert rt.insights_chat.fallback.model == "model-route-fb"
+    assert r_route.json()["routes"]["insights"]["fallback"]["configured"] is True
+    assert r_route.json()["routes"]["insights"]["fallback"]["model"] == "model-route-fb"
+
+    # 8. Task route test with reuse_endpoint
+    tr_res = c.post("/api/admin/routes/test", headers=W, json={
+        "task": "insights", "mode": "custom", "reuse_endpoint": "llm_fallback", "model": "model-route-fb", "fallback": True,
+    })
+    assert tr_res.status_code == 200 and tr_res.json()["ok"] is True
+
+    # 9. Reset route clears both primary and fallback
+    r_reset = c.post("/api/admin/routes", headers=W, json={"task": "insights", "mode": "default"})
+    assert r_reset.status_code == 200
+    assert "insights" not in rt.cfg.routes
+
+    # 10. Disable LLM clears main fallback
+    assert c.post("/api/admin/llm/disable", headers=W, json={}).status_code == 200
+    assert rt.cfg.llm.fallback is None
+
+
+def test_llm_context_window_and_batch_retry_failed_api(rt: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = local(rt)
+    monkeypatch.setattr(
+        rt.admin,
+        "_make_client",
+        lambda url, key, model: type(
+            "M", (), {"list_models": lambda self: ["m1"], "chat": lambda self, *a, **k: type("R", (), {"content": "OK", "tool_calls": []})()}
+        )(),
+    )
+    r_llm = c.post("/api/admin/llm", headers=W, json={
+        "provider": "custom",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "m1",
+        "consent": False,
+        "context_window": 131072,
+        "output_tokens": 16384,
+    })
+    assert r_llm.status_code == 200, r_llm.text
+    st = c.get("/api/admin/settings").json()
+    assert st["llm"]["context_window"] == 131072
+    assert st["llm"]["output_tokens"] == 16384
+
+    # Seed 3 failed materials and verify batch retry by ids + reject invalid ids
+    p = Principal("batch-test", frozenset({"read", "write"}))
+    m1 = rt.service.context.report(p, text="item-1")["material_id"]
+    m2 = rt.service.context.report(p, text="item-2")["material_id"]
+    with rt.store._tx() as conn:
+        conn.execute(
+            "UPDATE ctx_materials SET organize_state='failed', organize_error='LLMError: 模型返回空内容' WHERE id IN (?, ?)",
+            (m1, m2),
+        )
+    assert c.post("/api/admin/context/retry_failed", headers=W, json={"ids": []}).status_code == 400
+    assert c.post("/api/admin/context/retry_failed", headers=W, json={"ids": [True]}).status_code == 400
+    assert c.post("/api/admin/context/retry_failed", headers=W, json={"id": m1, "ids": [m2]}).status_code == 400
+    res_sel = c.post("/api/admin/context/retry_failed", headers=W, json={"ids": [m1]})
+    assert res_sel.status_code == 200 and res_sel.json() == {"retried": 1}
+    res_all = c.post("/api/admin/context/retry_failed", headers=W, json={})
+    assert res_all.status_code == 200 and res_all.json() == {"retried": 1}

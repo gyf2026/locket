@@ -155,8 +155,11 @@ def review_daily(org, now: datetime) -> None:
         if not cards:
             return
         # Rotate the first project when a small model cannot fit the whole catalog.
-        window = getattr(org.chat, "context_window", 0) or 32768
-        budget = window - min(8192, window // 4) - len(PROMPT.encode()) - 512
+        from ..llm import _effective_output, _effective_window
+
+        window = _effective_window(org.chat, 32768)
+        output = _effective_output(org.chat) or min(8192, window // 4)
+        budget = window - output - len(PROMPT.encode()) - 512
         ordered = [dict(card, facts=card["facts"][:]) for card in cards.values()]
         offset = local.toordinal() % len(ordered)
         included = {}
@@ -173,6 +176,7 @@ def review_daily(org, now: datetime) -> None:
             return
         reply = org._call([{"role":"system","content":PROMPT},
                            {"role":"user","content":json.dumps(list(included.values()), ensure_ascii=False)}])
+        org.gateway_failures = 0
         data = parse_json_object(reply.content or "")
         if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in ("merges","splits")):
             return

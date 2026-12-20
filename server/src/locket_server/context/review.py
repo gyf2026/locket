@@ -49,14 +49,16 @@ def queue_voice_window(c: sqlite3.Connection, window: list[Segment], now: dateti
 def fact_feedback(store: Store) -> str:
     edits = store._query(
         "SELECT e.field, e.before, e.after FROM ctx_fact_edits e JOIN ctx_facts f ON f.id = e.fact_id"
-        " WHERE f.sensitivity = 'normal' AND e.field IN ('statement','due_at','person_name') ORDER BY e.id DESC LIMIT 15",
+        " WHERE f.sensitivity = 'normal' AND e.field IN ('statement','due_at','person_name')"
+        " AND NOT EXISTS (SELECT 1 FROM ctx_fact_privacy WHERE fact_id = f.id) ORDER BY e.id DESC LIMIT 15",
         (),
     )
     decisions = store._query(
         "SELECT f.type, c.statement, c.from_state, c.to_state FROM ctx_changes c"
         " JOIN ctx_facts f ON f.id = c.fact_id WHERE c.from_state IN ('proposed','disputed')"
         " AND c.to_state IN ('confirmed','retracted') AND c.actor <> 'locket-organizer'"
-        " AND f.sensitivity = 'normal' ORDER BY c.seq DESC LIMIT 15",
+        " AND f.sensitivity = 'normal' AND NOT EXISTS (SELECT 1 FROM ctx_fact_privacy WHERE fact_id = f.id)"
+        " ORDER BY c.seq DESC LIMIT 15",
         (),
     )
     project_decisions = store._query(

@@ -406,8 +406,10 @@ class ProactiveInsightAnalyzer:
         return payload, fingerprint, item_fps, valid_refs, has_data
 
     def _fit_budget(self, payload: dict[str, Any], chat: ChatClient) -> str:
-        window = getattr(chat, "context_window", 0) or 32768
-        output = getattr(chat, "output_tokens", 0) or min(8192, window // 4)
+        from .llm import _effective_output, _effective_window
+
+        window = _effective_window(chat, 32768)
+        output = _effective_output(chat) or min(8192, window // 4)
         budget = max(2000, window - output - len(PROACTIVE_INSIGHTS_PROMPT.encode("utf-8")) - 512)
         text = json.dumps(payload, ensure_ascii=False)
         while len(text.encode("utf-8")) > budget:
@@ -462,7 +464,7 @@ class ProactiveInsightAnalyzer:
                         "fingerprint": info["fingerprint"] or fingerprint,
                         "item_fps": info["item_fps"] or item_fps,
                         "generated": info["generated"],
-                        "model": str(getattr(chat, "model", "") or ""),
+                        "model": str(info.get("model") or getattr(chat, "model", "") or ""),
                     }, ensure_ascii=False)
                     self.store._set_job_tx(c, JOB_NAME, now, cursor)
                 return {"ran": False, "skipped": "unchanged", "generated": 0}
@@ -583,7 +585,7 @@ class ProactiveInsightAnalyzer:
                     "fingerprint": fingerprint,
                     "item_fps": item_fps,
                     "generated": saved,
-                    "model": str(getattr(chat, "model", "") or ""),
+                    "model": str(reply.serving_model or getattr(chat, "model", "") or ""),
                 }, ensure_ascii=False)
                 self.store._set_job_tx(c, JOB_NAME, now, cursor)
             log.info("全局主动洞察分析完成: 生成 %s 条建议", saved)

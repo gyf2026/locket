@@ -149,8 +149,10 @@ class ContextService:
         # 是否有可用的整理模型;由 ContextOrganizer 维护,供材料状态接口展示。
         self.organizer_ready: bool | None = None
         self.wake_organizer: Callable[[], None] | None = None
+        self.unpause_organizer: Callable[[], None] | None = None
         self.images_enabled: Callable[[], bool] = images_enabled or (lambda: True)
         self.insights_enabled: Callable[[], bool] = insights_enabled or (lambda: True)
+        self._vec_cache: dict[tuple[str, str], tuple[tuple[int, int, int], Any, Any]] = {}
 
     def _collect_linked_evidence(self, p: Principal, fact_ids: Iterable[int]) -> list[dict[str, Any]]:
         unique_fids = list(dict.fromkeys(int(fid) for fid in fact_ids))
@@ -1655,25 +1657,65 @@ class ContextService:
         try:
             import numpy as np
 
-            sql = "SELECT ref_id, vec FROM ctx_vectors WHERE kind=? AND model=?"
-            if scope:
-                sql += f" AND ref_id IN (SELECT id FROM ({scope}))"
-            params = [kind, getattr(encoder, "name", type(encoder).__qualname__), *args]
-            if not self.repo.one(sql + " LIMIT 1", params):
-                return []
+            model_name = getattr(encoder, "name", type(encoder).__qualname__)
             q = np.asarray(encoder.embed([text])[0], dtype=np.float32)
-            best = []
-            with self.store._lock:
-                cur = self.store._conn.execute(sql, params)
-                while rows := cur.fetchmany(256):
+            q_dim = int(q.shape[0])
+            if not scope:
+                sig_row = self.repo.one(
+                    "SELECT COUNT(*), COALESCE(MIN(ref_id), 0), COALESCE(MAX(ref_id), 0)"
+                    " FROM ctx_vectors WHERE kind=? AND model=? AND dim=?",
+                    (kind, model_name, q_dim),
+                )
+                sig = (int(sig_row[0]), int(sig_row[1]), int(sig_row[2])) if sig_row else (0, 0, 0)
+                if sig[0] == 0:
+                    return []
+                cached = self._vec_cache.get((kind, model_name))
+                if cached is not None and cached[0] == sig and cached[2].shape[1] == q_dim:
+                    ref_ids, mat = cached[1], cached[2]
+                else:
+                    rows = self.store._query(
+                        "SELECT ref_id, vec FROM ctx_vectors WHERE kind=? AND model=? AND dim=? ORDER BY ref_id",
+                        (kind, model_name, q_dim),
+                    )
+                    if not rows:
+                        return []
+                    # 锁外构建矩阵并执行向量点积，避免阻塞并发写入。
+                    ref_ids = np.array([int(r["ref_id"]) for r in rows], dtype=np.int64)
                     mat = np.stack([np.frombuffer(r["vec"], dtype=np.float32) for r in rows])
-                    for row, score in zip(rows, mat @ q, strict=True):
-                        if score >= min_score:
-                            pair = (float(score), int(row["ref_id"]))
-                            if len(best) < limit:
-                                heapq.heappush(best, pair)
-                            else:
-                                heapq.heappushpop(best, pair)
+                    self._vec_cache[(kind, model_name)] = (sig, ref_ids, mat)
+                scores = mat @ q
+                mask = scores >= min_score
+                if not np.any(mask):
+                    return []
+                hit_idx = np.flatnonzero(mask)
+                hit_scores = scores[hit_idx]
+                if len(hit_idx) > limit:
+                    top = np.argpartition(hit_scores, -limit)[-limit:]
+                    hit_idx = hit_idx[top]
+                    hit_scores = hit_scores[top]
+                order = np.argsort(-hit_scores)
+                return [int(ref_ids[hit_idx[i]]) for i in order]
+
+            sql = (
+                "SELECT ref_id, vec FROM ctx_vectors WHERE kind=? AND model=? AND dim=?"
+                f" AND ref_id IN (SELECT id FROM ({scope}))"
+            )
+            params = [kind, model_name, q_dim, *args]
+            rows = self.store._query(sql, params)
+            if not rows:
+                return []
+            # 锁外执行 numpy 矩阵乘，避免阻塞全局 SQLite 锁。
+            best = []
+            for off in range(0, len(rows), 256):
+                chunk = rows[off:off + 256]
+                mat = np.stack([np.frombuffer(r["vec"], dtype=np.float32) for r in chunk])
+                for row, score in zip(chunk, mat @ q, strict=True):
+                    if score >= min_score:
+                        pair = (float(score), int(row["ref_id"]))
+                        if len(best) < limit:
+                            heapq.heappush(best, pair)
+                        else:
+                            heapq.heappushpop(best, pair)
             return [fid for _, fid in sorted(best, reverse=True)]
         except Exception:
             return None
@@ -2243,13 +2285,80 @@ class ContextService:
                 changed = c.execute("DELETE FROM ctx_material_ignores WHERE material_id = ?", (material_id,)).rowcount
         return {"changed": bool(changed)}
 
-    def retry_failed_materials(self, p: Principal, material_id: int | None = None) -> dict[str, Any]:
+    def retry_failed_materials(
+        self,
+        p: Principal,
+        material_id: int | None = None,
+        ids: list[int] | None = None,
+    ) -> dict[str, Any]:
         self._require_admin(p)
-        with self.store._tx() as c:
-            count = c.execute(
-                "UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
-                " WHERE organize_state = 'failed' AND id NOT IN (SELECT material_id FROM ctx_material_ignores)"
-                " AND (? IS NULL OR id = ?)", (material_id, material_id)).rowcount
+        if material_id is not None and ids is not None:
+            raise InvalidInput("不能同时传入 id 和 ids")
+        if ids is not None:
+            if not isinstance(ids, list) or not ids:
+                raise InvalidInput("ids 应为非空整数列表")
+            if len(ids) > 500:
+                raise InvalidInput("单次批量重试最多 500 条")
+            cleaned: list[int] = []
+            seen: set[int] = set()
+            for item in ids:
+                if type(item) is not int or not 0 < item < 2**63:
+                    raise InvalidInput("ids 只能包含正整数材料编号")
+                if item not in seen:
+                    seen.add(item)
+                    cleaned.append(item)
+            placeholders = ",".join("?" for _ in cleaned)
+            with self.store._tx() as c:
+                matched = [
+                    int(r[0])
+                    for r in c.execute(
+                        f"SELECT id FROM ctx_materials WHERE organize_state = 'failed'"
+                        f" AND id NOT IN (SELECT material_id FROM ctx_material_ignores)"
+                        f" AND id IN ({placeholders})",
+                        cleaned,
+                    ).fetchall()
+                ]
+                if matched:
+                    m_ph = ",".join("?" for _ in matched)
+                    c.execute(
+                        f"UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
+                        f" WHERE id IN ({m_ph})",
+                        matched,
+                    )
+                    c.execute(
+                        f"DELETE FROM ctx_material_retries WHERE material_id IN ({m_ph})",
+                        matched,
+                    )
+                count = len(matched)
+        else:
+            with self.store._tx() as c:
+                matched = [
+                    int(r[0])
+                    for r in c.execute(
+                        "SELECT id FROM ctx_materials WHERE organize_state = 'failed'"
+                        " AND id NOT IN (SELECT material_id FROM ctx_material_ignores)"
+                        " AND (? IS NULL OR id = ?)",
+                        (material_id, material_id),
+                    ).fetchall()
+                ]
+                for off in range(0, len(matched), 400):
+                    chunk = matched[off:off + 400]
+                    m_ph = ",".join("?" for _ in chunk)
+                    c.execute(
+                        f"UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
+                        f" WHERE id IN ({m_ph})",
+                        chunk,
+                    )
+                    c.execute(
+                        f"DELETE FROM ctx_material_retries WHERE material_id IN ({m_ph})",
+                        chunk,
+                    )
+                count = len(matched)
+        if count > 0:
+            if self.unpause_organizer:
+                self.unpause_organizer()
+            if self.wake_organizer:
+                self.wake_organizer()
         return {"retried": int(count)}
 
     # ---- 确认、纠正、删除 ----

@@ -618,6 +618,70 @@ def test_workspace_receipt_direct_write_and_conflict(svc):
     assert conflict["warnings"][-1]["code"] == "workspace_conflict"
 
 
+def test_invalid_json_records_reason_schedules_retry_and_pauses_after_three(svc):
+    from datetime import timedelta
+    clock = NOW
+    svc._now = lambda: clock
+    for n in range(5):
+        svc.report(A, text=f"bad-json-{n}", sensitivity="normal")
+    # Force single-item path (no batch) by mixing sensitivity or using small window
+    class BadJsonChat(FakeChat):
+        context_window = 4096
+
+    chat = BadJsonChat("not json at all")
+    org = ContextOrganizer(svc, chat)
+    res = org.run_once()
+    # Items 1 & 2 fail immediately; item 3 hits the 3-failure threshold and pauses (stays pending with items 4 & 5)
+    assert res["failed"] == 2
+    assert org.probe_at == clock + timedelta(minutes=1)
+    failed_rows = svc.repo.q(
+        "SELECT id, organize_error FROM ctx_materials WHERE organize_state = 'failed' ORDER BY id"
+    )
+    assert len(failed_rows) == 2
+    assert all("LLMError" in r["organize_error"] and "JSON" in r["organize_error"] for r in failed_rows)
+    retries = svc.repo.q("SELECT material_id, attempts, retry_at FROM ctx_material_retries ORDER BY material_id")
+    assert len(retries) == 2
+    assert all(r["attempts"] == 1 and r["retry_at"] is not None for r in retries)
+    # Remaining 3 (including the one that tripped the breaker) stay pending untouched
+    assert svc.store.pending_context_material_count() == 3
+
+
+def test_invalid_json_retries_on_fallback_client(svc):
+    from locket_server.llm import FallbackChatClient
+
+    svc.report(A, text="需要整理的内容")
+    primary = FakeChat("not valid json")
+    backup = FakeChat({"items": [{"type": "note", "statement": "已由备用模型整理", "snippet": "需要整理的内容"}]})
+    org = ContextOrganizer(svc, FallbackChatClient(primary, backup))
+    res = org.run_once()
+    assert res["organized"] == 1 and res["failed"] == 0
+    assert len(primary.calls) == 1 and len(backup.calls) == 1
+
+
+def test_retry_failed_materials_supports_ids_clears_retries_and_wakes(svc):
+    owner = Principal("owner", frozenset({"owner", "admin", "read", "write"}))
+    woken = []
+    svc.wake_organizer = lambda: woken.append(True)
+    m1 = svc.report(A, text="fail-1")["material_id"]
+    m2 = svc.report(A, text="fail-2")["material_id"]
+    m3 = svc.report(A, text="fail-3")["material_id"]
+    with svc.store._tx() as c:
+        for mid in (m1, m2, m3):
+            c.execute("UPDATE ctx_materials SET organize_state='failed', organize_error='LLMError: x' WHERE id=?", (mid,))
+            c.execute("INSERT OR REPLACE INTO ctx_material_retries VALUES (?, 2, '2026-12-20T12:00:00+00:00')", (mid,))
+    svc.set_material_ignored(owner, m3, ignored=True)
+
+    # Retrying selected IDs skips ignored m3 and clears retries for m1 only
+    res = svc.retry_failed_materials(owner, ids=[m1, m3])
+    assert res == {"retried": 1}
+    assert woken == [True]
+    assert svc.repo.one("SELECT organize_state FROM ctx_materials WHERE id=?", (m1,))[0] == "pending"
+    assert svc.repo.one("SELECT organize_state FROM ctx_materials WHERE id=?", (m2,))[0] == "failed"
+    assert svc.repo.one("SELECT organize_state FROM ctx_materials WHERE id=?", (m3,))[0] == "failed"
+    assert svc.repo.one("SELECT 1 FROM ctx_material_retries WHERE material_id=?", (m1,)) is None
+    assert svc.repo.one("SELECT 1 FROM ctx_material_retries WHERE material_id=?", (m2,)) is not None
+
+
 def test_workspace_learns_model_project_and_write_only_reuses_id(svc):
     writer = Principal("writer", frozenset({"work:write"}))
     ws = dict(workspace_path="/home/user/my-project", device_id="desk")

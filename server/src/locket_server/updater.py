@@ -457,8 +457,12 @@ def _spawn_windows_update_helper(
         cmd = [uv_bin, "sync", "--locked", "--no-dev", "--inexact", "--directory", str(server_dir)]
         for extra in extras:
             cmd.extend(["--extra", extra])
-        script_lines.extend(["import os", f"os.environ['UV_PROJECT_ENVIRONMENT'] = {str(server_dir / '.venv')!r}",
-                             f"subprocess.run({cmd!r}, check=True, timeout=900, creationflags={flags})"])
+        script_lines.extend([
+            "import os",
+            "os.environ.pop('VIRTUAL_ENV', None)",
+            f"os.environ['UV_PROJECT_ENVIRONMENT'] = {str(server_dir / '.venv')!r}",
+            f"subprocess.run({cmd!r}, check=True, timeout=900, creationflags={flags})",
+        ])
     script_lines.append(
         f"subprocess.Popen({relaunch_argv!r}, close_fds=True, stdin=subprocess.DEVNULL, "
         "stdout=sys.stdout, stderr=subprocess.STDOUT, "
@@ -1081,7 +1085,7 @@ class UpdateManager:
             required += sum(incoming[e["path"]].stat().st_size for e in entries if e["path"] in incoming)
             if shutil.disk_usage(self.repo_root).free < required:
                 raise ValueError("磁盘空间不足，已停止更新")
-            self._save_rollback_snapshot(
+            saved_snapshot = self._save_rollback_snapshot(
                 self.repo_root, {"files": entries},
                 target_version=target_version, previous_version=previous_version, scope=scope, snapshot=snapshot,
             )
@@ -1106,6 +1110,8 @@ class UpdateManager:
                             _atomic_copy(rollback_dir / entry["path"], target)
                         else:
                             target.unlink(missing_ok=True)
+                    if saved_snapshot is not None:
+                        shutil.rmtree(saved_snapshot, ignore_errors=True)
                     if os.name != "nt":
                         _sync_dependencies(self.repo_root / "server", extras)
                     raise
@@ -1272,11 +1278,11 @@ class UpdateManager:
         previous_version: str,
         scope: str,
         snapshot: Path | None = None,
-    ) -> None:
+    ) -> Path | None:
         """把本次替换前的旧文件留一份在 .locket-rollback/，更新完成后仍可一键回退。"""
         entries = [e for e in (diff.get("files") or []) if isinstance(e, dict) and e.get("path")]
         if not entries:
-            return
+            return None
         now = utcnow()
         dest = self._rollback_base() / f"{file_stamp(now)}-{now.microsecond:06d}-v{target_version}"
         dest.mkdir(parents=True, exist_ok=False)
@@ -1309,6 +1315,7 @@ class UpdateManager:
             shutil.rmtree(dest, ignore_errors=True)
             raise ValueError("保存回滚快照失败，已停止更新") from err
         self._prune_rollback_snapshots()
+        return dest
 
     def rollback_last(self) -> bool:
         """回退到上一次更新前的文件状态（保留数据与配置），随后按需重启服务。"""
@@ -1340,6 +1347,7 @@ class UpdateManager:
         if not path.is_file():
             raise ValueError("无法找到当前数据库，已停止自动回退")
         with closing(db_crypto.connect(path)) as db:
+            db.execute("PRAGMA busy_timeout = 5000")
             db.execute("BEGIN IMMEDIATE")
             if (db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
                     or db.execute("PRAGMA quick_check").fetchone()[0] != "ok"):
@@ -1350,13 +1358,17 @@ class UpdateManager:
                     or op.get("state") not in ("restarting", "interrupted", "verified")):
                 raise ValueError("更新操作已变化，已停止自动回退")
             op.update(state="error", reason=reason, updated_at=to_iso(utcnow()), recovery="blocked")
-            try:
-                self._restore_rollback_snapshot(automatic=True)
-                op["recovery"] = "files_restored"
-            finally:
-                db.execute("UPDATE runtime_status SET value_json=?,updated_at=? WHERE key='update_operation'",
-                           (json.dumps(op), op["updated_at"]))
-                db.commit()
+            db.execute("UPDATE runtime_status SET value_json=?,updated_at=? WHERE key='update_operation'",
+                       (json.dumps(op), op["updated_at"]))
+            db.commit()
+        # 释放 SQLite 写锁后再执行文件回滚与可能的 uv sync，避免长时间锁库。
+        self._restore_rollback_snapshot(automatic=True)
+        op.update(updated_at=to_iso(utcnow()), recovery="files_restored")
+        with closing(db_crypto.connect(path)) as db:
+            db.execute("PRAGMA busy_timeout = 5000")
+            db.execute("UPDATE runtime_status SET value_json=?,updated_at=? WHERE key='update_operation'",
+                       (json.dumps(op), op["updated_at"]))
+            db.commit()
 
     def _restore_rollback_snapshot(self, *, automatic=False) -> bool:
         snapshots = self._rollback_snapshots()
@@ -1446,6 +1458,14 @@ class UpdateManager:
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         _atomic_copy(bak, dst)
                 if dependencies:
+                    if os.name == "nt" and not automatic and self._restart_fn is not None:
+                        self._set_progress("restarting", "正在移交 Windows 更新助手同步回退依赖并重启服务…")
+                        relaunch = [sys.executable, "-m", "locket_server", *sys.argv[1:]]
+                        options = {"extras": extras} if self._windows_helper_fn is _spawn_windows_update_helper else {}
+                        self._windows_helper_fn(os.getpid(), self.repo_root / "server", True, relaunch, **options)
+                        if not self._restart_fn("exit"):
+                            raise ValueError("无法请求服务退出")
+                        return True
                     _sync_dependencies(self.repo_root / "server", extras)
             except Exception:
                 for dst in reversed(touched):
@@ -1453,8 +1473,8 @@ class UpdateManager:
                     if backup is None:
                         dst.unlink(missing_ok=True)
                     else:
-                        shutil.copy2(backup, dst)
-                if dependencies:
+                        _atomic_copy(backup, dst)
+                if dependencies and os.name != "nt":
                     _sync_dependencies(self.repo_root / "server", extras)
                 raise
         if automatic:

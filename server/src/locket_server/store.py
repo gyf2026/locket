@@ -16,7 +16,7 @@ import sqlite3
 import threading
 import unicodedata
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -123,6 +123,20 @@ CREATE TABLE IF NOT EXISTS project_topic_rewrites (
     added_target INTEGER NOT NULL,
     PRIMARY KEY(merge_id, memory_id)
 );
+"""
+
+PERF_INDEXES_SQL = """
+CREATE INDEX IF NOT EXISTS segments_audio ON segments(audio_id);
+CREATE INDEX IF NOT EXISTS segments_source_started ON segments(source_id, started_at);
+CREATE INDEX IF NOT EXISTS memories_at ON memories(COALESCE(covers_from, created_at), id);
+CREATE INDEX IF NOT EXISTS memories_kind_created ON memories(kind, created_at);
+CREATE INDEX IF NOT EXISTS memory_vectors_model ON memory_vectors(model, memory_id);
+CREATE INDEX IF NOT EXISTS input_audit_resource_action ON input_audit(resource, action, id);
+CREATE INDEX IF NOT EXISTS input_links_segment ON input_links(segment);
+CREATE INDEX IF NOT EXISTS input_links_fact ON input_links(fact);
+CREATE INDEX IF NOT EXISTS ctx_changes_fact ON ctx_changes(fact_id);
+CREATE INDEX IF NOT EXISTS ctx_fact_edits_fact ON ctx_fact_edits(fact_id);
+CREATE INDEX IF NOT EXISTS agent_grants_log_token ON agent_grants_log(token_id);
 """
 
 SCHEMA = f"""
@@ -583,9 +597,11 @@ class Store:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._tx_depth = 0
         # WP10(b): 若库已加密且 sqlcipher3 可用,用 PRAGMA key 打开;否则普通明文 SQLite(默认不变)。
         self._conn = db_crypto.connect(self.db_path, isolation_level=None)
         try:
+            self._conn.execute("PRAGMA busy_timeout = 5000")
             version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
             if version > SCHEMA_VERSION:
                 raise RuntimeError(f"数据库由较新版本创建 (v{version}，支持至 v{SCHEMA_VERSION})，"
@@ -600,12 +616,32 @@ class Store:
         self._configure()
         check_fts_support(self._conn)
         migrated = self._migrate()
+        version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        has_memories = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories'"
+        ).fetchone()
         has_mcp_bindings = self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_mcp_bindings'"
         ).fetchone()
+        if not migrated and version == SCHEMA_VERSION and has_memories and has_mcp_bindings:
+            # 已处于当前 schema 版本：跳过全量 DDL 与 tokens 更新，避免只读/多进程启动抢写锁。
+            has_perf_idx = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'input_audit_resource_action'"
+            ).fetchone()
+            if not has_perf_idx:
+                with self._tx() as c:
+                    for stmt in PERF_INDEXES_SQL.split(";"):
+                        stmt = stmt.strip()
+                        if stmt:
+                            c.execute(stmt)
+            if self._conn.execute("SELECT 1 FROM voiceprints LIMIT 1").fetchone():
+                self._migrate_voiceprints()
+            self._conn.execute(SESSION_TASKS)
+            return
         self._conn.executescript(
             "BEGIN IMMEDIATE;\n" + SCHEMA + CONTEXT_SCHEMA + agent_access.SCHEMA + health.SCHEMA
             + foundation_schema.SCHEMA + foundation_schema.INGEST_SCHEMA + foundation_schema.EVIDENCE_INSIGHT_SCHEMA
+            + PERF_INDEXES_SQL
             + f"\nPRAGMA user_version={SCHEMA_VERSION}; COMMIT;"
         )
         self._conn.execute(SESSION_TASKS)
@@ -632,8 +668,8 @@ class Store:
     # ---- 连接管理 ----
 
     def _configure(self) -> None:
-        self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA busy_timeout = 5000")
+        self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA synchronous = NORMAL")
 
@@ -643,7 +679,7 @@ class Store:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
                 return
-            except sqlite3.OperationalError as err:
+            except db_crypto.OPERATIONAL_ERRORS as err:
                 if attempt == WRITE_LOCK_RETRIES or "locked" not in str(err):
                     raise
                 time.sleep(WRITE_LOCK_BACKOFF_S * (2**attempt))
@@ -651,23 +687,47 @@ class Store:
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
+            if self._tx_depth > 0 or self._conn.in_transaction:
+                sp_name = f"locket_sp_{self._tx_depth + 1}"
+                self._conn.execute(f"SAVEPOINT {sp_name}")
+                self._tx_depth += 1
+                try:
+                    yield self._conn
+                    self._conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                except BaseException as exc:
+                    if db_crypto.is_storage_error(exc):
+                        self.write_failure = self.write_failure or time.time()
+                    if self._conn.in_transaction:
+                        try:
+                            self._conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                            self._conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                        except db_crypto.DB_ERRORS:
+                            pass
+                    raise
+                finally:
+                    self._tx_depth -= 1
+                return
             started = False
             try:
                 self._begin_immediate()
                 started = True
+                self._tx_depth = 1
                 yield self._conn
                 self._conn.execute("COMMIT")
             except BaseException as exc:
-                if getattr(exc, "sqlite_errorname", "").startswith(("SQLITE_FULL", "SQLITE_IOERR", "SQLITE_READONLY")):
+                if db_crypto.is_storage_error(exc):
                     self.write_failure = self.write_failure or time.time()
                 # SQLITE_FULL may already have rolled back the transaction.
                 if started and self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
                 raise
+            finally:
+                self._tx_depth = 0
 
-    def _query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+    def _query(self, sql: str, params: Iterable[Any] | Mapping[str, Any] = ()) -> list[sqlite3.Row]:
+        bound: Any = params if isinstance(params, Mapping) else tuple(params)
         with self._lock:
-            return self._conn.execute(sql, tuple(params)).fetchall()
+            return self._conn.execute(sql, bound).fetchall()
 
     def _migrate(self) -> bool:
         """把旧版本数据库逐级升级到当前结构。返回是否做了迁移。"""
@@ -761,8 +821,12 @@ class Store:
 
     def close(self) -> None:
         with self._lock:
-            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            self._conn.close()
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except db_crypto.DB_ERRORS:
+                pass
+            finally:
+                self._conn.close()
 
     def backup(self, dest: Path) -> Path:
         """在线备份,服务运行中也能得到一致的副本。"""
@@ -775,8 +839,16 @@ class Store:
             candidate.touch(mode=0o600)
             target = db_crypto.snapshot_connection(self._conn, self.db_path, candidate)
             try:
-                with self._lock:
-                    self._conn.backup(target)
+                if str(self.db_path) != ":memory:" and self.db_path.is_file():
+                    src = db_crypto.connect(self.db_path, isolation_level=None)
+                    try:
+                        src.execute("PRAGMA busy_timeout = 5000")
+                        src.backup(target, pages=256, sleep=0.01)
+                    finally:
+                        src.close()
+                else:
+                    with self._lock:
+                        self._conn.backup(target)
                 from .recovery import backup_managed
                 backup_managed(target)
                 if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -791,8 +863,8 @@ class Store:
         from .timeutil import file_stamp
 
         target = self.db_path.parent / "backups" / f"before-context-reset-{file_stamp(utcnow())}.sqlite3"
+        self.backup(target)
         with self._lock:
-            self.backup(target)
             self._conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 with self._tx() as c:
@@ -800,22 +872,35 @@ class Store:
                     c.execute("DELETE FROM health_operation")
                     c.execute("DELETE FROM health_generation")
                     c.execute("DELETE FROM input_links WHERE fact IS NOT NULL")
+                    c.execute("DELETE FROM fact_dimensions")
                     c.execute("DROP VIEW IF EXISTS ctx_journal_work_projects")
                     for tbl in (
+                        "ctx_agent_memory_summaries",
                         "ctx_agent_fact_summaries", "ctx_agent_project_summaries", "ctx_agent_report_summaries", "ctx_agent_conversations",
                         "ctx_fact_grants", "ctx_fact_privacy", "ctx_project_reviews", "ctx_transcript_reviews", "ctx_transcript_readings", "ctx_voice_segments",
                         "ctx_merge_candidates", "ctx_metrics", "ctx_state", "ctx_vectors", "ctx_fact_edits", "ctx_changes",
                         "ctx_requirement_reviews", "ctx_fact_search", "ctx_evidence", "ctx_fact_entities", "ctx_facts_fts", "ctx_facts",
                         "ctx_project_splits", "ctx_work_project_links", "ctx_aliases", "ctx_entities", "ctx_material_retries",
-                        "ctx_material_ignores", "ctx_material_workspaces", "ctx_material_projects", "ctx_time_basis", "ctx_user_inputs_fts",
-                        "ctx_user_inputs", "ctx_materials",
+                        "ctx_material_ignores", "ctx_material_workspaces", "ctx_material_projects", "ctx_material_sources", "ctx_sources",
+                        "ctx_time_basis", "ctx_user_inputs_fts", "ctx_user_inputs", "ctx_materials",
                     ):
                         c.execute(f"DROP TABLE IF EXISTS {tbl}")
-                self._conn.executescript(CONTEXT_SCHEMA)
-                self._conn.executescript(agent_access.SCHEMA + health.SCHEMA)
+                self._conn.executescript(
+                    CONTEXT_SCHEMA + agent_access.SCHEMA + health.SCHEMA
+                    + foundation_schema.INGEST_SCHEMA + PERF_INDEXES_SQL
+                )
             finally:
                 self._conn.execute("PRAGMA foreign_keys = ON")
+            fk_bad = self._conn.execute("PRAGMA foreign_key_check").fetchone()
+            if fk_bad:
+                raise RuntimeError(f"重置上下文表后外键检查失败: {fk_bad}")
         return target
+
+    def purge_input_audit(self, before: datetime) -> int:
+        with self._tx() as c:
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='input_audit'").fetchone():
+                return 0
+            return c.execute("DELETE FROM input_audit WHERE at < ?", (to_iso(before),)).rowcount
 
     def auto_backup(
         self, backups_dir: Path, keep: int = 7, now: datetime | None = None, tz: tzinfo | None = None,
@@ -1258,10 +1343,8 @@ class Store:
             with self._tx() as c:
                 cur_q = self._read_user_merge_queue_tx(c)
                 pruned = {
-                    str(mid): ts for mid, ts in (
-                        (int(k), v) for k, v in cur_q.items()
-                    )
-                    if mid in live and live[mid] == ts
+                    str(k): v for k, v in cur_q.items()
+                    if str(k) not in queue or (int(k) in live and live[int(k)] == v)
                 }
                 if pruned != cur_q:
                     self._write_user_merge_queue_tx(c, pruned)
@@ -3030,7 +3113,7 @@ class Store:
                         projects = {**projects, str(pid): "write" if "work:write" in expand_scopes(scope_set) else "read"}
                     c.execute("INSERT INTO agent_access(token_id,projects,revision) VALUES(?,?,1)",
                               (inserted.lastrowid, json.dumps(projects, sort_keys=True)))
-        except sqlite3.IntegrityError as err:
+        except db_crypto.INTEGRITY_ERRORS as err:
             raise ValueError(f"令牌名称 {name} 已存在") from err
         return token
 
@@ -5531,7 +5614,7 @@ def check_fts_support(conn: sqlite3.Connection) -> None:
     try:
         conn.execute("CREATE VIRTUAL TABLE temp.locket_probe USING fts5(x, tokenize='trigram')")
         conn.execute("DROP TABLE temp.locket_probe")
-    except sqlite3.OperationalError as err:
+    except db_crypto.OPERATIONAL_ERRORS as err:
         raise RuntimeError(
             f"当前 Python 自带的 SQLite {sqlite3.sqlite_version} 不支持 FTS5 trigram 分词器,需要 3.34 以上。"
             "请使用 python.org 或 uv 提供的 Python 3.12。"
@@ -5577,11 +5660,14 @@ def _time_filter(column: str, since: datetime | None, until: datetime | None) ->
 
 def _match_clause(alias: str, fts: str, terms: list[str]) -> tuple[str, list[Any]]:
     """所有词都够长时用 FTS5;否则退回 LIKE。每个词都要出现(AND)。"""
-    if all(len(t) >= MIN_FTS_QUERY for t in terms):
-        expr = " AND ".join('"' + t.replace('"', '""') + '"' for t in terms)
+    clean_terms = [t for t in terms if "\x00" not in t]
+    if len(clean_terms) != len(terms):
+        return "0", []
+    if all(len(t) >= MIN_FTS_QUERY for t in clean_terms):
+        expr = " AND ".join('"' + t.replace('"', '""') + '"' for t in clean_terms)
         return f"{alias}.id IN (SELECT rowid FROM {fts} WHERE {fts} MATCH ?)", [expr]
-    likes = " AND ".join(f"{alias}.text LIKE ? ESCAPE '\\'" for _ in terms)
-    return f"({likes})", [f"%{_escape_like(t)}%" for t in terms]
+    likes = " AND ".join(f"{alias}.text LIKE ? ESCAPE '\\'" for _ in clean_terms)
+    return f"({likes})", [f"%{_escape_like(t)}%" for t in clean_terms]
 
 
 def _escape_like(term: str) -> str:

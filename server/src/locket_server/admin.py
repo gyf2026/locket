@@ -42,6 +42,7 @@ from .config import (
     ESP32_CACHE_MAX_MINUTES,
     Config,
     ConsentRequired,
+    Endpoint,
     hash_password,
     in_container,
     is_local_url,
@@ -97,6 +98,7 @@ from .providers import (
     OpenRouterLogin,
     Provider,
     asr_provider,
+    infer_provider,
     llm_provider,
     provider_base_url,
 )
@@ -183,6 +185,82 @@ class LLMProbe(Protocol):
 
 
 MakeClient = Callable[[str, str | None, str], LLMProbe]
+
+
+_UNSET: Any = object()
+_TASK_LABELS = {
+    "ask": "记忆问答",
+    "summary": "记忆摘要",
+    "organize": "事实整理",
+    "dimensions": "单条线索提取",
+    "insights": "主动洞察",
+}
+
+
+def _same_origin(url_a: str, url_b: str) -> bool:
+    """比较两个 HTTP(S) URL 的 (scheme, hostname, port)，归一化默认端口 80/443。"""
+    if not url_a or not url_b:
+        return False
+    a, b = urlparse(url_a), urlparse(url_b)
+    if not a.scheme or not b.scheme or not a.hostname or not b.hostname:
+        return False
+    pa = a.port or (443 if a.scheme.lower() == "https" else 80 if a.scheme.lower() == "http" else None)
+    pb = b.port or (443 if b.scheme.lower() == "https" else 80 if b.scheme.lower() == "http" else None)
+    return (a.scheme.lower(), a.hostname.lower(), pa) == (b.scheme.lower(), b.hostname.lower(), pb)
+
+
+def _close_probe_client(client: Any) -> None:
+    closer = getattr(client, "close", None)
+    if callable(closer):
+        closer()
+
+
+def _fallback_view(fb: Endpoint | None, primary: Endpoint | None) -> dict[str, Any]:
+    if fb is None or not fb.configured:
+        return {
+            "enabled": False,
+            "provider": "",
+            "base_url": "",
+            "model": "",
+            "host": "",
+            "is_local": None,
+            "consent": False,
+            "key": {"set": False, "hint": ""},
+            "same_endpoint": False,
+            "context_window": 0,
+            "output_tokens": 0,
+        }
+    same_endpoint = bool(
+        primary is not None
+        and primary.configured
+        and fb.base_url.rstrip("/") == primary.base_url.rstrip("/")
+        and fb.api_key_env == primary.api_key_env
+    )
+    return {
+        "enabled": True,
+        "provider": fb.provider or infer_provider(fb.base_url),
+        "base_url": fb.base_url,
+        "model": fb.model,
+        "host": fb.host,
+        "is_local": fb.is_local,
+        "consent": bool(fb.consent),
+        "key": secret_status(fb.api_key_env),
+        "same_endpoint": same_endpoint,
+        "context_window": int(fb.context_window),
+        "output_tokens": int(fb.output_tokens),
+    }
+
+
+def _clear_endpoint_changes(prefix: str) -> dict[str, Any]:
+    return {
+        f"{prefix}provider": "",
+        f"{prefix}base_url": "",
+        f"{prefix}model": "",
+        f"{prefix}api_key_env": "",
+        f"{prefix}consent": False,
+        f"{prefix}context_window": 0,
+        f"{prefix}output_tokens": 0,
+    }
 
 
 def _default_client(url: str, key: str | None, model: str) -> LLMProbe:
@@ -374,6 +452,225 @@ class AdminService:
             "key": secret_status(cfg.llm.api_key_env),
             "presets": presets,
             "default": DEFAULT_LLM,
+            "context_window": int(cfg.llm.context_window),
+            "output_tokens": int(cfg.llm.output_tokens),
+            "fallback": _fallback_view(cfg.llm.fallback, cfg.llm),
+            "existing_endpoints": self._existing_endpoints(cfg),
+        }
+
+    def _existing_endpoints(self, cfg: Config) -> list[dict[str, Any]]:
+        """返回去重后的已有可用接入点（不含密钥明文），供备用模型勾选复用。"""
+        items: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def add(
+            entry_id: str,
+            label: str,
+            provider: str,
+            base_url: str,
+            api_key_env: str,
+            consent: bool,
+        ) -> None:
+            norm_url = base_url.rstrip("/")
+            if not norm_url:
+                return
+            key_sig = (norm_url, api_key_env)
+            if key_sig in seen:
+                return
+            seen.add(key_sig)
+            key_info = secret_status(api_key_env)
+            items.append({
+                "id": entry_id,
+                "label": label,
+                "provider": provider or infer_provider(norm_url),
+                "base_url": norm_url,
+                "host": urlparse(norm_url).hostname or "",
+                "is_local": is_local_url(norm_url),
+                "consent": bool(consent),
+                "has_key": bool(key_info["set"]),
+                "key_hint": str(key_info["hint"]),
+            })
+
+        if cfg.llm.configured:
+            add(
+                "llm",
+                f"默认主模型 ({cfg.llm.host})",
+                cfg.llm.provider,
+                cfg.llm.base_url,
+                cfg.llm.api_key_env,
+                cfg.llm.consent,
+            )
+        if cfg.llm.fallback is not None and cfg.llm.fallback.configured:
+            fb = cfg.llm.fallback
+            add("llm_fallback", f"默认备用模型 ({fb.host})", fb.provider, fb.base_url, fb.api_key_env, fb.consent)
+        for task in model_routes.TASKS:
+            ep = cfg.routes.get(task)
+            if ep is None:
+                continue
+            task_label = _TASK_LABELS.get(task, task)
+            if ep.configured:
+                add(f"route:{task}", f"{task_label} ({ep.host})", ep.provider, ep.base_url, ep.api_key_env, ep.consent)
+            if ep.fallback is not None and ep.fallback.configured:
+                fb = ep.fallback
+                add(
+                    f"route:{task}:fallback",
+                    f"{task_label} 备用 ({fb.host})",
+                    fb.provider,
+                    fb.base_url,
+                    fb.api_key_env,
+                    fb.consent,
+                )
+        for prov in LLM_PROVIDERS.values():
+            if prov.id == "custom" or not prov.base_url:
+                continue
+            has_key = bool(prov.key_env and os.environ.get(prov.key_env))
+            if not prov.local and not has_key:
+                continue
+            url = provider_base_url(prov, in_container())
+            add(
+                f"preset:{prov.id}",
+                prov.name,
+                prov.id,
+                url,
+                prov.key_env if (prov.auth != "none" and has_key) else "",
+                prov.id in cfg.llm.consented,
+            )
+        return items
+
+    def _resolve_existing_endpoint(self, reuse_id: str) -> tuple[str, str, str, str | None, bool]:
+        """按 reuse_id 解析已有接入点，返回 (provider, base_url, api_key_env, api_key_value, consent)。"""
+        cfg = self.rt.cfg
+        rid = reuse_id.strip()
+        ep: Endpoint | None = None
+        if rid == "llm":
+            ep = cfg.llm if cfg.llm.configured else None
+        elif rid == "llm_fallback":
+            ep = cfg.llm.fallback if (cfg.llm.fallback and cfg.llm.fallback.configured) else None
+        elif rid.startswith("route:"):
+            parts = rid.split(":")
+            if len(parts) == 2 and parts[1] in cfg.routes:
+                cand = cfg.routes[parts[1]]
+                ep = cand if cand.configured else None
+            elif len(parts) == 3 and parts[2] == "fallback" and parts[1] in cfg.routes:
+                cand = cfg.routes[parts[1]].fallback
+                ep = cand if (cand and cand.configured) else None
+        elif rid.startswith("preset:"):
+            pid = rid.split(":", 1)[1]
+            prov = LLM_PROVIDERS.get(pid)
+            if prov is None or prov.id == "custom" or not prov.base_url:
+                raise InvalidInput(f"未知的已有接入点: {rid}")
+            url = provider_base_url(prov, in_container())
+            key_env = prov.key_env if prov.auth != "none" else ""
+            key_val = os.environ.get(key_env) if key_env else None
+            if prov.auth == "api_key" and not key_val:
+                raise InvalidInput(f"{prov.name} 尚未配置 API Key")
+            return prov.id, url, key_env if key_val else "", key_val, (prov.id in cfg.llm.consented)
+        else:
+            raise InvalidInput(f"未知的已有接入点: {rid}")
+        if ep is None:
+            raise InvalidInput(f"所选已有接入点未配置: {rid}")
+        return ep.provider or infer_provider(ep.base_url), ep.base_url, ep.api_key_env, ep.api_key(), bool(ep.consent)
+
+    def _fallback_changes(
+        self,
+        prefix: str,
+        fallback: dict[str, Any] | None,
+        *,
+        primary_endpoint: tuple[str, str, str, bool],
+        existing_fb: Endpoint | None,
+        custom_key_env: str,
+        consented: list[str] | None = None,
+        label: str = "备用模型",
+    ) -> dict[str, Any]:
+        if fallback is None:
+            return _clear_endpoint_changes(prefix)
+        if not isinstance(fallback, dict):
+            raise InvalidInput("fallback 应为对象或 null")
+        enabled = fallback.get("enabled")
+        raw_model = str(fallback.get("model") or "").strip()
+        if enabled is False or (enabled is None and not raw_model):
+            return _clear_endpoint_changes(prefix)
+        if enabled is not None and not isinstance(enabled, bool):
+            raise InvalidInput("fallback.enabled 应为布尔值")
+        model = _check_model(raw_model)
+        ctx_window = fallback.get("context_window", 0)
+        out_tokens = fallback.get("output_tokens", 0)
+        if ctx_window is None:
+            ctx_window = 0
+        if out_tokens is None:
+            out_tokens = 0
+        if type(ctx_window) is not int or ctx_window < 0:
+            raise InvalidInput("fallback.context_window 应为非负整数")
+        if type(out_tokens) is not int or out_tokens < 0:
+            raise InvalidInput("fallback.output_tokens 应为非负整数")
+        reuse_id = str(fallback.get("reuse_endpoint") or "").strip()
+        if reuse_id:
+            if reuse_id == "primary":
+                fb_provider, fb_url, fb_key_env, fb_consent = primary_endpoint
+                fb_local = is_local_url(fb_url)
+                if not fb_local and not fb_consent:
+                    raise ConsentRequired(f"{label}将向 {urlparse(fb_url).hostname} 发送文本，请先确认隐私风险。")
+                final_consent = not fb_local and bool(fb_consent)
+            else:
+                fb_provider, fb_url, fb_key_env, _, existing_consent = self._resolve_existing_endpoint(reuse_id)
+                fb_local = is_local_url(fb_url)
+                effective_consent = existing_consent or bool(fallback.get("consent"))
+                if not fb_local and not effective_consent:
+                    raise ConsentRequired(
+                        f"{label}将向 {urlparse(fb_url).hostname} 发送文本，请勾选同意后再保存。"
+                    )
+                if consented is not None and not fb_local and fb_provider in LLM_PROVIDERS and fb_provider not in consented:
+                    consented.append(fb_provider)
+                final_consent = not fb_local and effective_consent
+        else:
+            preset = _llm_preset(str(fallback.get("provider") or "custom"))
+            api_key = fallback.get("api_key")
+            api_key_str = api_key.strip() if isinstance(api_key, str) else ""
+            if preset.id == "custom":
+                fb_url = _check_url(str(fallback.get("base_url") or "") or None)
+                fb_local = is_local_url(fb_url)
+                if not fb_local and not bool(fallback.get("consent")):
+                    raise ConsentRequired(
+                        f"{label}将向 {urlparse(fb_url).hostname} 发送文本，请勾选同意后再保存。"
+                    )
+                if api_key_str:
+                    self._save_key(custom_key_env, api_key_str)
+                    fb_key_env = custom_key_env
+                elif existing_fb and existing_fb.base_url.rstrip("/") == fb_url.rstrip("/") and existing_fb.api_key_env:
+                    fb_key_env = existing_fb.api_key_env
+                elif self.rt.cfg.llm.base_url.rstrip("/") == fb_url.rstrip("/") and self.rt.cfg.llm.api_key_env:
+                    fb_key_env = self.rt.cfg.llm.api_key_env
+                else:
+                    fb_key_env = ""
+                fb_provider = "custom"
+                final_consent = not fb_local and bool(fallback.get("consent"))
+            else:
+                fb_url = provider_base_url(preset, in_container())
+                fb_local = is_local_url(fb_url)
+                if not fb_local and not bool(fallback.get("consent")):
+                    raise ConsentRequired(
+                        f"{label}（{preset.name}）将向 {urlparse(fb_url).hostname} 发送文本，请勾选同意后再保存。"
+                    )
+                fb_key_env = preset.key_env if preset.auth != "none" else ""
+                if api_key_str and fb_key_env:
+                    self._save_key(fb_key_env, api_key_str)
+                has_key = bool(fb_key_env and os.environ.get(fb_key_env))
+                if preset.auth == "api_key" and not has_key:
+                    raise InvalidInput(f"{preset.name} 需要 API Key")
+                if not has_key:
+                    fb_key_env = ""
+                if consented is not None and not fb_local and preset.id not in consented:
+                    consented.append(preset.id)
+                fb_provider = preset.id
+                final_consent = not fb_local and bool(fallback.get("consent"))
+        return {
+            f"{prefix}provider": fb_provider,
+            f"{prefix}base_url": fb_url,
+            f"{prefix}model": model,
+            f"{prefix}api_key_env": fb_key_env,
+            f"{prefix}consent": final_consent,
+            f"{prefix}context_window": ctx_window,
+            f"{prefix}output_tokens": out_tokens,
         }
 
     def _asr_view(self, cfg: Config) -> dict[str, Any]:
@@ -724,8 +1021,15 @@ class AdminService:
         base_url: str | None = None,
         api_key: str | None = None,
         consent: bool = False,
+        fallback: Any = _UNSET,
+        context_window: int | None = None,
+        output_tokens: int | None = None,
     ) -> dict[str, Any]:
         self._owner(p, "配置记忆整理模型和密钥")
+        if context_window is not None and (type(context_window) is not int or context_window < 0):
+            raise InvalidInput("context_window 应为非负整数")
+        if output_tokens is not None and (type(output_tokens) is not int or output_tokens < 0):
+            raise InvalidInput("output_tokens 应为非负整数")
         preset = _llm_preset(provider)
         url = _check_url(base_url if preset.id == "custom" else provider_base_url(preset, in_container()))
         model = _check_model(model)
@@ -743,14 +1047,32 @@ class AdminService:
         consented = list(self.rt.cfg.llm.consented)
         if not local and preset.id not in consented:
             consented.append(preset.id)
-        changes = {
+        primary_key_env = key_env if has_key else ""
+        changes: dict[str, Any] = {
             "llm.provider": preset.id,
             "llm.base_url": url,
             "llm.model": model,
-            "llm.api_key_env": key_env if has_key else "",
+            "llm.api_key_env": primary_key_env,
             "llm.consent": not local,
             "llm.consented": consented,
         }
+        if context_window is not None:
+            changes["llm.context_window"] = context_window
+        if output_tokens is not None:
+            changes["llm.output_tokens"] = output_tokens
+        if fallback is not _UNSET:
+            changes.update(
+                self._fallback_changes(
+                    "llm.fallback.",
+                    fallback,
+                    primary_endpoint=(preset.id, url, primary_key_env, not local),
+                    existing_fb=self.rt.cfg.llm.fallback,
+                    custom_key_env="LOCKET_LLM_FALLBACK_API_KEY",
+                    consented=consented,
+                    label="默认备用模型",
+                )
+            )
+            changes["llm.consented"] = consented
         return self._patch(p, "configure_llm", changes, f"provider={preset.id} model={model}")
 
     def use_llm(self, p: Principal, provider: str, model: str | None = None) -> dict[str, Any]:
@@ -794,33 +1116,85 @@ class AdminService:
         return chosen
 
     def list_llm_models(
-        self, p: Principal, provider: str, base_url: str | None = None, api_key: str | None = None
+        self,
+        p: Principal,
+        provider: str,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        *,
+        reuse_endpoint: str | None = None,
+        fallback: bool = False,
     ) -> dict[str, Any]:
         self._admin(p)
         if base_url or api_key:
             self._owner(p, "用新的地址或密钥查询模型")
-        preset = _llm_preset(provider)
-        url, key = self._endpoint(preset, base_url, api_key)
+        if reuse_endpoint:
+            resolved_provider, url, _, key, _ = self._resolve_existing_endpoint(reuse_endpoint)
+            preset = LLM_PROVIDERS.get(resolved_provider)
+        else:
+            preset = _llm_preset(provider)
+            url, key = self._llm_endpoint_for_probe(preset, base_url, api_key, fallback=fallback)
+            resolved_provider = preset.id
         models = sorted(self._models(url, key))
-        suggested = pick_model(models, preset.suggested) if preset.suggested else None
-        return {"provider": preset.id, "models": models, "suggested": suggested}
+        suggested = pick_model(models, preset.suggested) if (preset and preset.suggested) else None
+        return {"provider": resolved_provider, "models": models, "suggested": suggested}
 
     def test_llm(
-        self, p: Principal, provider: str, model: str, base_url: str | None = None, api_key: str | None = None
+        self,
+        p: Principal,
+        provider: str,
+        model: str,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        *,
+        reuse_endpoint: str | None = None,
+        fallback: bool = False,
     ) -> dict[str, Any]:
         """发一条不含个人数据的测试消息。不写任何文件。"""
         self._owner(p, "测试模型")
-        preset = _llm_preset(provider)
-        url, key = self._endpoint(preset, base_url, api_key)
+        if reuse_endpoint:
+            _, url, _, key, _ = self._resolve_existing_endpoint(reuse_endpoint)
+        else:
+            preset = _llm_preset(provider)
+            url, key = self._llm_endpoint_for_probe(preset, base_url, api_key, fallback=fallback)
+        client = self._make_client(url, key, _check_model(model))
         try:
-            reply = self._make_client(url, key, _check_model(model)).chat([{"role": "user", "content": TEST_PROMPT}])
+            reply = client.chat([{"role": "user", "content": TEST_PROMPT}])
         except LLMError as err:
             raise InvalidInput(f"测试失败: {err}") from None
+        finally:
+            _close_probe_client(client)
         return {"ok": True, "reply": (reply.content or "").strip()[:60]}
+
+    def _llm_endpoint_for_probe(
+        self, preset: Provider, base_url: str | None, api_key: str | None, *, fallback: bool = False
+    ) -> tuple[str, str | None]:
+        if fallback and preset.id == "custom":
+            cfg = self.rt.cfg
+            fb = cfg.llm.fallback
+            url = _check_url(
+                base_url
+                or (fb.base_url if fb and fb.provider == "custom" else (cfg.llm.base_url if cfg.llm.provider == "custom" else ""))
+            )
+            stored: str | None = None
+            if fb and _same_origin(fb.base_url, url) and fb.api_key_env:
+                stored = fb.api_key()
+            elif cfg.llm.base_url and _same_origin(cfg.llm.base_url, url) and cfg.llm.api_key_env:
+                stored = cfg.llm.api_key()
+            # 仅当目标与已配置端点同源时才复用旧密钥，防止探测新地址时泄漏密钥
+            return url, api_key or stored or None
+        return self._endpoint(preset, base_url, api_key)
 
     def disable_llm(self, p: Principal) -> dict[str, Any]:
         self._owner(p, "关闭记忆整理")
-        changes = {"llm.provider": "", "llm.base_url": "", "llm.model": "", "llm.api_key_env": "", "llm.consent": False}
+        changes = {
+            "llm.provider": "",
+            "llm.base_url": "",
+            "llm.model": "",
+            "llm.api_key_env": "",
+            "llm.consent": False,
+            **_clear_endpoint_changes("llm.fallback."),
+        }
         return self._patch(p, "disable_llm", changes)
 
     def _route_endpoint(
@@ -830,6 +1204,8 @@ class AdminService:
         provider: str = "",
         base_url: str | None = None,
         api_key: str | None = None,
+        *,
+        fallback: bool = False,
     ) -> tuple[str, str | None, str, str]:
         """Resolve (url, key, resolved_provider, key_env_candidate) for a task route."""
         cfg = self.rt.cfg
@@ -843,22 +1219,42 @@ class AdminService:
             raise InvalidInput("mode 只能是 default、same_endpoint 或 custom")
         preset = _llm_preset(provider or "custom")
         existing = cfg.routes.get(task)
+        existing_fb = existing.fallback if existing else None
         if preset.id == "custom":
+            if fallback:
+                fallback_url = (
+                    existing_fb.base_url
+                    if existing_fb and existing_fb.provider == "custom"
+                    else (existing.base_url if existing and existing.provider == "custom" else (cfg.llm.base_url if cfg.llm.provider == "custom" else ""))
+                )
+                url = _check_url(base_url or fallback_url)
+                stored: str | None = None
+                key_env = f"LOCKET_ROUTE_{task.upper()}_FALLBACK_API_KEY"
+                if existing_fb and _same_origin(existing_fb.base_url, url) and existing_fb.api_key_env:
+                    stored = existing_fb.api_key()
+                    key_env = existing_fb.api_key_env
+                elif existing and _same_origin(existing.base_url, url) and existing.api_key_env:
+                    stored = existing.api_key()
+                    key_env = existing.api_key_env
+                elif cfg.llm.base_url and _same_origin(cfg.llm.base_url, url) and cfg.llm.api_key_env:
+                    stored = cfg.llm.api_key()
+                    key_env = cfg.llm.api_key_env
+                return url, api_key or stored or None, "custom", key_env
             fallback_url = (
                 existing.base_url
                 if existing and existing.provider == "custom"
                 else (cfg.llm.base_url if cfg.llm.provider == "custom" else "")
             )
             url = _check_url(base_url or fallback_url)
-            stored: str | None = None
+            stored = None
             key_env = f"LOCKET_ROUTE_{task.upper()}_API_KEY"
-            if existing and existing.base_url.rstrip("/") == url.rstrip("/") and existing.api_key_env:
+            if existing and _same_origin(existing.base_url, url) and existing.api_key_env:
                 stored = existing.api_key()
                 key_env = existing.api_key_env
-            elif cfg.llm.base_url.rstrip("/") == url.rstrip("/") and cfg.llm.api_key_env:
+            elif cfg.llm.base_url and _same_origin(cfg.llm.base_url, url) and cfg.llm.api_key_env:
                 stored = cfg.llm.api_key()
                 key_env = cfg.llm.api_key_env
-            return url, api_key or stored or os.environ.get(key_env) or None, "custom", key_env
+            return url, api_key or stored or None, "custom", key_env
         url = provider_base_url(preset, in_container())
         key_env = preset.key_env if preset.auth != "none" else ""
         stored = os.environ.get(key_env) if key_env else None
@@ -872,13 +1268,21 @@ class AdminService:
         provider: str = "",
         base_url: str | None = None,
         api_key: str | None = None,
+        *,
+        reuse_endpoint: str | None = None,
+        fallback: bool = False,
     ) -> dict[str, Any]:
         self._admin(p)
         if base_url or api_key:
             self._owner(p, "用新的地址或密钥查询任务路由模型")
         if task not in model_routes.TASKS:
             raise InvalidInput(f"未知任务路由: {task}")
-        url, key, resolved_provider, _ = self._route_endpoint(task, mode, provider, base_url, api_key)
+        if reuse_endpoint:
+            resolved_provider, url, _, key, _ = self._resolve_existing_endpoint(reuse_endpoint)
+        else:
+            url, key, resolved_provider, _ = self._route_endpoint(
+                task, mode, provider, base_url, api_key, fallback=fallback
+            )
         models = sorted(self._models(url, key))
         preset = _llm_preset(resolved_provider) if resolved_provider in LLM_PROVIDERS else None
         suggested = pick_model(models, preset.suggested) if (preset and preset.suggested) else None
@@ -893,15 +1297,26 @@ class AdminService:
         provider: str = "",
         base_url: str | None = None,
         api_key: str | None = None,
+        *,
+        reuse_endpoint: str | None = None,
+        fallback: bool = False,
     ) -> dict[str, Any]:
         self._owner(p, "测试任务路由模型")
         if task not in model_routes.TASKS:
             raise InvalidInput(f"未知任务路由: {task}")
-        url, key, _, _ = self._route_endpoint(task, mode, provider, base_url, api_key)
+        if reuse_endpoint:
+            _, url, _, key, _ = self._resolve_existing_endpoint(reuse_endpoint)
+        else:
+            url, key, _, _ = self._route_endpoint(
+                task, mode, provider, base_url, api_key, fallback=fallback
+            )
+        client = self._make_client(url, key, _check_model(model))
         try:
-            reply = self._make_client(url, key, _check_model(model)).chat([{"role": "user", "content": TEST_PROMPT}])
+            reply = client.chat([{"role": "user", "content": TEST_PROMPT}])
         except LLMError as err:
             raise InvalidInput(f"测试失败: {err}") from None
+        finally:
+            _close_probe_client(client)
         return {"ok": True, "reply": (reply.content or "").strip()[:60]}
 
     def configure_model_route(
@@ -917,6 +1332,7 @@ class AdminService:
         consent: bool = False,
         context_window: int = 0,
         output_tokens: int = 0,
+        fallback: Any = _UNSET,
     ) -> dict[str, Any]:
         self._owner(p, "配置任务路由模型")
         if task not in model_routes.TASKS:
@@ -930,16 +1346,13 @@ class AdminService:
         prefix = f"routes.{task}."
         if mode == "default":
             changes: dict[str, Any] = {
-                f"{prefix}provider": "",
-                f"{prefix}base_url": "",
-                f"{prefix}model": "",
-                f"{prefix}api_key_env": "",
-                f"{prefix}consent": False,
-                f"{prefix}context_window": 0,
-                f"{prefix}output_tokens": 0,
+                **_clear_endpoint_changes(prefix),
+                **_clear_endpoint_changes(f"{prefix}fallback."),
             }
             self._patch(p, "configure_route", changes, f"task={task} mode=default")
             return {"ok": True, "routes": model_routes.describe(self.rt.cfg), "features": self.feature_status(p)}
+        existing = self.rt.cfg.routes.get(task)
+        existing_fb = existing.fallback if existing else None
         if mode == "same_endpoint":
             cfg = self.rt.cfg
             if not cfg.llm.configured:
@@ -954,12 +1367,22 @@ class AdminService:
                 f"{prefix}context_window": context_window,
                 f"{prefix}output_tokens": output_tokens,
             }
+            if fallback is not _UNSET:
+                changes.update(
+                    self._fallback_changes(
+                        f"{prefix}fallback.",
+                        fallback,
+                        primary_endpoint=(cfg.llm.provider, cfg.llm.base_url, cfg.llm.api_key_env, bool(cfg.llm.consent)),
+                        existing_fb=existing_fb,
+                        custom_key_env=f"LOCKET_ROUTE_{task.upper()}_FALLBACK_API_KEY",
+                        label=f"任务 {task} 备用模型",
+                    )
+                )
             self._patch(p, "configure_route", changes, f"task={task} mode=same_endpoint model={checked_model}")
             return {"ok": True, "routes": model_routes.describe(self.rt.cfg), "features": self.feature_status(p)}
         # mode == "custom"
         preset = _llm_preset(provider or "custom")
         checked_model = _check_model(model)
-        existing = self.rt.cfg.routes.get(task)
         if preset.id == "custom":
             url = _check_url(base_url)
             local = is_local_url(url)
@@ -992,15 +1415,27 @@ class AdminService:
                 raise InvalidInput(f"{preset.name} 需要 API Key")
             if not has_key:
                 final_key_env = ""
+        primary_consent = not local and bool(consent)
         changes = {
             f"{prefix}provider": preset.id,
             f"{prefix}base_url": url,
             f"{prefix}model": checked_model,
             f"{prefix}api_key_env": final_key_env,
-            f"{prefix}consent": not local and bool(consent),
+            f"{prefix}consent": primary_consent,
             f"{prefix}context_window": context_window,
             f"{prefix}output_tokens": output_tokens,
         }
+        if fallback is not _UNSET:
+            changes.update(
+                self._fallback_changes(
+                    f"{prefix}fallback.",
+                    fallback,
+                    primary_endpoint=(preset.id, url, final_key_env, primary_consent),
+                    existing_fb=existing_fb,
+                    custom_key_env=f"LOCKET_ROUTE_{task.upper()}_FALLBACK_API_KEY",
+                    label=f"任务 {task} 备用模型",
+                )
+            )
         self._patch(p, "configure_route", changes, f"task={task} mode=custom model={checked_model}")
         return {"ok": True, "routes": model_routes.describe(self.rt.cfg), "features": self.feature_status(p)}
 
@@ -1008,17 +1443,24 @@ class AdminService:
         cfg = self.rt.cfg
         if preset.id == "custom":
             url = _check_url(base_url or (cfg.llm.base_url if cfg.llm.provider == "custom" else ""))
-            stored = cfg.llm.api_key() if cfg.llm.provider == "custom" else None
-            return url, api_key or stored or os.environ.get(preset.key_env) or None
+            stored = (
+                cfg.llm.api_key()
+                if cfg.llm.provider == "custom" and _same_origin(cfg.llm.base_url, url)
+                else None
+            )
+            return url, api_key or stored or None
         url = provider_base_url(preset, in_container())
         stored = os.environ.get(preset.key_env) if preset.key_env else None
         return url, api_key or stored or None
 
     def _models(self, url: str, key: str | None) -> list[str]:
+        client = self._make_client(url, key, "")
         try:
-            return self._make_client(url, key, "").list_models()
+            return client.list_models()
         except LLMError as err:
             raise InvalidInput(f"读取模型列表失败: {err}") from None
+        finally:
+            _close_probe_client(client)
 
     # ---- OpenRouter 登录 ----
 
@@ -1160,7 +1602,7 @@ class AdminService:
         local_opt = next((opt for opt in opts if opt.get("via") == "local" and opt.get("url")), None)
         if local_opt:
             return str(local_opt["url"]), bool(local_opt.get("stdio"))
-        return mcp_url(f"http://127.0.0.1:{self.rt.cfg.port}"), False
+        return mcp_url(f"http://127.0.0.1:{self.rt.cfg.server.port}"), False
 
     def get_global_instructions(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
@@ -2640,6 +3082,8 @@ class AdminService:
             raise InvalidInput("重建模式只能是 preserve_user 或 full")
         summary = getattr(self.rt, "summarizer", None)
         context = getattr(self.rt, "context_organizer", None)
+        proactive = getattr(self.rt, "proactive_insights", None)
+        proactive_lock = getattr(proactive, "_lock", None)
         if not summary or not summary.chat or not context or not context.chat:
             raise InvalidInput("请先配置记忆和材料整理模型")
         if not summary.lock.acquire(blocking=False):
@@ -2648,13 +3092,19 @@ class AdminService:
             if not context.lock.acquire(blocking=False):
                 raise InvalidInput("正在整理，请稍后重试")
             try:
-                tag = "preserve" if mode == "preserve_user" else "full"
-                backup_dest = self.rt.cfg.backups_dir / f"before-rebuild-{tag}-{file_stamp(utcnow())}.sqlite3"
-                self.store.backup(backup_dest)
-                with self.store._tx() as c:
-                    mem_stats = summary.prepare_rebuild(c, mode=mode)
-                    ctx_stats = context.prepare_rebuild(c, mode=mode)
-                summary.flush_next_tick = True
+                if proactive_lock is not None and not proactive_lock.acquire(blocking=False):
+                    raise InvalidInput("正在生成主动洞察，请稍后重试")
+                try:
+                    tag = "preserve" if mode == "preserve_user" else "full"
+                    backup_dest = self.rt.cfg.backups_dir / f"before-rebuild-{tag}-{file_stamp(utcnow())}.sqlite3"
+                    self.store.backup(backup_dest)
+                    with self.store._tx() as c:
+                        mem_stats = summary.prepare_rebuild(c, mode=mode)
+                        ctx_stats = context.prepare_rebuild(c, mode=mode)
+                    summary.flush_next_tick = True
+                finally:
+                    if proactive_lock is not None:
+                        proactive_lock.release()
             finally:
                 context.lock.release()
         finally:

@@ -105,7 +105,10 @@ export function TimelineRail<T extends { id: string; occurred_at: string }>({
     {entries.map((entry, index) => {
       const date = entry.occurred_at.slice(0, 10);
       const newDay = date !== entries[index - 1]?.occurred_at.slice(0, 10);
-      const formattedDay = dayLabel.format(new Date(`${date}T12:00:00Z`)).replace(/日星期/, "日 星期");
+      const parsed = new Date(`${date}T12:00:00Z`);
+      const formattedDay = Number.isNaN(parsed.getTime())
+        ? date
+        : dayLabel.format(parsed).replace(/日星期/, "日 星期");
       return <li key={entry.id} className="relative pb-3">
         {newDay && <h2 className="mb-2 mt-1 text-sm font-semibold text-[var(--text-primary)]">
           {formattedDay}
@@ -153,6 +156,10 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
     setDraft(params.get("q") ?? "");
     setLoadMoreFailed(false);
   }, [filterKey]);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [refreshSignal, taskVersion, attempt]);
 
   function setFilters(values: Record<string, string>) {
     const next = new URLSearchParams(params);

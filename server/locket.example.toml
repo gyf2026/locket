@@ -60,6 +60,14 @@ api_key_env = ""              # 预设的密钥变量:LOCKET_KEY_GLM、LOCKET_KE
 consent = false
 consented = []                # 你确认过隐私风险的服务商,Agent 只能在这些之间切换
 
+# 可选默认备用模型（主模型调用失败时自动切换；可复用主端点或填写新端点）。
+# [llm.fallback]
+# provider = ""
+# base_url = ""
+# model = ""
+# api_key_env = ""
+# consent = false
+
 # 可选任务覆盖。未指定时沿用 [llm]。summary 用于摘要与画像，
 # organize 用于事实和项目整理，dimensions 用于显式单条提取。
 # [routes.organize]
@@ -67,6 +75,11 @@ consented = []                # 你确认过隐私风险的服务商,Agent 只�
 # model = "your-model"
 # api_key_env = "LOCKET_KEY_ORGANIZER"
 # consent = false              # 远程服务需单独确认发送文字
+# [routes.organize.fallback]
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "your-fallback-model"
+# api_key_env = ""
+# consent = false
 
 [summarize]
 interval_minutes = 10

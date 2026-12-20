@@ -7,9 +7,27 @@ const { createHash, randomBytes } = require("node:crypto");
 
 const MAX_CLIP_BYTES = 60 * 32_000;
 const MAX_CLIPS = 360;
+const MAX_FAILED_CLIPS = 50;
 const DEFAULT_MAX_BYTES = 60 * 60 * 32_000;
 const FILE = /^(\d{13})-([a-f0-9]{24})\.pcm$/;
 const PARTIAL = /\.pcm\.partial$/;
+
+async function moveFileSafe(src, dst) {
+  try {
+    await fs.link(src, dst);
+    await fs.unlink(src);
+  } catch (error) {
+    if (error.code === "EEXIST") {
+      await fs.unlink(src);
+      return;
+    }
+    if (["EPERM", "ENOTSUP", "EXDEV"].includes(error.code)) {
+      await fs.rename(src, dst);
+      return;
+    }
+    throw error;
+  }
+}
 
 function partition(root, server, identity) {
   return path.join(root, createHash("sha256").update(server).update("\n").update(identity).digest("hex"));
@@ -44,13 +62,7 @@ class UploadQueue {
       throw error;
     });
     for (const name of previous.filter(name => FILE.test(name))) {
-      const original = path.join(this.legacyDir, name);
-      try {
-        await fs.link(original, path.join(this.dir, name));
-      } catch (error) {
-        if (error.code !== "EEXIST") throw error;
-      }
-      await fs.unlink(original);
+      await moveFileSafe(path.join(this.legacyDir, name), path.join(this.dir, name));
     }
     await this.recoverPartial();
   }
@@ -110,9 +122,12 @@ class UploadQueue {
       try {
         await temp.writeFile(Buffer.from(pcm));
         await temp.sync();
-      } finally {
-        await temp.close();
+      } catch (err) {
+        await temp.close().catch(() => {});
+        await fs.unlink(tempPath).catch(() => {});
+        throw err;
       }
+      await temp.close();
       await fs.rename(tempPath, partial);
       if (final) await fs.rename(partial, file);
     });
@@ -126,17 +141,15 @@ class UploadQueue {
 
   async recoverPartial() {
     await this.write;
-    for (const partial of await fs.readdir(this.dir)) {
-      if (!partial.endsWith(".partial")) continue;
-      const name = partial.slice(0, -".partial".length);
-      if (!FILE.test(name)) continue;
-      const original = path.join(this.dir, partial);
-      try {
-        await fs.link(original, path.join(this.dir, name));
-      } catch (error) {
-        if (error.code !== "EEXIST") throw error;
+    for (const entry of await fs.readdir(this.dir)) {
+      if (entry.endsWith(".tmp")) {
+        await fs.unlink(path.join(this.dir, entry)).catch(() => {});
+        continue;
       }
-      await fs.unlink(original);
+      if (!entry.endsWith(".partial")) continue;
+      const name = entry.slice(0, -".partial".length);
+      if (!FILE.test(name)) continue;
+      await moveFileSafe(path.join(this.dir, entry), path.join(this.dir, name));
     }
     await this.status();
   }
@@ -170,6 +183,11 @@ class UploadQueue {
         const code = errorCode(res);
         if ([400, 409, 413].includes(res.status)) {
           await fs.rename(file, path.join(this.failedDir, name));
+          const failedNames = (await fs.readdir(this.failedDir)).filter(n => FILE.test(n)).sort();
+          while (failedNames.length > MAX_FAILED_CLIPS) {
+            const oldest = failedNames.shift();
+            await fs.unlink(path.join(this.failedDir, oldest)).catch(() => {});
+          }
           error = messages[code] || `后端未接收这段录音（HTTP ${res.status}），原件留在本机。`;
           this.errorCode = "";
           continue;

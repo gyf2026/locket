@@ -335,3 +335,194 @@ def test_setup_openrouter_login_without_key(tmp_path: Path) -> None:
     assert login.finished == [("st", "the-code")]
     assert "LOCKET_KEY_OPENROUTER=sk-or-from-login" in (tmp_path / ".env").read_text(encoding="utf-8")
     assert "sk-or-from-login" not in out
+
+
+# --- FallbackChatClient ---
+
+
+def test_fallback_chat_switches_on_llm_error() -> None:
+    from locket_server.llm import FallbackChatClient
+
+    primary = FakeChatClient([], fail=True)
+    backup = FakeChatClient(["from-backup"])
+    client = FallbackChatClient(primary, backup)
+    reply = client.chat([{"role": "user", "content": "hi"}])
+    assert reply.content == "from-backup"
+    assert len(primary.requests) == 1 and len(backup.requests) == 1
+
+
+def test_fallback_chat_both_fail_preserves_primary_prefix() -> None:
+    from locket_server.llm import FallbackChatClient
+
+    class BoomClient:
+        def __init__(self, msg: str) -> None:
+            self.msg = msg
+            self.model = "m"
+
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            raise LLMError(self.msg)
+
+        def describe(self) -> str:
+            return "boom"
+
+    client = FallbackChatClient(
+        BoomClient("无法连接 primary: ConnectError"),
+        BoomClient("无法连接 backup: TimeoutException"),
+    )
+    with pytest.raises(LLMError) as err:
+        client.chat([{"role": "user", "content": "hi"}])
+    msg = str(err.value)
+    assert msg.startswith("无法连接 primary:")
+    assert "备用模型失败" in msg
+
+
+def test_fallback_chat_stream_only_falls_back_before_first_delta() -> None:
+    from locket_server.llm import FallbackChatClient
+
+    class StreamClient:
+        def __init__(self, chunks: list[tuple[str, object]], fail_after: int | None = None) -> None:
+            self.chunks = chunks
+            self.fail_after = fail_after
+            self.model = "s"
+            self.called = 0
+
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            raise LLMError("unused")
+
+        def chat_stream(self, messages, tools=None):  # noqa: ANN001, ANN201
+            self.called += 1
+            for i, item in enumerate(self.chunks):
+                if self.fail_after is not None and i == self.fail_after:
+                    raise LLMError("stream boom")
+                yield item
+            if self.fail_after is not None and self.fail_after >= len(self.chunks):
+                raise LLMError("stream boom")
+
+        def describe(self) -> str:
+            return "stream"
+
+    # Fail before first delta -> falls back cleanly
+    p1 = StreamClient([], fail_after=0)
+    b1 = StreamClient([("delta", "hi"), ("reply", ChatReply("hi"))])
+    events = list(FallbackChatClient(p1, b1).chat_stream([{"role": "user", "content": "q"}]))
+    assert events == [("delta", "hi"), ("reply", ChatReply("hi"))]
+    assert p1.called == 1 and b1.called == 1
+
+    # Fail after emitting delta -> does NOT fall back (no spliced output)
+    p2 = StreamClient([("delta", "partial")], fail_after=1)
+    b2 = StreamClient([("delta", "other"), ("reply", ChatReply("other"))])
+    with pytest.raises(LLMError, match="stream boom"):
+        list(FallbackChatClient(p2, b2).chat_stream([{"role": "user", "content": "q"}]))
+    assert b2.called == 0
+
+
+def test_empty_content_without_tools_raises_llm_error_and_triggers_fallback() -> None:
+    from locket_server.llm import FallbackChatClient
+
+    empty_body = {"choices": [{"message": {"role": "assistant", "content": "   "}}]}
+    ok_body = {"choices": [{"message": {"role": "assistant", "content": "recovered"}}]}
+    c_empty = OpenAICompatClient("http://p/v1", "m1", client=mock_client(lambda r: httpx.Response(200, json=empty_body)))
+    with pytest.raises(LLMError, match="模型返回空内容"):
+        c_empty.chat([{"role": "user", "content": "hi"}])
+
+    c_fb = OpenAICompatClient("http://b/v1", "m2", client=mock_client(lambda r: httpx.Response(200, json=ok_body)))
+    reply = FallbackChatClient(c_empty, c_fb).chat([{"role": "user", "content": "hi"}])
+    assert reply.content == "recovered"
+
+    # Streaming non-SSE JSON empty response also raises
+    with pytest.raises(LLMError, match="模型返回空内容"):
+        list(c_empty.chat_stream([{"role": "user", "content": "hi"}]))
+
+
+def test_detect_limits_from_models_and_ollama() -> None:
+    def models_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={
+                "data": [{"id": "big-model", "context_length": 200000, "max_output_tokens": 16384}]
+            })
+        return httpx.Response(404)
+
+    c = OpenAICompatClient("https://api.example.com/v1", "big-model", client=mock_client(models_handler))
+    assert c.effective_context_window() == 200000
+    assert c.effective_output_tokens() == 16384
+
+    def ollama_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "qwen3:8b"}]})
+        if req.url.path == "/api/show":
+            return httpx.Response(200, json={"model_info": {"qwen3.context_length": 40960}})
+        return httpx.Response(404)
+
+    local = OpenAICompatClient("http://127.0.0.1:11434/v1", "qwen3:8b", client=mock_client(ollama_handler))
+    assert local.effective_context_window() == 40960
+
+
+def test_fallback_structured_errors_whitespace_stream_and_trimming() -> None:
+    from locket_server.llm import FallbackChatClient
+
+    # Whitespace-only delta before failure still falls back cleanly
+    class WsFailStream:
+        model = "p"
+
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            raise LLMError("POST /chat/completions 返回 HTTP 429: rate limit")
+
+        def chat_stream(self, messages, tools=None):  # noqa: ANN001, ANN201
+            yield ("delta", "\n  ")
+            raise LLMError("模型返回空内容")
+
+        def describe(self) -> str:
+            return "p"
+
+    class OkStream:
+        model = "fb-ok"
+
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            return ChatReply("ok")
+
+        def chat_stream(self, messages, tools=None):  # noqa: ANN001, ANN201
+            yield ("delta", "ok")
+            yield ("reply", ChatReply("ok"))
+
+        def describe(self) -> str:
+            return "fb"
+
+    events = list(FallbackChatClient(WsFailStream(), OkStream()).chat_stream([{"role": "user", "content": "hi"}]))
+    assert events[-1][0] == "reply" and events[-1][1].used_fallback is True
+    assert events[-1][1].serving_model == "fb-ok"
+
+    # Both failing preserves structured primary_error / fallback_error
+    class FailFb:
+        model = "fb"
+        context_window = 0
+
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            raise LLMError("无法连接 fb: ConnectError")
+
+        def describe(self) -> str:
+            return "fb"
+
+    with pytest.raises(LLMError) as exc:
+        FallbackChatClient(WsFailStream(), FailFb()).chat([{"role": "user", "content": "hi"}])
+    assert "429" in exc.value.primary_error
+    assert "无法连接 fb" in exc.value.fallback_error
+
+    # Small fallback window trims long user content
+    seen_len = []
+
+    class CaptureFb:
+        model = "small"
+        context_window = 1000
+
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            seen_len.append(len(messages[-1]["content"]))
+            return ChatReply("trimmed")
+
+        def describe(self) -> str:
+            return "small"
+
+    reply = FallbackChatClient(WsFailStream(), CaptureFb()).chat([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "A" * 20000},
+    ])
+    assert reply.used_fallback is True and seen_len[0] < 3000
