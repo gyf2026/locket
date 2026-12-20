@@ -128,9 +128,16 @@ export function HiddenMemoriesButton() {
   const [open, setOpen] = useState(false);
   const hiddenCount = entries?.ids.length ?? 0;
   return <>
-    <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+    <Button
+      size="sm"
+      variant="ghost"
+      className="min-h-8 min-w-8"
+      aria-label={t("已隐藏的记忆")}
+      title={t("已隐藏的记忆")}
+      onClick={() => setOpen(true)}
+    >
       <EyeOff className="h-4 w-4" aria-hidden="true" />
-      <span>{t("已隐藏")}</span>
+      <span className={hiddenCount === 0 ? "hidden xl:inline" : ""}>{t("已隐藏")}</span>
       {hiddenCount > 0 && <Badge tone="neutral">{hiddenCount}</Badge>}
     </Button>
     <Modal open={open} onClose={() => setOpen(false)} title={t("已隐藏的记忆")} maxWidthClass="max-w-2xl">
@@ -138,7 +145,7 @@ export function HiddenMemoriesButton() {
         <p className="text-sm">{t("无法读取隐藏的记忆")}</p>
         <Button size="sm" onClick={retry}>{t("重试")}</Button>
       </div> : !entries?.ids.length ? <p className="text-sm text-[var(--text-muted)]">
-        {t(entries ? "暂无隐藏的记忆" : "读取中…")}
+        {t(entries ? "暂无隐藏的记忆。被你隐藏的内容会出现在这里，可以随时恢复。" : "读取中…")}
       </p> : <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
         {entries.ids.map((id) => <li className="flex items-start justify-between gap-3 py-2" key={id}>
           <span className="min-w-0 wrap-anywhere text-sm">{entries.labels && Object.hasOwn(entries.labels, id) ? entries.labels[id] : t("记忆 {0}", id)}</span>

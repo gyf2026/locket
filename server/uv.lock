@@ -835,7 +835,7 @@ wheels = [
 
 [[package]]
 name = "locket-server"
-version = "1.7.38"
+version = "1.7.39"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

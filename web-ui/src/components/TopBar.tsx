@@ -2,7 +2,6 @@ import { Squirrel } from "./Squirrel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpCircle,
-  Command,
   Languages,
   LogOut,
   MessageSquare,
@@ -18,6 +17,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost, getAdminToken } from "../lib/api";
+import { fmtTime } from "../lib/format";
 import { useOverlayLayer } from "../lib/overlay";
 import type { ThemePreference } from "../lib/theme";
 import type { InputSourceStatus, StatusResponse } from "../lib/types";
@@ -243,11 +243,16 @@ export function TopBar({
             <button
               type="button"
               aria-current={currentView === "ask" ? "page" : undefined}
-              className="lk-btn lk-btn-primary order-last inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium sm:order-none"
+              className={`lk-btn lk-btn-primary order-last inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium sm:order-none ${
+                currentView === "ask" ? "ring-2 ring-[var(--accent)]/45 ring-offset-1 ring-offset-[var(--bg-canvas)]" : ""
+              }`}
               onClick={() => navigateTo("#/journal/ask")}
             >
               <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("问记忆")}
+              <span>{t("问记忆")}</span>
+              {currentView === "ask" && (
+                <span className="h-1.5 w-1.5 rounded-full bg-current opacity-85" aria-hidden="true" />
+              )}
             </button>
           )}
           {status?.update?.available && status.update.latest_version && (
@@ -306,10 +311,22 @@ export function TopBar({
                   </Badge>
                 </div>
 
-                {status?.pipeline?.alive === false && (
-                  <Button size="sm" className="mb-2" onClick={() => { setPopoverOpen(false); navigateTo("#/console/models?tab=asr"); }}>
-                    {t("转写已停止")} · {t("语音转写设置")} →
-                  </Button>
+                {(status?.pipeline?.alive === false || status?.privacy?.asr?.mode === "off") && (
+                  <div className="mb-2.5 flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/60 px-2.5 py-2 text-xs">
+                    <Badge tone="warn">
+                      {status?.pipeline?.alive === false ? t("转写服务：已停止") : t("语音转写：未开启")}
+                    </Badge>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setPopoverOpen(false);
+                        navigateTo("#/console/models?tab=asr");
+                      }}
+                    >
+                      {t(status?.pipeline?.alive === false ? "语音转写设置" : "去开启")} →
+                    </Button>
+                  </div>
                 )}
                 {statusUpdatedAt !== null && (
                   <p className="mb-2 text-xs text-[var(--text-muted)]">
@@ -341,6 +358,11 @@ export function TopBar({
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-xs font-medium">{label}</div>
                             <div className="mt-1">{inputStatusBadge(item, t)}</div>
+                            {(item.last_audio_at || item.transcribed_at) && (
+                              <div className="mt-1 truncate text-[11px] text-[var(--text-muted)]">
+                                {t("最近收音")} · {fmtTime(item.last_audio_at || item.transcribed_at || "", lang)}
+                              </div>
+                            )}
                           </div>
                           {showEnableMic ? (
                             <Button
@@ -421,36 +443,33 @@ export function TopBar({
           </div>
 
           {journalActions}
-          {onOpenQuickNote ? (
-            <div className="flex items-center gap-1">
-              <Button size="sm" variant="ghost" onClick={onOpenQuickNote}>
+          <div className="flex items-center gap-1">
+            {onOpenQuickNote && (
+              <Button size="sm" variant="ghost" className="min-h-8" onClick={onOpenQuickNote}>
                 <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("记一条")}
+                <span>{t("记一条")}</span>
               </Button>
-              <Button size="sm" variant="ghost" onClick={onOpenCommandPalette}
-                title={t("快速跳转或搜索") + (isMac ? " (⌘K)" : " (Ctrl+K)")}>
-                <Search className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("查询")}
-              </Button>
-            </div>
-          ) : (
+            )}
             <Button
               size="sm"
+              variant="ghost"
+              className="min-h-8"
               onClick={onOpenCommandPalette}
-              title={t("快速跳转或搜索")}
+              title={t("快速跳转或搜索") + (isMac ? " (⌘K)" : " (Ctrl+K)")}
               aria-label={t("快速跳转或搜索")}
             >
-              <Search className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" />
-              <span className="hidden sm:inline-flex sm:items-center sm:gap-1">
-                {isMac ? <Command className="h-3.5 w-3.5" aria-hidden="true" /> : "Ctrl"}
-                <span>K</span>
-              </span>
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("查询")}</span>
+              <kbd className="hidden rounded border border-[var(--border-hairline)] bg-[var(--bg-secondary)] px-1 py-0.5 font-sans text-[10px] leading-none text-[var(--text-muted)] sm:inline">
+                {isMac ? "⌘K" : "Ctrl+K"}
+              </kbd>
             </Button>
-          )}
+          </div>
 
           <Button
             size="sm"
             variant="ghost"
+            className="min-h-8 min-w-8"
             onClick={onCycleTheme}
             title={themeLabel}
             aria-label={themeLabel}
@@ -461,6 +480,7 @@ export function TopBar({
           <Button
             size="sm"
             variant="ghost"
+            className="min-h-8 min-w-8"
             onClick={toggleLang}
             title={t("切换语言")}
             aria-label={t("切换语言")}
@@ -473,6 +493,7 @@ export function TopBar({
             <Button
               size="sm"
               variant="ghost"
+              className="min-h-8 min-w-8"
               onClick={onSignOut}
               title={t("退出登录")}
               aria-label={t("退出登录")}

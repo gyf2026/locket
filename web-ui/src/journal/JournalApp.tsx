@@ -39,6 +39,8 @@ export interface ModeAppProps {
   route: ParsedRoute;
   live: LiveStatusState;
   externalRefreshSignal?: number;
+  pendingReviewCount?: number;
+  pendingReviewHasMore?: boolean;
   onOpenQuickNote?: () => void;
   onAuthenticated?: () => void;
 }
@@ -56,6 +58,8 @@ export function JournalApp({
   route,
   live,
   externalRefreshSignal = 0,
+  pendingReviewCount = 0,
+  pendingReviewHasMore = false,
   onOpenQuickNote,
   onAuthenticated,
 }: ModeAppProps) {
@@ -118,13 +122,20 @@ export function JournalApp({
       group.items.push({
         key: item.hash,
         label: t(item.label),
+        title: item.description ? t(item.description) : undefined,
+        badge:
+          item.view === "review" && pendingReviewCount > 0
+            ? pendingReviewHasMore
+              ? `${pendingReviewCount}+`
+              : pendingReviewCount
+            : undefined,
         icon: item.icon,
         active: activeNav === itemNavKey,
         onClick: () => navigateTo(item.hash),
       });
     }
     return groups;
-  }, [activeNav, t]);
+  }, [activeNav, pendingReviewCount, pendingReviewHasMore, t]);
 
   const renderView = (view: string, r: ParsedRoute) => {
     switch (view) {
@@ -166,7 +177,9 @@ export function JournalApp({
       case "people":
         return <JournalPeople refreshSignal={combinedRefresh} />;
       case "review":
-        return <JournalReview key={r.params.get("status")} history={r.params.get("status") === "history"}
+        return <JournalReview key={`${r.params.get("status") ?? ""}|${r.params.get("project") ?? ""}`}
+          history={r.params.get("status") === "history"}
+          projectFilter={r.params.get("project") ?? ""}
           refreshSignal={combinedRefresh} onChange={onOrganized} />;
       case "organize":
         return <AdminSessionGate onAuthenticated={onAuthenticated}>
@@ -175,7 +188,10 @@ export function JournalApp({
       case "settings":
         return <OrganizeSettingsView route={r} live={live} onAuthenticated={onAuthenticated} />;
       default:
-        return <JournalOverview live={live} refreshSignal={combinedRefresh} onOpenQuickNote={onOpenQuickNote}
+        return <JournalOverview live={live} refreshSignal={combinedRefresh}
+          pendingReviewCount={pendingReviewCount}
+          pendingReviewHasMore={pendingReviewHasMore}
+          onOpenQuickNote={onOpenQuickNote}
           onInspect={handleInspect} onOpenMemory={openMemory} />;
     }
   };
@@ -187,11 +203,17 @@ export function JournalApp({
         <aside className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] flex shrink-0 flex-col gap-3 bg-[var(--surface-glass)] backdrop-blur-xl md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-52 md:bg-transparent md:backdrop-blur-none">
           <NavList label={t("记忆仓库")} groups={navGroups} />
           {org && ((org.pending ?? 0) > 0 || (org.refresh_pending ?? 0) > 0 || (org.materials_pending ?? 0) > 0) && (
-            <div className="hidden space-y-1 px-3 text-xs text-[var(--text-muted)] md:block" aria-live="polite">
+            <button
+              type="button"
+              onClick={() => navigateTo("#/journal/organize")}
+              className="hidden w-full cursor-pointer space-y-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/60 px-3 py-2 text-left text-xs text-[var(--text-muted)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] md:block"
+              aria-live="polite"
+            >
               {org.pending > 0 && <div>{t("{0} 句待整理", org.pending)}</div>}
               {(org.materials_pending ?? 0) > 0 && <div>{t("{0} 条材料待整理", org.materials_pending ?? 0)}</div>}
               {org.refresh_pending > 0 && <div>{t("{0} 条记忆待重新整理", org.refresh_pending)}</div>}
-            </div>
+              <div className="pt-0.5 font-medium text-[var(--accent-fg)]">{t("查看整理进度")} →</div>
+            </button>
           )}
         </aside>
         <main className="min-w-0 flex-1 pb-12">

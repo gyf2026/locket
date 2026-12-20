@@ -10,17 +10,131 @@ import { ToastProvider } from "./components/Toast";
 import { TokenPrompt } from "./components/TokenPrompt";
 import { TopBar } from "./components/TopBar";
 import { I18nProvider, useI18n } from "./i18n";
-import { HiddenMemoriesButton, MemoryVisibilityProvider } from "./journal/MemoryVisibility";
+import { StatusAlertBar } from "./components/StatusAlertBar";
+import { HiddenMemoriesButton, MemoryVisibilityProvider, useMemoryVisibility } from "./journal/MemoryVisibility";
 import { QuickNoteModal } from "./journal/QuickNoteModal";
 
 const ConsoleApp = lazy(() => import("./console/ConsoleApp").then((m) => ({ default: m.ConsoleApp })));
 const JournalApp = lazy(() => import("./journal/JournalApp").then((m) => ({ default: m.JournalApp })));
-import { bootstrapTokenFromHash, clearAdminToken, apiPost, onUnauthorized } from "./lib/api";
+import { apiGetSilent, bootstrapTokenFromHash, clearAdminToken, apiPost, onUnauthorized } from "./lib/api";
 import { clearAskHistory, clearLegacyAskHistory } from "./lib/askHistory";
 import { MotionRoot } from "./lib/motion";
 import { useTheme } from "./lib/theme";
-import { useLiveStatus } from "./lib/useLiveStatus";
-import { useHashRoute } from "./router";
+import { useLiveStatus, type LiveStatusState } from "./lib/useLiveStatus";
+import { useHashRoute, type ParsedRoute } from "./router";
+
+interface PendingReviewQueue {
+  facts: Array<{ id: number }>;
+  transcripts: Array<{ segment_id: number }>;
+  projects: Array<{ id: number; legacy?: boolean }>;
+  has_more?: boolean;
+}
+
+function projectReviewKey(item: { id: number; legacy?: boolean }): string {
+  return `review:project:${item.legacy ? "legacy" : "context"}:${item.id}`;
+}
+
+function AppMain({
+  route,
+  live,
+  needsToken,
+  tokenRevision,
+  externalRefreshSignal,
+  desktop,
+  onOpenQuickNote,
+  onAuthenticated,
+}: {
+  route: ParsedRoute;
+  live: LiveStatusState;
+  needsToken: boolean;
+  tokenRevision: number;
+  externalRefreshSignal: number;
+  desktop: boolean;
+  onOpenQuickNote: () => void;
+  onAuthenticated: () => void;
+}) {
+  const { isHidden } = useMemoryVisibility();
+  const [reviewQueue, setReviewQueue] = useState<PendingReviewQueue | null>(null);
+  const [reviewTick, setReviewTick] = useState(0);
+
+  useEffect(() => {
+    const onChanged = () => setReviewTick((n) => n + 1);
+    window.addEventListener("locket:review-changed", onChanged);
+    return () => window.removeEventListener("locket:review-changed", onChanged);
+  }, []);
+
+  useEffect(() => {
+    if (needsToken || !live.status) return;
+    const controller = new AbortController();
+    apiGetSilent<PendingReviewQueue>("/api/admin/context/review?history=0&offset=0", controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && res && Array.isArray(res.facts)) {
+          setReviewQueue(res);
+        }
+      })
+      .catch(() => {
+        // Ignore unauthorized or unavailable review endpoints in the global status bar.
+      });
+    return () => controller.abort();
+  }, [needsToken, tokenRevision, externalRefreshSignal, reviewTick, Boolean(live.status)]);
+
+  const pendingReviewCount = reviewQueue
+    ? reviewQueue.facts.filter((item) => !isHidden(`fact:${item.id}`)).length +
+      reviewQueue.transcripts.filter((item) => !isHidden(`s:${item.segment_id}`)).length +
+      reviewQueue.projects.filter((item) => !isHidden(projectReviewKey(item))).length
+    : 0;
+  const pendingReviewHasMore = Boolean(reviewQueue?.has_more);
+  const hasVoiceSource = Boolean(
+    live.status?.mic?.enabled ||
+      (live.status?.sources ?? []).some((source) => source.kind !== "agent"),
+  );
+
+  return (
+    <>
+      {!needsToken && (
+        <StatusAlertBar
+          mode={route.mode}
+          live={live}
+          pendingReviewCount={pendingReviewCount}
+          hasVoiceSource={hasVoiceSource}
+        />
+      )}
+      <div className="flex-1">
+        <ChunkErrorBoundary resetKey={route.hash}>
+          <Suspense
+            fallback={
+              <div className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-6">
+                <SkeletonList />
+              </div>
+            }
+          >
+            {needsToken && route.mode !== "console" && route.view !== "settings" ? (
+              <TokenPrompt onSubmitted={onAuthenticated} />
+            ) : route.mode === "console" ? (
+              <ConsoleApp
+                key={tokenRevision}
+                route={route}
+                live={live}
+                onAuthenticated={onAuthenticated}
+              />
+            ) : (
+              <JournalApp
+                key={tokenRevision}
+                route={route}
+                live={live}
+                externalRefreshSignal={externalRefreshSignal}
+                pendingReviewCount={pendingReviewCount}
+                pendingReviewHasMore={pendingReviewHasMore}
+                onOpenQuickNote={desktop ? undefined : onOpenQuickNote}
+                onAuthenticated={onAuthenticated}
+              />
+            )}
+          </Suspense>
+        </ChunkErrorBoundary>
+      </div>
+    </>
+  );
+}
 
 function AppShell() {
   const desktop = useDesktop();
@@ -120,40 +234,16 @@ function AppShell() {
           journalActions={route.mode === "journal" && !needsToken ? <HiddenMemoriesButton /> : undefined}
         />
 
-        <div className="flex-1">
-          <ChunkErrorBoundary resetKey={route.hash}>
-            <Suspense
-              fallback={
-                <div className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-6">
-                  <SkeletonList />
-                </div>
-              }
-            >
-              {needsToken && route.mode !== "console" && route.view !== "settings" ? (
-                <TokenPrompt onSubmitted={handleTokenSubmitted} />
-              ) : route.mode === "console" ? (
-                <ConsoleApp
-                  key={tokenRevision}
-                  route={route}
-                  live={live}
-                  onAuthenticated={() => {
-                    setNeedsToken(false);
-                    setTokenRevision((n) => n + 1);
-                  }}
-                />
-              ) : (
-                <JournalApp
-                  key={tokenRevision}
-                  route={route}
-                  live={live}
-                  externalRefreshSignal={externalRefreshSignal}
-                  onOpenQuickNote={desktop ? undefined : () => setQuickNoteOpen(true)}
-                  onAuthenticated={handleTokenSubmitted}
-                />
-              )}
-            </Suspense>
-          </ChunkErrorBoundary>
-        </div>
+        <AppMain
+          route={route}
+          live={live}
+          needsToken={needsToken}
+          tokenRevision={tokenRevision}
+          externalRefreshSignal={externalRefreshSignal}
+          desktop={desktop}
+          onOpenQuickNote={() => setQuickNoteOpen(true)}
+          onAuthenticated={handleTokenSubmitted}
+        />
 
         <CommandPalette
           open={paletteOpen}

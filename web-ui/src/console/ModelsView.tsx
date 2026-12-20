@@ -1199,6 +1199,11 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
         }
       >
         <LlmConfigForm settings={settings} live={live} onSaved={() => void loadData()} />
+        <div className="mt-3 flex justify-end border-t border-[var(--border-hairline)] pt-2.5">
+          <Button size="sm" variant="ghost" onClick={() => navigateTo("#/journal/settings")}>
+            {t("调整整理规则与词表")} →
+          </Button>
+        </div>
       </Card>
 
       {features && isOwner && (

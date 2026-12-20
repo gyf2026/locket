@@ -28,6 +28,8 @@ export interface NavItem<V extends string> {
   view: V;
   /** 中文名称，渲染时用 t() 翻译。 */
   label: string;
+  /** 悬停说明，渲染时用 t() 翻译。 */
+  description?: string;
   /** 所属分组（日志页的侧栏分组名，命令面板里显示为副标题）。 */
   group: string;
   /** 命令面板的搜索关键词。 */
@@ -46,19 +48,19 @@ export interface NavTab {
 const icon = (Icon: LucideIcon) => <Icon className="h-4 w-4" aria-hidden="true" />;
 
 export const JOURNAL_NAV: NavItem<JournalView>[] = [
-  { view: "overview", label: "概要", group: "", keywords: "overview highlights digest 概要 重点", icon: icon(Sparkles), hash: "#/journal/overview" },
-  { view: "timeline", label: "按时间线", group: "", keywords: "timeline journal date 时间线 日期", icon: icon(BookOpen), hash: "#/journal/timeline" },
-  { view: "agents", label: "Agent 来源", group: "按来源", keywords: "agent source materials Agent 来源 上报", icon: icon(Bot), hash: "#/journal/agents" },
-  { view: "timeline", label: "录音来源", group: "按来源", keywords: "recording source audio transcripts 录音 转写 来源", icon: icon(FileAudio), hash: "#/journal/timeline?section=transcript" },
-  { view: "todos", label: "待办", group: "按类型", keywords: "todo commitments tasks 待办 承诺", icon: icon(ListTodo), hash: "#/journal/todos" },
-  { view: "projects", label: "项目", group: "按类型", keywords: "projects handoff progress 项目 进展 交接", icon: icon(FolderGit2), hash: "#/journal/projects" },
-  { view: "dialogues", label: "对话", group: "按类型", keywords: "dialogues Agent 对话", icon: icon(MessageSquare), hash: "#/journal/dialogues" },
-  { view: "scheduled", label: "定时任务", group: "按类型", keywords: "scheduled cron sync timer 定时 任务 同步 巡检", icon: icon(Clock), hash: "#/journal/scheduled" },
-  { view: "conversations", label: "声音转写", group: "按类型", keywords: "transcripts 交谈 声音转写", icon: icon(FileAudio), hash: "#/journal/conversations" },
-  { view: "people", label: "人物", group: "按类型", keywords: "people relationships 人物 关系", icon: icon(Users), hash: "#/journal/people" },
-  { view: "review", label: "需要确认", group: "记忆管理", keywords: "review approve merge 校对 确认 合并", icon: icon(ClipboardCheck), hash: "#/journal/review" },
-  { view: "organize", label: "整理进度", group: "记忆管理", keywords: "organize progress 立即整理 历史 重整", icon: icon(Sparkles), hash: "#/journal/organize" },
-  { view: "settings", label: "整理设置", group: "记忆管理", keywords: "llm organizer qa settings 整理 模型 规则 问答 设置", icon: icon(Settings2), hash: "#/journal/settings" },
+  { view: "overview", label: "概要", description: "待办、项目进展、值得留意与活动总结", group: "", keywords: "overview highlights digest 概要 重点", icon: icon(Sparkles), hash: "#/journal/overview" },
+  { view: "timeline", label: "按时间线", description: "按时间顺序回顾所有类型的记忆", group: "", keywords: "timeline journal date 时间线 日期", icon: icon(BookOpen), hash: "#/journal/timeline" },
+  { view: "agents", label: "Agent 来源", description: "按接入的 Agent 查看上报记录与同步状态", group: "按来源", keywords: "agent source materials Agent 来源 上报", icon: icon(Bot), hash: "#/journal/agents" },
+  { view: "timeline", label: "录音来源", description: "按设备、按天查看原始录音与逐句转写", group: "按来源", keywords: "recording source audio transcripts 录音 转写 来源", icon: icon(FileAudio), hash: "#/journal/timeline?section=transcript" },
+  { view: "todos", label: "待办", description: "我的待办事项与他人承诺", group: "按类型", keywords: "todo commitments tasks 待办 承诺", icon: icon(ListTodo), hash: "#/journal/todos" },
+  { view: "projects", label: "项目", description: "跨 Agent 归集的项目进展与交接", group: "按类型", keywords: "projects handoff progress 项目 进展 交接", icon: icon(FolderGit2), hash: "#/journal/projects" },
+  { view: "dialogues", label: "对话", description: "未关联具体项目的独立 Agent 对话", group: "按类型", keywords: "dialogues Agent 对话", icon: icon(MessageSquare), hash: "#/journal/dialogues" },
+  { view: "scheduled", label: "定时任务", description: "Agent 的定时同步与巡检任务汇总", group: "按类型", keywords: "scheduled cron sync timer 定时 任务 同步 巡检", icon: icon(Clock), hash: "#/journal/scheduled" },
+  { view: "conversations", label: "声音转写", description: "录音整理后的摘要与对话时间线", group: "按类型", keywords: "transcripts 交谈 声音转写", icon: icon(FileAudio), hash: "#/journal/conversations" },
+  { view: "people", label: "人物", description: "从转写与记忆中提取的人物关系", group: "按类型", keywords: "people relationships 人物 关系", icon: icon(Users), hash: "#/journal/people" },
+  { view: "review", label: "需要确认", description: "核对冲突争议、敏感记忆、项目合并与转写校对", group: "记忆管理", keywords: "review approve merge 校对 确认 合并", icon: icon(ClipboardCheck), hash: "#/journal/review" },
+  { view: "organize", label: "整理进度", description: "查看待整理数量并手动整理或重建记忆库", group: "记忆管理", keywords: "organize progress 立即整理 历史 重整", icon: icon(Sparkles), hash: "#/journal/organize" },
+  { view: "settings", label: "整理设置", description: "调整整理规则、词汇表与分段间隔", group: "记忆管理", keywords: "llm organizer qa settings 整理 模型 规则 问答 设置", icon: icon(Settings2), hash: "#/journal/settings" },
   { view: "context", label: "上下文与事实", group: "记忆仓库", keywords: "context facts entities evidence metrics projects commitments search 上下文 事实 对象 依据 交接 待办 检索 观测", icon: icon(Layers), hash: "#/journal/context" },
   { view: "ask", label: "问记忆", group: "记忆仓库", keywords: "ask ai chat qa 问答 问记忆", icon: icon(MessageSquare), hash: "#/journal/ask" },
 ];

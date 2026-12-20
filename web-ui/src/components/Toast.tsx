@@ -80,7 +80,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         next[index] = { id, message: text, bad, action };
         return next;
       });
-      startTimer(id, bad ? BAD_MS : GOOD_MS);
+      startTimer(id, bad ? BAD_MS : action ? 5000 : GOOD_MS);
     },
     [clearTimer, startTimer],
   );
@@ -147,7 +147,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => dismiss(item.id)}
                 aria-label={tRef.current("关闭提示")}
-                className="shrink-0 cursor-pointer rounded p-0.5 opacity-70 hover:opacity-100"
+                className="flex min-h-7 min-w-7 shrink-0 cursor-pointer items-center justify-center rounded p-0.5 opacity-70 hover:opacity-100"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>

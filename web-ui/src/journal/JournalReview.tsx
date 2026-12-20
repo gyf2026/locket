@@ -276,8 +276,8 @@ function ReviewGroup({ title, children }: { title: string; children: ReactNode[]
   </section>;
 }
 
-export function JournalReview({ history, refreshSignal, onChange }: {
-  history: boolean; refreshSignal: number; onChange: () => void;
+export function JournalReview({ history, projectFilter = "", refreshSignal, onChange }: {
+  history: boolean; projectFilter?: string; refreshSignal: number; onChange: () => void;
 }) {
   const { isHidden, entries, pending: savingVisibility, failed: visibilityFailed } = useMemoryVisibility();
   const { t } = useI18n();
@@ -310,6 +310,7 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     setBusy(true);
     try {
       await apiPost(path, request);
+      window.dispatchEvent(new Event("locket:review-changed"));
       onChange();
     } catch (err) {
       showError(err);
@@ -320,11 +321,18 @@ export function JournalReview({ history, refreshSignal, onChange }: {
 
   async function autoDecide() {
     if (autoBusy) return;
+    const ok = await confirm({
+      title: t("交给模型自动判断？"),
+      message: t("模型会自动确认或忽略常规待确认建议（本次最多 30 条）。敏感记忆与人工修改过的冲突会保留给你手动核对。"),
+      confirmLabel: t("开始自动判断"),
+    });
+    if (!ok) return;
     setAutoBusy(true);
     try {
       const res = await apiPost<{ confirmed: number; rejected: number; kept: number; remaining: number }>(
         "/api/admin/context/review/auto_decide", { limit: 30 },
       );
+      window.dispatchEvent(new Event("locket:review-changed"));
       onChange();
       toast(t("已由模型自动处理：确认 {0} 条，忽略 {1} 条，保留 {2} 条需人工核对", res.confirmed, res.rejected, res.kept));
     } catch (err) {
@@ -348,6 +356,7 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     setBusy(true);
     try {
       const result = await apiPost<{ total: number; skipped: number }>("/api/admin/context/review/reject_selected", { items });
+      window.dispatchEvent(new Event("locket:review-changed"));
       onChange();
       toast(t("已忽略 {0} 条，跳过 {1} 条", result.total, result.skipped));
     } catch (err) {
@@ -357,9 +366,26 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     }
   }
 
-  const facts = queue?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
-  const transcripts = queue?.transcripts.filter((item) => !isHidden(`s:${item.segment_id}`)) ?? [];
-  const projects = queue?.projects.filter((item) => !isHidden(projectReviewId(item))) ?? [];
+  const normalizedFilter = !history ? projectFilter.trim().toLowerCase() : "";
+  const allFacts = queue?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
+  const allTranscripts = queue?.transcripts.filter((item) => !isHidden(`s:${item.segment_id}`)) ?? [];
+  const allProjects = queue?.projects.filter((item) => !isHidden(projectReviewId(item))) ?? [];
+  const facts = normalizedFilter
+    ? allFacts.filter(
+        (item) =>
+          item.entities.some((e) => e.name.toLowerCase() === normalizedFilter) ||
+          factDisplayText(item, "").toLowerCase().includes(normalizedFilter),
+      )
+    : allFacts;
+  const transcripts = normalizedFilter ? [] : allTranscripts;
+  const projects = normalizedFilter
+    ? allProjects.filter(
+        (item) =>
+          item.keep_name.toLowerCase().includes(normalizedFilter) ||
+          item.drop_name.toLowerCase().includes(normalizedFilter),
+      )
+    : allProjects;
+  const hasAnyUnfiltered = allFacts.length + allTranscripts.length + allProjects.length > 0;
   const batches = [
     { type: "transcript", label: t("转写校对"), count: transcripts.length },
     ...["event", "note"].map(type => ({ type, label: type === "event" ? t("事件") : t("笔记"),
@@ -393,15 +419,37 @@ export function JournalReview({ history, refreshSignal, onChange }: {
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("确认记录加载失败。")}
     </Banner> : !queue ? <SkeletonList count={2} /> : <>
-      {!history && entries && !savingVisibility && !visibilityFailed && batches.length > 0 && <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-[var(--text-muted)]">{t("批量忽略本页建议")}</span>
-        {batches.map(({ type, label, count }) => <Button key={type} size="sm" variant="danger-ghost" disabled={busy}
-          onClick={() => void rejectSelected(type === "transcript" ? "transcript" : "fact", type)}>
-          {label} · {count}
-        </Button>)}
-      </div>}
-      {!facts.length && !transcripts.length && !projects.length &&
-        <EmptyState icon={<ClipboardCheck />} title={history ? t("暂无处理历史") : t("没有需要确认的内容")} />}
+      {normalizedFilter && (
+        <Banner
+          tone="info"
+          actions={<Button size="sm" onClick={() => navigateTo("#/journal/review")}>{t("查看全部")}</Button>}
+        >
+          {t("当前筛选与项目「{0}」相关的待确认项", projectFilter.trim())}
+        </Banner>
+      )}
+      {!history && entries && !savingVisibility && !visibilityFailed && batches.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/60 px-3 py-2 text-sm">
+          <span className="text-xs font-medium text-[var(--text-muted)]">{t("批量忽略本页建议")}</span>
+          {batches.map(({ type, label, count }) => (
+            <Button key={type} size="sm" variant="default" disabled={busy}
+              onClick={() => void rejectSelected(type === "transcript" ? "transcript" : "fact", type)}>
+              <span>{label}</span>
+              <span className="ml-1 rounded-full bg-[var(--bg-secondary)] px-1.5 py-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">{count}</span>
+            </Button>
+          ))}
+        </div>
+      )}
+      {!facts.length && !transcripts.length && !projects.length && (
+        normalizedFilter && hasAnyUnfiltered ? (
+          <EmptyState
+            icon={<ClipboardCheck />}
+            title={t("当前页没有直接命中该项目名称的待确认项，可查看全部待确认记录。")}
+            action={<Button size="sm" variant="primary" onClick={() => navigateTo("#/journal/review")}>{t("查看全部")}</Button>}
+          />
+        ) : (
+          <EmptyState icon={<ClipboardCheck />} title={history ? t("暂无处理历史") : t("没有需要确认的内容")} />
+        )
+      )}
       <ReviewGroup title={t("转写校对")}>
         {transcripts.map((item) => <ReviewTranscript key={item.id} item={item} history={history} busy={busy}
           decide={(action, reading) => void decide("/api/admin/context/review/transcript", { id: item.id, action, reading })} />)}
@@ -605,7 +653,18 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("人物记录加载失败。")}
     </Banner> : !data ? <SkeletonList count={2} /> :
-      !clustered.length && !offset && !data.has_more ? <EmptyState icon={<Users />} title={t("暂无已收录的人物关系")} /> :
+      !clustered.length && !offset && !data.has_more ? (
+        <EmptyState
+          icon={<Users />}
+          title={t("暂无已收录的人物关系")}
+          description={t("人物来自录音转写中的说话人、声纹登记和记忆整理提取。")}
+          action={
+            <Button size="sm" variant="primary" onClick={() => navigateTo("#/console/devices?tab=voice")}>
+              {t("去登记声纹")}
+            </Button>
+          }
+        />
+      ) :
       <><div className="space-y-4">
         {clustered.map((person) => {
           const isExpanded = Boolean(expanded[person.id]);

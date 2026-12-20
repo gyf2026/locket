@@ -9,7 +9,8 @@ import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
 import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
-import { apiGet } from "../lib/api";
+import { apiGet, apiGetSilent } from "../lib/api";
+import type { TokenInfo } from "../lib/types";
 import { TimelineRail } from "./JournalTimeline";
 import { fmtTime } from "../lib/format";
 import { JOURNAL_NAV_HASH, navigateTo } from "../router";
@@ -91,6 +92,7 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
   const [result, setResult] = useState<AgentPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [agentTokens, setAgentTokens] = useState<TokenInfo[]>([]);
 
   function href(nextAgent = "", nextKind = "", nextTopic: string | null = null) {
     const query = new URLSearchParams();
@@ -118,6 +120,30 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [active, agent, attempt, isDialogues, isHistory, kind, page, refreshSignal, topic]);
+
+  useEffect(() => {
+    if (!active || viewMode !== "agents" || agent) return;
+    const controller = new AbortController();
+    apiGetSilent<{ items: TokenInfo[] }>("/api/admin/tokens", controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && Array.isArray(res?.items)) {
+          setAgentTokens(res.items);
+        }
+      })
+      .catch(() => {
+        // Non-admin or restricted sessions simply omit sync badges.
+      });
+    return () => controller.abort();
+  }, [active, viewMode, agent, refreshSignal]);
+
+  const tokenByKey = new Map<string, TokenInfo>();
+  for (const tok of agentTokens) {
+    tokenByKey.set(tok.name.trim().toLowerCase(), tok);
+    if (tok.display_name) tokenByKey.set(tok.display_name.trim().toLowerCase(), tok);
+  }
+  const matchToken = (group: AgentGroup): TokenInfo | undefined =>
+    tokenByKey.get(group.source.trim().toLowerCase()) ??
+    tokenByKey.get(group.agent.trim().toLowerCase());
 
   const { isHidden } = useMemoryVisibility();
   const visible = (item: AgentEntry) => !isHidden(agentEntryId(item));
@@ -171,21 +197,57 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
           )}
           <h1 className="font-editorial m-0 text-2xl font-semibold">{title}</h1>
         </div>
+        {!agent && (
+          <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
+            {t(
+              isDialogues
+                ? "未关联具体项目的独立 Agent 对话"
+                : isScheduled
+                  ? "Agent 的定时同步与巡检任务汇总"
+                  : "按接入的 Agent 查看各助手上报的记录与同步状态",
+            )}
+          </p>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {!agent && !isDialogues && !isScheduled && <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>}
+        {!agent && !isDialogues && !isScheduled && <Button size="sm" variant="default" onClick={() => navigateTo("#/console/agents")}>{t("管理 Agent 接入")}</Button>}
       </div>
     </header>
     {loading ? <SkeletonList /> : failed ? <Banner tone="bad" actions={<Button size="sm" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
       {t("Agent 记录加载失败。")}
     </Banner> : !(groups.length || items.length) ? <EmptyState title={t(isDialogues ? "暂无对话" : isScheduled ? "暂无定时任务" : "暂无 Agent 记录")} icon={isScheduled ? <Clock /> : <Bot />} /> :
     groups.length ? <div className="space-y-3">
-      {groups.map((group) => <Card key={group.agent}
-        title={<a href={href(group.agent)} className="hover:underline">{group.source}</a>}
-        subtitle={fmtTime(group.occurred_at, lang)}
-        actions={<a href={href(group.agent)} className="text-sm text-[var(--accent-fg)]">{t("查看全部 {0} 项", group.count)}</a>}>
-        <div className="divide-y divide-[var(--border-hairline)]">{group.items.map((item) => preview(item))}</div>
-      </Card>)}
+      {groups.map((group) => {
+        const tok = matchToken(group);
+        const sync = tok?.sync_config;
+        const isSyncError = sync?.client_sync_state === "error";
+        const isSyncPending = Boolean(
+          !isSyncError && (sync?.initial_sync_required || sync?.initial_history_backfill_required),
+        );
+        const isSyncOk = Boolean(
+          !isSyncError &&
+            !isSyncPending &&
+            (sync?.initial_sync_completed_at || sync?.initial_history_backfill_completed_at),
+        );
+        return <Card key={group.agent}
+          title={<span className="flex flex-wrap items-center gap-2">
+            <a href={href(group.agent)} className="hover:underline">{group.source}</a>
+            {isSyncError && <Badge tone="bad">{t("同步异常")}</Badge>}
+            {isSyncPending && <Badge tone="warn">{t("等待回执")}</Badge>}
+            {isSyncOk && <Badge tone="ok">{t("已同步")}</Badge>}
+          </span>}
+          subtitle={fmtTime(group.occurred_at, lang)}
+          actions={<div className="flex flex-wrap items-center gap-2">
+            {(isSyncError || isSyncPending) && (
+              <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/agents")}>
+                {t("去处理")}
+              </Button>
+            )}
+            <a href={href(group.agent)} className="text-sm text-[var(--accent-fg)]">{t("查看全部 {0} 项", group.count)}</a>
+          </div>}>
+          <div className="divide-y divide-[var(--border-hairline)]">{group.items.map((item) => preview(item))}</div>
+        </Card>;
+      })}
     </div> : isHistory ? <TimelineRail entries={items} render={(item) => <Card
       subtitle={item.time_estimated ? t("时间取自接收时间") : item.source}
       actions={<>

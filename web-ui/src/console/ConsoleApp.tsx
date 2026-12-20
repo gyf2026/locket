@@ -146,7 +146,7 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
             {announcement}
           </div>
 
-          <div className="flex items-center gap-2 break-all text-xs text-[var(--text-muted)]">
+          <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-secondary)] px-3 py-1 text-xs font-medium text-[var(--text-primary)] break-all">
             <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent-fg)]" />
             {t("正在管理服务端")} · {server ? server.name + " · " + (server.platform === "Darwin" ? "macOS" : server.platform) : window.location.hostname}
           </div>
@@ -181,8 +181,8 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
           )}
 
           {pageHeading && (
-            <div className="space-y-3">
-              <h1 className="m-0 text-xl font-semibold tracking-tight sm:text-2xl">{pageHeading}</h1>
+            <div className="space-y-4">
+              <h1 className="m-0 pb-1 text-xl font-semibold tracking-tight sm:text-2xl">{pageHeading}</h1>
               {navRoot === "features" && (
                 <ModuleBar
                   active={featureModule}

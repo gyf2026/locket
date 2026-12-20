@@ -5,6 +5,8 @@ import { SPRING_PILL } from "../lib/motion";
 export interface NavListItem {
   key: string;
   label: string;
+  title?: string;
+  badge?: string | number;
   icon?: ReactNode;
   active: boolean;
   disabled?: boolean;
@@ -54,6 +56,7 @@ export function NavList({ groups, label }: { groups: NavListGroup[]; label: stri
               key={item.key}
               ref={item.active ? activeRef : undefined}
               type="button"
+              title={item.title}
               disabled={item.disabled}
               aria-current={item.active ? "page" : undefined}
               onClick={item.onClick}
@@ -75,6 +78,11 @@ export function NavList({ groups, label }: { groups: NavListGroup[]; label: stri
                 {item.icon}
                 <span>{item.label}</span>
               </span>
+              {item.badge !== undefined && item.badge !== "" && item.badge !== 0 && (
+                <span className="relative z-10 ml-auto rounded-full bg-[var(--warn-bg)] px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-[var(--warn-fg)]">
+                  {item.badge}
+                </span>
+              )}
             </button>
           ))}
         </div>

@@ -12,13 +12,13 @@ import {
   RotateCw,
   Server,
 } from "lucide-react";
-import { LocketLogo } from "../components/LocketLogo";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useViewActive } from "../components/KeepAlive";
+import { SetupChecklist } from "../components/SetupChecklist";
 import { SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
@@ -328,19 +328,26 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
     ? `${access.lan_enabled ? t("局域网已开启") : t("局域网已关闭")} · Tailscale ${access.tailscale.mode === "off" ? t("未开启") : access.tailscale.mode === "serve" ? "Serve" : access.tailscale.mode === "funnel" ? "Funnel" : t("未知")}`
     : t("远程连接状态未知");
   const publicConfigured = Boolean(access && (access.tailscale.mode === "funnel" || access.public_url));
+  const pendingSectionHealthy = Boolean(
+    health &&
+      !healthFailed &&
+      !healthForbidden &&
+      !activeAlerts.length &&
+      !health.storage &&
+      !health.materials?.blocked_by &&
+      !failures?.failed &&
+      !stats?.transcripts.failed &&
+      !statsFailed &&
+      live.status?.serve.running &&
+      stats &&
+      settings &&
+      (!stats.sources.configured ||
+        (settings.asr.provider === "cloud" ? settings.asr.cloud.configured : settings.asr.model)),
+  );
 
   return (
     <div className="space-y-4">
-      {isOwner && stats && !stats.agents.configured && !stats.sources.configured && (
-        <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-[var(--accent-soft)] p-5">
-          <LocketLogo className="h-16 w-16" />
-          <div className="min-w-40 flex-1">
-            <h2 className="text-lg font-semibold">{t("从第一条记忆开始")}</h2>
-            <p className="text-sm">{t("选一个日常场景，小松鼠会帮你列出需要的组件。")}</p>
-          </div>
-          <Button variant="primary" onClick={() => navigateTo("#/console/models")}>{t("快速设置")} →</Button>
-        </div>
-      )}
+      <SetupChecklist live={live} overview={stats} />
       <Card
         title={
           <span className="flex items-center gap-2">
@@ -370,10 +377,15 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
             className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
           >
             <div>
-              <div className="font-medium text-[var(--text-primary)]">{t("远程连接")}</div>
-              <div className="text-xs text-[var(--text-muted)]">{remoteSummary}{publicConfigured && " · " + t("外网可达性未验证")}</div>
+              <div className="flex flex-wrap items-center gap-2 font-medium text-[var(--text-primary)]">
+                <span>{t("远程连接")}</span>
+                {publicConfigured && <Badge tone="warn">{t("外网可达性未验证")}</Badge>}
+              </div>
+              <div className="text-xs text-[var(--text-muted)]">{remoteSummary}</div>
             </div>
-            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("管理网络")} →</span>
+            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">
+              {publicConfigured ? t("立即验证") : t("管理网络")} →
+            </span>
           </button>
 
           <button
@@ -398,7 +410,15 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
           </button>
         </div>
       </Card>
-      <h2 className="text-base font-semibold">{t("待处理事项")}</h2>
+      {pendingSectionHealthy ? (
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/55 px-3.5 py-2.5 text-sm">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok-fg)]" aria-hidden="true" />
+          <span className="font-medium text-[var(--text-primary)]">{t("待处理事项")}</span>
+          <span className="text-[var(--text-muted)]">· {t("暂无待处理提醒")}</span>
+        </div>
+      ) : (
+        <h2 className="text-base font-semibold">{t("待处理事项")}</h2>
+      )}
       {(live.status && !live.status.serve.running || Boolean(stats?.transcripts.failed)) && (
         <div className="flex flex-wrap items-center gap-2">
           {live.status && !live.status.serve.running && <Button onClick={() => navigateTo("#/console/system?tab=maintenance")}>{t("系统维护")} →</Button>}
@@ -410,10 +430,6 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
           {t("已接入声音来源，尚未配置转写模型。")}
         </Banner>
       )}
-      {health && !healthFailed && !healthForbidden && !activeAlerts.length && !health.storage && !health.materials?.blocked_by &&
-        !failures?.failed && !stats?.transcripts.failed && !statsFailed && live.status?.serve.running && stats && settings && (!stats.sources.configured ||
-        (settings.asr.provider === "cloud" ? settings.asr.cloud.configured : settings.asr.model)) &&
-        <p className="text-sm text-[var(--text-muted)]">{t("暂无待处理提醒")}</p>}
       {statsFailed && (
         <Banner
           tone={stats ? "warn" : "bad"}

@@ -1,12 +1,14 @@
 import { SaveRulesButton } from "../console/SaveRulesButton";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { MaterialFailures } from "./MaterialFailures";
-import { PowerOff, Sparkles } from "lucide-react";
+import { ArrowRight, PowerOff, Sparkles } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
+import { KeepAlive } from "../components/KeepAlive";
+import { SegmentedControl } from "../components/SegmentedControl";
 import { SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { AdminSessionGate } from "../console/AdminSessionGate";
@@ -20,7 +22,7 @@ import { apiGet, apiPost } from "../lib/api";
 import { parseNumber, splitTags } from "../lib/format";
 import type { SettingsResponse } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
-import type { ParsedRoute } from "../router";
+import { navigateTo, type ParsedRoute } from "../router";
 
 interface OrganizeSettingsViewProps {
   route: ParsedRoute;
@@ -60,6 +62,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
   const [gapMinutes, setGapMinutes] = useState("15");
   const [savingRules, setSavingRules] = useState(false);
   const [disablingLlm, setDisablingLlm] = useState(false);
+  const [rulesTab, setRulesTab] = useState<"llm" | "materials" | "vocab">("llm");
 
   const callbackSucceeded = route.params.get("openrouter") === "ok";
   useEffect(() => {
@@ -205,41 +208,48 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
       {/* Current LLM */}
       <Card
         title={t("记忆整理与问答模型")}
+        subtitle={t("备用模型、任务路由与主动洞察请前往控制台配置")}
         actions={
-          llm.enabled ? (
-            <Button variant="danger" size="sm" disabled={disablingLlm || busySwitch !== null} onClick={handleDisableLlm}>
-              <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("停用大模型")}</span>
-            </Button>
-          ) : undefined
+          <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/models?tab=organize")}>
+            <span>{t("前往控制台配置模型")}</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
         }
       >
         {llm.enabled ? (
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-            <dt className="text-[var(--text-muted)]">{t("服务商")}</dt>
-            <dd className="m-0 font-medium">{tb(currentPresetName)}</dd>
-            <dt className="text-[var(--text-muted)]">{t("模型")}</dt>
-            <dd className="m-0 min-w-0 break-all font-mono text-xs self-center">{llm.model}</dd>
-            <dt className="text-[var(--text-muted)]">{t("位置")}</dt>
-            <dd className="m-0">{modeBadge(llm.is_local ? "local" : "cloud", t)}</dd>
-            <dt className="text-[var(--text-muted)]">{t("密钥")}</dt>
-            <dd className="m-0 min-w-0 break-all font-mono text-xs self-center text-[var(--text-muted)]">
-              {llm.key.set ? llm.key.hint : t("无")}
-            </dd>
-            {llm.fallback?.enabled && (
-              <>
-                <dt className="text-[var(--text-muted)]">{t("备用模型")}</dt>
-                <dd className="m-0 min-w-0 break-all font-mono text-xs self-center">
-                  {llm.fallback.model}
-                  <span className="ml-1.5 font-sans text-[var(--text-muted)]">
-                    {llm.fallback.same_endpoint
-                      ? t("（复用主接入点）")
-                      : `· ${llm.fallback.host || llm.fallback.base_url}`}
-                  </span>
-                </dd>
-              </>
-            )}
-          </dl>
+          <div className="space-y-3">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+              <dt className="text-[var(--text-muted)]">{t("服务商")}</dt>
+              <dd className="m-0 font-medium">{tb(currentPresetName)}</dd>
+              <dt className="text-[var(--text-muted)]">{t("模型")}</dt>
+              <dd className="m-0 min-w-0 break-all font-mono text-xs self-center">{llm.model}</dd>
+              <dt className="text-[var(--text-muted)]">{t("位置")}</dt>
+              <dd className="m-0">{modeBadge(llm.is_local ? "local" : "cloud", t)}</dd>
+              <dt className="text-[var(--text-muted)]">{t("密钥")}</dt>
+              <dd className="m-0 min-w-0 break-all font-mono text-xs self-center text-[var(--text-muted)]">
+                {llm.key.set ? llm.key.hint : t("无")}
+              </dd>
+              {llm.fallback?.enabled && (
+                <>
+                  <dt className="text-[var(--text-muted)]">{t("备用模型")}</dt>
+                  <dd className="m-0 min-w-0 break-all font-mono text-xs self-center">
+                    {llm.fallback.model}
+                    <span className="ml-1.5 font-sans text-[var(--text-muted)]">
+                      {llm.fallback.same_endpoint
+                        ? t("（复用主接入点）")
+                        : `· ${llm.fallback.host || llm.fallback.base_url}`}
+                    </span>
+                  </dd>
+                </>
+              )}
+            </dl>
+            <div className="flex justify-end border-t border-[var(--border-hairline)] pt-2.5">
+              <Button variant="danger-ghost" size="sm" disabled={disablingLlm || busySwitch !== null} onClick={handleDisableLlm}>
+                <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("停用大模型")}</span>
+              </Button>
+            </div>
+          </div>
         ) : (
           <EmptyState
             title={t("还没有配置")}
@@ -298,85 +308,110 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
         </Card>
       )}
 
-      <MemoryRulesEditor />
-
-      <ContextRulesEditor />
-
-      {/* Summarize rules & vocabulary */}
-      <Card
-        title={
-          <span className="flex items-center gap-1.5">
+      {/* Unified rules section with tabs */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="m-0 flex items-center gap-1.5 text-base font-semibold">
             <Sparkles className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-            <span>{t("整理规则与专有名词词表")}</span>
-          </span>
-        }
-        subtitle={t("调整整理时的关注重点、忽略内容与分段间隔；保存后立即热生效，无需重启。")}
-      >
-        <div className="space-y-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">
-              {t("专有名词词表（逗号或换行分隔，帮助纠偏人名/项目名发音）")}
-            </span>
-            <textarea
-              rows={2}
-              value={vocabText}
-              onChange={(e) => setVocabText(e.target.value)}
-              placeholder={t("例如：Locket, SenseVoice, 老张")}
-              className="lk-input w-full resize-y text-sm"
-            />
-          </label>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
-                {t("重点关注（可选）")}
-              </span>
-              <input
-                type="text"
-                maxLength={500}
-                value={focusText}
-                onChange={(e) => setFocusText(e.target.value)}
-                placeholder={t("例如：多保留行动项、时间节点与设计决策")}
-                className="lk-input w-full text-sm"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
-                {t("忽略不整理（可选）")}
-              </span>
-              <input
-                type="text"
-                maxLength={500}
-                value={ignoreText}
-                onChange={(e) => setIgnoreText(e.target.value)}
-                placeholder={t("例如：日常寒暄、外卖取餐电话")}
-                className="lk-input w-full text-sm"
-              />
-            </label>
-          </div>
-
-          <label className="block max-w-xs space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">
-              {t("分段静默间隔（分钟，5–120，默认 15）")}
-            </span>
-            <input
-              type="number"
-              min={5}
-              max={120}
-              value={gapMinutes}
-              onChange={(e) => setGapMinutes(e.target.value)}
-              className="lk-input w-full text-sm tabular-nums"
-            />
-          </label>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <SaveRulesButton disabled={savingRules || !rulesDirty} onSave={handleSaveRules} />
-            {rulesDirty && (
-              <span className="text-xs text-[var(--text-muted)]">{t("有未保存的修改")}</span>
-            )}
-          </div>
+            <span>{t("整理规则")}</span>
+          </h2>
+          <SegmentedControl<"llm" | "materials" | "vocab">
+            value={rulesTab}
+            onChange={setRulesTab}
+            ariaLabel={t("整理规则")}
+            options={[
+              { value: "llm", label: t("大模型整理规则") },
+              { value: "materials", label: t("材料整理规则") },
+              { value: "vocab", label: t("词表与分段间隔") },
+            ]}
+          />
         </div>
-      </Card>
+
+        <KeepAlive active={rulesTab === "llm"}>
+          <MemoryRulesEditor />
+        </KeepAlive>
+
+        <KeepAlive active={rulesTab === "materials"}>
+          <ContextRulesEditor />
+        </KeepAlive>
+
+        <KeepAlive active={rulesTab === "vocab"}>
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{t("整理规则与专有名词词表")}</span>
+              </span>
+            }
+            subtitle={t("调整整理时的关注重点、忽略内容与分段间隔；保存后立即热生效，无需重启。")}
+          >
+            <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  {t("专有名词词表（逗号或换行分隔，帮助纠偏人名/项目名发音）")}
+                </span>
+                <textarea
+                  rows={2}
+                  value={vocabText}
+                  onChange={(e) => setVocabText(e.target.value)}
+                  placeholder={t("例如：Locket, SenseVoice, 老张")}
+                  className="lk-input w-full resize-y text-sm"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    {t("重点关注（可选）")}
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={focusText}
+                    onChange={(e) => setFocusText(e.target.value)}
+                    placeholder={t("例如：多保留行动项、时间节点与设计决策")}
+                    className="lk-input w-full text-sm"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    {t("忽略不整理（可选）")}
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={ignoreText}
+                    onChange={(e) => setIgnoreText(e.target.value)}
+                    placeholder={t("例如：日常寒暄、外卖取餐电话")}
+                    className="lk-input w-full text-sm"
+                  />
+                </label>
+              </div>
+
+              <label className="block max-w-xs space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  {t("分段静默间隔（分钟，5–120，默认 15）")}
+                </span>
+                <input
+                  type="number"
+                  min={5}
+                  max={120}
+                  value={gapMinutes}
+                  onChange={(e) => setGapMinutes(e.target.value)}
+                  className="lk-input w-full text-sm tabular-nums"
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <SaveRulesButton disabled={savingRules || !rulesDirty} onSave={handleSaveRules} />
+                {rulesDirty && (
+                  <span className="text-xs text-[var(--text-muted)]">{t("有未保存的修改")}</span>
+                )}
+              </div>
+            </div>
+          </Card>
+        </KeepAlive>
+      </section>
     </div>
   );
 }

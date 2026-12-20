@@ -1356,6 +1356,90 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
 
       {activeTab === "maintenance" && (
         <div className="space-y-4">
+          <Card
+            title={
+              <span className="flex items-center gap-1.5">
+                <Stethoscope className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
+                <span>{t("运行环境体检")}</span>
+              </span>
+            }
+            subtitle={t("按需检测端口服务、存储持久化、麦克风、本地模型、大模型连通性及 Agent 接入状态（仅在点击时执行，无后台探针）。")}
+            actions={
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={runningDoctor}
+                onClick={() => void handleRunDoctor()}
+              >
+                {runningDoctor ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Stethoscope className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{doctorReport ? t("重新体检") : t("开始体检")}</span>
+              </Button>
+            }
+          >
+            {doctorError && <Banner tone="bad">{doctorError}</Banner>}
+            {!doctorReport && !doctorError && (
+              <p className="m-0 text-sm text-[var(--text-muted)]">
+                {t("点击右上角「开始体检」即时诊断当前运行环境与各项模块配置。")}
+              </p>
+            )}
+            {doctorReport && (
+              <div className="space-y-2.5">
+                {(doctorReport.checks ?? []).map((item, idx) => {
+                  const st = (item.status || "").toLowerCase();
+                  const tone =
+                    st === "ok" || st === "pass"
+                      ? "ok"
+                      : st === "warn" || st === "warning"
+                        ? "warn"
+                        : st === "fail" || st === "error"
+                          ? "bad"
+                          : "neutral";
+                  const statusLabel =
+                    tone === "ok"
+                      ? t("正常")
+                      : tone === "warn"
+                        ? t("注意")
+                        : tone === "bad"
+                          ? t("异常")
+                          : t("跳过");
+                  const hash = doctorActionHash(item);
+                  const detailText = item.detail || item.message || "";
+                  return (
+                    <div
+                      key={item.id || `${item.name}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={tone}>{statusLabel}</Badge>
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {tb(item.label || item.name)}
+                          </span>
+                        </div>
+                        {detailText && (
+                          <p className="m-0 text-xs text-[var(--text-muted)]">{tb(detailText)}</p>
+                        )}
+                        {item.hint && (
+                          <p className="m-0 text-xs text-[var(--accent-fg)]">{tb(item.hint)}</p>
+                        )}
+                      </div>
+                      {hash && (
+                        <Button size="sm" variant="ghost" onClick={() => navigateTo(hash)}>
+                          <span>{t("前往检查")}</span>
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+
           {!updateInfo && (
             <Card title={t("版本与在线更新")} actions={
               <Button size="sm" disabled={checkingUpdate || loadingUpdateInfo} onClick={handleCheckUpdate}>
@@ -1673,90 +1757,6 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
           <Card
             title={
               <span className="flex items-center gap-1.5">
-                <Stethoscope className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
-                <span>{t("运行环境体检")}</span>
-              </span>
-            }
-            subtitle={t("按需检测端口服务、存储持久化、麦克风、本地模型、大模型连通性及 Agent 接入状态（仅在点击时执行，无后台探针）。")}
-            actions={
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={runningDoctor}
-                onClick={() => void handleRunDoctor()}
-              >
-                {runningDoctor ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Stethoscope className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span>{doctorReport ? t("重新体检") : t("开始体检")}</span>
-              </Button>
-            }
-          >
-            {doctorError && <Banner tone="bad">{doctorError}</Banner>}
-            {!doctorReport && !doctorError && (
-              <p className="m-0 text-sm text-[var(--text-muted)]">
-                {t("点击右上角「开始体检」即时诊断当前运行环境与各项模块配置。")}
-              </p>
-            )}
-            {doctorReport && (
-              <div className="space-y-2.5">
-                {(doctorReport.checks ?? []).map((item, idx) => {
-                  const st = (item.status || "").toLowerCase();
-                  const tone =
-                    st === "ok" || st === "pass"
-                      ? "ok"
-                      : st === "warn" || st === "warning"
-                        ? "warn"
-                        : st === "fail" || st === "error"
-                          ? "bad"
-                          : "neutral";
-                  const statusLabel =
-                    tone === "ok"
-                      ? t("正常")
-                      : tone === "warn"
-                        ? t("注意")
-                        : tone === "bad"
-                          ? t("异常")
-                          : t("跳过");
-                  const hash = doctorActionHash(item);
-                  const detailText = item.detail || item.message || "";
-                  return (
-                    <div
-                      key={item.id || `${item.name}-${idx}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm"
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge tone={tone}>{statusLabel}</Badge>
-                          <span className="font-medium text-[var(--text-primary)]">
-                            {tb(item.label || item.name)}
-                          </span>
-                        </div>
-                        {detailText && (
-                          <p className="m-0 text-xs text-[var(--text-muted)]">{tb(detailText)}</p>
-                        )}
-                        {item.hint && (
-                          <p className="m-0 text-xs text-[var(--accent-fg)]">{tb(item.hint)}</p>
-                        )}
-                      </div>
-                      {hash && (
-                        <Button size="sm" variant="ghost" onClick={() => navigateTo(hash)}>
-                          <span>{t("前往检查")}</span>
-                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        </Button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Card>
-
-          <Card
-            title={
-              <span className="flex items-center gap-1.5">
                 <RefreshCw className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                 <span>{t("服务运行与重启")}</span>
               </span>
@@ -2031,7 +2031,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                 <span>{t("自动快照备份")}</span>
               </span>
             }
-            subtitle={t("每半天最多自动备份一次，保留最近 7 份。快照包含数据库和受管图片，不含外部目录原件、录音文件或加密密钥。")}
+            subtitle={t("自动快照每半天最多备份一次，保留最近 7 份；升级前备份与手动备份单独计数。快照包含数据库和受管图片，不含外部目录原件、录音文件或加密密钥。")}
             actions={
               <Button size="sm" variant="primary" disabled={!isOwner || creatingBackup} onClick={() => void handleCreateBackup()}>
                 {creatingBackup && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
@@ -2055,8 +2055,7 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                     className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm"
                   >
                     <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-mono text-xs font-medium">{bk.name}</span>
+                      <div className="flex flex-wrap items-center gap-2 text-sm">
                         <Badge tone={bk.kind === "auto" ? "ok" : bk.kind === "migration" ? "warn" : "neutral"}>
                           {bk.kind === "auto"
                             ? t("自动快照")
@@ -2064,10 +2063,16 @@ export function SystemView({ route, live, onRestart }: SystemViewProps) {
                               ? t("升级前备份")
                               : t("手动备份")}
                         </Badge>
+                        <span className="font-medium tabular-nums text-[var(--text-primary)]">
+                          {fmtTime(bk.modified_at, lang)}
+                        </span>
+                        <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                          {fmtBytes(bk.bytes)}
+                        </span>
                       </div>
-                      <div className="text-xs text-[var(--text-muted)] tabular-nums">
-                        {fmtBytes(bk.bytes)} · {fmtTime(bk.modified_at, lang)}
-                      </div>
+                      <span className="block truncate font-mono text-[11px] text-[var(--text-muted)]">
+                        {bk.name}
+                      </span>
                     </div>
                     <Button
                       size="sm"

@@ -231,7 +231,19 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
 
   return <div className="space-y-5">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
-      <h1 className="font-editorial text-2xl font-semibold">{title}</h1>
+      <div className="min-w-0">
+        <h1 className="font-editorial m-0 text-2xl font-semibold">{title}</h1>
+        {view === "conversations" && (
+          <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
+            {t("录音整理后的摘要与对话时间线（查看原始录音请前往「录音来源」）")}
+          </p>
+        )}
+        {recordingMode && (
+          <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
+            {t("按设备、按天查看原始录音与逐句转写（查看整理后摘要请前往「声音转写」）")}
+          </p>
+        )}
+      </div>
       <div className="flex flex-wrap gap-2">
         {!recordingMode && onOpenQuickNote && <Button size="sm" onClick={onOpenQuickNote}>{t("记一条")}</Button>}
         <Button size="sm" onClick={() => setUploadOpen(true)}>{t("上传音频")}</Button>
@@ -243,7 +255,8 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
     <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); setFilters({ q: draft.trim() }); }}>
       <label className="min-w-44 flex-1 text-xs text-[var(--text-muted)]">{t("关键词")}
         <input type="search" value={draft} onChange={(event) => setDraft(event.target.value)}
-          className="lk-input mt-1 block w-full text-sm" placeholder={t("搜索时间线")} />
+          className="lk-input mt-1 block w-full text-sm"
+          placeholder={view === "conversations" ? t("搜索录音摘要") : recordingMode ? t("搜索原始录音转写") : t("搜索时间线")} />
       </label>
       <label className="text-xs text-[var(--text-muted)]">{t("日期")}
         <input type="date" className="lk-input mt-1 block text-sm" value={date}

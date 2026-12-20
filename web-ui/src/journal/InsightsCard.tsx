@@ -112,6 +112,18 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
   const [failed, setFailed] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
+  const pendingDismissRef = useRef<Map<string, { item: InsightItem; timer: number }>>(new Map());
+
+  useEffect(() => {
+    const pendingMap = pendingDismissRef.current;
+    return () => {
+      for (const [id, entry] of pendingMap.entries()) {
+        window.clearTimeout(entry.timer);
+        void apiPost(`/api/admin/insights/${encodeURIComponent(id)}/respond`, { action: "dismiss" }).catch(() => {});
+      }
+      pendingMap.clear();
+    };
+  }, []);
 
   const loadInsights = useCallback(
     async (signal?: AbortSignal) => {
@@ -146,12 +158,44 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
   }, [active, refreshSignal, retry, loadInsights]);
 
   const handleRespond = async (item: InsightItem, action: "confirm" | "dismiss") => {
+    if (action === "dismiss") {
+      if (pendingDismissRef.current.has(item.id)) return;
+      setItems((prev) => prev.filter((x) => x.id !== item.id));
+      setTotal((prev) => Math.max(0, prev - 1));
+      const timer = window.setTimeout(() => {
+        pendingDismissRef.current.delete(item.id);
+        void apiPost(`/api/admin/insights/${encodeURIComponent(item.id)}/respond`, { action: "dismiss" })
+          .then(() => {
+            request.current++;
+            setRetry((n) => n + 1);
+          })
+          .catch((err) => {
+            setItems((prev) => (prev.some((x) => x.id === item.id) ? prev : [item, ...prev]));
+            setTotal((prev) => prev + 1);
+            showError(err);
+          });
+      }, 5000);
+      pendingDismissRef.current.set(item.id, { item, timer });
+      toast(t("已忽略建议"), false, {
+        label: t("撤销"),
+        onClick: () => {
+          const entry = pendingDismissRef.current.get(item.id);
+          if (!entry) return;
+          window.clearTimeout(entry.timer);
+          pendingDismissRef.current.delete(item.id);
+          setItems((prev) => (prev.some((x) => x.id === entry.item.id) ? prev : [entry.item, ...prev]));
+          setTotal((prev) => prev + 1);
+          toast(t("已撤销忽略"));
+        },
+      });
+      return;
+    }
     setBusyId(item.id);
     try {
       await apiPost(`/api/admin/insights/${encodeURIComponent(item.id)}/respond`, { action });
       request.current++;
       setRetry((n) => n + 1);
-      toast(action === "confirm" ? t("已标记为有帮助") : t("已忽略建议"));
+      toast(t("已标记为有帮助"));
     } catch (err) {
       showError(err);
     } finally {

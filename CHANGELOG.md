@@ -4,6 +4,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.39] - 2026-12-20
+
+- Added a scene-aware getting-started checklist (`SetupChecklist`, `setupModel.ts`, replacing the retired `OnboardingCard`) shown on both Journal Overview and Console Overview, plus a global single-line priority status alert bar (`StatusAlertBar`) beneath the top bar with 6-hour snooze support and console-mode banner deduplication.
+- Polished the top bar and memory visibility controls: stronger active indicator for Ask Locket, unified `⌘K` / `Ctrl+K` Search trigger across Journal and Console, separated transcription service status from per-source last-audio timestamps in the listening popover, compact Hidden Memories button on narrow viewports with empty-state guidance, and extended undo toast duration (5s).
+- Improved Journal navigation and workflows: sidebar hover descriptions, pending review count badge, clickable pending organize status linking to Organize Progress, clarifying subtitles and search placeholders separating Recording Sources and Voice Transcripts, Agent Sources sync/receipt badges with direct remediation links, project name caching to prevent detail title flicker, and `?project=` review filtering with fixed conflict link navigation (clearing `?nav=projects`).
+- Streamlined Organize Settings and review/value surfaces: combined the three organizing rule editors into `KeepAlive` tabs (preserving unsaved drafts), demoted "Disable the Language Model" to a secondary `danger-ghost` action, added cross-links between Journal Organize Settings and Console Organize Model settings, added a 4-metric 24-hour value strip on Journal Overview (preserving the 4-card masonry board), added confirmation before model auto-decision in Needs Review, added People empty-state voiceprint guidance, and added 5-second delayed-commit undo for dismissing proactive insights.
+- Refined Console Overview and System & Data views: pill badge for the managed server indicator, improved Features heading spacing, yellow "unverified" badge with direct "Verify now" CTA for remote access, compact single-line healthy state for Pending Items, moved Environment Check (`doctor`) to the top of System Maintenance, and clarified backup listing metadata and retention counting rules, with matching bilingual (`zh`/`en`) dictionary entries.
+
 ## [1.7.38] - 2026-12-20
 
 - Added configurable LLM fallback endpoints and token budgets (`llm.fallback`, `routes.<task>.fallback`, `context_window`, `output_tokens`), console fallback management (`FallbackConfigSection`), and batch failed-material retry (`POST /api/admin/context/retry_failed` with chunked `ids` support and automatic organizer unpause).

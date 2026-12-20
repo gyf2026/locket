@@ -27,7 +27,6 @@ import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
-import { OnboardingCard } from "../components/OnboardingCard";
 import { usePasswordPrompt } from "../components/PasswordPrompt";
 import { useToast } from "../components/Toast";
 import { SkeletonList } from "../components/Skeleton";
@@ -640,7 +639,6 @@ export function TimelineView({
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         {t(externalNav ? "返回上一级" : "返回时间线")}
       </Button>
-      {!openTranscript && <OnboardingCard live={live} />}
       {/* Editorial Day Header */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
         {source && (

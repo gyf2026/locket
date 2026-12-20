@@ -132,7 +132,9 @@ function cleanProgressHeading(summary: string, body?: string): string {
   return `${cleaned.slice(0, 42)}…`;
 }
 
-function ClientReports({ clients }: { clients: Report[] }) {
+const projectNameCache = new Map<string, string>();
+
+function ClientReports({ clients, projectName }: { clients: Report[]; projectName?: string }) {
   const { t, lang } = useI18n();
   if (!clients.length) return <p className="m-0 text-sm text-[var(--text-muted)]">{t("暂无 Agent 上报")}</p>;
   return <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
@@ -152,7 +154,10 @@ function ClientReports({ clients }: { clients: Report[] }) {
           )}
           {clientText && !duplicateClient && <Badge>{clientText}</Badge>}
           {item.state === "disputed" && (
-            <a href="#/journal/review" className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+            <a
+              href={projectName ? `#/journal/review?${new URLSearchParams({ project: projectName })}` : "#/journal/review"}
+              className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            >
               <Badge tone="warn" className="hover:underline">{t("存在冲突 · 去确认")}</Badge>
             </a>
           )}
@@ -346,9 +351,15 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
     const request = projectId
       ? apiGet<ProjectDetail>(`${PROJECTS_API}/detail?${new URLSearchParams({
           id: projectId, limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE),
-        })}`, signal).then((data) => { if (!signal.aborted) setDetail(data); })
+        })}`, signal).then((data) => {
+          if (!signal.aborted) {
+            projectNameCache.set(data.id, data.name);
+            setDetail(data);
+          }
+        })
       : apiGet<{ items: Project[] }>(PROJECTS_API, signal)
           .then((data) => { if (signal.aborted) return;
+            for (const item of data.items) projectNameCache.set(item.id, item.name);
             const name = new URLSearchParams(window.location.hash.split("?")[1]).get("name");
             const matches = data.items.filter(item => item.name === name);
             if (matches.length === 1) navigateTo(scopedProjectHash(matches[0].id));
@@ -578,7 +589,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
           </Button>
         )}
         <h1 className={projectId ? "m-0 text-xl font-semibold tracking-tight sm:text-2xl" : "font-editorial m-0 text-2xl font-semibold"}>
-          {projectId && detail ? detail.name : t("项目")}
+          {projectId ? (detail?.name || projectNameCache.get(projectId) || t("项目")) : t("项目")}
         </h1>
       </div>
       {projectId ? <div className="flex flex-wrap gap-1.5">
@@ -625,7 +636,7 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
               {fmtTime(detail.overview.first_occurred_at, lang)} — {fmtTime(detail.overview.last_occurred_at, lang)}
             </p>
           )}
-          <ClientReports clients={detail.clients.filter((item) => !isHidden(reportKey(item)))} />
+          <ClientReports clients={detail.clients.filter((item) => !isHidden(reportKey(item)))} projectName={detail.name} />
         </div>
       </Card>
       {(hasNamedSessions || timeline.length > 3 || trimmedFilter || filterSource || filterSession) && (
@@ -835,7 +846,10 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
             {item.report_id && !isHidden(reportKey({ id: item.report_id, memory_id: item.memory_id })) && <>
               {item.needs_review && (
                 <div className="mb-1.5">
-                  <a href={drillHref("#/journal/review")} className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+                  <a
+                    href={`#/journal/review?${new URLSearchParams({ project: item.name })}`}
+                    className="inline-flex focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                  >
                     <Badge tone="warn" className="hover:underline">{t("存在冲突 · 去确认")}</Badge>
                   </a>
                 </div>

@@ -11,10 +11,12 @@ import { Banner } from "../components/Banner";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { Button } from "../components/Button";
 import { useViewActive } from "../components/KeepAlive";
+import { SetupChecklist } from "../components/SetupChecklist";
 import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
-import { apiGet } from "../lib/api";
+import { apiGet, apiGetSilent } from "../lib/api";
 import { fmtTime } from "../lib/format";
+import type { OverviewMetrics } from "../lib/setupModel";
 import type { MemoryItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import { navigateTo } from "../router";
@@ -119,9 +121,19 @@ function OverviewGrid({ children }: { children: ReactNode }) {
   return <div className="overview-board"><div className="overview-grid" ref={grid}>{children}</div></div>;
 }
 
-export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspect, onOpenMemory }: {
+export function JournalOverview({
+  live,
+  refreshSignal,
+  pendingReviewCount = 0,
+  pendingReviewHasMore = false,
+  onOpenQuickNote,
+  onInspect,
+  onOpenMemory,
+}: {
   live: LiveStatusState;
   refreshSignal: number;
+  pendingReviewCount?: number;
+  pendingReviewHasMore?: boolean;
   onOpenQuickNote?: () => void;
   onInspect: InspectMemory;
   onOpenMemory: OpenMemory;
@@ -131,6 +143,8 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
   const { isHidden } = useMemoryVisibility();
   const active = useViewActive();
   const [data, setData] = useState<OverviewResults>({});
+  const [overviewStats, setOverviewStats] = useState<OverviewMetrics | null>(null);
+  const [openTodoCount, setOpenTodoCount] = useState<number | null>(null);
   const [loadState, setLoadState] = useState<"loading" | "ready" | "failed">("loading");
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
@@ -139,11 +153,13 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
     const signal = controller.signal;
     setLoadState("loading");
     void (async () => {
-      const [focus, projectFacts, summaries, conversations] = await Promise.allSettled([
+      const [focus, projectFacts, summaries, conversations, ovRes, todoRes] = await Promise.allSettled([
         apiGet<{ items: FocusItem[] }>(FOCUS_PATH, signal),
         apiGet<{ hits: OverviewData["projectFacts"] }>("/api/admin/context/facts?types=progress,decision,blocker&states=confirmed&limit=36&view=projects", signal),
         apiGet<{ items: MemoryItem[] }>("/api/admin/search?kind=summary&limit=20", signal),
         apiGet<{ items: MemoryItem[] }>("/api/admin/search?kind=conversation&limit=20", signal),
+        apiGetSilent<OverviewMetrics>("/api/admin/overview", signal),
+        apiGetSilent<{ total: number }>("/api/admin/journal/tasks?category=my_todos&status=open&limit=1", signal),
       ]);
       if (signal.aborted) return;
       setData((previous) => ({
@@ -155,6 +171,10 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
             ...(conversations.status === "fulfilled" ? conversations.value.items : []),
           ].sort((a, b) => b.time.localeCompare(a.time)),
       }));
+      if (ovRes.status === "fulfilled") setOverviewStats(ovRes.value);
+      if (todoRes.status === "fulfilled" && typeof todoRes.value?.total === "number") {
+        setOpenTodoCount(todoRes.value.total);
+      }
       setLoadState([focus, projectFacts, summaries, conversations].some((r) => r.status === "rejected") ? "failed" : "ready");
     })();
     return () => controller.abort();
@@ -275,6 +295,54 @@ export function JournalOverview({ live, refreshSignal, onOpenQuickNote, onInspec
         : <MaterialFailures refreshSignal={refreshSignal} />}
       {loadState === "failed" && <Banner tone="warn"
         actions={<Button size="sm" onClick={() => setRefresh((n) => n + 1)}>{t("重试")}</Button>}>{t("部分概要内容加载失败")}</Banner>}
+      <SetupChecklist live={live} overview={overviewStats} onOpenQuickNote={onOpenQuickNote} />
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {[
+          {
+            label: t("近 24h Agent 同步"),
+            value: overviewStats?.agents.syncs_24h ?? null,
+            emptyText: t("暂无 · 去接入"),
+            href: overviewStats?.agents.syncs_24h ? "#/journal/agents" : "#/console/agents",
+          },
+          {
+            label: t("近 24h 录音转写"),
+            value: overviewStats?.transcripts.segments_24h ?? null,
+            emptyText: t("暂无 · 去配置"),
+            href: overviewStats?.transcripts.segments_24h ? TRANSCRIPT_HASH : "#/console/models?tab=asr",
+          },
+          {
+            label: t("待处理待办"),
+            value: openTodoCount,
+            emptyText: t("已清空"),
+            href: "#/journal/todos",
+          },
+          {
+            label: t("待确认事项"),
+            value: pendingReviewCount,
+            valueText: pendingReviewCount > 0 && pendingReviewHasMore ? `${pendingReviewCount}+` : undefined,
+            emptyText: t("无需处理"),
+            href: "#/journal/review",
+          },
+        ].map((metric) => (
+          <button
+            key={metric.label}
+            type="button"
+            onClick={() => navigateTo(metric.href)}
+            className="flex cursor-pointer flex-col items-start gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--accent)]"
+          >
+            <span className="text-xs text-[var(--text-muted)]">{metric.label}</span>
+            {metric.value === null ? (
+              <span className="text-sm font-medium text-[var(--text-muted)]">—</span>
+            ) : metric.value > 0 ? (
+              <span className="text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {metric.valueText ?? metric.value}
+              </span>
+            ) : (
+              <span className="text-sm font-medium text-[var(--accent-fg)]">{metric.emptyText}</span>
+            )}
+          </button>
+        ))}
+      </div>
       <OverviewGrid>
         <div className="overview-tasks">
           <TaskPanel preview refreshSignal={refreshSignal} onOpenMemory={onOpenMemory} />

@@ -1482,5 +1482,8 @@ export const CONSOLE_UI: Record<string, string> = {
   "当前路由接入点（{0}）": "Current route endpoint ({0})",
   "（复用主接入点）": "(reusing primary endpoint)",
   "备用": "Fallback",
-  "当前同时继承默认备用模型：{0}。切换到「同默认端点换模型」或「独立端点与模型」可单独配置。": "Also inherits default fallback model: {0}. Switch to \"Same endpoint, different model\" or \"Custom endpoint & model\" to customize."
+  "当前同时继承默认备用模型：{0}。切换到「同默认端点换模型」或「独立端点与模型」可单独配置。": "Also inherits default fallback model: {0}. Switch to \"Same endpoint, different model\" or \"Custom endpoint & model\" to customize.",
+  "调整整理规则与词表": "Tune organizing rules & vocabulary",
+  "立即验证": "Verify now",
+  "自动快照每半天最多备份一次，保留最近 7 份；升级前备份与手动备份单独计数。快照包含数据库和受管图片，不含外部目录原件、录音文件或加密密钥。": "Auto snapshots run at most twice daily and keep the latest 7. Pre-upgrade and manual backups are counted separately. Snapshots include the database and managed images, not external originals, raw audio, or encryption keys."
 };
