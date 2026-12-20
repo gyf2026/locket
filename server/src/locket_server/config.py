@@ -74,6 +74,7 @@ DEFAULTS: dict[str, Any] = {
     "speaker": {
         "enabled": True,
         "threshold": 0.7,
+        "source_thresholds": {"xiaozhi": 0.55},
         "model_url": DEFAULT_SPEAKER_MODEL_URL,
         "segmentation_model_url": DEFAULT_SEGMENTATION_MODEL_URL,
     },
@@ -160,6 +161,7 @@ class SpeakerConfig:
     enabled: bool
     threshold: float
     model_url: str
+    source_thresholds: dict[str, float] = field(default_factory=dict)
     segmentation_model_url: str = DEFAULT_SEGMENTATION_MODEL_URL
 
 
@@ -416,6 +418,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         speaker=SpeakerConfig(
             enabled=bool(m["speaker"]["enabled"]),
             threshold=float(m["speaker"]["threshold"]),
+            source_thresholds={str(k): float(v) for k, v in m["speaker"].get("source_thresholds", {}).items()},
             model_url=str(m["speaker"]["model_url"]),
             segmentation_model_url=str(
                 m["speaker"].get("segmentation_model_url", DEFAULT_SEGMENTATION_MODEL_URL)

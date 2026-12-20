@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.40] - 2026-12-20
+
+- Improved speaker labeling by embedding up to 20 seconds of non-overlapping audio per diarized speaker, while retaining the original diarization intervals for word attribution.
+- Added a source-specific speaker threshold for Xiaozhi devices (`0.55`) while preserving the global threshold for other sources.
+- Voice-only monologues and one-way voice input remain summaries or notes and no longer create to-dos or commitments without evidence of another participant.
+
 ## [1.7.39] - 2026-12-20
 
 - Added a scene-aware getting-started checklist (`SetupChecklist`, `setupModel.ts`, replacing the retired `OnboardingCard`) shown on both Journal Overview and Console Overview, plus a global single-line priority status alert bar (`StatusAlertBar`) beneath the top bar with 6-hour snooze support and console-mode banner deduplication.

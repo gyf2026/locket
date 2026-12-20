@@ -117,6 +117,33 @@ class _Job:
     source_name: str = ""
     clusters: SpeakerClusters | None = None
     voice_source: str = ""
+    upload_cluster: bool = False
+
+
+def _stitch_pcm_clips(clips: list[tuple[datetime, datetime, bytes]]) -> tuple[datetime, datetime, bytes]:
+    """Concatenate chronologically ordered 16kHz 16-bit mono PCM clips, trimming overlap and padding gaps."""
+    first_start, cur_end, first_pcm = clips[0]
+    buf = bytearray(first_pcm)
+    for start, end, pcm in clips[1:]:
+        delta_s = (start - cur_end).total_seconds()
+        if delta_s < 0:
+            trim = int(round((-delta_s) * SAMPLE_RATE)) * SAMPLE_WIDTH
+            trim -= trim % SAMPLE_WIDTH
+            if trim < len(pcm):
+                buf.extend(pcm[trim:])
+            cur_end = max(cur_end, end)
+        elif delta_s > 0:
+            pad = int(round(delta_s * SAMPLE_RATE)) * SAMPLE_WIDTH
+            pad -= pad % SAMPLE_WIDTH
+            if pad > 0:
+                buf.extend(b"\x00" * pad)
+            buf.extend(pcm)
+            cur_end = end
+        else:
+            buf.extend(pcm)
+            cur_end = end
+    stitched = bytes(buf)
+    return first_start, first_start + timedelta(seconds=duration_s(stitched)), stitched
 
 
 def audio_filename(started_at: datetime, source: str) -> str:
@@ -159,6 +186,22 @@ class Pipeline:
         self._thread: threading.Thread | None = None
         self._lifecycle = threading.RLock()
         self.enabled = True
+        self._coalesce_enabled = False
+        self._coalesce_target_s = 30.0
+        self._coalesce_max_s = 35.0
+        self._coalesce_idle_s = 20.0
+        self._coalesce_max_gap_s = 2.0
+        self._coalesce_lock = threading.Lock()
+
+    def enable_upload_coalescing(
+        self, *, target_s: float = 30.0, max_s: float = 35.0, idle_s: float = 20.0, max_gap_s: float = 2.0,
+    ) -> None:
+        with self._coalesce_lock:
+            self._coalesce_enabled = True
+            self._coalesce_target_s = target_s
+            self._coalesce_max_s = max_s
+            self._coalesce_idle_s = idle_s
+            self._coalesce_max_gap_s = max_gap_s
 
     def _ensure_worker(self):
         with self._lifecycle:
@@ -218,58 +261,206 @@ class Pipeline:
             seconds = duration_s(pcm)
             segment = AudioSegment(pcm, at, at + timedelta(seconds=seconds))
             voice_only = self.store.is_voice_capture(name, segment.started_at, segment.ended_at)
-            result = Transcript("", None)
-            utterances: list[TimedUtterance] = []
-            failure = None
-            if not voice_only:
+            if self._coalesce_enabled and not voice_only:
+                filename = audio_filename(at, name)
+                path = self.store.audio_dir / filename
                 try:
-                    with self._asr_lock:
-                        result = self.asr.transcribe(pcm, SAMPLE_RATE)
-                except Exception as err:
-                    failure = "recognition"
-                    log.warning("设备转写失败,正在保存录音 错误类型=%s", type(err).__name__)
-                else:
-                    if result.text.strip():
-                        clusters = SpeakerClusters()
-                        cached = self._upload_clusters.get(source_id)
-                        if self.labeler is not None and cached:
-                            end, previous = cached
-                            if -1 <= (at - end).total_seconds() <= 60:
-                                # Commit the updated identities only after saving the audio.
-                                clusters = deepcopy(previous)
-                        utterances = self._utterances(segment, result, name, clusters)
-            filename = audio_filename(at, name)
-            path = self.store.audio_dir / filename
-            try:
-                write_wav(path, pcm)
-                with path.open("r+b") as saved:
-                    os.fsync(saved.fileno())
-                if os.name != "nt":
-                    fd = os.open(path.parent, os.O_RDONLY)
+                    write_wav(path, pcm)
+                    with path.open("r+b") as saved:
+                        os.fsync(saved.fileno())
+                    if os.name != "nt":
+                        fd = os.open(path.parent, os.O_RDONLY)
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                    self.store.save_recording(
+                        source_id, recording_id, digest, filename, at, seconds, None, (),
+                        voice_source=name, voice_only=False, transcription_error=None, defer_transcription=True,
+                    )
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
+                flush_after = True
+            else:
+                flush_after = False
+                result = Transcript("", None)
+                utterances: list[TimedUtterance] = []
+                failure = None
+                clusters = SpeakerClusters()
+                if not voice_only:
                     try:
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
-                self.store.save_recording(
-                    source_id, recording_id, digest, filename, at, seconds, result.language, utterances,
-                    voice_source=name, voice_only=voice_only, transcription_error=failure,
-                )
-            except BaseException:
-                path.unlink(missing_ok=True)
-                raise
-            if failure:
-                self._counts["failed"] += 1
-            elif utterances:
-                if self.enabled and self.labeler is not None and clusters.centers:
-                    self._upload_clusters.pop(source_id, None)
-                    if len(self._upload_clusters) >= 32:
-                        self._upload_clusters.pop(next(iter(self._upload_clusters)))
-                    self._upload_clusters[source_id] = segment.ended_at, clusters
-                self._counts["processed"] += 1
-                self._last_transcribed_at = to_iso(utcnow())
-            elif not voice_only:
-                self._counts["empty"] += 1
-            return True
+                        with self._asr_lock:
+                            result = self.asr.transcribe(pcm, SAMPLE_RATE)
+                    except Exception as err:
+                        failure = "recognition"
+                        log.warning("设备转写失败,正在保存录音 错误类型=%s", type(err).__name__)
+                    else:
+                        if result.text.strip():
+                            cached = self._upload_clusters.get(source_id)
+                            if self.labeler is not None and cached:
+                                end, previous = cached
+                                if -1 <= (at - end).total_seconds() <= 60:
+                                    # Commit the updated identities only after saving the audio.
+                                    clusters = deepcopy(previous)
+                            utterances = self._utterances(segment, result, name, clusters)
+                filename = audio_filename(at, name)
+                path = self.store.audio_dir / filename
+                try:
+                    write_wav(path, pcm)
+                    with path.open("r+b") as saved:
+                        os.fsync(saved.fileno())
+                    if os.name != "nt":
+                        fd = os.open(path.parent, os.O_RDONLY)
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                    self.store.save_recording(
+                        source_id, recording_id, digest, filename, at, seconds, result.language, utterances,
+                        voice_source=name, voice_only=voice_only, transcription_error=failure,
+                    )
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
+                if failure:
+                    self._counts["failed"] += 1
+                elif utterances:
+                    if self.enabled and self.labeler is not None and clusters.centers:
+                        self._upload_clusters.pop(source_id, None)
+                        if len(self._upload_clusters) >= 32:
+                            self._upload_clusters.pop(next(iter(self._upload_clusters)))
+                        self._upload_clusters[source_id] = segment.ended_at, clusters
+                    self._counts["processed"] += 1
+                    self._last_transcribed_at = to_iso(utcnow())
+                elif not voice_only:
+                    self._counts["empty"] += 1
+        if flush_after:
+            self.flush_upload_queue(source_id=source_id, force=False)
+        return True
+
+    def flush_upload_queue(
+        self, *, source_id: int | None = None, force: bool = False, now: datetime | None = None,
+    ) -> int:
+        with self._coalesce_lock:
+            if not self.enabled:
+                return 0
+            rows = self.store.pending_upload_queue(source_id=source_id)
+            if not rows:
+                return 0
+            by_source: dict[int, list[Any]] = {}
+            for row in rows:
+                by_source.setdefault(int(row["source_id"]), []).append(row)
+            current_now = now or utcnow()
+            flushed = 0
+            for sid, items in by_source.items():
+                runs: list[list[Any]] = []
+                cur_run: list[Any] = []
+                run_start: datetime | None = None
+                prev_end: datetime | None = None
+                for item in items:
+                    c_start = from_iso(item["started_at"])
+                    c_end = from_iso(item["ended_at"])
+                    if not cur_run:
+                        cur_run = [item]
+                        run_start, prev_end = c_start, c_end
+                        continue
+                    assert run_start is not None and prev_end is not None
+                    gap_s = (c_start - prev_end).total_seconds()
+                    span_s = (max(prev_end, c_end) - run_start).total_seconds()
+                    if not (-self._coalesce_max_gap_s <= gap_s <= self._coalesce_max_gap_s) or span_s > self._coalesce_max_s:
+                        runs.append(cur_run)
+                        cur_run = [item]
+                        run_start, prev_end = c_start, c_end
+                    else:
+                        cur_run.append(item)
+                        prev_end = max(prev_end, c_end)
+                if cur_run:
+                    runs.append(cur_run)
+                for idx, run in enumerate(runs):
+                    r_start = from_iso(run[0]["started_at"])
+                    r_end = max(from_iso(r["ended_at"]) for r in run)
+                    max_queued = max(from_iso(r["queued_at"]) for r in run)
+                    is_last = idx == len(runs) - 1
+                    ready = (
+                        force
+                        or not is_last
+                        or (r_end - r_start).total_seconds() >= self._coalesce_target_s
+                        or (current_now - max_queued).total_seconds() >= self._coalesce_idle_s
+                    )
+                    if not ready:
+                        continue
+                    clips: list[tuple[datetime, datetime, bytes]] = []
+                    valid_run: list[Any] = []
+                    for r in run:
+                        path = self._retry_path(str(r["path"]))
+                        if path is None:
+                            aid = int(r["audio_id"])
+                            with self.store._tx() as c:
+                                c.execute("DELETE FROM audio_transcription_queue WHERE audio_id = ?", (aid,))
+                            self._record_failure(aid, "processing", FileNotFoundError("录音文件已缺失"))
+                            continue
+                        max_bytes = max(1, math.ceil(float(r["duration_s"])) + 1) * SAMPLE_RATE * SAMPLE_WIDTH
+                        try:
+                            pcm = load_pcm(path, max_pcm_bytes=max_bytes)
+                        except Exception as err:
+                            aid = int(r["audio_id"])
+                            with self.store._tx() as c:
+                                c.execute("DELETE FROM audio_transcription_queue WHERE audio_id = ?", (aid,))
+                            self._record_failure(aid, "processing", err)
+                            continue
+                        clips.append((from_iso(r["started_at"]), from_iso(r["ended_at"]), pcm))
+                        valid_run.append(r)
+                    if not valid_run:
+                        continue
+                    self._ensure_worker()
+                    src_name = str(valid_run[0]["source"])
+                    voice_source = str(valid_run[0]["voice_source"] or src_name)
+                    if len(valid_run) == 1:
+                        aid = int(valid_run[0]["audio_id"])
+                        c_start, c_end, pcm = clips[0]
+                        claimed, _ = self.store.replace_coalesced_audio(
+                            sid, [aid], "", c_start, duration_s(pcm), voice_source,
+                        )
+                        if claimed:
+                            self._q.put(_Job(
+                                sid, claimed, AudioSegment(pcm, c_start, c_end),
+                                source_name=src_name, voice_source=voice_source, upload_cluster=True,
+                            ))
+                            flushed += 1
+                    else:
+                        merged_start, merged_end, merged_pcm = _stitch_pcm_clips(clips)
+                        merged_dur = duration_s(merged_pcm)
+                        merged_name = audio_filename(merged_start, src_name)
+                        merged_path = self.store.audio_dir / merged_name
+                        try:
+                            write_wav(merged_path, merged_pcm)
+                            with merged_path.open("r+b") as saved:
+                                os.fsync(saved.fileno())
+                            if os.name != "nt":
+                                fd = os.open(merged_path.parent, os.O_RDONLY)
+                                try:
+                                    os.fsync(fd)
+                                finally:
+                                    os.close(fd)
+                            old_ids = [int(r["audio_id"]) for r in valid_run]
+                            new_aid, old_paths = self.store.replace_coalesced_audio(
+                                sid, old_ids, merged_name, merged_start, merged_dur, voice_source,
+                            )
+                        except BaseException:
+                            merged_path.unlink(missing_ok=True)
+                            raise
+                        if not new_aid:
+                            merged_path.unlink(missing_ok=True)
+                            continue
+                        for op in old_paths:
+                            (self.store.audio_dir / op).unlink(missing_ok=True)
+                        self._q.put(_Job(
+                            sid, new_aid, AudioSegment(merged_pcm, merged_start, merged_end),
+                            source_name=src_name, voice_source=voice_source, upload_cluster=True,
+                        ))
+                        flushed += 1
+            return flushed
 
     def failed_transcriptions(self) -> list[dict[str, Any]]:
         with self._retry_lock:
@@ -340,12 +531,26 @@ class Pipeline:
         except Exception as err:  # noqa: BLE001 - 任何识别错误都不能让工作线程退出
             self._record_failure(job.audio_id, "recognition", err)
             return
-        if not result.text:
+        if not result.text.strip():
             self._counts["empty"] += 1
-            self.store.discard_audio(job.audio_id)
+            if not job.upload_cluster:
+                self.store.discard_audio(job.audio_id)
             return
-        utterances = self._utterances(seg, result, job.voice_source, job.clusters)
+        clusters = job.clusters
+        if job.upload_cluster:
+            clusters = SpeakerClusters()
+            cached = self._upload_clusters.get(job.source_id)
+            if self.labeler is not None and cached:
+                end, previous = cached
+                if -1 <= (seg.started_at - end).total_seconds() <= 60:
+                    clusters = deepcopy(previous)
+        utterances = self._utterances(seg, result, job.voice_source, clusters)
         saved = self._save(job, seg, result, utterances)
+        if job.upload_cluster and utterances and self.labeler is not None and clusters is not None and clusters.centers:
+            self._upload_clusters.pop(job.source_id, None)
+            if len(self._upload_clusters) >= 32:
+                self._upload_clusters.pop(next(iter(self._upload_clusters)))
+            self._upload_clusters[job.source_id] = seg.ended_at, clusters
         self._counts["processed"] += 1
         if job.listener is not None:
             try:
@@ -445,6 +650,11 @@ class Pipeline:
         return True
 
     def close(self, timeout_s: float = 20.0) -> None:
+        if self._coalesce_enabled and self.enabled:
+            try:
+                self.flush_upload_queue(force=True)
+            except Exception:
+                log.exception("停止时刷新缓冲录音失败")
         self._upload_clusters.clear()
         if self._thread is None or not self._thread.is_alive():
             return

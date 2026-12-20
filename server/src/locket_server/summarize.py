@@ -33,7 +33,7 @@ COMMITMENT_REVIEW_JOB = "commitment_review"
 RECENT_FOCUS_JOB = "recent_focus"
 RECENT_FOCUS_WINDOW = timedelta(days=14)
 REVIEW_INTERVAL = timedelta(hours=6)
-DEFAULT_SETTLE_MINUTES = 1
+DEFAULT_SETTLE_MINUTES = 3
 SUBSTANTIVE_MIN_CHARS = 3  # 大于 2 个有效字（不含空白与标点）才视为非安静语音
 CONTINUATION_LOOKBACK = timedelta(hours=6)
 SUMMARY_SEGMENT_LIMIT = 5000
@@ -52,6 +52,7 @@ SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户随
 - people 是人名或称呼，不写「我」「他人」或「说话人1」等编号。匿名说话人编号仅在各自设备与录音会话内有效。keywords 是 3 到 6 个检索词。
 - scene 是对这段内容场景的推测，只能取：工作交流、会议、闲聊、家庭、争论 之一；都不明显匹配时给空字符串。
 - 逐行检查校对稿，仅修正有原文依据的错字、标点或断句，保留否定、数字、时间、姓名和不确定处，不能用摘要补写原话。本人用我，保留说话人身份。
+- 在顶层 polished_transcript 数组中输出「整理稿」：将因时间分片而被硬截断的碎片句子按语义和说话人自然合并衔接成连贯完整的段落，修正明显口吃和断句标点，保留完整原意与细节（不要压缩成摘要，也不要编造内容）。每项格式：{{"speaker": "我|人名|说话人1|他人", "start_line": 起始#行号, "end_line": 结束#行号, "text": "自然衔接后的完整原话"}}，行号大致对应原始转写范围即可。无可整理内容时给空数组。
 - 在顶层 transcript_corrections 中仅给出有明确依据的局部修正，即使 skip 也保留该数组。每行最多一处，优先严重错误。
   {{"line": 1, "before": "该行只出现一次的原词", "after": "修正词", "kind": "minor", "confidence": 0.98, "reason": "具体依据"}}。
   minor 仅用于确定的错别字、标点、重复口吃和不改变原意的局部语病；禁止改写、润色、补全或猜测。
@@ -77,7 +78,8 @@ SCENES = ("工作交流", "会议", "闲聊", "家庭", "争论")
 SUMMARY_TASK = "用 1 到 3 句话总结这段时间用户在做什么、想了什么、有哪些待办和时间点。"
 SUMMARY_SCHEMA = (
     '{"title": "不超过 15 字的标题", "summary": "1 到 3 句", "my_todos": [], '
-    '"topics": [], "people": [], "keywords": [], "scene": "工作交流|会议|闲聊|家庭|争论"}'
+    '"topics": [], "people": [], "keywords": [], "scene": "工作交流|会议|闲聊|家庭|争论", '
+    '"polished_transcript": []}'
 )
 CONVERSATION_TASK = (
     "这是用户和其他人的一场交谈或会议。总结交谈的主要内容,分清用户本人和其他人各自说了什么、"
@@ -86,7 +88,8 @@ CONVERSATION_TASK = (
 CONVERSATION_SCHEMA = (
     '{"title": "不超过 15 字的标题", "summary": "2 到 4 句,说明谁提出了什么", "decisions": [], '
     '"my_todos": ["用户本人要做的事"], "their_commitments": ["对方答应做的事"], '
-    '"topics": [], "people": [], "keywords": [], "scene": "工作交流|会议|闲聊|家庭|争论"}'
+    '"topics": [], "people": [], "keywords": [], "scene": "工作交流|会议|闲聊|家庭|争论", '
+    '"polished_transcript": []}'
 )
 CONVERSATION_MIN_OTHER_CHARS = 15
 DETAIL_FIELDS = ("decisions", "my_todos", "their_commitments")
@@ -381,6 +384,54 @@ class Summarizer:
         )
 
     @staticmethod
+    def _normalize_polished_transcript(
+        raw: Any, segs: list[Segment], *, line_offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(raw, list) or not segs:
+            return []
+        valid_items = [item for item in raw if isinstance(item, dict) and str(item.get("text") or "").strip()]
+        if not valid_items:
+            return []
+        valid_items = valid_items[:120]
+        n = len(segs)
+        total = len(valid_items)
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(valid_items):
+            text = sanitize_text(str(item.get("text") or "").strip())[0]
+            if not text:
+                continue
+            raw_s = item.get("start_line")
+            raw_e = item.get("end_line")
+            has_s = type(raw_s) is int
+            has_e = type(raw_e) is int
+            if has_s:
+                s_idx = max(0, min(n - 1, raw_s - 1 - line_offset))
+            elif total == 1:
+                s_idx = 0
+            else:
+                s_idx = min(n - 1, idx * n // total)
+            if has_e:
+                e_idx = max(s_idx, min(n - 1, raw_e - 1 - line_offset))
+            elif total == 1:
+                e_idx = n - 1
+            else:
+                e_idx = max(s_idx, min(n - 1, ((idx + 1) * n // total) - 1))
+            covered = segs[s_idx : e_idx + 1]
+            speaker = sanitize_text(str(item.get("speaker") or "").strip())[0][:40]
+            if not speaker:
+                speaker = _speaker_label(covered[0])
+            out.append({
+                "speaker": speaker,
+                "text": text,
+                "start_segment_id": f"s:{covered[0].id}",
+                "end_segment_id": f"s:{covered[-1].id}",
+                "segment_ids": [f"s:{s.id}" for s in covered],
+                "started_at": covered[0].started_at,
+                "ended_at": covered[-1].ended_at,
+            })
+        return out
+
+    @staticmethod
     def _build_memory_payload(
         data: dict[str, Any], segs: list[Segment], *, prev_item: MemoryItem | None = None, line_offset: int = 0,
     ) -> tuple[str, str, str | None, dict[str, Any], dict[str, list[str]]]:
@@ -420,6 +471,12 @@ class Summarizer:
         else:
             participants = list(dict.fromkeys(seg_participants))
             is_conv = _is_conversation(segs)
+        # A one-way voice input or personal monologue is a memory cue, not a
+        # conversation commitment. Keep the summary, but do not turn it into a
+        # task or decision unless there is evidence of another participant.
+        if segs and not is_conv:
+            for field in DETAIL_FIELDS:
+                details.pop(field, None)
         if participants:
             details["participants"] = participants
         scene = str(data.get("scene") or "").strip()
@@ -427,6 +484,23 @@ class Summarizer:
             scene = str(prev_item.details.get("scene") or "")
         if scene in SCENES:
             details["scene"] = scene
+        new_blocks = Summarizer._normalize_polished_transcript(
+            data.get("polished_transcript"), segs, line_offset=line_offset,
+        )
+        if prev_item is not None and isinstance(prev_item.details, dict):
+            prev_raw = prev_item.details.get("polished_transcript")
+            prev_blocks = [dict(b) for b in prev_raw if isinstance(b, dict)] if isinstance(prev_raw, list) else []
+            if new_blocks:
+                first_new_ids = set(new_blocks[0].get("segment_ids") or [])
+                while prev_blocks and first_new_ids.intersection(prev_blocks[-1].get("segment_ids") or []):
+                    prev_blocks.pop()
+                combined = [*prev_blocks, *new_blocks][-200:]
+            else:
+                combined = prev_blocks
+            if combined:
+                details["polished_transcript"] = combined
+        elif new_blocks:
+            details["polished_transcript"] = new_blocks
         people = [label[7:] for label in participants if label.startswith("person:")]
         tags = {
             "topic": _str_list(data.get("topics")),
@@ -658,6 +732,10 @@ class Summarizer:
             size += len(s.text) + 20
         if current:
             quiet_since = last_speech_end if last_speech_end is not None else window_end
+            if settle > timedelta(0) and size <= self.max_chars:
+                latest_receipt = self.store.latest_recording_receipt_at({s.source for s in current if s.source})
+                if latest_receipt is not None and timedelta(0) <= now - latest_receipt < settle:
+                    quiet_since = max(quiet_since, latest_receipt)
             if now - quiet_since >= settle:
                 windows.append(current)
         return windows
@@ -680,7 +758,7 @@ class Summarizer:
         return self._guided(prompt, "summary")
 
     def _format_previous_context(self, prev: MemoryItem, tail: list[Segment]) -> str:
-        budget = min(1500, max(200, self.max_chars // 6))
+        budget = min(6000, max(200, self.max_chars // 4))
         start_local = self._local(prev.at)
         end_local = self._local(prev.ended_at or prev.at)
         kind_label = MATERIAL_LABELS.get(prev.kind, "摘要")
@@ -691,16 +769,22 @@ class Summarizer:
             header_lines.append(f"标题：{prev.title}")
         summary_body = split_body(prev.text, prev.details) if prev.text else ""
         if summary_body:
-            header_lines.append(f"摘要：{summary_body[:max(80, budget // 2)]}")
+            header_lines.append(f"摘要：{summary_body[:max(400, budget // 2)]}")
         block = "\n".join(header_lines)
         if tail and len(block) + 40 < budget:
-            tail_lines = [
-                f"[{self._local(s.started_at):%H:%M:%S}–{self._local(s.ended_at):%H:%M:%S} {_speaker_label(s)}] {s.text}"
-                for s in tail[-4:]
-            ]
-            tail_section = "\n末尾片段：\n" + "\n".join(tail_lines)
-            if len(block) + len(tail_section) <= budget:
-                block += tail_section
+            header = "\n末尾片段：\n"
+            remaining = budget - len(block) - len(header)
+            selected: list[str] = []
+            for s in reversed(tail[-20:]):
+                line = f"[{self._local(s.started_at):%H:%M:%S}–{self._local(s.ended_at):%H:%M:%S} {_speaker_label(s)}] {s.text}"
+                cost = len(line) + (1 if selected else 0)
+                if cost > remaining:
+                    break
+                selected.append(line)
+                remaining -= cost
+            if selected:
+                selected.reverse()
+                block += header + "\n".join(selected)
         return block[:budget]
 
     def _format_segments(

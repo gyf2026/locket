@@ -323,7 +323,7 @@ export function JournalReview({ history, projectFilter = "", refreshSignal, onCh
     if (autoBusy) return;
     const ok = await confirm({
       title: t("交给模型自动判断？"),
-      message: t("模型会自动确认或忽略常规待确认建议（本次最多 30 条）。敏感记忆与人工修改过的冲突会保留给你手动核对。"),
+      message: t("模型会自动确认或忽略待确认建议（本次最多 30 条）。人工修改过的冲突会保留给你手动核对。"),
       confirmLabel: t("开始自动判断"),
     });
     if (!ok) return;
@@ -401,7 +401,7 @@ export function JournalReview({ history, projectFilter = "", refreshSignal, onCh
       <div>
         <h1 className="font-editorial m-0 text-2xl font-semibold">{t("需要确认")}</h1>
         <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
-          {t("仅列出冲突争议、敏感记忆、存疑人物或承诺、项目合并与关键转写校对，日常记录会自动收录。")}
+          {t("仅列出冲突争议、极低置信度存疑项、项目合并与关键转写校对，其余记录由模型自动推断收录。")}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">

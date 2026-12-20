@@ -378,3 +378,45 @@ def test_labeler_uses_diarizer_and_falls_back_on_error(store: Store) -> None:
     utts_fb = lab_fallback.label(tone(MY_HZ, 2), Transcript("单人发言", "zh"))
     assert broken.calls == 1
     assert utts_fb is not None and utts_fb[0].speaker == ME
+
+
+def test_normalize_speech_audio_quiet_silence_and_loud() -> None:
+    from locket_server.speaker import _normalize_speech_audio
+
+    quiet = (0.005 * np.sqrt(2) * np.sin(2 * np.pi * 220 * np.arange(SAMPLE_RATE) / SAMPLE_RATE)).astype(np.float32)
+    boosted = _normalize_speech_audio(quiet)
+    boosted_rms = float(np.sqrt(np.mean(boosted * boosted)))
+    assert 0.045 <= boosted_rms <= 0.085
+    assert float(np.max(np.abs(boosted))) <= 0.91
+
+    silence = np.full(SAMPLE_RATE, 0.0002, dtype=np.float32)
+    assert np.array_equal(_normalize_speech_audio(silence), silence)
+
+    loud = np.full(SAMPLE_RATE, 0.15, dtype=np.float32)
+    assert np.array_equal(_normalize_speech_audio(loud), loud)
+
+
+def test_labeler_matches_quiet_far_field_audio_via_adaptive_windows(store: Store) -> None:
+    emb = FakeEmbedder()
+    add_voice_sample(store, enroll(tone(MY_HZ, 12), emb), emb.model_name)
+    lab = SpeakerLabeler(store, emb, 0.7)
+    quiet_pcm = (160 * np.sin(2 * np.pi * MY_HZ * np.arange(3 * SAMPLE_RATE) / SAMPLE_RATE)).astype("<i2").tobytes()
+    # Peak amplitude ~0.0049, RMS ~0.0035 (below MIN_WINDOW_RMS=0.008).
+    utts = lab.label(quiet_pcm, Transcript("远场小声说话", "zh"))
+    assert utts is not None and utts[0].speaker == ME
+
+
+def test_speaker_clusters_evicts_lru_after_max_speakers() -> None:
+    from locket_server.speaker import MAX_ANONYMOUS_SPEAKERS
+
+    clusters = SpeakerClusters()
+    assigned: list[int | None] = []
+    for i in range(MAX_ANONYMOUS_SPEAKERS + 3):
+        vec = np.zeros(MAX_ANONYMOUS_SPEAKERS + 3, dtype=np.float32)
+        vec[i] = 1.0
+        assigned.append(clusters.assign(vec))
+    assert all(slot is not None for slot in assigned)
+    assert len(clusters.centers) == MAX_ANONYMOUS_SPEAKERS
+    # Newly evicted slots get fresh speaker numbers beyond MAX_ANONYMOUS_SPEAKERS.
+    last_label = clusters.label(assigned[-1])  # type: ignore[arg-type]
+    assert int(last_label.split(":")[1]) > MAX_ANONYMOUS_SPEAKERS

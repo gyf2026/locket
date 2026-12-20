@@ -65,7 +65,7 @@ def test_self_talk_is_summary(store: Store) -> None:
     Summarizer(store, fake, SH).run_summary(NOW)
     assert "their_commitments" not in fake.requests[0]["messages"][0]["content"]
     m = store.memories(kinds=["summary"])[0]
-    assert m.tags == {"topic": ["演示"]} and m.details == {"my_todos": ["剪视频"], "participants": ["me", "other"]}
+    assert m.tags == {"topic": ["演示"]} and m.details == {"participants": ["me", "other"]}
 
 
 def test_existing_topics_offered(store: Store) -> None:
@@ -180,19 +180,19 @@ def test_phonetic_hints_use_known_names_and_places_without_rewriting_transcript(
 
 def test_default_settle_one_minute_and_large_window_limit(store: Store) -> None:
     src = store.ensure_source("desk", "device")
-    # 30 seconds since substantive speech end -> must wait for 1-minute default settle buffer.
+    # 30 seconds since substantive speech end -> must wait for 3-minute default settle buffer.
     store.add_segment(src, None, NOW - timedelta(seconds=50), NOW - timedelta(seconds=30), "zh", "第一句")
     fake = FakeChatClient(['{"title":"会议","summary":"完整总结"}'])
     summarizer = Summarizer(store, fake, SH)
-    assert summarizer.settle == timedelta(minutes=1)
+    assert summarizer.settle == timedelta(minutes=3)
     assert summarizer.max_chars == 50_000
     assert summarizer.run_summary(NOW) == 0
     assert fake.requests == []
-    assert summarizer.run_summary(NOW + timedelta(seconds=30)) == 1
+    assert summarizer.run_summary(NOW + timedelta(minutes=2, seconds=30)) == 1
 
-    # Trailing <=2-char fillers/noise do not reset the 1-minute quiet settle timer.
+    # Trailing <=2-char fillers/noise do not reset the 3-minute quiet settle timer.
     mid = NOW + timedelta(minutes=10)
-    store.add_segment(src, None, mid - timedelta(seconds=90), mid - timedelta(seconds=70), "zh", "下午三点开会")
+    store.add_segment(src, None, mid - timedelta(seconds=210), mid - timedelta(seconds=190), "zh", "下午三点开会")
     store.add_segment(src, None, mid - timedelta(seconds=20), mid - timedelta(seconds=15), "zh", "嗯。")
     store.add_segment(src, None, mid - timedelta(seconds=10), mid - timedelta(seconds=5), "zh", "好的！")
     fake_quiet = FakeChatClient(['{"title":"开会提醒","summary":"下午三点开会。"}'])
@@ -363,3 +363,247 @@ def test_personal_tasks_require_matching_speaker_evidence(store: Store) -> None:
     chat = FakeChatClient([json.dumps(data, ensure_ascii=False)])
     assert Summarizer(store, chat, SH).run_summary(NOW) == 1
     assert store.memories()[0].details["my_todos"] == ["参加联调"]
+
+
+def test_active_upload_burst_delays_settle_until_quiet_or_flush(store: Store) -> None:
+    src = store.ensure_source("xiaozhi-01", "device")
+    # Speech ended 5 minutes ago (older than 3-minute settle), but a receipt arrived 1 minute ago.
+    store.add_segment(src, None, NOW - timedelta(minutes=6), NOW - timedelta(minutes=5), "zh", "舅舅在医院观察")
+    with store._tx() as c:
+        c.execute(
+            "INSERT INTO recording_receipts(source_id, recording_id, digest, created_at) VALUES (?, ?, ?, ?)",
+            (src, "r1", "d1", (NOW - timedelta(minutes=1)).isoformat()),
+        )
+    chat = FakeChatClient(['{"title":"医院情况","summary":"舅舅在医院观察。"}'])
+    summarizer = Summarizer(store, chat, SH)
+    # Within settle of latest receipt -> wait.
+    assert summarizer.run_summary(NOW) == 0
+    assert chat.requests == []
+    # Explicit flush (settle=0) bypasses receipt wait.
+    assert summarizer.run_summary(NOW, settle=timedelta(0)) == 1
+    assert len(chat.requests) == 1
+
+    # Add another segment with a recent receipt; after settle elapses from receipt it flushes automatically.
+    store.add_segment(src, None, NOW - timedelta(minutes=4), NOW - timedelta(minutes=3), "zh", "明天再去复查一下")
+    with store._tx() as c:
+        c.execute(
+            "INSERT INTO recording_receipts(source_id, recording_id, digest, created_at) VALUES (?, ?, ?, ?)",
+            (src, "r2", "d2", (NOW + timedelta(seconds=30)).isoformat()),
+        )
+    chat2 = FakeChatClient(['{"title":"复查安排","summary":"明天再去复查。"}'])
+    summarizer2 = Summarizer(store, chat2, SH)
+    assert summarizer2.run_summary(NOW + timedelta(minutes=2)) == 0
+    assert summarizer2.run_summary(NOW + timedelta(minutes=3, seconds=31)) == 1
+
+
+def test_continuation_merge_reuses_one_voice_material_and_supersedes_cross_type(store: Store) -> None:
+    from locket_server.context.organizer import ContextOrganizer
+    from locket_server.context.service import ContextService
+
+    svc = ContextService(store, SH)
+    src = store.ensure_source("desk", "device")
+    store.add_segment(src, None, NOW - timedelta(minutes=50), NOW - timedelta(minutes=49), "zh", "舅舅晚上睡不着很不舒服", speaker="me")
+    store.add_segment(src, None, NOW - timedelta(minutes=48), NOW - timedelta(minutes=47), "zh", "先带去测一下血糖吧", speaker="other")
+
+    sum_chat = FakeChatClient([
+        json.dumps({"title": "舅舅不适", "summary": "舅舅晚上睡不着，计划先测血糖。"}, ensure_ascii=False),
+        json.dumps({
+            "continuation": "merge",
+            "title": "舅舅住院检查",
+            "summary": "舅舅昨晚睡不着，今天已住院并准备先测血糖再挂水。",
+        }, ensure_ascii=False),
+    ])
+    summarizer = Summarizer(store, sum_chat, SH)
+    assert summarizer.run_summary(NOW - timedelta(minutes=40)) == 1
+    mats = store._query("SELECT id, body, organize_state FROM ctx_materials WHERE source_type='voice'")
+    assert len(mats) == 1
+    assert "舅舅晚上睡不着" in mats[0][1]
+    assert mats[0][2] == "pending"
+    first_mid = int(mats[0][0])
+
+    # First organize creates one automatic note AND one user-edited/confirmed fact.
+    org_chat1 = FakeChatClient([
+        json.dumps({"items": [
+            {
+                "type": "note", "statement": "舅舅晚上睡不着不舒服", "snippet": "舅舅晚上睡不着很不舒服",
+                "entities": [{"name": "舅舅", "kind": "person"}],
+                "sensitivity": "normal", "confidence": 0.9, "evidence_kind": "direct",
+            },
+            {
+                "type": "event", "statement": "用户确认保留的事实", "snippet": "先带去测一下血糖吧",
+                "sensitivity": "normal", "confidence": 0.9,
+            },
+        ]}, ensure_ascii=False),
+    ])
+    organizer1 = ContextOrganizer(svc, org_chat1)
+    assert organizer1.run_once()["organized"] == 1
+    facts = {r["statement"]: r for r in store._query("SELECT id, type, state, statement FROM ctx_facts")}
+    assert facts["舅舅晚上睡不着不舒服"]["state"] == "confirmed"
+    edited_id = int(facts["用户确认保留的事实"]["id"])
+    with store._tx() as c:
+        c.execute(
+            "INSERT INTO ctx_fact_edits(fact_id, actor, field, before, after, reason, at) VALUES (?, 'owner', 'statement', 'a', 'b', 'manual', ?)",
+            (edited_id, NOW.isoformat()),
+        )
+
+    # New segments merge into the same memory -> same ctx_material reused, body updated, state reset to pending.
+    store.add_segment(src, None, NOW - timedelta(minutes=25), NOW - timedelta(minutes=24), "zh", "今天已经住院观察了", speaker="me")
+    store.add_segment(src, None, NOW - timedelta(minutes=23), NOW - timedelta(minutes=22), "zh", "医生说先测血糖再挂水", speaker="other")
+    assert summarizer.run_summary(NOW) == 1
+    mats_after = store._query("SELECT id, body, organize_state, organized_at FROM ctx_materials WHERE source_type='voice'")
+    assert len(mats_after) == 1
+    assert int(mats_after[0][0]) == first_mid
+    assert "今天已住院并准备先测血糖再挂水" in mats_after[0][1]
+    assert mats_after[0][2] == "pending"
+    assert mats_after[0][3] is not None
+    assert store._query("SELECT COUNT(*) FROM ctx_voice_segments WHERE material_id = ?", (first_mid,))[0][0] == 4
+
+    # Re-organize emits consolidated event (different type from old note) -> old unedited note superseded, edited kept.
+    org_chat2 = FakeChatClient([
+        json.dumps({"items": [
+            {"type": "event", "statement": "舅舅因昨晚睡不着今日住院，医生安排先测血糖再挂水", "snippet": "今天已经住院观察了", "sensitivity": "sensitive", "confidence": 0.9},
+        ]}, ensure_ascii=False),
+    ])
+    organizer2 = ContextOrganizer(svc, org_chat2)
+    assert organizer2.run_once()["organized"] == 1
+    sent_prompt = org_chat2.requests[0]["messages"][0]["content"]
+    sent_user = org_chat2.requests[0]["messages"][1]["content"]
+    assert "合并为 1 条完整事实" in sent_prompt
+    assert "录音阶段摘要" in sent_user
+    assert "录音逐句依据" in sent_user
+    after = {r["statement"]: r for r in store._query("SELECT statement, state, sensitivity FROM ctx_facts")}
+    assert after["舅舅晚上睡不着不舒服"]["state"] == "superseded"
+    assert after["用户确认保留的事实"]["state"] == "confirmed"
+    consolidated = after["舅舅因昨晚睡不着今日住院，医生安排先测血糖再挂水"]
+    assert consolidated["state"] == "confirmed"
+    assert consolidated["sensitivity"] == "sensitive"
+
+
+def test_split_creates_one_material_per_scene_and_skip_creates_none(store: Store) -> None:
+    src = store.ensure_source("desk", "device")
+    store.add_segment(src, None, NOW - timedelta(minutes=40), NOW - timedelta(minutes=39), "zh", "嗯嗯啊啊")
+    skip_chat = FakeChatClient(['{"skip": true}'])
+    summarizer = Summarizer(store, skip_chat, SH)
+    assert summarizer.run_summary(NOW - timedelta(minutes=30)) == 0
+    assert store._query("SELECT COUNT(*) FROM ctx_materials WHERE source_type='voice'")[0][0] == 0
+
+    s1 = store.add_segment(src, None, NOW - timedelta(minutes=25), NOW - timedelta(minutes=24), "zh", "先看项目进度")
+    s2 = store.add_segment(src, None, NOW - timedelta(minutes=23), NOW - timedelta(minutes=22), "zh", "后端接口已联调完")
+    s3 = store.add_segment(src, None, NOW - timedelta(minutes=21), NOW - timedelta(minutes=20), "zh", "晚上买点苹果回家")
+    s4 = store.add_segment(src, None, NOW - timedelta(minutes=19), NOW - timedelta(minutes=18), "zh", "顺便带袋牛奶")
+    reply = {
+        "items": [
+            {"start_line": 1, "end_line": 2, "title": "项目进度", "summary": "后端接口已联调完。"},
+            {"start_line": 3, "end_line": 4, "title": "晚餐采购", "summary": "晚上买苹果和牛奶。"},
+        ],
+    }
+    assert Summarizer(store, FakeChatClient([json.dumps(reply, ensure_ascii=False)]), SH).run_summary(NOW) == 2
+    mats = store._query("SELECT id, body FROM ctx_materials WHERE source_type='voice' ORDER BY id")
+    assert len(mats) == 2
+    assert "后端接口已联调完" in mats[0][1]
+    assert "晚上买苹果和牛奶" in mats[1][1]
+    seg_map = dict(store._query("SELECT segment_id, material_id FROM ctx_voice_segments"))
+    assert seg_map[s1] == seg_map[s2] == mats[0][0]
+    assert seg_map[s3] == seg_map[s4] == mats[1][0]
+
+
+def test_legacy_fragmented_voice_materials_consolidate_on_merge(store: Store) -> None:
+    from locket_server.context.repo import ContextRepo
+    from locket_server.context.review import queue_voice_memory
+
+    src = store.ensure_source("desk", "device")
+    s1 = store.add_segment(src, None, NOW - timedelta(minutes=50), NOW - timedelta(minutes=49), "zh", "第一段录音内容")
+    s2 = store.add_segment(src, None, NOW - timedelta(minutes=45), NOW - timedelta(minutes=44), "zh", "第二段录音内容")
+    sum_chat = FakeChatClient([json.dumps({"title": "合集", "summary": "完整摘要内容。"}, ensure_ascii=False)])
+    assert Summarizer(store, sum_chat, SH).run_summary(NOW) == 1
+    mem_id = int(store.memories()[0].id[2:])
+
+    # Simulate legacy state: two separate voice materials each owning one segment and one fact evidence.
+    repo = ContextRepo(store)
+    with store._tx() as c:
+        c.execute("DELETE FROM ctx_voice_segments")
+        c.execute("DELETE FROM ctx_materials WHERE source_type='voice'")
+        m1, _ = ContextRepo.insert_material(
+            c, source_type="voice", source_client="desk", token_name="voice",
+            occurred_at=NOW - timedelta(minutes=50), received_at=NOW - timedelta(minutes=48),
+            sensitivity="normal", body="", organize_pending=False, dedup_extra="legacy:1",
+        )
+        m2, _ = ContextRepo.insert_material(
+            c, source_type="voice", source_client="desk", token_name="voice",
+            occurred_at=NOW - timedelta(minutes=45), received_at=NOW - timedelta(minutes=43),
+            sensitivity="normal", body="", organize_pending=False, dedup_extra="legacy:2",
+        )
+        c.execute("UPDATE ctx_materials SET organized_at = ? WHERE id = ?", ((NOW - timedelta(minutes=42)).isoformat(), m2))
+        c.execute("INSERT INTO ctx_voice_segments VALUES (?, ?), (?, ?)", (s1, m1, s2, m2))
+        f1 = repo.insert_fact(
+            c, type="note", statement="旧碎片事实", topic_key="", event_at=NOW - timedelta(minutes=45),
+            due_at=None, received_at=NOW - timedelta(minutes=43), state="confirmed", origin="organizer_inferred",
+            sensitivity="normal", supersedes=None, conflict_of=None, owner_token="voice",
+            source_client="desk", entity_ids=[], material_id=m2, organized=True, now=NOW - timedelta(minutes=42),
+            actor="locket-organizer", snippet="第二段录音内容",
+        )
+        merged_mid = queue_voice_memory(c, mem_id, [], NOW, summary_text="合并后的完整摘要。")
+
+    assert merged_mid == m1
+    remaining_mats = store._query("SELECT id, body, organize_state, organized_at FROM ctx_materials WHERE source_type='voice'")
+    assert len(remaining_mats) == 1
+    assert remaining_mats[0][0] == m1
+    assert remaining_mats[0][1] == "合并后的完整摘要。"
+    assert remaining_mats[0][2] == "pending"
+    assert remaining_mats[0][3] is not None
+    # Evidence from m2 was re-homed onto m1 without data loss.
+    ev = store._query("SELECT material_id, snippet FROM ctx_evidence WHERE fact_id = ?", (f1,))
+    assert len(ev) == 1 and ev[0][0] == m1 and ev[0][1] == "第二段录音内容"
+    assert [r[0] for r in store._query("SELECT DISTINCT material_id FROM ctx_voice_segments")] == [m1]
+
+
+def test_polished_transcript_merges_fragments_and_enriches_audio(store: Store) -> None:
+    from locket_server.service import MemoryService
+    from locket_server.store import Principal
+
+    src = store.ensure_source("desk", "device")
+    aid = store.add_audio(src, "seg1.wav", NOW - timedelta(minutes=50), 20.0)
+    s1 = store.add_segment(src, None, NOW - timedelta(minutes=50), NOW - timedelta(minutes=49, seconds=50), "zh", "我们明天先去", speaker="me")
+    s2 = store.add_segment(src, aid, NOW - timedelta(minutes=49, seconds=50), NOW - timedelta(minutes=49, seconds=40), "zh", "医院拿检查报告。", speaker="me")
+
+    chat = FakeChatClient([
+        json.dumps({
+            "title": "拿报告",
+            "summary": "明天去医院拿报告。",
+            "polished_transcript": [
+                {"speaker": "我", "start_line": 1, "end_line": 2, "text": "我们明天先去医院拿检查报告。"},
+            ],
+        }, ensure_ascii=False),
+        json.dumps({
+            "continuation": "merge",
+            "title": "拿报告与复查",
+            "summary": "明天去医院拿报告并联系医生。",
+            "polished_transcript": [
+                {"speaker": "他人", "start_line": 1, "end_line": 1, "text": "好的，拿到后发我一份。"},
+            ],
+        }, ensure_ascii=False),
+    ])
+    summarizer = Summarizer(store, chat, SH)
+    assert summarizer.run_summary(NOW - timedelta(minutes=40)) == 1
+    mem = store.memories()[0]
+    blocks = mem.details["polished_transcript"]
+    assert len(blocks) == 1
+    assert blocks[0]["text"] == "我们明天先去医院拿检查报告。"
+    assert blocks[0]["start_segment_id"] == f"s:{s1}"
+    assert blocks[0]["end_segment_id"] == f"s:{s2}"
+    assert blocks[0]["segment_ids"] == [f"s:{s1}", f"s:{s2}"]
+
+    s3 = store.add_segment(src, None, NOW - timedelta(minutes=25), NOW - timedelta(minutes=24, seconds=50), "zh", "好的拿到后发我一份", speaker="other")
+    assert summarizer.run_summary(NOW) == 1
+    merged = store.memories()[0]
+    merged_blocks = merged.details["polished_transcript"]
+    assert len(merged_blocks) == 2
+    assert merged_blocks[1]["start_segment_id"] == f"s:{s3}"
+
+    svc = MemoryService(store, SH)
+    owner = Principal("owner", frozenset({"owner"}))
+    page = svc.conversation_transcript_page(owner, merged.id)
+    enriched = page["memory"]["details"]["polished_transcript"]
+    # s1 lacks audio, s2 has audio -> audio_segment_id resolves to s2; s3 lacks audio -> False.
+    assert enriched[0]["has_audio"] is True and enriched[0]["audio_segment_id"] == f"s:{s2}"
+    assert enriched[1]["has_audio"] is False and enriched[1]["audio_segment_id"] is None

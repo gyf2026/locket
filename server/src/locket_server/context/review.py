@@ -46,6 +46,100 @@ def queue_voice_window(c: sqlite3.Connection, window: list[Segment], now: dateti
     c.executemany("INSERT INTO ctx_voice_segments VALUES (?, ?)", [(seg.id, mid) for seg in new])
 
 
+def queue_voice_memory(
+    c: sqlite3.Connection, memory_id: int, segs: list[Segment], now: datetime, *, summary_text: str = "",
+) -> int | None:
+    """Bind one voice ctx_material 1-to-1 to a summarized memory, consolidating legacy fragments."""
+    from ..timeutil import from_iso
+    from .repo import ContextRepo
+    from .schema import FACT_CATEGORIES
+
+    linked_ids = [
+        int(row[0]) for row in c.execute(
+            "SELECT segment_id FROM summary_segments WHERE memory_id = ?", (memory_id,),
+        )
+    ]
+    seg_ids = list(dict.fromkeys([*linked_ids, *(int(seg.id) for seg in segs)]))
+    if not seg_ids:
+        return None
+    marks = ",".join("?" for _ in seg_ids)
+    seg_rows = c.execute(
+        f"SELECT s.id, s.started_at, src.name FROM segments s JOIN sources src ON src.id = s.source_id"
+        f" WHERE s.id IN ({marks}) ORDER BY s.started_at, s.id",
+        seg_ids,
+    ).fetchall()
+    if not seg_rows:
+        return None
+    occurred_at = from_iso(seg_rows[0][1])
+    occurred_iso = to_iso(occurred_at)
+    sources = {str(row[2]) for row in seg_rows if row[2]}
+    source_client = next(iter(sources)) if len(sources) == 1 else ""
+    clean_body = sanitize_text((summary_text or "").strip())[0]
+    voice_scopes = json.dumps([*(f"{category}:write" for category in FACT_CATEGORIES), "sensitive:write"])
+    existing_mids = [
+        int(row[0]) for row in c.execute(
+            f"SELECT DISTINCT v.material_id FROM ctx_voice_segments v"
+            f" JOIN ctx_materials m ON m.id = v.material_id"
+            f" WHERE m.source_type = 'voice' AND v.segment_id IN ({marks})"
+            f" ORDER BY v.material_id ASC",
+            seg_ids,
+        )
+    ]
+    if not existing_mids:
+        primary_mid, _ = ContextRepo.insert_material(
+            c, source_type="voice", source_client=source_client, token_name="voice",
+            occurred_at=occurred_at, received_at=now, sensitivity="normal",
+            body=clean_body, organize_pending=True, dedup_extra=f"memory:{memory_id}",
+            granted_scopes=voice_scopes,
+        )
+    else:
+        primary_mid = existing_mids[0]
+        other_mids = existing_mids[1:]
+        emarks = ",".join("?" for _ in existing_mids)
+        max_organized_at = c.execute(
+            f"SELECT MAX(organized_at) FROM ctx_materials WHERE id IN ({emarks})",
+            existing_mids,
+        ).fetchone()[0]
+        if clean_body:
+            c.execute(
+                "UPDATE ctx_materials"
+                " SET source_client = ?, occurred_at = CASE WHEN occurred_at < ? THEN occurred_at ELSE ? END,"
+                " received_at = ?, body = ?, organize_state = 'pending', organize_error = NULL,"
+                " organized_at = COALESCE(organized_at, ?)"
+                " WHERE id = ?",
+                (source_client, occurred_iso, occurred_iso, to_iso(now), clean_body, max_organized_at, primary_mid),
+            )
+        else:
+            c.execute(
+                "UPDATE ctx_materials"
+                " SET source_client = ?, occurred_at = CASE WHEN occurred_at < ? THEN occurred_at ELSE ? END,"
+                " received_at = ?, organize_state = 'pending', organize_error = NULL,"
+                " organized_at = COALESCE(organized_at, ?)"
+                " WHERE id = ?",
+                (source_client, occurred_iso, occurred_iso, to_iso(now), max_organized_at, primary_mid),
+            )
+        for other_mid in other_mids:
+            c.execute(
+                "INSERT OR IGNORE INTO ctx_evidence(fact_id, material_id, span, snippet, role)"
+                " SELECT fact_id, ?, span, snippet, role FROM ctx_evidence WHERE material_id = ?",
+                (primary_mid, other_mid),
+            )
+            c.execute("DELETE FROM ctx_evidence WHERE material_id = ?", (other_mid,))
+            c.execute("UPDATE ctx_voice_segments SET material_id = ? WHERE material_id = ?", (primary_mid, other_mid))
+            c.execute(
+                "DELETE FROM ctx_materials WHERE id = ?"
+                " AND NOT EXISTS (SELECT 1 FROM ctx_material_ignores WHERE material_id = ?)"
+                " AND NOT EXISTS (SELECT 1 FROM ctx_evidence WHERE material_id = ?)"
+                " AND NOT EXISTS (SELECT 1 FROM ctx_voice_segments WHERE material_id = ?)",
+                (other_mid, other_mid, other_mid, other_mid),
+            )
+    c.executemany(
+        "INSERT OR REPLACE INTO ctx_voice_segments(segment_id, material_id) VALUES (?, ?)",
+        [(sid, primary_mid) for sid in seg_ids],
+    )
+    return primary_mid
+
+
 def fact_feedback(store: Store) -> str:
     edits = store._query(
         "SELECT e.field, e.before, e.after FROM ctx_fact_edits e JOIN ctx_facts f ON f.id = e.fact_id"
@@ -730,7 +824,7 @@ def _review_version(row: sqlite3.Row, kind: str) -> str:
 
 def _batchable(row: sqlite3.Row) -> bool:
     return (row["type"] in ("event", "note") and row["state"] == "proposed"
-            and not row["conflict_of"] and row["sensitivity"] == "normal")
+            and not row["conflict_of"])
 
 
 def reject_selected(ctx: ContextService, p: Principal, items: Any) -> dict[str, int]:
@@ -785,7 +879,7 @@ _AUTO_DECIDE_PROMPT = """你是 Locket 的待确认事项自动判断助手。�
 def auto_decide_reviews(
     ctx: ContextService, p: Principal, chat: Any, limit: int = 30,
 ) -> dict[str, Any]:
-    """Use the configured LLM to triage pending non-sensitive review items."""
+    """Use the configured LLM to triage pending review items while protecting human-edited conflicts."""
     from ..service import InvalidInput
     from ..summarize import parse_json_object
 
@@ -814,13 +908,14 @@ def auto_decide_reviews(
         "f.state = 'disputed'"
         " OR (f.state = 'proposed' AND ("
         "  f.conflict_of IS NOT NULL"
+        "  OR f.sensitivity = 'sensitive'"
         "  OR f.type IN ('todo', 'commitment', 'appointment')"
         "  OR (f.type = 'note' AND EXISTS ("
         "      SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
         "      WHERE fe.fact_id = f.id AND e.kind = 'person' AND e.status = 'active'"
         "  ))"
         " ))"
-        ") AND f.sensitivity = 'normal'"
+        ")"
     )
     rows = ctx.repo.q(
         f"SELECT f.* FROM ctx_facts f WHERE {pending_filter} ORDER BY f.updated_at DESC, f.id DESC LIMIT ?",
@@ -878,9 +973,6 @@ def auto_decide_reviews(
             continue
         seen.add(fid)
         row = by_id[fid]
-        if row["sensitivity"] != "normal":
-            kept += 1
-            continue
         action = str(dec.get("action") or "keep").strip().lower()
         reason = sanitize_text(str(dec.get("reason") or ""))[0].strip()[:120]
         supersede = bool(dec.get("supersede_conflict"))

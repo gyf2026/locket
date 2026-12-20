@@ -12,7 +12,7 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { editorName, fmtClock, fmtTime, kindLabel, speakerName, splitLines, splitTags } from "../lib/format";
-import type { ConversationResponse, MemoryEditEntry, MemoryItem } from "../lib/types";
+import type { ConversationResponse, MemoryDetails, MemoryEditEntry, MemoryItem } from "../lib/types";
 
 export type InspectorTab = "transcript" | "correct" | "edit" | "history";
 
@@ -45,6 +45,10 @@ export function MemoryInspectorDrawer({
   const [transcript, setTranscript] = useState<MemoryItem[]>([]);
   const [transcriptCursor, setTranscriptCursor] = useState<string | null>(null);
   const [transcriptFailed, setTranscriptFailed] = useState(false);
+  const [memoryDetails, setMemoryDetails] = useState<MemoryDetails | undefined>(item?.details);
+  const [transcriptView, setTranscriptView] = useState<"polished" | "raw">(
+    (item?.details?.polished_transcript?.length ?? 0) > 0 ? "polished" : "raw",
+  );
   const transcriptRequest = useRef<AbortController | null>(null);
   const [labelingMode, setLabelingMode] = useState(false);
   const [selectedSegIds, setSelectedSegIds] = useState<Record<string, boolean>>({});
@@ -151,6 +155,8 @@ export function MemoryInspectorDrawer({
     setSpeakerPerson("");
     setAlsoEnroll(false);
     setSpeakerUpdatedBanner(false);
+    setMemoryDetails(item?.details);
+    setTranscriptView((item?.details?.polished_transcript?.length ?? 0) > 0 ? "polished" : "raw");
   }, [itemId]);
 
   const loadTranscript = useCallback(async (memoryId: string, cursor?: string | null) => {
@@ -170,6 +176,12 @@ export function MemoryInspectorDrawer({
       if (request.signal.aborted) return;
       setTranscript((previous) => cursor ? [...previous, ...res.transcript] : res.transcript);
       setTranscriptCursor(res.next_cursor ?? null);
+      if (res.memory?.details) {
+        setMemoryDetails(res.memory.details);
+        if (!cursor && (res.memory.details.polished_transcript?.length ?? 0) > 0) {
+          setTranscriptView("polished");
+        }
+      }
     } catch {
       if (!request.signal.aborted) setTranscriptFailed(true);
     } finally {
@@ -467,17 +479,39 @@ export function MemoryInspectorDrawer({
           )}
 
           {/* Tab 1: Transcript */}
-          {activeTab === "transcript" && hasTranscript && (
+          {activeTab === "transcript" && hasTranscript && (() => {
+            const polishedBlocks = memoryDetails?.polished_transcript ?? [];
+            const showPolished = !labelingMode && polishedBlocks.length > 0 && transcriptView === "polished";
+            return (
             <div role="tabpanel" className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-[var(--text-muted)]">
-                  {t("整理后文字记录")} · {transcript.length} · {transcript.some(s => s.original_text)
-                    ? t("含已校对片段，未修订处保留原文") : t("当前已加载片段为原始转写")}
+                <div className="flex flex-wrap items-center gap-2">
+                  {polishedBlocks.length > 0 && !labelingMode && (
+                    <SegmentedControl
+                      value={transcriptView}
+                      ariaLabel={t("整理稿")}
+                      options={[
+                        { value: "polished", label: t("整理稿") },
+                        { value: "raw", label: t("原始转写") },
+                      ]}
+                      onChange={(v) => setTranscriptView(v as "polished" | "raw")}
+                    />
+                  )}
+                  <div className="text-xs text-[var(--text-muted)]">
+                    {showPolished
+                      ? `${t("整理稿")} · ${polishedBlocks.length} · ${t("已按语义自然衔接，音频对应大致区间")}`
+                      : `${t("整理后文字记录")} · ${transcript.length} · ${transcript.some(s => s.original_text)
+                        ? t("含已校对片段，未修订处保留原文") : t("当前已加载片段为原始转写")}`}
+                  </div>
                 </div>
                 <Button
                   size="sm"
                   variant={labelingMode ? "primary" : "default"}
-                  onClick={() => setLabelingMode((v) => !v)}
+                  onClick={() => {
+                    const next = !labelingMode;
+                    setLabelingMode(next);
+                    if (next) setTranscriptView("raw");
+                  }}
                 >
                   <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("标记说话人")}</span>
@@ -529,12 +563,44 @@ export function MemoryInspectorDrawer({
                 </div>
               )}
 
-              {transcriptFailed && (
+              {showPolished ? (
+                <div className="space-y-2.5">
+                  {polishedBlocks.map((block, index) => {
+                    const startClock = block.started_at ? fmtClock(block.started_at, lang) : "";
+                    const endClock = block.ended_at ? fmtClock(block.ended_at, lang) : "";
+                    const timeRange = startClock && endClock && startClock !== endClock
+                      ? `${startClock}–${endClock}`
+                      : startClock || endClock;
+                    const audioTarget = block.audio_segment_id ?? block.start_segment_id;
+                    return (
+                      <div
+                        key={`${block.start_segment_id}-${index}`}
+                        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          {timeRange && <span className="font-mono text-[var(--text-muted)]">{timeRange}</span>}
+                          {block.speaker && (
+                            <Badge tone={block.speaker === "我" ? "accent" : "neutral"}>{block.speaker}</Badge>
+                          )}
+                        </div>
+                        <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
+                          {block.text}
+                        </p>
+                        {block.has_audio && audioTarget && (
+                          <div className="pt-1">
+                            <AudioPlayer segmentId={audioTarget} compact />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : transcriptFailed && (
                 <Banner tone="warn" actions={<Button size="sm" onClick={() => itemId && void loadTranscript(itemId, transcriptCursor)}>
                   {t("重试")}
                 </Button>}>{t("原始录音转写加载失败。")}</Banner>
               )}
-              {transcriptLoading && !transcript.length ? (
+              {!showPolished && (transcriptLoading && !transcript.length ? (
                 <div className="flex items-center gap-2 py-8 text-sm text-[var(--text-muted)]">
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   <span>{t("加载中…")}</span>
@@ -626,9 +692,10 @@ export function MemoryInspectorDrawer({
                     {t(transcriptLoading ? "加载中…" : "加载更早的转写")}
                   </Button>}
                 </div>
-              )}
+              ))}
             </div>
-          )}
+            );
+          })()}
 
           {/* Tab 2: Natural-language correction */}
           {activeTab === "correct" && (

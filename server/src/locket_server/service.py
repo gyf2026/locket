@@ -601,9 +601,59 @@ class MemoryService:
             raise InvalidInput(f"没有找到交谈或摘要记忆 {memory_id}")
         return items[0]
 
+    def _enrich_polished_transcript(self, memory: dict[str, Any]) -> dict[str, Any]:
+        details = memory.get("details")
+        if not isinstance(details, dict):
+            return memory
+        blocks = details.get("polished_transcript")
+        if not isinstance(blocks, list) or not blocks:
+            return memory
+        seg_ids: list[int] = []
+        seen: set[int] = set()
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            candidates = list(block.get("segment_ids") or [])
+            if block.get("start_segment_id"):
+                candidates.insert(0, block["start_segment_id"])
+            for raw_id in candidates:
+                if isinstance(raw_id, str) and raw_id.startswith("s:") and raw_id[2:].isdigit():
+                    sid = int(raw_id[2:])
+                    if sid not in seen:
+                        seen.add(sid)
+                        seg_ids.append(sid)
+        audio_ids: set[int] = set()
+        for off in range(0, len(seg_ids), 400):
+            chunk = seg_ids[off : off + 400]
+            marks = ",".join("?" for _ in chunk)
+            audio_ids.update(
+                int(r[0]) for r in self.store._query(
+                    f"SELECT id FROM segments WHERE id IN ({marks}) AND audio_id IS NOT NULL",
+                    chunk,
+                )
+            )
+        enriched_blocks = []
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            copy = dict(block)
+            audio_seg_id: str | None = None
+            candidates = list(block.get("segment_ids") or [])
+            if not candidates and block.get("start_segment_id"):
+                candidates = [block["start_segment_id"]]
+            for raw_id in candidates:
+                if isinstance(raw_id, str) and raw_id.startswith("s:") and raw_id[2:].isdigit():
+                    if int(raw_id[2:]) in audio_ids:
+                        audio_seg_id = raw_id
+                        break
+            copy["audio_segment_id"] = audio_seg_id
+            copy["has_audio"] = audio_seg_id is not None
+            enriched_blocks.append(copy)
+        return {**memory, "details": {**details, "polished_transcript": enriched_blocks}}
+
     def get_conversation(self, p: Principal, memory_id: str) -> dict[str, Any]:
         """现有 API 与 MCP 的转写响应保留正序和上限。"""
-        memory = self._conversation_memory(p, memory_id)
+        memory = self._enrich_polished_transcript(self._conversation_memory(p, memory_id))
         lines = self.store.summary_transcript(memory_id, limit=501)
         return {
             "memory": memory,
@@ -614,7 +664,7 @@ class MemoryService:
     def conversation_transcript_page(
         self, p: Principal, memory_id: str, limit: int = 80, cursor: str = "",
     ) -> dict[str, Any]:
-        memory = self._conversation_memory(p, memory_id)
+        memory = self._enrich_polished_transcript(self._conversation_memory(p, memory_id))
         limit = max(1, min(limit, 100))
         before = None
         if cursor:

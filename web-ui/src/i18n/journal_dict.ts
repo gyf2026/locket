@@ -799,7 +799,7 @@ export const JOURNAL_UI: Record<string, string> = {
   "清空": "Clear",
   "确定清空当前问答对话记录？": "Clear the current Q&A conversation?",
   "加载失败": "Failed to load",
-  "仅列出冲突争议、敏感记忆、存疑人物或承诺、项目合并与关键转写校对，日常记录会自动收录。": "Only conflicts, sensitive items, uncertain people or commitments, project merges, and key transcript edits appear here; routine items are recorded automatically.",
+  "仅列出冲突争议、极低置信度存疑项、项目合并与关键转写校对，其余记录由模型自动推断收录。": "Only conflicts, very low-confidence items, project merges, and key transcript edits appear here; everything else is inferred and recorded automatically.",
   "删除人物": "Remove person",
   "在上下文页打开": "Open in Context",
   "存在冲突 · 去确认": "Needs attention · Review",
@@ -905,7 +905,7 @@ export const JOURNAL_UI: Record<string, string> = {
   "整理规则": "Organize rules",
   "词表与分段间隔": "Vocabulary & gap",
   "交给模型自动判断？": "Let the model decide automatically?",
-  "模型会自动确认或忽略常规待确认建议（本次最多 30 条）。敏感记忆与人工修改过的冲突会保留给你手动核对。": "The model will confirm or dismiss routine suggestions (up to 30 at a time). Sensitive memories and manually edited conflicts stay for your review.",
+  "模型会自动确认或忽略待确认建议（本次最多 30 条）。人工修改过的冲突会保留给你手动核对。": "The model will confirm or dismiss pending suggestions (up to 30 at a time). Manually edited conflicts stay for your review.",
   "开始自动判断": "Start auto-decision",
   "当前筛选与项目「{0}」相关的待确认项": "Filtered to items related to project “{0}”",
   "当前页没有直接命中该项目名称的待确认项，可查看全部待确认记录。": "No items on this page directly match that project name. View all pending items instead.",
@@ -918,6 +918,8 @@ export const JOURNAL_UI: Record<string, string> = {
   "暂无 · 去配置": "None · Set up",
   "待处理待办": "Open to-dos",
   "已清空": "All clear",
+  "整理稿": "Polished transcript",
+  "已按语义自然衔接，音频对应大致区间": "Naturally stitched by meaning; audio maps roughly to each span",
   "待确认事项": "Pending review",
   "无需处理": "All clear"
 };

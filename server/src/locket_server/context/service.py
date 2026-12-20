@@ -1172,7 +1172,7 @@ class ContextService:
                 continue
             if old["state"] in ("confirmed", "disputed") and not (state == "confirmed" and can_confirm):
                 if (origin == "organizer_inferred" and it.get("auto_publish")
-                        and it["sensitivity"] == "normal" and not _is_human_touched(old)):
+                        and not _is_human_touched(old)):
                     old_ts = from_iso(old["event_at"])
                     if it["event_at"] > old_ts:
                         auto_supersede_olds.append(int(old["id"]))

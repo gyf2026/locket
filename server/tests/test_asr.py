@@ -165,6 +165,16 @@ def test_sensevoice_preserves_tokens_and_bounds_speech_before_a_pause() -> None:
     assert words[2] == Word(0.25, 0.65, "。")
     assert words[-1] == Word(2.3, 2.5, "!")
     assert LocalSenseVoiceASR._words("你好", ["你"], [0.1], 1.0) == ()
+    # Control tags, SentencePiece underscores, and minor punctuation/spacing differences are tolerated.
+    resilient = LocalSenseVoiceASR._words(
+        "你好，世界!",
+        ["<|zh|>", "你", "好", "▁", "世", "界", "。"],
+        [0.0, 0.1, 0.3, 0.4, 0.5, 0.7, 0.9],
+        1.2,
+    )
+    assert len(resilient) == 6
+    assert resilient[0] == Word(0.1, 0.3, "你")
+    assert resilient[-1] == Word(0.9, 1.2, "。")
 
 
 def test_sensevoice_silence_skips_model_loading(tmp_path: Path) -> None:

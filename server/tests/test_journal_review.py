@@ -21,28 +21,30 @@ NOW = datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
 
 
 def test_confident_facts_publish_and_uncertain_relationship_can_be_corrected(svc):
-    svc.report(A, text="我答应周四发报价。王明可能是我的新同事。")
+    svc.report(A, text="我答应周四发报价。王明可能是我的新同事。小张也许是设计负责。")
     chat = FakeChat({"items": [
         {"type": "todo", "statement": "周四发报价", "snippet": "我答应周四发报价",
          "confidence": 0.96, "evidence_kind": "direct"},
         {"type": "todo", "statement": "预约新客户", "snippet": "原文没有这句话",
          "confidence": 0.99, "evidence_kind": "direct"},
         {"type": "note", "statement": "王明可能是用户的同事", "snippet": "王明可能是我的新同事",
-         "entities": [{"name": "王明", "kind": "person"}], "confidence": 0.73, "evidence_kind": "inferred"},
+         "entities": [{"name": "王明", "kind": "person"}], "confidence": 0.5, "evidence_kind": "inferred"},
+        {"type": "note", "statement": "小张也许负责设计", "snippet": "小张也许是设计负责",
+         "entities": [{"name": "小张", "kind": "person"}], "confidence": 0.75, "evidence_kind": "inferred"},
     ]})
     organizer = ContextOrganizer(svc, chat)
     owner = organizer.principal
     assert organizer.run_once()["organized"] == 1
     confirmed = svc.query_facts(owner, states=["confirmed"])["hits"]
-    assert [item["statement"] for item in confirmed] == ["周四发报价"]
+    assert {item["statement"] for item in confirmed} == {"周四发报价", "小张也许负责设计"}
     proposed = review_queue(svc, owner)["facts"]
     assert {item["statement"] for item in proposed} == {"预约新客户", "王明可能是用户的同事"}
-    assert people_directory(svc, owner, 0)["facts"] == []
+    assert [f["statement"] for f in people_directory(svc, owner, 0)["facts"]] == ["小张也许负责设计"]
     person = next(item for item in proposed if item["type"] == "note")
     svc.confirm_fact(owner, person["id"], statement="王铭是用户的新同事", person_name="王铭")
     directory = people_directory(svc, owner, 0)["facts"]
-    assert directory[0]["entities"][0]["name"] == "王铭"
-    assert directory[0]["statement"] == "王铭是用户的新同事"
+    assert {f["entities"][0]["name"] for f in directory} == {"王铭", "小张"}
+    assert any(f["statement"] == "王铭是用户的新同事" for f in directory)
     svc.report(A, text="第一次和新同事合作。")
     organizer.chat = FakeChat({"items": []})
     assert organizer.run_once()["organized"] == 1
@@ -88,7 +90,7 @@ def test_project_suggestion_crosses_sources_and_undo_restores_associations(svc):
     source = svc.store.ensure_source("Mic", "device")
     started = NOW - timedelta(hours=1)
     svc.store.add_segment(source, None, started, started + timedelta(seconds=4), "zh", "月面导航项目目标也是月球地形可视化")
-    Summarizer(svc.store, FakeChat({"skip": True}), TZ).run_summary(NOW)
+    Summarizer(svc.store, FakeChat({"summary": "月面导航项目讨论了月球地形可视化目标"}), TZ).run_summary(NOW)
     organizer.chat = FakeChat({"items": [{
         "type": "progress", "statement": "月面导航项目讨论了地形数据",
         "snippet": "月面导航项目目标也是月球地形可视化",
@@ -122,10 +124,10 @@ def test_reject_selected_checks_snapshot(svc):
     svc.report(A, text="王明可能是我的新同事。")
     organizer = ContextOrganizer(svc, FakeChat({"items": [
         {"type": "note", "statement": "王明可能是我的同事", "snippet": "王明可能是我的新同事",
-         "entities": [{"name": "王明", "kind": "person"}], "confidence": 0.7, "evidence_kind": "inferred"},
+         "entities": [{"name": "王明", "kind": "person"}], "confidence": 0.5, "evidence_kind": "inferred"},
     ]}))
     owner = organizer.principal
-    assert organizer.run_once()["organized"] == 2
+    assert organizer.run_once()["organized"] == 1
 
     before = review_queue(svc, owner)
     assert len(before["transcripts"]) == 1
@@ -242,7 +244,7 @@ def test_corrected_recording_owns_tasks_and_rebuilds_in_place(svc):
     runner = Summarizer(store, chat, TZ)
     assert runner.run_summary(NOW) == 1
     memory = store.memories()[0]
-    assert memory.details["my_todos"] == ["部署环境"]
+    assert "my_todos" not in memory.details
     assert sync_voice_memories(svc) == 0  # Already queued by save_summary.
     organizer = ContextOrganizer(svc, FakeChat({"items": [
         {"type": "todo", "statement": "负责部署", "snippet": "我来部署", "confidence": 0.99, "evidence_kind": "direct"},
@@ -304,7 +306,7 @@ def test_review_queue_keeps_only_high_impact_items_and_auto_confirms_routine(svc
         {"type": "event", "statement": "下周发布v2版本", "snippet": "下周发布v2版本",
          "confidence": 0.80, "evidence_kind": "direct"},
         {"type": "todo", "statement": "可能去上海出差", "snippet": "我可能要去上海出差",
-         "confidence": 0.72, "evidence_kind": "inferred"},
+         "confidence": 0.55, "evidence_kind": "inferred"},
         {"type": "note", "statement": "用户修改了银行卡密码", "snippet": "我银行卡密码改了",
          "sensitivity": "sensitive", "confidence": 0.96, "evidence_kind": "direct"},
     ]})
@@ -312,9 +314,12 @@ def test_review_queue_keeps_only_high_impact_items_and_auto_confirms_routine(svc
     owner = organizer.principal
     assert organizer.run_once()["organized"] == 1
     confirmed = {item["statement"] for item in svc.query_facts(owner, states=["confirmed"])["hits"]}
-    assert confirmed == {"完成例行同步检查", "下周发布v2版本"}
+    assert confirmed == {"完成例行同步检查", "下周发布v2版本", "用户修改了银行卡密码"}
+    # Sensitive fact auto-confirms with sensitive tag intact and stays hidden from non-sensitive readers.
+    non_sens = {item["statement"] for item in svc.query_facts(A, states=["confirmed"])["hits"]}
+    assert "用户修改了银行卡密码" not in non_sens
     queued = review_queue(svc, owner)["facts"]
-    assert {item["statement"] for item in queued} == {"可能去上海出差", "用户修改了银行卡密码"}
+    assert {item["statement"] for item in queued} == {"可能去上海出差"}
 
 
 def test_people_clustering_and_delete_misidentified_person(svc):
@@ -450,16 +455,16 @@ def test_keepalive_probe_skipped_and_auto_decide_triage(svc):
     res_err = svc.report(A, turn=turn_err, report_kind="conversation", session_id="hb", session_title="保活")
     assert res_err["organize"] == "pending"
 
-    # Build review queue: one noise todo, one valid todo, one sensitive note (must NOT be touched).
+    # Build review queue: one noise todo, one valid todo, one low-confidence sensitive note (also triaged by LLM).
     reporter = Principal("agent-sens", frozenset({*A.scopes, "sensitive:write", "sensitive:read"}))
     svc.report(reporter, text="可能要整理文档。定时心跳通过无需处理。我银行卡号改了。")
     org = ContextOrganizer(svc, FakeChat({"items": [
         {"type": "todo", "statement": "定时心跳通过无需处理", "snippet": "定时心跳通过无需处理",
-         "confidence": 0.6, "evidence_kind": "inferred"},
+         "confidence": 0.5, "evidence_kind": "inferred"},
         {"type": "todo", "statement": "可能要整理文档", "snippet": "可能要整理文档",
-         "confidence": 0.6, "evidence_kind": "inferred"},
+         "confidence": 0.5, "evidence_kind": "inferred"},
         {"type": "note", "statement": "银行卡号已更新", "snippet": "我银行卡号改了",
-         "sensitivity": "sensitive", "confidence": 0.96, "evidence_kind": "direct"},
+         "sensitivity": "sensitive", "confidence": 0.5, "evidence_kind": "inferred"},
     ]}))
     owner = org.principal
     assert org.run_once()["organized"] >= 1
@@ -471,13 +476,14 @@ def test_keepalive_probe_skipped_and_auto_decide_triage(svc):
     triage_chat = FakeChat({"decisions": [
         {"fact_id": noise_id, "action": "reject", "supersede_conflict": False, "reason": "例行心跳噪声"},
         {"fact_id": todo_id, "action": "confirm", "supersede_conflict": False, "reason": "明确待办"},
-        {"fact_id": sens_id, "action": "reject", "supersede_conflict": False, "reason": "不应处理敏感项"},
+        {"fact_id": sens_id, "action": "confirm", "supersede_conflict": False, "reason": "原文依据明确"},
     ]})
     out = auto_decide_reviews(svc, owner, triage_chat, limit=30)
-    assert out["confirmed"] == 1 and out["rejected"] == 1
+    assert out["confirmed"] == 2 and out["rejected"] == 1
     remaining_ids = {f["id"] for f in review_queue(svc, owner)["facts"]}
-    assert sens_id in remaining_ids
-    assert noise_id not in remaining_ids and todo_id not in remaining_ids
+    assert {sens_id, noise_id, todo_id}.isdisjoint(remaining_ids)
+    sens_row = svc.repo.fact(sens_id)
+    assert sens_row["state"] == "confirmed" and sens_row["sensitivity"] == "sensitive"
 
 
 def test_journal_project_overview_todo_sync_and_scheduled_grouping(svc):

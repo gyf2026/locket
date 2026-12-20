@@ -48,6 +48,31 @@ def _unit(v: np.ndarray) -> np.ndarray:
     return v / norm if norm > 0 else v
 
 
+def _normalize_speech_audio(samples: np.ndarray) -> np.ndarray:
+    """Boost quiet real speech (e.g. far-field ESP32) without touching silence or loud clips."""
+    if not len(samples):
+        return samples
+    peak = float(np.max(np.abs(samples)))
+    cur_rms = float(np.sqrt(np.mean(samples * samples)))
+    if not (MIN_ADAPTIVE_WINDOW_RMS <= cur_rms < 0.06):
+        return samples
+    gain = min(10.0, 0.08 / cur_rms, 0.9 / max(peak, 1e-6))
+    if gain > 1.0:
+        return (samples * gain).astype(np.float32)
+    return samples
+
+
+def _adaptive_voiced_windows(pcm: bytes) -> list[tuple[float, float, np.ndarray]]:
+    windows = voiced_windows(pcm)
+    if windows:
+        return windows
+    peak = _peak_window_rms(pcm)
+    if peak >= MIN_ADAPTIVE_PEAK_RMS:
+        adaptive_rms = min(MIN_WINDOW_RMS, max(MIN_ADAPTIVE_WINDOW_RMS, peak * 0.3))
+        return voiced_windows(pcm, min_rms=adaptive_rms)
+    return []
+
+
 # ---- 声纹模型 ----
 
 
@@ -259,9 +284,10 @@ class SherpaEmbedder:
         self._resource.release()
 
     def embed(self, samples: np.ndarray) -> np.ndarray:
+        normalized = _normalize_speech_audio(samples)
         with self._resource.use() as extractor:
             stream = extractor.create_stream()
-            stream.accept_waveform(SAMPLE_RATE, samples)
+            stream.accept_waveform(SAMPLE_RATE, normalized)
             stream.input_finished()
             return _unit(np.asarray(extractor.compute(stream), dtype=np.float32))
 
@@ -442,21 +468,49 @@ class SpeakerClusters:
     centers: list[np.ndarray] = field(default_factory=list)
     numbers: dict[int, int] = field(default_factory=dict)
     model: str = ""
+    last_seen: list[int] = field(default_factory=list)
+    _step: int = 0
+    _next_number: int = 1
 
     def assign(self, vector: np.ndarray) -> int | None:
+        if not np.any(vector):
+            return None
+        self._step += 1
+        while len(self.last_seen) < len(self.centers):
+            self.last_seen.append(0)
+        best = 0
+        best_score = -1.0
         if self.centers:
             scores = np.vstack(self.centers) @ vector
             best = int(np.argmax(scores))
-            if scores[best] >= CLUSTER_THRESHOLD:
+            best_score = float(scores[best])
+            if best_score >= CLUSTER_THRESHOLD:
                 self.centers[best] = _unit(0.9 * self.centers[best] + 0.1 * vector)
+                self.last_seen[best] = self._step
                 return best
-        if len(self.centers) >= MAX_ANONYMOUS_SPEAKERS or not np.any(vector):
-            return None
+        if len(self.centers) >= MAX_ANONYMOUS_SPEAKERS:
+            if best_score >= 0.55:
+                self.centers[best] = _unit(0.9 * self.centers[best] + 0.1 * vector)
+                self.last_seen[best] = self._step
+                return best
+            lru = min(range(len(self.centers)), key=lambda i: self.last_seen[i])
+            self.centers[lru] = vector
+            self.last_seen[lru] = self._step
+            self.numbers[lru] = self._next_number
+            self._next_number += 1
+            return lru
+        slot = len(self.centers)
         self.centers.append(vector)
-        return len(self.centers) - 1
+        self.last_seen.append(self._step)
+        self.numbers[slot] = self._next_number
+        self._next_number += 1
+        return slot
 
     def label(self, cluster: int) -> str:
-        return f"speaker:{self.numbers.setdefault(cluster, len(self.numbers) + 1)}"
+        if cluster not in self.numbers:
+            self.numbers[cluster] = self._next_number
+            self._next_number += 1
+        return f"speaker:{self.numbers[cluster]}"
 
 
 def samples_for_source(samples: list[VoiceSample], source: str) -> list[VoiceSample]:
@@ -550,7 +604,7 @@ class SherpaDiarizer:
         self._resource.release()
 
     def diarize(self, pcm: bytes) -> list[DiarizedSegment]:
-        audio = to_float32(pcm)
+        audio = _normalize_speech_audio(to_float32(pcm))
         if len(audio) < int(MIN_DIARIZE_S * SAMPLE_RATE):
             return []
         with self._resource.use() as diarizer:
@@ -570,12 +624,21 @@ class SpeakerLabeler:
         store: Store,
         embedder: SpeakerEmbedder,
         threshold: float,
+        source_thresholds: dict[str, float] | None = None,
         diarizer: SpeakerDiarizer | None = None,
     ) -> None:
         self.store = store
         self.embedder = embedder
         self.threshold = threshold
+        self.source_thresholds = dict(source_thresholds or {})
         self.diarizer = diarizer
+
+    def _threshold_for_source(self, source: str) -> float:
+        source = (source or "").casefold()
+        for key, value in self.source_thresholds.items():
+            if key.casefold() in source:
+                return value
+        return self.threshold
 
     def _samples(self, person: str | None, source: str) -> list[VoiceSample]:
         return samples_for_source(
@@ -596,34 +659,50 @@ class SpeakerLabeler:
         diarized: list[DiarizedSegment],
         samples: list[VoiceSample],
         clusters: SpeakerClusters,
+        source: str,
     ) -> list[Utterance] | None:
         audio = to_float32(pcm)
         duration = len(audio) / SAMPLE_RATE
         min_len = int(MIN_SEGMENT_EMBED_S * SAMPLE_RATE)
-        win_len = int(WINDOW_S * SAMPLE_RATE)
-        hop_len = int(HOP_S * SAMPLE_RATE)
+        peak = _peak_window_rms(pcm)
+        floor = (
+            min(MIN_WINDOW_RMS, max(MIN_ADAPTIVE_WINDOW_RMS, peak * 0.25))
+            if peak >= MIN_ADAPTIVE_PEAK_RMS
+            else MIN_WINDOW_RMS
+        )
         by_local: dict[int, list[np.ndarray]] = {}
+        occupied: list[tuple[int, int]] = []
         for seg in diarized:
             s_idx = max(0, int(seg.start * SAMPLE_RATE))
             e_idx = min(len(audio), int(seg.end * SAMPLE_RATE))
             if e_idx - s_idx < min_len:
                 continue
-            chunk = audio[s_idx:e_idx]
-            if len(chunk) > win_len * 2:
-                pieces = [chunk[i : i + win_len] for i in range(0, len(chunk) - win_len + 1, hop_len)]
-            else:
-                pieces = [chunk]
+            # Overlapping speech is mixed audio. Exclude already occupied samples
+            # from later speakers when building embeddings, while retaining the
+            # original diarization intervals for word labeling below.
+            parts: list[np.ndarray] = []
+            cursor = s_idx
+            for used_start, used_end in occupied:
+                if used_end <= cursor or used_start >= e_idx:
+                    continue
+                if used_start > cursor:
+                    parts.append(audio[cursor:min(used_start, e_idx)])
+                cursor = max(cursor, used_end)
+                if cursor >= e_idx:
+                    break
+            if cursor < e_idx:
+                parts.append(audio[cursor:e_idx])
+            occupied.append((s_idx, e_idx))
+            valid_pieces = [piece for piece in parts if len(piece) >= min_len]
+            if not valid_pieces:
+                continue
+            voiced_pieces = [piece for piece in valid_pieces if float(np.sqrt(np.mean(piece * piece))) >= floor]
             bucket = by_local.setdefault(seg.speaker, [])
-            for piece in pieces[:12]:
-                if len(piece) >= min_len:
-                    bucket.append(piece)
+            bucket.extend(voiced_pieces if voiced_pieces else valid_pieces)
         if not by_local:
             return None
         local_ids = list(by_local.keys())
-        vectors = np.vstack([
-            _unit(np.mean([self.embedder.embed(chunk) for chunk in by_local[spk]], axis=0).astype(np.float32))
-            for spk in local_ids
-        ])
+        vectors = np.vstack([self.embedder.embed(np.concatenate(by_local[spk])[: int(20 * SAMPLE_RATE)]) for spk in local_ids])
         compat_samples = [s for s in samples if s.dim == vectors.shape[1]]
         has_me = any(sample.person == ME for sample in compat_samples)
         scores = (
@@ -637,7 +716,7 @@ class SpeakerLabeler:
         local_map: dict[int, str | int | None] = {}
         for i, spk in enumerate(local_ids):
             match = (
-                _match_person({name: float(values[i]) for name, values in by_person.items()}, self.threshold)
+                _match_person({name: float(values[i]) for name, values in by_person.items()}, self._threshold_for_source(source))
                 if by_person else None
             )
             local_map[spk] = match if match is not None else clusters.assign(vectors[i])
@@ -689,10 +768,10 @@ class SpeakerLabeler:
                 log.warning("神经说话人切分失败，回退滑窗 (%s)", type(err).__name__)
                 diarized = []
             if diarized:
-                result = self._label_with_diarization(pcm, transcript, diarized, samples, clusters)
+                result = self._label_with_diarization(pcm, transcript, diarized, samples, clusters, source)
                 if result is not None:
                     return result
-        windows = voiced_windows(pcm)
+        windows = _adaptive_voiced_windows(pcm)
         if not windows:
             return None
         vectors = np.vstack([self.embedder.embed(w) for _, _, w in windows])
@@ -704,7 +783,7 @@ class SpeakerLabeler:
             for name in dict.fromkeys(s.person for s in samples)
         }
         matches = [
-            _match_person({name: float(values[i]) for name, values in by_person.items()}, self.threshold)
+                _match_person({name: float(values[i]) for name, values in by_person.items()}, self._threshold_for_source(source))
             if by_person else None for i in range(len(vectors))
         ]
         identities: list[str | int | None] = []

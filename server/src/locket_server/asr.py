@@ -309,16 +309,31 @@ class LocalSherpaASR:
 
     @staticmethod
     def _words(text: str, tokens: list[str], starts: list[float], duration: float) -> tuple[Word, ...]:
-        if not text or not tokens or len(tokens) != len(starts) or "".join(tokens).strip() != text:
+        if not text or not tokens or len(tokens) != len(starts):
             return ()
         if any(not math.isfinite(start) for start in starts):
             return ()
-        times = [min(duration, max(0.0, start)) for start in starts]
+        clean_tokens: list[str] = []
+        clean_starts: list[float] = []
+        for tok, start in zip(tokens, starts):
+            if tok.startswith("<|") and tok.endswith("|>"):
+                continue
+            clean_tokens.append(tok.replace("▁", " "))
+            clean_starts.append(start)
+        if not clean_tokens:
+            return ()
+        times = [min(duration, max(0.0, start)) for start in clean_starts]
         if any(a > b for a, b in zip(times, times[1:])):
             return ()
         # 只提供词元起点时用下一起点估计终点，避免把后面的长停顿归到这个词。
         ends = times[1:] + [duration]
-        return tuple(Word(start, min(end, start + 0.4), token) for token, start, end in zip(tokens, times, ends))
+        if "".join(clean_tokens).strip() == text:
+            return tuple(Word(start, min(end, start + 0.4), token) for token, start, end in zip(clean_tokens, times, ends))
+        norm_tokens = re.sub(r"[\s\W_]+", "", "".join(clean_tokens)).lower()
+        norm_text = re.sub(r"[\s\W_]+", "", text).lower()
+        if not norm_tokens or norm_tokens != norm_text:
+            return ()
+        return tuple(Word(start, min(end, start + 0.4), token) for token, start, end in zip(clean_tokens, times, ends))
 
     def describe(self) -> str:
         return f"local:{self.model_name}"

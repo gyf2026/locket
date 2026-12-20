@@ -377,6 +377,18 @@ export interface SettingsResponse {
 
 export type MemoryKind = "conversation" | "summary" | "observation" | "profile" | "segment" | "activity";
 
+export interface PolishedTranscriptBlock {
+  speaker: string;
+  text: string;
+  start_segment_id: string;
+  end_segment_id?: string;
+  segment_ids?: string[];
+  started_at?: string;
+  ended_at?: string;
+  has_audio?: boolean;
+  audio_segment_id?: string | null;
+}
+
 export interface MemoryDetails {
   decisions?: string[];
   my_todos?: string[];
@@ -384,6 +396,7 @@ export interface MemoryDetails {
   where?: string;
   next?: string[];
   scene?: string;
+  polished_transcript?: PolishedTranscriptBlock[];
 }
 
 export interface MemoryTags {

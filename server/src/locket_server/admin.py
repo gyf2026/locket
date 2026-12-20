@@ -408,6 +408,7 @@ class AdminService:
             "speaker": {
                 "enabled": cfg.speaker.enabled,
                 "threshold": cfg.speaker.threshold,
+                "source_thresholds": dict(cfg.speaker.source_thresholds),
                 "enrolled": self.store.get_voiceprint("me") is not None,
                 **self._speaker_model_meta(cfg),
             },
@@ -3126,6 +3127,10 @@ class AdminService:
             raise InvalidInput("立即整理只能在 serve 运行时进行，请使用在线服务的 HTTP MCP 接入")
         if summarizer.chat is None:
             raise InvalidInput("还没有配置记忆整理模型,请先在「记忆整理」页配置")
+        ingest = getattr(self.rt, "ingest", None)
+        if ingest is not None and ingest.pipeline.enabled:
+            ingest.pipeline.flush_upload_queue(force=True)
+            ingest.pipeline.drain(15.0)
         now = utcnow()
         result = summarizer.organize_now(now)
         if result["summaries"] is None:

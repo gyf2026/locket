@@ -932,7 +932,22 @@ class ContextOrganizer:
             if has_summary:
                 system_prompt += "\n该录音已单独整理待办与承诺，不再生成 todo 或 commitment。"
             if voice_text:
-                body += "\n\n录音逐句依据：\n" + voice_text
+                if body.strip():
+                    body = (
+                        "录音阶段摘要（仅供理解完整脉络，snippet 必须逐字摘自下方「录音逐句依据」）：\n"
+                        + body.strip()
+                        + "\n\n录音逐句依据：\n"
+                        + voice_text
+                    )
+                else:
+                    body = "录音逐句依据：\n" + voice_text
+            system_prompt += (
+                "\n录音整理要求："
+                "将同一人物、同一事件的多句细节（起因、经过、状态、安排）合并为 1 条完整事实，避免拆成多条单句碎片；"
+                "跳过无长期价值的背景闲聊、重复祝愿、未接通电话或临时赶车/时间琐事；"
+                "仅当该条事实本身涉及个人隐私（健康医疗、财务理赔、证件、亲密关系、凭据）时标 sensitive，"
+                "不要连坐标注同段对话里的其他普通话题。"
+            )
         structured_body = "\n".join(item["hint"] for item in reported)
         batches = [(body, reported)]
         if len(reported) > STRUCTURED_BATCH:
@@ -1043,11 +1058,6 @@ class ContextOrganizer:
                             item["auto_publish"] = item["auto_publish"] and bool(lines) and (
                                 item["type"] != "todo" or all(line.startswith("[我] ") for line in lines)
                             )
-                        if item["type"] == "note":
-                            names = [e["name"] for e in item["entities"] if e["kind"] == "person"]
-                            item["auto_publish"] = item["auto_publish"] and bool(names) and all(
-                                name and name in quote for name in names
-                            )
                     if not item["auto_publish"] and "confidence" in raw:
                         item["requires_review"] = True
                     keywords = raw.get("keywords")
@@ -1119,8 +1129,9 @@ class ContextOrganizer:
                       AND NOT EXISTS (SELECT 1 FROM ctx_fact_privacy x WHERE x.fact_id=f.id)
                       AND NOT EXISTS (SELECT 1 FROM ctx_fact_grants x WHERE x.fact_id=f.id)
                 """, (m["id"], m["id"], ORGANIZER_NAME, ORGANIZER_NAME)).fetchall()
+                is_voice = m["source_type"] == "voice"
                 for previous in old:
-                    if (any(it["type"] == previous["type"] for it in items)
+                    if ((is_voice or any(it["type"] == previous["type"] for it in items))
                             and (previous["type"], previous["statement"]) not in current_keys):
                         self.ctx.repo.transition(c, previous["id"], "superseded", actor=ORGANIZER_NAME,
                                                  now=now, can_confirm=False)
@@ -1436,23 +1447,10 @@ class ContextOrganizer:
             sens = "sensitive"
         confidence = raw.get("confidence")
         has_conf = type(confidence) in (int, float)
-        is_person_note = ftype == "note" and any(e["kind"] == "person" for e in ents)
-        is_routine = ftype in ("event", "progress", "goal", "blocker", "next", "preference", "decision") or (
-            ftype == "note" and not is_person_note
-        )
-        if is_routine:
-            direct = has_conf and 0.7 <= confidence <= 1 and sens == "normal"
-        elif ftype in ("todo", "commitment", "appointment"):
-            direct = (
-                has_conf and 0.8 <= confidence <= 1
-                and raw.get("evidence_kind") == "direct" and sens == "normal"
-            )
+        if ftype in ("todo", "commitment", "appointment"):
+            direct = has_conf and 0.7 <= confidence <= 1
         else:
-            direct = (
-                has_conf and 0.9 <= confidence <= 1
-                and raw.get("evidence_kind") == "direct" and sens == "normal"
-                and is_person_note
-            )
+            direct = has_conf and 0.6 <= confidence <= 1
         merge_raw = raw.get("merge_fact_id")
         merge_fact_id = merge_raw if type(merge_raw) is int and merge_raw > 0 else None
         conf_raw = raw.get("conflict_of")

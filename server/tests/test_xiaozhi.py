@@ -335,6 +335,8 @@ def test_recording_retains_original_time_and_acknowledges_retries(env: Env) -> N
     env.rt.ingest.pipeline.asr = FakeASR(fail=True)
     # 204 confirms durable receipt, not successful transcription.
     assert env.client.post(path, content=pcm, headers=headers).status_code == 204
+    env.rt.ingest.pipeline.flush_upload_queue(force=True)
+    assert env.rt.ingest.pipeline.drain(3)
     assert env.rt.store.stats()["segments"] == 0
     failed, = env.rt.ingest.pipeline.failed_transcriptions()
     assert failed["stage"] == "recognition" and failed["available"]
@@ -365,6 +367,8 @@ def test_failed_device_recording_is_kept_until_the_user_deletes_it(env: Env) -> 
         "Recorded-At-Ms": str(int(recorded.timestamp() * 1000)),
     })
     assert response.status_code == 204
+    env.rt.ingest.pipeline.flush_upload_queue(force=True)
+    assert env.rt.ingest.pipeline.drain(3)
     failed, = env.rt.ingest.pipeline.failed_transcriptions()
     expired = datetime.fromisoformat(failed["failed_at"]) + timedelta(hours=25)
     # 转写失败的录音没有文字,音频就是唯一的原件:自动清理不动它。
@@ -389,6 +393,8 @@ def test_recording_keeps_word_times_without_speaker_labeling(env: Env, monkeypat
         "Recorded-At-Ms": str(int(started_at.timestamp() * 1000)),
     })
     assert response.status_code == 204
+    pipeline.flush_upload_queue(force=True)
+    assert pipeline.drain(3)
     clip, = env.rt.store.search("约好开会")
     assert datetime.fromisoformat(clip.at) == started_at + timedelta(seconds=2.5)
     assert datetime.fromisoformat(clip.ended_at) == started_at + timedelta(seconds=3.6)
@@ -414,6 +420,8 @@ def test_dedicated_voice_capture_skips_transcription_and_keeps_old_backlog(env: 
             **HEADERS, "Authorization": f"Bearer {token}", "Recording-Id": f"{seq:024x}",
             "Recorded-At-Ms": str(int(recorded_at.timestamp() * 1000)),
         }).status_code == 204
+    env.rt.ingest.pipeline.flush_upload_queue(force=True)
+    assert env.rt.ingest.pipeline.drain(3)
     assert env.asr.calls == [len(pcm)]
     voice = admin.get("/api/admin/voice").json()
     private, ordinary = voice["recordings"]

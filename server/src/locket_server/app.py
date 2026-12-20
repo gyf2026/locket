@@ -404,6 +404,7 @@ def build_labeler(cfg: Config, store: Store) -> SpeakerLabeler | None:
         store,
         SherpaEmbedder(cfg.models_dir, cfg.speaker.model_url),
         cfg.speaker.threshold,
+        source_thresholds=cfg.speaker.source_thresholds,
         diarizer=diarizer,
     )
 
@@ -493,7 +494,13 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             context_wake.set()
         last_pending = pending
 
+    async def flush_uploads() -> None:
+        if rt.ingest.pipeline.enabled:
+            await database(rt.ingest.pipeline.flush_upload_queue, force=False)
+
     async def summarize() -> None:
+        if rt.ingest.pipeline.enabled:
+            await database(rt.ingest.pipeline.flush_upload_queue, force=False)
         result = await database(rt.summarizer.tick, utcnow(), run_reviews=False)
         if result["summaries"] and await database(rt.store.summary_refresh_count):
             summary_wake.set()
@@ -608,8 +615,13 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         def interval():
             return rt.cfg.summarize_interval_minutes * 60
 
+        if rt.enabled("transcription"):
+            rt.ingest.pipeline.enable_upload_coalescing()
+            await database(rt.ingest.pipeline.flush_upload_queue, force=False)
+
         tasks = [
             periodic(HEARTBEAT_S, beat, "heartbeat"),
+            periodic(2, flush_uploads, "upload-coalesce"),
             periodic(interval, summarize, "summarize", summary_wake),
             periodic(interval, organize_context, "context", context_wake),
             periodic(interval, organize_work, "work"),

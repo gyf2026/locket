@@ -25,7 +25,7 @@ from typing import Any
 
 from . import agent_access, health, db_crypto, foundation_schema, input_dimensions as dims
 from .connect import CLIENTS
-from .context.review import queue_voice_window, save_transcript_proposals
+from .context.review import queue_voice_memory, save_transcript_proposals
 from .context.schema import AGENT_SESSION_SCHEMA, JOURNAL_PROJECT_SCHEMA, SESSION_TASKS
 from .context.schema import SCHEMA as CONTEXT_SCHEMA
 from .corrections import MAX_CORRECTIONS, Correction, contains_term, correction_pairs, normalized
@@ -173,6 +173,15 @@ CREATE TABLE IF NOT EXISTS recording_receipts (
     created_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (source_id, recording_id)
 );
+CREATE TABLE IF NOT EXISTS audio_transcription_queue (
+    audio_id INTEGER PRIMARY KEY REFERENCES audio(id) ON DELETE CASCADE,
+    source_id INTEGER NOT NULL REFERENCES sources(id),
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    queued_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audio_transcription_queue_source
+    ON audio_transcription_queue(source_id, started_at, audio_id);
 CREATE TABLE IF NOT EXISTS voice_capture_windows (
     device TEXT NOT NULL,
     starts_at TEXT NOT NULL,
@@ -1002,11 +1011,29 @@ class Store:
         )
         return rows[0]["digest"] if rows else None
 
+    def latest_recording_receipt_at(self, source_names: Iterable[str]) -> datetime | None:
+        names = [name for name in dict.fromkeys(source_names) if name]
+        if not names:
+            return None
+        marks = ",".join("?" for _ in names)
+        rows = self._query(
+            f"SELECT MAX(r.created_at) FROM recording_receipts r JOIN sources s ON s.id = r.source_id"
+            f" WHERE s.name IN ({marks}) AND r.created_at != ''",
+            tuple(names),
+        )
+        val = rows[0][0] if rows else None
+        if not val:
+            return None
+        try:
+            return from_iso(str(val))
+        except (ValueError, TypeError):
+            return None
+
     def save_recording(
         self, source_id: int, recording_id: str, digest: str, filename: str, started_at: datetime,
         seconds: float, language: str | None, utterances: Iterable[SegmentInput], voice_source: str = "",
-        *, voice_only: bool = False, transcription_error: str | None = None,
-    ) -> None:
+        *, voice_only: bool = False, transcription_error: str | None = None, defer_transcription: bool = False,
+    ) -> int:
         with self._lock:
             self._conn.execute("PRAGMA synchronous = FULL")
             try:
@@ -1019,17 +1046,67 @@ class Store:
                         "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, ?, ?)",
                         (source_id, filename, to_iso(started_at), seconds, voice_source),
                     )
+                    audio_id = int(audio.lastrowid)
                     if voice_only:
-                        c.execute("INSERT INTO voice_capture_audio VALUES (?)", (audio.lastrowid,))
+                        c.execute("INSERT INTO voice_capture_audio VALUES (?)", (audio_id,))
                     if transcription_error:
-                        self._mark_transcription_failure(c, int(audio.lastrowid), transcription_error)
-                    c.executemany(
-                        "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, speaker_label)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        [(source_id, audio.lastrowid, *_segment_values(row, language)) for row in utterances],
-                    )
+                        self._mark_transcription_failure(c, audio_id, transcription_error)
+                    if defer_transcription and not voice_only:
+                        ended_at = started_at + timedelta(seconds=seconds)
+                        c.execute(
+                            "INSERT INTO audio_transcription_queue(audio_id, source_id, started_at, ended_at, queued_at)"
+                            " VALUES (?, ?, ?, ?, ?)",
+                            (audio_id, source_id, to_iso(started_at), to_iso(ended_at), to_iso(utcnow())),
+                        )
+                    else:
+                        c.executemany(
+                            "INSERT INTO segments(source_id, audio_id, started_at, ended_at, language, text, speaker, speaker_label)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            [(source_id, audio_id, *_segment_values(row, language)) for row in utterances],
+                        )
+                    return audio_id
             finally:
                 self._conn.execute("PRAGMA synchronous = NORMAL")
+
+    def pending_upload_queue(self, source_id: int | None = None) -> list[sqlite3.Row]:
+        condition, params = ("WHERE q.source_id = ?", (source_id,)) if source_id is not None else ("", ())
+        return self._query(
+            "SELECT q.audio_id, q.source_id, s.name AS source, a.path, q.started_at, q.ended_at,"
+            " q.queued_at, a.duration_s, a.voice_source"
+            " FROM audio_transcription_queue q"
+            " JOIN audio a ON a.id = q.audio_id"
+            " JOIN sources s ON s.id = q.source_id"
+            f" {condition} ORDER BY q.source_id, q.started_at, q.audio_id",
+            params,
+        )
+
+    def replace_coalesced_audio(
+        self, source_id: int, old_audio_ids: list[int], new_filename: str,
+        started_at: datetime, seconds: float, voice_source: str,
+    ) -> tuple[int, list[str]]:
+        if not old_audio_ids:
+            return 0, []
+        marks = ",".join("?" for _ in old_audio_ids)
+        with self._tx() as c:
+            count = int(c.execute(
+                f"SELECT COUNT(*) FROM audio_transcription_queue WHERE audio_id IN ({marks})",
+                old_audio_ids,
+            ).fetchone()[0])
+            if count != len(old_audio_ids):
+                return 0, []
+            if len(old_audio_ids) == 1 and not new_filename:
+                c.execute("DELETE FROM audio_transcription_queue WHERE audio_id = ?", (old_audio_ids[0],))
+                return int(old_audio_ids[0]), []
+            cur = c.execute(
+                "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, ?, ?)",
+                (source_id, new_filename, to_iso(started_at), seconds, voice_source),
+            )
+            new_aid = int(cur.lastrowid)
+            old_paths = [
+                str(r[0]) for r in c.execute(f"SELECT path FROM audio WHERE id IN ({marks})", old_audio_ids).fetchall()
+            ]
+            c.execute(f"DELETE FROM audio WHERE id IN ({marks})", old_audio_ids)
+            return new_aid, old_paths
 
     @staticmethod
     def _mark_transcription_failure(c: sqlite3.Connection, audio_id: int, stage: str) -> None:
@@ -1440,11 +1517,13 @@ class Store:
         if not items:
             return None
         seg_rows = self._query(
-            "SELECT seg.id, s.name, seg.started_at, seg.ended_at, seg.language, seg.text, seg.speaker, seg.speaker_label, seg.speaker_confirmed"
+            "SELECT seg.id, s.name, seg.started_at, seg.ended_at, seg.language,"
+            " COALESCE(tr.reading, seg.text), seg.speaker, seg.speaker_label, seg.speaker_confirmed"
             " FROM summary_segments ss"
             " JOIN segments seg ON seg.id = ss.segment_id"
             " JOIN sources s ON s.id = seg.source_id"
-            " WHERE ss.memory_id = ? ORDER BY seg.started_at DESC, seg.id DESC LIMIT 4",
+            " LEFT JOIN ctx_transcript_readings tr ON tr.segment_id = seg.id"
+            " WHERE ss.memory_id = ? ORDER BY seg.started_at DESC, seg.id DESC LIMIT 20",
             (mid,),
         )
         tail = [Segment(*r) for r in reversed(seg_rows)]
@@ -1548,6 +1627,7 @@ class Store:
                 all_sids = [int(r[0]) for r in c.execute("SELECT segment_id FROM summary_segments WHERE memory_id = ?", (mid,)).fetchall()]
                 origin_ids = self._window_source_ids(c, all_sids, source_id)
                 self._set_memory_sources(c, mid, origin_ids, source_id)
+            created_entries: list[tuple[int, list[Segment], str]] = []
             for e_segs, e_kind, e_text, e_title, e_details, e_tags in new_entries:
                 if e_text and e_segs:
                     first = min(item.started_at for item in e_segs)
@@ -1558,9 +1638,18 @@ class Store:
                     c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in e_segs])
                     origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id)
                     self._set_memory_sources(c, mid, origin_ids, source_id)
+                    created_entries.append((mid, e_segs, e_text))
             if transcript_reviews is not None:
                 save_transcript_proposals(c, transcript_reviews, now)
-                queue_voice_window(c, window, now)
+                if merge_target is not None:
+                    mid, m_segs, _, m_text, _, _, _ = merge_target
+                    final_text = m_text
+                    if not final_text:
+                        existing_text = c.execute("SELECT text FROM memories WHERE id = ?", (mid,)).fetchone()
+                        final_text = str(existing_text[0] or "") if existing_text else ""
+                    queue_voice_memory(c, mid, m_segs, now, summary_text=final_text)
+                for new_mid, e_segs, e_text in created_entries:
+                    queue_voice_memory(c, new_mid, e_segs, now, summary_text=e_text)
             self._advance_summary_cursor(c, ids, now, cursor)
             return True
 
@@ -1581,8 +1670,10 @@ class Store:
                 if c.execute(f"SELECT COUNT(*) {selection}", ids).fetchone()[0] != len(ids):
                     return False
                 c.execute(f"DELETE {selection}", ids)
+            target_mid: int | None = None
             if refresh is not None:
                 mid, revision = refresh
+                target_mid = mid
                 updated = c.execute(
                     "UPDATE summary_state SET revision = 0, refreshed_at = ?"
                     " WHERE memory_id = ? AND revision = ? AND EXISTS"
@@ -1606,6 +1697,7 @@ class Store:
                     first = min(item.started_at for item in window)
                     last = max(item.ended_at for item in window)
                     mid = self._insert_memory(c, source_id, kind, text, now, from_iso(first), from_iso(last), None, title, details)
+                    target_mid = mid
                     self._insert_memory_tags(c, mid, tags)
                     c.execute("INSERT INTO summary_state(memory_id, linked) VALUES (?, 1)", (mid,))
                     c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in window])
@@ -1615,7 +1707,8 @@ class Store:
                     self._advance_summary_cursor(c, ids, now, cursor)
             if transcript_reviews is not None:
                 save_transcript_proposals(c, transcript_reviews, now)
-                queue_voice_window(c, window, now)
+                if target_mid is not None and text:
+                    queue_voice_memory(c, target_mid, window, now, summary_text=text)
             return True
 
     def save_user_merged_summary(
@@ -1660,7 +1753,12 @@ class Store:
                 self._set_memory_sources(c, mid, origin_ids, source_id)
             if transcript_reviews is not None:
                 save_transcript_proposals(c, transcript_reviews, now)
-                queue_voice_window(c, window, now)
+                if not keep_existing and text:
+                    final_text = text
+                else:
+                    existing_text = c.execute("SELECT text FROM memories WHERE id = ?", (mid,)).fetchone()
+                    final_text = str(existing_text[0] or "") if existing_text else ""
+                queue_voice_memory(c, mid, window, now, summary_text=final_text)
             return True
 
     def transcript_readings(self, ids: list[int]) -> dict[int, str]:
@@ -2399,7 +2497,8 @@ class Store:
                 "SELECT id, path FROM audio WHERE keep = 0 AND started_at < ?"
                 " AND NOT EXISTS (SELECT 1 FROM pending_voiceprints p WHERE p.audio_id = audio.id"
                 " AND p.status = 'pending')"
-                " AND NOT EXISTS (SELECT 1 FROM transcription_failures f WHERE f.audio_id = audio.id)",
+                " AND NOT EXISTS (SELECT 1 FROM transcription_failures f WHERE f.audio_id = audio.id)"
+                " AND NOT EXISTS (SELECT 1 FROM audio_transcription_queue q WHERE q.audio_id = audio.id)",
                 (to_iso(cutoff),)
             ).fetchall()
             self._delete_audio_rows(c, [r["id"] for r in rows])
