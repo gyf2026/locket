@@ -11,6 +11,8 @@
 
 [English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [更新日志](CHANGELOG.md)
 
+**想让朋友在 Windows 上试用？** 直接看 [Windows 试用说明](docs/WINDOWS-TRIAL.zh-CN.md)，包括安装、录音、模型配置和安全共享方式。
+
 | 首次配置 | 一天的记忆 |
 |---|---|
 | ![管理后台:选择服务商](docs/images/console-overview.png) | ![记忆:摘要、待办、主题和人物](docs/images/console-memories.png) |
@@ -75,6 +77,10 @@
 助手可以在项目交接时核对获准的关联证据，也能查询临期承诺、偏好与冲突等线索。洞察可供核对，执行外部操作仍需用户授权。详见[上报与取证](docs/API_CONTRACT.md#上报与取证)。目前不支持看图问答、图片语义检索或实时拍摄。
 
 ## 快速开始（不需要硬件）
+
+### Windows 试用者
+
+试用者不需要 Git、Python 或单独配置服务器。下载 [最新 Windows 录音客户端](https://github.com/gyf2026/locket/releases/latest)，安装后在 Recorder 中选择「在本地安装后端」，再打开管理后台完成模型设置。完整步骤见 [Windows 试用说明](docs/WINDOWS-TRIAL.zh-CN.md)。
 
 ### 只接入 Agent
 

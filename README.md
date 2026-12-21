@@ -11,6 +11,8 @@ For example, after one assistant reports a design decision and Locket organizes 
 
 [中文说明](README.zh-CN.md) · [Capabilities (Chinese)](docs/CAPABILITIES.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [API contract](docs/API_CONTRACT.md) · [Glossary](docs/GLOSSARY.md) · [Changelog](CHANGELOG.md)
 
+**Want others to try Locket on Windows?** Follow the [Windows trial guide](docs/WINDOWS-TRIAL.zh-CN.md) for installation, recording, model setup, and safe sharing.
+
 | First-run setup | A day of memories |
 |---|---|
 | ![Admin console: pick a model provider](docs/images/console-overview-en.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories-en.png) |
@@ -75,6 +77,10 @@ Project handoffs group explicitly tagged requirements, failed attempts and verif
 Project handoffs can include authorized evidence and clues about commitments, preferences or conflicts. Reviewing a clue does not authorize an external action. See the [API contract](docs/API_CONTRACT.md). Visual Q&A, semantic image search and live camera capture are unavailable.
 
 ## Quick Start (No Hardware Needed)
+
+### Windows trial users
+
+Trial users do not need Git, Python, or a separate server setup. Download the [latest Windows recorder](https://github.com/gyf2026/locket/releases/latest), install it, choose **Install server locally** in Locket Recorder, and open the console to choose a model. The full Chinese walkthrough is in the [Windows trial guide](docs/WINDOWS-TRIAL.zh-CN.md).
 
 ### Connect an agent without recording
 

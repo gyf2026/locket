@@ -2,7 +2,7 @@
 // Wave 2 workers may add Journal-only keys here.
 export const JOURNAL_UI: Record<string, string> = {
   "撤销": "Undo",
-  "欢迎回小窝，看看身边有什么新鲜事儿！": "Welcome back to your nest! See what’s new around you.",
+  "从录音、笔记或 Agent 上报开始，把重要的事留在自己的小窝里。": "Start with a recording, note, or Agent report, and keep what matters in your own nest.",
   "和小松鼠打招呼": "Say hello to the squirrel",
   "同一录音还有 {0} 项": "{0} more from this recording",
   "已办": "Done",
