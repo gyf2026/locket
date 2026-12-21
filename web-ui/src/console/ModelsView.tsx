@@ -352,7 +352,7 @@ function ScenesPanel({ live, active }: { live: LiveStatusState; active: boolean 
   const steps: Array<[string, string]> = [];
   if (choices.includes("agent") && manualSteps && !manualSteps.agents.configured) steps.push([t("接入 Agent"), sceneHints.agent[2]]);
   if (features.components.devices?.selected && manualSteps && !manualSteps.sources.configured) steps.push([t("添加设备"), sceneHints.conversation[2]]);
-  if (choices.includes("companion") && !features.routes.organize?.configured) steps.push([t("配置整理模型"), sceneHints.companion[2]]);
+  if (choices.some(id => id === "companion" || id === "agent") && !features.routes.organize?.configured) steps.push([t("配置整理模型"), sceneHints.companion[2]]);
   if (features.components.images?.selected && !features.components.images.configured) steps.push([t("添加资料目录"), COMPONENT_LINKS.images]);
   const problems = allComponents.filter(([key, c]) => c.selected && c.model_state !== "downloading" &&
     !["running", "standby"].includes(c.state ?? "") && !(key === "images" && c.state === "unconfigured"));

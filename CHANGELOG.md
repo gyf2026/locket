@@ -4,7 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
-## [1.7.58] - 2026-12-21
+## [1.7.59] - 2026-12-21
+
+- Reopen model settings from completed setup steps and go directly from Q&A to model configuration.
+- Check model configuration separately for extraction, summaries and Q&A in the console, management API and MCP. Added a two-assistant to-do walkthrough and setup guidance for installations without a backend LLM.
+- Ship the desktop recorder repository update prepared for 1.7.58.
+
+## [1.7.58] - Unpublished
 
 - Combined release aligning the desktop recorder (previously 1.7.38) with the backend; the recorder now checks updates and releases at `gyf2026/locket-memory`. No backend behavior changes beyond the version.
 

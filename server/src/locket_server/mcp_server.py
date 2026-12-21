@@ -714,7 +714,7 @@ def _context_tools(
         "项目受限仅用 general，项目条目各带一个可写项目 ID，不传 text 或会话字段。会话格式见 reporting_guidance。"
         "不限项目且有 memory:write 时，按 instructions 使用 turn 上报单轮或历史摘要，不与 text 混用；明确属于已有项目时可传可选 project 或 entity_id。"
         "项目工作区内的对话（即使没有代码或功能变动）请始终附带 device_id 和 workspace_path（已知项目时一并传 entity_id），以便自动归集到该项目。按工作区沿用回执 project_id，turn 用 entity_id，items 用项目实体 id。同一项目分支和 worktree 共用 ID，项目实体 attrs.repo 填仓库根地址。回执含 previous_project_id 时仅更新当前工作上下文的 ID，无需重报。跳过纯保活和无变化的同步自检。"
-        "逐项检查结果。pending 表示已收待整理，organizer_model 是最近模型状态，失败时告知用户，无需重复上传。waiting_for=serve 表示未见后台心跳，检查服务是否运行。"
+        "逐项检查结果。pending 表示已收待整理，organizer_model 是最近模型状态，失败或未配置时告知用户，已收材料无需重复上传。请在控制台的功能设置 → 模型设置 → 记忆整理设置检查整理模型。waiting_for=serve 表示未见后台心跳，检查服务是否运行。"
     )
     def report(
         ctx: Context, items: list[dict[str, Any]] | None = None, text: str = "", occurred_at: str = "",
@@ -825,7 +825,7 @@ def _admin_tools(
 ) -> None:
     """管理工具,都需要 admin 范围。只做 Agent 可以做的事;本人专属的操作会返回管理后台地址。"""
 
-    @mcp.tool(description="读取 Locket 各模块的配置:输入源、语音识别、记忆整理模型和可选服务商、设备、声纹。不含密钥。需要 admin。")
+    @mcp.tool(description="读取 Locket 各模块的配置:输入源、语音识别、记忆整理模型和可选服务商、设备、声纹。model_configured 分别列出整理(organize)、摘要(summary)、问答(ask)是否已配置，不代表连通。不含密钥。需要 admin。")
     def get_settings(ctx: Context) -> dict[str, Any]:
         def settings(p):
             from .admin import ConfigOnlyRuntime

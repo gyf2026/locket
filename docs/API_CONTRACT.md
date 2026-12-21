@@ -268,7 +268,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 ### 开发项目交接
 
-后端需配置整理模型。Agent 上报材料的回执含 `organizer_model`，仅读取后台最近一次结构化提取调用的结果，不发起探测。`status` 为 `ok` 或 `failed` 时附带调用结果记录时间 `at`，未配置为 `not_configured`，无记录或 stdio 无近期服务心跳时为 `unknown`。它不代表本次材料已整理。遇到失败时提示用户，已收材料无需重发，已有事实仍可查。
+自动提取新事实需要整理模型。本人 `GET /api/status`、管理 `GET /api/admin/settings` 和 MCP `get_settings` 的 `model_configured` 返回 `organize`、`summary`、`ask` 三个布尔值，按各任务覆盖或默认端点判断是否已填地址和模型，不发起连通测试。Agent 上报材料的回执含 `organizer_model`，仅读取后台最近一次结构化提取调用的结果，不发起探测。`status` 为 `ok` 或 `failed` 时附带调用结果记录时间 `at`，未配置为 `not_configured`，无记录或 stdio 无近期服务心跳时为 `unknown`。它不代表本次材料已整理。遇到失败时提示用户，已收材料无需重发，已有事实仍可查。
 
 例如，已授权项目 12 的一次上报可以只包含以下两项。已知实际发生时间时，各项另填 `event_at`。
 

@@ -1,3 +1,4 @@
+import { hasTaskModel } from "../lib/setupModel";
 import { Squirrel } from "../components/Squirrel";
 import { ASK_HISTORY_KEY, clearAskHistory } from "../lib/askHistory";
 import { useEffect, useRef, useState } from "react";
@@ -129,7 +130,7 @@ export function AskView({ live, onInspect }: AskViewProps) {
   const forceScrollRef = useRef(false);
   const viewActive = useViewActive();
 
-  const llmOff = !live.status || live.status.privacy.llm.mode === "off";
+  const llmOff = !hasTaskModel(live.status, "ask");
 
   useEffect(() => {
     if (asking) return;
@@ -406,10 +407,10 @@ export function AskView({ live, onInspect }: AskViewProps) {
       {llmOff ? (
         <EmptyState
           icon={<Cpu className="h-5 w-5" aria-hidden="true" />}
-          title={t("还没有启用记忆整理模型")}
-          description={t("问记忆需要先在控制台配置并启用一个大语言模型。")}
+          title={t("尚未配置问答模型")}
+          description={t("可以先按时间线浏览记录。要直接提问，请启用默认模型或单独配置问答模型。")}
           action={
-            <Button variant="primary" onClick={() => navigateTo("#/journal/settings")}>
+            <Button variant="primary" onClick={() => navigateTo("#/console/models?tab=organize")}>
               {t("前往配置模型")}
             </Button>
           }

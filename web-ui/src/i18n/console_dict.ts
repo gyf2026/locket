@@ -117,6 +117,7 @@ export const CONSOLE_UI: Record<string, string> = {
   "查找设置，例如配网、声纹、备份…": "Find settings, e.g. pairing, voiceprints, backups…",
   "语音转写设置": "Transcription",
   "服务端麦克风": "Server microphone",
+  "普通助手按需授权。要委托管理，选好客户端后选择「管理」并核对权限。首次安装和云端授权仍需本人操作。": "Grant only the access needed. To delegate administration, select a client, choose Manager and review permissions. Initial installation and cloud consent require the owner.",
   "你的 Agent 在哪里运行？": "Where does your agent run?",
   "服务端电脑": "Server computer",
   "其他电脑或容器": "Another computer or container",

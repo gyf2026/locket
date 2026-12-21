@@ -171,3 +171,17 @@ test("pickTopAlert skips duplicate console banners and ignores snooze on fatal a
   });
   assert.equal(consoleAlert?.key, "pending_review");
 });
+
+test("an ask-only model does not complete organizer setup", () => {
+  const status = baseStatus({ model_configured: { ask: true, organize: false, summary: false } });
+  const input = { status, features: baseFeatures(), overview: baseOverview() };
+  const ready = () => buildSetupSteps(input).find(step => step.id === "llm").done;
+  assert.equal(ready(), false);
+  assert.equal(pickTopAlert({ status, mode: "console" })?.key, "llm_off");
+  status.model_configured.organize = true;
+  assert.equal(ready(), true);
+  input.features.scenes = ["meetings"];
+  assert.equal(ready(), false);
+  status.model_configured.summary = true;
+  assert.equal(ready(), true);
+});

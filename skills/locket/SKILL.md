@@ -70,7 +70,7 @@ When authorized by the user and sync policy, use one report with separate items 
 
 ## Reporting, confirming & correcting
 
-- **Report facts or freeform text**: call `report` to submit observations. Check each item and the returned organization status. `organizer_model` describes the last extraction attempt. If it failed or is unconfigured, briefly tell the user. Existing facts remain readable. Do not resend accepted items.
+- **Report facts or freeform text**: call `report` to submit observations. Check each item and the returned organization status. `organizer_model` describes the last extraction attempt. If it failed or is unconfigured, briefly tell the user. Existing facts remain readable. Direct to-do tools work without an organizer if granted. For automatic extraction, point the owner to Console → Features → Models → Memory organization. Do not resend accepted items.
   - `items`: list of `{type, statement, entities, event_at, due_at, topic_key, supersedes, sensitivity}` — these are strong hints for the organizer. For task status, keep the same `topic_key` and entities across updates and set `event_at` to the actual completion time.
     - `type`: `goal` | `progress` | `decision` | `blocker` | `next` | `todo` | `commitment` | `appointment` | `preference` | `event` | `note`.
     - `event_at`: ISO 8601 timestamp of when the event actually happened (must not be in the future; future appointments/deadlines belong in `due_at`).

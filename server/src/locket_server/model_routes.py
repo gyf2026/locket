@@ -60,6 +60,11 @@ def _describe_fallback(fb, primary):
     }
 
 
+def configured_tasks(cfg):
+    """Effective configuration only. No connectivity or credential checks."""
+    return {task: cfg.routes.get(task, cfg.llm).configured for task in ("ask", "organize", "summary")}
+
+
 def describe(cfg):
     result = {}
     for task in TASKS:

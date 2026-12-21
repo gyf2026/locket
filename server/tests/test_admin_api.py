@@ -102,7 +102,9 @@ def test_remote_needs_admin_token(rt: Runtime) -> None:
     assert c.get("/api/admin/settings", headers={"Authorization": f"Bearer {reader}"}).status_code == 403
     agent = rt.store.add_token("agent", ["read", "admin"])
     auth = {"Authorization": f"Bearer {agent}", **W}
-    assert c.get("/api/admin/settings", headers=auth).status_code == 200
+    settings = c.get("/api/admin/settings", headers=auth)
+    assert settings.status_code == 200
+    assert set(settings.json()["model_configured"]) == {"ask", "organize", "summary"}
     r = c.post("/api/admin/llm", json={"provider": "ollama", "model": "q"}, headers=auth)
     assert r.status_code == 403 and r.json()["owner_only"] is True
     r = c.post("/api/admin/forget_range", json={"since": "2026-01-01", "until": "2026-01-02"}, headers=auth)

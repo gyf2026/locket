@@ -238,3 +238,12 @@ def test_dashboard_reports_forbidden_for_unrelated_read_scope(store: Store, cfg:
     token = store.add_token("profile-agent", ["profile:read"])
     for route in ("/api/day", "/api/tags", "/api/commitments"):
         assert client.get(route, headers={"Authorization": f"Bearer {token}"}).status_code == 403
+
+
+def test_status_distinguishes_task_models(store, cfg):
+    from dataclasses import replace
+
+    ask = replace(cfg.llm, base_url="http://localhost:11434/v1", model="example")
+    status = build_status(store, replace(cfg, routes={"ask": ask}))
+    assert status["model_configured"] == {"ask": True, "organize": False, "summary": False}
+    assert all(build_status(store, replace(cfg, llm=ask))["model_configured"].values())

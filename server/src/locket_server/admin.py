@@ -404,6 +404,7 @@ class AdminService:
             },
             "asr": self._asr_view(cfg),
             "llm": self._llm_view(cfg),
+            "model_configured": model_routes.configured_tasks(cfg),
             "tts": {"provider": cfg.tts.provider, "cloud_host": cfg.tts.cloud.host},
             "speaker": {
                 "enabled": cfg.speaker.enabled,

@@ -13,6 +13,10 @@ For example, after one assistant reports a design decision and Locket organizes 
 
 [中文说明](README.zh-CN.md) · [Capabilities (Chinese)](docs/CAPABILITIES.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [API contract](docs/API_CONTRACT.md) · [Glossary](docs/GLOSSARY.md) · [Changelog](CHANGELOG.md)
 
+**Try a handoff without a backend LLM.** Give one assistant permission to create a to-do and another permission to read it. Ask the first to use `create_todo` for “Check camera batteries on Friday”. Ask the second to call `list_todos` and check the journal. Existing facts and evidence are also searchable. New reports can be accepted, but automatic extraction, summaries and Q&A need their respective models. Speech transcription uses a separate recognizer.
+
+For setup, see the [installer](#native-backend-installer), [management guide](skills/locket-admin/SKILL.md) and [ordinary agent guide](skills/locket/SKILL.md).
+
 | First-run setup | A day of memories |
 |---|---|
 | ![Admin console: pick a model provider](docs/images/console-overview-en.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories-en.png) |

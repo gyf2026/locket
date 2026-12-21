@@ -53,6 +53,7 @@ export interface InputSourceStatus {
 }
 
 export interface StatusResponse {
+  model_configured?: Record<"ask" | "organize" | "summary", boolean>;
   serve: {
     running: boolean;
     version: string;

@@ -11,6 +11,7 @@ from typing import Any
 from . import __version__
 from .asr_models import model_label
 from .config import Config, in_container
+from .model_routes import configured_tasks
 from .store import Store
 from .timeutil import from_iso, utcnow
 
@@ -99,6 +100,7 @@ def build_status(store: Store, cfg: Config, now: datetime | None = None) -> dict
             "last_heartbeat": _local(runtime["updated_at"], tz) if runtime else None,
             "listen": rt.get("listen"),
         },
+        "model_configured": configured_tasks(cfg),
         "privacy": {**privacy_modes(cfg), "speaker": speaker_mode(cfg, store)},
         "storage": {
             "persistent": persistent,

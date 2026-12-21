@@ -155,10 +155,10 @@ export function SetupChecklist({
                     <p className="m-0 mt-0.5 text-xs text-[var(--text-muted)]">{t(step.why)}</p>
                   </div>
                 </div>
-                {!step.done && (
+                {(!step.done || ["scenes", "asr", "llm"].includes(step.id)) && (
                   <Button
                     size="sm"
-                    variant={step.attention ? "primary" : "default"}
+                    variant={step.done ? "ghost" : step.attention ? "primary" : "default"}
                     onClick={() => {
                       if (step.action === "quick-note" && onOpenQuickNote) {
                         onOpenQuickNote();
@@ -167,7 +167,7 @@ export function SetupChecklist({
                       }
                     }}
                   >
-                    <span>{t(step.actionLabel)}</span>
+                    <span>{t(step.done ? "查看设置" : step.actionLabel)}</span>
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
                 )}

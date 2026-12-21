@@ -38,6 +38,10 @@ export interface TopAlert {
 const SNOOZE_STORAGE_KEY = "locket-alert-snoozes-v1";
 export const ALERT_SNOOZE_TTL_MS = 6 * 60 * 60 * 1000;
 
+export function hasTaskModel(status: StatusResponse | null, task: "ask" | "organize" | "summary"): boolean {
+  return Boolean(status && (status.model_configured?.[task] ?? (status.privacy.llm.mode !== "off")));
+}
+
 export function buildSetupSteps(input: {
   status: StatusResponse | null;
   features: FeatureState | null;
@@ -70,7 +74,7 @@ export function buildSetupSteps(input: {
     steps.push({
       id: "asr",
       title: "配置语音转写",
-      why: "启用语音识别模型后，录音才能自动转成文字与摘要",
+      why: "语音识别把录音转成文字。生成会议摘要还需配置摘要模型。",
       done: Boolean(status && status.privacy.asr.mode !== "off"),
       attention: asrOff && (overview?.sources.configured ?? 0) > 0,
       actionLabel: "配置语音识别",
@@ -78,14 +82,18 @@ export function buildSetupSteps(input: {
     });
   }
 
-  const llmOff = Boolean(status && status.privacy.llm.mode === "off");
+  const organizerReady = hasTaskModel(status, "organize");
+  const needsSummary = hasVoiceScene && !hasTaskModel(status, "summary");
+  const modelLabel = organizerReady && needsSummary ? "配置摘要模型" : "配置整理模型";
   steps.push({
     id: "llm",
-    title: "配置整理模型",
-    why: "接入推理模型后，Locket 才能整理记忆、提炼待办并回答提问",
-    done: Boolean(status && status.privacy.llm.mode !== "off"),
-    attention: llmOff,
-    actionLabel: "配置整理模型",
+    title: modelLabel,
+    why: organizerReady && needsSummary
+      ? "语音识别把录音转成文字。生成会议摘要还需配置摘要模型。"
+      : "先试手动待办和已有事实查询。要从上报中自动提取项目进展和待办，请启用整理模型。",
+    done: organizerReady && !needsSummary,
+    attention: Boolean(status && (!organizerReady || needsSummary)),
+    actionLabel: modelLabel,
     hash: "#/console/models?tab=organize",
   });
 
@@ -231,11 +239,11 @@ export function pickTopAlert(input: {
     });
   }
 
-  if (status && status.privacy.llm.mode === "off") {
+  if (status && !hasTaskModel(status, "organize")) {
     candidates.push({
       key: "llm_off",
       tone: "warn",
-      message: "尚未配置记忆整理模型，新内容暂不会自动归纳。",
+      message: "未配置整理模型。仍可查已有事实、手动管理待办，新上报暂不自动提取事实。",
       actionLabel: "去配置",
       hash: "#/console/models?tab=organize",
       snoozable: true,

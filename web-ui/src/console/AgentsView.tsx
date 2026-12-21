@@ -1649,6 +1649,7 @@ export function AgentsView({ live }: AgentsViewProps) {
     <div className="space-y-4">
       <div className="space-y-3">
         <h2 className="font-semibold">{t("你的 Agent 在哪里运行？")}</h2>
+        <p className="text-sm text-[var(--text-muted)]">{t("普通助手按需授权。要委托管理，选好客户端后选择「管理」并核对权限。首次安装和云端授权仍需本人操作。")}</p>
         <div className="flex flex-wrap gap-2">
           {(["local", "remote", "online"] as const).map(key =>
             <Button key={key} aria-pressed={agentLocation === key} variant={agentLocation === key ? "primary" : "default"} onClick={() => setLocation(key)}>

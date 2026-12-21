@@ -9,6 +9,15 @@ Use the owner's configured HTTPS origin and the designated Agent's Bearer secret
 
 Start with `GET /management`. Check the expected name, `owner=false` and actual `scopes`. Stop on unexpected identity. The manager preset lists possible grants. Use `GET /connections/verify` for effective MCP permissions. A 401 requires a valid credential. A 403 requires checking scope or an owner action. Never substitute an owner credential or use SSH. On a missing management endpoint, check the installed version. If offline, report unreachable and the last verified state.
 
+## First run
+
+A deployment agent with explicit host access can follow the repository installer and check the local console and `locket doctor`. An application token alone cannot install a server. The owner creates the connection and reviews grants in Console → Features → Agents. Ordinary memory clients only need their intended categories.
+
+1. Read `GET /settings` or MCP `get_settings` if allowed. Check `model_configured.organize`, `.summary` and `.ask` separately. A true value means a model and endpoint are configured. It does not verify credentials or connectivity. On older servers missing these fields, check task overrides with the owner.
+2. If all are false, existing facts and direct to-dos still work within grants. Speech transcription needs its own ASR setup. Reports can be accepted while automatic extraction waits. Tell the owner which requested task needs a model.
+3. For automatic processing, configure one default model in Console → Features → Models → Memory organization. Check task overrides if a single task fails. Use the authorized provider switch below when permitted. The owner enters new keys and approves cloud use.
+4. Verify the requested result with an authorized example. A successful report receipt or a past model call cannot verify a new summary. Report what works and what still needs owner action.
+
 ## Diagnose before changing anything
 
 Use `GET /health` for active incidents, task status, backup time, preparation and update operations. To follow changes including recoveries, pass `after=0`, then the returned cursor while `more` is true. For a requested personal acknowledgement, send `POST /health/respond` with the current id, version and action `ack` or `snooze` with seconds. Acknowledgement leaves the fault open.

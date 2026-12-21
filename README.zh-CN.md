@@ -13,6 +13,20 @@
 
 [English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [更新日志](CHANGELOG.md)
 
+### 先试一次跨助手交接
+
+用两个有待办权限的助手就能试，无需给 Locket 配大模型。让助手 A「用 Locket 直接创建待办：周五检查相机电池」，再让助手 B「从 Locket 查一下我的待办」。在「记忆仓库 → 待办」也能核对结果。只接入一个助手时，可以让它自己读回。
+
+| 想做什么 | 从哪里开始 | 后端没接大模型时 |
+|---|---|---|
+| 直接管理待办 | 授权后使用 `create_todo`、`list_todos`、`update_todo` | 可用，创建后可直接查 |
+| 接续已有项目 | 「项目」或 `query_facts`、`get_handoff`、`get_evidence` | 可查已有事实与依据 |
+| 把新对话变成项目进展 | Agent 用 `report` 上报，在「整理进度」查看 | 可接收材料，自动提取需要整理模型 |
+| 回看录音 | 「录音来源」查看逐句转写 | 转写需独立配置语音识别和说话人处理，生成摘要需摘要模型 |
+| 问记忆 | 顶部「问记忆」 | 需问答模型，仍可浏览时间线 |
+
+**部署 Agent** 可按[首次配置](#首次配置)检查服务。**管理 Agent** 可按[管理指引](skills/locket-admin/SKILL.md)检查缺少的模型。只想使用记忆的助手看[普通接入指引](skills/locket/SKILL.md)。
+
 | 首次配置 | 一天的记忆 |
 |---|---|
 | ![管理后台:选择服务商](docs/images/console-overview.png) | ![记忆:摘要、待办、主题和人物](docs/images/console-memories.png) |
@@ -205,8 +219,12 @@ uv run --no-sync locket serve
 
 ### 首次配置
 
-- **启动安全默认**：`sources.mic.auto_start` 与本地 ASR 自动下载默认关闭，启动后不会擅自开麦或占用大量带宽。需要本地转写时，前往控制台「模型与处理 → 语音转写」页按需选择 **SenseVoiceSmall-int8** 或 **Whisper** 模型下载（国内网络可直接切换 `hf-mirror.com` 镜像或设置 `HF_ENDPOINT=https://hf-mirror.com`）。
-- **启用整理和问答**。在「整理设置」选择整理模型，例如 GLM、DeepSeek、OpenAI、OpenRouter 或本地 Ollama，使用云端服务时先查看数据出站提示。在没有桌面环境的服务器上手动启动时，使用 `uv run --no-sync locket serve --no-browser`。
+1. 有目标主机操作权限的部署 Agent 可按上面的安装脚本启动后端，在目标主机检查 `http://localhost:8765/` 和 `locket doctor`。已有服务先检查版本和配置，避免重复安装。只用待办或查旧记录可以先跳过大模型。
+2. 本人在「控制台 → 功能设置 → Agent 接入管理 → 添加接入」选运行位置与客户端。做上述演示只需待办读写。接入后让助手调用 `get_my_permissions` 核对工具。管理预设包含敏感读写和删除权限，只给可信助手。
+3. 需要自动整理时，在「控制台 → 功能设置 → 模型设置 → 记忆整理设置」测试并启用一个默认模型，整理、摘要和问答都可以复用。已单独指定模型的任务优先使用各自配置。用一条获准上报的内容核对整理结果，收到回执只说明材料已接收。
+
+- **启动安全默认**：`sources.mic.auto_start` 与本地 ASR 自动下载默认关闭，启动后不会擅自开麦或占用大量带宽。需要本地转写时，前往控制台「功能设置 → 模型设置 → 语音转写设置」页按需选择 **SenseVoiceSmall-int8** 或 **Whisper** 模型下载（国内网络可直接切换 `hf-mirror.com` 镜像或设置 `HF_ENDPOINT=https://hf-mirror.com`）。
+- **启用整理和问答**。在「记忆整理设置」选择整理模型，例如 GLM、DeepSeek、OpenAI、OpenRouter 或本地 Ollama，使用云端服务时先查看数据出站提示。在没有桌面环境的服务器上手动启动时，使用 `uv run --no-sync locket serve --no-browser`。
 - **声纹录入**：在「声纹」页录入样本。同一后端共享兼容样本，先检查当前设备的样本，不同人得分接近时保留匿名编号。随时可在页面顶部暂停全部或单个输入源。
 
 ## 长期画像、近期关注与整理规则
