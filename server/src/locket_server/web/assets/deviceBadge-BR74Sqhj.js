@@ -1,0 +1,1 @@
+function i(e,o){const t=(e||"").toLowerCase(),s=(o||"").toLowerCase();return s==="phone"||t.startsWith("phone")?"cloud":s==="mic"||s==="macos"||s==="windows"||t==="mic"||t.startsWith("macos")||t.startsWith("windows")||t.includes("desktop")?"local":s==="device"||s==="xiaozhi"||s==="esp32"||t.startsWith("xiaozhi")||t.startsWith("esp32")?"ok":"neutral"}export{i as d};

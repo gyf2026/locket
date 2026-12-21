@@ -2387,11 +2387,24 @@ class AdminService:
             for row in self.store.voice_recordings(MAX_PCM_BYTES / 32000)
             if (self.store.audio_dir / row["path"]).is_file()
         ] if "owner" in p.scopes else []
-        pending_voiceprints = [
-            {k: v for k, v in row.items() if k != "path"}
-            | {"audio_available": (self.store.audio_dir / row["path"]).is_file()}
-            for row in self.store.list_pending_voiceprints()
-        ] if "owner" in p.scopes else []
+        if "owner" in p.scopes:
+            from .context.propagation import get_pending_voiceprint_meta
+
+            vp_meta = get_pending_voiceprint_meta(self.store)
+            pending_voiceprints = [
+                {
+                    **{k: v for k, v in row.items() if k != "path"},
+                    "audio_available": (self.store.audio_dir / row["path"]).is_file(),
+                    **{
+                        mk: vp_meta[str(row["id"])][mk]
+                        for mk in ("origin", "suggested_person", "evidence", "confidence", "anonymous", "memory_id", "confirmed_person")
+                        if str(row["id"]) in vp_meta and vp_meta[str(row["id"])].get(mk) not in (None, "")
+                    },
+                }
+                for row in self.store.list_pending_voiceprints()
+            ]
+        else:
+            pending_voiceprints = []
         sample_rows = [
             {
                 "id": x.id,
@@ -2497,6 +2510,11 @@ class AdminService:
         if sample_id is None:
             raise InvalidInput(f"同一人每个来源最多保存 {MAX_VOICE_SAMPLES} 份声音样本")
         self.store.set_pending_voiceprint_status(pid, "confirmed")
+        from .context.propagation import update_pending_voiceprint_meta_tx
+        from .timeutil import to_iso
+
+        with self.store._tx() as c:
+            update_pending_voiceprint_meta_tx(c, pid, {"confirmed_person": target_person}, to_iso(utcnow()))
         self.store.add_admin_log(
             p.name, "confirm_pending_voiceprint", f"id={pid} person={target_person} source={row['source']}",
         )
@@ -2528,10 +2546,19 @@ class AdminService:
         if not 0 < int_id < 2**63:
             raise InvalidInput("录音编号无效")
         rows = self.store.voice_recordings(MAX_PCM_BYTES / 32000, (int_id,))
-        if not rows:
-            raise InvalidInput("找不到所选设备录音，可能已过期")
+        if rows:
+            rel_path = rows[0]["path"]
+        else:
+            vp_rows = self.store._query(
+                "SELECT a.path FROM pending_voiceprints p JOIN audio a ON a.id = p.audio_id"
+                " WHERE p.audio_id = ? LIMIT 1",
+                (int_id,),
+            )
+            if not vp_rows:
+                raise InvalidInput("找不到所选设备录音，可能已过期")
+            rel_path = str(vp_rows[0][0])
         base = self.store.audio_dir.resolve()
-        resolved = (self.store.audio_dir / rows[0]["path"]).resolve()
+        resolved = (self.store.audio_dir / rel_path).resolve()
         if not resolved.is_relative_to(base) or not resolved.is_file():
             raise InvalidInput("录音原件不存在或已过期")
         return resolved

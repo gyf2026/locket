@@ -24,6 +24,7 @@ import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { DeviceSourceBadges } from "../components/DeviceSourceBadges";
 import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
@@ -894,7 +895,7 @@ export function TimelineView({
             ) : (
               <div className="space-y-2">
                 {visibleSegments.map((seg) => {
-                  const { kind, devices, title } = recordingHeading(seg, t);
+                  const { kind, devices, deviceList, title } = recordingHeading(seg, t);
                   const clock = fmtClock(seg.time, lang);
                   const who = speakerName(seg, t);
                   const checked = Boolean(selectedSegIds[seg.id]);
@@ -937,8 +938,10 @@ export function TimelineView({
                             )}
                           </div>
                           <div className="flex flex-wrap items-start justify-between gap-2">
-                            <h3 className="min-w-0 wrap-anywhere text-sm font-medium">
-                              <Badge tone={memoryTone("recording")}>{kind}</Badge> · {devices} · {title}
+                            <h3 className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 wrap-anywhere text-sm font-medium">
+                              <Badge tone={memoryTone("recording")}>{kind}</Badge>
+                              <span>{title}</span>
+                              <DeviceSourceBadges devices={deviceList} />
                             </h3>
                             <HideMemoryButton id={seg.id} label={seg.text || `${devices} · ${title}`} />
                           </div>

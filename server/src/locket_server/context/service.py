@@ -2697,7 +2697,16 @@ class ContextService:
                         dirty_insights = bool(prop_batch and prop_batch.get("batch_id"))
             if attrs is not None:
                 merged = {**old_attrs, **attrs}
-                c.execute("UPDATE ctx_entities SET attrs = ?, updated_at = ? WHERE id = ?",
+                confirm_flag = ""
+                if is_person and "note" in attrs:
+                    note_clean = str(attrs.get("note") or "").strip()
+                    merged["note"] = note_clean
+                    if note_clean:
+                        merged["note_origin"] = "user"
+                        confirm_flag = ", confirmed = 1"
+                    else:
+                        merged.pop("note_origin", None)
+                c.execute(f"UPDATE ctx_entities SET attrs = ?, updated_at = ?{confirm_flag} WHERE id = ?",
                           (json.dumps(merged, ensure_ascii=False), to_iso(now), eid))
                 if is_person:
                     from .propagation import enqueue_person_calibration_tx, mark_insights_dirty_tx

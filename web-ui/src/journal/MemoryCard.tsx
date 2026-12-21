@@ -18,6 +18,7 @@ import {
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
+import { DeviceSourceBadges } from "../components/DeviceSourceBadges";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
@@ -29,16 +30,8 @@ import type { MemoryItem } from "../lib/types";
 import { AgentSummary } from "./AgentDialogueCard";
 import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
-import { commitmentEntryId, isRecordingMemory, journalEntryId, memoryTone, recordingHeading } from "./journalContent";
+import { commitmentEntryId, isRecordingMemory, journalEntryId, memoryTone, recordingHeading, SCENE_CLASS } from "./journalContent";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
-
-const SCENE_CLASS: Record<string, string> = {
-  工作交流: "lk-pill-scene-work",
-  会议: "lk-pill-scene-meeting",
-  闲聊: "lk-pill-scene-chat",
-  家庭: "lk-pill-scene-family",
-  争论: "lk-pill-scene-argue",
-};
 
 export interface MemoryCardProps {
   item: MemoryItem;
@@ -286,13 +279,11 @@ export const MemoryCard = memo(function MemoryCard({
         {/* Title & Body */}
         <div className="space-y-1.5">
           {recording ? (
-            <h3 className="font-editorial m-0 wrap-anywhere text-lg font-semibold leading-snug">
-              <Badge tone={memoryTone("recording")} className="align-middle font-sans">{recording.kind}</Badge>
-              <span> · </span>
-              {displaySources.length === 1 ? <button type="button" className="cursor-pointer hover:underline"
-                onClick={() => handleSource(displaySources[0].name)}>{recording.devices}</button> : recording.devices}
-              <span> · {recording.title}</span>
-              {scene && <Badge className={`${SCENE_CLASS[scene]} ml-2 align-middle font-sans`}>{t(scene)}</Badge>}
+            <h3 className="font-editorial m-0 flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere text-lg font-semibold leading-snug">
+              <Badge tone={memoryTone("recording")} className="font-sans">{recording.kind}</Badge>
+              <span>{recording.title}</span>
+              {scene && <Badge className={`${SCENE_CLASS[scene]} font-sans`}>{t(scene)}</Badge>}
+              <DeviceSourceBadges devices={recording.deviceList} onSelect={handleSource} />
             </h3>
           ) : title && !projectNames?.includes(title) && (
             <h3 className="font-editorial m-0 wrap-anywhere text-lg font-semibold leading-snug text-[var(--text-primary)]">

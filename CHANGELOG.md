@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.56] - 2026-12-21
+
+- Added self-evolving speaker and relationship inference: expanded vocabulary with confirmed people, aliases, and projects; enabled 2-char Mandarin fuzzy phonetic matching strictly for person terms with up to 3 homophone candidates; injected 3-way person reference cards (`[人工确认]` vs `[自动推断]`); applied high-confidence `speaker_inferences` (including diarization `speaker:<N>` labels) without overriding confirmed/enrolled anchors; allowed auto-populated person notes (`note_origin="auto"`) without overwriting user notes; promoted recurring auto-corrections after 2 independent occurrences; and suppressed rejected/undone pairs via `rejected_glossary`.
+- Queued clean single-speaker audio for high-confidence inferred anonymous speakers into `pending_voiceprints` (never auto-enrolling `voice_samples`), skipping sources already at the per-person sample cap, and surfaced pending voiceprint confirmation and audio preview (including non-device sources like `mic`) in Pending Review and Overview/sidebar counts.
+- Streamlined Pending Review by excluding plain unconfirmed person notes and replaced the `项目` badge on voice-sourced items not linked to an Agent-reported project with their scene badge (falling back to `录音记忆`).
+- Moved recording device sources after the scene badge in Overview, MemoryCard, Timeline, and Transcript Review headings using shared device-source badge colors matching Device Management (prioritizing desktop/mic as `local`).
+
 ## [1.7.55] - 2026-12-21
 
 - Included active people's relationship notes (`attrs.note`) in daily profile generation and triggered profile refresh when notes change.

@@ -839,8 +839,16 @@ export interface PendingVoiceprint {
   source: string;
   device_kind: string;
   duration_s: number;
+  status?: string;
   created_at: string;
   has_vector: boolean;
+  origin?: string;
+  suggested_person?: string;
+  evidence?: string;
+  confidence?: number;
+  anonymous?: string;
+  memory_id?: number;
+  confirmed_person?: string;
 }
 
 export interface VoiceStatus {

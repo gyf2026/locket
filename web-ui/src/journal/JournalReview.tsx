@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, ClipboardCheck, GitMerge, Loader2, Pencil, Sparkles, Trash2, Users } from "lucide-react";
+import { ChevronDown, ChevronUp, ClipboardCheck, GitMerge, Loader2, Pencil, Play, Sparkles, Trash2, Users } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { DeviceSourceBadges } from "../components/DeviceSourceBadges";
 import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
@@ -13,14 +14,14 @@ import { SegmentedControl } from "../components/SegmentedControl";
 import { SkeletonList } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
-import { apiGet, apiPost } from "../lib/api";
+import { apiGet, apiPost, apiVoiceRecordingBlobUrl } from "../lib/api";
 import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
 import { FactEvidenceInline } from "./FactEvidenceInline";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import { PropagationBar } from "./PropagationBar";
-import { factMemoryKind, memoryTone, factDisplayText } from "./journalContent";
-import type { PropagationInfo } from "../lib/types";
+import { factMemoryKind, memoryTone, factDisplayText, SCENE_CLASS } from "./journalContent";
+import type { PendingVoiceprint, PropagationInfo } from "../lib/types";
 
 type Source = { source_type: string; source_client: string };
 type ConflictTarget = {
@@ -42,6 +43,9 @@ type Fact = {
   conflict_of?: number | null;
   review_kind?: string;
   review_reason?: string;
+  is_voice?: boolean;
+  has_agent_project?: boolean;
+  scene?: string;
   conflict_target?: ConflictTarget;
   entities: { id: number; name: string; kind: string }[];
   sources?: (Source & { snippet: string })[];
@@ -82,7 +86,12 @@ type PersonGroup = {
   count: number;
   facts: Fact[];
 };
-type Queue = { facts: Fact[]; transcripts: Transcript[]; projects: Project[]; has_more: boolean };
+type Queue = { facts: Fact[]; transcripts: Transcript[]; projects: Project[]; voiceprints?: PendingVoiceprint[]; has_more: boolean };
+
+function isVoiceNonAgentProject(item: Fact): boolean {
+  const isVoice = item.is_voice ?? (Boolean(item.sources?.length) && item.sources!.every((s) => s.source_type === "voice"));
+  return isVoice && !item.has_agent_project;
+}
 
 const factURL = (id: number) => `#/journal/context?tab=facts&fact_id=${id}`;
 const todoTypes = new Set(["todo", "commitment", "appointment"]);
@@ -108,9 +117,20 @@ function ReviewFact({ item, history, busy, decide }: {
   const originalName = people.length === 1 ? people[0].name : "";
   const [name, setName] = useState(originalName);
   const kind = factMemoryKind(item);
+  const voiceOnly = isVoiceNonAgentProject(item);
+  const sceneKey = item.scene && SCENE_CLASS[item.scene] ? item.scene : "";
   const kindLabel = kind === "note" ? "手记" : kind === "person" ? "人物" : kind === "todo" ? "待办" : "项目";
   return <Card subtitle={fmtTime(item.event_at, lang)} actions={<>
-    <Badge tone={memoryTone(kind)}>{t(kindLabel)}</Badge>
+    {voiceOnly && kind === "project" ? (
+      sceneKey
+        ? <Badge className={SCENE_CLASS[sceneKey]}>{t(sceneKey)}</Badge>
+        : <Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge>
+    ) : (
+      <>
+        <Badge tone={memoryTone(kind)}>{t(kindLabel)}</Badge>
+        {voiceOnly && sceneKey && <Badge className={SCENE_CLASS[sceneKey]}>{t(sceneKey)}</Badge>}
+      </>
+    )}
     <HideMemoryButton id={`fact:${item.id}`} label={factDisplayText(item, t("记忆"))} />
   </>}>
     {!history && item.review_reason && (
@@ -196,7 +216,11 @@ function ReviewTranscript({ item, history, busy, decide }: {
   const { t, lang } = useI18n();
   const [draft, setDraft] = useState(item.proposed);
   const result = item.after ?? item.before;
-  return <Card title={<><Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge> · {item.source || t("未知设备")} · {t("转写校对")}</>}
+  return <Card title={<span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
+    <Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge>
+    <span>{t("转写校对")}</span>
+    <DeviceSourceBadges devices={[{ name: item.source || "", kind: "", label: item.source || t("未知设备") }]} />
+  </span>}
     subtitle={fmtTime(item.started_at, lang)}
     actions={<>
       {history && <Badge>{item.status === "automatic" ? t("自动校对") : item.status === "accepted" ? t("已确认") : t("已忽略")}</Badge>}
@@ -268,6 +292,125 @@ function ReviewProject({ item, history, busy, decide }: {
         <Badge>{item.status === "undone" ? t("已撤销") : t("已忽略")}</Badge>) :
         <ReviewActions busy={busy} label={t("确认合并")} onAccept={() => decide("merge")} onReject={() => decide("reject")} />}
     </div>
+  </Card>;
+}
+
+function ReviewVoiceprintCard({ item, history, busy, onConfirm, onDismiss }: {
+  item: PendingVoiceprint;
+  history: boolean;
+  busy: boolean;
+  onConfirm: (ownerType: "me" | "other", person: string) => void;
+  onDismiss: () => void;
+}) {
+  const { t, lang } = useI18n();
+  const { showError } = useToast();
+  const defaultIsMe = item.origin === "inferred" ? item.suggested_person === "我" : true;
+  const [ownerType, setOwnerType] = useState<"me" | "other">(defaultIsMe ? "me" : "other");
+  const [person, setPerson] = useState(defaultIsMe ? "" : item.suggested_person || "");
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const urlRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    };
+  }, []);
+
+  async function toggleAudio() {
+    if (previewUrl) {
+      abortRef.current?.abort();
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      urlRef.current = null;
+      setPreviewUrl(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setPreviewLoading(true);
+    try {
+      const url = await apiVoiceRecordingBlobUrl(item.audio_id, ctrl.signal);
+      if (ctrl.signal.aborted) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      urlRef.current = url;
+      setPreviewUrl(url);
+    } catch (err) {
+      if (!ctrl.signal.aborted) showError(err);
+    } finally {
+      if (!ctrl.signal.aborted) setPreviewLoading(false);
+    }
+  }
+
+  const audioMissing = item.audio_available === false;
+  const canConfirm = ownerType === "me" || Boolean(person.trim());
+  return <Card
+    title={<span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
+      <Badge tone={memoryTone("person")}>{item.origin === "inferred" ? t("推断说话人") : t("待确认声纹")}</Badge>
+      {item.suggested_person && <span className="text-sm font-semibold">{item.suggested_person}</span>}
+      <DeviceSourceBadges devices={[{ name: item.source, kind: item.device_kind, label: item.source || t("未知设备") }]} />
+    </span>}
+    subtitle={`${fmtTime(item.created_at, lang)} · ${t("{0} 秒", item.duration_s.toFixed(1))}`}
+    actions={<>
+      {history && <Badge tone={item.status === "confirmed" ? "ok" : "neutral"}>
+        {item.status === "confirmed" ? t("已录入") : t("已忽略")}
+      </Badge>}
+      {audioMissing && !history && <Badge tone="warn">{t("录音原件已缺失")}</Badge>}
+      <HideMemoryButton id={`voiceprint:${item.id}`} label={item.suggested_person || item.source} />
+    </>}>
+    {item.evidence && (
+      <blockquote className="m-0 mb-3 border-l-2 border-[var(--border-hairline)] pl-3 text-sm text-[var(--text-muted)]">
+        {item.evidence}
+      </blockquote>
+    )}
+    {history && item.confirmed_person && (
+      <p className="m-0 mb-2 text-xs text-[var(--text-muted)]">
+        {t("已录入声纹：{0}", item.confirmed_person === "me" ? t("本人") : item.confirmed_person)}
+      </p>
+    )}
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <Button size="sm" disabled={previewLoading || audioMissing} onClick={() => void toggleAudio()}>
+        {previewLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Play className="h-3.5 w-3.5" aria-hidden="true" />}
+        <span>{previewUrl ? t("收起试听") : t("试听")}</span>
+      </Button>
+      {typeof item.confidence === "number" && (
+        <span className="text-xs text-[var(--text-muted)] tabular-nums">
+          {t("置信度 {0}%", Math.round(item.confidence * 100))}
+        </span>
+      )}
+    </div>
+    {previewUrl && <audio controls autoPlay src={previewUrl} className="mb-3 h-9 w-full" />}
+    {!history && (
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl
+            size="sm"
+            ariaLabel={t("声纹归属")}
+            value={ownerType}
+            onChange={(val) => setOwnerType(val as "me" | "other")}
+            options={[{ value: "me", label: t("本人") }, { value: "other", label: t("其他人") }]}
+          />
+          {ownerType === "other" && (
+            <input
+              type="text"
+              className="lk-input max-w-56 flex-1 text-sm"
+              placeholder={t("人物姓名")}
+              value={person}
+              onChange={(event) => setPerson(event.target.value)}
+            />
+          )}
+        </div>
+        <ReviewActions
+          busy={busy || !canConfirm || (!item.has_vector && audioMissing)}
+          label={t("确认并录入声纹")}
+          onAccept={() => onConfirm(ownerType, ownerType === "me" ? "" : person.trim())}
+          onReject={onDismiss}
+        />
+      </div>
+    )}
   </Card>;
 }
 
@@ -373,6 +516,7 @@ export function JournalReview({ history, projectFilter = "", refreshSignal, onCh
   const allFacts = queue?.facts.filter((item) => !isHidden(`fact:${item.id}`)) ?? [];
   const allTranscripts = queue?.transcripts.filter((item) => !isHidden(`s:${item.segment_id}`)) ?? [];
   const allProjects = queue?.projects.filter((item) => !isHidden(projectReviewId(item))) ?? [];
+  const allVoiceprints = (queue?.voiceprints ?? []).filter((item) => !isHidden(`voiceprint:${item.id}`));
   const facts = normalizedFilter
     ? allFacts.filter(
         (item) =>
@@ -381,6 +525,9 @@ export function JournalReview({ history, projectFilter = "", refreshSignal, onCh
       )
     : allFacts;
   const transcripts = normalizedFilter ? [] : allTranscripts;
+  const voiceprints = normalizedFilter
+    ? allVoiceprints.filter((item) => (item.suggested_person || "").toLowerCase().includes(normalizedFilter))
+    : allVoiceprints;
   const projects = normalizedFilter
     ? allProjects.filter(
         (item) =>
@@ -388,7 +535,7 @@ export function JournalReview({ history, projectFilter = "", refreshSignal, onCh
           item.drop_name.toLowerCase().includes(normalizedFilter),
       )
     : allProjects;
-  const hasAnyUnfiltered = allFacts.length + allTranscripts.length + allProjects.length > 0;
+  const hasAnyUnfiltered = allFacts.length + allTranscripts.length + allProjects.length + allVoiceprints.length > 0;
   const batches = [
     { type: "transcript", label: t("转写校对"), count: transcripts.length },
     ...["event", "note"].map(type => ({ type, label: type === "event" ? t("事件") : t("笔记"),
@@ -397,14 +544,15 @@ export function JournalReview({ history, projectFilter = "", refreshSignal, onCh
   const groups = [
     { title: t("待办"), filter: (item: Fact) => todoTypes.has(item.type) },
     { title: t("人物"), filter: (item: Fact) => item.type === "note" && item.entities.some((e) => e.kind === "person") },
-    { title: t("项目"), filter: (item: Fact) => projectTypes.has(item.type) },
+    { title: t("录音记录"), filter: (item: Fact) => isVoiceNonAgentProject(item) && !todoTypes.has(item.type) && !(item.type === "note" && item.entities.some((e) => e.kind === "person")) },
+    { title: t("项目"), filter: (item: Fact) => projectTypes.has(item.type) && !isVoiceNonAgentProject(item) },
   ];
   return <div className="space-y-6">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
       <div>
         <h1 className="font-editorial m-0 text-2xl font-semibold">{t("需要确认")}</h1>
         <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
-          {t("仅列出冲突争议、极低置信度存疑项、项目合并与关键转写校对，其余记录由模型自动推断收录。")}
+          {t("仅列出冲突争议、敏感信息、存疑待办、项目合并与声纹确认，其余记录由模型自动推断收录。")}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -442,7 +590,7 @@ export function JournalReview({ history, projectFilter = "", refreshSignal, onCh
           ))}
         </div>
       )}
-      {!facts.length && !transcripts.length && !projects.length && (
+      {!facts.length && !transcripts.length && !projects.length && !voiceprints.length && (
         normalizedFilter && hasAnyUnfiltered ? (
           <EmptyState
             icon={<ClipboardCheck />}
@@ -453,6 +601,13 @@ export function JournalReview({ history, projectFilter = "", refreshSignal, onCh
           <EmptyState icon={<ClipboardCheck />} title={history ? t("暂无处理历史") : t("没有需要确认的内容")} />
         )
       )}
+      <ReviewGroup title={t("声纹确认")}>
+        {voiceprints.map((item) => <ReviewVoiceprintCard key={item.id} item={item} history={history} busy={busy}
+          onConfirm={(ownerType, person) => void decide("/api/admin/voice/pending/confirm", {
+            id: item.id, owner_type: ownerType, person, label: item.origin === "inferred" ? t("推断确认") : "",
+          })}
+          onDismiss={() => void decide("/api/admin/voice/pending/dismiss", { id: item.id })} />)}
+      </ReviewGroup>
       <ReviewGroup title={t("转写校对")}>
         {transcripts.map((item) => <ReviewTranscript key={item.id} item={item} history={history} busy={busy}
           decide={(action, reading) => void decide("/api/admin/context/review/transcript", { id: item.id, action, reading })} />)}

@@ -1246,7 +1246,22 @@ class ContextOrganizer:
                                 pairs.add((eid, ref["related_project_id"]))
                         suggest_project(c, eid, ref.get("related_project_id"), ref.get("merge_reason", ""),
                                         now)
-                    if ref.get("attrs") and ref["kind"] != "person":
+                    if ref.get("attrs") and ref["kind"] == "person":
+                        auto_note = str(ref["attrs"].get("note") or "").strip()[:120]
+                        if auto_note and it.get("auto_publish") and it["sensitivity"] == "normal":
+                            cur = self.ctx.repo.entity(eid)
+                            if cur is not None:
+                                existing = json.loads(cur["attrs"] or "{}")
+                                if not isinstance(existing, dict):
+                                    existing = {}
+                                if not str(existing.get("note") or "").strip() and existing.get("note_origin") != "user":
+                                    existing["note"] = auto_note
+                                    existing["note_origin"] = "auto"
+                                    c.execute(
+                                        "UPDATE ctx_entities SET attrs = ?, updated_at = ? WHERE id = ?",
+                                        (json.dumps(existing, ensure_ascii=False), to_iso(now), eid),
+                                    )
+                    elif ref.get("attrs") and ref["kind"] != "person":
                         cur = self.ctx.repo.entity(eid)
                         if cur is not None:
                             existing = json.loads(cur["attrs"] or "{}")
@@ -1455,7 +1470,12 @@ class ContextOrganizer:
                 name, _ = sanitize_text(name_raw)
                 name = name[:MAX_NAME]
             kind = str(e.get("kind") or "other")
-            attrs = self._clean_attrs(e.get("attrs")) if kind != "person" else {}
+            raw_attrs = self._clean_attrs(e.get("attrs"))
+            if kind == "person":
+                note_val = str(raw_attrs.get("note") or "").strip()[:120]
+                attrs = {"note": note_val} if note_val else {}
+            else:
+                attrs = raw_attrs
             repo_hint = attrs.get("repo") if kind == "project" else None
             repository = project_repository(repo_hint) if isinstance(repo_hint, str) and repo_hint in snippet else ""
             if kind == "project":
@@ -1485,6 +1505,13 @@ class ContextOrganizer:
             direct = has_conf and 0.7 <= confidence <= 1
         else:
             direct = has_conf and 0.6 <= confidence <= 1
+        for ent in ents:
+            if ent["kind"] == "person" and ent.get("attrs"):
+                note_val = str(ent["attrs"].get("note") or "").strip()[:120]
+                if note_val and direct and sens == "normal":
+                    ent["attrs"] = {"note": note_val, "note_origin": "auto"}
+                else:
+                    ent["attrs"] = {}
         merge_raw = raw.get("merge_fact_id")
         merge_fact_id = merge_raw if type(merge_raw) is int and merge_raw > 0 else None
         conf_raw = raw.get("conflict_of")

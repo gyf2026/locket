@@ -1,4 +1,5 @@
 import { sourceDisplayName } from "../lib/format";
+import type { DeviceSourceEntry } from "../lib/deviceBadge";
 import type { BadgeTone } from "../components/Badge";
 import type { MemoryItem } from "../lib/types";
 import type { InspectorTab } from "./MemoryInspectorDrawer";
@@ -107,11 +108,36 @@ export function isRecordingMemory(item: MemoryItem): boolean {
   return ["conversation", "summary", "segment"].includes(item.kind);
 }
 
+export const SCENE_CLASS: Record<string, string> = {
+  工作交流: "lk-pill-scene-work",
+  会议: "lk-pill-scene-meeting",
+  闲聊: "lk-pill-scene-chat",
+  家庭: "lk-pill-scene-family",
+  争论: "lk-pill-scene-argue",
+};
+
 export function recordingHeading(item: MemoryItem, t: (key: string, ...args: (string | number)[]) => string) {
   const sources = item.sources?.length ? item.sources : [{ name: item.source, kind: item.source_kind }];
-  const devices = sources.map(({ name, kind }) => sourceDisplayName(name, kind, t)).filter(Boolean);
+  const deviceList: DeviceSourceEntry[] = [];
+  const seen = new Set<string>();
+  for (const { name, kind } of sources) {
+    const label = sourceDisplayName(name, kind, t);
+    if (!label) continue;
+    const key = name || label;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deviceList.push({ name: name || label, kind: kind || "", label });
+  }
+  const rawScene = typeof item.details?.scene === "string" ? item.details.scene.trim() : "";
+  const scene = rawScene && SCENE_CLASS[rawScene] ? rawScene : "";
   const title = item.title?.trim() || t(item.kind === "segment" ? "录音片段" : "未命名录音");
-  return { kind: t("录音记忆"), devices: [...new Set(devices)].join(t("、")) || t("未知设备"), title };
+  return {
+    kind: t("录音记忆"),
+    devices: deviceList.map((d) => d.label).join(t("、")) || t("未知设备"),
+    deviceList,
+    scene,
+    title,
+  };
 }
 
 export function factDisplayText(fact: { statement: string; display_statement?: string }, pending: string): string {

@@ -9,6 +9,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, ClipboardCheck, FileAudio, FolderGit2, PenLine, Sparkles } from "lucide-react";
 import { Banner } from "../components/Banner";
 import { Badge, type BadgeTone } from "../components/Badge";
+import { DeviceSourceBadges } from "../components/DeviceSourceBadges";
+import type { DeviceSourceEntry } from "../lib/deviceBadge";
 import { Button } from "../components/Button";
 import { useViewActive } from "../components/KeepAlive";
 import { SetupChecklist } from "../components/SetupChecklist";
@@ -23,7 +25,7 @@ import { navigateTo } from "../router";
 import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import {
-  factDisplayText, FOCUS_PATH, journalEntryId, memoryPreview, memoryTone, PROJECTS_HASH, projectUpdateEntryId, recordingHeading, TRANSCRIPT_HASH,
+  factDisplayText, FOCUS_PATH, journalEntryId, memoryPreview, memoryTone, PROJECTS_HASH, projectUpdateEntryId, recordingHeading, SCENE_CLASS, TRANSCRIPT_HASH,
   type FocusItem, type InspectMemory, type JournalFact, type OpenMemory,
 } from "./journalContent";
 
@@ -34,6 +36,8 @@ interface OverviewItem {
   projectId?: string;
   legacyId?: string;
   recordingDevice?: string;
+  recordingDevices?: DeviceSourceEntry[];
+  scene?: string;
   excerpt?: string;
   time: string;
   source?: string;
@@ -207,12 +211,14 @@ export function JournalOverview({
     }),
   ].sort((a, b) => b.time.localeCompare(a.time));
   const summaryItems = (data.summaries ?? []).map((item): OverviewItem => {
-    const { devices, title } = recordingHeading(item, t);
+    const { devices, deviceList, scene, title } = recordingHeading(item, t);
     return {
       id: journalEntryId(item.id),
       kind: "recording",
       title,
       recordingDevice: devices,
+      recordingDevices: deviceList,
+      scene,
       excerpt: memoryPreview(item).excerpt,
       time: item.time,
       open: () => onInspect(item, "transcript"),
@@ -226,19 +232,27 @@ export function JournalOverview({
   }
 
   const renderItem = (item: OverviewItem) => {
-    const title = item.recordingDevice ? `${t("录音记忆")} · ${item.recordingDevice} · ${item.title}` : item.title;
+    const title = item.recordingDevice
+      ? `${t("录音记忆")} · ${item.title}${item.scene ? ` · ${t(item.scene)}` : ""} · ${item.recordingDevice}`
+      : item.title;
     return (
       <li className="flex min-w-0 items-start gap-2" key={item.projectId ? item.projectId + ":" + item.id : item.id}>
         <button type="button" onClick={item.open} title={title}
           className="block min-w-0 flex-1 cursor-pointer rounded-lg text-left focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
             {item.kind !== "recording" && <Badge tone={memoryTone(item.kind)}>
               {t("项目")}
             </Badge>}
+            {item.kind === "recording" && <Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge>}
             <span className="min-w-0 wrap-anywhere text-sm font-semibold leading-snug">
-              {item.recordingDevice && <><Badge tone={memoryTone("recording")}>{t("录音记忆")}</Badge> · {item.recordingDevice} · </>}
               {item.title}
             </span>
+            {item.scene && SCENE_CLASS[item.scene] && (
+              <Badge className={`${SCENE_CLASS[item.scene]} shrink-0`}>{t(item.scene)}</Badge>
+            )}
+            {item.recordingDevices && item.recordingDevices.length > 0 && (
+              <DeviceSourceBadges devices={item.recordingDevices} />
+            )}
             {item.note && <Badge tone={item.note.tone} className="shrink-0">{item.note.label}</Badge>}
           </span>
           {item.excerpt && <span className="mt-1 line-clamp-2 wrap-anywhere text-sm leading-relaxed text-[var(--text-muted)]">{item.excerpt}</span>}

@@ -38,9 +38,10 @@ def test_confident_facts_publish_and_uncertain_relationship_can_be_corrected(svc
     confirmed = svc.query_facts(owner, states=["confirmed"])["hits"]
     assert {item["statement"] for item in confirmed} == {"周四发报价", "小张也许负责设计"}
     proposed = review_queue(svc, owner)["facts"]
-    assert {item["statement"] for item in proposed} == {"预约新客户", "王明可能是用户的同事"}
+    # Lean review queue omits plain low-confidence person notes while keeping uncertain todos.
+    assert {item["statement"] for item in proposed} == {"预约新客户"}
     assert [f["statement"] for f in people_directory(svc, owner, 0)["facts"]] == ["小张也许负责设计"]
-    person = next(item for item in proposed if item["type"] == "note")
+    person = next(item for item in svc.query_facts(owner, states=["proposed"])["hits"] if item["type"] == "note")
     svc.confirm_fact(owner, person["id"], statement="王铭是用户的新同事", person_name="王铭")
     directory = people_directory(svc, owner, 0)["facts"]
     assert {f["entities"][0]["name"] for f in directory} == {"王铭", "小张"}
@@ -117,10 +118,10 @@ def test_reject_selected_checks_snapshot(svc):
         {"line": 1, "before": "落客", "after": "洛刻", "confidence": 0.9, "reason": "专名近音"},
     ]}), TZ).run_summary(NOW)
 
-    svc.report(A, text="王明可能是我的新同事。")
+    svc.report(A, text="下周可能还要再看一次合同。")
     organizer = ContextOrganizer(svc, FakeChat({"items": [
-        {"type": "note", "statement": "王明可能是我的同事", "snippet": "王明可能是我的新同事",
-         "entities": [{"name": "王明", "kind": "person"}], "confidence": 0.5, "evidence_kind": "inferred"},
+        {"type": "todo", "statement": "下周再看一次合同", "snippet": "下周可能还要再看一次合同",
+         "confidence": 0.5, "evidence_kind": "inferred"},
     ]}))
     owner = organizer.principal
     assert organizer.run_once()["organized"] == 1
@@ -129,17 +130,30 @@ def test_reject_selected_checks_snapshot(svc):
     assert len(before["transcripts"]) == 0
     assert len(before["facts"]) >= 1
 
-    items = [{"kind": "fact", "id": item["id"], "version": item["version"]} for item in before["facts"]]
+    # For reject_selected snapshot checking, insert a proposed sensitive event with conflict_of=None.
+    with svc.store._tx() as c:
+        stale_id = svc.repo.insert_fact(
+            c, type="event", statement="旧事件",
+            origin="organizer_inferred", state="proposed", sensitivity="sensitive",
+            event_at=NOW, due_at=None, entity_ids=[], material_id=None,
+            topic_key="", received_at=NOW, supersedes=None, conflict_of=None,
+            owner_token="", source_client="", organized=True,
+            snippet="旧事件", actor="locket-organizer", now=NOW,
+        )
+    before = review_queue(svc, owner)
+    batchable = [item for item in before["facts"] if item.get("version")]
+    assert any(item["id"] == stale_id for item in batchable)
+    items = [{"kind": "fact", "id": item["id"], "version": item["version"]} for item in batchable]
     assert reject_selected(svc, owner, [{**items[0], "version": "stale"}])["skipped"] == 1
     result = reject_selected(svc, owner, items)
     assert reject_selected(svc, owner, items)["total"] == 0
     assert result["skipped"] == 0
-    assert result["total"] == len(before["facts"])
+    assert result["total"] == len(batchable)
 
     after = review_queue(svc, owner)
     assert after["transcripts"] == []
     assert after["projects"] == []
-    assert after["facts"] == []
+    assert all(not item.get("version") for item in after["facts"])
 
     hist = review_queue(svc, owner, history=True)
     assert any(item["status"] == "automatic" for item in hist["transcripts"])
@@ -565,3 +579,139 @@ def test_journal_project_overview_todo_sync_and_scheduled_grouping(svc):
     )
     assert tl_sched["items"] and all(it["kind"] == "scheduled" for it in tl_sched["items"])
     assert all(bool(it["body"]) for it in tl_sched["items"])
+
+
+def test_auto_person_note_respects_user_origin_and_voice_scene_badges(svc):
+    import json
+
+    organizer = ContextOrganizer(svc, FakeChat({"items": [
+        {"type": "note", "statement": "林工是供应商技术负责人", "snippet": "林工是供应商技术负责人",
+         "entities": [{"name": "林工", "kind": "person", "attrs": {"note": "供应商技术负责人"}}],
+         "confidence": 0.9, "evidence_kind": "direct"},
+    ]}))
+    owner = organizer.principal
+    svc.report(A, text="林工是供应商技术负责人。")
+    assert organizer.run_once()["organized"] == 1
+    lin_id = svc.list_entities(owner, kind="person")["entities"][0]["id"]
+    attrs = json.loads(svc.repo.entity(lin_id)["attrs"])
+    assert attrs["note"] == "供应商技术负责人" and attrs["note_origin"] == "auto"
+
+    # User note takes precedence and sets note_origin="user" + confirmed=1
+    svc.update_entity(owner, lin_id, attrs={"note": "老王推荐的供应商技术总监"})
+    ent = svc.repo.entity(lin_id)
+    assert ent["confirmed"] == 1
+    assert json.loads(ent["attrs"])["note_origin"] == "user"
+
+    # Subsequent auto inference must NOT overwrite user note
+    organizer.chat = FakeChat({"items": [
+        {"type": "note", "statement": "林工是外包测试", "snippet": "林工是外包测试",
+         "entities": [{"name": "林工", "kind": "person", "attrs": {"note": "外包测试"}}],
+         "confidence": 0.92, "evidence_kind": "direct"},
+    ]})
+    svc.report(A, text="林工是外包测试。")
+    assert organizer.run_once()["organized"] == 1
+    assert json.loads(svc.repo.entity(lin_id)["attrs"])["note"] == "老王推荐的供应商技术总监"
+
+    # Voice fact without Agent project gets is_voice=True, has_agent_project=False, scene="工作交流"
+    store = svc.store
+    dev_src = store.ensure_source("macos", "device")
+    sys_src = store.ensure_source("locket", "system")
+    t0 = NOW - timedelta(minutes=20)
+    with store._tx() as c:
+        seg_id = int(c.execute(
+            "INSERT INTO segments(source_id, started_at, ended_at, text, speaker)"
+            " VALUES (?, ?, ?, '讨论合同签约时间', 'me')",
+            (dev_src, t0.isoformat(), (t0 + timedelta(seconds=5)).isoformat()),
+        ).lastrowid)
+        mem_id = int(c.execute(
+            "INSERT INTO memories(source_id, created_at, covers_from, kind, title, text, details)"
+            " VALUES (?, ?, ?, 'conversation', '合同沟通', '讨论合同签约时间', ?)",
+            (sys_src, NOW.isoformat(), t0.isoformat(), json.dumps({"scene": "工作交流"}, ensure_ascii=False)),
+        ).lastrowid)
+        c.execute("INSERT INTO summary_state(memory_id, linked) VALUES (?, 1)", (mem_id,))
+        c.execute("INSERT INTO summary_segments(memory_id, segment_id) VALUES (?, ?)", (mem_id, seg_id))
+        vmat_id = int(c.execute(
+            "INSERT INTO ctx_materials(source_type, source_client, token_name, occurred_at, received_at,"
+            " sensitivity, body, organize_state, content_hash)"
+            " VALUES ('voice', 'macos', 'voice', ?, ?, 'normal', '讨论合同签约时间', 'done', 'voice-scene-h1')",
+            (t0.isoformat(), NOW.isoformat()),
+        ).lastrowid)
+        c.execute("INSERT INTO ctx_voice_segments(segment_id, material_id) VALUES (?, ?)", (seg_id, vmat_id))
+        pure_proj = svc.repo.create_entity(c, kind="project", name="合同事宜", now=NOW, attrs={}, confirmed=False)
+        agent_proj = svc.repo.create_entity(c, kind="project", name="LocketWeb", now=NOW, attrs={}, confirmed=False)
+        common_kw = dict(
+            due_at=None, topic_key="", received_at=NOW, supersedes=None, conflict_of=None,
+            owner_token="", source_client="", organized=True, now=NOW,
+        )
+        f_voice_only = svc.repo.insert_fact(
+            c, type="decision", statement="下周确认合同条款",
+            origin="organizer_inferred", state="disputed", sensitivity="normal",
+            event_at=t0, entity_ids=[pure_proj], material_id=vmat_id,
+            snippet="讨论合同签约时间", actor="locket-organizer", **common_kw,
+        )
+        # Seed an Agent-reported fact on agent_proj
+        amat_id = int(c.execute(
+            "INSERT INTO ctx_materials(source_type, source_client, token_name, occurred_at, received_at,"
+            " sensitivity, body, organize_state, content_hash)"
+            " VALUES ('agent', 'codex', 'codex', ?, ?, 'normal', 'LocketWeb progress', 'done', 'agent-proj-h1')",
+            (t0.isoformat(), NOW.isoformat()),
+        ).lastrowid)
+        svc.repo.insert_fact(
+            c, type="progress", statement="LocketWeb 已构建",
+            origin="agent_reported", state="confirmed", sensitivity="normal",
+            event_at=t0, entity_ids=[agent_proj], material_id=amat_id,
+            snippet="LocketWeb 已构建", actor="codex", **common_kw,
+        )
+        f_voice_agent = svc.repo.insert_fact(
+            c, type="decision", statement="LocketWeb 发布前补测",
+            origin="organizer_inferred", state="disputed", sensitivity="normal",
+            event_at=t0, entity_ids=[agent_proj], material_id=vmat_id,
+            snippet="讨论合同签约时间", actor="locket-organizer", **common_kw,
+        )
+    q_facts = {item["id"]: item for item in review_queue(svc, owner)["facts"]}
+    assert q_facts[f_voice_only]["is_voice"] is True
+    assert q_facts[f_voice_only]["has_agent_project"] is False
+    assert q_facts[f_voice_only]["scene"] == "工作交流"
+    assert q_facts[f_voice_agent]["is_voice"] is True
+    assert q_facts[f_voice_agent]["has_agent_project"] is True
+
+
+def test_review_queue_includes_pending_voiceprint_and_audio_preview(svc):
+    from locket_server.admin import AdminService
+    from locket_server.audio import write_wav
+
+    store = svc.store
+    owner = ContextOrganizer(svc, None).principal
+    src_id = store.ensure_source("mic", "mic")
+    rel = "test_inferred_vp.wav"
+    wav_path = store.audio_dir / rel
+    wav_path.parent.mkdir(parents=True, exist_ok=True)
+    write_wav(wav_path, b"\x00\x00" * 16000 * 4)  # 4s silent 16kHz mono PCM WAV
+    with store._tx() as c:
+        aid = int(c.execute(
+            "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, 4.0, 'mic')",
+            (src_id, rel, NOW.isoformat()),
+        ).lastrowid)
+    pid = store.save_inferred_pending_voiceprint(aid, "mic", "mic", 4.0)
+    assert pid is not None
+    from locket_server.context.propagation import set_pending_voiceprint_meta_tx
+
+    with store._tx() as c:
+        set_pending_voiceprint_meta_tx(c, pid, {
+            "origin": "inferred", "suggested_person": "张工", "evidence": "我是张工", "confidence": 0.92,
+        }, NOW.isoformat())
+
+    q = review_queue(svc, owner)
+    assert len(q["voiceprints"]) == 1
+    vp = q["voiceprints"][0]
+    assert vp["id"] == pid and vp["suggested_person"] == "张工" and vp["audio_available"] is True
+    assert vp["evidence"] == "我是张工" and vp["origin"] == "inferred"
+
+    # Non-device pending voiceprint audio preview resolves cleanly
+    from locket_server.store import Principal
+
+    class _RT:
+        pass
+    adm = AdminService(store, _RT())  # type: ignore[arg-type]
+    full_owner = Principal("owner", frozenset({"owner", "admin"}))
+    assert adm.voice_recording_audio(full_owner, aid) == wav_path.resolve()

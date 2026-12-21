@@ -1839,8 +1839,39 @@ class Store:
             ))
         return readings
 
-    def known_vocabulary(self) -> list[str]:
-        """已确认的说话人和重复出现的人物标签。"""
+    def known_vocabulary(self, limit: int = 300) -> list[str]:
+        """已确认人物、别名、项目和重复出现的人物/地点标签。"""
+        terms: list[str] = []
+        seen: set[str] = set()
+
+        def _add(val: Any) -> None:
+            s = str(val or "").strip()
+            if not s or s == "me":
+                return
+            key = normalized(s)
+            if not key or key in seen:
+                return
+            seen.add(key)
+            terms.append(s)
+
+        for row in self._query(
+            "SELECT canonical_name FROM ctx_entities"
+            " WHERE kind = 'person' AND confirmed = 1 AND status = 'active'"
+            " ORDER BY updated_at DESC, id DESC LIMIT 150"
+        ):
+            _add(row[0])
+        for row in self._query(
+            "SELECT a.alias FROM ctx_aliases a JOIN ctx_entities e ON e.id = a.entity_id"
+            " WHERE e.kind = 'person' AND e.status = 'active' AND a.confirmed = 1"
+            " ORDER BY e.updated_at DESC, a.rowid DESC LIMIT 150"
+        ):
+            _add(row[0])
+        for row in self._query(
+            "SELECT canonical_name FROM ctx_entities"
+            " WHERE kind = 'project' AND status = 'active'"
+            " ORDER BY confirmed DESC, updated_at DESC, id DESC LIMIT 100"
+        ):
+            _add(row[0])
         rows = self._query(
             "SELECT name FROM ("
             " SELECT person AS name, MAX(id) AS recent, 0 AS priority FROM voice_samples GROUP BY person"
@@ -1853,7 +1884,48 @@ class Store:
             "              OR t.value LIKE '%医院'))) GROUP BY t.value HAVING COUNT(*) >= 2 OR MAX(m.edited_at) IS NOT NULL"
             " ORDER BY priority, recent DESC LIMIT 180)"
         )
-        return [row[0] for row in rows]
+        for row in rows:
+            _add(row[0])
+        return terms[:max(1, limit)]
+
+    def known_person_terms(self, limit: int = 300) -> set[str]:
+        """已确认人物规范名、别名及声纹/人物标签（专用于二字近音模糊匹配）。"""
+        terms: list[str] = []
+        seen: set[str] = set()
+
+        def _add(val: Any) -> None:
+            s = str(val or "").strip()
+            if not s or s == "me":
+                return
+            key = normalized(s)
+            if not key or key in seen:
+                return
+            seen.add(key)
+            terms.append(s)
+
+        for row in self._query(
+            "SELECT canonical_name FROM ctx_entities"
+            " WHERE kind = 'person' AND status = 'active' AND confirmed = 1"
+            " ORDER BY updated_at DESC, id DESC LIMIT 150"
+        ):
+            _add(row[0])
+        for row in self._query(
+            "SELECT a.alias FROM ctx_aliases a JOIN ctx_entities e ON e.id = a.entity_id"
+            " WHERE e.kind = 'person' AND e.status = 'active' AND a.confirmed = 1"
+            " ORDER BY e.updated_at DESC, a.rowid DESC LIMIT 150"
+        ):
+            _add(row[0])
+        for row in self._query(
+            "SELECT person FROM voice_samples GROUP BY person ORDER BY MAX(id) DESC LIMIT 100"
+        ):
+            _add(row[0])
+        for row in self._query(
+            "SELECT substr(speaker_label, 8) FROM segments"
+            " WHERE speaker_confirmed = 1 AND speaker_label LIKE 'person:%'"
+            " GROUP BY speaker_label ORDER BY MAX(id) DESC LIMIT 100"
+        ):
+            _add(row[0])
+        return set(terms[:max(1, limit)])
 
     def tag_counts(
         self, tag_type: str, since: datetime | None = None, limit: int = 100, offset: int = 0,
@@ -3185,12 +3257,15 @@ class Store:
             "SELECT c.observed, c.canonical FROM memory_corrections c JOIN memories m ON m.id = c.memory_id"
             " ORDER BY m.edited_at DESC, m.id DESC, c.rowid DESC LIMIT ?", (limit,),
         )
-        from .context.propagation import get_glossary
+        from .context.propagation import get_glossary, get_rejected_glossary
 
+        rejected = get_rejected_glossary(self)
         out: list[Correction] = []
         seen: set[str] = set()
         for old, new in [*((row[0], row[1]) for row in rows), *get_glossary(self)]:
             key = normalized(old)
+            if (key, normalized(new)) in rejected:
+                continue
             if key not in seen:
                 seen.add(key)
                 out.append((old, new))
@@ -4055,12 +4130,35 @@ class Store:
             (maximum,),
         )
 
-    def list_pending_voiceprints(self) -> list[dict[str, Any]]:
+    def pending_voiceprint_for_audio(self, audio_id: int) -> sqlite3.Row | None:
+        rows = self._query("SELECT * FROM pending_voiceprints WHERE audio_id = ?", (audio_id,))
+        return rows[0] if rows else None
+
+    def save_inferred_pending_voiceprint(
+        self, audio_id: int, source: str, device_kind: str, duration_s: float,
+    ) -> int | None:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO pending_voiceprints"
+                "(audio_id, source, device_kind, vector, dim, model, duration_s, status, created_at)"
+                " VALUES (?, ?, ?, NULL, 0, '', ?, 'pending', ?)",
+                (int(audio_id), source, device_kind, float(duration_s), to_iso(utcnow())),
+            )
+            if cur.rowcount <= 0:
+                return None
+            return int(cur.lastrowid or 0) or None
+
+    def list_pending_voiceprints(
+        self, *, history: bool = False, limit: int = 30, offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        status_sql = "p.status IN ('confirmed', 'dismissed')" if history else "p.status = 'pending'"
         rows = self._query(
-            "SELECT p.id, p.audio_id, p.source, p.device_kind, p.vector, p.dim, p.duration_s, p.created_at, a.path"
+            "SELECT p.id, p.audio_id, p.source, p.device_kind, p.vector, p.dim, p.duration_s, p.status,"
+            " p.created_at, a.path"
             " FROM pending_voiceprints p JOIN audio a ON a.id = p.audio_id"
-            " WHERE p.status = 'pending'"
-            " ORDER BY p.created_at DESC, p.id DESC"
+            f" WHERE {status_sql}"
+            " ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?",
+            (max(1, min(int(limit), 200)), max(0, int(offset))),
         )
         return [
             {
@@ -4069,6 +4167,7 @@ class Store:
                 "source": str(r["source"]),
                 "device_kind": str(r["device_kind"]),
                 "duration_s": float(r["duration_s"]),
+                "status": str(r["status"]),
                 "created_at": str(r["created_at"]),
                 "has_vector": bool(r["vector"] and int(r["dim"]) > 0),
                 "path": str(r["path"]),

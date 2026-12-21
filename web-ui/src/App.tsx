@@ -27,6 +27,7 @@ interface PendingReviewQueue {
   facts: Array<{ id: number }>;
   transcripts: Array<{ segment_id: number }>;
   projects: Array<{ id: number; legacy?: boolean }>;
+  voiceprints?: Array<{ id: number }>;
   has_more?: boolean;
 }
 
@@ -81,7 +82,8 @@ function AppMain({
   const pendingReviewCount = reviewQueue
     ? reviewQueue.facts.filter((item) => !isHidden(`fact:${item.id}`)).length +
       reviewQueue.transcripts.filter((item) => !isHidden(`s:${item.segment_id}`)).length +
-      reviewQueue.projects.filter((item) => !isHidden(projectReviewKey(item))).length
+      reviewQueue.projects.filter((item) => !isHidden(projectReviewKey(item))).length +
+      (reviewQueue.voiceprints ?? []).filter((item) => !isHidden(`voiceprint:${item.id}`)).length
     : 0;
   const pendingReviewHasMore = Boolean(reviewQueue?.has_more);
   const hasVoiceSource = Boolean(

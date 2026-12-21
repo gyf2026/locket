@@ -364,10 +364,6 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
             "  f.conflict_of IS NOT NULL"
             "  OR f.sensitivity = 'sensitive'"
             "  OR f.type IN ('todo', 'commitment', 'appointment')"
-            "  OR (f.type = 'note' AND EXISTS ("
-            "      SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
-            "      WHERE fe.fact_id = f.id AND e.kind = 'person' AND e.status = 'active'"
-            "  ))"
             " ))"
             ")"
         ) + " ORDER BY f.updated_at DESC, f.id DESC LIMIT 31 OFFSET ?", (offset,),
@@ -382,6 +378,37 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
             "SELECT m.source_type, m.source_client, e.snippet FROM ctx_evidence e"
             " JOIN ctx_materials m ON m.id = e.material_id WHERE e.fact_id = ? LIMIT 3", (row["id"],),
         )]
+        src_types = {str(s.get("source_type") or "") for s in item["sources"]}
+        is_voice = "voice" in src_types and "agent" not in src_types
+        item["is_voice"] = is_voice
+        project_eids = [int(e["id"]) for e in (item.get("entities") or []) if e.get("kind") == "project" and e.get("id")]
+        has_agent_project = False
+        if project_eids:
+            marks = ",".join("?" for _ in project_eids)
+            has_agent_project = bool(ctx.repo.q(
+                f"SELECT 1 FROM ctx_fact_entities fe"
+                f" JOIN ctx_evidence ev ON ev.fact_id = fe.fact_id"
+                f" JOIN ctx_materials m ON m.id = ev.material_id"
+                f" WHERE fe.entity_id IN ({marks}) AND m.source_type = 'agent' LIMIT 1",
+                tuple(project_eids),
+            ))
+        item["has_agent_project"] = has_agent_project
+        scene = ""
+        if is_voice:
+            sc_rows = ctx.repo.q(
+                "SELECT json_extract(mem.details, '$.scene') AS scene"
+                " FROM ctx_evidence ev"
+                " JOIN ctx_voice_segments vs ON vs.material_id = ev.material_id"
+                " JOIN summary_segments ss ON ss.segment_id = vs.segment_id"
+                " JOIN memories mem ON mem.id = ss.memory_id"
+                " WHERE ev.fact_id = ? AND json_valid(mem.details)"
+                " AND COALESCE(json_extract(mem.details, '$.scene'), '') <> ''"
+                " ORDER BY mem.id DESC LIMIT 1",
+                (row["id"],),
+            )
+            if sc_rows and sc_rows[0]["scene"]:
+                scene = str(sc_rows[0]["scene"]).strip()
+        item["scene"] = scene
         has_person = row["type"] == "note" and any(e.get("kind") == "person" for e in item.get("entities") or [])
         conflict_id = row["conflict_of"]
         conflict_target = None
@@ -435,9 +462,28 @@ def review_queue(ctx: ContextService, p: Principal, *, history: bool = False, of
             "keep_project": paths[0], "drop_project": paths[1], "keep_evidence": [], "drop_evidence": [],
             "status": status, "reason": item.get("reason") or "", "can_undo": bool(item.get("can_undo")),
         })
+    voiceprint_items: list[dict[str, Any]] = []
+    if "owner" in p.scopes:
+        from .propagation import get_pending_voiceprint_meta
+
+        vp_meta = get_pending_voiceprint_meta(ctx.store)
+        raw_vps = ctx.store.list_pending_voiceprints(history=history, limit=31, offset=offset)
+        for r in raw_vps:
+            audio_avail = (ctx.store.audio_dir / r["path"]).is_file()
+            if not history and not r["has_vector"] and not audio_avail:
+                continue
+            meta = vp_meta.get(str(r["id"])) or {}
+            entry = {k: v for k, v in r.items() if k != "path"}
+            entry["audio_available"] = audio_avail
+            for mk in ("origin", "suggested_person", "evidence", "confidence", "anonymous", "memory_id", "confirmed_person"):
+                if mk in meta and meta[mk] not in (None, ""):
+                    entry[mk] = meta[mk]
+            voiceprint_items.append(entry)
     return {"transcripts": [dict(r, version=_review_version(r, "transcript")) for r in trans[:30]],
             "projects": [project_item(r) for r in projects[:30]] + legacy_items,
-            "facts": fact_items, "has_more": max(len(trans), len(projects), len(facts), len(legacy) - offset) > 30}
+            "facts": fact_items,
+            "voiceprints": voiceprint_items[:30],
+            "has_more": max(len(trans), len(projects), len(facts), len(voiceprint_items), len(legacy) - offset) > 30}
 
 
 def people_directory(ctx: ContextService, p: Principal, offset: int) -> dict[str, Any]:
@@ -717,6 +763,13 @@ def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | Non
                     pair = extract_changed_pair(before, after or before)
                     if pair:
                         old_word, new_word = pair
+            elif action == "reject" and review:
+                from .propagation import record_rejected_glossary_tx
+
+                r_old = str(review["old_word"] or "").strip()
+                r_new = str(review["new_word"] or "").strip()
+                if r_old and r_new:
+                    record_rejected_glossary_tx(c, r_old, r_new, now)
             c.execute("UPDATE ctx_transcript_reviews SET status = ?, after = ?, actor = ?, at = ? WHERE id = ?",
                       (status, after, p.name, now, review_id))
     if changed_text:
@@ -931,6 +984,12 @@ def reject_selected(ctx: ContextService, p: Principal, items: Any) -> dict[str, 
                          (principal, entry)).fetchone():
                 continue
             if kind == "transcript":
+                from .propagation import record_rejected_glossary_tx
+
+                r_old = str(row["old_word"] or "").strip()
+                r_new = str(row["new_word"] or "").strip()
+                if r_old and r_new:
+                    record_rejected_glossary_tx(c, r_old, r_new, to_iso(now))
                 c.execute("UPDATE ctx_transcript_reviews SET status = 'rejected', actor = ?, at = ? WHERE id = ?",
                           (p.name, to_iso(now), key))
             elif _batchable(row):
@@ -989,10 +1048,6 @@ def auto_decide_reviews(
         "  f.conflict_of IS NOT NULL"
         "  OR f.sensitivity = 'sensitive'"
         "  OR f.type IN ('todo', 'commitment', 'appointment')"
-        "  OR (f.type = 'note' AND EXISTS ("
-        "      SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
-        "      WHERE fe.fact_id = f.id AND e.kind = 'person' AND e.status = 'active'"
-        "  ))"
         " ))"
         ")"
     )

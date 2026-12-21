@@ -941,5 +941,21 @@ export const JOURNAL_UI: Record<string, string> = {
   "一并更新": "Update all",
   "已手改": "Edited",
   "转写": "Transcript",
-  "洞察": "Insight"
+  "洞察": "Insight",
+  "声纹确认": "Voiceprint confirmations",
+  "推断说话人": "Inferred speaker",
+  "待确认声纹": "Pending voiceprint",
+  "确认并录入声纹": "Confirm & enroll voiceprint",
+  "推断确认": "Inferred",
+  "已录入": "Enrolled",
+  "已录入声纹：{0}": "Enrolled voiceprint: {0}",
+  "录音原件已缺失": "Original recording missing",
+  "试听": "Play",
+  "收起试听": "Hide player",
+  "声纹归属": "Voiceprint owner",
+  "本人": "Me",
+  "其他人": "Someone else",
+  "{0} 秒": "{0}s",
+  "录音记录": "Voice records",
+  "仅列出冲突争议、敏感信息、存疑待办、项目合并与声纹确认，其余记录由模型自动推断收录。": "Only conflicts, sensitive items, uncertain to-dos, project merges, and voiceprint confirmations appear here; everything else is inferred and saved automatically."
 };

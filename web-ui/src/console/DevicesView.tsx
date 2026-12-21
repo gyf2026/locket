@@ -53,6 +53,7 @@ import { useOptimistic } from "../lib/useOptimistic";
 import { navigateTo, type ParsedRoute } from "../router";
 import { DesktopSetup } from "./DesktopSetup";
 import { useConsole } from "./ConsoleContext";
+import { deviceSourceTone } from "../lib/deviceBadge";
 import { inputDisplayName, inputStatusBadge, isPhoneToken, micStateTone, useConsoleAction, viaLabel } from "./consoleHelpers";
 
 const CaptureView = lazy(() => import("./CaptureView").then((m) => ({ default: m.CaptureView })));
@@ -1793,11 +1794,10 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     tone={
                       managedDevice?.approved === false
                         ? "warn"
-                        : managedDevice
-                          ? "ok"
-                          : managedPhone
-                            ? "cloud"
-                            : "local"
+                        : deviceSourceTone(
+                            managedName,
+                            managedDevice ? "device" : managedPhone ? "phone" : managedDesktop?.client || "macos",
+                          )
                     }
                   >
                     {managedDevice

@@ -36,11 +36,17 @@ log = logging.getLogger(__name__)
 
 BATCHES_KEY = "propagation_batches"
 GLOSSARY_KEY = "learned_glossary"
+REJECTED_GLOSSARY_KEY = "rejected_glossary"
+AUTO_GLOSSARY_CANDIDATES_KEY = "auto_glossary_candidates"
+PENDING_VP_META_KEY = "pending_voiceprint_meta"
 INSIGHTS_DIRTY_KEY = "proactive_insights_dirty"
 PERSON_CAL_KEY = "person_note_calibration_queue"
 
 MAX_BATCHES = 20
 MAX_GLOSSARY = 120
+MAX_REJECTED_GLOSSARY = 300
+MAX_AUTO_GLOSSARY_CANDIDATES = 200
+MAX_PENDING_VP_META = 200
 MAX_APPLY_PER_KIND = 200
 LIKE_SCAN_LIMIT = 3000
 ORGANIZER_NAME = "organizer"
@@ -361,6 +367,154 @@ def get_glossary(store: Store) -> list[tuple[str, str]]:
     ]
 
 
+def record_rejected_glossary_tx(c: sqlite3.Connection, old: str, new: str, now_iso: str) -> None:
+    """Record a user-rejected (old, new) correction so it won't auto-reapply."""
+    old_clean, new_clean = (old or "").strip(), (new or "").strip()
+    if not old_clean or not new_clean or normalized(old_clean) == normalized(new_clean):
+        return
+    pair_key = (normalized(old_clean), normalized(new_clean))
+    raw = _kv_get_json_tx(c, REJECTED_GLOSSARY_KEY, [])
+    entries: list[list[str]] = [
+        [str(p[0]), str(p[1])]
+        for p in (raw if isinstance(raw, list) else [])
+        if isinstance(p, list) and len(p) == 2 and p[0] and p[1]
+    ]
+    entries = [p for p in entries if (normalized(p[0]), normalized(p[1])) != pair_key]
+    entries.insert(0, [old_clean, new_clean])
+    _kv_set_json_tx(c, REJECTED_GLOSSARY_KEY, entries[:MAX_REJECTED_GLOSSARY], now_iso)
+    # Remove any matching entry from learned_glossary.
+    g_raw = _kv_get_json_tx(c, GLOSSARY_KEY, [])
+    if isinstance(g_raw, list):
+        kept = [
+            p for p in g_raw
+            if not (isinstance(p, list) and len(p) == 2 and (normalized(str(p[0])), normalized(str(p[1]))) == pair_key)
+        ]
+        if len(kept) != len(g_raw):
+            _kv_set_json_tx(c, GLOSSARY_KEY, kept, now_iso)
+    # Remove from pending auto-promotion candidates.
+    cand_raw = _kv_get_json_tx(c, AUTO_GLOSSARY_CANDIDATES_KEY, {})
+    ckey = f"{pair_key[0]}=>{pair_key[1]}"
+    if isinstance(cand_raw, dict) and ckey in cand_raw:
+        cand_raw.pop(ckey, None)
+        _kv_set_json_tx(c, AUTO_GLOSSARY_CANDIDATES_KEY, cand_raw, now_iso)
+
+
+def get_rejected_glossary(store: Store) -> set[tuple[str, str]]:
+    try:
+        rows = store._query("SELECT value FROM app_kv WHERE key = ?", (REJECTED_GLOSSARY_KEY,))
+    except sqlite3.Error:
+        return set()
+    if not rows or not rows[0][0]:
+        return set()
+    try:
+        raw = json.loads(rows[0][0])
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(raw, list):
+        return set()
+    return {
+        (normalized(str(p[0])), normalized(str(p[1])))
+        for p in raw
+        if isinstance(p, list) and len(p) == 2 and p[0] and p[1]
+    }
+
+
+def record_auto_glossary_candidate_tx(
+    c: sqlite3.Connection, old: str, new: str, source_key: str, now_iso: str,
+) -> bool:
+    """Promote an auto-corrected pair to learned_glossary after 2 independent occurrences."""
+    old_clean, new_clean = (old or "").strip(), (new or "").strip()
+    if not is_safe_term(old_clean) or not _is_valid_replacement(new_clean):
+        return False
+    old_norm, new_norm = normalized(old_clean), normalized(new_clean)
+    if not old_norm or old_norm == new_norm or not source_key:
+        return False
+    rej_raw = _kv_get_json_tx(c, REJECTED_GLOSSARY_KEY, [])
+    if isinstance(rej_raw, list):
+        for p in rej_raw:
+            if isinstance(p, list) and len(p) == 2:
+                if (normalized(str(p[0])), normalized(str(p[1]))) == (old_norm, new_norm):
+                    return False
+    candidates = _kv_get_json_tx(c, AUTO_GLOSSARY_CANDIDATES_KEY, {})
+    if not isinstance(candidates, dict):
+        candidates = {}
+    ckey = f"{old_norm}=>{new_norm}"
+    entry = candidates.get(ckey) if isinstance(candidates.get(ckey), dict) else {
+        "old": old_clean, "new": new_clean, "sources": [], "updated_at": now_iso,
+    }
+    sources = [str(s) for s in (entry.get("sources") or []) if s]
+    if source_key not in sources:
+        sources.append(source_key)
+    if len(sources) >= 2:
+        record_glossary_tx(c, old_clean, new_clean, now_iso)
+        candidates.pop(ckey, None)
+        _kv_set_json_tx(c, AUTO_GLOSSARY_CANDIDATES_KEY, candidates, now_iso)
+        return True
+    entry["old"] = old_clean
+    entry["new"] = new_clean
+    entry["sources"] = sources[-5:]
+    entry["updated_at"] = now_iso
+    candidates[ckey] = entry
+    if len(candidates) > MAX_AUTO_GLOSSARY_CANDIDATES:
+        ordered = sorted(
+            candidates.items(),
+            key=lambda kv: str(kv[1].get("updated_at") if isinstance(kv[1], dict) else ""),
+            reverse=True,
+        )[:MAX_AUTO_GLOSSARY_CANDIDATES]
+        candidates = dict(ordered)
+    _kv_set_json_tx(c, AUTO_GLOSSARY_CANDIDATES_KEY, candidates, now_iso)
+    return False
+
+
+def get_pending_voiceprint_meta(store: Store) -> dict[str, dict[str, Any]]:
+    try:
+        rows = store._query("SELECT value FROM app_kv WHERE key = ?", (PENDING_VP_META_KEY,))
+    except sqlite3.Error:
+        return {}
+    if not rows or not rows[0][0]:
+        return {}
+    try:
+        raw = json.loads(rows[0][0])
+    except (TypeError, ValueError):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
+
+
+def set_pending_voiceprint_meta_tx(
+    c: sqlite3.Connection, pending_id: int, meta: dict[str, Any], now_iso: str,
+) -> None:
+    raw = _kv_get_json_tx(c, PENDING_VP_META_KEY, {})
+    table = dict(raw) if isinstance(raw, dict) else {}
+    table[str(int(pending_id))] = {**meta, "updated_at": now_iso}
+    if len(table) > MAX_PENDING_VP_META:
+        ordered = sorted(
+            table.items(),
+            key=lambda kv: str(kv[1].get("updated_at") or kv[1].get("created_at") or "") if isinstance(kv[1], dict) else "",
+            reverse=True,
+        )[:MAX_PENDING_VP_META]
+        table = dict(ordered)
+    _kv_set_json_tx(c, PENDING_VP_META_KEY, table, now_iso)
+
+
+def update_pending_voiceprint_meta_tx(
+    c: sqlite3.Connection, pending_id: int, updates: dict[str, Any], now_iso: str,
+) -> None:
+    raw = _kv_get_json_tx(c, PENDING_VP_META_KEY, {})
+    table = dict(raw) if isinstance(raw, dict) else {}
+    key = str(int(pending_id))
+    cur = table.get(key)
+    base = dict(cur) if isinstance(cur, dict) else {}
+    table[key] = {**base, **updates, "updated_at": now_iso}
+    if len(table) > MAX_PENDING_VP_META:
+        ordered = sorted(
+            table.items(),
+            key=lambda kv: str(kv[1].get("updated_at") or kv[1].get("created_at") or "") if isinstance(kv[1], dict) else "",
+            reverse=True,
+        )[:MAX_PENDING_VP_META]
+        table = dict(ordered)
+    _kv_set_json_tx(c, PENDING_VP_META_KEY, table, now_iso)
+
+
 def enqueue_person_calibration_tx(c: sqlite3.Connection, entity_id: int, now_iso: str) -> None:
     queue = _kv_get_json_tx(c, PERSON_CAL_KEY, {})
     if not isinstance(queue, dict):
@@ -466,6 +620,15 @@ def sync_person_rename_tx(
     added_alias = False
     if not SPEAKER_NUM_RE.match(old_clean) and norm(old_clean) != norm(new_clean):
         added_alias = repo.add_alias(c, int(entity_id), old_clean, origin="person_rename", confirmed=True)
+
+    # Record phonetically close rename pairs into learned_glossary so future ASR/summaries normalize them.
+    recorded_glossary = False
+    if not SPEAKER_NUM_RE.match(old_clean) and is_safe_term(old_clean) and _is_valid_replacement(new_clean):
+        from ..phonetics import is_phonetically_close
+
+        if is_phonetically_close(old_clean, new_clean):
+            record_glossary_tx(c, old_clean, new_clean, now_iso)
+            recorded_glossary = True
 
     # 2. Sync voice_samples.person
     voice_ids: list[int] = []
@@ -616,6 +779,7 @@ def sync_person_rename_tx(
                 "linked_mem_ids": linked_mem_ids,
                 "tagged_mem_ids": tagged_mem_ids,
                 "added_alias": added_alias,
+                "recorded_glossary": recorded_glossary,
             },
         }
         _save_batch_tx(c, batch, now_iso)
@@ -1109,6 +1273,8 @@ def apply_term_propagation(
                 "kind": "term_propagation",
                 "reason": note_reason,
                 "undone": False,
+                "old_term": old_clean,
+                "new_term": new_clean,
                 "memories": mem_undo,
                 "facts": fact_undo,
                 "readings": reading_undo,
@@ -1196,6 +1362,13 @@ def undo_propagation_batch(
                         f"DELETE FROM memory_tags WHERE type = 'person' AND value = ? AND memory_id IN ({marks})",
                         [new_name, *tagged_mids],
                     )
+                if meta.get("recorded_glossary"):
+                    record_rejected_glossary_tx(c, old_name, new_name, now_iso)
+        elif target.get("kind") == "term_propagation":
+            old_t = str(target.get("old_term") or "")
+            new_t = str(target.get("new_term") or "")
+            if old_t and new_t:
+                record_rejected_glossary_tx(c, old_t, new_t, now_iso)
 
         for entry in target.get("memories") or []:
             mid = int(entry["id"])

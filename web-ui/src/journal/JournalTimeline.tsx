@@ -6,6 +6,7 @@ import { Badge, type BadgeTone } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { DeviceSourceBadges } from "../components/DeviceSourceBadges";
 import { EmptyState } from "../components/EmptyState";
 import { useViewActive } from "../components/KeepAlive";
 import { SkeletonList } from "../components/Skeleton";
@@ -328,8 +329,12 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
             factType={entry.fact_type} kind={entry.kind} /> : undefined;
         if (item?.kind === "segment") {
           const who = speakerName(item, t);
-          const { kind, devices, title } = recordingHeading(item, t);
-          return <Card title={<><Badge tone={memoryTone("recording")}>{kind}</Badge> · {devices} · {title}</>}
+          const { kind, devices, deviceList, title } = recordingHeading(item, t);
+          return <Card title={<span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            <Badge tone={memoryTone("recording")}>{kind}</Badge>
+            <span>{title}</span>
+            <DeviceSourceBadges devices={deviceList} />
+          </span>}
             subtitle={who}
             actions={<>
               <Button size="sm" variant="ghost" onClick={() => manageDay(entry.occurred_at.slice(0, 10), source || item.source)}>

@@ -625,3 +625,194 @@ def test_person_notes_in_profile_search_and_organizer_quota(
     bounded = Principal(name="bounded", scopes=frozenset({"work:read"}), projects=frozenset({proj_id}))
     bounded_q = ctx.query_facts(bounded, text="声乐老师")
     assert bounded_q["hits"] == []
+
+
+def test_phonetics_vocab_glossary_feedback_and_speaker_inference(
+    store: Store, ctx: ContextService, owner: Principal,
+) -> None:
+    from locket_server.audio import write_wav
+    from locket_server.context.propagation import (
+        get_pending_voiceprint_meta,
+        record_auto_glossary_candidate_tx,
+        record_rejected_glossary_tx,
+    )
+    from locket_server.phonetics import is_phonetically_close, suggestions
+    from locket_server.store import Segment
+
+    # 1. 2-char fuzzy Mandarin matching restricted strictly to person_terms + multi-candidate homophones
+    assert is_phonetically_close("陈默", "陈墨") is True
+    assert is_phonetically_close("林楠", "林兰") is True
+    assert is_phonetically_close("合同", "苹果") is False
+    # Non-person 2-char fuzzy does NOT trigger
+    assert suggestions(["去找林兰"], ["林楠"]) == []
+    # Person 2-char fuzzy DOES trigger, and multiple homophones return together (<=3)
+    person_hits = suggestions(["刚才林兰说要找陈默"], [], person_terms=["林楠", "陈墨", "陈莫"])
+    assert ("林兰", "林楠") in person_hits
+    assert ("陈默", "陈墨") in person_hits and ("陈默", "陈莫") in person_hits
+
+    # 2. known_vocabulary includes confirmed people, aliases, and projects
+    eid_chen = _seed_entity(store, "陈墨", "person", {"note": "法务合伙人", "note_origin": "user"})
+    eid_mo = _seed_entity(store, "陈莫", "person", {"note": "前端工程师", "note_origin": "auto"})
+    with store._tx() as c:
+        c.execute("UPDATE ctx_entities SET confirmed = 1 WHERE id IN (?, ?)", (eid_chen, eid_mo))
+        ctx.repo.add_alias(c, eid_chen, "老陈", origin="user", confirmed=True)
+    _seed_entity(store, "星海项目", "project")
+    vocab = store.known_vocabulary()
+    assert "陈墨" in vocab and "老陈" in vocab and "星海项目" in vocab
+
+    # 3. 2-independent-occurrence auto-glossary promotion + rejected_glossary negative feedback
+    now = utcnow()
+    now_iso = to_iso(now)
+    with store._tx() as c:
+        assert record_auto_glossary_candidate_tx(c, "陈末", "陈墨", "s:1", now_iso) is False
+        assert record_auto_glossary_candidate_tx(c, "陈末", "陈墨", "s:1", now_iso) is False  # same source doesn't count twice
+        assert record_auto_glossary_candidate_tx(c, "陈末", "陈墨", "s:2", now_iso) is True
+    assert ("陈末", "陈墨") in store.learned_corrections()
+    with store._tx() as c:
+        record_rejected_glossary_tx(c, "陈末", "陈墨", now_iso)
+    assert ("陈末", "陈墨") not in store.learned_corrections()
+
+    # 4. 3-way _person_reference_block distinguishes [人工确认] vs [自动推断]
+    summ = Summarizer(store, None, SH)
+    seg_ref = Segment(101, "macos", now, now + timedelta(seconds=4), "zh", "跟陈默核对合同", "other", "说话人1", False)
+    ref_block = summ._person_reference_block([seg_ref], seg_ref.text, [("陈默", "陈墨"), ("陈默", "陈莫")])
+    assert "陈墨 [人工确认]" in ref_block and "法务合伙人" in ref_block
+    assert "陈莫 [自动推断]" in ref_block and "前端工程师" in ref_block
+
+    # 5. Speaker inference: applies to polished_transcript & people, protects anchor, enqueues ONLY clean WAV
+    src_id = _seed_source(store, "macos")
+    clean_rel = "clean_anon.wav"
+    mixed_rel = "mixed_anon.wav"
+    (store.audio_dir / clean_rel).parent.mkdir(parents=True, exist_ok=True)
+    write_wav(store.audio_dir / clean_rel, b"\x00\x00" * 16000 * 6)
+    write_wav(store.audio_dir / mixed_rel, b"\x00\x00" * 16000 * 6)
+    with store._tx() as c:
+        clean_aid = int(c.execute(
+            "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, 6.0, 'macos')",
+            (src_id, clean_rel, now_iso),
+        ).lastrowid)
+        mixed_aid = int(c.execute(
+            "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, 6.0, 'macos')",
+            (src_id, mixed_rel, now_iso),
+        ).lastrowid)
+        s_clean = int(c.execute(
+            "INSERT INTO segments(source_id, audio_id, started_at, ended_at, text, speaker, speaker_label, speaker_confirmed)"
+            " VALUES (?, ?, ?, ?, '我是陈墨，法务合同我来看', 'other', '说话人1', 0)",
+            (src_id, clean_aid, now_iso, to_iso(now + timedelta(seconds=6))),
+        ).lastrowid)
+        s_mixed = int(c.execute(
+            "INSERT INTO segments(source_id, audio_id, started_at, ended_at, text, speaker, speaker_label, speaker_confirmed)"
+            " VALUES (?, ?, ?, ?, '好的我记下了', 'me', 'me', 1)",
+            (src_id, mixed_aid, now_iso, to_iso(now + timedelta(seconds=3))),
+        ).lastrowid)
+        s_mixed2 = int(c.execute(
+            "INSERT INTO segments(source_id, audio_id, started_at, ended_at, text, speaker, speaker_label, speaker_confirmed)"
+            " VALUES (?, ?, ?, ?, '我是陈莫，前端我负责', 'other', '说话人2', 0)",
+            (src_id, mixed_aid, to_iso(now + timedelta(seconds=3)), to_iso(now + timedelta(seconds=6))),
+        ).lastrowid)
+
+    win = [
+        Segment(s_clean, "macos", now, now + timedelta(seconds=6), "zh", "我是陈墨，法务合同我来看", "other", "说话人1", False),
+        Segment(s_mixed, "macos", now, now + timedelta(seconds=3), "zh", "好的我记下了", "me", "me", True),
+        Segment(s_mixed2, "macos", now + timedelta(seconds=3), now + timedelta(seconds=6), "zh", "我是陈莫，前端我负责", "other", "说话人2", False),
+    ]
+    kind, text, title, details, tags = summ._build_memory_payload({
+        "title": "分工沟通",
+        "summary": "陈墨和陈莫各自确认职责",
+        "speaker_inferences": [
+            {"anonymous": "说话人1", "person": "陈墨", "confidence": 0.93, "evidence": "我是陈墨，法务合同我来看"},
+            {"anonymous": "说话人2", "person": "陈莫", "confidence": 0.91, "evidence": "我是陈莫，前端我负责"},
+            {"anonymous": "me", "person": "陈墨", "confidence": 0.99, "evidence": "尝试覆盖本人锚点"},
+        ],
+        "polished_transcript": [
+            {"speaker": "说话人1", "start_line": 1, "end_line": 1, "text": "我是陈墨，法务合同我来看"},
+            {"speaker": "说话人2", "start_line": 3, "end_line": 3, "text": "我是陈莫，前端我负责"},
+        ],
+    }, win)
+    # Confirmed anchor "me" is NEVER overwritten
+    assert {inf["person"] for inf in details["speaker_inferences"]} == {"陈墨", "陈莫"}
+    assert details["polished_transcript"][0]["speaker"] == "陈墨"
+    assert details["polished_transcript"][1]["speaker"] == "陈莫"
+    assert "陈墨" in tags["person"] and "陈莫" in tags["person"]
+
+    # Enqueue inferred voiceprints: clean single-speaker WAV enqueued, mixed multi-speaker WAV skipped, voice_samples untouched
+    summ._enqueue_inferred_voiceprints(win, details["speaker_inferences"], now)
+    assert store.voice_samples() == []
+    vps = store.list_pending_voiceprints()
+    assert len(vps) == 1 and vps[0]["audio_id"] == clean_aid
+    meta = get_pending_voiceprint_meta(store)[str(vps[0]["id"])]
+    assert meta["origin"] == "inferred" and meta["suggested_person"] == "陈墨"
+
+    # Real production diarization format: speaker_label="speaker:34" matches LLM anonymous="说话人34"
+    diar_clean = "diar_34_clean.wav"
+    diar_mixed = "diar_34_mixed.wav"
+    diar_full = "diar_34_full.wav"
+    for rel in (diar_clean, diar_mixed, diar_full):
+        write_wav(store.audio_dir / rel, b"\x00\x00" * 16000 * 5)
+    with store._tx() as c:
+        d_clean_aid = int(c.execute(
+            "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, 5.0, 'windows')",
+            (src_id, diar_clean, now_iso),
+        ).lastrowid)
+        d_mixed_aid = int(c.execute(
+            "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, 5.0, 'windows')",
+            (src_id, diar_mixed, now_iso),
+        ).lastrowid)
+        d_full_aid = int(c.execute(
+            "INSERT INTO audio(source_id, path, started_at, duration_s, voice_source) VALUES (?, ?, ?, 5.0, 'macos')",
+            (src_id, diar_full, now_iso),
+        ).lastrowid)
+        s_dclean = int(c.execute(
+            "INSERT INTO segments(source_id, audio_id, started_at, ended_at, text, speaker, speaker_label, speaker_confirmed)"
+            " VALUES (?, ?, ?, ?, '我是陈莫，这边马上改', 'other', 'speaker:34', 0)",
+            (src_id, d_clean_aid, now_iso, to_iso(now + timedelta(seconds=5))),
+        ).lastrowid)
+        c.execute(
+            "INSERT INTO segments(source_id, audio_id, started_at, ended_at, text, speaker, speaker_label, speaker_confirmed)"
+            " VALUES (?, ?, ?, ?, '我是陈莫，补充一句', 'other', 'speaker:34', 0)",
+            (src_id, d_mixed_aid, now_iso, to_iso(now + timedelta(seconds=2))),
+        )
+        c.execute(
+            "INSERT INTO segments(source_id, audio_id, started_at, ended_at, text, speaker, speaker_label, speaker_confirmed)"
+            " VALUES (?, ?, ?, ?, '我来确认下', 'other', 'speaker:35', 0)",
+            (src_id, d_mixed_aid, to_iso(now + timedelta(seconds=2)), to_iso(now + timedelta(seconds=5))),
+        )
+        s_dfull = int(c.execute(
+            "INSERT INTO segments(source_id, audio_id, started_at, ended_at, text, speaker, speaker_label, speaker_confirmed)"
+            " VALUES (?, ?, ?, ?, '我是陈莫，Mac端测试', 'other', 'speaker:34', 0)",
+            (src_id, d_full_aid, now_iso, to_iso(now + timedelta(seconds=5))),
+        ).lastrowid)
+        # Fill 10 voice samples for (陈莫, macos) to verify enqueue skips when source quota is full
+        for i in range(10):
+            c.execute(
+                "INSERT INTO voice_samples(person, source, label, vector, dim, model, created_at)"
+                " VALUES ('陈莫', 'macos', ?, ?, 1, 'm', ?)",
+                (f"s{i}", b"\x00\x00\x80?", now_iso),
+            )
+    diar_win = [
+        Segment(s_dclean, "windows", now, now + timedelta(seconds=5), "zh", "我是陈莫，这边马上改", "other", "speaker:34", False),
+    ]
+    _, _, _, d_details, _ = summ._build_memory_payload({
+        "title": "前端确认",
+        "summary": "陈莫确认修改",
+        "speaker_inferences": [
+            {"anonymous": "说话人34", "person": "陈莫", "confidence": 0.92, "evidence": "我是陈莫，这边马上改"},
+        ],
+        "polished_transcript": [{"speaker": "说话人34", "start_line": 1, "end_line": 1, "text": "我是陈莫，这边马上改"}],
+    }, diar_win)
+    assert len(d_details["speaker_inferences"]) == 1
+    assert d_details["speaker_inferences"][0]["anonymous"] == "说话人34"
+    assert d_details["polished_transcript"][0]["speaker"] == "陈莫"
+
+    # Mixed WAV (speaker:34 + speaker:35) is skipped; clean speaker:34 WAV on 'windows' is enqueued
+    s_dmixed_only = [
+        Segment(s_dclean, "windows", now, now + timedelta(seconds=5), "zh", "我是陈莫，这边马上改", "other", "speaker:34", False),
+        Segment(s_dfull, "macos", now, now + timedelta(seconds=5), "zh", "我是陈莫，Mac端测试", "other", "speaker:34", False),
+    ]
+    summ._enqueue_inferred_voiceprints(s_dmixed_only, [
+        {"anonymous": "说话人34", "person": "陈莫", "confidence": 0.92, "evidence": "我是陈莫", "segment_ids": [s_dclean, s_dfull]},
+    ], now)
+    vps_after = store.list_pending_voiceprints()
+    assert {v["audio_id"] for v in vps_after} == {clean_aid, d_clean_aid}
+    # macos already has 10 samples for 陈莫 so d_full_aid must NOT be enqueued
+    assert d_full_aid not in {v["audio_id"] for v in vps_after}
